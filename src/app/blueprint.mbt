@@ -272,9 +272,10 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
 }
 
 ///|
-/// Sets a static `@layout.BoxStyle` on this box.
+/// Sets a static `@layout.BoxStyle` on this box (detaching any prior `bind_style`).
 pub fn BoxBuilder::style(self : BoxBuilder, s : @layout.BoxStyle) -> Unit {
   if self.layout_node.is_valid() {
+    ignore(self.core.layout.unbind_style(self.layout_node))
     ignore(self.core.layout.set_style(self.layout_node, s))
   }
 }
@@ -297,9 +298,11 @@ pub fn BoxBuilder::bind_style(
 }
 
 ///|
-/// Sets a static `@locus.NodeVisual` on this box without touching `@layout`.
+/// Sets a static `@locus.NodeVisual` on this box without touching `@layout`
+/// (detaching any prior `bind_visual` / `bind_background`).
 pub fn BoxBuilder::visual(self : BoxBuilder, v : @locus.NodeVisual) -> Unit {
   if self.scene_node.is_valid() {
+    ignore(self.core.scene.unbind_visual(self.scene_node))
     ignore(self.core.scene.set_visual(self.scene_node, v))
   }
 }
@@ -410,6 +413,12 @@ pub fn BoxBuilder::scene_node(self : BoxBuilder) -> @locus.SceneNodeId {
 }
 
 ///|
+priv enum TextColorSource {
+  Static(@locus.Color)
+  Reactive(() -> @locus.Color)
+}
+
+///|
 /// Cascade (`..`) builder for a reactive or static text label element.
 pub struct TextBuilder {
   priv core : AppCore
@@ -418,8 +427,48 @@ pub struct TextBuilder {
   priv scene_node : @locus.SceneNodeId
   priv content_fn : () -> String
   priv text_style_ref : Ref[@layout.TextStyle]
-  priv color_ref : Ref[@locus.Color]
+  priv color_source : Ref[TextColorSource]
   priv pointer_events_ref : Ref[@locus.PointerEvents]
+}
+
+///|
+fn TextBuilder::sync_visual(self : TextBuilder) -> Unit {
+  if !self.scene_node.is_valid() {
+    return
+  }
+  let pe_ref = self.pointer_events_ref
+  match self.color_source.val {
+    Static(c) => {
+      ignore(self.core.scene.unbind_visual(self.scene_node))
+      ignore(
+        self.core.scene.set_visual(
+          self.scene_node,
+          @locus.NodeVisual::from_text_run(
+            @locus.TextRunVisual::new(c),
+            pointer_events=pe_ref.val,
+          ),
+        ),
+      )
+    }
+    Reactive(getter) =>
+      match self.scope {
+        Some(scope) =>
+          ignore(
+            self.core.scene.bind_visual(
+              self.scene_node,
+              () => {
+                @locus.NodeVisual::from_text_run(
+                  @locus.TextRunVisual::new(getter()),
+                  pointer_events=pe_ref.val,
+                )
+              },
+              scheduler=self.core.scheduler,
+              scope~,
+            ),
+          )
+        None => ()
+      }
+  }
 }
 
 ///|
@@ -439,7 +488,9 @@ pub fn text(
     None => @locus.Color::from_rgb8(24, 28, 36)
   }
   let text_style_ref = Ref(resolved_style)
-  let color_ref = Ref(resolved_color)
+  let color_source : Ref[TextColorSource] = Ref(
+    TextColorSource::Static(resolved_color),
+  )
   let pointer_events_ref = Ref(@locus.PointerEvents::Auto)
   match ctx.core.rt.try_create_child_scope(owner=ctx.owner) {
     Some(scope) => {
@@ -471,7 +522,7 @@ pub fn text(
         scene_node,
         content_fn: content,
         text_style_ref,
-        color_ref,
+        color_source,
         pointer_events_ref,
       }
     }
@@ -483,7 +534,7 @@ pub fn text(
         scene_node: @locus.SceneNodeId::none(),
         content_fn: content,
         text_style_ref,
-        color_ref,
+        color_source,
         pointer_events_ref,
       }
   }
@@ -501,9 +552,10 @@ pub fn static_text(
 }
 
 ///|
-/// Sets the text box's `@layout.BoxStyle`.
+/// Sets the text box's `@layout.BoxStyle` (detaching any prior `bind_style`).
 pub fn TextBuilder::style(self : TextBuilder, s : @layout.BoxStyle) -> Unit {
   if self.layout_node.is_valid() {
+    ignore(self.core.layout.unbind_style(self.layout_node))
     ignore(self.core.layout.set_style(self.layout_node, s))
   }
 }
@@ -546,20 +598,11 @@ pub fn TextBuilder::text_style(
 }
 
 ///|
-/// Sets a static text foreground color without touching `@layout`.
+/// Sets a static text foreground color without touching `@layout`
+/// (detaching any prior `bind_color`).
 pub fn TextBuilder::color(self : TextBuilder, c : @locus.Color) -> Unit {
-  self.color_ref.val = c
-  if self.scene_node.is_valid() {
-    ignore(
-      self.core.scene.set_visual(
-        self.scene_node,
-        @locus.NodeVisual::from_text_run(
-          @locus.TextRunVisual::new(c),
-          pointer_events=self.pointer_events_ref.val,
-        ),
-      ),
-    )
-  }
+  self.color_source.val = TextColorSource::Static(c)
+  self.sync_visual()
 }
 
 ///|
@@ -568,45 +611,19 @@ pub fn TextBuilder::bind_color(
   self : TextBuilder,
   getter : () -> @locus.Color,
 ) -> Unit {
-  match self.scope {
-    Some(scope) if self.scene_node.is_valid() => {
-      let pe_ref = self.pointer_events_ref
-      ignore(
-        self.core.scene.bind_visual(
-          self.scene_node,
-          () => {
-            @locus.NodeVisual::from_text_run(
-              @locus.TextRunVisual::new(getter()),
-              pointer_events=pe_ref.val,
-            )
-          },
-          scheduler=self.core.scheduler,
-          scope~,
-        ),
-      )
-    }
-    _ => ()
-  }
+  self.color_source.val = TextColorSource::Reactive(getter)
+  self.sync_visual()
 }
 
 ///|
-/// Configures hit-test participation for this text element (e.g. `PointerEvents::None` inside buttons).
+/// Configures hit-test participation for this text element (e.g. `PointerEvents::None` inside buttons)
+/// while preserving whichever static or reactive color source is active.
 pub fn TextBuilder::pointer_events(
   self : TextBuilder,
   pe : @locus.PointerEvents,
 ) -> Unit {
   self.pointer_events_ref.val = pe
-  if self.scene_node.is_valid() {
-    ignore(
-      self.core.scene.set_visual(
-        self.scene_node,
-        @locus.NodeVisual::from_text_run(
-          @locus.TextRunVisual::new(self.color_ref.val),
-          pointer_events=pe,
-        ),
-      ),
-    )
-  }
+  self.sync_visual()
 }
 
 ///|
@@ -837,9 +854,10 @@ pub fn button(
 }
 
 ///|
-/// Sets a static `@layout.BoxStyle` on this button.
+/// Sets a static `@layout.BoxStyle` on this button (detaching any prior `bind_style`).
 pub fn ButtonBuilder::style(self : ButtonBuilder, s : @layout.BoxStyle) -> Unit {
   if self.layout_node.is_valid() {
+    ignore(self.core.layout.unbind_style(self.layout_node))
     ignore(self.core.layout.set_style(self.layout_node, s))
   }
 }

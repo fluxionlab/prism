@@ -586,3 +586,212 @@ test "AppSession deduplicates shared ShapedTextId acquisition and defers scene r
   ignore(session.destroy_wire(measurer))
   assert_true(session.diagnostics().is_strictly_clean())
 }
+
+///|
+fn extract_text_run_colors(frame : @wire.DecodedFrameCommit) -> Array[@locus.Color] {
+  let out : Array[@locus.Color] = []
+  for op in frame.display_frame.ops() {
+    match op {
+      @locus.RenderOp::DrawTextRun(style~, ..) => out.push(style.color())
+      _ => ()
+    }
+  }
+  out
+}
+
+///|
+fn extract_box_fill_colors(frame : @wire.DecodedFrameCommit) -> Array[@locus.Color] {
+  let out : Array[@locus.Color] = []
+  for op in frame.display_frame.ops() {
+    match op {
+      @locus.RenderOp::DrawRectFill(_, @locus.Paint::Solid(c))
+      | @locus.RenderOp::DrawRoundedRectFill(_, @locus.Paint::Solid(c)) =>
+        out.push(c)
+      _ => ()
+    }
+  }
+  out
+}
+
+///|
+test "DEF-01 regression: TextBuilder bind_color and pointer_events cascade in either order preserves bound color and pointer_events" {
+  let red = @locus.Color::from_rgb8(255, 0, 0)
+  let green = @locus.Color::from_rgb8(0, 200, 0)
+  let color_atom_ref : Ref[@delta.Atom[@locus.Color]?] = Ref(None)
+  let node_a_ref : Ref[@locus.SceneNodeId] = Ref(@locus.SceneNodeId::none())
+  let node_b_ref : Ref[@locus.SceneNodeId] = Ref(@locus.SceneNodeId::none())
+  let root = fn(ctx : @app.ViewCtx) -> Unit {
+    let col = ctx.atom(red)
+    color_atom_ref.val = Some(col)
+    ignore(
+      @app.box(ctx)
+      ..style(
+        @layout.flex_column().with_size(
+          @layout.px(ctx.viewport_width()),
+          @layout.px(ctx.viewport_height()),
+        ),
+      )
+      ..children(c => {
+        // Order 1: bind_color followed by pointer_events
+        let t_a = @app.static_text(c, "OrderA")
+        ..bind_color(() => col.get())
+        ..pointer_events(@locus.PointerEvents::None)
+        node_a_ref.val = t_a.scene_node()
+        // Order 2: pointer_events followed by bind_color
+        let t_b = @app.static_text(c, "OrderB")
+        ..pointer_events(@locus.PointerEvents::None)
+        ..bind_color(() => col.get())
+        node_b_ref.val = t_b.scene_node()
+      }),
+    )
+  }
+  let host = @app.VirtualHost::new(root, width=300.0, height=200.0)
+  let first = host.last_frame().unwrap()
+  let first_colors = extract_text_run_colors(first)
+  assert_eq(first_colors, [red, red])
+  let scene = host.app_session().scene_graph()
+  assert_eq(
+    scene.visual(node_a_ref.val).unwrap().pointer_events(),
+    @locus.PointerEvents::None,
+  )
+  assert_eq(
+    scene.visual(node_b_ref.val).unwrap().pointer_events(),
+    @locus.PointerEvents::None,
+  )
+
+  // Reactive color update must propagate to BOTH text runs and keep PointerEvents::None.
+  color_atom_ref.val.unwrap().set(green)
+  let updated = host.send_event(@wire.HostEvent::IdleTick).unwrap()
+  assert_eq(extract_text_run_colors(updated), [green, green])
+  assert_eq(host.last_stats().layout_patches, 0)
+  assert_eq(host.last_stats().text_measure_calls, 0)
+  assert_eq(
+    scene.visual(node_a_ref.val).unwrap().pointer_events(),
+    @locus.PointerEvents::None,
+  )
+  assert_eq(
+    scene.visual(node_b_ref.val).unwrap().pointer_events(),
+    @locus.PointerEvents::None,
+  )
+
+  ignore(host.close().unwrap())
+  assert_true(host.diagnostics().is_all_strictly_clean())
+}
+
+///|
+test "DEF-01 sibling regression: static setters override prior reactive bindings across BoxBuilder, TextBuilder, and ButtonBuilder" {
+  let c_dyn_1 = @locus.Color::from_rgb8(220, 38, 38)
+  let c_dyn_2 = @locus.Color::from_rgb8(234, 179, 8)
+  let c_static_box = @locus.Color::from_rgb8(16, 185, 129)
+  let c_static_text = @locus.Color::from_rgb8(37, 99, 235)
+  let c_static_btn = @locus.Color::from_rgb8(124, 58, 237)
+  let color_atom_ref : Ref[@delta.Atom[@locus.Color]?] = Ref(None)
+  let width_atom_ref : Ref[@delta.Atom[Double]?] = Ref(None)
+  let box_layout_ref : Ref[@layout.LayoutNodeId] = Ref(
+    @layout.LayoutNodeId::invalid(),
+  )
+  let text_layout_ref : Ref[@layout.LayoutNodeId] = Ref(
+    @layout.LayoutNodeId::invalid(),
+  )
+  let btn_layout_ref : Ref[@layout.LayoutNodeId] = Ref(
+    @layout.LayoutNodeId::invalid(),
+  )
+
+  let root = fn(ctx : @app.ViewCtx) -> Unit {
+    let dyn_col = ctx.atom(c_dyn_1)
+    let dyn_w = ctx.atom(50.0)
+    color_atom_ref.val = Some(dyn_col)
+    width_atom_ref.val = Some(dyn_w)
+    ignore(
+      @app.box(ctx)
+      ..style(
+        @layout.flex_column().with_size(
+          @layout.px(ctx.viewport_width()),
+          @layout.px(ctx.viewport_height()),
+        ),
+      )
+      ..children(c => {
+        // BoxBuilder: bind_style -> style, bind_background -> background
+        let b = @app.box(c)
+        ..bind_style(() => {
+          @layout.block_style().with_size(
+            @layout.px(dyn_w.get()),
+            @layout.px(24.0),
+          )
+        })
+        ..style(
+          @layout.block_style().with_size(@layout.px(120.0), @layout.px(24.0)),
+        )
+        ..bind_background(() => dyn_col.get())
+        ..background(c_static_box)
+        box_layout_ref.val = b.layout_node()
+
+        // BoxBuilder: bind_visual -> visual
+        ignore(
+          @app.box(c)
+          ..style(
+            @layout.block_style().with_size(@layout.px(60.0), @layout.px(16.0)),
+          )
+          ..bind_visual(() => {
+            @locus.NodeVisual::from_box(@locus.BoxVisual::solid(dyn_col.get()))
+          })
+          ..visual(
+            @locus.NodeVisual::from_box(@locus.BoxVisual::solid(c_static_box)),
+          ),
+        )
+
+        // TextBuilder: bind_style -> style, bind_color -> color
+        let t = @app.static_text(c, "StaticOverReactive")
+        ..bind_style(() => {
+          @layout.block_style().with_size(
+            @layout.px(dyn_w.get()),
+            @layout.px(20.0),
+          )
+        })
+        ..style(
+          @layout.block_style().with_size(@layout.px(140.0), @layout.px(20.0)),
+        )
+        ..bind_color(() => dyn_col.get())
+        ..color(c_static_text)
+        text_layout_ref.val = t.layout_node()
+
+        // ButtonBuilder: bind_style -> style, bind_normal_color -> colors
+        let btn = @app.button(c, () => "Btn")
+        ..bind_style(() => {
+          @layout.flex_row().with_size(
+            @layout.px(dyn_w.get()),
+            @layout.px(32.0),
+          )
+        })
+        ..style(
+          @layout.flex_row().with_size(@layout.px(100.0), @layout.px(32.0)),
+        )
+        ..bind_normal_color(() => dyn_col.get())
+        ..colors(normal=c_static_btn, hover=c_static_btn, pressed=c_static_btn)
+        btn_layout_ref.val = btn.layout_node()
+      }),
+    )
+  }
+
+  let host = @app.VirtualHost::new(root, width=320.0, height=240.0)
+  let first = host.last_frame().unwrap()
+  let layout = host.app_session().layout_engine()
+  assert_eq(layout.committed_frame(box_layout_ref.val).unwrap().rect().width(), 120.0)
+  assert_eq(layout.committed_frame(text_layout_ref.val).unwrap().rect().width(), 140.0)
+  assert_eq(layout.committed_frame(btn_layout_ref.val).unwrap().rect().width(), 100.0)
+  assert_true(extract_box_fill_colors(first).contains(c_static_box))
+  assert_true(extract_box_fill_colors(first).contains(c_static_btn))
+  assert_true(extract_text_run_colors(first).contains(c_static_text))
+
+  // Mutate old reactive signals: static overrides MUST NOT be overwritten (next frame must be NO-OP!).
+  color_atom_ref.val.unwrap().set(c_dyn_2)
+  width_atom_ref.val.unwrap().set(220.0)
+  let after_signal = host.send_event(@wire.HostEvent::IdleTick).unwrap()
+  assert_true(after_signal.is_noop())
+  assert_eq(layout.committed_frame(box_layout_ref.val).unwrap().rect().width(), 120.0)
+  assert_eq(layout.committed_frame(text_layout_ref.val).unwrap().rect().width(), 140.0)
+  assert_eq(layout.committed_frame(btn_layout_ref.val).unwrap().rect().width(), 100.0)
+
+  ignore(host.close().unwrap())
+  assert_true(host.diagnostics().is_all_strictly_clean())
+}

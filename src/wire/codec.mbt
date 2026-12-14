@@ -501,6 +501,17 @@ pub fn frame_commit_display_offset(
 }
 
 ///|
+fn validate_frame_commit_flags(flags : Int32) -> Result[Unit, ProtocolError] {
+  if flags == FRAME_FLAG_IS_NOOP ||
+    flags == FRAME_FLAG_HAS_DAMAGE ||
+    flags == (FRAME_FLAG_HAS_DAMAGE | FRAME_FLAG_HAS_OPS) {
+    Ok(())
+  } else {
+    Err(ProtocolError::InvalidFlags(offset=12, flags~))
+  }
+}
+
+///|
 /// Encodes a `FrameCommit` into an 8-byte naturally aligned little-endian wire buffer.
 /// When `(scene_acquired_ids.length() + scene_retired_ids.length())` is odd, an
 /// explicit 4-byte zero padding is emitted before the embedded `@locus` display frame.
@@ -510,8 +521,8 @@ pub fn encode_frame_commit(
   if commit.frame_seq < 0 {
     return Err(ProtocolError::NegativeCount(offset=8, value=commit.frame_seq))
   }
-  if (commit.flags & FRAME_FLAGS_VALID_MASK.lnot()) != 0 {
-    return Err(ProtocolError::InvalidFlags(offset=12, flags=commit.flags))
+  if validate_frame_commit_flags(commit.flags) is Err(e) {
+    return Err(e)
   }
   let display_len = commit.display_frame_bytes.length()
   if display_len < @locus.WIRE_HEADER_BYTES {
@@ -597,8 +608,8 @@ pub fn decode_frame_commit(
     return Err(ProtocolError::NegativeCount(offset=8, value=frame_seq))
   }
   let flags = read_i32_le_at(bytes, 12)
-  if (flags & FRAME_FLAGS_VALID_MASK.lnot()) != 0 {
-    return Err(ProtocolError::InvalidFlags(offset=12, flags~))
+  if validate_frame_commit_flags(flags) is Err(e) {
+    return Err(e)
   }
   let cursor_tag = read_i32_le_at(bytes, 16)
   let cursor = match CursorKind::from_tag(cursor_tag) {
@@ -702,10 +713,24 @@ pub fn decode_frame_commit(
 }
 
 ///|
-/// Encodes synchronous text measurement query scalar parameters (`72` bytes, `% 8 == 0`).
-pub fn encode_text_measure_query(
+fn check_zero_double_bits(
+  v : Double,
+  offset : Int32,
+) -> Result[Unit, ProtocolError] {
+  if v.reinterpret_as_uint64() != 0UL {
+    Err(ProtocolError::NonZeroPadding(offset~))
+  } else {
+    Ok(())
+  }
+}
+
+///|
+/// Single authoritative field validator shared by `encode_text_measure_query`
+/// and `decode_text_measure_query` so encode and decode never drift (including
+/// IEEE-754 `-0.0` in all 3 conditional double slots).
+fn validate_text_measure_query(
   query : TextMeasureQueryWire,
-) -> Result[Bytes, ProtocolError] {
+) -> Result[Unit, ProtocolError] {
   if query.font_weight < 1 || query.font_weight > 1000 {
     return Err(ProtocolError::InvalidValue(offset=8))
   }
@@ -747,8 +772,8 @@ pub fn encode_text_measure_query(
     return Err(ProtocolError::NonFiniteFloat(offset=48))
   }
   if query.line_height_kind == 0 {
-    if query.line_height_value != 0.0 {
-      return Err(ProtocolError::InvalidValue(offset=48))
+    if check_zero_double_bits(query.line_height_value, 48) is Err(e) {
+      return Err(e)
     }
   } else if query.line_height_value <= 0.0 {
     return Err(ProtocolError::InvalidValue(offset=48))
@@ -760,8 +785,8 @@ pub fn encode_text_measure_query(
     if query.avail_width_value < 0.0 {
       return Err(ProtocolError::InvalidValue(offset=56))
     }
-  } else if query.avail_width_value != 0.0 {
-    return Err(ProtocolError::InvalidValue(offset=56))
+  } else if check_zero_double_bits(query.avail_width_value, 56) is Err(e) {
+    return Err(e)
   }
   if !is_finite_double(query.avail_height_value) {
     return Err(ProtocolError::NonFiniteFloat(offset=64))
@@ -770,8 +795,19 @@ pub fn encode_text_measure_query(
     if query.avail_height_value < 0.0 {
       return Err(ProtocolError::InvalidValue(offset=64))
     }
-  } else if query.avail_height_value != 0.0 {
-    return Err(ProtocolError::InvalidValue(offset=64))
+  } else if check_zero_double_bits(query.avail_height_value, 64) is Err(e) {
+    return Err(e)
+  }
+  Ok(())
+}
+
+///|
+/// Encodes synchronous text measurement query scalar parameters (`72` bytes, `% 8 == 0`).
+pub fn encode_text_measure_query(
+  query : TextMeasureQueryWire,
+) -> Result[Bytes, ProtocolError] {
+  if validate_text_measure_query(query) is Err(e) {
+    return Err(e)
   }
   let buf = Buffer(capacity=TEXT_MEASURE_QUERY_BYTES)
   write_u32_le(buf, TEXT_MEASURE_QUERY_MAGIC)
@@ -818,77 +854,20 @@ pub fn decode_text_measure_query(
     return Err(ProtocolError::TrailingBytes(offset=TEXT_MEASURE_QUERY_BYTES))
   }
   let font_weight = read_i32_le_at(bytes, 8)
-  if font_weight < 1 || font_weight > 1000 {
-    return Err(ProtocolError::InvalidValue(offset=8))
-  }
   let font_style_tag = read_i32_le_at(bytes, 12)
-  if font_style_tag < 0 || font_style_tag > 1 {
-    return Err(ProtocolError::InvalidEnumTag(offset=12, tag=font_style_tag))
-  }
   let wrap_mode_tag = read_i32_le_at(bytes, 16)
-  if wrap_mode_tag < 0 || wrap_mode_tag > 2 {
-    return Err(ProtocolError::InvalidEnumTag(offset=16, tag=wrap_mode_tag))
-  }
   let line_height_kind = read_i32_le_at(bytes, 20)
-  if line_height_kind < 0 || line_height_kind > 2 {
-    return Err(ProtocolError::InvalidEnumTag(offset=20, tag=line_height_kind))
-  }
   let max_lines = read_i32_le_at(bytes, 24)
-  if max_lines < 0 {
-    return Err(ProtocolError::NegativeCount(offset=24, value=max_lines))
-  }
   let avail_width_kind = read_i32_le_at(bytes, 28)
-  if avail_width_kind < 0 || avail_width_kind > 2 {
-    return Err(ProtocolError::InvalidEnumTag(offset=28, tag=avail_width_kind))
-  }
   let avail_height_kind = read_i32_le_at(bytes, 32)
-  if avail_height_kind < 0 || avail_height_kind > 2 {
-    return Err(ProtocolError::InvalidEnumTag(offset=32, tag=avail_height_kind))
-  }
   if check_zero_i32_at(bytes, 36) is Err(e) {
     return Err(e)
   }
-  let font_size = match read_finite_double_at(bytes, 40) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  if font_size <= 0.0 {
-    return Err(ProtocolError::InvalidValue(offset=40))
-  }
-  let line_height_value = match read_finite_double_at(bytes, 48) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  if line_height_kind == 0 {
-    if read_u64_le_at(bytes, 48) != 0UL {
-      return Err(ProtocolError::NonZeroPadding(offset=48))
-    }
-  } else if line_height_value <= 0.0 {
-    return Err(ProtocolError::InvalidValue(offset=48))
-  }
-  let avail_width_value = match read_finite_double_at(bytes, 56) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  if avail_width_kind == 0 {
-    if avail_width_value < 0.0 {
-      return Err(ProtocolError::InvalidValue(offset=56))
-    }
-  } else if read_u64_le_at(bytes, 56) != 0UL {
-    return Err(ProtocolError::NonZeroPadding(offset=56))
-  }
-  let avail_height_value = match read_finite_double_at(bytes, 64) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  if avail_height_kind == 0 {
-    if avail_height_value < 0.0 {
-      return Err(ProtocolError::InvalidValue(offset=64))
-    }
-  } else if read_u64_le_at(bytes, 64) != 0UL {
-    return Err(ProtocolError::NonZeroPadding(offset=64))
-  }
-  Ok({
+  let font_size = read_u64_le_at(bytes, 40).reinterpret_as_double()
+  let line_height_value = read_u64_le_at(bytes, 48).reinterpret_as_double()
+  let avail_width_value = read_u64_le_at(bytes, 56).reinterpret_as_double()
+  let avail_height_value = read_u64_le_at(bytes, 64).reinterpret_as_double()
+  let query : TextMeasureQueryWire = {
     font_weight,
     font_style_tag,
     wrap_mode_tag,
@@ -900,14 +879,19 @@ pub fn decode_text_measure_query(
     line_height_value,
     avail_width_value,
     avail_height_value,
-  })
+  }
+  if validate_text_measure_query(query) is Err(e) {
+    return Err(e)
+  }
+  Ok(query)
 }
 
 ///|
-/// Encodes a synchronous text measurement result (`48` bytes, `% 8 == 0`).
-pub fn encode_text_measure_result(
+/// Single authoritative field validator shared by `encode_text_measure_result`
+/// and `decode_text_measure_result`.
+fn validate_text_measure_result(
   res : TextMeasureResultWire,
-) -> Result[Bytes, ProtocolError] {
+) -> Result[Unit, ProtocolError] {
   if res.line_count < 0 {
     return Err(ProtocolError::NegativeCount(offset=8, value=res.line_count))
   }
@@ -939,6 +923,17 @@ pub fn encode_text_measure_result(
   }
   if res.last_baseline < 0.0 {
     return Err(ProtocolError::InvalidValue(offset=40))
+  }
+  Ok(())
+}
+
+///|
+/// Encodes a synchronous text measurement result (`48` bytes, `% 8 == 0`).
+pub fn encode_text_measure_result(
+  res : TextMeasureResultWire,
+) -> Result[Bytes, ProtocolError] {
+  if validate_text_measure_result(res) is Err(e) {
+    return Err(e)
   }
   let buf = Buffer(capacity=TEXT_MEASURE_RESULT_BYTES)
   write_u32_le(buf, TEXT_MEASURE_RESULT_MAGIC)
@@ -978,50 +973,16 @@ pub fn decode_text_measure_result(
   if len > TEXT_MEASURE_RESULT_BYTES {
     return Err(ProtocolError::TrailingBytes(offset=TEXT_MEASURE_RESULT_BYTES))
   }
-  let line_count = read_i32_le_at(bytes, 8)
-  if line_count < 0 {
-    return Err(ProtocolError::NegativeCount(offset=8, value=line_count))
+  let res : TextMeasureResultWire = {
+    line_count: read_i32_le_at(bytes, 8),
+    shaped_text_id: read_i32_le_at(bytes, 12),
+    width: read_u64_le_at(bytes, 16).reinterpret_as_double(),
+    height: read_u64_le_at(bytes, 24).reinterpret_as_double(),
+    first_baseline: read_u64_le_at(bytes, 32).reinterpret_as_double(),
+    last_baseline: read_u64_le_at(bytes, 40).reinterpret_as_double(),
   }
-  let shaped_text_id = read_i32_le_at(bytes, 12)
-  if shaped_text_id < 0 {
-    return Err(
-      ProtocolError::InvalidShapedTextId(offset=12, raw_id=shaped_text_id),
-    )
+  if validate_text_measure_result(res) is Err(e) {
+    return Err(e)
   }
-  let width = match read_finite_double_at(bytes, 16) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  if width < 0.0 {
-    return Err(ProtocolError::InvalidValue(offset=16))
-  }
-  let height = match read_finite_double_at(bytes, 24) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  if height < 0.0 {
-    return Err(ProtocolError::InvalidValue(offset=24))
-  }
-  let first_baseline = match read_finite_double_at(bytes, 32) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  if first_baseline < 0.0 {
-    return Err(ProtocolError::InvalidValue(offset=32))
-  }
-  let last_baseline = match read_finite_double_at(bytes, 40) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  if last_baseline < 0.0 {
-    return Err(ProtocolError::InvalidValue(offset=40))
-  }
-  Ok({
-    line_count,
-    shaped_text_id,
-    width,
-    height,
-    first_baseline,
-    last_baseline,
-  })
+  Ok(res)
 }

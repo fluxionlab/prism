@@ -487,3 +487,120 @@ test "FrameCommit odd retired-only count (0 acquired, 1 retired) and unbalanced 
     _ => fail("expected EmbeddedDisplayFrameError(UnbalancedStack)")
   }
 }
+
+///|
+test "DEF-02 regression: TextMeasureQueryWire -0.0 in all 3 conditional double slots maintains encode/decode symmetry" {
+  let neg_zero = 0x8000000000000000UL.reinterpret_as_double()
+  let q_line_height : @wire.TextMeasureQueryWire = {
+    font_weight: 400,
+    font_style_tag: 0,
+    wrap_mode_tag: 0,
+    line_height_kind: 0,
+    max_lines: 0,
+    avail_width_kind: 0,
+    avail_height_kind: 0,
+    font_size: 14.0,
+    line_height_value: neg_zero,
+    avail_width_value: 100.0,
+    avail_height_value: 50.0,
+  }
+  assert_eq(
+    @wire.encode_text_measure_query(q_line_height),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=48)),
+  )
+
+  let q_avail_w : @wire.TextMeasureQueryWire = {
+    font_weight: 400,
+    font_style_tag: 0,
+    wrap_mode_tag: 0,
+    line_height_kind: 0,
+    max_lines: 0,
+    avail_width_kind: 2,
+    avail_height_kind: 0,
+    font_size: 14.0,
+    line_height_value: 0.0,
+    avail_width_value: neg_zero,
+    avail_height_value: 50.0,
+  }
+  assert_eq(
+    @wire.encode_text_measure_query(q_avail_w),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=56)),
+  )
+
+  let q_avail_h : @wire.TextMeasureQueryWire = {
+    font_weight: 400,
+    font_style_tag: 0,
+    wrap_mode_tag: 0,
+    line_height_kind: 0,
+    max_lines: 0,
+    avail_width_kind: 0,
+    avail_height_kind: 1,
+    font_size: 14.0,
+    line_height_value: 0.0,
+    avail_width_value: 100.0,
+    avail_height_value: neg_zero,
+  }
+  assert_eq(
+    @wire.encode_text_measure_query(q_avail_h),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=64)),
+  )
+
+  // Verify decoder returns the exact same NonZeroPadding error for raw -0.0 bytes at offsets 48, 56, 64.
+  let valid_all_unused : @wire.TextMeasureQueryWire = {
+    font_weight: 400,
+    font_style_tag: 0,
+    wrap_mode_tag: 0,
+    line_height_kind: 0,
+    max_lines: 0,
+    avail_width_kind: 2,
+    avail_height_kind: 1,
+    font_size: 14.0,
+    line_height_value: 0.0,
+    avail_width_value: 0.0,
+    avail_height_value: 0.0,
+  }
+  let raw = @wire.encode_text_measure_query(valid_all_unused).unwrap()
+  assert_eq(@wire.decode_text_measure_query(raw), Ok(valid_all_unused))
+  assert_eq(
+    @wire.decode_text_measure_query(patch_u64_le(raw, 48, 0x8000000000000000UL)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=48)),
+  )
+  assert_eq(
+    @wire.decode_text_measure_query(patch_u64_le(raw, 56, 0x8000000000000000UL)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=56)),
+  )
+  assert_eq(
+    @wire.decode_text_measure_query(patch_u64_le(raw, 64, 0x8000000000000000UL)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=64)),
+  )
+}
+
+///|
+test "DEF-02 sibling regression: encode_frame_commit rejects all logically contradictory flag combinations" {
+  let empty_locus = @locus.encode_frame(@locus.DisplayFrame::empty())
+  let bad_flags : Array[Int32] = [
+    0,
+    @wire.FRAME_FLAG_IS_NOOP | @wire.FRAME_FLAG_HAS_DAMAGE,
+    @wire.FRAME_FLAG_HAS_OPS,
+    @wire.FRAME_FLAG_IS_NOOP | @wire.FRAME_FLAG_HAS_OPS,
+    @wire.FRAME_FLAG_IS_NOOP |
+    @wire.FRAME_FLAG_HAS_DAMAGE |
+    @wire.FRAME_FLAG_HAS_OPS,
+    8,
+    -1,
+  ]
+  for flags in bad_flags {
+    let commit : @wire.FrameCommit = {
+      frame_seq: 0,
+      flags,
+      cursor: @wire.CursorKind::Arrow,
+      scene_acquired_ids: [],
+      scene_retired_ids: [],
+      display_frame_bytes: empty_locus,
+    }
+    assert_eq(
+      @wire.encode_frame_commit(commit),
+      Err(@wire.ProtocolError::InvalidFlags(offset=12, flags~)),
+    )
+  }
+}
