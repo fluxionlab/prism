@@ -26,6 +26,7 @@ typedef struct prism_macos_shaped_text {
   CTFrameRef frame;
   int32_t line_count;
   int32_t utf16_len;
+  uint16_t *text_utf16;
   double *line_x;
   double *line_baseline_y;
   double measured_width;
@@ -47,12 +48,17 @@ void prism_macos_text_engine_init(
 /*
  * Physical destruction callback to register with `prism_text_pool_init`.
  * Releases retained `CTFrameRef` and `CTFontRef` via `CFRelease` strictly when
- * `layout_held == 0 && scene_held == 0 && in_flight_frames == 0`.
+ * `layout_held == 0 && scene_held == 0 && candidate_held == 0 && gpu_in_flight == 0`.
  */
 void prism_macos_text_destroy_callback(
     void *destroy_ctx,
     int32_t shaped_text_id,
     void *native_obj);
+
+/* Returns 1 iff `shaped` matches the exact ASCII string, 0 otherwise. */
+int prism_macos_text_equals_ascii(
+    const prism_macos_shaped_text_t *shaped,
+    const char *ascii);
 
 /*
  * Measures UTF-16 text with CoreText (`CFStringCreateWithCharacters`),
