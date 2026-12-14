@@ -1,0 +1,107 @@
+#ifndef PRISM_WINDOWS_TEXT_H
+#define PRISM_WINDOWS_TEXT_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "prism_text_pool.h"
+#include "prism_wire.h"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <d2d1_1.h>
+#include <d2d1_1helper.h>
+#include <dwrite.h>
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct prism_windows_text_stats {
+  int32_t measure_calls;
+  int32_t dw_alloc_count;
+  int32_t dw_release_count;
+  int32_t dw_live_count;
+  int32_t dw_nonzero_final_release_count;
+  int32_t draw_calls;
+} prism_windows_text_stats_t;
+
+#ifdef _WIN32
+
+typedef struct prism_windows_shaped_text {
+  IDWriteTextLayout *layout;
+  int32_t line_count;
+  int32_t utf16_len;
+  double measured_width;
+  double measured_height;
+  double clip_height; /* > 0 when max_lines truncated layout lines */
+  double first_baseline;
+  double last_baseline;
+  double *line_widths;
+  double *line_baselines;
+  double *line_ascents;
+} prism_windows_shaped_text_t;
+
+typedef struct prism_windows_text_engine {
+  IDWriteFactory *dw_factory;
+  prism_text_pool_t *pool;
+  prism_windows_text_stats_t stats;
+} prism_windows_text_engine_t;
+
+/* Initializes DirectWrite factory and binds engine to shared `prism_text_pool_t`. */
+int32_t prism_windows_text_engine_init(
+    prism_windows_text_engine_t *engine,
+    prism_text_pool_t *pool);
+
+/* Releases the DirectWrite factory (call only after pool has been drained). */
+void prism_windows_text_engine_deinit(prism_windows_text_engine_t *engine);
+
+/*
+ * Physical destruction callback to register with `prism_text_pool_init`.
+ * Calls `IUnknown::Release()` on `IDWriteTextLayout` strictly when
+ * `layout_held == 0 && scene_held == 0 && in_flight_frames == 0`.
+ */
+void prism_windows_text_destroy_callback(
+    void *destroy_ctx,
+    int32_t shaped_text_id,
+    void *native_obj);
+
+/*
+ * Measures UTF-16 text with DirectWrite (`IDWriteFactory::CreateTextLayout`
+ * taking explicit UTF-16 code unit length, preserving embedded 0x0000 and
+ * Emoji surrogate pairs), allocates a positive 31-bit `ShapedTextId` in
+ * `engine->pool`, and populates `out_result`.
+ */
+int32_t prism_windows_text_measure(
+    prism_windows_text_engine_t *engine,
+    const uint16_t *text_utf16,
+    int32_t text_utf16_len,
+    const uint16_t *font_family_utf16,
+    int32_t font_family_utf16_len,
+    const prism_text_measure_params_t *params,
+    prism_text_measure_result_t *out_result);
+
+/*
+ * Draws a cached DirectWrite `IDWriteTextLayout` into a Direct2D render target
+ * using the exact foreground color, baseline alignment, and optional decoration
+ * from `op` without re-measuring or re-shaping.
+ */
+int32_t prism_windows_text_draw(
+    prism_windows_text_engine_t *engine,
+    ID2D1RenderTarget *rt,
+    const prism_locus_op_t *op);
+
+#endif /* _WIN32 */
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PRISM_WINDOWS_TEXT_H */

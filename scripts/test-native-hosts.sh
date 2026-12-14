@@ -13,9 +13,31 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 HOST_OS="$(uname -s 2>/dev/null || echo unknown)"
+IS_WINDOWS=0
+case "$HOST_OS" in
+  MINGW*|MSYS*|CYGWIN*|Windows_NT*)
+    IS_WINDOWS=1
+    ;;
+esac
 PRISM_C11="${PRISM_C11:-}"
 PRISM_MACOS="${PRISM_MACOS:-}"
 PRISM_WINDOWS="${PRISM_WINDOWS:-}"
+
+to_win_path() {
+  if command -v cygpath >/dev/null 2>&1; then
+    cygpath -m "$1"
+  else
+    printf '%s' "$1"
+  fi
+}
+
+to_posix_path() {
+  if command -v cygpath >/dev/null 2>&1; then
+    cygpath -u "$1"
+  else
+    printf '%s' "$1"
+  fi
+}
 
 OUT_DIR="$ROOT_DIR/_build/native-hosts"
 mkdir -p "$OUT_DIR"
@@ -69,13 +91,14 @@ ARCHIVE_PATH="$(node -e '
   process.stdout.write(artifacts[0]);
 ' "$BUILD_JSON")"
 
-if [[ -z "$ARCHIVE_PATH" || ! -s "$ARCHIVE_PATH" ]]; then
+ARCHIVE_PATH_POSIX="$(to_posix_path "$ARCHIVE_PATH")"
+if [[ -z "$ARCHIVE_PATH" || ! -s "$ARCHIVE_PATH_POSIX" ]]; then
   echo "error: native archive not found or empty: $ARCHIVE_PATH" >&2
   exit 1
 fi
 echo "==> [native-hosts] Discovered archive: $ARCHIVE_PATH"
 
-# 4. On Unix (macOS/Linux), verify archive symbol table has exactly one moonbit_init definition.
+# 4. Verify archive symbol table has exactly one moonbit_init definition.
 if [[ "$HOST_OS" == "Darwin" || "$HOST_OS" == "Linux" ]]; then
   if ! command -v nm >/dev/null 2>&1; then
     echo "error: nm not found in PATH; cannot verify moonbit_init symbol uniqueness" >&2
@@ -86,6 +109,22 @@ if [[ "$HOST_OS" == "Darwin" || "$HOST_OS" == "Linux" ]]; then
   INIT_LINES="$(grep -E '^[0-9a-fA-F]+[[:space:]]+[Tt][[:space:]]+_?moonbit_init$' "$NM_OUT" || true)"
   INIT_COUNT="$(printf '%s\n' "$INIT_LINES" | grep -c 'moonbit_init' || true)"
   echo "==> [native-hosts] Archive moonbit_init defined symbol count: $INIT_COUNT"
+  if [[ "$INIT_COUNT" -ne 1 ]]; then
+    echo "error: expected exactly 1 defined moonbit_init symbol in $ARCHIVE_PATH, found $INIT_COUNT" >&2
+    printf '%s\n' "$INIT_LINES" >&2
+    exit 1
+  fi
+elif [[ "$IS_WINDOWS" -eq 1 ]]; then
+  if ! command -v dumpbin.exe >/dev/null 2>&1; then
+    echo "error: dumpbin.exe not found in PATH (MSVC developer environment required)" >&2
+    exit 1
+  fi
+  WIN_ARCHIVE_SYM="$(to_win_path "$ARCHIVE_PATH")"
+  DUMPBIN_OUT="$OUT_DIR/spine_native_dumpbin.txt"
+  MSYS_NO_PATHCONV=1 dumpbin.exe -nologo -symbols "$WIN_ARCHIVE_SYM" >"$DUMPBIN_OUT"
+  INIT_LINES="$(grep -E 'SECT[0-9a-fA-F]+[[:space:]].*External[[:space:]]+\|[[:space:]]+_?moonbit_init([[:space:]]|$)' "$DUMPBIN_OUT" || true)"
+  INIT_COUNT="$(printf '%s\n' "$INIT_LINES" | grep -c 'moonbit_init' || true)"
+  echo "==> [native-hosts] Windows COFF archive moonbit_init defined symbol count: $INIT_COUNT"
   if [[ "$INIT_COUNT" -ne 1 ]]; then
     echo "error: expected exactly 1 defined moonbit_init symbol in $ARCHIVE_PATH, found $INIT_COUNT" >&2
     printf '%s\n' "$INIT_LINES" >&2
@@ -255,12 +294,190 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
   fi
 fi
 
-# 7. Windows native host gate (fails if required and host sources are absent).
-if [[ "$PRISM_WINDOWS" == "required" ]]; then
-  if [[ ! -d "$ROOT_DIR/platforms/windows" ]] || [[ -z "$(find "$ROOT_DIR/platforms/windows" -maxdepth 2 \( -name '*.cpp' -o -name '*.c' \) -print -quit 2>/dev/null)" ]]; then
-    echo "error: PRISM_WINDOWS=required but platforms/windows host sources/tests are not present yet" >&2
+# 7. Windows headless/offscreen native host (MSVC + Win32 + DirectWrite + Direct2D/D3D WARP)
+#    and non-Windows static/protocol boundary checks.
+WIN_REQUIRED_FILES=(
+  "$ROOT_DIR/platforms/windows/prism_windows_host.h"
+  "$ROOT_DIR/platforms/windows/prism_windows_text.h"
+  "$ROOT_DIR/platforms/windows/prism_windows_text.cpp"
+  "$ROOT_DIR/platforms/windows/prism_windows_host.cpp"
+  "$ROOT_DIR/platforms/windows/test_windows_host.cpp"
+)
+for wf in "${WIN_REQUIRED_FILES[@]}"; do
+  if [[ ! -s "$wf" ]]; then
+    echo "error: missing or empty Windows host file: $wf" >&2
     exit 1
   fi
+done
+
+if [[ "$PRISM_WINDOWS" == "required" && "$IS_WINDOWS" -ne 1 ]]; then
+  echo "error: PRISM_WINDOWS=required can only run on Windows (current OS: $HOST_OS)" >&2
+  exit 1
+fi
+
+if [[ "$IS_WINDOWS" -eq 1 ]]; then
+  if ! command -v cl.exe >/dev/null 2>&1; then
+    echo "error: PRISM_WINDOWS requires MSVC cl.exe in PATH (do not mix MinGW with MoonBit .lib)" >&2
+    exit 1
+  fi
+
+  WIN_OBJ_DIR="$OUT_DIR/windows_objs"
+  mkdir -p "$WIN_OBJ_DIR"
+
+  WIN_ROOT="$(to_win_path "$ROOT_DIR")"
+  WIN_MOON_INCLUDE="$(to_win_path "$MOON_INCLUDE")"
+  WIN_ARCHIVE="$(to_win_path "$ARCHIVE_PATH")"
+
+  # Detect CRT linkage (/MD vs /MT) embedded in spine_native.lib to prevent LNK2038 mismatch.
+  DIRECTIVES_OUT="$OUT_DIR/spine_native_directives.txt"
+  MSYS_NO_PATHCONV=1 dumpbin.exe -nologo -directives "$WIN_ARCHIVE" >"$DIRECTIVES_OUT"
+  CRT_FLAG="-MT"
+  if grep -qiE 'DEFAULTLIB:"?MSVCRTD?' "$DIRECTIVES_OUT"; then
+    CRT_FLAG="-MD"
+  fi
+  echo "==> [native-hosts] Windows MSVC CRT flag matched to archive: $CRT_FLAG"
+
+  WIN_SHARED_SRCS=(
+    "$ROOT_DIR/platforms/shared/prism_wire.c"
+    "$ROOT_DIR/platforms/shared/prism_text_pool.c"
+    "$ROOT_DIR/platforms/shared/prism_spine_bridge.c"
+  )
+  WIN_CPP_SRCS=(
+    "$ROOT_DIR/platforms/windows/prism_windows_text.cpp"
+    "$ROOT_DIR/platforms/windows/prism_windows_host.cpp"
+    "$ROOT_DIR/platforms/windows/test_windows_host.cpp"
+  )
+
+  WIN_OBJS=()
+  echo "==> [native-hosts] Compiling shared C11 bridge with MSVC cl.exe (-std:c11 $CRT_FLAG -W4 -WX)..."
+  for src in "${WIN_SHARED_SRCS[@]}"; do
+    obj="$WIN_OBJ_DIR/$(basename "${src%.c}.obj")"
+    win_src="$(to_win_path "$src")"
+    win_obj="$(to_win_path "$obj")"
+    MSYS_NO_PATHCONV=1 cl.exe -nologo -std:c11 "$CRT_FLAG" -W4 -WX \
+      -d2UndefIntOverflow -fp:precise \
+      -external:anglebrackets -external:I"$WIN_MOON_INCLUDE" -external:W0 \
+      -I"$WIN_ROOT/platforms/shared" \
+      -I"$WIN_ROOT/src/spine_native" \
+      -c "$win_src" "-Fo$win_obj"
+    WIN_OBJS+=("$win_obj")
+  done
+
+  echo "==> [native-hosts] Compiling Windows native host & tests with MSVC cl.exe (-std:c++17 $CRT_FLAG -W4 -WX)..."
+  for src in "${WIN_CPP_SRCS[@]}"; do
+    obj="$WIN_OBJ_DIR/$(basename "${src%.cpp}.obj")"
+    win_src="$(to_win_path "$src")"
+    win_obj="$(to_win_path "$obj")"
+    MSYS_NO_PATHCONV=1 cl.exe -nologo -std:c++17 -EHsc "$CRT_FLAG" -W4 -WX \
+      -d2UndefIntOverflow -fp:precise \
+      -external:anglebrackets -external:I"$WIN_MOON_INCLUDE" -external:W0 \
+      -I"$WIN_ROOT/platforms/shared" \
+      -I"$WIN_ROOT/platforms/windows" \
+      -I"$WIN_ROOT/src/spine_native" \
+      -c "$win_src" "-Fo$win_obj"
+    WIN_OBJS+=("$win_obj")
+  done
+
+  WIN_EXE_POSIX="$OUT_DIR/test_windows_host.exe"
+  WIN_EXE="$(to_win_path "$WIN_EXE_POSIX")"
+  echo "==> [native-hosts] Linking Windows host executable against $WIN_ARCHIVE..."
+  MSYS_NO_PATHCONV=1 cl.exe -nologo "$CRT_FLAG" "${WIN_OBJS[@]}" "$WIN_ARCHIVE" \
+    "-Fe$WIN_EXE" \
+    -link user32.lib gdi32.lib ole32.lib d2d1.lib dwrite.lib d3d11.lib dxgi.lib windowscodecs.lib \
+          advapi32.lib secur32.lib crypt32.lib bcrypt.lib pathcch.lib ntdll.lib ws2_32.lib dbghelp.lib
+
+  echo "==> [native-hosts] Running Windows headless/offscreen native host pixel & lifecycle suite..."
+  WIN_OUT="$OUT_DIR/windows_host.log"
+  "$WIN_EXE_POSIX" | tee "$WIN_OUT"
+  if ! grep -Fq "WINDOWS_HOST_PASS" "$WIN_OUT"; then
+    echo "error: Windows native host suite did not report WINDOWS_HOST_PASS (zero tests or unexpected output)" >&2
+    exit 1
+  fi
+else
+  # Non-Windows development/CI host: run Windows header syntax & static protocol/N-03 boundary checks.
+  echo "==> [native-hosts] Running non-Windows static & protocol checks for platforms/windows/..."
+  if grep -rnE '#[[:space:]]*include[[:space:]]*<([Cc]ocoa/|[Aa]pp[Kk]it/|[Cc]ore[Tt]ext/|[Mm]etal/)' "$ROOT_DIR/platforms/windows"; then
+    echo "error: platforms/windows must not include macOS headers" >&2
+    exit 1
+  fi
+
+  WIN_CC=""
+  for cand in clang gcc cc; do
+    if command -v "$cand" >/dev/null 2>&1; then
+      WIN_CC="$cand"
+      break
+    fi
+  done
+  if [[ -n "$WIN_CC" ]]; then
+    WIN_C_PROBE="$OUT_DIR/win_header_probe.c"
+    cat >"$WIN_C_PROBE" <<'EOF'
+#include "prism_windows_host.h"
+#include "prism_windows_text.h"
+int prism_win_c_probe(void) { return PRISM_OK; }
+EOF
+    "$WIN_CC" -std=c11 -Wall -Wextra -Werror -fsyntax-only \
+      -I"$ROOT_DIR/platforms/shared" -I"$ROOT_DIR/platforms/windows" -I"$ROOT_DIR/src/spine_native" \
+      "$WIN_C_PROBE"
+  fi
+
+  WIN_CXX=""
+  for cand in clang++ g++ c++; do
+    if command -v "$cand" >/dev/null 2>&1; then
+      WIN_CXX="$cand"
+      break
+    fi
+  done
+  if [[ -n "$WIN_CXX" ]]; then
+    WIN_CXX_PROBE="$OUT_DIR/win_header_probe.cpp"
+    cat >"$WIN_CXX_PROBE" <<'EOF'
+#include "prism_windows_host.h"
+#include "prism_windows_text.h"
+int main() { return PRISM_OK; }
+EOF
+    "$WIN_CXX" -std=c++17 -Wall -Wextra -Werror -fsyntax-only \
+      -I"$ROOT_DIR/platforms/shared" -I"$ROOT_DIR/platforms/windows" -I"$ROOT_DIR/src/spine_native" \
+      "$WIN_CXX_PROBE"
+  fi
+
+  # Verify N-03 (no Clear() inside incremental rasterize_commit_to_backing) and real Win32/D2D/DWrite/WARP APIs.
+  node -e '
+    const fs = require("fs");
+    const hostSrc = fs.readFileSync(process.argv[1], "utf8");
+    const textSrc = fs.readFileSync(process.argv[2], "utf8");
+    const testSrc = fs.readFileSync(process.argv[3], "utf8");
+    const start = hostSrc.indexOf("static int32_t rasterize_commit_to_backing(");
+    const end = hostSrc.indexOf("/* ---- C11 vtable callbacks", start);
+    if (start < 0 || end <= start) {
+      console.error("error: cannot locate rasterize_commit_to_backing in prism_windows_host.cpp");
+      process.exit(1);
+    }
+    const fnBody = hostSrc.slice(start, end);
+    if (/->\s*Clear\s*\(/.test(fnBody)) {
+      console.error("error: N-03 violation — ID2D1RenderTarget::Clear() found inside incremental rasterize_commit_to_backing");
+      process.exit(1);
+    }
+    const requiredHost = ["CreateWindowExW", "D3D_DRIVER_TYPE_WARP", "CreateGeometryGroup", "D2D1_FILL_MODE_WINDING", "FillGeometry"];
+    for (const sym of requiredHost) {
+      if (!hostSrc.includes(sym)) {
+        console.error("error: platforms/windows/prism_windows_host.cpp missing required symbol: " + sym);
+        process.exit(1);
+      }
+    }
+    const requiredText = ["DWriteCreateFactory", "CreateTextLayout", "DrawTextLayout", "->Release()"];
+    for (const sym of requiredText) {
+      if (!textSrc.includes(sym)) {
+        console.error("error: platforms/windows/prism_windows_text.cpp missing required symbol: " + sym);
+        process.exit(1);
+      }
+    }
+    if (!testSrc.includes("WINDOWS_HOST_PASS")) {
+      console.error("error: platforms/windows/test_windows_host.cpp missing WINDOWS_HOST_PASS marker");
+      process.exit(1);
+    }
+  ' "$ROOT_DIR/platforms/windows/prism_windows_host.cpp" \
+    "$ROOT_DIR/platforms/windows/prism_windows_text.cpp" \
+    "$ROOT_DIR/platforms/windows/test_windows_host.cpp"
+  echo "==> [native-hosts] Windows static & protocol boundary checks passed (WINDOWS_STATIC_OK)."
 fi
 
 echo "==> [native-hosts] All requested native host checks passed."
