@@ -14,8 +14,8 @@ Usage:
 Options:
   -w <dir>            Required (unless --self-test). Target working directory for the new session.
   --model <id>        Antigravity model identifier (default: gemini-4-neon-high).
-  --project <id>      Explicit Antigravity projectId ("none" or "" clears inherited projectId).
-                      When omitted, $ANTIGRAVITY_PROJECT_ID is inherited ONLY if caller and -w share the same Git repository hub.
+  --project <id>      Explicit Antigravity projectId ("none" or "" clears projectId).
+                      Defaults to $PRISM_ANTIGRAVITY_PROJECT_ID (empty by default so foreign repo $ANTIGRAVITY_PROJECT_ID values never leak across repos).
   --title <title>     Optional conversation title.
   --stdin             Read prompt verbatim from standard input (recommended for multi-line templates containing backticks).
   --prompt-file <f>   Read prompt verbatim from file <f>.
@@ -24,11 +24,9 @@ Options:
 EOF
 }
 
-CALLER_PWD="$(pwd -P)"
 WORKSPACE=""
 MODEL="gemini-4-neon-high"
-PROJECT_ID="${ANTIGRAVITY_PROJECT_ID:-}"
-EXPLICIT_PROJECT=0
+PROJECT_ID="${PRISM_ANTIGRAVITY_PROJECT_ID:-}"
 TITLE=""
 READ_STDIN=0
 PROMPT_FILE=""
@@ -50,7 +48,6 @@ while [[ $# -gt 0 ]]; do
     --project)
       [[ $# -ge 2 ]] || { echo "error: --project requires an argument" >&2; exit 64; }
       PROJECT_ID="$2"
-      EXPLICIT_PROJECT=1
       shift 2
       ;;
     --title)
@@ -96,16 +93,6 @@ done
 
 if [[ "$PROJECT_ID" == "outside-of-project" || "$PROJECT_ID" == "none" ]]; then
   PROJECT_ID=""
-fi
-
-if [[ "$EXPLICIT_PROJECT" -eq 0 && -n "$PROJECT_ID" && -n "$WORKSPACE" && -d "$WORKSPACE" ]]; then
-  TARGET_ABS="$(cd "$WORKSPACE" && pwd -P)"
-  CALLER_COMMON="$(git -C "$CALLER_PWD" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
-  TARGET_COMMON="$(git -C "$TARGET_ABS" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
-  if [[ -z "$CALLER_COMMON" || -z "$TARGET_COMMON" || "$CALLER_COMMON" != "$TARGET_COMMON" ]]; then
-    # Prevent attaching a prism session to a foreign repository's Antigravity project (e.g. delta).
-    PROJECT_ID=""
-  fi
 fi
 
 if [[ "$SELF_TEST" -eq 1 ]]; then
