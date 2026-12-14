@@ -4,23 +4,34 @@ set -euo pipefail
 usage() {
   cat <<'EOF' >&2
 Usage:
-  bash prompt/skill/new_antigravity_session.sh -w <workspace_dir> [--model <model>] [--project <project_id>] [--title <title>] "<prompt>"
+  bash prompt/skill/new_antigravity_session.sh -w <workspace_dir> [--model <model>] [--project <project_id>] [--title <title>] --stdin <<'PROMPT_EOF'
+  ...
+  PROMPT_EOF
+  bash prompt/skill/new_antigravity_session.sh -w <workspace_dir> [--model <model>] [--prompt-file <path>]
+  bash prompt/skill/new_antigravity_session.sh -w <workspace_dir> [--model <model>] "<prompt>"
   bash prompt/skill/new_antigravity_session.sh --self-test [-w <workspace_dir>] [--model <model>]
 
 Options:
-  -w <dir>          Required (unless --self-test). Target working directory for the new session.
-  --model <id>      Antigravity model identifier (default: gemini-4-neon-high).
-  --project <id>    Explicit Antigravity projectId (defaults to $ANTIGRAVITY_PROJECT_ID when inside a project).
-  --title <title>   Optional conversation title.
-  --self-test       Probe CreateConversation + DeleteConversation with an empty idle session (0 tokens) and exit.
-  -h, --help        Show this help text.
+  -w <dir>            Required (unless --self-test). Target working directory for the new session.
+  --model <id>        Antigravity model identifier (default: gemini-4-neon-high).
+  --project <id>      Explicit Antigravity projectId ("none" or "" clears inherited projectId).
+                      When omitted, $ANTIGRAVITY_PROJECT_ID is inherited ONLY if caller and -w share the same Git repository hub.
+  --title <title>     Optional conversation title.
+  --stdin             Read prompt verbatim from standard input (recommended for multi-line templates containing backticks).
+  --prompt-file <f>   Read prompt verbatim from file <f>.
+  --self-test         Probe CreateConversation + DeleteConversation with an empty idle session (0 tokens) and exit.
+  -h, --help          Show this help text.
 EOF
 }
 
+CALLER_PWD="$(pwd -P)"
 WORKSPACE=""
 MODEL="gemini-4-neon-high"
 PROJECT_ID="${ANTIGRAVITY_PROJECT_ID:-}"
+EXPLICIT_PROJECT=0
 TITLE=""
+READ_STDIN=0
+PROMPT_FILE=""
 SELF_TEST=0
 POSITIONAL=()
 
@@ -39,11 +50,21 @@ while [[ $# -gt 0 ]]; do
     --project)
       [[ $# -ge 2 ]] || { echo "error: --project requires an argument" >&2; exit 64; }
       PROJECT_ID="$2"
+      EXPLICIT_PROJECT=1
       shift 2
       ;;
     --title)
       [[ $# -ge 2 ]] || { echo "error: --title requires an argument" >&2; exit 64; }
       TITLE="$2"
+      shift 2
+      ;;
+    --stdin)
+      READ_STDIN=1
+      shift
+      ;;
+    --prompt-file)
+      [[ $# -ge 2 ]] || { echo "error: --prompt-file requires an argument" >&2; exit 64; }
+      PROMPT_FILE="$2"
       shift 2
       ;;
     --self-test)
@@ -73,8 +94,18 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ "$PROJECT_ID" == "outside-of-project" ]]; then
+if [[ "$PROJECT_ID" == "outside-of-project" || "$PROJECT_ID" == "none" ]]; then
   PROJECT_ID=""
+fi
+
+if [[ "$EXPLICIT_PROJECT" -eq 0 && -n "$PROJECT_ID" && -n "$WORKSPACE" && -d "$WORKSPACE" ]]; then
+  TARGET_ABS="$(cd "$WORKSPACE" && pwd -P)"
+  CALLER_COMMON="$(git -C "$CALLER_PWD" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+  TARGET_COMMON="$(git -C "$TARGET_ABS" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+  if [[ -z "$CALLER_COMMON" || -z "$TARGET_COMMON" || "$CALLER_COMMON" != "$TARGET_COMMON" ]]; then
+    # Prevent attaching a prism session to a foreign repository's Antigravity project (e.g. delta).
+    PROJECT_ID=""
+  fi
 fi
 
 if [[ "$SELF_TEST" -eq 1 ]]; then
@@ -104,20 +135,36 @@ print(json.dumps(body))
     -H "Connect-Protocol-Version: 1" \
     -H "x-antigravity-csrf-token: ${ANTIGRAVITY_CSRF_TOKEN}" \
     -d "{\"conversationId\": \"${CID}\"}" >/dev/null
-  echo "self-test ok: model=${MODEL} verified_and_deleted=${CID}"
+  echo "self-test ok: model=${MODEL} projectId=${PROJECT_ID:-<none>} verified_and_deleted=${CID}"
   exit 0
 fi
 
 [[ -n "$WORKSPACE" ]] || { echo "error: -w <workspace_dir> is required" >&2; usage; exit 64; }
 [[ -d "$WORKSPACE" ]] || { echo "error: workspace directory does not exist: $WORKSPACE" >&2; exit 3; }
-ABS_DIR=$(cd "$WORKSPACE" && pwd)
+ABS_DIR=$(cd "$WORKSPACE" && pwd -P)
 
-[[ ${#POSITIONAL[@]} -ge 1 ]] || { echo "error: prompt argument is required" >&2; usage; exit 64; }
-RAW_PROMPT="${POSITIONAL[*]}"
+RAW_PROMPT=""
+if [[ "$READ_STDIN" -eq 1 ]]; then
+  [[ -z "$PROMPT_FILE" && ${#POSITIONAL[@]} -eq 0 ]] || {
+    echo "error: --stdin cannot be combined with --prompt-file or positional prompt arguments" >&2
+    exit 64
+  }
+  RAW_PROMPT="$(cat)"
+elif [[ -n "$PROMPT_FILE" ]]; then
+  [[ ${#POSITIONAL[@]} -eq 0 ]] || {
+    echo "error: --prompt-file cannot be combined with positional prompt arguments" >&2
+    exit 64
+  }
+  [[ -f "$PROMPT_FILE" ]] || { echo "error: prompt file does not exist: $PROMPT_FILE" >&2; exit 64; }
+  RAW_PROMPT="$(cat "$PROMPT_FILE")"
+else
+  [[ ${#POSITIONAL[@]} -ge 1 ]] || { echo "error: prompt is required (pass --stdin, --prompt-file, or positional argument)" >&2; usage; exit 64; }
+  RAW_PROMPT="${POSITIONAL[*]}"
+fi
 [[ -n "$RAW_PROMPT" ]] || { echo "error: prompt must not be empty" >&2; exit 64; }
 
-ANCHORED_PROMPT=$(printf '工作目录：`%s`（本会话中所有相对路径读写及 shell 命令均以 `%s` 为工作目录；执行命令前先 `cd "%s"`）。\n\n%s' \
-  "$ABS_DIR" "$ABS_DIR" "$ABS_DIR" "$RAW_PROMPT")
+ANCHORED_PROMPT=$(printf '工作目录：`%s`（本会话中所有相对路径读写及 shell 命令均以 `%s` 为工作目录；每次执行 `run_command` 时第一行必须先 `cd "%s"`；请以 `%s/AGENTS.md` 与 `%s/docs/agent-project-profile.md` 为最高优先级项目规范，切勿修改 `%s` 以外的上游仓库文件）。\n\n%s' \
+  "$ABS_DIR" "$ABS_DIR" "$ABS_DIR" "$ABS_DIR" "$ABS_DIR" "$ABS_DIR" "$RAW_PROMPT")
 
 if [[ -z "$TITLE" ]]; then
   FIRST_LINE=$(printf '%s' "$RAW_PROMPT" | tr '\n' ' ' | sed -E 's/[[:space:]]+/ /g' | cut -c1-60)
@@ -158,7 +205,7 @@ print(json.dumps(body, ensure_ascii=False))
     -d "{\"conversationId\": \"${CID}\"}")
 
   RUN_STATE=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("state",{}).get("runState","UNKNOWN"))' "$VERIFY")
-  echo "launched antigravity session: conversationId=${CID} model=${MODEL} workspace=${ABS_DIR} runState=${RUN_STATE}"
+  echo "launched antigravity session: conversationId=${CID} model=${MODEL} projectId=${PROJECT_ID:-<none>} workspace=${ABS_DIR} runState=${RUN_STATE}"
   exit 0
 fi
 

@@ -81,7 +81,7 @@ FluxionLab 将跨平台 UI 技术栈按物理渲染与交互机制划分为三�
 1. **跳过真正的空帧**：仅当 `DisplayFrame::is_noop()` 为真（`!has_damage() && !has_ops()`）时，跳过本帧 GPU 光栅化与交换链呈现（仍须正常排空退役文本队列）。
 2. **注意「仅损伤无指令」帧**：当删除窗口或区域内最后一个可见图元时，`has_ops()` 为假（`is_empty() == true`），但 `has_damage()` 为真（`is_noop() == false`）！宿主**必须**进入背板清除该脏区并呈现，否则被删图元会留下幽灵残影。
 3. **单次并集裁剪与零重复混合**：
-   - 宿主为每个窗口维护一张与物理像素尺寸（`ceil(logical_w * scale_factor) × ceil(logical_h * scale_factor)`）匹配的持久渲染目标纹理（Metal `MTLTexture` / CoreGraphics 位图背板，或 Direct3D/Direct2D 目标位图）。
+   - 宿主为每个窗口维护一张与物理像素尺寸（`ceil(logical_w * scale_factor) × ceil(logical_h * scale_factor)`）匹配的持久渲染目标纹理（Metal `MTLTexture` / CoreGraphics 位图背板，或 Direct3D/Direct2D 目标位图；注意在无外接显示器的无头 `macos-latest` CI 中应直接渲染至离屏 `MTLTexture`——若虚拟化环境 `MTLCreateSystemDefaultDevice()` 返回 `nil` 则自动回退 `CGBitmapContext` 持久位图背板，避免无显示器下阻塞于 `CAMetalLayer.nextDrawable`）。
    - 将本帧所有 `damage_rects()` 构造为**精确不重叠的裁剪区域并集**（如多 Scissor Pass 且每块互不重叠，或 Stencil/Region Clip 并集），先将脏区并集清除为窗口底色/透明通道，再按原始拓扑顺序重放 `RenderOp` 状态栈（`PushTransform`/`PushClip*`/`PushOpacityLayer`/`Draw*`/`Pop*`）。**严禁**对互相重叠或共享边界的候选区域重复叠加混合半透明图元。
    - 最后将更新后的持久背板拷贝（Blit）或呈现至当前交换链缓冲（在支持 `Present1` DirtyRects 的 Windows DXGI 路径上可同步附带脏矩形提示降低合成带宽）。
 4. **全视口失效触发时机**：窗口首次挂载、客户区逻辑尺寸变化、跨屏幕 DPI `scale_factor` 变化、GPU 设备/纹理丢失重建（`DXGI_ERROR_DEVICE_REMOVED`）或拒帧重同步时，调用 `scene.mark_full_viewport_dirty()` 重建持久背板并全量绘制一帧，确认生效后立即恢复局部脏区增量模式。
@@ -118,7 +118,7 @@ MoonBit Native 运行时的 `String` 内存布局天然是 **UTF-16 代码单元
 3. **自绘文本编辑器的原生 IME 闭环（`NSTextInputClient` & `TSF` / `IMM32`）**：
    - 自绘输入框获焦时激活窗口输入法上下文，失焦或切换编辑节点前主动结束/取消未提交的组合态。
    - **组合态保护（Marked Text / Composition String）**：在用户拼写中文/日文候选词期间（macOS `setMarkedText:selectedRange:replacementRange:`，Windows `WM_IME_STARTCOMPOSITION` / `WM_IME_COMPOSITION` 或 TSF Composition），编辑器在组合区间绘制组合下划线与内部子光标，并锁定编辑序号，禁止外部迟到的响应式回写打断或覆盖正在拼写的拼音/假名串；直到 `insertText:` / `GCS_RESULTSTR` 提交或取消后，再推进编辑版本号并按 UTF-16 边界校核光标。
-   - **候选词弹窗精确定位**：操作系统随时同步查询当前输入光标或组合区间在屏幕上的矩形（macOS `firstRectForCharacterRange:actualRange:`，注意需从窗口左上角逻辑坐标翻转为 macOS 屏幕左下角全局坐标；Windows `ImmSetCandidateWindow` / TSF `GetTextExt` 客户区或屏幕物理像素坐标）。协调器直接通过 `@layout.LayoutEngine::caret_rect` 取得文本节点局部光标框，再经 `@locus.SceneGraph::local_to_world_rect` 自动叠加所有外层容器偏移、滚轮偏移 `W_children` 与仿射变换，实时返回精确坐标。
+   - **候选词弹窗精确定位**：操作系统随时同步查询当前输入光标或组合区间在屏幕上的矩形（macOS `firstRectForCharacterRange:actualRange:`，注意需从窗口左上角逻辑坐标翻转为 macOS 屏幕左下角全局坐标；Windows `ImmSetCandidateWindow` / TSF `GetTextExt` 客户区或屏幕物理像素坐标）。协调器直接通过 `@layout.LayoutEngine::caret_rect` 取得文本节点局部光标框，再经 `@locus.SceneGraph::local_to_world_rect` 自动叠加所有外层容器偏移、滚轮偏移 `W_children` 与仿射变换，实时返回精确坐标。在 Windows 宿主实现中，建议将 `WndProc` 对 `ImmGetCompositionStringW` / `ImmSetCandidateWindow` 的读取与定位封装为默认走真实 Win32 IMM32 API、无头测试可注入确定性组合串的轻量函数表，从而在未登录交互式中文桌面的 `en-US` `windows-latest` CI 运行器上也能 100% 确定性驱动完整中文组合消息序列与 DPI 候选框坐标校验。
 
 ---
 
@@ -132,8 +132,9 @@ MoonBit Native 运行时的 `String` 内存布局天然是 **UTF-16 代码单元
    - 所有跨 `extern "C"` 传递的 `Bytes`、`String`、`FixedArray` 参数必须显式标注 `#borrow` 或 `#owned`。
    - **C → MoonBit**：绝不可把普通 `uint8_t*` 栈/堆裸指针强转为 `moonbit_bytes_t`（MoonBit 会往前读对象头导致内存越界崩溃）！必须调用 `moonbit_make_bytes_raw(len)` 分配真正的 MoonBit 字节对象并 `memcpy` 填充；若导出函数参数标为 `#borrow`，调用返回后（含错误分支）由 C 调用方配对执行 `moonbit_decref`。
    - **MoonBit → C**：C 回调借用 MoonBit 传入的连续帧缓冲或 `moonbit_string_t` 时，只能在本次调用栈内只读解码或复制（如 `CFStringCreateWithCharacters` / DirectWrite `CreateTextLayout`），严禁跨调用保存裸指针，也不得对借入指针调用 `moonbit_decref`。
-3. **跨平台编译器语义标志**：
-   - 编译 MoonBit 生成的 C 代码与配套运行时单元时，在 Clang / GCC（Linux、macOS 以及 Windows 上的 `clang` / `clang-cl`）下统一开启 `-fwrapv -fno-strict-aliasing -ffp-contract=off`（若在 Windows 使用原生 MSVC `cl.exe`，对应开启 `/d2UndefIntOverflow /fp:precise` 并关闭严格别名假设），确保有符号整数回绕与浮点确定性与 MoonBit 语义一致。
+3. **跨平台编译器语义与 Windows MSVC ABI 标志**：
+   - 在 Windows 上，`moon build --target native` 使用 MSVC 工具链产出 COFF 静态归档 `<pkg>.lib`（精确路径可通过 `moon build --target native --output-json` 或 `_build/native/` 获取），其内嵌运行时对象依赖 MSVC `#pragma comment(lib, ...)` 自动链接系统库（如 `secur32.lib`、`Crypt32.lib`、`Bcrypt.lib`、`Pathcch.lib`、`ntdll.lib`、`ws2_32.lib`、`DbgHelp.lib`）。因此 `platforms/windows/` **必须使用 MSVC ABI 工具链**（`cl.exe`、`clang-cl` 或由 `ilammy/msvc-dev-cmd` 初始化的 CMake Visual Studio / Ninja+MSVC 生成器）编译链接，**严禁**混用 MinGW `gcc` 链接 `.lib`。
+   - 编译自建 C 代码或定制编译单元时，在 Clang / GCC / `clang-cl` 下统一开启 `-fwrapv -fno-strict-aliasing -ffp-contract=off`（原生 MSVC `cl.exe` 对应开启 `/d2UndefIntOverflow /fp:precise`），确保有符号整数回绕与浮点确定性与 MoonBit 语义一致。
 
 ---
 
@@ -144,5 +145,5 @@ MoonBit Native 运行时的 `String` 内存布局天然是 **UTF-16 代码单元
 1. **同构内存宿主（`VirtualHost`）**：在纯 MoonBit 中实现可控字体度量、帧指令解码校验、输入事件（鼠标移动/捕获/滚轮/键盘按键与修饰键/IME 组合序列/窗口缩放/DPI 切换/拒帧故障注入）回放器，在 `native`、`js`、`wasm-gc` 三后端上对每一帧的分层增量计数与 `is_strictly_clean()` 资源清零做 100% 确定性断言。
 2. **可移植 C11 ABI 往返程序（`PRISM_C11=required`）**：在 macOS 与 Linux 上用 `-std=c11 -Wall -Wextra -Werror` 链接真实 `moon build --target native` 归档，覆盖二进制协议越界/截断防护、引用计数平衡、同步测量重入拒绝、拒帧恢复与无下一帧直接销毁。
 3. **macOS 与 Windows 真实无头原生宿主测试（`PRISM_MACOS=required` / `PRISM_WINDOWS=required`）**：
-   - **macOS（本机 + GitHub Actions `macos-latest`）**：离屏/无头 `NSWindow` + `NSView` + `CoreText` + Metal/CoreGraphics 持久背板光栅化回读像素，驱动真实点击、悬停、实时缩放、`NSTextInputClient` 中文组合输入与 `firstRectForCharacterRange:` 坐标核验、`NSMenu` 与 `NSAccessibility` 节点检查。
-   - **Windows（GitHub Actions `windows-latest`）**：创建真实离屏/隐藏 Win32 `HWND` + `DirectWrite` + Direct2D/D3D（自动适配硬件或 WARP 光栅化）持久背板回读像素，发送鼠标/捕获/`WM_DPICHANGED`/`WM_SIZE`/IME 组合与候选框查询、加速键与 `UIAutomation` 树节点检查。本机为 macOS 时，所有 `worktree` PR 合入 `main` 前均须通过 GitHub Actions `ubuntu-latest` + `macos-latest` + `windows-latest` 三平台矩阵全绿核验。
+   - **macOS（本机 + GitHub Actions `macos-latest`）**：离屏/无头 `NSWindow` + `NSView` + `CoreText` + 离屏 `MTLTexture`（无 GPU 虚拟化环境自动回退 `CGBitmapContext`）持久背板光栅化回读像素，驱动真实点击、悬停、实时缩放、`NSTextInputClient` 中文组合输入与 `firstRectForCharacterRange:` 坐标核验、`NSMenu` 与 `NSAccessibility` 节点检查。
+   - **Windows（GitHub Actions `windows-latest`）**：在 MSVC 开发者环境下编译链接 MoonBit `.lib`，创建真实离屏/隐藏 Win32 `HWND` + `DirectWrite` + Direct2D/D3D（自动适配硬件或 WARP 光栅化）持久背板回读像素，发送鼠标/捕获/`WM_DPICHANGED`/`WM_SIZE`/可注入 IMM32 组合与候选框查询、加速键与 `UIAutomation` 树节点检查。本机为 macOS 时，所有 `worktree` PR 合入 `main` 前均须通过 GitHub Actions `ubuntu-latest` + `macos-latest` + `windows-latest` 三平台矩阵全绿核验。
