@@ -173,14 +173,84 @@ EOF
   fi
 fi
 
-# 6. macOS native host gate (fails if required and host sources are absent).
+# 6. macOS headless/offscreen native host test suite (AppKit + CoreText + Metal/CG).
+RUN_MACOS=0
 if [[ "$PRISM_MACOS" == "required" ]]; then
   if [[ "$HOST_OS" != "Darwin" ]]; then
     echo "error: PRISM_MACOS=required can only run on macOS (current OS: $HOST_OS)" >&2
     exit 1
   fi
-  if [[ ! -d "$ROOT_DIR/platforms/macos" ]] || [[ -z "$(find "$ROOT_DIR/platforms/macos" -maxdepth 2 \( -name '*.m' -o -name '*.mm' \) -print -quit 2>/dev/null)" ]]; then
-    echo "error: PRISM_MACOS=required but platforms/macos host sources/tests are not present yet" >&2
+  RUN_MACOS=1
+elif [[ "$HOST_OS" == "Darwin" ]]; then
+  RUN_MACOS=1
+fi
+
+if [[ "$RUN_MACOS" -eq 1 ]]; then
+  if ! command -v clang >/dev/null 2>&1; then
+    echo "error: PRISM_MACOS requires clang on macOS, none found" >&2
+    exit 1
+  fi
+  MACOS_OBJ_DIR="$OUT_DIR/macos_objs"
+  mkdir -p "$MACOS_OBJ_DIR"
+
+  MACOS_SHARED_SRCS=(
+    "$ROOT_DIR/platforms/shared/prism_wire.c"
+    "$ROOT_DIR/platforms/shared/prism_text_pool.c"
+    "$ROOT_DIR/platforms/shared/prism_spine_bridge.c"
+  )
+  MACOS_OBJC_SRCS=(
+    "$ROOT_DIR/platforms/macos/prism_macos_text.m"
+    "$ROOT_DIR/platforms/macos/prism_macos_host.m"
+    "$ROOT_DIR/platforms/macos/test_macos_host.m"
+  )
+  for src in "${MACOS_SHARED_SRCS[@]}" "${MACOS_OBJC_SRCS[@]}"; do
+    if [[ ! -s "$src" ]]; then
+      echo "error: PRISM_MACOS missing required host source file: $src" >&2
+      exit 1
+    fi
+  done
+
+  MACOS_COMMON_FLAGS=(
+    -Wall
+    -Wextra
+    -Werror
+    -fwrapv
+    -fno-strict-aliasing
+    -ffp-contract=off
+    -I"$MOON_INCLUDE"
+    -I"$ROOT_DIR/platforms/shared"
+    -I"$ROOT_DIR/platforms/macos"
+    -I"$ROOT_DIR/src/spine_native"
+  )
+  MACOS_OBJS=()
+  echo "==> [native-hosts] Compiling macOS native host suite (clang -fobjc-arc -Wall -Wextra -Werror)..."
+  for src in "${MACOS_SHARED_SRCS[@]}"; do
+    obj="$MACOS_OBJ_DIR/$(basename "${src%.c}.o")"
+    clang -std=c11 "${MACOS_COMMON_FLAGS[@]}" -c "$src" -o "$obj"
+    MACOS_OBJS+=("$obj")
+  done
+  for src in "${MACOS_OBJC_SRCS[@]}"; do
+    obj="$MACOS_OBJ_DIR/$(basename "${src%.m}.o")"
+    clang -fobjc-arc "${MACOS_COMMON_FLAGS[@]}" -c "$src" -o "$obj"
+    MACOS_OBJS+=("$obj")
+  done
+
+  MACOS_BIN="$OUT_DIR/test_macos_host"
+  clang -fobjc-arc "${MACOS_OBJS[@]}" "$ARCHIVE_PATH" \
+    -framework Cocoa \
+    -framework CoreText \
+    -framework CoreGraphics \
+    -framework CoreFoundation \
+    -framework QuartzCore \
+    -framework Metal \
+    -lm \
+    -o "$MACOS_BIN"
+
+  echo "==> [native-hosts] Running macOS headless/offscreen native host pixel & lifecycle suite..."
+  MACOS_OUT="$OUT_DIR/macos_host.log"
+  "$MACOS_BIN" | tee "$MACOS_OUT"
+  if ! grep -Fq "MACOS_HOST_PASS" "$MACOS_OUT"; then
+    echo "error: macOS native host suite did not report MACOS_HOST_PASS (zero tests or unexpected output)" >&2
     exit 1
   fi
 fi
