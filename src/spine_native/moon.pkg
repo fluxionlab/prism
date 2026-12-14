@@ -1,0 +1,14 @@
+import {
+  "fluxionlab/layout",
+  "fluxionlab/prism/app",
+  "fluxionlab/prism/wire",
+}
+
+options(
+  "native-stub": ["spine_stub.c"],
+  "supported_targets": "native",
+)
+
+pkgtype(
+  kind: "foreign_library",
+)
