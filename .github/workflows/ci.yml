@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      upstream_main:
+        description: Check the latest main branches of delta, layout and locus
+        type: boolean
+        default: false
+
+jobs:
+  check:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - name: Enable Git symlinks on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: git config --global core.symlinks true
+      - uses: actions/checkout@v4
+      - name: Checkout fluxionlab/delta into .deps/delta
+        uses: actions/checkout@v4
+        with:
+          repository: fluxionlab/delta
+          ref: ${{ inputs.upstream_main && 'main' || 'fdbb1a366ce3d6f0c14a609d1eaed7fb3daeab03' }}
+          path: .deps/delta
+          token: ${{ secrets.FLUXIONLAB_READ_TOKEN || github.token }}
+      - name: Checkout fluxionlab/layout into .deps/layout
+        uses: actions/checkout@v4
+        with:
+          repository: fluxionlab/layout
+          ref: ${{ inputs.upstream_main && 'main' || 'aa7a0a9256890d2c204b3a7a5b3a4c9bd69b9bea' }}
+          path: .deps/layout
+          token: ${{ secrets.FLUXIONLAB_READ_TOKEN || github.token }}
+      - name: Checkout fluxionlab/locus into .deps/locus
+        uses: actions/checkout@v4
+        with:
+          repository: fluxionlab/locus
+          ref: ${{ inputs.upstream_main && 'main' || '116f929ff7db6be05f254072a23500578aa8f9cd' }}
+          path: .deps/locus
+          token: ${{ secrets.FLUXIONLAB_READ_TOKEN || github.token }}
+      - name: Install MoonBit toolchain (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          MOONBIT_INSTALL_VERSION: '1.0.0-rc2+ca74ebe6d'
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          "$HOME/.moon/bin/moon" version --all | grep -F "moonc v$MOONBIT_INSTALL_VERSION "
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+      - name: Install MoonBit toolchain (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          MOONBIT_INSTALL_VERSION: '1.0.0-rc2+ca74ebe6d'
+        run: |
+          $script = Invoke-RestMethod -Uri 'https://cli.moonbitlang.com/install/powershell.ps1'
+          Invoke-Expression $script
+          $moonBin = Join-Path $HOME '.moon\bin'
+          $verOut = (& (Join-Path $moonBin 'moon.exe') version --all | Out-String)
+          Write-Host $verOut
+          if (-not $verOut.Contains("moonc v$env:MOONBIT_INSTALL_VERSION")) {
+            throw "Unexpected MoonBit version: $verOut"
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $moonBin
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run CI gates
+        shell: bash
+        env:
+          PRISM_C11: ${{ (matrix.os == 'ubuntu-latest' || matrix.os == 'macos-latest') && 'required' || '' }}
+          PRISM_MACOS: ${{ matrix.os == 'macos-latest' && 'required' || '' }}
+          PRISM_WINDOWS: ${{ matrix.os == 'windows-latest' && 'required' || '' }}
+        run: bash scripts/ci.sh
