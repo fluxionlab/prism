@@ -348,7 +348,7 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
     "$ROOT_DIR/platforms/windows/test_windows_host.cpp"
   )
 
-  WIN_OBJS=()
+  WIN_SHARED_OBJS=()
   echo "==> [native-hosts] Compiling shared C11 bridge with MSVC cl.exe (-std:c11 $CRT_FLAG -W4 -WX)..."
   for src in "${WIN_SHARED_SRCS[@]}"; do
     obj="$WIN_OBJ_DIR/$(basename "${src%.c}.obj")"
@@ -360,9 +360,35 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
       -I"$WIN_ROOT/platforms/shared" \
       -I"$WIN_ROOT/src/spine_native" \
       -c "$win_src" "-Fo$win_obj"
-    WIN_OBJS+=("$win_obj")
+    WIN_SHARED_OBJS+=("$win_obj")
   done
 
+  WIN_SYS_LIBS=(
+    user32.lib gdi32.lib ole32.lib d2d1.lib dwrite.lib d3d11.lib dxgi.lib windowscodecs.lib
+    advapi32.lib secur32.lib crypt32.lib bcrypt.lib pathcch.lib ntdll.lib ws2_32.lib dbghelp.lib
+  )
+
+  echo "==> [native-hosts] Compiling & running C11 roundtrip suite with MSVC cl.exe (-std:c11 $CRT_FLAG -W4 -WX)..."
+  WIN_C11_TEST_SRC="$(to_win_path "$ROOT_DIR/platforms/shared/test_c11_roundtrip.c")"
+  WIN_C11_TEST_OBJ="$(to_win_path "$WIN_OBJ_DIR/test_c11_roundtrip.obj")"
+  MSYS_NO_PATHCONV=1 cl.exe -nologo -std:c11 "$CRT_FLAG" -W4 -WX \
+    -fp:precise \
+    -external:anglebrackets -external:I"$WIN_MOON_INCLUDE" -external:W0 \
+    -I"$WIN_ROOT/platforms/shared" \
+    -I"$WIN_ROOT/src/spine_native" \
+    -c "$WIN_C11_TEST_SRC" "-Fo$WIN_C11_TEST_OBJ"
+  WIN_C11_EXE_POSIX="$OUT_DIR/test_c11_roundtrip.exe"
+  WIN_C11_EXE="$(to_win_path "$WIN_C11_EXE_POSIX")"
+  MSYS_NO_PATHCONV=1 cl.exe -nologo "$CRT_FLAG" "${WIN_SHARED_OBJS[@]}" "$WIN_C11_TEST_OBJ" "$WIN_ARCHIVE" \
+    "-Fe$WIN_C11_EXE" -link "${WIN_SYS_LIBS[@]}"
+  WIN_C11_OUT="$OUT_DIR/c11_roundtrip.log"
+  "$WIN_C11_EXE_POSIX" | tee "$WIN_C11_OUT"
+  if ! grep -Fq "C11_ROUNDTRIP_PASS" "$WIN_C11_OUT"; then
+    echo "error: Windows MSVC C11 roundtrip suite did not report C11_ROUNDTRIP_PASS" >&2
+    exit 1
+  fi
+
+  WIN_OBJS=("${WIN_SHARED_OBJS[@]}")
   echo "==> [native-hosts] Compiling Windows native host & tests with MSVC cl.exe (-std:c++17 $CRT_FLAG -W4 -WX)..."
   for src in "${WIN_CPP_SRCS[@]}"; do
     obj="$WIN_OBJ_DIR/$(basename "${src%.cpp}.obj")"
@@ -383,8 +409,7 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
   echo "==> [native-hosts] Linking Windows host executable against $WIN_ARCHIVE..."
   MSYS_NO_PATHCONV=1 cl.exe -nologo "$CRT_FLAG" "${WIN_OBJS[@]}" "$WIN_ARCHIVE" \
     "-Fe$WIN_EXE" \
-    -link user32.lib gdi32.lib ole32.lib d2d1.lib dwrite.lib d3d11.lib dxgi.lib windowscodecs.lib \
-          advapi32.lib secur32.lib crypt32.lib bcrypt.lib pathcch.lib ntdll.lib ws2_32.lib dbghelp.lib
+    -link "${WIN_SYS_LIBS[@]}"
 
   echo "==> [native-hosts] Running Windows headless/offscreen native host pixel & lifecycle suite..."
   WIN_OUT="$OUT_DIR/windows_host.log"
@@ -456,23 +481,68 @@ EOF
       console.error("error: N-03 violation — ID2D1RenderTarget::Clear() found inside incremental rasterize_commit_to_backing");
       process.exit(1);
     }
-    const requiredHost = ["CreateWindowExW", "D3D_DRIVER_TYPE_WARP", "CreateGeometryGroup", "D2D1_FILL_MODE_WINDING", "FillGeometry"];
+    const requiredHost = [
+      "CreateWindowExW",
+      "D3D_DRIVER_TYPE_WARP",
+      "CreateGeometryGroup",
+      "D2D1_FILL_MODE_WINDING",
+      "FillGeometry",
+      "SetProcessDpiAwarenessContext",
+      "DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2",
+      "WM_ENTERSIZEMOVE",
+      "WM_EXITSIZEMOVE",
+      "WM_SIZING",
+      "WM_SIZE",
+      "WM_DPICHANGED",
+      "DXGI_ERROR_DEVICE_REMOVED",
+      "D2DERR_RECREATE_TARGET",
+      "D2D1_ANTIALIAS_MODE_ALIASED",
+      "prism_bridge_window_create",
+      "prism_bridge_window_ack_frame",
+      "prism_bridge_window_reject_frame",
+      "prism_bridge_window_surface_lost",
+      "prism_text_pool_stage_candidate",
+      "prism_text_pool_commit_candidate_async",
+      "prism_text_pool_finish_gpu_flight",
+    ];
     for (const sym of requiredHost) {
       if (!hostSrc.includes(sym)) {
         console.error("error: platforms/windows/prism_windows_host.cpp missing required symbol: " + sym);
         process.exit(1);
       }
     }
-    const requiredText = ["DWriteCreateFactory", "CreateTextLayout", "DrawTextLayout", "->Release()"];
+    if (hostSrc.includes("prism_bridge_set_host_vtable")) {
+      console.error("error: platforms/windows/prism_windows_host.cpp must not use single-global prism_bridge_set_host_vtable");
+      process.exit(1);
+    }
+    const requiredText = [
+      "DWriteCreateFactory",
+      "CreateTextLayout",
+      "DrawTextLayout",
+      "->Release()",
+      "prism_windows_text_equals_ascii",
+    ];
     for (const sym of requiredText) {
       if (!textSrc.includes(sym)) {
         console.error("error: platforms/windows/prism_windows_text.cpp missing required symbol: " + sym);
         process.exit(1);
       }
     }
-    if (!testSrc.includes("WINDOWS_HOST_PASS")) {
-      console.error("error: platforms/windows/test_windows_host.cpp missing WINDOWS_HOST_PASS marker");
-      process.exit(1);
+    const requiredTests = [
+      "WINDOWS_HOST_PASS",
+      "PRISM_APP_KIND_DPI_SEAM_TEST",
+      "PRISM_APP_KIND_LIFECYCLE_PROBE",
+      "prism_windows_host_trigger_dpi_changed",
+      "prism_windows_host_inject_device_removed",
+      "prism_windows_host_recover_device",
+      "prism_windows_host_finish_gpu_flights",
+      "prism_windows_host_close_window",
+    ];
+    for (const sym of requiredTests) {
+      if (!testSrc.includes(sym)) {
+        console.error("error: platforms/windows/test_windows_host.cpp missing required symbol: " + sym);
+        process.exit(1);
+      }
     }
   ' "$ROOT_DIR/platforms/windows/prism_windows_host.cpp" \
     "$ROOT_DIR/platforms/windows/prism_windows_text.cpp" \

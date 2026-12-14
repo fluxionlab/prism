@@ -62,6 +62,7 @@ void prism_windows_text_destroy_callback(
       engine->stats.dw_nonzero_final_release_count += 1;
     }
   }
+  std::free(shaped->text_utf16);
   std::free(shaped->line_widths);
   std::free(shaped->line_baselines);
   std::free(shaped->line_ascents);
@@ -70,6 +71,30 @@ void prism_windows_text_destroy_callback(
     engine->stats.dw_release_count += 1;
     engine->stats.dw_live_count -= 1;
   }
+}
+
+int prism_windows_text_equals_ascii(
+    const prism_windows_shaped_text_t *shaped,
+    const char *ascii) {
+  if (shaped == nullptr || ascii == nullptr) {
+    return 0;
+  }
+  size_t len = std::strlen(ascii);
+  if (static_cast<size_t>(shaped->utf16_len) != len) {
+    return 0;
+  }
+  if (len == 0) {
+    return 1;
+  }
+  if (shaped->text_utf16 == nullptr) {
+    return 0;
+  }
+  for (size_t i = 0; i < len; i++) {
+    if (shaped->text_utf16[i] != static_cast<uint16_t>(static_cast<unsigned char>(ascii[i]))) {
+      return 0;
+    }
+  }
+  return 1;
 }
 
 static std::wstring sanitize_font_family(
@@ -285,6 +310,19 @@ int32_t prism_windows_text_measure(
   }
   shaped->layout = layout;
   shaped->utf16_len = text_utf16_len;
+  if (text_utf16_len > 0) {
+    shaped->text_utf16 = static_cast<uint16_t *>(
+        std::malloc(static_cast<size_t>(text_utf16_len) * sizeof(uint16_t)));
+    if (shaped->text_utf16 == nullptr) {
+      layout->Release();
+      std::free(shaped);
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
+    std::memcpy(
+        shaped->text_utf16,
+        text_utf16,
+        static_cast<size_t>(text_utf16_len) * sizeof(uint16_t));
+  }
 
   if (used_lines > 0) {
     shaped->line_widths = static_cast<double *>(std::calloc(used_lines, sizeof(double)));
@@ -293,6 +331,7 @@ int32_t prism_windows_text_measure(
     if (shaped->line_widths == nullptr ||
         shaped->line_baselines == nullptr ||
         shaped->line_ascents == nullptr) {
+      std::free(shaped->text_utf16);
       std::free(shaped->line_widths);
       std::free(shaped->line_baselines);
       std::free(shaped->line_ascents);

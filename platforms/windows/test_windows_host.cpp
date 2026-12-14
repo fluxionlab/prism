@@ -1081,12 +1081,12 @@ static void test_close_event_and_invalid_create_boundaries(void) {
   CHECK_EQ_I32(st.pool_active_count, 0, "Close event emptied shared text pool to 0");
   CHECK_EQ_I32(st.dw_nonzero_final_release_count, 0, "Close event final Release == 0");
 
-  /* Post-Close dispatch must fail with PRISM_ERR_SESSION_DISPOSED without mutating backing */
+  /* Post-Close dispatch must fail with PRISM_ERR_STALE_WINDOW without mutating backing */
   prism_host_event_t ev_resize = prism_event_resize(640.0, 480.0, 2.0);
   CHECK_EQ_I32(
       prism_windows_host_dispatch_event(host, &ev_resize),
-      PRISM_ERR_SESSION_DISPOSED,
-      "post-Close Resize rejected with PRISM_ERR_SESSION_DISPOSED");
+      PRISM_ERR_STALE_WINDOW,
+      "post-Close Resize rejected with PRISM_ERR_STALE_WINDOW");
   int32_t pw = 0, ph = 0;
   prism_windows_host_get_physical_size(host, &pw, &ph);
   CHECK_EQ_I32(pw, 400, "post-Close Resize did not mutate backing width");
@@ -1100,8 +1100,911 @@ static void test_close_event_and_invalid_create_boundaries(void) {
   CHECK_EQ_I32(final_stats.dw_live_count, 0, "post-Close DirectWrite live == 0");
   CHECK_EQ_I32(final_stats.dw_nonzero_final_release_count, 0, "post-Close final Release == 0");
   CHECK_EQ_I32(prism_bridge_active_session_count(), 0, "active sessions == 0");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "active windows == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "shared DesktopRuntime clean == 1");
 
   std::printf("  [ok] close_event_and_invalid_create_boundaries (dw_live_after_close=0, clean=1)\n");
+}
+
+/* ---- Q-02 Helpers: 50.5px box zero-seam & live-resize border checks ---- */
+
+static void check_50_5px_boxes_zero_seam(
+    const uint8_t *fb,
+    int32_t pw,
+    int32_t ph,
+    double scale,
+    int32_t *out_red_px,
+    int32_t *out_blue_px,
+    int32_t *out_seam_px) {
+  int32_t px_left = static_cast<int32_t>(std::llround(16.0 * scale));
+  int32_t px_right = static_cast<int32_t>(std::llround(117.0 * scale));
+  int32_t py_top = static_cast<int32_t>(std::llround(16.0 * scale));
+  int32_t py_bot = static_cast<int32_t>(std::llround(56.0 * scale));
+  if (px_left < 0) px_left = 0;
+  if (px_right > pw) px_right = pw;
+  if (py_top < 0) py_top = 0;
+  if (py_bot > ph) py_bot = ph;
+
+  int32_t red_px = 0;
+  int32_t blue_px = 0;
+  int32_t seam_px = 0;
+
+  for (int32_t y = py_top; y < py_bot; y++) {
+    int seen_blue_in_row = 0;
+    for (int32_t x = px_left; x < px_right; x++) {
+      uint8_t px[4];
+      sample_pixel(fb, pw, ph, x, y, px);
+      int is_red = color_near(px, 220, 38, 38, 3);
+      int is_blue = color_near(px, 37, 99, 235, 3);
+      if (is_red && !seen_blue_in_row) {
+        red_px += 1;
+      } else if (is_blue) {
+        seen_blue_in_row = 1;
+        blue_px += 1;
+      } else {
+        seam_px += 1;
+      }
+    }
+  }
+  if (out_red_px != nullptr) *out_red_px = red_px;
+  if (out_blue_px != nullptr) *out_blue_px = blue_px;
+  if (out_seam_px != nullptr) *out_seam_px = seam_px;
+}
+
+static int32_t count_black_or_uninit_border_pixels(
+    const uint8_t *fb,
+    int32_t pw,
+    int32_t ph,
+    int32_t prev_pw,
+    int32_t prev_ph) {
+  int32_t bad = 0;
+  int32_t right_start = (prev_pw > 0 && prev_pw < pw) ? prev_pw : (pw > 4 ? pw - 4 : 0);
+  for (int32_t y = 0; y < ph; y++) {
+    for (int32_t x = right_start; x < pw; x++) {
+      uint8_t px[4];
+      sample_pixel(fb, pw, ph, x, y, px);
+      if (px[0] != 255 || px[1] != 255 || px[2] != 255 || px[3] != 255) {
+        bad += 1;
+      }
+    }
+  }
+  int32_t bot_start = (prev_ph > 0 && prev_ph < ph) ? prev_ph : (ph > 4 ? ph - 4 : 0);
+  for (int32_t y = bot_start; y < ph; y++) {
+    for (int32_t x = 0; x < pw; x++) {
+      uint8_t px[4];
+      sample_pixel(fb, pw, ph, x, y, px);
+      if (px[0] != 255 || px[1] != 255 || px[2] != 255 || px[3] != 255) {
+        bad += 1;
+      }
+    }
+  }
+  return bad;
+}
+
+/* ---- Test 9: Concurrent dual Win32 HWND (1.0x & 2.0x) isolation, close cleanup & ABA stale handles ---- */
+
+static void test_multiwindow_concurrent_hwnd_isolation_and_aba_stale_handles(void) {
+  g_tests_run += 1;
+  prism_bridge_window_router_reset_stats();
+
+  prism_windows_host_config_t cfg1 = prism_windows_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg1.logical_width = 400.0;
+  cfg1.logical_height = 300.0;
+  cfg1.scale_factor = 1.0;
+  cfg1.requested_backend = PRISM_WINDOWS_BACKEND_AUTO;
+
+  prism_windows_host_config_t cfg2 = prism_windows_host_default_config(PRISM_APP_KIND_DPI_SEAM_TEST);
+  cfg2.logical_width = 420.0;
+  cfg2.logical_height = 280.0;
+  cfg2.scale_factor = 2.0;
+  cfg2.requested_backend = PRISM_WINDOWS_BACKEND_AUTO;
+
+  prism_windows_host_t *w1 = prism_windows_host_create(&cfg1);
+  prism_windows_host_t *w2 = prism_windows_host_create(&cfg2);
+  CHECK(w1 != nullptr && w2 != nullptr, "concurrent w1 (1.0x) and w2 (2.0x) HWNDs created");
+
+  uint64_t h1 = prism_windows_host_get_window_handle(w1);
+  uint64_t h2 = prism_windows_host_get_window_handle(w2);
+  CHECK(prism_window_handle_is_valid(h1) && prism_window_handle_is_valid(h2) && h1 != h2,
+        "distinct valid generational handles");
+  int32_t w1_id = prism_window_handle_id(h1);
+  int32_t w1_gen = prism_window_handle_generation(h1);
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 2, "2 active concurrent windows");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 0, "runtime not clean while 2 windows open");
+
+  int32_t pw1 = 0, ph1 = 0, pw2 = 0, ph2 = 0;
+  prism_windows_host_get_physical_size(w1, &pw1, &ph1);
+  prism_windows_host_get_physical_size(w2, &pw2, &ph2);
+  CHECK_EQ_I32(pw1, 400, "w1 physical width == 400");
+  CHECK_EQ_I32(ph1, 300, "w1 physical height == 300");
+  CHECK_EQ_I32(pw2, 840, "w2 physical width == 840");
+  CHECK_EQ_I32(ph2, 560, "w2 physical height == 560");
+
+  CHECK_EQ_I32(prism_windows_host_render_frame(w1), PRISM_OK, "w1 initial render ok");
+  CHECK_EQ_I32(prism_windows_host_render_frame(w2), PRISM_OK, "w2 initial render ok");
+
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(w1, "Count: 0") > 0, "w1 drew Count: 0");
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(w2, "Scale: 2 Clicks: 0") > 0,
+        "w2 drew Scale: 2 Clicks: 0");
+
+  size_t bytes1 = static_cast<size_t>(pw1) * static_cast<size_t>(ph1) * 4U;
+  size_t bytes2 = static_cast<size_t>(pw2) * static_cast<size_t>(ph2) * 4U;
+  uint8_t *fb1_a = static_cast<uint8_t *>(std::malloc(bytes1));
+  uint8_t *fb1_b = static_cast<uint8_t *>(std::malloc(bytes1));
+  uint8_t *fb2_a = static_cast<uint8_t *>(std::malloc(bytes2));
+  uint8_t *fb2_b = static_cast<uint8_t *>(std::malloc(bytes2));
+  CHECK(fb1_a != nullptr && fb1_b != nullptr && fb2_a != nullptr && fb2_b != nullptr, "alloc dual fb");
+
+  CHECK_EQ_I32(prism_windows_host_read_pixels(w1, fb1_a, bytes1), PRISM_OK, "read w1 initial");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(w2, fb2_a, bytes2), PRISM_OK, "read w2 initial");
+
+  /* Interact with w1 (hover + click Increment via Win32) -> w2 gets ZERO callbacks & ZERO pixel changes */
+  prism_windows_host_stats_t st2_before = prism_windows_host_get_stats(w2);
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(w1, 96.0, 76.0, 0), PRISM_OK, "w1 hover");
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_mouse_down(w1, 96.0, 76.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+      PRISM_OK,
+      "w1 down");
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_mouse_up(w1, 96.0, 76.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+      PRISM_OK,
+      "w1 up");
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(w1, "Count: 1") > 0, "w1 updated to Count: 1");
+
+  prism_windows_host_stats_t st2_after = prism_windows_host_get_stats(w2);
+  CHECK_EQ_I32(st2_after.commit_calls, st2_before.commit_calls, "w2 received 0 commits from w1 click");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(w2, fb2_b, bytes2), PRISM_OK, "read w2 post-w1-click");
+  CHECK(std::memcmp(fb2_a, fb2_b, bytes2) == 0, "w2 framebuffer byte-for-byte untouched by w1 click");
+
+  CHECK_EQ_I32(prism_windows_host_read_pixels(w1, fb1_a, bytes1), PRISM_OK, "snapshot w1 post-click");
+
+  /* Interact with w2 (click Bump at 96, 128) -> w1 gets ZERO callbacks & ZERO pixel changes */
+  prism_windows_host_stats_t st1_before = prism_windows_host_get_stats(w1);
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_mouse_down(w2, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+      PRISM_OK,
+      "w2 down");
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_mouse_up(w2, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+      PRISM_OK,
+      "w2 up");
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(w2, "Scale: 2 Clicks: 1") > 0,
+        "w2 updated to Clicks: 1");
+
+  prism_windows_host_stats_t st1_after = prism_windows_host_get_stats(w1);
+  CHECK_EQ_I32(st1_after.commit_calls, st1_before.commit_calls, "w1 received 0 commits from w2 click");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(w1, fb1_b, bytes1), PRISM_OK, "read w1 post-w2-click");
+  CHECK(std::memcmp(fb1_a, fb1_b, bytes1) == 0, "w1 framebuffer byte-for-byte untouched by w2 click");
+
+  /* Live-resize & WM_DPICHANGED hot-switch w2 (2.0x -> 1.25x) while w1 (1.0x) is open -> w1 strictly isolated */
+  CHECK_EQ_I32(prism_windows_host_live_resize_to(w2, 460.0, 300.0), PRISM_OK, "w2 live resize");
+  CHECK_EQ_I32(prism_windows_host_trigger_dpi_changed(w2, 1.25), PRISM_OK, "w2 WM_DPICHANGED -> 1.25x");
+  int32_t w2_new_pw = 0, w2_new_ph = 0;
+  prism_windows_host_get_physical_size(w2, &w2_new_pw, &w2_new_ph);
+  CHECK_EQ_I32(w2_new_pw, 575, "w2 resized 1.25x pw == 575");
+  CHECK_EQ_I32(w2_new_ph, 375, "w2 resized 1.25x ph == 375");
+  CHECK_EQ_I32(prism_windows_host_get_stats(w1).commit_calls, st1_before.commit_calls,
+               "w1 received 0 commits from w2 live resize & WM_DPICHANGED");
+  CHECK(std::fabs(prism_windows_host_get_scale_factor(w1) - 1.0) < 1e-6, "w1 scale stayed 1.0x");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(w1, fb1_b, bytes1), PRISM_OK, "read w1 post-w2-dpi");
+  CHECK(std::memcmp(fb1_a, fb1_b, bytes1) == 0, "w1 framebuffer byte-for-byte untouched by w2 DPI switch");
+
+  /* Close & destroy w1 while w2 stays alive (N-01 window clean vs shared runtime clean) */
+  prism_session_diagnostics_t d1;
+  prism_windows_host_stats_t final_st1;
+  std::memset(&d1, 0, sizeof(d1));
+  std::memset(&final_st1, 0, sizeof(final_st1));
+  size_t leaked1 = prism_windows_host_destroy(w1, &d1, &final_st1);
+  CHECK_EQ_I32(static_cast<int32_t>(leaked1), 0, "w1 leaked 0 pool entries");
+  CHECK_EQ_I32(d1.disposed, 1, "w1 disposed == 1");
+  CHECK_EQ_I32(d1.is_window_strictly_clean, 1, "w1 window strictly clean == 1 (N-01)");
+  CHECK_EQ_I32(d1.tracked_text_nodes, 0, "w1 tracked_text_nodes == 0");
+  CHECK_EQ_I32(d1.delta_clean, 0, "shared delta still alive for w2");
+  CHECK_EQ_I32(final_st1.dw_live_count, 0, "w1 DirectWrite objects immediately Released to 0");
+  CHECK_EQ_I32(final_st1.dw_nonzero_final_release_count, 0, "w1 all IUnknown::Release returned 0");
+  CHECK_EQ_I32(final_st1.wrong_handle_callbacks, 0, "w1 0 wrong-handle callbacks");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 1, "1 active window remains");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 0, "runtime not clean while w2 alive");
+
+  /* Open w3 -> reuses w1's slot ID with incremented generation (ABA protection) */
+  prism_windows_host_config_t cfg3 = prism_windows_host_default_config(PRISM_APP_KIND_TOGGLE_BANNER);
+  cfg3.logical_width = 380.0;
+  cfg3.logical_height = 260.0;
+  cfg3.scale_factor = 1.5;
+  cfg3.requested_backend = PRISM_WINDOWS_BACKEND_D3D11_WARP;
+  prism_windows_host_t *w3 = prism_windows_host_create(&cfg3);
+  CHECK(w3 != nullptr, "w3 created reusing slot");
+  uint64_t h3 = prism_windows_host_get_window_handle(w3);
+  CHECK_EQ_I32(prism_window_handle_id(h3), w1_id, "w3 reused w1 slot id");
+  CHECK_EQ_I32(prism_window_handle_generation(h3), w1_gen + 1, "w3 bumped generation == w1_gen + 1");
+  CHECK(h3 != h1, "w3 handle != stale w1 handle");
+  CHECK_EQ_I32(prism_windows_host_render_frame(w3), PRISM_OK, "w3 initial render ok");
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(w3, "Status: Standby") > 0, "w3 drew Standby");
+
+  /* Inject late events/operations to STALE handle h1 -> ALL safely rejected with PRISM_ERR_STALE_WINDOW */
+  int32_t w2_commits_pre_stale = prism_windows_host_get_stats(w2).commit_calls;
+  int32_t w3_commits_pre_stale = prism_windows_host_get_stats(w3).commit_calls;
+  prism_host_event_t ev_move = prism_event_pointer_move(0, 80.0, 80.0, 0);
+  CHECK_EQ_I32(prism_bridge_window_render_frame(h1), PRISM_ERR_STALE_WINDOW, "stale render rejected");
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(h1, &ev_move), PRISM_ERR_STALE_WINDOW, "stale dispatch rejected");
+  CHECK_EQ_I32(prism_bridge_window_ack_frame(h1, 0), PRISM_ERR_STALE_WINDOW, "stale ack rejected");
+  CHECK_EQ_I32(prism_bridge_window_reject_frame(h1, 0), PRISM_ERR_STALE_WINDOW, "stale reject rejected");
+  CHECK_EQ_I32(prism_bridge_window_surface_lost(h1), PRISM_ERR_STALE_WINDOW, "stale surface_lost rejected");
+  CHECK_EQ_I32(prism_bridge_window_destroy(h1), PRISM_ERR_STALE_WINDOW, "stale destroy rejected");
+  CHECK_EQ_I32(prism_windows_host_get_stats(w2).commit_calls, w2_commits_pre_stale, "w2 untouched by stale h1");
+  CHECK_EQ_I32(prism_windows_host_get_stats(w3).commit_calls, w3_commits_pre_stale, "w3 untouched by stale h1");
+
+  /* Destroy remaining windows -> shared DesktopRuntime strictly clean */
+  prism_session_diagnostics_t d2, d3;
+  prism_windows_host_stats_t final_st2, final_st3;
+  size_t leaked2 = prism_windows_host_destroy(w2, &d2, &final_st2);
+  size_t leaked3 = prism_windows_host_destroy(w3, &d3, &final_st3);
+
+  std::free(fb1_a);
+  std::free(fb1_b);
+  std::free(fb2_a);
+  std::free(fb2_b);
+
+  CHECK_EQ_I32(static_cast<int32_t>(leaked2), 0, "w2 leaked 0");
+  CHECK_EQ_I32(static_cast<int32_t>(leaked3), 0, "w3 leaked 0");
+  CHECK_EQ_I32(d2.is_window_strictly_clean, 1, "w2 window strictly clean");
+  CHECK_EQ_I32(d3.is_window_strictly_clean, 1, "w3 window strictly clean");
+  CHECK_EQ_I32(d3.delta_clean, 1, "shared delta clean after last window closed");
+  CHECK_EQ_I32(d3.is_strictly_clean, 1, "w3 full is_strictly_clean == 1");
+  CHECK_EQ_I32(final_st2.dw_live_count, 0, "w2 dw_live == 0");
+  CHECK_EQ_I32(final_st3.dw_live_count, 0, "w3 dw_live == 0");
+  CHECK_EQ_I32(final_st2.dw_nonzero_final_release_count + final_st3.dw_nonzero_final_release_count, 0,
+               "all IUnknown::Release returned 0");
+  CHECK_EQ_I32(final_st2.wrong_handle_callbacks + final_st3.wrong_handle_callbacks, 0, "0 wrong handles");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "0 active windows");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "shared DesktopRuntime clean == 1");
+
+  std::printf(
+      "  [ok] multiwindow_hwnd_isolation_aba (w1@1x + w2@2x + w3@1.5x gen=%d->%d, stale_rejects=6, clean=1)\n",
+      w1_gen, w1_gen + 1);
+}
+
+/* ---- Test 10 & 11: Per-Monitor DPI v2 + WM_SIZING/WM_SIZE Live Resize + WM_DPICHANGED 1x->2x->1.25x + 50.5px seam ---- */
+
+static void test_live_resize_dpi_hot_switch_50_5px_seam_and_micro_damage(
+    prism_windows_backend_t requested_backend,
+    const char *label) {
+  g_tests_run += 1;
+
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_DPI_SEAM_TEST);
+  cfg.logical_width = 400.0;
+  cfg.logical_height = 300.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = requested_backend;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "dpi_seam Windows host created");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "dpi_seam initial render ok");
+
+  prism_windows_host_stats_t st = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st.dpi_awareness_v2_attempted, 1, "Per-Monitor DPI v2 attempted");
+  CHECK_EQ_I32(st.dpi_awareness_v2_enabled, 1, "Per-Monitor DPI v2 enabled");
+
+  /* Verify 1.0x initial 50.5px seam == 0 */
+  int32_t pw = 0, ph = 0;
+  prism_windows_host_get_physical_size(host, &pw, &ph);
+  CHECK_EQ_I32(pw, 400, "1.0x pw == 400");
+  CHECK_EQ_I32(ph, 300, "1.0x ph == 300");
+  size_t fb_bytes = static_cast<size_t>(pw) * static_cast<size_t>(ph) * 4U;
+  uint8_t *fb = static_cast<uint8_t *>(std::malloc(fb_bytes));
+  CHECK(fb != nullptr, "alloc 1.0x fb");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, fb, fb_bytes), PRISM_OK, "read 1.0x pixels");
+  int32_t red1 = 0, blue1 = 0, seam1 = -1;
+  check_50_5px_boxes_zero_seam(fb, pw, ph, 1.0, &red1, &blue1, &seam1);
+  CHECK(red1 > 0 && blue1 > 0, "1.0x both 50.5px boxes rendered");
+  CHECK_EQ_I32(seam1, 0, "1.0x adjacent 50.5px boxes seam_pixels == 0");
+  std::free(fb);
+
+  /* Continuous modal Live Resize sequence via WM_ENTERSIZEMOVE / WM_SIZING / WM_SIZE / WM_EXITSIZEMOVE */
+  const double resize_w[4] = {440.0, 510.0, 620.0, 480.0};
+  const double resize_h[4] = {320.0, 370.0, 440.0, 340.0};
+  int32_t prev_pw = pw;
+  int32_t prev_ph = ph;
+
+  CHECK_EQ_I32(prism_windows_host_begin_live_resize(host), PRISM_OK, "WM_ENTERSIZEMOVE ok");
+  for (int i = 0; i < 4; i++) {
+    CHECK_EQ_I32(
+        prism_windows_host_live_resize_to(host, resize_w[i], resize_h[i]),
+        PRISM_OK,
+        "live_resize_to step ok");
+    prism_windows_host_get_physical_size(host, &pw, &ph);
+    CHECK_EQ_I32(pw, static_cast<int32_t>(std::ceil(resize_w[i] * 1.0)), "live resize physical width matches");
+    CHECK_EQ_I32(ph, static_cast<int32_t>(std::ceil(resize_h[i] * 1.0)), "live resize physical height matches");
+
+    fb_bytes = static_cast<size_t>(pw) * static_cast<size_t>(ph) * 4U;
+    fb = static_cast<uint8_t *>(std::malloc(fb_bytes));
+    CHECK(fb != nullptr, "alloc live resize fb");
+    CHECK_EQ_I32(prism_windows_host_read_pixels(host, fb, fb_bytes), PRISM_OK, "read live resize fb");
+    CHECK_EQ_I32(
+        count_black_or_uninit_border_pixels(fb, pw, ph, prev_pw, prev_ph),
+        0,
+        "live resize step has ZERO black/uninitialized border pixels");
+    int32_t rpx = 0, bpx = 0, spx = -1;
+    check_50_5px_boxes_zero_seam(fb, pw, ph, 1.0, &rpx, &bpx, &spx);
+    CHECK(rpx > 0 && bpx > 0 && spx == 0, "live resize step 50.5px seam_pixels == 0");
+    std::free(fb);
+    prev_pw = pw;
+    prev_ph = ph;
+  }
+  CHECK_EQ_I32(prism_windows_host_end_live_resize(host), PRISM_OK, "WM_EXITSIZEMOVE ok");
+
+  st = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st.wm_entersizemove_count, 1, "WM_ENTERSIZEMOVE handled once");
+  CHECK_EQ_I32(st.wm_exitsizemove_count, 1, "WM_EXITSIZEMOVE handled once");
+  CHECK(st.wm_sizing_count >= 4, "WM_SIZING handled for all live resize steps");
+  CHECK(st.wm_size_count >= 4, "WM_SIZE handled for all live resize steps");
+
+  /* DPI hot-switch 1.0x -> 2.0x via real WM_DPICHANGED */
+  int32_t dw_measures_before_2x = st.dw_measure_calls;
+  int32_t dpi_before_2x = st.wm_dpichanged_count;
+  CHECK_EQ_I32(
+      prism_windows_host_trigger_dpi_changed(host, 2.0),
+      PRISM_OK,
+      "WM_DPICHANGED 1.0x -> 2.0x ok");
+  st = prism_windows_host_get_stats(host);
+  prism_frame_stats_t fstats;
+  CHECK_EQ_I32(prism_windows_host_get_frame_stats(host, &fstats), PRISM_OK, "2.0x frame stats");
+  CHECK(st.wm_dpichanged_count >= dpi_before_2x + 1, "WM_DPICHANGED fired for 1.0x -> 2.0x");
+  CHECK(fstats.text_measure_calls >= 2, "2.0x DPI switch invalidated & remeasured text nodes");
+  CHECK(st.dw_measure_calls >= dw_measures_before_2x + 2, "2.0x DirectWrite measure_calls increased >= 2");
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(host, "Scale: 2 Clicks: 0") > 0,
+        "2.0x drew Scale: 2 Clicks: 0");
+
+  prism_windows_host_get_physical_size(host, &pw, &ph);
+  CHECK_EQ_I32(pw, 960, "2.0x physical width == 960");
+  CHECK_EQ_I32(ph, 680, "2.0x physical height == 680");
+  fb_bytes = static_cast<size_t>(pw) * static_cast<size_t>(ph) * 4U;
+  fb = static_cast<uint8_t *>(std::malloc(fb_bytes));
+  CHECK(fb != nullptr, "alloc 2.0x fb");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, fb, fb_bytes), PRISM_OK, "read 2.0x pixels");
+  int32_t red2 = 0, blue2 = 0, seam2 = -1;
+  check_50_5px_boxes_zero_seam(fb, pw, ph, 2.0, &red2, &blue2, &seam2);
+  CHECK(red2 > 0 && blue2 > 0, "2.0x both 50.5px boxes rendered");
+  CHECK_EQ_I32(seam2, 0, "2.0x adjacent 50.5px boxes seam_pixels == 0");
+  CHECK_EQ_I32(count_black_or_uninit_border_pixels(fb, pw, ph, 0, 0), 0, "2.0x zero black borders");
+  std::free(fb);
+
+  /* DPI hot-switch 2.0x -> 1.25x via real WM_DPICHANGED */
+  int32_t dw_measures_before_125 = st.dw_measure_calls;
+  int32_t dpi_before_125 = st.wm_dpichanged_count;
+  CHECK_EQ_I32(
+      prism_windows_host_trigger_dpi_changed(host, 1.25),
+      PRISM_OK,
+      "WM_DPICHANGED 2.0x -> 1.25x ok");
+  st = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(prism_windows_host_get_frame_stats(host, &fstats), PRISM_OK, "1.25x frame stats");
+  CHECK(st.wm_dpichanged_count >= dpi_before_125 + 1, "WM_DPICHANGED fired for 2.0x -> 1.25x");
+  CHECK(fstats.text_measure_calls >= 2, "1.25x DPI switch invalidated & remeasured text nodes");
+  CHECK(st.dw_measure_calls >= dw_measures_before_125 + 2, "1.25x DirectWrite measure_calls increased >= 2");
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(host, "Scale: 1.25 Clicks: 0") > 0,
+        "1.25x drew Scale: 1.25 Clicks: 0");
+
+  prism_windows_host_get_physical_size(host, &pw, &ph);
+  CHECK_EQ_I32(pw, 600, "1.25x physical width == 600 (480*1.25)");
+  CHECK_EQ_I32(ph, 425, "1.25x physical height == 425 (340*1.25)");
+  fb_bytes = static_cast<size_t>(pw) * static_cast<size_t>(ph) * 4U;
+  uint8_t *fb_125_0 = static_cast<uint8_t *>(std::malloc(fb_bytes));
+  uint8_t *fb_125_1 = static_cast<uint8_t *>(std::malloc(fb_bytes));
+  CHECK(fb_125_0 != nullptr && fb_125_1 != nullptr, "alloc 1.25x steady-state fbs");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, fb_125_0, fb_bytes), PRISM_OK, "read 1.25x pixels");
+  int32_t red125 = 0, blue125 = 0, seam125 = -1;
+  check_50_5px_boxes_zero_seam(fb_125_0, pw, ph, 1.25, &red125, &blue125, &seam125);
+  CHECK(red125 >= 2500 && blue125 >= 2500, "1.25x both 50.5px boxes have full expected area (~63x50 each)");
+  CHECK_EQ_I32(seam125, 0, "1.25x adjacent 50.5px boxes seam_pixels == 0");
+  CHECK_EQ_I32(count_black_or_uninit_border_pixels(fb_125_0, pw, ph, 0, 0), 0, "1.25x zero black borders");
+
+  /* Steady-state recovery at 1.25x: hover, click, visual-only update MUST stay local micro-damage */
+  int32_t dw_measures_steady = st.dw_measure_calls;
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(host, 96.0, 128.0, 0), PRISM_OK, "1.25x hover Bump");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, fb_125_1, fb_bytes), PRISM_OK, "read 1.25x hover");
+  st = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(prism_windows_host_get_frame_stats(host, &fstats), PRISM_OK, "1.25x hover stats");
+  CHECK_EQ_I32(fstats.layout_patches, 0, "1.25x hover 0 layout patches");
+  CHECK_EQ_I32(fstats.text_measure_calls, 0, "1.25x hover 0 text_measure_calls");
+  CHECK_EQ_I32(st.dw_measure_calls, dw_measures_steady, "1.25x hover 0 DirectWrite remeasures");
+  CHECK(st.last_damage_area > 0.0 && st.last_damage_area < 480.0 * 340.0 * 0.25,
+        "1.25x hover strictly local micro-damage (< 25% viewport)");
+  CHECK_EQ_I32(
+      count_differing_pixels(fb_125_0, fb_125_1, pw, ph, 0, 0, pw, 75),
+      0,
+      "1.25x hover left top 50.5px boxes byte-for-byte unchanged");
+  CHECK_EQ_I32(
+      count_differing_pixels(fb_125_0, fb_125_1, pw, ph, 300, 220, pw, ph),
+      0,
+      "1.25x hover left far background byte-for-byte unchanged");
+
+  /* Click Bump at 1.25x -> label updates locally, top boxes & far bg byte-for-byte unchanged */
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_mouse_down(host, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+      PRISM_OK,
+      "1.25x click down");
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_mouse_up(host, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+      PRISM_OK,
+      "1.25x click up");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, fb_125_1, fb_bytes), PRISM_OK, "read 1.25x click");
+  st = prism_windows_host_get_stats(host);
+  CHECK(st.last_damage_area > 0.0 && st.last_damage_area < 480.0 * 340.0 * 0.5,
+        "1.25x click strictly local micro-damage");
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(host, "Scale: 1.25 Clicks: 1") > 0,
+        "1.25x click updated label to Clicks: 1");
+  CHECK_EQ_I32(
+      count_differing_pixels(fb_125_0, fb_125_1, pw, ph, 0, 0, pw, 75),
+      0,
+      "1.25x click left top 50.5px boxes byte-for-byte unchanged");
+  CHECK_EQ_I32(
+      count_differing_pixels(fb_125_0, fb_125_1, pw, ph, 300, 220, pw, ph),
+      0,
+      "1.25x click left far background byte-for-byte unchanged");
+
+  /* Visual-only update at 1.25x after leaving hover -> 0 layout, 0 DirectWrite remeasure, local micro-damage */
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_leave(host), PRISM_OK, "1.25x mouse leave");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, fb_125_0, fb_bytes), PRISM_OK, "read pre-vis 1.25x");
+  int32_t dw_measures_pre_vis = prism_windows_host_get_stats(host).dw_measure_calls;
+  prism_host_event_t ev_vis = prism_event_visual_only_update();
+  CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &ev_vis), PRISM_OK, "1.25x visual-only update");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, fb_125_1, fb_bytes), PRISM_OK, "read post-vis 1.25x");
+  st = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(prism_windows_host_get_frame_stats(host, &fstats), PRISM_OK, "1.25x vis stats");
+  CHECK_EQ_I32(fstats.layout_patches, 0, "1.25x visual-only 0 layout patches");
+  CHECK_EQ_I32(st.dw_measure_calls, dw_measures_pre_vis, "1.25x visual-only 0 DirectWrite remeasures");
+  CHECK(st.last_damage_area > 0.0 && st.last_damage_area < 480.0 * 340.0 * 0.25,
+        "1.25x visual-only strictly local micro-damage");
+  CHECK_EQ_I32(
+      count_differing_pixels(fb_125_0, fb_125_1, pw, ph, 0, 0, pw, 125),
+      0,
+      "1.25x visual-only left top boxes & label byte-for-byte unchanged");
+
+  prism_session_diagnostics_t final_diag;
+  prism_windows_host_stats_t final_stats;
+  size_t leaked = prism_windows_host_destroy(host, &final_diag, &final_stats);
+  std::free(fb_125_0);
+  std::free(fb_125_1);
+
+  CHECK_EQ_I32(static_cast<int32_t>(leaked), 0, "dpi_seam host leaked 0");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "dpi_seam host strictly clean");
+  CHECK_EQ_I32(final_stats.dw_live_count, 0, "dpi_seam DirectWrite live == 0");
+  CHECK_EQ_I32(final_stats.dw_nonzero_final_release_count, 0, "dpi_seam final Release == 0");
+  CHECK_EQ_I32(final_stats.decode_errors + final_stats.raster_errors, 0, "0 decode/raster errors");
+
+  std::printf(
+      "  [ok] live_resize_dpi_50_5px_seam (%s, backend=%s, seams=[1x:%d,2x:%d,1.25x:%d], wm_size=%d, wm_dpichanged=%d, dw_live=%d)\n",
+      label, backend_name(final_stats.active_backend), seam1, seam2, seam125,
+      final_stats.wm_size_count, final_stats.wm_dpichanged_count, final_stats.dw_live_count);
+}
+
+/* ---- Test 12: Core Goal 3 Scenarios (1) shared split-frame delete, (2) A->B->A, (3) user_tag 0-remeasure ---- */
+
+static void test_goal3_shared_text_aba_and_user_tag_zero_remeasure_windows(void) {
+  g_tests_run += 1;
+
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_LIFECYCLE_PROBE);
+  cfg.logical_width = 400.0;
+  cfg.logical_height = 300.0;
+  cfg.scale_factor = 1.0;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "lifecycle_probe Windows host created");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "lifecycle_probe initial render");
+
+  int32_t s1 = prism_windows_host_find_drawn_text_id_ascii(host, "Shared Paragraph");
+  int32_t aba_a = prism_windows_host_find_drawn_text_id_ascii(host, "ABA-Alpha");
+  int32_t rebind_id = prism_windows_host_find_drawn_text_id_ascii(host, "Rebind-Text");
+  CHECK(s1 >= 1 && aba_a >= 1 && rebind_id >= 1, "found real positive 31-bit DirectWrite IDs");
+
+  /* Scenario 1: Dual-node sharing of S1 + split-frame deletion (ProbeStep 1 -> 2 -> 3) */
+  prism_host_event_t ev_s1 = prism_event_probe_step(1);
+  CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &ev_s1), PRISM_OK, "ProbeStep(1) attach node_b");
+  prism_text_holder_counts_t hc;
+  CHECK(prism_windows_host_get_text_holders(host, s1, &hc) == 1, "S1 live after ProbeStep(1)");
+  CHECK_EQ_I32(hc.layout_held, 1, "S1 layout_held == 1");
+  CHECK_EQ_I32(hc.scene_held, 1, "S1 scene_held == 1");
+
+  /* Verify second shared node actually rendered real DirectWrite glyphs at (200..380, 94..122) */
+  int32_t pw = 0, ph = 0;
+  prism_windows_host_get_physical_size(host, &pw, &ph);
+  size_t fb_bytes = static_cast<size_t>(pw) * static_cast<size_t>(ph) * 4U;
+  uint8_t *fb = static_cast<uint8_t *>(std::malloc(fb_bytes));
+  CHECK(fb != nullptr, "alloc probe fb");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, fb, fb_bytes), PRISM_OK, "read step 1 pixels");
+  int32_t shared_b_glyphs = count_dark_pixels(fb, pw, ph, 200, 94, 380, 122);
+  CHECK(shared_b_glyphs >= 30, "second shared node rendered real DirectWrite glyphs using same S1");
+  std::free(fb);
+
+  /* ProbeStep(2): delete node_a while node_b keeps S1 -> S1 NOT retired, NOT IUnknown::Released */
+  int32_t dw_rel_before_s2 = prism_windows_host_get_stats(host).dw_release_count;
+  prism_host_event_t ev_s2 = prism_event_probe_step(2);
+  CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &ev_s2), PRISM_OK, "ProbeStep(2) remove node_a");
+  CHECK(!prism_windows_host_last_retired_contains(host, s1), "S1 NOT retired while node_b alive");
+  CHECK(prism_windows_host_get_text_holders(host, s1, &hc) == 1, "S1 STILL live after first delete");
+  CHECK_EQ_I32(hc.layout_held, 0, "S1 layout_held == 0 after node_a disposed");
+  CHECK_EQ_I32(hc.scene_held, 1, "S1 scene_held == 1 while node_b alive");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).dw_release_count, dw_rel_before_s2,
+               "S1 NOT IUnknown::Released on first split-frame delete");
+
+  /* ProbeStep(3) with deferred ack: S1 alive before ack, physically Released ONLY after ack */
+  prism_windows_host_set_defer_commit(host, 1);
+  prism_host_event_t ev_s3 = prism_event_probe_step(3);
+  CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &ev_s3), PRISM_OK, "ProbeStep(3) remove node_b");
+  CHECK(prism_windows_host_last_retired_contains(host, s1), "S1 retired when last holder removed");
+  CHECK(prism_windows_host_get_text_holders(host, s1, &hc) == 1, "S1 STILL live before ack");
+  CHECK(hc.scene_held == 1 && hc.candidate_held >= 1, "S1 held by scene & candidate before ack");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).dw_release_count, dw_rel_before_s2,
+               "S1 NOT IUnknown::Released before ack");
+  CHECK_EQ_I32(prism_windows_host_commit_pending_frame(host), PRISM_OK, "commit & ack ProbeStep(3)");
+  CHECK(prism_windows_host_get_text_holders(host, s1, &hc) == 0, "S1 physically destroyed after ack");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).dw_release_count, dw_rel_before_s2 + 1,
+               "S1 physically IUnknown::Released exactly once after ack");
+  prism_windows_host_set_defer_commit(host, 0);
+
+  /* Scenario 2: Same-frame A -> B -> A roundtrip (ProbeStep 4) -> 0 premature Release */
+  int32_t dw_rel_before_aba = prism_windows_host_get_stats(host).dw_release_count;
+  prism_host_event_t ev_s4 = prism_event_probe_step(4);
+  CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &ev_s4), PRISM_OK, "ProbeStep(4) A->B->A");
+  CHECK(!prism_windows_host_last_retired_contains(host, aba_a), "ABA-Alpha NOT retired");
+  CHECK(prism_windows_host_get_text_holders(host, aba_a, &hc) == 1, "ABA-Alpha remains live");
+  CHECK_EQ_I32(hc.scene_held, 1, "ABA-Alpha scene_held == 1");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).dw_release_count, dw_rel_before_aba,
+               "0 premature IUnknown::Releases on same-frame A->B->A");
+
+  /* Scenario 3: set_user_tag zero-remeasure rebind (ProbeStep 5) */
+  int32_t dw_measures_before_rebind = prism_windows_host_get_stats(host).dw_measure_calls;
+  prism_host_event_t ev_s5 = prism_event_probe_step(5);
+  CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &ev_s5), PRISM_OK, "ProbeStep(5) user_tag rebind");
+  CHECK(!prism_windows_host_last_retired_contains(host, rebind_id), "Rebind-Text NOT retired");
+
+  prism_frame_stats_t fstats;
+  CHECK_EQ_I32(prism_windows_host_get_frame_stats(host, &fstats), PRISM_OK, "rebind frame stats");
+  CHECK_EQ_I32(fstats.text_measure_calls, 0, "user_tag rebind layout text_measure_calls == 0");
+  CHECK(fstats.layout_upserts >= 1, "user_tag rebind layout_upserts >= 1");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).dw_measure_calls, dw_measures_before_rebind,
+               "user_tag rebind DirectWrite measure_calls delta == 0");
+  CHECK(prism_windows_host_get_text_holders(host, rebind_id, &hc) == 1, "rebind_id remains live");
+  CHECK_EQ_I32(prism_windows_host_find_drawn_text_id_ascii(host, "Rebind-Text"), rebind_id,
+               "same ShapedTextId preserved & drawn after user_tag rebind");
+
+  prism_session_diagnostics_t final_diag;
+  prism_windows_host_stats_t final_stats;
+  size_t leaked = prism_windows_host_destroy(host, &final_diag, &final_stats);
+  CHECK_EQ_I32(static_cast<int32_t>(leaked), 0, "lifecycle_probe leaked 0");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "lifecycle_probe strictly clean");
+  CHECK_EQ_I32(final_stats.dw_live_count, 0, "lifecycle_probe dw_live == 0");
+  CHECK_EQ_I32(final_stats.dw_nonzero_final_release_count, 0, "lifecycle_probe final Release == 0");
+  CHECK_EQ_I32(final_stats.pool_violation_count, 0, "0 pool violations");
+
+  std::printf(
+      "  [ok] goal3_shared_aba_user_tag_windows (s1=%d shared_b_px=%d, aba_rel_delta=0, rebind_measures=0, dw_live=%d)\n",
+      s1, shared_b_glyphs, final_stats.dw_live_count);
+}
+
+/* ---- Test 13: Core Goal 3 Scenario (4) frame rejection + continued clicks auto full-viewport resync ---- */
+
+static void test_goal3_frame_rejection_and_click_resync_windows(void) {
+  g_tests_run += 1;
+
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_LIFECYCLE_PROBE);
+  cfg.logical_width = 400.0;
+  cfg.logical_height = 300.0;
+  cfg.scale_factor = 1.0;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "reject_resync host created");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "reject_resync initial render");
+
+  int32_t clicks0_id = prism_windows_host_find_drawn_text_id_ascii(host, "ProbeClicks: 0");
+  CHECK(clicks0_id >= 1, "found ProbeClicks: 0 ID");
+
+  int32_t pw = 0, ph = 0;
+  prism_windows_host_get_physical_size(host, &pw, &ph);
+  size_t fb_bytes = static_cast<size_t>(pw) * static_cast<size_t>(ph) * 4U;
+  uint8_t *fb_before = static_cast<uint8_t *>(std::malloc(fb_bytes));
+  uint8_t *fb_after_reject = static_cast<uint8_t *>(std::malloc(fb_bytes));
+  uint8_t *fb_after_resync = static_cast<uint8_t *>(std::malloc(fb_bytes));
+  CHECK(fb_before != nullptr && fb_after_reject != nullptr && fb_after_resync != nullptr, "alloc reject fbs");
+
+  /* Click 1 down (committed) */
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_mouse_down(host, 96.0, 36.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+      PRISM_OK,
+      "click 1 down");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, fb_before, fb_bytes), PRISM_OK, "read pre-reject");
+
+  /* Click 1 up with deferred commit -> REJECT candidate frame! */
+  int32_t dw_rel_before_rej = prism_windows_host_get_stats(host).dw_release_count;
+  prism_windows_host_set_defer_commit(host, 1);
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_mouse_up(host, 96.0, 36.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+      PRISM_OK,
+      "click 1 up staged");
+  CHECK(prism_windows_host_last_retired_contains(host, clicks0_id),
+        "staged click 1 up proposed retiring ProbeClicks: 0");
+  int32_t clicks1_id = prism_windows_host_find_drawn_text_id_ascii(host, "ProbeClicks: 1");
+  CHECK(clicks1_id >= 1 && clicks1_id != clicks0_id, "staged ProbeClicks: 1 allocated");
+
+  CHECK_EQ_I32(prism_windows_host_reject_pending_frame(host), PRISM_OK, "explicitly reject candidate");
+  prism_windows_host_stats_t st = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st.rejected_frames, 1, "rejected_frames == 1");
+  CHECK_EQ_I32(st.dw_release_count, dw_rel_before_rej, "reject did NOT Release ProbeClicks: 0");
+  prism_text_holder_counts_t hc;
+  CHECK(prism_windows_host_get_text_holders(host, clicks0_id, &hc) == 1, "clicks0_id STILL live after reject");
+  CHECK_EQ_I32(hc.scene_held, 1, "clicks0_id scene_held == 1 (baseline NOT advanced)");
+  CHECK_EQ_I32(hc.candidate_held, 0, "candidate_held == 0 after reject");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, fb_after_reject, fb_bytes), PRISM_OK, "read post-reject");
+  CHECK(std::memcmp(fb_before, fb_after_reject, fb_bytes) == 0, "rejected frame did NOT mutate backing pixels");
+
+  /* Re-enable auto-commit and continue responding to real Win32 click -> automatic full-viewport resync! */
+  prism_windows_host_set_defer_commit(host, 0);
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_mouse_down(host, 96.0, 36.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+      PRISM_OK,
+      "click 2 down resync");
+  st = prism_windows_host_get_stats(host);
+  CHECK(st.last_damage_area >= 400.0 * 300.0 - 1.0,
+        "first frame after rejection triggered full-viewport resync");
+  CHECK(prism_windows_host_last_retired_contains(host, clicks0_id),
+        "resync frame retired confirmed clicks0_id");
+  CHECK(prism_windows_host_last_acquired_contains(host, clicks1_id),
+        "resync frame acquired clicks1_id");
+  CHECK(prism_windows_host_get_text_holders(host, clicks0_id, &hc) == 0,
+        "clicks0_id physically Released after resync ack");
+
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_mouse_up(host, 96.0, 36.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+      PRISM_OK,
+      "click 2 up");
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(host, "ProbeClicks: 2") > 0,
+        "continued click advanced to ProbeClicks: 2");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, fb_after_resync, fb_bytes), PRISM_OK, "read post-resync");
+  CHECK(count_differing_pixels(fb_before, fb_after_resync, pw, ph, 16, 60, 220, 92) > 5,
+        "backing pixels updated with ProbeClicks: 2 glyphs");
+
+  prism_session_diagnostics_t final_diag;
+  prism_windows_host_stats_t final_stats;
+  size_t leaked = prism_windows_host_destroy(host, &final_diag, &final_stats);
+  std::free(fb_before);
+  std::free(fb_after_reject);
+  std::free(fb_after_resync);
+
+  CHECK_EQ_I32(static_cast<int32_t>(leaked), 0, "reject_resync leaked 0");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "reject_resync strictly clean");
+  CHECK_EQ_I32(final_stats.dw_live_count, 0, "reject_resync dw_live == 0");
+  CHECK_EQ_I32(final_stats.dw_nonzero_final_release_count, 0, "reject_resync final Release == 0");
+  CHECK_EQ_I32(final_stats.pool_violation_count, 0, "0 pool violations");
+
+  std::printf(
+      "  [ok] goal3_frame_rejection_click_resync_windows (rejected=%d, full_resync=1, clicks=2, dw_live=%d)\n",
+      final_stats.rejected_frames, final_stats.dw_live_count);
+}
+
+/* ---- Test 14 & 15: Core Goal 3 Scenario (5) DXGI_ERROR_DEVICE_REMOVED rebuild byte-for-byte == cold render ---- */
+
+static void test_goal3_device_removed_recovery_cold_render_byte_exact(
+    prism_windows_backend_t requested_backend,
+    const char *label) {
+  g_tests_run += 1;
+
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_DPI_SEAM_TEST);
+  cfg.logical_width = 420.0;
+  cfg.logical_height = 300.0;
+  cfg.scale_factor = 1.25;
+  cfg.requested_backend = requested_backend;
+
+  /* Window A: normal interaction -> DXGI_ERROR_DEVICE_REMOVED -> mid-flight reject -> rebuild & recovery */
+  prism_windows_host_t *win_a = prism_windows_host_create(&cfg);
+  CHECK(win_a != nullptr, "device_removed win_a created");
+  CHECK_EQ_I32(prism_windows_host_render_frame(win_a), PRISM_OK, "win_a frame 0 ok");
+
+  /* Click 1 + visual-only update + leave viewport */
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(win_a, 96.0, 128.0, 0), PRISM_OK, "win_a move 1");
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_mouse_down(win_a, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+      PRISM_OK,
+      "win_a down 1");
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_mouse_up(win_a, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+      PRISM_OK,
+      "win_a up 1");
+  prism_host_event_t ev_vis = prism_event_visual_only_update();
+  CHECK_EQ_I32(prism_windows_host_dispatch_event(win_a, &ev_vis), PRISM_OK, "win_a visual update");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_leave(win_a), PRISM_OK, "win_a leave 1");
+
+  /* Inject DXGI_ERROR_DEVICE_REMOVED (tears down D3D11/Direct2D/backing COM interfaces) */
+  CHECK_EQ_I32(prism_windows_host_inject_device_removed(win_a), PRISM_OK, "inject DXGI_ERROR_DEVICE_REMOVED");
+
+  /* Mid-flight click 2 hits lost device -> fails with PRISM_ERR_WINDOWS_DEVICE_LOST & rejects candidate */
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_mouse_down(win_a, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+      PRISM_ERR_WINDOWS_DEVICE_LOST,
+      "mid-flight down fails & rejects on removed device");
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_mouse_up(win_a, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+      PRISM_ERR_WINDOWS_DEVICE_LOST,
+      "mid-flight up fails & rejects on removed device");
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_mouse_leave(win_a),
+      PRISM_ERR_WINDOWS_DEVICE_LOST,
+      "mid-flight leave fails & rejects on removed device");
+
+  prism_windows_host_stats_t st_a = prism_windows_host_get_stats(win_a);
+  CHECK_EQ_I32(st_a.device_loss_count, 1, "device_loss_count == 1");
+  CHECK_EQ_I32(st_a.device_loss_rejects, 3, "all 3 mid-flight frames cleanly rejected");
+  CHECK_EQ_I32(st_a.rejected_frames, 3, "rejected_frames == 3");
+  CHECK_EQ_I32(st_a.raster_errors, 0, "0 unexpected raster_errors");
+  CHECK_EQ_I32(st_a.pool_violation_count, 0, "0 pool violations during device removal");
+
+  /* Recover device: surface_lost -> recreate D3D11/D2D + persistent backing -> full-viewport render & ack */
+  CHECK_EQ_I32(prism_windows_host_recover_device(win_a), PRISM_OK, "recover device ok");
+  st_a = prism_windows_host_get_stats(win_a);
+  CHECK_EQ_I32(st_a.device_recovery_count, 1, "device_recovery_count == 1");
+  CHECK(st_a.last_damage_area >= 420.0 * 300.0 - 1.0, "recovery rendered full viewport");
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(win_a, "Scale: 1.25 Clicks: 2") > 0,
+        "recovered frame drew Scale: 1.25 Clicks: 2");
+
+  int32_t pw = 0, ph = 0;
+  prism_windows_host_get_physical_size(win_a, &pw, &ph);
+  size_t fb_bytes = static_cast<size_t>(pw) * static_cast<size_t>(ph) * 4U;
+  uint8_t *fb_recovered = static_cast<uint8_t *>(std::malloc(fb_bytes));
+  uint8_t *fb_recovered_wire = static_cast<uint8_t *>(std::malloc(fb_bytes));
+  uint8_t *fb_cold = static_cast<uint8_t *>(std::malloc(fb_bytes));
+  CHECK(fb_recovered != nullptr && fb_recovered_wire != nullptr && fb_cold != nullptr, "alloc recovery fbs");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(win_a, fb_recovered, fb_bytes), PRISM_OK, "read recovered");
+
+  /* Verify 50.5px seam == 0 after recovery */
+  int32_t rpx = 0, bpx = 0, spx = -1;
+  check_50_5px_boxes_zero_seam(fb_recovered, pw, ph, 1.25, &rpx, &bpx, &spx);
+  CHECK(rpx > 0 && bpx > 0 && spx == 0, "recovered 1.25x 50.5px seam_pixels == 0");
+
+  /* Also verify Path B: device removal + HostEvent::SurfaceLost over 56-byte wire protocol */
+  CHECK_EQ_I32(prism_windows_host_inject_device_removed(win_a), PRISM_OK, "inject 2nd device removal");
+  prism_host_event_t ev_sl = prism_event_surface_lost();
+  CHECK_EQ_I32(prism_windows_host_dispatch_event(win_a, &ev_sl), PRISM_OK, "wire SurfaceLost recovery ok");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(win_a, fb_recovered_wire, fb_bytes), PRISM_OK, "read wire recovered");
+
+  /* Window B: brand-new cold-rendered window brought to the exact same state */
+  prism_windows_host_t *win_b = prism_windows_host_create(&cfg);
+  CHECK(win_b != nullptr, "cold-render win_b created");
+  CHECK_EQ_I32(prism_windows_host_render_frame(win_b), PRISM_OK, "win_b frame 0");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(win_b, 96.0, 128.0, 0), PRISM_OK, "win_b move 1");
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_mouse_down(win_b, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+      PRISM_OK,
+      "win_b down 1");
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_mouse_up(win_b, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+      PRISM_OK,
+      "win_b up 1");
+  CHECK_EQ_I32(prism_windows_host_dispatch_event(win_b, &ev_vis), PRISM_OK, "win_b visual update");
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_mouse_down(win_b, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+      PRISM_OK,
+      "win_b down 2");
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_mouse_up(win_b, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+      PRISM_OK,
+      "win_b up 2");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_leave(win_b), PRISM_OK, "win_b leave");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(win_b, fb_cold, fb_bytes), PRISM_OK, "read cold pixels");
+
+  /* Byte-for-byte identity against cold render (0 bytes difference!) */
+  CHECK(std::memcmp(fb_recovered, fb_cold, fb_bytes) == 0,
+        "DXGI_ERROR_DEVICE_REMOVED recovered framebuffer IDENTICAL byte-for-byte to cold render (memcmp == 0)");
+  CHECK(std::memcmp(fb_recovered_wire, fb_cold, fb_bytes) == 0,
+        "wire SurfaceLost recovered framebuffer IDENTICAL byte-for-byte to cold render (memcmp == 0)");
+
+  /* Steady-state update after recovery returns to local micro-damage */
+  CHECK_EQ_I32(prism_windows_host_dispatch_event(win_a, &ev_vis), PRISM_OK, "post-recovery visual update");
+  st_a = prism_windows_host_get_stats(win_a);
+  CHECK(st_a.last_damage_area > 0.0 && st_a.last_damage_area < 420.0 * 300.0 * 0.25,
+        "post-recovery steady-state returned to local micro-damage");
+
+  prism_session_diagnostics_t da, db;
+  prism_windows_host_stats_t fsa, fsb;
+  size_t la = prism_windows_host_destroy(win_a, &da, &fsa);
+  size_t lb = prism_windows_host_destroy(win_b, &db, &fsb);
+  std::free(fb_recovered);
+  std::free(fb_recovered_wire);
+  std::free(fb_cold);
+
+  CHECK_EQ_I32(static_cast<int32_t>(la), 0, "win_a leaked 0");
+  CHECK_EQ_I32(static_cast<int32_t>(lb), 0, "win_b leaked 0");
+  CHECK_EQ_I32(da.is_window_strictly_clean, 1, "win_a clean");
+  CHECK_EQ_I32(db.is_strictly_clean, 1, "win_b & runtime clean");
+  CHECK_EQ_I32(fsa.dw_live_count, 0, "win_a dw_live == 0");
+  CHECK_EQ_I32(fsb.dw_live_count, 0, "win_b dw_live == 0");
+  CHECK_EQ_I32(fsa.dw_nonzero_final_release_count + fsb.dw_nonzero_final_release_count, 0,
+               "all IUnknown::Release returned 0");
+  CHECK_EQ_I32(fsa.pool_violation_count + fsb.pool_violation_count, 0, "0 pool violations");
+
+  std::printf(
+      "  [ok] goal3_device_removed_cold_render_exact (%s, backend=%s, %dx%d %zu bytes memcmp==0, recoveries=%d, dw_live=0)\n",
+      label, backend_name(fsa.active_backend), pw, ph, fb_bytes, fsa.device_recovery_count);
+}
+
+/* ---- Test 16: Core Goal 3 Scenario (6) Async GPU in-flight outliving early close -> deferred IUnknown::Release ---- */
+
+static void test_goal3_async_gpu_in_flight_early_close_deferred_release(void) {
+  g_tests_run += 1;
+
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg.logical_width = 400.0;
+  cfg.logical_height = 300.0;
+  cfg.scale_factor = 1.0;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "async_gpu host created");
+  prism_windows_host_set_async_gpu_flight(host, 1);
+
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "async_gpu frame 0 render & ack");
+  int32_t id_count0 = prism_windows_host_find_drawn_text_id_ascii(host, "Count: 0");
+  int32_t id_inc = prism_windows_host_find_drawn_text_id_ascii(host, "Increment");
+  int32_t id_theme = prism_windows_host_find_drawn_text_id_ascii(host, "Theme");
+  CHECK(id_count0 >= 1 && id_inc >= 1 && id_theme >= 1, "found all 3 DirectWrite IDs in flight");
+
+  prism_windows_host_stats_t st = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st.active_gpu_flights, 1, "1 async GPU flight active");
+  CHECK(st.dw_live_count >= 3, "at least 3 DirectWrite objects live");
+
+  /* Also stage an unconfirmed candidate (click down + up -> Count: 1) WITHOUT acking before early close */
+  prism_windows_host_set_defer_commit(host, 1);
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_mouse_down(host, 96.0, 76.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+      PRISM_OK,
+      "stage unacked down");
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_mouse_up(host, 96.0, 76.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+      PRISM_OK,
+      "stage unacked up");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).has_staged_commit, 1, "unconfirmed candidate staged");
+
+  /* Early window close WHILE GPU flight is still running AND unconfirmed candidate is staged */
+  prism_session_diagnostics_t close_diag;
+  std::memset(&close_diag, 0, sizeof(close_diag));
+  CHECK_EQ_I32(prism_windows_host_close_window(host, &close_diag), PRISM_OK, "early window close ok");
+
+  /* MoonBit side is IMMEDIATELY strictly clean, while DirectWrite objects stay alive for in-flight GPU */
+  CHECK_EQ_I32(close_diag.is_window_strictly_clean, 1, "MoonBit window immediately strictly clean");
+  CHECK_EQ_I32(close_diag.disposed, 1, "MoonBit window disposed == 1");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "0 active MoonBit windows");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "shared DesktopRuntime immediately clean");
+
+  st = prism_windows_host_get_stats(host);
+  CHECK(st.dw_live_count >= 3, "DirectWrite objects stay alive (dw_live > 0) during in-flight GPU draw");
+  CHECK(st.pool_active_count >= 3, "pool retains in-flight entries after early close");
+  CHECK_EQ_I32(st.pool_violation_count, 0, "0 pool violations on early close");
+
+  int32_t flight_ids[3] = {id_count0, id_inc, id_theme};
+  for (int i = 0; i < 3; i++) {
+    prism_text_holder_counts_t hc;
+    CHECK(prism_windows_host_get_text_holders(host, flight_ids[i], &hc) == 1,
+          "in-flight DirectWrite ID still live after early close");
+    CHECK(hc.layout_held == 0 && hc.scene_held == 0 && hc.candidate_held == 0 && hc.gpu_in_flight >= 1,
+          "ONLY gpu_in_flight keeps DirectWrite object alive");
+  }
+
+  /* GPU finishes later -> deferred IUnknown::Release drains dw_live to 0! */
+  CHECK_EQ_I32(prism_windows_host_finish_gpu_flights(host), PRISM_OK, "finish async GPU flights");
+  st = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st.active_gpu_flights, 0, "0 active GPU flights left");
+  CHECK_EQ_I32(st.dw_live_count, 0, "deferred IUnknown::Release drained dw_live to 0");
+  CHECK_EQ_I32(st.dw_alloc_count, st.dw_release_count, "all DirectWrite objects Released");
+  CHECK_EQ_I32(st.dw_nonzero_final_release_count, 0, "all deferred IUnknown::Release returned refcount 0");
+  CHECK_EQ_I32(st.pool_active_count, 0, "pool active_count == 0");
+  CHECK_EQ_I32(st.pool_violation_count, 0, "0 pool violations");
+
+  prism_windows_host_stats_t final_stats;
+  size_t leaked = prism_windows_host_destroy(host, nullptr, &final_stats);
+  CHECK_EQ_I32(static_cast<int32_t>(leaked), 0, "destroy leaked 0 entries");
+  CHECK_EQ_I32(final_stats.dw_live_count, 0, "final dw_live == 0");
+  CHECK_EQ_I32(final_stats.dw_nonzero_final_release_count, 0, "final Release == 0");
+
+  std::printf(
+      "  [ok] goal3_async_gpu_early_close_deferred_release (dw_alloc=%d, dw_rel=%d, dw_live=%d, violations=0)\n",
+      final_stats.dw_alloc_count, final_stats.dw_release_count, final_stats.dw_live_count);
 }
 
 int main(void) {
@@ -1114,6 +2017,15 @@ int main(void) {
   test_resize_and_dpi_scale_change();
   test_directwrite_upright_multiline_and_recolor();
   test_close_event_and_invalid_create_boundaries();
+  /* Q-02 Multi-window, Per-Monitor DPI v2, Live Resize, 1.0x->2.0x->1.25x seam & Core Goal 3 all 6 scenarios */
+  test_multiwindow_concurrent_hwnd_isolation_and_aba_stale_handles();
+  test_live_resize_dpi_hot_switch_50_5px_seam_and_micro_damage(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
+  test_live_resize_dpi_hot_switch_50_5px_seam_and_micro_damage(PRISM_WINDOWS_BACKEND_D3D11_WARP, "D3D11-WARP");
+  test_goal3_shared_text_aba_and_user_tag_zero_remeasure_windows();
+  test_goal3_frame_rejection_and_click_resync_windows();
+  test_goal3_device_removed_recovery_cold_render_byte_exact(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
+  test_goal3_device_removed_recovery_cold_render_byte_exact(PRISM_WINDOWS_BACKEND_D3D11_WARP, "D3D11-WARP");
+  test_goal3_async_gpu_in_flight_early_close_deferred_release();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
   if (rc.moonbit_init_calls != 1) {
@@ -1132,17 +2044,27 @@ int main(void) {
     std::fprintf(stderr, "FAIL: leaked active sessions = %d\n", prism_bridge_active_session_count());
     g_failures += 1;
   }
+  if (prism_bridge_window_active_count() != 0) {
+    std::fprintf(stderr, "FAIL: leaked active windows = %d\n", prism_bridge_window_active_count());
+    g_failures += 1;
+  }
+  if (prism_bridge_runtime_is_clean() != 1) {
+    std::fprintf(stderr, "FAIL: shared DesktopRuntime not clean at exit\n");
+    g_failures += 1;
+  }
 
   if (g_failures != 0) {
     std::fprintf(stderr, "WINDOWS_HOST_FAIL failures=%d tests=%d\n", g_failures, g_tests_run);
     return 1;
   }
   std::printf(
-      "WINDOWS_HOST_PASS tests=%d moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=%d\n",
+      "WINDOWS_HOST_PASS tests=%d moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=%d active_windows=%d runtime_clean=%d\n",
       g_tests_run,
       static_cast<long long>(rc.moonbit_init_calls),
       static_cast<long long>(rc.bytes_alloc_count),
       static_cast<long long>(rc.bytes_decref_count),
-      prism_bridge_active_session_count());
+      prism_bridge_active_session_count(),
+      prism_bridge_window_active_count(),
+      prism_bridge_runtime_is_clean());
   return 0;
 }
