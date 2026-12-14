@@ -1,0 +1,203 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "fluxionlab/prism/app"
+
+import {
+  "fluxionlab/delta/core",
+  "fluxionlab/layout",
+  "fluxionlab/layout/geom",
+  "fluxionlab/layout/style",
+  "fluxionlab/layout/text",
+  "fluxionlab/locus/input",
+  "fluxionlab/locus/math",
+  "fluxionlab/locus/primitive",
+  "fluxionlab/locus/scene",
+  "fluxionlab/prism/wire",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub const APP_KIND_COUNTER : Int32 = 0
+
+pub const APP_KIND_TOGGLE_BANNER : Int32 = 1
+
+pub fn box(ViewCtx) -> BoxBuilder
+
+pub fn button(ViewCtx, () -> String, text_style? : @text.TextStyle) -> ButtonBuilder
+
+pub fn counter_app_root(ViewCtx) -> Unit
+
+pub fn root_by_kind(Int32) -> ((ViewCtx) -> Unit)?
+
+pub fn static_text(ViewCtx, String, text_style? : @text.TextStyle, color? : @math.Color) -> TextBuilder
+
+pub fn text(ViewCtx, () -> String, text_style? : @text.TextStyle, color? : @math.Color) -> TextBuilder
+
+pub fn toggle_banner_root(ViewCtx) -> Unit
+
+// Errors
+
+// Types and methods
+pub struct AppSession {
+  // private fields
+}
+pub fn AppSession::current_cursor(Self) -> @wire.CursorKind
+pub fn AppSession::destroy_wire(Self, &@text.TextMeasurer) -> Bytes
+pub fn AppSession::diagnostics(Self) -> SessionDiagnostics
+pub fn AppSession::dispatch_event(Self, @wire.HostEvent, &@text.TextMeasurer) -> Bytes
+pub fn AppSession::dispatch_event_wire(Self, Bytes, &@text.TextMeasurer) -> Result[Bytes, @wire.ProtocolError]
+pub fn AppSession::is_disposed(Self) -> Bool
+pub fn AppSession::last_stats(Self) -> FrameStats
+pub fn AppSession::layout_engine(Self) -> @layout.LayoutEngine
+pub fn AppSession::new((ViewCtx) -> Unit, width~ : Double, height~ : Double, scale_factor? : Double) -> Self
+pub fn AppSession::new_by_kind(Int32, width~ : Double, height~ : Double, scale_factor? : Double) -> Self?
+pub fn AppSession::pointer_router(Self) -> @input.PointerRouter
+pub fn AppSession::render_frame_wire(Self, &@text.TextMeasurer) -> Bytes
+pub fn AppSession::scale_factor(Self) -> Double
+pub fn AppSession::scene_graph(Self) -> @scene.SceneGraph
+pub fn AppSession::viewport_height(Self) -> Double
+pub fn AppSession::viewport_width(Self) -> Double
+
+pub struct BoxBuilder {
+  // private fields
+}
+pub fn BoxBuilder::background(Self, @math.Color, radii? : @math.CornerRadii, stroke? : @primitive.StrokeStyle?) -> Unit
+pub fn BoxBuilder::bind_background(Self, () -> @math.Color, radii? : @math.CornerRadii, stroke? : @primitive.StrokeStyle?) -> Unit
+pub fn BoxBuilder::bind_style(Self, () -> @style.BoxStyle) -> Unit
+pub fn BoxBuilder::bind_visual(Self, () -> @primitive.NodeVisual) -> Unit
+pub fn BoxBuilder::children(Self, (ViewCtx) -> Unit) -> Unit
+pub fn BoxBuilder::cursor(Self, @wire.CursorKind) -> Unit
+pub fn BoxBuilder::layout_node(Self) -> @geom.LayoutNodeId
+pub fn BoxBuilder::on_pointer(Self, @input.PointerEventKind, (@input.PointerEventContext) -> Unit) -> Unit
+pub fn BoxBuilder::scene_node(Self) -> @math.SceneNodeId
+pub fn BoxBuilder::style(Self, @style.BoxStyle) -> Unit
+pub fn BoxBuilder::visual(Self, @primitive.NodeVisual) -> Unit
+
+pub struct ButtonBuilder {
+  // private fields
+}
+pub fn ButtonBuilder::bind_normal_color(Self, () -> @math.Color) -> Unit
+pub fn ButtonBuilder::bind_style(Self, () -> @style.BoxStyle) -> Unit
+pub fn ButtonBuilder::colors(Self, normal~ : @math.Color, hover~ : @math.Color, pressed~ : @math.Color) -> Unit
+pub fn ButtonBuilder::cursor(Self, @wire.CursorKind) -> Unit
+pub fn ButtonBuilder::layout_node(Self) -> @geom.LayoutNodeId
+pub fn ButtonBuilder::on_click(Self, () -> Unit) -> Unit
+pub fn ButtonBuilder::radii(Self, @math.CornerRadii) -> Unit
+pub fn ButtonBuilder::scene_node(Self) -> @math.SceneNodeId
+pub fn ButtonBuilder::style(Self, @style.BoxStyle) -> Unit
+pub fn ButtonBuilder::text_color(Self, @math.Color) -> Unit
+
+#derive(Eq, @debug.Debug)
+pub(all) struct FrameStats {
+  frame_seq : Int32
+  layout_patches : Int32
+  layout_upserts : Int32
+  layout_removes : Int32
+  layout_visited_nodes : Int32
+  layout_cache_hits : Int32
+  text_measure_calls : Int32
+  scene_recomputed_nodes : Int32
+  damage_rect_count : Int32
+  damage_area : Double
+  op_count : Int32
+  is_noop : Bool
+  has_damage : Bool
+  has_ops : Bool
+  scene_acquired_count : Int32
+  scene_retired_count : Int32
+  cursor : @wire.CursorKind
+  commit_bytes : Int32
+}
+pub fn FrameStats::zero() -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SessionDiagnostics {
+  delta_clean : Bool
+  layout_clean : Bool
+  scene_strictly_clean : Bool
+  router_strictly_clean : Bool
+  tracked_scene_shaped_texts : Int32
+  registered_node_cursors : Int32
+  registered_hooks : Int32
+  disposed : Bool
+}
+pub fn SessionDiagnostics::is_strictly_clean(Self) -> Bool
+
+pub struct ShapedTextPool {
+  // private fields
+}
+pub fn ShapedTextPool::active_count(Self) -> Int32
+pub fn ShapedTextPool::apply_commit(Self, @wire.DecodedFrameCommit) -> Unit
+pub fn ShapedTextPool::begin_in_flight(Self, Int32) -> Unit
+pub fn ShapedTextPool::end_in_flight(Self, Int32) -> Unit
+pub fn ShapedTextPool::font_size_of(Self, Int32) -> Double?
+pub fn ShapedTextPool::is_live(Self, Int32) -> Bool
+pub fn ShapedTextPool::layout_release_calls(Self) -> Int32
+pub fn ShapedTextPool::measure(Self, String, @text.TextStyle, @style.AvailableSpace, @style.AvailableSpace) -> @text.TextMeasureResult
+pub fn ShapedTextPool::measure_calls(Self) -> Int32
+pub fn ShapedTextPool::new(start_id? : Int32) -> Self
+pub fn ShapedTextPool::physical_release_calls(Self) -> Int32
+pub fn ShapedTextPool::release(Self, @geom.ShapedTextId) -> Unit
+pub fn ShapedTextPool::scene_acquire(Self, Int32) -> Unit
+pub fn ShapedTextPool::scene_retire(Self, Int32) -> Unit
+pub fn ShapedTextPool::text_of(Self, Int32) -> String?
+pub fn ShapedTextPool::violation_count(Self) -> Int32
+pub impl @text.TextMeasurer for ShapedTextPool
+
+pub struct TextBuilder {
+  // private fields
+}
+pub fn TextBuilder::bind_color(Self, () -> @math.Color) -> Unit
+pub fn TextBuilder::bind_style(Self, () -> @style.BoxStyle) -> Unit
+pub fn TextBuilder::color(Self, @math.Color) -> Unit
+pub fn TextBuilder::layout_node(Self) -> @geom.LayoutNodeId
+pub fn TextBuilder::pointer_events(Self, @primitive.PointerEvents) -> Unit
+pub fn TextBuilder::scene_node(Self) -> @math.SceneNodeId
+pub fn TextBuilder::style(Self, @style.BoxStyle) -> Unit
+pub fn TextBuilder::text_style(Self, @text.TextStyle) -> Unit
+
+pub struct ViewCtx {
+  // private fields
+}
+pub fn[T : Eq] ViewCtx::atom(Self, T) -> @core.Atom[T]
+pub fn ViewCtx::component(Self, (Self) -> Unit) -> Unit
+pub fn[T : Eq] ViewCtx::computed(Self, () -> T) -> @core.Computed[T]
+pub fn ViewCtx::mount_dynamic(Self, () -> Bool, (Self) -> Unit) -> Unit
+pub fn ViewCtx::on_clear_last_node(Self, () -> Unit) -> Unit
+pub fn ViewCtx::on_visual_only_trigger(Self, () -> Unit) -> Unit
+pub fn ViewCtx::runtime(Self) -> @core.Runtime
+pub fn ViewCtx::scale_factor(Self) -> Double
+pub fn ViewCtx::scheduler(Self) -> @core.QueueScheduler
+pub fn ViewCtx::scope(Self) -> @core.OwnerScope
+pub fn ViewCtx::viewport_height(Self) -> Double
+pub fn ViewCtx::viewport_width(Self) -> Double
+
+pub struct VirtualHost {
+  // private fields
+}
+pub fn VirtualHost::app_session(Self) -> AppSession
+pub fn VirtualHost::backing_draw_count(Self) -> Int32
+pub fn VirtualHost::clear_only_frames(Self) -> Int32
+pub fn VirtualHost::close(Self) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError]
+pub fn VirtualHost::current_cursor(Self) -> @wire.CursorKind
+pub fn VirtualHost::diagnostics(Self) -> VirtualHostDiagnostics
+pub fn VirtualHost::last_drawn_texts(Self) -> Array[String]
+pub fn VirtualHost::last_frame(Self) -> @wire.DecodedFrameCommit?
+pub fn VirtualHost::last_stats(Self) -> FrameStats
+pub fn VirtualHost::new((ViewCtx) -> Unit, width? : Double, height? : Double, scale_factor? : Double) -> Self
+pub fn VirtualHost::new_by_kind(Int32, width? : Double, height? : Double, scale_factor? : Double) -> Self?
+pub fn VirtualHost::send_event(Self, @wire.HostEvent) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError]
+pub fn VirtualHost::send_raw_event_wire(Self, Bytes) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError]
+pub fn VirtualHost::skipped_noop_frames(Self) -> Int32
+pub fn VirtualHost::text_pool(Self) -> ShapedTextPool
+
+#derive(Eq, @debug.Debug)
+pub(all) struct VirtualHostDiagnostics {
+  session : SessionDiagnostics
+  pool_active_count : Int32
+  pool_violations : Int32
+}
+pub fn VirtualHostDiagnostics::is_all_strictly_clean(Self) -> Bool
+
+// Type aliases
+
+// Traits

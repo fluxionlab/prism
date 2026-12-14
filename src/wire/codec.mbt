@@ -1,0 +1,1027 @@
+///|
+fn is_finite_double(v : Double) -> Bool {
+  !v.is_nan() && !v.is_inf()
+}
+
+///|
+fn mouse_button_to_tag(button : @locus.MouseButton) -> Int32 {
+  match button {
+    None => 0
+    Left => 1
+    Right => 2
+    Middle => 3
+    Back => 4
+    Forward => 5
+  }
+}
+
+///|
+fn mouse_button_from_tag(tag : Int32) -> @locus.MouseButton? {
+  match tag {
+    0 => Some(@locus.MouseButton::None)
+    1 => Some(@locus.MouseButton::Left)
+    2 => Some(@locus.MouseButton::Right)
+    3 => Some(@locus.MouseButton::Middle)
+    4 => Some(@locus.MouseButton::Back)
+    5 => Some(@locus.MouseButton::Forward)
+    _ => None
+  }
+}
+
+///|
+fn read_u32_le_at(bytes : Bytes, offset : Int32) -> UInt32 {
+  let b0 = bytes[offset].to_uint()
+  let b1 = bytes[offset + 1].to_uint()
+  let b2 = bytes[offset + 2].to_uint()
+  let b3 = bytes[offset + 3].to_uint()
+  b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+///|
+fn read_i32_le_at(bytes : Bytes, offset : Int32) -> Int32 {
+  read_u32_le_at(bytes, offset).reinterpret_as_int()
+}
+
+///|
+fn read_u64_le_at(bytes : Bytes, offset : Int32) -> UInt64 {
+  let lo = read_u32_le_at(bytes, offset).to_uint64()
+  let hi = read_u32_le_at(bytes, offset + 4).to_uint64()
+  lo | (hi << 32)
+}
+
+///|
+fn read_finite_double_at(
+  bytes : Bytes,
+  offset : Int32,
+) -> Result[Double, ProtocolError] {
+  let v = read_u64_le_at(bytes, offset).reinterpret_as_double()
+  if !is_finite_double(v) {
+    Err(ProtocolError::NonFiniteFloat(offset~))
+  } else {
+    Ok(v)
+  }
+}
+
+///|
+fn check_zero_i32_at(bytes : Bytes, offset : Int32) -> Result[Unit, ProtocolError] {
+  if read_i32_le_at(bytes, offset) != 0 {
+    Err(ProtocolError::NonZeroPadding(offset~))
+  } else {
+    Ok(())
+  }
+}
+
+///|
+fn check_zero_u64_at(bytes : Bytes, offset : Int32) -> Result[Unit, ProtocolError] {
+  if read_u64_le_at(bytes, offset) != 0UL {
+    Err(ProtocolError::NonZeroPadding(offset~))
+  } else {
+    Ok(())
+  }
+}
+
+///|
+fn write_u32_le(buf : Buffer, v : UInt32) -> Unit {
+  buf.write_uint_le(v)
+}
+
+///|
+fn write_i32_le(buf : Buffer, v : Int32) -> Unit {
+  buf.write_int_le(v)
+}
+
+///|
+fn write_f64_le(buf : Buffer, v : Double) -> Unit {
+  buf.write_double_le(v)
+}
+
+///|
+fn check_valid_modifiers(
+  modifiers : Int32,
+  offset : Int32,
+) -> Result[Unit, ProtocolError] {
+  if (modifiers & MODIFIERS_VALID_MASK.lnot()) != 0 {
+    Err(ProtocolError::InvalidFlags(offset~, flags=modifiers))
+  } else {
+    Ok(())
+  }
+}
+
+///|
+/// Encodes a `HostEvent` into a fixed 56-byte (`% 8 == 0`) little-endian wire packet.
+pub fn encode_host_event(event : HostEvent) -> Result[Bytes, ProtocolError] {
+  let buf = Buffer(capacity=HOST_EVENT_BYTES)
+  write_u32_le(buf, HOST_EVENT_MAGIC)
+  write_i32_le(buf, PROTOCOL_VERSION)
+  match event {
+    PointerMove(pointer_id~, x~, y~, modifiers~) => {
+      if pointer_id < 0 {
+        return Err(ProtocolError::InvalidValue(offset=16))
+      }
+      if check_valid_modifiers(modifiers, 28) is Err(e) {
+        return Err(e)
+      }
+      if !is_finite_double(x) {
+        return Err(ProtocolError::NonFiniteFloat(offset=32))
+      }
+      if !is_finite_double(y) {
+        return Err(ProtocolError::NonFiniteFloat(offset=40))
+      }
+      write_i32_le(buf, EVENT_TAG_POINTER_MOVE)
+      write_i32_le(buf, HOST_EVENT_BYTES)
+      write_i32_le(buf, pointer_id)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, modifiers)
+      write_f64_le(buf, x)
+      write_f64_le(buf, y)
+      write_f64_le(buf, 0.0)
+    }
+    PointerDown(pointer_id~, x~, y~, button~, click_count~, modifiers~) => {
+      if pointer_id < 0 {
+        return Err(ProtocolError::InvalidValue(offset=16))
+      }
+      if click_count < 0 {
+        return Err(ProtocolError::NegativeCount(offset=24, value=click_count))
+      }
+      if check_valid_modifiers(modifiers, 28) is Err(e) {
+        return Err(e)
+      }
+      if !is_finite_double(x) {
+        return Err(ProtocolError::NonFiniteFloat(offset=32))
+      }
+      if !is_finite_double(y) {
+        return Err(ProtocolError::NonFiniteFloat(offset=40))
+      }
+      write_i32_le(buf, EVENT_TAG_POINTER_DOWN)
+      write_i32_le(buf, HOST_EVENT_BYTES)
+      write_i32_le(buf, pointer_id)
+      write_i32_le(buf, mouse_button_to_tag(button))
+      write_i32_le(buf, click_count)
+      write_i32_le(buf, modifiers)
+      write_f64_le(buf, x)
+      write_f64_le(buf, y)
+      write_f64_le(buf, 0.0)
+    }
+    PointerUp(pointer_id~, x~, y~, button~, click_count~, modifiers~) => {
+      if pointer_id < 0 {
+        return Err(ProtocolError::InvalidValue(offset=16))
+      }
+      if click_count < 0 {
+        return Err(ProtocolError::NegativeCount(offset=24, value=click_count))
+      }
+      if check_valid_modifiers(modifiers, 28) is Err(e) {
+        return Err(e)
+      }
+      if !is_finite_double(x) {
+        return Err(ProtocolError::NonFiniteFloat(offset=32))
+      }
+      if !is_finite_double(y) {
+        return Err(ProtocolError::NonFiniteFloat(offset=40))
+      }
+      write_i32_le(buf, EVENT_TAG_POINTER_UP)
+      write_i32_le(buf, HOST_EVENT_BYTES)
+      write_i32_le(buf, pointer_id)
+      write_i32_le(buf, mouse_button_to_tag(button))
+      write_i32_le(buf, click_count)
+      write_i32_le(buf, modifiers)
+      write_f64_le(buf, x)
+      write_f64_le(buf, y)
+      write_f64_le(buf, 0.0)
+    }
+    PointerLeaveViewport(pointer_id~) => {
+      if pointer_id < 0 {
+        return Err(ProtocolError::InvalidValue(offset=16))
+      }
+      write_i32_le(buf, EVENT_TAG_POINTER_LEAVE_VIEWPORT)
+      write_i32_le(buf, HOST_EVENT_BYTES)
+      write_i32_le(buf, pointer_id)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+    }
+    Resize(width~, height~, scale_factor~) => {
+      if !is_finite_double(width) {
+        return Err(ProtocolError::NonFiniteFloat(offset=32))
+      }
+      if !is_finite_double(height) {
+        return Err(ProtocolError::NonFiniteFloat(offset=40))
+      }
+      if !is_finite_double(scale_factor) {
+        return Err(ProtocolError::NonFiniteFloat(offset=48))
+      }
+      if width <= 0.0 {
+        return Err(ProtocolError::InvalidValue(offset=32))
+      }
+      if height <= 0.0 {
+        return Err(ProtocolError::InvalidValue(offset=40))
+      }
+      if scale_factor <= 0.0 {
+        return Err(ProtocolError::InvalidValue(offset=48))
+      }
+      write_i32_le(buf, EVENT_TAG_RESIZE)
+      write_i32_le(buf, HOST_EVENT_BYTES)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_f64_le(buf, width)
+      write_f64_le(buf, height)
+      write_f64_le(buf, scale_factor)
+    }
+    Close => {
+      write_i32_le(buf, EVENT_TAG_CLOSE)
+      write_i32_le(buf, HOST_EVENT_BYTES)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+    }
+    TriggerClearLastNode => {
+      write_i32_le(buf, EVENT_TAG_TRIGGER_CLEAR_LAST_NODE)
+      write_i32_le(buf, HOST_EVENT_BYTES)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+    }
+    TriggerVisualOnlyUpdate => {
+      write_i32_le(buf, EVENT_TAG_TRIGGER_VISUAL_ONLY_UPDATE)
+      write_i32_le(buf, HOST_EVENT_BYTES)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+    }
+    IdleTick => {
+      write_i32_le(buf, EVENT_TAG_IDLE_TICK)
+      write_i32_le(buf, HOST_EVENT_BYTES)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+    }
+  }
+  Ok(buf.to_bytes())
+}
+
+///|
+/// Decodes and strictly validates a 56-byte little-endian `HostEvent` packet.
+pub fn decode_host_event(bytes : Bytes) -> Result[HostEvent, ProtocolError] {
+  let len = bytes.length()
+  if len < 16 {
+    return Err(ProtocolError::TruncatedHeader)
+  }
+  let magic = read_u32_le_at(bytes, 0)
+  if magic != HOST_EVENT_MAGIC {
+    return Err(ProtocolError::InvalidMagic(magic))
+  }
+  let version = read_i32_le_at(bytes, 4)
+  if version != PROTOCOL_VERSION {
+    return Err(ProtocolError::UnsupportedVersion(version))
+  }
+  let tag = read_i32_le_at(bytes, 8)
+  let declared_len = read_i32_le_at(bytes, 12)
+  if len % WIRE_ALIGNMENT != 0 {
+    return Err(ProtocolError::UnalignedLength(len))
+  }
+  if declared_len != HOST_EVENT_BYTES {
+    return Err(
+      ProtocolError::LengthMismatch(
+        expected=HOST_EVENT_BYTES,
+        actual=declared_len,
+      ),
+    )
+  }
+  if len < HOST_EVENT_BYTES {
+    return Err(ProtocolError::TruncatedPayload(offset=len))
+  }
+  if len > HOST_EVENT_BYTES {
+    return Err(ProtocolError::TrailingBytes(offset=HOST_EVENT_BYTES))
+  }
+  let pointer_id = read_i32_le_at(bytes, 16)
+  let button_tag = read_i32_le_at(bytes, 20)
+  let click_count = read_i32_le_at(bytes, 24)
+  let modifiers = read_i32_le_at(bytes, 28)
+  match tag {
+    1 => {
+      if pointer_id < 0 {
+        return Err(ProtocolError::InvalidValue(offset=16))
+      }
+      if check_zero_i32_at(bytes, 20) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 24) is Err(e) {
+        return Err(e)
+      }
+      if check_valid_modifiers(modifiers, 28) is Err(e) {
+        return Err(e)
+      }
+      let x = match read_finite_double_at(bytes, 32) {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      let y = match read_finite_double_at(bytes, 40) {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      if check_zero_u64_at(bytes, 48) is Err(e) {
+        return Err(e)
+      }
+      Ok(HostEvent::PointerMove(pointer_id~, x~, y~, modifiers~))
+    }
+    2 | 3 => {
+      if pointer_id < 0 {
+        return Err(ProtocolError::InvalidValue(offset=16))
+      }
+      let button = match mouse_button_from_tag(button_tag) {
+        Some(b) => b
+        None =>
+          return Err(ProtocolError::InvalidEnumTag(offset=20, tag=button_tag))
+      }
+      if click_count < 0 {
+        return Err(ProtocolError::NegativeCount(offset=24, value=click_count))
+      }
+      if check_valid_modifiers(modifiers, 28) is Err(e) {
+        return Err(e)
+      }
+      let x = match read_finite_double_at(bytes, 32) {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      let y = match read_finite_double_at(bytes, 40) {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      if check_zero_u64_at(bytes, 48) is Err(e) {
+        return Err(e)
+      }
+      if tag == 2 {
+        Ok(
+          HostEvent::PointerDown(
+            pointer_id~,
+            x~,
+            y~,
+            button~,
+            click_count~,
+            modifiers~,
+          ),
+        )
+      } else {
+        Ok(
+          HostEvent::PointerUp(
+            pointer_id~,
+            x~,
+            y~,
+            button~,
+            click_count~,
+            modifiers~,
+          ),
+        )
+      }
+    }
+    4 => {
+      if pointer_id < 0 {
+        return Err(ProtocolError::InvalidValue(offset=16))
+      }
+      if check_zero_i32_at(bytes, 20) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 24) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 28) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 32) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 40) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 48) is Err(e) {
+        return Err(e)
+      }
+      Ok(HostEvent::PointerLeaveViewport(pointer_id~))
+    }
+    5 => {
+      if check_zero_i32_at(bytes, 16) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 20) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 24) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 28) is Err(e) {
+        return Err(e)
+      }
+      let width = match read_finite_double_at(bytes, 32) {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      let height = match read_finite_double_at(bytes, 40) {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      let scale_factor = match read_finite_double_at(bytes, 48) {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      if width <= 0.0 {
+        return Err(ProtocolError::InvalidValue(offset=32))
+      }
+      if height <= 0.0 {
+        return Err(ProtocolError::InvalidValue(offset=40))
+      }
+      if scale_factor <= 0.0 {
+        return Err(ProtocolError::InvalidValue(offset=48))
+      }
+      Ok(HostEvent::Resize(width~, height~, scale_factor~))
+    }
+    6 | 7 | 8 | 9 => {
+      if check_zero_i32_at(bytes, 16) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 20) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 24) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 28) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 32) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 40) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 48) is Err(e) {
+        return Err(e)
+      }
+      match tag {
+        6 => Ok(HostEvent::Close)
+        7 => Ok(HostEvent::TriggerClearLastNode)
+        8 => Ok(HostEvent::TriggerVisualOnlyUpdate)
+        _ => Ok(HostEvent::IdleTick)
+      }
+    }
+    _ => Err(ProtocolError::InvalidEnumTag(offset=8, tag~))
+  }
+}
+
+///|
+/// Computes the 8-byte aligned byte offset where the embedded `@locus` display
+/// frame begins for the given `acquired_count` and `retired_count` (per N-01).
+pub fn frame_commit_display_offset(
+  acquired_count : Int32,
+  retired_count : Int32,
+) -> Int32 {
+  let id_count = acquired_count + retired_count
+  let pad_bytes = if (id_count & 1) == 1 { 4 } else { 0 }
+  FRAME_COMMIT_HEADER_BYTES + id_count * 4 + pad_bytes
+}
+
+///|
+/// Encodes a `FrameCommit` into an 8-byte naturally aligned little-endian wire buffer.
+/// When `(scene_acquired_ids.length() + scene_retired_ids.length())` is odd, an
+/// explicit 4-byte zero padding is emitted before the embedded `@locus` display frame.
+pub fn encode_frame_commit(
+  commit : FrameCommit,
+) -> Result[Bytes, ProtocolError] {
+  if commit.frame_seq < 0 {
+    return Err(ProtocolError::NegativeCount(offset=8, value=commit.frame_seq))
+  }
+  if (commit.flags & FRAME_FLAGS_VALID_MASK.lnot()) != 0 {
+    return Err(ProtocolError::InvalidFlags(offset=12, flags=commit.flags))
+  }
+  let display_len = commit.display_frame_bytes.length()
+  if display_len < @locus.WIRE_HEADER_BYTES {
+    return Err(ProtocolError::InvalidValue(offset=28))
+  }
+  if display_len % WIRE_ALIGNMENT != 0 {
+    return Err(ProtocolError::UnalignedLength(display_len))
+  }
+  let acq_count = commit.scene_acquired_ids.length()
+  let ret_count = commit.scene_retired_ids.length()
+  for i = 0; i < acq_count; i = i + 1 {
+    let raw_id = commit.scene_acquired_ids[i]
+    if raw_id < SHAPED_TEXT_ID_MIN {
+      return Err(
+        ProtocolError::InvalidShapedTextId(
+          offset=FRAME_COMMIT_HEADER_BYTES + i * 4,
+          raw_id~,
+        ),
+      )
+    }
+  }
+  for i = 0; i < ret_count; i = i + 1 {
+    let raw_id = commit.scene_retired_ids[i]
+    if raw_id < SHAPED_TEXT_ID_MIN {
+      return Err(
+        ProtocolError::InvalidShapedTextId(
+          offset=FRAME_COMMIT_HEADER_BYTES + (acq_count + i) * 4,
+          raw_id~,
+        ),
+      )
+    }
+  }
+  let display_offset = frame_commit_display_offset(acq_count, ret_count)
+  let total_bytes = display_offset + display_len
+  let buf = Buffer(capacity=total_bytes)
+  write_u32_le(buf, FRAME_COMMIT_MAGIC)
+  write_i32_le(buf, PROTOCOL_VERSION)
+  write_i32_le(buf, commit.frame_seq)
+  write_i32_le(buf, commit.flags)
+  write_i32_le(buf, commit.cursor.to_tag())
+  write_i32_le(buf, acq_count)
+  write_i32_le(buf, ret_count)
+  write_i32_le(buf, display_len)
+  write_i32_le(buf, total_bytes)
+  write_i32_le(buf, 0)
+  for i = 0; i < acq_count; i = i + 1 {
+    write_i32_le(buf, commit.scene_acquired_ids[i])
+  }
+  for i = 0; i < ret_count; i = i + 1 {
+    write_i32_le(buf, commit.scene_retired_ids[i])
+  }
+  if ((acq_count + ret_count) & 1) == 1 {
+    write_i32_le(buf, 0)
+  }
+  buf.write_bytesview(commit.display_frame_bytes[:])
+  Ok(buf.to_bytes())
+}
+
+///|
+/// Decodes and strictly validates a `FrameCommit` wire buffer, including N-01
+/// odd-count zero padding, positive 31-bit `ShapedTextId` ranges, flag consistency,
+/// and the embedded `@locus` 8-byte aligned display frame.
+pub fn decode_frame_commit(
+  bytes : Bytes,
+) -> Result[DecodedFrameCommit, ProtocolError] {
+  let len = bytes.length()
+  if len < FRAME_COMMIT_HEADER_BYTES {
+    return Err(ProtocolError::TruncatedHeader)
+  }
+  let magic = read_u32_le_at(bytes, 0)
+  if magic != FRAME_COMMIT_MAGIC {
+    return Err(ProtocolError::InvalidMagic(magic))
+  }
+  let version = read_i32_le_at(bytes, 4)
+  if version != PROTOCOL_VERSION {
+    return Err(ProtocolError::UnsupportedVersion(version))
+  }
+  if len % WIRE_ALIGNMENT != 0 {
+    return Err(ProtocolError::UnalignedLength(len))
+  }
+  let frame_seq = read_i32_le_at(bytes, 8)
+  if frame_seq < 0 {
+    return Err(ProtocolError::NegativeCount(offset=8, value=frame_seq))
+  }
+  let flags = read_i32_le_at(bytes, 12)
+  if (flags & FRAME_FLAGS_VALID_MASK.lnot()) != 0 {
+    return Err(ProtocolError::InvalidFlags(offset=12, flags~))
+  }
+  let cursor_tag = read_i32_le_at(bytes, 16)
+  let cursor = match CursorKind::from_tag(cursor_tag) {
+    Some(c) => c
+    None => return Err(ProtocolError::InvalidEnumTag(offset=16, tag=cursor_tag))
+  }
+  let acq_count = read_i32_le_at(bytes, 20)
+  if acq_count < 0 {
+    return Err(ProtocolError::NegativeCount(offset=20, value=acq_count))
+  }
+  let ret_count = read_i32_le_at(bytes, 24)
+  if ret_count < 0 {
+    return Err(ProtocolError::NegativeCount(offset=24, value=ret_count))
+  }
+  let display_len = read_i32_le_at(bytes, 28)
+  if display_len < @locus.WIRE_HEADER_BYTES {
+    return Err(ProtocolError::InvalidValue(offset=28))
+  }
+  if display_len % WIRE_ALIGNMENT != 0 {
+    return Err(ProtocolError::UnalignedLength(display_len))
+  }
+  let total_bytes = read_i32_le_at(bytes, 32)
+  if check_zero_i32_at(bytes, 36) is Err(e) {
+    return Err(e)
+  }
+  // Check lengths in Int64 to prevent overflow on adversarial counts.
+  let id_count64 = acq_count.to_int64() + ret_count.to_int64()
+  let pad64 : Int64 = if (id_count64 & 1L) == 1L { 4L } else { 0L }
+  let display_offset64 = FRAME_COMMIT_HEADER_BYTES.to_int64() +
+    id_count64 * 4L +
+    pad64
+  let expected_total64 = display_offset64 + display_len.to_int64()
+  if expected_total64 != total_bytes.to_int64() {
+    let expected_i32 = if expected_total64 > 2147483647L {
+      2147483647
+    } else {
+      expected_total64.to_int()
+    }
+    return Err(
+      ProtocolError::LengthMismatch(expected=expected_i32, actual=total_bytes),
+    )
+  }
+  if len < total_bytes {
+    return Err(ProtocolError::TruncatedPayload(offset=len))
+  }
+  if len > total_bytes {
+    return Err(ProtocolError::TrailingBytes(offset=total_bytes))
+  }
+  let display_offset = display_offset64.to_int()
+  let scene_acquired_ids : Array[Int32] = Array(capacity=acq_count)
+  let mut cursor_pos = FRAME_COMMIT_HEADER_BYTES
+  for i = 0; i < acq_count; i = i + 1 {
+    let raw_id = read_i32_le_at(bytes, cursor_pos)
+    if raw_id < SHAPED_TEXT_ID_MIN {
+      return Err(ProtocolError::InvalidShapedTextId(offset=cursor_pos, raw_id~))
+    }
+    scene_acquired_ids.push(raw_id)
+    cursor_pos = cursor_pos + 4
+  }
+  let scene_retired_ids : Array[Int32] = Array(capacity=ret_count)
+  for i = 0; i < ret_count; i = i + 1 {
+    let raw_id = read_i32_le_at(bytes, cursor_pos)
+    if raw_id < SHAPED_TEXT_ID_MIN {
+      return Err(ProtocolError::InvalidShapedTextId(offset=cursor_pos, raw_id~))
+    }
+    scene_retired_ids.push(raw_id)
+    cursor_pos = cursor_pos + 4
+  }
+  if ((acq_count + ret_count) & 1) == 1 {
+    if check_zero_i32_at(bytes, cursor_pos) is Err(e) {
+      return Err(e)
+    }
+    cursor_pos = cursor_pos + 4
+  }
+  let display_frame_bytes = bytes[display_offset:display_offset + display_len].to_owned()
+  let display_frame = match @locus.decode_frame(display_frame_bytes) {
+    Ok(f) => f
+    Err(e) => return Err(ProtocolError::EmbeddedDisplayFrameError(e))
+  }
+  // Cross-check envelope flags against decoded @locus DisplayFrame invariants.
+  let expected_flags = (if display_frame.is_noop() {
+      FRAME_FLAG_IS_NOOP
+    } else {
+      0
+    }) |
+    (if display_frame.has_damage() { FRAME_FLAG_HAS_DAMAGE } else { 0 }) |
+    (if display_frame.has_ops() { FRAME_FLAG_HAS_OPS } else { 0 })
+  if flags != expected_flags {
+    return Err(ProtocolError::InvalidFlags(offset=12, flags~))
+  }
+  Ok({
+    frame_seq,
+    flags,
+    cursor,
+    scene_acquired_ids,
+    scene_retired_ids,
+    display_frame_offset: display_offset,
+    display_frame_bytes,
+    display_frame,
+  })
+}
+
+///|
+/// Encodes synchronous text measurement query scalar parameters (`72` bytes, `% 8 == 0`).
+pub fn encode_text_measure_query(
+  query : TextMeasureQueryWire,
+) -> Result[Bytes, ProtocolError] {
+  if query.font_weight < 1 || query.font_weight > 1000 {
+    return Err(ProtocolError::InvalidValue(offset=8))
+  }
+  if query.font_style_tag < 0 || query.font_style_tag > 1 {
+    return Err(
+      ProtocolError::InvalidEnumTag(offset=12, tag=query.font_style_tag),
+    )
+  }
+  if query.wrap_mode_tag < 0 || query.wrap_mode_tag > 2 {
+    return Err(
+      ProtocolError::InvalidEnumTag(offset=16, tag=query.wrap_mode_tag),
+    )
+  }
+  if query.line_height_kind < 0 || query.line_height_kind > 2 {
+    return Err(
+      ProtocolError::InvalidEnumTag(offset=20, tag=query.line_height_kind),
+    )
+  }
+  if query.max_lines < 0 {
+    return Err(ProtocolError::NegativeCount(offset=24, value=query.max_lines))
+  }
+  if query.avail_width_kind < 0 || query.avail_width_kind > 2 {
+    return Err(
+      ProtocolError::InvalidEnumTag(offset=28, tag=query.avail_width_kind),
+    )
+  }
+  if query.avail_height_kind < 0 || query.avail_height_kind > 2 {
+    return Err(
+      ProtocolError::InvalidEnumTag(offset=32, tag=query.avail_height_kind),
+    )
+  }
+  if !is_finite_double(query.font_size) {
+    return Err(ProtocolError::NonFiniteFloat(offset=40))
+  }
+  if query.font_size <= 0.0 {
+    return Err(ProtocolError::InvalidValue(offset=40))
+  }
+  if !is_finite_double(query.line_height_value) {
+    return Err(ProtocolError::NonFiniteFloat(offset=48))
+  }
+  if query.line_height_kind == 0 {
+    if query.line_height_value != 0.0 {
+      return Err(ProtocolError::InvalidValue(offset=48))
+    }
+  } else if query.line_height_value <= 0.0 {
+    return Err(ProtocolError::InvalidValue(offset=48))
+  }
+  if !is_finite_double(query.avail_width_value) {
+    return Err(ProtocolError::NonFiniteFloat(offset=56))
+  }
+  if query.avail_width_kind == 0 {
+    if query.avail_width_value < 0.0 {
+      return Err(ProtocolError::InvalidValue(offset=56))
+    }
+  } else if query.avail_width_value != 0.0 {
+    return Err(ProtocolError::InvalidValue(offset=56))
+  }
+  if !is_finite_double(query.avail_height_value) {
+    return Err(ProtocolError::NonFiniteFloat(offset=64))
+  }
+  if query.avail_height_kind == 0 {
+    if query.avail_height_value < 0.0 {
+      return Err(ProtocolError::InvalidValue(offset=64))
+    }
+  } else if query.avail_height_value != 0.0 {
+    return Err(ProtocolError::InvalidValue(offset=64))
+  }
+  let buf = Buffer(capacity=TEXT_MEASURE_QUERY_BYTES)
+  write_u32_le(buf, TEXT_MEASURE_QUERY_MAGIC)
+  write_i32_le(buf, PROTOCOL_VERSION)
+  write_i32_le(buf, query.font_weight)
+  write_i32_le(buf, query.font_style_tag)
+  write_i32_le(buf, query.wrap_mode_tag)
+  write_i32_le(buf, query.line_height_kind)
+  write_i32_le(buf, query.max_lines)
+  write_i32_le(buf, query.avail_width_kind)
+  write_i32_le(buf, query.avail_height_kind)
+  write_i32_le(buf, 0)
+  write_f64_le(buf, query.font_size)
+  write_f64_le(buf, query.line_height_value)
+  write_f64_le(buf, query.avail_width_value)
+  write_f64_le(buf, query.avail_height_value)
+  Ok(buf.to_bytes())
+}
+
+///|
+/// Decodes and strictly validates a 72-byte `TextMeasureQueryWire` packet.
+pub fn decode_text_measure_query(
+  bytes : Bytes,
+) -> Result[TextMeasureQueryWire, ProtocolError] {
+  let len = bytes.length()
+  if len < 8 {
+    return Err(ProtocolError::TruncatedHeader)
+  }
+  let magic = read_u32_le_at(bytes, 0)
+  if magic != TEXT_MEASURE_QUERY_MAGIC {
+    return Err(ProtocolError::InvalidMagic(magic))
+  }
+  let version = read_i32_le_at(bytes, 4)
+  if version != PROTOCOL_VERSION {
+    return Err(ProtocolError::UnsupportedVersion(version))
+  }
+  if len % WIRE_ALIGNMENT != 0 {
+    return Err(ProtocolError::UnalignedLength(len))
+  }
+  if len < TEXT_MEASURE_QUERY_BYTES {
+    return Err(ProtocolError::TruncatedPayload(offset=len))
+  }
+  if len > TEXT_MEASURE_QUERY_BYTES {
+    return Err(ProtocolError::TrailingBytes(offset=TEXT_MEASURE_QUERY_BYTES))
+  }
+  let font_weight = read_i32_le_at(bytes, 8)
+  if font_weight < 1 || font_weight > 1000 {
+    return Err(ProtocolError::InvalidValue(offset=8))
+  }
+  let font_style_tag = read_i32_le_at(bytes, 12)
+  if font_style_tag < 0 || font_style_tag > 1 {
+    return Err(ProtocolError::InvalidEnumTag(offset=12, tag=font_style_tag))
+  }
+  let wrap_mode_tag = read_i32_le_at(bytes, 16)
+  if wrap_mode_tag < 0 || wrap_mode_tag > 2 {
+    return Err(ProtocolError::InvalidEnumTag(offset=16, tag=wrap_mode_tag))
+  }
+  let line_height_kind = read_i32_le_at(bytes, 20)
+  if line_height_kind < 0 || line_height_kind > 2 {
+    return Err(ProtocolError::InvalidEnumTag(offset=20, tag=line_height_kind))
+  }
+  let max_lines = read_i32_le_at(bytes, 24)
+  if max_lines < 0 {
+    return Err(ProtocolError::NegativeCount(offset=24, value=max_lines))
+  }
+  let avail_width_kind = read_i32_le_at(bytes, 28)
+  if avail_width_kind < 0 || avail_width_kind > 2 {
+    return Err(ProtocolError::InvalidEnumTag(offset=28, tag=avail_width_kind))
+  }
+  let avail_height_kind = read_i32_le_at(bytes, 32)
+  if avail_height_kind < 0 || avail_height_kind > 2 {
+    return Err(ProtocolError::InvalidEnumTag(offset=32, tag=avail_height_kind))
+  }
+  if check_zero_i32_at(bytes, 36) is Err(e) {
+    return Err(e)
+  }
+  let font_size = match read_finite_double_at(bytes, 40) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  if font_size <= 0.0 {
+    return Err(ProtocolError::InvalidValue(offset=40))
+  }
+  let line_height_value = match read_finite_double_at(bytes, 48) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  if line_height_kind == 0 {
+    if read_u64_le_at(bytes, 48) != 0UL {
+      return Err(ProtocolError::NonZeroPadding(offset=48))
+    }
+  } else if line_height_value <= 0.0 {
+    return Err(ProtocolError::InvalidValue(offset=48))
+  }
+  let avail_width_value = match read_finite_double_at(bytes, 56) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  if avail_width_kind == 0 {
+    if avail_width_value < 0.0 {
+      return Err(ProtocolError::InvalidValue(offset=56))
+    }
+  } else if read_u64_le_at(bytes, 56) != 0UL {
+    return Err(ProtocolError::NonZeroPadding(offset=56))
+  }
+  let avail_height_value = match read_finite_double_at(bytes, 64) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  if avail_height_kind == 0 {
+    if avail_height_value < 0.0 {
+      return Err(ProtocolError::InvalidValue(offset=64))
+    }
+  } else if read_u64_le_at(bytes, 64) != 0UL {
+    return Err(ProtocolError::NonZeroPadding(offset=64))
+  }
+  Ok({
+    font_weight,
+    font_style_tag,
+    wrap_mode_tag,
+    line_height_kind,
+    max_lines,
+    avail_width_kind,
+    avail_height_kind,
+    font_size,
+    line_height_value,
+    avail_width_value,
+    avail_height_value,
+  })
+}
+
+///|
+/// Encodes a synchronous text measurement result (`48` bytes, `% 8 == 0`).
+pub fn encode_text_measure_result(
+  res : TextMeasureResultWire,
+) -> Result[Bytes, ProtocolError] {
+  if res.line_count < 0 {
+    return Err(ProtocolError::NegativeCount(offset=8, value=res.line_count))
+  }
+  if res.shaped_text_id < 0 {
+    return Err(
+      ProtocolError::InvalidShapedTextId(offset=12, raw_id=res.shaped_text_id),
+    )
+  }
+  if !is_finite_double(res.width) {
+    return Err(ProtocolError::NonFiniteFloat(offset=16))
+  }
+  if res.width < 0.0 {
+    return Err(ProtocolError::InvalidValue(offset=16))
+  }
+  if !is_finite_double(res.height) {
+    return Err(ProtocolError::NonFiniteFloat(offset=24))
+  }
+  if res.height < 0.0 {
+    return Err(ProtocolError::InvalidValue(offset=24))
+  }
+  if !is_finite_double(res.first_baseline) {
+    return Err(ProtocolError::NonFiniteFloat(offset=32))
+  }
+  if res.first_baseline < 0.0 {
+    return Err(ProtocolError::InvalidValue(offset=32))
+  }
+  if !is_finite_double(res.last_baseline) {
+    return Err(ProtocolError::NonFiniteFloat(offset=40))
+  }
+  if res.last_baseline < 0.0 {
+    return Err(ProtocolError::InvalidValue(offset=40))
+  }
+  let buf = Buffer(capacity=TEXT_MEASURE_RESULT_BYTES)
+  write_u32_le(buf, TEXT_MEASURE_RESULT_MAGIC)
+  write_i32_le(buf, PROTOCOL_VERSION)
+  write_i32_le(buf, res.line_count)
+  write_i32_le(buf, res.shaped_text_id)
+  write_f64_le(buf, res.width)
+  write_f64_le(buf, res.height)
+  write_f64_le(buf, res.first_baseline)
+  write_f64_le(buf, res.last_baseline)
+  Ok(buf.to_bytes())
+}
+
+///|
+/// Decodes and strictly validates a 48-byte `TextMeasureResultWire` packet.
+pub fn decode_text_measure_result(
+  bytes : Bytes,
+) -> Result[TextMeasureResultWire, ProtocolError] {
+  let len = bytes.length()
+  if len < 8 {
+    return Err(ProtocolError::TruncatedHeader)
+  }
+  let magic = read_u32_le_at(bytes, 0)
+  if magic != TEXT_MEASURE_RESULT_MAGIC {
+    return Err(ProtocolError::InvalidMagic(magic))
+  }
+  let version = read_i32_le_at(bytes, 4)
+  if version != PROTOCOL_VERSION {
+    return Err(ProtocolError::UnsupportedVersion(version))
+  }
+  if len % WIRE_ALIGNMENT != 0 {
+    return Err(ProtocolError::UnalignedLength(len))
+  }
+  if len < TEXT_MEASURE_RESULT_BYTES {
+    return Err(ProtocolError::TruncatedPayload(offset=len))
+  }
+  if len > TEXT_MEASURE_RESULT_BYTES {
+    return Err(ProtocolError::TrailingBytes(offset=TEXT_MEASURE_RESULT_BYTES))
+  }
+  let line_count = read_i32_le_at(bytes, 8)
+  if line_count < 0 {
+    return Err(ProtocolError::NegativeCount(offset=8, value=line_count))
+  }
+  let shaped_text_id = read_i32_le_at(bytes, 12)
+  if shaped_text_id < 0 {
+    return Err(
+      ProtocolError::InvalidShapedTextId(offset=12, raw_id=shaped_text_id),
+    )
+  }
+  let width = match read_finite_double_at(bytes, 16) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  if width < 0.0 {
+    return Err(ProtocolError::InvalidValue(offset=16))
+  }
+  let height = match read_finite_double_at(bytes, 24) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  if height < 0.0 {
+    return Err(ProtocolError::InvalidValue(offset=24))
+  }
+  let first_baseline = match read_finite_double_at(bytes, 32) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  if first_baseline < 0.0 {
+    return Err(ProtocolError::InvalidValue(offset=32))
+  }
+  let last_baseline = match read_finite_double_at(bytes, 40) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  if last_baseline < 0.0 {
+    return Err(ProtocolError::InvalidValue(offset=40))
+  }
+  Ok({
+    line_count,
+    shaped_text_id,
+    width,
+    height,
+    first_baseline,
+    last_baseline,
+  })
+}

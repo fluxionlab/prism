@@ -1,0 +1,940 @@
+///|
+priv struct HookEntry {
+  id : Int32
+  cb : () -> Unit
+}
+
+///|
+priv struct AppCore {
+  rt : @delta.Runtime
+  scheduler : @delta.QueueScheduler
+  layout : @layout.LayoutEngine
+  scene : @locus.SceneGraph
+  router : @locus.PointerRouter
+  viewport_w : @delta.Atom[Double]
+  viewport_h : @delta.Atom[Double]
+  scale_factor : @delta.Atom[Double]
+  node_cursors : Map[@locus.SceneNodeId, @wire.CursorKind]
+  clear_hooks : Array[HookEntry]
+  visual_hooks : Array[HookEntry]
+  mut next_hook_id : Int32
+}
+
+///|
+fn AppCore::set_node_cursor(
+  self : AppCore,
+  node : @locus.SceneNodeId,
+  cursor : @wire.CursorKind,
+  scope : @delta.OwnerScope,
+) -> Unit {
+  let already_tracked = self.node_cursors.contains(node)
+  self.node_cursors.set(node, cursor)
+  if !already_tracked {
+    scope.on_cleanup(() => self.node_cursors.remove(node))
+  }
+}
+
+///|
+fn AppCore::register_clear_hook(
+  self : AppCore,
+  scope : @delta.OwnerScope,
+  cb : () -> Unit,
+) -> Unit {
+  if !scope.is_alive() {
+    return
+  }
+  let id = self.next_hook_id
+  self.next_hook_id = id + 1
+  self.clear_hooks.push({ id, cb })
+  scope.on_cleanup(() => {
+    for i = 0; i < self.clear_hooks.length(); i = i + 1 {
+      if self.clear_hooks[i].id == id {
+        ignore(self.clear_hooks.remove(i))
+        break
+      }
+    }
+  })
+}
+
+///|
+fn AppCore::register_visual_hook(
+  self : AppCore,
+  scope : @delta.OwnerScope,
+  cb : () -> Unit,
+) -> Unit {
+  if !scope.is_alive() {
+    return
+  }
+  let id = self.next_hook_id
+  self.next_hook_id = id + 1
+  self.visual_hooks.push({ id, cb })
+  scope.on_cleanup(() => {
+    for i = 0; i < self.visual_hooks.length(); i = i + 1 {
+      if self.visual_hooks[i].id == id {
+        ignore(self.visual_hooks.remove(i))
+        break
+      }
+    }
+  })
+}
+
+///|
+/// Build context passed into Run-Once business root components and nested builders.
+pub struct ViewCtx {
+  priv core : AppCore
+  priv owner : @delta.OwnerScope
+  priv parent_layout : @layout.LayoutNodeId
+  priv parent_scene : @locus.SceneNodeId
+}
+
+///|
+/// Returns the reactive runtime associated with this view tree.
+pub fn ViewCtx::runtime(self : ViewCtx) -> @delta.Runtime {
+  self.core.rt
+}
+
+///|
+/// Returns the shared frame-level queue scheduler.
+pub fn ViewCtx::scheduler(self : ViewCtx) -> @delta.QueueScheduler {
+  self.core.scheduler
+}
+
+///|
+/// Returns the current component's owning `@delta.OwnerScope`.
+pub fn ViewCtx::scope(self : ViewCtx) -> @delta.OwnerScope {
+  self.owner
+}
+
+///|
+/// Reactive read of current window logical width.
+pub fn ViewCtx::viewport_width(self : ViewCtx) -> Double {
+  self.core.viewport_w.get()
+}
+
+///|
+/// Reactive read of current window logical height.
+pub fn ViewCtx::viewport_height(self : ViewCtx) -> Double {
+  self.core.viewport_h.get()
+}
+
+///|
+/// Reactive read of current window DPI scale factor.
+pub fn ViewCtx::scale_factor(self : ViewCtx) -> Double {
+  self.core.scale_factor.get()
+}
+
+///|
+/// Allocates an `@delta.Atom` owned by the current component scope.
+pub fn[T : Eq] ViewCtx::atom(self : ViewCtx, initial : T) -> @delta.Atom[T] {
+  self.owner.with_scope(() => @delta.atom(self.core.rt, initial))
+}
+
+///|
+/// Allocates a derived `@delta.Computed` owned by the current component scope.
+pub fn[T : Eq] ViewCtx::computed(
+  self : ViewCtx,
+  compute : () -> T,
+) -> @delta.Computed[T] {
+  self.owner.with_scope(() => @delta.computed(self.core.rt, compute))
+}
+
+///|
+/// Registers a scope-owned callback invoked when `HostEvent::TriggerClearLastNode` arrives.
+pub fn ViewCtx::on_clear_last_node(
+  self : ViewCtx,
+  handler : () -> Unit,
+) -> Unit {
+  self.core.register_clear_hook(self.owner, handler)
+}
+
+///|
+/// Registers a scope-owned callback invoked when `HostEvent::TriggerVisualOnlyUpdate` arrives.
+pub fn ViewCtx::on_visual_only_trigger(
+  self : ViewCtx,
+  handler : () -> Unit,
+) -> Unit {
+  self.core.register_visual_hook(self.owner, handler)
+}
+
+///|
+/// Runs `build` once inside a dedicated child `@delta.OwnerScope`.
+/// Silently aborts if the parent scope is already disposing or dead.
+pub fn ViewCtx::component(self : ViewCtx, build : (ViewCtx) -> Unit) -> Unit {
+  match self.core.rt.try_create_child_scope(owner=self.owner) {
+    Some(child_scope) => {
+      let child_ctx : ViewCtx = {
+        core: self.core,
+        owner: child_scope,
+        parent_layout: self.parent_layout,
+        parent_scene: self.parent_scene,
+      }
+      self.core.rt.untrack(() => child_scope.with_scope(() => build(child_ctx)))
+    }
+    None => ()
+  }
+}
+
+///|
+/// Conditionally mounts or disposes a Run-Once subtree inside an isolated child
+/// `@delta.OwnerScope` whenever `visible()` toggles.
+pub fn ViewCtx::mount_dynamic(
+  self : ViewCtx,
+  visible : () -> Bool,
+  build : (ViewCtx) -> Unit,
+) -> Unit {
+  let active_scope : Ref[@delta.OwnerScope?] = Ref(None)
+  let mounted : Ref[Bool] = Ref(false)
+  let parent_scope = self.owner
+  let core = self.core
+  let parent_layout = self.parent_layout
+  let parent_scene = self.parent_scene
+  parent_scope.on_cleanup(() => {
+    match active_scope.val {
+      Some(s) => {
+        active_scope.val = None
+        mounted.val = false
+        s.dispose()
+      }
+      None => ()
+    }
+  })
+  ignore(
+    parent_scope.with_scope(() => {
+      @delta.autorun_with_options(core.rt, scheduler=core.scheduler, _ctx => {
+        let should_mount = visible()
+        if should_mount && !mounted.val {
+          match core.rt.try_create_child_scope(owner=parent_scope) {
+            Some(child_scope) => {
+              active_scope.val = Some(child_scope)
+              mounted.val = true
+              let child_ctx : ViewCtx = {
+                core,
+                owner: child_scope,
+                parent_layout,
+                parent_scene,
+              }
+              core.rt.untrack(() => {
+                child_scope.with_scope(() => build(child_ctx))
+              })
+            }
+            None => ()
+          }
+        } else if !should_mount && mounted.val {
+          mounted.val = false
+          match active_scope.val {
+            Some(s) => {
+              active_scope.val = None
+              s.dispose()
+            }
+            None => ()
+          }
+        }
+      })
+    }),
+  )
+}
+
+///|
+/// Cascade (`..`) builder for a layout + scene container or solid box element.
+pub struct BoxBuilder {
+  priv core : AppCore
+  priv scope : @delta.OwnerScope?
+  priv layout_node : @layout.LayoutNodeId
+  priv scene_node : @locus.SceneNodeId
+}
+
+///|
+/// Creates a Run-Once box element inside its own child `@delta.OwnerScope`.
+pub fn box(ctx : ViewCtx) -> BoxBuilder {
+  match ctx.core.rt.try_create_child_scope(owner=ctx.owner) {
+    Some(scope) => {
+      let scene_node = ctx.core.scene.create_node(
+        visual=@locus.NodeVisual::container(),
+        scope~,
+      )
+      ignore(ctx.core.scene.append_child(ctx.parent_scene, scene_node))
+      let layout_node = ctx.core.layout.create_node(
+        style=@layout.flex_column(),
+        user_tag=scene_node.to_u64(),
+        owner=scope,
+      )
+      ignore(ctx.core.layout.append_child(ctx.parent_layout, layout_node))
+      { core: ctx.core, scope: Some(scope), layout_node, scene_node }
+    }
+    None =>
+      {
+        core: ctx.core,
+        scope: None,
+        layout_node: @layout.LayoutNodeId::invalid(),
+        scene_node: @locus.SceneNodeId::none(),
+      }
+  }
+}
+
+///|
+/// Sets a static `@layout.BoxStyle` on this box.
+pub fn BoxBuilder::style(self : BoxBuilder, s : @layout.BoxStyle) -> Unit {
+  if self.layout_node.is_valid() {
+    ignore(self.core.layout.set_style(self.layout_node, s))
+  }
+}
+
+///|
+/// Binds a reactive `@layout.BoxStyle` closure to this box (scheduled on the frame queue).
+pub fn BoxBuilder::bind_style(
+  self : BoxBuilder,
+  getter : () -> @layout.BoxStyle,
+) -> Unit {
+  if self.layout_node.is_valid() {
+    ignore(
+      self.core.layout.bind_style(
+        self.layout_node,
+        scheduler=self.core.scheduler,
+        getter,
+      ),
+    )
+  }
+}
+
+///|
+/// Sets a static `@locus.NodeVisual` on this box without touching `@layout`.
+pub fn BoxBuilder::visual(self : BoxBuilder, v : @locus.NodeVisual) -> Unit {
+  if self.scene_node.is_valid() {
+    ignore(self.core.scene.set_visual(self.scene_node, v))
+  }
+}
+
+///|
+/// Binds a reactive `@locus.NodeVisual` closure directly to `@locus.SceneGraph`
+/// (zero layout invalidation or text remeasurement on visual-only updates).
+pub fn BoxBuilder::bind_visual(
+  self : BoxBuilder,
+  getter : () -> @locus.NodeVisual,
+) -> Unit {
+  match self.scope {
+    Some(scope) if self.scene_node.is_valid() =>
+      ignore(
+        self.core.scene.bind_visual(
+          self.scene_node,
+          getter,
+          scheduler=self.core.scheduler,
+          scope~,
+        ),
+      )
+    _ => ()
+  }
+}
+
+///|
+/// Convenience method to set a solid background visual on this box.
+pub fn BoxBuilder::background(
+  self : BoxBuilder,
+  color : @locus.Color,
+  radii? : @locus.CornerRadii,
+  stroke? : @locus.StrokeStyle?,
+) -> Unit {
+  self.visual(
+    @locus.NodeVisual::from_box(@locus.BoxVisual::solid(color, radii?, stroke?)),
+  )
+}
+
+///|
+/// Convenience method to bind a reactive solid background color without triggering layout.
+pub fn BoxBuilder::bind_background(
+  self : BoxBuilder,
+  getter : () -> @locus.Color,
+  radii? : @locus.CornerRadii,
+  stroke? : @locus.StrokeStyle?,
+) -> Unit {
+  self.bind_visual(() => {
+    @locus.NodeVisual::from_box(
+      @locus.BoxVisual::solid(getter(), radii?, stroke?),
+    )
+  })
+}
+
+///|
+/// Declares the native OS cursor shown when the pointer hovers over this box.
+pub fn BoxBuilder::cursor(self : BoxBuilder, cursor : @wire.CursorKind) -> Unit {
+  match self.scope {
+    Some(scope) if self.scene_node.is_valid() =>
+      self.core.set_node_cursor(self.scene_node, cursor, scope)
+    _ => ()
+  }
+}
+
+///|
+/// Attaches a scope-owned pointer listener to this box's scene node.
+pub fn BoxBuilder::on_pointer(
+  self : BoxBuilder,
+  kind : @locus.PointerEventKind,
+  handler : (@locus.PointerEventContext) -> Unit,
+) -> Unit {
+  match self.scope {
+    Some(scope) if self.scene_node.is_valid() =>
+      ignore(self.core.router.on(self.scene_node, kind, handler, scope~))
+    _ => ()
+  }
+}
+
+///|
+/// Populates child components inside this box (executed Run-Once).
+pub fn BoxBuilder::children(
+  self : BoxBuilder,
+  build : (ViewCtx) -> Unit,
+) -> Unit {
+  match self.scope {
+    Some(scope) if self.layout_node.is_valid() && self.scene_node.is_valid() => {
+      let child_ctx : ViewCtx = {
+        core: self.core,
+        owner: scope,
+        parent_layout: self.layout_node,
+        parent_scene: self.scene_node,
+      }
+      self.core.rt.untrack(() => scope.with_scope(() => build(child_ctx)))
+    }
+    _ => ()
+  }
+}
+
+///|
+/// Returns this box's underlying `@layout.LayoutNodeId`.
+pub fn BoxBuilder::layout_node(self : BoxBuilder) -> @layout.LayoutNodeId {
+  self.layout_node
+}
+
+///|
+/// Returns this box's underlying `@locus.SceneNodeId`.
+pub fn BoxBuilder::scene_node(self : BoxBuilder) -> @locus.SceneNodeId {
+  self.scene_node
+}
+
+///|
+/// Cascade (`..`) builder for a reactive or static text label element.
+pub struct TextBuilder {
+  priv core : AppCore
+  priv scope : @delta.OwnerScope?
+  priv layout_node : @layout.LayoutNodeId
+  priv scene_node : @locus.SceneNodeId
+  priv content_fn : () -> String
+  priv text_style_ref : Ref[@layout.TextStyle]
+  priv color_ref : Ref[@locus.Color]
+  priv pointer_events_ref : Ref[@locus.PointerEvents]
+}
+
+///|
+/// Creates a Run-Once reactive text label element inside its own child `@delta.OwnerScope`.
+pub fn text(
+  ctx : ViewCtx,
+  content : () -> String,
+  text_style? : @layout.TextStyle,
+  color? : @locus.Color,
+) -> TextBuilder {
+  let resolved_style = match text_style {
+    Some(ts) => ts
+    None => @layout.TextStyle::default()
+  }
+  let resolved_color = match color {
+    Some(c) => c
+    None => @locus.Color::from_rgb8(24, 28, 36)
+  }
+  let text_style_ref = Ref(resolved_style)
+  let color_ref = Ref(resolved_color)
+  let pointer_events_ref = Ref(@locus.PointerEvents::Auto)
+  match ctx.core.rt.try_create_child_scope(owner=ctx.owner) {
+    Some(scope) => {
+      let scene_node = ctx.core.scene.create_node(
+        visual=@locus.NodeVisual::from_text_run(
+          @locus.TextRunVisual::new(resolved_color),
+        ),
+        scope~,
+      )
+      ignore(ctx.core.scene.append_child(ctx.parent_scene, scene_node))
+      let layout_node = ctx.core.layout.create_text_node(
+        "",
+        text_style=resolved_style,
+        user_tag=scene_node.to_u64(),
+        owner=scope,
+      )
+      ignore(ctx.core.layout.append_child(ctx.parent_layout, layout_node))
+      ignore(
+        ctx.core.layout.bind_text(
+          layout_node,
+          scheduler=ctx.core.scheduler,
+          () => (content(), text_style_ref.val),
+        ),
+      )
+      {
+        core: ctx.core,
+        scope: Some(scope),
+        layout_node,
+        scene_node,
+        content_fn: content,
+        text_style_ref,
+        color_ref,
+        pointer_events_ref,
+      }
+    }
+    None =>
+      {
+        core: ctx.core,
+        scope: None,
+        layout_node: @layout.LayoutNodeId::invalid(),
+        scene_node: @locus.SceneNodeId::none(),
+        content_fn: content,
+        text_style_ref,
+        color_ref,
+        pointer_events_ref,
+      }
+  }
+}
+
+///|
+/// Creates a Run-Once static text label element.
+pub fn static_text(
+  ctx : ViewCtx,
+  value : String,
+  text_style? : @layout.TextStyle,
+  color? : @locus.Color,
+) -> TextBuilder {
+  text(ctx, () => value, text_style?, color?)
+}
+
+///|
+/// Sets the text box's `@layout.BoxStyle`.
+pub fn TextBuilder::style(self : TextBuilder, s : @layout.BoxStyle) -> Unit {
+  if self.layout_node.is_valid() {
+    ignore(self.core.layout.set_style(self.layout_node, s))
+  }
+}
+
+///|
+/// Binds a reactive `@layout.BoxStyle` closure on this text element.
+pub fn TextBuilder::bind_style(
+  self : TextBuilder,
+  getter : () -> @layout.BoxStyle,
+) -> Unit {
+  if self.layout_node.is_valid() {
+    ignore(
+      self.core.layout.bind_style(
+        self.layout_node,
+        scheduler=self.core.scheduler,
+        getter,
+      ),
+    )
+  }
+}
+
+///|
+/// Updates the `@layout.TextStyle` used to shape and measure this text element.
+pub fn TextBuilder::text_style(
+  self : TextBuilder,
+  ts : @layout.TextStyle,
+) -> Unit {
+  self.text_style_ref.val = ts
+  if self.layout_node.is_valid() {
+    let content = self.content_fn
+    let ts_ref = self.text_style_ref
+    ignore(
+      self.core.layout.bind_text(
+        self.layout_node,
+        scheduler=self.core.scheduler,
+        () => (content(), ts_ref.val),
+      ),
+    )
+  }
+}
+
+///|
+/// Sets a static text foreground color without touching `@layout`.
+pub fn TextBuilder::color(self : TextBuilder, c : @locus.Color) -> Unit {
+  self.color_ref.val = c
+  if self.scene_node.is_valid() {
+    ignore(
+      self.core.scene.set_visual(
+        self.scene_node,
+        @locus.NodeVisual::from_text_run(
+          @locus.TextRunVisual::new(c),
+          pointer_events=self.pointer_events_ref.val,
+        ),
+      ),
+    )
+  }
+}
+
+///|
+/// Binds a reactive text foreground color directly to `@locus.SceneGraph` without touching `@layout`.
+pub fn TextBuilder::bind_color(
+  self : TextBuilder,
+  getter : () -> @locus.Color,
+) -> Unit {
+  match self.scope {
+    Some(scope) if self.scene_node.is_valid() => {
+      let pe_ref = self.pointer_events_ref
+      ignore(
+        self.core.scene.bind_visual(
+          self.scene_node,
+          () => {
+            @locus.NodeVisual::from_text_run(
+              @locus.TextRunVisual::new(getter()),
+              pointer_events=pe_ref.val,
+            )
+          },
+          scheduler=self.core.scheduler,
+          scope~,
+        ),
+      )
+    }
+    _ => ()
+  }
+}
+
+///|
+/// Configures hit-test participation for this text element (e.g. `PointerEvents::None` inside buttons).
+pub fn TextBuilder::pointer_events(
+  self : TextBuilder,
+  pe : @locus.PointerEvents,
+) -> Unit {
+  self.pointer_events_ref.val = pe
+  if self.scene_node.is_valid() {
+    ignore(
+      self.core.scene.set_visual(
+        self.scene_node,
+        @locus.NodeVisual::from_text_run(
+          @locus.TextRunVisual::new(self.color_ref.val),
+          pointer_events=pe,
+        ),
+      ),
+    )
+  }
+}
+
+///|
+/// Returns this text element's underlying `@layout.LayoutNodeId`.
+pub fn TextBuilder::layout_node(self : TextBuilder) -> @layout.LayoutNodeId {
+  self.layout_node
+}
+
+///|
+/// Returns this text element's underlying `@locus.SceneNodeId`.
+pub fn TextBuilder::scene_node(self : TextBuilder) -> @locus.SceneNodeId {
+  self.scene_node
+}
+
+///|
+/// Cascade (`..`) builder for an interactive desktop button with hover/pressed
+/// visual states, `PointingHand` cursor declaration, and zero-relayout visual updates.
+pub struct ButtonBuilder {
+  priv core : AppCore
+  priv scope : @delta.OwnerScope?
+  priv layout_node : @layout.LayoutNodeId
+  priv scene_node : @locus.SceneNodeId
+  priv label_builder : TextBuilder
+  priv hovered : @delta.Atom[Bool]
+  priv pressed : @delta.Atom[Bool]
+  priv normal_color_fn : Ref[() -> @locus.Color]
+  priv hover_color : Ref[@locus.Color]
+  priv pressed_color : Ref[@locus.Color]
+  priv radii_ref : Ref[@locus.CornerRadii]
+  priv stroke_ref : Ref[@locus.StrokeStyle?]
+  priv click_handler : Ref[(() -> Unit)?]
+}
+
+///|
+fn ButtonBuilder::install_visual_binding(self : ButtonBuilder) -> Unit {
+  match self.scope {
+    Some(scope) if self.scene_node.is_valid() => {
+      let hovered = self.hovered
+      let pressed = self.pressed
+      let normal_fn = self.normal_color_fn
+      let hover_c = self.hover_color
+      let pressed_c = self.pressed_color
+      let radii = self.radii_ref
+      let stroke = self.stroke_ref
+      ignore(
+        self.core.scene.bind_visual(
+          self.scene_node,
+          () => {
+            let is_pressed = pressed.get()
+            let is_hovered = hovered.get()
+            let base = (normal_fn.val)()
+            let fill_color = if is_pressed {
+              pressed_c.val
+            } else if is_hovered {
+              hover_c.val
+            } else {
+              base
+            }
+            @locus.NodeVisual::from_box(
+              @locus.BoxVisual::solid(
+                fill_color,
+                radii=radii.val,
+                stroke=stroke.val,
+              ),
+            )
+          },
+          scheduler=self.core.scheduler,
+          scope~,
+        ),
+      )
+    }
+    _ => ()
+  }
+}
+
+///|
+/// Creates a Run-Once interactive button with reactive label, hover/pressed
+/// visual states, and default `PointingHand` cursor inside an isolated `@delta.OwnerScope`.
+pub fn button(
+  ctx : ViewCtx,
+  label : () -> String,
+  text_style? : @layout.TextStyle,
+) -> ButtonBuilder {
+  let default_normal = @locus.Color::from_rgb8(37, 99, 235)
+  let default_hover = @locus.Color::from_rgb8(59, 130, 246)
+  let default_pressed = @locus.Color::from_rgb8(29, 78, 216)
+  let normal_color_fn : Ref[() -> @locus.Color] = Ref(() => default_normal)
+  let hover_color = Ref(default_hover)
+  let pressed_color = Ref(default_pressed)
+  let radii_ref = Ref(@locus.CornerRadii::uniform(6.0))
+  let stroke_ref : Ref[@locus.StrokeStyle?] = Ref(None)
+  let click_handler : Ref[(() -> Unit)?] = Ref(None)
+  match ctx.core.rt.try_create_child_scope(owner=ctx.owner) {
+    Some(scope) => {
+      let hovered = scope.with_scope(() => @delta.atom(ctx.core.rt, false))
+      let pressed = scope.with_scope(() => @delta.atom(ctx.core.rt, false))
+      let scene_node = ctx.core.scene.create_node(
+        visual=@locus.NodeVisual::from_box(
+          @locus.BoxVisual::solid(default_normal, radii=radii_ref.val),
+        ),
+        scope~,
+      )
+      ignore(ctx.core.scene.append_child(ctx.parent_scene, scene_node))
+      let default_style = @layout.flex_row()
+        .with_align_items(@layout.AlignItems::Center)
+        .with_justify_content(@layout.JustifyContent::Center)
+        .with_padding(@layout.edges_xy(16.0, 8.0))
+      let layout_node = ctx.core.layout.create_node(
+        style=default_style,
+        user_tag=scene_node.to_u64(),
+        owner=scope,
+      )
+      ignore(ctx.core.layout.append_child(ctx.parent_layout, layout_node))
+      ctx.core.set_node_cursor(
+        scene_node,
+        @wire.CursorKind::PointingHand,
+        scope,
+      )
+      let inner_ctx : ViewCtx = {
+        core: ctx.core,
+        owner: scope,
+        parent_layout: layout_node,
+        parent_scene: scene_node,
+      }
+      let label_builder = text(
+        inner_ctx,
+        label,
+        text_style?,
+        color=@locus.Color::white(),
+      )..pointer_events(@locus.PointerEvents::None)
+      ignore(
+        ctx.core.router.on(
+          scene_node,
+          @locus.PointerEventKind::Enter,
+          _ev => hovered.set(true),
+          scope~,
+        ),
+      )
+      ignore(
+        ctx.core.router.on(
+          scene_node,
+          @locus.PointerEventKind::Leave,
+          _ev => {
+            hovered.set(false)
+            pressed.set(false)
+          },
+          scope~,
+        ),
+      )
+      ignore(
+        ctx.core.router.on(
+          scene_node,
+          @locus.PointerEventKind::Down,
+          ev => {
+            if ev.event().button() == @locus.MouseButton::Left {
+              pressed.set(true)
+            }
+          },
+          scope~,
+        ),
+      )
+      ignore(
+        ctx.core.router.on(
+          scene_node,
+          @locus.PointerEventKind::Up,
+          ev => {
+            if ev.event().button() == @locus.MouseButton::Left {
+              let should_click = pressed.peek() && hovered.peek()
+              pressed.set(false)
+              if should_click {
+                match click_handler.val {
+                  Some(cb) => cb()
+                  None => ()
+                }
+              }
+            }
+          },
+          scope~,
+        ),
+      )
+      ignore(
+        ctx.core.router.on(
+          scene_node,
+          @locus.PointerEventKind::Cancel,
+          _ev => pressed.set(false),
+          scope~,
+        ),
+      )
+      let builder : ButtonBuilder = {
+        core: ctx.core,
+        scope: Some(scope),
+        layout_node,
+        scene_node,
+        label_builder,
+        hovered,
+        pressed,
+        normal_color_fn,
+        hover_color,
+        pressed_color,
+        radii_ref,
+        stroke_ref,
+        click_handler,
+      }
+      builder.install_visual_binding()
+      builder
+    }
+    None => {
+      let dummy_hovered = @delta.fixed_atom(false)
+      let dummy_pressed = @delta.fixed_atom(false)
+      let dummy_label = text(ctx, label, text_style?)
+      {
+        core: ctx.core,
+        scope: None,
+        layout_node: @layout.LayoutNodeId::invalid(),
+        scene_node: @locus.SceneNodeId::none(),
+        label_builder: dummy_label,
+        hovered: dummy_hovered,
+        pressed: dummy_pressed,
+        normal_color_fn,
+        hover_color,
+        pressed_color,
+        radii_ref,
+        stroke_ref,
+        click_handler,
+      }
+    }
+  }
+}
+
+///|
+/// Sets a static `@layout.BoxStyle` on this button.
+pub fn ButtonBuilder::style(self : ButtonBuilder, s : @layout.BoxStyle) -> Unit {
+  if self.layout_node.is_valid() {
+    ignore(self.core.layout.set_style(self.layout_node, s))
+  }
+}
+
+///|
+/// Binds a reactive `@layout.BoxStyle` closure on this button.
+pub fn ButtonBuilder::bind_style(
+  self : ButtonBuilder,
+  getter : () -> @layout.BoxStyle,
+) -> Unit {
+  if self.layout_node.is_valid() {
+    ignore(
+      self.core.layout.bind_style(
+        self.layout_node,
+        scheduler=self.core.scheduler,
+        getter,
+      ),
+    )
+  }
+}
+
+///|
+/// Configures static normal, hover, and pressed fill colors for this button.
+pub fn ButtonBuilder::colors(
+  self : ButtonBuilder,
+  normal~ : @locus.Color,
+  hover~ : @locus.Color,
+  pressed~ : @locus.Color,
+) -> Unit {
+  self.normal_color_fn.val = () => normal
+  self.hover_color.val = hover
+  self.pressed_color.val = pressed
+  self.install_visual_binding()
+}
+
+///|
+/// Binds a reactive normal-state background color closure directly to `@locus.SceneGraph`
+/// without triggering `@layout` relayout or text remeasurement.
+pub fn ButtonBuilder::bind_normal_color(
+  self : ButtonBuilder,
+  getter : () -> @locus.Color,
+) -> Unit {
+  self.normal_color_fn.val = getter
+  self.install_visual_binding()
+}
+
+///|
+/// Sets the button label text color without triggering `@layout`.
+pub fn ButtonBuilder::text_color(
+  self : ButtonBuilder,
+  c : @locus.Color,
+) -> Unit {
+  self.label_builder.color(c)
+}
+
+///|
+/// Sets corner radii on this button.
+pub fn ButtonBuilder::radii(
+  self : ButtonBuilder,
+  r : @locus.CornerRadii,
+) -> Unit {
+  self.radii_ref.val = r
+  self.install_visual_binding()
+}
+
+///|
+/// Overrides the cursor declared for this button.
+pub fn ButtonBuilder::cursor(
+  self : ButtonBuilder,
+  c : @wire.CursorKind,
+) -> Unit {
+  match self.scope {
+    Some(scope) if self.scene_node.is_valid() =>
+      self.core.set_node_cursor(self.scene_node, c, scope)
+    _ => ()
+  }
+}
+
+///|
+/// Registers the click callback invoked on primary button release inside the button.
+pub fn ButtonBuilder::on_click(
+  self : ButtonBuilder,
+  handler : () -> Unit,
+) -> Unit {
+  self.click_handler.val = Some(handler)
+}
+
+///|
+/// Returns this button's underlying `@layout.LayoutNodeId`.
+pub fn ButtonBuilder::layout_node(self : ButtonBuilder) -> @layout.LayoutNodeId {
+  self.layout_node
+}
+
+///|
+/// Returns this button's underlying `@locus.SceneNodeId`.
+pub fn ButtonBuilder::scene_node(self : ButtonBuilder) -> @locus.SceneNodeId {
+  self.scene_node
+}

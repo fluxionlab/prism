@@ -1,0 +1,191 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "fluxionlab/prism/wire"
+
+import {
+  "fluxionlab/locus/display_list",
+  "fluxionlab/locus/input",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub const EVENT_TAG_CLOSE : Int32 = 6
+
+pub const EVENT_TAG_IDLE_TICK : Int32 = 9
+
+pub const EVENT_TAG_POINTER_DOWN : Int32 = 2
+
+pub const EVENT_TAG_POINTER_LEAVE_VIEWPORT : Int32 = 4
+
+pub const EVENT_TAG_POINTER_MOVE : Int32 = 1
+
+pub const EVENT_TAG_POINTER_UP : Int32 = 3
+
+pub const EVENT_TAG_RESIZE : Int32 = 5
+
+pub const EVENT_TAG_TRIGGER_CLEAR_LAST_NODE : Int32 = 7
+
+pub const EVENT_TAG_TRIGGER_VISUAL_ONLY_UPDATE : Int32 = 8
+
+pub const FRAME_COMMIT_HEADER_BYTES : Int32 = 40
+
+pub const FRAME_COMMIT_MAGIC : UInt32 = 0x464D5250
+
+pub const FRAME_FLAGS_VALID_MASK : Int32 = 7
+
+pub const FRAME_FLAG_HAS_DAMAGE : Int32 = 2
+
+pub const FRAME_FLAG_HAS_OPS : Int32 = 4
+
+pub const FRAME_FLAG_IS_NOOP : Int32 = 1
+
+pub const HOST_EVENT_BYTES : Int32 = 56
+
+pub const HOST_EVENT_MAGIC : UInt32 = 0x454D5250
+
+pub const MODIFIERS_VALID_MASK : Int32 = 15
+
+pub const MODIFIER_ALT : Int32 = 4
+
+pub const MODIFIER_CTRL : Int32 = 2
+
+pub const MODIFIER_META : Int32 = 8
+
+pub const MODIFIER_SHIFT : Int32 = 1
+
+pub const PROTOCOL_VERSION : Int32 = 1
+
+pub const SHAPED_TEXT_ID_MAX : Int32 = 2147483647
+
+pub const SHAPED_TEXT_ID_MIN : Int32 = 1
+
+pub const TEXT_MEASURE_QUERY_BYTES : Int32 = 72
+
+pub const TEXT_MEASURE_QUERY_MAGIC : UInt32 = 0x514D5250
+
+pub const TEXT_MEASURE_RESULT_BYTES : Int32 = 48
+
+pub const TEXT_MEASURE_RESULT_MAGIC : UInt32 = 0x524D5250
+
+pub const WIRE_ALIGNMENT : Int32 = 8
+
+pub fn decode_frame_commit(Bytes) -> Result[DecodedFrameCommit, ProtocolError]
+
+pub fn decode_host_event(Bytes) -> Result[HostEvent, ProtocolError]
+
+pub fn decode_text_measure_query(Bytes) -> Result[TextMeasureQueryWire, ProtocolError]
+
+pub fn decode_text_measure_result(Bytes) -> Result[TextMeasureResultWire, ProtocolError]
+
+pub fn encode_frame_commit(FrameCommit) -> Result[Bytes, ProtocolError]
+
+pub fn encode_host_event(HostEvent) -> Result[Bytes, ProtocolError]
+
+pub fn encode_text_measure_query(TextMeasureQueryWire) -> Result[Bytes, ProtocolError]
+
+pub fn encode_text_measure_result(TextMeasureResultWire) -> Result[Bytes, ProtocolError]
+
+pub fn frame_commit_display_offset(Int32, Int32) -> Int32
+
+// Errors
+
+// Types and methods
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum CursorKind {
+  Arrow
+  PointingHand
+  IBeam
+  ResizeEW
+  ResizeNS
+}
+pub fn CursorKind::from_tag(Int32) -> Self?
+pub fn CursorKind::to_tag(Self) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) struct DecodedFrameCommit {
+  frame_seq : Int32
+  flags : Int32
+  cursor : CursorKind
+  scene_acquired_ids : Array[Int32]
+  scene_retired_ids : Array[Int32]
+  display_frame_offset : Int32
+  display_frame_bytes : Bytes
+  display_frame : @display_list.DisplayFrame
+}
+pub fn DecodedFrameCommit::has_damage(Self) -> Bool
+pub fn DecodedFrameCommit::has_ops(Self) -> Bool
+pub fn DecodedFrameCommit::is_noop(Self) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub(all) struct FrameCommit {
+  frame_seq : Int32
+  flags : Int32
+  cursor : CursorKind
+  scene_acquired_ids : Array[Int32]
+  scene_retired_ids : Array[Int32]
+  display_frame_bytes : Bytes
+}
+pub fn FrameCommit::has_damage(Self) -> Bool
+pub fn FrameCommit::has_ops(Self) -> Bool
+pub fn FrameCommit::is_noop(Self) -> Bool
+pub fn FrameCommit::new(frame_seq~ : Int32, is_noop~ : Bool, has_damage~ : Bool, has_ops~ : Bool, cursor~ : CursorKind, scene_acquired_ids~ : Array[Int32], scene_retired_ids~ : Array[Int32], display_frame_bytes~ : Bytes) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum HostEvent {
+  PointerMove(pointer_id~ : Int32, x~ : Double, y~ : Double, modifiers~ : Int32)
+  PointerDown(pointer_id~ : Int32, x~ : Double, y~ : Double, button~ : @input.MouseButton, click_count~ : Int32, modifiers~ : Int32)
+  PointerUp(pointer_id~ : Int32, x~ : Double, y~ : Double, button~ : @input.MouseButton, click_count~ : Int32, modifiers~ : Int32)
+  PointerLeaveViewport(pointer_id~ : Int32)
+  Resize(width~ : Double, height~ : Double, scale_factor~ : Double)
+  Close
+  TriggerClearLastNode
+  TriggerVisualOnlyUpdate
+  IdleTick
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ProtocolError {
+  TruncatedHeader
+  InvalidMagic(UInt32)
+  UnsupportedVersion(Int32)
+  UnalignedLength(Int32)
+  LengthMismatch(expected~ : Int32, actual~ : Int32)
+  TruncatedPayload(offset~ : Int32)
+  InvalidEnumTag(offset~ : Int32, tag~ : Int32)
+  InvalidFlags(offset~ : Int32, flags~ : Int32)
+  NonZeroPadding(offset~ : Int32)
+  NonFiniteFloat(offset~ : Int32)
+  InvalidValue(offset~ : Int32)
+  NegativeCount(offset~ : Int32, value~ : Int32)
+  InvalidShapedTextId(offset~ : Int32, raw_id~ : Int32)
+  EmbeddedDisplayFrameError(@display_list.WireError)
+  TrailingBytes(offset~ : Int32)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TextMeasureQueryWire {
+  font_weight : Int32
+  font_style_tag : Int32
+  wrap_mode_tag : Int32
+  line_height_kind : Int32
+  max_lines : Int32
+  avail_width_kind : Int32
+  avail_height_kind : Int32
+  font_size : Double
+  line_height_value : Double
+  avail_width_value : Double
+  avail_height_value : Double
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TextMeasureResultWire {
+  line_count : Int32
+  shaped_text_id : Int32
+  width : Double
+  height : Double
+  first_baseline : Double
+  last_baseline : Double
+}
+
+// Type aliases
+
+// Traits
