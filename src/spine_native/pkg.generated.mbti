@@ -4,6 +4,8 @@ package "fluxionlab/prism/spine_native"
 // Values
 pub fn inspect_utf16_units(String) -> Array[Int32]
 
+pub fn runtime_is_clean() -> Int32
+
 pub fn spine_active_session_count() -> Int32
 
 pub fn spine_create(Int32, Double, Double, Double) -> Int32
@@ -19,6 +21,28 @@ pub fn spine_query_diagnostics(Int32) -> Int32
 pub fn spine_query_last_stats(Int32) -> Int32
 
 pub fn spine_render_frame(Int32) -> Int32
+
+pub fn window_ack_frame(UInt64, Int32) -> Int32
+
+pub fn window_active_count() -> Int32
+
+pub fn window_create(Int32, Double, Double, Double) -> UInt64
+
+pub fn window_create_utf16_probe(Double, Double, Double) -> UInt64
+
+pub fn window_destroy(UInt64) -> Int32
+
+pub fn window_dispatch_event_wire(UInt64, Bytes) -> Int32
+
+pub fn window_query_diagnostics(UInt64) -> Int32
+
+pub fn window_query_last_stats(UInt64) -> Int32
+
+pub fn window_reject_frame(UInt64, Int32) -> Int32
+
+pub fn window_render_frame(UInt64) -> Int32
+
+pub fn window_surface_lost(UInt64) -> Int32
 
 // Errors
 

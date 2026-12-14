@@ -42,6 +42,11 @@ extern "C" {
 #define PRISM_EVENT_TAG_TRIGGER_CLEAR_LAST_NODE 7
 #define PRISM_EVENT_TAG_TRIGGER_VISUAL_ONLY_UPDATE 8
 #define PRISM_EVENT_TAG_IDLE_TICK 9
+#define PRISM_EVENT_TAG_SURFACE_LOST 10
+#define PRISM_EVENT_TAG_PROBE_STEP 11
+
+#define PRISM_PROBE_STEP_MIN 1
+#define PRISM_PROBE_STEP_MAX 5
 
 #define PRISM_MOUSE_BUTTON_NONE 0
 #define PRISM_MOUSE_BUTTON_LEFT 1
@@ -147,11 +152,20 @@ prism_host_event_t prism_event_close(void);
 prism_host_event_t prism_event_clear_last_node(void);
 prism_host_event_t prism_event_visual_only_update(void);
 prism_host_event_t prism_event_idle_tick(void);
+prism_host_event_t prism_event_surface_lost(void);
+prism_host_event_t prism_event_probe_step(int32_t step);
 
 /* Encodes a HostEvent into a fixed 56-byte little-endian buffer. */
 int32_t prism_encode_host_event(
     const prism_host_event_t *ev,
     uint8_t out_buf[PRISM_HOST_EVENT_BYTES]);
+
+/* Strictly validates and decodes a fixed 56-byte little-endian HostEvent buffer. */
+int32_t prism_decode_host_event(
+    const uint8_t *bytes,
+    size_t len,
+    prism_host_event_t *out_ev,
+    int32_t *out_err_offset);
 
 /*
  * Validated zero-copy view over a borrowed FrameCommit wire buffer.

@@ -76,7 +76,10 @@ static int32_t ensure_capacity(prism_text_pool_t *pool) {
 }
 
 static void try_reclaim(prism_text_pool_t *pool, prism_text_pool_entry_t *e) {
-  if (e->layout_held == 0 && e->scene_held == 0 && e->in_flight_frames == 0) {
+  if (e->layout_held == 0 &&
+      e->scene_held == 0 &&
+      e->candidate_held == 0 &&
+      e->gpu_in_flight == 0) {
     int32_t id = e->id;
     void *obj = e->native_obj;
     e->state = SLOT_TOMBSTONE;
@@ -89,6 +92,35 @@ static void try_reclaim(prism_text_pool_t *pool, prism_text_pool_entry_t *e) {
       pool->destroy_fn(pool->destroy_ctx, id, obj);
     }
   }
+}
+
+static int32_t push_i32(int32_t **buf, size_t *len, size_t *cap, int32_t val) {
+  if (*len == *cap) {
+    size_t next_cap = (*cap == 0) ? 16 : (*cap * 2);
+    int32_t *next = (int32_t *)malloc(next_cap * sizeof(int32_t));
+    if (next == NULL) {
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
+    if (*len > 0 && *buf != NULL) {
+      memcpy(next, *buf, (*len) * sizeof(int32_t));
+    }
+    free(*buf);
+    *buf = next;
+    *cap = next_cap;
+  }
+  (*buf)[(*len)++] = val;
+  return PRISM_OK;
+}
+
+static void free_staged_arrays(prism_staged_candidate_t *staged) {
+  if (staged == NULL) {
+    return;
+  }
+  free(staged->acquired_ids);
+  free(staged->retired_ids);
+  free(staged->drawn_ids);
+  free(staged->held_ids);
+  memset(staged, 0, sizeof(*staged));
 }
 
 int32_t prism_text_pool_init(
@@ -163,7 +195,8 @@ int32_t prism_text_pool_alloc(prism_text_pool_t *pool, void *native_obj) {
   insert_at->layout_held = 1;
   insert_at->scene_held = 0;
   insert_at->reserved = 0;
-  insert_at->in_flight_frames = 0;
+  insert_at->candidate_held = 0;
+  insert_at->gpu_in_flight = 0;
   insert_at->native_obj = native_obj;
   pool->active_count += 1;
   pool->alloc_count += 1;
@@ -177,6 +210,26 @@ void *prism_text_pool_get(const prism_text_pool_t *pool, int32_t id) {
 
 int prism_text_pool_is_live(const prism_text_pool_t *pool, int32_t id) {
   return find_slot(pool, id) != NULL;
+}
+
+int prism_text_pool_get_holders(
+    const prism_text_pool_t *pool,
+    int32_t id,
+    prism_text_holder_counts_t *out_counts) {
+  prism_text_pool_entry_t *e = find_slot(pool, id);
+  if (e == NULL) {
+    if (out_counts != NULL) {
+      memset(out_counts, 0, sizeof(*out_counts));
+    }
+    return 0;
+  }
+  if (out_counts != NULL) {
+    out_counts->layout_held = (int32_t)e->layout_held;
+    out_counts->scene_held = (int32_t)e->scene_held;
+    out_counts->candidate_held = e->candidate_held;
+    out_counts->gpu_in_flight = e->gpu_in_flight;
+  }
+  return 1;
 }
 
 int32_t prism_text_pool_release_layout(prism_text_pool_t *pool, int32_t id) {
@@ -211,33 +264,6 @@ int32_t prism_text_pool_scene_acquire(prism_text_pool_t *pool, int32_t id) {
   return PRISM_OK;
 }
 
-int32_t prism_text_pool_begin_in_flight(prism_text_pool_t *pool, int32_t id) {
-  if (pool == NULL) {
-    return PRISM_ERR_INVALID_ARG;
-  }
-  prism_text_pool_entry_t *e = find_slot(pool, id);
-  if (e == NULL) {
-    pool->violation_count += 1;
-    return PRISM_ERR_POOL_VIOLATION;
-  }
-  e->in_flight_frames += 1;
-  return PRISM_OK;
-}
-
-int32_t prism_text_pool_end_in_flight(prism_text_pool_t *pool, int32_t id) {
-  if (pool == NULL) {
-    return PRISM_ERR_INVALID_ARG;
-  }
-  prism_text_pool_entry_t *e = find_slot(pool, id);
-  if (e == NULL || e->in_flight_frames <= 0) {
-    pool->violation_count += 1;
-    return PRISM_ERR_POOL_VIOLATION;
-  }
-  e->in_flight_frames -= 1;
-  try_reclaim(pool, e);
-  return PRISM_OK;
-}
-
 int32_t prism_text_pool_scene_retire(prism_text_pool_t *pool, int32_t id) {
   if (pool == NULL) {
     return PRISM_ERR_INVALID_ARG;
@@ -252,30 +278,125 @@ int32_t prism_text_pool_scene_retire(prism_text_pool_t *pool, int32_t id) {
   return PRISM_OK;
 }
 
-int32_t prism_text_pool_apply_commit(
-    prism_text_pool_t *pool,
-    const prism_frame_commit_view_t *commit,
-    prism_frame_rasterize_fn rasterize_fn,
-    void *rasterize_ctx) {
-  if (pool == NULL || commit == NULL) {
+int32_t prism_text_pool_begin_candidate(prism_text_pool_t *pool, int32_t id) {
+  if (pool == NULL) {
     return PRISM_ERR_INVALID_ARG;
   }
+  prism_text_pool_entry_t *e = find_slot(pool, id);
+  if (e == NULL) {
+    pool->violation_count += 1;
+    return PRISM_ERR_POOL_VIOLATION;
+  }
+  e->candidate_held += 1;
+  return PRISM_OK;
+}
+
+int32_t prism_text_pool_end_candidate(prism_text_pool_t *pool, int32_t id) {
+  if (pool == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  prism_text_pool_entry_t *e = find_slot(pool, id);
+  if (e == NULL || e->candidate_held <= 0) {
+    pool->violation_count += 1;
+    return PRISM_ERR_POOL_VIOLATION;
+  }
+  e->candidate_held -= 1;
+  try_reclaim(pool, e);
+  return PRISM_OK;
+}
+
+int32_t prism_text_pool_begin_gpu_flight(prism_text_pool_t *pool, int32_t id) {
+  if (pool == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  prism_text_pool_entry_t *e = find_slot(pool, id);
+  if (e == NULL) {
+    pool->violation_count += 1;
+    return PRISM_ERR_POOL_VIOLATION;
+  }
+  e->gpu_in_flight += 1;
+  return PRISM_OK;
+}
+
+int32_t prism_text_pool_end_gpu_flight(prism_text_pool_t *pool, int32_t id) {
+  if (pool == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  prism_text_pool_entry_t *e = find_slot(pool, id);
+  if (e == NULL || e->gpu_in_flight <= 0) {
+    pool->violation_count += 1;
+    return PRISM_ERR_POOL_VIOLATION;
+  }
+  e->gpu_in_flight -= 1;
+  try_reclaim(pool, e);
+  return PRISM_OK;
+}
+
+int32_t prism_text_pool_begin_in_flight(prism_text_pool_t *pool, int32_t id) {
+  return prism_text_pool_begin_gpu_flight(pool, id);
+}
+
+int32_t prism_text_pool_end_in_flight(prism_text_pool_t *pool, int32_t id) {
+  return prism_text_pool_end_gpu_flight(pool, id);
+}
+
+int32_t prism_text_pool_stage_candidate(
+    prism_text_pool_t *pool,
+    const prism_frame_commit_view_t *commit,
+    prism_staged_candidate_t *out_staged) {
+  if (pool == NULL || commit == NULL || out_staged == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  memset(out_staged, 0, sizeof(*out_staged));
+  out_staged->frame_seq = commit->frame_seq;
+  out_staged->flags = commit->flags;
+  out_staged->cursor_kind = commit->cursor_kind;
+
+  size_t acq_cap = 0;
+  size_t ret_cap = 0;
+  size_t drawn_cap = 0;
+  size_t held_cap = 0;
   int32_t first_err = PRISM_OK;
 
-  /* N-02 step 1: mark newly acquired scene ShapedTextIds */
   for (int32_t i = 0; i < commit->scene_acquired_count; i++) {
     int32_t id = prism_frame_commit_acquired_id(commit, i);
-    int32_t rc = prism_text_pool_scene_acquire(pool, id);
-    if (rc != PRISM_OK && first_err == PRISM_OK) {
-      first_err = rc;
+    int32_t prc = push_i32(&out_staged->acquired_ids, &out_staged->acquired_count, &acq_cap, id);
+    if (prc != PRISM_OK) {
+      first_err = prc;
+      goto fail;
+    }
+    int32_t brc = prism_text_pool_begin_candidate(pool, id);
+    if (brc == PRISM_OK) {
+      prc = push_i32(&out_staged->held_ids, &out_staged->held_count, &held_cap, id);
+      if (prc != PRISM_OK) {
+        (void)prism_text_pool_end_candidate(pool, id);
+        first_err = prc;
+        goto fail;
+      }
+    } else if (first_err == PRISM_OK) {
+      first_err = brc;
     }
   }
 
-  /* N-02 step 2: collect DrawTextRun IDs and increment in_flight_frames */
-  int32_t inline_ids[64];
-  int32_t *drawn_ids = inline_ids;
-  size_t drawn_len = 0;
-  size_t drawn_cap = 64;
+  for (int32_t i = 0; i < commit->scene_retired_count; i++) {
+    int32_t id = prism_frame_commit_retired_id(commit, i);
+    int32_t prc = push_i32(&out_staged->retired_ids, &out_staged->retired_count, &ret_cap, id);
+    if (prc != PRISM_OK) {
+      first_err = prc;
+      goto fail;
+    }
+    int32_t brc = prism_text_pool_begin_candidate(pool, id);
+    if (brc == PRISM_OK) {
+      prc = push_i32(&out_staged->held_ids, &out_staged->held_count, &held_cap, id);
+      if (prc != PRISM_OK) {
+        (void)prism_text_pool_end_candidate(pool, id);
+        first_err = prc;
+        goto fail;
+      }
+    } else if (first_err == PRISM_OK) {
+      first_err = brc;
+    }
+  }
 
   if (!prism_frame_commit_is_noop(commit) && prism_frame_commit_has_ops(commit)) {
     prism_locus_op_cursor_t cur;
@@ -284,23 +405,23 @@ int32_t prism_text_pool_apply_commit(
     int32_t step;
     while ((step = prism_locus_next_op(&cur, &op)) == 1) {
       if (op.opcode == PRISM_LOCUS_OP_DRAW_TEXT_RUN && op.shaped_text_id > 0) {
-        if (drawn_len == drawn_cap) {
-          size_t next_cap = drawn_cap * 2;
-          int32_t *next_buf = (int32_t *)malloc(next_cap * sizeof(int32_t));
-          if (next_buf == NULL) {
-            if (drawn_ids != inline_ids) free(drawn_ids);
-            return PRISM_ERR_OUT_OF_MEMORY;
-          }
-          memcpy(next_buf, drawn_ids, drawn_len * sizeof(int32_t));
-          if (drawn_ids != inline_ids) free(drawn_ids);
-          drawn_ids = next_buf;
-          drawn_cap = next_cap;
+        int32_t prc = push_i32(
+            &out_staged->drawn_ids, &out_staged->drawn_count, &drawn_cap, op.shaped_text_id);
+        if (prc != PRISM_OK) {
+          first_err = prc;
+          goto fail;
         }
-        int32_t rc = prism_text_pool_begin_in_flight(pool, op.shaped_text_id);
-        if (rc == PRISM_OK) {
-          drawn_ids[drawn_len++] = op.shaped_text_id;
+        int32_t brc = prism_text_pool_begin_candidate(pool, op.shaped_text_id);
+        if (brc == PRISM_OK) {
+          prc = push_i32(
+              &out_staged->held_ids, &out_staged->held_count, &held_cap, op.shaped_text_id);
+          if (prc != PRISM_OK) {
+            (void)prism_text_pool_end_candidate(pool, op.shaped_text_id);
+            first_err = prc;
+            goto fail;
+          }
         } else if (first_err == PRISM_OK) {
-          first_err = rc;
+          first_err = brc;
         }
       }
     }
@@ -309,33 +430,165 @@ int32_t prism_text_pool_apply_commit(
     }
   }
 
-  /* N-02 step 3: rasterize while in_flight_frames > 0 */
-  if (rasterize_fn != NULL) {
-    int32_t rrc = rasterize_fn(rasterize_ctx, commit);
-    if (rrc != PRISM_OK && first_err == PRISM_OK) {
-      first_err = rrc;
-    }
-  }
+  return first_err;
 
-  /* N-02 step 4: decrement in_flight_frames */
-  for (size_t i = 0; i < drawn_len; i++) {
-    int32_t rc = prism_text_pool_end_in_flight(pool, drawn_ids[i]);
+fail:
+  (void)prism_text_pool_cancel_candidate(pool, out_staged);
+  return first_err;
+}
+
+int32_t prism_text_pool_cancel_candidate(
+    prism_text_pool_t *pool,
+    prism_staged_candidate_t *staged) {
+  if (pool == NULL || staged == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  int32_t first_err = PRISM_OK;
+  for (size_t i = 0; i < staged->held_count; i++) {
+    int32_t rc = prism_text_pool_end_candidate(pool, staged->held_ids[i]);
     if (rc != PRISM_OK && first_err == PRISM_OK) {
       first_err = rc;
     }
   }
-  if (drawn_ids != inline_ids) {
-    free(drawn_ids);
+  free_staged_arrays(staged);
+  return first_err;
+}
+
+int32_t prism_text_pool_commit_candidate_async(
+    prism_text_pool_t *pool,
+    prism_staged_candidate_t *staged,
+    const prism_frame_commit_view_t *commit_opt,
+    prism_frame_rasterize_fn rasterize_fn,
+    void *rasterize_ctx,
+    prism_gpu_flight_ticket_t *out_ticket) {
+  if (pool == NULL || staged == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (out_ticket != NULL) {
+    memset(out_ticket, 0, sizeof(*out_ticket));
   }
 
-  /* N-02 step 5: retire scene-dropped ShapedTextIds and reclaim all-zero entries */
-  for (int32_t i = 0; i < commit->scene_retired_count; i++) {
-    int32_t id = prism_frame_commit_retired_id(commit, i);
-    int32_t rc = prism_text_pool_scene_retire(pool, id);
+  int32_t first_err = PRISM_OK;
+
+  /* Step 1: acquire gpu_in_flight on all DrawTextRun IDs before rasterization */
+  int32_t *flight_ids = NULL;
+  size_t flight_count = 0;
+  size_t flight_cap = 0;
+  for (size_t i = 0; i < staged->drawn_count; i++) {
+    int32_t id = staged->drawn_ids[i];
+    int32_t rc = prism_text_pool_begin_gpu_flight(pool, id);
+    if (rc == PRISM_OK) {
+      int32_t prc = push_i32(&flight_ids, &flight_count, &flight_cap, id);
+      if (prc != PRISM_OK) {
+        (void)prism_text_pool_end_gpu_flight(pool, id);
+        for (size_t j = 0; j < flight_count; j++) {
+          (void)prism_text_pool_end_gpu_flight(pool, flight_ids[j]);
+        }
+        free(flight_ids);
+        (void)prism_text_pool_cancel_candidate(pool, staged);
+        return prc;
+      }
+    } else if (first_err == PRISM_OK) {
+      first_err = rc;
+    }
+  }
+
+  /* Step 2: optional rasterization while candidate_held > 0 && gpu_in_flight > 0.
+   * If rasterization fails (e.g. surface lost), roll back gpu_in_flight and
+   * candidate_held WITHOUT modifying scene_held so caller can reject the frame. */
+  if (rasterize_fn != NULL && commit_opt != NULL) {
+    int32_t rrc = rasterize_fn(rasterize_ctx, commit_opt);
+    if (rrc != PRISM_OK) {
+      for (size_t j = 0; j < flight_count; j++) {
+        (void)prism_text_pool_end_gpu_flight(pool, flight_ids[j]);
+      }
+      free(flight_ids);
+      (void)prism_text_pool_cancel_candidate(pool, staged);
+      return rrc;
+    }
+  }
+
+  /* Step 3: apply confirmed scene acquire/retire deltas */
+  for (size_t i = 0; i < staged->acquired_count; i++) {
+    int32_t rc = prism_text_pool_scene_acquire(pool, staged->acquired_ids[i]);
     if (rc != PRISM_OK && first_err == PRISM_OK) {
       first_err = rc;
     }
+  }
+  for (size_t i = 0; i < staged->retired_count; i++) {
+    int32_t rc = prism_text_pool_scene_retire(pool, staged->retired_ids[i]);
+    if (rc != PRISM_OK && first_err == PRISM_OK) {
+      first_err = rc;
+    }
+  }
+
+  /* Step 4: release candidate_held */
+  int32_t frame_seq = staged->frame_seq;
+  for (size_t i = 0; i < staged->held_count; i++) {
+    int32_t rc = prism_text_pool_end_candidate(pool, staged->held_ids[i]);
+    if (rc != PRISM_OK && first_err == PRISM_OK) {
+      first_err = rc;
+    }
+  }
+  free_staged_arrays(staged);
+
+  /* Step 5: either transfer GPU flight ticket to caller or finish synchronously */
+  if (out_ticket != NULL) {
+    out_ticket->frame_seq = frame_seq;
+    out_ticket->drawn_ids = flight_ids;
+    out_ticket->drawn_count = flight_count;
+  } else {
+    for (size_t j = 0; j < flight_count; j++) {
+      int32_t rc = prism_text_pool_end_gpu_flight(pool, flight_ids[j]);
+      if (rc != PRISM_OK && first_err == PRISM_OK) {
+        first_err = rc;
+      }
+    }
+    free(flight_ids);
   }
 
   return first_err;
+}
+
+int32_t prism_text_pool_commit_candidate_sync(
+    prism_text_pool_t *pool,
+    prism_staged_candidate_t *staged,
+    const prism_frame_commit_view_t *commit_opt,
+    prism_frame_rasterize_fn rasterize_fn,
+    void *rasterize_ctx) {
+  return prism_text_pool_commit_candidate_async(
+      pool, staged, commit_opt, rasterize_fn, rasterize_ctx, NULL);
+}
+
+int32_t prism_text_pool_finish_gpu_flight(
+    prism_text_pool_t *pool,
+    prism_gpu_flight_ticket_t *ticket) {
+  if (pool == NULL || ticket == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  int32_t first_err = PRISM_OK;
+  for (size_t i = 0; i < ticket->drawn_count; i++) {
+    int32_t rc = prism_text_pool_end_gpu_flight(pool, ticket->drawn_ids[i]);
+    if (rc != PRISM_OK && first_err == PRISM_OK) {
+      first_err = rc;
+    }
+  }
+  free(ticket->drawn_ids);
+  memset(ticket, 0, sizeof(*ticket));
+  return first_err;
+}
+
+int32_t prism_text_pool_apply_commit(
+    prism_text_pool_t *pool,
+    const prism_frame_commit_view_t *commit,
+    prism_frame_rasterize_fn rasterize_fn,
+    void *rasterize_ctx) {
+  if (pool == NULL || commit == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  prism_staged_candidate_t staged;
+  int32_t stage_rc = prism_text_pool_stage_candidate(pool, commit, &staged);
+  int32_t commit_rc = prism_text_pool_commit_candidate_sync(
+      pool, &staged, commit, rasterize_fn, rasterize_ctx);
+  return (stage_rc != PRISM_OK) ? stage_rc : commit_rc;
 }

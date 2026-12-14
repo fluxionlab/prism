@@ -42,9 +42,9 @@ to_posix_path() {
 OUT_DIR="$ROOT_DIR/_build/native-hosts"
 mkdir -p "$OUT_DIR"
 
-# 1. Verify src/spine_native contains no platform-specific OS headers.
-if grep -rnE '#[[:space:]]*include[[:space:]]*<([Cc]ocoa/|[Aa]pp[Kk]it/|[Cc]ore[Tt]ext/|[Mm]etal/|windows\.h|d2d1|dwrite|d3d)' src/spine_native; then
-  echo "error: src/spine_native must only bind portable ISO C11 stubs (found platform OS header include)" >&2
+# 1. Verify src/spine_native and platforms/shared contain no platform-specific OS headers.
+if grep -rnE '#[[:space:]]*include[[:space:]]*<([Cc]ocoa/|[Aa]pp[Kk]it/|[Cc]ore[Tt]ext/|[Mm]etal/|windows\.h|d2d1|dwrite|d3d)' src/spine_native platforms/shared; then
+  echo "error: src/spine_native and platforms/shared must only bind portable ISO C11 stubs (found platform OS header include)" >&2
   exit 1
 fi
 

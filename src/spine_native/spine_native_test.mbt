@@ -21,3 +21,24 @@ test "spine_native preserves embedded NUL and Emoji UTF-16 surrogate pairs acros
   let units = @spine_native.inspect_utf16_units("A\u{0000}😀")
   assert_eq(units, [0x0041, 0x0000, 0xD83D, 0xDE00])
 }
+
+///|
+test "spine_native multi-window exports reject missing vtable, invalid args, and stale handles without panic" {
+  assert_eq(@spine_native.window_active_count(), 0)
+  assert_eq(@spine_native.runtime_is_clean(), 1)
+  assert_eq(@spine_native.window_create(0, 400.0, 300.0, 1.0), 0UL)
+  assert_eq(@spine_native.window_create(3, 0.0, 300.0, 1.0), 0UL)
+  assert_eq(@spine_native.window_create(0, 400.0, 300.0, 0.0 / 0.0), 0UL)
+  assert_eq(@spine_native.window_create_utf16_probe(400.0, 300.0, 1.0), 0UL)
+  assert_eq(@spine_native.window_render_frame(0UL), -2)
+  assert_eq(@spine_native.window_dispatch_event_wire(0UL, b""), -2)
+  assert_eq(@spine_native.window_ack_frame(0UL, 0), -32)
+  assert_eq(@spine_native.window_reject_frame(0UL, 0), -32)
+  assert_eq(@spine_native.window_surface_lost(0UL), -32)
+  assert_eq(@spine_native.window_destroy(0UL), -32)
+  assert_eq(@spine_native.window_destroy(0x0000000100000001UL), -32)
+  assert_eq(@spine_native.window_query_diagnostics(0UL), -32)
+  assert_eq(@spine_native.window_query_last_stats(0UL), -32)
+  assert_eq(@spine_native.window_active_count(), 0)
+  assert_eq(@spine_native.runtime_is_clean(), 1)
+}
