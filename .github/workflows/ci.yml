@@ -62,7 +62,18 @@ jobs:
           MOONBIT_INSTALL_VERSION: '1.0.0-rc2+ca74ebe6d'
         run: |
           $script = Invoke-RestMethod -Uri 'https://cli.moonbitlang.com/install/powershell.ps1'
-          Invoke-Expression $script
+          $installed = $false
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+              Invoke-Expression $script
+              $installed = $true
+              break
+            } catch {
+              Write-Warning "MoonBit Windows install attempt $attempt failed: $_"
+              if ($attempt -eq 3) { throw }
+              Start-Sleep -Seconds 5
+            }
+          }
           $moonBin = Join-Path $HOME '.moon\bin'
           $verOut = (& (Join-Path $moonBin 'moon.exe') version --all | Out-String)
           Write-Host $verOut
