@@ -7,6 +7,12 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#ifndef UNICODE
+#define UNICODE
+#endif
+#ifndef _UNICODE
+#define _UNICODE
+#endif
 #include <windows.h>
 #include <windowsx.h>
 #include <objbase.h>
@@ -879,8 +885,10 @@ static int32_t rasterize_commit_to_backing(
               static_cast<FLOAT>(op.transform.d),
               static_cast<FLOAT>(op.transform.e),
               static_cast<FLOAT>(op.transform.f));
+          D2D1::Matrix3x2F prev_mat(
+              prev._11, prev._12, prev._21, prev._22, prev._31, prev._32);
           D2D1::Matrix3x2F combined;
-          combined.SetProduct(local, prev);
+          combined.SetProduct(local, prev_mat);
           rt->SetTransform(combined);
           break;
         }

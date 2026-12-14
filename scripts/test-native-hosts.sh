@@ -369,7 +369,7 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
     win_src="$(to_win_path "$src")"
     win_obj="$(to_win_path "$obj")"
     MSYS_NO_PATHCONV=1 cl.exe -nologo -std:c++17 -EHsc "$CRT_FLAG" -W4 -WX \
-      -fp:precise \
+      -DUNICODE -D_UNICODE -fp:precise \
       -external:anglebrackets -external:I"$WIN_MOON_INCLUDE" -external:W0 \
       -I"$WIN_ROOT/platforms/shared" \
       -I"$WIN_ROOT/platforms/windows" \
