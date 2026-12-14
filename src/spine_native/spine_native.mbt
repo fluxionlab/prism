@@ -341,9 +341,7 @@ fn utf16_probe_root(ctx : @app.ViewCtx) -> Unit {
       )
       .with_padding(@layout.edges_uniform(8.0)),
     )
-    ..children(body => {
-      ignore(@app.static_text(body, "A\u{0000}😀"))
-    }),
+    ..children(body => ignore(@app.static_text(body, "A\u{0000}😀"))),
   )
 }
 
@@ -408,6 +406,10 @@ pub fn spine_create(
   if stub_has_host_vtable() == 0 {
     return ERR_NO_VTABLE
   }
+  if app_kind != @app.APP_KIND_COUNTER &&
+    app_kind != @app.APP_KIND_TOGGLE_BANNER {
+    return ERR_INVALID_ARG
+  }
   match @app.AppSession::new_by_kind(app_kind, width~, height~, scale_factor~) {
     Some(session) => {
       let id = alloc_session_id()
@@ -468,6 +470,9 @@ pub fn spine_render_frame(session_id : Int32) -> Int32 {
       }
       let commit_bytes = session.render_frame_wire(measurer)
       emit_commit_guarded(session_id, commit_bytes)
+      if !session.is_disposed() {
+        ignore(session.ack_frame(session.last_stats().frame_seq))
+      }
       STATUS_OK
     }
   }
@@ -499,6 +504,9 @@ pub fn spine_dispatch_event_wire(
       match session.dispatch_event_wire(event_bytes, measurer) {
         Ok(commit_bytes) => {
           emit_commit_guarded(session_id, commit_bytes)
+          if !session.is_disposed() {
+            ignore(session.ack_frame(session.last_stats().frame_seq))
+          }
           STATUS_OK
         }
         Err(err) => protocol_error_to_code(err)

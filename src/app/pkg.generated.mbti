@@ -18,6 +18,10 @@ import {
 // Values
 pub const APP_KIND_COUNTER : Int32 = 0
 
+pub const APP_KIND_DPI_SEAM_TEST : Int32 = 2
+
+pub const APP_KIND_LIFECYCLE_PROBE : Int32 = 3
+
 pub const APP_KIND_TOGGLE_BANNER : Int32 = 1
 
 pub fn box(ViewCtx) -> BoxBuilder
@@ -25,6 +29,10 @@ pub fn box(ViewCtx) -> BoxBuilder
 pub fn button(ViewCtx, () -> String, text_style? : @text.TextStyle) -> ButtonBuilder
 
 pub fn counter_app_root(ViewCtx) -> Unit
+
+pub fn dpi_seam_root(ViewCtx) -> Unit
+
+pub fn lifecycle_probe_root(ViewCtx) -> Unit
 
 pub fn root_by_kind(Int32) -> ((ViewCtx) -> Unit)?
 
@@ -40,17 +48,25 @@ pub fn toggle_banner_root(ViewCtx) -> Unit
 pub struct AppSession {
   // private fields
 }
+pub fn AppSession::ack_frame(Self, Int32) -> Result[Unit, FrameAckError]
+pub fn AppSession::active_shaped_text_count(Self) -> Int32
+pub fn AppSession::confirmed_shaped_text_count(Self) -> Int32
 pub fn AppSession::current_cursor(Self) -> @wire.CursorKind
 pub fn AppSession::destroy_wire(Self, &@text.TextMeasurer) -> Bytes
 pub fn AppSession::diagnostics(Self) -> SessionDiagnostics
 pub fn AppSession::dispatch_event(Self, @wire.HostEvent, &@text.TextMeasurer) -> Bytes
 pub fn AppSession::dispatch_event_wire(Self, Bytes, &@text.TextMeasurer) -> Result[Bytes, @wire.ProtocolError]
+pub fn AppSession::has_pending_commit(Self) -> Bool
 pub fn AppSession::is_disposed(Self) -> Bool
 pub fn AppSession::last_stats(Self) -> FrameStats
 pub fn AppSession::layout_engine(Self) -> @layout.LayoutEngine
 pub fn AppSession::new((ViewCtx) -> Unit, width~ : Double, height~ : Double, scale_factor? : Double) -> Self
 pub fn AppSession::new_by_kind(Int32, width~ : Double, height~ : Double, scale_factor? : Double) -> Self?
+pub fn AppSession::new_with_runtime(@core.Runtime, @core.QueueScheduler, (ViewCtx) -> Unit, width~ : Double, height~ : Double, scale_factor? : Double) -> Self
+pub fn AppSession::on_surface_lost(Self) -> Unit
+pub fn AppSession::pending_frame_seq(Self) -> Int32?
 pub fn AppSession::pointer_router(Self) -> @input.PointerRouter
+pub fn AppSession::reject_frame(Self, Int32) -> Result[Unit, FrameAckError]
 pub fn AppSession::render_frame_wire(Self, &@text.TextMeasurer) -> Bytes
 pub fn AppSession::scale_factor(Self) -> Double
 pub fn AppSession::scene_graph(Self) -> @scene.SceneGraph
@@ -86,6 +102,35 @@ pub fn ButtonBuilder::scene_node(Self) -> @math.SceneNodeId
 pub fn ButtonBuilder::style(Self, @style.BoxStyle) -> Unit
 pub fn ButtonBuilder::text_color(Self, @math.Color) -> Unit
 
+pub struct DesktopRuntime {
+  // private fields
+}
+pub fn DesktopRuntime::ack_frame(Self, @wire.WindowHandle, Int32) -> Result[Unit, WindowError]
+pub fn DesktopRuntime::active_window_count(Self) -> Int32
+pub fn DesktopRuntime::create_window(Self, (ViewCtx) -> Unit, width~ : Double, height~ : Double, scale_factor? : Double) -> Result[@wire.WindowHandle, WindowError]
+pub fn DesktopRuntime::create_window_by_kind(Self, Int32, width~ : Double, height~ : Double, scale_factor? : Double) -> Result[@wire.WindowHandle, WindowError]
+pub fn DesktopRuntime::destroy_window_wire(Self, @wire.WindowHandle, &@text.TextMeasurer) -> Result[Bytes, WindowError]
+pub fn DesktopRuntime::dispatch_event(Self, @wire.WindowHandle, @wire.HostEvent, &@text.TextMeasurer) -> Result[Bytes, WindowError]
+pub fn DesktopRuntime::dispatch_event_wire(Self, @wire.WindowHandle, Bytes, &@text.TextMeasurer) -> Result[Bytes, WindowError]
+pub fn DesktopRuntime::is_runtime_clean(Self) -> Bool
+pub fn DesktopRuntime::is_window_alive(Self, @wire.WindowHandle) -> Bool
+pub fn DesktopRuntime::new() -> Self
+pub fn DesktopRuntime::on_surface_lost(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
+pub fn DesktopRuntime::query_diagnostics(Self, @wire.WindowHandle) -> Result[SessionDiagnostics, WindowError]
+pub fn DesktopRuntime::query_last_stats(Self, @wire.WindowHandle) -> Result[FrameStats, WindowError]
+pub fn DesktopRuntime::reject_frame(Self, @wire.WindowHandle, Int32) -> Result[Unit, WindowError]
+pub fn DesktopRuntime::render_frame_wire(Self, @wire.WindowHandle, &@text.TextMeasurer) -> Result[Bytes, WindowError]
+pub fn DesktopRuntime::runtime_diagnostics(Self) -> @core.RetainedDiagnostics
+pub fn DesktopRuntime::window_diagnostics(Self, @wire.WindowHandle) -> Result[SessionDiagnostics, WindowError]
+pub fn DesktopRuntime::window_session(Self, @wire.WindowHandle) -> Result[AppSession, WindowError]
+
+#derive(Eq, @debug.Debug)
+pub(all) enum FrameAckError {
+  SessionDisposed
+  NoPendingCommit
+  FrameSeqMismatch(expected~ : Int32, actual~ : Int32)
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) struct FrameStats {
   frame_seq : Int32
@@ -110,26 +155,63 @@ pub(all) struct FrameStats {
 pub fn FrameStats::zero() -> Self
 
 #derive(Eq, @debug.Debug)
+pub struct GpuFlightTicket {
+  frame_seq : Int32
+  drawn_ids : Array[Int32]
+}
+
+pub struct MultiWindowVirtualHost {
+  // private fields
+}
+pub fn MultiWindowVirtualHost::ack_staged(Self, @wire.WindowHandle, async_gpu? : Bool) -> Result[GpuFlightTicket?, WindowError]
+pub fn MultiWindowVirtualHost::close_window(Self, @wire.WindowHandle) -> Result[@wire.DecodedFrameCommit, WindowError]
+pub fn MultiWindowVirtualHost::cursor_of(Self, @wire.WindowHandle) -> @wire.CursorKind?
+pub fn MultiWindowVirtualHost::finish_gpu_flight(Self, @wire.WindowHandle, GpuFlightTicket) -> Bool
+pub fn MultiWindowVirtualHost::last_drawn_texts_of(Self, @wire.WindowHandle) -> Array[String]
+pub fn MultiWindowVirtualHost::last_frame_of(Self, @wire.WindowHandle) -> @wire.DecodedFrameCommit?
+pub fn MultiWindowVirtualHost::new() -> Self
+pub fn MultiWindowVirtualHost::open_window(Self, (ViewCtx) -> Unit, width? : Double, height? : Double, scale_factor? : Double) -> Result[@wire.WindowHandle, WindowError]
+pub fn MultiWindowVirtualHost::open_window_by_kind(Self, Int32, width? : Double, height? : Double, scale_factor? : Double) -> Result[@wire.WindowHandle, WindowError]
+pub fn MultiWindowVirtualHost::pool_of(Self, @wire.WindowHandle) -> ShapedTextPool?
+pub fn MultiWindowVirtualHost::reject_staged(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
+pub fn MultiWindowVirtualHost::render_frame_staged(Self, @wire.WindowHandle) -> Result[@wire.DecodedFrameCommit, WindowError]
+pub fn MultiWindowVirtualHost::runtime(Self) -> DesktopRuntime
+pub fn MultiWindowVirtualHost::send_event(Self, @wire.WindowHandle, @wire.HostEvent) -> Result[@wire.DecodedFrameCommit, WindowError]
+pub fn MultiWindowVirtualHost::send_event_staged(Self, @wire.WindowHandle, @wire.HostEvent) -> Result[@wire.DecodedFrameCommit, WindowError]
+pub fn MultiWindowVirtualHost::trigger_surface_lost(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
+
+#derive(Eq, @debug.Debug)
 pub(all) struct SessionDiagnostics {
   delta_clean : Bool
   layout_clean : Bool
   scene_strictly_clean : Bool
   router_strictly_clean : Bool
   tracked_scene_shaped_texts : Int32
+  tracked_text_nodes : Int32
   registered_node_cursors : Int32
   registered_hooks : Int32
   disposed : Bool
 }
 pub fn SessionDiagnostics::is_strictly_clean(Self) -> Bool
+pub fn SessionDiagnostics::is_window_strictly_clean(Self) -> Bool
 
 pub struct ShapedTextPool {
   // private fields
 }
 pub fn ShapedTextPool::active_count(Self) -> Int32
 pub fn ShapedTextPool::apply_commit(Self, @wire.DecodedFrameCommit) -> Unit
+pub fn ShapedTextPool::begin_candidate(Self, Int32) -> Unit
+pub fn ShapedTextPool::begin_gpu_flight(Self, Int32) -> Unit
 pub fn ShapedTextPool::begin_in_flight(Self, Int32) -> Unit
+pub fn ShapedTextPool::cancel_candidate(Self, StagedCandidate) -> Unit
+pub fn ShapedTextPool::commit_candidate_async(Self, StagedCandidate, @wire.DecodedFrameCommit) -> GpuFlightTicket
+pub fn ShapedTextPool::commit_candidate_sync(Self, StagedCandidate, @wire.DecodedFrameCommit) -> Unit
+pub fn ShapedTextPool::end_candidate(Self, Int32) -> Unit
+pub fn ShapedTextPool::end_gpu_flight(Self, Int32) -> Unit
 pub fn ShapedTextPool::end_in_flight(Self, Int32) -> Unit
+pub fn ShapedTextPool::finish_gpu_flight(Self, GpuFlightTicket) -> Unit
 pub fn ShapedTextPool::font_size_of(Self, Int32) -> Double?
+pub fn ShapedTextPool::holder_counts(Self, Int32) -> (Bool, Bool, Int32, Int32)?
 pub fn ShapedTextPool::is_live(Self, Int32) -> Bool
 pub fn ShapedTextPool::layout_release_calls(Self) -> Int32
 pub fn ShapedTextPool::measure(Self, String, @text.TextStyle, @style.AvailableSpace, @style.AvailableSpace) -> @text.TextMeasureResult
@@ -139,9 +221,18 @@ pub fn ShapedTextPool::physical_release_calls(Self) -> Int32
 pub fn ShapedTextPool::release(Self, @geom.ShapedTextId) -> Unit
 pub fn ShapedTextPool::scene_acquire(Self, Int32) -> Unit
 pub fn ShapedTextPool::scene_retire(Self, Int32) -> Unit
+pub fn ShapedTextPool::stage_candidate(Self, @wire.DecodedFrameCommit) -> StagedCandidate
 pub fn ShapedTextPool::text_of(Self, Int32) -> String?
 pub fn ShapedTextPool::violation_count(Self) -> Int32
 pub impl @text.TextMeasurer for ShapedTextPool
+
+#derive(Eq, @debug.Debug)
+pub struct StagedCandidate {
+  frame_seq : Int32
+  acquired_ids : Array[Int32]
+  retired_ids : Array[Int32]
+  held_ids : Array[Int32]
+}
 
 pub struct TextBuilder {
   // private fields
@@ -163,6 +254,7 @@ pub fn ViewCtx::component(Self, (Self) -> Unit) -> Unit
 pub fn[T : Eq] ViewCtx::computed(Self, () -> T) -> @core.Computed[T]
 pub fn ViewCtx::mount_dynamic(Self, () -> Bool, (Self) -> Unit) -> Unit
 pub fn ViewCtx::on_clear_last_node(Self, () -> Unit) -> Unit
+pub fn ViewCtx::on_probe_step(Self, (Int32) -> Unit) -> Unit
 pub fn ViewCtx::on_visual_only_trigger(Self, () -> Unit) -> Unit
 pub fn ViewCtx::runtime(Self) -> @core.Runtime
 pub fn ViewCtx::scale_factor(Self) -> Double
@@ -197,6 +289,15 @@ pub(all) struct VirtualHostDiagnostics {
   pool_violations : Int32
 }
 pub fn VirtualHostDiagnostics::is_all_strictly_clean(Self) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub(all) enum WindowError {
+  StaleWindowHandle
+  InvalidAppKind(Int32)
+  InvalidDimensions
+  Protocol(@wire.ProtocolError)
+  FrameAck(FrameAckError)
+}
 
 // Type aliases
 

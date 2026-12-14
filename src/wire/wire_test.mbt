@@ -62,6 +62,9 @@ test "HostEvent roundtrip for all variants with 8-byte alignment" {
     @wire.HostEvent::TriggerClearLastNode,
     @wire.HostEvent::TriggerVisualOnlyUpdate,
     @wire.HostEvent::IdleTick,
+    @wire.HostEvent::SurfaceLost,
+    @wire.HostEvent::ProbeStep(step=1),
+    @wire.HostEvent::ProbeStep(step=5),
   ]
   for ev in events {
     let encoded = @wire.encode_host_event(ev).unwrap()
@@ -461,10 +464,9 @@ test "FrameCommit odd retired-only count (0 acquired, 1 retired) and unbalanced 
 
   // Unbalanced @locus DisplayFrame (PushTransform without PopTransform) inside FrameCommit must fail!
   let bad_locus = @locus.encode_frame(
-    @locus.DisplayFrame::from_parts(
-      [@locus.Rect::new(0.0, 0.0, 10.0, 10.0)],
-      [@locus.RenderOp::push_transform(@locus.Transform2D::identity())],
-    ),
+    @locus.DisplayFrame::from_parts([@locus.Rect::new(0.0, 0.0, 10.0, 10.0)], [
+      @locus.RenderOp::push_transform(@locus.Transform2D::identity()),
+    ]),
   )
   let bad_commit = @wire.encode_frame_commit(
     @wire.FrameCommit::new(
@@ -481,8 +483,8 @@ test "FrameCommit odd retired-only count (0 acquired, 1 retired) and unbalanced 
   match @wire.decode_frame_commit(bad_commit) {
     Err(
       @wire.ProtocolError::EmbeddedDisplayFrameError(
-        @locus.WireError::UnbalancedStack(_)
-      )
+        @locus.WireError::UnbalancedStack(_),
+      ),
     ) => ()
     _ => fail("expected EmbeddedDisplayFrameError(UnbalancedStack)")
   }
@@ -603,4 +605,113 @@ test "DEF-02 sibling regression: encode_frame_commit rejects all logically contr
       Err(@wire.ProtocolError::InvalidFlags(offset=12, flags~)),
     )
   }
+}
+
+///|
+test "WindowHandle generational packing, unpacking, and invalid sentinel rejection" {
+  let h1 = @wire.WindowHandle::new(window_id=1, host_generation=1)
+  assert_true(h1.is_valid())
+  assert_eq(h1.to_u64(), 0x00000001_00000001UL)
+  assert_eq(@wire.WindowHandle::from_u64(h1.to_u64()), Some(h1))
+
+  let h_max = @wire.WindowHandle::new(
+    window_id=2147483647,
+    host_generation=2147483647,
+  )
+  assert_true(h_max.is_valid())
+  assert_eq(h_max.to_u64(), 0x7FFFFFFF_7FFFFFFFUL)
+  assert_eq(@wire.WindowHandle::from_u64(h_max.to_u64()), Some(h_max))
+
+  let h_diff_gen = @wire.WindowHandle::new(window_id=1, host_generation=2)
+  assert_true(h1 != h_diff_gen)
+  assert_true(h1.to_u64() != h_diff_gen.to_u64())
+
+  // Invalid handles must report is_valid == false and pack to 0UL.
+  let invalids : Array[@wire.WindowHandle] = [
+    @wire.WindowHandle::invalid(),
+    @wire.WindowHandle::new(window_id=0, host_generation=1),
+    @wire.WindowHandle::new(window_id=1, host_generation=0),
+    @wire.WindowHandle::new(window_id=-1, host_generation=1),
+    @wire.WindowHandle::new(window_id=1, host_generation=-1),
+  ]
+  for inv in invalids {
+    assert_false(inv.is_valid())
+    assert_eq(inv.to_u64(), 0UL)
+  }
+
+  // Raw UInt64 values with zero or negative 31-bit components must unpack to None.
+  assert_eq(@wire.WindowHandle::from_u64(0UL), None)
+  assert_eq(@wire.WindowHandle::from_u64(0x00000001_00000000UL), None)
+  assert_eq(@wire.WindowHandle::from_u64(0x00000000_00000001UL), None)
+  assert_eq(@wire.WindowHandle::from_u64(0x80000000_00000001UL), None)
+  assert_eq(@wire.WindowHandle::from_u64(0x00000001_80000000UL), None)
+}
+
+///|
+test "EVENT_TAG_SURFACE_LOST (10) and EVENT_TAG_PROBE_STEP (11) strict positive and negative wire validation" {
+  // SurfaceLost roundtrip and non-zero padding rejection (including -0.0 in f64 slots).
+  let sl_bytes = @wire.encode_host_event(@wire.HostEvent::SurfaceLost).unwrap()
+  assert_eq(sl_bytes.length(), @wire.HOST_EVENT_BYTES)
+  assert_eq(@wire.decode_host_event(sl_bytes), Ok(@wire.HostEvent::SurfaceLost))
+  for off in [16, 20, 24, 28] {
+    assert_eq(
+      @wire.decode_host_event(patch_u32_le(sl_bytes, off, 1U)),
+      Err(@wire.ProtocolError::NonZeroPadding(offset=off)),
+    )
+  }
+  for off in [32, 40, 48] {
+    assert_eq(
+      @wire.decode_host_event(patch_u64_le(sl_bytes, off, 0x8000000000000000UL)),
+      Err(@wire.ProtocolError::NonZeroPadding(offset=off)),
+    )
+  }
+
+  // ProbeStep valid range 1..5 roundtrip.
+  for step = @wire.PROBE_STEP_MIN; step <= @wire.PROBE_STEP_MAX; step = step + 1 {
+    let ev = @wire.HostEvent::ProbeStep(step~)
+    let raw = @wire.encode_host_event(ev).unwrap()
+    assert_eq(raw.length(), @wire.HOST_EVENT_BYTES)
+    assert_eq(@wire.decode_host_event(raw), Ok(ev))
+  }
+
+  // ProbeStep out-of-range values rejected identically by encoder and decoder.
+  for bad_step in [-1, 0, 6, 99] {
+    assert_eq(
+      @wire.encode_host_event(@wire.HostEvent::ProbeStep(step=bad_step)),
+      Err(@wire.ProtocolError::InvalidValue(offset=16)),
+    )
+  }
+  let valid_probe = @wire.encode_host_event(@wire.HostEvent::ProbeStep(step=3)).unwrap()
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(valid_probe, 16, 0U)),
+    Err(@wire.ProtocolError::InvalidValue(offset=16)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(valid_probe, 16, 6U)),
+    Err(@wire.ProtocolError::InvalidValue(offset=16)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(valid_probe, 16, 0xFFFFFFFFU)),
+    Err(@wire.ProtocolError::InvalidValue(offset=16)),
+  )
+  // Non-zero padding in ProbeStep unused slots must be rejected.
+  for off in [20, 24, 28] {
+    assert_eq(
+      @wire.decode_host_event(patch_u32_le(valid_probe, off, 1U)),
+      Err(@wire.ProtocolError::NonZeroPadding(offset=off)),
+    )
+  }
+  for off in [32, 40, 48] {
+    assert_eq(
+      @wire.decode_host_event(
+        patch_u64_le(valid_probe, off, 0x8000000000000000UL),
+      ),
+      Err(@wire.ProtocolError::NonZeroPadding(offset=off)),
+    )
+  }
+  // Tag 12 remains invalid.
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(valid_probe, 8, 12U)),
+    Err(@wire.ProtocolError::InvalidEnumTag(offset=8, tag=12)),
+  )
 }

@@ -4,14 +4,35 @@ priv struct ShapedEntry {
   font_size : Double
   mut layout_held : Bool
   mut scene_held : Bool
-  mut in_flight_frames : Int32
+  mut candidate_held : Int32
+  mut gpu_in_flight : Int32
+}
+
+///|
+/// Snapshot of a staged (unconfirmed) candidate frame's text references inside
+/// `ShapedTextPool` (`candidate_held` party).
+#derive(Eq, Debug)
+pub struct StagedCandidate {
+  frame_seq : Int32
+  acquired_ids : Array[Int32]
+  retired_ids : Array[Int32]
+  held_ids : Array[Int32]
+}
+
+///|
+/// Ticket tracking an active asynchronous GPU draw submission holding referenced
+/// `ShapedTextId`s (`gpu_in_flight` party) until GPU completion.
+#derive(Eq, Debug)
+pub struct GpuFlightTicket {
+  frame_seq : Int32
+  drawn_ids : Array[Int32]
 }
 
 ///|
 /// Deterministic in-memory multi-holder `ShapedTextId` pool implementing
 /// `@layout.TextMeasurer` with positive 31-bit handle allocation (`1..2147483647`)
-/// and strict D-04 / N-02 three-party accounting (`layout_held`, `scene_held`,
-/// `in_flight_frames`).
+/// and strict four-party accounting (`layout_held`, `scene_held`,
+/// `candidate_held`, `gpu_in_flight`). Physical release runs iff all four are zero.
 pub struct ShapedTextPool {
   priv entries : Map[Int32, ShapedEntry]
   priv mut next_id : Int32
@@ -24,7 +45,7 @@ pub struct ShapedTextPool {
 ///|
 /// Creates a new `ShapedTextPool` starting ID allocation at `start_id`
 /// (clamped to `1..2147483647`, useful for testing 31-bit wraparound).
-pub fn ShapedTextPool::new(start_id? : Int32 = 1) -> ShapedTextPool {
+pub fn ShapedTextPool::new(start_id~ : Int32 = 1) -> ShapedTextPool {
   let clamped = if start_id < @wire.SHAPED_TEXT_ID_MIN {
     @wire.SHAPED_TEXT_ID_MIN
   } else {
@@ -62,7 +83,10 @@ fn ShapedTextPool::alloc_id(self : ShapedTextPool) -> Int32 {
 fn ShapedTextPool::try_reclaim(self : ShapedTextPool, id : Int32) -> Unit {
   match self.entries.get(id) {
     Some(entry) =>
-      if !entry.layout_held && !entry.scene_held && entry.in_flight_frames == 0 {
+      if !entry.layout_held &&
+        !entry.scene_held &&
+        entry.candidate_held == 0 &&
+        entry.gpu_in_flight == 0 {
         self.entries.remove(id)
         self.physical_release_calls = self.physical_release_calls + 1
       }
@@ -88,7 +112,9 @@ pub fn ShapedTextPool::measure(
   let raw_w = utf16_len.to_double() * char_w
   let (final_w, line_count) = match available_width {
     Definite(max_w) =>
-      if max_w > 0.0 && raw_w > max_w && style.wrap() != @layout.TextWrap::NoWrap {
+      if max_w > 0.0 &&
+        raw_w > max_w &&
+        style.wrap() != @layout.TextWrap::NoWrap {
         let chars_per_line = (max_w / char_w).floor().to_int()
         let cpl = if chars_per_line < 1 { 1 } else { chars_per_line }
         let lines = (utf16_len + cpl - 1) / cpl
@@ -112,7 +138,8 @@ pub fn ShapedTextPool::measure(
     font_size,
     layout_held: true,
     scene_held: false,
-    in_flight_frames: 0,
+    candidate_held: 0,
+    gpu_in_flight: 0,
   })
   @layout.TextMeasureResult::new(
     size=@layout.Size::new(final_w, final_h),
@@ -176,27 +203,28 @@ pub fn ShapedTextPool::scene_acquire(self : ShapedTextPool, id : Int32) -> Unit 
 }
 
 ///|
-/// Increments `in_flight_frames` before rasterizing a `DrawTextRun` (N-02 step 2).
-pub fn ShapedTextPool::begin_in_flight(
+/// Increments `candidate_held` when a candidate `FrameCommit` references `id`.
+pub fn ShapedTextPool::begin_candidate(
   self : ShapedTextPool,
   id : Int32,
 ) -> Unit {
   match self.entries.get(id) {
-    Some(entry) => entry.in_flight_frames = entry.in_flight_frames + 1
+    Some(entry) => entry.candidate_held = entry.candidate_held + 1
     None => self.violations = self.violations + 1
   }
 }
 
 ///|
-/// Decrements `in_flight_frames` after rasterizing a `DrawTextRun` (N-02 step 4).
-pub fn ShapedTextPool::end_in_flight(self : ShapedTextPool, id : Int32) -> Unit {
+/// Decrements `candidate_held` when a candidate `FrameCommit` is confirmed or
+/// cancelled, reclaiming physically iff all four holders are zero.
+pub fn ShapedTextPool::end_candidate(self : ShapedTextPool, id : Int32) -> Unit {
   match self.entries.get(id) {
     Some(entry) => {
-      if entry.in_flight_frames <= 0 {
+      if entry.candidate_held <= 0 {
         self.violations = self.violations + 1
         return
       }
-      entry.in_flight_frames = entry.in_flight_frames - 1
+      entry.candidate_held = entry.candidate_held - 1
       self.try_reclaim(id)
     }
     None => self.violations = self.violations + 1
@@ -204,7 +232,54 @@ pub fn ShapedTextPool::end_in_flight(self : ShapedTextPool, id : Int32) -> Unit 
 }
 
 ///|
-/// Clears `scene_held` and reclaims if all three holders are zero (N-02 step 5).
+/// Increments `gpu_in_flight` before submitting GPU draw work referencing `id`.
+pub fn ShapedTextPool::begin_gpu_flight(
+  self : ShapedTextPool,
+  id : Int32,
+) -> Unit {
+  match self.entries.get(id) {
+    Some(entry) => entry.gpu_in_flight = entry.gpu_in_flight + 1
+    None => self.violations = self.violations + 1
+  }
+}
+
+///|
+/// Decrements `gpu_in_flight` when GPU draw work referencing `id` completes,
+/// reclaiming physically iff all four holders are zero.
+pub fn ShapedTextPool::end_gpu_flight(
+  self : ShapedTextPool,
+  id : Int32,
+) -> Unit {
+  match self.entries.get(id) {
+    Some(entry) => {
+      if entry.gpu_in_flight <= 0 {
+        self.violations = self.violations + 1
+        return
+      }
+      entry.gpu_in_flight = entry.gpu_in_flight - 1
+      self.try_reclaim(id)
+    }
+    None => self.violations = self.violations + 1
+  }
+}
+
+///|
+/// Compatibility alias for `begin_gpu_flight`.
+pub fn ShapedTextPool::begin_in_flight(
+  self : ShapedTextPool,
+  id : Int32,
+) -> Unit {
+  self.begin_gpu_flight(id)
+}
+
+///|
+/// Compatibility alias for `end_gpu_flight`.
+pub fn ShapedTextPool::end_in_flight(self : ShapedTextPool, id : Int32) -> Unit {
+  self.end_gpu_flight(id)
+}
+
+///|
+/// Clears `scene_held` and reclaims iff all four holders are zero.
 pub fn ShapedTextPool::scene_retire(self : ShapedTextPool, id : Int32) -> Unit {
   match self.entries.get(id) {
     Some(entry) => {
@@ -220,13 +295,63 @@ pub fn ShapedTextPool::scene_retire(self : ShapedTextPool, id : Int32) -> Unit {
 }
 
 ///|
-/// Applies a decoded `FrameCommit` following N-02 ordering:
-/// `scene_acquire -> begin_in_flight (for DrawTextRun) -> end_in_flight -> scene_retire`.
-pub fn ShapedTextPool::apply_commit(
+/// Stages an unconfirmed candidate `DecodedFrameCommit` by holding `candidate_held`
+/// on all acquired, retired, and drawn `ShapedTextId`s without modifying `scene_held`.
+pub fn ShapedTextPool::stage_candidate(
   self : ShapedTextPool,
   commit : @wire.DecodedFrameCommit,
-) -> Unit {
+) -> StagedCandidate {
+  let held_ids : Array[Int32] = []
   for id in commit.scene_acquired_ids {
+    self.begin_candidate(id)
+    held_ids.push(id)
+  }
+  for id in commit.scene_retired_ids {
+    self.begin_candidate(id)
+    held_ids.push(id)
+  }
+  if !commit.is_noop() && commit.has_ops() {
+    for op in commit.display_frame.ops() {
+      match op {
+        @locus.RenderOp::DrawTextRun(shaped_text~, ..) => {
+          let raw = shaped_text.to_raw()
+          self.begin_candidate(raw)
+          held_ids.push(raw)
+        }
+        _ => ()
+      }
+    }
+  }
+  {
+    frame_seq: commit.frame_seq,
+    acquired_ids: commit.scene_acquired_ids.copy(),
+    retired_ids: commit.scene_retired_ids.copy(),
+    held_ids,
+  }
+}
+
+///|
+/// Cancels a rejected or superseded `StagedCandidate`, releasing `candidate_held`
+/// without altering `scene_held`.
+pub fn ShapedTextPool::cancel_candidate(
+  self : ShapedTextPool,
+  staged : StagedCandidate,
+) -> Unit {
+  for id in staged.held_ids {
+    self.end_candidate(id)
+  }
+}
+
+///|
+/// Commits a `StagedCandidate` with an asynchronous GPU flight that stays open
+/// until `finish_gpu_flight(ticket)` is called:
+/// `scene_acquire -> begin_gpu_flight (for DrawTextRun) -> scene_retire -> end_candidate`.
+pub fn ShapedTextPool::commit_candidate_async(
+  self : ShapedTextPool,
+  staged : StagedCandidate,
+  commit : @wire.DecodedFrameCommit,
+) -> GpuFlightTicket {
+  for id in staged.acquired_ids {
     self.scene_acquire(id)
   }
   let drawn_ids : Array[Int32] = []
@@ -235,19 +360,65 @@ pub fn ShapedTextPool::apply_commit(
       match op {
         @locus.RenderOp::DrawTextRun(shaped_text~, ..) => {
           let raw = shaped_text.to_raw()
-          self.begin_in_flight(raw)
+          self.begin_gpu_flight(raw)
           drawn_ids.push(raw)
         }
         _ => ()
       }
     }
   }
-  for id in drawn_ids {
-    self.end_in_flight(id)
-  }
-  for id in commit.scene_retired_ids {
+  for id in staged.retired_ids {
     self.scene_retire(id)
   }
+  for id in staged.held_ids {
+    self.end_candidate(id)
+  }
+  { frame_seq: commit.frame_seq, drawn_ids, }
+}
+
+///|
+/// Completes a previously issued asynchronous `GpuFlightTicket`, decrementing
+/// `gpu_in_flight` and physically reclaiming any ID whose four holders reached zero.
+pub fn ShapedTextPool::finish_gpu_flight(
+  self : ShapedTextPool,
+  ticket : GpuFlightTicket,
+) -> Unit {
+  for id in ticket.drawn_ids {
+    self.end_gpu_flight(id)
+  }
+}
+
+///|
+/// Commits a `StagedCandidate` synchronously (completes GPU flight immediately).
+pub fn ShapedTextPool::commit_candidate_sync(
+  self : ShapedTextPool,
+  staged : StagedCandidate,
+  commit : @wire.DecodedFrameCommit,
+) -> Unit {
+  let ticket = self.commit_candidate_async(staged, commit)
+  self.finish_gpu_flight(ticket)
+}
+
+///|
+/// Applies a decoded `FrameCommit` synchronously through the four-party ledger.
+pub fn ShapedTextPool::apply_commit(
+  self : ShapedTextPool,
+  commit : @wire.DecodedFrameCommit,
+) -> Unit {
+  let staged = self.stage_candidate(commit)
+  self.commit_candidate_sync(staged, commit)
+}
+
+///|
+/// Inspects the four-party holder state `(layout_held, scene_held, candidate_held, gpu_in_flight)`
+/// for a live `id`.
+pub fn ShapedTextPool::holder_counts(
+  self : ShapedTextPool,
+  id : Int32,
+) -> (Bool, Bool, Int32, Int32)? {
+  self.entries
+  .get(id)
+  .map(e => (e.layout_held, e.scene_held, e.candidate_held, e.gpu_in_flight))
 }
 
 ///|
@@ -340,9 +511,9 @@ pub struct VirtualHost {
 /// `(ViewCtx) -> Unit` and immediately renders the initial frame.
 pub fn VirtualHost::new(
   root : (ViewCtx) -> Unit,
-  width? : Double = 400.0,
-  height? : Double = 300.0,
-  scale_factor? : Double = 1.0,
+  width~ : Double = 400.0,
+  height~ : Double = 300.0,
+  scale_factor~ : Double = 1.0,
 ) -> VirtualHost {
   let session = AppSession::new(root, width~, height~, scale_factor~)
   let pool = ShapedTextPool::new()
@@ -363,9 +534,9 @@ pub fn VirtualHost::new(
 /// Creates a `VirtualHost` for a built-in business root kind (`0` or `1`).
 pub fn VirtualHost::new_by_kind(
   app_kind : Int32,
-  width? : Double = 400.0,
-  height? : Double = 300.0,
-  scale_factor? : Double = 1.0,
+  width~ : Double = 400.0,
+  height~ : Double = 300.0,
+  scale_factor~ : Double = 1.0,
 ) -> VirtualHost? {
   match root_by_kind(app_kind) {
     Some(root) => Some(VirtualHost::new(root, width~, height~, scale_factor~))
@@ -382,6 +553,9 @@ fn VirtualHost::apply_commit_wire(
     Err(e) => Err(e)
     Ok(decoded) => {
       self.pool.apply_commit(decoded)
+      if !self.session.is_disposed() {
+        ignore(self.session.ack_frame(decoded.frame_seq))
+      }
       if decoded.is_noop() {
         self.skipped_noop_frames = self.skipped_noop_frames + 1
       } else {

@@ -5,6 +5,12 @@ priv struct HookEntry {
 }
 
 ///|
+priv struct ProbeHookEntry {
+  id : Int32
+  cb : (Int32) -> Unit
+}
+
+///|
 priv struct AppCore {
   rt : @delta.Runtime
   scheduler : @delta.QueueScheduler
@@ -14,10 +20,28 @@ priv struct AppCore {
   viewport_w : @delta.Atom[Double]
   viewport_h : @delta.Atom[Double]
   scale_factor : @delta.Atom[Double]
+  text_nodes : Map[@layout.LayoutNodeId, Unit]
   node_cursors : Map[@locus.SceneNodeId, @wire.CursorKind]
   clear_hooks : Array[HookEntry]
   visual_hooks : Array[HookEntry]
+  probe_hooks : Array[ProbeHookEntry]
   mut next_hook_id : Int32
+}
+
+///|
+fn AppCore::track_text_node(
+  self : AppCore,
+  node : @layout.LayoutNodeId,
+  scope : @delta.OwnerScope,
+) -> Unit {
+  if !node.is_valid() {
+    return
+  }
+  let already_tracked = self.text_nodes.contains(node)
+  self.text_nodes.set(node, ())
+  if !already_tracked {
+    scope.on_cleanup(() => self.text_nodes.remove(node))
+  }
 }
 
 ///|
@@ -45,7 +69,7 @@ fn AppCore::register_clear_hook(
   }
   let id = self.next_hook_id
   self.next_hook_id = id + 1
-  self.clear_hooks.push({ id, cb })
+  self.clear_hooks.push({ id, cb, })
   scope.on_cleanup(() => {
     for i = 0; i < self.clear_hooks.length(); i = i + 1 {
       if self.clear_hooks[i].id == id {
@@ -67,11 +91,33 @@ fn AppCore::register_visual_hook(
   }
   let id = self.next_hook_id
   self.next_hook_id = id + 1
-  self.visual_hooks.push({ id, cb })
+  self.visual_hooks.push({ id, cb, })
   scope.on_cleanup(() => {
     for i = 0; i < self.visual_hooks.length(); i = i + 1 {
       if self.visual_hooks[i].id == id {
         ignore(self.visual_hooks.remove(i))
+        break
+      }
+    }
+  })
+}
+
+///|
+fn AppCore::register_probe_hook(
+  self : AppCore,
+  scope : @delta.OwnerScope,
+  cb : (Int32) -> Unit,
+) -> Unit {
+  if !scope.is_alive() {
+    return
+  }
+  let id = self.next_hook_id
+  self.next_hook_id = id + 1
+  self.probe_hooks.push({ id, cb, })
+  scope.on_cleanup(() => {
+    for i = 0; i < self.probe_hooks.length(); i = i + 1 {
+      if self.probe_hooks[i].id == id {
+        ignore(self.probe_hooks.remove(i))
         break
       }
     }
@@ -154,6 +200,15 @@ pub fn ViewCtx::on_visual_only_trigger(
   handler : () -> Unit,
 ) -> Unit {
   self.core.register_visual_hook(self.owner, handler)
+}
+
+///|
+/// Registers a scope-owned callback invoked when `HostEvent::ProbeStep(step)` arrives.
+pub fn ViewCtx::on_probe_step(
+  self : ViewCtx,
+  handler : (Int32) -> Unit,
+) -> Unit {
+  self.core.register_probe_hook(self.owner, handler)
 }
 
 ///|
@@ -259,7 +314,7 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
         owner=scope,
       )
       ignore(ctx.core.layout.append_child(ctx.parent_layout, layout_node))
-      { core: ctx.core, scope: Some(scope), layout_node, scene_node }
+      { core: ctx.core, scope: Some(scope), layout_node, scene_node, }
     }
     None =>
       {
@@ -507,13 +562,12 @@ pub fn text(
         user_tag=scene_node.to_u64(),
         owner=scope,
       )
+      ctx.core.track_text_node(layout_node, scope)
       ignore(ctx.core.layout.append_child(ctx.parent_layout, layout_node))
       ignore(
-        ctx.core.layout.bind_text(
-          layout_node,
-          scheduler=ctx.core.scheduler,
-          () => (content(), text_style_ref.val),
-        ),
+        ctx.core.layout.bind_text(layout_node, scheduler=ctx.core.scheduler, () => {
+          (content(), text_style_ref.val)
+        }),
       )
       {
         core: ctx.core,
