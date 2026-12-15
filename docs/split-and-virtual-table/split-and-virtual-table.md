@@ -1,13 +1,13 @@
 ```text
 status: 实现中
 design-round: 0/3
-cycle: 2/6
+cycle: 3/6
 current-milestone: M-01
 milestones: 0/3
 risks: 0/3
-progress: 未达成的编号要求项(down): 8, 7, 6
+progress: 未达成的编号要求项(down): 8, 7, 6, 6
 reentries: 0
-next-step: M-01.2: 在 src/virtual/ 复用 VirtualList 实现 VirtualTable 与 VirtualTree（列宽联动无裂缝、展开折叠增量投影与十万级节点上界），通过全量门禁后将 M-01 标为待审
+next-step: M-01.2: 结构性修复 src/virtual/virtual_tree.mbt 阻塞缺陷 DEF-02（折叠兄弟后追加节点错位与可见后代计数契约统一）与 DEF-03（replace_roots 新挂载行重复触发 data_atom），补齐先红后绿三后端回归测试并通过全量门禁后重新将 M-01 标为待审
 ```
 
 # 设计文档：十万行窗口化列表表格树与高密度分栏滚动浮层控件（`split-and-virtual-table`）
