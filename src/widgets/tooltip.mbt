@@ -224,12 +224,23 @@ fn Tooltip::cancel_internal(
 }
 
 ///|
+/// Single authoritative check for whether a tooltip trigger node is still live
+/// in `scene` and effectively visible (attached to `root()` with every ancestor
+/// visible).
+fn Tooltip::is_trigger_live_and_visible(
+  self : Tooltip,
+  trigger_node : @locus.SceneNodeId,
+) -> Bool {
+  self.layer.scene.contains(trigger_node) &&
+  self.layer.scene.is_effectively_visible(trigger_node)
+}
+
+///|
 fn Tooltip::mount_open_popup(self : Tooltip, sess : TooltipSession) -> Bool {
   if self.is_disposed() || self.layer.is_disposed() {
     return false
   }
-  if !self.layer.scene.contains(sess.trigger_node) ||
-    !self.layer.scene.is_effectively_visible(sess.trigger_node) {
+  if !self.is_trigger_live_and_visible(sess.trigger_node) {
     return false
   }
   let anchor = match anchor_world_rect(self.layer.scene, sess.trigger_node) {
@@ -292,8 +303,7 @@ fn Tooltip::begin_hover(
   if self.is_disposed() || self.layer.is_disposed() {
     return Hidden
   }
-  if !self.layer.scene.contains(trigger_node) ||
-    !self.layer.scene.is_effectively_visible(trigger_node) {
+  if !self.is_trigger_live_and_visible(trigger_node) {
     return self.phase
   }
   match self.session {
@@ -364,8 +374,7 @@ pub fn Tooltip::tick(self : Tooltip, now_ms : Int64) -> TooltipPhase {
           Hidden
         }
         Some(sess) =>
-          if !self.layer.scene.contains(sess.trigger_node) ||
-            !self.layer.scene.is_effectively_visible(sess.trigger_node) {
+          if !self.is_trigger_live_and_visible(sess.trigger_node) {
             ignore(self.cancel_internal(TriggerDisposed, false))
             Hidden
           } else if now_ms >= deadline_ms {
@@ -386,8 +395,7 @@ pub fn Tooltip::tick(self : Tooltip, now_ms : Int64) -> TooltipPhase {
           Hidden
         }
         Some(sess) =>
-          if !self.layer.scene.contains(sess.trigger_node) ||
-            !self.layer.scene.is_effectively_visible(sess.trigger_node) {
+          if !self.is_trigger_live_and_visible(sess.trigger_node) {
             ignore(self.cancel_internal(TriggerDisposed, false))
             Hidden
           } else {
@@ -531,12 +539,19 @@ pub fn Tooltip::bind_trigger(
 /// Repositions the currently open tooltip against its trigger's live world
 /// bounding box.
 pub fn Tooltip::reposition(self : Tooltip) -> OverlayPlacementResult? {
-  if self.phase != Open || self.is_disposed() || self.layer.is_disposed() {
+  if self.is_disposed() || self.layer.is_disposed() {
     return None
   }
   let sess = match self.session {
     None => return None
     Some(s) => s
+  }
+  if !self.is_trigger_live_and_visible(sess.trigger_node) {
+    ignore(self.cancel_internal(TriggerDisposed, false))
+    return None
+  }
+  if self.phase != Open {
+    return None
   }
   let popup_scene = match sess.popup_scene {
     None => return None

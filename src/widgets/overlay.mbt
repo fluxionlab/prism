@@ -301,12 +301,12 @@ fn compute_overlay_placement_coords(
     }
   }
 
-  let max_origin_x = if safe_max_x > out_w {
+  let max_origin_x = if safe_max_x - out_w > safe_min_x {
     safe_max_x - out_w
   } else {
     safe_min_x
   }
-  let max_origin_y = if safe_max_y > out_h {
+  let max_origin_y = if safe_max_y - out_h > safe_min_y {
     safe_max_y - out_h
   } else {
     safe_min_y

@@ -1387,3 +1387,208 @@ test "Overlays adversarial: translated OverlayLayer parent, stacked overlays, du
   scene.dispose()
   assert_all_widgets_clean(rt, layout, scene, router, cursors)
 }
+
+///|
+test "DEF-06 regression: negative-origin and cross-zero viewports clamp against relative span [safe_min, safe_max - out_len]" {
+  let menu_size = @locus.Size::new(180.0, 120.0)
+
+  // 1. Left secondary monitor: pure negative X viewport (-800, 0, 800, 600).
+  let left_vp = @locus.Rect::new(-800.0, 0.0, 800.0, 600.0)
+  let mid_left = @widgets.compute_overlay_placement(
+    @locus.Rect::new(-400.0, 200.0, 40.0, 24.0),
+    menu_size,
+    left_vp,
+    placement=@widgets.OverlayPlacement::BottomStart,
+    offset=4.0,
+    padding=4.0,
+  )
+  assert_eq(mid_left.resolved_placement, @widgets.OverlayPlacement::BottomStart)
+  assert_false(mid_left.flipped_main)
+  assert_false(mid_left.flipped_cross)
+  assert_false(mid_left.clamped_x)
+  assert_false(mid_left.clamped_y)
+  assert_eq(mid_left.rect, @locus.Rect::new(-400.0, 228.0, 180.0, 120.0))
+  assert_overlay_rect_inside_viewport(mid_left.rect, left_vp)
+
+  // 2. Top-left secondary monitor: pure negative X & Y viewport (-800, -600, 800, 600).
+  let tl_vp = @locus.Rect::new(-800.0, -600.0, 800.0, 600.0)
+  let tl_center = @widgets.compute_overlay_placement(
+    @locus.Rect::new(-500.0, -350.0, 40.0, 24.0),
+    menu_size,
+    tl_vp,
+    placement=@widgets.OverlayPlacement::BottomStart,
+    offset=4.0,
+    padding=4.0,
+  )
+  assert_false(tl_center.clamped_x)
+  assert_false(tl_center.clamped_y)
+  assert_eq(tl_center.rect, @locus.Rect::new(-500.0, -322.0, 180.0, 120.0))
+  assert_overlay_rect_inside_viewport(tl_center.rect, tl_vp)
+
+  // Bottom-right corner of top-left monitor (-20, -20): flips both axes to TopEnd without clamping!
+  let tl_br = @widgets.compute_overlay_placement_for_point(
+    @locus.Vec2::new(-20.0, -20.0),
+    menu_size,
+    tl_vp,
+    placement=@widgets.OverlayPlacement::BottomStart,
+    offset=0.0,
+    padding=4.0,
+  )
+  assert_eq(tl_br.resolved_placement, @widgets.OverlayPlacement::TopEnd)
+  assert_true(tl_br.flipped_main)
+  assert_true(tl_br.flipped_cross)
+  assert_false(tl_br.clamped_x)
+  assert_false(tl_br.clamped_y)
+  assert_eq(tl_br.rect, @locus.Rect::new(-200.0, -140.0, 180.0, 120.0))
+  assert_overlay_rect_inside_viewport(tl_br.rect, tl_vp)
+
+  // Flush right/bottom clamp in negative-origin viewport respects safe_max - out_len (-184, -124).
+  let tl_edge = @widgets.compute_overlay_placement_for_point(
+    @locus.Vec2::new(-1.0, -1.0),
+    menu_size,
+    tl_vp,
+    placement=@widgets.OverlayPlacement::BottomStart,
+    offset=0.0,
+    padding=4.0,
+  )
+  assert_eq(tl_edge.rect, @locus.Rect::new(-184.0, -124.0, 180.0, 120.0))
+  assert_true(tl_edge.clamped_x)
+  assert_true(tl_edge.clamped_y)
+  assert_overlay_rect_inside_viewport(tl_edge.rect, tl_vp)
+
+  // 3. Cross-zero viewport (-100, -50, 300, 200) where safe_max (196, 146) <= overlay (220, 160).
+  let cross_vp = @locus.Rect::new(-100.0, -50.0, 300.0, 200.0)
+  let cross_res = @widgets.compute_overlay_placement(
+    @locus.Rect::new(-40.0, -34.0, 10.0, 10.0),
+    @locus.Size::new(220.0, 160.0),
+    cross_vp,
+    placement=@widgets.OverlayPlacement::BottomStart,
+    offset=4.0,
+    padding=4.0,
+  )
+  assert_false(cross_res.clamped_x)
+  assert_false(cross_res.clamped_y)
+  assert_eq(cross_res.rect, @locus.Rect::new(-40.0, -20.0, 220.0, 160.0))
+  assert_overlay_rect_inside_viewport(cross_res.rect, cross_vp)
+}
+
+///|
+test "DEF-07 regression: Tooltip::reposition cancels with TriggerDisposed when trigger or its ancestor is hidden (Open and PendingOpen)" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let cursors = @widgets.CursorRegistry::new()
+
+  let root_scope = rt.create_scope()
+  let vp = @locus.Rect::new(0.0, 0.0, 800.0, 600.0)
+  let layer = @widgets.OverlayLayer::try_new(
+    rt,
+    scene,
+    router,
+    owner=root_scope,
+    viewport=vp,
+    cursors~,
+  ).unwrap()
+
+  // Ancestor container -> trigger button.
+  let ancestor = scene.create_node(
+    visual=@locus.NodeVisual::container(),
+    rect=@locus.Rect::new(100.0, 100.0, 300.0, 200.0),
+    scope=root_scope,
+  )
+  ignore(scene.append_child(scene.root(), ancestor))
+  let trigger = scene.create_node(
+    visual=@locus.NodeVisual::from_box(
+      @locus.BoxVisual::solid(@locus.Color::from_rgb8(90, 140, 210)),
+    ),
+    rect=@locus.Rect::new(20.0, 100.0, 100.0, 30.0),
+    scope=root_scope,
+  )
+  ignore(scene.append_child(ancestor, trigger))
+
+  let close_reasons : Array[@widgets.TooltipCancelReason] = []
+  let tip = @widgets.Tooltip::try_new(
+    layer,
+    owner=root_scope,
+    config=@widgets.TooltipConfig::new(delay_ms=200L),
+    initial_time_ms=100L,
+    on_close=Some(r => close_reasons.push(r)),
+  ).unwrap()
+  assert_true(tip.bind_trigger(trigger, text="Info"))
+
+  // 1. Open tooltip, hide trigger directly -> reposition() must return None & cancel to Hidden!
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(@locus.Vec2::new(160.0, 215.0)),
+    ),
+  )
+  assert_eq(tip.tick(300L), @widgets.TooltipPhase::Open)
+  let popup1 = tip.popup_scene().unwrap()
+  assert_true(scene.contains(popup1))
+  ignore(scene.set_visible(trigger, false))
+  assert_eq(tip.reposition(), None)
+  assert_eq(tip.phase(), @widgets.TooltipPhase::Hidden)
+  assert_eq(tip.popup_scene(), None)
+  assert_false(scene.contains(popup1))
+  assert_eq(close_reasons, [@widgets.TooltipCancelReason::TriggerDisposed])
+
+  // 2. Restore trigger, reopen tooltip, hide ANCESTOR -> reposition() must return None & cancel to Hidden!
+  ignore(scene.set_visible(trigger, true))
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(@locus.Vec2::new(10.0, 10.0)),
+    ),
+  )
+  tip.set_time_ms(500L)
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(@locus.Vec2::new(160.0, 215.0)),
+    ),
+  )
+  assert_eq(tip.tick(700L), @widgets.TooltipPhase::Open)
+  let popup2 = tip.popup_scene().unwrap()
+  assert_true(scene.contains(popup2))
+  ignore(scene.set_visible(ancestor, false))
+  assert_eq(tip.reposition(), None)
+  assert_eq(tip.phase(), @widgets.TooltipPhase::Hidden)
+  assert_eq(tip.popup_scene(), None)
+  assert_false(scene.contains(popup2))
+  assert_eq(close_reasons, [
+    @widgets.TooltipCancelReason::TriggerDisposed,
+    @widgets.TooltipCancelReason::TriggerDisposed,
+  ])
+
+  // 3. Restore ancestor, enter PendingOpen, hide ancestor -> reposition() cancels PendingOpen cleanly!
+  ignore(scene.set_visible(ancestor, true))
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(@locus.Vec2::new(10.0, 10.0)),
+    ),
+  )
+  tip.set_time_ms(900L)
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(@locus.Vec2::new(160.0, 215.0)),
+    ),
+  )
+  assert_eq(tip.phase(), @widgets.TooltipPhase::PendingOpen(deadline_ms=1100L))
+  ignore(scene.set_visible(ancestor, false))
+  assert_eq(tip.reposition(), None)
+  assert_eq(tip.phase(), @widgets.TooltipPhase::Hidden)
+  assert_eq(close_reasons, [
+    @widgets.TooltipCancelReason::TriggerDisposed,
+    @widgets.TooltipCancelReason::TriggerDisposed,
+    @widgets.TooltipCancelReason::TriggerDisposed,
+  ])
+
+  root_scope.dispose()
+  router.dispose()
+  scene.dispose()
+  assert_all_widgets_clean(rt, layout, scene, router, cursors)
+}
