@@ -280,3 +280,76 @@
 - **本轮用量**：无（执行环境未报告 token/费用；外部付费 `0 美元`）
 - **活动墙钟**：`10m`（`05:51`–`06:01 +0800`）
 - **下一步**：提交 `M-03.2` 文档与证据检查点（留在分支 `native-menus-and-dnd`），交由主 agent 派发 `cycle=5` 独立验收者在 `origin/main` 干净克隆执行最终验收。
+
+## 派发验收 cycle=5 | 主 agent
+- **时间**：`2026-12-16 06:02 +0800`
+- **派发对象**：验收者（圈 `5`，核验最终步 `M-03.2`、PR `#6` 合入 `origin/main` `0e8050f` 与里程碑 `M-03` 待审及终验）
+- **模型与强度**：Gemini 4 Neon / High（`invoke_subagent(TypeName="self", Model="inherit")`）
+- **摘要**：核对 `M-03.2` 已将 PR `#6` 经三平台 CI（运行 `49656563695`）全绿后合入 `origin/main`（`0e8050f`），分支检查点 `671ab2a` 工作树干净且已填「工作者提案」、标 `M-03` 为 `待审`，派发独立验收者执行 `cycle=5` 在 `origin/main` 干净克隆上做最终核验。
+- **用量**：无
+
+
+## 圈 5（核验步 M-03.2、里程碑 M-03 待审与任务终验） | 验收者
+- **模型与强度**：Gemini 4 Neon / High（Antigravity `invoke_subagent(TypeName="self", Model="inherit")`）
+- **结论**：**`已完成`**——在 `_build/verify-cycle-5` 建立 `origin/main`（`0e8050f1c7291e15d8ac2a0aa0b19cb62f682554`）的干净克隆（先 `git fetch origin` 并显式传入只读上游路径执行 `ensure-deps.sh`，复验后已彻底删除临时目录）完成最终全量独立核验，并独立核实 PR `#6` 合并记录与三平台 GitHub Actions 运行 `49656563695`（PR）及 `49658096674`（`main` push）全部 `conclusion=success`；无未闭合缺陷或验证缺口。编号要求 **`R6`** 达成（`R1..R6` 全部达成，核心目标 1、2、3 与契约 `C1..C3` 残余 `0`），里程碑 **`M-03`** 标为 **`已完成`**（`milestones: 3/3`），风险 **`R-01..R-06`** 全部 **`已退休`**（`risks: 6/6`），进度量 `未达成的编号要求项(down)` 记账 `6, 5, 3, 2, 1 -> 0`，`cycle` 推进至 `5/6`，状态头已置为 `status: 已完成`、`next-step: 已完成`。
+- **对上一轮预期的逐条核对**：
+  1. 「PR `#6` 已为 `MERGED` 状态且 `origin/main` 包含完整合并提交，其合并前最终 HEAD 对应的 GitHub Actions `ubuntu-latest`、`macos-latest`、`windows-latest` 三平台矩阵全部 `conclusion=success`（含全部零泄漏输出断言）」→ **命中**（独立执行 `gh pr view 6` 核实 `state=MERGED`、`isDraft=false`、`headRefOid=9db407a824d9faca2cee07fefa16a5679a8ca5af`、`mergeCommit=0e8050f1c7291e15d8ac2a0aa0b19cb62f682554`、`mergedAt=2026-12-15T22:00:32Z`；独立执行 `gh run view 49656563695` 及逐 job 日志核实 `ubuntu-latest` `152943443837`、`macos-latest` `152943443740`、`windows-latest` `152943443221` 全部 `success` 且零泄漏断言齐全；同时核实 `main` push 运行 `49658096674` 三平台 job `152948951035`/`152948951497`/`152948951639` 全部 `success`）。
+  2. 「验收者在 `origin/main` 干净克隆上独立执行全量 `bash scripts/ci.sh` 与 `bash scripts/test-native-host-gate.sh` 全部零警告通过，且三上游 `.deps/{delta,layout,locus}` 零污染、`.mbti` 零漂移」→ **命中**（在 `_build/verify-cycle-5` 检出 `origin/main` `0e8050f`，`moon fmt --check ./src README.mbt.md`、`bash scripts/update-mbti.sh` + `git diff --exit-code`、`bash scripts/ci.sh` `21.9s` 与 `bash scripts/test-native-host-gate.sh` 全部退出码 `0`：Native `163/163`、JS `160/160`、Wasm-GC `160/160`、`C11_ROUNDTRIP_PASS tests=27 ... runtime_clean=1 a11y_live=0 menu_live=0`、`MACOS_HOST_PASS tests=31 ... menu_live=0 a11y_live=0 ct_live=0 runtime_clean=1`、`WINDOWS_STATIC_OK`，`src/shell/moon.pkg` 与根包 `src/moon.pkg` 边界合规，三上游 `.deps/*` 脏行全为 `0`）。
+  3. 「`docs/native-menus-and-dnd/evidence/cycle-5/` 证据完整且 `M-03` 已标为 `待审`，足以在终验通过后将任务推进至 `status: 已完成`；预计投入 `10–15m`」→ **命中**（`evidence/cycle-5/` 3 份证据文件完整、`origin/main..HEAD` 仅含 `docs/native-menus-and-dnd/` 4 个文档/证据文件、`M-03` 已标 `待审`，工作者实际活动墙钟 `10m` 命中预计）。
+  - 偏离核对：无偏离（工作者等待 CI 时处理瞬态 `connection reset by peer` 符合「资源等待不结束轮次」）。
+- **本轮写下的预期与预计投入**：无（任务已终态 `已完成`，交由主 agent 执行终态总结、终态文档提交合入 `main` 与队列接力）。
+- **偏离说明**：无（严格按任务特定说明第 2、3 条在 `_build/verify-cycle-5` 建立 `origin/main` 干净克隆独立终验并已彻底清理临时目录）。
+- **证据位置**：
+  - `docs/native-menus-and-dnd/native-menus-and-dnd-acceptance.md`
+  - `docs/native-menus-and-dnd/native-menus-and-dnd.md`（状态头 `status: 已完成`、`cycle: 5/6`、`milestones: 3/3`、`risks: 6/6`、`progress: 6, 5, 3, 2, 1, 0`、`next-step: 已完成`）
+  - 独立 `origin/main`（`0e8050f1c7291e15d8ac2a0aa0b19cb62f682554`）干净克隆终验：`bash scripts/ci.sh`（`21.9s`）与 `bash scripts/test-native-host-gate.sh` 全绿
+  - 独立 GitHub Actions 核查：PR `#6` 运行 `49656563695`（`9db407a`）与 `main` push 运行 `49658096674`（`0e8050f`）三平台全绿
+- **本轮用量**：无（执行环境未报告 token/费用；外部付费 `0 美元`）
+- **活动墙钟**：`2m`（`06:02`–`06:04 +0800`）
+- **下一步**：交主 agent 写入终态总结、提交并合入 `docs/native-menus-and-dnd/` 终态记录至 `main`，并启动队列接力会话。
+
+## 终态总结 | 主 agent
+
+- **终止状态与原因**：`status: 已完成`。全部 3 条核心目标、3 份验收契约（`C1..C3`，残余 `0`）、6 条编号要求（`R1..R6`）、6 条风险（`R-01..R-06`）与 3 个里程碑（`M-01..M-03`）均已达成；正式 PR `#6` 经 GitHub Actions `ubuntu-latest`、`macos-latest`、`windows-latest` 三平台矩阵全绿（运行 `49656563695`）合入 `origin/main`（合并提交 `0e8050f1c7291e15d8ac2a0aa0b19cb62f682554`，`main` push 运行 `49658096674` 亦三平台全绿），且由 `cycle=5` 独立验收者在 `origin/main` 干净克隆上终验通过。
+- **立项轮数、圈数与各里程碑最终状态**：
+  - 立项轮数：`1` 轮（`design-round: 0/3`，首次独立评审一次通过）。
+  - 执行圈数：`5 / 6`（低于预计上限 `C = 6`）。
+  - 里程碑最终状态：`M-01`（`已完成`，`cycle 2`）、`M-02`（`已完成`，`cycle 3`）、`M-03`（`已完成`，`cycle 5`），合计 `3/3`。
+  - 风险最终状态：`R-01..R-06` 全部 `已退休`（`6/6`）。
+- **预期核对的命中情况**：
+  - 立项评审 `d=0`（2 条预期）：`2/2` 命中。
+  - `cycle 1`（3 条预期）：`3/3` 命中。
+  - `cycle 2`（3 条预期）：`3/3` 命中。
+  - `cycle 3`（3 条预期）：`3/3` 命中。
+  - `cycle 4`（3 条预期）：`3/3` 命中。
+  - `cycle 5`（3 条预期）：`3/3` 命中。
+  - 累计命中率：**`17/17`（100%）**，零未命中、零无法判断。
+- **评审账本统计**（`docs/native-menus-and-dnd/native-menus-and-dnd-review.md`）：
+  - 阻塞问题（`blocking`）：`0`
+  - 注意事项（`note`）：`5`（`N-01..N-05`，在实现阶段全部主动落实）
+  - 范围外发现（`out-of-scope`）：`0`
+  - 驳回（`rebutted`）：`0`；转换为风险：`0`
+- **再入次数与原因**：`reentries = 0`（运行期无再设计、无运行期复评）。
+- **实现缺陷与验证缺口数、逃逸类别分布、各「机制·模块」与结构性修改**：
+  - 独立验收检出的实现缺陷数：`0`；验证缺口数：`0`；逃逸类别分布：无（`A=0, B=0, C=0`）；工作者提问：`0` 次。
+  - 主动结构性防漂移措施：
+    1. 将 `MenuUpdate`（`"PRMM"` v1）事务解码、增量镜像与禁用/祖先/模态门控下沉为 `platforms/shared/prism_menu_tree.{h,c}` 单一权威 ISO C11 状态机，macOS（`prism_macos_menu.m`）与 Windows（`prism_windows_menu.cpp`）共用，彻底消除双端菜单状态与门控漂移；
+    2. 拖放命中直接复用上游 `@locus.hit_test`（`ClipShape::RoundedRect` + 滚动 `W_children` 逆变换）与 LCA 路径差分，消除二次几何裁剪副本；
+    3. 补齐 `platforms/shared/prism_spine_bridge.c` 槽位回收全结构体 `memset(..., 0)`，防止多窗口句柄复用时残留历史回调指针。
+- **进度量完整序列**：`未达成的编号要求项(down): 6, 5, 3, 2, 1, 0`（严格单调递减，无换量）。
+- **主干既有缺陷及登记**：`0`（基线 `e8ce15c` 及只读上游 `.deps/{delta,layout,locus}` 零既有失败）。
+- **对编号要求的全部取舍、理由与证据位置**：无取舍——全部 3 条核心目标与 6 条编号要求（`R1..R6`）按原文 100% 达成，残余为 `0`（终验证据：`docs/native-menus-and-dnd/native-menus-and-dnd-acceptance.md` 与 `docs/native-menus-and-dnd/evidence/cycle-5/`）。
+- **各角色用量合计与实测单位成本（供 `Q-08` 估算引用）**：
+  - Token / 费用用量：执行环境未报告 token/费用数值，均记「无」；外部付费验证实际支出 **`0 美元`**（硬预算上限 `0 美元`）。
+  - **实测活动墙钟**：
+    - 主 agent：立项与 E1/E2 最小实验 `5m` + 10 次派发与终态收口约 `8m`（总计约 `13m`）。
+    - 独立评审：首次立项评审 `d=0` `5m`（合计 `5m`；运行期复评 `0` 次）。
+    - 工作者：5 个主步（`M-01.1` `15m`、`M-01.2` `18m` 开发 + `22m` 远端 CI 排队、`M-02.1` `13m`、`M-03.1` `11m` 开发 + `2.5m` 远端 CI、`M-03.2` `3m` 本机 + `7m` 远端 CI），纯开发活动墙钟合计 `60m`（含远端 CI 等待共 `91.5m`）；**单步工作者纯开发中位墙钟 `13m`**（含 CI 等待中位 `14m`）。
+    - 验收者：5 圈（`cycle 1..5` 分别为 `5m`、`3m`、`3m`、`3m`、`2m`），合计 `16m`；**每圈独立验收中位墙钟 `3m`**（含干净克隆 + 全量 `ci.sh` + ASan/UBSan + `gh run view` 三平台核查）。
+    - 复评次数与圈数之比：`0 / 5 = 0.0`。
+    - 全任务端到端总墙钟：约 `2 小时 12 分钟`（`2026-12-16 03:54` 至 `06:06 +0800`）。
+- **人工介入次数**：`0`（全程无人值守闭环）。
+- **对协议的改进建议（附证据）**：
+  1. **立项期最小平台探针应继续坚持（高 ROI 防返工）**：本任务 `d=0` 实验 E1（`evidence/d0/e1_macos_menu_dnd_probe.txt`）在立项期仅耗时 `<1m` 即提前证实 AppKit `[menu setAutoenablesItems:NO]` 必要性以及 `[mainMenu performKeyEquivalent:]` 对禁用项返回 `YES` 但 `0` 触发 action 的真实语义，避免 `M-02.1` 写错断言导致返工。
+  2. **非阻塞注意事项 `N-01..N-05` 机制极有效**：首次立项评审（`d=0`）不因细节阻塞通过而是将 `KEY_CODE_CHAR == 0` 哨兵、`dropped_paths[i]` 回读、`DropDock` 圆角重叠、`NSApp.mainMenu` 归属与 `shell32.lib` 记为 `N-01..N-05`，全部在对应实现步一次落实，实现全任务 `0` 缺陷、`0` 再入。
+  3. **多轮草稿 PR 预热 + `scripts/test-native-hosts.sh` 静态边界门禁组合可大幅压缩 Windows 联调轮次**：`M-01.2`（`49643359226`）先验证共享 C11 在 MSVC `-W4 -WX` 通过，再由 `M-03.1`（`49654757782`）一次跑通 Windows 31 项真实 `HMENU`/COM `IDropTarget` 实测，较 `Q-06` 的 4 轮 Windows CI 联调显著缩短。

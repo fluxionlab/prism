@@ -1,13 +1,13 @@
 ```text
-status: 实现中
+status: 已完成
 design-round: 0/3
-cycle: 4/6
+cycle: 5/6
 current-milestone: M-03
-milestones: 2/3
+milestones: 3/3
 risks: 6/6
-progress: 未达成的编号要求项(down): 6, 5, 3, 2, 1
+progress: 未达成的编号要求项(down): 6, 5, 3, 2, 1, 0
 reentries: 0
-next-step: M-03.2：合并最新 origin/main，通过本机 scripts/ci.sh 与 scripts/test-native-host-gate.sh，推送并转正 PR #6，等待三平台 GitHub Actions 全绿后执行 gh pr merge native-menus-and-dnd --merge 合入 main，并将 M-03 标为待审
+next-step: 已完成
 ```
 
 # 设计文档：`native-menus-and-dnd`（Q-07 桌面原生应用菜单栏与操作系统级拖放路由闭环）
@@ -157,7 +157,7 @@ next-step: M-03.2：合并最新 origin/main，通过本机 scripts/ci.sh 与 sc
 |---|---|---|---|---|---|---|---|---|---|
 | **M-01**（竖切主干，状态：`已完成`） | `src/shell/` 菜单与 `@locus.hit_test`/LCA 拖放内核、`src/wire/` `MenuUpdate`+拖放事件、`src/app/` 工作台集成（菜单栏 + 圆角裁剪滚动 `DropDock`）、`src/spine_native/` 与 `platforms/shared/prism_menu_tree.{h,c}` + C11 往返全绿并开草稿 PR | R1, R2, R3 | 无 | `bash scripts/ci.sh`（三后端 + C11 + 既有 macOS/Win 静态检查） | R-03, R-06 | `未达成的编号要求项(down)`（`6 -> 3`） | 2 圈（参照 Q-06 M-01 实测 2 步 × 1 圈/步） | `src/shell/moon.pkg` 无反向依赖；既有 Q-05/Q-06 断言零退化；草稿 PR 已建并触发 CI | `M-01.1`：`src/shell/` + `src/wire/` 及三后端测试；`M-01.2`：`src/app/` + `src/spine_native/` + `platforms/shared/`（含 `prism_menu_tree.{h,c}` 与 `test_c11_roundtrip.c`）+ 草稿 PR |
 | **M-02**（macOS 原生闭环，状态：`已完成`） | macOS `NSApp.mainMenu`/原生弹出 `NSMenu`/`performKeyEquivalent:` 增量同步与 `PrismHostView <NSDraggingDestination>` 实测闭环（菜单响应、禁用拦截、模态协同、圆角/滚动裁剪拖放命中与局部像素脏区、中文路径/Emoji 载荷、反复重建与关窗零泄漏） | R4 | M-01 | `bash scripts/ci.sh`（含 `PRISM_MACOS=required`、`menu_live=0`、`ct_live=0`、`a11y_live=0`、`runtime_clean=1`） | 无（R-01 已退休） | `未达成的编号要求项(down)`（`3 -> 2`） | 1 圈（参照 Q-06 M-02 macOS 实测 1 步 1 圈） | 禁用菜单项快捷键 0 触发；离屏背板像素局部高亮脏区验证无全屏重绘与移出残留 | `M-02.1`：`platforms/macos/prism_macos_menu.{h,m}`、`prism_macos_host.{h,m}`、`test_macos_host.m` 与 `scripts/test-native-hosts.sh` 更新并全绿 |
-| **M-03**（Windows 原生闭环与 PR 合入 `main`，状态：`待审`） | Windows `HMENU`+`CreateAcceleratorTableW`+`WM_COMMAND` 与 COM `IDropTarget` 实测闭环；三平台 GitHub Actions 全绿并合入 `origin/main` 且干净克隆核验通过 | R5, R6 | M-02 | 本机 `bash scripts/ci.sh` + GitHub Actions `ubuntu-latest`/`macos-latest`/`windows-latest` 全绿 + `gh pr merge --merge` + `origin/main` 干净克隆复验 | R-04, R-05 | `未达成的编号要求项(down)`（`2 -> 0`） | 2–3 圈（参照 Q-06 M-03 实测 2 步 + 预留 1 圈缓冲用于 Windows CI 实测修正） | `hmenu_live=0`、`haccel_live=0`、`drop_target_live=0`、`uia_live=0`、`dw_live=0`、`runtime_clean=1`；PR 已合入 `origin/main` 且 `.deps/*` 零污染 | `M-03.1`：`platforms/windows/prism_windows_menu.{h,cpp}`、`prism_windows_dnd.{h,cpp}`、`prism_windows_host.{h,cpp}`、`test_windows_host.cpp`、`scripts/test-native-hosts.sh` 及三平台草稿 PR CI 全绿；`M-03.2`：合并最新 `origin/main`、转正 PR、三平台 CI 全绿后 `gh pr merge --merge` 合入 `main` |
+| **M-03**（Windows 原生闭环与 PR 合入 `main`，状态：`已完成`） | Windows `HMENU`+`CreateAcceleratorTableW`+`WM_COMMAND` 与 COM `IDropTarget` 实测闭环；三平台 GitHub Actions 全绿并合入 `origin/main` 且干净克隆核验通过 | R5, R6 | M-02 | 本机 `bash scripts/ci.sh` + GitHub Actions `ubuntu-latest`/`macos-latest`/`windows-latest` 全绿 + `gh pr merge --merge` + `origin/main` 干净克隆复验 | R-04, R-05 | `未达成的编号要求项(down)`（`2 -> 0`） | 2–3 圈（参照 Q-06 M-03 实测 2 步 + 预留 1 圈缓冲用于 Windows CI 实测修正） | `hmenu_live=0`、`haccel_live=0`、`drop_target_live=0`、`uia_live=0`、`dw_live=0`、`runtime_clean=1`；PR 已合入 `origin/main` 且 `.deps/*` 零污染 | `M-03.1`：`platforms/windows/prism_windows_menu.{h,cpp}`、`prism_windows_dnd.{h,cpp}`、`prism_windows_host.{h,cpp}`、`test_windows_host.cpp`、`scripts/test-native-hosts.sh` 及三平台草稿 PR CI 全绿；`M-03.2`：合并最新 `origin/main`、转正 PR、三平台 CI 全绿后 `gh pr merge --merge` 合入 `main` |
 
 ## 7. 估算与硬预算
 
