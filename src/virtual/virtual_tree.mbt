@@ -511,6 +511,7 @@ fn[T, K] VirtualTree::record_error(
 
 ///|
 /// Iteratively collects all currently visible descendants of `key` in pre-order.
+/// Returns an empty array when `key` is missing or collapsed (`!node.expanded`).
 fn[T, K : Hash + Eq] VirtualTree::collect_visible_descendants(
   self : VirtualTree[T, K],
   key : K,
@@ -519,6 +520,9 @@ fn[T, K : Hash + Eq] VirtualTree::collect_visible_descendants(
   let node = match self.nodes.get(key) {
     Some(n) => n
     None => return result
+  }
+  if !node.expanded {
+    return result
   }
   let stack : Array[K] = []
   let mut i = node.children.length() - 1
@@ -546,6 +550,7 @@ fn[T, K : Hash + Eq] VirtualTree::collect_visible_descendants(
 
 ///|
 /// Iteratively counts all currently visible descendants of `key`.
+/// Returns `0` when `key` is missing or collapsed (`!node.expanded`).
 fn[T, K : Hash + Eq] VirtualTree::count_visible_descendants(
   self : VirtualTree[T, K],
   key : K,
@@ -553,6 +558,9 @@ fn[T, K : Hash + Eq] VirtualTree::count_visible_descendants(
   let node = match self.nodes.get(key) {
     Some(n) => n
     None => return 0
+  }
+  if !node.expanded {
+    return 0
   }
   let mut count : Int32 = 0
   let stack : Array[K] = []
@@ -627,6 +635,16 @@ pub fn[T, K : Hash + Eq] VirtualTree::set_expanded(
     return Ok(false)
   }
 
+  // When collapsing a visible node, measure its currently visible descendants
+  // while `node.expanded == true`, then commit the new flag & counter BEFORE
+  // splicing so any effect triggered by splice observes committed tree state.
+  let vis_idx_opt = self.inner_list.index_of_key(key)
+  let remove_count : Int32 = if !expanded && vis_idx_opt is Some(_) {
+    self.count_visible_descendants(key)
+  } else {
+    0
+  }
+
   // Commit authoritative node flag and counter before splicing visible rows.
   node.expanded = expanded
   if expanded {
@@ -636,18 +654,15 @@ pub fn[T, K : Hash + Eq] VirtualTree::set_expanded(
   }
 
   // If this node is currently in the visible flat list, splice only its subtree.
-  match self.inner_list.index_of_key(key) {
+  match vis_idx_opt {
     Some(vis_idx) =>
       if expanded {
         let descendants = self.collect_visible_descendants(key)
         if !descendants.is_empty() {
           ignore(self.visible_list.splice(vis_idx + 1, 0, inserted=descendants))
         }
-      } else {
-        let remove_count = self.count_visible_descendants(key)
-        if remove_count > 0 {
-          ignore(self.visible_list.splice(vis_idx + 1, remove_count))
-        }
+      } else if remove_count > 0 {
+        ignore(self.visible_list.splice(vis_idx + 1, remove_count))
       }
     None => ()
   }
@@ -929,14 +944,7 @@ pub fn[T, K : Hash + Eq] VirtualTree::remove_subtree(
   let parent_key = target.parent
   let all_removed = self.collect_all_subtree_keys(key)
   let vis_removal : (Int32, Int32)? = match self.inner_list.index_of_key(key) {
-    Some(vidx) => {
-      let vis_desc = if target.expanded {
-        self.count_visible_descendants(key)
-      } else {
-        0
-      }
-      Some((vidx, 1 + vis_desc))
-    }
+    Some(vidx) => Some((vidx, 1 + self.count_visible_descendants(key)))
     None => None
   }
 
@@ -1056,6 +1064,16 @@ pub fn[T, K : Hash + Eq] VirtualTree::replace_roots(
     }
   }
 
+  // Snapshot pre-existing mounted rows (key -> scope_id) so post-replace sync
+  // updates ONLY surviving rows and never double-notifies newly mounted rows.
+  let pre_existing_mounted : Map[K, @delta.ScopeId] = Map(
+    [],
+    capacity=self.mounted_tree_rows.length(),
+  )
+  for mk, row in self.mounted_tree_rows {
+    pre_existing_mounted.set(mk, row.scope_id)
+  }
+
   // Update self.nodes IN PLACE so the closure's map reference sees new nodes.
   self.nodes.clear()
   for k, n in next_nodes {
@@ -1063,17 +1081,27 @@ pub fn[T, K : Hash + Eq] VirtualTree::replace_roots(
   }
   self.root_keys = next_roots
 
-  self.visible_list.replace_data(next_visible)
-  for rk in removed_keys {
-    ignore(self.inner_list.unpin_key(rk))
-  }
-
-  // Sync surviving mounted rows' metadata and indent in O(mounted).
+  // Batch visible list replacement with surviving-row atom updates so surviving
+  // rows observe index + data/depth/expanded/has_children atomically in one pass,
+  // while newly mounted rows run their single initial mount read only once.
   let iw = self.indent_width_ref.val
   self.rt.batch(() => {
+    self.visible_list.replace_data(next_visible)
+    if self.inner_list.pinned_count() > 0 {
+      for rk in removed_keys {
+        ignore(self.inner_list.unpin_key(rk))
+      }
+    }
+    if !self.is_live() {
+      return
+    }
     for k, row in self.mounted_tree_rows {
       if !self.is_live() {
         break
+      }
+      match pre_existing_mounted.get(k) {
+        Some(prev_scope_id) => if prev_scope_id != row.scope_id { continue }
+        None => continue
       }
       if !self.rt.is_scope_alive(row.scope_id) {
         continue

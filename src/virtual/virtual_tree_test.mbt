@@ -900,3 +900,276 @@ test "VirtualTree preserves visual scroll anchor when expanding above viewport a
   owner.dispose()
   assert_all_clean(rt, layout, scene, router, measurer)
 }
+
+///|
+test "DEF-02 regression: insert_node appending after collapsed sibling with single/nested hidden descendants preserves exact pre-order" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let measurer = @layout.VirtualTextMeasurer::new()
+  let owner = rt.create_scope()
+
+  // Case 1: Single-level collapsed sibling 10 -> [100, 101] followed by roots 2, 3, 4.
+  let tree1 = @virtual.VirtualTree::try_new(
+    rt,
+    layout,
+    scene,
+    roots=[
+      @virtual.TreeNodeInput::new(
+        key=1,
+        data=make_tree_item("R1"),
+        expanded=true,
+        children=[
+          @virtual.TreeNodeInput::new(
+            key=10,
+            data=make_tree_item("C10"),
+            expanded=false,
+            children=[
+              @virtual.TreeNodeInput::new(key=100, data=make_tree_item("G100")),
+              @virtual.TreeNodeInput::new(key=101, data=make_tree_item("G101")),
+            ],
+          ),
+        ],
+      ),
+      @virtual.TreeNodeInput::new(key=2, data=make_tree_item("R2")),
+      @virtual.TreeNodeInput::new(key=3, data=make_tree_item("R3")),
+      @virtual.TreeNodeInput::new(key=4, data=make_tree_item("R4")),
+    ],
+    owner~,
+    config=@virtual.VirtualTreeConfig::new(
+      viewport_width=300.0,
+      viewport_height=240.0,
+      default_row_height=24.0,
+      overscan=1,
+    ),
+    render_row=_ => (),
+  ).unwrap()
+
+  assert_eq(visible_keys_of(tree1), [1, 10, 2, 3, 4])
+  assert_eq(
+    tree1.insert_node(
+      Some(1),
+      1,
+      @virtual.TreeNodeInput::new(key=11, data=make_tree_item("C11")),
+    ),
+    Ok(()),
+  )
+  assert_eq(visible_keys_of(tree1), [1, 10, 11, 2, 3, 4])
+  // Subsequent collapse/expand of parent 1 must leave roots 2, 3, 4 untouched.
+  assert_eq(tree1.collapse(1), Ok(true))
+  assert_eq(visible_keys_of(tree1), [1, 2, 3, 4])
+  assert_eq(tree1.expand(1), Ok(true))
+  assert_eq(visible_keys_of(tree1), [1, 10, 11, 2, 3, 4])
+  assert_eq(tree1.expand(10), Ok(true))
+  assert_eq(visible_keys_of(tree1), [1, 10, 100, 101, 11, 2, 3, 4])
+  // Appending after an expanded sibling 11 (leaf) and after expanded 10 works too.
+  assert_eq(
+    tree1.insert_node(
+      Some(1),
+      2,
+      @virtual.TreeNodeInput::new(
+        key=12,
+        data=make_tree_item("C12"),
+        expanded=true,
+        children=[
+          @virtual.TreeNodeInput::new(key=120, data=make_tree_item("G120")),
+        ],
+      ),
+    ),
+    Ok(()),
+  )
+  assert_eq(visible_keys_of(tree1), [1, 10, 100, 101, 11, 12, 120, 2, 3, 4])
+  tree1.dispose()
+
+  // Case 2: Multi-level nested expanded descendants inside collapsed sibling 10,
+  // appending an expanded multi-node subtree 11 -> [110] followed by remove_subtree(1).
+  let tree2 = @virtual.VirtualTree::try_new(
+    rt,
+    layout,
+    scene,
+    roots=[
+      @virtual.TreeNodeInput::new(
+        key=1,
+        data=make_tree_item("R1"),
+        expanded=true,
+        children=[
+          @virtual.TreeNodeInput::new(
+            key=10,
+            data=make_tree_item("C10"),
+            expanded=false,
+            children=[
+              @virtual.TreeNodeInput::new(
+                key=100,
+                data=make_tree_item("G100"),
+                expanded=true,
+                children=[
+                  @virtual.TreeNodeInput::new(
+                    key=1000,
+                    data=make_tree_item("GG1000"),
+                  ),
+                  @virtual.TreeNodeInput::new(
+                    key=1001,
+                    data=make_tree_item("GG1001"),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ],
+      ),
+      @virtual.TreeNodeInput::new(key=2, data=make_tree_item("R2")),
+      @virtual.TreeNodeInput::new(key=3, data=make_tree_item("R3")),
+      @virtual.TreeNodeInput::new(key=4, data=make_tree_item("R4")),
+      @virtual.TreeNodeInput::new(key=5, data=make_tree_item("R5")),
+    ],
+    owner~,
+    config=@virtual.VirtualTreeConfig::new(
+      viewport_width=300.0,
+      viewport_height=240.0,
+      default_row_height=24.0,
+      overscan=1,
+    ),
+    render_row=_ => (),
+  ).unwrap()
+
+  assert_eq(visible_keys_of(tree2), [1, 10, 2, 3, 4, 5])
+  assert_eq(
+    tree2.insert_node(
+      Some(1),
+      1,
+      @virtual.TreeNodeInput::new(
+        key=11,
+        data=make_tree_item("C11"),
+        expanded=true,
+        children=[
+          @virtual.TreeNodeInput::new(key=110, data=make_tree_item("G110")),
+        ],
+      ),
+    ),
+    Ok(()),
+  )
+  assert_eq(visible_keys_of(tree2), [1, 10, 11, 110, 2, 3, 4, 5])
+  assert_eq(tree2.remove_subtree(1), Ok(7))
+  assert_eq(visible_keys_of(tree2), [2, 3, 4, 5])
+
+  owner.dispose()
+  assert_all_clean(rt, layout, scene, router, measurer)
+}
+
+///|
+test "DEF-03 regression: replace_roots notifies surviving rows once atomically and never double-notifies newly mounted rows" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let measurer = @layout.VirtualTextMeasurer::new()
+  let owner = rt.create_scope()
+
+  let mount_counts : Map[Int32, Int32] = Map([])
+  let data_logs : Map[Int32, Array[String]] = Map([])
+  let combined_log_k1 : Array[(String, Int32, Int32, Bool, Bool)] = []
+
+  let tree = @virtual.VirtualTree::try_new(
+    rt,
+    layout,
+    scene,
+    roots=[
+      @virtual.TreeNodeInput::new(
+        key=1,
+        data=make_tree_item("Old-1"),
+        expanded=true,
+        children=[
+          @virtual.TreeNodeInput::new(key=10, data=make_tree_item("Old-10")),
+        ],
+      ),
+      @virtual.TreeNodeInput::new(key=3, data=make_tree_item("Removed-3")),
+    ],
+    owner~,
+    config=@virtual.VirtualTreeConfig::new(
+      viewport_width=300.0,
+      viewport_height=240.0,
+      default_row_height=24.0,
+      overscan=1,
+      indent_width=16.0,
+    ),
+    render_row=ctx => {
+      let prev = mount_counts.get(ctx.key).unwrap_or(0)
+      mount_counts.set(ctx.key, prev + 1)
+      let log : Array[String] = match data_logs.get(ctx.key) {
+        Some(existing) => existing
+        None => {
+          let fresh : Array[String] = []
+          data_logs.set(ctx.key, fresh)
+          fresh
+        }
+      }
+      ignore(@delta.autorun(ctx.runtime, () => log.push(ctx.data.get().label)))
+      if ctx.key == 1 {
+        ignore(
+          @delta.autorun(ctx.runtime, () => {
+            combined_log_k1.push(
+              (
+                ctx.data.get().label,
+                ctx.index.get(),
+                ctx.depth.get(),
+                ctx.expanded.get(),
+                ctx.has_children.get(),
+              ),
+            )
+          }),
+        )
+      }
+    },
+  ).unwrap()
+
+  let row1_before = tree.mounted_row_info(1).unwrap()
+  assert_eq(data_logs.get(1), Some(["Old-1"]))
+  assert_eq(combined_log_k1, [("Old-1", 0, 0, true, true)])
+
+  // Replace roots: key 2 is newly mounted; surviving key 1 moves to index=1, depth=1, leaf, collapsed.
+  assert_eq(
+    tree.replace_roots([
+      @virtual.TreeNodeInput::new(
+        key=2,
+        data=make_tree_item("BrandNew-2"),
+        expanded=true,
+        children=[
+          @virtual.TreeNodeInput::new(
+            key=1,
+            data=make_tree_item("Updated-1"),
+            expanded=false,
+          ),
+        ],
+      ),
+    ]),
+    Ok(()),
+  )
+
+  // Newly mounted row 2 must see ONLY its single initial mount read — never a duplicate write!
+  assert_eq(mount_counts.get(2), Some(1))
+  assert_eq(data_logs.get(2), Some(["BrandNew-2"]))
+
+  // Surviving row 1 keeps exact scope/layout/scene and receives exactly one atomic combined update!
+  let row1_after = tree.mounted_row_info(1).unwrap()
+  assert_eq(row1_after.scope_id, row1_before.scope_id)
+  assert_eq(row1_after.row_layout, row1_before.row_layout)
+  assert_eq(row1_after.row_scene, row1_before.row_scene)
+  assert_eq(mount_counts.get(1), Some(1))
+  assert_eq(data_logs.get(1), Some(["Old-1", "Updated-1"]))
+  assert_eq(combined_log_k1, [
+    ("Old-1", 0, 0, true, true),
+    ("Updated-1", 1, 1, false, false),
+  ])
+  assert_eq(tree.mounted_row_info(3), None)
+  assert_eq(tree.mounted_row_info(10), None)
+
+  ignore(tree.sync_layout(measurer))
+  assert_eq(
+    layout.committed_frame(row1_after.content_layout).unwrap().rect().x(),
+    16.0,
+  )
+
+  owner.dispose()
+  assert_all_clean(rt, layout, scene, router, measurer)
+}
