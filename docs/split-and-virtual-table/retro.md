@@ -662,3 +662,85 @@
 - **本轮用量**：无
 - **活动墙钟**：约 15 分钟（含远端三平台 CI 排队与执行）
 - **下一步**：交由主 agent 派发 `cycle 10` 独立验收者在 `origin/main` 干净克隆上执行 `M-03` 与全任务终验。
+
+## 2026-12-15 20:47 +0800 | 派发 cycle 10 验收者（M-03 与全任务终验） | 主 agent
+
+- **模型与强度**：Gemini 4 Neon / High（派发验收者：Gemini 4 Neon / High，`TypeName: "self", Model: "inherit"`）
+- **结论**：核对工作者 `M-03.1` 已零冲突合并最新 `origin/main`（`3021abc` → `414f3ed`）、本地 `bash scripts/ci.sh` 零警告通过（`130/127/127/15/16`）、PR `#3` 通过 GitHub Actions 三平台矩阵（Run `49540703946`：`ubuntu-latest`/`windows-latest`/`macos-latest` 全绿）并经 `gh pr merge split-and-virtual-table --merge` 合入 `origin/main`（`9306fbc`），已将 `M-03` 标为 **`待审`** 并填写「工作者提案」（文档提交 `3da06d3` 已推至 `origin split-and-virtual-table`），现新起独立验收者执行 `cycle 10`（在 `origin/main` 干净克隆上执行 `M-03` 验收、`R-03` 退休与全任务终态核验）。
+- **上一轮预期核对**：命中（工作者在约 15 分钟内零冲突合并 `origin/main`、通过 PR `#3` 三平台 CI 并合入 `origin/main`，位于预计 15–25 分钟区间内；证据：`414f3ed`、`9306fbc`、`3da06d3`、`docs/split-and-virtual-table/evidence/cycle-10/`）。
+- **本轮预期与预计投入**：独立验收者在 `origin/main`（`9306fbc`）干净克隆上复跑全量 `bash scripts/ci.sh`、亲自核验 `gh pr view 3` 与 `gh run view 49540703946`（及 `origin/main` 合并后 CI 运行记录）三平台实测日志、完成全任务终态核验并给出结论；预计投入 `4–6 分钟`。
+- **方法偏离**：无。
+- **证据位置**：`9306fbc`、`3da06d3`、`docs/split-and-virtual-table/split-and-virtual-table-acceptance.md`
+- **本轮用量**：无
+- **活动墙钟**：< 1 分钟
+- **下一步**：等待 `cycle 10` 独立验收者完成并交付最终验收结论。
+
+## 2026-12-15 20:51 +0800 | cycle 10 独立验收与全任务终验（M-03 验收、R-03 退休与全任务终态核验） | 验收者
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：**`已完成`**（在 `origin/main` 合并提交 `9306fbc7216f0a9962a6b692145901bdb36e0649` 的干净克隆 `_build/verify-cycle-10` 上显式执行 `ensure-deps.sh` 并独立复跑全量门禁，零警告全绿；全范围改动面与包依赖零越界、非 rebase 合并与 worktree 健康、`.deps/{delta,layout,locus}` 均 `dirty=0`；亲自调用 `gh pr view 3` 确认 `MERGED` 且 `PR3_OOB_FILES_COUNT=0`，亲自调用 `gh run view` 审计 PR `#3` Run `49540703946` 与 `main` 合并后 Run `49542887974` 共 6 个三平台作业全部 `success` 且均实测通过 `native 130/130`、`js 127/127`、`wasm-gc 127/127`、`C11_ROUNDTRIP_PASS tests=15` 及 `MACOS_HOST_PASS tests=16` / `WINDOWS_HOST_PASS tests=16`。`M-03` 标为 **`已完成`**，`R-03` 标为 **`已退休`**，`milestones: 3/3`，`risks: 3/3`，`cycle: 10/6`，`progress: 未达成的编号要求项(down): 8, 7, 6, 6, 5, 5, 4, 3, 3, 1, 0`，全任务状态置为 **`已完成`**）。
+- **上一轮预期核对**：
+  1. **【推进预期】**（PR 经三平台矩阵全绿并以 `--merge` 合入 `origin/main`，独立验收者在 `origin/main` 干净克隆上复验 `bash scripts/ci.sh` 全 7 步零警告通过、亲自核验 `gh pr view` 与 `gh run view` 三平台实测日志、边界与依赖零越界，`M-03` 标为 `已完成`、`R-03` 退休，未达成编号要求项由 `1` 降至 `0`，全任务进入 `已完成`）：**命中**——干净克隆 `_build/verify-cycle-10` @ `9306fbc` 独立实测 `bash scripts/update-mbti.sh` 零漂移、`src/virtual` 与 `src/widgets` 三后端 `26/26` + `26/26` 零警告全绿、`bash scripts/ci.sh` 全 7 步 `11s` 退出码 `0` 零警告（`native 130/130`、`js 127/127`、`wasm-gc 127/127`、`C11_ROUNDTRIP_PASS tests=15`、`MACOS_HOST_PASS tests=16`、`WINDOWS_STATIC_OK`）；`gh pr view 3` 确认为 `MERGED`（`2026-12-15T12:44:22Z`，`headRefOid=414f3ed`，`mergeCommit=9306fbc`）；`gh run view` 逐作业审计 PR `#3` Run `49540703946`（`ubuntu-latest` `152528797032`、`windows-latest` `152528797416`、`macos-latest` `152528797778`）与 `main` 合并后 Run `49542887974`（`macos-latest` `152536460530`、`ubuntu-latest` `152536460910`、`windows-latest` `152536460965`）共 6/6 作业全部 `success` 且含完整 `130/127/127` 与原生宿主通过日志，全部核心目标 1–3、契约 `C-1..C-3`、编号要求 1–8、风险 `R-01..R-03` 与里程碑 `M-01..M-03` 全部收口（证据：`docs/split-and-virtual-table/evidence/cycle-10/{verifier_origin_main_ci.log,verifier_gh_ci_audit.log}`）。
+  2. **【门禁预期】**（合并后本地与 `origin/main` 干净克隆 `bash scripts/ci.sh` 退出码 `0` 零警告、改动面零越界、`src/{virtual,widgets}/moon.pkg` 无违规依赖、`.deps/{delta,layout,locus}` 均 `dirty=0`、worktree 分支状态健康）：**命中**——合并前（`a70dbb5..47f1125`）、PR `#3` 差异（`3021abc..9306fbc`）、PR `#3` GitHub 文件清单与当前分支（`3021abc..HEAD`）均 `TOTAL_FILES=27 OOB_COUNT=0`；`FORBIDDEN_IMPORT_FOUND=0`、`SUPPORTED_TARGETS_FOUND=0`；合并历史为标准非 rebase 双父合并（`414f3ed` = `47f1125` + `3021abc`，`9306fbc` = `3021abc` + `414f3ed`）；`.deps/{delta,layout,locus}`（`77b41bb` / `c36d709` / `bb7d918`）全程 `dirty=0`；worktree 分支 `split-and-virtual-table` 健康完整。
+  3. **【预计投入与偏离核对】**：工作者实耗约 `15 分钟`（预计 `15–25 分钟`），独立验收实耗约 `5 分钟`（预计 `4–6 分钟`），推进与门禁预期全部命中且投入准确；工作者未发生实质方法偏离（`gh run watch` 网络 EOF 续接完全符合「资源等待不结束轮次」）。
+- **本轮写下的预期与预计投入**：无（全任务已达终态 `已完成`，交由主 agent 写入终态总结、同步终态文档并执行队列接力）。
+- **方法偏离**：无。
+- **缺陷检索行**：无（本圈及全任务无未闭合缺陷）。
+- **证据位置**：
+  - 验收记录：`docs/split-and-virtual-table/split-and-virtual-table-acceptance.md`
+  - 设计状态头、风险表与里程碑表：`docs/split-and-virtual-table/split-and-virtual-table.md` L1-11、L126、L178
+  - `origin/main` 干净克隆全量复验与边界审计：`docs/split-and-virtual-table/evidence/cycle-10/verifier_origin_main_ci.log`
+  - PR `#3` 与双 Run 三平台 CI 日志审计：`docs/split-and-virtual-table/evidence/cycle-10/verifier_gh_ci_audit.log`
+- **本轮用量**：无
+- **活动墙钟**：约 5 分钟
+- **下一步**：交由主 agent 按任务文件终态出口流程补充终态总结、向用户报告、提交并同步 `docs/split-and-virtual-table/` 终态记录至 `main`，并启动队列接力会话。
+
+## 终态总结（2026-12-15 20:54 +0800 | 主 agent）
+
+- **终止状态与原因**：**`已完成`**。全部核心目标（核心目标 1–3）、全部编号要求（编号要求 1–8）、全部验收契约（`C-1..C-3`）、全部里程碑（`M-01..M-03`）与全部风险（`R-01..R-03`）均经独立验收者（`cycle 10`）在 `origin/main` 合并提交 `9306fbc7216f0a9962a6b692145901bdb36e0649`（PR `#3` 已合入）的干净克隆与 GitHub Actions 三平台运行记录（PR `#3` Run `49540703946`、`main` Run `49542887974`，6/6 作业全绿）上独立复验通过，残余为 `0`，硬预算已用量 `0 美元`。
+- **立项轮数、圈数与各里程碑最终状态**：
+  - 立项轮数：`d = 0`（`design-round: 0/3`，首次立项评审即一次通过）。
+  - 执行圈数：`cycle = 10 / 6`（原估 `C = 6`，因独立对抗性审查在 `M-01.1`、`M-01.2`、`M-02.1`、`M-02.2` 均深度检出局部状态机与边界缺陷并经续用快速闭合，共 5 个主步 + 5 次续用修复步 = 10 圈，无运行期复评或再设计）。
+  - 里程碑最终状态：
+    - `M-01`（`src/virtual/` 十万行窗口化列表、可变行高锚点与 `VirtualTable`/`VirtualTree` 竖切）：**`已完成`**（`cycle 4`，提交 `59ec82f`、`c0751d9`、`522ca35`、`869553a`；三后端 `26/26` 全绿）
+    - `M-02`（`src/widgets/` `SplitPane`、`ScrollView`、`OverlayLayer`/`ContextMenu`/`Popover`/`Tooltip`）：**`已完成`**（`cycle 9`，提交 `ebf1d95`、`01d8d2d`、`20e7961`、`448f9ef`、`b85ebb4`；三后端 `26/26` 全绿）
+    - `M-03`（零冲突合并 `origin/main`、PR `#3` 三平台 CI 全绿合入 `main` 与 `origin/main` 干净克隆终验）：**`已完成`**（`cycle 10`，合并提交 `414f3ed`、PR `#3` 合并提交 `9306fbc7216f0a9962a6b692145901bdb36e0649`，Run `49540703946` / `49542887974` 6/6 全绿）
+  - 风险最终状态：`R-01..R-03` 全部 **`已退休`**（`risks: 3/3`）。
+- **预期核对的命中情况**：
+  - 独立验收预期（`cycle 1..10`，每圈 2 条推进/门禁预期，共 20 条）：**15/20 命中，5/20 未命中（均因独立对抗审查检出真实阻塞缺陷 `DEF-01..DEF-07` 而拦回；门禁类预期 `10/10` 全部命中，推进类预期 `5/10` 命中，其中所有修复复验圈 `cycle 2`/`4`/`7`/`9`/`10` 均命中）**。
+  - 立项评审预期（`d=0`）：全部命中。
+- **账本统计**：
+  - 阻塞问题（`blocking`）：`0`
+  - 注意事项（`note`）：`5`（`N-01..N-05`，在实现期全部采纳并有效预防了 `flex_shrink` 压缩、`flush_frame()` 吞脏区、双账本文本计数与 `until gh pr checks` 挂起四类典型坑点）
+  - 驳回（`rebutted`）：`0`
+  - 转换为风险：`0`
+  - 范围外发现（`out-of-scope`）：`0`
+- **再入次数与原因**：`0`（无运行期复评或再设计）。
+- **实现缺陷与验证缺口统计**：
+  - 验收阶段检出的实现缺陷：**`7` 项**（`DEF-01..DEF-07`，全部经先红后绿回归与独立负向资格化验证闭合，终态 `0` 开放、`0` 跨步复发；其中 `DEF-05` 在 `cycle 6` 检出同项 `Cancel`/隐藏离视口残余并于 `cycle 7` 彻底闭合）。
+  - 验证缺口：`0`。
+  - 逃逸类别分布：`A 验证体系缺陷 = 0`，`B 用例不足 = 7`（`DEF-01..DEF-07` 均为独立对抗探针暴露既有单测未覆盖的跨批处理/抢占/跨界 `Cancel`/负原点视口/隐藏重定位边界），`C 其他 = 0`。
+  - 「机制·模块」与完成的结构性修改：
+    - `多副本漂移 · src/virtual`（`DEF-01`，提交 `c0751d9`）：将存续挂载行 `item_atom`/`index_atom` 更新全部收口至 `VirtualList::reconcile()` Step 6 单一提交后批量派发路径，消除补丁分支中途写导致的遗漏与撕裂观察；
+    - `状态模型缺维度 · src/virtual`（`DEF-02`、`DEF-03`，提交 `869553a`）：将 `VirtualTree` `collect_visible_descendants`/`count_visible_descendants` 自身收口为严格尊重节点 `expanded` 状态的单一权威契约（消除调用方隐式守卫），并在 `replace_roots` 前快照 `pre_existing_mounted` 仅对存续行单批同步；
+    - `多副本漂移 · src/widgets`（`DEF-04`，提交 `01d8d2d`）：以 `PointerRouter::captured_node` 为唯一权威，在 `src/widgets/common.mbt` 建立单一所有权守卫释放原语 `release_owned_pointer_capture`（全 `src/widgets/` 生产代码唯一 `release_pointer_capture` 调用点）并覆盖滚动条隐藏即时解捕；
+    - `状态模型缺维度 · src/widgets`（`DEF-05`，提交 `01d8d2d`、`20e7961`）：在 `ScrollView` 统一全路径光标刷新并显式区分 `Cancel` teardown 与 `last_world_pos == None` 的 `hit=None` 悬停清空路径；
+    - `其它（视口原点隐含零坐标假设） · src/widgets`（`DEF-06`，提交 `b85ebb4`）：将 `compute_overlay_placement_coords` 最大起点改按相对可用跨度 `safe_max - out_len > safe_min` 计算，全面兼容正/零/纯负原点与跨零视口；
+    - `多副本漂移 · src/widgets`（`DEF-07`，提交 `b85ebb4`）：在 `src/widgets/tooltip.mbt` 建立单一权威 `Tooltip::is_trigger_live_and_visible`，收口全文件 5 处触发器存活与有效可见性校验并覆盖 `reposition()` 隐藏即取消。
+- **进度量完整序列**：`未达成的编号要求项(down): 8, 7, 6, 6, 5, 5, 4, 3, 3, 1, 0`（单调非增，无换量）。
+- **主干既有缺陷及登记**：`0`（基线 `a70dbb5`、合并目标 `3021abc` 与只读上游 `.deps/{delta,layout,locus}` 均无既有失败）。
+- **对编号要求的全部取舍、理由与证据位置**：无取舍——编号要求 1–8 与核心目标 1–3 全部按原文全额达成，残余为 `0`（证据：`docs/split-and-virtual-table/evidence/cycle-10/{verifier_origin_main_ci.log,verifier_gh_ci_audit.log}`）。
+- **各角色用量合计与实测单位成本（供 `Q-05..Q-08` 估算引用）**：
+  - Token / 费用用量：执行环境不向工具直接返回 token/费用数值，均记「无」；外部付费验证实际支出 **`0 美元`**。
+  - **实测活动墙钟**：
+    - 主 agent：立项 `7m` + 派发/续用/环境恢复/终态收口合计约 `12m`（总计约 `19m`）。
+    - 独立评审：1 次（`d=0`），约 `4m`。
+    - 工作者：10 次执行（5 个主步：`M-01.1` `16m`、`M-01.2` `16m`、`M-02.1` `13m`、`M-02.2` `13m`、`M-03.1` `15m`；5 次续用修复：`DEF-01` `4m`、`DEF-02/03` `5m`、`DEF-04/05` `5m`、`DEF-05 残留` `3m`、`DEF-06/07` `2m`），合计约 `92m`；**纯本机单步主开发工作者中位墙钟约 `14.5m`，单次缺陷修复续用中位墙钟约 `4m`，含 PR+三平台 CI 合并步约 `15m`**。
+    - 验收者：10 圈（`cycle 1..10` 分别为 `5m`/`4m`/`5m`/`3m`/`5m`/`5m`/`4m`/`7m`/`4m`/`5m`），合计约 `47m`；**每圈独立验收（含干净克隆 + 对抗探针）中位墙钟约 `5m`**。
+    - 复评次数与圈数之比：`0 / 10 = 0.0`。
+    - 全任务端到端总墙钟：约 `3 小时 04 分钟`（`2026-12-15 17:50` 至 `2026-12-15 20:54 +0800`）。
+- **人工介入次数**：`0`（全程无人值守闭环；`M-01.2` 工作者误执行裸 `moon fmt` 触及 `.deps/{layout,locus}` 系工作流内部经双工提问由主 agent 即时恢复，零人工介入）。
+- **对协议的改进建议（附证据）**：
+  1. **将「禁止运行无路径参数的裸 `moon fmt`」与「禁止裸 `moon info`」并列写入项目规范与派发提示**：`M-01.2` 中工作者仅因误跑无路径 `moon fmt` 即沿 `.deps/` 符号链接格式化了 `.deps/layout`（19 文件）与 `.deps/locus`（22 文件），幸被 `scripts/ci.sh` 末尾上游零污染检查立即拦住并由主 agent 还原（证据：`retro.md` 18:53 提问记录）；在并行 worktree 共享 `.deps/*` 场景下，显式禁用裸 `moon fmt` 可彻底杜绝跨 worktree 偶发干扰。
+  2. **在多状态交互子包的估算公式中为「独立对抗审查 1 轮快速闭合」预留合理圈数**：本任务 5 个实现步有 4 个主步均在独立验收的深度对抗探针中检出极高质量的真实状态机边界缺陷（`DEF-01..DEF-07`），且每次修复仅需 `2–5m` 即结构性闭合（`cycle 10/6`），后续复杂交互类任务（如 `Q-05`、`Q-06`）可直接按 `实现步数 × 1.5 ~ 1.8` 给出更贴近实测的初始 `C` 估算。
+  3. **持续复用 `N-05` 非阻塞 PR/CI 轮询做法**：本任务 `M-03.1` 全程遵循 `gh run list --commit` + `gh run watch --exit-status`（遇网络 EOF 按「资源等待不结束轮次」续接），15 分钟即完成三平台 CI 实测并合入 `origin/main`（证据：`docs/split-and-virtual-table/evidence/cycle-10/pr_ci_checks.log`），建议同步更新队列派发模板第 6 条中的旧 `until gh pr checks` 命令。

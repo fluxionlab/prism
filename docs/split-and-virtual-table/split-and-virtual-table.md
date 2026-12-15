@@ -1,13 +1,13 @@
 ```text
-status: 实现中
+status: 已完成
 design-round: 0/3
-cycle: 9/6
+cycle: 10/6
 current-milestone: M-03
-milestones: 2/3
-risks: 2/3
-progress: 未达成的编号要求项(down): 8, 7, 6, 6, 5, 5, 4, 3, 3, 1
+milestones: 3/3
+risks: 3/3
+progress: 未达成的编号要求项(down): 8, 7, 6, 6, 5, 5, 4, 3, 3, 1, 0
 reentries: 0
-next-step: M-03.1: 执行并行边界与依赖自检，合并最新 origin/main（git fetch origin && git merge --no-edit origin/main，禁用 rebase），通过本地 bash scripts/ci.sh 全量零警告门禁后推送 origin split-and-virtual-table，创建 PR 并轮询确认 GitHub Actions ubuntu-latest/macos-latest/windows-latest 三平台矩阵全绿，执行 gh pr merge split-and-virtual-table --merge（不传 --delete-branch），留存三平台 CI 证据并将 M-03 标为 待审
+next-step: 无（M-01..M-03 全部已完成，R-01..R-03 全部已退休，待主 agent 写入终态总结、同步终态记录并执行队列接力）
 ```
 
 # 设计文档：十万行窗口化列表表格树与高密度分栏滚动浮层控件（`split-and-virtual-table`）
@@ -123,7 +123,7 @@ next-step: M-03.1: 执行并行边界与依赖自检，合并最新 origin/main�
 |---|---|---|---|---|---|
 | `R-01` | `100,000` 行规模下，可变行高 Fenwick 树 + `Position::Absolute` + 动态测量回写 + 视觉锚点保持在 `native`/`js`/`wasm-gc` 三后端上的坐标一致性、上界严格性与性能（是否会出现超标重建或与全挂载对照偏差） | `D-02`、`D-03`、`D-04` | 在 `M-01.1` 竖切上直接运行 `1,000` vs `100,000` 行窗口化上界测试与小规模全挂载逐框坐标对照（覆盖头插、变高、跨窗口 `Reorder`、快速反向滚动与 Pinned 离屏恢复）；若全量 `O(N)` BIT 重建在 `js`/`wasm-gc` 连续高频单行插入下过慢，分支切换为增量块/惰性重建或 chunked prefix-sum，保持外部契约不变 | `M-01` | 已退休 |
 | `R-02` | `SplitPane` 与 `ScrollView` 指针捕获在拖拽中途节点卸载（`OwnerScope::dispose`）与多级嵌套 `1.0x`/`1.5x`/`2.0x` 分数缩放下的边界闭合及 `is_strictly_clean()` 表现，以及 `BoxNone` 遮罩与 `ContextMenu`/`Popover` 内部/外部命中顺序 | `D-05`、`D-06` | 在 `M-02.1` 与 `M-02.2` 对抗测试中覆盖拖拽中途卸载、负坐标跨界、`1.0x`/`1.5x`/`2.0x` 分数尺寸缝隙检测、静止鼠标滚轮 `sync_hover` 与四边贴边翻转/`BoxNone` 遮罩双模式；若 `flex_row` 浮点尾差在特定奇数宽度触发 `1px` 缝隙，分支在 `SplitPane` 几何同步中直接采用 `@layout.round_rect_to_pixel_grid` 统一取整口径 | `M-02` | 已退休 |
-| `R-03` | 与并行进行的 `Q-03`（`focus-and-text-editor`）合入 `origin/main` 时是否存在文件/台账/CI 冲突，以及新增 `src/virtual/`、`src/widgets/` 在远端 `ubuntu-latest`、`macos-latest`、`windows-latest` 三平台矩阵下的测试耗时与零警告表现 | `D-01` | `M-03.1` 严格校验 `git diff --name-only` 零越界，先 `git fetch origin && git merge --no-edit origin/main` 合并最新主干并跑本地 `bash scripts/ci.sh`，随后通过 PR 实测远端三平台 CI 矩阵；若远端某平台因十万行测试耗时触发超时或警告，在保持 `100,000` 行核心上界断言不缩水的前提下优化测试数据构造开销并重跑全绿 | `M-03` | 开放 |
+| `R-03` | 与并行进行的 `Q-03`（`focus-and-text-editor`）合入 `origin/main` 时是否存在文件/台账/CI 冲突，以及新增 `src/virtual/`、`src/widgets/` 在远端 `ubuntu-latest`、`macos-latest`、`windows-latest` 三平台矩阵下的测试耗时与零警告表现 | `D-01` | `M-03.1` 严格校验 `git diff --name-only` 零越界，先 `git fetch origin && git merge --no-edit origin/main` 合并最新主干并跑本地 `bash scripts/ci.sh`，随后通过 PR 实测远端三平台 CI 矩阵；若远端某平台因十万行测试耗时触发超时或警告，在保持 `100,000` 行核心上界断言不缩水的前提下优化测试数据构造开销并重跑全绿 | `M-03` | 已退休 |
 
 注：本任务无须在立项期写产品代码的立项期未退休义务——所有依赖的上游 `@delta`/`@layout`/`@locus` 能力与 `scripts/ci.sh` 自动包发现机制已在立项期通过源码阅读与基线实跑核实完毕（证据：`docs/split-and-virtual-table/evidence/d0/`）。
 
@@ -175,7 +175,7 @@ next-step: M-03.1: 执行并行边界与依赖自检，合并最新 origin/main�
 |---|---|---|---|---|---|---|
 | `M-01`：`src/virtual/` 十万行窗口化列表、可变行高锚点与表格/树投影（竖切） | 已完成 | 1, 2, 3（+7 持续校验） | 无 | `R-01` | `未达成的编号要求项(down)`（8 → 5） | 2 圈 |
 | `M-02`：`src/widgets/` 分栏、滚动条/静止悬停与桌面浮层状态机 | 已完成 | 4, 5, 6, 7 | `M-01` | `R-02` | `未达成的编号要求项(down)`（5 → 1） | 2 圈 |
-| `M-03`：合并 `origin/main`、PR 三平台 CI 全绿合入 `main` 与干净克隆终验 | 待审 | 8（+全任务终验） | `M-02` | `R-03` | `未达成的编号要求项(down)`（1 → 0） | 1 圈 |
+| `M-03`：合并 `origin/main`、PR 三平台 CI 全绿合入 `main` 与干净克隆终验 | 已完成 | 8（+全任务终验） | `M-02` | `R-03` | `未达成的编号要求项(down)`（1 → 0） | 1 圈 |
 
 ### 各里程碑详情与初始步划分
 
