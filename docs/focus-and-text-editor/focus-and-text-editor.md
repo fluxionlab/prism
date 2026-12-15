@@ -1,13 +1,13 @@
 ```text
 status: 实现中
 design-round: 0/3
-cycle: 2/5
+cycle: 3/5
 current-milestone: M-02
 milestones: 1/3
 risks: 1/3
-progress: 未达成的编号要求项(down): 8, 6, 4
+progress: 未达成的编号要求项(down): 8, 6, 4, 4
 reentries: 0
-next-step: M-02.1：实现 src/editor/ UTF-16 簇安全缓冲、单/多行导航与 preferred_x、Shift 选区、有界合并 Undo/Redo、剪贴板与双平台 IME 组合状态机（含版本锁），更新 .mbti 并通过三后端全量单测与 bash scripts/ci.sh
+next-step: M-02.1：修复 src/editor/ 阻塞缺陷 DEF-05..DEF-08、补齐先红后绿回归单测、同步 .mbti 并通过三后端单测与 bash scripts/ci.sh
 ```
 
 # 设计文档：focus-and-text-editor（Q-03）
