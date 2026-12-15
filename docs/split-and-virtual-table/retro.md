@@ -69,3 +69,65 @@
 - **本轮用量**：无
 - **活动墙钟**：约 16 分钟
 - **下一步**：交由主 agent 派发 `cycle 1` 独立验收者核验 `M-01.1`。
+
+## 2026-12-15 18:22 +0800 | 派发 cycle 1 验收者 | 主 agent
+
+- **模型与强度**：Gemini 4 Neon / High（派发验收者：Gemini 4 Neon / High，`TypeName: "self", Model: "inherit"`）
+- **结论**：核对工作者 `M-01.1` 已提交并推送代码检查点 `59ec82f` 与文档/提案提交 `2e8b7ed` 至 `origin split-and-virtual-table`，工作树干净且改动面仅限 `src/virtual/` 与 `docs/split-and-virtual-table/`，「工作者提案」已填写（`M-01` 保持 `开放`），现新起独立验收者执行 `cycle 1` 干净克隆独立复验。
+- **上一轮预期核对**：命中（工作者在约 16 分钟内交付 `M-01.1` 实现、`.mbti` 同步、三后端全绿与变异自查证据、检查点推送及提案；证据：`59ec82f`、`2e8b7ed`、`docs/split-and-virtual-table/evidence/cycle-1/`）。
+- **本轮预期与预计投入**：独立验收者在检查点 `59ec82f` / `2e8b7ed` 的干净克隆上独立复验 `M-01.1` 全部门禁、边界与对抗性审查并给出验收结论；预计投入 `4–6 分钟`。
+- **方法偏离**：无。
+- **证据位置**：`59ec82f`、`2e8b7ed`、`docs/split-and-virtual-table/split-and-virtual-table-acceptance.md`
+- **本轮用量**：无
+- **活动墙钟**：< 1 分钟
+- **下一步**：等待 `cycle 1` 独立验收者完成并交付验收结论。
+
+## 2026-12-15 18:27 +0800 | cycle 1 独立验收（M-01.1） | 验收者
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：**`不接受`**（`M-01` 保持 `开放`，`cycle: 1/6`，`progress: 8, 7`，`next-step` 仍指向 `M-01.1` 修复阻塞性实现缺陷 `DEF-01`）。在干净克隆 `_build/verify-cycle-1`（提交 `2e8b7ed`）上独立复跑全部门禁均零警告通过，但对抗性审查在 `src/virtual/virtual_list.mbt` 检出阻塞性实现缺陷 `DEF-01` 并已构造稳定复现。
+- **上一轮预期核对**：
+  1. **【推进预期】**（`src/virtual/` 在三后端通过 `FenwickHeights` 与 `VirtualList` 测试、1k vs 100k 上界与全挂载/Pinned 断言全绿，未达成编号要求项由 `8` 降至 `6`）：**未命中（部分达成，被 `DEF-01` 阻断）**——既有 12 项测试、1k vs 100k 常数上界、全挂载逐框比对、Pinned 零重建及变异拒错检验（二次减 scroll 与弱化 `apply_set_at` 重复 key 校验均必红）全部通过（编号要求 2 达成，进度记 `7`），但对抗性审查检出编号要求 1 范围内的阻塞性实现缺陷 `DEF-01`（`QueueScheduler` 跨补丁批次 `SetAt` 重引入已挂载 key 丢弃 `item_atom` 更新 + 直接 `apply_patch(Splice)` 循环中途写 `item_atom` 暴露撕裂态），未达成编号要求项仅降至 `7` 而未降至 `6`（证据：`docs/split-and-virtual-table/evidence/cycle-1/verifier_adversarial_repro.log`、`docs/split-and-virtual-table/split-and-virtual-table-acceptance.md`）。
+  2. **【门禁预期】**（`update-mbti.sh` 零漂移、`scripts/ci.sh` 全 7 步零警告通过、改动面仅限 `src/virtual/` 与 `docs/split-and-virtual-table/`、`.deps/*` 零污染）：**命中**——干净克隆 `_build/verify-cycle-1` 实测 `bash scripts/update-mbti.sh` 零漂移，`src/virtual` 三后端检查与测试 `12/12` 全绿，`bash scripts/ci.sh` 全 7 步 `15s` 退出码 `0` 零警告（`native 48/48`、`js 45/45`、`wasm-gc 45/45`、`C11_ROUNDTRIP_PASS tests=15`、`MACOS_HOST_PASS tests=16`、`WINDOWS_STATIC_OK`），`git diff --name-only a70dbb5..2e8b7ed` 零越界，`.deps/{delta,layout,locus}` 均 `dirty=0`。
+  3. **【预计投入核对】**（工作者预计 `12–15m` 实耗 `16m`；独立验收预计 `4–6m` 实耗约 `5m`）：**基本命中**（验收投入在预计区间内，工作者略超 `1m`）。
+- **本轮写下的预期与预计投入**：
+  - `cycle 2` 推进预期：`DEF-01` 全部复现组合（`QueueScheduler` `Splice`+`SetAt`、`SetAt`+`SetAt`、`Clear`+`SetAt`/`Splice` 重引入与直接 `apply_patch` 同步 effect 一致性）在 `native`/`js`/`wasm-gc` 三后端通过，且 `item_atom` / `index_atom` 更新收敛为单一提交后权威路径，未达成编号要求项由 `7` 降至 `6`；
+  - `cycle 2` 门禁预期：`update-mbti.sh` 零漂移、`scripts/ci.sh` 零警告全绿、改动面零越界、`.deps/*` 零污染；
+  - 预计投入：续用工作者 `5–8 分钟`，独立验收 `3–5 分钟`。
+- **方法偏离**：无。
+- **缺陷检索行**：
+  - `缺陷 | 编号要求 1 / D-03（RxList 全量 ListPatch 增量消费与存续行信号同步） | 多副本漂移·src/virtual | QueueScheduler 同批移除后由 SetAt(new_key!=old_key) 重引入已挂载 key 漏更 item_atom，且 apply_splice/apply_set_at/apply_replace_all 在镜像与锚点未提交前提前触发同步 effect | DEF-01（阻塞·开放，逃逸类 B + 结构性收敛） | docs/split-and-virtual-table/evidence/cycle-1/verifier_adversarial_repro.log（待修复）`
+- **证据位置**：
+  - 验收记录：`docs/split-and-virtual-table/split-and-virtual-table-acceptance.md`
+  - 状态头：`docs/split-and-virtual-table/split-and-virtual-table.md` L1-11
+  - 对抗复现日志：`docs/split-and-virtual-table/evidence/cycle-1/verifier_adversarial_repro.log`
+- **本轮用量**：无
+- **活动墙钟**：约 5 分钟
+- **下一步**：由主 agent 续用 `M-01.1` 工作者，按 `split-and-virtual-table-acceptance.md`「未闭合缺陷」与「下一步要达成的结果」结构性修复 `DEF-01` 并补齐三后端回归测试后进入 `cycle 2` 验收。
+
+## 2026-12-15 18:29 +0800 | 续用 M-01.1 工作者修复 DEF-01（第 1 次续用） | 主 agent
+
+- **模型与强度**：Gemini 4 Neon / High（续用工作者 `638994f5-aab9-46d6-a483-59d28e8edc11`：Gemini 4 Neon / High）
+- **结论**：`cycle 1` 独立验收结论为 **`不接受`**（`cycle: 1/6`，`progress: 8, 7`，检出阻塞性实现缺陷 `DEF-01`：`多副本漂移 · src/virtual`——跨补丁批处理 `SetAt` 重引入遗漏 `item_atom` 更新，且 `apply_splice`/`apply_set_at`/`apply_replace_all` 中途触发同步 effect 暴露撕裂态）。按协议续用同一 `M-01.1` 工作者（第 1/2 次续用），转述验收记录「未闭合缺陷」与「下一步要达成的结果」完成结构性收敛与先红后绿回归验证。
+- **上一轮预期核对**：命中（独立验收者在约 5 分钟内完成干净克隆复验与深度对抗审查，检出 `DEF-01` 并留存复现日志；证据：`docs/split-and-virtual-table/evidence/cycle-1/verifier_adversarial_repro.log`）。
+- **本轮预期与预计投入**：续用工作者结构性修复 `DEF-01`（单一提交后响应式传播路径）、补齐跨补丁批处理重引入/删除与同步 effect 回归测试（先红后绿）、全量门禁零警告通过、推送新检查点并更新「工作者提案」；预计投入 `5–8 分钟`。
+- **方法偏离**：无。
+- **证据位置**：`docs/split-and-virtual-table/split-and-virtual-table-acceptance.md`
+- **本轮用量**：无
+- **活动墙钟**：< 1 分钟
+- **下一步**：等待 `M-01.1` 续用工作者完成修复并交付新检查点与提案。
+
+## 2026-12-15 18:31 +0800 | 续用 M-01.1（结构性修复 DEF-01 并补齐回归测试） | 工作者
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：完成 `DEF-01` 结构性修复（代码检查点 `c0751d990609fe54e314cf364e065e6171d22f6e`）：将存续挂载行 `item_atom`/`index_atom` 更新收口至 `reconcile()` Step 6 单一提交后批量派发路径，新增覆盖全跨补丁批处理重引入/删后零多余通知与直接 `apply_patch` 同步 effect 无撕裂观察的先红后绿回归测试，三后端与全量 CI 全绿，`M-01` 保持 `开放`。
+- **上一轮预期核对**：本轮为工作者续用步，正式核对交由 `cycle 2` 独立验收者完成；自查均命中 `cycle 2` 推进与门禁预期（先红 `2/14` → 修复后 `14/14` 三后端全绿、`bash scripts/ci.sh` `50/47/47/15/16` 零警告通过、单写者校验通过、改动面零越界）。
+- **本轮写下的预期与预计投入**：提案验收通过后进入 `M-01.2`（`VirtualTable` 与 `VirtualTree` 实现并标 `M-01` `待审`）。
+- **方法偏离**：无。
+- **证据位置**：
+  - 代码检查点：`c0751d990609fe54e314cf364e065e6171d22f6e`（`src/virtual/{virtual_list.mbt,virtual_list_test.mbt}`）
+  - 工作者提案：`docs/split-and-virtual-table/split-and-virtual-table-acceptance.md`「工作者提案」段
+  - 证据日志：`docs/split-and-virtual-table/evidence/cycle-2/{def01_red.log,virtual_checks.log,ci.log,boundary_check.log}`
+- **本轮用量**：无
+- **活动墙钟**：约 4 分钟
+- **下一步**：交由主 agent 派发 `cycle 2` 独立验收者复验 `M-01.1` 与 `DEF-01` 闭合。

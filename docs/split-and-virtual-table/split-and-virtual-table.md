@@ -1,13 +1,13 @@
 ```text
 status: 实现中
 design-round: 0/3
-cycle: 0/6
+cycle: 1/6
 current-milestone: M-01
 milestones: 0/3
 risks: 0/3
-progress: 未达成的编号要求项(down): 8
+progress: 未达成的编号要求项(down): 8, 7
 reentries: 0
-next-step: M-01.1: 建立 src/virtual/moon.pkg、FenwickHeights 与 VirtualList[T, K] 核心（全量 5 种 ListPatch、重复 key 拒绝、try_create_child_scope/DISPOSING 守卫、动态行高回写与锚点保持、双矩阵 W_children 零二次扣除、全挂载逐框比对、1,000 vs 100,000 行上界与 Pinned 离屏恢复零重建）
+next-step: M-01.1: 结构性修复 DEF-01（收敛 VirtualList 提交后单一权威 item_atom/index_atom 传播路径，修复 QueueScheduler 跨补丁重引入与同步 apply_patch 撕裂观察），补齐三后端回归测试并通过全量门禁
 ```
 
 # 设计文档：十万行窗口化列表表格树与高密度分栏滚动浮层控件（`split-and-virtual-table`）
