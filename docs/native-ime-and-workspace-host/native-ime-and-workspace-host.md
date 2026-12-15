@@ -1,13 +1,13 @@
 ```text
 status: 实现中
 design-round: 0/3
-cycle: 4/9
+cycle: 5/9
 current-milestone: M-02
 milestones: 1/3
 risks: 4/6
-progress: 未达成的编号要求项(down): 8, 8, 8, 5, 5
+progress: 未达成的编号要求项(down): 8, 8, 8, 5, 5, 5
 reentries: 0
-next-step: M-02.1: 修复 DEF-03（CoreText selection_rects 折叠代理对空选区误扩）与 DEF-04（macOS keyDown/keyUp 中 Ctrl+<key> 被 event.characters 控制字符劫持为 Enter/Backspace/Tab/Escape），补充先红后绿回归测试并通过全量门禁
+next-step: M-02.2: 扩展 platforms/macos/test_macos_host.m 实测工作台三端一致轨迹回放、中文组合下划线离屏像素与滚动/DPI 候选窗坐标、组合期重排与离屏滚回保活、Emoji/剪贴板/Cmd+Z、4K 光标闪烁 < 1000 px² 与 0 重测、分栏越界拖拽/FocusTrap/滚轮光标切换与零泄漏，并标 M-02 待审
 ```
 
 # Q-05 设计文档：原生输入法闭环与高密度桌面工作台宿主集成
@@ -145,7 +145,7 @@ next-step: M-02.1: 修复 DEF-03（CoreText selection_rects 折叠代理对空�
 | 里程碑 | 状态 | 前置 | 覆盖编号要求 | 退休风险 | 进度量 | 估算圈数 |
 |---|---|---|---|---|---|---|
 | **M-01**（竖切：协议 + `AppSession` 工作台聚合 + C-ABI 交互桥接 + C11 往返与草稿 PR 早期 CI） | `已完成` | 无 | 1, 2, 3, 7(C11) | R-03, R-04 | `未达成的编号要求项(down)`（8→5） | 3 圈（2 主步 + 1 修复余量） |
-| **M-02**（macOS 原生外骨骼：CoreText 查询 + `NSTextInputClient` + `NSPasteboard` + 4K 微脏区/捕获得分实测） | `开放` | M-01 | 1, 3(macOS), 4(macOS), 5, 7(macOS) | R-05 | `未达成的编号要求项(down)`（5→3） | 3 圈（2 主步 + 1 修复余量） |
+| **M-02**（macOS 原生外骨骼：CoreText 查询 + `NSTextInputClient` + `NSPasteboard` + 4K 微脏区/捕获得分实测） | `待审` | M-01 | 1, 3(macOS), 4(macOS), 5, 7(macOS) | R-05 | `未达成的编号要求项(down)`（5→3） | 3 圈（2 主步 + 1 修复余量） |
 | **M-03**（Windows 原生外骨骼：DirectWrite 查询 + Win32 IMM32 薄层 + `CF_UNICODETEXT` + 三平台 CI 合入 `main`） | `开放` | M-02 | 1, 3(Win), 4(Win), 6, 7(Win), 8 | R-06 | `未达成的编号要求项(down)`（3→0） | 3 圈（2 主步 + 1 修复余量） |
 
 ### 里程碑详情与初始步划分

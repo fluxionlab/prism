@@ -249,6 +249,15 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
     fi
   done
 
+  if grep -rnE '\b(NSTextField|NSTextView|NSButton|NSControl|NSScrollView|NSTableView)\b' \
+      "$ROOT_DIR/platforms/macos/prism_macos_host.h" \
+      "$ROOT_DIR/platforms/macos/prism_macos_host.m" \
+      "$ROOT_DIR/platforms/macos/prism_macos_text.h" \
+      "$ROOT_DIR/platforms/macos/prism_macos_text.m"; then
+    echo "error: platforms/macos must not substitute native AppKit controls (NSTextField/NSTextView/NSButton/NSControl/NSScrollView/NSTableView)" >&2
+    exit 1
+  fi
+
   MACOS_COMMON_FLAGS=(
     -Wall
     -Wextra

@@ -1,0 +1,49 @@
+=== Cycle 5 Independent Acceptance Verification (Commit 0e420c2) ===
+Date: 2026-12-15
+Clone: _build/verify-cycle-5 (git checkout --detach 0e420c2337b6354eaea0d7edec55d74a50bbccd7)
+
+1. Full 7-step CI gate on clean clone (PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh):
+   - Duration: 19s, exit code: 0, zero warnings
+   - moon fmt --check ./src README.mbt.md: PASS
+   - .mbti zero drift: PASS
+   - moon check --deny-warn (native/js/wasm-gc): PASS
+   - moon test --target native: 137/137 passed
+   - moon test --target js: 134/134 passed
+   - moon test --target wasm-gc: 134/134 passed
+   - Native host gate self-tests: PASS
+   - spine_native.a moonbit_init count: 1
+   - C11_ROUNDTRIP_PASS tests=19 moonbit_init=1 bytes_rc=135/135 active_sessions=0 active_windows=0 runtime_clean=1
+   - MACOS_HOST_PASS tests=19 moonbit_init=1 bytes_rc=151/151 active_sessions=0 active_windows=0 runtime_clean=1
+     - [ok] m02_1_coretext_zero_reshape_layout_queries (measures=5, caret=20, sel=17, hit=8, ct_live=0)
+     - [ok] m02_1_nstextinputclient_pasteboard_keys_scroll_drag_cursors (drawn_f0=91, ime=4, keys=5, scroll=2, ct_live=0)
+     - [ok] m02_1_def04_ctrl_control_chars_do_not_hijack_special_keys (confirm=2, ct_live=0)
+   - WINDOWS_STATIC_OK
+
+2. Independent Red-Before-Green Reproduction (clean clone, prod files temporarily reverted to 9c026b1):
+   - Command: git checkout 9c026b1 -- platforms/macos/prism_macos_text.m platforms/macos/prism_macos_host.m
+              PRISM_C11=skip PRISM_MACOS=required bash scripts/test-native-hosts.sh
+   - RED_RC=1
+   - FAIL [platforms/macos/test_macos_host.m:2004]: collapsed selection (including mid-surrogate [4,4)) returns 0 rects (actual=1 expected=0)
+   - FAIL [platforms/macos/test_macos_host.m:2480]: DEF-04: Ctrl+<key> did NOT delete characters from 'Hello' (actual=4 expected=5)
+   - MACOS_HOST_FAIL failures=5 tests=19
+   - Restored 0e420c2 -> MACOS_HOST_PASS tests=19
+
+3. Strict Warnings + ASan + UBSan on test_macos_host.m:
+   - Flags: clang -fobjc-arc -Wall -Wextra -Werror -Wshadow -Wstrict-prototypes -fsanitize=address,undefined -fno-sanitize-recover=all -O1 -g
+   - Result: zero warnings, zero sanitizer errors, MACOS_HOST_PASS tests=19 moonbit_init=1 bytes_rc=151/151 active_sessions=0 active_windows=0 runtime_clean=1
+
+4. Independent Adversarial Probe (_build/adversarial_cycle5.m, ASan + UBSan + -Wshadow -Wstrict-prototypes):
+   - Part A (DEF-03): leading Emoji "😀" collapsed ranges {INT32_MIN, -100, -1, 0, 1, 2, 100, INT32_MAX} with NULL/0 max_rects -> PRISM_OK & count=0;
+     OOB empty [-10,-5) & [10,20) -> 0; partial surrogate [0,1)/[1,2)/[1,0)/[2,1) with max_rects=0 -> PRISM_ERR_BUFFER_TOO_SMALL count=1, with max_rects=4 -> OK count=1 width>1;
+     multiline "A😀\nB😀C" collapsed [2,2)/[6,6) -> 0, cross-line mid-surrogate [2,6) -> 2 rects with rect[1].y > rect[0].y, zero reshape, leaked=0, ct_live=0.
+   - Part B (DEF-04): uppercase Ctrl+Shift+C/H/I/J/M/Y/{ (both keyDown & keyUp), Ctrl+Space, Ctrl+A on focused editor -> text='Hello', focus='editor-row-0';
+     plain 'a' with kVK_ANSI_A (keyCode=0x00) -> 'Helloa'; Cmd+Z -> 'Hello';
+     modal Ctrl+Shift+<key> -> modal_open=1, confirm=0;
+     Shift+Tab both (chars=0x19, ign='\t') and (chars=0x19, ign=0x19) toggle focus inside modal;
+     destroy leaked=0, is_strictly_clean=1, ct_live=0, bytes_rc balanced.
+   - Output: ADVERSARIAL_CYCLE5_PASS bytes_rc=29/29 ct_live=0
+
+5. Negative Gate, Forbidden Symbols & Upstream Cleanliness:
+   - PRISM_WINDOWS=required on macOS: exit code 1 ("PRISM_WINDOWS=required can only run on Windows (current OS: Darwin)")
+   - Forbidden AppKit subcontrol symbols in platforms/macos/prism_macos_*.{h,m}: FORBIDDEN_SYMBOLS=0
+   - .deps/delta dirty=0, .deps/layout dirty=0, .deps/locus dirty=0
