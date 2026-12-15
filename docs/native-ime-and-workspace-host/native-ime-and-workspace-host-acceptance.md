@@ -2,80 +2,66 @@
 
 ## 未闭合缺陷
 
-无未闭合阻塞缺陷（当前里程碑 `M-02` 全部已发现缺陷卡片均已闭合，按规保留如下）：
-
-### DEF-03（已闭合·`0e420c2`）
-- **现象**：包含四字节 Emoji 代理对的字符串 `"A你好😀B"` 在折叠中代理区间 `[4, 4)` 上调用 `prism_macos_text_selection_rects` 曾返回 `count == 1`（误扩为 `[3, 5)`）而非 `0`。
-- **根因机制与模块**：`状态模型缺维度 · platforms/macos`（`prism_macos_text_selection_rects` 未先区分折叠空区间 `start == end` 与非空区间）。
-- **任务基线复现**：否（`M-02.1` 新建函数，基线 `8832106` 不存在）。
-- **闭合验证（`cycle=5`）**：已在干净克隆 `0e420c2` 独立复现先红（回退至 `9c026b1` 报 `actual=1 expected=0`）后绿（`MACOS_HOST_PASS tests=19`），并经独立 ASan+UBSan 对抗探针覆盖 `"😀"` `INT32_MIN..INT32_MAX` 折叠区间（含 `NULL/0`）、越界空区间、`max_rects=0` 部分代理 `BUFFER_TOO_SMALL` 与多行跨行部分代理全绿（`docs/native-ime-and-workspace-host/evidence/cycle-5/acceptance_verify.txt`）。
-
-### DEF-04（已闭合·`0e420c2`）
-- **现象**：`PrismHostView::keyDown:` / `keyUp:` 在处理 AppKit `Ctrl+<key>` 事件（`characters` 为 ASCII 控制码 `0x03/0x08/0x09/0x0A/0x0D/0x19/0x1B/0x7F`、`charactersIgnoringModifiers` 为非空基础键）时曾无条件回退 `characters` 匹配特殊键，导致 `Ctrl+H` 误删字符、`Ctrl+C` 误确认关闭模态窗。
-- **根因机制与模块**：`跨边界丢字段 · platforms/macos`（`macos_dispatch_ns_key_event` 跨 AppKit→Wire 边界用控制码覆盖非空基础键）。
-- **任务基线复现**：否（`M-02.1` 新建代码，基线 `8832106` 不存在）。
-- **闭合验证（`cycle=5`）**：已在干净克隆 `0e420c2` 独立复现先红（回退至 `9c026b1` 报 `actual=4 expected=5`）后绿（`Test 19` 覆盖全部 8 组碰撞键与正反对照特殊键/合成回退），并经独立 ASan+UBSan 对抗探针覆盖大写 `Ctrl+Shift+C/H/I/J/M/Y/{`（含 `keyDown`/`keyUp`）、`Ctrl+Space`、`Ctrl+A`、`kVK_ANSI_A (0x00)`、`Cmd+Z` 及双形态 `Shift+Tab` 全绿（`docs/native-ime-and-workspace-host/evidence/cycle-5/acceptance_verify.txt`）。
+无未闭合阻塞缺陷（当前里程碑 `M-03` 尚无已发现缺陷；上一里程碑 `M-02` 已在 `cycle=6` 独立验收通过并标为 `已完成`，`R-05` 已退休，`DEF-03`/`DEF-04` 历史已归档于 `retro.md`）。
 
 ## 根因与范围
 
-- **逃逸证明与类别（`M-02` 已闭合卡片汇总）**：`DEF-03` 与 `DEF-04` 均属 **B 用例不足**，已按同类一次处理分别补齐全部折叠/半代理边界（`Test 17`）与全部 8 组 `Ctrl+<key>` 控制码碰撞 + 真实特殊键对照矩阵（`Test 19`）。
-- **复现与复发判断**：`DEF-03`（`状态模型缺维度 · platforms/macos`）与 `DEF-04`（`跨边界丢字段 · platforms/macos`）均为本里程碑首例，无复发，无待执行的结构性修改。
-- **阻塞判断**：当前无阻塞缺陷，`M-02.1` 接受通过；`M-02` 保持 `开放`，进入 `M-02.2`。
+- **本圈复验结论（`cycle=6`）**：在最后一个代码提交 `7bef1b0` 的干净克隆上完整执行 `M-02` 整里程碑验收命令、ASan+UBSan 24/24、负向门禁（`PRISM_WINDOWS=required` 与注入 `NSTextField` 拦截）及 4 组独立对抗探针（直接 `<NSTextInputClient>` `NSAttributedString` / 空串取消与非空 `replacementRange` / `unmarkText` / `>256` 堆扩容 / `doCommandBySelector:` / 非零原点+Live Resize+1.25x DPI+非精确滚轮 / 双工作台多窗并发隔离 / CoreText 尾随 `\n` 与 `max_lines=1`），0 实现缺陷、0 验证缺口，接受闭合 `M-02` 并进入 `M-03`。
+- **逃逸与复发判断**：本圈无新增或复发缺陷，无待执行的结构性修改。
+- **阻塞判断**：当前无阻塞缺陷。
 
 ## 下一步要达成的结果
 
-- **所属里程碑与步**：`M-02` / `M-02.2`（完成本步且全部 `M-02` 验收命令与契约全绿、自查通过后，将 `M-02` 标为 `待审`）
+- **所属里程碑与步**：`M-03` / `M-03.1`（完成本步后保持 `M-03` 为 `开放`；待 `M-03.2` 合并 `origin/main`、三平台 CI 全绿并完成 `gh pr merge` 合入 `main` 后再标 `M-03` `待审`）
 - **要成立的不变量**：
-  1. **三端一致工作台确定性轨迹回放（核心目标 1 / 编号要求 3、7）**：
-     - 在 `platforms/macos/test_macos_host.m` 上于 `APP_KIND_WORKSPACE` 回放与 `VirtualHost`（`src/app/`）及 `test_c11_roundtrip.c`（Test 18）相同的确定性事件轨迹，逐字段断言最终业务状态、焦点身份、文本内容、UTF-16 选区、组合串、光标类型及 `100,000` 行窗口化存活计数上界（`owner_scopes`、布局节点、场景节点、塑形段落数严格受常数上界约束）完全一致。
-  2. **macOS 原生 IME、像素下划线、滚动/DPI 候选窗坐标、重排/离屏保活、Emoji/剪贴板/`Cmd+Z`（核心目标 2 / 编号要求 4、5、7，退休 `R-05`）**：
-     - ① 在嵌套滚动容器内的自绘编辑框中驱动真实 `<NSTextInputClient>` 中文组合串输入（`setMarkedText:selectedRange:replacementRange:`），通过离屏持久背板像素回读证实组合下划线真实绘制在文本底部像素行（与未组合帧存在确定性非零像素差异），并验证 `firstRectForCharacterRange:actualRange:` 返回的 macOS 屏幕左下角坐标随外层滚动偏移与 Retina 2x DPI 精确平移、且 `measure_calls` 增量 `== 0`；
-     - ② 组合进行中发生列表同 key `Reorder` 及焦点行滚出视口再滚回时，组合串、选区、光标与焦点零丢失不断词零吞词；
-     - ③ 经 `insertText:replacementRange:` 提交中文候选词、四字节 Emoji 代理对输入（不劈裂）、真实 `NSPasteboard`（独立命名隔离）复制粘贴与 `Cmd+Z` 撤销，结果与 `VirtualHost` / C11 完全一致；
-     - ④ 4K 视口（`3840 × 2160`）下仅驱动 `CaretBlinkTick` 光标闪烁时，单帧重绘脏区面积严格 `< 1000 px²` 且 CoreText `measure_calls` 增量为 `0`。
-  3. **跨界拖拽、焦点陷阱、滚轮静止指针光标切换与零泄漏销毁（核心目标 3 / 编号要求 5、7）**：
-     - 实测经真实 AppKit 事件拖拽分栏分割条移出窗口边界（含负坐标）再松开后准确更新分栏比例并安全释放捕获；`Tab` 遍历焦点环与模态弹窗 `FocusTrap` 严格拦截焦点在模态内循环；滚轮滚动下静止鼠标触发 `IBeam` ↔ `PointingHand` 实时 `NSCursor` 切换及 `mouseExited:` 悬停清空；
-     - 全部测试关闭销毁后 `@delta`/`@layout`/`@focus` `is_clean()`、`@locus` 场景图与指针路由 `is_strictly_clean()`、CoreText `ct_live_count == 0`、`prism_text_pool` 泄漏 `0`、C11 `bytes_alloc_count == bytes_decref_count`、`live_bytes_count == 0` 且零 `NSTextField`/`NSTextView` 引用。
+  1. **DirectWrite 零重塑形同步布局查询（核心目标 2 / 编号要求 4，D-06）**：
+     - `platforms/windows/prism_windows_text.{h,cpp}` 基于 `ShapedTextId` 已缓存的 `IDWriteTextLayout` 实现同步 `caret_rect`、`selection_rects`（折叠区间含中代理 `[k, k)` 一律返回 `count == 0`、非空半代理扩展覆盖完整代理对、支持 `max_rects` 截断返回 `PRISM_ERR_BUFFER_TOO_SMALL`）与 `hit_test_point`（不劈裂 UTF-16 代理对、拒绝非有限浮点），全部查询期间 `dw_measure_calls` 增量为 `0` 且销毁后 `dw_live_count == 0`。
+  2. **Windows 原生外骨骼完整接入与可注入 `imm32.lib` 薄层（核心目标 2、3 / 编号要求 6，D-06）**：
+     - `platforms/windows/prism_windows_host.{h,cpp}` 接入每窗口交互回调表与 `PRISM_PLATFORM_WINDOWS`（`Ctrl` 主快捷键）；
+     - `prism_win_wndproc` 完整处理：`WM_KEYDOWN` / `WM_KEYUP` / `WM_CHAR`（正确区分 `Ctrl+<key>` 组合快捷键与普通文本输入，不发生控制码误触发特殊键或重复插字）、`WM_IME_STARTCOMPOSITION` / `WM_IME_COMPOSITION`（读取 `GCS_COMPSTR` / `GCS_CURSORPOS` / `GCS_RESULTSTR`） / `WM_IME_ENDCOMPOSITION` 及按窗口物理 DPI 换算客户区坐标的 `ImmSetCandidateWindow`（经默认绑定真实 `imm32.lib` API、无头测试可注入确定性组合串表并记录 `CANDIDATEFORM` 的薄层函数表 `prism_win_imm_ops_t`）、`SetCapture` / `ReleaseCapture`（在事件派发返回、退出回调期后同步，严禁在回调内重入）与 `WM_CAPTURECHANGED` 失焦安全释放、`TrackMouseEvent(TME_LEAVE)` + `WM_MOUSELEAVE` 移出清空悬停、`WM_MOUSEWHEEL` / `WM_MOUSEHWHEEL`、`LoadCursorW` 五种光标（`Arrow`/`PointingHand`/`IBeam`/`ResizeEW`/`ResizeNS`）动态切换与 `WM_SETCURSOR` 同步，以及 Win32 `CF_UNICODETEXT` 剪贴板读写（含无头 CI 瞬时锁忙有界重试保护）；
+     - `platforms/windows/` 严禁使用 Win32 `EDIT` / `BUTTON` / `LISTBOX` / `COMBOBOX` / `RICHEDIT` 子窗口偷换自绘场景图控件，并保持 `N-03` 动态数组跟踪无固定上限截断。
+  3. **Windows 端到端测试、构建脚本与三平台草稿 PR 实测（核心目标 1、2、3 / 编号要求 3、7，关闭 `R-06` 证据）**：
+     - `platforms/windows/test_windows_host.cpp` 固化并通过：① 与 `VirtualHost` / C11 / macOS 相同的 `APP_KIND_WORKSPACE` 24 步确定性轨迹回放（使用 `Ctrl` 主快捷键）与 `100,000` 行窗口化常数上界逐字段一致；② 嵌套滚动容器内经 `SendMessageW(WM_IME_*)` 驱动中文组合串输入、离屏 D2D/WARP 持久背板像素回读证实下划线真实绘制且提交后擦除、`ImmSetCandidateWindow` 物理 DPI 客户区坐标随滚动偏移与 DPI 热切换（如 `1.0x -> 1.5x/2.0x`）精确平移且 `dw_measure_calls` 增量 `== 0`；③ 组合期间列表同 key `Reorder` 及焦点行滚出至第 `5000` 行再滚回零丢态不断词；④ 提交候选词、四字节 Emoji 代理对输入（不劈裂）、`CF_UNICODETEXT` 剪贴板复制粘贴与 `Ctrl+Z` 撤销一致；⑤ 4K 视口（`3840 × 2160`）仅 `CaretBlinkTick` 光标闪烁单帧重绘面积 `< 1000 px²`、`text_measure_calls == 0`、`dw_measure_calls` 增量 `== 0` 且光标像素真实翻转；⑥ 拖拽分栏越界负坐标移出窗外再松开与 `WM_CAPTURECHANGED` 失焦释放、`Tab`/模态 `FocusTrap`、滚轮静止指针 `IBeam` ↔ `PointingHand` 光标切换与 `WM_MOUSELEAVE` 清理、右键 `ContextMenu`；⑦ 全部关闭销毁后 `@delta`/`@layout`/`@focus`/`@locus` 严格清零、`dw_live == 0`、`bytes_rc` 严格配平、`runtime_clean == 1`；
+     - `scripts/test-native-hosts.sh` 在 `WIN_SYS_LIBS` 链接 `imm32.lib`，扩展非 Windows 静态边界检查覆盖 Q-05 新增 DirectWrite/IMM32/`SetCapture`/`TrackMouseEvent`/`CF_UNICODETEXT` 符号并禁止 Win32 子控件偷换，且本机全 7 步 CI 与草稿 PR `#4` 推送后的 GitHub Actions `ubuntu-latest` / `macos-latest` / `windows-latest` 三平台矩阵全绿。
 - **输入范围与判定标准**：
-  - 所有上述 ①–④ 及工作台回放、跨界拖拽、焦点陷阱、滚轮光标切换与销毁清零断言固化于 `platforms/macos/test_macos_host.m`，由 `PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh` 自动执行并验证 `MACOS_HOST_PASS`、`ct_live=0`、`bytes_rc` 配平与 `runtime_clean=1`；
-  - 同时验证 ASan+UBSan 编译运行 `test_macos_host.m` 零错误零泄漏，且不修改 `src/focus/`、`src/editor/`、`src/virtual/`、`src/widgets/` 引入反向依赖或破坏任何既有测试。
+  - 本机（macOS）运行 `PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh` 全 7 步零警告通过（含扩展后的 `WINDOWS_STATIC_OK` 与负向 `PRISM_WINDOWS=required` 退出码非零）；
+  - 推送 `native-ime-and-workspace-host` 更新草稿 PR `#4`，经 `gh run list --branch native-ime-and-workspace-host --commit "$(git rev-parse HEAD)"` + `gh run watch --exit-status` 等待并取得 `ubuntu-latest`（`PRISM_C11=required`）、`macos-latest`（`PRISM_MACOS=required`）、`windows-latest`（`PRISM_WINDOWS=required`）三平台全绿日志（含 `WINDOWS_HOST_PASS` 及全部新增实测项输出）。
 - **本步完成条件**：
-  1. 扩展 `platforms/macos/test_macos_host.m` 固化 `M-02` 全部端到端实测项（含像素回读与数值断言）；如实测暴露 `platforms/macos/` 边角问题，在本步内一并修复并按先红后绿留证。
-  2. 运行完整 `M-02` 验收命令：`PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh`（全 7 步零警告）、ASan+UBSan 全量通过、负向 `PRISM_WINDOWS=required` 退出码非零、`.deps/{delta,layout,locus}` 零污染，证据存至 `docs/native-ime-and-workspace-host/evidence/cycle-6/`。
-  3. 自查通过后，在设计文档中将 `M-02` 状态标为 `待审`（不标 `已完成`，不自行退休 `R-05`），提交检查点并填写「工作者提案」。
+  1. 完成 `platforms/windows/prism_windows_text.{h,cpp}`、`platforms/windows/prism_windows_host.{h,cpp}`、`platforms/windows/test_windows_host.cpp` 与 `scripts/test-native-hosts.sh` 改动，不破坏 `src/focus`/`editor`/`virtual`/`widgets` 单向无环边界与任何既有 C11/macOS 测试。
+  2. 本地运行 `PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh` 零警告通过、`.deps/{delta,layout,locus}` 零污染。
+  3. 提交代码检查点并 `git push origin native-ime-and-workspace-host` 触发草稿 PR `#4` 三平台 CI，等待三平台全部变绿（遇 Windows 编译/测试实测问题在本步内修复并重新推绿），将本机与三平台 CI 实测日志存至 `docs/native-ime-and-workspace-host/evidence/cycle-7/`，保持 `M-03` 为 `开放` 并填写「工作者提案」。
 - **下一圈可二元判定的预期**：
-  1. `platforms/macos/test_macos_host.m` 固化并通过工作台三端一致轨迹回放（含 100k 窗口化上界）、嵌套滚动中文 IME 离屏下划线像素回读与滚动/2x DPI 屏幕坐标换算、组合期同 key 重排与离屏滚回保活、提交/Emoji/`NSPasteboard`/`Cmd+Z` 及 4K（`3840 × 2160`）光标闪烁 `< 1000 px²` & `text_measure_calls == 0`（提供退休 `R-05` 的全部客观实测证据）。
-  2. `platforms/macos/test_macos_host.m` 实测通过分栏越界负坐标拖拽松开、`Tab` 与模态 `FocusTrap`、滚轮静止指针 `IBeam` ↔ `PointingHand` `NSCursor` 实时切换与 `mouseExited:` 清理，且零 `NSTextField`/`NSTextView` 引用。
-  3. 最新检查点在干净克隆上运行 `PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh` 全 7 步零警告通过、ASan+UBSan 零错误、`ct_live == 0`、`bytes_rc` 严格配平、`runtime_clean == 1`、`.deps/*` 零污染，且 `M-02` 已标 `待审`。
-- **预计投入**：工作者 `M-02.2` 约 `12–16m` + 独立验收（`cycle=6`，含 `M-02` 整里程碑验收）约 `5–6m`。
+  1. `platforms/windows/{prism_windows_text,prism_windows_host,test_windows_host}.{h,cpp}` 与 `scripts/test-native-hosts.sh`（链接 `imm32.lib` + 扩展非 Windows 静态与禁用子控件检查）落地，本机干净克隆运行 `PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh` 全 7 步零警告通过（`WINDOWS_STATIC_OK`、`PRISM_WINDOWS=required` 退出码非零、`.deps/*` 零污染）。
+  2. 推送至草稿 PR `#4` 的最新代码提交在 GitHub Actions 取得 `ubuntu-latest`、`macos-latest`、`windows-latest`（MSVC `-std:c11 -W4 -WX` + WARP + `imm32.lib`）三平台矩阵全绿，且 `windows-latest` 实测日志明确证实 `WINDOWS_HOST_PASS`、24 步工作台四端一致与 100k 上界、IMM32 组合下划线离屏像素与物理 DPI 候选框坐标、重排/离屏保活、Emoji/`CF_UNICODETEXT`/`Ctrl+Z`、4K `< 1000 px²` & `0` 重测、跨界拖拽/`WM_CAPTURECHANGED`/`FocusTrap`/滚轮光标切换/`WM_MOUSELEAVE` 及 `dw_live == 0` / `bytes_rc` 配平 / `runtime_clean == 1`（提供关闭 `R-06` 的全部实测证据）。
+  3. 保持单向无环包依赖、根包 `src/` 零 native 依赖、`src/spine_native` 与 `platforms/shared` 零 OS 头文件，且零 Win32 `EDIT`/`BUTTON` 子窗口偷换。
+- **预计投入**：工作者 `M-03.1` 实现与本地自查约 `18–25m` + 草稿 PR 三平台 CI 实测（含可能 1 次 MSVC/Win32 调试回环）约 `8–15m` + 独立验收（`cycle=7`）约 `6m`。
 
 ## 门禁
 
 - **完成应绿且不得退化**：
-  - `PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh`（全 7 步零警告：格式、`.mbti` 零漂移、`native 137/137`、`js 134/134`、`wasm-gc 134/134`、`moonbit_init == 1`、`C11_ROUNDTRIP_PASS tests=19`、`MACOS_HOST_PASS` 含 `M-02.2` 全部新增端到端实测、`WINDOWS_STATIC_OK`、`.deps/*` 零污染）；
-  - `clang -fobjc-arc -Wall -Wextra -Werror -Wshadow -Wstrict-prototypes -fsanitize=address,undefined -fno-sanitize-recover=all` 编译运行 `test_macos_host.m` 全量零错误零泄漏；
-  - 负向门禁：`PRISM_WINDOWS=required bash scripts/test-native-hosts.sh` 在 macOS 上返回非零退出码；
-  - 禁止符号检查：`platforms/macos/prism_macos_*.{h,m}` 中零 `NSTextField`/`NSTextView`/`NSButton`/`NSControl`/`NSScrollView`/`NSTableView`。
+  - 本机：`PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh`（全 7 步零警告：`native 137/137`、`js 134/134`、`wasm-gc 134/134`、`moonbit_init == 1`、`C11_ROUNDTRIP_PASS tests=19`、`MACOS_HOST_PASS tests=24`、扩展后 `WINDOWS_STATIC_OK`、`.deps/*` 零污染）；
+  - 本机负向：`PRISM_WINDOWS=required bash scripts/test-native-hosts.sh` 在 macOS 上返回非零退出码；
+  - 远端三平台 CI（草稿 PR `#4`）：GitHub Actions `ubuntu-latest`（`PRISM_C11=required`）、`macos-latest`（`PRISM_MACOS=required`）、`windows-latest`（`PRISM_WINDOWS=required`，含 `WINDOWS_HOST_PASS`、`dw_live=0`、`bytes_rc` 配平、`runtime_clean=1`）全部 `success`。
 
 ## 工作者提案
 
-- **本步做了什么**：
-  1. 在 `platforms/macos/test_macos_host.m` 固化新增 5 项端到端实测（Test 20–24，macOS 宿主测试总数由 `19` 增至 `24`）：
-     - **Test 20（`test_m02_2_workspace_deterministic_replay_parity`）**：在 `APP_KIND_WORKSPACE`（`960×600 @ 1.0x`，真实独立隔离 `NSPasteboard`）经真实 AppKit `NSEvent` / `NSTextInputClient` / `NSPasteboard` 回放与 `src/app/workspace_test.mbt` 及 `test_c11_roundtrip.c`（Test 18）完全相同的 24 步 `workspace_core_trajectory()`，逐字段断言最终业务状态、`focused_key == "editor-row-0"`、`editor_text == "Hello世界🚀"`（UTF-16 长度 `9`）、选区 `[9,9)`、`modal_confirm_count == 1`、`tree_visible_count == 24`、`table_item_count == 100000` 及 100k 窗口化常数上界（实测 `table_mounted_count=16 <= 25`、`active_scopes=807 < 900`、`active_layout_nodes=306 < 350`、`active_scene_nodes=337 < 400`、`active_shaped_texts=79 < 120`），以及 `NSPasteboard` 内容与零泄漏销毁。
-     - **Test 21 & 22（`test_m02_2_ime_pixels_scroll_retina_reorder_offscreen_emoji_clipboard_undo`，同时覆盖 `AUTO/Metal` 与 `CG-fallback` 双后端）**：
-       - ① 驱动真实 `<NSTextInputClient>` `setMarkedText("中文拼音", selectedRange=(0,2))`，通过离屏持久背板像素回读（`MTLTexture getBytes:` 与 `CGBitmapContext`）实测证实未组合前下划线区 `0` 像素、组合期真实绘制工作台子选区粗下划线 `(29,78,216)`（`1x: 84 px`）与基础下划线 `(37,99,235)`（`1x: 56 px`），且提交后完全擦除回 `0`；验证 `firstRectForCharacterRange:` 精确换算为 macOS 左下角全局屏幕坐标、`scrollWheel:` `+10px` 滚轮使屏幕 Y 精确上移 `+10px` 且离屏下划线同步平移（`84 px`）、`NSWindowDidChangeBackingPropertiesNotification` 热切换 Retina `2.0x` 后屏幕坐标公式保持成立且 2x 物理背板下划线按 `4×` 缩放（`336 px`）、`2.0x` 下再滚 `+6px` 屏幕坐标精确平移 `+6px`，全程 IME 查询 `ct_measure_calls` 增量 `== 0`。
-       - ② 组合进行中触发同 key `REORDER_ROWS(0, 2)`（`active_row_mount_count == 1`，屏幕候选框精确下移 `-72px`）及滚至第 `5000` 行完全离屏再滚回第 `0` 行（100k 上界全成立），`hasMarkedText == YES`、`markedRange == {5,4}`、`selectedRange == {5,2}` 与焦点 `"editor-row-0"` 零丢失。
-       - ③ 经 `insertText:` 提交中文 `"世界"` 与四字节 Emoji `"🚀"`，验证 `LeftArrow`/`RightArrow` 整对跨越代理对（`9 ↔ 7`，不劈裂）、真实隔离 `NSPasteboard` `Cmd+A`/`Cmd+C`/`Cmd+V`/`Cmd+Z` 及外部写入 `"🎉测试"` 粘贴撤销全部一致。
-     - **Test 23（`test_m02_2_4k_caret_blink_micro_damage_and_zero_remeasure`）**：在 `3840 × 2160` 4K 视口实测 `IdleTick` 跳过无操作帧、驱动 `CaretBlinkTick` OFF/ON 单帧重绘脏区面积 `28.0 px² < 1000 px²`、`layout_patches == 0`、`text_measure_calls == 0`、CoreText `ct_measure_calls` 与 `ct_alloc_count` 增量均为 `0`、Metal 局部纹理上传 `45 px < 1000 px`，且 4K 离屏像素回读证实光标像素真实翻转（`12 -> 40`）而远处背景像素零扰动。
-     - **Test 24（`test_m02_2_cross_edge_split_drag_focustrap_wheel_cursor_context_menu_and_exit`）**：实测分栏分割条拖出窗口左边界至 `x=-60` 并于窗外 `x=-60` 松开准确夹紧至 `120.0` 并释放捕获、再次拖至 `340` 更新为 `336.0`、`windowDidResignKey:` 安全取消捕获；静止指针 `(400, 82)` 下 `scrollWheel:` `+36px`/`-36px` 实时触发 `IBeam` ↔ `PointingHand` `NSCursor` 切换（`cursor_changes=13`）、`mouseExited:` 恢复 `Arrow`；直接点击编辑器触发 CoreText `hit_test_point`（`hit_tests=2`）；完整 `Tab`/`Shift+Tab` 焦点环遍历、模态 `FocusTrap` 严格拦截 `Tab`/`Shift+Tab` 与窗外点击并在 `Escape` 恢复 `"editor-row-0"`；右键 `ContextMenu` 打开并选中 `"pin-row"`；全部测试销毁后 `@delta`/`@layout`/`@focus`/`@locus`、`ct_live == 0`、`ct_alloc == ct_release`、`pool_active == 0` 与 `bytes_rc=260/260` 严格清零。
-  2. 在 `scripts/test-native-hosts.sh` 的 macOS 原生门禁段固化禁止符号扫描，自动拦截 `platforms/macos/prism_macos_*.{h,m}` 中任何 `NSTextField`/`NSTextView`/`NSButton`/`NSControl`/`NSScrollView`/`NSTableView` 偷换（已做正负向判定器资格化验证）。
-  3. 完整运行 `M-02` 全部验收命令与自查后，在设计文档中将 `M-02` 状态标为 `待审`（不标 `已完成`，不自行退休 `R-05`）。
-- **实际投入**：约 `8m`（低于预计 `12–16m`）。
+- **本步完成内容（`M-03.1`，保持 `M-03` 为 `开放`）**：
+  1. **DirectWrite 零重塑形同步布局查询（`platforms/windows/prism_windows_text.{h,cpp}`）**：
+     - 扩展 `prism_windows_shaped_text_t` 缓存 `default_line_height`、`line_tops`、`line_heights`、`line_start_utf16`、`line_len_utf16`（在 `prism_windows_text_destroy_callback` 与 OOM 路径全量释放），并新增 `caret_rect_calls` / `selection_rects_calls` / `hit_test_calls` 统计计数；
+     - 基于缓存 `IDWriteTextLayout` 实现零重塑形的 `prism_windows_text_caret_rect`（`HitTestTextPosition` + 中代理向下对齐 + `max_lines` 截断夹紧）、`prism_windows_text_selection_rects`（`HitTestTextRange` + 折叠选区含中代理 `[4, 4)` 优先返回 `PRISM_OK` 且 `count == 0` 的 `DEF-03` 跨端免疫 + 非空半代理扩展覆盖完整代理对 + 同行多字体回退盒合并 + `max_rects` 截断返回 `PRISM_ERR_BUFFER_TOO_SMALL`）与 `prism_windows_text_hit_test_point`（`HitTestPoint` + 拒绝 `NaN`/`Inf` 返回 `PRISM_ERR_NON_FINITE_FLOAT` + 代理对不劈裂 + 行尾换行符夹紧）。
+  2. **Windows 原生外骨骼完整接入与可注入 `imm32.lib` 薄层（`platforms/windows/prism_windows_host.{h,cpp}`）**：
+     - 在 `prism_windows_host_create` 注册每窗口交互回调表（`prism_bridge_window_set_interaction_callbacks`）并设置 `prism_bridge_window_set_platform(handle, PRISM_PLATFORM_WINDOWS)`（`Ctrl` 主快捷键），移除 `PRISM_WIN_MAX_TRACKED_IDS = 64` 固定上限改为动态扩容（`N-03`）；
+     - 封装默认绑定真实 Win32 `imm32.lib` API（`ImmGetContext`/`ImmReleaseContext`/`ImmGetCompositionStringW`/`ImmSetCandidateWindow`）、无头测试可经 `prism_windows_host_set_imm_ops` 注入确定性组合串表并记录物理 DPI `CANDIDATEFORM`（`CFS_EXCLUDE`）的薄层函数表 `prism_win_imm_ops_t`；
+     - `prism_win_wndproc` 完整处理：`WM_KEYDOWN`/`WM_SYSKEYDOWN`/`WM_KEYUP`/`WM_SYSKEYUP`/`WM_CHAR`（`Ctrl` 组合快捷键、`VK_SPACE` + `WM_CHAR(' ')` 防双插、屏蔽 ASCII 控制码与快捷组合字符杜绝 `DEF-04` 类劫持、UTF-16 高低代理双 `WM_CHAR` 拼合四字节 Emoji）、`WM_IME_STARTCOMPOSITION`/`WM_IME_COMPOSITION`（`GCS_RESULTSTR`/`GCS_COMPSTR`/`GCS_CURSORPOS`）/`WM_IME_ENDCOMPOSITION` 及事件派发与 `WM_DPICHANGED`/`WM_SIZE` 后自动按窗口物理 DPI 换算客户区坐标刷新 `ImmSetCandidateWindow`、`SetCapture`/`ReleaseCapture`（严格在事件派发返回、退出回调期后同步防重入）+ `WM_CAPTURECHANGED` 失焦安全释放、`TrackMouseEvent(TME_LEAVE)` + `WM_MOUSELEAVE` 移出清空悬停、`WM_MOUSEWHEEL`/`WM_MOUSEHWHEEL`（`ScreenToClient` 坐标转换）、`LoadCursorW` 五种系统光标与 `WM_SETCURSOR` 同步，以及真实 Win32 `CF_UNICODETEXT` 剪贴板读写（含 8 次有界重试与无头受限环境回退保护）。
+  3. **Windows 端到端实测与构建门禁更新（`platforms/windows/test_windows_host.cpp`、`scripts/test-native-hosts.sh`）**：
+     - 在 `test_windows_host.cpp` 新增 Test 17–24（总数 `16 -> 24`），逐项覆盖 DirectWrite 零重塑形查询与 `DEF-03` 折叠中代理、Win32 键盘控制码免疫与代理对 `WM_CHAR`、`APP_KIND_WORKSPACE` 24 步确定性轨迹四端一致回放与 100k 窗口化上界、`AUTO` 与 `D3D11-WARP` 双后端 IMM32 组合下划线离屏像素（`1x=108`、滚动 `108`、`2x=432`，提交后归 `0`）与 `1.0x -> 1.5x -> 2.0x` 物理 DPI `ImmSetCandidateWindow` 坐标平移、组合期同 key 重排（`+72px`）与第 `5000` 行离屏滚回零丢态、提交/Emoji/`CF_UNICODETEXT`/`Ctrl+Z`、`3840×2160` 4K WARP 光标闪烁单帧重绘面积 `37.2 px² < 1000 px²` & `0` 重测 & 光标像素 `6 -> 44`、分栏跨界负坐标拖拽/`SetCapture`/`ReleaseCapture`/`WM_CAPTURECHANGED`/`TrackMouseEvent(TME_LEAVE)`/`WM_MOUSELEAVE`/`Tab`+模态 `FocusTrap`/滚轮静止指针 `IBeam`↔`PointingHand`/右键 `ContextMenu`、默认 `imm32.lib` 烟测与全 5 种 `HCURSOR` 核验，以及严格零泄漏销毁；
+     - 在 `scripts/test-native-hosts.sh` 中将 `imm32.lib` 加入 `WIN_SYS_LIBS`，添加禁止 Win32 `EDIT`/`BUTTON`/`LISTBOX`/`COMBOBOX`/`RICHEDIT`/`WC_LISTVIEW`/`WC_TREEVIEW` 子控件偷换扫描（双端均执行），并扩展非 Windows 静态符号与 `N-03` 无 64 截断检查。
+- **实际投入**：实现与本地自查约 `15m` + GitHub Actions 三平台 CI 实测（`windows-latest` `1m46s` 与 `ubuntu-latest` `1m19s` 一次通过；因 GitHub `macos-latest` arm64 runner 容量拥堵排队取消 4 次，按「资源等待不结束轮次」自动重排队最终第 5 次 `1m52s` 全绿，总等待约 `69m`）。
 - **对照预期的完成情况**：
-  - 预期 1（工作台三端一致轨迹回放、100k 上界、嵌套滚动中文 IME 离屏下划线像素与滚动/2x DPI 屏幕坐标、组合期重排与离屏滚回保活、提交/Emoji/`NSPasteboard`/`Cmd+Z`、4K `< 1000 px²` & `0` 重测）：已全部固化于 Test 20–23 实测通过（证据：`evidence/cycle-6/ci_full.txt`、`evidence/cycle-6/self_audit.txt`）。
-  - 预期 2（分栏越界负坐标拖拽松开、`Tab`/模态 `FocusTrap`、滚轮静止指针 `IBeam` ↔ `PointingHand` `NSCursor` 切换、`mouseExited:` 清理及零 `NSTextField`/`NSTextView` 引用）：已全部固化于 Test 24 与 `scripts/test-native-hosts.sh` 实测通过（证据：`evidence/cycle-6/ci_full.txt`、`evidence/cycle-6/self_audit.txt`）。
-  - 预期 3（`PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh` 全 7 步零警告、ASan+UBSan 零错误、`ct_live == 0`、`bytes_rc` 配平、`runtime_clean == 1`、`.deps/*` 零污染、负向 `PRISM_WINDOWS=required` 非零退出、`M-02` 标 `待审`）：已全部实测通过（`native 137/137`、`js 134/134`、`wasm-gc 134/134`、`C11 tests=19 bytes_rc=135/135`、`MACOS tests=24 bytes_rc=260/260 runtime_clean=1`、严苛 `-Wshadow -Wstrict-prototypes` + ASan/UBSan 24/24 全绿、`WINDOWS_STATIC_OK`、`PRISM_WINDOWS_REQUIRED_EXIT_CODE=1`、`.deps/*` 均 `dirty=0`）。
-- **进度量的本步值及来源**：待验收者独立复验并闭合 `M-02` 后更新（当前 `M-02` 标 `待审`，若 `M-02` 通过预计 `未达成的编号要求项(down)` 由 `5` 降至 `3`——对应 `编号要求 5` 与 `编号要求 4/7` 的 macOS 部分达成，剩余 Windows 外骨骼 `6`、Windows 侧 `4/7` 与三平台 CI 合入 `8`）。
-- **下一步提案及理由**：建议 `cycle=6` 独立验收者在干净克隆上执行 `M-02` 全里程碑复验，确认全部实测与零泄漏通过后将 `M-02` 标为 `已完成`、退休 `R-05`，并推进至 `M-03.1`（Windows 原生外骨骼：DirectWrite 同步布局查询、Win32 键盘与可注入 `imm32.lib` 薄层、`SetCapture`/`WM_CAPTURECHANGED`、`TrackMouseEvent(TME_LEAVE)`、滚轮、5 光标、`CF_UNICODETEXT`、`test_windows_host.cpp` 及推送草稿 PR 触发 `windows-latest` 实测）。
-- **复评或换量提案**：无（进度正常，估算 `C = 9` 吻合实际节奏）。
-- **向主 agent 提过的问题及得到的回答**：无。
+  - 预期 1（Windows 实现 + `imm32.lib` + 扩展静态/禁用子控件检查，本机全 7 步零警告通过、`PRISM_WINDOWS=required` 非零退出、`.deps/*` 零污染）：已完成自测（`docs/native-ime-and-workspace-host/evidence/cycle-7/ci_local.txt`、`docs/native-ime-and-workspace-host/evidence/cycle-7/self_audit.txt`），待验收者干净克隆独立复验。
+  - 预期 2（草稿 PR `#4` 三平台 CI 全绿及 `windows-latest` 实测证据关闭 `R-06`）：代码提交 `db048039dd3d3771478799bf22991d13d34076be` 对应 GitHub Actions Run `49581187704`（`https://github.com/fluxionlab/prism/actions/runs/49581187704`）三平台全绿：`ubuntu-latest`（Job `152722028499`，`C11_ROUNDTRIP_PASS tests=19`、`WINDOWS_STATIC_OK`）、`macos-latest`（Job `152722025071`，`MACOS_HOST_PASS tests=24`、`WINDOWS_STATIC_OK`）、`windows-latest`（Job `152722027627`，MSVC `-std:c11/-std:c++17 -MT -W4 -WX` + `imm32.lib` + WARP，`C11_ROUNDTRIP_PASS tests=19`、`WINDOWS_HOST_PASS tests=24 moonbit_init=1 bytes_rc=249/249 active_sessions=0 active_windows=0 runtime_clean=1`、`os_clip=3/5`、`area=37.2 px² < 1000 px²`、`dw_live=0`；证据：`docs/native-ime-and-workspace-host/evidence/cycle-7/ci_three_platform.txt`）。
+  - 预期 3（单向无环包依赖、根包 `src/` 零 native 依赖、`src/spine_native` 与 `platforms/shared` 零 OS 头文件、零 Win32 子控件偷换）：已通过正负向自查（`evidence/cycle-7/self_audit.txt`）。
+- **进度量的本步值及来源**：`未达成的编号要求项(down)` 仍由验收者独立核定（当前保留 `3`，待 `M-03.2` 合并 `origin/main` 与 `gh pr merge` 合入 `main` 后整体归 `0`）。
+- **下一步提案及理由**：建议 `cycle=7` 独立验收接受 `M-03.1`（并依据 Run `49581187704` `windows-latest` 全绿日志退休风险 `R-06`），推进至 `M-03.2`：合并最新 `origin/main`（`git fetch origin && git merge --no-edit origin/main`）、转正 PR `#4`（`gh pr ready`）、确认最终三平台 CI 全绿后执行 `gh pr merge native-ime-and-workspace-host --merge`，标 `M-03` 为 `待审` 交最终验收者在 `origin/main` 干净克隆上完成闭环复验。
+- **复评或换量提案**：无（`M-03.1` 一次通过 `windows-latest` MSVC/WARP/IMM32 实测，`R-06` 关键未知项已消除，总估算 `C = 9` 保持充裕）。
+- **向主 agent 提过的问题及得到的回答**：无（本步所有设计细节与不变量均已在 Task 与设计文档 `D-03`/`D-04`/`D-06` 中明确）。

@@ -1,13 +1,13 @@
 ```text
 status: 实现中
 design-round: 0/3
-cycle: 5/9
-current-milestone: M-02
-milestones: 1/3
-risks: 4/6
-progress: 未达成的编号要求项(down): 8, 8, 8, 5, 5, 5
+cycle: 6/9
+current-milestone: M-03
+milestones: 2/3
+risks: 5/6
+progress: 未达成的编号要求项(down): 8, 8, 8, 5, 5, 5, 3
 reentries: 0
-next-step: M-02.2: 扩展 platforms/macos/test_macos_host.m 实测工作台三端一致轨迹回放、中文组合下划线离屏像素与滚动/DPI 候选窗坐标、组合期重排与离屏滚回保活、Emoji/剪贴板/Cmd+Z、4K 光标闪烁 < 1000 px² 与 0 重测、分栏越界拖拽/FocusTrap/滚轮光标切换与零泄漏，并标 M-02 待审
+next-step: M-03.1: 实现 platforms/windows/prism_windows_text.{h,cpp} DirectWrite 零重塑形查询、platforms/windows/prism_windows_host.{h,cpp} Win32 键盘/可注入 imm32.lib 薄层/SetCapture+WM_CAPTURECHANGED/TrackMouseEvent(TME_LEAVE)/滚轮/5 光标/CF_UNICODETEXT 剪贴板、test_windows_host.cpp 端到端测试与 scripts/test-native-hosts.sh（imm32.lib 与扩展静态边界检查），本地全门禁通过并推送草稿 PR 触发三平台实测
 ```
 
 # Q-05 设计文档：原生输入法闭环与高密度桌面工作台宿主集成
@@ -106,7 +106,7 @@ next-step: M-02.2: 扩展 platforms/macos/test_macos_host.m 实测工作台三�
 | **R-02** | macOS 无头环境下 `NSTextInputClient`、`NSWindow convertRectToScreen:`（flipped view Y-flip）、`CoreText` UTF-16 CJK+Emoji 索引及 `NSPasteboard` 是否可用且无 ARC 崩溃 | D-05 | **已退休（立项期）** | `evidence/d0/macos_ime_coord_probe.txt` 已编译运行真实 AppKit+CoreText 探针证实：`releasedWhenClosed=NO` 防 ARC 双释放、`convertRectToScreen:` 精确翻转 Y、`CTLineGetOffsetForStringIndex` 1:1 映射 UTF-16、`NSPasteboard` 往返通过。 |
 | **R-03** | 变长 UTF-16 `HostEvent` 与同步 `TextLayoutQuery`/剪贴板 C-ABI 扩展是否 100% 兼容 `Q-01/Q-02` 全部 15 项 C11 与 16 项 macOS 回归、且在 MSVC `-std:c11 -W4 -WX` 下零警告 | D-01, D-03 | **已退休（M-01）** | `M-01` 已于草稿 PR `#4`（Run `49556564375` & `49562319908`）实测关闭：`ubuntu-latest`/`macos-latest`/`windows-latest`（MSVC `-std:c11 -W4 -WX`）三平台全绿零警告，`C11 tests=19`、`MACOS tests=16`、`WINDOWS tests=16` 全部通过（证据：`evidence/cycle-3/acceptance_verify.txt`）。 |
 | **R-04** | `100,000` 行 `VirtualTable` + 嵌入式 `TextEditorView` 在 `AppSession` 统一帧管线下，是否满足常数存活上界、IME 组合期间同 key `Reorder` / 离屏滚回不丢状态，以及 4K 视口光标闪烁 `< 1000 px²` & `text_measure_calls == 0` | D-02, D-04 | **已退休（M-01）** | `M-01` 已在 `VirtualHost`（`native`/`js`/`wasm-gc`）与 `test_c11_roundtrip.c`（Test 18–19，含 ASan+UBSan）实测关闭：100k 行常数存活上界、IME 组合重排/离屏保活、4K `< 1000 px²` & `text_measure_calls == 0` 与销毁全链路清零全部验证通过（证据：`evidence/cycle-3/acceptance_verify.txt`）。 |
-| **R-05** | CoreText 多行/单行 `caret_rect`/`selection_rects`/`hit_test_point` 在 CJK + 四字节 Emoji 代理对 + 嵌套滚动 + Retina DPI 下是否与 `NSTextInputClient` 下划线像素和 `firstRectForCharacterRange:` 严格重合 | D-05 | 开放 | 在 **M-02** 通过真实 `test_macos_host.m` 离屏像素回读与坐标断言实测关闭；若 CoreText 尾随空白或空串偏移边界有偏差，在 `prism_macos_text.m` 补齐行度量边界处理。 |
+| **R-05** | CoreText 多行/单行 `caret_rect`/`selection_rects`/`hit_test_point` 在 CJK + 四字节 Emoji 代理对 + 嵌套滚动 + Retina DPI 下是否与 `NSTextInputClient` 下划线像素和 `firstRectForCharacterRange:` 严格重合 | D-05 | **已退休（M-02）** | `M-02` 已在 `test_macos_host.m`（Test 17–24，含 `AUTO/Metal` 与 `CG-fallback` 双后端与 ASan+UBSan）及独立对抗探针实测关闭：零 CoreText 重塑形、CJK/Emoji 代理对不劈裂、离屏下划线像素（`1x=84/56`、`2x=336`、提交后 `0`）与滚动/Retina `2.0x`/`1.25x` 左下角屏幕坐标严格重合、4K 闪烁 `28.0 px² < 1000 px²` & `ct_live == 0`（证据：`evidence/cycle-6/acceptance_verify.txt`）。 |
 | **R-06** | `windows-latest`（`en-US` 无头 MSVC + `imm32.lib` + DirectWrite + D2D/WARP）上 `WM_IME_*` 可注入薄层、`SetCapture`/`WM_CAPTURECHANGED`、`TrackMouseEvent(TME_LEAVE)`、`CF_UNICODETEXT` 与 4K WARP 光标闪烁 `< 1000 px²` 是否一次全绿 | D-06 | 开放 | 在 **M-03** 推送并通过 GitHub Actions `windows-latest` 实测；若 `OpenClipboard` 在无头 CI 偶发锁忙，采用有界重试 + 可注入隔离剪贴板回退（并单独保留真实 `CF_UNICODETEXT` 往返断言），直至三平台全绿。 |
 
 ## 5. 验收契约
@@ -145,7 +145,7 @@ next-step: M-02.2: 扩展 platforms/macos/test_macos_host.m 实测工作台三�
 | 里程碑 | 状态 | 前置 | 覆盖编号要求 | 退休风险 | 进度量 | 估算圈数 |
 |---|---|---|---|---|---|---|
 | **M-01**（竖切：协议 + `AppSession` 工作台聚合 + C-ABI 交互桥接 + C11 往返与草稿 PR 早期 CI） | `已完成` | 无 | 1, 2, 3, 7(C11) | R-03, R-04 | `未达成的编号要求项(down)`（8→5） | 3 圈（2 主步 + 1 修复余量） |
-| **M-02**（macOS 原生外骨骼：CoreText 查询 + `NSTextInputClient` + `NSPasteboard` + 4K 微脏区/捕获得分实测） | `待审` | M-01 | 1, 3(macOS), 4(macOS), 5, 7(macOS) | R-05 | `未达成的编号要求项(down)`（5→3） | 3 圈（2 主步 + 1 修复余量） |
+| **M-02**（macOS 原生外骨骼：CoreText 查询 + `NSTextInputClient` + `NSPasteboard` + 4K 微脏区/捕获得分实测） | `已完成` | M-01 | 1, 3(macOS), 4(macOS), 5, 7(macOS) | R-05 | `未达成的编号要求项(down)`（5→3） | 3 圈（2 主步 + 1 修复余量） |
 | **M-03**（Windows 原生外骨骼：DirectWrite 查询 + Win32 IMM32 薄层 + `CF_UNICODETEXT` + 三平台 CI 合入 `main`） | `开放` | M-02 | 1, 3(Win), 4(Win), 6, 7(Win), 8 | R-06 | `未达成的编号要求项(down)`（3→0） | 3 圈（2 主步 + 1 修复余量） |
 
 ### 里程碑详情与初始步划分

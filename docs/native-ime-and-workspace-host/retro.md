@@ -387,3 +387,67 @@
 - **用量**：无
 - **活动墙钟**：8m
 - **下一步**：提交 `M-02.2` 检查点并移交主 agent 派发 `cycle=6` 独立验收。
+
+## 派发验收（cycle=6）· 主 agent
+- **时间**：2026-12-15 23:29 +0800
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：核对工作者 `M-02.2` 留下干净检查点 `7bef1b0`、`M-02` 已标 `待审` 且「工作者提案」齐全，派发新独立验收者执行 `cycle=6`（含 `M-02` 整里程碑完整验收）。
+- **上一轮预期核对**：工作者在 `~8m`（低于预计 `12–16m`）内提交 `M-02.2` 全部端到端 macOS 实测并标 `M-02` `待审`，是否满足 `M-02` 整里程碑交由独立验收者判定。
+- **本轮预期与预计投入**：预期独立验收者在 `7bef1b0` 干净克隆上完成 `M-02` 全套验收命令、契约核验、ASan+UBSan 与对抗审查并给出 `cycle=6` 结论；预计验收墙钟 `5–6m`。
+- **证据位置**：检查点 `7bef1b0`。
+- **用量**：无
+- **活动墙钟**：1m
+- **下一步**：等待独立验收者完成 `cycle=6`。
+
+
+## 独立验收（cycle=6）· 验收者
+- **时间**：2026-12-15 23:29–23:35 +0800
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：**接受**（在最后代码提交 `7bef1b0` 的干净克隆 `_build/verify-cycle-6` 上独立完成 `M-02` 整里程碑全套验收命令、严格警告 + ASan/UBSan 24/24、负向门禁资格化与 4 组独立对抗探针；0 实现缺陷，0 验证缺口；`M-02` 标为 `已完成`，`milestones` 更新为 `2/3`，风险 `R-05` 标为 `已退休`、`risks` 更新为 `5/6`，进度量 `未达成的编号要求项(down)` 记 `3`（`8, 8, 8, 5, 5, 5, 3`），`current-milestone` 切换至 `M-03`，`cycle` 推进至 `6/9`，`next-step` 推进至 `M-03.1`）。
+- **上一轮预期核对**：
+  - 预期 1（`platforms/macos/test_macos_host.m` 固化并通过工作台三端一致轨迹回放与 100k 上界、嵌套滚动中文 IME 离屏下划线像素与滚动/2x DPI 屏幕坐标、组合期重排与离屏滚回保活、提交/Emoji/`NSPasteboard`/`Cmd+Z` 及 4K 光标闪烁 `< 1000 px²` & `text_measure_calls == 0`）→ **命中**（干净克隆 `7bef1b0` 运行 `test_macos_host` Test 20–23 全绿：24 步轨迹逐项与 `src/app/workspace_test.mbt` 及 `test_c11_roundtrip.c` Test 18 1:1 吻合，`mounted=16`/`scopes=807`/`layout=306`/`scene=337`/`shaped=79`；`AUTO/Metal` 与 `CG-fallback` 双后端下划线像素 `sub_1x=84`/`base_1x=56`/`sub_scroll=84`/`sub_2x=336` 且提交后归零；4K 视口 `area_off=28.0`/`area_on=28.0 < 1000`、`metal_px=45`、`0` 重测、`caret_dark=12->40`；证据：`docs/native-ime-and-workspace-host/evidence/cycle-6/acceptance_verify.txt`）。
+  - 预期 2（`platforms/macos/test_macos_host.m` 实测通过分栏越界负坐标拖拽松开、`Tab` 与模态 `FocusTrap`、滚轮静止指针 `IBeam` ↔ `PointingHand` `NSCursor` 实时切换与 `mouseExited:` 清理，且零 `NSTextField`/`NSTextView` 引用）→ **命中**（Test 24 全绿 `cursor_changes=13`、`hit_tests=2`、`ct_live=0`；`scripts/test-native-hosts.sh` 固化禁止 AppKit 控件扫描门禁，在干净克隆注入 `NSTextField` 负向探针确以退出码 `1` 拦截；证据：`docs/native-ime-and-workspace-host/evidence/cycle-6/acceptance_verify.txt`）。
+  - 预期 3（干净克隆全 7 步 `ci.sh` 零警告通过、ASan+UBSan 零错误、`ct_live == 0`、`bytes_rc` 配平、`runtime_clean == 1`、`.deps/*` 零污染且 `M-02` 已标 `待审`）→ **命中**（干净克隆 `PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh` `18.6s` 全 7 步零警告通过：`native 137/137`、`js 134/134`、`wasm-gc 134/134`、`moonbit_init=1`、`C11 tests=19 bytes_rc=135/135`、`MACOS tests=24 bytes_rc=260/260 runtime_clean=1`、`WINDOWS_STATIC_OK`、`.deps/{delta,layout,locus}` 均 `dirty=0`；负向 `PRISM_WINDOWS=required` 退出码 `1`；严格 `-Wshadow -Wstrict-prototypes` + ASan/UBSan 24/24 全绿；4 组独立对抗探针——直接 `<NSTextInputClient>` `NSAttributedString`/空串取消与非空 `replacementRange`/`unmarkText`/`>256` 堆路径/`doCommandBySelector:`、非零原点+Live Resize+1.25x DPI+非精确滚轮、双工作台多窗并发隔离、CoreText 尾随 `\n` 与 `max_lines=1`——`ADV_CYCLE6_PASS bytes_rc=28/28 runtime_clean=1`；证据：`docs/native-ime-and-workspace-host/evidence/cycle-6/acceptance_verify.txt`）。
+  - 估算核对点（`M-02` 完成验收后）：设计预计 `M-02` 需 `3` 圈（2 主步 + 1 修复余量），实测恰为 `3` 圈（`cycle=4..6`）；`M-02.2` 工作者耗时 `8m`（预计 `12–16m`），本次验收 `6m`（预计 `5–6m`）；累计 `6/9` 圈完成 `2/3` 里程碑，总估算 `C = 9` 高度精准，无需调整或复评。工作者无方法偏离。
+- **缺陷检索记录**：本圈无新增或复发缺陷。
+- **本轮预期与预计投入**：
+  - 预期 1：`platforms/windows/{prism_windows_text,prism_windows_host,test_windows_host}.{h,cpp}` 与 `scripts/test-native-hosts.sh`（链接 `imm32.lib` + 扩展非 Windows 静态与禁用子控件检查）落地，本机干净克隆运行 `PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh` 全 7 步零警告通过（`WINDOWS_STATIC_OK`、`PRISM_WINDOWS=required` 退出码非零、`.deps/*` 零污染）。
+  - 预期 2：推送至草稿 PR `#4` 的最新提交在 GitHub Actions 取得 `ubuntu-latest`、`macos-latest`、`windows-latest` 三平台全绿，且 `windows-latest` 日志证实 `WINDOWS_HOST_PASS`、24 步工作台一致与 100k 上界、IMM32 下划线离屏像素与物理 DPI 候选框坐标、重排/离屏保活、Emoji/`CF_UNICODETEXT`/`Ctrl+Z`、4K `< 1000 px²` & `0` 重测、跨界拖拽/`WM_CAPTURECHANGED`/`FocusTrap`/滚轮光标/`WM_MOUSELEAVE` 及 `dw_live == 0` / `bytes_rc` 配平 / `runtime_clean == 1`（提供关闭 `R-06` 的全部实测证据）。
+  - 预期 3：保持单向无环包依赖、根包 `src/` 零 native 依赖、`src/spine_native` 与 `platforms/shared` 零 OS 头文件，且零 Win32 `EDIT`/`BUTTON` 子窗口偷换。
+  - 预计投入：工作者 `M-03.1` 实现约 `18–25m` + 草稿 PR 三平台 CI 实测约 `8–15m` + 独立验收（`cycle=7`）约 `6m`。
+- **方法偏离**：无（`M-03` 沿用同一进度量 `未达成的编号要求项(down)`，直接 `progress append 3` 保持同口径连续序列）。
+- **证据位置**：
+  - `docs/native-ime-and-workspace-host/evidence/cycle-6/acceptance_verify.txt`
+  - `docs/native-ime-and-workspace-host/native-ime-and-workspace-host-acceptance.md`
+  - `docs/native-ime-and-workspace-host/native-ime-and-workspace-host.md`
+- **用量**：无
+- **活动墙钟**：6m
+- **下一步**：主 agent 派发新工作者执行 `M-03.1`（Windows 原生外骨骼 DirectWrite/IMM32/`SetCapture`/`TrackMouseEvent`/`CF_UNICODETEXT` 实现、端到端测试、`scripts/test-native-hosts.sh` 更新及推送草稿 PR `#4` 触发三平台 CI 实测）。
+
+## 派发 M-03.1 · 主 agent
+- **时间**：2026-12-15 23:36 +0800
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：接收 `cycle=6` 验收结论「接受」（`M-02` 标为 `已完成`，`milestones: 2/3`，风险 `R-05` 退休，`risks: 5/6`，进度量 `5 → 3`，`cycle: 6/9`），核对状态头与验收记录一致，派发新工作者执行 `M-03.1`。
+- **上一轮预期核对**：预期独立验收者在 `7bef1b0` 干净克隆完成 `M-02` 全套验收、ASan+UBSan 与对抗审查并给出 `cycle=6` 结论 → **命中**（约 `6m` 完成，含 4 组独立 ASan+UBSan 对抗探针与 `NSTextField` 注入拦截测试，结论「接受」）。
+- **本轮预期与预计投入**：遵循验收记录中 `M-03.1` 预期；预计工作者实现 `18–25m` + 草稿 PR 三平台 CI `8–15m`。
+- **证据位置**：`docs/native-ime-and-workspace-host/evidence/cycle-6/acceptance_verify.txt`
+- **用量**：无
+- **活动墙钟**：1m
+- **下一步**：等待工作者完成 `M-03.1`、推草稿 PR 取得三平台全绿 CI 实测并提交检查点。
+
+## M-03.1 实现（cycle-7）· 工作者
+- **时间**：2026-12-15 23:36–2026-12-16 01:02 +0800
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：完成 `M-03.1` 全部 Windows 原生外骨骼实现、端到端测试、构建脚本扩展与草稿 PR `#4` 三平台 CI 实测：在 `platforms/windows/prism_windows_text.{h,cpp}` 基于缓存 `IDWriteTextLayout` 实现零重塑形 `caret_rect`/`selection_rects`（含 `DEF-03` 折叠中代理返回 `0` 与 `PRISM_ERR_BUFFER_TOO_SMALL`）/`hit_test_point`（不劈裂代理对、拒绝非有限浮点）；在 `platforms/windows/prism_windows_host.{h,cpp}` 接入每窗口交互回调表与 `PRISM_PLATFORM_WINDOWS`、移除 `PRISM_WIN_MAX_TRACKED_IDS=64` 固定上限（`N-03` 动态扩容）、封装默认绑定真实 `imm32.lib` 且可注入测试的 `prism_win_imm_ops_t`、完整接入 `WM_KEYDOWN`/`WM_KEYUP`/`WM_CHAR`（`Ctrl` 快捷键、防控制码劫持、代理对双 `WM_CHAR` 拼合）、`WM_IME_STARTCOMPOSITION`/`WM_IME_COMPOSITION`/`WM_IME_ENDCOMPOSITION` 与物理 DPI `ImmSetCandidateWindow`、非回调期 `SetCapture`/`ReleaseCapture` + `WM_CAPTURECHANGED`、`TrackMouseEvent(TME_LEAVE)` + `WM_MOUSELEAVE`、`WM_MOUSEWHEEL`/`WM_MOUSEHWHEEL`、5 种 `LoadCursorW` 与真实 Win32 `CF_UNICODETEXT` 剪贴板；在 `platforms/windows/test_windows_host.cpp` 新增 Test 17–24（总数 `24/24`）并在 `scripts/test-native-hosts.sh` 链接 `imm32.lib`、固化禁用 Win32 控件扫描与扩展非 Windows 静态校验。本地全 7 步 CI 与负向自查零警告通过；代码提交 `db04803` 推送草稿 PR `#4` 经 GitHub Actions Run `49581187704` 取得 `ubuntu-latest`、`macos-latest`、`windows-latest`（MSVC `-std:c11/-std:c++17 -MT -W4 -WX` + `imm32.lib` + WARP，`WINDOWS_HOST_PASS tests=24 moonbit_init=1 bytes_rc=249/249 runtime_clean=1`、4K `37.2 px² < 1000 px²`、`dw_live=0`）三平台全绿；保持 `M-03` 为 `开放` 并提交检查点交 `cycle=7` 独立验收。
+- **上一轮预期核对**：工作者不判定自身完成，已对照验收记录 `M-03.1` 三条预期产出全部本机与三平台 CI 可复验实测证据交验收者独立核验。
+- **本轮预期与预计投入**：预期 `cycle=7` 独立验收者在干净克隆上复验本地门禁并审计 Run `49581187704` 三平台实测日志，接受 `M-03.1`（提供关闭 `R-06` 证据）并推进至 `M-03.2`；预计验收墙钟 `6m`。
+- **方法偏离**：无（`windows-latest` 与 `ubuntu-latest` 首次即一次全绿，但 GitHub Actions `macos-latest` arm64 runner 因容量紧张排队取消 4 次，严格遵循「资源等待不结束轮次」在当前会话内自动重排队直至第 5 次 `1m52s` 全绿后结束）。
+- **证据位置**：
+  - `docs/native-ime-and-workspace-host/evidence/cycle-7/ci_local.txt`
+  - `docs/native-ime-and-workspace-host/evidence/cycle-7/self_audit.txt`
+  - `docs/native-ime-and-workspace-host/evidence/cycle-7/ci_three_platform.txt`
+  - 代码提交：`db048039dd3d3771478799bf22991d13d34076be`，草稿 PR `#4`（`https://github.com/fluxionlab/prism/pull/4`），CI Run `49581187704`（`https://github.com/fluxionlab/prism/actions/runs/49581187704`）
+  - 工作者提案：`docs/native-ime-and-workspace-host/native-ime-and-workspace-host-acceptance.md`（「工作者提案」段）
+- **用量**：无
+- **活动墙钟**：85m（实现与本地自查 `15m` + GitHub Actions `macos-latest` 容量排队与重跑等待 `70m`）
+- **下一步**：提交最终检查点并移交主 agent 派发 `cycle=7` 独立验收。
