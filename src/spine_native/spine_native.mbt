@@ -160,6 +160,13 @@ extern "C" fn stub_window_emit_frame_commit(
 ) -> Unit = "prism_stub_window_emit_frame_commit"
 
 ///|
+#borrow(update_bytes)
+extern "C" fn stub_window_emit_a11y_update(
+  window_handle : UInt64,
+  update_bytes : Bytes,
+) -> Unit = "prism_stub_window_emit_a11y_update"
+
+///|
 #borrow(out_rect_doubles)
 extern "C" fn stub_window_caret_rect(
   window_handle : UInt64,
@@ -219,6 +226,7 @@ extern "C" fn stub_store_diagnostics(
   is_strictly_clean : Int32,
   focus_clean : Int32,
   registered_editors : Int32,
+  a11y_clean : Int32,
 ) -> Unit = "prism_stub_store_diagnostics"
 
 ///|
@@ -598,6 +606,22 @@ fn emit_window_commit_guarded(
 }
 
 ///|
+fn emit_window_a11y_guarded(
+  window_handle : UInt64,
+  handle : @wire.WindowHandle,
+) -> Unit {
+  match registry.desktop.take_pending_a11y_update_wire(handle) {
+    Ok(Some(a11y_bytes)) => {
+      let prev = registry.in_host_callback
+      registry.in_host_callback = true
+      stub_window_emit_a11y_update(window_handle, a11y_bytes)
+      registry.in_host_callback = prev
+    }
+    _ => ()
+  }
+}
+
+///|
 fn utf16_units_to_string(units : FixedArray[Int32], len : Int32) -> String {
   if len <= 0 {
     return ""
@@ -827,6 +851,7 @@ fn store_diag_record(diag : @app.SessionDiagnostics) -> Unit {
     bool_to_i32(diag.is_strictly_clean()),
     bool_to_i32(diag.focus_clean),
     diag.registered_editors,
+    bool_to_i32(diag.a11y_clean),
   )
 }
 
@@ -1269,6 +1294,7 @@ pub fn window_render_frame(window_handle : UInt64) -> Int32 {
   match registry.desktop.render_frame_wire(handle, measurer) {
     Ok(commit_bytes) => {
       emit_window_commit_guarded(window_handle, commit_bytes)
+      emit_window_a11y_guarded(window_handle, handle)
       STATUS_OK
     }
     Err(err) => window_error_to_code(err)
@@ -1305,6 +1331,7 @@ pub fn window_dispatch_event_wire(
         registry.window_measurers.remove(window_handle)
       }
       emit_window_commit_guarded(window_handle, commit_bytes)
+      emit_window_a11y_guarded(window_handle, handle)
       STATUS_OK
     }
     Err(err) => window_error_to_code(err)
@@ -1385,6 +1412,7 @@ pub fn window_destroy(window_handle : UInt64) -> Int32 {
     Ok(commit_bytes) => {
       registry.window_measurers.remove(window_handle)
       emit_window_commit_guarded(window_handle, commit_bytes)
+      emit_window_a11y_guarded(window_handle, handle)
       STATUS_OK
     }
     Err(err) => window_error_to_code(err)
@@ -1567,6 +1595,23 @@ pub fn window_query_workspace_snapshot(window_handle : UInt64) -> Int32 {
       STATUS_OK
     }
     Ok(None) => ERR_NOT_AVAILABLE
+    Err(err) => window_error_to_code(err)
+  }
+}
+
+///|
+/// Requests a `full_reset` accessibility update on the next rendered frame of `window_handle`.
+#export_name("prism_window_request_a11y_full_reset")
+pub fn window_request_a11y_full_reset(window_handle : UInt64) -> Int32 {
+  if registry.in_host_callback {
+    return ERR_REENTRANCY
+  }
+  let handle = match @wire.WindowHandle::from_u64(window_handle) {
+    Some(h) => h
+    None => return ERR_STALE_WINDOW
+  }
+  match registry.desktop.request_a11y_full_reset(handle) {
+    Ok(_) => STATUS_OK
     Err(err) => window_error_to_code(err)
   }
 }

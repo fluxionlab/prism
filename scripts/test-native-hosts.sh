@@ -167,6 +167,7 @@ if [[ "$RUN_C11" -eq 1 ]]; then
   )
   C11_SRCS=(
     "$ROOT_DIR/platforms/shared/prism_wire.c"
+    "$ROOT_DIR/platforms/shared/prism_a11y_tree.c"
     "$ROOT_DIR/platforms/shared/prism_text_pool.c"
     "$ROOT_DIR/platforms/shared/prism_spine_bridge.c"
     "$ROOT_DIR/platforms/shared/test_c11_roundtrip.c"
@@ -194,6 +195,7 @@ if [[ "$RUN_C11" -eq 1 ]]; then
     cat >"$CXX_PROBE" <<'EOF'
 #include "spine_abi.h"
 #include "prism_wire.h"
+#include "prism_a11y_tree.h"
 #include "prism_text_pool.h"
 #include "prism_spine_bridge.h"
 int main() { return PRISM_OK; }
@@ -234,11 +236,13 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
 
   MACOS_SHARED_SRCS=(
     "$ROOT_DIR/platforms/shared/prism_wire.c"
+    "$ROOT_DIR/platforms/shared/prism_a11y_tree.c"
     "$ROOT_DIR/platforms/shared/prism_text_pool.c"
     "$ROOT_DIR/platforms/shared/prism_spine_bridge.c"
   )
   MACOS_OBJC_SRCS=(
     "$ROOT_DIR/platforms/macos/prism_macos_text.m"
+    "$ROOT_DIR/platforms/macos/prism_macos_a11y.m"
     "$ROOT_DIR/platforms/macos/prism_macos_host.m"
     "$ROOT_DIR/platforms/macos/test_macos_host.m"
   )
@@ -250,10 +254,7 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
   done
 
   if grep -rnE '\b(NSTextField|NSTextView|NSButton|NSControl|NSScrollView|NSTableView)\b' \
-      "$ROOT_DIR/platforms/macos/prism_macos_host.h" \
-      "$ROOT_DIR/platforms/macos/prism_macos_host.m" \
-      "$ROOT_DIR/platforms/macos/prism_macos_text.h" \
-      "$ROOT_DIR/platforms/macos/prism_macos_text.m"; then
+      "$ROOT_DIR/platforms/macos"; then
     echo "error: platforms/macos must not substitute native AppKit controls (NSTextField/NSTextView/NSButton/NSControl/NSScrollView/NSTableView)" >&2
     exit 1
   fi
@@ -297,8 +298,11 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
   echo "==> [native-hosts] Running macOS headless/offscreen native host pixel & lifecycle suite..."
   MACOS_OUT="$OUT_DIR/macos_host.log"
   "$MACOS_BIN" | tee "$MACOS_OUT"
-  if ! grep -Fq "MACOS_HOST_PASS" "$MACOS_OUT"; then
-    echo "error: macOS native host suite did not report MACOS_HOST_PASS (zero tests or unexpected output)" >&2
+  if ! grep -Fq "MACOS_HOST_PASS" "$MACOS_OUT" ||
+     ! grep -Fq "a11y_live=0" "$MACOS_OUT" ||
+     ! grep -Fq "ct_live=0" "$MACOS_OUT" ||
+     ! grep -Fq "runtime_clean=1" "$MACOS_OUT"; then
+    echo "error: macOS native host suite did not report MACOS_HOST_PASS with a11y_live=0, ct_live=0, runtime_clean=1" >&2
     exit 1
   fi
 fi
@@ -309,6 +313,8 @@ WIN_REQUIRED_FILES=(
   "$ROOT_DIR/platforms/windows/prism_windows_host.h"
   "$ROOT_DIR/platforms/windows/prism_windows_text.h"
   "$ROOT_DIR/platforms/windows/prism_windows_text.cpp"
+  "$ROOT_DIR/platforms/windows/prism_windows_a11y.h"
+  "$ROOT_DIR/platforms/windows/prism_windows_a11y.cpp"
   "$ROOT_DIR/platforms/windows/prism_windows_host.cpp"
   "$ROOT_DIR/platforms/windows/test_windows_host.cpp"
 )
@@ -323,7 +329,9 @@ if grep -rnE '(L?"(EDIT|BUTTON|LISTBOX|COMBOBOX|RICHEDIT|RICHEDIT20W|RICHEDIT50W
     "$ROOT_DIR/platforms/windows/prism_windows_host.h" \
     "$ROOT_DIR/platforms/windows/prism_windows_host.cpp" \
     "$ROOT_DIR/platforms/windows/prism_windows_text.h" \
-    "$ROOT_DIR/platforms/windows/prism_windows_text.cpp"; then
+    "$ROOT_DIR/platforms/windows/prism_windows_text.cpp" \
+    "$ROOT_DIR/platforms/windows/prism_windows_a11y.h" \
+    "$ROOT_DIR/platforms/windows/prism_windows_a11y.cpp"; then
   echo "error: platforms/windows must not substitute native Win32 controls (EDIT/BUTTON/LISTBOX/COMBOBOX/RICHEDIT/WC_LISTVIEW/WC_TREEVIEW)" >&2
   exit 1
 fi
@@ -357,11 +365,13 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
 
   WIN_SHARED_SRCS=(
     "$ROOT_DIR/platforms/shared/prism_wire.c"
+    "$ROOT_DIR/platforms/shared/prism_a11y_tree.c"
     "$ROOT_DIR/platforms/shared/prism_text_pool.c"
     "$ROOT_DIR/platforms/shared/prism_spine_bridge.c"
   )
   WIN_CPP_SRCS=(
     "$ROOT_DIR/platforms/windows/prism_windows_text.cpp"
+    "$ROOT_DIR/platforms/windows/prism_windows_a11y.cpp"
     "$ROOT_DIR/platforms/windows/prism_windows_host.cpp"
     "$ROOT_DIR/platforms/windows/test_windows_host.cpp"
   )
@@ -382,7 +392,7 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
   done
 
   WIN_SYS_LIBS=(
-    user32.lib gdi32.lib imm32.lib ole32.lib d2d1.lib dwrite.lib d3d11.lib dxgi.lib windowscodecs.lib
+    user32.lib gdi32.lib imm32.lib ole32.lib oleaut32.lib uiautomationcore.lib d2d1.lib dwrite.lib d3d11.lib dxgi.lib windowscodecs.lib
     advapi32.lib secur32.lib crypt32.lib bcrypt.lib pathcch.lib ntdll.lib ws2_32.lib dbghelp.lib
   )
 
@@ -432,8 +442,11 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
   echo "==> [native-hosts] Running Windows headless/offscreen native host pixel & lifecycle suite..."
   WIN_OUT="$OUT_DIR/windows_host.log"
   "$WIN_EXE_POSIX" | tee "$WIN_OUT"
-  if ! grep -Fq "WINDOWS_HOST_PASS" "$WIN_OUT"; then
-    echo "error: Windows native host suite did not report WINDOWS_HOST_PASS (zero tests or unexpected output)" >&2
+  if ! grep -Fq "WINDOWS_HOST_PASS" "$WIN_OUT" ||
+     ! grep -Fq "uia_live=0" "$WIN_OUT" ||
+     ! grep -Fq "dw_live=0" "$WIN_OUT" ||
+     ! grep -Fq "runtime_clean=1" "$WIN_OUT"; then
+    echo "error: Windows native host suite did not report WINDOWS_HOST_PASS with uia_live=0, dw_live=0, runtime_clean=1" >&2
     exit 1
   fi
 else
@@ -456,6 +469,7 @@ else
     cat >"$WIN_C_PROBE" <<'EOF'
 #include "prism_windows_host.h"
 #include "prism_windows_text.h"
+#include "prism_windows_a11y.h"
 int prism_win_c_probe(void) { return PRISM_OK; }
 EOF
     "$WIN_CC" -std=c11 -Wall -Wextra -Werror -fsyntax-only \
@@ -475,6 +489,7 @@ EOF
     cat >"$WIN_CXX_PROBE" <<'EOF'
 #include "prism_windows_host.h"
 #include "prism_windows_text.h"
+#include "prism_windows_a11y.h"
 int main() { return PRISM_OK; }
 EOF
     "$WIN_CXX" -std=c++17 -Wall -Wextra -Werror -fsyntax-only \
@@ -482,12 +497,13 @@ EOF
       "$WIN_CXX_PROBE"
   fi
 
-  # Verify N-03 (no Clear() inside incremental rasterize_commit_to_backing) and real Win32/D2D/DWrite/WARP APIs.
+  # Verify N-03 (no Clear() inside incremental rasterize_commit_to_backing) and real Win32/D2D/DWrite/WARP/UIAutomation APIs.
   node -e '
     const fs = require("fs");
     const hostSrc = fs.readFileSync(process.argv[1], "utf8");
     const textSrc = fs.readFileSync(process.argv[2], "utf8");
-    const testSrc = fs.readFileSync(process.argv[3], "utf8");
+    const a11ySrc = fs.readFileSync(process.argv[3], "utf8");
+    const testSrc = fs.readFileSync(process.argv[4], "utf8");
     const start = hostSrc.indexOf("static int32_t rasterize_commit_to_backing(");
     const end = hostSrc.indexOf("/* ---- C11 vtable callbacks", start);
     if (start < 0 || end <= start) {
@@ -554,6 +570,15 @@ EOF
       "prism_bridge_window_set_platform",
       "prism_bridge_window_query_interaction_state",
       "prism_bridge_window_query_workspace_snapshot",
+      /* Q-06 Windows UIAutomation integration */
+      "prism_windows_a11y.h",
+      "WM_GETOBJECT",
+      "UiaRootObjectId",
+      "prism_bridge_window_set_a11y_callbacks",
+      "prism_windows_a11y_handle_wm_getobject",
+      "prism_windows_a11y_flush_notifications",
+      "prism_windows_a11y_teardown_tree",
+      "prism_windows_a11y_destroy",
     ];
     for (const sym of requiredHost) {
       if (!hostSrc.includes(sym)) {
@@ -581,6 +606,7 @@ EOF
       "prism_windows_text_caret_rect",
       "prism_windows_text_selection_rects",
       "prism_windows_text_hit_test_point",
+      "prism_windows_text_global_live_count",
     ];
     for (const sym of requiredText) {
       if (!textSrc.includes(sym)) {
@@ -588,8 +614,40 @@ EOF
         process.exit(1);
       }
     }
+    const requiredA11y = [
+      "IRawElementProviderSimple",
+      "IRawElementProviderFragment",
+      "IRawElementProviderFragmentRoot",
+      "IInvokeProvider",
+      "IValueProvider",
+      "IExpandCollapseProvider",
+      "IScrollItemProvider",
+      "IGridProvider",
+      "IGridItemProvider",
+      "ITextProvider",
+      "ITextRangeProvider",
+      "UiaReturnRawElementProvider",
+      "UiaHostProviderFromHwnd",
+      "UiaRaiseAutomationEvent",
+      "UiaDisconnectProvider",
+      "UIA_AutomationFocusChangedEventId",
+      "UIA_E_ELEMENTNOTAVAILABLE",
+      "ClientToScreen",
+      "InterlockedIncrement",
+      "InterlockedDecrement",
+      "prism_a11y_tree_is_exposed",
+      "prism_windows_a11y_live_provider_count",
+    ];
+    for (const sym of requiredA11y) {
+      if (!a11ySrc.includes(sym)) {
+        console.error("error: platforms/windows/prism_windows_a11y.cpp missing required symbol: " + sym);
+        process.exit(1);
+      }
+    }
     const requiredTests = [
       "WINDOWS_HOST_PASS",
+      "uia_live=",
+      "dw_live=",
       "PRISM_APP_KIND_DPI_SEAM_TEST",
       "PRISM_APP_KIND_LIFECYCLE_PROBE",
       "PRISM_APP_KIND_WORKSPACE",
@@ -604,6 +662,17 @@ EOF
       "prism_windows_host_send_win32_key_down",
       "prism_windows_host_send_win32_char",
       "prism_windows_host_query_workspace_snapshot",
+      "WM_GETOBJECT",
+      "UiaRootObjectId",
+      "IRawElementProviderFragmentRoot",
+      "IInvokeProvider",
+      "IValueProvider",
+      "IExpandCollapseProvider",
+      "IScrollItemProvider",
+      "IGridProvider",
+      "ITextProvider",
+      "UIA_E_ELEMENTNOTAVAILABLE",
+      "prism_windows_a11y_live_provider_count",
       "3840.0",
     ];
     for (const sym of requiredTests) {
@@ -614,6 +683,7 @@ EOF
     }
   ' "$ROOT_DIR/platforms/windows/prism_windows_host.cpp" \
     "$ROOT_DIR/platforms/windows/prism_windows_text.cpp" \
+    "$ROOT_DIR/platforms/windows/prism_windows_a11y.cpp" \
     "$ROOT_DIR/platforms/windows/test_windows_host.cpp"
   echo "==> [native-hosts] Windows static & protocol boundary checks passed (WINDOWS_STATIC_OK)."
 fi

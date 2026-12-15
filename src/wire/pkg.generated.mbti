@@ -8,6 +8,96 @@ import {
 }
 
 // Values
+pub const A11Y_ACTION_EXPAND_COLLAPSE : Int32 = 4
+
+pub const A11Y_ACTION_FOCUS : Int32 = 2
+
+pub const A11Y_ACTION_MASK_EXPAND_COLLAPSE : Int32 = 8
+
+pub const A11Y_ACTION_MASK_FOCUS : Int32 = 2
+
+pub const A11Y_ACTION_MASK_PRESS : Int32 = 1
+
+pub const A11Y_ACTION_MASK_SCROLL_INTO_VIEW : Int32 = 16
+
+pub const A11Y_ACTION_MASK_SET_VALUE : Int32 = 4
+
+pub const A11Y_ACTION_MASK_VALID : Int32 = 31
+
+pub const A11Y_ACTION_MAX : Int32 = 5
+
+pub const A11Y_ACTION_MIN : Int32 = 1
+
+pub const A11Y_ACTION_PRESS : Int32 = 1
+
+pub const A11Y_ACTION_SCROLL_INTO_VIEW : Int32 = 5
+
+pub const A11Y_ACTION_SET_VALUE : Int32 = 3
+
+pub const A11Y_MAX_UTF16_LEN : Int32 = 1048576
+
+pub const A11Y_NODE_HEADER_BYTES : Int32 = 96
+
+pub const A11Y_ROLE_BUTTON : Int32 = 4
+
+pub const A11Y_ROLE_CELL : Int32 = 9
+
+pub const A11Y_ROLE_DIALOG : Int32 = 13
+
+pub const A11Y_ROLE_GROUP : Int32 = 2
+
+pub const A11Y_ROLE_LIST : Int32 = 6
+
+pub const A11Y_ROLE_MAX : Int32 = 13
+
+pub const A11Y_ROLE_MENU : Int32 = 11
+
+pub const A11Y_ROLE_MENU_ITEM : Int32 = 12
+
+pub const A11Y_ROLE_MIN : Int32 = 1
+
+pub const A11Y_ROLE_ROW : Int32 = 8
+
+pub const A11Y_ROLE_SPLIT_GROUP : Int32 = 3
+
+pub const A11Y_ROLE_TABLE : Int32 = 7
+
+pub const A11Y_ROLE_TEXT_FIELD : Int32 = 5
+
+pub const A11Y_ROLE_TREE_ITEM : Int32 = 10
+
+pub const A11Y_ROLE_WINDOW : Int32 = 1
+
+pub const A11Y_STATE_CHECKED : Int32 = 2
+
+pub const A11Y_STATE_DISABLED : Int32 = 8
+
+pub const A11Y_STATE_EXPANDABLE : Int32 = 16
+
+pub const A11Y_STATE_EXPANDED : Int32 = 4
+
+pub const A11Y_STATE_FOCUSED : Int32 = 1
+
+pub const A11Y_STATE_HIDDEN : Int32 = 64
+
+pub const A11Y_STATE_MODAL : Int32 = 32
+
+pub const A11Y_STATE_VALID_MASK : Int32 = 127
+
+pub const A11Y_UPDATE_FLAGS_VALID_MASK : Int32 = 7
+
+pub const A11Y_UPDATE_FLAG_FOCUS_CHANGED : Int32 = 2
+
+pub const A11Y_UPDATE_FLAG_FULL_RESET : Int32 = 1
+
+pub const A11Y_UPDATE_FLAG_MODAL_CHANGED : Int32 = 4
+
+pub const A11Y_UPDATE_HEADER_BYTES : Int32 = 40
+
+pub const A11Y_UPDATE_MAGIC : UInt32 = 0x414D5250
+
+pub const EVENT_TAG_A11Y_ACTION : Int32 = 23
+
 pub const EVENT_TAG_CARET_BLINK_TICK : Int32 = 14
 
 pub const EVENT_TAG_CLIPBOARD_PASTE : Int32 = 22
@@ -164,6 +254,12 @@ pub const WORKSPACE_ACTION_SCROLL_TABLE_TO_ROW : Int32 = 5
 
 pub const WORKSPACE_ACTION_TOGGLE_TREE_NODE : Int32 = 4
 
+pub fn a11y_node_record_aligned_bytes(Int32, Int32, Int32) -> Int32
+
+pub fn a11y_update_upserts_offset(Int32) -> Int32
+
+pub fn decode_a11y_update(Bytes) -> Result[A11yUpdateWire, ProtocolError]
+
 pub fn decode_frame_commit(Bytes) -> Result[DecodedFrameCommit, ProtocolError]
 
 pub fn decode_host_event(Bytes) -> Result[HostEvent, ProtocolError]
@@ -171,6 +267,8 @@ pub fn decode_host_event(Bytes) -> Result[HostEvent, ProtocolError]
 pub fn decode_text_measure_query(Bytes) -> Result[TextMeasureQueryWire, ProtocolError]
 
 pub fn decode_text_measure_result(Bytes) -> Result[TextMeasureResultWire, ProtocolError]
+
+pub fn encode_a11y_update(A11yUpdateWire) -> Result[Bytes, ProtocolError]
 
 pub fn encode_frame_commit(FrameCommit) -> Result[Bytes, ProtocolError]
 
@@ -187,6 +285,44 @@ pub fn host_event_aligned_bytes(Int32) -> Int32
 // Errors
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct A11yNodeRecordWire {
+  node_id : Int32
+  parent_id : Int32
+  role_tag : Int32
+  state_flags : Int32
+  action_mask : Int32
+  selection_start : Int32
+  selection_end : Int32
+  row_count : Int32
+  row_index : Int32
+  col_count : Int32
+  col_index : Int32
+  tree_level : Int32
+  bounds_x : Double
+  bounds_y : Double
+  bounds_width : Double
+  bounds_height : Double
+  children : Array[Int32]
+  name : String
+  value : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct A11yUpdateWire {
+  seq : Int32
+  root_id : Int32
+  focused_id : Int32
+  active_modal_id : Int32
+  flags : Int32
+  removed_ids : Array[Int32]
+  upserts : Array[A11yNodeRecordWire]
+}
+pub fn A11yUpdateWire::is_focus_changed(Self) -> Bool
+pub fn A11yUpdateWire::is_full_reset(Self) -> Bool
+pub fn A11yUpdateWire::is_modal_changed(Self) -> Bool
+pub fn A11yUpdateWire::new(seq~ : Int32, root_id~ : Int32, focused_id~ : Int32, active_modal_id~ : Int32, full_reset~ : Bool, focus_changed~ : Bool, modal_changed~ : Bool, removed_ids~ : Array[Int32], upserts~ : Array[A11yNodeRecordWire]) -> Self
+
 #derive(Eq, Hash, @debug.Debug)
 pub(all) enum CursorKind {
   Arrow
@@ -251,6 +387,7 @@ pub(all) enum HostEvent {
   ImeInsertText(text~ : String, rep_start~ : Int32, rep_len~ : Int32)
   WorkspaceAction(action~ : Int32, arg0~ : Int32, arg1~ : Int32)
   ClipboardPaste(text~ : String)
+  A11yAction(node_id~ : Int32, action~ : Int32, text~ : String)
 }
 
 #derive(Eq, @debug.Debug)

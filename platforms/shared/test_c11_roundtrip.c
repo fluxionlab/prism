@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "prism_a11y_tree.h"
 #include "prism_spine_bridge.h"
 #include "prism_text_pool.h"
 #include "prism_wire.h"
@@ -3480,6 +3481,598 @@ static void test_workspace_full_interaction_ime_4k_blink_and_zero_leak(void) {
   mw_win_ctx_deinit(&ctx);
 }
 
+/* ---- Q-06 Accessibility C11 test harness & roundtrip suite (Tests 20..23) ---- */
+
+typedef struct test_a11y_ctx {
+  uint64_t expected_handle;
+  prism_a11y_tree_t tree;
+  int32_t wrong_handle_count;
+  int32_t apply_errors;
+  int32_t callback_count;
+  int32_t probe_reentrancy;
+  int32_t reentrancy_rcs[4];
+  int32_t reentrancy_count;
+  int32_t hook_resets;
+  int32_t hook_upserts;
+  int32_t hook_removes;
+  int32_t focus_events_prev[64];
+  int32_t focus_events_curr[64];
+  int32_t focus_event_count;
+  int32_t modal_event_count;
+  uint8_t *last_update_copy;
+  size_t last_update_len;
+} test_a11y_ctx_t;
+
+static void a11y_hook_reset(void *ud) {
+  test_a11y_ctx_t *a = (test_a11y_ctx_t *)ud;
+  a->hook_resets += 1;
+}
+
+static void a11y_hook_upsert(void *ud, const prism_a11y_node_t *node, int32_t is_new) {
+  (void)node;
+  (void)is_new;
+  test_a11y_ctx_t *a = (test_a11y_ctx_t *)ud;
+  a->hook_upserts += 1;
+}
+
+static void a11y_hook_remove(void *ud, int32_t node_id) {
+  (void)node_id;
+  test_a11y_ctx_t *a = (test_a11y_ctx_t *)ud;
+  a->hook_removes += 1;
+}
+
+static void a11y_hook_focus(void *ud, int32_t prev_id, int32_t curr_id) {
+  test_a11y_ctx_t *a = (test_a11y_ctx_t *)ud;
+  if (a->focus_event_count < 64) {
+    a->focus_events_prev[a->focus_event_count] = prev_id;
+    a->focus_events_curr[a->focus_event_count] = curr_id;
+    a->focus_event_count += 1;
+  }
+}
+
+static void a11y_hook_modal(void *ud, int32_t prev_id, int32_t curr_id) {
+  (void)prev_id;
+  (void)curr_id;
+  test_a11y_ctx_t *a = (test_a11y_ctx_t *)ud;
+  a->modal_event_count += 1;
+}
+
+static void test_a11y_ctx_init(test_a11y_ctx_t *a) {
+  memset(a, 0, sizeof(*a));
+  prism_a11y_tree_hooks_t hooks;
+  memset(&hooks, 0, sizeof(hooks));
+  hooks.user_data = a;
+  hooks.on_tree_reset = a11y_hook_reset;
+  hooks.on_node_upsert = a11y_hook_upsert;
+  hooks.on_node_remove = a11y_hook_remove;
+  hooks.on_focus_changed = a11y_hook_focus;
+  hooks.on_modal_changed = a11y_hook_modal;
+  prism_a11y_tree_init(&a->tree, &hooks);
+}
+
+static void test_a11y_ctx_deinit(test_a11y_ctx_t *a) {
+  prism_a11y_tree_destroy(&a->tree);
+  free(a->last_update_copy);
+  a->last_update_copy = NULL;
+  a->last_update_len = 0;
+}
+
+static void test_cb_on_a11y_update(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *update_bytes,
+    int32_t update_len) {
+  test_a11y_ctx_t *a = (test_a11y_ctx_t *)user_data;
+  a->callback_count += 1;
+  if (a->expected_handle != 0ULL && window_handle != a->expected_handle) {
+    a->wrong_handle_count += 1;
+    return;
+  }
+  if (a->probe_reentrancy) {
+    a->probe_reentrancy = 0;
+    a->reentrancy_count = 0;
+    prism_host_event_t idle = prism_event_idle_tick();
+    a->reentrancy_rcs[a->reentrancy_count++] = prism_bridge_window_render_frame(window_handle);
+    a->reentrancy_rcs[a->reentrancy_count++] = prism_bridge_window_dispatch_event(window_handle, &idle);
+    a->reentrancy_rcs[a->reentrancy_count++] = prism_bridge_window_request_a11y_full_reset(window_handle);
+    a->reentrancy_rcs[a->reentrancy_count++] = prism_bridge_window_destroy(window_handle);
+  }
+  if (update_len > 0 && update_bytes != NULL) {
+    uint8_t *copy = (uint8_t *)malloc((size_t)update_len);
+    if (copy != NULL) {
+      memcpy(copy, update_bytes, (size_t)update_len);
+      free(a->last_update_copy);
+      a->last_update_copy = copy;
+      a->last_update_len = (size_t)update_len;
+    }
+  }
+  int32_t err_off = -1;
+  int32_t rc = prism_a11y_tree_apply_bytes(
+      &a->tree, update_bytes, (update_len > 0) ? (size_t)update_len : 0U, &err_off);
+  if (rc != PRISM_OK) {
+    a->apply_errors += 1;
+  }
+}
+
+static void test_wr_i32_le(uint8_t *p, int32_t v) {
+  uint32_t u;
+  memcpy(&u, &v, sizeof(u));
+  p[0] = (uint8_t)(u & 0xFFU);
+  p[1] = (uint8_t)((u >> 8) & 0xFFU);
+  p[2] = (uint8_t)((u >> 16) & 0xFFU);
+  p[3] = (uint8_t)((u >> 24) & 0xFFU);
+}
+
+static void test_wr_u64_le(uint8_t *p, uint64_t v) {
+  for (int i = 0; i < 8; i++) {
+    p[i] = (uint8_t)((v >> (i * 8)) & 0xFFU);
+  }
+}
+
+/* ---- Test 20: C11 A11yAction & A11yUpdate codec + adversarial mutation checks ---- */
+
+static void test_a11y_wire_codec_and_adversarial_packets(void) {
+  /* 1. A11y vtable validation */
+  CHECK_EQ_I32(
+      prism_spine_set_window_a11y_vtable(NULL),
+      PRISM_ERR_INVALID_ARG,
+      "NULL a11y vtable rejected");
+  prism_window_a11y_vtable_t bad_avt;
+  memset(&bad_avt, 0, sizeof(bad_avt));
+  bad_avt.abi_version = 42U;
+  bad_avt.struct_size = (uint32_t)sizeof(bad_avt);
+  CHECK_EQ_I32(
+      prism_spine_set_window_a11y_vtable(&bad_avt),
+      PRISM_ERR_UNSUPPORTED_VERSION,
+      "bad a11y vtable version rejected");
+  bad_avt.abi_version = PRISM_WINDOW_A11Y_ABI_VERSION;
+  bad_avt.struct_size = 4U;
+  CHECK_EQ_I32(
+      prism_spine_set_window_a11y_vtable(&bad_avt),
+      PRISM_ERR_UNSUPPORTED_VERSION,
+      "bad a11y vtable size rejected");
+  CHECK_EQ_I32(prism_bridge_window_router_init(), PRISM_OK, "restore router after a11y vtable checks");
+
+  /* 2. HostEvent::A11yAction (tag 23) positive & negative roundtrips */
+  const uint16_t utf16_payload[5] = { 0x0041U, 0x0000U, 0xD83DU, 0xDE00U, 0x0021U };
+  prism_host_event_t ev_set = prism_event_a11y_action(7, PRISM_A11Y_ACTION_SET_VALUE, utf16_payload, 5);
+  size_t need = 0;
+  CHECK_EQ_I32(prism_host_event_encoded_size(&ev_set, &need), PRISM_OK, "SetValue size ok");
+  CHECK_EQ_I32((int32_t)need, 72, "SetValue 5 u16 -> align8(56+10)=72");
+  uint8_t buf[128];
+  size_t written = 0;
+  CHECK_EQ_I32(prism_encode_host_event_ex(&ev_set, buf, sizeof(buf), &written), PRISM_OK, "encode SetValue ok");
+  CHECK_EQ_I32((int32_t)written, 72, "written == 72");
+  prism_host_event_t dec_ev;
+  int32_t err_off = -1;
+  CHECK_EQ_I32(prism_decode_host_event(buf, written, &dec_ev, &err_off), PRISM_OK, "decode SetValue ok");
+  CHECK_EQ_I32(dec_ev.tag, PRISM_EVENT_TAG_A11Y_ACTION, "tag == 23");
+  CHECK_EQ_I32(dec_ev.pointer_id, 7, "node_id == 7");
+  CHECK_EQ_I32(dec_ev.button, PRISM_A11Y_ACTION_SET_VALUE, "action == SetValue");
+  CHECK_EQ_I32(dec_ev.text_utf16_len, 5, "utf16_len == 5");
+  uint16_t read_u16[5];
+  CHECK_EQ_I32(prism_host_event_read_utf16(&dec_ev, read_u16, 5), PRISM_OK, "read SetValue utf16 ok");
+  CHECK(memcmp(read_u16, utf16_payload, sizeof(utf16_payload)) == 0, "embedded NUL + emoji exact");
+
+  /* Negative HostEvent::A11yAction cases */
+  prism_host_event_t bad_id = prism_event_a11y_action(0, PRISM_A11Y_ACTION_PRESS, NULL, 0);
+  CHECK_EQ_I32(prism_encode_host_event_ex(&bad_id, buf, sizeof(buf), &written), PRISM_ERR_INVALID_VALUE, "node_id=0 rejected");
+  prism_host_event_t bad_act = prism_event_a11y_action(1, 6, NULL, 0);
+  CHECK_EQ_I32(prism_encode_host_event_ex(&bad_act, buf, sizeof(buf), &written), PRISM_ERR_INVALID_ENUM_TAG, "action=6 rejected");
+  prism_host_event_t bad_press_txt = prism_event_a11y_action(1, PRISM_A11Y_ACTION_PRESS, utf16_payload, 1);
+  CHECK_EQ_I32(prism_encode_host_event_ex(&bad_press_txt, buf, sizeof(buf), &written), PRISM_ERR_INVALID_VALUE, "Press with text rejected");
+
+  /* Corrupt trailing padding byte on encoded SetValue */
+  CHECK_EQ_I32(prism_encode_host_event_ex(&ev_set, buf, sizeof(buf), &written), PRISM_OK, "re-encode SetValue");
+  buf[written - 1] = 0x5AU;
+  CHECK_EQ_I32(prism_decode_host_event(buf, written, &dec_ev, &err_off), PRISM_ERR_NON_ZERO_PADDING, "SetValue non-zero pad rejected");
+  buf[written - 1] = 0x00U;
+  buf[24] = 0x01U;
+  CHECK_EQ_I32(prism_decode_host_event(buf, written, &dec_ev, &err_off), PRISM_ERR_NON_ZERO_PADDING, "A11yAction offset 24 pad rejected");
+
+  /* 3. Capture a real A11yUpdate from MoonBit, then run exhaustive adversarial mutations */
+  mw_win_ctx_t wctx;
+  mw_win_ctx_init(&wctx, 1);
+  test_a11y_ctx_t actx;
+  test_a11y_ctx_init(&actx);
+  prism_window_callbacks_t cbs = mw_make_callbacks(&wctx);
+  uint64_t wh = 0ULL;
+  CHECK_EQ_I32(prism_bridge_window_create(PRISM_APP_KIND_COUNTER, 400.0, 300.0, 1.0, &cbs, &wh), PRISM_OK, "create counter");
+  actx.expected_handle = wh;
+  prism_window_a11y_callbacks_t acbs = { &actx, test_cb_on_a11y_update };
+  CHECK_EQ_I32(prism_bridge_window_set_a11y_callbacks(wh, &acbs), PRISM_OK, "set a11y cbs");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "render frame 0");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack frame 0");
+  CHECK(actx.last_update_copy != NULL && actx.last_update_len >= 40U, "captured real A11yUpdate");
+
+  int32_t live_before = prism_a11y_tree_live_count(&actx.tree);
+  CHECK(live_before >= 5, "counter tree populated");
+
+  uint8_t *mut = (uint8_t *)malloc(actx.last_update_len + 8U);
+  CHECK(mut != NULL, "alloc mut buf");
+  memcpy(mut, actx.last_update_copy, actx.last_update_len);
+
+  /* Truncated header */
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, 32U, &err_off), PRISM_ERR_TRUNCATED_HEADER, "truncated header");
+  /* Unaligned length */
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len - 4U, &err_off), PRISM_ERR_UNALIGNED_LENGTH, "unaligned len");
+  /* Truncated payload */
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len - 8U, &err_off), PRISM_ERR_TRUNCATED_PAYLOAD, "truncated payload");
+  /* Trailing bytes */
+  memset(mut + actx.last_update_len, 0, 8U);
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len + 8U, &err_off), PRISM_ERR_TRAILING_BYTES, "trailing bytes");
+  /* Bad magic */
+  mut[0] ^= 0xFFU;
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len, &err_off), PRISM_ERR_INVALID_MAGIC, "bad magic");
+  memcpy(mut, actx.last_update_copy, actx.last_update_len);
+  /* Bad version */
+  test_wr_i32_le(mut + 4, 2);
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len, &err_off), PRISM_ERR_UNSUPPORTED_VERSION, "bad version");
+  memcpy(mut, actx.last_update_copy, actx.last_update_len);
+  /* Bad top-level flags */
+  test_wr_i32_le(mut + 28, 8);
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len, &err_off), PRISM_ERR_INVALID_FLAGS, "bad top flags");
+  memcpy(mut, actx.last_update_copy, actx.last_update_len);
+  /* First upsert record starts at offset 40 (remove_count == 0): corrupt role, flags, reserved, NaN bounds */
+  test_wr_i32_le(mut + 40 + 8, 14);
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len, &err_off), PRISM_ERR_INVALID_ENUM_TAG, "role 14 rejected");
+  memcpy(mut, actx.last_update_copy, actx.last_update_len);
+  test_wr_i32_le(mut + 40 + 8, 0);
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len, &err_off), PRISM_ERR_INVALID_ENUM_TAG, "role 0 rejected");
+  memcpy(mut, actx.last_update_copy, actx.last_update_len);
+  test_wr_i32_le(mut + 40 + 12, 128);
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len, &err_off), PRISM_ERR_INVALID_FLAGS, "state_flags 128 rejected");
+  memcpy(mut, actx.last_update_copy, actx.last_update_len);
+  test_wr_i32_le(mut + 40 + 16, 32);
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len, &err_off), PRISM_ERR_INVALID_FLAGS, "action_mask 32 rejected");
+  memcpy(mut, actx.last_update_copy, actx.last_update_len);
+  test_wr_i32_le(mut + 40 + 60, 1);
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len, &err_off), PRISM_ERR_NON_ZERO_PADDING, "reserved@+60 rejected");
+  memcpy(mut, actx.last_update_copy, actx.last_update_len);
+  test_wr_u64_le(mut + 40 + 64, 0x7FF8000000000000ULL); /* NaN */
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len, &err_off), PRISM_ERR_NON_FINITE_FLOAT, "NaN bounds.x rejected");
+  memcpy(mut, actx.last_update_copy, actx.last_update_len);
+  test_wr_i32_le(mut + 40 + 20, 999); /* selection_start > value_utf16_len */
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len, &err_off), PRISM_ERR_INVALID_VALUE, "selection_start > value_len rejected");
+  memcpy(mut, actx.last_update_copy, actx.last_update_len);
+  /* Synthetic odd-count remove packet with non-zero 4B pad */
+  uint8_t odd_rem[48];
+  memset(odd_rem, 0, sizeof(odd_rem));
+  test_wr_i32_le(odd_rem + 0, (int32_t)PRISM_A11Y_UPDATE_MAGIC);
+  test_wr_i32_le(odd_rem + 4, PRISM_PROTOCOL_VERSION);
+  test_wr_i32_le(odd_rem + 8, 48);
+  test_wr_i32_le(odd_rem + 12, 99);
+  test_wr_i32_le(odd_rem + 16, 1);
+  test_wr_i32_le(odd_rem + 36, 1);
+  test_wr_i32_le(odd_rem + 40, 999);
+  test_wr_i32_le(odd_rem + 44, 1); /* non-zero odd-count pad */
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, odd_rem, sizeof(odd_rem), &err_off), PRISM_ERR_NON_ZERO_PADDING, "odd remove pad rejected");
+  /* Mirror tree remained transactionally intact across all rejected packets */
+  CHECK_EQ_I32(prism_a11y_tree_live_count(&actx.tree), live_before, "tree intact after rejections");
+  free(mut);
+
+  CHECK_EQ_I32(prism_bridge_window_destroy(wh), PRISM_OK, "destroy counter");
+  CHECK_EQ_I32(mw_apply_teardown_staged(&wctx), PRISM_OK, "teardown staged");
+  CHECK_EQ_I32(prism_a11y_tree_live_count(&actx.tree), 0, "a11y tree emptied on destroy");
+  test_a11y_ctx_deinit(&actx);
+  mw_win_ctx_deinit(&wctx);
+}
+
+/* ---- Test 21: APP_KIND_COUNTER C11 A11y roundtrip, reentrancy guard & Close teardown ---- */
+
+static void test_a11y_counter_roundtrip_and_reentrancy_guard(void) {
+  mw_win_ctx_t wctx;
+  mw_win_ctx_init(&wctx, 1);
+  test_a11y_ctx_t actx;
+  test_a11y_ctx_init(&actx);
+  prism_window_callbacks_t cbs = mw_make_callbacks(&wctx);
+  uint64_t wh = 0ULL;
+  CHECK_EQ_I32(prism_bridge_window_create(PRISM_APP_KIND_COUNTER, 420.0, 320.0, 1.0, &cbs, &wh), PRISM_OK, "create counter");
+  actx.expected_handle = wh;
+  actx.probe_reentrancy = 1;
+  prism_window_a11y_callbacks_t acbs = { &actx, test_cb_on_a11y_update };
+  CHECK_EQ_I32(prism_bridge_window_set_a11y_callbacks(wh, &acbs), PRISM_OK, "attach a11y cbs");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "render frame 0");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack frame 0");
+
+  /* Reentrancy guard inside on_a11y_update rejected all 4 nested MoonBit calls */
+  CHECK_EQ_I32(actx.reentrancy_count, 4, "4 reentrancy probes ran");
+  for (int i = 0; i < 4; i++) {
+    CHECK_EQ_I32(actx.reentrancy_rcs[i], PRISM_ERR_REENTRANCY, "reentrant call rejected");
+  }
+  CHECK_EQ_I32(actx.apply_errors, 0, "0 apply errors");
+  CHECK_EQ_I32(actx.wrong_handle_count, 0, "0 wrong handles");
+
+  const prism_a11y_node_t *lbl = prism_a11y_tree_find_exposed_by_role_and_name(
+      &actx.tree, PRISM_A11Y_ROLE_GROUP, "Counter");
+  const prism_a11y_node_t *inc = prism_a11y_tree_find_exposed_by_role_and_name(
+      &actx.tree, PRISM_A11Y_ROLE_BUTTON, "Increment");
+  const prism_a11y_node_t *thm = prism_a11y_tree_find_exposed_by_role_and_name(
+      &actx.tree, PRISM_A11Y_ROLE_BUTTON, "Theme");
+  CHECK(lbl != NULL && inc != NULL && thm != NULL, "counter a11y nodes present");
+  CHECK_EQ_I32(prism_a11y_utf16_equals_ascii(lbl->value_utf16, lbl->value_utf16_len, "Count: 0"), 1, "Count: 0");
+  int32_t lbl_id = lbl->node_id;
+  int32_t inc_id = inc->node_id;
+  int32_t thm_id = thm->node_id;
+
+  /* Idle frame emits ZERO on_a11y_update callbacks */
+  int32_t cbs_before_idle = actx.callback_count;
+  prism_host_event_t ev = prism_event_idle_tick();
+  CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "idle tick");
+  CHECK_EQ_I32(actx.callback_count, cbs_before_idle, "idle emits 0 a11y callbacks");
+
+  /* Press Increment -> O(1) incremental update to "Count: 1" */
+  ev = prism_event_a11y_action(inc_id, PRISM_A11Y_ACTION_PRESS, NULL, 0);
+  CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "Press Increment");
+  CHECK(actx.tree.last_upsert_count >= 1 && actx.tree.last_upsert_count <= 2, "Press Increment O(1) upserts");
+  CHECK_EQ_I32(actx.tree.last_remove_count, 0, "0 removes");
+  lbl = prism_a11y_tree_find(&actx.tree, lbl_id);
+  CHECK(lbl != NULL && prism_a11y_utf16_equals_ascii(lbl->value_utf16, lbl->value_utf16_len, "Count: 1") == 1, "Count: 1");
+
+  /* Press Theme -> toggles CHECKED with 1 upsert & 0 layout patches */
+  ev = prism_event_a11y_action(thm_id, PRISM_A11Y_ACTION_PRESS, NULL, 0);
+  CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "Press Theme");
+  CHECK_EQ_I32(actx.tree.last_upsert_count, 1, "Theme Press 1 upsert");
+  prism_frame_stats_t st;
+  CHECK_EQ_I32(prism_bridge_window_get_last_stats(wh, &st), PRISM_OK, "last stats");
+  CHECK_EQ_I32(st.layout_patches, 0, "0 layout patches on visual-only Theme toggle");
+  thm = prism_a11y_tree_find(&actx.tree, thm_id);
+  CHECK(thm != NULL && (thm->state_flags & PRISM_A11Y_STATE_CHECKED) != 0, "Theme checked");
+
+  /* Focus Increment -> Focus Theme: ordered focus notifications & <= 2 upserts */
+  actx.focus_event_count = 0;
+  ev = prism_event_a11y_action(inc_id, PRISM_A11Y_ACTION_FOCUS, NULL, 0);
+  CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "Focus Increment");
+  CHECK_EQ_I32(actx.tree.focused_id, inc_id, "focused == inc");
+  CHECK_EQ_I32(actx.tree.last_upsert_count, 1, "focus 1 upsert");
+  ev = prism_event_a11y_action(thm_id, PRISM_A11Y_ACTION_FOCUS, NULL, 0);
+  CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "Focus Theme");
+  CHECK_EQ_I32(actx.tree.focused_id, thm_id, "focused == thm");
+  CHECK_EQ_I32(actx.tree.last_upsert_count, 2, "focus move 2 upserts");
+  CHECK_EQ_I32(actx.focus_event_count, 2, "2 ordered focus hook events");
+  CHECK_EQ_I32(actx.focus_events_curr[0], inc_id, "notif 0 -> inc");
+  CHECK_EQ_I32(actx.focus_events_prev[1], inc_id, "notif 1 prev == inc");
+  CHECK_EQ_I32(actx.focus_events_curr[1], thm_id, "notif 1 curr == thm");
+
+  /* HostEvent::Close performs no-next-frame teardown and empties a11y mirror tree */
+  ev = prism_event_close();
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev), PRISM_OK, "Close counter");
+  CHECK_EQ_I32(mw_apply_teardown_staged(&wctx), PRISM_OK, "teardown staged");
+  CHECK_EQ_I32(prism_a11y_tree_live_count(&actx.tree), 0, "a11y live == 0 after Close");
+  prism_session_diagnostics_t diag;
+  CHECK_EQ_I32(prism_bridge_window_get_diagnostics(wh, &diag), PRISM_OK, "post-close diag");
+  CHECK_EQ_I32(diag.a11y_clean, 1, "diag.a11y_clean == 1");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "diag.is_strictly_clean == 1");
+  test_a11y_ctx_deinit(&actx);
+  mw_win_ctx_deinit(&wctx);
+}
+
+/* ---- Test 22: APP_KIND_WORKSPACE 100k constant bound, modal isolation & all 5 actions in C11 ---- */
+
+static void test_a11y_workspace_100k_modal_isolation_and_all_5_actions(void) {
+  mw_win_ctx_t wctx;
+  mw_win_ctx_init(&wctx, 1);
+  test_a11y_ctx_t actx;
+  test_a11y_ctx_init(&actx);
+  prism_window_callbacks_t cbs = mw_make_callbacks(&wctx);
+  uint64_t wh = 0ULL;
+  CHECK_EQ_I32(prism_bridge_window_create(PRISM_APP_KIND_WORKSPACE, 960.0, 600.0, 1.0, &cbs, &wh), PRISM_OK, "create workspace");
+  actx.expected_handle = wh;
+  prism_window_interaction_callbacks_t icbs = mw_make_interaction_callbacks(&wctx);
+  CHECK_EQ_I32(prism_bridge_window_set_interaction_callbacks(wh, &icbs), PRISM_OK, "set interaction cbs");
+  prism_window_a11y_callbacks_t acbs = { &actx, test_cb_on_a11y_update };
+  CHECK_EQ_I32(prism_bridge_window_set_a11y_callbacks(wh, &acbs), PRISM_OK, "set a11y cbs");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "render frame 0");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack frame 0");
+
+  /* 100,000-row table exposes row_count == 100000 while keeping mirror tree <= 160 nodes */
+  int32_t live0 = prism_a11y_tree_live_count(&actx.tree);
+  CHECK(live0 > 20 && live0 <= 160, "initial workspace a11y node count <= 160");
+  const prism_a11y_node_t *tbl = prism_a11y_tree_find_exposed_by_role_and_name(
+      &actx.tree, PRISM_A11Y_ROLE_TABLE, "Workspace Table");
+  CHECK(tbl != NULL && tbl->row_count == 100000 && tbl->col_count == 3, "Table 100000x3");
+  const prism_a11y_node_t *r0 = prism_a11y_tree_find_exposed_by_role_and_name(
+      &actx.tree, PRISM_A11Y_ROLE_ROW, "Row #0");
+  CHECK(r0 != NULL && fabs(r0->bounds.x - 228.0) < 1e-6 &&
+        fabs(r0->bounds.y - 64.0) < 1e-6 &&
+        fabs(r0->bounds.width - 590.0) < 1e-6 &&
+        fabs(r0->bounds.height - 36.0) < 1e-6,
+        "Row #0 world bounds exact");
+  CHECK_EQ_I32(prism_a11y_tree_count_exposed_by_role(&actx.tree, PRISM_A11Y_ROLE_SPLIT_GROUP), 1, "SplitGroup");
+  CHECK_EQ_I32(prism_a11y_tree_count_exposed_by_role(&actx.tree, PRISM_A11Y_ROLE_LIST), 1, "List");
+  CHECK_EQ_I32(prism_a11y_tree_count_exposed_by_role(&actx.tree, PRISM_A11Y_ROLE_TREE_ITEM), 11, "11 TreeItems");
+
+  /* Idle tick produces 0 a11y callbacks */
+  int32_t cbs_idle = actx.callback_count;
+  prism_host_event_t ev = prism_event_idle_tick();
+  CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "idle tick");
+  CHECK_EQ_I32(actx.callback_count, cbs_idle, "workspace idle 0 a11y callbacks");
+
+  const prism_a11y_node_t *btn_modal = prism_a11y_tree_find_exposed_by_role_and_name(
+      &actx.tree, PRISM_A11Y_ROLE_BUTTON, "Modal");
+  const prism_a11y_node_t *btn_reorder = prism_a11y_tree_find_exposed_by_role_and_name(
+      &actx.tree, PRISM_A11Y_ROLE_BUTTON, "Reorder");
+  const prism_a11y_node_t *btn_menu = prism_a11y_tree_find_exposed_by_role_and_name(
+      &actx.tree, PRISM_A11Y_ROLE_BUTTON, "Menu");
+  const prism_a11y_node_t *ed0 = prism_a11y_tree_find_exposed_by_role_and_name(
+      &actx.tree, PRISM_A11Y_ROLE_TEXT_FIELD, "Editor #0");
+  const prism_a11y_node_t *insp1 = prism_a11y_tree_find_exposed_by_role_and_name(
+      &actx.tree, PRISM_A11Y_ROLE_BUTTON, "Inspect #1");
+  const prism_a11y_node_t *arch = prism_a11y_tree_find_exposed_by_role_and_name(
+      &actx.tree, PRISM_A11Y_ROLE_TREE_ITEM, "Archive");
+  CHECK(btn_modal && btn_reorder && btn_menu && ed0 && insp1 && arch, "key workspace nodes present");
+  int32_t modal_id = btn_modal->node_id;
+  int32_t reorder_id = btn_reorder->node_id;
+  int32_t menu_id = btn_menu->node_id;
+  int32_t ed0_id = ed0->node_id;
+  int32_t insp1_id = insp1->node_id;
+  int32_t arch_id = arch->node_id;
+
+  /* Focus transfer O(1) */
+  ev = prism_event_a11y_action(modal_id, PRISM_A11Y_ACTION_FOCUS, NULL, 0);
+  CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "Focus Modal");
+  CHECK_EQ_I32(actx.tree.last_upsert_count, 1, "Focus Modal 1 upsert");
+  ev = prism_event_a11y_action(reorder_id, PRISM_A11Y_ACTION_FOCUS, NULL, 0);
+  CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "Focus Reorder");
+  CHECK_EQ_I32(actx.tree.last_upsert_count, 2, "Focus transfer <= 2 upserts");
+
+  /* SetValue with embedded NUL + Emoji surrogate pair roundtrips through C11 -> MoonBit -> C11 mirror */
+  const uint16_t set_u16[5] = { 0x0041U, 0x0000U, 0xD83DU, 0xDE00U, 0x0021U };
+  ev = prism_event_a11y_action(ed0_id, PRISM_A11Y_ACTION_SET_VALUE, set_u16, 5);
+  CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "SetValue Editor #0");
+  ed0 = prism_a11y_tree_find(&actx.tree, ed0_id);
+  CHECK(ed0 != NULL && ed0->value_utf16_len == 5, "Editor #0 utf16_len == 5");
+  CHECK(memcmp(ed0->value_utf16, set_u16, sizeof(set_u16)) == 0, "Editor #0 NUL+Emoji roundtrip exact");
+  CHECK_EQ_I32(ed0->selection_start, 5, "Editor #0 sel_start == 5");
+  CHECK_EQ_I32(ed0->selection_end, 5, "Editor #0 sel_end == 5");
+
+  /* Press Inspect #1 & ExpandCollapse Archive */
+  ev = prism_event_a11y_action(insp1_id, PRISM_A11Y_ACTION_PRESS, NULL, 0);
+  CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "Press Inspect #1");
+  ev = prism_event_a11y_action(arch_id, PRISM_A11Y_ACTION_EXPAND_COLLAPSE, NULL, 0);
+  CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "Expand Archive");
+  prism_workspace_snapshot_t snap;
+  CHECK_EQ_I32(prism_bridge_window_query_workspace_snapshot(wh, &snap), PRISM_OK, "snap after expand");
+  CHECK_EQ_I32(snap.tree_visible_count, 24, "Archive expanded to 24");
+  CHECK(prism_a11y_tree_live_count(&actx.tree) <= 160, "expanded live count <= 160");
+  ev = prism_event_a11y_action(arch_id, PRISM_A11Y_ACTION_EXPAND_COLLAPSE, NULL, 0);
+  CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "Collapse Archive");
+
+  /* Open ContextMenu -> Menu + 3 MenuItems -> Press Pin Active Row -> Menu unmounts */
+  ev = prism_event_a11y_action(menu_id, PRISM_A11Y_ACTION_PRESS, NULL, 0);
+  CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "Press Menu");
+  CHECK_EQ_I32(prism_a11y_tree_count_exposed_by_role(&actx.tree, PRISM_A11Y_ROLE_MENU), 1, "Menu exposed");
+  CHECK_EQ_I32(prism_a11y_tree_count_exposed_by_role(&actx.tree, PRISM_A11Y_ROLE_MENU_ITEM), 3, "3 MenuItems exposed");
+  const prism_a11y_node_t *pin_mi = prism_a11y_tree_find_exposed_by_role_and_name(
+      &actx.tree, PRISM_A11Y_ROLE_MENU_ITEM, "Pin Active Row");
+  CHECK(pin_mi != NULL, "Pin Active Row menu item found");
+  ev = prism_event_a11y_action(pin_mi->node_id, PRISM_A11Y_ACTION_PRESS, NULL, 0);
+  CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "Press Pin Active Row");
+  CHECK_EQ_I32(prism_a11y_tree_count_exposed_by_role(&actx.tree, PRISM_A11Y_ROLE_MENU), 0, "Menu closed");
+
+  /* Scroll to row 50000 -> live count <= 160, then ScrollIntoView Editor #0 -> scroll_y == 0 */
+  ev = prism_event_workspace_action(PRISM_WORKSPACE_ACTION_SCROLL_TABLE_TO_ROW, 50000, 0);
+  CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "scroll to 50000");
+  CHECK(prism_a11y_tree_live_count(&actx.tree) <= 160, "row 50000 live count <= 160");
+  const prism_a11y_node_t *r50k = prism_a11y_tree_find_exposed_by_role_and_name(
+      &actx.tree, PRISM_A11Y_ROLE_ROW, "Row #50000");
+  CHECK(r50k != NULL && r50k->row_index == 50000, "Row #50000 exposed");
+  ev = prism_event_a11y_action(ed0_id, PRISM_A11Y_ACTION_SCROLL_INTO_VIEW, NULL, 0);
+  CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "ScrollIntoView Editor #0");
+  CHECK_EQ_I32(prism_bridge_window_query_workspace_snapshot(wh, &snap), PRISM_OK, "snap after scroll back");
+  CHECK(fabs(snap.table_scroll_y) <= 1e-6, "scrolled back to 0");
+
+  /* Modal isolation & focus notification order */
+  ev = prism_event_a11y_action(modal_id, PRISM_A11Y_ACTION_FOCUS, NULL, 0);
+  CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "Focus Modal before open");
+  actx.focus_event_count = 0;
+  ev = prism_event_a11y_action(modal_id, PRISM_A11Y_ACTION_PRESS, NULL, 0);
+  CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "Open modal via Press");
+  CHECK(actx.tree.active_modal_id >= 1, "active_modal_id set");
+  CHECK_EQ_I32(prism_a11y_tree_is_exposed(&actx.tree, modal_id), 0, "background Modal hidden");
+  CHECK_EQ_I32(prism_a11y_tree_is_exposed(&actx.tree, reorder_id), 0, "background Reorder hidden");
+  const prism_a11y_node_t *confirm = prism_a11y_tree_find_exposed_by_role_and_name(
+      &actx.tree, PRISM_A11Y_ROLE_BUTTON, "Confirm");
+  CHECK(confirm != NULL, "Confirm button exposed in Dialog");
+  int32_t confirm_id = confirm->node_id;
+  CHECK_EQ_I32(actx.tree.focused_id, confirm_id, "Confirm focused on modal open");
+
+  /* Background action rejected while modal open */
+  CHECK_EQ_I32(prism_bridge_window_query_workspace_snapshot(wh, &snap), PRISM_OK, "snap modal open");
+  int32_t row_idx_before = snap.active_row_index;
+  ev = prism_event_a11y_action(reorder_id, PRISM_A11Y_ACTION_PRESS, NULL, 0);
+  CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "blocked Press Reorder");
+  CHECK_EQ_I32(prism_bridge_window_query_workspace_snapshot(wh, &snap), PRISM_OK, "snap after blocked");
+  CHECK_EQ_I32(snap.active_row_index, row_idx_before, "blocked background Reorder had zero effect");
+
+  /* Press Confirm closes modal, restores exposure & restores focus to Modal button */
+  ev = prism_event_a11y_action(confirm_id, PRISM_A11Y_ACTION_PRESS, NULL, 0);
+  CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "Press Confirm");
+  CHECK_EQ_I32(actx.tree.active_modal_id, 0, "modal cleared");
+  CHECK_EQ_I32(prism_a11y_tree_is_exposed(&actx.tree, modal_id), 1, "background Modal restored");
+  CHECK_EQ_I32(actx.tree.focused_id, modal_id, "focus restored to Modal");
+  CHECK_EQ_I32(actx.focus_event_count, 2, "2 exact modal focus notifications");
+  CHECK_EQ_I32(actx.focus_events_prev[0], modal_id, "notif 0 prev == modal");
+  CHECK_EQ_I32(actx.focus_events_curr[0], confirm_id, "notif 0 curr == confirm");
+  CHECK_EQ_I32(actx.focus_events_prev[1], confirm_id, "notif 1 prev == confirm");
+  CHECK_EQ_I32(actx.focus_events_curr[1], modal_id, "notif 1 curr == modal");
+  CHECK_EQ_I32(prism_bridge_window_query_workspace_snapshot(wh, &snap), PRISM_OK, "snap after confirm");
+  CHECK_EQ_I32(snap.modal_confirm_count, 1, "modal_confirm_count == 1");
+
+  /* Teardown & zero leaks */
+  CHECK_EQ_I32(prism_bridge_window_destroy(wh), PRISM_OK, "destroy workspace");
+  CHECK_EQ_I32(mw_apply_teardown_staged(&wctx), PRISM_OK, "teardown staged");
+  CHECK_EQ_I32(prism_a11y_tree_live_count(&actx.tree), 0, "workspace a11y live == 0");
+  CHECK_EQ_I32(actx.apply_errors, 0, "0 a11y apply errors");
+  prism_session_diagnostics_t diag;
+  CHECK_EQ_I32(prism_bridge_window_get_diagnostics(wh, &diag), PRISM_OK, "workspace final diag");
+  CHECK_EQ_I32(diag.a11y_clean, 1, "workspace a11y_clean == 1");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "workspace is_strictly_clean == 1");
+  test_a11y_ctx_deinit(&actx);
+  mw_win_ctx_deinit(&wctx);
+}
+
+/* ---- Test 23: Multi-window accessibility isolation & request_a11y_full_reset ---- */
+
+static void test_a11y_multiwindow_isolation_and_full_reset(void) {
+  mw_win_ctx_t w1_ctx, w2_ctx;
+  mw_win_ctx_init(&w1_ctx, 1);
+  mw_win_ctx_init(&w2_ctx, 1000);
+  test_a11y_ctx_t a1_ctx, a2_ctx;
+  test_a11y_ctx_init(&a1_ctx);
+  test_a11y_ctx_init(&a2_ctx);
+  prism_window_callbacks_t cb1 = mw_make_callbacks(&w1_ctx);
+  prism_window_callbacks_t cb2 = mw_make_callbacks(&w2_ctx);
+  uint64_t wh1 = 0ULL, wh2 = 0ULL;
+  CHECK_EQ_I32(prism_bridge_window_create(PRISM_APP_KIND_COUNTER, 400.0, 300.0, 1.0, &cb1, &wh1), PRISM_OK, "create w1");
+  CHECK_EQ_I32(prism_bridge_window_create(PRISM_APP_KIND_WORKSPACE, 960.0, 600.0, 1.0, &cb2, &wh2), PRISM_OK, "create w2");
+  a1_ctx.expected_handle = wh1;
+  a2_ctx.expected_handle = wh2;
+  prism_window_a11y_callbacks_t acb1 = { &a1_ctx, test_cb_on_a11y_update };
+  prism_window_a11y_callbacks_t acb2 = { &a2_ctx, test_cb_on_a11y_update };
+  CHECK_EQ_I32(prism_bridge_window_set_a11y_callbacks(wh1, &acb1), PRISM_OK, "set a11y w1");
+  CHECK_EQ_I32(prism_bridge_window_set_a11y_callbacks(wh2, &acb2), PRISM_OK, "set a11y w2");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh1), PRISM_OK, "render w1");
+  CHECK_EQ_I32(mw_commit_and_ack(wh1, &w1_ctx, NULL), PRISM_OK, "ack w1");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh2), PRISM_OK, "render w2");
+  CHECK_EQ_I32(mw_commit_and_ack(wh2, &w2_ctx, NULL), PRISM_OK, "ack w2");
+
+  int32_t w2_cbs_before = a2_ctx.callback_count;
+  const prism_a11y_node_t *inc1 = prism_a11y_tree_find_exposed_by_role_and_name(
+      &a1_ctx.tree, PRISM_A11Y_ROLE_BUTTON, "Increment");
+  CHECK(inc1 != NULL, "w1 Increment found");
+  prism_host_event_t ev = prism_event_a11y_action(inc1->node_id, PRISM_A11Y_ACTION_PRESS, NULL, 0);
+  CHECK_EQ_I32(mw_send_and_ack(wh1, &w1_ctx, &ev), PRISM_OK, "Press w1 Increment");
+  CHECK_EQ_I32(a2_ctx.callback_count, w2_cbs_before, "w2 unaffected by w1 action");
+
+  /* request_a11y_full_reset on w1 triggers FULL_RESET on w1 only */
+  int64_t r1_before = a1_ctx.tree.reset_count;
+  int64_t r2_before = a2_ctx.tree.reset_count;
+  CHECK_EQ_I32(prism_bridge_window_request_a11y_full_reset(wh1), PRISM_OK, "request full reset w1");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh1), PRISM_OK, "render w1 after reset");
+  CHECK_EQ_I32(mw_commit_and_ack(wh1, &w1_ctx, NULL), PRISM_OK, "ack w1 after reset");
+  CHECK_EQ_I32((int32_t)(a1_ctx.tree.reset_count - r1_before), 1, "w1 reset_count +1");
+  CHECK_EQ_I32((int32_t)(a2_ctx.tree.reset_count - r2_before), 0, "w2 reset_count unchanged");
+
+  /* Destroy w1 -> w1 tree emptied, w2 tree stays alive & interactive */
+  int32_t w2_live_before = prism_a11y_tree_live_count(&a2_ctx.tree);
+  CHECK_EQ_I32(prism_bridge_window_destroy(wh1), PRISM_OK, "destroy w1");
+  CHECK_EQ_I32(mw_apply_teardown_staged(&w1_ctx), PRISM_OK, "teardown w1");
+  CHECK_EQ_I32(prism_a11y_tree_live_count(&a1_ctx.tree), 0, "w1 a11y live == 0");
+  CHECK_EQ_I32(prism_a11y_tree_live_count(&a2_ctx.tree), w2_live_before, "w2 a11y live unchanged");
+  CHECK_EQ_I32(prism_bridge_window_request_a11y_full_reset(wh1), PRISM_ERR_STALE_WINDOW, "stale w1 reset rejected");
+
+  CHECK_EQ_I32(prism_bridge_window_destroy(wh2), PRISM_OK, "destroy w2");
+  CHECK_EQ_I32(mw_apply_teardown_staged(&w2_ctx), PRISM_OK, "teardown w2");
+  CHECK_EQ_I32(prism_a11y_tree_live_count(&a2_ctx.tree), 0, "w2 a11y live == 0");
+  CHECK_EQ_I32(a1_ctx.wrong_handle_count + a2_ctx.wrong_handle_count, 0, "0 cross-window leaks");
+  CHECK_EQ_I32(a1_ctx.apply_errors + a2_ctx.apply_errors, 0, "0 apply errors");
+  test_a11y_ctx_deinit(&a1_ctx);
+  test_a11y_ctx_deinit(&a2_ctx);
+  mw_win_ctx_deinit(&w1_ctx);
+  mw_win_ctx_deinit(&w2_ctx);
+}
+
 int main(void) {
   test_runtime_and_vtable_boundaries();
   test_utf16_embedded_nul_and_emoji_roundtrip();
@@ -3500,6 +4093,10 @@ int main(void) {
   test_interaction_vtable_and_query_boundaries();
   test_workspace_deterministic_replay_parity();
   test_workspace_full_interaction_ime_4k_blink_and_zero_leak();
+  test_a11y_wire_codec_and_adversarial_packets();
+  test_a11y_counter_roundtrip_and_reentrancy_guard();
+  test_a11y_workspace_100k_modal_isolation_and_all_5_actions();
+  test_a11y_multiwindow_isolation_and_full_reset();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
   prism_window_router_stats_t rstats = prism_bridge_window_get_router_stats();
@@ -3535,7 +4132,7 @@ int main(void) {
     fprintf(stderr, "C11_ROUNDTRIP_FAILED failures=%d\n", g_failures);
     return 1;
   }
-  printf("C11_ROUNDTRIP_PASS tests=19 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1\n",
+  printf("C11_ROUNDTRIP_PASS tests=23 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0\n",
          (long long)rc.moonbit_init_calls,
          (long long)rc.bytes_alloc_count,
          (long long)rc.bytes_decref_count);

@@ -163,13 +163,32 @@ fn validate_replacement_range(
 }
 
 ///|
-fn write_utf16le_padded(buf : Buffer, text : String, aligned_len : Int32) -> Unit {
+fn write_utf16le_raw(buf : Buffer, text : String) -> Unit {
   let utf16_len = text.length()
   for i = 0; i < utf16_len; i = i + 1 {
     let cu = text.code_unit_at(i).to_int()
     buf.write_byte((cu & 0xFF).to_byte())
     buf.write_byte(((cu >> 8) & 0xFF).to_byte())
   }
+}
+
+///|
+fn read_utf16le_slice(
+  bytes : Bytes,
+  offset : Int32,
+  utf16_len : Int32,
+) -> String {
+  if utf16_len == 0 {
+    ""
+  } else {
+    bytes.to_unchecked_string(offset~, len=utf16_len * 2)
+  }
+}
+
+///|
+fn write_utf16le_padded(buf : Buffer, text : String, aligned_len : Int32) -> Unit {
+  let utf16_len = text.length()
+  write_utf16le_raw(buf, text)
   let payload_end = HOST_EVENT_BYTES + utf16_len * 2
   for _p = payload_end; _p < aligned_len; _p = _p + 1 {
     buf.write_byte(b'\x00')
@@ -206,7 +225,8 @@ pub fn encode_host_event(event : HostEvent) -> Result[Bytes, ProtocolError] {
     | ImeSetMarkedText(text~, ..)
     | ImeUpdateComposition(text~, ..)
     | ImeInsertText(text~, ..)
-    | ClipboardPaste(text~) => {
+    | ClipboardPaste(text~)
+    | A11yAction(text~, ..) => {
       let u16 = text.length()
       if u16 > HOST_EVENT_MAX_UTF16_LEN {
         return Err(ProtocolError::InvalidValue(offset=32))
@@ -591,13 +611,37 @@ pub fn encode_host_event(event : HostEvent) -> Result[Bytes, ProtocolError] {
       write_f64_le(buf, 0.0)
       write_utf16le_padded(buf, text, total)
     }
+    A11yAction(node_id~, action~, text~) => {
+      if node_id < 1 {
+        return Err(ProtocolError::InvalidValue(offset=16))
+      }
+      if action < A11Y_ACTION_MIN || action > A11Y_ACTION_MAX {
+        return Err(ProtocolError::InvalidEnumTag(offset=20, tag=action))
+      }
+      let utf16_len = text.length()
+      if action != A11Y_ACTION_SET_VALUE && utf16_len != 0 {
+        return Err(ProtocolError::InvalidValue(offset=32))
+      }
+      let total = host_event_aligned_bytes(utf16_len)
+      write_i32_le(buf, EVENT_TAG_A11Y_ACTION)
+      write_i32_le(buf, total)
+      write_i32_le(buf, node_id)
+      write_i32_le(buf, action)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, utf16_len)
+      write_i32_le(buf, 0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+      write_utf16le_padded(buf, text, total)
+    }
   }
   Ok(buf.to_bytes())
 }
 
 ///|
 /// Decodes and strictly validates an 8-byte aligned little-endian `HostEvent` packet
-/// (tags `1..22`, supporting fixed 56B, 64B `PointerWheel`, and variable-length UTF-16 LE).
+/// (tags `1..23`, supporting fixed 56B, 64B `PointerWheel`, and variable-length UTF-16 LE).
 pub fn decode_host_event(bytes : Bytes) -> Result[HostEvent, ProtocolError] {
   let len = bytes.length()
   if len < 16 {
@@ -620,7 +664,8 @@ pub fn decode_host_event(bytes : Bytes) -> Result[HostEvent, ProtocolError] {
     tag == EVENT_TAG_IME_SET_MARKED_TEXT ||
     tag == EVENT_TAG_IME_UPDATE_COMPOSITION ||
     tag == EVENT_TAG_IME_INSERT_TEXT ||
-    tag == EVENT_TAG_CLIPBOARD_PASTE
+    tag == EVENT_TAG_CLIPBOARD_PASTE ||
+    tag == EVENT_TAG_A11Y_ACTION
   if tag == EVENT_TAG_POINTER_WHEEL {
     if declared_len != HOST_EVENT_WHEEL_BYTES {
       return Err(
@@ -956,7 +1001,7 @@ pub fn decode_host_event(bytes : Bytes) -> Result[HostEvent, ProtocolError] {
         _ => Ok(HostEvent::ImeCancelComposition)
       }
     }
-    15 | 16 | 17 | 20 | 22 => {
+    15 | 16 | 17 | 20 | 22 | 23 => {
       let utf16_len = read_i32_le_at(bytes, 32)
       if utf16_len < 0 {
         return Err(ProtocolError::NegativeCount(offset=32, value=utf16_len))
@@ -1075,7 +1120,7 @@ pub fn decode_host_event(bytes : Bytes) -> Result[HostEvent, ProtocolError] {
             ),
           )
         }
-        _ => {
+        22 => {
           if check_zero_i32_at(bytes, 16) is Err(e) {
             return Err(e)
           }
@@ -1093,6 +1138,34 @@ pub fn decode_host_event(bytes : Bytes) -> Result[HostEvent, ProtocolError] {
             Err(e) => return Err(e)
           }
           Ok(HostEvent::ClipboardPaste(text~))
+        }
+        _ => {
+          if pointer_id < 1 {
+            return Err(ProtocolError::InvalidValue(offset=16))
+          }
+          if button_tag < A11Y_ACTION_MIN || button_tag > A11Y_ACTION_MAX {
+            return Err(ProtocolError::InvalidEnumTag(offset=20, tag=button_tag))
+          }
+          if check_zero_i32_at(bytes, 24) is Err(e) {
+            return Err(e)
+          }
+          if check_zero_i32_at(bytes, 28) is Err(e) {
+            return Err(e)
+          }
+          if button_tag != A11Y_ACTION_SET_VALUE && utf16_len != 0 {
+            return Err(ProtocolError::InvalidValue(offset=32))
+          }
+          let text = match read_utf16le_padded(bytes, utf16_len, expected_len) {
+            Ok(s) => s
+            Err(e) => return Err(e)
+          }
+          Ok(
+            HostEvent::A11yAction(
+              node_id=pointer_id,
+              action=button_tag,
+              text~,
+            ),
+          )
         }
       }
     }
@@ -1621,4 +1694,437 @@ pub fn decode_text_measure_result(
     return Err(e)
   }
   Ok(res)
+}
+
+///|
+/// Shared authoritative header validator for `A11yUpdateWire`.
+fn validate_a11y_update_header(
+  seq : Int32,
+  root_id : Int32,
+  focused_id : Int32,
+  active_modal_id : Int32,
+  flags : Int32,
+) -> Result[Unit, ProtocolError] {
+  if seq < 0 {
+    return Err(ProtocolError::NegativeCount(offset=12, value=seq))
+  }
+  if root_id < 0 {
+    return Err(ProtocolError::NegativeCount(offset=16, value=root_id))
+  }
+  if focused_id < 0 {
+    return Err(ProtocolError::NegativeCount(offset=20, value=focused_id))
+  }
+  if active_modal_id < 0 {
+    return Err(ProtocolError::NegativeCount(offset=24, value=active_modal_id))
+  }
+  if (flags & A11Y_UPDATE_FLAGS_VALID_MASK.lnot()) != 0 {
+    return Err(ProtocolError::InvalidFlags(offset=28, flags~))
+  }
+  Ok(())
+}
+
+///|
+/// Shared authoritative node record validator for `A11yNodeRecordWire`.
+fn validate_a11y_node_record(
+  rec : A11yNodeRecordWire,
+  rec_off : Int32,
+) -> Result[Unit, ProtocolError] {
+  if rec.node_id < 1 {
+    return Err(ProtocolError::InvalidValue(offset=rec_off))
+  }
+  if rec.parent_id < 0 {
+    return Err(ProtocolError::InvalidValue(offset=rec_off + 4))
+  }
+  if rec.role_tag < A11Y_ROLE_MIN || rec.role_tag > A11Y_ROLE_MAX {
+    return Err(
+      ProtocolError::InvalidEnumTag(offset=rec_off + 8, tag=rec.role_tag),
+    )
+  }
+  if (rec.state_flags & A11Y_STATE_VALID_MASK.lnot()) != 0 {
+    return Err(
+      ProtocolError::InvalidFlags(offset=rec_off + 12, flags=rec.state_flags),
+    )
+  }
+  if (rec.action_mask & A11Y_ACTION_MASK_VALID.lnot()) != 0 {
+    return Err(
+      ProtocolError::InvalidFlags(offset=rec_off + 16, flags=rec.action_mask),
+    )
+  }
+  if rec.selection_start < 0 {
+    return Err(
+      ProtocolError::NegativeCount(
+        offset=rec_off + 20,
+        value=rec.selection_start,
+      ),
+    )
+  }
+  if rec.selection_end < 0 {
+    return Err(
+      ProtocolError::NegativeCount(offset=rec_off + 24, value=rec.selection_end),
+    )
+  }
+  if rec.row_count < 0 {
+    return Err(
+      ProtocolError::NegativeCount(offset=rec_off + 28, value=rec.row_count),
+    )
+  }
+  if rec.row_index < -1 {
+    return Err(ProtocolError::InvalidValue(offset=rec_off + 32))
+  }
+  if rec.col_count < 0 {
+    return Err(
+      ProtocolError::NegativeCount(offset=rec_off + 36, value=rec.col_count),
+    )
+  }
+  if rec.col_index < -1 {
+    return Err(ProtocolError::InvalidValue(offset=rec_off + 40))
+  }
+  if rec.tree_level < -1 {
+    return Err(ProtocolError::InvalidValue(offset=rec_off + 44))
+  }
+  let name_u16 = rec.name.length()
+  if name_u16 > A11Y_MAX_UTF16_LEN {
+    return Err(ProtocolError::InvalidValue(offset=rec_off + 52))
+  }
+  let value_u16 = rec.value.length()
+  if value_u16 > A11Y_MAX_UTF16_LEN {
+    return Err(ProtocolError::InvalidValue(offset=rec_off + 56))
+  }
+  if rec.selection_start > value_u16 {
+    return Err(ProtocolError::InvalidValue(offset=rec_off + 20))
+  }
+  if rec.selection_end > value_u16 {
+    return Err(ProtocolError::InvalidValue(offset=rec_off + 24))
+  }
+  if !is_finite_double(rec.bounds_x) {
+    return Err(ProtocolError::NonFiniteFloat(offset=rec_off + 64))
+  }
+  if !is_finite_double(rec.bounds_y) {
+    return Err(ProtocolError::NonFiniteFloat(offset=rec_off + 72))
+  }
+  if !is_finite_double(rec.bounds_width) {
+    return Err(ProtocolError::NonFiniteFloat(offset=rec_off + 80))
+  }
+  if rec.bounds_width < 0.0 {
+    return Err(ProtocolError::InvalidValue(offset=rec_off + 80))
+  }
+  if !is_finite_double(rec.bounds_height) {
+    return Err(ProtocolError::NonFiniteFloat(offset=rec_off + 88))
+  }
+  if rec.bounds_height < 0.0 {
+    return Err(ProtocolError::InvalidValue(offset=rec_off + 88))
+  }
+  let child_count = rec.children.length()
+  for i = 0; i < child_count; i = i + 1 {
+    if rec.children[i] < 1 {
+      return Err(
+        ProtocolError::InvalidValue(offset=rec_off + A11Y_NODE_HEADER_BYTES + i * 4),
+      )
+    }
+  }
+  Ok(())
+}
+
+///|
+/// Encodes an `A11yUpdateWire` into an 8-byte aligned little-endian binary packet
+/// (`"PRMA"` v1): 40B top-level header + 8B-aligned removed IDs + 8B-aligned
+/// 96B-header variable-length node upsert records.
+pub fn encode_a11y_update(
+  update : A11yUpdateWire,
+) -> Result[Bytes, ProtocolError] {
+  if validate_a11y_update_header(
+      update.seq,
+      update.root_id,
+      update.focused_id,
+      update.active_modal_id,
+      update.flags,
+    )
+    is Err(e) {
+    return Err(e)
+  }
+  let remove_count = update.removed_ids.length()
+  for i = 0; i < remove_count; i = i + 1 {
+    if update.removed_ids[i] < 1 {
+      return Err(
+        ProtocolError::InvalidValue(offset=A11Y_UPDATE_HEADER_BYTES + i * 4),
+      )
+    }
+  }
+  let upsert_count = update.upserts.length()
+  let mut cursor64 = a11y_update_upserts_offset(remove_count).to_int64()
+  for i = 0; i < upsert_count; i = i + 1 {
+    let rec = update.upserts[i]
+    let rec_off = cursor64.to_int()
+    if validate_a11y_node_record(rec, rec_off) is Err(e) {
+      return Err(e)
+    }
+    let raw_rec64 = A11Y_NODE_HEADER_BYTES.to_int64() +
+      rec.children.length().to_int64() * 4L +
+      rec.name.length().to_int64() * 2L +
+      rec.value.length().to_int64() * 2L
+    let aligned_rec64 = ((raw_rec64 + 7L) / 8L) * 8L
+    cursor64 = cursor64 + aligned_rec64
+    if cursor64 > 2147483647L {
+      return Err(ProtocolError::InvalidValue(offset=8))
+    }
+  }
+  let total_bytes = cursor64.to_int()
+  let buf = Buffer(capacity=total_bytes)
+  // 40-byte top-level header (`10 × i32`)
+  write_u32_le(buf, A11Y_UPDATE_MAGIC)
+  write_i32_le(buf, PROTOCOL_VERSION)
+  write_i32_le(buf, total_bytes)
+  write_i32_le(buf, update.seq)
+  write_i32_le(buf, update.root_id)
+  write_i32_le(buf, update.focused_id)
+  write_i32_le(buf, update.active_modal_id)
+  write_i32_le(buf, update.flags)
+  write_i32_le(buf, upsert_count)
+  write_i32_le(buf, remove_count)
+  // Removed IDs section + odd-count 4-byte zero pad
+  for i = 0; i < remove_count; i = i + 1 {
+    write_i32_le(buf, update.removed_ids[i])
+  }
+  if (remove_count & 1) == 1 {
+    write_i32_le(buf, 0)
+  }
+  // Upsert records
+  for i = 0; i < upsert_count; i = i + 1 {
+    let rec = update.upserts[i]
+    let child_count = rec.children.length()
+    let name_u16 = rec.name.length()
+    let value_u16 = rec.value.length()
+    // 96-byte fixed node header (`16 × i32 [0..63]` + `4 × f64 [64..95]`)
+    write_i32_le(buf, rec.node_id)
+    write_i32_le(buf, rec.parent_id)
+    write_i32_le(buf, rec.role_tag)
+    write_i32_le(buf, rec.state_flags)
+    write_i32_le(buf, rec.action_mask)
+    write_i32_le(buf, rec.selection_start)
+    write_i32_le(buf, rec.selection_end)
+    write_i32_le(buf, rec.row_count)
+    write_i32_le(buf, rec.row_index)
+    write_i32_le(buf, rec.col_count)
+    write_i32_le(buf, rec.col_index)
+    write_i32_le(buf, rec.tree_level)
+    write_i32_le(buf, child_count)
+    write_i32_le(buf, name_u16)
+    write_i32_le(buf, value_u16)
+    write_i32_le(buf, 0) // reserved = 0 at offset +60
+    write_f64_le(buf, rec.bounds_x)
+    write_f64_le(buf, rec.bounds_y)
+    write_f64_le(buf, rec.bounds_width)
+    write_f64_le(buf, rec.bounds_height)
+    // Variable-length payload: child_ids, name UTF-16 LE, value UTF-16 LE, zero pad
+    for c = 0; c < child_count; c = c + 1 {
+      write_i32_le(buf, rec.children[c])
+    }
+    write_utf16le_raw(buf, rec.name)
+    write_utf16le_raw(buf, rec.value)
+    let raw_bytes = A11Y_NODE_HEADER_BYTES +
+      child_count * 4 +
+      name_u16 * 2 +
+      value_u16 * 2
+    let aligned_bytes = ((raw_bytes + 7) / WIRE_ALIGNMENT) * WIRE_ALIGNMENT
+    for _p = raw_bytes; _p < aligned_bytes; _p = _p + 1 {
+      buf.write_byte(b'\x00')
+    }
+  }
+  Ok(buf.to_bytes())
+}
+
+///|
+/// Decodes and strictly validates an 8-byte aligned little-endian `A11yUpdateWire`
+/// packet (`"PRMA"` v1), rejecting truncation, misalignment, bad magic/version/flags,
+/// invalid role/ID/selection/bounds, non-finite floats, and non-zero padding.
+pub fn decode_a11y_update(
+  bytes : Bytes,
+) -> Result[A11yUpdateWire, ProtocolError] {
+  let len = bytes.length()
+  if len < A11Y_UPDATE_HEADER_BYTES {
+    return Err(ProtocolError::TruncatedHeader)
+  }
+  let magic = read_u32_le_at(bytes, 0)
+  if magic != A11Y_UPDATE_MAGIC {
+    return Err(ProtocolError::InvalidMagic(magic))
+  }
+  let version = read_i32_le_at(bytes, 4)
+  if version != PROTOCOL_VERSION {
+    return Err(ProtocolError::UnsupportedVersion(version))
+  }
+  if len % WIRE_ALIGNMENT != 0 {
+    return Err(ProtocolError::UnalignedLength(len))
+  }
+  let total_bytes = read_i32_le_at(bytes, 8)
+  if total_bytes < A11Y_UPDATE_HEADER_BYTES {
+    return Err(
+      ProtocolError::LengthMismatch(
+        expected=A11Y_UPDATE_HEADER_BYTES,
+        actual=total_bytes,
+      ),
+    )
+  }
+  if total_bytes % WIRE_ALIGNMENT != 0 {
+    return Err(ProtocolError::UnalignedLength(total_bytes))
+  }
+  if len < total_bytes {
+    return Err(ProtocolError::TruncatedPayload(offset=len))
+  }
+  if len > total_bytes {
+    return Err(ProtocolError::TrailingBytes(offset=total_bytes))
+  }
+  let seq = read_i32_le_at(bytes, 12)
+  let root_id = read_i32_le_at(bytes, 16)
+  let focused_id = read_i32_le_at(bytes, 20)
+  let active_modal_id = read_i32_le_at(bytes, 24)
+  let flags = read_i32_le_at(bytes, 28)
+  if validate_a11y_update_header(seq, root_id, focused_id, active_modal_id, flags)
+    is Err(e) {
+    return Err(e)
+  }
+  let upsert_count = read_i32_le_at(bytes, 32)
+  if upsert_count < 0 {
+    return Err(ProtocolError::NegativeCount(offset=32, value=upsert_count))
+  }
+  let remove_count = read_i32_le_at(bytes, 36)
+  if remove_count < 0 {
+    return Err(ProtocolError::NegativeCount(offset=36, value=remove_count))
+  }
+  let remove_pad64 : Int64 = if (remove_count & 1) == 1 { 4L } else { 0L }
+  let upserts_off64 = A11Y_UPDATE_HEADER_BYTES.to_int64() +
+    remove_count.to_int64() * 4L +
+    remove_pad64
+  if upserts_off64 > total_bytes.to_int64() {
+    return Err(ProtocolError::TruncatedPayload(offset=total_bytes))
+  }
+  let min_upserts_bytes64 = upsert_count.to_int64() *
+    A11Y_NODE_HEADER_BYTES.to_int64()
+  if upserts_off64 + min_upserts_bytes64 > total_bytes.to_int64() {
+    return Err(ProtocolError::TruncatedPayload(offset=total_bytes))
+  }
+  let removed_ids : Array[Int32] = Array(capacity=remove_count)
+  let mut cursor = A11Y_UPDATE_HEADER_BYTES
+  for _i = 0; _i < remove_count; _i = _i + 1 {
+    let rid = read_i32_le_at(bytes, cursor)
+    if rid < 1 {
+      return Err(ProtocolError::InvalidValue(offset=cursor))
+    }
+    removed_ids.push(rid)
+    cursor = cursor + 4
+  }
+  if (remove_count & 1) == 1 {
+    if check_zero_i32_at(bytes, cursor) is Err(e) {
+      return Err(e)
+    }
+    cursor = cursor + 4
+  }
+  let upserts : Array[A11yNodeRecordWire] = Array(capacity=upsert_count)
+  for _i = 0; _i < upsert_count; _i = _i + 1 {
+    let rec_off = cursor
+    if rec_off.to_int64() + A11Y_NODE_HEADER_BYTES.to_int64() >
+      total_bytes.to_int64() {
+      return Err(ProtocolError::TruncatedPayload(offset=total_bytes))
+    }
+    let node_id = read_i32_le_at(bytes, rec_off)
+    let parent_id = read_i32_le_at(bytes, rec_off + 4)
+    let role_tag = read_i32_le_at(bytes, rec_off + 8)
+    let state_flags = read_i32_le_at(bytes, rec_off + 12)
+    let action_mask = read_i32_le_at(bytes, rec_off + 16)
+    let selection_start = read_i32_le_at(bytes, rec_off + 20)
+    let selection_end = read_i32_le_at(bytes, rec_off + 24)
+    let row_count = read_i32_le_at(bytes, rec_off + 28)
+    let row_index = read_i32_le_at(bytes, rec_off + 32)
+    let col_count = read_i32_le_at(bytes, rec_off + 36)
+    let col_index = read_i32_le_at(bytes, rec_off + 40)
+    let tree_level = read_i32_le_at(bytes, rec_off + 44)
+    let child_count = read_i32_le_at(bytes, rec_off + 48)
+    if child_count < 0 {
+      return Err(
+        ProtocolError::NegativeCount(offset=rec_off + 48, value=child_count),
+      )
+    }
+    let name_u16 = read_i32_le_at(bytes, rec_off + 52)
+    if name_u16 < 0 {
+      return Err(
+        ProtocolError::NegativeCount(offset=rec_off + 52, value=name_u16),
+      )
+    }
+    if name_u16 > A11Y_MAX_UTF16_LEN {
+      return Err(ProtocolError::InvalidValue(offset=rec_off + 52))
+    }
+    let value_u16 = read_i32_le_at(bytes, rec_off + 56)
+    if value_u16 < 0 {
+      return Err(
+        ProtocolError::NegativeCount(offset=rec_off + 56, value=value_u16),
+      )
+    }
+    if value_u16 > A11Y_MAX_UTF16_LEN {
+      return Err(ProtocolError::InvalidValue(offset=rec_off + 56))
+    }
+    if check_zero_i32_at(bytes, rec_off + 60) is Err(e) {
+      return Err(e)
+    }
+    let bounds_x = read_u64_le_at(bytes, rec_off + 64).reinterpret_as_double()
+    let bounds_y = read_u64_le_at(bytes, rec_off + 72).reinterpret_as_double()
+    let bounds_width = read_u64_le_at(bytes, rec_off + 80).reinterpret_as_double()
+    let bounds_height = read_u64_le_at(bytes, rec_off + 88).reinterpret_as_double()
+    let raw_rec64 = A11Y_NODE_HEADER_BYTES.to_int64() +
+      child_count.to_int64() * 4L +
+      name_u16.to_int64() * 2L +
+      value_u16.to_int64() * 2L
+    let aligned_rec64 = ((raw_rec64 + 7L) / 8L) * 8L
+    if rec_off.to_int64() + aligned_rec64 > total_bytes.to_int64() {
+      return Err(ProtocolError::TruncatedPayload(offset=total_bytes))
+    }
+    let mut payload_pos = rec_off + A11Y_NODE_HEADER_BYTES
+    let children : Array[Int32] = Array(capacity=child_count)
+    for _c = 0; _c < child_count; _c = _c + 1 {
+      let cid = read_i32_le_at(bytes, payload_pos)
+      if cid < 1 {
+        return Err(ProtocolError::InvalidValue(offset=payload_pos))
+      }
+      children.push(cid)
+      payload_pos = payload_pos + 4
+    }
+    let name = read_utf16le_slice(bytes, payload_pos, name_u16)
+    payload_pos = payload_pos + name_u16 * 2
+    let value = read_utf16le_slice(bytes, payload_pos, value_u16)
+    payload_pos = payload_pos + value_u16 * 2
+    let rec_end = rec_off + aligned_rec64.to_int()
+    for p = payload_pos; p < rec_end; p = p + 1 {
+      if bytes[p] != b'\x00' {
+        return Err(ProtocolError::NonZeroPadding(offset=p))
+      }
+    }
+    let rec : A11yNodeRecordWire = {
+      node_id,
+      parent_id,
+      role_tag,
+      state_flags,
+      action_mask,
+      selection_start,
+      selection_end,
+      row_count,
+      row_index,
+      col_count,
+      col_index,
+      tree_level,
+      bounds_x,
+      bounds_y,
+      bounds_width,
+      bounds_height,
+      children,
+      name,
+      value,
+    }
+    if validate_a11y_node_record(rec, rec_off) is Err(e) {
+      return Err(e)
+    }
+    upserts.push(rec)
+    cursor = rec_end
+  }
+  if cursor != total_bytes {
+    return Err(ProtocolError::TrailingBytes(offset=cursor))
+  }
+  Ok({ seq, root_id, focused_id, active_modal_id, flags, removed_ids, upserts })
 }

@@ -709,10 +709,10 @@ test "EVENT_TAG_SURFACE_LOST (10) and EVENT_TAG_PROBE_STEP (11) strict positive 
       Err(@wire.ProtocolError::NonZeroPadding(offset=off)),
     )
   }
-  // Tag 23 (first unassigned tag above 22) remains invalid.
+  // Tag 24 (first unassigned tag above 23) remains invalid.
   assert_eq(
-    @wire.decode_host_event(patch_u32_le(valid_probe, 8, 23U)),
-    Err(@wire.ProtocolError::InvalidEnumTag(offset=8, tag=23)),
+    @wire.decode_host_event(patch_u32_le(valid_probe, 8, 24U)),
+    Err(@wire.ProtocolError::InvalidEnumTag(offset=8, tag=24)),
   )
 }
 
@@ -994,5 +994,490 @@ test "Extended HostEvent tags 12..22 reject truncated, unaligned, out-of-range, 
   assert_eq(
     @wire.decode_host_event(patch_u32_le(blink, 16, 1U)),
     Err(@wire.ProtocolError::NonZeroPadding(offset=16)),
+  )
+}
+
+///|
+test "HostEvent::A11yAction (tag 23) roundtrip across all 5 actions, embedded NUL, and surrogate pairs" {
+  let events : Array[@wire.HostEvent] = [
+    @wire.HostEvent::A11yAction(
+      node_id=1,
+      action=@wire.A11Y_ACTION_PRESS,
+      text="",
+    ),
+    @wire.HostEvent::A11yAction(
+      node_id=42,
+      action=@wire.A11Y_ACTION_FOCUS,
+      text="",
+    ),
+    @wire.HostEvent::A11yAction(
+      node_id=7,
+      action=@wire.A11Y_ACTION_SET_VALUE,
+      text="",
+    ),
+    @wire.HostEvent::A11yAction(
+      node_id=8,
+      action=@wire.A11Y_ACTION_SET_VALUE,
+      text="中", // 1 UTF-16 code unit -> 6 pad bytes
+    ),
+    @wire.HostEvent::A11yAction(
+      node_id=9,
+      action=@wire.A11Y_ACTION_SET_VALUE,
+      text="你好", // 2 UTF-16 code units -> 4 pad bytes
+    ),
+    @wire.HostEvent::A11yAction(
+      node_id=10,
+      action=@wire.A11Y_ACTION_SET_VALUE,
+      text="A😀", // 3 UTF-16 code units (BMP + surrogate pair) -> 2 pad bytes
+    ),
+    @wire.HostEvent::A11yAction(
+      node_id=11,
+      action=@wire.A11Y_ACTION_SET_VALUE,
+      text="ab\u0000c", // 4 UTF-16 code units with embedded NUL -> 0 pad bytes
+    ),
+    @wire.HostEvent::A11yAction(
+      node_id=12,
+      action=@wire.A11Y_ACTION_SET_VALUE,
+      text="Hi🚀\u0000!", // 6 UTF-16 code units
+    ),
+    @wire.HostEvent::A11yAction(
+      node_id=13,
+      action=@wire.A11Y_ACTION_EXPAND_COLLAPSE,
+      text="",
+    ),
+    @wire.HostEvent::A11yAction(
+      node_id=14,
+      action=@wire.A11Y_ACTION_SCROLL_INTO_VIEW,
+      text="",
+    ),
+  ]
+  for ev in events {
+    let encoded = @wire.encode_host_event(ev).unwrap()
+    assert_eq(encoded.length() % @wire.WIRE_ALIGNMENT, 0)
+    assert_eq(@wire.decode_host_event(encoded), Ok(ev))
+  }
+}
+
+///|
+test "HostEvent::A11yAction rejects invalid node_id, action tag, unexpected text, and non-zero padding" {
+  // Invalid node_id <= 0
+  assert_eq(
+    @wire.encode_host_event(
+      @wire.HostEvent::A11yAction(
+        node_id=0,
+        action=@wire.A11Y_ACTION_PRESS,
+        text="",
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=16)),
+  )
+  assert_eq(
+    @wire.encode_host_event(
+      @wire.HostEvent::A11yAction(
+        node_id=-3,
+        action=@wire.A11Y_ACTION_PRESS,
+        text="",
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=16)),
+  )
+  // Invalid action tags (0 and 6)
+  assert_eq(
+    @wire.encode_host_event(
+      @wire.HostEvent::A11yAction(node_id=1, action=0, text=""),
+    ),
+    Err(@wire.ProtocolError::InvalidEnumTag(offset=20, tag=0)),
+  )
+  assert_eq(
+    @wire.encode_host_event(
+      @wire.HostEvent::A11yAction(node_id=1, action=6, text=""),
+    ),
+    Err(@wire.ProtocolError::InvalidEnumTag(offset=20, tag=6)),
+  )
+  // Non-SetValue action with non-empty text
+  assert_eq(
+    @wire.encode_host_event(
+      @wire.HostEvent::A11yAction(
+        node_id=1,
+        action=@wire.A11Y_ACTION_PRESS,
+        text="nope",
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=32)),
+  )
+
+  // Decode-side validation on patched valid SetValue packet (1 UTF-16 unit -> pad at 58..63)
+  let valid = @wire.encode_host_event(
+    @wire.HostEvent::A11yAction(
+      node_id=5,
+      action=@wire.A11Y_ACTION_SET_VALUE,
+      text="中",
+    ),
+  ).unwrap()
+  assert_eq(valid.length(), 64)
+  // Invalid node_id = 0
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(valid, 16, 0U)),
+    Err(@wire.ProtocolError::InvalidValue(offset=16)),
+  )
+  // Invalid action tag = 9
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(valid, 20, 9U)),
+    Err(@wire.ProtocolError::InvalidEnumTag(offset=20, tag=9)),
+  )
+  // Action changed to Press (1) while utf16_len == 1
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(valid, 20, 1U)),
+    Err(@wire.ProtocolError::InvalidValue(offset=32)),
+  )
+  // Non-zero reserved fields at 24, 28, 36, 40, 48
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(valid, 24, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=24)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(valid, 28, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=28)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(valid, 36, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=36)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u64_le(valid, 40, 1UL)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=40)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u64_le(valid, 48, 1UL)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=48)),
+  )
+  // Non-zero UTF-16 trailing pad bytes (58..63)
+  for p = 58; p < 64; p = p + 1 {
+    assert_eq(
+      @wire.decode_host_event(patch_byte(valid, p, b'\x01')),
+      Err(@wire.ProtocolError::NonZeroPadding(offset=p)),
+    )
+  }
+  // Truncated & trailing
+  assert_eq(
+    @wire.decode_host_event(valid[0:56].to_owned()),
+    Err(@wire.ProtocolError::TruncatedPayload(offset=56)),
+  )
+  assert_eq(
+    @wire.decode_host_event(append_zero_bytes(valid, 8)),
+    Err(@wire.ProtocolError::TrailingBytes(offset=64)),
+  )
+}
+
+///|
+test "A11yUpdateWire roundtrip across empty reset, odd/even removals, all 13 roles, and UTF-16 alignment" {
+  // 1. Minimal empty reset packet (40 bytes)
+  let empty_upd = @wire.A11yUpdateWire::new(
+    seq=0,
+    root_id=0,
+    focused_id=0,
+    active_modal_id=0,
+    full_reset=true,
+    focus_changed=false,
+    modal_changed=false,
+    removed_ids=[],
+    upserts=[],
+  )
+  let empty_bytes = @wire.encode_a11y_update(empty_upd).unwrap()
+  assert_eq(empty_bytes.length(), @wire.A11Y_UPDATE_HEADER_BYTES)
+  let decoded_empty = @wire.decode_a11y_update(empty_bytes).unwrap()
+  assert_eq(decoded_empty, empty_upd)
+  assert_true(decoded_empty.is_full_reset())
+  assert_false(decoded_empty.is_focus_changed())
+  assert_false(decoded_empty.is_modal_changed())
+
+  // 2. Odd remove_count (3 removals -> 4B zero pad) + records covering all 13 roles & padding remainders
+  let records : Array[@wire.A11yNodeRecordWire] = []
+  let names = [
+    "", "A", "AB", "A😀", "中文\u0000!", "Row 0", "Cell", "Split", "Btn", "List",
+    "Menu", "Item", "Dialog",
+  ]
+  for r = 1; r <= 13; r = r + 1 {
+    let val = if r == @wire.A11Y_ROLE_TEXT_FIELD { "Hello😀\u0000!" } else { "" }
+    let sel_start = if r == @wire.A11Y_ROLE_TEXT_FIELD { 2 } else { 0 }
+    let sel_end = if r == @wire.A11Y_ROLE_TEXT_FIELD { val.length() } else { 0 }
+    let kids = if r == 1 { [2, 3, 4] } else if r == 2 { [5] } else { [] }
+    let rec : @wire.A11yNodeRecordWire = {
+      node_id: r,
+      parent_id: if r == 1 { 0 } else { 1 },
+      role_tag: r,
+      state_flags: if r == 13 {
+        @wire.A11Y_STATE_MODAL
+      } else if r == 4 {
+        @wire.A11Y_STATE_FOCUSED | @wire.A11Y_STATE_CHECKED
+      } else if r == 10 {
+        @wire.A11Y_STATE_EXPANDABLE | @wire.A11Y_STATE_EXPANDED
+      } else {
+        0
+      },
+      action_mask: if r == 4 {
+        @wire.A11Y_ACTION_MASK_PRESS | @wire.A11Y_ACTION_MASK_FOCUS
+      } else if r == 5 {
+        @wire.A11Y_ACTION_MASK_SET_VALUE | @wire.A11Y_ACTION_MASK_FOCUS
+      } else {
+        0
+      },
+      selection_start: sel_start,
+      selection_end: sel_end,
+      row_count: if r == @wire.A11Y_ROLE_TABLE { 100000 } else { 0 },
+      row_index: if r == @wire.A11Y_ROLE_ROW || r == @wire.A11Y_ROLE_CELL {
+        42
+      } else {
+        -1
+      },
+      col_count: if r == @wire.A11Y_ROLE_TABLE { 3 } else { 0 },
+      col_index: if r == @wire.A11Y_ROLE_CELL { 1 } else { -1 },
+      tree_level: if r == @wire.A11Y_ROLE_TREE_ITEM { 2 } else { -1 },
+      bounds_x: r.to_double() * 10.5,
+      bounds_y: r.to_double() * 4.25,
+      bounds_width: 120.0,
+      bounds_height: 32.0,
+      children: kids,
+      name: names[r - 1],
+      value: val,
+    }
+    records.push(rec)
+  }
+  let full_upd = @wire.A11yUpdateWire::new(
+    seq=7,
+    root_id=1,
+    focused_id=4,
+    active_modal_id=13,
+    full_reset=false,
+    focus_changed=true,
+    modal_changed=true,
+    removed_ids=[101, 102, 103],
+    upserts=records,
+  )
+  assert_eq(@wire.a11y_update_upserts_offset(3), 56)
+  assert_eq(@wire.a11y_update_upserts_offset(2), 48)
+  let bytes = @wire.encode_a11y_update(full_upd).unwrap()
+  assert_eq(bytes.length() % @wire.WIRE_ALIGNMENT, 0)
+  let decoded = @wire.decode_a11y_update(bytes).unwrap()
+  assert_eq(decoded, full_upd)
+  assert_false(decoded.is_full_reset())
+  assert_true(decoded.is_focus_changed())
+  assert_true(decoded.is_modal_changed())
+}
+
+///|
+test "A11yUpdateWire strictly rejects truncated, unaligned, malformed, non-zero pad, invalid role, and NaN bounds" {
+  let rec : @wire.A11yNodeRecordWire = {
+    node_id: 2,
+    parent_id: 1,
+    role_tag: @wire.A11Y_ROLE_TEXT_FIELD,
+    state_flags: @wire.A11Y_STATE_FOCUSED,
+    action_mask: @wire.A11Y_ACTION_MASK_SET_VALUE,
+    selection_start: 0,
+    selection_end: 1,
+    row_count: 0,
+    row_index: -1,
+    col_count: 0,
+    col_index: -1,
+    tree_level: -1,
+    bounds_x: 10.0,
+    bounds_y: 20.0,
+    bounds_width: 200.0,
+    bounds_height: 32.0,
+    children: [3],
+    name: "N", // 1 UTF-16 unit = 2B
+    value: "V", // 1 UTF-16 unit = 2B -> raw = 96 + 4 + 2 + 2 = 104 (0 pad), wait let's make 1 child + "N" + "" -> raw = 102 -> pad at +102, +103!
+  }
+  let rec_padded : @wire.A11yNodeRecordWire = { ..rec, selection_end: 0, value: "" }
+  // 1 removal (odd) -> 4B pad at offset 44; upsert starts at offset 48; raw = 96+4+2 = 102 -> aligned = 104, pad at 48+102=150, 48+103=151.
+  let valid_upd = @wire.A11yUpdateWire::new(
+    seq=1,
+    root_id=1,
+    focused_id=2,
+    active_modal_id=0,
+    full_reset=false,
+    focus_changed=true,
+    modal_changed=false,
+    removed_ids=[9],
+    upserts=[rec_padded],
+  )
+  let bytes = @wire.encode_a11y_update(valid_upd).unwrap()
+  assert_eq(bytes.length(), 48 + 104)
+  assert_eq(@wire.decode_a11y_update(bytes), Ok(valid_upd))
+
+  // Header errors
+  assert_eq(
+    @wire.decode_a11y_update(bytes[0:32].to_owned()),
+    Err(@wire.ProtocolError::TruncatedHeader),
+  )
+  assert_eq(
+    @wire.decode_a11y_update(patch_u32_le(bytes, 0, 0x12345678U)),
+    Err(@wire.ProtocolError::InvalidMagic(0x12345678U)),
+  )
+  assert_eq(
+    @wire.decode_a11y_update(patch_u32_le(bytes, 4, 2U)),
+    Err(@wire.ProtocolError::UnsupportedVersion(2)),
+  )
+  assert_eq(
+    @wire.decode_a11y_update(bytes[0:44].to_owned()),
+    Err(@wire.ProtocolError::UnalignedLength(44)),
+  )
+  assert_eq(
+    @wire.decode_a11y_update(patch_u32_le(bytes, 8, 32U)),
+    Err(@wire.ProtocolError::LengthMismatch(expected=40, actual=32)),
+  )
+  assert_eq(
+    @wire.decode_a11y_update(patch_u32_le(bytes, 8, 44U)),
+    Err(@wire.ProtocolError::UnalignedLength(44)),
+  )
+  assert_eq(
+    @wire.decode_a11y_update(bytes[0:48].to_owned()),
+    Err(@wire.ProtocolError::TruncatedPayload(offset=48)),
+  )
+  assert_eq(
+    @wire.decode_a11y_update(append_zero_bytes(bytes, 8)),
+    Err(@wire.ProtocolError::TrailingBytes(offset=152)),
+  )
+  assert_eq(
+    @wire.decode_a11y_update(patch_u32_le(bytes, 28, 0x08U)),
+    Err(@wire.ProtocolError::InvalidFlags(offset=28, flags=8)),
+  )
+  // Invalid removed ID = 0
+  assert_eq(
+    @wire.decode_a11y_update(patch_u32_le(bytes, 40, 0U)),
+    Err(@wire.ProtocolError::InvalidValue(offset=40)),
+  )
+  // Non-zero odd-remove 4-byte padding at offset 44
+  assert_eq(
+    @wire.decode_a11y_update(patch_u32_le(bytes, 44, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=44)),
+  )
+
+  // Node record errors (rec_off = 48)
+  // Invalid node_id = 0
+  assert_eq(
+    @wire.decode_a11y_update(patch_u32_le(bytes, 48, 0U)),
+    Err(@wire.ProtocolError::InvalidValue(offset=48)),
+  )
+  // Invalid role_tag = 0 and 14
+  assert_eq(
+    @wire.decode_a11y_update(patch_u32_le(bytes, 48 + 8, 0U)),
+    Err(@wire.ProtocolError::InvalidEnumTag(offset=56, tag=0)),
+  )
+  assert_eq(
+    @wire.decode_a11y_update(patch_u32_le(bytes, 48 + 8, 14U)),
+    Err(@wire.ProtocolError::InvalidEnumTag(offset=56, tag=14)),
+  )
+  // Invalid state_flags bit
+  assert_eq(
+    @wire.decode_a11y_update(patch_u32_le(bytes, 48 + 12, 0x80U)),
+    Err(@wire.ProtocolError::InvalidFlags(offset=60, flags=128)),
+  )
+  // Invalid action_mask bit
+  assert_eq(
+    @wire.decode_a11y_update(patch_u32_le(bytes, 48 + 16, 0x20U)),
+    Err(@wire.ProtocolError::InvalidFlags(offset=64, flags=32)),
+  )
+  // Out-of-bounds selection_end (> value.length() == 0)
+  assert_eq(
+    @wire.decode_a11y_update(patch_u32_le(bytes, 48 + 24, 1U)),
+    Err(@wire.ProtocolError::InvalidValue(offset=72)),
+  )
+  // Invalid row_index = -2
+  assert_eq(
+    @wire.decode_a11y_update(patch_u32_le(bytes, 48 + 32, 0xFFFFFFFEU)),
+    Err(@wire.ProtocolError::InvalidValue(offset=80)),
+  )
+  // Non-zero reserved word at +60 (offset 108)
+  assert_eq(
+    @wire.decode_a11y_update(patch_u32_le(bytes, 48 + 60, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=108)),
+  )
+  // NaN in bounds_x (+64 = 112) and +Inf in bounds_width (+80 = 128)
+  assert_eq(
+    @wire.decode_a11y_update(patch_u64_le(bytes, 48 + 64, 0x7FF8000000000000UL)),
+    Err(@wire.ProtocolError::NonFiniteFloat(offset=112)),
+  )
+  assert_eq(
+    @wire.decode_a11y_update(patch_u64_le(bytes, 48 + 80, 0x7FF0000000000000UL)),
+    Err(@wire.ProtocolError::NonFiniteFloat(offset=128)),
+  )
+  // Negative bounds_height (-1.0)
+  assert_eq(
+    @wire.decode_a11y_update(patch_u64_le(bytes, 48 + 88, 0xBFF0000000000000UL)),
+    Err(@wire.ProtocolError::InvalidValue(offset=136)),
+  )
+  // Invalid child ID = 0 at offset 48 + 96 = 144
+  assert_eq(
+    @wire.decode_a11y_update(patch_u32_le(bytes, 144, 0U)),
+    Err(@wire.ProtocolError::InvalidValue(offset=144)),
+  )
+  // Non-zero trailing pad bytes at offsets 150 and 151
+  assert_eq(
+    @wire.decode_a11y_update(patch_byte(bytes, 150, b'\x01')),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=150)),
+  )
+  assert_eq(
+    @wire.decode_a11y_update(patch_byte(bytes, 151, b'\xFF')),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=151)),
+  )
+  // Encode-side rejects NaN bounds and invalid role
+  let nan_rec : @wire.A11yNodeRecordWire = { ..rec, bounds_y: 0.0 / 0.0 }
+  assert_eq(
+    @wire.encode_a11y_update(
+      @wire.A11yUpdateWire::new(
+        seq=1,
+        root_id=1,
+        focused_id=0,
+        active_modal_id=0,
+        full_reset=false,
+        focus_changed=false,
+        modal_changed=false,
+        removed_ids=[],
+        upserts=[nan_rec],
+      ),
+    ),
+    Err(@wire.ProtocolError::NonFiniteFloat(offset=40 + 72)),
+  )
+  let bad_role_rec : @wire.A11yNodeRecordWire = { ..rec, role_tag: 99 }
+  assert_eq(
+    @wire.encode_a11y_update(
+      @wire.A11yUpdateWire::new(
+        seq=1,
+        root_id=1,
+        focused_id=0,
+        active_modal_id=0,
+        full_reset=false,
+        focus_changed=false,
+        modal_changed=false,
+        removed_ids=[],
+        upserts=[bad_role_rec],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidEnumTag(offset=40 + 8, tag=99)),
+  )
+  // Adversarial huge upsert_count (1_000_000_000) in minimal packet rejected O(1) without OOM
+  let empty_pkt = @wire.encode_a11y_update(
+    @wire.A11yUpdateWire::new(
+      seq=0,
+      root_id=1,
+      focused_id=0,
+      active_modal_id=0,
+      full_reset=true,
+      focus_changed=false,
+      modal_changed=false,
+      removed_ids=[],
+      upserts=[],
+    ),
+  ).unwrap()
+  assert_eq(
+    @wire.decode_a11y_update(patch_u32_le(empty_pkt, 32, 1000000000U)),
+    Err(@wire.ProtocolError::TruncatedPayload(offset=40)),
+  )
+  // Declared total_bytes larger than actual records (internal trailing slack) rejected
+  let slack_pkt = patch_u32_le(append_zero_bytes(empty_pkt, 8), 8, 48U)
+  assert_eq(
+    @wire.decode_a11y_update(slack_pkt),
+    Err(@wire.ProtocolError::TrailingBytes(offset=40)),
   )
 }

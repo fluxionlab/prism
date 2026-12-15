@@ -180,6 +180,209 @@ pub const EVENT_TAG_WORKSPACE_ACTION : Int32 = 21
 pub const EVENT_TAG_CLIPBOARD_PASTE : Int32 = 22
 
 ///|
+/// Event tag: assistive technology action request (`node_id`, `action`, optional UTF-16 `SetValue` text).
+pub const EVENT_TAG_A11Y_ACTION : Int32 = 23
+
+///|
+/// Assistive action tag: press / invoke (`1`).
+pub const A11Y_ACTION_PRESS : Int32 = 1
+
+///|
+/// Assistive action tag: focus (`2`).
+pub const A11Y_ACTION_FOCUS : Int32 = 2
+
+///|
+/// Assistive action tag: set editable text value (`3`, carries UTF-16 payload).
+pub const A11Y_ACTION_SET_VALUE : Int32 = 3
+
+///|
+/// Assistive action tag: toggle expand / collapse (`4`).
+pub const A11Y_ACTION_EXPAND_COLLAPSE : Int32 = 4
+
+///|
+/// Assistive action tag: scroll item into viewport (`5`).
+pub const A11Y_ACTION_SCROLL_INTO_VIEW : Int32 = 5
+
+///|
+/// Minimum valid assistive action wire tag.
+pub const A11Y_ACTION_MIN : Int32 = 1
+
+///|
+/// Maximum valid assistive action wire tag.
+pub const A11Y_ACTION_MAX : Int32 = 5
+
+///|
+/// Little-endian magic for downlink `A11yUpdate` packets (`"PRMA"`).
+pub const A11Y_UPDATE_MAGIC : UInt32 = 0x414D5250U
+
+///|
+/// Fixed top-level header byte length of an `A11yUpdate` packet (`10 × i32 = 40B`, `40 % 8 == 0`).
+pub const A11Y_UPDATE_HEADER_BYTES : Int32 = 40
+
+///|
+/// Fixed per-node record header byte length inside `A11yUpdate` (`16 × i32 + 4 × f64 = 96B`, `96 % 8 == 0`).
+pub const A11Y_NODE_HEADER_BYTES : Int32 = 96
+
+///|
+/// Maximum UTF-16 code-unit length for `name` or `value` inside `A11yNodeRecordWire`.
+pub const A11Y_MAX_UTF16_LEN : Int32 = 1048576
+
+///|
+/// `A11yUpdate` header flag bit: host clears cached mirror tree before applying upserts.
+pub const A11Y_UPDATE_FLAG_FULL_RESET : Int32 = 1
+
+///|
+/// `A11yUpdate` header flag bit: effective focused accessibility node changed.
+pub const A11Y_UPDATE_FLAG_FOCUS_CHANGED : Int32 = 2
+
+///|
+/// `A11yUpdate` header flag bit: active modal dialog root changed.
+pub const A11Y_UPDATE_FLAG_MODAL_CHANGED : Int32 = 4
+
+///|
+/// Valid bitmask for `A11yUpdate` header flags.
+pub const A11Y_UPDATE_FLAGS_VALID_MASK : Int32 = 7
+
+///|
+/// Wire role tags (`1..13`) matching `fluxionlab/prism/a11y::A11yRole`.
+pub const A11Y_ROLE_WINDOW : Int32 = 1
+
+///|
+/// Wire role tag: Group (`2`).
+pub const A11Y_ROLE_GROUP : Int32 = 2
+
+///|
+/// Wire role tag: SplitGroup (`3`).
+pub const A11Y_ROLE_SPLIT_GROUP : Int32 = 3
+
+///|
+/// Wire role tag: Button (`4`).
+pub const A11Y_ROLE_BUTTON : Int32 = 4
+
+///|
+/// Wire role tag: TextField (`5`).
+pub const A11Y_ROLE_TEXT_FIELD : Int32 = 5
+
+///|
+/// Wire role tag: List (`6`).
+pub const A11Y_ROLE_LIST : Int32 = 6
+
+///|
+/// Wire role tag: Table (`7`).
+pub const A11Y_ROLE_TABLE : Int32 = 7
+
+///|
+/// Wire role tag: Row (`8`).
+pub const A11Y_ROLE_ROW : Int32 = 8
+
+///|
+/// Wire role tag: Cell (`9`).
+pub const A11Y_ROLE_CELL : Int32 = 9
+
+///|
+/// Wire role tag: TreeItem (`10`).
+pub const A11Y_ROLE_TREE_ITEM : Int32 = 10
+
+///|
+/// Wire role tag: Menu (`11`).
+pub const A11Y_ROLE_MENU : Int32 = 11
+
+///|
+/// Wire role tag: MenuItem (`12`).
+pub const A11Y_ROLE_MENU_ITEM : Int32 = 12
+
+///|
+/// Wire role tag: Dialog (`13`).
+pub const A11Y_ROLE_DIALOG : Int32 = 13
+
+///|
+/// Minimum valid accessibility role wire tag.
+pub const A11Y_ROLE_MIN : Int32 = 1
+
+///|
+/// Maximum valid accessibility role wire tag.
+pub const A11Y_ROLE_MAX : Int32 = 13
+
+///|
+/// Accessibility state flag bits (`0..127`).
+pub const A11Y_STATE_FOCUSED : Int32 = 1
+
+///|
+/// State bit: checked / selected.
+pub const A11Y_STATE_CHECKED : Int32 = 2
+
+///|
+/// State bit: expanded.
+pub const A11Y_STATE_EXPANDED : Int32 = 4
+
+///|
+/// State bit: disabled.
+pub const A11Y_STATE_DISABLED : Int32 = 8
+
+///|
+/// State bit: expandable.
+pub const A11Y_STATE_EXPANDABLE : Int32 = 16
+
+///|
+/// State bit: modal.
+pub const A11Y_STATE_MODAL : Int32 = 32
+
+///|
+/// State bit: hidden.
+pub const A11Y_STATE_HIDDEN : Int32 = 64
+
+///|
+/// Valid bitmask for accessibility node `state_flags`.
+pub const A11Y_STATE_VALID_MASK : Int32 = 127
+
+///|
+/// Accessibility capability mask bits (`0..31`).
+pub const A11Y_ACTION_MASK_PRESS : Int32 = 1
+
+///|
+/// Capability bit: Focus.
+pub const A11Y_ACTION_MASK_FOCUS : Int32 = 2
+
+///|
+/// Capability bit: SetValue.
+pub const A11Y_ACTION_MASK_SET_VALUE : Int32 = 4
+
+///|
+/// Capability bit: ExpandCollapse.
+pub const A11Y_ACTION_MASK_EXPAND_COLLAPSE : Int32 = 8
+
+///|
+/// Capability bit: ScrollIntoView.
+pub const A11Y_ACTION_MASK_SCROLL_INTO_VIEW : Int32 = 16
+
+///|
+/// Valid bitmask for accessibility node `action_mask`.
+pub const A11Y_ACTION_MASK_VALID : Int32 = 31
+
+///|
+/// Computes the 8-byte aligned byte offset where the `upserts` section begins
+/// inside an `A11yUpdate` wire packet given `remove_count`.
+pub fn a11y_update_upserts_offset(remove_count : Int32) -> Int32 {
+  let rc = if remove_count < 0 { 0 } else { remove_count }
+  let pad = if (rc & 1) == 1 { 4 } else { 0 }
+  A11Y_UPDATE_HEADER_BYTES + rc * 4 + pad
+}
+
+///|
+/// Computes the 8-byte aligned encoded byte length of a single `A11yNodeRecordWire`.
+pub fn a11y_node_record_aligned_bytes(
+  child_count : Int32,
+  name_utf16_len : Int32,
+  value_utf16_len : Int32,
+) -> Int32 {
+  let cc = if child_count < 0 { 0 } else { child_count }
+  let nl = if name_utf16_len < 0 { 0 } else { name_utf16_len }
+  let vl = if value_utf16_len < 0 { 0 } else { value_utf16_len }
+  let raw = A11Y_NODE_HEADER_BYTES + cc * 4 + nl * 2 + vl * 2
+  ((raw + 7) / WIRE_ALIGNMENT) * WIRE_ALIGNMENT
+}
+
+///|
 /// Key event lifecycle kind tags (`0..2`).
 pub const KEY_KIND_DOWN : Int32 = 0
 
@@ -494,6 +697,7 @@ pub(all) enum HostEvent {
   ImeInsertText(text~ : String, rep_start~ : Int32, rep_len~ : Int32)
   WorkspaceAction(action~ : Int32, arg0~ : Int32, arg1~ : Int32)
   ClipboardPaste(text~ : String)
+  A11yAction(node_id~ : Int32, action~ : Int32, text~ : String)
 }
 
 ///|
@@ -618,4 +822,88 @@ pub(all) struct TextMeasureResultWire {
   height : Double
   first_baseline : Double
   last_baseline : Double
+}
+
+///|
+/// Wire representation of a single accessibility node upsert record inside `A11yUpdateWire`.
+/// Fixed header is 96 bytes (`16 × i32 [0..63]` + `4 × f64 [64..95]`), followed by
+/// `child_count × i32`, `name` UTF-16 LE, `value` UTF-16 LE, and `0..7` zero-pad bytes.
+#derive(Eq, Debug)
+pub(all) struct A11yNodeRecordWire {
+  node_id : Int32
+  parent_id : Int32
+  role_tag : Int32
+  state_flags : Int32
+  action_mask : Int32
+  selection_start : Int32
+  selection_end : Int32
+  row_count : Int32
+  row_index : Int32
+  col_count : Int32
+  col_index : Int32
+  tree_level : Int32
+  bounds_x : Double
+  bounds_y : Double
+  bounds_width : Double
+  bounds_height : Double
+  children : Array[Int32]
+  name : String
+  value : String
+}
+
+///|
+/// Downlink incremental accessibility update packet (`"PRMA"` v1, 8-byte aligned).
+#derive(Eq, Debug)
+pub(all) struct A11yUpdateWire {
+  seq : Int32
+  root_id : Int32
+  focused_id : Int32
+  active_modal_id : Int32
+  flags : Int32
+  removed_ids : Array[Int32]
+  upserts : Array[A11yNodeRecordWire]
+}
+
+///|
+/// Constructs an `A11yUpdateWire` with header flags built from boolean indicators.
+pub fn A11yUpdateWire::new(
+  seq~ : Int32,
+  root_id~ : Int32,
+  focused_id~ : Int32,
+  active_modal_id~ : Int32,
+  full_reset~ : Bool,
+  focus_changed~ : Bool,
+  modal_changed~ : Bool,
+  removed_ids~ : Array[Int32],
+  upserts~ : Array[A11yNodeRecordWire],
+) -> A11yUpdateWire {
+  let mut flags : Int32 = 0
+  if full_reset {
+    flags = flags | A11Y_UPDATE_FLAG_FULL_RESET
+  }
+  if focus_changed {
+    flags = flags | A11Y_UPDATE_FLAG_FOCUS_CHANGED
+  }
+  if modal_changed {
+    flags = flags | A11Y_UPDATE_FLAG_MODAL_CHANGED
+  }
+  { seq, root_id, focused_id, active_modal_id, flags, removed_ids, upserts }
+}
+
+///|
+/// Returns `true` when `A11Y_UPDATE_FLAG_FULL_RESET` is set.
+pub fn A11yUpdateWire::is_full_reset(self : A11yUpdateWire) -> Bool {
+  (self.flags & A11Y_UPDATE_FLAG_FULL_RESET) != 0
+}
+
+///|
+/// Returns `true` when `A11Y_UPDATE_FLAG_FOCUS_CHANGED` is set.
+pub fn A11yUpdateWire::is_focus_changed(self : A11yUpdateWire) -> Bool {
+  (self.flags & A11Y_UPDATE_FLAG_FOCUS_CHANGED) != 0
+}
+
+///|
+/// Returns `true` when `A11Y_UPDATE_FLAG_MODAL_CHANGED` is set.
+pub fn A11yUpdateWire::is_modal_changed(self : A11yUpdateWire) -> Bool {
+  (self.flags & A11Y_UPDATE_FLAG_MODAL_CHANGED) != 0
 }

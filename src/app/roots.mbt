@@ -54,6 +54,7 @@ pub fn counter_app_root(ctx : ViewCtx) -> Unit {
   )
   ignore(
     box(ctx)
+    ..a11y(role=@a11y.A11yRole::Group, name="Counter App")
     ..bind_style(() => {
       @layout.flex_column()
       .with_size(
@@ -66,16 +67,30 @@ pub fn counter_app_root(ctx : ViewCtx) -> Unit {
     })
     ..children(container => {
       container.mount_dynamic(() => !cleared.get(), body => {
+        let focus = body.focus_manager()
+        let inc_focus = focus.register_node(
+          focusable=true,
+          tab_index=0,
+          key="counter-increment",
+          scope=body.owner,
+        )
+        let theme_focus = focus.register_node(
+          focusable=true,
+          tab_index=0,
+          key="counter-theme",
+          scope=body.owner,
+        )
         ignore(
           text(
             body,
             () => "Count: " + count.get().to_string(),
             text_style=label_style,
             color=@locus.Color::from_rgb8(15, 23, 42),
-          )..style(@layout.block_style().with_height(@layout.px(28.0))),
+          )
+          ..style(@layout.block_style().with_height(@layout.px(28.0)))
+          ..a11y(role=@a11y.A11yRole::Group, name="Counter", bind_value=true),
         )
-        ignore(
-          button(body, () => "Increment", text_style=btn_text_style)
+        let inc_btn = button(body, () => "Increment", text_style=btn_text_style)
           ..style(
             @layout.flex_row()
             .with_size(@layout.px(160.0), @layout.px(40.0))
@@ -91,10 +106,10 @@ pub fn counter_app_root(ctx : ViewCtx) -> Unit {
             }
           })
           ..radii(@locus.CornerRadii::uniform(6.0))
-          ..on_click(() => count.update(n => n + 1)),
-        )
-        ignore(
-          button(body, () => "Theme", text_style=btn_text_style)
+          ..on_click(() => count.update(n => n + 1))
+          ..a11y(focus_node=inc_focus)
+        ignore(focus.set_scene_node(inc_focus, Some(inc_btn.scene_node())))
+        let theme_btn = button(body, () => "Theme", text_style=btn_text_style)
           ..style(
             @layout.flex_row()
             .with_size(@layout.px(160.0), @layout.px(36.0))
@@ -114,8 +129,22 @@ pub fn counter_app_root(ctx : ViewCtx) -> Unit {
             }
           })
           ..radii(@locus.CornerRadii::uniform(6.0))
-          ..on_click(() => alt_theme.update(v => !v)),
-        )
+          ..on_click(() => alt_theme.update(v => !v))
+          ..a11y(focus_node=theme_focus)
+        ignore(focus.set_scene_node(theme_focus, Some(theme_btn.scene_node())))
+        let theme_a11y = theme_btn.a11y_node()
+        if theme_a11y.is_valid() {
+          let a11y = body.a11y_tree()
+          ignore(
+            body.owner.with_scope(() => {
+              @delta.autorun_with_options(
+                body.core.rt,
+                scheduler=body.core.scheduler,
+                _actx => ignore(a11y.set_checked(theme_a11y, alt_theme.get())),
+              )
+            }),
+          )
+        }
       })
     }),
   )

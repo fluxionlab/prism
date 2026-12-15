@@ -11,6 +11,7 @@ extern "C" {
 #define PRISM_SPINE_ABI_VERSION 1U
 #define PRISM_WINDOW_ABI_VERSION 2U
 #define PRISM_WINDOW_INTERACTION_ABI_VERSION 1U
+#define PRISM_WINDOW_A11Y_ABI_VERSION 1U
 
 /* Built-in business root kinds matching src/app/roots.mbt */
 #define PRISM_APP_KIND_COUNTER 0
@@ -287,6 +288,27 @@ typedef struct prism_window_interaction_vtable {
   prism_window_clipboard_read_utf16_fn clipboard_read_utf16;
 } prism_window_interaction_vtable_t;
 
+/*
+ * Optional per-window accessibility update callback table (Q-06, ABI v1, D-04).
+ * `update_bytes` is a borrowed 8-byte aligned little-endian A11yUpdate ("PRMA" v1)
+ * buffer valid ONLY for the duration of this callback. Hosts must decode/apply
+ * within the callback without retaining the pointer or calling moonbit_decref,
+ * and defer OS screen-reader notifications until after render/dispatch returns
+ * (since `in_host_callback` reentrancy guard is active during this callback).
+ */
+typedef void (*prism_window_on_a11y_update_fn)(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *update_bytes,
+    int32_t update_len);
+
+typedef struct prism_window_a11y_vtable {
+  uint32_t abi_version;
+  uint32_t struct_size;
+  void *user_data;
+  prism_window_on_a11y_update_fn on_a11y_update;
+} prism_window_a11y_vtable_t;
+
 typedef struct prism_session_diagnostics {
   int32_t delta_clean;
   int32_t layout_clean;
@@ -301,6 +323,7 @@ typedef struct prism_session_diagnostics {
   int32_t is_strictly_clean;
   int32_t focus_clean;
   int32_t registered_editors;
+  int32_t a11y_clean;
 } prism_session_diagnostics_t;
 
 #define PRISM_INTERACTION_KEY_MAX_UTF16 128
@@ -407,6 +430,9 @@ void prism_spine_clear_window_vtable(void);
 int32_t prism_spine_set_window_interaction_vtable(
     const prism_window_interaction_vtable_t *vtable);
 void prism_spine_clear_window_interaction_vtable(void);
+int32_t prism_spine_set_window_a11y_vtable(
+    const prism_window_a11y_vtable_t *vtable);
+void prism_spine_clear_window_a11y_vtable(void);
 int32_t prism_spine_last_window_error(void);
 int32_t prism_spine_read_last_diagnostics(prism_session_diagnostics_t *out_diag);
 int32_t prism_spine_read_last_frame_stats(prism_frame_stats_t *out_stats);

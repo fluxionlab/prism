@@ -117,8 +117,24 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
   let scene = core.scene
   let router = core.router
   let focus = core.focus
+  let a11y = core.a11y
   let cursors = core.cursors
   let root_owner = ctx.owner
+  let row_a11y_nodes : Map[Int32, (@a11y.A11yNodeId, @delta.Atom[Int32])] = Map([],
+  )
+  let row_a11y_cells : Map[Int32, Array[@a11y.A11yNodeId]] = Map([])
+  let tree_item_a11y_entries : Map[
+    String,
+    (
+      @a11y.A11yNodeId,
+      @delta.Atom[String],
+      @delta.Atom[Int32],
+      @delta.Atom[Int32],
+      @delta.Atom[Bool],
+      @delta.Atom[Bool],
+    ),
+  ] = Map([])
+  let menu_a11y_scope_ref : Ref[@delta.OwnerScope?] = Ref(None)
 
   let init_w = core.viewport_w.peek()
   let init_h = core.viewport_h.peek()
@@ -135,8 +151,7 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
   let pinned_row_key : Ref[Int32] = Ref(0)
   let row_mount_counts : Map[Int32, Int32] = Map([])
   let row_saved_texts : Map[Int32, String] = Map([])
-  let mounted_editors : Map[Int32, (@focus.FocusId, @editor.TextEditorView)] = Map(
-    [],
+  let mounted_editors : Map[Int32, (@focus.FocusId, @editor.TextEditorView)] = Map([],
   )
 
   let row_ids : Array[Int32] = Array(capacity=WORKSPACE_ROW_COUNT)
@@ -288,6 +303,71 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
       on_change=Some(sync_pane_sizes),
     ).unwrap()
     split_ref.val = Some(split)
+    let split_a11y = a11y.register_node(
+      @a11y.A11yNodeOptions::new(
+        @a11y.A11yRole::SplitGroup,
+        name="Workspace Split",
+        scene_node=split.root_scene(),
+      ),
+      parent=a11y.root_id(),
+    )
+    let tree_list_a11y = a11y.register_node(
+      @a11y.A11yNodeOptions::new(
+        @a11y.A11yRole::List,
+        name="Navigation Tree",
+        action_mask=@a11y.A11Y_ACTION_MASK_FOCUS,
+        row_count=11,
+        focus_node=tree_focus_id,
+      ),
+      parent=split_a11y,
+      on_action=act => {
+        match act {
+          Focus => focus.focus(tree_focus_id)
+          _ => false
+        }
+      },
+    )
+    root_owner.on_cleanup(() => ignore(a11y.unregister_node(split_a11y)))
+    core.register_pre_a11y_hook(root_owner, () => {
+      match tree_ref.val {
+        Some(t) if !t.is_disposed() =>
+          ignore(
+            a11y.set_table_metrics(tree_list_a11y, row_count=t.visible_count()),
+          )
+        _ => ()
+      }
+      for _, entry in tree_item_a11y_entries {
+        let (aid, data_a, idx_a, depth_a, has_a, exp_a) = entry
+        let d_has = has_a.peek()
+        let d_exp = exp_a.peek()
+        ignore(a11y.set_name(aid, data_a.peek()))
+        ignore(
+          a11y.set_table_metrics(
+            aid,
+            row_index=idx_a.peek(),
+            tree_level=depth_a.peek(),
+          ),
+        )
+        ignore(a11y.set_expandable(aid, d_has))
+        ignore(a11y.set_expanded(aid, d_has && d_exp))
+        let mask = @a11y.A11Y_ACTION_MASK_FOCUS |
+          @a11y.A11Y_ACTION_MASK_SCROLL_INTO_VIEW |
+          (if d_has { @a11y.A11Y_ACTION_MASK_EXPAND_COLLAPSE } else { 0 })
+        ignore(a11y.set_action_mask(aid, mask))
+      }
+      for row_key, r_entry in row_a11y_nodes {
+        let (row_aid, idx_a) = r_entry
+        let cur_idx = idx_a.peek()
+        ignore(a11y.set_table_metrics(row_aid, row_index=cur_idx))
+        match row_a11y_cells.get(row_key) {
+          Some(cs) =>
+            for cid in cs {
+              ignore(a11y.set_table_metrics(cid, row_index=cur_idx))
+            }
+          None => ()
+        }
+      }
+    })
     split.bind_container_size(() => {
       (
         ctx.viewport_width(),
@@ -391,10 +471,87 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
             scope=tctx.scope,
           ),
         )
+        let has_kids0 = tctx.has_children.peek()
+        let exp0 = tctx.expanded.peek()
+        let init_tree_state = (if has_kids0 {
+            @a11y.A11Y_STATE_EXPANDABLE
+          } else {
+            0
+          }) |
+          (if has_kids0 && exp0 { @a11y.A11Y_STATE_EXPANDED } else { 0 })
+        let init_tree_actions = @a11y.A11Y_ACTION_MASK_FOCUS |
+          @a11y.A11Y_ACTION_MASK_SCROLL_INTO_VIEW |
+          (if has_kids0 { @a11y.A11Y_ACTION_MASK_EXPAND_COLLAPSE } else { 0 })
+        let tree_item_a11y = a11y.register_node(
+          @a11y.A11yNodeOptions::new(
+            @a11y.A11yRole::TreeItem,
+            name=tctx.data.peek(),
+            state_flags=init_tree_state,
+            action_mask=init_tree_actions,
+            row_index=tctx.index.peek(),
+            tree_level=tctx.depth.peek(),
+            scene_node=row_bg,
+          ),
+          parent=tree_list_a11y,
+          on_action=act => {
+            match act {
+              Focus => focus.focus(tree_focus_id)
+              ExpandCollapse =>
+                if tctx.has_children.peek() {
+                  match tree_ref.val {
+                    Some(t) if !t.is_disposed() =>
+                      match t.toggle_expanded(key) {
+                        Ok(_) => true
+                        Err(_) => false
+                      }
+                    _ => false
+                  }
+                } else {
+                  false
+                }
+              ScrollIntoView =>
+                match tree_ref.val {
+                  Some(t) if !t.is_disposed() =>
+                    match t.visible_index_of(key) {
+                      Some(vi) => {
+                        ignore(
+                          t.set_scroll_offset(t.scroll_x(), t.row_offset(vi)),
+                        )
+                        true
+                      }
+                      None => false
+                    }
+                  _ => false
+                }
+              _ => false
+            }
+          },
+        )
+        if tree_item_a11y.is_valid() {
+          tree_item_a11y_entries.set(
+            key,
+            (
+              tree_item_a11y,
+              tctx.data,
+              tctx.index,
+              tctx.depth,
+              tctx.has_children,
+              tctx.expanded,
+            ),
+          )
+          tctx.scope.on_cleanup(() => {
+            tree_item_a11y_entries.remove(key)
+            ignore(a11y.unregister_node(tree_item_a11y))
+          })
+        }
       },
     ).unwrap()
     tree_ref.val = Some(tree)
     ignore(focus.set_scene_node(tree_focus_id, Some(tree.viewport_scene())))
+    ignore(a11y.set_scene_node(tree_list_a11y, Some(tree.viewport_scene())))
+    ignore(
+      a11y.set_table_metrics(tree_list_a11y, row_count=tree.visible_count()),
+    )
 
     // 1b. Right pane: toolbar + ScrollView(delegate_scroll_offset=true) + 100k VirtualTable.
     let pane_b_ctx : ViewCtx = {
@@ -402,6 +559,7 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
       owner: root_owner,
       parent_layout: split.pane_b_layout(),
       parent_scene: split.pane_b_scene(),
+      parent_a11y: split_a11y,
     }
     let right_col = box(pane_b_ctx)..bind_style(() => {
       @layout.flex_column().with_size(
@@ -427,6 +585,7 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
       // Toolbar (height 36px)
       ignore(
         box(rc)
+        ..a11y(role=@a11y.A11yRole::Group, name="Toolbar")
         ..bind_style(() => {
           @layout.flex_row()
           .with_size(
@@ -447,6 +606,7 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
               .with_justify_content(@layout.JustifyContent::Center),
             )
             ..on_click(() => modal_open.set(true))
+            ..a11y(focus_node=btn_modal_focus)
           ignore(
             focus.set_scene_node(btn_modal_focus, Some(b_modal.scene_node())),
           )
@@ -456,8 +616,10 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
               kctx => {
                 let ev = kctx.event()
                 if ev.is_down_or_repeat() &&
-                  (ev.key() == @focus.KeyCode::Enter ||
-                  ev.key() == @focus.KeyCode::Space) {
+                  (
+                    ev.key() == @focus.KeyCode::Enter ||
+                    ev.key() == @focus.KeyCode::Space
+                  ) {
                   modal_open.set(true)
                   kctx.consume()
                 }
@@ -474,6 +636,7 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
               .with_justify_content(@layout.JustifyContent::Center),
             )
             ..on_click(() => do_reorder_rows(0, 2))
+            ..a11y(focus_node=btn_reorder_focus)
           ignore(
             focus.set_scene_node(
               btn_reorder_focus,
@@ -500,6 +663,7 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
                 _ => ()
               }
             })
+            ..a11y(focus_node=btn_menu_focus)
           ignore(
             focus.set_scene_node(btn_menu_focus, Some(b_menu.scene_node())),
           )
@@ -559,12 +723,36 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
         cursors~,
         on_scroll=Some((sx, sy) => {
           match table_ref.val {
-            Some(tb) if !tb.is_disposed() => ignore(tb.set_scroll_offset(sx, sy))
+            Some(tb) if !tb.is_disposed() =>
+              ignore(tb.set_scroll_offset(sx, sy))
             _ => ()
           }
         }),
       ).unwrap()
       table_scroll_ref.val = Some(table_scroll)
+      let table_a11y = a11y.register_node(
+        @a11y.A11yNodeOptions::new(
+          @a11y.A11yRole::Table,
+          name="Workspace Table",
+          row_count=WORKSPACE_ROW_COUNT,
+          col_count=3,
+        ),
+        parent=split_a11y,
+      )
+      let scroll_table_key_into_view = (target_key : Int32) => {
+        match (table_scroll_ref.val, table_ref.val) {
+          (Some(sv), Some(tb)) if !sv.is_disposed() && !tb.is_disposed() =>
+            match tb.index_of_key(target_key) {
+              Some(idx) => {
+                let y = tb.row_offset(idx)
+                ignore(sv.set_scroll_offset(sv.scroll_x(), y))
+                true
+              }
+              None => false
+            }
+          _ => false
+        }
+      }
 
       let table = @virtual.VirtualTable::try_new(
         rt,
@@ -665,7 +853,64 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
             )
             core.track_text_node(t_l, cctx.scope)
             ignore(layout.append_child(cell_l, t_l))
+            let init_row_idx = cctx.index.peek()
+            let row_scene_opt = scene.parent(cctx.cell_scene)
+            let row_a11y = a11y.register_node(
+              @a11y.A11yNodeOptions::new(
+                @a11y.A11yRole::Row,
+                name="Row #" + key.to_string(),
+                action_mask=@a11y.A11Y_ACTION_MASK_SCROLL_INTO_VIEW,
+                row_index=init_row_idx,
+                col_count=3,
+                scene_node?=row_scene_opt,
+              ),
+              parent=table_a11y,
+              on_action=act => {
+                match act {
+                  ScrollIntoView => scroll_table_key_into_view(key)
+                  _ => false
+                }
+              },
+            )
+            let cell0_a11y = a11y.register_node(
+              @a11y.A11yNodeOptions::new(
+                @a11y.A11yRole::Cell,
+                name="ID",
+                value="#" + key.to_string(),
+                row_index=init_row_idx,
+                col_index=0,
+                scene_node=cctx.cell_scene,
+              ),
+              parent=row_a11y,
+            )
+            row_a11y_nodes.set(key, (row_a11y, cctx.index))
+            let cells_arr : Array[@a11y.A11yNodeId] = [cell0_a11y]
+            row_a11y_cells.set(key, cells_arr)
+            cctx.scope.on_cleanup(() => {
+              row_a11y_nodes.remove(key)
+              row_a11y_cells.remove(key)
+              ignore(a11y.unregister_node(row_a11y))
+            })
           } else if cctx.column_index == 1 {
+            let row_parent = match row_a11y_nodes.get(key) {
+              Some((rid, _)) => rid
+              None => table_a11y
+            }
+            let init_row_idx = cctx.index.peek()
+            let cell1_a11y = a11y.register_node(
+              @a11y.A11yNodeOptions::new(
+                @a11y.A11yRole::Cell,
+                name="Content",
+                row_index=init_row_idx,
+                col_index=1,
+                scene_node=cctx.cell_scene,
+              ),
+              parent=row_parent,
+            )
+            match row_a11y_cells.get(key) {
+              Some(cs) => cs.push(cell1_a11y)
+              None => ()
+            }
             if is_even {
               // Editable row: self-drawn TextEditorView with IBeam cursor & auto-pinning.
               ignore(
@@ -699,9 +944,7 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
                 text_style=@layout.TextStyle::new(font_size=14.0),
                 background_color=@locus.Color::white(),
                 text_color=text_dark,
-                selection_color=@locus.Color::from_rgba(
-                  0.23, 0.51, 0.96, 0.32,
-                ),
+                selection_color=@locus.Color::from_rgba(0.23, 0.51, 0.96, 0.32),
                 caret_color=@locus.Color::from_rgb8(15, 23, 42),
                 caret_width=2.0,
                 ime_underline_color=@locus.Color::from_rgb8(37, 99, 235),
@@ -730,6 +973,48 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
               )
               ignore(focus.set_scene_node(row_focus, Some(editor.scene_root())))
               core.register_editor(row_focus, editor, cctx.scope)
+              let init_sel = editor.state().selected_range()
+              let editor_a11y = a11y.register_node(
+                @a11y.A11yNodeOptions::new(
+                  @a11y.A11yRole::TextField,
+                  name="Editor #" + key.to_string(),
+                  value=editor.state().display_text(),
+                  action_mask=@a11y.A11Y_ACTION_MASK_FOCUS |
+                    @a11y.A11Y_ACTION_MASK_SET_VALUE |
+                    @a11y.A11Y_ACTION_MASK_SCROLL_INTO_VIEW,
+                  selection_start=init_sel.start,
+                  selection_end=init_sel.end,
+                  row_index=init_row_idx,
+                  col_index=1,
+                  scene_node=editor.scene_root(),
+                  focus_node=row_focus,
+                ),
+                parent=cell1_a11y,
+                on_action=act => {
+                  match act {
+                    Focus => focus.focus(row_focus)
+                    SetValue(new_text) =>
+                      if editor.is_alive() {
+                        editor.set_text(new_text)
+                        core.mark_editor_visuals_dirty_by_focus(row_focus)
+                        row_saved_texts.set(
+                          key,
+                          editor.state().committed_text(),
+                        )
+                        true
+                      } else {
+                        false
+                      }
+                    ScrollIntoView => scroll_table_key_into_view(key)
+                    _ => false
+                  }
+                },
+              )
+              core.set_editor_a11y_node(row_focus, editor_a11y)
+              match row_a11y_cells.get(key) {
+                Some(cs) => cs.push(editor_a11y)
+                None => ()
+              }
               mounted_editors.set(key, (row_focus, editor))
               cctx.scope.on_cleanup(() => {
                 row_saved_texts.set(key, editor.state().committed_text())
@@ -831,6 +1116,32 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
                   scope=cctx.scope,
                 ),
               )
+              let inspect_a11y = a11y.register_node(
+                @a11y.A11yNodeOptions::new(
+                  @a11y.A11yRole::Button,
+                  name="Inspect #" + key.to_string(),
+                  action_mask=@a11y.A11Y_ACTION_MASK_PRESS |
+                    @a11y.A11Y_ACTION_MASK_SCROLL_INTO_VIEW,
+                  row_index=init_row_idx,
+                  col_index=1,
+                  scene_node=act_s,
+                ),
+                parent=cell1_a11y,
+                on_action=act => {
+                  match act {
+                    Press => {
+                      inspect_clicks.update(n => n + 1)
+                      true
+                    }
+                    ScrollIntoView => scroll_table_key_into_view(key)
+                    _ => false
+                  }
+                },
+              )
+              match row_a11y_cells.get(key) {
+                Some(cs) => cs.push(inspect_a11y)
+                None => ()
+              }
             }
           } else {
             let st_bg = scene.create_node(
@@ -870,10 +1181,30 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
             )
             core.track_text_node(t_l, cctx.scope)
             ignore(layout.append_child(st_l, t_l))
+            let row_parent = match row_a11y_nodes.get(key) {
+              Some((rid, _)) => rid
+              None => table_a11y
+            }
+            let cell2_a11y = a11y.register_node(
+              @a11y.A11yNodeOptions::new(
+                @a11y.A11yRole::Cell,
+                name="Status",
+                value=badge,
+                row_index=cctx.index.peek(),
+                col_index=2,
+                scene_node=cctx.cell_scene,
+              ),
+              parent=row_parent,
+            )
+            match row_a11y_cells.get(key) {
+              Some(cs) => cs.push(cell2_a11y)
+              None => ()
+            }
           }
         },
       ).unwrap()
       table_ref.val = Some(table)
+      ignore(a11y.set_scene_node(table_a11y, Some(table.root_scene())))
       // Pin initial active row 0 so it remains mounted & queryable from frame 0.
       ignore(table.pin_key(0))
       pinned_row_key.val = 0
@@ -882,6 +1213,7 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
     // 2. Bottom status bar (height 32px)
     ignore(
       box(root_body)
+      ..a11y(role=@a11y.A11yRole::Group, name="Status Bar")
       ..bind_style(() => {
         @layout.flex_row()
         .with_size(
@@ -912,14 +1244,23 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
             },
             text_style=label_style,
             color=text_dark,
-          )..style(@layout.block_style().with_height(@layout.px(20.0))),
+          )
+          ..style(@layout.block_style().with_height(@layout.px(20.0)))
+          ..a11y(
+            role=@a11y.A11yRole::Group,
+            name="Workspace Status",
+            bind_value=true,
+          ),
         )
-        let b_status = button(sb, () => "Status", text_style=btn_style)..style(
-          @layout.flex_row()
-          .with_size(@layout.px(76.0), @layout.px(24.0))
-          .with_align_items(@layout.AlignItems::Center)
-          .with_justify_content(@layout.JustifyContent::Center),
-        )
+        let b_status = button(sb, () => "Status", text_style=btn_style)
+          ..style(
+            @layout.flex_row()
+            .with_size(@layout.px(76.0), @layout.px(24.0))
+            .with_align_items(@layout.AlignItems::Center)
+            .with_justify_content(@layout.JustifyContent::Center),
+          )
+          ..on_click(() => ignore(focus.focus(btn_status_focus)))
+          ..a11y(focus_node=btn_status_focus)
         ignore(
           focus.set_scene_node(btn_status_focus, Some(b_status.scene_node())),
         )
@@ -940,27 +1281,96 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
   ).unwrap()
   overlay_ref.val = Some(overlay_layer)
 
+  let handle_menu_select = (action_id : String) => {
+    last_menu_action.set(action_id)
+    if action_id == "open-modal" {
+      modal_open.set(true)
+    } else if action_id == "reset-split" {
+      match split_ref.val {
+        Some(sp) if !sp.is_disposed() => ignore(sp.reset_to_default())
+        _ => ()
+      }
+    } else if action_id == "pin-row" {
+      match table_ref.val {
+        Some(tb) if !tb.is_disposed() => ignore(tb.pin_key(active_row_key.val))
+        _ => ()
+      }
+    }
+  }
+  let dispose_menu_a11y = () => {
+    match menu_a11y_scope_ref.val {
+      Some(s) => {
+        menu_a11y_scope_ref.val = None
+        s.dispose()
+      }
+      None => ()
+    }
+  }
   let context_menu = @widgets.ContextMenu::try_new(
     overlay_layer,
     owner=root_owner,
     config=@widgets.ContextMenuConfig::new(width=180.0, item_height=28.0),
-    on_select=Some(action_id => {
-      last_menu_action.set(action_id)
-      if action_id == "open-modal" {
-        modal_open.set(true)
-      } else if action_id == "reset-split" {
-        match split_ref.val {
-          Some(sp) if !sp.is_disposed() => ignore(sp.reset_to_default())
-          _ => ()
+    on_select=Some(handle_menu_select),
+    on_open=Some((_rect, _placement) => {
+      dispose_menu_a11y()
+      match rt.try_create_child_scope(owner=root_owner) {
+        Some(mscope) => {
+          menu_a11y_scope_ref.val = Some(mscope)
+          let panel_opt = match menu_ref.val {
+            Some(m) => m.panel_scene()
+            None => None
+          }
+          let menu_a11y = a11y.register_node(
+            @a11y.A11yNodeOptions::new(
+              @a11y.A11yRole::Menu,
+              name="Context Menu",
+              scene_node?=panel_opt,
+            ),
+            parent=a11y.root_id(),
+            scope=mscope,
+          )
+          for item in workspace_menu_items() {
+            match item {
+              @widgets.ContextMenuItem::Action(id~, label~, disabled~, ..) => {
+                let item_scene = match menu_ref.val {
+                  Some(m) => m.item_scene(id)
+                  None => None
+                }
+                let st = if disabled { @a11y.A11Y_STATE_DISABLED } else { 0 }
+                ignore(
+                  a11y.register_node(
+                    @a11y.A11yNodeOptions::new(
+                      @a11y.A11yRole::MenuItem,
+                      name=label,
+                      state_flags=st,
+                      action_mask=@a11y.A11Y_ACTION_MASK_PRESS,
+                      scene_node?=item_scene,
+                    ),
+                    parent=menu_a11y,
+                    on_action=act => {
+                      match act {
+                        Press => {
+                          handle_menu_select(id)
+                          match menu_ref.val {
+                            Some(m) if !m.is_disposed() => ignore(m.close())
+                            _ => ()
+                          }
+                          true
+                        }
+                        _ => false
+                      }
+                    },
+                  ),
+                )
+              }
+              @widgets.ContextMenuItem::Separator(..) => ()
+            }
+          }
         }
-      } else if action_id == "pin-row" {
-        match table_ref.val {
-          Some(tb) if !tb.is_disposed() =>
-            ignore(tb.pin_key(active_row_key.val))
-          _ => ()
-        }
+        None => ()
       }
     }),
+    on_close=Some(_reason => dispose_menu_a11y()),
   ).unwrap()
   menu_ref.val = Some(context_menu)
   match table_ref.val {
@@ -1094,6 +1504,63 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
                 modal_open.set(false)
               }
               let dismiss_modal = () => modal_open.set(false)
+              let modal_dialog_a11y = a11y.register_node(
+                @a11y.A11yNodeOptions::new(
+                  @a11y.A11yRole::Dialog,
+                  name="Confirm Dialog",
+                  scene_node=panel,
+                  focus_node=modal_root_fid,
+                  is_modal=true,
+                ),
+                parent=a11y.root_id(),
+                scope=mscope,
+              )
+              ignore(
+                a11y.register_node(
+                  @a11y.A11yNodeOptions::new(
+                    @a11y.A11yRole::Button,
+                    name="Confirm",
+                    action_mask=@a11y.A11Y_ACTION_MASK_PRESS |
+                      @a11y.A11Y_ACTION_MASK_FOCUS,
+                    scene_node=confirm_btn,
+                    focus_node=confirm_fid,
+                  ),
+                  parent=modal_dialog_a11y,
+                  on_action=act => {
+                    match act {
+                      Press => {
+                        accept_modal()
+                        true
+                      }
+                      Focus => focus.focus(confirm_fid)
+                      _ => false
+                    }
+                  },
+                ),
+              )
+              ignore(
+                a11y.register_node(
+                  @a11y.A11yNodeOptions::new(
+                    @a11y.A11yRole::Button,
+                    name="Cancel",
+                    action_mask=@a11y.A11Y_ACTION_MASK_PRESS |
+                      @a11y.A11Y_ACTION_MASK_FOCUS,
+                    scene_node=cancel_btn,
+                    focus_node=cancel_fid,
+                  ),
+                  parent=modal_dialog_a11y,
+                  on_action=act => {
+                    match act {
+                      Press => {
+                        dismiss_modal()
+                        true
+                      }
+                      Focus => focus.focus(cancel_fid)
+                      _ => false
+                    }
+                  },
+                ),
+              )
               ignore(
                 router.on(
                   confirm_btn,
@@ -1124,8 +1591,10 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
                   kctx => {
                     let ev = kctx.event()
                     if ev.is_down_or_repeat() &&
-                      (ev.key() == @focus.KeyCode::Enter ||
-                      ev.key() == @focus.KeyCode::Space) {
+                      (
+                        ev.key() == @focus.KeyCode::Enter ||
+                        ev.key() == @focus.KeyCode::Space
+                      ) {
                       accept_modal()
                       kctx.consume()
                     }
@@ -1139,8 +1608,10 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
                   kctx => {
                     let ev = kctx.event()
                     if ev.is_down_or_repeat() &&
-                      (ev.key() == @focus.KeyCode::Enter ||
-                      ev.key() == @focus.KeyCode::Space) {
+                      (
+                        ev.key() == @focus.KeyCode::Enter ||
+                        ev.key() == @focus.KeyCode::Space
+                      ) {
                       dismiss_modal()
                       kctx.consume()
                     }
@@ -1268,16 +1739,8 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
       Some(fid) => focus.node_key(fid).unwrap_or("")
       None => ""
     }
-    let (
-      ed_text,
-      ed_comm,
-      ed_marked,
-      sel_s,
-      sel_e,
-      has_m,
-      ime_ul,
-      caret_vis,
-    ) = match mounted_editors.get(active_row_key.val) {
+    let (ed_text, ed_comm, ed_marked, sel_s, sel_e, has_m, ime_ul, caret_vis) = match
+      mounted_editors.get(active_row_key.val) {
       Some((_, ed)) if ed.is_alive() => {
         let st = ed.state()
         let sel = st.selected_range()
@@ -1308,9 +1771,9 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
       table_scroll_y: t_sy,
       active_row_key: active_row_key.val,
       active_row_index: act_idx,
-      active_row_mount_count: row_mount_counts.get(active_row_key.val).unwrap_or(
-        0,
-      ),
+      active_row_mount_count: row_mount_counts
+      .get(active_row_key.val)
+      .unwrap_or(0),
       focused_key: focused_k,
       editor_text: ed_text,
       editor_committed_text: ed_comm,
@@ -1333,8 +1796,12 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
   })
   root_owner.on_cleanup(() => {
     core.snapshot_provider.val = None
+    dispose_menu_a11y()
     mounted_editors.clear()
     row_mount_counts.clear()
     row_saved_texts.clear()
+    row_a11y_nodes.clear()
+    row_a11y_cells.clear()
+    tree_item_a11y_entries.clear()
   })
 }

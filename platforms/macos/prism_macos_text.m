@@ -2,10 +2,16 @@
 
 #import <CoreFoundation/CoreFoundation.h>
 #import <math.h>
+#import <stdatomic.h>
 #import <stdlib.h>
 #import <string.h>
 
 static const CGFloat kPrismUnconstrainedExtent = 1000000.0;
+static _Atomic int32_t g_prism_macos_ct_live_count = 0;
+
+int32_t prism_macos_text_global_live_count(void) {
+  return atomic_load(&g_prism_macos_ct_live_count);
+}
 
 void prism_macos_text_engine_init(
     prism_macos_text_engine_t *engine,
@@ -48,6 +54,7 @@ void prism_macos_text_destroy_callback(
     engine->stats.ct_release_count += 1;
     engine->stats.ct_live_count -= 1;
   }
+  atomic_fetch_sub(&g_prism_macos_ct_live_count, 1);
 }
 
 int prism_macos_text_equals_ascii(
@@ -217,6 +224,7 @@ int32_t prism_macos_text_measure(
 
     engine->stats.ct_alloc_count += 1;
     engine->stats.ct_live_count += 1;
+    atomic_fetch_add(&g_prism_macos_ct_live_count, 1);
 
     int32_t id = prism_text_pool_alloc(engine->pool, shaped);
     if (id < PRISM_SHAPED_TEXT_ID_MIN) {
@@ -467,6 +475,7 @@ int32_t prism_macos_text_measure(
 
   engine->stats.ct_alloc_count += 1;
   engine->stats.ct_live_count += 1;
+  atomic_fetch_add(&g_prism_macos_ct_live_count, 1);
 
   int32_t id = prism_text_pool_alloc(engine->pool, shaped);
   if (id < PRISM_SHAPED_TEXT_ID_MIN) {

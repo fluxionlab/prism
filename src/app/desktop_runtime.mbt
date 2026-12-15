@@ -17,6 +17,7 @@ priv struct WindowSlot {
   mut last_destroyed_handle : @wire.WindowHandle?
   mut last_destroyed_diag : SessionDiagnostics?
   mut last_destroyed_stats : FrameStats?
+  mut pending_teardown_a11y_wire : Bytes?
 }
 
 ///|
@@ -108,6 +109,7 @@ pub fn DesktopRuntime::create_window(
     let idx = self.free_slots.pop().unwrap()
     let slot = self.slots[idx]
     slot.session = Some(session)
+    slot.pending_teardown_a11y_wire = None
     @wire.WindowHandle::new(window_id=idx + 1, host_generation=slot.generation)
   } else {
     let idx = self.slots.length()
@@ -117,6 +119,7 @@ pub fn DesktopRuntime::create_window(
       last_destroyed_handle: None,
       last_destroyed_diag: None,
       last_destroyed_stats: None,
+      pending_teardown_a11y_wire: None,
     })
     @wire.WindowHandle::new(window_id=idx + 1, host_generation=1)
   }
@@ -257,6 +260,7 @@ pub fn DesktopRuntime::destroy_window_wire(
     Err(e) => Err(e)
     Ok((idx, session)) => {
       let commit_bytes = session.destroy_wire(measurer)
+      let teardown_a11y = session.take_pending_a11y_update_wire()
       let diag = session.diagnostics()
       let stats = session.last_stats()
       let slot = self.slots[idx]
@@ -264,6 +268,7 @@ pub fn DesktopRuntime::destroy_window_wire(
       slot.last_destroyed_handle = Some(handle)
       slot.last_destroyed_diag = Some(diag)
       slot.last_destroyed_stats = Some(stats)
+      slot.pending_teardown_a11y_wire = teardown_a11y
       slot.generation = bump_generation(slot.generation)
       self.free_slots.push(idx)
       self.active_count = self.active_count - 1
@@ -389,7 +394,7 @@ pub fn DesktopRuntime::set_window_platform(
 pub fn DesktopRuntime::set_window_text_layout_query(
   self : DesktopRuntime,
   handle : @wire.WindowHandle,
-  query : (&@layout.TextLayoutQuery)?,
+  query : &@layout.TextLayoutQuery?,
 ) -> Result[Unit, WindowError] {
   match self.resolve_live(handle) {
     Err(e) => Err(e)
@@ -466,6 +471,54 @@ pub fn DesktopRuntime::query_workspace_snapshot(
   match self.resolve_live(handle) {
     Err(e) => Err(e)
     Ok((_, session)) => Ok(session.query_workspace_snapshot())
+  }
+}
+
+///|
+/// Takes and clears the pending encoded `A11yUpdateWire` emitted by the latest
+/// frame or teardown for `handle` (returns `Ok(None)` when the latest frame had
+/// no accessibility changes).
+pub fn DesktopRuntime::take_pending_a11y_update_wire(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[Bytes?, WindowError] {
+  if !handle.is_valid() {
+    return Err(WindowError::StaleWindowHandle)
+  }
+  let idx = handle.window_id - 1
+  if idx < 0 || idx >= self.slots.length() {
+    return Err(WindowError::StaleWindowHandle)
+  }
+  let slot = self.slots[idx]
+  if slot.generation == handle.host_generation {
+    match slot.session {
+      Some(session) if !session.is_disposed() =>
+        return Ok(session.take_pending_a11y_update_wire())
+      _ => ()
+    }
+  }
+  match slot.last_destroyed_handle {
+    Some(dh) if dh == handle => {
+      let out = slot.pending_teardown_a11y_wire
+      slot.pending_teardown_a11y_wire = None
+      Ok(out)
+    }
+    _ => Err(WindowError::StaleWindowHandle)
+  }
+}
+
+///|
+/// Forces the next rendered frame on `handle` to emit a `full_reset` `A11yUpdateWire`.
+pub fn DesktopRuntime::request_a11y_full_reset(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[Unit, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => {
+      session.request_a11y_full_reset()
+      Ok(())
+    }
   }
 }
 

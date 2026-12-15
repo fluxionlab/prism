@@ -123,6 +123,9 @@ int32_t prism_macos_text_hit_test_point(
     int32_t *out_valid,
     prism_text_hit_result_t *out_hit);
 
+/* Returns global atomic count of currently live CoreText shaped objects across all windows. */
+int32_t prism_macos_text_global_live_count(void);
+
 #ifdef __cplusplus
 }
 #endif

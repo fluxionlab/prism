@@ -4,6 +4,7 @@
 #import <stdlib.h>
 #import <string.h>
 
+#import "prism_macos_a11y.h"
 #import "prism_macos_host.h"
 #import "prism_macos_text.h"
 #import "prism_spine_bridge.h"
@@ -3492,6 +3493,889 @@ static void test_m02_2_cross_edge_split_drag_focustrap_wheel_cursor_context_menu
          final_stats.ct_live_count);
 }
 
+/* ---- Q-06 M-02.1 macOS NSAccessibility tree, screen flip, focus notifications, actions & ARC zero-leak tests ---- */
+
+typedef struct macos_a11y_focus_obs_ctx {
+  prism_macos_host_t *host;
+  int32_t call_count;
+  int32_t reentrancy_errors;
+  int32_t query_ok_count;
+  int32_t last_prev_id;
+  int32_t last_cur_id;
+} macos_a11y_focus_obs_ctx_t;
+
+static void macos_a11y_test_focus_observer(
+    void *ctx,
+    int32_t previous_id,
+    int32_t current_id,
+    id posted_element) {
+  macos_a11y_focus_obs_ctx_t *o = (macos_a11y_focus_obs_ctx_t *)ctx;
+  if (o == NULL) {
+    return;
+  }
+  o->call_count += 1;
+  o->last_prev_id = previous_id;
+  o->last_cur_id = current_id;
+  /*
+   * Proof of D-04 non-reentrancy: calling bridge query synchronously inside the
+   * OS focus notification observer MUST succeed (PRISM_OK, never PRISM_ERR_REENTRANCY).
+   */
+  if (o->host != NULL) {
+    prism_interaction_state_t ist;
+    int32_t rc = prism_macos_host_query_interaction_state(o->host, &ist);
+    if (rc == PRISM_ERR_REENTRANCY) {
+      o->reentrancy_errors += 1;
+    } else if (rc == PRISM_OK) {
+      o->query_ok_count += 1;
+    }
+  }
+  if ([posted_element isKindOfClass:[PrismA11yElement class]]) {
+    (void)[(PrismA11yElement *)posted_element accessibilityFrame];
+    (void)[(PrismA11yElement *)posted_element accessibilityValue];
+  }
+}
+
+static void collect_a11y_elements_recursive(
+    id root,
+    NSMutableArray<PrismA11yElement *> *out,
+    int32_t depth) {
+  if (root == nil || depth > 64) {
+    return;
+  }
+  NSArray *kids = nil;
+  if ([root isKindOfClass:[NSView class]]) {
+    kids = [(NSView *)root accessibilityChildren];
+  } else if ([root isKindOfClass:[PrismA11yElement class]]) {
+    PrismA11yElement *elem = (PrismA11yElement *)root;
+    [out addObject:elem];
+    kids = [elem accessibilityChildren];
+  }
+  for (id child in kids) {
+    collect_a11y_elements_recursive(child, out, depth + 1);
+  }
+}
+
+static PrismA11yElement *find_a11y_element(
+    NSView *view,
+    NSAccessibilityRole role,
+    NSAccessibilitySubrole subrole,
+    NSString *title) {
+  PrismA11yElement *found = nil;
+  @autoreleasepool {
+    NSMutableArray<PrismA11yElement *> *all = [NSMutableArray array];
+    collect_a11y_elements_recursive(view, all, 0);
+    for (PrismA11yElement *elem in all) {
+      NSAccessibilityRole r = [elem accessibilityRole];
+      if (role != nil && (r == nil || ![r isEqualToString:role])) {
+        continue;
+      }
+      NSAccessibilitySubrole sr = [elem accessibilitySubrole];
+      if (subrole != nil) {
+        if (sr == nil || ![sr isEqualToString:subrole]) {
+          continue;
+        }
+      } else if (role != nil && [role isEqualToString:NSAccessibilityRowRole] && sr != nil) {
+        /* Distinguish plain Row (subrole == nil) from TreeItem (AXOutlineRow). */
+        continue;
+      }
+      NSString *t = [elem accessibilityTitle];
+      if (title != nil && (t == nil || ![t isEqualToString:title])) {
+        continue;
+      }
+      found = elem;
+      break;
+    }
+  }
+  return found;
+}
+
+static int32_t count_a11y_elements(
+    NSView *view,
+    NSAccessibilityRole role,
+    NSAccessibilitySubrole subrole) {
+  int32_t count = 0;
+  @autoreleasepool {
+    NSMutableArray<PrismA11yElement *> *all = [NSMutableArray array];
+    collect_a11y_elements_recursive(view, all, 0);
+    for (PrismA11yElement *elem in all) {
+      NSAccessibilityRole r = [elem accessibilityRole];
+      if (role != nil && (r == nil || ![r isEqualToString:role])) {
+        continue;
+      }
+      NSAccessibilitySubrole sr = [elem accessibilitySubrole];
+      if (subrole != nil) {
+        if (sr == nil || ![sr isEqualToString:subrole]) {
+          continue;
+        }
+      } else if (role != nil &&
+                 ([role isEqualToString:NSAccessibilityRowRole] ||
+                  [role isEqualToString:NSAccessibilityGroupRole]) &&
+                 sr != nil) {
+        continue;
+      }
+      count += 1;
+    }
+  }
+  return count;
+}
+
+static int verify_all_exposed_frames_match_screen_flip(
+    const prism_macos_host_t *host,
+    NSView *view,
+    prism_rect_t win_content) {
+  const prism_a11y_tree_t *tree = prism_macos_host_get_a11y_tree(host);
+  if (tree == NULL || view == nil) {
+    return 0;
+  }
+  int ok = 1;
+  @autoreleasepool {
+    NSMutableArray<PrismA11yElement *> *all = [NSMutableArray array];
+    collect_a11y_elements_recursive(view, all, 0);
+    if ([all count] == 0) {
+      ok = 0;
+    } else {
+      for (PrismA11yElement *elem in all) {
+        const prism_a11y_node_t *node = prism_a11y_tree_find(tree, elem.prismNodeId);
+        if (node == NULL) {
+          ok = 0;
+          break;
+        }
+        NSRect frame = [elem accessibilityFrame];
+        double exp_x = win_content.x + node->bounds.x;
+        double exp_y = win_content.y + win_content.height - (node->bounds.y + node->bounds.height);
+        if (fabs((double)frame.origin.x - exp_x) > 0.05 ||
+            fabs((double)frame.origin.y - exp_y) > 0.05 ||
+            fabs((double)frame.size.width - node->bounds.width) > 0.05 ||
+            fabs((double)frame.size.height - node->bounds.height) > 0.05) {
+          fprintf(stderr,
+                  "FAIL frame mismatch node=%d got=(%.2f,%.2f,%.2f,%.2f) exp=(%.2f,%.2f,%.2f,%.2f)\n",
+                  elem.prismNodeId,
+                  (double)frame.origin.x,
+                  (double)frame.origin.y,
+                  (double)frame.size.width,
+                  (double)frame.size.height,
+                  exp_x,
+                  exp_y,
+                  node->bounds.width,
+                  node->bounds.height);
+          ok = 0;
+          break;
+        }
+      }
+    }
+  }
+  return ok;
+}
+
+/* ---- Test 25 (Q-06 M-02.1): APP_KIND_COUNTER NSAccessibility tree, screen flip, actions, pixels, focus order & closed-window negative control ---- */
+
+static void test_m02_1_macos_a11y_counter_tree_coords_actions_pixels_and_focus_order(void) {
+  g_tests_run += 1;
+
+  int32_t live_before = prism_macos_a11y_live_element_count();
+  CHECK_EQ_I32(live_before, 0, "a11y global live elements == 0 before Counter test");
+
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg.logical_width = 420.0;
+  cfg.logical_height = 320.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = PRISM_MACOS_BACKEND_AUTO;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "create macOS Counter host for NSAccessibility test");
+
+  macos_a11y_focus_obs_ctx_t obs;
+  memset(&obs, 0, sizeof(obs));
+  obs.host = host;
+  prism_macos_host_set_a11y_focus_observer(host, macos_a11y_test_focus_observer, &obs);
+
+  CHECK_EQ_I32(prism_macos_host_set_window_origin(host, 120.0, 240.0), PRISM_OK, "set Counter origin (120,240)");
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "render Counter frame 0");
+
+  /* Verify role tag mapping covers all 13 roles and rejects unknown tags. */
+  for (int32_t r = PRISM_A11Y_ROLE_MIN; r <= PRISM_A11Y_ROLE_MAX; r++) {
+    CHECK(prism_macos_a11y_role_for_tag(r) != nil, "every valid role tag 1..13 maps to NSAccessibilityRole");
+  }
+  CHECK(prism_macos_a11y_role_for_tag(0) == nil, "unknown role tag 0 returns nil");
+  CHECK(prism_macos_a11y_role_for_tag(99) == nil, "unknown role tag 99 returns nil");
+
+  int32_t inc_id = 0;
+  int32_t theme_id = 0;
+  int32_t stale_close_press_ok = -1;
+  int32_t stale_close_role_nil = 0;
+  int32_t stale_close_frame_zero = 0;
+
+  @autoreleasepool {
+    NSView *view = prism_macos_host_get_nsview(host);
+    NSWindow *window = prism_macos_host_get_nswindow(host);
+    CHECK(view != nil && window != nil, "host NSView and NSWindow available");
+    CHECK(![view isAccessibilityElement], "PrismHostView isAccessibilityElement == NO");
+
+    NSArray *topKids = [view accessibilityChildren];
+    CHECK_EQ_I32((int32_t)[topKids count], 1, "PrismHostView has 1 root Window a11y child");
+    PrismA11yElement *winElem = topKids[0];
+    CHECK([[winElem accessibilityRole] isEqualToString:NSAccessibilityWindowRole], "root role == AXWindow");
+    CHECK([winElem accessibilityParent] == view, "root parent == PrismHostView");
+    CHECK([winElem accessibilityWindow] == window, "root accessibilityWindow == PrismHostWindow");
+
+    PrismA11yElement *counterElem =
+        find_a11y_element(view, NSAccessibilityGroupRole, nil, @"Counter");
+    PrismA11yElement *incElem =
+        find_a11y_element(view, NSAccessibilityButtonRole, nil, @"Increment");
+    PrismA11yElement *themeElem =
+        find_a11y_element(view, NSAccessibilityButtonRole, nil, @"Theme");
+    CHECK(counterElem != nil && incElem != nil && themeElem != nil,
+          "Counter, Increment, and Theme elements found via real NSAccessibility traversal");
+    CHECK([[counterElem accessibilityValue] isEqualToString:@"Count: 0"], "initial Counter value == Count: 0");
+    CHECK([incElem isAccessibilityEnabled], "Increment isAccessibilityEnabled == YES");
+    CHECK([themeElem accessibilityValue] == nil, "Theme initially unchecked");
+    CHECK([incElem isAccessibilitySelectorAllowed:@selector(accessibilityPerformPress)],
+          "Increment allows accessibilityPerformPress");
+    CHECK(![incElem isAccessibilitySelectorAllowed:@selector(setAccessibilityValue:)],
+          "Increment does not advertise setAccessibilityValue:");
+
+    inc_id = incElem.prismNodeId;
+    theme_id = themeElem.prismNodeId;
+
+    /* Verify exact macOS screen bottom-left coordinate flip for Increment (16,56,160,40) and all exposed nodes. */
+    prism_rect_t win_content;
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(host, &win_content), PRISM_OK, "get Counter screen rect");
+    CHECK(verify_all_exposed_frames_match_screen_flip(host, view, win_content),
+          "all Counter exposed elements match exact bottom-left screen coordinate flip at 1x");
+
+    NSRect incFrame = [incElem accessibilityFrame];
+    double exp_inc_x = win_content.x + 16.0;
+    double exp_inc_y = win_content.y + win_content.height - (56.0 + 40.0);
+    CHECK(fabs((double)incFrame.origin.x - exp_inc_x) < 0.05 &&
+              fabs((double)incFrame.origin.y - exp_inc_y) < 0.05 &&
+              fabs((double)incFrame.size.width - 160.0) < 0.05 &&
+              fabs((double)incFrame.size.height - 40.0) < 0.05,
+          "Increment accessibilityFrame exactly matches (16,56,160,40) flipped to screen bottom-left");
+
+    /* Verify accessibilityHitTest: on Increment button center in global screen coordinates. */
+    NSPoint incCenterScreen = NSMakePoint(NSMidX(incFrame), NSMidY(incFrame));
+    id hitElem = [view accessibilityHitTest:incCenterScreen];
+    CHECK(hitElem == incElem, "accessibilityHitTest at Increment screen center returns incElem");
+
+    /* Snapshot backing pixels before assistive Press, then verify real Press updates both value & pixels. */
+    int32_t pw = 0, ph = 0;
+    prism_macos_host_get_physical_size(host, &pw, &ph);
+    size_t pbytes = (size_t)pw * (size_t)ph * 4U;
+    uint8_t *px_before = (uint8_t *)malloc(pbytes);
+    uint8_t *px_after = (uint8_t *)malloc(pbytes);
+    CHECK(px_before != NULL && px_after != NULL, "alloc Counter pixel buffers");
+    CHECK_EQ_I32(prism_macos_host_read_pixels(host, px_before, pbytes), PRISM_OK, "read Counter px_before");
+
+    CHECK([incElem accessibilityPerformPress] == YES, "Increment accessibilityPerformPress == YES");
+    CHECK([[counterElem accessibilityValue] isEqualToString:@"Count: 1"],
+          "Counter accessibilityValue updated to Count: 1 after real accessibilityPerformPress");
+
+    CHECK_EQ_I32(prism_macos_host_read_pixels(host, px_after, pbytes), PRISM_OK, "read Counter px_after");
+    const prism_a11y_node_t *cnt_node =
+        prism_a11y_tree_find(prism_macos_host_get_a11y_tree(host), counterElem.prismNodeId);
+    CHECK(cnt_node != NULL, "Counter node present in mirror tree");
+    int32_t diff_cnt = count_differing_pixels(
+        px_before,
+        px_after,
+        pw,
+        ph,
+        (int32_t)floor(cnt_node->bounds.x),
+        (int32_t)floor(cnt_node->bounds.y),
+        (int32_t)ceil(cnt_node->bounds.x + cnt_node->bounds.width),
+        (int32_t)ceil(cnt_node->bounds.y + cnt_node->bounds.height));
+    CHECK(diff_cnt > 0, "Counter label backing pixels visibly changed inside accessibilityFrame region");
+    free(px_before);
+    free(px_after);
+
+    /* Theme Press toggles checked state with 0 layout patches & O(1) incremental a11y upsert. */
+    CHECK([themeElem accessibilityPerformPress] == YES, "Theme accessibilityPerformPress == YES");
+    CHECK([[themeElem accessibilityValue] isEqual:@(1)], "Theme accessibilityValue == @(1) after Press");
+    prism_frame_stats_t fstats;
+    CHECK_EQ_I32(prism_macos_host_get_frame_stats(host, &fstats), PRISM_OK, "get frame stats after Theme Press");
+    CHECK_EQ_I32(fstats.layout_patches, 0, "Theme toggle caused 0 layout patches");
+    const prism_a11y_tree_t *tree = prism_macos_host_get_a11y_tree(host);
+    CHECK_EQ_I32(tree->last_upsert_count, 1, "Theme toggle emitted strictly 1 a11y upsert");
+    CHECK_EQ_I32(tree->last_remove_count, 0, "Theme toggle emitted 0 a11y removes");
+
+    /* IdleTick emits strictly 0 a11y updates. */
+    prism_macos_host_stats_t st_pre_idle = prism_macos_host_get_stats(host);
+    prism_host_event_t ev_idle = prism_event_idle_tick();
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_idle), PRISM_OK, "IdleTick ok");
+    prism_macos_host_stats_t st_post_idle = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_post_idle.a11y_update_calls, st_pre_idle.a11y_update_calls, "IdleTick emits 0 a11y updates");
+
+    /* Ordered focus transfer via setAccessibilityFocused:YES + non-reentrant observer proof (D-04). */
+    prism_macos_host_clear_a11y_focus_notifications(host);
+    obs.call_count = 0;
+    obs.query_ok_count = 0;
+    obs.reentrancy_errors = 0;
+
+    [incElem setAccessibilityFocused:YES];
+    CHECK([view accessibilityFocusedUIElement] == incElem, "view focused element == incElem");
+    CHECK([window accessibilityFocusedUIElement] == incElem, "window focused element == incElem");
+    CHECK([incElem isAccessibilityFocused] == YES, "incElem isAccessibilityFocused == YES");
+
+    [themeElem setAccessibilityFocused:YES];
+    CHECK([view accessibilityFocusedUIElement] == themeElem, "view focused element == themeElem");
+    CHECK([themeElem isAccessibilityFocused] == YES, "themeElem isAccessibilityFocused == YES");
+    CHECK([incElem isAccessibilityFocused] == NO, "incElem isAccessibilityFocused == NO");
+
+    CHECK_EQ_I32(prism_macos_host_get_a11y_focus_notification_count(host), 2, "exactly 2 focus notifications posted");
+    prism_macos_a11y_focus_notif_t fn0, fn1;
+    CHECK_EQ_I32(prism_macos_host_get_a11y_focus_notification(host, 0, &fn0), PRISM_OK, "read focus notif 0");
+    CHECK_EQ_I32(prism_macos_host_get_a11y_focus_notification(host, 1, &fn1), PRISM_OK, "read focus notif 1");
+    CHECK_EQ_I32(fn0.previous_id, 0, "notif 0 prev == 0");
+    CHECK_EQ_I32(fn0.current_id, inc_id, "notif 0 cur == inc_id");
+    CHECK_EQ_I32(fn1.previous_id, inc_id, "notif 1 prev == inc_id");
+    CHECK_EQ_I32(fn1.current_id, theme_id, "notif 1 cur == theme_id");
+    CHECK_EQ_I32(obs.call_count, 2, "focus observer ran twice");
+    CHECK_EQ_I32(obs.query_ok_count, 2, "synchronous bridge query inside OS focus notification succeeded (in_host_callback==0)");
+    CHECK_EQ_I32(obs.reentrancy_errors, 0, "0 reentrancy errors during OS focus notification");
+
+    /* Resize + 2x Retina updates root Window & button accessibilityFrame accurately. */
+    prism_host_event_t ev_res = prism_event_resize(640.0, 480.0, 2.0);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_res), PRISM_OK, "Resize Counter to 640x480@2x");
+    prism_rect_t win_content_2x;
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(host, &win_content_2x), PRISM_OK, "get 2x screen rect");
+    CHECK(verify_all_exposed_frames_match_screen_flip(host, view, win_content_2x),
+          "all Counter elements match exact bottom-left screen coordinate flip at 640x480@2x");
+
+    /* Close via HostEvent::Close while retaining strong ref to `incElem`: negative control must safely reject. */
+    PrismA11yElement *retainedClosedElem = incElem;
+    prism_host_event_t ev_close = prism_event_close();
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_close), PRISM_OK, "HostEvent::Close ok");
+    CHECK_EQ_I32((int32_t)[[view accessibilityChildren] count], 0, "closed window exposes 0 a11y children");
+    CHECK([view accessibilityFocusedUIElement] == nil, "closed window exposes nil focused element");
+
+    stale_close_press_ok = [retainedClosedElem accessibilityPerformPress] ? 1 : 0;
+    stale_close_role_nil = ([retainedClosedElem accessibilityRole] == nil) ? 1 : 0;
+    stale_close_frame_zero = NSEqualRects([retainedClosedElem accessibilityFrame], NSZeroRect) ? 1 : 0;
+    [retainedClosedElem setAccessibilityFocused:YES];
+    [retainedClosedElem setAccessibilityValue:@"stale"];
+
+    /* Destroy host while `retainedClosedElem` is STILL strongly held -> zero UAF under ASan! */
+    prism_session_diagnostics_t final_diag_inner;
+    prism_macos_host_stats_t final_stats_inner;
+    memset(&final_diag_inner, 0, sizeof(final_diag_inner));
+    memset(&final_stats_inner, 0, sizeof(final_stats_inner));
+    size_t leaked_inner = prism_macos_host_destroy(host, &final_diag_inner, &final_stats_inner);
+    host = NULL;
+    CHECK_EQ_I32((int32_t)leaked_inner, 0, "Counter a11y pool leaked 0");
+    CHECK_EQ_I32(final_diag_inner.a11y_clean, 1, "Counter a11y_clean == 1");
+    CHECK_EQ_I32(final_diag_inner.is_strictly_clean, 1, "Counter is_strictly_clean == 1");
+    CHECK_EQ_I32(final_stats_inner.ct_live_count, 0, "Counter ct_live == 0");
+    CHECK_EQ_I32(final_stats_inner.a11y_live_node_count, 0, "Counter a11y_live_node_count == 0");
+    CHECK_EQ_I32(final_stats_inner.a11y_element_live_count, 0, "Counter a11y_element_live_count == 0");
+    CHECK_EQ_I32(final_stats_inner.a11y_decode_errors, 0, "Counter a11y_decode_errors == 0");
+    CHECK_EQ_I32(final_stats_inner.a11y_reentrancy_errors, 0, "Counter a11y_reentrancy_errors == 0");
+
+    /* Post-destroy negative control: calling NSAccessibility methods after host free must never UAF! */
+    CHECK([retainedClosedElem accessibilityPerformPress] == NO, "post-destroy element rejects Press");
+    CHECK([retainedClosedElem accessibilityPerformScrollIntoView] == NO, "post-destroy element rejects ScrollIntoView");
+    CHECK([retainedClosedElem accessibilityRole] == nil, "post-destroy element role == nil");
+    CHECK([retainedClosedElem accessibilityParent] == nil, "post-destroy element parent == nil");
+    CHECK_EQ_I32((int32_t)[[retainedClosedElem accessibilityChildren] count], 0, "post-destroy element children == 0");
+    CHECK(NSEqualRects([retainedClosedElem accessibilityFrame], NSZeroRect), "post-destroy element frame == NSZeroRect");
+    [retainedClosedElem setAccessibilityFocused:YES];
+    [retainedClosedElem setAccessibilityValue:@"post-destroy"];
+    [retainedClosedElem setAccessibilityDisclosed:YES];
+    retainedClosedElem = nil;
+    incElem = nil;
+    themeElem = nil;
+    counterElem = nil;
+    winElem = nil;
+  }
+
+  CHECK_EQ_I32(stale_close_press_ok, 0, "closed-window PrismA11yElement safely rejects accessibilityPerformPress");
+  CHECK_EQ_I32(stale_close_role_nil, 1, "closed-window PrismA11yElement reports nil accessibilityRole");
+  CHECK_EQ_I32(stale_close_frame_zero, 1, "closed-window PrismA11yElement reports NSZeroRect accessibilityFrame");
+  CHECK_EQ_I32(prism_macos_a11y_live_element_count(), 0, "global PrismA11yElement live count == 0 after Counter teardown");
+
+  printf("  [ok] m02_1_macos_a11y_counter_tree_coords_actions_pixels_and_focus_order "
+         "(a11y_live=%d, ct_live=%d)\n",
+         prism_macos_a11y_live_element_count(),
+         prism_macos_text_global_live_count());
+}
+
+/* ---- Test 26 (Q-06 M-02.1, R-04): APP_KIND_WORKSPACE all 13 roles, 5 actions, 100k bound, scroll/split/2x Retina coords, modal isolation & ARC zero leak ---- */
+
+static void test_m02_1_macos_a11y_workspace_all_13_roles_5_actions_100k_bound_scroll_retina_and_modal(void) {
+  g_tests_run += 1;
+
+  CHECK_EQ_I32(prism_macos_a11y_live_element_count(), 0, "a11y global live elements == 0 before Workspace test");
+
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 960.0;
+  cfg.logical_height = 600.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = PRISM_MACOS_BACKEND_AUTO;
+  cfg.use_isolated_pasteboard = 1;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "create macOS Workspace host for NSAccessibility test");
+
+  macos_a11y_focus_obs_ctx_t obs;
+  memset(&obs, 0, sizeof(obs));
+  obs.host = host;
+  prism_macos_host_set_a11y_focus_observer(host, macos_a11y_test_focus_observer, &obs);
+
+  CHECK_EQ_I32(prism_macos_host_set_window_origin(host, 140.0, 260.0), PRISM_OK, "set Workspace origin (140,260)");
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "render Workspace frame 0");
+
+  uint32_t roles_seen_mask = 0U;
+  int32_t peak_live_elements = 0;
+
+  @autoreleasepool {
+    NSView *view = prism_macos_host_get_nsview(host);
+    NSWindow *window = prism_macos_host_get_nswindow(host);
+    CHECK(view != nil && window != nil, "Workspace NSView & NSWindow valid");
+
+    prism_rect_t win_content;
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(host, &win_content), PRISM_OK, "get Workspace screen rect");
+    CHECK(verify_all_exposed_frames_match_screen_flip(host, view, win_content),
+          "all initial Workspace elements match bottom-left screen coordinate flip at 1x");
+
+    /* 1. Verify initial roles (10 of 13; Menu, MenuItem, Dialog verified below) & 100,000-row constant bound. */
+    CHECK_EQ_I32(count_a11y_elements(view, NSAccessibilityWindowRole, nil), 1, "1 AXWindow");
+    CHECK_EQ_I32(count_a11y_elements(view, NSAccessibilitySplitGroupRole, nil), 1, "1 AXSplitGroup");
+    CHECK(count_a11y_elements(view, NSAccessibilityGroupRole, nil) >= 3, ">= 3 AXGroup");
+    CHECK_EQ_I32(count_a11y_elements(view, NSAccessibilityListRole, nil), 1, "1 AXList");
+    CHECK_EQ_I32(count_a11y_elements(view, NSAccessibilityRowRole, NSAccessibilityOutlineRowSubrole), 11, "11 TreeItem (AXRow+AXOutlineRow)");
+    CHECK_EQ_I32(count_a11y_elements(view, NSAccessibilityTableRole, nil), 1, "1 AXTable");
+    CHECK(count_a11y_elements(view, NSAccessibilityRowRole, nil) >= 10, ">= 10 visible AXRow");
+    CHECK(count_a11y_elements(view, NSAccessibilityCellRole, nil) >= 30, ">= 30 AXCell");
+    CHECK(count_a11y_elements(view, NSAccessibilityTextFieldRole, nil) >= 5, ">= 5 AXTextField");
+    CHECK(count_a11y_elements(view, NSAccessibilityButtonRole, nil) >= 9, ">= 9 AXButton");
+    roles_seen_mask |= (1U << 0) | (1U << 1) | (1U << 2) | (1U << 3) | (1U << 4) |
+                       (1U << 5) | (1U << 6) | (1U << 7) | (1U << 8) | (1U << 9);
+
+    int32_t live_init = prism_macos_a11y_live_element_count();
+    peak_live_elements = live_init;
+    CHECK(live_init > 20 && live_init <= 160,
+          "100,000-row Workspace live PrismA11yElement count strictly bounded <= 160");
+
+    PrismA11yElement *tableElem =
+        find_a11y_element(view, NSAccessibilityTableRole, nil, @"Workspace Table");
+    PrismA11yElement *navList =
+        find_a11y_element(view, NSAccessibilityListRole, nil, @"Navigation Tree");
+    PrismA11yElement *row0Elem =
+        find_a11y_element(view, NSAccessibilityRowRole, nil, @"Row #0");
+    PrismA11yElement *editor0 =
+        find_a11y_element(view, NSAccessibilityTextFieldRole, nil, @"Editor #0");
+    PrismA11yElement *inspect1 =
+        find_a11y_element(view, NSAccessibilityButtonRole, nil, @"Inspect #1");
+    PrismA11yElement *modalBtn =
+        find_a11y_element(view, NSAccessibilityButtonRole, nil, @"Modal");
+    PrismA11yElement *reorderBtn =
+        find_a11y_element(view, NSAccessibilityButtonRole, nil, @"Reorder");
+    PrismA11yElement *menuBtn =
+        find_a11y_element(view, NSAccessibilityButtonRole, nil, @"Menu");
+    PrismA11yElement *archiveItem =
+        find_a11y_element(view, NSAccessibilityRowRole, NSAccessibilityOutlineRowSubrole, @"Archive");
+    PrismA11yElement *statusElem =
+        find_a11y_element(view, NSAccessibilityGroupRole, nil, @"Workspace Status");
+
+    CHECK(tableElem != nil && navList != nil && row0Elem != nil && editor0 != nil &&
+              inspect1 != nil && modalBtn != nil && reorderBtn != nil && menuBtn != nil &&
+              archiveItem != nil && statusElem != nil,
+          "all core Workspace NSAccessibility elements discovered");
+    CHECK_EQ_I32((int32_t)[tableElem accessibilityRowCount], 100000, "Workspace Table exposes row_count == 100000");
+    CHECK_EQ_I32((int32_t)[tableElem accessibilityColumnCount], 3, "Workspace Table exposes col_count == 3");
+    NSUInteger visibleRowCount = 0;
+    @autoreleasepool {
+      visibleRowCount = [[tableElem accessibilityVisibleRows] count];
+    }
+    CHECK(visibleRowCount >= 10 && visibleRowCount <= 25,
+          "Workspace Table accessibilityVisibleRows bounded <= 25");
+    CHECK_EQ_I32((int32_t)[row0Elem accessibilityIndex], 0, "Row #0 accessibilityIndex == 0");
+    CHECK_EQ_I32((int32_t)[navList accessibilityRowCount], 11, "Navigation Tree initial row_count == 11");
+    CHECK([[editor0 accessibilityValue] isEqualToString:@"Hello"], "Editor #0 initial accessibilityValue == Hello");
+    CHECK_EQ_I32((int32_t)[editor0 accessibilityNumberOfCharacters], 5, "Editor #0 numberOfCharacters == 5");
+
+    /* 2. Action 1 (Focus) + Action 2 (SetValue with embedded NUL & Emoji surrogate pair) + pixel verification. */
+    [editor0 setAccessibilityFocused:YES];
+    CHECK([view accessibilityFocusedUIElement] == editor0, "Editor #0 focused via setAccessibilityFocused:YES");
+    CHECK([window accessibilityFocusedUIElement] == editor0, "window accessibilityFocusedUIElement == Editor #0");
+
+    /* CaretBlinkTick emits 0 a11y updates. */
+    prism_macos_host_stats_t st_pre_blink = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(prism_macos_host_send_caret_blink_tick(host), PRISM_OK, "CaretBlinkTick ok");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).a11y_update_calls, st_pre_blink.a11y_update_calls,
+                 "CaretBlinkTick emits 0 a11y updates");
+
+    int32_t pw1 = 0, ph1 = 0;
+    prism_macos_host_get_physical_size(host, &pw1, &ph1);
+    size_t bytes1 = (size_t)pw1 * (size_t)ph1 * 4U;
+    uint8_t *px_before = (uint8_t *)malloc(bytes1);
+    uint8_t *px_after = (uint8_t *)malloc(bytes1);
+    CHECK(px_before != NULL && px_after != NULL, "alloc Workspace pixel buffers");
+    CHECK_EQ_I32(prism_macos_host_read_pixels(host, px_before, bytes1), PRISM_OK, "read px before SetValue");
+
+    const uint16_t payload_units[5] = {'A', 0x0000U, 0xD83DU, 0xDE00U, '!'};
+    NSString *payloadStr = [[NSString alloc] initWithCharacters:(const unichar *)payload_units length:5];
+    [editor0 setAccessibilityValue:payloadStr];
+
+    NSString *readVal = (NSString *)[editor0 accessibilityValue];
+    CHECK(readVal != nil && [readVal length] == 5, "Editor #0 SetValue readback UTF-16 length == 5");
+    uint16_t read_units[5] = {0, 0, 0, 0, 0};
+    [readVal getCharacters:(unichar *)read_units range:NSMakeRange(0, 5)];
+    CHECK(u16_equals_units(read_units, 5, payload_units, 5),
+          "Editor #0 SetValue preserved embedded NUL and Emoji surrogate pair verbatim");
+    NSRange selAfterSet = [editor0 accessibilitySelectedTextRange];
+    CHECK_EQ_I32((int32_t)selAfterSet.location, 5, "Editor #0 caret at UTF-16 offset 5 after SetValue");
+    CHECK_EQ_I32((int32_t)selAfterSet.length, 0, "Editor #0 selection length == 0 after SetValue");
+    CHECK_EQ_I32((int32_t)[editor0 accessibilityNumberOfCharacters], 5, "Editor #0 numberOfCharacters == 5");
+
+    /* Cmd+A updates UTF-16 accessibilitySelectedTextRange & accessibilitySelectedText. */
+    const uint16_t u16_a[1] = {'a'};
+    CHECK_EQ_I32(prism_macos_host_send_ns_key_down(host, 0x00, u16_a, 1, u16_a, 1, PRISM_MODIFIER_META, 0),
+                 PRISM_OK, "Cmd+A on Editor #0");
+    NSRange selAll = [editor0 accessibilitySelectedTextRange];
+    CHECK_EQ_I32((int32_t)selAll.location, 0, "Cmd+A selectedTextRange.location == 0");
+    CHECK_EQ_I32((int32_t)selAll.length, 5, "Cmd+A selectedTextRange.length == 5");
+    NSString *selText = [editor0 accessibilitySelectedText];
+    CHECK(selText != nil && [selText length] == 5, "Cmd+A accessibilitySelectedText length == 5");
+
+    /* Confirm offscreen backing pixels visibly updated inside Editor #0 bounds. */
+    CHECK_EQ_I32(prism_macos_host_read_pixels(host, px_after, bytes1), PRISM_OK, "read px after SetValue+Cmd+A");
+    const prism_a11y_node_t *ed_node =
+        prism_a11y_tree_find(prism_macos_host_get_a11y_tree(host), editor0.prismNodeId);
+    CHECK(ed_node != NULL, "Editor #0 node in mirror tree");
+    int32_t ed_diff = count_differing_pixels(
+        px_before,
+        px_after,
+        pw1,
+        ph1,
+        (int32_t)floor(ed_node->bounds.x),
+        (int32_t)floor(ed_node->bounds.y),
+        (int32_t)ceil(ed_node->bounds.x + ed_node->bounds.width),
+        (int32_t)ceil(ed_node->bounds.y + ed_node->bounds.height));
+    CHECK(ed_diff > 20, "Editor #0 backing pixels visibly updated after SetValue + Cmd+A");
+    free(px_before);
+    free(px_after);
+
+    /* 3. Action 3 (Press): Inspect #1 button & Context Menu (roles #11 Menu & #12 MenuItem). */
+    CHECK([inspect1 accessibilityPerformPress] == YES, "Inspect #1 accessibilityPerformPress == YES");
+    NSString *statusVal = (NSString *)[statusElem accessibilityValue];
+    CHECK(statusVal != nil && [statusVal containsString:@"Inspect: 1"],
+          "Workspace Status updated to contain 'Inspect: 1'");
+
+    CHECK([menuBtn accessibilityPerformPress] == YES, "Menu button accessibilityPerformPress == YES");
+    CHECK_EQ_I32(count_a11y_elements(view, NSAccessibilityMenuRole, nil), 1, "1 AXMenu exposed when ContextMenu open");
+    CHECK_EQ_I32(count_a11y_elements(view, NSAccessibilityMenuItemRole, nil), 3, "3 AXMenuItem exposed when ContextMenu open");
+    roles_seen_mask |= (1U << 10) | (1U << 11);
+
+    PrismA11yElement *pinItem =
+        find_a11y_element(view, NSAccessibilityMenuItemRole, nil, @"Pin Active Row");
+    CHECK(pinItem != nil, "Pin Active Row AXMenuItem found");
+    CHECK([pinItem accessibilityPerformPress] == YES, "Pin Active Row accessibilityPerformPress == YES");
+    CHECK_EQ_I32(count_a11y_elements(view, NSAccessibilityMenuRole, nil), 0, "AXMenu unmounted after MenuItem Press");
+    CHECK_EQ_I32(count_a11y_elements(view, NSAccessibilityMenuItemRole, nil), 0, "AXMenuItem unmounted after MenuItem Press");
+    prism_workspace_snapshot_t snap;
+    CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "query snap after menu press");
+    CHECK(u16_equals_ascii(snap.last_menu_action_utf16, snap.last_menu_action_utf16_len, "pin-row"),
+          "last_menu_action == pin-row");
+
+    /* 4. Action 4 (ExpandCollapse): Archive TreeItem expands 11 -> 24, idempotent YES, collapses 24 -> 11. */
+    CHECK(![archiveItem isAccessibilityDisclosed], "Archive initially collapsed");
+    [archiveItem setAccessibilityDisclosed:YES];
+    CHECK([archiveItem isAccessibilityDisclosed], "Archive expanded after setAccessibilityDisclosed:YES");
+    CHECK_EQ_I32((int32_t)[navList accessibilityRowCount], 24, "Navigation Tree row_count == 24 after expand");
+    int32_t expanded_tree_items =
+        count_a11y_elements(view, NSAccessibilityRowRole, NSAccessibilityOutlineRowSubrole);
+    CHECK(expanded_tree_items > 11 && expanded_tree_items <= 24,
+          "virtualized Navigation Tree mounts > 11 and <= 24 TreeItem elements after expand");
+    CHECK(prism_macos_a11y_live_element_count() <= 160, "live elements remain <= 160 after Tree expand");
+    /* Idempotent setAccessibilityDisclosed:YES keeps Archive expanded. */
+    [archiveItem setAccessibilityDisclosed:YES];
+    CHECK([archiveItem isAccessibilityDisclosed], "repeated setAccessibilityDisclosed:YES is idempotent");
+    CHECK_EQ_I32((int32_t)[navList accessibilityRowCount], 24, "row_count stays 24 on repeated expand");
+    /* Collapse back to 11. */
+    [archiveItem setAccessibilityDisclosed:NO];
+    CHECK(![archiveItem isAccessibilityDisclosed], "Archive collapsed after setAccessibilityDisclosed:NO");
+    CHECK_EQ_I32((int32_t)[navList accessibilityRowCount], 11, "Navigation Tree row_count == 11 after collapse");
+
+    /* 5. Real scrollWheel + SplitPane drag + 2.0x Retina DPI hot-switch: accessibilityFrame tracks every move. */
+    NSRect edFrameBeforeScroll = [editor0 accessibilityFrame];
+    CHECK_EQ_I32(prism_macos_host_send_ns_scroll_wheel(host, 400.0, 200.0, 0.0, 10.0, 1, 0),
+                 PRISM_OK, "scrollWheel +10px on table");
+    NSRect edFrameAfterScroll = [editor0 accessibilityFrame];
+    CHECK(fabs((double)(edFrameAfterScroll.origin.y - edFrameBeforeScroll.origin.y) - 10.0) < 0.05,
+          "scrollWheel +10px shifts Editor #0 bottom-left screen Y up by +10.0pt");
+    CHECK(verify_all_exposed_frames_match_screen_flip(host, view, win_content),
+          "all Workspace elements match flipped screen coords after scrollWheel");
+    NSPoint edScrolledCenter = NSMakePoint(NSMidX(edFrameAfterScroll), NSMidY(edFrameAfterScroll));
+    CHECK([view accessibilityHitTest:edScrolledCenter] == editor0,
+          "accessibilityHitTest hits scrolled Editor #0 at shifted screen coordinates");
+
+    /* SplitPane drag from 224 -> 300 (+76pt) shifts right pane Modal button X by +76pt. */
+    NSRect modalFrameBeforeSplit = [modalBtn accessibilityFrame];
+    CHECK_EQ_I32(prism_macos_host_send_ns_mouse_move(host, 224.0, 200.0, 0), PRISM_OK, "split move");
+    CHECK_EQ_I32(prism_macos_host_send_ns_mouse_down(host, 224.0, 200.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "split down");
+    CHECK_EQ_I32(prism_macos_host_send_ns_mouse_drag(host, 300.0, 200.0, PRISM_MOUSE_BUTTON_LEFT, 0), PRISM_OK, "split drag 300");
+    CHECK_EQ_I32(prism_macos_host_send_ns_mouse_up(host, 300.0, 200.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "split up 300");
+    NSRect modalFrameAfterSplit = [modalBtn accessibilityFrame];
+    CHECK(fabs((double)(modalFrameAfterSplit.origin.x - modalFrameBeforeSplit.origin.x) - 76.0) < 0.5,
+          "SplitPane drag +76pt shifts Modal button accessibilityFrame X by +76pt");
+    CHECK(verify_all_exposed_frames_match_screen_flip(host, view, win_content),
+          "all Workspace elements match flipped screen coords after SplitPane drag");
+
+    /* Reset split so coordinates match default layout, then hot-switch to 2.0x Retina DPI. */
+    CHECK_EQ_I32(prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_RESET_SPLIT, 0, 0),
+                 PRISM_OK, "reset split");
+    CHECK_EQ_I32(prism_macos_host_trigger_backing_scale_change(host, 2.0), PRISM_OK, "Retina 2.0x hot-switch");
+    int32_t pw2 = 0, ph2 = 0;
+    prism_macos_host_get_physical_size(host, &pw2, &ph2);
+    CHECK_EQ_I32(pw2, 1920, "2.0x phys_w == 1920");
+    CHECK_EQ_I32(ph2, 1200, "2.0x phys_h == 1200");
+    prism_rect_t win_content_2x;
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(host, &win_content_2x), PRISM_OK, "get 2x screen rect");
+    CHECK(verify_all_exposed_frames_match_screen_flip(host, view, win_content_2x),
+          "all Workspace elements match flipped screen coords at 2.0x Retina");
+    /* Cross-verify 2.0x Retina rendered backing pixels align inside Editor #0 accessibilityFrame. */
+    size_t bytes2 = (size_t)pw2 * (size_t)ph2 * 4U;
+    uint8_t *px_2x = (uint8_t *)malloc(bytes2);
+    CHECK(px_2x != NULL, "alloc 2x pixel buffer for a11y alignment check");
+    CHECK_EQ_I32(prism_macos_host_read_pixels(host, px_2x, bytes2), PRISM_OK, "read 2x pixels");
+    NSRect edFrame2x = [editor0 accessibilityFrame];
+    double ed2_lx = (double)edFrame2x.origin.x - win_content_2x.x;
+    double ed2_ly = win_content_2x.height - ((double)edFrame2x.origin.y - win_content_2x.y + (double)edFrame2x.size.height);
+    int32_t ed2_non_white = count_non_bg_pixels(
+        px_2x,
+        pw2,
+        ph2,
+        (int32_t)floor(ed2_lx * 2.0),
+        (int32_t)floor(ed2_ly * 2.0),
+        (int32_t)ceil((ed2_lx + (double)edFrame2x.size.width) * 2.0),
+        (int32_t)ceil((ed2_ly + (double)edFrame2x.size.height) * 2.0),
+        255,
+        255,
+        255);
+    CHECK(ed2_non_white > 100, "2.0x Retina backing contains rendered Editor #0 pixels inside accessibilityFrame");
+    free(px_2x);
+
+    /* 6. Scroll to row 50000 of 100,000-row table + Action 5 (ScrollIntoView via NSAccessibilityCustomAction). */
+    row0Elem = nil;
+    inspect1 = nil;
+    CHECK_EQ_I32(prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_SCROLL_TABLE_TO_ROW, 50000, 0),
+                 PRISM_OK, "scroll table to row 50000");
+    prism_macos_host_stats_t st_50k = prism_macos_host_get_stats(host);
+    int32_t live_50k = prism_macos_a11y_live_element_count();
+    if (live_50k > peak_live_elements) peak_live_elements = live_50k;
+    CHECK(st_50k.a11y_element_live_count <= 160 && live_50k <= 160,
+          "live PrismA11yElement count stays <= 160 at row 50000 of 100,000");
+    PrismA11yElement *row50000 =
+        find_a11y_element(view, NSAccessibilityRowRole, nil, @"Row #50000");
+    CHECK(row50000 != nil, "Row #50000 exposed in AXTable at scroll row 50000");
+    CHECK_EQ_I32((int32_t)[row50000 accessibilityIndex], 50000, "Row #50000 accessibilityIndex == 50000");
+
+    NSArray<NSAccessibilityCustomAction *> *customActions = [editor0 accessibilityCustomActions];
+    CHECK(customActions != nil && [customActions count] == 1, "Editor #0 advertises 1 NSAccessibilityCustomAction");
+    NSAccessibilityCustomAction *scrollAction = customActions[0];
+    CHECK([scrollAction.name isEqualToString:@"ScrollIntoView"], "custom action name == ScrollIntoView");
+    CHECK(scrollAction.target == editor0 &&
+              scrollAction.selector == @selector(accessibilityPerformScrollIntoView),
+          "custom action targets editor0 accessibilityPerformScrollIntoView");
+    CHECK([(PrismA11yElement *)scrollAction.target accessibilityPerformScrollIntoView] == YES,
+          "ScrollIntoView custom action returned YES");
+    CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "query snap after ScrollIntoView");
+    CHECK(fabs(snap.table_scroll_y) < 0.05, "ScrollIntoView scrolled table back to row 0 (scroll_y == 0)");
+
+    /* 7. Modal FocusTrap isolation (role #13 Dialog), negative controls & exact focus notification order. */
+    [modalBtn setAccessibilityFocused:YES];
+    CHECK([view accessibilityFocusedUIElement] == modalBtn, "Modal button focused before opening modal");
+    prism_macos_host_clear_a11y_focus_notifications(host);
+    obs.call_count = 0;
+    obs.query_ok_count = 0;
+    obs.reentrancy_errors = 0;
+
+    int32_t modal_btn_id = modalBtn.prismNodeId;
+    NSRect bgReorderFrameBefore = [reorderBtn accessibilityFrame];
+    NSPoint bgReorderCenter = NSMakePoint(NSMidX(bgReorderFrameBefore), NSMidY(bgReorderFrameBefore));
+
+    CHECK([modalBtn accessibilityPerformPress] == YES, "Modal button accessibilityPerformPress opens modal");
+    CHECK_EQ_I32(count_a11y_elements(view, NSAccessibilityGroupRole, NSAccessibilityDialogSubrole), 1,
+                 "1 AXGroup+AXDialog exposed when modal open");
+    roles_seen_mask |= (1U << 12);
+
+    PrismA11yElement *dialogElem =
+        find_a11y_element(view, NSAccessibilityGroupRole, NSAccessibilityDialogSubrole, @"Confirm Dialog");
+    PrismA11yElement *confirmBtn =
+        find_a11y_element(view, NSAccessibilityButtonRole, nil, @"Confirm");
+    PrismA11yElement *cancelBtn =
+        find_a11y_element(view, NSAccessibilityButtonRole, nil, @"Cancel");
+    CHECK(dialogElem != nil && confirmBtn != nil && cancelBtn != nil,
+          "Confirm Dialog, Confirm, and Cancel elements exposed during modal");
+    int32_t confirm_btn_id = confirmBtn.prismNodeId;
+
+    /* Background controls MUST disappear from accessibilityChildren & reject all actions & hit-tests! */
+    CHECK(find_a11y_element(view, NSAccessibilityButtonRole, nil, @"Modal") == nil,
+          "background Modal button hidden from accessibilityChildren during modal");
+    CHECK(find_a11y_element(view, NSAccessibilityButtonRole, nil, @"Reorder") == nil,
+          "background Reorder button hidden from accessibilityChildren during modal");
+    CHECK(find_a11y_element(view, NSAccessibilityButtonRole, nil, @"Inspect #1") == nil,
+          "background Inspect #1 button hidden from accessibilityChildren during modal");
+    CHECK(find_a11y_element(view, NSAccessibilityTableRole, nil, @"Workspace Table") == nil,
+          "background Workspace Table hidden from accessibilityChildren during modal");
+    CHECK(![reorderBtn isAccessibilityElement], "retained bg reorderBtn isAccessibilityElement == NO during modal");
+    CHECK([reorderBtn accessibilityRole] == nil, "retained bg reorderBtn accessibilityRole == nil during modal");
+    CHECK(NSEqualRects([reorderBtn accessibilityFrame], NSZeroRect),
+          "retained bg reorderBtn accessibilityFrame == NSZeroRect during modal");
+
+    prism_macos_host_stats_t st_pre_rej = prism_macos_host_get_stats(host);
+    CHECK([reorderBtn accessibilityPerformPress] == NO,
+          "negative control: background Reorder button rejects accessibilityPerformPress during modal");
+    [reorderBtn setAccessibilityFocused:YES];
+    CHECK([view accessibilityFocusedUIElement] == confirmBtn,
+          "negative control: background Focus rejected; focus stays on Confirm inside modal");
+    CHECK([view accessibilityHitTest:bgReorderCenter] != reorderBtn,
+          "negative control: accessibilityHitTest does not return modal-hidden background button");
+    prism_macos_host_stats_t st_post_rej = prism_macos_host_get_stats(host);
+    CHECK(st_post_rej.a11y_actions_rejected >= st_pre_rej.a11y_actions_rejected + 2,
+          "rejected background actions recorded in host telemetry");
+
+    /* Close modal via Confirm button Press -> background controls restored & focus restored in exact order! */
+    CHECK([confirmBtn accessibilityPerformPress] == YES, "Confirm button accessibilityPerformPress closes modal");
+    CHECK_EQ_I32(count_a11y_elements(view, NSAccessibilityGroupRole, NSAccessibilityDialogSubrole), 0,
+                 "Dialog gone after Confirm Press");
+    CHECK(find_a11y_element(view, NSAccessibilityButtonRole, nil, @"Modal") == modalBtn,
+          "background Modal button restored to accessibilityChildren after modal close");
+    CHECK(find_a11y_element(view, NSAccessibilityButtonRole, nil, @"Reorder") == reorderBtn,
+          "background Reorder button restored to accessibilityChildren after modal close");
+    CHECK([reorderBtn isAccessibilityElement] == YES, "reorderBtn isAccessibilityElement == YES after modal close");
+    CHECK([view accessibilityFocusedUIElement] == modalBtn,
+          "focus restored to Modal button after closing modal");
+
+    CHECK_EQ_I32(prism_macos_host_get_a11y_focus_notification_count(host), 2,
+                 "exact 2 focus notifications across modal open + close");
+    prism_macos_a11y_focus_notif_t mf0, mf1;
+    CHECK_EQ_I32(prism_macos_host_get_a11y_focus_notification(host, 0, &mf0), PRISM_OK, "modal notif 0");
+    CHECK_EQ_I32(prism_macos_host_get_a11y_focus_notification(host, 1, &mf1), PRISM_OK, "modal notif 1");
+    CHECK_EQ_I32(mf0.previous_id, modal_btn_id, "modal notif 0 prev == modal_btn_id");
+    CHECK_EQ_I32(mf0.current_id, confirm_btn_id, "modal notif 0 cur == confirm_btn_id");
+    CHECK_EQ_I32(mf1.previous_id, confirm_btn_id, "modal notif 1 prev == confirm_btn_id");
+    CHECK_EQ_I32(mf1.current_id, modal_btn_id, "modal notif 1 cur == modal_btn_id");
+    CHECK_EQ_I32(obs.call_count, 2, "modal focus observer called twice");
+    CHECK_EQ_I32(obs.query_ok_count, 2, "0 reentrancy on modal focus notifications");
+    CHECK_EQ_I32(obs.reentrancy_errors, 0, "obs.reentrancy_errors == 0");
+
+    CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "query final snap");
+    CHECK_EQ_I32(snap.modal_open, 0, "modal_open == 0");
+    CHECK_EQ_I32(snap.modal_confirm_count, 1, "modal_confirm_count == 1");
+  }
+
+  /* All 13 distinct accessibility roles observed via live NSAccessibility traversal! */
+  CHECK_EQ_I32((int32_t)roles_seen_mask, (1 << 13) - 1, "all 13 accessibility roles verified live on macOS");
+
+  /* Strict zero-leak teardown across ARC, CoreText, and MoonBit! */
+  prism_session_diagnostics_t final_diag;
+  prism_macos_host_stats_t final_stats;
+  memset(&final_diag, 0, sizeof(final_diag));
+  memset(&final_stats, 0, sizeof(final_stats));
+  size_t leaked = prism_macos_host_destroy(host, &final_diag, &final_stats);
+  CHECK_EQ_I32((int32_t)leaked, 0, "Workspace a11y pool leaked 0");
+  CHECK_EQ_I32(final_diag.a11y_clean, 1, "Workspace a11y_clean == 1");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "Workspace is_strictly_clean == 1");
+  CHECK_EQ_I32(final_stats.ct_live_count, 0, "Workspace ct_live == 0");
+  CHECK_EQ_I32(final_stats.a11y_live_node_count, 0, "Workspace a11y_live_node_count == 0");
+  CHECK_EQ_I32(final_stats.a11y_element_live_count, 0, "Workspace a11y_element_live_count == 0");
+  CHECK_EQ_I32(final_stats.a11y_decode_errors, 0, "Workspace a11y_decode_errors == 0");
+  CHECK_EQ_I32(final_stats.a11y_reentrancy_errors, 0, "Workspace a11y_reentrancy_errors == 0");
+  CHECK_EQ_I32(prism_macos_a11y_live_element_count(), 0,
+               "global PrismA11yElement live count == 0 after Workspace teardown");
+
+  printf("  [ok] m02_1_macos_a11y_workspace_all_13_roles_5_actions_100k_bound_scroll_retina_and_modal "
+         "(roles=13/13, peak_elems=%d<=160, actions=%d, rejected=%d, a11y_live=%d, ct_live=%d)\n",
+         peak_live_elements,
+         final_stats.a11y_actions_dispatched,
+         final_stats.a11y_actions_rejected,
+         prism_macos_a11y_live_element_count(),
+         final_stats.ct_live_count);
+}
+
+/* ---- Test 27 (Q-06 M-02.1): Multi-window NSAccessibility isolation, full-reset rebuild & ARC zero-leak ---- */
+
+static void test_m02_1_macos_a11y_multiwindow_isolation_and_full_reset(void) {
+  g_tests_run += 1;
+
+  CHECK_EQ_I32(prism_macos_a11y_live_element_count(), 0, "a11y global live elements == 0 before multiwindow test");
+
+  prism_macos_host_config_t cfg_a = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg_a.logical_width = 400.0;
+  cfg_a.logical_height = 300.0;
+  cfg_a.scale_factor = 1.0;
+
+  prism_macos_host_config_t cfg_b = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg_b.logical_width = 420.0;
+  cfg_b.logical_height = 320.0;
+  cfg_b.scale_factor = 2.0;
+
+  prism_macos_host_t *win_a = prism_macos_host_create(&cfg_a);
+  prism_macos_host_t *win_b = prism_macos_host_create(&cfg_b);
+  CHECK(win_a != NULL && win_b != NULL, "create two concurrent macOS windows");
+  CHECK_EQ_I32(prism_macos_host_render_frame(win_a), PRISM_OK, "render win_a");
+  CHECK_EQ_I32(prism_macos_host_render_frame(win_b), PRISM_OK, "render win_b");
+
+  int32_t count_a_only = 0;
+  int32_t count_b_only = 0;
+
+  @autoreleasepool {
+    NSView *view_a = prism_macos_host_get_nsview(win_a);
+    NSView *view_b = prism_macos_host_get_nsview(win_b);
+    PrismA11yElement *inc_a = find_a11y_element(view_a, NSAccessibilityButtonRole, nil, @"Increment");
+    PrismA11yElement *cnt_a = find_a11y_element(view_a, NSAccessibilityGroupRole, nil, @"Counter");
+    PrismA11yElement *inc_b = find_a11y_element(view_b, NSAccessibilityButtonRole, nil, @"Increment");
+    PrismA11yElement *cnt_b = find_a11y_element(view_b, NSAccessibilityGroupRole, nil, @"Counter");
+    CHECK(inc_a != nil && cnt_a != nil && inc_b != nil && cnt_b != nil, "both windows expose independent elements");
+    CHECK(inc_a != inc_b, "distinct PrismA11yElement instances across windows");
+
+    CHECK([inc_a accessibilityPerformPress] == YES, "press win_a Increment");
+    CHECK([[cnt_a accessibilityValue] isEqualToString:@"Count: 1"], "win_a Counter == Count: 1");
+    CHECK([[cnt_b accessibilityValue] isEqualToString:@"Count: 0"], "win_b Counter unaffected (Count: 0)");
+
+    count_a_only = prism_macos_host_get_stats(win_a).a11y_element_live_count;
+    count_b_only = prism_macos_host_get_stats(win_b).a11y_element_live_count;
+    CHECK_EQ_I32(prism_macos_a11y_live_element_count(), count_a_only + count_b_only,
+                 "global live elements == sum of both windows");
+
+    /* Request full reset on win_a and verify zero element leak after rebuild. */
+    CHECK_EQ_I32(prism_macos_host_a11y_request_full_reset(win_a), PRISM_OK, "request full reset on win_a");
+    CHECK_EQ_I32(prism_macos_host_render_frame(win_a), PRISM_OK, "render win_a after full reset");
+    CHECK_EQ_I32(prism_macos_host_get_stats(win_a).a11y_element_live_count, count_a_only,
+                 "win_a element count stable after full reset");
+    PrismA11yElement *cnt_a2 = find_a11y_element(view_a, NSAccessibilityGroupRole, nil, @"Counter");
+    CHECK(cnt_a2 != nil && [[cnt_a2 accessibilityValue] isEqualToString:@"Count: 1"],
+          "win_a rebuilt tree preserves Count: 1");
+  }
+
+  /* Destroy win_a first -> win_b remains intact, global count drops cleanly to win_b's count. */
+  prism_session_diagnostics_t diag_a, diag_b;
+  prism_macos_host_stats_t st_a, st_b;
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(win_a, &diag_a, &st_a), 0, "win_a pool leaked 0");
+  CHECK_EQ_I32(diag_a.a11y_clean, 1, "win_a a11y_clean == 1");
+  CHECK_EQ_I32(prism_macos_a11y_live_element_count(), count_b_only,
+               "destroying win_a leaves strictly win_b elements alive");
+
+  @autoreleasepool {
+    NSView *view_b = prism_macos_host_get_nsview(win_b);
+    PrismA11yElement *inc_b = find_a11y_element(view_b, NSAccessibilityButtonRole, nil, @"Increment");
+    PrismA11yElement *cnt_b = find_a11y_element(view_b, NSAccessibilityGroupRole, nil, @"Counter");
+    CHECK(inc_b != nil && cnt_b != nil, "win_b elements intact after win_a destroyed");
+    CHECK([inc_b accessibilityPerformPress] == YES, "win_b Increment still works");
+    CHECK([[cnt_b accessibilityValue] isEqualToString:@"Count: 1"], "win_b Counter updated to Count: 1");
+  }
+
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(win_b, &diag_b, &st_b), 0, "win_b pool leaked 0");
+  CHECK_EQ_I32(diag_b.a11y_clean, 1, "win_b a11y_clean == 1");
+  CHECK_EQ_I32(diag_b.is_strictly_clean, 1, "shared runtime strictly clean after both windows closed");
+  CHECK_EQ_I32(prism_macos_a11y_live_element_count(), 0, "global PrismA11yElement live count == 0");
+
+  printf("  [ok] m02_1_macos_a11y_multiwindow_isolation_and_full_reset (win_a=%d, win_b=%d, a11y_live=%d)\n",
+         count_a_only,
+         count_b_only,
+         prism_macos_a11y_live_element_count());
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -3522,8 +4406,14 @@ int main(void) {
     test_m02_2_ime_pixels_scroll_retina_reorder_offscreen_emoji_clipboard_undo(PRISM_MACOS_BACKEND_CG, "CG-fallback");
     test_m02_2_4k_caret_blink_micro_damage_and_zero_remeasure();
     test_m02_2_cross_edge_split_drag_focustrap_wheel_cursor_context_menu_and_exit();
+    /* Q-06 M-02.1 macOS NSAccessibility subtree, 13 roles, 5 actions, screen flip, modal isolation & ARC zero leak */
+    test_m02_1_macos_a11y_counter_tree_coords_actions_pixels_and_focus_order();
+    test_m02_1_macos_a11y_workspace_all_13_roles_5_actions_100k_bound_scroll_retina_and_modal();
+    test_m02_1_macos_a11y_multiwindow_isolation_and_full_reset();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
+    int32_t a11y_live = prism_macos_a11y_live_element_count();
+    int32_t ct_live = prism_macos_text_global_live_count();
     if (rc.moonbit_init_calls != 1) {
       fprintf(stderr, "FAIL: expected moonbit_init_calls == 1, got %lld\n", (long long)rc.moonbit_init_calls);
       g_failures += 1;
@@ -3543,6 +4433,14 @@ int main(void) {
       fprintf(stderr, "FAIL: leaked active windows = %d\n", prism_bridge_window_active_count());
       g_failures += 1;
     }
+    if (a11y_live != 0) {
+      fprintf(stderr, "FAIL: leaked macOS NSAccessibility elements = %d\n", a11y_live);
+      g_failures += 1;
+    }
+    if (ct_live != 0) {
+      fprintf(stderr, "FAIL: leaked macOS CoreText shaped objects = %d\n", ct_live);
+      g_failures += 1;
+    }
     if (prism_bridge_runtime_is_clean() != 1) {
       fprintf(stderr, "FAIL: shared DesktopRuntime not clean at exit\n");
       g_failures += 1;
@@ -3555,16 +4453,19 @@ int main(void) {
     }
 
     if (g_failures != 0) {
-      fprintf(stderr, "MACOS_HOST_FAIL failures=%d tests=%d\n", g_failures, g_tests_run);
+      fprintf(stderr, "MACOS_HOST_FAIL failures=%d tests=%d a11y_live=%d ct_live=%d\n",
+              g_failures, g_tests_run, a11y_live, ct_live);
       return 1;
     }
-    printf("MACOS_HOST_PASS tests=%d moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=%d active_windows=%d runtime_clean=%d\n",
+    printf("MACOS_HOST_PASS tests=%d moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=%d active_windows=%d a11y_live=%d ct_live=%d runtime_clean=%d\n",
            g_tests_run,
            (long long)rc.moonbit_init_calls,
            (long long)rc.bytes_alloc_count,
            (long long)rc.bytes_decref_count,
            prism_bridge_active_session_count(),
            prism_bridge_window_active_count(),
+           a11y_live,
+           ct_live,
            prism_bridge_runtime_is_clean());
     return 0;
   }
