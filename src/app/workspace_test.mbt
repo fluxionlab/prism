@@ -971,3 +971,189 @@ test "APP_KIND_WORKSPACE IMM32 update_composition, cancel, unmarkText, and Clipb
   ignore(host.close().unwrap())
   assert_true(host.diagnostics().is_all_strictly_clean())
 }
+
+///|
+test "DEF-01 regression: IME (start, len=INT32_MAX) saturates without overflow and invalid key_arg scalar is guarded" {
+  let host = @app.VirtualHost::new_by_kind(
+    @app.APP_KIND_WORKSPACE,
+    width=960.0,
+    height=600.0,
+    scale_factor=1.0,
+  ).unwrap()
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::WorkspaceAction(
+        action=@wire.WORKSPACE_ACTION_FOCUS_EDITOR,
+        arg0=0,
+        arg1=0,
+      ),
+    )
+    .unwrap(),
+  )
+
+  // 1. query_ime_substring & query_ime_rect_for_range with len = INT32_MAX (2147483647) on "Hello"
+  assert_eq(host.query_ime_substring(2, 2147483647), Some(("llo", 2, 3)))
+  let (r_rect, r_start, r_len) = host
+    .query_ime_rect_for_range(2, 2147483647)
+    .unwrap()
+  assert_eq(r_start, 2)
+  assert_eq(r_len, 3)
+  assert_true(r_rect.width() > 0.0)
+
+  // 2. ImeSetMarkedText with both sub_sel_len=INT32_MAX and rep_len=INT32_MAX
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::ImeSetMarkedText(
+        text="中文",
+        sub_sel_start=1,
+        sub_sel_len=2147483647,
+        rep_start=1,
+        rep_len=2147483647,
+      ),
+    )
+    .unwrap(),
+  )
+  let s_marked = host.query_workspace_snapshot().unwrap()
+  assert_true(s_marked.editor_has_marked)
+  assert_eq(s_marked.editor_text, "H中文")
+  assert_eq(s_marked.editor_marked_text, "中文")
+  assert_eq(s_marked.editor_sel_start, 2)
+  assert_eq(s_marked.editor_sel_end, 3)
+  // Cancel restores "Hello" untouched.
+  ignore(host.send_event(@wire.HostEvent::ImeCancelComposition).unwrap())
+  assert_eq(host.query_workspace_snapshot().unwrap().editor_text, "Hello")
+
+  // 3. ImeInsertText with rep_start=1, rep_len=INT32_MAX on "Hello" -> "HX" (never "Xello")
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::ImeInsertText(text="X", rep_start=1, rep_len=2147483647),
+    )
+    .unwrap(),
+  )
+  assert_eq(host.query_workspace_snapshot().unwrap().editor_text, "HX")
+
+  // 4. Emoji surrogate pair boundary with len=INT32_MAX
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::ImeInsertText(
+        text="🚀",
+        rep_start=@wire.IME_NO_REPLACEMENT,
+        rep_len=0,
+      ),
+    )
+    .unwrap(),
+  )
+  assert_eq(host.query_ime_substring(2, 2147483647), Some(("🚀", 2, 2)))
+
+  // 5. Direct AppSession::dispatch_event with invalid surrogate/out-of-range key_arg
+  let sess = host.app_session()
+  let pool = host.text_pool()
+  ignore(
+    sess.dispatch_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_CHAR,
+        key_arg=0xD800,
+        modifiers=0,
+        text="",
+      ),
+      pool,
+    ),
+  )
+  ignore(
+    sess.dispatch_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_CHAR,
+        key_arg=0x110000,
+        modifiers=0,
+        text="",
+      ),
+      pool,
+    ),
+  )
+  assert_eq(host.query_workspace_snapshot().unwrap().editor_text, "HX🚀")
+
+  ignore(host.close().unwrap())
+  assert_true(host.diagnostics().is_all_strictly_clean())
+}
+
+///|
+test "DEF-02 regression: FrameCommit, InteractionState, and WorkspaceSnapshot share single cursor authority for non-zero pointer_id" {
+  let host = @app.VirtualHost::new_by_kind(
+    @app.APP_KIND_WORKSPACE,
+    width=960.0,
+    height=600.0,
+    scale_factor=1.0,
+  ).unwrap()
+
+  // Hover SplitPane divider with pointer_id=1 -> all three cursor views must be ResizeEW.
+  let f1 = host
+    .send_event(
+      @wire.HostEvent::PointerMove(
+        pointer_id=1,
+        x=224.0,
+        y=200.0,
+        modifiers=0,
+      ),
+    )
+    .unwrap()
+  let ist1 = host.query_interaction_state()
+  let snap1 = host.query_workspace_snapshot().unwrap()
+  assert_eq(f1.cursor, @wire.CursorKind::ResizeEW)
+  assert_eq(ist1.cursor, @wire.CursorKind::ResizeEW)
+  assert_eq(snap1.cursor, @wire.CursorKind::ResizeEW)
+
+  // Move pointer_id=1 over Row 0 editor -> all three IBeam.
+  let f2 = host
+    .send_event(
+      @wire.HostEvent::PointerMove(
+        pointer_id=1,
+        x=400.0,
+        y=82.0,
+        modifiers=0,
+      ),
+    )
+    .unwrap()
+  let ist2 = host.query_interaction_state()
+  let snap2 = host.query_workspace_snapshot().unwrap()
+  assert_eq(f2.cursor, @wire.CursorKind::IBeam)
+  assert_eq(ist2.cursor, @wire.CursorKind::IBeam)
+  assert_eq(snap2.cursor, @wire.CursorKind::IBeam)
+
+  // Stationary pointer_id=1 wheel scroll -> all three switch to PointingHand.
+  let f3 = host
+    .send_event(
+      @wire.HostEvent::PointerWheel(
+        pointer_id=1,
+        x=400.0,
+        y=82.0,
+        delta_x=0.0,
+        delta_y=36.0,
+        modifiers=0,
+      ),
+    )
+    .unwrap()
+  let ist3 = host.query_interaction_state()
+  let snap3 = host.query_workspace_snapshot().unwrap()
+  assert_eq(f3.cursor, @wire.CursorKind::PointingHand)
+  assert_eq(ist3.cursor, @wire.CursorKind::PointingHand)
+  assert_eq(snap3.cursor, @wire.CursorKind::PointingHand)
+
+  // Leave viewport with pointer_id=1 -> all three return to Arrow.
+  let f4 = host
+    .send_event(@wire.HostEvent::PointerLeaveViewport(pointer_id=1))
+    .unwrap()
+  let ist4 = host.query_interaction_state()
+  let snap4 = host.query_workspace_snapshot().unwrap()
+  assert_eq(f4.cursor, @wire.CursorKind::Arrow)
+  assert_eq(ist4.cursor, @wire.CursorKind::Arrow)
+  assert_eq(snap4.cursor, @wire.CursorKind::Arrow)
+
+  ignore(host.close().unwrap())
+  assert_true(host.diagnostics().is_all_strictly_clean())
+}

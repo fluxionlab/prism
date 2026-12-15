@@ -1,13 +1,13 @@
 ```text
 status: 实现中
 design-round: 0/3
-cycle: 0/9
+cycle: 1/9
 current-milestone: M-01
 milestones: 0/3
 risks: 2/6
-progress: 未达成的编号要求项(down): 8
+progress: 未达成的编号要求项(down): 8, 8
 reentries: 0
-next-step: M-01.1: 扩展 src/wire 与 platforms/shared/prism_wire 变长协议，聚合 focus/editor/virtual/widgets 至 src/app 并实现 APP_KIND_WORKSPACE 100k 工作台与 VirtualHost 三后端确定性回放测试
+next-step: M-01.1: 修复 DEF-01（IME 范围 start+len Int32 溢出与 key_arg 标量防护）与 DEF-02（WorkspaceSnapshot.cursor 单一权威指针来源）并补充回归测试，全门禁零警告通过
 ```
 
 # Q-05 设计文档：原生输入法闭环与高密度桌面工作台宿主集成

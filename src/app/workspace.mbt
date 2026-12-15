@@ -1324,7 +1324,7 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
       modal_confirm_count: modal_confirm_count.peek(),
       context_menu_open: ctx_open,
       last_menu_action: last_menu_action.peek(),
-      cursor: cursors.resolve_cursor(router, scene, pointer_id=0),
+      cursor: core.resolve_cursor(),
       active_scopes: rt.diagnostics().active_scopes,
       active_layout_nodes: layout.diagnostics().active_nodes,
       active_scene_nodes: scene.diagnostics().active_nodes,

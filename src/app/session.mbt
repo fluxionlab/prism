@@ -167,6 +167,28 @@ fn decode_key_modifiers(bits : Int32) -> @locus.KeyModifiers {
 }
 
 ///|
+/// Saturating `max(0, start) + max(0, len)` in `Int64`, clamped to `[0, 2147483647]`
+/// so large positive lengths (e.g. `INT32_MAX` / `NSRange` spanning to EOF)
+/// never wrap signed 32-bit addition to negative values (`DEF-01`).
+fn saturating_range_end(start : Int32, len : Int32) -> Int32 {
+  let s64 = if start < 0 { 0L } else { start.to_int64() }
+  let l64 = if len < 0 { 0L } else { len.to_int64() }
+  let sum = s64 + l64
+  if sum > 2147483647L {
+    2147483647
+  } else {
+    sum.to_int()
+  }
+}
+
+///|
+/// Returns `true` iff `cp` is a non-zero valid Unicode scalar value (`1..=0x10FFFF`
+/// excluding UTF-16 surrogates `0xD800..=0xDFFF`).
+fn is_valid_unicode_scalar(cp : Int32) -> Bool {
+  cp >= 1 && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF)
+}
+
+///|
 fn decode_wire_key_event(
   key_kind : Int32,
   key_code_tag : Int32,
@@ -181,7 +203,7 @@ fn decode_wire_key_event(
   }
   let code = match key_code_tag {
     0 =>
-      if key_arg > 0 {
+      if is_valid_unicode_scalar(key_arg) {
         @focus.KeyCode::char(String::from_array([key_arg.unsafe_to_char()]))
       } else {
         @focus.KeyCode::char(text)
@@ -230,7 +252,6 @@ pub struct AppSession {
   priv scene_active_ids : Map[Int32, Unit]
   priv host_confirmed_ids : Map[Int32, Unit]
   priv mut pending_commit : PendingCommit?
-  priv mut active_pointer_id : Int32
   priv mut frame_seq : Int32
   priv mut current_cursor : @wire.CursorKind
   priv mut needs_initial_full_dirty : Bool
@@ -317,6 +338,7 @@ pub fn AppSession::new_with_runtime(
     probe_hooks: [],
     workspace_hooks: [],
     snapshot_provider: Ref(None),
+    active_pointer_id: 0,
     next_hook_id: 1,
   }
   let ctx : ViewCtx = {
@@ -335,7 +357,6 @@ pub fn AppSession::new_with_runtime(
     scene_active_ids: Map([]),
     host_confirmed_ids: Map([]),
     pending_commit: None,
-    active_pointer_id: 0,
     frame_seq: 0,
     current_cursor: @wire.CursorKind::Arrow,
     needs_initial_full_dirty: true,
@@ -440,11 +461,7 @@ fn AppSession::apply_layout_patches(
 
 ///|
 fn AppSession::resolve_cursor(self : AppSession) -> @wire.CursorKind {
-  self.core.cursors.resolve_cursor(
-    self.core.router,
-    self.core.scene,
-    pointer_id=self.active_pointer_id,
-  )
+  self.core.resolve_cursor()
 }
 
 ///|
@@ -703,7 +720,7 @@ pub fn AppSession::dispatch_event(
   self.core.rt.batch(() => {
     match event {
       PointerMove(pointer_id~, x~, y~, modifiers~) => {
-        self.active_pointer_id = pointer_id
+        self.core.active_pointer_id = pointer_id
         ignore(
           self.core.router.dispatch(
             self.core.scene,
@@ -716,7 +733,7 @@ pub fn AppSession::dispatch_event(
         )
       }
       PointerDown(pointer_id~, x~, y~, button~, click_count~, modifiers~) => {
-        self.active_pointer_id = pointer_id
+        self.core.active_pointer_id = pointer_id
         ignore(
           self.core.router.dispatch(
             self.core.scene,
@@ -731,7 +748,7 @@ pub fn AppSession::dispatch_event(
         )
       }
       PointerUp(pointer_id~, x~, y~, button~, click_count~, modifiers~) => {
-        self.active_pointer_id = pointer_id
+        self.core.active_pointer_id = pointer_id
         ignore(
           self.core.router.dispatch(
             self.core.scene,
@@ -746,7 +763,7 @@ pub fn AppSession::dispatch_event(
         )
       }
       PointerLeaveViewport(pointer_id~) => {
-        self.active_pointer_id = pointer_id
+        self.core.active_pointer_id = pointer_id
         ignore(
           self.core.router.pointer_leave_viewport(self.core.scene, pointer_id),
         )
@@ -805,7 +822,7 @@ pub fn AppSession::dispatch_event(
           }
         }
       PointerWheel(pointer_id~, x~, y~, delta_x~, delta_y~, modifiers~) => {
-        self.active_pointer_id = pointer_id
+        self.core.active_pointer_id = pointer_id
         ignore(
           self.core.router.dispatch(
             self.core.scene,
@@ -820,7 +837,7 @@ pub fn AppSession::dispatch_event(
         )
       }
       PointerCancel(pointer_id~) => {
-        self.active_pointer_id = pointer_id
+        self.core.active_pointer_id = pointer_id
         ignore(
           self.core.router.dispatch(
             self.core.scene,
@@ -843,21 +860,17 @@ pub fn AppSession::dispatch_event(
       ImeSetMarkedText(text~, sub_sel_start~, sub_sel_len~, rep_start~, rep_len~) =>
         match self.core.focused_editor() {
           Some(ed) => {
-            if rep_start == @wire.IME_NO_REPLACEMENT {
-              ed.view.set_marked_text(
-                text,
-                sub_sel_start,
-                sub_sel_start + sub_sel_len,
-              )
+            let sub_start = if sub_sel_start < 0 { 0 } else { sub_sel_start }
+            let sub_end = saturating_range_end(sub_start, sub_sel_len)
+            if rep_start < 0 {
+              ed.view.set_marked_text(text, sub_start, sub_end)
             } else {
+              let rep_end = saturating_range_end(rep_start, rep_len)
               ed.view.set_marked_text(
                 text,
-                sub_sel_start,
-                sub_sel_start + sub_sel_len,
-                replacement_range=@editor.TextRange::new(
-                  rep_start,
-                  rep_start + rep_len,
-                ),
+                sub_start,
+                sub_end,
+                replacement_range=@editor.TextRange::new(rep_start, rep_end),
               )
             }
             ed.visuals_dirty = true
@@ -867,7 +880,8 @@ pub fn AppSession::dispatch_event(
       ImeUpdateComposition(text~, cursor_pos~) =>
         match self.core.focused_editor() {
           Some(ed) => {
-            ed.view.update_composition(text, cursor_pos)
+            let safe_pos = if cursor_pos < 0 { 0 } else { cursor_pos }
+            ed.view.update_composition(text, safe_pos)
             ed.visuals_dirty = true
           }
           None => ()
@@ -891,16 +905,14 @@ pub fn AppSession::dispatch_event(
       ImeInsertText(text~, rep_start~, rep_len~) =>
         match self.core.focused_editor() {
           Some(ed) => {
-            if rep_start == @wire.IME_NO_REPLACEMENT {
+            if rep_start < 0 {
               ignore(ed.view.insert_text(text))
             } else {
+              let rep_end = saturating_range_end(rep_start, rep_len)
               ignore(
                 ed.view.insert_text(
                   text,
-                  replacement_range=@editor.TextRange::new(
-                    rep_start,
-                    rep_start + rep_len,
-                  ),
+                  replacement_range=@editor.TextRange::new(rep_start, rep_end),
                 ),
               )
             }
@@ -1187,8 +1199,8 @@ pub fn AppSession::query_interaction_state(
     }
   }
   let (has_capture, cap_pid) = match
-    self.core.router.captured_node(self.active_pointer_id) {
-    Some(_) => (true, self.active_pointer_id)
+    self.core.router.captured_node(self.core.active_pointer_id) {
+    Some(_) => (true, self.core.active_pointer_id)
     None => (false, -1)
   }
   let focused_key = match self.core.focus.focused() {
@@ -1223,7 +1235,7 @@ pub fn AppSession::query_interaction_state(
   {
     has_pointer_capture: has_capture,
     captured_pointer_id: cap_pid,
-    cursor: self.current_cursor,
+    cursor: self.core.resolve_cursor(),
     focused_key,
     has_focused_editor: has_ed,
     has_marked_text: has_marked,
@@ -1253,8 +1265,10 @@ pub fn AppSession::query_ime_rect_for_range(
     Some(ed) => {
       let text = ed.view.state().display_text()
       let clamped_start = @editor.snap_utf16_down(text, start)
-      let safe_len = if len < 0 { 0 } else { len }
-      let clamped_end = @editor.snap_utf16_up(text, clamped_start + safe_len)
+      let clamped_end = @editor.snap_utf16_up(
+        text,
+        saturating_range_end(clamped_start, len),
+      )
       if clamped_end > clamped_start {
         let rects = self.core.layout.selection_rects(
           ed.view.layout_text(),
@@ -1294,10 +1308,11 @@ pub fn AppSession::query_ime_substring(
   match self.core.focused_editor() {
     None => None
     Some(ed) => {
-      let safe_len = if len < 0 { 0 } else { len }
+      let safe_start = if start < 0 { 0 } else { start }
+      let end_off = saturating_range_end(safe_start, len)
       let (sub, actual) = ed.view
         .state()
-        .attributed_substring(start, start + safe_len)
+        .attributed_substring(safe_start, end_off)
       Some((sub, actual.start, actual.len()))
     }
   }

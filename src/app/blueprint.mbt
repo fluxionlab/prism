@@ -98,7 +98,19 @@ priv struct AppCore {
   probe_hooks : Array[ProbeHookEntry]
   workspace_hooks : Array[WorkspaceHookEntry]
   snapshot_provider : Ref[(() -> WorkspaceSnapshot)?]
+  mut active_pointer_id : Int32
   mut next_hook_id : Int32
+}
+
+///|
+/// Single authoritative cursor resolution shared across `FrameCommit`,
+/// `InteractionState`, and `WorkspaceSnapshot` (`D-02`, `DEF-02`).
+fn AppCore::resolve_cursor(self : AppCore) -> @wire.CursorKind {
+  self.cursors.resolve_cursor(
+    self.router,
+    self.scene,
+    pointer_id=self.active_pointer_id,
+  )
 }
 
 ///|

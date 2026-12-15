@@ -1,0 +1,7 @@
+[fluxionlab/prism] test app/workspace_test.mbt:976 ("DEF-01 regression: IME (start, len=INT32_MAX) saturates without overflow and invalid key_arg scalar is guarded") failed: src/app/workspace_test.mbt:996:3-996:74@fluxionlab/prism FAILED: `Some(("", 2, 0)) != Some(("llo", 2, 3))`
+diff:
+Some((-"" +"llo", 2, -0 +3))
+[fluxionlab/prism] test app/workspace_test.mbt:1086 ("DEF-02 regression: FrameCommit, InteractionState, and WorkspaceSnapshot share single cursor authority for non-zero pointer_id") failed: src/app/workspace_test.mbt:1109:3-1109:54@fluxionlab/prism FAILED: `Arrow != ResizeEW`
+diff:
+-Arrow +ResizeEW
+Total tests: 20, passed: 18, failed: 2.

@@ -67,3 +67,67 @@
 - **用量**：无
 - **活动墙钟**：18m
 - **下一步**：提交 `M-01.1` 检查点并移交主 agent 派发 `cycle=1` 独立验收。
+
+## 派发验收（cycle=1）· 主 agent
+- **时间**：2026-12-15 21:30 +0800
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：已核对工作者 `M-01.1` 留下干净检查点提交 `a2a6fc5` 与完整「工作者提案」，派发独立验收者执行 `cycle=1` 独立复验。
+- **上一轮预期核对**：工作者如期在预计投入（`15–20m`）内完成 `M-01.1`（实测 `18m`），具体代码与门禁达标情况交由独立验收者判定。
+- **本轮预期与预计投入**：预期独立验收者在干净克隆上复验 `a2a6fc5` 并给出 `cycle=1` 验收结论与下一步；预计验收墙钟 `5m`。
+- **证据位置**：检查点 `a2a6fc5`，验收记录「工作者提案」。
+- **用量**：无
+- **活动墙钟**：1m
+- **下一步**：等待独立验收者完成 `cycle=1`。
+
+
+## 独立验收（cycle=1）· 验收者
+- **时间**：2026-12-15 21:30–21:35 +0800
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：**不接受**（在提交 `a2a6fc5` 的干净克隆上完整复验全 7 步门禁零警告通过，但对抗性审查与实测探针发现 2 处位于 `M-01.1` 新增代码的阻塞实现缺陷 `DEF-01`、`DEF-02`；`M-01` 保持 `开放`，`next-step` 仍指向 `M-01.1`，进度量保持 `8`，`cycle` 推进至 `1/9`）。
+- **上一轮预期核对**：
+  - 预期 1（`src/wire/` 与 `platforms/shared/prism_wire.{h,c}` 标签 `12..22` 编解码、Clang `-std=c11 -Wall -Wextra -Werror` 零警告及 15 项 C11 + 16 项 macOS 回归通过）→ **命中**（干净克隆 `a2a6fc5` 运行 `PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh` 通过，`C11_ROUNDTRIP_PASS tests=16 bytes_rc=59/59`、`MACOS_HOST_PASS tests=16 bytes_rc=99/99`、`WINDOWS_STATIC_OK`；额外严格 `-Wpedantic -Wshadow -Wstrict-prototypes -Wconversion -Wsign-conversion` 对 `prism_wire.c` 零警告；`PRISM_WINDOWS=required` 在 macOS 上返回退出码 `1`；证据：`docs/native-ime-and-workspace-host/evidence/cycle-1/acceptance_verify.txt`）。
+  - 预期 2（`VirtualHost` 上 `APP_KIND_WORKSPACE` 确定性回放测试在 `native`/`js`/`wasm-gc` 三后端通过，验证 100k 上界、组合期重排/离屏保活、4K `< 1000 px²` & `text_measure_calls == 0`、`is_strictly_clean() == true`）→ **命中（主测试全绿，但对抗审查发现 `DEF-01`/`DEF-02` 阻塞接受）**（干净克隆三后端 `native 135/135`、`js 132/132`、`wasm-gc 132/132` 全部通过；对抗探针在 `a2a6fc5` 实测复现 `DEF-01` 与 `DEF-02`；证据：`docs/native-ime-and-workspace-host/evidence/cycle-1/acceptance_verify.txt`）。
+  - 预期 3（单向无环包依赖、根包 `src/` 零 native 依赖、`.deps/{delta,layout,locus}` 零污染）→ **命中**（干净克隆核验 `src/*/moon.pkg` 与 `src/moon.pkg` 单向无环、`.deps/{delta,layout,locus}` 均 `dirty=0`；证据：`docs/native-ime-and-workspace-host/evidence/cycle-1/acceptance_verify.txt`）。
+  - 工作者方法偏离核对：无（`M-01.1` 新增 C11 第 16 项编解码测试符合「交给验收前先自查」目的）。
+- **缺陷检索记录**：
+  - `缺陷 | 编号要求 2 / 5（协议与 NSTextInputClient 范围语义） | 跨边界丢字段·src/app | 合法大长度 len=2147483647 触发 start+len Int32 溢出反转或截断（及 decode_wire_key_event 直接调用缺 Unicode 标量校验） | DEF-01（阻塞·未闭合） | docs/native-ime-and-workspace-host/evidence/cycle-1/acceptance_verify.txt`
+  - `缺陷 | D-02 / 编号要求 3（单一权威光标与快照一致） | 多副本漂移·src/app | pointer_id!=0 时 workspace.mbt:1327 硬编码 pointer_id=0 与 AppSession active_pointer_id 漂移 | DEF-02（阻塞·未闭合） | docs/native-ime-and-workspace-host/evidence/cycle-1/acceptance_verify.txt`
+- **本轮预期与预计投入**：
+  - 预期 1：`DEF-01` 四处 IME 范围转换（`ImeSetMarkedText`、`ImeInsertText`、`query_ime_substring`、`query_ime_rect_for_range`）在 `len = 2147483647` 下全部无溢出且不误删前文，`decode_wire_key_event` 具合法 Unicode 标量防护。
+  - 预期 2：`DEF-02` 消除 `workspace.mbt` 独立硬编码 `pointer_id=0` 光标推导，`pointer_id=1` 悬停分栏分割条时三处光标一致为 `ResizeEW`。
+  - 预期 3：最新检查点在干净克隆上 `PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh` 全 7 步零警告通过且 `.deps/*` 零污染。
+  - 预计投入：续用同一工作者约 `4–5m` + 独立验收（`cycle=2`）约 `4m`。
+- **方法偏离**：无。
+- **证据位置**：
+  - `docs/native-ime-and-workspace-host/evidence/cycle-1/acceptance_verify.txt`
+  - `docs/native-ime-and-workspace-host/native-ime-and-workspace-host-acceptance.md`
+- **用量**：无
+- **活动墙钟**：5m
+- **下一步**：主 agent 续用 `M-01.1` 同一工作者修复 `DEF-01` 与 `DEF-02` 并补充先红后绿回归测试，提交新检查点后进入 `cycle=2` 验收。
+
+## 续用工作者 M-01.1（第 1 次续用）· 主 agent
+- **时间**：2026-12-15 21:37 +0800
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：接收 `cycle=1` 验收结论「不接受」（检出阻塞缺陷 `DEF-01`、`DEF-02`），按规则续用同一工作者（`2526de5a-4109-4217-96ff-91635a3e34de`，第 1/2 次续用）修复 `DEF-01`、`DEF-02` 并补齐回归测试与先红后绿证据。
+- **上一轮预期核对**：预期独立验收者完成干净克隆复验并给出 `cycle=1` 结论 → **命中**（耗时约 `6m`，对抗探针检出 `DEF-01`/`DEF-02` 两处真实实现缺陷）。
+- **本轮预期与预计投入**：遵循验收记录中 `cycle=2` 预期；预计工作者续用墙钟 `4–5m`。
+- **证据位置**：`docs/native-ime-and-workspace-host/native-ime-and-workspace-host-acceptance.md`
+- **用量**：无
+- **活动墙钟**：1m
+- **下一步**：等待续用工作者提交修复检查点。
+
+## M-01.1 缺陷修复（cycle-2，第 1 次续用）· 工作者
+- **时间**：2026-12-15 21:37–21:41 +0800
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：按先红后绿流程修复 `DEF-01`（`src/app/session.mbt` 引入单一权威 `saturating_range_end` 消除全部 4 处 IME `(start, len)` `Int32` 溢出，新增 `is_valid_unicode_scalar` 防护 `decode_wire_key_event`）与 `DEF-02`（`active_pointer_id` 与 `AppCore::resolve_cursor()` 收敛至 `AppCore`，消除 `src/app/workspace.mbt` 硬编码 `pointer_id=0` 的第二光标推导副本）；新增两项回归测试先红（`red_before_fix.txt`：`18/20`、`DEF-01` 报 `Some(("", 2, 0)) != Some(("llo", 2, 3))`、`DEF-02` 报 `Arrow != ResizeEW`）后绿（`green_after_fix.txt`：`20/20`），并运行完整 7 步 `PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh` 全绿零警告（`native 137/137`、`js 134/134`、`wasm-gc 134/134`、`C11 tests=16 bytes_rc=59/59`、`macOS tests=16 bytes_rc=99/99`、`WINDOWS_STATIC_OK`、`.deps/*` 零污染）；提交新检查点交 `cycle=2` 独立验收。
+- **上一轮预期核对**：工作者不判定自身完成，已对照验收记录三条预期产出先红后绿与全门禁证据交验收者复验。
+- **本轮预期与预计投入**：预期 `cycle=2` 独立验收复验闭合 `DEF-01`/`DEF-02` 并接受进入 `M-01.2`；预计验收墙钟 `4m`。
+- **方法偏离**：无。
+- **证据位置**：
+  - `docs/native-ime-and-workspace-host/evidence/cycle-2/red_before_fix.txt`
+  - `docs/native-ime-and-workspace-host/evidence/cycle-2/green_after_fix.txt`
+  - `docs/native-ime-and-workspace-host/evidence/cycle-2/ci_full.txt`
+  - 工作者提案：`docs/native-ime-and-workspace-host/native-ime-and-workspace-host-acceptance.md`（「工作者提案」段）
+- **用量**：无
+- **活动墙钟**：4m
+- **下一步**：提交修复检查点并移交主 agent 派发 `cycle=2` 独立验收。

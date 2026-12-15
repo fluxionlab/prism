@@ -1,0 +1,42 @@
+=== Cycle 1 Independent Acceptance Verification ===
+Commit verified: a2a6fc5e02458d6336499a35f2726ca24ef88cce (clean clone at _build/verify-cycle-1, removed after run)
+
+1. Full CI Gate (PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh):
+   - Exit code: 0 (duration: 18s)
+   - [1/7] moon fmt --check ./src README.mbt.md: PASS
+   - [2/7] scripts/update-mbti.sh drift check: PASS
+   - [3/7] moon check --deny-warn (native, js, wasm-gc): PASS
+   - [4/7] moon test --target native: 135/135 passed, 0 failed; spine_native.a built
+   - [5/7] moon test --target js: 132/132 passed, 0 failed
+   - [6/7] moon test --target wasm-gc: 132/132 passed, 0 failed
+   - [7/7] Native host gate self-tests: PASS
+           Archive moonbit_init defined symbol count: 1
+           C11_ROUNDTRIP_PASS tests=16 moonbit_init=1 bytes_rc=59/59 active_sessions=0 active_windows=0 runtime_clean=1
+           MACOS_HOST_PASS tests=16 moonbit_init=1 bytes_rc=99/99 active_sessions=0 active_windows=0 runtime_clean=1
+           WINDOWS_STATIC_OK
+
+2. Negative Gate & Strict C11 Check:
+   - PRISM_WINDOWS=required bash scripts/test-native-hosts.sh on macOS: EXPECTED_FAIL_EXIT=1
+   - clang -std=c11 -Wall -Wextra -Werror -Wpedantic -Wshadow -Wstrict-prototypes -Wconversion -Wsign-conversion -fsyntax-only platforms/shared/prism_wire.c: 0 warnings, exit 0
+   - Package DAG: src/app -> {editor, focus, virtual, widgets, wire}; src/moon.pkg zero native deps; .deps/{delta,layout,locus} dirty=0
+
+3. Adversarial Probe Reproduction on a2a6fc5 (run in clean clone, then removed):
+   Command: moon test -p fluxionlab/prism/app -v --target native (with adversarial_cycle1_test.mbt)
+   Output:
+     PROBE_SUB=|2|0
+     PROBE_RECT=2|0
+     PROBE_AFTER_INSERT=Xello
+     PROBE_CURSOR frame=3 ist=3 snap=0
+   Findings:
+   - DEF-01 (Blocking, 跨边界丢字段 · src/app):
+     On editor text "Hello":
+     * query_ime_substring(2, 2147483647) overflowed Int32 (2 + 2147483647 = -2147483647), returning ("", 2, 0) instead of ("llo", 2, 3).
+     * query_ime_rect_for_range(2, 2147483647) overflowed Int32, returning actual_len=0 instead of 3.
+     * Valid wire HostEvent::ImeInsertText(text="X", rep_start=1, rep_len=2147483647) overflowed rep_start + rep_len to -2147483648; TextRange::new(1, -2147483648) clamped & reversed to [0, 1], corrupting "Hello" into "Xello" instead of "HX".
+     * Same Int32 addition pattern in ImeSetMarkedText (sub_sel_start + sub_sel_len, rep_start + rep_len) at src/app/session.mbt:850,856,859.
+     * Related direct-API guard gap: decode_wire_key_event at src/app/session.mbt:185 calls key_arg.unsafe_to_char() without validating Unicode scalar range when AppSession::dispatch_event is called directly.
+   - DEF-02 (Blocking, 多副本漂移 · src/app):
+     After PointerMove(pointer_id=1, x=224.0, y=200.0, modifiers=0) over SplitPane divider:
+     * FrameCommit.cursor == ResizeEW (3)
+     * InteractionState.cursor == ResizeEW (3)
+     * WorkspaceSnapshot.cursor == Arrow (0) because src/app/workspace.mbt:1327 hardcodes pointer_id=0 instead of sharing AppSession's single authoritative active_pointer_id / current_cursor.
