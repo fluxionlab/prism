@@ -1,13 +1,13 @@
 ```text
 status: 实现中
 design-round: 0/3
-cycle: 5/6
+cycle: 6/6
 current-milestone: M-02
 milestones: 1/3
 risks: 1/3
-progress: 未达成的编号要求项(down): 8, 7, 6, 6, 5, 5
+progress: 未达成的编号要求项(down): 8, 7, 6, 6, 5, 5, 4
 reentries: 0
-next-step: M-02.1: 结构性闭合 DEF-04（SplitPane 与 ScrollView 统一以 PointerRouter::captured_node 为指针捕获单一权威，杜绝外部失捕后幽灵拖拽、跨控件 dispose 误释放他人捕获及隐藏滚动条残留悬垂捕获）与 DEF-05（ScrollView 覆盖 Leave 与滑块结束捕获时的悬停光标复位同步），补齐三后端先红后绿回归测试并全量门禁零警告通过（保持 M-02 开放）
+next-step: M-02.1: 彻底闭合 DEF-05（ScrollView 在垂直/水平滑块跨界拖拽至外部控件/父节点后触发 Cancel，以及隐藏/移动 root_scene 后触发 pointer_leave_viewport 时，root_scene Leave 必须以无悬停空路径回落 Arrow，绝不被外部节点光标覆写并与 PointerRouter::hover_path / CursorRegistry::resolve_cursor 严格一致），补齐三后端先红后绿回归测试并全量门禁零警告通过（保持 M-02 开放）
 ```
 
 # 设计文档：十万行窗口化列表表格树与高密度分栏滚动浮层控件（`split-and-virtual-table`）
