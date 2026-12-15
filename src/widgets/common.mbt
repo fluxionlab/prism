@@ -13,6 +13,17 @@ fn is_finite_double(v : Double) -> Bool {
 }
 
 ///|
+fn sanitize_finite(v : Double, fallback : Double) -> Double {
+  if !is_finite_double(v) {
+    fallback
+  } else if v == 0.0 {
+    0.0
+  } else {
+    v
+  }
+}
+
+///|
 fn sanitize_non_negative(v : Double) -> Double {
   if !is_finite_double(v) || v < 0.0 {
     0.0

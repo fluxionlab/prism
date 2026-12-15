@@ -1,0 +1,857 @@
+///|
+/// Preferred placement of a floating overlay relative to its anchor rectangle.
+#derive(Eq, Hash, Debug)
+pub(all) enum OverlayPlacement {
+  BottomStart
+  BottomCenter
+  BottomEnd
+  TopStart
+  TopCenter
+  TopEnd
+  RightStart
+  RightCenter
+  RightEnd
+  LeftStart
+  LeftCenter
+  LeftEnd
+}
+
+///|
+/// Returns the placement flipped across the primary (main) axis.
+pub fn OverlayPlacement::flip_main(self : OverlayPlacement) -> OverlayPlacement {
+  match self {
+    BottomStart => TopStart
+    BottomCenter => TopCenter
+    BottomEnd => TopEnd
+    TopStart => BottomStart
+    TopCenter => BottomCenter
+    TopEnd => BottomEnd
+    RightStart => LeftStart
+    RightCenter => LeftCenter
+    RightEnd => LeftEnd
+    LeftStart => RightStart
+    LeftCenter => RightCenter
+    LeftEnd => RightEnd
+  }
+}
+
+///|
+/// Returns the placement flipped across the secondary (cross) axis.
+/// Centered alignments remain centered.
+pub fn OverlayPlacement::flip_cross(
+  self : OverlayPlacement,
+) -> OverlayPlacement {
+  match self {
+    BottomStart => BottomEnd
+    BottomCenter => BottomCenter
+    BottomEnd => BottomStart
+    TopStart => TopEnd
+    TopCenter => TopCenter
+    TopEnd => TopStart
+    RightStart => RightEnd
+    RightCenter => RightCenter
+    RightEnd => RightStart
+    LeftStart => LeftEnd
+    LeftCenter => LeftCenter
+    LeftEnd => LeftStart
+  }
+}
+
+///|
+/// Backdrop hit-testing and outside-click dismissal policy for floating
+/// overlays (`ContextMenu` and `Popover`).
+///
+/// - `DismissScrim`: mounts a full-viewport inkless box
+///   (`BoxVisual::new(fill=Paint::none())`, `local_ink_bounds == Rect::empty()`)
+///   with `PointerEvents::Auto` behind the overlay panel; clicks outside the
+///   panel hit the scrim, close the overlay, and do not fall through to
+///   underlying controls while emitting zero draw ops and zero full-screen
+///   damage.
+/// - `PassThroughBoxNone`: mounts the backdrop with `PointerEvents::BoxNone`
+///   so pointer events pass directly through to underlying controls while a
+///   scene-root `Down` observer dismisses the overlay whenever the hit target
+///   lies outside the overlay panel subtree.
+#derive(Eq, Hash, Debug)
+pub(all) enum BackdropPolicy {
+  DismissScrim
+  PassThroughBoxNone
+}
+
+///|
+/// Reason why a `ContextMenu` or `Popover` closed.
+#derive(Eq, Hash, Debug)
+pub(all) enum OverlayDismissReason {
+  OutsideClick
+  ItemSelected
+  Programmatic
+  Reopened
+  Disposed
+}
+
+///|
+/// Detailed result returned by `compute_overlay_placement`.
+#derive(Eq, Debug)
+pub(all) struct OverlayPlacementResult {
+  rect : @locus.Rect
+  resolved_placement : OverlayPlacement
+  flipped_main : Bool
+  flipped_cross : Bool
+  clamped_x : Bool
+  clamped_y : Bool
+}
+
+///|
+fn sanitize_rect(
+  rect : @locus.Rect,
+  fallback_x : Double,
+  fallback_y : Double,
+) -> @locus.Rect {
+  let x = sanitize_finite(rect.x(), fallback_x)
+  let y = sanitize_finite(rect.y(), fallback_y)
+  let w = sanitize_non_negative(rect.width())
+  let h = sanitize_non_negative(rect.height())
+  @locus.Rect::new(x, y, w, h)
+}
+
+///|
+fn overflow_1d(pos : Double, len : Double, lo : Double, hi : Double) -> Double {
+  let under = if pos < lo { lo - pos } else { 0.0 }
+  let over = if pos + len > hi { pos + len - hi } else { 0.0 }
+  under + over
+}
+
+///|
+/// Computes the world-space axis-aligned bounding rectangle of `anchor_node`
+/// via `SceneGraph::local_to_world_rect`, automatically incorporating all
+/// ancestor scroll offsets (`W_children`) and transforms without flushing the
+/// frame.
+///
+/// Returns `None` when `anchor_node` is not live in `scene`.
+pub fn anchor_world_rect(
+  scene : @locus.SceneGraph,
+  anchor_node : @locus.SceneNodeId,
+  local_rect? : @locus.Rect,
+) -> @locus.Rect? {
+  if !scene.contains(anchor_node) {
+    return None
+  }
+  let raw_local = match local_rect {
+    Some(r) => sanitize_rect(r, 0.0, 0.0)
+    None =>
+      @locus.Rect::from_origin_size(
+        @locus.Vec2::zero(),
+        scene.size(anchor_node).unwrap_or(@locus.Size::zero()),
+      )
+  }
+  scene.local_to_world_rect(anchor_node, raw_local)
+}
+
+///|
+fn compute_overlay_placement_coords(
+  raw_ax : Double,
+  raw_ay : Double,
+  raw_aw : Double,
+  raw_ah : Double,
+  overlay_size : @locus.Size,
+  viewport : @locus.Rect,
+  placement : OverlayPlacement,
+  offset : Double,
+  padding : Double,
+) -> OverlayPlacementResult {
+  let vp = sanitize_rect(viewport, 0.0, 0.0)
+  let vp_x = vp.x()
+  let vp_y = vp.y()
+  let vp_w = vp.width()
+  let vp_h = vp.height()
+
+  let ax = sanitize_finite(raw_ax, vp_x)
+  let ay = sanitize_finite(raw_ay, vp_y)
+  let aw = sanitize_non_negative(raw_aw)
+  let ah = sanitize_non_negative(raw_ah)
+
+  let raw_w = sanitize_non_negative(overlay_size.width())
+  let raw_h = sanitize_non_negative(overlay_size.height())
+  let out_w = if raw_w > vp_w { vp_w } else { raw_w }
+  let out_h = if raw_h > vp_h { vp_h } else { raw_h }
+
+  let clean_offset = sanitize_non_negative(offset)
+  let clean_pad = sanitize_non_negative(padding)
+
+  let eff_pad_x = if vp_w >= out_w + 2.0 * clean_pad {
+    clean_pad
+  } else if vp_w >= out_w {
+    (vp_w - out_w) * 0.5
+  } else {
+    0.0
+  }
+  let eff_pad_y = if vp_h >= out_h + 2.0 * clean_pad {
+    clean_pad
+  } else if vp_h >= out_h {
+    (vp_h - out_h) * 0.5
+  } else {
+    0.0
+  }
+  let safe_min_x = vp_x + eff_pad_x
+  let safe_max_x = vp_x + vp_w - eff_pad_x
+  let safe_min_y = vp_y + eff_pad_y
+  let safe_max_y = vp_y + vp_h - eff_pad_y
+
+  let mut resolved = placement
+  let mut flipped_main = false
+  let mut flipped_cross = false
+
+  let (chosen_x, chosen_y) = match placement {
+    BottomStart | BottomCenter | BottomEnd | TopStart | TopCenter | TopEnd => {
+      // Main axis: vertical (Bottom / Top)
+      let (pref_y, flip_y) = match placement {
+        BottomStart | BottomCenter | BottomEnd =>
+          (ay + ah + clean_offset, ay - clean_offset - out_h)
+        _ => (ay - clean_offset - out_h, ay + ah + clean_offset)
+      }
+      let pref_y_ov = overflow_1d(pref_y, out_h, safe_min_y, safe_max_y)
+      let flip_y_ov = overflow_1d(flip_y, out_h, safe_min_y, safe_max_y)
+      let y = if pref_y_ov > 0.0 && flip_y_ov < pref_y_ov {
+        flipped_main = true
+        resolved = resolved.flip_main()
+        flip_y
+      } else {
+        pref_y
+      }
+
+      // Cross axis: horizontal (Start / Center / End)
+      let x = match placement {
+        BottomStart | TopStart => {
+          let pref_x = ax
+          let flip_x = ax + aw - out_w
+          let pref_x_ov = overflow_1d(pref_x, out_w, safe_min_x, safe_max_x)
+          let flip_x_ov = overflow_1d(flip_x, out_w, safe_min_x, safe_max_x)
+          if pref_x_ov > 0.0 && flip_x_ov < pref_x_ov {
+            flipped_cross = true
+            resolved = resolved.flip_cross()
+            flip_x
+          } else {
+            pref_x
+          }
+        }
+        BottomEnd | TopEnd => {
+          let pref_x = ax + aw - out_w
+          let flip_x = ax
+          let pref_x_ov = overflow_1d(pref_x, out_w, safe_min_x, safe_max_x)
+          let flip_x_ov = overflow_1d(flip_x, out_w, safe_min_x, safe_max_x)
+          if pref_x_ov > 0.0 && flip_x_ov < pref_x_ov {
+            flipped_cross = true
+            resolved = resolved.flip_cross()
+            flip_x
+          } else {
+            pref_x
+          }
+        }
+        _ => ax + (aw - out_w) * 0.5
+      }
+      (x, y)
+    }
+    RightStart | RightCenter | RightEnd | LeftStart | LeftCenter | LeftEnd => {
+      // Main axis: horizontal (Right / Left)
+      let (pref_x, flip_x) = match placement {
+        RightStart | RightCenter | RightEnd =>
+          (ax + aw + clean_offset, ax - clean_offset - out_w)
+        _ => (ax - clean_offset - out_w, ax + aw + clean_offset)
+      }
+      let pref_x_ov = overflow_1d(pref_x, out_w, safe_min_x, safe_max_x)
+      let flip_x_ov = overflow_1d(flip_x, out_w, safe_min_x, safe_max_x)
+      let x = if pref_x_ov > 0.0 && flip_x_ov < pref_x_ov {
+        flipped_main = true
+        resolved = resolved.flip_main()
+        flip_x
+      } else {
+        pref_x
+      }
+
+      // Cross axis: vertical (Start / Center / End)
+      let y = match placement {
+        RightStart | LeftStart => {
+          let pref_y = ay
+          let flip_y = ay + ah - out_h
+          let pref_y_ov = overflow_1d(pref_y, out_h, safe_min_y, safe_max_y)
+          let flip_y_ov = overflow_1d(flip_y, out_h, safe_min_y, safe_max_y)
+          if pref_y_ov > 0.0 && flip_y_ov < pref_y_ov {
+            flipped_cross = true
+            resolved = resolved.flip_cross()
+            flip_y
+          } else {
+            pref_y
+          }
+        }
+        RightEnd | LeftEnd => {
+          let pref_y = ay + ah - out_h
+          let flip_y = ay
+          let pref_y_ov = overflow_1d(pref_y, out_h, safe_min_y, safe_max_y)
+          let flip_y_ov = overflow_1d(flip_y, out_h, safe_min_y, safe_max_y)
+          if pref_y_ov > 0.0 && flip_y_ov < pref_y_ov {
+            flipped_cross = true
+            resolved = resolved.flip_cross()
+            flip_y
+          } else {
+            pref_y
+          }
+        }
+        _ => ay + (ah - out_h) * 0.5
+      }
+      (x, y)
+    }
+  }
+
+  let max_origin_x = if safe_max_x > out_w {
+    safe_max_x - out_w
+  } else {
+    safe_min_x
+  }
+  let max_origin_y = if safe_max_y > out_h {
+    safe_max_y - out_h
+  } else {
+    safe_min_y
+  }
+  let final_x = sanitize_finite(
+    clamp_double(chosen_x, safe_min_x, max_origin_x),
+    vp_x,
+  )
+  let final_y = sanitize_finite(
+    clamp_double(chosen_y, safe_min_y, max_origin_y),
+    vp_y,
+  )
+  let clamped_x = final_x != chosen_x || out_w != raw_w
+  let clamped_y = final_y != chosen_y || out_h != raw_h
+  {
+    rect: @locus.Rect::new(final_x, final_y, out_w, out_h),
+    resolved_placement: resolved,
+    flipped_main,
+    flipped_cross,
+    clamped_x,
+    clamped_y,
+  }
+}
+
+///|
+/// Pure deterministic overlay placement solver with automatic main-axis and
+/// cross-axis flipping and strict viewport clamping.
+///
+/// Guarantees:
+/// - All non-finite (`NaN`/`±Inf`) and negative size inputs are sanitized.
+/// - Whenever `overlay_size` fits within `viewport`, the output width/height
+///   matches `overlay_size` exactly and the output rectangle lies strictly
+///   inside `viewport` (respecting `padding` whenever `2 * padding` fits).
+/// - Oversized overlays wider/taller than `viewport` are clamped to fit flush
+///   inside `viewport` with zero overflow and zero `NaN`.
+pub fn compute_overlay_placement(
+  anchor_world : @locus.Rect,
+  overlay_size : @locus.Size,
+  viewport : @locus.Rect,
+  placement~ : OverlayPlacement = BottomStart,
+  offset~ : Double = 0.0,
+  padding~ : Double = 0.0,
+) -> OverlayPlacementResult {
+  compute_overlay_placement_coords(
+    anchor_world.x(),
+    anchor_world.y(),
+    anchor_world.width(),
+    anchor_world.height(),
+    overlay_size,
+    viewport,
+    placement,
+    offset,
+    padding,
+  )
+}
+
+///|
+/// Point-anchored variant of `compute_overlay_placement` for zero-area pointer
+/// positions (such as right-click coordinates, which `@locus.Rect::new` would
+/// otherwise collapse to `Rect::empty()`).
+pub fn compute_overlay_placement_for_point(
+  point_world : @locus.Vec2,
+  overlay_size : @locus.Size,
+  viewport : @locus.Rect,
+  placement~ : OverlayPlacement = BottomStart,
+  offset~ : Double = 0.0,
+  padding~ : Double = 0.0,
+) -> OverlayPlacementResult {
+  compute_overlay_placement_coords(
+    point_world.x(),
+    point_world.y(),
+    0.0,
+    0.0,
+    overlay_size,
+    viewport,
+    placement,
+    offset,
+    padding,
+  )
+}
+
+///|
+/// Computes the final viewport-clamped world rectangle for a floating overlay.
+///
+/// Convenience wrapper around `compute_overlay_placement(...).rect`.
+pub fn compute_overlay_rect(
+  anchor_world : @locus.Rect,
+  overlay_size : @locus.Size,
+  viewport : @locus.Rect,
+  placement~ : OverlayPlacement = BottomStart,
+  offset~ : Double = 0.0,
+  padding~ : Double = 0.0,
+) -> @locus.Rect {
+  compute_overlay_placement(
+    anchor_world,
+    overlay_size,
+    viewport,
+    placement~,
+    offset~,
+    padding~,
+  ).rect
+}
+
+///|
+/// Computes the final viewport-clamped world rectangle for a point-anchored
+/// floating overlay (e.g., right-click context menu).
+pub fn compute_overlay_rect_for_point(
+  point_world : @locus.Vec2,
+  overlay_size : @locus.Size,
+  viewport : @locus.Rect,
+  placement~ : OverlayPlacement = BottomStart,
+  offset~ : Double = 0.0,
+  padding~ : Double = 0.0,
+) -> @locus.Rect {
+  compute_overlay_placement_for_point(
+    point_world,
+    overlay_size,
+    viewport,
+    placement~,
+    offset~,
+    padding~,
+  ).rect
+}
+
+///|
+/// High `z_index` floating overlay root layer.
+///
+/// The layer container itself uses `PointerEvents::BoxNone` and
+/// `ClipShape::None` so it never intercepts pointer hits when idle or beneath
+/// non-modal overlays.
+pub struct OverlayLayer {
+  priv rt : @delta.Runtime
+  priv scene : @locus.SceneGraph
+  priv router : @locus.PointerRouter
+  priv scope : @delta.OwnerScope
+  priv root_scene : @locus.SceneNodeId
+  priv dismiss_root_scene : @locus.SceneNodeId
+  priv cursors : CursorRegistry?
+  priv mut viewport : @locus.Rect
+  priv base_z_index : Int32
+  priv mut next_z_offset : Int32
+  priv child_disposers : Map[Int32, () -> Unit]
+  priv viewport_listeners : Map[Int32, (@locus.Rect) -> Unit]
+  priv mut next_reg_id : Int32
+  priv mut disposed : Bool
+}
+
+///|
+/// Creates an `OverlayLayer` in a child `@delta.OwnerScope` of `owner`.
+///
+/// Returns `Err(WidgetError::ParentScopeDisposed)` with zero allocations if
+/// `owner` is already disposed or currently disposing.
+pub fn OverlayLayer::try_new(
+  rt : @delta.Runtime,
+  scene : @locus.SceneGraph,
+  router : @locus.PointerRouter,
+  owner~ : @delta.OwnerScope,
+  viewport~ : @locus.Rect,
+  parent_scene? : @locus.SceneNodeId,
+  base_z_index~ : Int32 = 10_000,
+  cursors? : CursorRegistry,
+) -> Result[OverlayLayer, WidgetError] {
+  let layer_scope = match rt.try_create_child_scope(owner~) {
+    Some(s) => s
+    None => return Err(ParentScopeDisposed)
+  }
+  let clean_vp = sanitize_rect(viewport, 0.0, 0.0)
+  let parent = match parent_scene {
+    Some(p) => if scene.contains(p) { p } else { scene.root() }
+    None => scene.root()
+  }
+  let root_scene = scene.create_node(
+    visual=@locus.NodeVisual::container(
+      pointer_events=@locus.PointerEvents::BoxNone,
+    ),
+    rect=@locus.Rect::new(0.0, 0.0, 0.0, 0.0),
+    z_index=base_z_index,
+    scope=layer_scope,
+  )
+  ignore(scene.append_child(parent, root_scene))
+
+  let layer : OverlayLayer = {
+    rt,
+    scene,
+    router,
+    scope: layer_scope,
+    root_scene,
+    dismiss_root_scene: scene.root(),
+    cursors,
+    viewport: clean_vp,
+    base_z_index,
+    next_z_offset: 0,
+    child_disposers: Map([]),
+    viewport_listeners: Map([]),
+    next_reg_id: 1,
+    disposed: false,
+  }
+
+  layer_scope.on_cleanup(() => {
+    layer.disposed = true
+    let disposers : Array[() -> Unit] = []
+    layer.child_disposers.each((_, f) => disposers.push(f))
+    layer.child_disposers.clear()
+    layer.viewport_listeners.clear()
+    for i = 0; i < disposers.length(); i = i + 1 {
+      disposers[i]()
+    }
+  })
+
+  Ok(layer)
+}
+
+///|
+pub fn OverlayLayer::scope(self : OverlayLayer) -> @delta.OwnerScope {
+  self.scope
+}
+
+///|
+pub fn OverlayLayer::root_scene(self : OverlayLayer) -> @locus.SceneNodeId {
+  self.root_scene
+}
+
+///|
+pub fn OverlayLayer::viewport(self : OverlayLayer) -> @locus.Rect {
+  self.viewport
+}
+
+///|
+pub fn OverlayLayer::base_z_index(self : OverlayLayer) -> Int32 {
+  self.base_z_index
+}
+
+///|
+pub fn OverlayLayer::is_disposed(self : OverlayLayer) -> Bool {
+  self.disposed || !self.scope.is_alive()
+}
+
+///|
+pub fn OverlayLayer::dispose(self : OverlayLayer) -> Unit {
+  if !self.disposed {
+    self.scope.dispose()
+  }
+}
+
+///|
+/// Updates the clipping viewport used by overlays mounted in this layer and
+/// resizes any active backdrop scrims to match.
+pub fn OverlayLayer::set_viewport(
+  self : OverlayLayer,
+  viewport : @locus.Rect,
+) -> Unit {
+  if self.is_disposed() {
+    return
+  }
+  let clean_vp = sanitize_rect(viewport, 0.0, 0.0)
+  self.viewport = clean_vp
+  let listeners : Array[(@locus.Rect) -> Unit] = []
+  self.viewport_listeners.each((_, cb) => listeners.push(cb))
+  for i = 0; i < listeners.length(); i = i + 1 {
+    listeners[i](clean_vp)
+  }
+}
+
+///|
+/// Computes the world-space rectangle of `anchor_node` in this layer's scene.
+pub fn OverlayLayer::anchor_world_rect(
+  self : OverlayLayer,
+  anchor_node : @locus.SceneNodeId,
+  local_rect? : @locus.Rect,
+) -> @locus.Rect? {
+  anchor_world_rect(self.scene, anchor_node, local_rect?)
+}
+
+///|
+/// Converts a world-space rectangle into `self.root_scene()`'s local
+/// coordinate space so overlays stay aligned even if `parent_scene` carries a
+/// translation or scale transform.
+pub fn OverlayLayer::world_rect_to_layer_local(
+  self : OverlayLayer,
+  world_rect : @locus.Rect,
+) -> @locus.Rect {
+  let clean = sanitize_rect(world_rect, 0.0, 0.0)
+  match self.scene.world_to_local_point(self.root_scene, clean.origin()) {
+    None => clean
+    Some(p0) =>
+      match
+        self.scene.world_to_local_point(
+          self.root_scene,
+          @locus.Vec2::new(clean.max_x(), clean.max_y()),
+        ) {
+        None => clean
+        Some(p1) => {
+          let x0 = if p0.x() < p1.x() { p0.x() } else { p1.x() }
+          let y0 = if p0.y() < p1.y() { p0.y() } else { p1.y() }
+          let x1 = if p0.x() > p1.x() { p0.x() } else { p1.x() }
+          let y1 = if p0.y() > p1.y() { p0.y() } else { p1.y() }
+          @locus.Rect::new(
+            sanitize_finite(x0, 0.0),
+            sanitize_finite(y0, 0.0),
+            sanitize_non_negative(x1 - x0),
+            sanitize_non_negative(y1 - y0),
+          )
+        }
+      }
+  }
+}
+
+///|
+fn OverlayLayer::alloc_z_pair(self : OverlayLayer) -> (Int32, Int32) {
+  let scrim_z = self.base_z_index + self.next_z_offset
+  self.next_z_offset = self.next_z_offset + 2
+  (scrim_z, scrim_z + 1)
+}
+
+///|
+fn OverlayLayer::alloc_z_single(self : OverlayLayer) -> Int32 {
+  let z = self.base_z_index + self.next_z_offset
+  self.next_z_offset = self.next_z_offset + 1
+  z
+}
+
+///|
+fn OverlayLayer::register_child(
+  self : OverlayLayer,
+  dispose_fn : () -> Unit,
+) -> Int32 {
+  let id = self.next_reg_id
+  self.next_reg_id = id + 1
+  self.child_disposers.set(id, dispose_fn)
+  id
+}
+
+///|
+fn OverlayLayer::unregister_child(self : OverlayLayer, id : Int32) -> Unit {
+  self.child_disposers.remove(id)
+}
+
+///|
+fn OverlayLayer::register_viewport_listener(
+  self : OverlayLayer,
+  cb : (@locus.Rect) -> Unit,
+) -> Int32 {
+  let id = self.next_reg_id
+  self.next_reg_id = id + 1
+  self.viewport_listeners.set(id, cb)
+  id
+}
+
+///|
+fn OverlayLayer::unregister_viewport_listener(
+  self : OverlayLayer,
+  id : Int32,
+) -> Unit {
+  self.viewport_listeners.remove(id)
+}
+
+///|
+/// Returns `true` iff `candidate == subtree_root` or `subtree_root` is an
+/// ancestor of `candidate` in `scene`.
+fn is_node_in_subtree(
+  scene : @locus.SceneGraph,
+  candidate : @locus.SceneNodeId,
+  subtree_root : @locus.SceneNodeId,
+) -> Bool {
+  if !candidate.is_valid() || !subtree_root.is_valid() {
+    return false
+  }
+  if candidate == subtree_root {
+    return true
+  }
+  if !scene.contains(candidate) {
+    return false
+  }
+  let ancs = scene.ancestors(candidate)
+  for i = 0; i < ancs.length(); i = i + 1 {
+    if ancs[i] == subtree_root {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn build_panel_visual(
+  background_color : @locus.Color,
+  border_color : @locus.Color?,
+  corner_radius : Double,
+  pointer_events : @locus.PointerEvents,
+) -> @locus.NodeVisual {
+  let stroke : @locus.StrokeStyle? = match border_color {
+    Some(c) => Some(@locus.StrokeStyle::solid(1.0, c))
+    None => None
+  }
+  let radii = if corner_radius > 0.0 {
+    @locus.CornerRadii::uniform(corner_radius)
+  } else {
+    @locus.CornerRadii::zero()
+  }
+  let box_vis = @locus.BoxVisual::solid(background_color, radii~, stroke~)
+  @locus.NodeVisual::from_box(box_vis, pointer_events~)
+}
+
+///|
+fn build_inkless_scrim_visual(policy : BackdropPolicy) -> @locus.NodeVisual {
+  let pe = match policy {
+    DismissScrim => @locus.PointerEvents::Auto
+    PassThroughBoxNone => @locus.PointerEvents::BoxNone
+  }
+  @locus.NodeVisual::from_box(
+    @locus.BoxVisual::new(fill=@locus.Paint::none()),
+    pointer_events=pe,
+  )
+}
+
+///|
+/// Shared single-authority backdrop & outside-click dismissal wiring used by
+/// both `Popover` and `ContextMenu`.
+fn mount_overlay_backdrop(
+  layer : OverlayLayer,
+  open_scope : @delta.OwnerScope,
+  panel_node : @locus.SceneNodeId,
+  scrim_z : Int32,
+  policy : BackdropPolicy,
+  dismiss_on_outside_click : Bool,
+  scrim_cursor : @wire.CursorKind,
+  opening_event : @locus.PointerEvent?,
+  on_outside_dismiss : () -> Unit,
+) -> @locus.SceneNodeId {
+  let scrim_rect = layer.world_rect_to_layer_local(layer.viewport)
+  let scrim_node = layer.scene.create_node(
+    visual=build_inkless_scrim_visual(policy),
+    rect=scrim_rect,
+    z_index=scrim_z,
+    scope=open_scope,
+  )
+  ignore(layer.scene.append_child(layer.root_scene, scrim_node))
+
+  let vp_reg_id = layer.register_viewport_listener(new_vp => {
+    if layer.scene.contains(scrim_node) {
+      ignore(
+        layer.scene.set_rect(
+          scrim_node,
+          layer.world_rect_to_layer_local(new_vp),
+        ),
+      )
+    }
+  })
+  open_scope.on_cleanup(() => layer.unregister_viewport_listener(vp_reg_id))
+
+  match policy {
+    DismissScrim => {
+      match layer.cursors {
+        Some(reg) =>
+          ignore(reg.set_cursor(scrim_node, scrim_cursor, scope=open_scope))
+        None => ()
+      }
+      if dismiss_on_outside_click {
+        ignore(
+          layer.router.on(
+            scrim_node,
+            @locus.PointerEventKind::Down,
+            ctx => {
+              ctx.stop_propagation()
+              on_outside_dismiss()
+            },
+            scope=open_scope,
+          ),
+        )
+      }
+    }
+    PassThroughBoxNone =>
+      if dismiss_on_outside_click {
+        let opening_sig : Ref[
+          (Int32, @locus.SceneNodeId, @locus.Vec2, @locus.MouseButton, Int32)?,
+        ] = match opening_event {
+          Some(ev) =>
+            Ref(
+              Some(
+                (
+                  ev.pointer_id(),
+                  ev.target(),
+                  ev.world_pos(),
+                  ev.button(),
+                  ev.click_count(),
+                ),
+              ),
+            )
+          None => Ref(None)
+        }
+        let panel_down_target : Ref[@locus.SceneNodeId?] = Ref(None)
+
+        ignore(
+          layer.router.on(
+            panel_node,
+            @locus.PointerEventKind::Down,
+            ctx => panel_down_target.val = Some(ctx.event().target()),
+            scope=open_scope,
+          ),
+        )
+        ignore(
+          layer.router.on(
+            layer.dismiss_root_scene,
+            @locus.PointerEventKind::Up,
+            _ => opening_sig.val = None,
+            scope=open_scope,
+          ),
+        )
+        ignore(
+          layer.router.on(
+            layer.dismiss_root_scene,
+            @locus.PointerEventKind::Down,
+            ctx => {
+              let ev = ctx.event()
+              let sig = (
+                ev.pointer_id(),
+                ev.target(),
+                ev.world_pos(),
+                ev.button(),
+                ev.click_count(),
+              )
+              match opening_sig.val {
+                Some(expected) => {
+                  opening_sig.val = None
+                  if expected == sig {
+                    panel_down_target.val = None
+                    return
+                  }
+                }
+                None => ()
+              }
+              let target = ev.target()
+              let inside = is_node_in_subtree(layer.scene, target, panel_node) ||
+                (
+                  !layer.scene.contains(target) &&
+                  panel_down_target.val == Some(target)
+                )
+              panel_down_target.val = None
+              if !inside {
+                on_outside_dismiss()
+              }
+            },
+            scope=open_scope,
+          ),
+        )
+      }
+  }
+  scrim_node
+}
