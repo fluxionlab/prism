@@ -1,5 +1,6 @@
 #import "prism_macos_host.h"
 #import "prism_macos_a11y.h"
+#import "prism_macos_menu.h"
 #import "prism_macos_text.h"
 
 #import <Cocoa/Cocoa.h>
@@ -57,6 +58,9 @@ struct prism_macos_host {
 
   /* Q-06 macOS NSAccessibility incremental mirror tree & element table (D-05, D-06) */
   prism_macos_a11y_t *a11y;
+
+  /* Q-07 macOS native NSMenu incremental mirror & AppKit sync (D-05, N-04) */
+  prism_macos_menu_t *menu;
 
   /* Two-phase candidate staging (strictly respects N-02 callback reentrancy guard) */
   int32_t defer_frame_commit;
@@ -545,6 +549,15 @@ static void ensure_ns_app_initialized(void) {
       h, (double)csize.width, (double)csize.height, new_scale);
 }
 
+- (void)windowDidBecomeKey:(NSNotification *)notification {
+  (void)notification;
+  prism_macos_host_t *h = self.host;
+  if (h == NULL || h->session_closed || h->session_destroyed || h->menu == NULL) {
+    return;
+  }
+  prism_macos_menu_activate_main_menu(h->menu);
+}
+
 - (void)windowDidResignKey:(NSNotification *)notification {
   (void)notification;
   prism_macos_host_t *h = self.host;
@@ -563,9 +576,9 @@ static void ensure_ns_app_initialized(void) {
 
 @end
 
-/* ---- Custom flipped NSView adopting NSTextInputClient, keyboard, wheel, drag & cursors ---- */
+/* ---- Custom flipped NSView adopting NSTextInputClient, NSDraggingDestination, keyboard, wheel, drag & cursors ---- */
 
-@interface PrismHostView : NSView <NSTextInputClient>
+@interface PrismHostView : NSView <NSTextInputClient, NSDraggingDestination>
 @property(nonatomic, assign) prism_macos_host_t *host;
 @property(nonatomic, strong) NSCursor *appliedCursor;
 @property(nonatomic, strong) NSTrackingArea *trackingArea;
@@ -579,6 +592,7 @@ static void ensure_ns_app_initialized(void) {
     _host = NULL;
     _appliedCursor = [NSCursor arrowCursor];
     _trackingArea = nil;
+    [self registerForDraggedTypes:@[ NSPasteboardTypeFileURL, NSPasteboardTypeString ]];
   }
   return self;
 }
@@ -1125,6 +1139,267 @@ static void ensure_ns_app_initialized(void) {
     h->stats.ns_key_events_handled += 1;
     h->last_ns_event_rc = prism_macos_host_dispatch_event(h, &ev);
   }
+}
+
+/* ---- NSDraggingDestination native OS drag-and-drop protocol (D-05, R4) ---- */
+
+static int32_t prism_effects_from_ns_drag_op(NSDragOperation mask) {
+  int32_t out = PRISM_DROP_EFFECT_NONE;
+  if ((mask & NSDragOperationCopy) != 0) out |= PRISM_DROP_EFFECT_COPY;
+  if ((mask & NSDragOperationMove) != 0) out |= PRISM_DROP_EFFECT_MOVE;
+  if ((mask & NSDragOperationLink) != 0) out |= PRISM_DROP_EFFECT_LINK;
+  return out;
+}
+
+static NSDragOperation ns_drag_op_from_prism_effect(int32_t effect) {
+  switch (effect) {
+    case PRISM_DROP_EFFECT_COPY:
+      return NSDragOperationCopy;
+    case PRISM_DROP_EFFECT_MOVE:
+      return NSDragOperationMove;
+    case PRISM_DROP_EFFECT_LINK:
+      return NSDragOperationLink;
+    case PRISM_DROP_EFFECT_NONE:
+    default:
+      return NSDragOperationNone;
+  }
+}
+
+typedef struct macos_drag_payload_buf {
+  int32_t data_kind;
+  uint16_t *text_buf;
+  int32_t text_len;
+  uint16_t **path_bufs;
+  prism_utf16_slice_t *path_slices;
+  int32_t path_count;
+} macos_drag_payload_buf_t;
+
+static void macos_drag_payload_free(macos_drag_payload_buf_t *p) {
+  if (p == NULL) {
+    return;
+  }
+  free(p->text_buf);
+  if (p->path_bufs != NULL) {
+    for (int32_t i = 0; i < p->path_count; i++) {
+      free(p->path_bufs[i]);
+    }
+    free(p->path_bufs);
+  }
+  free(p->path_slices);
+  memset(p, 0, sizeof(*p));
+}
+
+static int32_t macos_extract_drag_payload(
+    NSPasteboard *pb,
+    macos_drag_payload_buf_t *out_payload) {
+  memset(out_payload, 0, sizeof(*out_payload));
+  if (pb == nil) {
+    return PRISM_OK;
+  }
+
+  /* 1. Extract local file URLs (NSPasteboardTypeFileURL -> POSIX path UTF-16). */
+  NSDictionary *url_opts = @{NSPasteboardURLReadingFileURLsOnlyKey : @YES};
+  NSArray *urls = [pb readObjectsForClasses:@[ [NSURL class] ] options:url_opts];
+  if (urls != nil && [urls count] > 0) {
+    NSUInteger ucount = [urls count];
+    if (ucount > (NSUInteger)PRISM_HOST_EVENT_MAX_DRAG_PATHS) {
+      ucount = (NSUInteger)PRISM_HOST_EVENT_MAX_DRAG_PATHS;
+    }
+    out_payload->path_bufs = (uint16_t **)calloc(ucount, sizeof(uint16_t *));
+    out_payload->path_slices = (prism_utf16_slice_t *)calloc(ucount, sizeof(prism_utf16_slice_t));
+    if (out_payload->path_bufs == NULL || out_payload->path_slices == NULL) {
+      macos_drag_payload_free(out_payload);
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
+    int32_t valid_n = 0;
+    for (NSUInteger i = 0; i < ucount; i++) {
+      id obj = urls[i];
+      if (![obj isKindOfClass:[NSURL class]]) {
+        continue;
+      }
+      NSURL *url = (NSURL *)obj;
+      NSString *pstr = [url isFileURL] ? [url path] : [url absoluteString];
+      if (pstr == nil || [pstr length] == 0) {
+        continue;
+      }
+      NSUInteger plen = [pstr length];
+      if (plen > (NSUInteger)PRISM_HOST_EVENT_MAX_UTF16_LEN) {
+        continue;
+      }
+      uint16_t *buf = (uint16_t *)malloc(plen * sizeof(uint16_t));
+      if (buf == NULL) {
+        out_payload->path_count = valid_n;
+        macos_drag_payload_free(out_payload);
+        return PRISM_ERR_OUT_OF_MEMORY;
+      }
+      [pstr getCharacters:(unichar *)buf range:NSMakeRange(0, plen)];
+      out_payload->path_bufs[valid_n] = buf;
+      out_payload->path_slices[valid_n].units = buf;
+      out_payload->path_slices[valid_n].len = (int32_t)plen;
+      valid_n += 1;
+    }
+    out_payload->path_count = valid_n;
+    if (valid_n > 0) {
+      out_payload->data_kind |= PRISM_DRAG_DATA_FILES;
+    }
+  }
+
+  /* 2. Extract plain Unicode text (NSPasteboardTypeString -> UTF-16). */
+  NSString *text = [pb stringForType:NSPasteboardTypeString];
+  if (text != nil && [text length] > 0) {
+    NSUInteger tlen = [text length];
+    if (tlen <= (NSUInteger)PRISM_HOST_EVENT_MAX_UTF16_LEN) {
+      uint16_t *tbuf = (uint16_t *)malloc(tlen * sizeof(uint16_t));
+      if (tbuf == NULL) {
+        macos_drag_payload_free(out_payload);
+        return PRISM_ERR_OUT_OF_MEMORY;
+      }
+      [text getCharacters:(unichar *)tbuf range:NSMakeRange(0, tlen)];
+      out_payload->text_buf = tbuf;
+      out_payload->text_len = (int32_t)tlen;
+      out_payload->data_kind |= PRISM_DRAG_DATA_TEXT;
+    }
+  }
+  return PRISM_OK;
+}
+
+- (BOOL)wantsPeriodicDraggingUpdates {
+  return NO;
+}
+
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+  prism_macos_host_t *h = self.host;
+  if (h == NULL || h->session_closed || h->session_destroyed ||
+      h->window_handle == PRISM_INVALID_WINDOW_HANDLE || sender == nil) {
+    return NSDragOperationNone;
+  }
+  NSPoint pt = [self convertPoint:[sender draggingLocation] fromView:nil];
+  int32_t allowed = prism_effects_from_ns_drag_op([sender draggingSourceOperationMask]);
+  int32_t mods = modifiers_from_ns_flags([NSEvent modifierFlags]);
+  macos_drag_payload_buf_t payload;
+  if (macos_extract_drag_payload([sender draggingPasteboard], &payload) != PRISM_OK) {
+    h->last_ns_event_rc = PRISM_ERR_OUT_OF_MEMORY;
+    return NSDragOperationNone;
+  }
+  prism_host_event_t ev = prism_event_drag_enter(
+      (double)pt.x,
+      (double)pt.y,
+      allowed,
+      payload.data_kind,
+      mods,
+      payload.text_buf,
+      payload.text_len,
+      payload.path_slices,
+      payload.path_count);
+  h->stats.ns_drag_events_handled += 1;
+  int32_t rc = prism_macos_host_dispatch_event(h, &ev);
+  macos_drag_payload_free(&payload);
+  h->last_ns_event_rc = rc;
+  if (rc != PRISM_OK) {
+    return NSDragOperationNone;
+  }
+  prism_drag_feedback_t fb;
+  if (prism_bridge_window_query_drag_feedback(h->window_handle, &fb) != PRISM_OK) {
+    return NSDragOperationNone;
+  }
+  return ns_drag_op_from_prism_effect(fb.drop_effect);
+}
+
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
+  prism_macos_host_t *h = self.host;
+  if (h == NULL || h->session_closed || h->session_destroyed ||
+      h->window_handle == PRISM_INVALID_WINDOW_HANDLE || sender == nil) {
+    return NSDragOperationNone;
+  }
+  NSPoint pt = [self convertPoint:[sender draggingLocation] fromView:nil];
+  int32_t allowed = prism_effects_from_ns_drag_op([sender draggingSourceOperationMask]);
+  int32_t mods = modifiers_from_ns_flags([NSEvent modifierFlags]);
+  macos_drag_payload_buf_t payload;
+  if (macos_extract_drag_payload([sender draggingPasteboard], &payload) != PRISM_OK) {
+    h->last_ns_event_rc = PRISM_ERR_OUT_OF_MEMORY;
+    return NSDragOperationNone;
+  }
+  prism_host_event_t ev = prism_event_drag_over(
+      (double)pt.x,
+      (double)pt.y,
+      allowed,
+      payload.data_kind,
+      mods,
+      payload.text_buf,
+      payload.text_len,
+      payload.path_slices,
+      payload.path_count);
+  h->stats.ns_drag_events_handled += 1;
+  int32_t rc = prism_macos_host_dispatch_event(h, &ev);
+  macos_drag_payload_free(&payload);
+  h->last_ns_event_rc = rc;
+  if (rc != PRISM_OK) {
+    return NSDragOperationNone;
+  }
+  prism_drag_feedback_t fb;
+  if (prism_bridge_window_query_drag_feedback(h->window_handle, &fb) != PRISM_OK) {
+    return NSDragOperationNone;
+  }
+  return ns_drag_op_from_prism_effect(fb.drop_effect);
+}
+
+- (void)draggingExited:(nullable id<NSDraggingInfo>)sender {
+  (void)sender;
+  prism_macos_host_t *h = self.host;
+  if (h == NULL || h->session_closed || h->session_destroyed ||
+      h->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return;
+  }
+  prism_host_event_t ev = prism_event_drag_leave();
+  h->stats.ns_drag_events_handled += 1;
+  h->last_ns_event_rc = prism_macos_host_dispatch_event(h, &ev);
+}
+
+- (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)sender {
+  (void)sender;
+  prism_macos_host_t *h = self.host;
+  return (h != NULL && !h->session_closed && !h->session_destroyed &&
+          h->window_handle != PRISM_INVALID_WINDOW_HANDLE)
+             ? YES
+             : NO;
+}
+
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+  prism_macos_host_t *h = self.host;
+  if (h == NULL || h->session_closed || h->session_destroyed ||
+      h->window_handle == PRISM_INVALID_WINDOW_HANDLE || sender == nil) {
+    return NO;
+  }
+  NSPoint pt = [self convertPoint:[sender draggingLocation] fromView:nil];
+  int32_t allowed = prism_effects_from_ns_drag_op([sender draggingSourceOperationMask]);
+  int32_t mods = modifiers_from_ns_flags([NSEvent modifierFlags]);
+  macos_drag_payload_buf_t payload;
+  if (macos_extract_drag_payload([sender draggingPasteboard], &payload) != PRISM_OK) {
+    h->last_ns_event_rc = PRISM_ERR_OUT_OF_MEMORY;
+    return NO;
+  }
+  prism_host_event_t ev = prism_event_drag_drop(
+      (double)pt.x,
+      (double)pt.y,
+      allowed,
+      payload.data_kind,
+      mods,
+      payload.text_buf,
+      payload.text_len,
+      payload.path_slices,
+      payload.path_count);
+  h->stats.ns_drag_events_handled += 1;
+  int32_t rc = prism_macos_host_dispatch_event(h, &ev);
+  macos_drag_payload_free(&payload);
+  h->last_ns_event_rc = rc;
+  if (rc != PRISM_OK) {
+    return NO;
+  }
+  prism_drag_feedback_t fb;
+  if (prism_bridge_window_query_drag_feedback(h->window_handle, &fb) != PRISM_OK) {
+    return NO;
+  }
+  return (fb.last_drop_accepted != 0) ? YES : NO;
 }
 
 @end
@@ -1884,6 +2159,18 @@ static void macos_window_on_a11y_update(
   prism_macos_a11y_on_update(host->a11y, window_handle, update_bytes, update_len);
 }
 
+static void macos_window_on_menu_update(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *update_bytes,
+    int32_t update_len) {
+  prism_macos_host_t *host = (prism_macos_host_t *)user_data;
+  if (host == NULL || host->menu == NULL) {
+    return;
+  }
+  prism_macos_menu_on_update(host->menu, window_handle, update_bytes, update_len);
+}
+
 static void macos_window_on_frame_commit(
     void *user_data,
     uint64_t window_handle,
@@ -2075,6 +2362,7 @@ static int32_t macos_handle_live_size_or_scale_change(
   }
   if (rc == PRISM_OK) {
     prism_macos_a11y_flush_notifications(host->a11y);
+    prism_macos_menu_flush(host->menu);
   }
   host->in_programmatic_resize = 0;
   host->last_ns_event_rc = rc;
@@ -2174,8 +2462,19 @@ prism_macos_host_t *prism_macos_host_create(const prism_macos_host_config_t *con
       return NULL;
     }
 
+    host->menu = prism_macos_menu_create(host);
+    if (host->menu == NULL) {
+      prism_macos_a11y_destroy(host->a11y);
+      host->a11y = NULL;
+      prism_text_pool_deinit(&host->text_pool);
+      free(host);
+      return NULL;
+    }
+
     if (allocate_backing_surface(
             host, config->logical_width, config->logical_height, config->scale_factor) != PRISM_OK) {
+      prism_macos_menu_destroy(host->menu);
+      host->menu = NULL;
       prism_macos_a11y_destroy(host->a11y);
       host->a11y = NULL;
       prism_text_pool_deinit(&host->text_pool);
@@ -2225,6 +2524,10 @@ prism_macos_host_t *prism_macos_host_create(const prism_macos_host_config_t *con
     host->stats.nsview_is_flipped = (view != nil && [view isFlipped]) ? 1 : 0;
     host->stats.nsview_conforms_text_input_client =
         (view != nil && [view conformsToProtocol:@protocol(NSTextInputClient)]) ? 1 : 0;
+    host->stats.nsview_conforms_dragging_destination =
+        (view != nil && [view conformsToProtocol:@protocol(NSDraggingDestination)]) ? 1 : 0;
+    host->stats.nsview_registered_drag_types_count =
+        (view != nil) ? clamp_nsuint_to_i32([[view registeredDraggedTypes] count]) : 0;
     host->stats.captured_pointer_id = -1;
     host->stats.view_set_frame_size_count = 0;
     host->stats.delegate_did_resize_count = 0;
@@ -2278,6 +2581,12 @@ prism_macos_host_t *prism_macos_host_create(const prism_macos_host_config_t *con
     acbs.user_data = host;
     acbs.on_a11y_update = macos_window_on_a11y_update;
     (void)prism_bridge_window_set_a11y_callbacks(handle, &acbs);
+
+    prism_window_shell_callbacks_t scbs;
+    memset(&scbs, 0, sizeof(scbs));
+    scbs.user_data = host;
+    scbs.on_menu_update = macos_window_on_menu_update;
+    (void)prism_bridge_window_set_shell_callbacks(handle, &scbs);
     return host;
   }
 }
@@ -2454,6 +2763,7 @@ int32_t prism_macos_host_recover_surface(prism_macos_host_t *host) {
     }
 
     prism_macos_a11y_flush_notifications(host->a11y);
+    prism_macos_menu_flush(host->menu);
     host->stats.surface_recovery_count += 1;
     return PRISM_OK;
   }
@@ -2536,6 +2846,7 @@ int32_t prism_macos_host_render_frame(prism_macos_host_t *host) {
     }
     if (rc == PRISM_OK) {
       prism_macos_a11y_flush_notifications(host->a11y);
+      prism_macos_menu_flush(host->menu);
     }
     return rc;
   }
@@ -2583,6 +2894,7 @@ int32_t prism_macos_host_dispatch_event(
       host->session_closed = 1;
       host->session_destroyed = 1;
       prism_macos_a11y_teardown_tree(host->a11y);
+      prism_macos_menu_teardown(host->menu);
       (void)apply_teardown_staged(host);
       if (prism_bridge_window_get_diagnostics(host->window_handle, &host->cached_final_diag) ==
           PRISM_OK) {
@@ -2595,6 +2907,7 @@ int32_t prism_macos_host_dispatch_event(
     }
     if (rc == PRISM_OK && !host->session_closed && !host->session_destroyed) {
       prism_macos_a11y_flush_notifications(host->a11y);
+      prism_macos_menu_flush(host->menu);
     }
     if (rc == PRISM_OK && !host->session_closed && !host->session_destroyed &&
         (event->tag == PRISM_EVENT_TAG_POINTER_DOWN ||
@@ -3226,6 +3539,324 @@ int32_t prism_macos_host_query_workspace_snapshot(
   return prism_bridge_window_query_workspace_snapshot(host->window_handle, out_snap);
 }
 
+/* ---- Headless NSDraggingInfo adapter driving genuine PrismHostView <NSDraggingDestination> ---- */
+
+@interface PrismHeadlessDraggingInfo : NSObject <NSDraggingInfo>
+@property(nonatomic, weak) NSWindow *destWindow;
+@property(nonatomic, assign) NSDragOperation opMask;
+@property(nonatomic, assign) NSPoint locationInWin;
+@property(nonatomic, strong) NSPasteboard *pb;
+@end
+
+@implementation PrismHeadlessDraggingInfo
+
+- (NSWindow *)draggingDestinationWindow {
+  return self.destWindow;
+}
+
+- (NSDragOperation)draggingSourceOperationMask {
+  return self.opMask;
+}
+
+- (NSPoint)draggingLocation {
+  return self.locationInWin;
+}
+
+- (NSPoint)draggedImageLocation {
+  return self.locationInWin;
+}
+
+- (NSImage *)draggedImage {
+  return nil;
+}
+
+- (NSPasteboard *)draggingPasteboard {
+  return self.pb;
+}
+
+- (id)draggingSource {
+  return nil;
+}
+
+- (NSInteger)draggingSequenceNumber {
+  return 1;
+}
+
+- (void)slideDraggedImageTo:(NSPoint)screenPoint {
+  (void)screenPoint;
+}
+
+- (NSArray<NSString *> *)namesOfPromisedFilesDroppedAtDestination:(NSURL *)dropDestination {
+  (void)dropDestination;
+  return @[];
+}
+
+- (NSDraggingFormation)draggingFormation {
+  return NSDraggingFormationDefault;
+}
+
+- (void)setDraggingFormation:(NSDraggingFormation)draggingFormation {
+  (void)draggingFormation;
+}
+
+- (BOOL)animatesToDestination {
+  return NO;
+}
+
+- (void)setAnimatesToDestination:(BOOL)animatesToDestination {
+  (void)animatesToDestination;
+}
+
+- (NSInteger)numberOfValidItemsForDrop {
+  return 1;
+}
+
+- (void)setNumberOfValidItemsForDrop:(NSInteger)numberOfValidItemsForDrop {
+  (void)numberOfValidItemsForDrop;
+}
+
+- (void)enumerateDraggingItemsWithOptions:(NSDraggingItemEnumerationOptions)enumOpts
+                                  forView:(nullable NSView *)view
+                                  classes:(NSArray<Class> *)classArray
+                            searchOptions:(NSDictionary<NSPasteboardReadingOptionKey, id> *)searchOptions
+                               usingBlock:(void (^)(NSDraggingItem *draggingItem, NSInteger idx, BOOL *stop))block {
+  (void)enumOpts;
+  (void)view;
+  (void)classArray;
+  (void)searchOptions;
+  (void)block;
+}
+
+- (NSSpringLoadingHighlight)springLoadingHighlight {
+  return NSSpringLoadingHighlightNone;
+}
+
+- (void)resetSpringLoading {
+}
+
+@end
+
+static NSDragOperation ns_drag_mask_from_prism_effects(int32_t allowed_effects) {
+  NSDragOperation mask = NSDragOperationNone;
+  if ((allowed_effects & PRISM_DROP_EFFECT_COPY) != 0) mask |= NSDragOperationCopy;
+  if ((allowed_effects & PRISM_DROP_EFFECT_MOVE) != 0) mask |= NSDragOperationMove;
+  if ((allowed_effects & PRISM_DROP_EFFECT_LINK) != 0) mask |= NSDragOperationLink;
+  return mask;
+}
+
+static int32_t prism_effect_from_single_ns_drag_op(NSDragOperation op) {
+  if (op == NSDragOperationCopy) return PRISM_DROP_EFFECT_COPY;
+  if (op == NSDragOperationMove) return PRISM_DROP_EFFECT_MOVE;
+  if (op == NSDragOperationLink) return PRISM_DROP_EFFECT_LINK;
+  return PRISM_DROP_EFFECT_NONE;
+}
+
+static NSPasteboard *create_drag_pasteboard_for_test(
+    const uint16_t *text_utf16,
+    int32_t text_len,
+    const prism_utf16_slice_t *paths,
+    int32_t path_count) {
+  NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
+  if (pb == nil) {
+    return nil;
+  }
+  [pb clearContents];
+  BOOL wrote_urls = NO;
+  if (path_count > 0 && paths != NULL) {
+    NSMutableArray<NSURL *> *urls = [NSMutableArray arrayWithCapacity:(NSUInteger)path_count];
+    for (int32_t i = 0; i < path_count; i++) {
+      if (paths[i].len <= 0 || paths[i].units == NULL) {
+        continue;
+      }
+      NSString *raw = [[NSString alloc] initWithCharacters:(const unichar *)paths[i].units
+                                                    length:(NSUInteger)paths[i].len];
+      if (raw == nil) {
+        continue;
+      }
+      NSURL *url = nil;
+      if ([raw hasPrefix:@"file://"]) {
+        NSString *stripped = [raw substringFromIndex:7];
+        url = [NSURL fileURLWithPath:stripped];
+      } else {
+        url = [NSURL fileURLWithPath:raw];
+      }
+      if (url != nil) {
+        [urls addObject:url];
+      }
+    }
+    if ([urls count] > 0) {
+      [pb writeObjects:urls];
+      wrote_urls = YES;
+    }
+  }
+  if (text_len > 0 && text_utf16 != NULL) {
+    NSString *str = [[NSString alloc] initWithCharacters:(const unichar *)text_utf16
+                                                  length:(NSUInteger)text_len];
+    if (str != nil) {
+      if (wrote_urls) {
+        [pb addTypes:@[ NSPasteboardTypeString ] owner:nil];
+      }
+      [pb setString:str forType:NSPasteboardTypeString];
+    }
+  }
+  return pb;
+}
+
+int32_t prism_macos_host_drag_enter(
+    prism_macos_host_t *host,
+    double logical_x,
+    double logical_y,
+    int32_t allowed_effects,
+    const uint16_t *text_utf16,
+    int32_t text_len,
+    const prism_utf16_slice_t *paths,
+    int32_t path_count,
+    uint64_t *out_ns_drag_op) {
+  if (out_ns_drag_op != NULL) *out_ns_drag_op = (uint64_t)NSDragOperationNone;
+  if (host == NULL || host->view == nil || host->window == nil ||
+      !isfinite(logical_x) || !isfinite(logical_y) ||
+      text_len < 0 || path_count < 0 ||
+      (text_len > 0 && text_utf16 == NULL) ||
+      (path_count > 0 && paths == NULL)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  @autoreleasepool {
+    NSPasteboard *pb = create_drag_pasteboard_for_test(text_utf16, text_len, paths, path_count);
+    if (pb == nil) {
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
+    PrismHeadlessDraggingInfo *info = [[PrismHeadlessDraggingInfo alloc] init];
+    info.destWindow = host->window;
+    info.opMask = ns_drag_mask_from_prism_effects(allowed_effects);
+    info.locationInWin = window_point_from_logical(host, logical_x, logical_y);
+    info.pb = pb;
+
+    host->last_ns_event_rc = PRISM_OK;
+    NSDragOperation op = [host->view draggingEntered:info];
+    info.pb = nil;
+    [pb releaseGlobally];
+    if (out_ns_drag_op != NULL) {
+      *out_ns_drag_op = (uint64_t)op;
+    }
+    if (host->last_ns_event_rc != PRISM_OK) {
+      return host->last_ns_event_rc;
+    }
+    return prism_effect_from_single_ns_drag_op(op);
+  }
+}
+
+int32_t prism_macos_host_drag_over(
+    prism_macos_host_t *host,
+    double logical_x,
+    double logical_y,
+    int32_t allowed_effects,
+    const uint16_t *text_utf16,
+    int32_t text_len,
+    const prism_utf16_slice_t *paths,
+    int32_t path_count,
+    uint64_t *out_ns_drag_op) {
+  if (out_ns_drag_op != NULL) *out_ns_drag_op = (uint64_t)NSDragOperationNone;
+  if (host == NULL || host->view == nil || host->window == nil ||
+      !isfinite(logical_x) || !isfinite(logical_y) ||
+      text_len < 0 || path_count < 0 ||
+      (text_len > 0 && text_utf16 == NULL) ||
+      (path_count > 0 && paths == NULL)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  @autoreleasepool {
+    NSPasteboard *pb = create_drag_pasteboard_for_test(text_utf16, text_len, paths, path_count);
+    if (pb == nil) {
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
+    PrismHeadlessDraggingInfo *info = [[PrismHeadlessDraggingInfo alloc] init];
+    info.destWindow = host->window;
+    info.opMask = ns_drag_mask_from_prism_effects(allowed_effects);
+    info.locationInWin = window_point_from_logical(host, logical_x, logical_y);
+    info.pb = pb;
+
+    host->last_ns_event_rc = PRISM_OK;
+    NSDragOperation op = [host->view draggingUpdated:info];
+    info.pb = nil;
+    [pb releaseGlobally];
+    if (out_ns_drag_op != NULL) {
+      *out_ns_drag_op = (uint64_t)op;
+    }
+    if (host->last_ns_event_rc != PRISM_OK) {
+      return host->last_ns_event_rc;
+    }
+    return prism_effect_from_single_ns_drag_op(op);
+  }
+}
+
+int32_t prism_macos_host_drag_leave(prism_macos_host_t *host) {
+  if (host == NULL || host->view == nil) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  @autoreleasepool {
+    host->last_ns_event_rc = PRISM_OK;
+    [host->view draggingExited:nil];
+    return host->last_ns_event_rc;
+  }
+}
+
+int32_t prism_macos_host_drag_drop(
+    prism_macos_host_t *host,
+    double logical_x,
+    double logical_y,
+    int32_t allowed_effects,
+    const uint16_t *text_utf16,
+    int32_t text_len,
+    const prism_utf16_slice_t *paths,
+    int32_t path_count,
+    int32_t *out_accepted) {
+  if (out_accepted != NULL) *out_accepted = 0;
+  if (host == NULL || host->view == nil || host->window == nil ||
+      !isfinite(logical_x) || !isfinite(logical_y) ||
+      text_len < 0 || path_count < 0 ||
+      (text_len > 0 && text_utf16 == NULL) ||
+      (path_count > 0 && paths == NULL)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  @autoreleasepool {
+    NSPasteboard *pb = create_drag_pasteboard_for_test(text_utf16, text_len, paths, path_count);
+    if (pb == nil) {
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
+    PrismHeadlessDraggingInfo *info = [[PrismHeadlessDraggingInfo alloc] init];
+    info.destWindow = host->window;
+    info.opMask = ns_drag_mask_from_prism_effects(allowed_effects);
+    info.locationInWin = window_point_from_logical(host, logical_x, logical_y);
+    info.pb = pb;
+
+    host->last_ns_event_rc = PRISM_OK;
+    BOOL prepared = [host->view prepareForDragOperation:info];
+    BOOL performed = prepared ? [host->view performDragOperation:info] : NO;
+    info.pb = nil;
+    [pb releaseGlobally];
+    if (out_accepted != NULL) {
+      *out_accepted = performed ? 1 : 0;
+    }
+    return host->last_ns_event_rc;
+  }
+}
+
+int32_t prism_macos_host_query_drag_feedback(
+    const prism_macos_host_t *host,
+    prism_drag_feedback_t *out_feedback) {
+  if (host == NULL || out_feedback == NULL || host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  return prism_bridge_window_query_drag_feedback(host->window_handle, out_feedback);
+}
+
+int32_t prism_macos_host_read_dropped_path(
+    int32_t index,
+    uint16_t *out_utf16,
+    int32_t out_cap,
+    int32_t *out_len) {
+  return prism_bridge_window_read_dropped_path(index, out_utf16, out_cap, out_len);
+}
+
 int32_t prism_macos_host_get_last_drawn_count(const prism_macos_host_t *host) {
   return (host != NULL) ? host->last_drawn_count : 0;
 }
@@ -3296,6 +3927,20 @@ prism_macos_host_stats_t prism_macos_host_get_stats(const prism_macos_host_t *ho
   st.a11y_actions_dispatched = ast.actions_dispatched;
   st.a11y_actions_rejected = ast.actions_rejected;
   st.a11y_reentrancy_errors = ast.reentrancy_errors;
+  prism_macos_menu_stats_t mst = prism_macos_menu_get_stats(host->menu);
+  st.menu_update_calls = mst.update_calls;
+  st.menu_decode_errors = mst.decode_errors;
+  st.menu_live_node_count = mst.live_node_count;
+  st.menu_tracked_item_count = mst.tracked_item_count;
+  st.menu_tracked_submenu_count = mst.tracked_submenu_count;
+  st.menu_full_rebuild_count = mst.full_rebuild_count;
+  st.menu_incremental_sync_count = mst.incremental_sync_count;
+  st.menu_item_create_count = mst.item_create_count;
+  st.menu_commands_dispatched = mst.commands_dispatched;
+  st.menu_commands_rejected = mst.commands_rejected;
+  st.menu_reentrancy_errors = mst.reentrancy_errors;
+  st.menu_is_attached_to_nsapp = mst.is_attached_to_nsapp;
+  st.menu_global_live_count = prism_macos_menu_live_object_count();
   return st;
 }
 
@@ -3360,6 +4005,86 @@ int32_t prism_macos_host_a11y_request_full_reset(prism_macos_host_t *host) {
     return PRISM_ERR_INVALID_ARG;
   }
   return prism_bridge_window_request_a11y_full_reset(host->window_handle);
+}
+
+/* ---- Q-07 Host-level AppKit native menu helpers ---- */
+
+NSMenu *prism_macos_host_get_main_menu(const prism_macos_host_t *host) {
+  return (host != NULL) ? prism_macos_menu_get_main_menu(host->menu) : nil;
+}
+
+void prism_macos_host_activate_main_menu(prism_macos_host_t *host) {
+  if (host != NULL) {
+    prism_macos_menu_activate_main_menu(host->menu);
+  }
+}
+
+NSMenu *prism_macos_host_create_native_popup_menu(
+    prism_macos_host_t *host,
+    int32_t root_item_id) {
+  return (host != NULL) ? prism_macos_menu_create_popup_menu(host->menu, root_item_id) : nil;
+}
+
+NSMenuItem *prism_macos_host_menu_item_for_id(
+    const prism_macos_host_t *host,
+    int32_t item_id) {
+  return (host != NULL) ? prism_macos_menu_item_for_id(host->menu, item_id) : nil;
+}
+
+NSMenuItem *prism_macos_host_menu_item_for_command(
+    const prism_macos_host_t *host,
+    int32_t command_id) {
+  return (host != NULL) ? prism_macos_menu_item_for_command(host->menu, command_id) : nil;
+}
+
+const prism_menu_tree_t *prism_macos_host_get_menu_tree(const prism_macos_host_t *host) {
+  return (host != NULL) ? prism_macos_menu_get_tree(host->menu) : NULL;
+}
+
+int32_t prism_macos_host_menu_request_full_reset(prism_macos_host_t *host) {
+  if (host == NULL || host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  return prism_bridge_window_request_menu_full_reset(host->window_handle);
+}
+
+int32_t prism_macos_host_perform_menu_key_equivalent(
+    prism_macos_host_t *host,
+    uint16_t key_code,
+    const uint16_t *chars_utf16,
+    int32_t chars_len,
+    const uint16_t *chars_ignoring_mods_utf16,
+    int32_t chars_ignoring_mods_len,
+    int32_t modifiers) {
+  if (host == NULL || host->menu == NULL || host->window == nil ||
+      chars_len < 0 || chars_ignoring_mods_len < 0 ||
+      (chars_len > 0 && chars_utf16 == NULL) ||
+      (chars_ignoring_mods_len > 0 && chars_ignoring_mods_utf16 == NULL)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  @autoreleasepool {
+    NSString *chars = (chars_len > 0)
+                          ? [[NSString alloc] initWithCharacters:(const unichar *)chars_utf16
+                                                          length:(NSUInteger)chars_len]
+                          : @"";
+    NSString *chars_ign =
+        (chars_ignoring_mods_len > 0)
+            ? [[NSString alloc] initWithCharacters:(const unichar *)chars_ignoring_mods_utf16
+                                            length:(NSUInteger)chars_ignoring_mods_len]
+            : ((chars_ignoring_mods_utf16 != NULL) ? @"" : chars);
+    NSEvent *ev = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                   location:NSMakePoint(0.0, 0.0)
+                              modifierFlags:ns_flags_from_modifiers(modifiers)
+                                  timestamp:0.0
+                               windowNumber:[host->window windowNumber]
+                                    context:nil
+                                 characters:chars
+                charactersIgnoringModifiers:chars_ign
+                                  isARepeat:NO
+                                    keyCode:key_code];
+    BOOL handled = prism_macos_menu_perform_key_equivalent(host->menu, ev);
+    return handled ? 1 : 0;
+  }
 }
 
 void prism_macos_host_get_physical_size(
@@ -3485,6 +4210,7 @@ int32_t prism_macos_host_close_window(
       }
     }
     prism_macos_a11y_teardown_tree(host->a11y);
+    prism_macos_menu_teardown(host->menu);
     teardown_appkit_and_backing(host);
     return rc;
   }
@@ -3512,6 +4238,8 @@ size_t prism_macos_host_destroy(
 
     prism_macos_a11y_destroy(host->a11y);
     host->a11y = NULL;
+    prism_macos_menu_destroy(host->menu);
+    host->menu = NULL;
 
     /* Free ticket arrays without silently calling end_gpu_flight so leaks are accurately reported. */
     for (size_t i = 0; i < host->gpu_flight_count; i++) {

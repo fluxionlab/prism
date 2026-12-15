@@ -246,6 +246,7 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
   MACOS_OBJC_SRCS=(
     "$ROOT_DIR/platforms/macos/prism_macos_text.m"
     "$ROOT_DIR/platforms/macos/prism_macos_a11y.m"
+    "$ROOT_DIR/platforms/macos/prism_macos_menu.m"
     "$ROOT_DIR/platforms/macos/prism_macos_host.m"
     "$ROOT_DIR/platforms/macos/test_macos_host.m"
   )
@@ -302,10 +303,11 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
   MACOS_OUT="$OUT_DIR/macos_host.log"
   "$MACOS_BIN" | tee "$MACOS_OUT"
   if ! grep -Fq "MACOS_HOST_PASS" "$MACOS_OUT" ||
+     ! grep -Fq "menu_live=0" "$MACOS_OUT" ||
      ! grep -Fq "a11y_live=0" "$MACOS_OUT" ||
      ! grep -Fq "ct_live=0" "$MACOS_OUT" ||
      ! grep -Fq "runtime_clean=1" "$MACOS_OUT"; then
-    echo "error: macOS native host suite did not report MACOS_HOST_PASS with a11y_live=0, ct_live=0, runtime_clean=1" >&2
+    echo "error: macOS native host suite did not report MACOS_HOST_PASS with menu_live=0, a11y_live=0, ct_live=0, runtime_clean=1" >&2
     exit 1
   fi
 fi

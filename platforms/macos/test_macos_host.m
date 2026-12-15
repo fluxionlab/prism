@@ -6,6 +6,7 @@
 
 #import "prism_macos_a11y.h"
 #import "prism_macos_host.h"
+#import "prism_macos_menu.h"
 #import "prism_macos_text.h"
 #import "prism_spine_bridge.h"
 #import "prism_wire.h"
@@ -4376,6 +4377,767 @@ static void test_m02_1_macos_a11y_multiwindow_isolation_and_full_reset(void) {
          prism_macos_a11y_live_element_count());
 }
 
+/* ---- Test 28 (Q-07 M-02.1): macOS native NSMenu incremental sync, performKeyEquivalent:, popup NSMenu, modal synergy & rebuilds ---- */
+
+static void test_m02_1_macos_native_menu_sync_shortcuts_popup_modal_and_rebuilds(void) {
+  g_tests_run += 1;
+
+  CHECK_EQ_I32(prism_macos_menu_live_object_count(), 0, "menu_live == 0 before native menu test");
+
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 1000.0;
+  cfg.logical_height = 600.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = PRISM_MACOS_BACKEND_AUTO;
+  cfg.use_isolated_pasteboard = 1;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "create workspace host for macOS native menu test");
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "render initial frame");
+
+  prism_workspace_snapshot_t snap;
+  prism_interaction_state_t ist;
+  prism_macos_host_stats_t st;
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "initial snap");
+  CHECK_EQ_I32(snap.app_menu_command_count, 0, "initial app_menu_command_count == 0");
+  CHECK_EQ_I32(snap.menu_can_save, 1, "initial menu_can_save == 1");
+  CHECK_EQ_I32(snap.menu_auto_save_checked, 0, "initial menu_auto_save_checked == 0");
+
+  @autoreleasepool {
+    NSMenu *mainMenu = prism_macos_host_get_main_menu(host);
+    CHECK(mainMenu != nil, "mainMenu created");
+    CHECK([NSApp mainMenu] == mainMenu, "NSApp.mainMenu attached to workspace host");
+    CHECK(![mainMenu autoenablesItems], "mainMenu autoenablesItems == NO");
+    CHECK_EQ_I32((int32_t)[[mainMenu itemArray] count], 3, "3 root menus: File, View, Window");
+
+    NSMenuItem *fileTop = [mainMenu itemAtIndex:0];
+    NSMenuItem *viewTop = [mainMenu itemAtIndex:1];
+    NSMenuItem *winTop = [mainMenu itemAtIndex:2];
+    CHECK([[fileTop title] isEqualToString:@"File"], "root 0 == File");
+    CHECK([[viewTop title] isEqualToString:@"View"], "root 1 == View");
+    CHECK([[winTop title] isEqualToString:@"Window"], "root 2 == Window");
+
+    NSMenu *fileMenu = [fileTop submenu];
+    NSMenu *viewMenu = [viewTop submenu];
+    NSMenu *winMenu = [winTop submenu];
+    CHECK(fileMenu != nil && viewMenu != nil && winMenu != nil, "all 3 root submenus present");
+    CHECK(![fileMenu autoenablesItems] && ![viewMenu autoenablesItems] && ![winMenu autoenablesItems],
+          "all root submenus disable AppKit autoenablesItems");
+    CHECK_EQ_I32((int32_t)[[fileMenu itemArray] count], 4, "File menu has 4 entries (New, Save, Sep, Export)");
+    CHECK([[fileMenu itemAtIndex:2] isSeparatorItem], "File index 2 is real NSMenuItem separator");
+
+    NSMenuItem *newItem = prism_macos_host_menu_item_for_command(host, PRISM_WORKSPACE_CMD_NEW_ITEM);
+    NSMenuItem *saveItem = prism_macos_host_menu_item_for_command(host, PRISM_WORKSPACE_CMD_SAVE);
+    NSMenuItem *exportCsvItem = prism_macos_host_menu_item_for_command(host, PRISM_WORKSPACE_CMD_EXPORT_CSV);
+    NSMenuItem *autoSaveItem = prism_macos_host_menu_item_for_command(host, PRISM_WORKSPACE_CMD_TOGGLE_AUTO_SAVE);
+    NSMenuItem *openModalItem = prism_macos_host_menu_item_for_command(host, PRISM_WORKSPACE_CMD_OPEN_MODAL);
+    NSMenuItem *dismissModalItem = prism_macos_host_menu_item_for_command(host, PRISM_WORKSPACE_CMD_DISMISS_MODAL);
+    CHECK(newItem != nil && saveItem != nil && exportCsvItem != nil &&
+              autoSaveItem != nil && openModalItem != nil && dismissModalItem != nil,
+          "all expected NSMenuItems indexed");
+
+    /* Verify multi-level nested submenu File -> Export -> Export CSV */
+    NSMenuItem *exportTop = [fileMenu itemAtIndex:3];
+    CHECK([[exportTop title] isEqualToString:@"Export"], "nested Export submenu present");
+    NSMenu *exportMenu = [exportTop submenu];
+    CHECK(exportMenu != nil && ![exportMenu autoenablesItems], "Export submenu has autoenablesItems == NO");
+    CHECK([exportMenu itemAtIndex:0] == exportCsvItem, "Export -> Export CSV linked");
+    CHECK([[exportCsvItem title] isEqualToString:@"Export CSV"], "Export CSV title matches");
+    CHECK([[exportCsvItem keyEquivalent] isEqualToString:@"e"], "Export CSV keyEquivalent == 'e'");
+    CHECK([exportCsvItem keyEquivalentModifierMask] ==
+              (NSEventModifierFlagCommand | NSEventModifierFlagShift),
+          "Export CSV modifier mask == Cmd+Shift");
+    CHECK([saveItem isEnabled] == YES, "Save Workspace initially enabled");
+    CHECK([[saveItem keyEquivalent] isEqualToString:@"s"], "Save Workspace keyEquivalent == 's'");
+    CHECK([saveItem keyEquivalentModifierMask] == NSEventModifierFlagCommand, "Save Workspace Cmd modifier");
+    CHECK([autoSaveItem state] == NSControlStateValueOff, "Toggle Auto-Save initially Off");
+
+    /* 1. Independent native popup NSMenu mirroring File submenu & triggering action */
+    const prism_menu_tree_t *mtree = prism_macos_host_get_menu_tree(host);
+    CHECK(mtree != NULL, "menu mirror tree available");
+    const prism_menu_node_t *fileNode = prism_menu_tree_find_by_title_ascii(mtree, "File");
+    CHECK(fileNode != NULL, "found File node in mirror tree");
+    NSMenu *popupFile = prism_macos_host_create_native_popup_menu(host, fileNode->item_id);
+    CHECK(popupFile != nil && ![popupFile autoenablesItems], "native popup NSMenu created with autoenablesItems=NO");
+    CHECK_EQ_I32((int32_t)[[popupFile itemArray] count], 4, "popup File menu has 4 entries");
+    CHECK([[popupFile itemAtIndex:2] isSeparatorItem], "popup File preserves separator");
+    NSMenuItem *popupSave = [popupFile itemAtIndex:1];
+    CHECK([[popupSave title] isEqualToString:@"Save Workspace"] && [popupSave isEnabled],
+          "popup Save Workspace enabled");
+    NSMenuItem *popupExport = [popupFile itemAtIndex:3];
+    CHECK([popupExport submenu] != nil &&
+              [[[[popupExport submenu] itemAtIndex:0] title] isEqualToString:@"Export CSV"],
+          "popup preserves nested Export -> Export CSV");
+
+    [popupFile performActionForItemAtIndex:1];
+    CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after popup Save");
+    CHECK_EQ_I32(snap.app_menu_command_count, 1, "popup Save triggered command count == 1");
+    CHECK_EQ_I32(snap.last_app_menu_command_id, PRISM_WORKSPACE_CMD_SAVE, "last cmd == SAVE");
+    CHECK(u16_equals_ascii(snap.last_menu_action_utf16, snap.last_menu_action_utf16_len, "app-save"),
+          "last_menu_action == app-save");
+
+    /* 2. Reactive enabled=false -> O(1) in-place update on same NSMenuItem, 0 triggers across all paths */
+    st = prism_macos_host_get_stats(host);
+    int32_t creates_before = st.menu_item_create_count;
+    int32_t rebuilds_before = st.menu_full_rebuild_count;
+
+    CHECK_EQ_I32(
+        prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_TOGGLE_MENU_SAVE_ENABLED, -1, 0),
+        PRISM_OK,
+        "disable Save Workspace reactively");
+    st = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st.menu_item_create_count, creates_before, "incremental disable created 0 new NSMenuItems");
+    CHECK_EQ_I32(st.menu_full_rebuild_count, rebuilds_before, "incremental disable did 0 full rebuilds");
+    CHECK(prism_macos_host_menu_item_for_command(host, PRISM_WORKSPACE_CMD_SAVE) == saveItem,
+          "Save NSMenuItem pointer identity preserved across incremental sync");
+    CHECK([saveItem isEnabled] == NO, "Save NSMenuItem enabled == NO after reactive update");
+
+    /* Disabled negative tests: menu click, performKeyEquivalent:, direct target call, and stale popup */
+    [fileMenu performActionForItemAtIndex:1];
+    const uint16_t u16_s[1] = {'s'};
+    (void)prism_macos_host_perform_menu_key_equivalent(host, 0x01, u16_s, 1, u16_s, 1, PRISM_MODIFIER_META);
+    int32_t rej_before = prism_macos_host_get_stats(host).menu_commands_rejected;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+    [[saveItem target] performSelector:[saveItem action] withObject:saveItem];
+#pragma clang diagnostic pop
+    /* Stale popup NSMenu created before Save was disabled is ALSO blocked by single-authority gate! */
+    [popupFile performActionForItemAtIndex:1];
+    int32_t rej_after = prism_macos_host_get_stats(host).menu_commands_rejected;
+    CHECK(rej_after >= rej_before + 2, "single-authority gate rejected direct & stale-popup disabled triggers");
+    CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after disabled probes");
+    CHECK_EQ_I32(snap.app_menu_command_count, 1, "disabled Save Workspace had ZERO triggers across all entrypoints");
+
+    /* 3. Re-enable Save Workspace -> Cmd+S via performKeyEquivalent: fires reliably */
+    CHECK_EQ_I32(
+        prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_TOGGLE_MENU_SAVE_ENABLED, 1, 0),
+        PRISM_OK,
+        "re-enable Save Workspace reactively");
+    CHECK([saveItem isEnabled] == YES, "Save NSMenuItem enabled == YES again");
+    CHECK_EQ_I32(
+        prism_macos_host_perform_menu_key_equivalent(host, 0x01, u16_s, 1, u16_s, 1, PRISM_MODIFIER_META),
+        1,
+        "Cmd+S performKeyEquivalent: handled");
+    CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after Cmd+S");
+    CHECK_EQ_I32(snap.app_menu_command_count, 2, "Cmd+S incremented command count -> 2");
+
+    /* 4. Reactive Checkbox toggle via Cmd+Shift+T & direct View menu click */
+    const uint16_t u16_t[1] = {'t'};
+    const uint16_t u16_T[1] = {'T'};
+    CHECK_EQ_I32(
+        prism_macos_host_perform_menu_key_equivalent(
+            host, 0x11, u16_T, 1, u16_t, 1, PRISM_MODIFIER_META | PRISM_MODIFIER_SHIFT),
+        1,
+        "Cmd+Shift+T handled");
+    CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after checkbox ON");
+    CHECK_EQ_I32(snap.menu_auto_save_checked, 1, "menu_auto_save_checked == 1");
+    CHECK([autoSaveItem state] == NSControlStateValueOn, "Toggle Auto-Save NSMenuItem state == On");
+    CHECK_EQ_I32(snap.app_menu_command_count, 3, "command count == 3");
+
+    [viewMenu performActionForItemAtIndex:0];
+    CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after checkbox OFF");
+    CHECK_EQ_I32(snap.menu_auto_save_checked, 0, "menu_auto_save_checked == 0");
+    CHECK([autoSaveItem state] == NSControlStateValueOff, "Toggle Auto-Save NSMenuItem state == Off");
+    CHECK_EQ_I32(snap.app_menu_command_count, 4, "command count == 4");
+
+    /* 5. Nested Export -> Export CSV via Cmd+Shift+E */
+    const uint16_t u16_e[1] = {'e'};
+    const uint16_t u16_E[1] = {'E'};
+    CHECK_EQ_I32(
+        prism_macos_host_perform_menu_key_equivalent(
+            host, 0x0E, u16_E, 1, u16_e, 1, PRISM_MODIFIER_META | PRISM_MODIFIER_SHIFT),
+        1,
+        "Cmd+Shift+E handled");
+    CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after Export CSV");
+    CHECK_EQ_I32(snap.app_menu_command_count, 5, "command count == 5");
+    CHECK_EQ_I32(snap.last_app_menu_command_id, PRISM_WORKSPACE_CMD_EXPORT_CSV, "last cmd == EXPORT_CSV");
+
+    /* 6. Modal FocusTrap synergy: open modal via Cmd+Shift+M -> controlled items disabled, Dismiss Modal active */
+    const uint16_t u16_m[1] = {'m'};
+    const uint16_t u16_M[1] = {'M'};
+    const uint16_t u16_n[1] = {'n'};
+    const uint16_t u16_d[1] = {'d'};
+    const uint16_t u16_D[1] = {'D'};
+    CHECK_EQ_I32(
+        prism_macos_host_perform_menu_key_equivalent(
+            host, 0x2E, u16_M, 1, u16_m, 1, PRISM_MODIFIER_META | PRISM_MODIFIER_SHIFT),
+        1,
+        "Cmd+Shift+M opens modal");
+    CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap modal open");
+    CHECK_EQ_I32(prism_macos_host_query_interaction_state(host, &ist), PRISM_OK, "ist modal open");
+    CHECK_EQ_I32(snap.modal_open, 1, "modal_open == 1");
+    CHECK_EQ_I32(ist.trap_depth, 1, "FocusTrap depth == 1");
+    CHECK(u16_equals_ascii(ist.focused_key_utf16, ist.focused_key_utf16_len, "modal-confirm"),
+          "modal focused confirm");
+    CHECK_EQ_I32(snap.app_menu_command_count, 6, "command count == 6");
+
+    CHECK([newItem isEnabled] == NO, "New Item disabled during modal");
+    CHECK([saveItem isEnabled] == NO, "Save Workspace disabled during modal");
+    CHECK([exportTop isEnabled] == NO, "Export submenu disabled during modal");
+    CHECK([exportCsvItem isEnabled] == NO, "Export CSV disabled during modal");
+    CHECK([autoSaveItem isEnabled] == NO, "Toggle Auto-Save disabled during modal");
+    CHECK([openModalItem isEnabled] == NO, "Open Confirm Dialog disabled during modal");
+    CHECK([dismissModalItem isEnabled] == YES, "Dismiss Modal remains enabled during modal");
+
+    /* Verify fresh root popup NSMenu built during modal reflects modal gating */
+    NSMenu *popupDuringModal = prism_macos_host_create_native_popup_menu(host, 0);
+    CHECK(popupDuringModal != nil && (int32_t)[[popupDuringModal itemArray] count] == 3,
+          "root popup NSMenu during modal has 3 top menus");
+    NSMenu *popupWinMenu = [[popupDuringModal itemAtIndex:2] submenu];
+    CHECK(popupWinMenu != nil && ![[popupWinMenu itemAtIndex:0] isEnabled] &&
+              [[popupWinMenu itemAtIndex:1] isEnabled],
+          "popup NSMenu during modal disables Open Confirm Dialog and keeps Dismiss Modal enabled");
+    popupDuringModal = nil;
+    popupWinMenu = nil;
+
+    /* Attempt modal-disabled accelerators & direct target calls -> 0 triggers! */
+    (void)prism_macos_host_perform_menu_key_equivalent(host, 0x2D, u16_n, 1, u16_n, 1, PRISM_MODIFIER_META);
+    (void)prism_macos_host_perform_menu_key_equivalent(host, 0x01, u16_s, 1, u16_s, 1, PRISM_MODIFIER_META);
+    (void)prism_macos_host_perform_menu_key_equivalent(
+        host, 0x0E, u16_E, 1, u16_e, 1, PRISM_MODIFIER_META | PRISM_MODIFIER_SHIFT);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+    [[newItem target] performSelector:[newItem action] withObject:newItem];
+    [[exportCsvItem target] performSelector:[exportCsvItem action] withObject:exportCsvItem];
+#pragma clang diagnostic pop
+    CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after modal blocked cmds");
+    CHECK_EQ_I32(snap.app_menu_command_count, 6, "0 triggers for modal-disabled menu items/accelerators");
+
+    /* Exempt Dismiss Modal closes modal & restores menu enablement */
+    CHECK_EQ_I32(
+        prism_macos_host_perform_menu_key_equivalent(
+            host, 0x02, u16_D, 1, u16_d, 1, PRISM_MODIFIER_META | PRISM_MODIFIER_SHIFT),
+        1,
+        "Cmd+Shift+D dismisses modal");
+    CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after modal dismiss");
+    CHECK_EQ_I32(prism_macos_host_query_interaction_state(host, &ist), PRISM_OK, "ist after modal dismiss");
+    CHECK_EQ_I32(snap.modal_open, 0, "modal_open == 0");
+    CHECK_EQ_I32(ist.trap_depth, 0, "FocusTrap depth == 0");
+    CHECK_EQ_I32(snap.app_menu_command_count, 7, "Dismiss Modal incremented command count -> 7");
+    CHECK([newItem isEnabled] == YES && [saveItem isEnabled] == YES &&
+              [exportTop isEnabled] == YES && [exportCsvItem isEnabled] == YES,
+          "menu enablement restored after modal close");
+
+    /* Confirm nested Export CSV works again immediately after modal dismissal */
+    CHECK_EQ_I32(
+        prism_macos_host_perform_menu_key_equivalent(
+            host, 0x0E, u16_E, 1, u16_e, 1, PRISM_MODIFIER_META | PRISM_MODIFIER_SHIFT),
+        1,
+        "Cmd+Shift+E works after modal close");
+    CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after post-modal Export");
+    CHECK_EQ_I32(snap.app_menu_command_count, 8, "command count == 8 after post-modal Export CSV");
+    CHECK_EQ_I32(snap.last_app_menu_command_id, PRISM_WORKSPACE_CMD_EXPORT_CSV, "last cmd == EXPORT_CSV");
+
+    /* 7. Repeated menu rebuilds (>= 6 times) + explicit full reset -> bounded live objects & live reactive bindings */
+    popupFile = nil;
+    popupSave = nil;
+    popupExport = nil;
+  }
+
+  int32_t live_before_rebuilds = prism_macos_menu_live_object_count();
+  CHECK(live_before_rebuilds > 0, "live menu objects positive before rebuild loop");
+  for (int i = 0; i < 6; i++) {
+    CHECK_EQ_I32(
+        prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_REBUILD_MENU, 0, 0),
+        PRISM_OK,
+        "rebuild menu iteration");
+  }
+  CHECK_EQ_I32(prism_macos_host_menu_request_full_reset(host), PRISM_OK, "request menu full reset");
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "render after menu full reset");
+
+  int32_t live_after_rebuilds = prism_macos_menu_live_object_count();
+  CHECK_EQ_I32(live_after_rebuilds, live_before_rebuilds,
+               "6 rebuilds + full reset leaked ZERO NSMenu/NSMenuItem/target objects");
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after rebuilds");
+  CHECK_EQ_I32(snap.menu_rebuild_count, 6, "menu_rebuild_count == 6");
+
+  /* Verify reactive checkbox binding still works on rebuilt NSMenuItem */
+  @autoreleasepool {
+    CHECK_EQ_I32(
+        prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_TOGGLE_MENU_AUTO_SAVE, 1, 0),
+        PRISM_OK,
+        "toggle auto-save ON after rebuild");
+    NSMenuItem *rebuiltAuto = prism_macos_host_menu_item_for_command(host, PRISM_WORKSPACE_CMD_TOGGLE_AUTO_SAVE);
+    CHECK(rebuiltAuto != nil && [rebuiltAuto state] == NSControlStateValueOn,
+          "rebuilt Toggle Auto-Save NSMenuItem reflects reactive On state");
+  }
+
+  prism_session_diagnostics_t final_diag;
+  prism_macos_host_stats_t final_stats;
+  memset(&final_diag, 0, sizeof(final_diag));
+  memset(&final_stats, 0, sizeof(final_stats));
+  size_t leaked = prism_macos_host_destroy(host, &final_diag, &final_stats);
+  CHECK_EQ_I32((int32_t)leaked, 0, "native menu test pool leaked 0");
+  CHECK_EQ_I32(final_diag.shell_clean, 1, "shell_clean == 1");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "is_strictly_clean == 1");
+  CHECK_EQ_I32(final_stats.menu_decode_errors, 0, "menu_decode_errors == 0");
+  CHECK_EQ_I32(final_stats.menu_reentrancy_errors, 0, "menu_reentrancy_errors == 0");
+  CHECK_EQ_I32(final_stats.menu_live_node_count, 0, "menu_live_node_count == 0");
+  CHECK_EQ_I32(final_stats.menu_tracked_item_count, 0, "menu_tracked_item_count == 0");
+  CHECK_EQ_I32(final_stats.menu_tracked_submenu_count, 0, "menu_tracked_submenu_count == 0");
+  CHECK_EQ_I32(final_stats.menu_global_live_count, 0, "final_stats menu_global_live_count == 0");
+  CHECK_EQ_I32(prism_macos_menu_live_object_count(), 0, "global menu_live == 0 after teardown");
+  CHECK([NSApp mainMenu] == nil, "NSApp.mainMenu cleared to nil after sole window teardown");
+
+  printf("  [ok] m02_1_macos_native_menu_sync_shortcuts_popup_modal_and_rebuilds "
+         "(cmds=%d, rejected=%d, rebuilds=%d, live_pre=%d, menu_live=%d)\n",
+         final_stats.menu_commands_dispatched,
+         final_stats.menu_commands_rejected,
+         final_stats.menu_full_rebuild_count,
+         live_before_rebuilds,
+         prism_macos_menu_live_object_count());
+}
+
+/* ---- Test 29 (Q-07 M-02.1): Multi-window NSApp.mainMenu isolation (N-04) & zero-leak teardown ---- */
+
+static int32_t nsapp_main_menu_matches_host(const prism_macos_host_t *host) {
+  @autoreleasepool {
+    NSMenu *hm = prism_macos_host_get_main_menu(host);
+    return (hm != nil && [NSApp mainMenu] == hm) ? 1 : 0;
+  }
+}
+
+static int32_t nsapp_main_menu_is_nil(void) {
+  @autoreleasepool {
+    return ([NSApp mainMenu] == nil) ? 1 : 0;
+  }
+}
+
+static void test_m02_1_macos_menu_multiwindow_isolation_n04(void) {
+  g_tests_run += 1;
+
+  CHECK_EQ_I32(prism_macos_menu_live_object_count(), 0, "menu_live == 0 before multi-window menu test");
+
+  prism_macos_host_config_t cfg_ws = prism_macos_host_default_config(PRISM_APP_KIND_WORKSPACE);
+  cfg_ws.logical_width = 1000.0;
+  cfg_ws.logical_height = 600.0;
+  cfg_ws.use_isolated_pasteboard = 1;
+
+  prism_macos_host_config_t cfg_cnt = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg_cnt.logical_width = 400.0;
+  cfg_cnt.logical_height = 300.0;
+
+  prism_macos_host_t *win_a = prism_macos_host_create(&cfg_ws);
+  prism_macos_host_t *win_b = prism_macos_host_create(&cfg_ws);
+  prism_macos_host_t *win_c = prism_macos_host_create(&cfg_cnt);
+  CHECK(win_a != NULL && win_b != NULL && win_c != NULL, "created 3 concurrent windows");
+
+  CHECK_EQ_I32(prism_macos_host_render_frame(win_a), PRISM_OK, "render win_a");
+  CHECK_EQ_I32(nsapp_main_menu_matches_host(win_a), 1, "win_a attached to NSApp.mainMenu");
+
+  CHECK_EQ_I32(prism_macos_host_render_frame(win_b), PRISM_OK, "render win_b");
+  CHECK_EQ_I32(nsapp_main_menu_matches_host(win_b), 1, "win_b attached to NSApp.mainMenu");
+  @autoreleasepool {
+    CHECK(prism_macos_host_get_main_menu(win_a) != prism_macos_host_get_main_menu(win_b),
+          "distinct NSMenu instances across windows");
+  }
+
+  /* Rendering an empty-menu window must NOT clobber win_b's active NSApp.mainMenu. */
+  CHECK_EQ_I32(prism_macos_host_render_frame(win_c), PRISM_OK, "render win_c (empty menu)");
+  CHECK_EQ_I32(nsapp_main_menu_matches_host(win_b), 1, "empty-menu win_c preserved win_b mainMenu");
+
+  /* Background update on win_a updates ONLY win_a and does NOT steal NSApp.mainMenu from win_b. */
+  CHECK_EQ_I32(
+      prism_macos_host_send_workspace_action(win_a, PRISM_WORKSPACE_ACTION_TOGGLE_MENU_SAVE_ENABLED, -1, 0),
+      PRISM_OK,
+      "disable Save on win_a only");
+  @autoreleasepool {
+    NSMenuItem *save_a = prism_macos_host_menu_item_for_command(win_a, PRISM_WORKSPACE_CMD_SAVE);
+    NSMenuItem *save_b = prism_macos_host_menu_item_for_command(win_b, PRISM_WORKSPACE_CMD_SAVE);
+    CHECK(save_a != nil && ![save_a isEnabled], "win_a Save disabled");
+    CHECK(save_b != nil && [save_b isEnabled], "win_b Save still enabled");
+    CHECK([NSApp mainMenu] == prism_macos_host_get_main_menu(win_b), "NSApp.mainMenu stayed on win_b");
+  }
+
+  /* N-04: destroying win_a MUST NOT clear win_b's active NSApp.mainMenu! */
+  prism_session_diagnostics_t diag_a, diag_b, diag_c;
+  prism_macos_host_stats_t st_a, st_b, st_c;
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(win_a, &diag_a, &st_a), 0, "win_a pool leaked 0");
+  CHECK_EQ_I32(diag_a.shell_clean, 1, "win_a shell_clean == 1");
+  CHECK_EQ_I32(nsapp_main_menu_matches_host(win_b), 1,
+               "N-04: destroying win_a preserved win_b NSApp.mainMenu");
+
+  /* Verify win_b's menu and Cmd+S still function normally after win_a destroyed. */
+  const uint16_t u16_s[1] = {'s'};
+  CHECK_EQ_I32(
+      prism_macos_host_perform_menu_key_equivalent(win_b, 0x01, u16_s, 1, u16_s, 1, PRISM_MODIFIER_META),
+      1,
+      "win_b Cmd+S still works after win_a teardown");
+  prism_workspace_snapshot_t snap_b;
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(win_b, &snap_b), PRISM_OK, "query win_b snap");
+  CHECK_EQ_I32(snap_b.app_menu_command_count, 1, "win_b executed Save command");
+
+  /* Destroying win_c (no menu) also preserves win_b's NSApp.mainMenu. */
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(win_c, &diag_c, &st_c), 0, "win_c pool leaked 0");
+  CHECK_EQ_I32(nsapp_main_menu_matches_host(win_b), 1, "destroying win_c preserved win_b mainMenu");
+
+  /* Destroying final window win_b clears NSApp.mainMenu and drives menu_live to 0. */
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(win_b, &diag_b, &st_b), 0, "win_b pool leaked 0");
+  CHECK_EQ_I32(diag_b.shell_clean, 1, "win_b shell_clean == 1");
+  CHECK_EQ_I32(diag_b.is_strictly_clean, 1, "shared runtime strictly clean");
+  CHECK_EQ_I32(nsapp_main_menu_is_nil(), 1, "NSApp.mainMenu cleared after final window destroyed");
+  CHECK_EQ_I32(prism_macos_menu_live_object_count(), 0, "menu_live == 0 after multi-window teardown");
+
+  /* Symmetric key-window activation check via genuine NSWindowDidBecomeKeyNotification */
+  prism_macos_host_t *w1 = prism_macos_host_create(&cfg_ws);
+  prism_macos_host_t *w2 = prism_macos_host_create(&cfg_ws);
+  CHECK(w1 != NULL && w2 != NULL, "created symmetric pair w1/w2");
+  CHECK_EQ_I32(prism_macos_host_render_frame(w1), PRISM_OK, "render w1");
+  CHECK_EQ_I32(prism_macos_host_render_frame(w2), PRISM_OK, "render w2");
+  CHECK_EQ_I32(nsapp_main_menu_matches_host(w2), 1, "w2 initially owns mainMenu");
+  @autoreleasepool {
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:NSWindowDidBecomeKeyNotification
+                      object:prism_macos_host_get_nswindow(w1)];
+  }
+  CHECK_EQ_I32(nsapp_main_menu_matches_host(w1), 1,
+               "NSWindowDidBecomeKeyNotification switched NSApp.mainMenu to w1");
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(w2, &diag_b, &st_b), 0, "destroy w2");
+  CHECK_EQ_I32(nsapp_main_menu_matches_host(w1), 1,
+               "N-04 symmetric: destroying w2 preserved active w1 NSApp.mainMenu");
+  /* Also verify HostEvent::Close immediately tears down menu & zeroes menu_live before destroy() */
+  prism_host_event_t ev_close = prism_event_close();
+  CHECK_EQ_I32(prism_macos_host_dispatch_event(w1, &ev_close), PRISM_OK, "dispatch Close to w1");
+  CHECK_EQ_I32(nsapp_main_menu_is_nil(), 1, "NSApp.mainMenu == nil immediately after HostEvent::Close");
+  CHECK_EQ_I32(prism_macos_menu_live_object_count(), 0, "menu_live == 0 immediately after HostEvent::Close");
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(w1, &diag_a, &st_a), 0, "destroy w1");
+  CHECK_EQ_I32(diag_a.shell_clean, 1, "w1 shell_clean == 1 after Close+destroy");
+  CHECK_EQ_I32(nsapp_main_menu_is_nil(), 1, "NSApp.mainMenu == nil after w1 destroyed");
+  CHECK_EQ_I32(prism_macos_menu_live_object_count(), 0, "menu_live == 0 after symmetric teardown");
+
+  printf("  [ok] m02_1_macos_menu_multiwindow_isolation_n04 (menu_live=%d, runtime_clean=%d)\n",
+         prism_macos_menu_live_object_count(),
+         prism_bridge_runtime_is_clean());
+}
+
+/* ---- Test 30 & 31 (Q-07 M-02.1): macOS NSDraggingDestination rounded/scroll clip, micro-damage pixels, Unicode/Emoji payloads & modal ---- */
+
+static void test_m02_1_macos_dnd_rounded_clip_scroll_pixels_payloads_and_modal(
+    prism_macos_backend_t requested_backend,
+    const char *label) {
+  g_tests_run += 1;
+
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 1000.0;
+  cfg.logical_height = 600.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = requested_backend;
+  cfg.use_isolated_pasteboard = 1;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "create workspace host for macOS NSDraggingDestination test");
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "render frame 0");
+
+  prism_macos_host_stats_t st = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st.nsview_conforms_dragging_destination, 1, "PrismHostView conforms to NSDraggingDestination");
+  CHECK(st.nsview_registered_drag_types_count >= 2, "PrismHostView registered FileURL & String drag types");
+
+  int32_t pw = 0, ph = 0;
+  prism_macos_host_get_physical_size(host, &pw, &ph);
+  CHECK_EQ_I32(pw, 1000, "phys_w == 1000");
+  CHECK_EQ_I32(ph, 600, "phys_h == 600");
+  size_t px_bytes = (size_t)pw * (size_t)ph * 4U;
+  uint8_t *px_base = (uint8_t *)malloc(px_bytes);
+  uint8_t *px_cur = (uint8_t *)malloc(px_bytes);
+  CHECK(px_base != NULL && px_cur != NULL, "alloc offscreen pixel buffers");
+  CHECK_EQ_I32(prism_macos_host_read_pixels(host, px_base, px_bytes), PRISM_OK, "read baseline pixels");
+
+  /* Verify 0 highlight blue (59,130,246) pixels in drop-files & drop-text initially. */
+  CHECK_EQ_I32(count_color_near_pixels(px_base, pw, ph, 40, 408, 180, 448, 59, 130, 246, 2), 0,
+               "0 highlight pixels in drop-files baseline");
+  CHECK_EQ_I32(count_color_near_pixels(px_base, pw, ph, 40, 500, 180, 544, 59, 130, 246, 2), 0,
+               "0 highlight pixels in drop-text baseline");
+
+  /* Real Unicode/Emoji file paths & text payloads matching VirtualHost cross-host test */
+  /* "/tmp/测试目录/报告_😀.txt" */
+  const uint16_t u16_path0[19] = {
+      '/', 't', 'm', 'p', '/', 0x6D4BU, 0x8BD5U, 0x76EEU, 0x5F55U, '/',
+      0x62A5U, 0x544AU, '_', 0xD83DU, 0xDE00U, '.', 't', 'x', 't'};
+  /* "/tmp/文档/汇总_🎉.xlsx" */
+  const uint16_t u16_path1[18] = {
+      '/', 't', 'm', 'p', '/', 0x6587U, 0x6863U, '/',
+      0x6C47U, 0x603BU, '_', 0xD83CU, 0xDF89U, '.', 'x', 'l', 's', 'x'};
+  const prism_utf16_slice_t drag_paths[2] = {
+      {u16_path0, 19},
+      {u16_path1, 18},
+  };
+  /* "你好🚀Prism😀中文" */
+  const uint16_t u16_emoji_text[13] = {
+      0x4F60U, 0x597DU, 0xD83DU, 0xDE80U, 'P', 'r', 'i', 's', 'm',
+      0xD83DU, 0xDE00U, 0x4E2DU, 0x6587U};
+
+  prism_drag_feedback_t fb;
+  prism_frame_stats_t fstats;
+  prism_workspace_snapshot_t snap;
+  uint64_t ns_op = 0;
+
+  /* 1. RoundedRect (r=24px) corner clip negative controls: (6,390), (214,390), (6,562) */
+  const double corner_pts[3][2] = {{6.0, 390.0}, {214.0, 390.0}, {6.0, 562.0}};
+  for (int i = 0; i < 3; i++) {
+    int32_t eff = prism_macos_host_drag_enter(
+        host,
+        corner_pts[i][0],
+        corner_pts[i][1],
+        PRISM_DROP_EFFECT_COPY | PRISM_DROP_EFFECT_MOVE,
+        u16_emoji_text,
+        13,
+        drag_paths,
+        2,
+        &ns_op);
+    CHECK_EQ_I32(eff, PRISM_DROP_EFFECT_NONE, "rounded corner clip negative returns NONE");
+    CHECK(ns_op == (uint64_t)NSDragOperationNone, "NSDragOperationNone outside 24px rounded corner");
+    CHECK_EQ_I32(prism_macos_host_query_drag_feedback(host, &fb), PRISM_OK, "query fb corner");
+    CHECK_EQ_I32(fb.active_target_id, 0, "0 active target outside rounded corner");
+  }
+  CHECK_EQ_I32(prism_macos_host_drag_leave(host), PRISM_OK, "drag_leave after corner checks");
+  CHECK_EQ_I32(prism_macos_host_read_pixels(host, px_cur, px_bytes), PRISM_OK, "read px after corners");
+  CHECK_EQ_I32(count_differing_pixels(px_base, px_cur, pw, ph, 0, 0, pw, ph), 0,
+               "0 backing pixel changes after rounded corner negative checks");
+
+  /* 2. Enter visible drop-files (110,428) -> Copy + local micro-damage highlight (0 layout, 0 CoreText reshape) */
+  int32_t ct_before = prism_macos_host_get_stats(host).ct_measure_calls;
+  int32_t eff_files = prism_macos_host_drag_enter(
+      host,
+      110.0,
+      428.0,
+      PRISM_DROP_EFFECT_COPY | PRISM_DROP_EFFECT_MOVE,
+      NULL,
+      0,
+      drag_paths,
+      2,
+      &ns_op);
+  CHECK_EQ_I32(eff_files, PRISM_DROP_EFFECT_COPY, "drop-files enter returns COPY");
+  CHECK(ns_op == (uint64_t)NSDragOperationCopy, "NSDragOperationCopy on drop-files");
+  CHECK_EQ_I32(prism_macos_host_query_drag_feedback(host, &fb), PRISM_OK, "query fb drop-files");
+  CHECK_EQ_I32(fb.drag_active, 1, "drag_active == 1");
+  CHECK(fb.active_target_id > 0, "drop-files target id valid");
+  int32_t files_target_id = fb.active_target_id;
+
+  CHECK_EQ_I32(prism_macos_host_get_frame_stats(host, &fstats), PRISM_OK, "frame stats on highlight");
+  st = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(fstats.layout_patches, 0, "highlight triggered 0 layout patches");
+  CHECK_EQ_I32(fstats.text_measure_calls, 0, "highlight triggered 0 text measures");
+  CHECK_EQ_I32(st.ct_measure_calls, ct_before, "highlight triggered 0 CoreText reshapes");
+  CHECK_EQ_I32(fstats.damage_rect_count, 1, "highlight emitted 1 local damage rect");
+  CHECK(fstats.damage_area > 0.0 && fstats.damage_area < 25000.0,
+        "highlight damage_area strictly local (< 25000 px^2 vs 600000 viewport)");
+  if (st.active_backend == PRISM_MACOS_BACKEND_METAL) {
+    CHECK(st.last_metal_upload_pixels > 0 && st.last_metal_upload_pixels < 25000,
+          "Metal partial texture upload strictly local (< 25000 pixels)");
+  }
+
+  CHECK_EQ_I32(prism_macos_host_read_pixels(host, px_cur, px_bytes), PRISM_OK, "read px drop-files highlight");
+  int32_t files_hl_blue = count_color_near_pixels(px_cur, pw, ph, 40, 408, 180, 448, 59, 130, 246, 2);
+  CHECK(files_hl_blue >= 5000, "drop-files rendered vivid blue highlight in offscreen backing");
+  CHECK_EQ_I32(count_differing_pixels(px_base, px_cur, pw, ph, 240, 40, 980, 560), 0,
+               "right pane pixels untouched during local drop-files highlight");
+
+  /* Mismatched data kind: text-only over drop-files yields NSDragOperationNone */
+  int32_t eff_mismatch = prism_macos_host_drag_over(
+      host,
+      110.0,
+      428.0,
+      PRISM_DROP_EFFECT_COPY | PRISM_DROP_EFFECT_MOVE,
+      u16_emoji_text,
+      13,
+      NULL,
+      0,
+      &ns_op);
+  CHECK_EQ_I32(eff_mismatch, PRISM_DROP_EFFECT_NONE, "text-only over drop-files -> NONE");
+  CHECK(ns_op == (uint64_t)NSDragOperationNone, "NSDragOperationNone on mismatched data kind");
+
+  /* Move to drop-text (110,522) with text -> Move + highlight transfers cleanly from drop-files to drop-text */
+  int32_t eff_text = prism_macos_host_drag_over(
+      host,
+      110.0,
+      522.0,
+      PRISM_DROP_EFFECT_COPY | PRISM_DROP_EFFECT_MOVE,
+      u16_emoji_text,
+      13,
+      NULL,
+      0,
+      &ns_op);
+  CHECK_EQ_I32(eff_text, PRISM_DROP_EFFECT_MOVE, "drop-text over returns MOVE");
+  CHECK(ns_op == (uint64_t)NSDragOperationMove, "NSDragOperationMove on drop-text");
+  CHECK_EQ_I32(prism_macos_host_query_drag_feedback(host, &fb), PRISM_OK, "query fb drop-text");
+  CHECK(fb.active_target_id > 0 && fb.active_target_id != files_target_id, "switched to drop-text target");
+
+  CHECK_EQ_I32(prism_macos_host_read_pixels(host, px_cur, px_bytes), PRISM_OK, "read px drop-text highlight");
+  CHECK_EQ_I32(count_color_near_pixels(px_cur, pw, ph, 40, 408, 180, 448, 59, 130, 246, 2), 0,
+               "drop-files highlight cleared when drag moved to drop-text");
+  int32_t text_hl_blue = count_color_near_pixels(px_cur, pw, ph, 40, 500, 180, 544, 59, 130, 246, 2);
+  CHECK(text_hl_blue >= 5000, "drop-text rendered vivid blue highlight in offscreen backing");
+
+  /* draggingExited: clears highlight completely with byte-exact baseline recovery */
+  CHECK_EQ_I32(prism_macos_host_drag_leave(host), PRISM_OK, "draggingExited:");
+  CHECK_EQ_I32(prism_macos_host_query_drag_feedback(host, &fb), PRISM_OK, "query fb after leave");
+  CHECK_EQ_I32(fb.drag_active, 0, "drag_active == 0 after leave");
+  CHECK_EQ_I32(fb.active_target_id, 0, "active_target_id == 0 after leave");
+  CHECK_EQ_I32(prism_macos_host_get_frame_stats(host, &fstats), PRISM_OK, "frame stats after leave");
+  CHECK_EQ_I32(fstats.layout_patches, 0, "leave triggered 0 layout patches");
+  CHECK(fstats.damage_area > 0.0 && fstats.damage_area < 25000.0, "leave erasure damage strictly local");
+  CHECK_EQ_I32(prism_macos_host_read_pixels(host, px_cur, px_bytes), PRISM_OK, "read px after leave");
+  CHECK_EQ_I32(count_differing_pixels(px_base, px_cur, pw, ph, 0, 0, pw, ph), 0,
+               "backing pixels restored byte-for-byte to baseline after draggingExited: (zero afterimage)");
+
+  /* 3. Scroll-clipped drop-hidden: negative at scroll_y=0, then scroll_y=160 -> drop-files clipped & drop-hidden hits! */
+  int32_t eff_hidden0 = prism_macos_host_drag_enter(
+      host, 110.0, 640.0, PRISM_DROP_EFFECT_COPY, NULL, 0, drag_paths, 2, &ns_op);
+  CHECK_EQ_I32(eff_hidden0, PRISM_DROP_EFFECT_NONE, "unscrolled drop-hidden -> NONE");
+  CHECK_EQ_I32(prism_macos_host_drag_leave(host), PRISM_OK, "leave after unscrolled hidden");
+
+  CHECK_EQ_I32(
+      prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_SCROLL_DROP_DOCK, 160, 0),
+      PRISM_OK,
+      "scroll DropDock to 160");
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after dock scroll");
+  CHECK(fabs(snap.drop_dock_scroll_y - 160.0) < 0.05, "drop_dock_scroll_y == 160.0");
+
+  /* Top card drop-files is now scrolled out at world y=[228..308] -> ZERO hit! */
+  int32_t eff_scrolled_out = prism_macos_host_drag_enter(
+      host, 110.0, 268.0, PRISM_DROP_EFFECT_COPY, NULL, 0, drag_paths, 2, &ns_op);
+  CHECK_EQ_I32(eff_scrolled_out, PRISM_DROP_EFFECT_NONE, "scrolled-out drop-files -> NONE");
+  CHECK(ns_op == (uint64_t)NSDragOperationNone, "NSDragOperationNone on scrolled-out top card");
+
+  /* Newly visible drop-hidden at (110,490) hits, highlights & accepts real NSPasteboard Chinese/Emoji file drop! */
+  int32_t eff_hidden1 = prism_macos_host_drag_over(
+      host, 110.0, 490.0, PRISM_DROP_EFFECT_COPY, NULL, 0, drag_paths, 2, &ns_op);
+  CHECK_EQ_I32(eff_hidden1, PRISM_DROP_EFFECT_COPY, "scrolled-in drop-hidden -> COPY");
+  CHECK(ns_op == (uint64_t)NSDragOperationCopy, "NSDragOperationCopy on drop-hidden");
+  CHECK_EQ_I32(prism_macos_host_read_pixels(host, px_cur, px_bytes), PRISM_OK, "read px drop-hidden highlight");
+  int32_t hidden_hl_blue = count_color_near_pixels(px_cur, pw, ph, 40, 468, 180, 512, 59, 130, 246, 2);
+  CHECK(hidden_hl_blue >= 5000, "scrolled-in drop-hidden rendered blue highlight");
+
+  int32_t accepted = 0;
+  CHECK_EQ_I32(
+      prism_macos_host_drag_drop(
+          host, 110.0, 490.0, PRISM_DROP_EFFECT_COPY, NULL, 0, drag_paths, 2, &accepted),
+      PRISM_OK,
+      "performDragOperation: files on drop-hidden");
+  CHECK_EQ_I32(accepted, 1, "performDragOperation: returned YES for Chinese/Emoji files");
+
+  CHECK_EQ_I32(prism_macos_host_query_drag_feedback(host, &fb), PRISM_OK, "query fb after file drop");
+  CHECK_EQ_I32(fb.drag_active, 0, "drag_active == 0 after drop");
+  CHECK_EQ_I32(fb.last_drop_accepted, 1, "last_drop_accepted == 1");
+  CHECK_EQ_I32(fb.last_drop_effect, PRISM_DROP_EFFECT_COPY, "last_drop_effect == COPY");
+  CHECK_EQ_I32(fb.dropped_path_count, 2, "dropped_path_count == 2");
+
+  uint16_t pbuf[64];
+  int32_t plen = 0;
+  CHECK_EQ_I32(prism_macos_host_read_dropped_path(0, pbuf, 64, &plen), PRISM_OK, "read dropped path 0");
+  CHECK(u16_equals_units(pbuf, plen, u16_path0, 19), "path 0 matches /tmp/测试目录/报告_😀.txt UTF-16 exact");
+  CHECK_EQ_I32(prism_macos_host_read_dropped_path(1, pbuf, 64, &plen), PRISM_OK, "read dropped path 1");
+  CHECK(u16_equals_units(pbuf, plen, u16_path1, 18), "path 1 matches /tmp/文档/汇总_🎉.xlsx UTF-16 exact");
+
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after file drop");
+  CHECK_EQ_I32(snap.drop_count, 1, "drop_count == 1");
+  CHECK(u16_equals_ascii(snap.last_drop_zone_utf16, snap.last_drop_zone_utf16_len, "drop-hidden"),
+        "last_drop_zone == drop-hidden");
+  CHECK_EQ_I32(prism_macos_host_read_pixels(host, px_cur, px_bytes), PRISM_OK, "read px after file drop");
+  CHECK_EQ_I32(count_color_near_pixels(px_cur, pw, ph, 40, 468, 180, 512, 59, 130, 246, 2), 0,
+               "drop-hidden highlight cleared immediately after drop");
+
+  /* 4. Scroll back to 0 and drop Emoji Unicode text onto drop-text */
+  CHECK_EQ_I32(
+      prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_SCROLL_DROP_DOCK, 0, 0),
+      PRISM_OK,
+      "scroll DropDock back to 0");
+  accepted = 0;
+  CHECK_EQ_I32(
+      prism_macos_host_drag_drop(
+          host, 110.0, 522.0, PRISM_DROP_EFFECT_MOVE, u16_emoji_text, 13, NULL, 0, &accepted),
+      PRISM_OK,
+      "performDragOperation: Emoji text on drop-text");
+  CHECK_EQ_I32(accepted, 1, "performDragOperation: returned YES for Emoji text");
+  CHECK_EQ_I32(prism_macos_host_query_drag_feedback(host, &fb), PRISM_OK, "query fb after text drop");
+  CHECK_EQ_I32(fb.last_drop_accepted, 1, "last_drop_accepted == 1");
+  CHECK_EQ_I32(fb.last_drop_effect, PRISM_DROP_EFFECT_MOVE, "last_drop_effect == MOVE");
+  CHECK(u16_equals_units(fb.dropped_text_utf16, fb.dropped_text_utf16_len, u16_emoji_text, 13),
+        "dropped_text_utf16 matches 你好🚀Prism😀中文 exact");
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after text drop");
+  CHECK_EQ_I32(snap.drop_count, 2, "drop_count == 2");
+  CHECK(u16_equals_ascii(snap.last_drop_zone_utf16, snap.last_drop_zone_utf16_len, "drop-text"),
+        "last_drop_zone == drop-text");
+
+  /* 5. Modal occlusion: open modal -> background DropDock zero penetration! */
+  CHECK_EQ_I32(
+      prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_OPEN_MODAL, 0, 0),
+      PRISM_OK,
+      "open modal for drag occlusion check");
+  int32_t eff_modal = prism_macos_host_drag_enter(
+      host, 110.0, 428.0, PRISM_DROP_EFFECT_COPY, NULL, 0, drag_paths, 2, &ns_op);
+  CHECK_EQ_I32(eff_modal, PRISM_DROP_EFFECT_NONE, "modal blocks background drop-files dragEnter");
+  CHECK(ns_op == (uint64_t)NSDragOperationNone, "NSDragOperationNone during modal");
+  accepted = 1;
+  CHECK_EQ_I32(
+      prism_macos_host_drag_drop(
+          host, 110.0, 428.0, PRISM_DROP_EFFECT_COPY, NULL, 0, drag_paths, 2, &accepted),
+      PRISM_OK,
+      "drop during modal");
+  CHECK_EQ_I32(accepted, 0, "modal blocks background performDragOperation:");
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after modal drag");
+  CHECK_EQ_I32(snap.drop_count, 2, "drop_count unchanged during modal");
+
+  CHECK_EQ_I32(
+      prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_CLOSE_MODAL, 0, 0),
+      PRISM_OK,
+      "close modal");
+  int32_t eff_restored = prism_macos_host_drag_enter(
+      host, 110.0, 428.0, PRISM_DROP_EFFECT_COPY, NULL, 0, drag_paths, 2, &ns_op);
+  CHECK_EQ_I32(eff_restored, PRISM_DROP_EFFECT_COPY, "drop-files restored after modal close");
+  CHECK_EQ_I32(prism_macos_host_drag_leave(host), PRISM_OK, "final drag_leave");
+
+  /* 6. Retina 2.0x DPI hot-switch: verify logical drag coords & 2x physical highlight pixels */
+  CHECK_EQ_I32(prism_macos_host_trigger_backing_scale_change(host, 2.0), PRISM_OK, "DPI hot-switch 2.0x for DnD");
+  int32_t pw2 = 0, ph2 = 0;
+  prism_macos_host_get_physical_size(host, &pw2, &ph2);
+  CHECK_EQ_I32(pw2, 2000, "2x phys_w == 2000");
+  CHECK_EQ_I32(ph2, 1200, "2x phys_h == 1200");
+  int32_t eff_2x_corner = prism_macos_host_drag_enter(
+      host, 6.0, 390.0, PRISM_DROP_EFFECT_COPY, NULL, 0, drag_paths, 2, &ns_op);
+  CHECK_EQ_I32(eff_2x_corner, PRISM_DROP_EFFECT_NONE, "2x rounded corner clip negative -> NONE");
+  int32_t eff_2x_hit = prism_macos_host_drag_over(
+      host, 110.0, 428.0, PRISM_DROP_EFFECT_COPY, NULL, 0, drag_paths, 2, &ns_op);
+  CHECK_EQ_I32(eff_2x_hit, PRISM_DROP_EFFECT_COPY, "2x drop-files hit -> COPY");
+  size_t px2_bytes = (size_t)pw2 * (size_t)ph2 * 4U;
+  uint8_t *px_2x = (uint8_t *)malloc(px2_bytes);
+  CHECK(px_2x != NULL, "alloc 2x pixel buffer");
+  CHECK_EQ_I32(prism_macos_host_read_pixels(host, px_2x, px2_bytes), PRISM_OK, "read 2x pixels");
+  int32_t hl_2x_blue = count_color_near_pixels(px_2x, pw2, ph2, 80, 816, 360, 896, 59, 130, 246, 2);
+  CHECK(hl_2x_blue >= 20000, "2.0x Retina backing rendered scaled drop-files highlight (>= 20000 physical px)");
+  CHECK_EQ_I32(prism_macos_host_drag_leave(host), PRISM_OK, "2x drag_leave");
+  CHECK_EQ_I32(prism_macos_host_read_pixels(host, px_2x, px2_bytes), PRISM_OK, "read 2x pixels after leave");
+  CHECK_EQ_I32(count_color_near_pixels(px_2x, pw2, ph2, 80, 816, 360, 896, 59, 130, 246, 2), 0,
+               "2.0x Retina highlight cleanly erased after drag_leave");
+  free(px_2x);
+
+  free(px_base);
+  free(px_cur);
+
+  /* Strict zero-leak teardown */
+  prism_session_diagnostics_t final_diag;
+  prism_macos_host_stats_t final_stats;
+  memset(&final_diag, 0, sizeof(final_diag));
+  memset(&final_stats, 0, sizeof(final_stats));
+  size_t leaked = prism_macos_host_destroy(host, &final_diag, &final_stats);
+  CHECK_EQ_I32((int32_t)leaked, 0, "DnD test pool leaked 0");
+  CHECK_EQ_I32(final_diag.shell_clean, 1, "DnD test shell_clean == 1");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "DnD test strictly clean");
+  CHECK_EQ_I32(final_stats.ct_live_count, 0, "DnD test ct_live == 0");
+  CHECK_EQ_I32(prism_macos_menu_live_object_count(), 0, "DnD test menu_live == 0");
+  CHECK_EQ_I32(prism_macos_a11y_live_element_count(), 0, "DnD test a11y_live == 0");
+
+  printf("  [ok] m02_1_macos_dnd_rounded_clip_scroll_pixels_payloads_and_modal [%s] "
+         "(drag_evs=%d, hl_files=%d, hl_text=%d, hl_hidden=%d, menu_live=%d, ct_live=%d)\n",
+         label,
+         final_stats.ns_drag_events_handled,
+         files_hl_blue,
+         text_hl_blue,
+         hidden_hl_blue,
+         prism_macos_menu_live_object_count(),
+         final_stats.ct_live_count);
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -4410,8 +5172,14 @@ int main(void) {
     test_m02_1_macos_a11y_counter_tree_coords_actions_pixels_and_focus_order();
     test_m02_1_macos_a11y_workspace_all_13_roles_5_actions_100k_bound_scroll_retina_and_modal();
     test_m02_1_macos_a11y_multiwindow_isolation_and_full_reset();
+    /* Q-07 M-02.1 macOS native NSMenu sync/shortcuts/popup/modal/N-04 & NSDraggingDestination pixel/clip/payload closure */
+    test_m02_1_macos_native_menu_sync_shortcuts_popup_modal_and_rebuilds();
+    test_m02_1_macos_menu_multiwindow_isolation_n04();
+    test_m02_1_macos_dnd_rounded_clip_scroll_pixels_payloads_and_modal(PRISM_MACOS_BACKEND_AUTO, "AUTO/Metal");
+    test_m02_1_macos_dnd_rounded_clip_scroll_pixels_payloads_and_modal(PRISM_MACOS_BACKEND_CG, "CG-fallback");
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
+    int32_t menu_live = prism_macos_menu_live_object_count();
     int32_t a11y_live = prism_macos_a11y_live_element_count();
     int32_t ct_live = prism_macos_text_global_live_count();
     if (rc.moonbit_init_calls != 1) {
@@ -4431,6 +5199,10 @@ int main(void) {
     }
     if (prism_bridge_window_active_count() != 0) {
       fprintf(stderr, "FAIL: leaked active windows = %d\n", prism_bridge_window_active_count());
+      g_failures += 1;
+    }
+    if (menu_live != 0) {
+      fprintf(stderr, "FAIL: leaked macOS native menu objects = %d\n", menu_live);
       g_failures += 1;
     }
     if (a11y_live != 0) {
@@ -4453,17 +5225,18 @@ int main(void) {
     }
 
     if (g_failures != 0) {
-      fprintf(stderr, "MACOS_HOST_FAIL failures=%d tests=%d a11y_live=%d ct_live=%d\n",
-              g_failures, g_tests_run, a11y_live, ct_live);
+      fprintf(stderr, "MACOS_HOST_FAIL failures=%d tests=%d menu_live=%d a11y_live=%d ct_live=%d\n",
+              g_failures, g_tests_run, menu_live, a11y_live, ct_live);
       return 1;
     }
-    printf("MACOS_HOST_PASS tests=%d moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=%d active_windows=%d a11y_live=%d ct_live=%d runtime_clean=%d\n",
+    printf("MACOS_HOST_PASS tests=%d moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=%d active_windows=%d menu_live=%d a11y_live=%d ct_live=%d runtime_clean=%d\n",
            g_tests_run,
            (long long)rc.moonbit_init_calls,
            (long long)rc.bytes_alloc_count,
            (long long)rc.bytes_decref_count,
            prism_bridge_active_session_count(),
            prism_bridge_window_active_count(),
+           menu_live,
            a11y_live,
            ct_live,
            prism_bridge_runtime_is_clean());

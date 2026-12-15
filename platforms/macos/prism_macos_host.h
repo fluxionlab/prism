@@ -69,11 +69,14 @@ typedef struct prism_macos_host_stats {
   int32_t nswindow_released_when_closed;
   int32_t nsview_is_flipped;
   int32_t nsview_conforms_text_input_client;
+  int32_t nsview_conforms_dragging_destination;
+  int32_t nsview_registered_drag_types_count;
   int32_t nscursor_matches_kind;
   int32_t ns_mouse_events_handled;
   int32_t ns_key_events_handled;
   int32_t ns_scroll_events_handled;
   int32_t ns_ime_events_handled;
+  int32_t ns_drag_events_handled;
   int32_t clipboard_write_calls;
   int32_t clipboard_read_calls;
   int32_t has_pointer_capture;
@@ -105,6 +108,20 @@ typedef struct prism_macos_host_stats {
   int32_t a11y_actions_dispatched;
   int32_t a11y_actions_rejected;
   int32_t a11y_reentrancy_errors;
+  /* Q-07 macOS native NSMenu incremental sync & command telemetry */
+  int32_t menu_update_calls;
+  int32_t menu_decode_errors;
+  int32_t menu_live_node_count;
+  int32_t menu_tracked_item_count;
+  int32_t menu_tracked_submenu_count;
+  int32_t menu_full_rebuild_count;
+  int32_t menu_incremental_sync_count;
+  int32_t menu_item_create_count;
+  int32_t menu_commands_dispatched;
+  int32_t menu_commands_rejected;
+  int32_t menu_reentrancy_errors;
+  int32_t menu_is_attached_to_nsapp;
+  int32_t menu_global_live_count;
 } prism_macos_host_stats_t;
 
 typedef struct prism_macos_host prism_macos_host_t;
@@ -348,6 +365,52 @@ int32_t prism_macos_host_query_ime_rect_for_range(
 int32_t prism_macos_host_query_workspace_snapshot(
     const prism_macos_host_t *host,
     prism_workspace_snapshot_t *out_snap);
+
+/*
+ * Genuine AppKit `NSDraggingDestination` protocol drivers routing through
+ * `[PrismHostView draggingEntered:/draggingUpdated:/draggingExited:/performDragOperation:]`
+ * using isolated real `NSPasteboard` instances and window bottom-left -> flipped view
+ * top-left coordinate conversion (D-05, R4).
+ */
+int32_t prism_macos_host_drag_enter(
+    prism_macos_host_t *host,
+    double logical_x,
+    double logical_y,
+    int32_t allowed_effects,
+    const uint16_t *text_utf16,
+    int32_t text_len,
+    const prism_utf16_slice_t *paths,
+    int32_t path_count,
+    uint64_t *out_ns_drag_op);
+int32_t prism_macos_host_drag_over(
+    prism_macos_host_t *host,
+    double logical_x,
+    double logical_y,
+    int32_t allowed_effects,
+    const uint16_t *text_utf16,
+    int32_t text_len,
+    const prism_utf16_slice_t *paths,
+    int32_t path_count,
+    uint64_t *out_ns_drag_op);
+int32_t prism_macos_host_drag_leave(prism_macos_host_t *host);
+int32_t prism_macos_host_drag_drop(
+    prism_macos_host_t *host,
+    double logical_x,
+    double logical_y,
+    int32_t allowed_effects,
+    const uint16_t *text_utf16,
+    int32_t text_len,
+    const prism_utf16_slice_t *paths,
+    int32_t path_count,
+    int32_t *out_accepted);
+int32_t prism_macos_host_query_drag_feedback(
+    const prism_macos_host_t *host,
+    prism_drag_feedback_t *out_feedback);
+int32_t prism_macos_host_read_dropped_path(
+    int32_t index,
+    uint16_t *out_utf16,
+    int32_t out_cap,
+    int32_t *out_len);
 int32_t prism_macos_host_get_last_drawn_count(const prism_macos_host_t *host);
 int32_t prism_macos_host_apply_cursor_for_test(
     prism_macos_host_t *host,
