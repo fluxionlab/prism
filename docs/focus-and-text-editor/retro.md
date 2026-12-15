@@ -133,3 +133,70 @@
 - **本轮用量**：无
 - **活动墙钟**：约 5 分钟
 - **下一步**：交由主 agent 派发 `cycle 2` 独立验收者复验 `M-01`。
+
+## 2026-12-15 18:28 +0800 | 派发 cycle 2 验收者 | 主 agent
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：核对 `M-01.1` 续用工作者已完成 `DEF-01..DEF-04` 修复与先红后绿回归，提交检查点（代码 `ae4f92a`、文档 `28170b5`），工作区干净，`M-01` 重新标为 `待审` 并写入「工作者提案」；准备新起独立验收者执行 `cycle 2` 复验。
+- **上一轮预期核对**：续用工作者预计 `6–10m` 闭合 `DEF-01..DEF-04` → 命中（约 `5m`，先红后绿证据与三后端全绿日志齐备）。
+- **本轮预期与预计投入**：独立验收者在干净克隆上复验 `DEF-01..DEF-04` 闭合与 `M-01` 全套门禁（预计 `4–5m`）。
+- **偏离**：无。
+- **证据位置**：`ae4f92a`、`28170b5`、`docs/focus-and-text-editor/focus-and-text-editor-acceptance.md`
+- **本轮用量**：无
+- **活动墙钟**：约 1 分钟
+- **下一步**：派发新起验收者（`cycle 2`，模型 Gemini 4 Neon / High）执行。
+
+## 2026-12-15 18:32 +0800 | cycle 2 验收 M-01.1 | 验收者
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：`接受`（在 `28170b5` / 代码 `ae4f92a` 干净克隆 `_build/verify-cycle-2` 上全量复验 `C-1` 三后端 16/16、`C-3` 本地边界/依赖检查与全仓 `bash scripts/ci.sh` 全 7 步全绿；独立对抗深化测试 `ADV2-1..ADV2-5` 三后端 21/21 全绿；逐行审计全部 27 处 `is_intrinsically_focusable` / `is_effectively_focusable` 调用点并通过负向变异复现 `DEF-01` 失败 `exit=2`；`DEF-01..DEF-04` 全部闭合，里程碑 `M-01` 标为 `已完成`，进度量 `未达成的编号要求项(down)` 记为 `4`，切换 `current-milestone` 至 `M-02` 并接受进入 `M-02.1`）。
+- **上一轮预期核对**（核对 `cycle 1` 验收记录写下的 3 条预期）：
+  - 预期 1（`DEF-01..DEF-04` 全部闭合且 `evidence/cycle-2/` 含先红后绿证据；`./src/focus` 三后端 `--deny-warn` 与全量单测 0 警告 0 失败）：**命中**（`red_before_fix.log` 留存修复前 4/4 目标断言失败；干净克隆三后端 `--deny-warn` 0 警告、16/16 全绿，深化对抗 `ADV2-1..ADV2-5` 三后端 21/21 全绿；证据：`docs/focus-and-text-editor/evidence/cycle-2/verify_cycle2_independent.log`）。
+  - 预期 2（越界文件 `0`、禁止导入 `0`、全仓 `bash scripts/ci.sh` 退出码 `0`）：**命中**（干净克隆实测 `OUT_OF_BOUNDS=[]`、`FORBIDDEN=[]`、`bash scripts/ci.sh` 退出码 `0`：`native 52/52`、`js 49/49`、`wasm-gc 49/49`、`C11 15/15`、`macOS 16/16`、`WINDOWS_STATIC_OK`、`.deps/*` 零污染）。
+  - 预期 3（进度量由 `6` 降至 `4`、`M-01` 转为 `已完成`）：**命中**（R1–R4 全部达成，实测进度量 `4`，`M-01` 转为 `已完成`）。
+  - 估算核对点（设计文档第 7 节）：`M-01` 实测耗用 2 圈（工作者 `12m+5m=17m`，验收者 `5m+4m=9m`），剩余 3 圈精准匹配 `C=5`（`M-02.1`、`M-02.2`、`M-03.1`），`M-02` 两步拆分合理，无需调整 `C` 或触发复评。
+- **关闭缺陷检索行**：
+  - `缺陷 | R2, R4, D-03 | 状态模型缺维度·src/focus/ | FocusTrap 激活期间弹窗属性变更或后台 RxList 更新误清后台 RovingGroup active_item 并覆写全组 tab_index=-1 | DEF-01 关闭（已完成结构性拆分） | ae4f92a, docs/focus-and-text-editor/evidence/cycle-2/verify_cycle2_independent.log`
+  - `缺陷 | R2, D-03 | 状态模型缺维度·src/focus/ | 3 层及以上嵌套 FocusTrap 任意顺序移除多个非栈顶陷阱或整棵外层子树卸载后，最外层恢复快照丢失 | DEF-02 关闭 | ae4f92a, docs/focus-and-text-editor/evidence/cycle-2/verify_cycle2_independent.log`
+  - `缺陷 | R1, R2, D-03 | 状态模型缺维度·src/focus/ | 单次子树卸载同时包含聚焦的非漫游节点与无关 RovingGroup 活跃项时，误将焦点劫持至无关漫游邻近项 | DEF-03 关闭 | ae4f92a, docs/focus-and-text-editor/evidence/cycle-2/verify_cycle2_independent.log`
+  - `缺陷 | R4, D-05 | 状态模型缺维度·src/focus/ | FocusListBinding 删除持有子孙节点焦点的列表行时未触发邻近行焦点迁移而跌落为 None | DEF-04 关闭 | ae4f92a, docs/focus-and-text-editor/evidence/cycle-2/verify_cycle2_independent.log`
+- **本轮预期与预计投入**：
+  - 预期 1：`./src/editor` 在 `native`/`js`/`wasm-gc` 三后端 `--deny-warn` 类型检查与全部单测 0 警告 0 失败通过，覆盖 R5 全部能力与 R7 纯状态机 IME 语义（含版本锁与取消/提交重验），且 `evidence/cycle-3/` 留存至少 1 处负向资格化证据。
+  - 预期 2：越界文件数为 `0`，`src/{focus,editor}/moon.pkg` 禁止导入数为 `0`，全仓 `bash scripts/ci.sh` 退出码 `0`。
+  - 预期 3：进度量 `未达成的编号要求项(down)` 由 `4` 降至 `3`（R5 达成）。
+  - 预计投入：工作者 `M-02.1` 活动墙钟 `12–18m`，`cycle 3` 独立验收者 `4–5m`。
+- **偏离**：无（干净克隆 `_build/verify-cycle-2` 与负向变异克隆 `_build/verify-cycle-2-neg` 均在复验结束后彻底清理）。
+- **证据位置**：
+  - 独立复验与对抗日志：`docs/focus-and-text-editor/evidence/cycle-2/verify_cycle2_independent.log`
+  - 验收记录：`docs/focus-and-text-editor/focus-and-text-editor-acceptance.md`
+  - 状态头与里程碑更新：`docs/focus-and-text-editor/focus-and-text-editor.md#L1-L11,L189`
+- **本轮用量**：无
+- **活动墙钟**：约 4 分钟
+- **下一步**：`M-02.1：实现 src/editor/ UTF-16 簇安全缓冲、单/多行导航与 preferred_x、Shift 选区、有界合并 Undo/Redo、剪贴板与双平台 IME 组合状态机（含版本锁），更新 .mbti 并通过三后端全量单测与 bash scripts/ci.sh`（由主 agent 新起工作者执行）。
+
+## 2026-12-15 18:34 +0800 | 派发 M-02.1 工作者 | 主 agent
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：收到 `cycle 2` 独立验收结论 **`接受`**（`M-01` 标为 `已完成`，`milestones: 1/3`，`cycle: 2/5`，`progress: 8, 6, 4`，`DEF-01..DEF-04` 全部闭合且 5 组深化对抗用例 21/21 全绿）。核对状态头与验收记录一致（`current-milestone: M-02`，`next-step: M-02.1`），新起工作者执行 `M-02.1`。
+- **上一轮预期核对**：`cycle 2` 独立验收预计 `4–5m` → 命中（约 `4–5m`）。估算核对点（`M-01` 完成）：`M-01` 实际 2 圈、工作者合计 `17m`（`12m + 5m`）、验收合计 `10m`，`M-02` 两步拆分与总估算 `C=5` 仍合理，无需调整。
+- **本轮预期与预计投入**：按验收记录预计新起工作者 `12–18m` 完成 `M-02.1` 并提交检查点与提案。
+- **偏离**：无。
+- **证据位置**：`docs/focus-and-text-editor/focus-and-text-editor-acceptance.md`、`docs/focus-and-text-editor/evidence/cycle-2/verify_cycle2_independent.log`
+- **本轮用量**：无
+- **活动墙钟**：约 1 分钟
+- **下一步**：派发新起工作者（`M-02.1`，模型 Gemini 4 Neon / High）执行。
+
+## 2026-12-15 18:55 +0800 | M-02.1 实现 src/editor/ 纯数据编辑与 IME 状态机 | 工作者
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：完成 `src/editor/` 纯数据 UTF-16 簇安全缓冲、单/多行导航（含纯数据逻辑列与 `@layout.TextLayoutQuery` 视觉 `preferred_x`）、`Shift` 选区、有界可合并 Undo/Redo、剪贴板命令及双平台（macOS `NSTextInputClient` + Windows `TSF`/`IMM32`）IME 组合状态机与外部回写版本锁（`utf16.mbt`、`types.mbt`、`undo.mbt`、`state.mbt`、`editor_test.mbt`、`moon.pkg`、`pkg.generated.mbti`）；代码检查点提交 `c5432ca`；三后端 `--deny-warn` 类型检查与 10/10 单测、2 组负向资格化对照、边界/依赖检查与全仓 `bash scripts/ci.sh` 全 7 步均通过；`M-02` 按约定保持 `开放`，已在验收记录末尾提交「工作者提案」。
+- **上一轮预期核对**：本角色为工作者，待 `cycle 3` 独立验收者核对三项预期（本步自查全部满足：`C-2` 三后端 10/10 与 `M-01` 16/16 零退化、负向资格化 2/2 稳定失败并还原通过、`C-3` 0 越界 0 禁止导入且 `ci.sh` 全绿、进度量自测值 `3`）。
+- **本轮预期与预计投入**：交付 `cycle 3` 验收者复验 `M-02.1`（预计验收 `4–5m`）。
+- **偏离**：无。
+- **证据位置**：
+  - 代码提交：`c5432ca`
+  - 验收记录工作者提案：`docs/focus-and-text-editor/focus-and-text-editor-acceptance.md`
+  - 证据日志：`docs/focus-and-text-editor/evidence/cycle-3/c2_editor_tests.log`、`negative_qualification.log`、`c3_boundary_and_deps.log`、`ci_full.log`
+- **本轮用量**：无
+- **活动墙钟**：约 12 分钟
+- **下一步**：交由主 agent 派发 `cycle 3` 独立验收者复验 `M-02.1`。
