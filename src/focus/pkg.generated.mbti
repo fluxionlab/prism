@@ -1,0 +1,348 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "fluxionlab/prism/focus"
+
+import {
+  "fluxionlab/delta/core",
+  "fluxionlab/delta/list",
+  "fluxionlab/locus/input",
+  "fluxionlab/locus/math",
+  "moonbitlang/core/debug",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub struct FocusChangeEvent {
+  previous : FocusId?
+  current : FocusId?
+  reason : FocusReason
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum FocusChangeKind {
+  Focus
+  Blur
+}
+
+#derive(Eq, @debug.Debug)
+pub struct FocusDiagnostics {
+  active_nodes : Int32
+  active_traps : Int32
+  active_roving_groups : Int32
+  active_focus_listeners : Int32
+  active_key_listeners : Int32
+  active_shortcuts : Int32
+  active_list_bindings : Int32
+  active_child_scopes : Int32
+  has_focused_node : Bool
+}
+pub fn FocusDiagnostics::is_clean(Self) -> Bool
+
+#derive(Eq, Hash, @debug.Debug)
+pub struct FocusId {
+  // private fields
+}
+pub fn FocusId::from_u64(UInt64) -> Self
+pub fn FocusId::gen(Self) -> Int32
+pub fn FocusId::index(Self) -> Int32
+pub fn FocusId::is_none(Self) -> Bool
+pub fn FocusId::is_valid(Self) -> Bool
+pub fn FocusId::none() -> Self
+pub fn FocusId::to_u64(Self) -> UInt64
+
+pub struct FocusListBinding[T, K] {
+  // private fields
+}
+pub fn[T, K] FocusListBinding::dispose(Self[T, K]) -> Unit
+pub fn[T, K] FocusListBinding::id(Self[T, K]) -> ListBindingId
+pub fn[T, K] FocusListBinding::is_alive(Self[T, K]) -> Bool
+pub fn[T, K] FocusListBinding::is_valid(Self[T, K]) -> Bool
+pub fn[T, K : Eq + Hash] FocusListBinding::key_for_node(Self[T, K], FocusId) -> K?
+pub fn[T, K] FocusListBinding::length(Self[T, K]) -> Int32
+pub fn[T, K : Eq + Hash] FocusListBinding::node_for_key(Self[T, K], K) -> FocusId?
+pub fn[T, K : Eq + Hash] FocusListBinding::ordered_nodes(Self[T, K]) -> Array[FocusId]
+
+#derive(Eq, Hash, @debug.Debug)
+pub struct FocusListenerId {
+  // private fields
+}
+pub fn FocusListenerId::gen(Self) -> Int32
+pub fn FocusListenerId::index(Self) -> Int32
+pub fn FocusListenerId::is_none(Self) -> Bool
+pub fn FocusListenerId::is_valid(Self) -> Bool
+pub fn FocusListenerId::none() -> Self
+
+pub struct FocusManager {
+  // private fields
+}
+pub fn FocusManager::active_domain_root(Self) -> FocusId?
+pub fn FocusManager::active_trap(Self) -> TrapId?
+pub fn FocusManager::add_roving_item(Self, RovingGroupId, FocusId) -> Bool
+pub fn[T, K : Eq + Hash] FocusManager::bind_list(Self, @list.RxList[T], (T) -> K, parent? : FocusId, roving_group? : RovingGroupId, node_options? : (T) -> FocusNodeOptions, scheduler? : &@core.Scheduler, scope? : @core.OwnerScope) -> FocusListBinding[T, K]
+pub fn FocusManager::children(Self, FocusId) -> Array[FocusId]
+pub fn FocusManager::clear_focus(Self) -> Bool
+pub fn FocusManager::create_roving_group(Self, RovingOrientation, wrap? : Bool, manage_tab_index? : Bool, items? : Array[FocusId], scope? : @core.OwnerScope) -> RovingGroupId
+pub fn FocusManager::diagnostics(Self) -> FocusDiagnostics
+pub fn FocusManager::dispatch_key(Self, KeyEvent) -> KeyDispatchResult
+pub fn FocusManager::dispose(Self) -> Unit
+pub fn FocusManager::find_by_key(Self, String) -> FocusId?
+pub fn FocusManager::find_by_scene_node(Self, @math.SceneNodeId) -> FocusId?
+pub fn FocusManager::focus(Self, FocusId) -> Bool
+pub fn FocusManager::focus_next(Self) -> FocusId?
+pub fn FocusManager::focus_prev(Self) -> FocusId?
+pub fn FocusManager::focus_ring(Self) -> Array[FocusId]
+pub fn FocusManager::focused(Self) -> FocusId?
+pub fn FocusManager::is_alive(Self, FocusId) -> Bool
+pub fn FocusManager::is_effectively_focusable(Self, FocusId) -> Bool
+pub fn FocusManager::is_in_subtree(Self, FocusId, FocusId) -> Bool
+pub fn FocusManager::is_intrinsically_focusable(Self, FocusId) -> Bool
+pub fn FocusManager::is_roving_group_alive(Self, RovingGroupId) -> Bool
+pub fn FocusManager::is_trap_alive(Self, TrapId) -> Bool
+pub fn FocusManager::new(@core.Runtime, platform? : PlatformKind) -> Self
+pub fn FocusManager::node_key(Self, FocusId) -> String?
+pub fn FocusManager::node_scene_node(Self, FocusId) -> @math.SceneNodeId?
+pub fn FocusManager::off_focus_listener(Self, FocusListenerId) -> Bool
+pub fn FocusManager::off_key(Self, KeyListenerId) -> Bool
+pub fn FocusManager::on_focus_change(Self, (FocusChangeEvent) -> Unit, scope? : @core.OwnerScope) -> FocusListenerId
+pub fn FocusManager::on_key(Self, FocusId, (KeyEventContext) -> Unit, kind? : KeyEventKind, scope? : @core.OwnerScope) -> KeyListenerId
+pub fn FocusManager::on_node_focus(Self, FocusId, (FocusChangeKind) -> Unit, scope? : @core.OwnerScope) -> FocusListenerId
+pub fn FocusManager::parent(Self, FocusId) -> FocusId?
+pub fn FocusManager::platform(Self) -> PlatformKind
+pub fn FocusManager::pop_top_trap(Self) -> Bool
+pub fn FocusManager::pop_trap(Self, TrapId) -> Bool
+pub fn FocusManager::push_trap(Self, FocusId, initial_focus? : FocusId, restore_on_pop? : Bool, block_global_shortcuts? : Bool, scope? : @core.OwnerScope) -> TrapId
+pub fn FocusManager::register_node(Self, parent? : FocusId, focusable? : Bool, enabled? : Bool, visible? : Bool, tab_index? : Int32, key? : String, scene_node? : @math.SceneNodeId, scope? : @core.OwnerScope) -> FocusId
+pub fn FocusManager::register_node_with_options(Self, FocusNodeOptions, parent? : FocusId, scope? : @core.OwnerScope) -> FocusId
+pub fn FocusManager::register_shortcut(Self, ShortcutCombo, (ShortcutContext) -> Unit, target? : ShortcutScope, priority? : Int32, scope? : @core.OwnerScope) -> ShortcutId
+pub fn FocusManager::remove_roving_group(Self, RovingGroupId) -> Bool
+pub fn FocusManager::remove_roving_item(Self, RovingGroupId, FocusId) -> Bool
+pub fn FocusManager::reorder_children(Self, Array[FocusId], parent? : FocusId) -> Bool
+pub fn FocusManager::reparent_node(Self, FocusId, new_parent? : FocusId) -> Bool
+pub fn FocusManager::root_children(Self) -> Array[FocusId]
+pub fn FocusManager::roving_active_item(Self, RovingGroupId) -> FocusId?
+pub fn FocusManager::roving_items(Self, RovingGroupId) -> Array[FocusId]
+pub fn FocusManager::runtime(Self) -> @core.Runtime
+pub fn FocusManager::set_enabled(Self, FocusId, Bool) -> Bool
+pub fn FocusManager::set_focusable(Self, FocusId, Bool) -> Bool
+pub fn FocusManager::set_key(Self, FocusId, String?) -> Bool
+pub fn FocusManager::set_platform(Self, PlatformKind) -> Unit
+pub fn FocusManager::set_roving_active_item(Self, RovingGroupId, FocusId) -> Bool
+pub fn FocusManager::set_roving_items(Self, RovingGroupId, Array[FocusId]) -> Bool
+pub fn FocusManager::set_scene_node(Self, FocusId, @math.SceneNodeId?) -> Bool
+pub fn FocusManager::set_tab_index(Self, FocusId, Int32) -> Bool
+pub fn FocusManager::set_visible(Self, FocusId, Bool) -> Bool
+pub fn FocusManager::trap_depth(Self) -> Int32
+pub fn FocusManager::unregister_node(Self, FocusId) -> Bool
+pub fn FocusManager::unregister_shortcut(Self, ShortcutId) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub struct FocusNodeOptions {
+  focusable : Bool
+  enabled : Bool
+  visible : Bool
+  tab_index : Int32
+  key : String?
+  scene_node : @math.SceneNodeId?
+}
+pub fn FocusNodeOptions::default() -> Self
+pub fn FocusNodeOptions::new(focusable? : Bool, enabled? : Bool, visible? : Bool, tab_index? : Int32, key? : String, scene_node? : @math.SceneNodeId) -> Self
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum FocusReason {
+  Programmatic
+  Tab
+  ShiftTab
+  Roving
+  TrapEnter
+  TrapRestore
+  NodeRemoved
+  ListPatchFallback
+  Clear
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum KeyCode {
+  Char(String)
+  Tab
+  Enter
+  Escape
+  Space
+  Backspace
+  Delete
+  ArrowUp
+  ArrowDown
+  ArrowLeft
+  ArrowRight
+  Home
+  End
+  PageUp
+  PageDown
+  F(Int32)
+  Named(String)
+}
+pub fn KeyCode::char(String) -> Self
+pub fn KeyCode::normalize(Self) -> Self
+
+#derive(Eq, @debug.Debug)
+pub struct KeyDispatchResult {
+  handled : Bool
+  consumed_by_shortcut : ShortcutId?
+  default_prevented : Bool
+  propagation_stopped : Bool
+  navigation_applied : Bool
+  focused_before : FocusId?
+  focused_after : FocusId?
+}
+
+#derive(Eq, @debug.Debug)
+pub struct KeyEvent {
+  key : KeyCode
+  modifiers : @input.KeyModifiers
+  kind : KeyEventKind
+  text : String
+}
+pub fn KeyEvent::down(KeyCode, modifiers? : @input.KeyModifiers, text? : String) -> Self
+pub fn KeyEvent::is_down_or_repeat(Self) -> Bool
+pub fn KeyEvent::key(Self) -> KeyCode
+pub fn KeyEvent::kind(Self) -> KeyEventKind
+pub fn KeyEvent::modifiers(Self) -> @input.KeyModifiers
+pub fn KeyEvent::new(KeyCode, modifiers? : @input.KeyModifiers, kind? : KeyEventKind, text? : String) -> Self
+pub fn KeyEvent::repeat(KeyCode, modifiers? : @input.KeyModifiers, text? : String) -> Self
+pub fn KeyEvent::text(Self) -> String
+pub fn KeyEvent::up(KeyCode, modifiers? : @input.KeyModifiers, text? : String) -> Self
+
+pub struct KeyEventContext {
+  // private fields
+}
+pub fn KeyEventContext::consume(Self) -> Unit
+pub fn KeyEventContext::current_target(Self) -> FocusId
+pub fn KeyEventContext::event(Self) -> KeyEvent
+pub fn KeyEventContext::is_consumed(Self) -> Bool
+pub fn KeyEventContext::is_default_prevented(Self) -> Bool
+pub fn KeyEventContext::is_immediate_propagation_stopped(Self) -> Bool
+pub fn KeyEventContext::is_propagation_stopped(Self) -> Bool
+pub fn KeyEventContext::prevent_default(Self) -> Unit
+pub fn KeyEventContext::stop_immediate_propagation(Self) -> Unit
+pub fn KeyEventContext::stop_propagation(Self) -> Unit
+pub fn KeyEventContext::target(Self) -> FocusId
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum KeyEventKind {
+  Down
+  Repeat
+  Up
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub struct KeyListenerId {
+  // private fields
+}
+pub fn KeyListenerId::gen(Self) -> Int32
+pub fn KeyListenerId::index(Self) -> Int32
+pub fn KeyListenerId::is_none(Self) -> Bool
+pub fn KeyListenerId::is_valid(Self) -> Bool
+pub fn KeyListenerId::none() -> Self
+
+#derive(Eq, Hash, @debug.Debug)
+pub struct ListBindingId {
+  // private fields
+}
+pub fn ListBindingId::gen(Self) -> Int32
+pub fn ListBindingId::index(Self) -> Int32
+pub fn ListBindingId::is_none(Self) -> Bool
+pub fn ListBindingId::is_valid(Self) -> Bool
+pub fn ListBindingId::none() -> Self
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum PlatformKind {
+  MacOS
+  Windows
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub struct RovingGroupId {
+  // private fields
+}
+pub fn RovingGroupId::gen(Self) -> Int32
+pub fn RovingGroupId::index(Self) -> Int32
+pub fn RovingGroupId::is_none(Self) -> Bool
+pub fn RovingGroupId::is_valid(Self) -> Bool
+pub fn RovingGroupId::none() -> Self
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum RovingOrientation {
+  Horizontal
+  Vertical
+  Grid(columns~ : Int32)
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub struct ShortcutCombo {
+  key : KeyCode
+  modifiers : ShortcutModifiers
+}
+pub fn ShortcutCombo::matches(Self, PlatformKind, KeyEvent) -> Bool
+pub fn ShortcutCombo::new(KeyCode, modifiers? : ShortcutModifiers) -> Self
+pub fn ShortcutCombo::primary(KeyCode, shift? : Bool, alt? : Bool) -> Self
+
+pub struct ShortcutContext {
+  // private fields
+}
+pub fn ShortcutContext::consume(Self) -> Unit
+pub fn ShortcutContext::event(Self) -> KeyEvent
+pub fn ShortcutContext::focused(Self) -> FocusId?
+pub fn ShortcutContext::is_consumed(Self) -> Bool
+pub fn ShortcutContext::is_default_prevented(Self) -> Bool
+pub fn ShortcutContext::pass_through(Self) -> Unit
+pub fn ShortcutContext::prevent_default(Self) -> Unit
+pub fn ShortcutContext::scope(Self) -> ShortcutScope
+pub fn ShortcutContext::shortcut(Self) -> ShortcutId
+
+#derive(Eq, Hash, @debug.Debug)
+pub struct ShortcutId {
+  // private fields
+}
+pub fn ShortcutId::gen(Self) -> Int32
+pub fn ShortcutId::index(Self) -> Int32
+pub fn ShortcutId::is_none(Self) -> Bool
+pub fn ShortcutId::is_valid(Self) -> Bool
+pub fn ShortcutId::none() -> Self
+
+#derive(Eq, Hash, @debug.Debug)
+pub struct ShortcutModifiers {
+  primary : Bool
+  ctrl : Bool
+  meta : Bool
+  alt : Bool
+  shift : Bool
+}
+pub fn ShortcutModifiers::ctrl(shift? : Bool, alt? : Bool) -> Self
+pub fn ShortcutModifiers::matches(Self, PlatformKind, @input.KeyModifiers) -> Bool
+pub fn ShortcutModifiers::meta(shift? : Bool, alt? : Bool) -> Self
+pub fn ShortcutModifiers::new(primary? : Bool, ctrl? : Bool, meta? : Bool, alt? : Bool, shift? : Bool) -> Self
+pub fn ShortcutModifiers::none() -> Self
+pub fn ShortcutModifiers::primary(shift? : Bool, alt? : Bool) -> Self
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum ShortcutScope {
+  Node(FocusId)
+  Trap(TrapId)
+  Global
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub struct TrapId {
+  // private fields
+}
+pub fn TrapId::gen(Self) -> Int32
+pub fn TrapId::index(Self) -> Int32
+pub fn TrapId::is_none(Self) -> Bool
+pub fn TrapId::is_valid(Self) -> Bool
+pub fn TrapId::none() -> Self
+
+// Type aliases
+
+// Traits
