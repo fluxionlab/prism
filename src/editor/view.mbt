@@ -259,6 +259,7 @@ pub struct TextEditorView {
   priv pointer_listeners : Array[@locus.ListenerHandle]
   priv mut dragging_pointer : Int32?
   priv mut drag_anchor : Int32
+  priv mut drag_edit_version : Int64
   priv mut last_synced_text : String
   priv mut focused : Bool
   priv mut caret_blink_on : Bool
@@ -301,6 +302,7 @@ fn make_rejected_view(
     pointer_listeners: [],
     dragging_pointer: None,
     drag_anchor: 0,
+    drag_edit_version: state.edit_version(),
     last_synced_text: state.display_text(),
     focused: false,
     caret_blink_on: false,
@@ -461,6 +463,7 @@ pub fn TextEditorView::new(
     pointer_listeners: [],
     dragging_pointer: None,
     drag_anchor: state.selection().anchor,
+    drag_edit_version: state.edit_version(),
     last_synced_text: initial_text,
     focused: initial_focused,
     caret_blink_on: true,
@@ -1260,6 +1263,13 @@ pub fn TextEditorView::hit_test_world_point(
 }
 
 ///|
+fn TextEditorView::is_drag_state_stale(self : TextEditorView) -> Bool {
+  self.state.edit_version() != self.drag_edit_version ||
+  self.state.has_marked_text() ||
+  self.state.display_text() != self.last_synced_text
+}
+
+///|
 fn TextEditorView::handle_pointer_down(
   self : TextEditorView,
   ctx : @locus.PointerEventContext,
@@ -1290,6 +1300,16 @@ fn TextEditorView::handle_pointer_down(
       }
     None => self.focused = true
   }
+  // Single authoritative composition-finalization gate (DEF-08 / DEF-09):
+  // if a higher-version deferred external sync supersedes the buffer (whether
+  // different text or high-version same text), abort before applying pre-sync
+  // hit-test coordinates and do NOT acquire a stale drag capture.
+  if self.state.finalize_composition_for_edit() {
+    ignore(self.sync_text_to_layout())
+    self.caret_blink_on = true
+    self.sync_visuals()
+    return
+  }
   match self.hit_test_world_point(ev.world_pos()) {
     Some(hit) => {
       let offset = hit.utf16_offset()
@@ -1304,6 +1324,7 @@ fn TextEditorView::handle_pointer_down(
   }
   ignore(self.sync_text_to_layout())
   self.drag_anchor = self.state.selection().anchor
+  self.drag_edit_version = self.state.edit_version()
   let pid = ev.pointer_id()
   if self.router.set_pointer_capture(pid, self.scene_root) {
     self.dragging_pointer = Some(pid)
@@ -1333,6 +1354,12 @@ fn TextEditorView::handle_pointer_move(
       }
     }
   }
+  if self.is_drag_state_stale() {
+    self.release_active_capture()
+    ignore(self.sync_text_to_layout())
+    self.sync_visuals()
+    return
+  }
   match self.hit_test_world_point(ev.world_pos()) {
     Some(hit) => {
       self.state.set_selection(self.drag_anchor, hit.utf16_offset())
@@ -1355,6 +1382,21 @@ fn TextEditorView::handle_pointer_up(
   let ev = ctx.event()
   match self.dragging_pointer {
     Some(pid) if pid == ev.pointer_id() => {
+      // Upstream `@locus.PointerRouter` unconditionally clears `captured_node`
+      // for `pid` on any `PointerEventKind::Up`. For non-Left buttons, never
+      // hit-test or alter selection, and clear `dragging_pointer` so
+      // `is_dragging()` stays synchronized with `captured_node == None`
+      // (DEF-10, Scheme A).
+      if ev.button() != @locus.MouseButton::Left {
+        self.release_active_capture()
+        return
+      }
+      if self.is_drag_state_stale() {
+        self.release_active_capture()
+        ignore(self.sync_text_to_layout())
+        self.sync_visuals()
+        return
+      }
       if self.router.captured_node(pid) == Some(self.scene_root) {
         match self.hit_test_world_point(ev.world_pos()) {
           Some(hit) => {
@@ -1504,6 +1546,7 @@ pub fn TextEditorView::set_text(self : TextEditorView, text : String) -> Unit {
   if !self.alive {
     return
   }
+  self.release_active_capture()
   self.state.set_text(text)
   self.after_state_mutation()
 }
@@ -1903,6 +1946,7 @@ pub fn TextEditorView::apply_external_text(
   }
   let res = self.state.apply_external_text(text, expected_version, record_undo~)
   if res == ExternalSyncResult::Applied {
+    self.release_active_capture()
     self.after_state_mutation()
   }
   res

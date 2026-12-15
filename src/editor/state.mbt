@@ -1140,8 +1140,8 @@ pub fn TextEditorState::move_up_with_layout(
   query : &@layout.TextLayoutQuery,
   extend_selection? : Bool = false,
 ) -> Bool {
-  if self.composition is Some(_) {
-    ignore(self.unmark_text())
+  if self.finalize_composition_for_edit() {
+    return false
   }
   let text = self.committed_text
   let start_off = if !extend_selection && !self.selection.is_collapsed() {
@@ -1220,8 +1220,8 @@ pub fn TextEditorState::move_down_with_layout(
   query : &@layout.TextLayoutQuery,
   extend_selection? : Bool = false,
 ) -> Bool {
-  if self.composition is Some(_) {
-    ignore(self.unmark_text())
+  if self.finalize_composition_for_edit() {
+    return false
   }
   let text = self.committed_text
   let len = text.length()

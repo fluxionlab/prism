@@ -1259,3 +1259,656 @@ test "TextEditorView edge cases: FocusTrap blocks background click, multi-pointe
   assert_true(fm.diagnostics().is_clean())
   cleanup_full_stack(rt, layout, scene, router, measurer)
 }
+
+///|
+test "DEF-09a regression: click, Shift+Click, and Down+Move+Up during IME with high-version pending sync (different & same text) must not capture stale drag or corrupt selection" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let measurer = @layout.VirtualTextMeasurer::new()
+  let scope = rt.create_scope()
+
+  // Case 1: Different-text high-version pending sync ("ServerAuth", 99L) on single click (Down + Up).
+  let v1 = @editor.TextEditorView::new(
+    rt,
+    layout,
+    scene,
+    router,
+    measurer,
+    state=@editor.TextEditorState::new(initial_text="Local"),
+    style=@editor.EditorViewStyle::new(
+      box_style=@layout.flex_column().with_size(
+        @layout.px(240.0),
+        @layout.px(40.0),
+      ),
+    ),
+    scene_parent=scene.root(),
+    scope~,
+  )
+  v1.set_marked_text("ime", 0, 3)
+  ignore(
+    v1.compute_and_sync(
+      @layout.AvailableSpace::definite(240.0),
+      @layout.AvailableSpace::definite(40.0),
+      measurer,
+    ),
+  )
+  ignore(scene.flush_frame(viewport=@locus.Rect::new(0.0, 0.0, 400.0, 200.0)))
+  assert_eq(
+    v1.apply_external_text("ServerAuth", 99L),
+    @editor.ExternalSyncResult::DeferredDuringComposition,
+  )
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::down(
+        @locus.Vec2::new(5.0, 5.0),
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  assert_false(v1.is_dragging())
+  assert_eq(router.captured_node(1), None)
+  assert_eq(v1.state().committed_text(), "ServerAuth")
+  assert_eq(v1.state().selection(), @editor.TextSelection::caret(8))
+  // Subsequent Move and Up at stale coordinates must NOT mutate authoritative selection.
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(
+        @locus.Vec2::new(12.0, 5.0),
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::up(
+        @locus.Vec2::new(5.0, 5.0),
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  assert_false(v1.is_dragging())
+  assert_eq(router.captured_node(1), None)
+  assert_eq(v1.state().selection(), @editor.TextSelection::caret(8))
+
+  // Case 2: High-version SAME-TEXT pending sync ("Localime", 99L) with Shift+Click + Up.
+  let v2 = @editor.TextEditorView::new(
+    rt,
+    layout,
+    scene,
+    router,
+    measurer,
+    state=@editor.TextEditorState::new(initial_text="Local"),
+    style=@editor.EditorViewStyle::new(
+      box_style=@layout.flex_column().with_size(
+        @layout.px(240.0),
+        @layout.px(40.0),
+      ),
+    ),
+    scene_parent=scene.root(),
+    scope~,
+  )
+  v2.set_marked_text("ime", 0, 3)
+  ignore(
+    v2.compute_and_sync(
+      @layout.AvailableSpace::definite(240.0),
+      @layout.AvailableSpace::definite(40.0),
+      measurer,
+    ),
+  )
+  ignore(scene.flush_frame(viewport=@locus.Rect::new(0.0, 0.0, 400.0, 200.0)))
+  assert_eq(
+    v2.apply_external_text("Localime", 99L),
+    @editor.ExternalSyncResult::DeferredDuringComposition,
+  )
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::down(
+        @locus.Vec2::new(5.0, 5.0),
+        pointer_id=2,
+        button=@locus.MouseButton::Left,
+        modifiers=@locus.KeyModifiers::new(shift=true),
+      ),
+    ),
+  )
+  assert_false(v2.is_dragging())
+  assert_eq(router.captured_node(2), None)
+  assert_eq(v2.state().selection(), @editor.TextSelection::caret(8))
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::up(
+        @locus.Vec2::new(5.0, 5.0),
+        pointer_id=2,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  assert_eq(v2.state().selection(), @editor.TextSelection::caret(8))
+
+  scope.dispose()
+  assert_true(v1.diagnostics().is_clean())
+  assert_true(v2.diagnostics().is_clean())
+  cleanup_full_stack(rt, layout, scene, router, measurer)
+}
+
+///|
+test "DEF-09b regression: move_up_with_layout and move_down_with_layout (direct & view) during IME with high-version pending sync must not jump via stale shaped_id" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let measurer = @layout.VirtualTextMeasurer::new()
+  let scope = rt.create_scope()
+
+  // 1. TextEditorView::move_up with 2-line IME superseded by 1-line authoritative text.
+  let v_up = @editor.TextEditorView::new(
+    rt,
+    layout,
+    scene,
+    router,
+    measurer,
+    state=@editor.TextEditorState::new(initial_text="Line1\nLine2"),
+    style=@editor.EditorViewStyle::new(
+      box_style=@layout.flex_column().with_size(
+        @layout.px(320.0),
+        @layout.px(80.0),
+      ),
+    ),
+    scene_parent=scene.root(),
+    scope~,
+  )
+  v_up.set_marked_text("ime", 0, 3)
+  ignore(
+    v_up.compute_and_sync(
+      @layout.AvailableSpace::definite(320.0),
+      @layout.AvailableSpace::definite(80.0),
+      measurer,
+    ),
+  )
+  let shaped_up = layout
+    .committed_frame(v_up.layout_text())
+    .unwrap()
+    .shaped_text_id()
+  assert_eq(
+    v_up.apply_external_text("OneLineOnly_0123456789", 99L),
+    @editor.ExternalSyncResult::DeferredDuringComposition,
+  )
+  assert_false(v_up.move_up())
+  assert_false(v_up.state().has_marked_text())
+  assert_eq(v_up.state().committed_text(), "OneLineOnly_0123456789")
+  assert_eq(v_up.state().caret_offset(), 14)
+
+  // 2. TextEditorView::move_down with 2-line IME (on line 1) superseded by 1-line authoritative text.
+  let v_down = @editor.TextEditorView::new(
+    rt,
+    layout,
+    scene,
+    router,
+    measurer,
+    state=@editor.TextEditorState::new(initial_text="First\nSecond"),
+    style=@editor.EditorViewStyle::new(
+      box_style=@layout.flex_column().with_size(
+        @layout.px(320.0),
+        @layout.px(80.0),
+      ),
+    ),
+    scene_parent=scene.root(),
+    scope~,
+  )
+  v_down.set_caret(3)
+  v_down.set_marked_text("ime", 0, 3)
+  ignore(
+    v_down.compute_and_sync(
+      @layout.AvailableSpace::definite(320.0),
+      @layout.AvailableSpace::definite(80.0),
+      measurer,
+    ),
+  )
+  let shaped_down = layout
+    .committed_frame(v_down.layout_text())
+    .unwrap()
+    .shaped_text_id()
+  assert_eq(
+    v_down.apply_external_text("SingleLineReplacement", 99L),
+    @editor.ExternalSyncResult::DeferredDuringComposition,
+  )
+  assert_false(v_down.move_down())
+  assert_false(v_down.state().has_marked_text())
+  assert_eq(v_down.state().committed_text(), "SingleLineReplacement")
+  assert_eq(v_down.state().caret_offset(), 6)
+
+  // 3. Direct TextEditorState::move_up_with_layout / move_down_with_layout with explicit stale shaped_id.
+  let direct_up = @editor.TextEditorState::new(initial_text="Line1\nLine2")
+  direct_up.set_marked_text("ime", 0, 3)
+  assert_eq(
+    direct_up.apply_external_text("OneLineOnly_0123456789", 99L),
+    @editor.ExternalSyncResult::DeferredDuringComposition,
+  )
+  assert_false(direct_up.move_up_with_layout(shaped_up, measurer))
+  assert_eq(direct_up.caret_offset(), 14)
+
+  let direct_down = @editor.TextEditorState::new(initial_text="First\nSecond")
+  direct_down.set_caret(3)
+  direct_down.set_marked_text("ime", 0, 3)
+  assert_eq(
+    direct_down.apply_external_text("SingleLineReplacement", 99L),
+    @editor.ExternalSyncResult::DeferredDuringComposition,
+  )
+  assert_false(direct_down.move_down_with_layout(shaped_down, measurer))
+  assert_eq(direct_down.caret_offset(), 6)
+
+  scope.dispose()
+  assert_true(v_up.diagnostics().is_clean())
+  assert_true(v_down.diagnostics().is_clean())
+  cleanup_full_stack(rt, layout, scene, router, measurer)
+}
+
+///|
+test "DEF-09c regression: external buffer replacement during active drag releases stale capture and blocks stale Move/Up" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let measurer = @layout.VirtualTextMeasurer::new()
+  let scope = rt.create_scope()
+
+  let view = @editor.TextEditorView::new(
+    rt,
+    layout,
+    scene,
+    router,
+    measurer,
+    state=@editor.TextEditorState::new(initial_text="Alpha Beta Gamma"),
+    style=@editor.EditorViewStyle::new(
+      box_style=@layout.flex_column().with_size(
+        @layout.px(320.0),
+        @layout.px(40.0),
+      ),
+    ),
+    scene_parent=scene.root(),
+    scope~,
+  )
+  ignore(
+    view.compute_and_sync(
+      @layout.AvailableSpace::definite(320.0),
+      @layout.AvailableSpace::definite(40.0),
+      measurer,
+    ),
+  )
+  ignore(scene.flush_frame(viewport=@locus.Rect::new(0.0, 0.0, 400.0, 200.0)))
+
+  // Branch 1: view.set_text mid-drag releases capture immediately.
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::down(
+        @locus.Vec2::new(5.0, 10.0),
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  assert_true(view.is_dragging())
+  assert_eq(router.captured_node(1), Some(view.scene_root()))
+  view.set_text("ReplacedBySetText")
+  assert_false(view.is_dragging())
+  assert_eq(router.captured_node(1), None)
+  let sel_after_set = view.state().selection()
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(
+        @locus.Vec2::new(80.0, 10.0),
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::up(
+        @locus.Vec2::new(80.0, 10.0),
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  assert_eq(view.state().selection(), sel_after_set)
+
+  // Re-layout and test Branch 2: view.apply_external_text (Applied) mid-drag releases capture immediately.
+  ignore(
+    view.compute_and_sync(
+      @layout.AvailableSpace::definite(320.0),
+      @layout.AvailableSpace::definite(40.0),
+      measurer,
+    ),
+  )
+  ignore(scene.flush_frame(viewport=@locus.Rect::new(0.0, 0.0, 400.0, 200.0)))
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::down(
+        @locus.Vec2::new(5.0, 10.0),
+        pointer_id=2,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  assert_true(view.is_dragging())
+  let ver = view.state().edit_version()
+  assert_eq(
+    view.apply_external_text("ExternalSyncText", ver),
+    @editor.ExternalSyncResult::Applied,
+  )
+  assert_false(view.is_dragging())
+  assert_eq(router.captured_node(2), None)
+  let sel_after_ext = view.state().selection()
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(
+        @locus.Vec2::new(100.0, 10.0),
+        pointer_id=2,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  assert_eq(view.state().selection(), sel_after_ext)
+
+  // Branch 3: Direct state().set_text bypass mid-drag is caught on next Move/Up without corrupting selection.
+  ignore(
+    view.compute_and_sync(
+      @layout.AvailableSpace::definite(320.0),
+      @layout.AvailableSpace::definite(40.0),
+      measurer,
+    ),
+  )
+  ignore(scene.flush_frame(viewport=@locus.Rect::new(0.0, 0.0, 400.0, 200.0)))
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::down(
+        @locus.Vec2::new(5.0, 10.0),
+        pointer_id=3,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  assert_true(view.is_dragging())
+  view.state().set_text("DirectStateBypass")
+  let sel_after_direct = view.state().selection()
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(
+        @locus.Vec2::new(60.0, 10.0),
+        pointer_id=3,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  assert_false(view.is_dragging())
+  assert_eq(router.captured_node(3), None)
+  assert_eq(view.state().selection(), sel_after_direct)
+
+  scope.dispose()
+  assert_true(view.diagnostics().is_clean())
+  cleanup_full_stack(rt, layout, scene, router, measurer)
+}
+
+///|
+test "DEF-10 regression (Scheme A): non-Left Down & foreign pointer do not interrupt Left drag; same-pointer non-Left Up preserves selection and syncs capture end" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let measurer = @layout.VirtualTextMeasurer::new()
+  let scope = rt.create_scope()
+
+  let view = @editor.TextEditorView::new(
+    rt,
+    layout,
+    scene,
+    router,
+    measurer,
+    state=@editor.TextEditorState::new(initial_text="Hello World Dragging"),
+    style=@editor.EditorViewStyle::new(
+      box_style=@layout.flex_column().with_size(
+        @layout.px(320.0),
+        @layout.px(40.0),
+      ),
+    ),
+    scene_parent=scene.root(),
+    scope~,
+  )
+  ignore(
+    view.compute_and_sync(
+      @layout.AvailableSpace::definite(320.0),
+      @layout.AvailableSpace::definite(40.0),
+      measurer,
+    ),
+  )
+  ignore(scene.flush_frame(viewport=@locus.Rect::new(0.0, 0.0, 400.0, 200.0)))
+
+  // Start Left-button drag on pointer_id=1 to build non-empty selection S.
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::down(
+        @locus.Vec2::new(1.0, 10.0),
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(
+        @locus.Vec2::new(45.0, 10.0),
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  assert_true(view.is_dragging())
+  assert_eq(router.captured_node(1), Some(view.scene_root()))
+  let sel_s = view.state().selection()
+  assert_false(sel_s.is_collapsed())
+
+  // Branch (a): Same-pid non-Left Down (Right & Middle) must NOT interrupt capture or selection.
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::down(
+        @locus.Vec2::new(200.0, 10.0),
+        pointer_id=1,
+        button=@locus.MouseButton::Right,
+      ),
+    ),
+  )
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::down(
+        @locus.Vec2::new(-50.0, 10.0),
+        pointer_id=1,
+        button=@locus.MouseButton::Middle,
+      ),
+    ),
+  )
+  assert_true(view.is_dragging())
+  assert_eq(router.captured_node(1), Some(view.scene_root()))
+  assert_eq(view.state().selection(), sel_s)
+
+  // Branch (b): Different pointer_id (pid2=2) non-Left Down and arbitrary Up (Left/Right/Middle)
+  // must NOT interrupt pointer_id=1 capture or selection.
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::down(
+        @locus.Vec2::new(180.0, 10.0),
+        pointer_id=2,
+        button=@locus.MouseButton::Right,
+      ),
+    ),
+  )
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::up(
+        @locus.Vec2::new(180.0, 10.0),
+        pointer_id=2,
+        button=@locus.MouseButton::Right,
+      ),
+    ),
+  )
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::up(
+        @locus.Vec2::new(180.0, 10.0),
+        pointer_id=2,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  assert_true(view.is_dragging())
+  assert_eq(router.captured_node(1), Some(view.scene_root()))
+  assert_eq(view.state().selection(), sel_s)
+
+  // Continue cross-boundary Left Move on pid=1 and finish with matching Left Up.
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(
+        @locus.Vec2::new(500.0, 10.0),
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  assert_eq(view.state().selection().focus, view.state().utf16_len())
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::up(
+        @locus.Vec2::new(500.0, 10.0),
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  assert_false(view.is_dragging())
+  assert_eq(router.captured_node(1), None)
+
+  // Branch (c-1): Same-pid Right Up at a different world coord must NOT corrupt selection S,
+  // and must sync is_dragging() == false with upstream router.captured_node(pid) == None.
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::down(
+        @locus.Vec2::new(1.0, 10.0),
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(
+        @locus.Vec2::new(45.0, 10.0),
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  let sel_before_right_up = view.state().selection()
+  assert_false(sel_before_right_up.is_collapsed())
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::up(
+        @locus.Vec2::new(260.0, 10.0),
+        pointer_id=1,
+        button=@locus.MouseButton::Right,
+      ),
+    ),
+  )
+  assert_eq(view.state().selection(), sel_before_right_up)
+  assert_false(view.is_dragging())
+  assert_eq(router.captured_node(1), None)
+  // Subsequent plain Move and Left Up without new Left Down must NOT alter selection.
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(
+        @locus.Vec2::new(200.0, 10.0),
+        pointer_id=1,
+      ),
+    ),
+  )
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::up(
+        @locus.Vec2::new(200.0, 10.0),
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  assert_eq(view.state().selection(), sel_before_right_up)
+
+  // Branch (c-2): Same-pid Middle Up at negative world coord also preserves selection & syncs state.
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::down(
+        @locus.Vec2::new(1.0, 10.0),
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(
+        @locus.Vec2::new(60.0, 10.0),
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  let sel_before_mid_up = view.state().selection()
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::up(
+        @locus.Vec2::new(-80.0, 10.0),
+        pointer_id=1,
+        button=@locus.MouseButton::Middle,
+      ),
+    ),
+  )
+  assert_eq(view.state().selection(), sel_before_mid_up)
+  assert_false(view.is_dragging())
+  assert_eq(router.captured_node(1), None)
+  assert_eq(router.diagnostics().active_captures, 0)
+
+  scope.dispose()
+  assert_true(view.diagnostics().is_clean())
+  cleanup_full_stack(rt, layout, scene, router, measurer)
+}
