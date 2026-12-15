@@ -740,6 +740,11 @@ int32_t prism_macos_text_selection_rects(
     return PRISM_OK;
   }
 
+  /* Collapsed/empty range always yields 0 rects even if offset lands mid-surrogate (DEF-03). */
+  if (start_utf16 == end_utf16) {
+    return PRISM_OK;
+  }
+
   int32_t lo = (start_utf16 <= end_utf16) ? start_utf16 : end_utf16;
   int32_t hi = (start_utf16 <= end_utf16) ? end_utf16 : start_utf16;
   int32_t s = ct_snap_utf16_down(shaped, lo);

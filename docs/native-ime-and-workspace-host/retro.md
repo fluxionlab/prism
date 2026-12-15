@@ -258,3 +258,68 @@
 - **用量**：无
 - **活动墙钟**：20m
 - **下一步**：提交 `M-02.1` 检查点并移交主 agent 派发 `cycle=4` 独立验收。
+
+## 派发验收（cycle=4）· 主 agent
+- **时间**：2026-12-15 22:56 +0800
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：核对工作者 `M-02.1` 留下干净检查点 `9c026b1` 与完整「工作者提案」（保持 `M-02` 为 `开放`），派发新独立验收者执行 `cycle=4` 独立复验与对抗审查。
+- **上一轮预期核对**：工作者在预计 `15–20m` 内（实测 `~20m`）提交 `M-02.1`，具体代码与门禁达标交独立验收者判定。
+- **本轮预期与预计投入**：预期独立验收者在 `9c026b1` 干净克隆上复验 `M-02.1` 并给出 `cycle=4` 结论；预计验收墙钟 `5m`。
+- **证据位置**：检查点 `9c026b1`。
+- **用量**：无
+- **活动墙钟**：1m
+- **下一步**：等待独立验收者完成 `cycle=4`。
+
+
+## 独立验收（cycle=4）· 验收者
+- **时间**：2026-12-15 22:55–23:02 +0800
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：**不接受**（在最后代码提交 `9c026b1` 的干净克隆 `_build/verify-cycle-4` 上独立完成全 7 步门禁、ASan+UBSan 18/18 与多组对抗探针复验；门禁全绿，但独立对抗审查与实测探针在 `M-02.1` 新建产品代码中检出 2 处阻塞实现缺陷 `DEF-03`、`DEF-04`；`M-02` 保持 `开放`，`next-step` 维持 `M-02.1`，进度量记 `5`（`8, 8, 8, 5, 5`），`cycle` 推进至 `4/9`）。
+- **上一轮预期核对**：
+  - 预期 1（`platforms/macos/prism_macos_text.{h,m}` 基于缓存 `CTFrameRef`/行数组实现零重塑形 `caret_rect`/`selection_rects`/`hit_test_point`，覆盖空串/CJK/Emoji/多行/Y-flip，重塑形增量 `== 0` 且 `ct_live == 0`）→ **未命中（检出 `DEF-03`）**（主路径零重塑形、`ct_live == 0` 及多行/截断/越界均通过，但对 `"A你好😀B"` 折叠中代理选区 `[4, 4)` 调用 `prism_macos_text_selection_rects` 返回 `count == 1` 而非 `0`；证据：`docs/native-ime-and-workspace-host/evidence/cycle-4/acceptance_verify.txt`）。
+  - 预期 2（`platforms/macos/prism_macos_host.{h,m}` 完成 `<NSTextInputClient>`、屏幕左下角坐标换算、`keyDown:`/`keyUp:`、`scrollWheel:`、真实 `NSPasteboard`、跨界拖拽、`mouseExited:`、5 种 `NSCursor`、`N-03` 动态扩容且零 `NSTextField`/`NSTextView`）→ **未命中（检出 `DEF-04`）**（`<NSTextInputClient>`、Retina 2x 屏幕 Y-flip、`scrollWheel:` 坐标路由、600 UTF-16 `NSPasteboard`、`mouseExited:`、4K `CaretBlinkTick` `28.0 px²` & `0` 重测、`N-03` `drawn_f0=91` 与 0 禁用符号均通过，但 `macos_dispatch_ns_key_event` 无条件回退 `event.characters` 导致真实 AppKit `Ctrl+H` 误判为 `Backspace` 删除字符、`Ctrl+C` 误判为 `Enter` 确认关闭模态窗；证据：`docs/native-ime-and-workspace-host/evidence/cycle-4/acceptance_verify.txt`）。
+  - 预期 3（干净克隆运行 `PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh` 全 7 步零警告通过，`MACOS_HOST_PASS`、`bytes_rc` 配平、`ct_live == 0`、`runtime_clean == 1`、`.deps/*` 零污染）→ **命中**（干净克隆 `9c026b1` 耗时 `17.9s` 全 7 步零警告通过：`native 137/137`、`js 134/134`、`wasm-gc 134/134`、`C11 tests=19 bytes_rc=135/135`、`MACOS tests=18 bytes_rc=115/115 runtime_clean=1`、`WINDOWS_STATIC_OK`、负向 `PRISM_WINDOWS=required` 退出码 `1`、严苛 clang `-Wshadow -Wstrict-prototypes` 零警告、ASan+UBSan 18/18 零错误、`.deps/*` 均 `dirty=0`；证据：`docs/native-ime-and-workspace-host/evidence/cycle-4/acceptance_verify.txt`）。
+  - 投入与偏离核对：工作者 `M-02.1` 耗时 `20m`（预计 `15–20m`）、本次验收 `7m`（预计 `5m`）；工作者无方法偏离。
+- **缺陷检索记录**：
+  - `缺陷 | 编号要求 4（CoreText UTF-16 代理对与选区查询） | 状态模型缺维度·platforms/macos | 折叠选区 start==end 落在低代理偏移（[4,4)）时未先判空，经非对称 snap_down/snap_up 误扩为 [3,5) 返回 count=1 | DEF-03（阻塞·未闭合） | docs/native-ime-and-workspace-host/evidence/cycle-4/acceptance_verify.txt`
+  - `缺陷 | 编号要求 5（macOS keyDown/keyUp 修饰键与键值映射） | 跨边界丢字段·platforms/macos | AppKit Ctrl+<key> 产生 ASCII 控制码 characters（Ctrl+C=0x03/Ctrl+H=0x08/Ctrl+I/J/M/Y/[）时，chars_ign 非空仍回退 chars 匹配特殊键，导致 Ctrl+H 误删字、Ctrl+C 误确认模态窗 | DEF-04（阻塞·未闭合） | docs/native-ime-and-workspace-host/evidence/cycle-4/acceptance_verify.txt`
+- **本轮预期与预计投入**：
+  - 预期 1：`DEF-03` 闭合——`prism_macos_text_selection_rects` 对折叠中代理 `[4, 4)` 等任意 `start == end` 返回 `PRISM_OK` 且 `count == 0`，非空半代理 `[3, 4)`/`[4, 5)`/`[5, 4)` 仍覆盖 `[3, 5)`，具先红后绿回归证据。
+  - 预期 2：`DEF-04` 闭合——`PrismHostView::keyDown:`/`keyUp:` 对全部同类 AppKit `Ctrl+C/H/I/J/M/Y/[` 按字符键 + `CTRL` 派发（实测 `Ctrl+H` 不删字、`Ctrl+C`/`Ctrl+M`/`Ctrl+J` 不误确认模态窗），且真实特殊键与 `Cmd+A/C/V/Z` 全绿。
+  - 预期 3：最新检查点在干净克隆上全 7 步 `ci.sh` 零警告通过、ASan+UBSan 全绿、`ct_live == 0`、`bytes_rc` 配平且 `.deps/*` 零污染。
+  - 预计投入：续用同一工作者约 `4–5m` + 独立验收（`cycle=5`）约 `4m`。
+- **方法偏离**：无。
+- **证据位置**：
+  - `docs/native-ime-and-workspace-host/evidence/cycle-4/acceptance_verify.txt`
+  - `docs/native-ime-and-workspace-host/native-ime-and-workspace-host-acceptance.md`
+  - `docs/native-ime-and-workspace-host/native-ime-and-workspace-host.md`
+- **用量**：无
+- **活动墙钟**：7m
+- **下一步**：主 agent 续用 `M-02.1` 同一工作者修复 `DEF-03` 与 `DEF-04` 并补充先红后绿回归测试，提交新检查点后进入 `cycle=5` 独立验收。
+
+## 续用工作者 M-02.1（第 1 次续用）· 主 agent
+- **时间**：2026-12-15 23:04 +0800
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：接收 `cycle=4` 验收结论「不接受」（检出阻塞缺陷 `DEF-03`、`DEF-04`），按规则续用同一工作者（`53964610-3586-4263-a5d8-8ba080966fe2`，第 1/2 次续用）修复 `DEF-03`、`DEF-04` 并补齐同类矩阵先红后绿回归证据。
+- **上一轮预期核对**：预期独立验收者在 `9c026b1` 干净克隆复验 `M-02.1` 并给出 `cycle=4` 结论 → **命中**（约 `7m` 完成全门禁+ASan/UBSan+对抗审查，检出 `DEF-03`/`DEF-04` 两处真实实现缺陷）。
+- **本轮预期与预计投入**：遵循验收记录中 `cycle=5` 预期；预计工作者续用墙钟 `4–5m`。
+- **证据位置**：`docs/native-ime-and-workspace-host/native-ime-and-workspace-host-acceptance.md`
+- **用量**：无
+- **活动墙钟**：1m
+- **下一步**：等待续用工作者提交修复检查点。
+
+## M-02.1 缺陷修复（cycle-5，第 1 次续用）· 工作者
+- **时间**：2026-12-15 23:04–23:08 +0800
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：按先红后绿流程修复 `DEF-03`（`platforms/macos/prism_macos_text.m` 在 `prism_macos_text_selection_rects` 优先拦截全部折叠区间 `start_utf16 == end_utf16`，确保中代理 `[4, 4)`/高代理 `[3, 3)`/越界相同端点一律返回 `PRISM_OK` 且 `count == 0`，同时保留 `[3, 4)`/`[4, 5)`/`[4, 3)`/`[5, 4)` 完整覆盖 `[3, 5)` 与零重塑形）与 `DEF-04`（`platforms/macos/prism_macos_host.m` 在 `macos_dispatch_ns_key_event` 仅于 `charactersIgnoringModifiers` 为空时回退 `characters` 特殊字符映射，一次性消除全部 8 组 AppKit `Ctrl+<key>` 控制码碰撞并保留全部真实特殊键及合成回退）；回归测试先红（`red_before_fix.txt`：`DEF-03` `actual=1 expected=0`、`DEF-04` `actual=4 expected=5`）后绿（`ci_full.txt` 全 7 步零警告、`MACOS_HOST_PASS tests=19 bytes_rc=151/151 runtime_clean=1`、`self_audit.txt` ASan+UBSan 19/19 零错误、`.deps/*` 零污染）；保持 `M-02` 为 `开放` 并提交检查点交 `cycle=5` 独立验收。
+- **上一轮预期核对**：工作者不判定自身完成，已对照 `cycle=5` 验收记录三条预期产出先红后绿、全门禁与 ASan+UBSan 证据交验收者独立核验。
+- **本轮预期与预计投入**：预期 `cycle=5` 独立验收闭合 `DEF-03`/`DEF-04` 并接受推进至 `M-02.2`；预计验收墙钟 `4m`。
+- **方法偏离**：无。
+- **证据位置**：
+  - `docs/native-ime-and-workspace-host/evidence/cycle-5/red_before_fix.txt`
+  - `docs/native-ime-and-workspace-host/evidence/cycle-5/ci_full.txt`
+  - `docs/native-ime-and-workspace-host/evidence/cycle-5/self_audit.txt`
+  - 工作者提案：`docs/native-ime-and-workspace-host/native-ime-and-workspace-host-acceptance.md`（「工作者提案」段）
+- **用量**：无
+- **活动墙钟**：4m
+- **下一步**：提交修复检查点并移交主 agent 派发 `cycle=5` 独立验收。

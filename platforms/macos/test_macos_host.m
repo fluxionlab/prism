@@ -1978,21 +1978,36 @@ static void test_m02_1_coretext_zero_reshape_layout_queries(void) {
             fabs(sel_rev[0].width - sel_buf[0].width) < 1e-6,
         "reversed selection matches forward selection");
 
-  /* Partial surrogate range [3, 4] must expand to full Emoji [3, 5] */
-  CHECK_EQ_I32(
-      prism_macos_text_selection_rects(&engine, res_mix.shaped_text_id, 3, 4, sel_buf, 8, &sel_count),
-      PRISM_OK,
-      "surrogate partial selection [3,4] ok");
-  CHECK_EQ_I32(sel_count, 1, "surrogate partial selection count == 1");
-  CHECK(fabs(sel_buf[0].x - c3.x) < 0.01 &&
-            fabs((sel_buf[0].x + sel_buf[0].width) - c5.x) < 0.01,
-        "partial surrogate selection expanded to whole Emoji cluster [3,5]");
+  /* Partial surrogate ranges [3,4), [4,5), [4,3), [5,4) must expand to full Emoji [3,5) */
+  const int32_t partial_pairs[4][2] = {{3, 4}, {4, 5}, {4, 3}, {5, 4}};
+  for (int i = 0; i < 4; i++) {
+    CHECK_EQ_I32(
+        prism_macos_text_selection_rects(
+            &engine, res_mix.shaped_text_id, partial_pairs[i][0], partial_pairs[i][1], sel_buf, 8, &sel_count),
+        PRISM_OK,
+        "surrogate partial selection ok");
+    CHECK_EQ_I32(sel_count, 1, "surrogate partial selection count == 1");
+    CHECK(fabs(sel_buf[0].x - c3.x) < 0.01 &&
+              fabs((sel_buf[0].x + sel_buf[0].width) - c5.x) < 0.01,
+          "partial surrogate selection expanded to whole Emoji cluster [3,5]");
+  }
 
+  /* DEF-03 regression: ALL collapsed ranges (including mid-surrogate [4,4), high [3,3), OOB) return 0 rects */
+  const int32_t collapsed_offsets[6] = {0, 2, 3, 4, 5, 999};
+  for (int i = 0; i < 6; i++) {
+    int32_t off = collapsed_offsets[i];
+    CHECK_EQ_I32(
+        prism_macos_text_selection_rects(
+            &engine, res_mix.shaped_text_id, off, off, sel_buf, 8, &sel_count),
+        PRISM_OK,
+        "collapsed selection ok");
+    CHECK_EQ_I32(sel_count, 0, "collapsed selection (including mid-surrogate [4,4)) returns 0 rects");
+  }
   CHECK_EQ_I32(
-      prism_macos_text_selection_rects(&engine, res_mix.shaped_text_id, 2, 2, sel_buf, 8, &sel_count),
+      prism_macos_text_selection_rects(&engine, res_mix.shaped_text_id, -5, -5, sel_buf, 8, &sel_count),
       PRISM_OK,
-      "collapsed selection ok");
-  CHECK_EQ_I32(sel_count, 0, "collapsed selection count == 0");
+      "collapsed negative selection [-5,-5] ok");
+  CHECK_EQ_I32(sel_count, 0, "collapsed negative selection [-5,-5] returns 0 rects");
 
   /* 2c. Hit testing across ASCII, CJK, Emoji surrogate cluster & out-of-bounds */
   double emoji_left_q = c3.x + (c5.x - c3.x) * 0.2;
@@ -2390,6 +2405,191 @@ static void test_m02_1_nstextinputclient_pasteboard_keys_scroll_drag_cursors(voi
          final_stats.ct_live_count);
 }
 
+/* ---- Test 19 (M-02.1 DEF-04): AppKit Ctrl+<key> control codes must NOT hijack special keys ---- */
+
+static int u16_equals_ascii(const uint16_t *u16, int32_t len, const char *ascii) {
+  size_t alen = strlen(ascii);
+  if (len < 0 || (size_t)len != alen) {
+    return 0;
+  }
+  for (size_t i = 0; i < alen; i++) {
+    if (u16[i] != (uint16_t)(unsigned char)ascii[i]) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static void test_m02_1_def04_ctrl_control_chars_do_not_hijack_special_keys(void) {
+  g_tests_run += 1;
+
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 960.0;
+  cfg.logical_height = 700.0;
+  cfg.scale_factor = 1.0;
+  cfg.use_isolated_pasteboard = 1;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "workspace host created for DEF-04 regression");
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "frame 0 ok");
+
+  /* Focus row 0 editor ("Hello") */
+  CHECK_EQ_I32(
+      prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+      PRISM_OK,
+      "focus editor-row-0");
+
+  prism_workspace_snapshot_t snap;
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap initial");
+  CHECK(u16_equals_ascii(snap.editor_text_utf16, snap.editor_text_utf16_len, "Hello"),
+        "initial editor text == 'Hello'");
+  CHECK(u16_equals_ascii(snap.focused_key_utf16, snap.focused_key_utf16_len, "editor-row-0"),
+        "initial focused_key == 'editor-row-0'");
+
+  /* Send all 8 colliding AppKit Ctrl+<key> control codes on focused editor: none may delete/tab/enter/escape */
+  const struct {
+    uint16_t key_code;
+    uint16_t ctrl_char;
+    uint16_t base_char;
+    int32_t mods;
+    const char *label;
+  } ctrl_cases[8] = {
+      {0x04, 0x0008U, 'h', PRISM_MODIFIER_CTRL, "Ctrl+H (0x08 vs Backspace)"},
+      {0x2C, 0x007FU, '?', PRISM_MODIFIER_CTRL | PRISM_MODIFIER_SHIFT, "Ctrl+? (0x7F vs Backspace)"},
+      {0x22, 0x0009U, 'i', PRISM_MODIFIER_CTRL, "Ctrl+I (0x09 vs Tab)"},
+      {0x10, 0x0019U, 'y', PRISM_MODIFIER_CTRL, "Ctrl+Y (0x19 vs BackTab)"},
+      {0x08, 0x0003U, 'c', PRISM_MODIFIER_CTRL, "Ctrl+C (0x03 vs Keypad Enter)"},
+      {0x26, 0x000AU, 'j', PRISM_MODIFIER_CTRL, "Ctrl+J (0x0A vs Enter)"},
+      {0x2E, 0x000DU, 'm', PRISM_MODIFIER_CTRL, "Ctrl+M (0x0D vs Enter)"},
+      {0x21, 0x001BU, '[', PRISM_MODIFIER_CTRL, "Ctrl+[ (0x1B vs Escape)"},
+  };
+  for (int i = 0; i < 8; i++) {
+    uint16_t c = ctrl_cases[i].ctrl_char;
+    uint16_t b = ctrl_cases[i].base_char;
+    CHECK_EQ_I32(
+        prism_macos_host_send_ns_key_down(
+            host, ctrl_cases[i].key_code, &c, 1, &b, 1, ctrl_cases[i].mods, 0),
+        PRISM_OK,
+        ctrl_cases[i].label);
+    CHECK_EQ_I32(
+        prism_macos_host_send_ns_key_up(
+            host, ctrl_cases[i].key_code, &c, 1, &b, 1, ctrl_cases[i].mods),
+        PRISM_OK,
+        ctrl_cases[i].label);
+    CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after ctrl key");
+    CHECK_EQ_I32(snap.editor_text_utf16_len, 5, "DEF-04: Ctrl+<key> did NOT delete characters from 'Hello'");
+    CHECK(u16_equals_ascii(snap.focused_key_utf16, snap.focused_key_utf16_len, "editor-row-0"),
+          "DEF-04: Ctrl+<key> did NOT move focus off editor-row-0");
+  }
+
+  /* Positive control: genuine Backspace, Tab, Shift+Tab (BackTab 0x0019) & empty chars_ign fallback still work */
+  const uint16_t ch_bs[1] = {0x007FU};
+  CHECK_EQ_I32(prism_macos_host_send_ns_key_down(host, 0x33, ch_bs, 1, ch_bs, 1, 0, 0), PRISM_OK, "real Backspace");
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after Backspace");
+  CHECK(u16_equals_ascii(snap.editor_text_utf16, snap.editor_text_utf16_len, "Hell"),
+        "real Backspace deleted 'o' -> 'Hell'");
+
+  const uint16_t ch_tab[1] = {'\t'};
+  const uint16_t ch_backtab[1] = {0x0019U};
+  CHECK_EQ_I32(prism_macos_host_send_ns_key_down(host, 0x30, ch_tab, 1, ch_tab, 1, 0, 0), PRISM_OK, "real Tab");
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after Tab");
+  CHECK(!u16_equals_ascii(snap.focused_key_utf16, snap.focused_key_utf16_len, "editor-row-0"),
+        "real Tab moved focus forward");
+
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x30, ch_backtab, 1, ch_backtab, 1, PRISM_MODIFIER_SHIFT, 0),
+      PRISM_OK,
+      "real Shift+Tab BackTab (0x0019)");
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after BackTab");
+  CHECK(u16_equals_ascii(snap.focused_key_utf16, snap.focused_key_utf16_len, "editor-row-0"),
+        "real Shift+Tab BackTab restored focus to editor-row-0");
+
+  /* Open modal FocusTrap dialog and verify Ctrl+C/J/M/[/I/Y do NOT confirm, close, or escape trap */
+  CHECK_EQ_I32(
+      prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_OPEN_MODAL, 0, 0),
+      PRISM_OK,
+      "open modal dialog");
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap modal open");
+  CHECK_EQ_I32(snap.modal_open, 1, "modal_open == 1");
+  CHECK_EQ_I32(snap.modal_confirm_count, 0, "modal_confirm_count == 0");
+  CHECK(u16_equals_ascii(snap.focused_key_utf16, snap.focused_key_utf16_len, "modal-confirm"),
+        "modal initial focus == modal-confirm");
+
+  for (int i = 0; i < 8; i++) {
+    uint16_t c = ctrl_cases[i].ctrl_char;
+    uint16_t b = ctrl_cases[i].base_char;
+    CHECK_EQ_I32(
+        prism_macos_host_send_ns_key_down(
+            host, ctrl_cases[i].key_code, &c, 1, &b, 1, ctrl_cases[i].mods, 0),
+        PRISM_OK,
+        "modal ctrl key");
+    CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap modal after ctrl");
+    CHECK_EQ_I32(snap.modal_open, 1, "DEF-04: Ctrl+<key> did NOT close modal dialog");
+    CHECK_EQ_I32(snap.modal_confirm_count, 0, "DEF-04: Ctrl+<key> did NOT confirm modal dialog");
+    CHECK(u16_equals_ascii(snap.focused_key_utf16, snap.focused_key_utf16_len, "modal-confirm"),
+          "DEF-04: Ctrl+<key> did NOT move focus inside modal");
+  }
+
+  /* Positive control on modal: real Escape dismisses, Keypad Enter & Return confirm */
+  const uint16_t ch_esc[1] = {0x001BU};
+  CHECK_EQ_I32(prism_macos_host_send_ns_key_down(host, 0x35, ch_esc, 1, ch_esc, 1, 0, 0), PRISM_OK, "real Escape");
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after Escape");
+  CHECK_EQ_I32(snap.modal_open, 0, "real Escape closed modal");
+  CHECK_EQ_I32(snap.modal_confirm_count, 0, "Escape did not increment confirm count");
+
+  /* Re-open modal -> real Keypad Enter (keyCode=0x4C, chars_ign=0x0003) confirms */
+  CHECK_EQ_I32(
+      prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_OPEN_MODAL, 0, 0),
+      PRISM_OK,
+      "reopen modal for Keypad Enter");
+  const uint16_t ch_kp_enter[1] = {0x0003U};
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x4C, ch_kp_enter, 1, ch_kp_enter, 1, 0, 0),
+      PRISM_OK,
+      "real Keypad Enter");
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after Keypad Enter");
+  CHECK_EQ_I32(snap.modal_open, 0, "real Keypad Enter closed modal");
+  CHECK_EQ_I32(snap.modal_confirm_count, 1, "real Keypad Enter confirmed modal (count=1)");
+
+  /* Re-open modal -> real Return (keyCode=0x24, chars_ign='\r') confirms */
+  CHECK_EQ_I32(
+      prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_OPEN_MODAL, 0, 0),
+      PRISM_OK,
+      "reopen modal for Return");
+  const uint16_t ch_ret[1] = {'\r'};
+  CHECK_EQ_I32(prism_macos_host_send_ns_key_down(host, 0x24, ch_ret, 1, ch_ret, 1, 0, 0), PRISM_OK, "real Return");
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after Return");
+  CHECK_EQ_I32(snap.modal_open, 0, "real Return closed modal");
+  CHECK_EQ_I32(snap.modal_confirm_count, 2, "real Return confirmed modal (count=2)");
+
+  /* Synthetic fallback: empty charactersIgnoringModifiers with non-empty characters="\t" still maps to Tab */
+  CHECK_EQ_I32(
+      prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+      PRISM_OK,
+      "refocus editor-row-0");
+  const uint16_t empty_u16[1] = {0};
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x00, ch_tab, 1, empty_u16, 0, 0, 0),
+      PRISM_OK,
+      "synthetic fallback Tab with empty charsIgnoringModifiers");
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after synthetic Tab");
+  CHECK(!u16_equals_ascii(snap.focused_key_utf16, snap.focused_key_utf16_len, "editor-row-0"),
+        "synthetic fallback Tab moved focus forward");
+
+  prism_session_diagnostics_t final_diag;
+  prism_macos_host_stats_t final_stats;
+  memset(&final_diag, 0, sizeof(final_diag));
+  memset(&final_stats, 0, sizeof(final_stats));
+  size_t leaked = prism_macos_host_destroy(host, &final_diag, &final_stats);
+  CHECK_EQ_I32((int32_t)leaked, 0, "DEF-04 test pool leaked 0");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "DEF-04 test strictly clean");
+  CHECK_EQ_I32(final_stats.ct_live_count, 0, "DEF-04 test ct_live == 0");
+
+  printf("  [ok] m02_1_def04_ctrl_control_chars_do_not_hijack_special_keys (confirm=%d, ct_live=%d)\n",
+         snap.modal_confirm_count,
+         final_stats.ct_live_count);
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -2413,6 +2613,7 @@ int main(void) {
     /* Q-05 M-02.1 CoreText zero-reshape queries & macOS NSTextInputClient/NSPasteboard/Input exoskeleton */
     test_m02_1_coretext_zero_reshape_layout_queries();
     test_m02_1_nstextinputclient_pasteboard_keys_scroll_drag_cursors();
+    test_m02_1_def04_ctrl_control_chars_do_not_hijack_special_keys();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     if (rc.moonbit_init_calls != 1) {

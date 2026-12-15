@@ -338,12 +338,18 @@ static int32_t macos_dispatch_ns_key_event(
   int32_t tag = PRISM_KEY_CODE_NAMED;
   int32_t arg = 0;
   int matched = 0;
+  int has_chars_ign = (chars_ign != nil && [chars_ign length] > 0) ? 1 : 0;
 
-  /* 1. Check well-known special characters first (supports synthetic NSEvent with keyCode=0). */
-  if (chars_ign != nil && [chars_ign length] == 1) {
+  /*
+   * 1. Check well-known special characters from `charactersIgnoringModifiers` first.
+   * Only fall back to `characters` when `charactersIgnoringModifiers` is empty, so
+   * AppKit `Ctrl+<key>` ASCII control codes in `characters` (0x03/0x08/0x09/0x0A/
+   * 0x0D/0x19/0x1B/0x7F) never hijack base keys into Enter/Backspace/Tab/Escape (DEF-04).
+   */
+  if (has_chars_ign && [chars_ign length] == 1) {
     matched = macos_map_special_unichar([chars_ign characterAtIndex:0], &tag, &arg);
   }
-  if (!matched && chars != nil && [chars length] == 1) {
+  if (!matched && !has_chars_ign && chars != nil && [chars length] == 1) {
     matched = macos_map_special_unichar([chars characterAtIndex:0], &tag, &arg);
   }
   /* 2. Check hardware macOS virtual keyCode for non-character special keys. */
@@ -2756,7 +2762,7 @@ int32_t prism_macos_host_send_ns_key_down(
         (chars_ignoring_mods_len > 0)
             ? [[NSString alloc] initWithCharacters:(const unichar *)chars_ignoring_mods_utf16
                                             length:(NSUInteger)chars_ignoring_mods_len]
-            : chars;
+            : ((chars_ignoring_mods_utf16 != NULL) ? @"" : chars);
     NSEvent *ev = [NSEvent keyEventWithType:NSEventTypeKeyDown
                                    location:NSMakePoint(0.0, 0.0)
                               modifierFlags:ns_flags_from_modifiers(modifiers)
@@ -2796,7 +2802,7 @@ int32_t prism_macos_host_send_ns_key_up(
         (chars_ignoring_mods_len > 0)
             ? [[NSString alloc] initWithCharacters:(const unichar *)chars_ignoring_mods_utf16
                                             length:(NSUInteger)chars_ignoring_mods_len]
-            : chars;
+            : ((chars_ignoring_mods_utf16 != NULL) ? @"" : chars);
     NSEvent *ev = [NSEvent keyEventWithType:NSEventTypeKeyUp
                                    location:NSMakePoint(0.0, 0.0)
                               modifierFlags:ns_flags_from_modifiers(modifiers)

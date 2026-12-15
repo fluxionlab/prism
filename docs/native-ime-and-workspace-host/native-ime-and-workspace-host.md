@@ -1,13 +1,13 @@
 ```text
 status: 实现中
 design-round: 0/3
-cycle: 3/9
+cycle: 4/9
 current-milestone: M-02
 milestones: 1/3
 risks: 4/6
-progress: 未达成的编号要求项(down): 8, 8, 8, 5
+progress: 未达成的编号要求项(down): 8, 8, 8, 5, 5
 reentries: 0
-next-step: M-02.1: 实现 platforms/macos/prism_macos_text.{h,m} 缓存 CoreText 零重塑形同步布局查询，并在 platforms/macos/prism_macos_host.{h,m} 接入 NSTextInputClient、屏幕左下角坐标换算、键盘/滚轮/NSPasteboard/跨界拖拽/mouseExited 与 5 种 NSCursor
+next-step: M-02.1: 修复 DEF-03（CoreText selection_rects 折叠代理对空选区误扩）与 DEF-04（macOS keyDown/keyUp 中 Ctrl+<key> 被 event.characters 控制字符劫持为 Enter/Backspace/Tab/Escape），补充先红后绿回归测试并通过全量门禁
 ```
 
 # Q-05 设计文档：原生输入法闭环与高密度桌面工作台宿主集成
