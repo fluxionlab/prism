@@ -1,13 +1,13 @@
 ```text
 status: 实现中
 design-round: 0/3
-cycle: 3/6
+cycle: 4/6
 current-milestone: M-03
 milestones: 2/3
-risks: 4/6
-progress: 未达成的编号要求项(down): 6, 5, 3, 2
+risks: 6/6
+progress: 未达成的编号要求项(down): 6, 5, 3, 2, 1
 reentries: 0
-next-step: M-03.1：实现 Windows 原生 HMENU/CreateAcceleratorTableW/WM_COMMAND 与 COM IDropTarget 闭环（platforms/windows/prism_windows_menu.{h,cpp}、prism_windows_dnd.{h,cpp}、prism_windows_host.{h,cpp}、test_windows_host.cpp），更新 scripts/test-native-hosts.sh 门禁并在草稿 PR #6 三平台 CI（含 windows-latest）实测全绿以退休 R-04 与 R-05
+next-step: M-03.2：合并最新 origin/main，通过本机 scripts/ci.sh 与 scripts/test-native-host-gate.sh，推送并转正 PR #6，等待三平台 GitHub Actions 全绿后执行 gh pr merge native-menus-and-dnd --merge 合入 main，并将 M-03 标为待审
 ```
 
 # 设计文档：`native-menus-and-dnd`（Q-07 桌面原生应用菜单栏与操作系统级拖放路由闭环）
@@ -107,8 +107,8 @@ next-step: M-03.1：实现 Windows 原生 HMENU/CreateAcceleratorTableW/WM_COMMA
 | R-01 | macOS 无头环境下 `NSApp.mainMenu`、`[menu setAutoenablesItems:NO]`、`performKeyEquivalent:` 禁用拦截及 flipped `NSDraggingDestination` 坐标与 ARC 清理是否全部成立 | D-05 | 立项期最小实验 E1（[`evidence/d0/e1_macos_menu_dnd_probe.txt`](evidence/d0/e1_macos_menu_dnd_probe.txt)）已证实全部成立且 `live_targets=0` | **已退休** |
 | R-02 | `@locus.hit_test` 是否原生支持 `ClipShape::RoundedRect` 后代裁剪与滚动 `W_children` 逆变换且输出完整 `node_path()` | D-01, D-04 | 立项期核读 `.deps/locus/src/input/hit_testing.mbt#L328-L422` 证实原生支持；将在 `M-01.1` / `M-01.2` 以带圆角裁剪滚动场景的真实单测固化验证 | **已退休** |
 | R-03 | `APP_KIND_WORKSPACE` 增补菜单与左分栏 `DropDock` 后是否保持所有既有 Q-05/Q-06 坐标、节点上限（`<350/<400/<900`）与 `a11y<=160` 全绿 | D-04 | `M-01.2` 集成后干净克隆全量实测通过（`scopes=752<900`、`layout=279<350`、`scene=313<400`、`a11y peak_elems=118<=160`，`workspace_test.mbt`/`a11y_integration_test.mbt`/`test_macos_host.m` 零退化） | **已退休** |
-| R-04 | `windows-latest` 上 `prism_windows_host.cpp` 当前已调用 `CoInitializeEx`，引入 `OleInitialize` + `RegisterDragDrop` 时是否因 COM 公寓模型冲突返回 `RPC_E_CHANGED_MODE` 或影响现有 UIAutomation COM Provider | D-06 | 在 `M-03.1` 核查现有 `CoInitializeEx` 参数（统一使用 `COINIT_APARTMENTTHREADED` / `OleInitialize`）并推送草稿 PR 到 `windows-latest` 实测；若 UIA 与 OLE 共存 STA 成立则全程验证 `RegisterDragDrop`/`RevokeDragDrop` 返回 `S_OK`；若某测试线程处于 MTA 则记录 `ole_register_hr` 并在 STA 测试线程与直接 `IDropTarget` 路径双验证，同时断言 `drop_target_live=0`、`uia_live=0` | 开放（`M-03` 退休） |
-| R-05 | `windows-latest` 无头 `HWND`（隐藏窗口 `WS_OVERLAPPEDWINDOW` 未显示）上 `SetMenu` / `GetMenuItemInfoW` / `TranslateAcceleratorW` / `ScreenToClient` 在不同 DPI 下的精确行为 | D-06 | 在 `M-03.1` 推送草稿 PR 到 `windows-latest` 实测；若隐藏窗口下 `SetMenu` 改变客户区高度影响既有像素坐标，分支为在测试窗口显式通过 `AdjustWindowRectExForDpi(..., bMenu=TRUE, ...)` 补偿窗口外框尺寸，或仅在挂载了菜单的会话按需附着 `HMENU` 并保持像素客户区尺寸恒定 | 开放（`M-03` 退休） |
+| R-04 | `windows-latest` 上 `prism_windows_host.cpp` 当前已调用 `CoInitializeEx`，引入 `OleInitialize` + `RegisterDragDrop` 时是否因 COM 公寓模型冲突返回 `RPC_E_CHANGED_MODE` 或影响现有 UIAutomation COM Provider | D-06 | `M-03.1` 草稿 PR `#6`（`a355191`）`windows-latest` 实测运行 `49654757782`（job `152936928918`）证实 `OleInitialize` 与既有 `CoInitializeEx(COINIT_APARTMENTTHREADED)` 及 UIAutomation COM Provider 在 STA 线程无冲突共存，`RegisterDragDrop`/`RevokeDragDrop` 均返回 `S_OK`，`drop_target_live=0`、`uia_live=0` | **已退休** |
+| R-05 | `windows-latest` 无头 `HWND`（隐藏窗口 `WS_OVERLAPPEDWINDOW` 未显示）上 `SetMenu` / `GetMenuItemInfoW` / `TranslateAcceleratorW` / `ScreenToClient` 在不同 DPI 下的精确行为 | D-06 | `M-03.1` 草稿 PR `#6`（`a355191`）`windows-latest` 实测运行 `49654757782`（job `152936928918`）证实 `prism_windows_host_attach_hmenu` 通过 `AdjustWindowRectExForDpi` + 外框补偿保持 `1.0x`/`1.5x`/`2.0x` 物理客户区精确无偏差（`wm_size_count=0`），`GetMenuItemInfoW`/`TranslateAcceleratorW`/`ScreenToClient` 及既有全部 27 项用例零退化 | **已退休** |
 | R-06 | 共享 `MenuUpdate` / 变长拖放 `HostEvent` 在跨平台 MSVC `-W4 -WX` 与 Clang/GCC `-std=c11 -Wall -Wextra -Werror` 下是否存在对齐、有符号/无符号转换或内存/ASan 边界问题 | D-02, D-03 | `M-01.2` 本机干净克隆 Clang `-std=c11 -Wall -Wextra -Werror` + ASan/UBSan 全绿，且草稿 PR `#6`（`aa3a819`）GitHub Actions 运行 `49643359226` 在 `ubuntu-latest`、`macos-latest`、`windows-latest`（MSVC `-std:c11 -W4 -WX`）三平台矩阵全绿 | **已退休** |
 
 ## 5. 验收契约

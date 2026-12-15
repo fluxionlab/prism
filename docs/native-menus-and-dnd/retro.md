@@ -226,3 +226,39 @@
 - **本轮用量**：无（执行环境未报告 token/费用；外部付费 `0 美元`）
 - **活动墙钟**：`11m` 开发 + `2.5m` 远端三平台 CI（`05:33`–`05:46 +0800`）
 - **下一步**：提交本步文档/证据落盘检查点并交由主 agent 派发 `cycle=4` 独立验收者核验 `M-03.1`。
+
+## 派发验收 cycle=4 | 主 agent
+- **时间**：`2026-12-16 05:48 +0800`
+- **派发对象**：验收者（圈 `4`，核验步 `M-03.1` 检查点 `a355191` / `5551555` 及草稿 PR `#6` 三平台 CI 运行 `49654757782`）
+- **模型与强度**：Gemini 4 Neon / High（`invoke_subagent(TypeName="self", Model="inherit")`）
+- **摘要**：核对 `M-03.1` 已提交检查点 `a355191`（草稿 PR `#6` 三平台 CI 运行 `49654757782` 含 `windows-latest` `WINDOWS_HOST_PASS tests=31` 全绿）与证据提交 `5551555`（工作树干净），已填写「工作者提案」，派发独立验收者执行 `cycle=4` 核验。
+- **用量**：无
+
+
+## 圈 4（核验步 M-03.1） | 验收者
+- **模型与强度**：Gemini 4 Neon / High（Antigravity `invoke_subagent(TypeName="self", Model="inherit")`）
+- **结论**：**`接受`**——在 `_build/verify-cycle-4` 干净克隆（checkout `5551555`，确认 `a355191..5551555` 仅含 `docs/native-menus-and-dnd/` 差异；显式传入只读上游路径执行 `ensure-deps.sh`，复验后已彻底删除临时目录）上全量独立复验通过，并独立通过 `gh pr view 6` 与 `gh run view 49654757782` 核查三平台 CI 矩阵与 `windows-latest` 日志全绿；无阻塞实现缺陷与验证缺口。编号要求 **`R5`** 达成，风险 **`R-04`** 与 **`R-05`** 标为 **`已退休`**（`risks: 6/6`），进度量 `未达成的编号要求项(down)` 记账 `6, 5, 3, 2 -> 1`（仅余 `R6` 合入 `main` 与干净克隆终验），`cycle` 推进至 `4/6`，里程碑 **`M-03`** 保持 **`开放`**，`next-step` 推进至 **`M-03.2`**。
+- **对上一轮预期的逐条核对**：
+  1. 「干净克隆执行本机 `bash scripts/ci.sh` 与 `bash scripts/test-native-host-gate.sh` 全部零警告通过（含新增 Windows 菜单/拖放头文件 C11/C++17 语法与静态协议边界检查 `WINDOWS_STATIC_OK`、macOS `31/31`、C11 `27/27`、三后端同构全绿、`.deps/*` 零污染）」→ **命中**（干净克隆 `5551555` 上 `bash scripts/ci.sh` 与 `bash scripts/test-native-host-gate.sh` 退出码均为 `0`、`22s`：Native `163/163`、JS `160/160`、Wasm-GC `160/160`、`C11_ROUNDTRIP_PASS tests=27 ... runtime_clean=1 a11y_live=0 menu_live=0`、`MACOS_HOST_PASS tests=31 ... menu_live=0 a11y_live=0 ct_live=0 runtime_clean=1`、`WINDOWS_STATIC_OK`、三上游 `.deps/{delta,layout,locus}` `git status --porcelain` 全空）。
+  2. 「草稿 PR `#6` 对应本步检查点提交的 GitHub Actions 三平台矩阵（`ubuntu-latest`、`macos-latest`、`windows-latest`）全部 `conclusion=success`，其中 `windows-latest` 实测输出含 `WINDOWS_HOST_PASS` 且满足 `hmenu_live=0`、`haccel_live=0`、`drop_target_live=0`、`uia_live=0`、`dw_live=0`、`runtime_clean=1`（可退休 `R-04`、`R-05`）」→ **命中**（独立执行 `gh pr view 6` 与 `gh run view 49654757782` 核实 `headRefOid=a355191ff417b695315920a9b60e65fbd2a77d07`、`ubuntu-latest` job `152936929503`、`macos-latest` job `152936929477`、`windows-latest` job `152936928918` 全部 `success`；独立核查 `windows-latest` 日志确认 MSVC `-std:c11`/`-std:c++17 -MT -W4 -WX` 零警告编译链接 `shell32.lib`，`C11_ROUNDTRIP_PASS tests=27`，`WINDOWS_HOST_PASS tests=31 moonbit_init=1 bytes_rc=381/381 active_sessions=0 active_windows=0 hmenu_live=0 haccel_live=0 drop_target_live=0 uia_live=0 dw_live=0 runtime_clean=1`，足以退休 `R-04` 与 `R-05`）。
+  3. 「检查点已提交并推送，留存 `docs/native-menus-and-dnd/evidence/cycle-4/` 证据，`M-03` 保持 `开放`；预计 `M-03.1` 工作者活动开发墙钟约 `25–35m`（不含远端 CI 队列等待）」→ **命中**（代码提交 `a355191` 已推送至 `origin/native-menus-and-dnd`，文档提交 `5551555`，`evidence/cycle-4/` 三份证据齐全，`M-03` 保持 `开放`，实际开发墙钟 `11m` + 远端 CI `2.5m` 优于预计）。
+  - 偏离核对：无偏离。
+- **本轮写下的预期与预计投入**：
+  1. PR `#6` 已转正并 `MERGED` 合入 `origin/main`，其合并前最终 HEAD 对应的 GitHub Actions `ubuntu-latest`、`macos-latest`、`windows-latest` 三平台矩阵全部 `conclusion=success`（含全部零泄漏断言）。
+  2. 验收者在 `origin/main` 干净克隆上独立执行全量 `bash scripts/ci.sh` 与 `bash scripts/test-native-host-gate.sh` 全部零警告通过，且 `.deps/{delta,layout,locus}` 零污染、`.mbti` 零漂移。
+  3. `docs/native-menus-and-dnd/evidence/cycle-5/` 证据齐全且 `M-03` 已标为 `待审`；预计 `M-03.2` 工作者投入 `10–15m`（含远端三平台 CI 与合并）。
+- **偏离说明**：无（严格在 `_build/verify-cycle-4` 干净克隆独立复验并清理临时目录，同时独立核查草稿 PR `#6` 三平台 CI 运行记录与 `windows-latest` 日志）。
+- **证据位置**：
+  - `docs/native-menus-and-dnd/native-menus-and-dnd-acceptance.md`
+  - `docs/native-menus-and-dnd/native-menus-and-dnd.md`（状态头 `cycle: 4/6`、`current-milestone: M-03`、`milestones: 2/3`、`risks: 6/6`、`progress: 6, 5, 3, 2, 1`、`next-step: M-03.2`）
+  - 独立干净克隆复验提交：`5551555`（代码 `a355191`，`bash scripts/ci.sh` + `test-native-host-gate.sh` `22s` 全绿）与独立 `gh run view 49654757782`（三平台 `success`，`windows-latest` job `152936928918` `WINDOWS_HOST_PASS tests=31` 全零泄漏）
+- **本轮用量**：无（执行环境未报告 token/费用；外部付费 `0 美元`）
+- **活动墙钟**：`3m`（`05:47`–`05:50 +0800`）
+- **下一步**：交主 agent 按状态头 `next-step` 派发新工作者执行 `M-03.2`。
+
+## 派发 M-03.2 | 主 agent
+- **时间**：`2026-12-16 05:51 +0800`
+- **派发对象**：工作者（步 `M-03.2`）
+- **模型与强度**：Gemini 4 Neon / High（`invoke_subagent(TypeName="self", Model="inherit")`）
+- **摘要**：`cycle=4` 独立验收结论为 `接受`，`R5` 达成，`R-04`/`R-05` 退休（`risks: 6/6`），`progress` 推进为 `6, 5, 3, 2, 1`；核对状态头与验收记录一致后派发新工作者执行最终步 `M-03.2`（合并最新 `origin/main`、转正 PR `#6`、三平台 CI 全绿后合入 `main` 并标 `M-03` 为 `待审`）。
+- **用量**：无
