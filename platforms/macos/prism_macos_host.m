@@ -1,4 +1,5 @@
 #import "prism_macos_host.h"
+#import "prism_macos_a11y.h"
 #import "prism_macos_text.h"
 
 #import <Cocoa/Cocoa.h>
@@ -53,6 +54,9 @@ struct prism_macos_host {
   /* Shared four-party text pool + CoreText shaper */
   prism_text_pool_t text_pool;
   prism_macos_text_engine_t text_engine;
+
+  /* Q-06 macOS NSAccessibility incremental mirror tree & element table (D-05, D-06) */
+  prism_macos_a11y_t *a11y;
 
   /* Two-phase candidate staging (strictly respects N-02 callback reentrancy guard) */
   int32_t defer_frame_commit;
@@ -475,6 +479,17 @@ static void ensure_ns_app_initialized(void) {
   return [super backingScaleFactor];
 }
 
+- (nullable id)accessibilityFocusedUIElement {
+  NSView *cv = [self contentView];
+  if (cv != nil) {
+    id focused = [cv accessibilityFocusedUIElement];
+    if (focused != nil && focused != cv && focused != self) {
+      return focused;
+    }
+  }
+  return [super accessibilityFocusedUIElement];
+}
+
 @end
 
 /* ---- NSWindowDelegate for Live Resize & windowDidChangeBackingProperties: (D-05, N-03) ---- */
@@ -574,6 +589,39 @@ static void ensure_ns_app_initialized(void) {
 
 - (BOOL)acceptsFirstResponder {
   return YES;
+}
+
+/* ---- NSAccessibility container protocol (D-06: retained scene-graph accessibility subtree) ---- */
+
+- (BOOL)isAccessibilityElement {
+  return NO;
+}
+
+- (nullable NSArray *)accessibilityChildren {
+  prism_macos_host_t *h = self.host;
+  if (h == NULL || h->session_closed || h->session_destroyed || h->a11y == NULL) {
+    return @[];
+  }
+  return prism_macos_a11y_view_children(h->a11y);
+}
+
+- (nullable id)accessibilityFocusedUIElement {
+  prism_macos_host_t *h = self.host;
+  if (h == NULL || h->session_closed || h->session_destroyed || h->a11y == NULL) {
+    return nil;
+  }
+  return prism_macos_a11y_focused_element(h->a11y);
+}
+
+- (nullable id)accessibilityHitTest:(NSPoint)point {
+  prism_macos_host_t *h = self.host;
+  if (h != NULL && !h->session_closed && !h->session_destroyed && h->a11y != NULL) {
+    id hit = prism_macos_a11y_hit_test_screen_point(h->a11y, point);
+    if (hit != nil) {
+      return hit;
+    }
+  }
+  return [super accessibilityHitTest:point];
 }
 
 - (void)updateTrackingAreas {
@@ -1824,6 +1872,18 @@ static void macos_clear_staged_buffer(prism_macos_host_t *host) {
   host->staged_commit_len = 0;
 }
 
+static void macos_window_on_a11y_update(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *update_bytes,
+    int32_t update_len) {
+  prism_macos_host_t *host = (prism_macos_host_t *)user_data;
+  if (host == NULL || host->a11y == NULL) {
+    return;
+  }
+  prism_macos_a11y_on_update(host->a11y, window_handle, update_bytes, update_len);
+}
+
 static void macos_window_on_frame_commit(
     void *user_data,
     uint64_t window_handle,
@@ -2013,6 +2073,9 @@ static int32_t macos_handle_live_size_or_scale_change(
   if (rc == PRISM_OK && !host->defer_frame_commit) {
     rc = prism_macos_host_commit_pending_frame(host);
   }
+  if (rc == PRISM_OK) {
+    prism_macos_a11y_flush_notifications(host->a11y);
+  }
   host->in_programmatic_resize = 0;
   host->last_ns_event_rc = rc;
   return rc;
@@ -2104,8 +2167,17 @@ prism_macos_host_t *prism_macos_host_create(const prism_macos_host_config_t *con
     }
     prism_macos_text_engine_init(&host->text_engine, &host->text_pool);
 
+    host->a11y = prism_macos_a11y_create(host);
+    if (host->a11y == NULL) {
+      prism_text_pool_deinit(&host->text_pool);
+      free(host);
+      return NULL;
+    }
+
     if (allocate_backing_surface(
             host, config->logical_width, config->logical_height, config->scale_factor) != PRISM_OK) {
+      prism_macos_a11y_destroy(host->a11y);
+      host->a11y = NULL;
       prism_text_pool_deinit(&host->text_pool);
       free(host);
       return NULL;
@@ -2200,6 +2272,12 @@ prism_macos_host_t *prism_macos_host_create(const prism_macos_host_config_t *con
     icbs.clipboard_write_utf16 = macos_window_clipboard_write_utf16;
     icbs.clipboard_read_utf16 = macos_window_clipboard_read_utf16;
     (void)prism_bridge_window_set_interaction_callbacks(handle, &icbs);
+
+    prism_window_a11y_callbacks_t acbs;
+    memset(&acbs, 0, sizeof(acbs));
+    acbs.user_data = host;
+    acbs.on_a11y_update = macos_window_on_a11y_update;
+    (void)prism_bridge_window_set_a11y_callbacks(handle, &acbs);
     return host;
   }
 }
@@ -2375,6 +2453,7 @@ int32_t prism_macos_host_recover_surface(prism_macos_host_t *host) {
       return commit_rc;
     }
 
+    prism_macos_a11y_flush_notifications(host->a11y);
     host->stats.surface_recovery_count += 1;
     return PRISM_OK;
   }
@@ -2455,6 +2534,9 @@ int32_t prism_macos_host_render_frame(prism_macos_host_t *host) {
     if (rc == PRISM_OK && !host->defer_frame_commit) {
       rc = prism_macos_host_commit_pending_frame(host);
     }
+    if (rc == PRISM_OK) {
+      prism_macos_a11y_flush_notifications(host->a11y);
+    }
     return rc;
   }
 }
@@ -2500,6 +2582,7 @@ int32_t prism_macos_host_dispatch_event(
     if (rc == PRISM_OK && event->tag == PRISM_EVENT_TAG_CLOSE) {
       host->session_closed = 1;
       host->session_destroyed = 1;
+      prism_macos_a11y_teardown_tree(host->a11y);
       (void)apply_teardown_staged(host);
       if (prism_bridge_window_get_diagnostics(host->window_handle, &host->cached_final_diag) ==
           PRISM_OK) {
@@ -2509,6 +2592,9 @@ int32_t prism_macos_host_dispatch_event(
     }
     if (rc == PRISM_OK && !host->defer_frame_commit) {
       rc = prism_macos_host_commit_pending_frame(host);
+    }
+    if (rc == PRISM_OK && !host->session_closed && !host->session_destroyed) {
+      prism_macos_a11y_flush_notifications(host->a11y);
     }
     if (rc == PRISM_OK && !host->session_closed && !host->session_destroyed &&
         (event->tag == PRISM_EVENT_TAG_POINTER_DOWN ||
@@ -3199,7 +3285,81 @@ prism_macos_host_stats_t prism_macos_host_get_stats(const prism_macos_host_t *ho
   st.active_backend = host->active_backend;
   st.active_gpu_flights = (int32_t)host->gpu_flight_count;
   st.has_staged_commit = host->has_staged_commit;
+  prism_macos_a11y_stats_t ast = prism_macos_a11y_get_stats(host->a11y);
+  st.a11y_update_calls = ast.update_calls;
+  st.a11y_decode_errors = ast.decode_errors;
+  st.a11y_live_node_count = ast.live_node_count;
+  st.a11y_exposed_node_count = ast.exposed_node_count;
+  st.a11y_element_live_count = ast.element_live_count;
+  st.a11y_global_element_live_count = prism_macos_a11y_live_element_count();
+  st.a11y_focus_notifications_posted = ast.focus_notifications_posted;
+  st.a11y_actions_dispatched = ast.actions_dispatched;
+  st.a11y_actions_rejected = ast.actions_rejected;
+  st.a11y_reentrancy_errors = ast.reentrancy_errors;
   return st;
+}
+
+/* ---- Q-06 Host-level AppKit & accessibility inspection helpers ---- */
+
+NSView *prism_macos_host_get_nsview(const prism_macos_host_t *host) {
+  return (host != NULL) ? host->view : nil;
+}
+
+NSWindow *prism_macos_host_get_nswindow(const prism_macos_host_t *host) {
+  return (host != NULL) ? host->window : nil;
+}
+
+int32_t prism_macos_host_is_closed_or_destroyed(const prism_macos_host_t *host) {
+  if (host == NULL) {
+    return 1;
+  }
+  return (host->session_closed || host->session_destroyed) ? 1 : 0;
+}
+
+void prism_macos_host_note_wrong_handle_callback(prism_macos_host_t *host) {
+  if (host != NULL) {
+    host->stats.wrong_handle_callbacks += 1;
+  }
+}
+
+const prism_a11y_tree_t *prism_macos_host_get_a11y_tree(const prism_macos_host_t *host) {
+  return (host != NULL) ? prism_macos_a11y_get_tree(host->a11y) : NULL;
+}
+
+void prism_macos_host_set_a11y_focus_observer(
+    prism_macos_host_t *host,
+    prism_macos_a11y_focus_observer_fn observer,
+    void *ctx) {
+  if (host != NULL) {
+    prism_macos_a11y_set_focus_observer(host->a11y, observer, ctx);
+  }
+}
+
+int32_t prism_macos_host_get_a11y_focus_notification_count(const prism_macos_host_t *host) {
+  return (host != NULL) ? prism_macos_a11y_get_focus_notification_count(host->a11y) : 0;
+}
+
+int32_t prism_macos_host_get_a11y_focus_notification(
+    const prism_macos_host_t *host,
+    int32_t index,
+    prism_macos_a11y_focus_notif_t *out_notif) {
+  if (host == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  return prism_macos_a11y_get_focus_notification(host->a11y, index, out_notif);
+}
+
+void prism_macos_host_clear_a11y_focus_notifications(prism_macos_host_t *host) {
+  if (host != NULL) {
+    prism_macos_a11y_clear_focus_notifications(host->a11y);
+  }
+}
+
+int32_t prism_macos_host_a11y_request_full_reset(prism_macos_host_t *host) {
+  if (host == NULL || host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  return prism_bridge_window_request_a11y_full_reset(host->window_handle);
 }
 
 void prism_macos_host_get_physical_size(
@@ -3324,6 +3484,7 @@ int32_t prism_macos_host_close_window(
         (void)prism_bridge_window_get_diagnostics(host->window_handle, out_diag);
       }
     }
+    prism_macos_a11y_teardown_tree(host->a11y);
     teardown_appkit_and_backing(host);
     return rc;
   }
@@ -3348,6 +3509,9 @@ size_t prism_macos_host_destroy(
     if (out_final_stats != NULL) {
       *out_final_stats = prism_macos_host_get_stats(host);
     }
+
+    prism_macos_a11y_destroy(host->a11y);
+    host->a11y = NULL;
 
     /* Free ticket arrays without silently calling end_gpu_flight so leaks are accurately reported. */
     for (size_t i = 0; i < host->gpu_flight_count; i++) {

@@ -242,6 +242,7 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
   )
   MACOS_OBJC_SRCS=(
     "$ROOT_DIR/platforms/macos/prism_macos_text.m"
+    "$ROOT_DIR/platforms/macos/prism_macos_a11y.m"
     "$ROOT_DIR/platforms/macos/prism_macos_host.m"
     "$ROOT_DIR/platforms/macos/test_macos_host.m"
   )
@@ -253,10 +254,7 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
   done
 
   if grep -rnE '\b(NSTextField|NSTextView|NSButton|NSControl|NSScrollView|NSTableView)\b' \
-      "$ROOT_DIR/platforms/macos/prism_macos_host.h" \
-      "$ROOT_DIR/platforms/macos/prism_macos_host.m" \
-      "$ROOT_DIR/platforms/macos/prism_macos_text.h" \
-      "$ROOT_DIR/platforms/macos/prism_macos_text.m"; then
+      "$ROOT_DIR/platforms/macos"; then
     echo "error: platforms/macos must not substitute native AppKit controls (NSTextField/NSTextView/NSButton/NSControl/NSScrollView/NSTableView)" >&2
     exit 1
   fi
@@ -300,8 +298,11 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
   echo "==> [native-hosts] Running macOS headless/offscreen native host pixel & lifecycle suite..."
   MACOS_OUT="$OUT_DIR/macos_host.log"
   "$MACOS_BIN" | tee "$MACOS_OUT"
-  if ! grep -Fq "MACOS_HOST_PASS" "$MACOS_OUT"; then
-    echo "error: macOS native host suite did not report MACOS_HOST_PASS (zero tests or unexpected output)" >&2
+  if ! grep -Fq "MACOS_HOST_PASS" "$MACOS_OUT" ||
+     ! grep -Fq "a11y_live=0" "$MACOS_OUT" ||
+     ! grep -Fq "ct_live=0" "$MACOS_OUT" ||
+     ! grep -Fq "runtime_clean=1" "$MACOS_OUT"; then
+    echo "error: macOS native host suite did not report MACOS_HOST_PASS with a11y_live=0, ct_live=0, runtime_clean=1" >&2
     exit 1
   fi
 fi

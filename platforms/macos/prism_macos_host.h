@@ -94,6 +94,17 @@ typedef struct prism_macos_host_stats {
   int32_t has_staged_commit;
   int32_t last_acquired_count;
   int32_t last_retired_count;
+  /* Q-06 macOS NSAccessibility incremental mirror & action telemetry */
+  int32_t a11y_update_calls;
+  int32_t a11y_decode_errors;
+  int32_t a11y_live_node_count;
+  int32_t a11y_exposed_node_count;
+  int32_t a11y_element_live_count;
+  int32_t a11y_global_element_live_count;
+  int32_t a11y_focus_notifications_posted;
+  int32_t a11y_actions_dispatched;
+  int32_t a11y_actions_rejected;
+  int32_t a11y_reentrancy_errors;
 } prism_macos_host_stats_t;
 
 typedef struct prism_macos_host prism_macos_host_t;
