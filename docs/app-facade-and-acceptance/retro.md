@@ -74,3 +74,57 @@
 - **本轮用量**：无（执行环境未报告 token/费用；外部付费 `0 美元`）
 - **活动墙钟**：`15m`（`06:22`–`06:37 +0800`）
 - **下一步**：交由独立验收者执行 `cycle 1` 验收。
+
+## 派发验收 cycle=1 | 主 agent
+- **时间**：`2026-12-16 06:38 +0800`
+- **派发对象**：验收者（圈 `1`，核验步 `M-01.1` 与里程碑 `M-01` 待审）
+- **模型与强度**：Gemini 4 Neon / High（`invoke_subagent(TypeName="self", Model="inherit")`）
+- **摘要**：核对 `M-01.1` 已留下检查点提交 `f4687c4` 与记录提交 `6e74eab`、工作树干净、`M-01` 已标 `待审` 且已填写「工作者提案」，派发独立验收者执行 `cycle=1` 核验。
+- **用量**：无
+
+
+## 验收 cycle=1 | 验收者
+- **模型与强度**：Gemini 4 Neon / High（`invoke_subagent(TypeName="self", Model="inherit")`）
+- **结论**：**`不接受`**（`M-01` 恢复为 `开放`，进度量 `未达成的编号要求项(down) = 6`，`cycle: 1/5`；`next-step` 保持指向 `M-01.1` 修复阻塞缺陷 `DEF-01`）。
+- **对上一轮预期的逐条核对**（在提交 `f4687c4db44bfe4ac50c1741c8f7a464a5cd9117` 干净克隆 `_build/verify-cycle-1` 上独立核验，验后已清理）：
+  1. 「`M-01.1` 产出先红后绿 200 轮 `APP_KIND_WORKSPACE` C11 RSS 实测证据，稳态斜率 `< 64 KB/round` 且 `runtime_clean=1`（退休 `R-03`）」：**命中**（独立运行 200 轮基础 + 200 轮全交互 C11 探针：`workspace_200_basic` `drift_25_200=0.00MB` / `slope=0.00KB/r`、`custom_200_interactive` `drift_25_200=0.00MB` / `slope=0.00KB/r`，`alloc==rel`、`BYTES_RC 1600/1600`、`rt_clean=1`；待 `M-01` 整体验收通过后退休 `R-03`）。
+  2. 「`src/pkg.generated.mbti` 仅保留 `pub fn version() -> String`、`src/app/pkg.generated.mbti` 不再包含 4 个内部 `ViewCtx::on_*` 钩子且具备完整正交门面与三后端单测通过（退休 `R-04`）」：**部分未命中**（`src/pkg.generated.mbti` 极简、4 个内部钩子清零与 0 wire 偏移均通过，但对抗性审查在新建门面 `src/app/facade.mbt` 中检出阻塞缺陷 **`DEF-01`**：`DesktopApp::open_window` 与 `DesktopApp::open_custom` 在窗口挂载与 Frame 0 渲染之后才调用 `set_window_platform`，导致 `PlatformKind::Windows` 下 `root(ctx)` 读到 `MacOS` 且 Frame 0 `MenuPatch` 将主快捷键编码为 `MODIFIER_META=8` 而非 `MODIFIER_CTRL=2`）。
+  3. 「`spine_native` release 归档含恰好 1 个 `moonbit_init` 与 `prism_window_create_app` 导出符号，且全量 `bash scripts/ci.sh` 零警告全绿、`M-01` 标为 `待审`」：**命中**（独立 `nm -g` 确认 `moonbit_init=1` 且 `29/29` `#export_name` 齐全；独立替换 `app_entry.mbt` 重编译与 C11 往返实测 `REPLACED_CUSTOM_ROOT found_marker=1 live=0 rt_clean=1`；干净克隆全量 `bash scripts/ci.sh` `23s` 零警告全绿，三上游 `dirty=0`）。
+  4. 「预计投入 `15–25m`」：**命中**（工作者实测 `15m`，但存在 `DEF-01` 漏检需定向补修）。
+- **缺陷检索行**：
+  - `缺陷 | R1 / D-01（src/app/facade.mbt DesktopApp 平台惯例与首帧渲染契约） | 跨边界丢字段·src/app | DesktopApp::open_window/open_custom 仅测默认 MacOS 平台，未测 Windows 平台挂载期可见性与 Frame 0 MenuPatch 修饰键 | DEF-01（阻塞，B 用例不足） | 干净克隆 f4687c4 复现：mount_platform=MacOS, frame0_save_mods=8(META) != 2(CTRL)`
+- **本轮写下的预期与预计投入**：
+  1. 续用工作者闭合 `DEF-01`，在 `native`/`js`/`wasm-gc` 三后端补齐 `Windows` 平台 `open_window` 与 `open_custom` 挂载期平台与 Frame 0 `MenuPatch` 先红后绿回归测试。
+  2. 全仓 `.mbti` 零漂移且 `bash scripts/ci.sh` 零警告通过，`M-01` 重新标 `待审` 后可在下一圈一次验收通过并退休 `R-03`、`R-04`。
+  3. 预计投入：`5–10m`。
+- **偏离**：无。
+- **证据位置**：
+  - `docs/app-facade-and-acceptance/app-facade-and-acceptance-acceptance.md`
+  - `docs/app-facade-and-acceptance/app-facade-and-acceptance.md`（状态头与 Section 6 `M-01` 状态）
+- **本轮用量**：无（执行环境未报告 token/费用；外部付费 `0 美元`）
+- **活动墙钟**：`6m`（`06:38`–`06:44 +0800`）
+- **下一步**：主 agent 按「派发一步」续用 `M-01.1` 工作者修复 `DEF-01` 并补齐回归测试后交 `cycle 2` 验收。
+
+## 续用工作者 M-01.1（cycle 1 不接受，修复 DEF-01） | 主 agent
+- **时间**：`2026-12-16 06:44 +0800`
+- **派发对象**：续用原工作者 `M-01.1`（`4a34bfd2-9f36-4f76-8366-380b457e3ff6`，同一步第 1 次续用）
+- **模型与强度**：Gemini 4 Neon / High
+- **摘要**：`cycle 1` 独立验收结论为 `不接受`，仅检出 1 个阻塞缺陷 `DEF-01`（`跨边界丢字段 · src/app`：`DesktopApp::open_window` 与 `open_custom` 在创建与首帧渲染之后才设置 `platform`）；其余 `D-03`（200 轮 `0.00 KB/round`）、`R-04` 与 `D-02` 均已验证通过。按协议转述验收记录「未闭合缺陷」与「下一步要达成的结果」续用同一工作者闭合 `DEF-01`。
+- **用量**：无
+
+
+## 步 M-01.1（续用，DEF-01 修复）| 工作者
+- **模型与强度**：Gemini 4 Neon / High（续用原 `M-01.1` 工作者会话）
+- **结论**：完成 `DEF-01`（`跨边界丢字段 · src/app`）全同类修复、先红后绿回归验证与代码检查点提交 `1a9809e`（`fix(app): propagate PlatformKind before root mount and Frame 0 across all window entry points (DEF-01)`），并将 `M-01` 重新标为 `待审`。为 `AppSession::{new_with_runtime,new,new_by_kind}`、`DesktopRuntime::{create_window,create_window_by_kind}`、`MultiWindowVirtualHost::{open_window,open_window_by_kind}` 与 `VirtualHost::{new,new_by_kind}` 统一补充向后兼容可选参数 `platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS`，由 `DesktopApp::{open_window,open_custom}` 在 `root(ctx)` 挂载与 Frame 0 提交前直接透传；新增 `DEF-01` 回归测试先红（`Some(MacOS) != Some(Windows)`）后绿，全量 `bash scripts/ci.sh` 零警告通过（Native `169/169`、JS `166/166`、Wasm-GC `166/166`、C11 `28` 项、macOS `32` 项、`WINDOWS_STATIC_OK`）。
+- **对上一轮预期的逐条核对**：由 `cycle 2` 验收者独立核对（工作者自查 2 条预期均已达成）。
+- **本轮写下的预期与预计投入**：交由 `cycle 2` 独立验收者复验 `DEF-01` 闭合与 `M-01` 整体验收通过并退休 `R-03`/`R-04`（预计验收墙钟 `3m`）。
+- **偏离**：无。
+- **证据位置**：
+  - 代码检查点提交：`1a9809eef6b5fcf64d6c28aba4ba172904e39f3f`
+  - `docs/app-facade-and-acceptance/evidence/cycle-2/def01_red_before_fix.txt`
+  - `docs/app-facade-and-acceptance/evidence/cycle-2/def01_green_after_fix.txt`
+  - `docs/app-facade-and-acceptance/evidence/cycle-2/ci_full_m01_cycle2.txt`
+  - `docs/app-facade-and-acceptance/app-facade-and-acceptance-acceptance.md`（「工作者提案」）
+- **本轮用量**：无（执行环境未报告 token/费用；外部付费 `0 美元`）
+- **活动墙钟**：`2m`（`06:44`–`06:46 +0800`）
+- **下一步**：交由独立验收者执行 `cycle 2` 验收。

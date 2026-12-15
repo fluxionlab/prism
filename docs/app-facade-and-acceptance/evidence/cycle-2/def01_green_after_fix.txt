@@ -1,0 +1,19 @@
+=== GREEN DEF-01 three-backend tests ===
+Total tests: 30, passed: 30, failed: 0.
+Total tests: 30, passed: 30, failed: 0.
+Total tests: 30, passed: 30, failed: 0.
+=== Verify src/pkg.generated.mbti and src/app/pkg.generated.mbti ===
+// Generated using `moon info`, DON'T EDIT IT
+package "fluxionlab/prism"
+
+// Values
+pub fn version() -> String
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits
+leaked_hooks_count=0

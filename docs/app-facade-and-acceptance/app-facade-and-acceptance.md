@@ -1,13 +1,13 @@
 ```text
 status: 实现中
 design-round: 0/3
-cycle: 0/5
+cycle: 1/5
 current-milestone: M-01
 milestones: 0/3
 risks: 2/6
-progress: 未达成的编号要求项(down): 6
+progress: 未达成的编号要求项(down): 6, 6
 reentries: 0
-next-step: M-01.1: 完成 D-03 结构性 RC 环消漏与 200 轮 RSS 对照实证、D-01 src/app/ 公开门面收口与 facade.mbt/facade_test.mbt、D-02 src/spine_native/app_entry.mbt 与 prism_window_create_app/PRISM_APP_KIND_CUSTOM 桥接实测及 R-04 验证，更新 .mbti 并通过全量 bash scripts/ci.sh 后标 M-01 为待审
+next-step: M-01.1: 修复 DEF-01（DesktopApp::open_window 与 open_custom 创建窗口前未应用配置平台导致首帧与挂载阶段丢失 platform），补齐 Windows 平台首帧菜单与挂载回归测试，更新 .mbti 并通过全量 bash scripts/ci.sh 后重新标 M-01 为待审
 ```
 
 # 设计文档：`app-facade-and-acceptance`（Prism 公开应用门面、可替换业务根规范、跨平台文档与全栈长稳验收）

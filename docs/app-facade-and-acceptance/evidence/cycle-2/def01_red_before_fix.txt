@@ -1,0 +1,4 @@
+[fluxionlab/prism] test app/facade_test.mbt:491 ("facade DEF-01: platform applies during mount, Frame 0 MenuPatch, and shortcut dispatch across open_window and open_custom") failed: src/app/facade_test.mbt:551:5-551:59@fluxionlab/prism FAILED: `Some(MacOS) != Some(Windows)`
+diff:
+Some(-MacOS +Windows)
+Total tests: 29, passed: 28, failed: 1.
