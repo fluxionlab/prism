@@ -1,0 +1,677 @@
+///|
+/// State-machine phase of a deterministic-clock `Tooltip`.
+#derive(Eq, Debug)
+pub(all) enum TooltipPhase {
+  Hidden
+  PendingOpen(deadline_ms~ : Int64)
+  Open
+}
+
+///|
+/// Reason why a pending or open `Tooltip` was cancelled/closed.
+#derive(Eq, Hash, Debug)
+pub(all) enum TooltipCancelReason {
+  PointerLeave
+  PointerDown
+  PointerCancel
+  TriggerDisposed
+  Programmatic
+  Reentered
+  Disposed
+}
+
+///|
+/// Configuration for `Tooltip`. All numeric values are sanitized on
+/// construction so no `NaN`, infinite, or negative dimensions/delays are stored.
+#derive(Eq, Debug)
+pub struct TooltipConfig {
+  delay_ms : Int64
+  width : Double
+  height : Double
+  placement : OverlayPlacement
+  offset : Double
+  padding : Double
+  background_color : @locus.Color
+  border_color : @locus.Color?
+  corner_radius : Double
+}
+
+///|
+/// Constructs a sanitized `TooltipConfig`.
+pub fn TooltipConfig::new(
+  delay_ms~ : Int64 = 500L,
+  width~ : Double = 160.0,
+  height~ : Double = 28.0,
+  placement~ : OverlayPlacement = TopCenter,
+  offset~ : Double = 6.0,
+  padding~ : Double = 4.0,
+  background_color~ : @locus.Color = @locus.Color::from_rgb8(34, 38, 46),
+  border_color~ : @locus.Color? = Some(@locus.Color::from_rgb8(64, 70, 82)),
+  corner_radius~ : Double = 4.0,
+) -> TooltipConfig {
+  {
+    delay_ms: if delay_ms < 0L {
+      0L
+    } else {
+      delay_ms
+    },
+    width: sanitize_non_negative(width),
+    height: sanitize_non_negative(height),
+    placement,
+    offset: sanitize_non_negative(offset),
+    padding: sanitize_non_negative(padding),
+    background_color,
+    border_color,
+    corner_radius: sanitize_non_negative(corner_radius),
+  }
+}
+
+///|
+/// Deterministic counters for `Tooltip` transitions.
+#derive(Eq, Debug)
+pub(all) struct TooltipStats {
+  pending_count : Int32
+  open_count : Int32
+  cancel_count : Int32
+  close_count : Int32
+}
+
+///|
+priv struct TooltipSession {
+  trigger_node : @locus.SceneNodeId
+  pointer_id : Int32
+  text : String
+  size : @locus.Size
+  placement : OverlayPlacement
+  mut open_scope : @delta.OwnerScope?
+  mut popup_scene : @locus.SceneNodeId?
+  mut rect : @locus.Rect?
+  mut resolved_placement : OverlayPlacement?
+}
+
+///|
+/// Deterministic-clock hover tooltip state machine (`Hidden` / `PendingOpen` /
+/// `Open`) mounted inside an `OverlayLayer`.
+///
+/// The rendered tooltip node always uses `PointerEvents::None` so it never
+/// steals hover from its trigger. Time advances exclusively via caller-injected
+/// timestamps (`tick(now_ms)` / `set_time_ms(now_ms)` / optional `clock`),
+/// guaranteeing 100% deterministic behavior across `native`, `js`, and
+/// `wasm-gc`.
+pub struct Tooltip {
+  priv layer : OverlayLayer
+  priv scope : @delta.OwnerScope
+  priv config : TooltipConfig
+  priv clock : (() -> Int64)?
+  priv on_open : ((String, @locus.Rect, OverlayPlacement) -> Unit)?
+  priv on_close : ((TooltipCancelReason) -> Unit)?
+  priv mut now_ms : Int64
+  priv mut phase : TooltipPhase
+  priv mut session : TooltipSession?
+  priv binding_disposers : Map[Int32, () -> Unit]
+  priv mut next_binding_id : Int32
+  priv mut pending_count : Int32
+  priv mut open_count : Int32
+  priv mut cancel_count : Int32
+  priv mut close_count : Int32
+  priv mut disposed : Bool
+}
+
+///|
+/// Creates a `Tooltip` bound to `layer` in a child `@delta.OwnerScope` of
+/// `owner`.
+///
+/// Returns `Err(WidgetError::ParentScopeDisposed)` with zero leaks if `layer`
+/// or `owner` is already disposed or disposing.
+pub fn Tooltip::try_new(
+  layer : OverlayLayer,
+  owner~ : @delta.OwnerScope,
+  config~ : TooltipConfig = TooltipConfig::new(),
+  initial_time_ms~ : Int64 = 0L,
+  clock~ : (() -> Int64)? = None,
+  on_open~ : ((String, @locus.Rect, OverlayPlacement) -> Unit)? = None,
+  on_close~ : ((TooltipCancelReason) -> Unit)? = None,
+) -> Result[Tooltip, WidgetError] {
+  if layer.is_disposed() {
+    return Err(ParentScopeDisposed)
+  }
+  let tip_scope = match layer.rt.try_create_child_scope(owner~) {
+    Some(s) => s
+    None => return Err(ParentScopeDisposed)
+  }
+  let start_ms = match clock {
+    Some(f) => f()
+    None => initial_time_ms
+  }
+  let tip : Tooltip = {
+    layer,
+    scope: tip_scope,
+    config,
+    clock,
+    on_open,
+    on_close,
+    now_ms: start_ms,
+    phase: Hidden,
+    session: None,
+    binding_disposers: Map([]),
+    next_binding_id: 1,
+    pending_count: 0,
+    open_count: 0,
+    cancel_count: 0,
+    close_count: 0,
+    disposed: false,
+  }
+  let reg_id = layer.register_child(() => tip.dispose())
+  tip_scope.on_cleanup(() => {
+    tip.disposed = true
+    layer.unregister_child(reg_id)
+    let bdisposers : Array[() -> Unit] = []
+    tip.binding_disposers.each((_, f) => bdisposers.push(f))
+    tip.binding_disposers.clear()
+    for i = 0; i < bdisposers.length(); i = i + 1 {
+      bdisposers[i]()
+    }
+    ignore(tip.cancel_internal(Disposed, true))
+  })
+  Ok(tip)
+}
+
+///|
+fn Tooltip::read_now_ms(self : Tooltip) -> Int64 {
+  match self.clock {
+    Some(f) => {
+      let t = f()
+      self.now_ms = t
+      t
+    }
+    None => self.now_ms
+  }
+}
+
+///|
+fn Tooltip::cancel_internal(
+  self : Tooltip,
+  reason : TooltipCancelReason,
+  from_dispose : Bool,
+) -> Bool {
+  let prev_phase = self.phase
+  let prev_session = self.session
+  if prev_phase == Hidden && prev_session is None {
+    return false
+  }
+  self.phase = Hidden
+  self.session = None
+  match prev_phase {
+    PendingOpen(..) => self.cancel_count = self.cancel_count + 1
+    Open => self.close_count = self.close_count + 1
+    Hidden => ()
+  }
+  match prev_session {
+    Some(s) =>
+      match s.open_scope {
+        Some(os) => os.dispose()
+        None => ()
+      }
+    None => ()
+  }
+  if !from_dispose {
+    match self.on_close {
+      Some(cb) => cb(reason)
+      None => ()
+    }
+  }
+  true
+}
+
+///|
+/// Single authoritative check for whether a tooltip trigger node is still live
+/// in `scene` and effectively visible (attached to `root()` with every ancestor
+/// visible).
+fn Tooltip::is_trigger_live_and_visible(
+  self : Tooltip,
+  trigger_node : @locus.SceneNodeId,
+) -> Bool {
+  self.layer.scene.contains(trigger_node) &&
+  self.layer.scene.is_effectively_visible(trigger_node)
+}
+
+///|
+fn Tooltip::mount_open_popup(self : Tooltip, sess : TooltipSession) -> Bool {
+  if self.is_disposed() || self.layer.is_disposed() {
+    return false
+  }
+  if !self.is_trigger_live_and_visible(sess.trigger_node) {
+    return false
+  }
+  let anchor = match anchor_world_rect(self.layer.scene, sess.trigger_node) {
+    Some(r) => r
+    None => return false
+  }
+  let open_scope = match
+    self.layer.rt.try_create_child_scope(owner=self.scope) {
+    Some(s) => s
+    None => return false
+  }
+  let cfg = self.config
+  let placed = compute_overlay_placement(
+    anchor,
+    sess.size,
+    self.layer.viewport,
+    placement=sess.placement,
+    offset=cfg.offset,
+    padding=cfg.padding,
+  )
+  let z = self.layer.alloc_z_single()
+  let popup_local_rect = self.layer.world_rect_to_layer_local(placed.rect)
+  let popup_scene = self.layer.scene.create_node(
+    visual=build_panel_visual(
+      cfg.background_color,
+      cfg.border_color,
+      cfg.corner_radius,
+      @locus.PointerEvents::None,
+    ),
+    rect=popup_local_rect,
+    z_index=z,
+    scope=open_scope,
+  )
+  ignore(self.layer.scene.append_child(self.layer.root_scene, popup_scene))
+
+  sess.open_scope = Some(open_scope)
+  sess.popup_scene = Some(popup_scene)
+  sess.rect = Some(placed.rect)
+  sess.resolved_placement = Some(placed.resolved_placement)
+  self.phase = Open
+  self.open_count = self.open_count + 1
+  match self.on_open {
+    Some(cb) => cb(sess.text, placed.rect, placed.resolved_placement)
+    None => ()
+  }
+  true
+}
+
+///|
+fn Tooltip::begin_hover(
+  self : Tooltip,
+  trigger_node : @locus.SceneNodeId,
+  pointer_id : Int32,
+  text : String,
+  size : @locus.Size,
+  placement : OverlayPlacement,
+  now_ms : Int64,
+) -> TooltipPhase {
+  self.now_ms = now_ms
+  if self.is_disposed() || self.layer.is_disposed() {
+    return Hidden
+  }
+  if !self.is_trigger_live_and_visible(trigger_node) {
+    return self.phase
+  }
+  match self.session {
+    Some(existing) =>
+      if existing.trigger_node == trigger_node {
+        return self.phase
+      } else {
+        ignore(self.cancel_internal(Reentered, false))
+        if self.is_disposed() || self.layer.is_disposed() {
+          return Hidden
+        }
+      }
+    None => ()
+  }
+  let clean_size = @locus.Size::new(
+    sanitize_non_negative(size.width()),
+    sanitize_non_negative(size.height()),
+  )
+  let sess : TooltipSession = {
+    trigger_node,
+    pointer_id,
+    text,
+    size: clean_size,
+    placement,
+    open_scope: None,
+    popup_scene: None,
+    rect: None,
+    resolved_placement: None,
+  }
+  self.session = Some(sess)
+  if self.config.delay_ms <= 0L {
+    if !self.mount_open_popup(sess) {
+      self.session = None
+      self.phase = Hidden
+    }
+  } else {
+    self.phase = PendingOpen(deadline_ms=now_ms + self.config.delay_ms)
+    self.pending_count = self.pending_count + 1
+  }
+  self.phase
+}
+
+///|
+/// Updates the internal deterministic clock without stepping open transitions.
+pub fn Tooltip::set_time_ms(self : Tooltip, now_ms : Int64) -> Unit {
+  self.now_ms = now_ms
+}
+
+///|
+/// Advances the deterministic tooltip clock to `now_ms`.
+///
+/// - In `PendingOpen(deadline_ms~)`: opens once `now_ms >= deadline_ms` if the
+///   trigger is still live & effectively visible, or cancels with
+///   `TriggerDisposed` if the trigger disappeared.
+/// - In `Open`: verifies the trigger is still live & effectively visible,
+///   closing cleanly if it disappeared.
+pub fn Tooltip::tick(self : Tooltip, now_ms : Int64) -> TooltipPhase {
+  self.now_ms = now_ms
+  if self.is_disposed() || self.layer.is_disposed() {
+    return Hidden
+  }
+  match self.phase {
+    Hidden => Hidden
+    PendingOpen(deadline_ms~) =>
+      match self.session {
+        None => {
+          self.phase = Hidden
+          Hidden
+        }
+        Some(sess) =>
+          if !self.is_trigger_live_and_visible(sess.trigger_node) {
+            ignore(self.cancel_internal(TriggerDisposed, false))
+            Hidden
+          } else if now_ms >= deadline_ms {
+            if !self.mount_open_popup(sess) {
+              ignore(self.cancel_internal(TriggerDisposed, false))
+              Hidden
+            } else {
+              self.phase
+            }
+          } else {
+            self.phase
+          }
+      }
+    Open =>
+      match self.session {
+        None => {
+          self.phase = Hidden
+          Hidden
+        }
+        Some(sess) =>
+          if !self.is_trigger_live_and_visible(sess.trigger_node) {
+            ignore(self.cancel_internal(TriggerDisposed, false))
+            Hidden
+          } else {
+            Open
+          }
+      }
+  }
+}
+
+///|
+/// Manually triggers a hover-enter transition on `trigger_node` at `now_ms`.
+pub fn Tooltip::notify_enter(
+  self : Tooltip,
+  trigger_node : @locus.SceneNodeId,
+  text~ : String,
+  now_ms~ : Int64,
+  pointer_id~ : Int32 = 0,
+  size? : @locus.Size,
+  placement? : OverlayPlacement,
+) -> TooltipPhase {
+  let eff_size = size.unwrap_or(
+    @locus.Size::new(self.config.width, self.config.height),
+  )
+  let eff_placement = placement.unwrap_or(self.config.placement)
+  self.begin_hover(
+    trigger_node, pointer_id, text, eff_size, eff_placement, now_ms,
+  )
+}
+
+///|
+/// Binds hover (`Enter`/`Leave`), `Down`, and `Cancel` listeners on
+/// `trigger_node` to drive this tooltip state machine.
+///
+/// When an external `scope` (e.g. the trigger's own `OwnerScope`) is provided,
+/// disposing either `scope` or `self` cleanly removes all listeners and cancels
+/// any active/pending tooltip targeting `trigger_node` with zero leaks.
+pub fn Tooltip::bind_trigger(
+  self : Tooltip,
+  trigger_node : @locus.SceneNodeId,
+  text~ : String,
+  size? : @locus.Size,
+  placement? : OverlayPlacement,
+  scope? : @delta.OwnerScope,
+) -> Bool {
+  if self.is_disposed() || self.layer.is_disposed() || !trigger_node.is_valid() {
+    return false
+  }
+  let eff_size = size.unwrap_or(
+    @locus.Size::new(self.config.width, self.config.height),
+  )
+  let eff_placement = placement.unwrap_or(self.config.placement)
+  let owner = scope.unwrap_or(self.scope)
+  let binding_scope = match self.layer.rt.try_create_child_scope(owner~) {
+    Some(s) => s
+    None => return false
+  }
+  let bid = self.next_binding_id
+  self.next_binding_id = bid + 1
+  if scope is Some(_) {
+    self.binding_disposers.set(bid, () => binding_scope.dispose())
+  }
+  binding_scope.on_cleanup(() => {
+    self.binding_disposers.remove(bid)
+    if !self.disposed {
+      match self.session {
+        Some(sess) if sess.trigger_node == trigger_node =>
+          ignore(self.cancel_internal(TriggerDisposed, false))
+        _ => ()
+      }
+    }
+  })
+
+  ignore(
+    self.layer.router.on(
+      trigger_node,
+      @locus.PointerEventKind::Enter,
+      ctx => {
+        let t = self.read_now_ms()
+        ignore(
+          self.begin_hover(
+            trigger_node,
+            ctx.event().pointer_id(),
+            text,
+            eff_size,
+            eff_placement,
+            t,
+          ),
+        )
+      },
+      scope=binding_scope,
+    ),
+  )
+  ignore(
+    self.layer.router.on(
+      trigger_node,
+      @locus.PointerEventKind::Leave,
+      ctx => {
+        match self.session {
+          Some(sess) if sess.trigger_node == trigger_node &&
+            sess.pointer_id == ctx.event().pointer_id() =>
+            ignore(self.cancel_internal(PointerLeave, false))
+          _ => ()
+        }
+      },
+      scope=binding_scope,
+    ),
+  )
+  ignore(
+    self.layer.router.on(
+      trigger_node,
+      @locus.PointerEventKind::Down,
+      _ => {
+        match self.session {
+          Some(sess) if sess.trigger_node == trigger_node =>
+            ignore(self.cancel_internal(PointerDown, false))
+          _ => ()
+        }
+      },
+      scope=binding_scope,
+    ),
+  )
+  ignore(
+    self.layer.router.on(
+      trigger_node,
+      @locus.PointerEventKind::Cancel,
+      ctx => {
+        match self.session {
+          Some(sess) if sess.trigger_node == trigger_node &&
+            sess.pointer_id == ctx.event().pointer_id() =>
+            ignore(self.cancel_internal(PointerCancel, false))
+          _ => ()
+        }
+      },
+      scope=binding_scope,
+    ),
+  )
+  true
+}
+
+///|
+/// Repositions the currently open tooltip against its trigger's live world
+/// bounding box.
+pub fn Tooltip::reposition(self : Tooltip) -> OverlayPlacementResult? {
+  if self.is_disposed() || self.layer.is_disposed() {
+    return None
+  }
+  let sess = match self.session {
+    None => return None
+    Some(s) => s
+  }
+  if !self.is_trigger_live_and_visible(sess.trigger_node) {
+    ignore(self.cancel_internal(TriggerDisposed, false))
+    return None
+  }
+  if self.phase != Open {
+    return None
+  }
+  let popup_scene = match sess.popup_scene {
+    None => return None
+    Some(p) => p
+  }
+  let anchor = match anchor_world_rect(self.layer.scene, sess.trigger_node) {
+    Some(r) => r
+    None => {
+      ignore(self.cancel_internal(TriggerDisposed, false))
+      return None
+    }
+  }
+  let placed = compute_overlay_placement(
+    anchor,
+    sess.size,
+    self.layer.viewport,
+    placement=sess.placement,
+    offset=self.config.offset,
+    padding=self.config.padding,
+  )
+  sess.rect = Some(placed.rect)
+  sess.resolved_placement = Some(placed.resolved_placement)
+  if self.layer.scene.contains(popup_scene) {
+    ignore(
+      self.layer.scene.set_rect(
+        popup_scene,
+        self.layer.world_rect_to_layer_local(placed.rect),
+      ),
+    )
+  }
+  Some(placed)
+}
+
+///|
+/// Programmatically cancels a pending or open tooltip. Returns `true` if state
+/// changed from `PendingOpen` or `Open` to `Hidden`.
+pub fn Tooltip::cancel(self : Tooltip) -> Bool {
+  self.cancel_internal(Programmatic, false)
+}
+
+///|
+pub fn Tooltip::phase(self : Tooltip) -> TooltipPhase {
+  self.phase
+}
+
+///|
+pub fn Tooltip::is_open(self : Tooltip) -> Bool {
+  self.phase == Open
+}
+
+///|
+pub fn Tooltip::is_pending(self : Tooltip) -> Bool {
+  match self.phase {
+    PendingOpen(..) => true
+    _ => false
+  }
+}
+
+///|
+pub fn Tooltip::active_text(self : Tooltip) -> String? {
+  self.session.map(s => s.text)
+}
+
+///|
+pub fn Tooltip::active_trigger(self : Tooltip) -> @locus.SceneNodeId? {
+  self.session.map(s => s.trigger_node)
+}
+
+///|
+pub fn Tooltip::popup_scene(self : Tooltip) -> @locus.SceneNodeId? {
+  match self.session {
+    Some(s) => s.popup_scene
+    None => None
+  }
+}
+
+///|
+pub fn Tooltip::current_rect(self : Tooltip) -> @locus.Rect? {
+  match self.session {
+    Some(s) => s.rect
+    None => None
+  }
+}
+
+///|
+pub fn Tooltip::current_placement(self : Tooltip) -> OverlayPlacement? {
+  match self.session {
+    Some(s) => s.resolved_placement
+    None => None
+  }
+}
+
+///|
+pub fn Tooltip::now_ms(self : Tooltip) -> Int64 {
+  self.now_ms
+}
+
+///|
+pub fn Tooltip::stats(self : Tooltip) -> TooltipStats {
+  {
+    pending_count: self.pending_count,
+    open_count: self.open_count,
+    cancel_count: self.cancel_count,
+    close_count: self.close_count,
+  }
+}
+
+///|
+pub fn Tooltip::scope(self : Tooltip) -> @delta.OwnerScope {
+  self.scope
+}
+
+///|
+pub fn Tooltip::is_disposed(self : Tooltip) -> Bool {
+  self.disposed || !self.scope.is_alive()
+}
+
+///|
+pub fn Tooltip::dispose(self : Tooltip) -> Unit {
+  if !self.disposed {
+    self.scope.dispose()
+  }
+}

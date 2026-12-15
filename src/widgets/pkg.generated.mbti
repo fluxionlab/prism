@@ -1,0 +1,464 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "fluxionlab/prism/widgets"
+
+import {
+  "fluxionlab/delta/core",
+  "fluxionlab/layout",
+  "fluxionlab/layout/geom",
+  "fluxionlab/layout/text",
+  "fluxionlab/locus/input",
+  "fluxionlab/locus/math",
+  "fluxionlab/locus/scene",
+  "fluxionlab/prism/wire",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn anchor_world_rect(@scene.SceneGraph, @math.SceneNodeId, local_rect? : @math.Rect) -> @math.Rect?
+
+pub fn apply_layout_patches_to_scene(@layout.LayoutEngine, @scene.SceneGraph, Array[@geom.LayoutPatch]) -> Int32
+
+pub fn compute_overlay_placement(@math.Rect, @math.Size, @math.Rect, placement? : OverlayPlacement, offset? : Double, padding? : Double) -> OverlayPlacementResult
+
+pub fn compute_overlay_placement_for_point(@math.Vec2, @math.Size, @math.Rect, placement? : OverlayPlacement, offset? : Double, padding? : Double) -> OverlayPlacementResult
+
+pub fn compute_overlay_rect(@math.Rect, @math.Size, @math.Rect, placement? : OverlayPlacement, offset? : Double, padding? : Double) -> @math.Rect
+
+pub fn compute_overlay_rect_for_point(@math.Vec2, @math.Size, @math.Rect, placement? : OverlayPlacement, offset? : Double, padding? : Double) -> @math.Rect
+
+pub fn compute_scrollbar_metrics(viewport_len~ : Double, content_len~ : Double, scroll_offset~ : Double, track_len~ : Double, min_thumb_len? : Double, policy? : ScrollbarPolicy) -> ScrollbarMetrics
+
+pub fn compute_split_geometry(SplitPaneConfig, Double, allow_collapse? : Bool) -> SplitPaneGeometry
+
+// Errors
+
+// Types and methods
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum BackdropPolicy {
+  DismissScrim
+  PassThroughBoxNone
+}
+
+pub struct ContextMenu {
+  // private fields
+}
+pub fn ContextMenu::backdrop_policy(Self) -> BackdropPolicy
+pub fn ContextMenu::bind_right_click_trigger(Self, @math.SceneNodeId, (@input.PointerEvent) -> Array[ContextMenuItem], placement? : OverlayPlacement, scope? : @core.OwnerScope) -> @input.ListenerHandle
+pub fn ContextMenu::close(Self) -> Bool
+pub fn ContextMenu::current_placement(Self) -> OverlayPlacement?
+pub fn ContextMenu::current_rect(Self) -> @math.Rect?
+pub fn ContextMenu::dispose(Self) -> Unit
+pub fn ContextMenu::hovered_item_id(Self) -> String?
+pub fn ContextMenu::is_disposed(Self) -> Bool
+pub fn ContextMenu::is_open(Self) -> Bool
+pub fn ContextMenu::item_scene(Self, String) -> @math.SceneNodeId?
+pub fn ContextMenu::item_scenes(Self) -> Array[@math.SceneNodeId]
+pub fn ContextMenu::last_selected_id(Self) -> String?
+pub fn ContextMenu::open_at_anchor(Self, @math.Rect, Array[ContextMenuItem], placement? : OverlayPlacement, opening_event? : @input.PointerEvent) -> OverlayPlacementResult?
+pub fn ContextMenu::open_at_point(Self, @math.Vec2, Array[ContextMenuItem], placement? : OverlayPlacement, opening_event? : @input.PointerEvent) -> OverlayPlacementResult?
+pub fn ContextMenu::open_for_node(Self, @math.SceneNodeId, Array[ContextMenuItem], local_rect? : @math.Rect, placement? : OverlayPlacement, opening_event? : @input.PointerEvent) -> OverlayPlacementResult?
+pub fn ContextMenu::panel_scene(Self) -> @math.SceneNodeId?
+pub fn ContextMenu::scope(Self) -> @core.OwnerScope
+pub fn ContextMenu::scrim_scene(Self) -> @math.SceneNodeId?
+pub fn ContextMenu::stats(Self) -> ContextMenuStats
+pub fn ContextMenu::try_new(OverlayLayer, owner~ : @core.OwnerScope, config? : ContextMenuConfig, on_select? : ((String) -> Unit)?, on_open? : ((@math.Rect, OverlayPlacement) -> Unit)?, on_close? : ((OverlayDismissReason) -> Unit)?) -> Result[Self, WidgetError]
+
+#derive(Eq, @debug.Debug)
+pub struct ContextMenuConfig {
+  width : Double
+  item_height : Double
+  separator_height : Double
+  padding_x : Double
+  padding_y : Double
+  viewport_padding : Double
+  offset : Double
+  placement : OverlayPlacement
+  backdrop : BackdropPolicy
+  close_on_select : Bool
+  background_color : @math.Color
+  item_color : @math.Color
+  hover_color : @math.Color
+  disabled_color : @math.Color
+  separator_color : @math.Color
+  border_color : @math.Color?
+  corner_radius : Double
+  panel_cursor : @wire.CursorKind
+  item_cursor : @wire.CursorKind
+  disabled_cursor : @wire.CursorKind
+  scrim_cursor : @wire.CursorKind
+}
+pub fn ContextMenuConfig::new(width? : Double, item_height? : Double, separator_height? : Double, padding_x? : Double, padding_y? : Double, viewport_padding? : Double, offset? : Double, placement? : OverlayPlacement, backdrop? : BackdropPolicy, close_on_select? : Bool, background_color? : @math.Color, item_color? : @math.Color, hover_color? : @math.Color, disabled_color? : @math.Color, separator_color? : @math.Color, border_color? : @math.Color?, corner_radius? : Double, panel_cursor? : @wire.CursorKind, item_cursor? : @wire.CursorKind, disabled_cursor? : @wire.CursorKind, scrim_cursor? : @wire.CursorKind) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ContextMenuItem {
+  Action(id~ : String, label~ : String, disabled~ : Bool, height~ : Double?)
+  Separator(height~ : Double?)
+}
+pub fn ContextMenuItem::action(String, String, disabled? : Bool, height? : Double?) -> Self
+pub fn ContextMenuItem::separator(height? : Double?) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ContextMenuStats {
+  open_count : Int32
+  close_count : Int32
+  select_count : Int32
+  outside_dismiss_count : Int32
+  disabled_click_count : Int32
+}
+
+pub struct CursorRegistry {
+  // private fields
+}
+pub fn CursorRegistry::active_count(Self) -> Int32
+pub fn CursorRegistry::clear_all(Self) -> Unit
+pub fn CursorRegistry::clear_cursor(Self, @math.SceneNodeId) -> Bool
+pub fn CursorRegistry::cursor_for_node(Self, @math.SceneNodeId) -> @wire.CursorKind?
+pub fn CursorRegistry::is_clean(Self) -> Bool
+pub fn CursorRegistry::new() -> Self
+pub fn CursorRegistry::resolve_cursor(Self, @input.PointerRouter, @scene.SceneGraph, pointer_id? : Int32, default_cursor? : @wire.CursorKind) -> @wire.CursorKind
+pub fn CursorRegistry::resolve_cursor_for_path(Self, @scene.SceneGraph, Array[@math.SceneNodeId], default_cursor? : @wire.CursorKind) -> @wire.CursorKind
+pub fn CursorRegistry::set_cursor(Self, @math.SceneNodeId, @wire.CursorKind, scope? : @core.OwnerScope) -> Bool
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum OverlayDismissReason {
+  OutsideClick
+  ItemSelected
+  Programmatic
+  Reopened
+  Disposed
+}
+
+pub struct OverlayLayer {
+  // private fields
+}
+pub fn OverlayLayer::anchor_world_rect(Self, @math.SceneNodeId, local_rect? : @math.Rect) -> @math.Rect?
+pub fn OverlayLayer::base_z_index(Self) -> Int32
+pub fn OverlayLayer::dispose(Self) -> Unit
+pub fn OverlayLayer::is_disposed(Self) -> Bool
+pub fn OverlayLayer::root_scene(Self) -> @math.SceneNodeId
+pub fn OverlayLayer::scope(Self) -> @core.OwnerScope
+pub fn OverlayLayer::set_viewport(Self, @math.Rect) -> Unit
+pub fn OverlayLayer::try_new(@core.Runtime, @scene.SceneGraph, @input.PointerRouter, owner~ : @core.OwnerScope, viewport~ : @math.Rect, parent_scene? : @math.SceneNodeId, base_z_index? : Int32, cursors? : CursorRegistry) -> Result[Self, WidgetError]
+pub fn OverlayLayer::viewport(Self) -> @math.Rect
+pub fn OverlayLayer::world_rect_to_layer_local(Self, @math.Rect) -> @math.Rect
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum OverlayPlacement {
+  BottomStart
+  BottomCenter
+  BottomEnd
+  TopStart
+  TopCenter
+  TopEnd
+  RightStart
+  RightCenter
+  RightEnd
+  LeftStart
+  LeftCenter
+  LeftEnd
+}
+pub fn OverlayPlacement::flip_cross(Self) -> Self
+pub fn OverlayPlacement::flip_main(Self) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct OverlayPlacementResult {
+  rect : @math.Rect
+  resolved_placement : OverlayPlacement
+  flipped_main : Bool
+  flipped_cross : Bool
+  clamped_x : Bool
+  clamped_y : Bool
+}
+
+pub struct Popover {
+  // private fields
+}
+pub fn Popover::backdrop_policy(Self) -> BackdropPolicy
+pub fn Popover::bind_trigger(Self, @math.SceneNodeId, button? : @input.MouseButton, placement? : OverlayPlacement, toggle? : Bool, scope? : @core.OwnerScope, mount_content? : (@core.OwnerScope, @math.SceneNodeId, @math.Rect) -> Unit) -> @input.ListenerHandle
+pub fn Popover::close(Self) -> Bool
+pub fn Popover::current_placement(Self) -> OverlayPlacement?
+pub fn Popover::current_rect(Self) -> @math.Rect?
+pub fn Popover::dispose(Self) -> Unit
+pub fn Popover::is_disposed(Self) -> Bool
+pub fn Popover::is_open(Self) -> Bool
+pub fn Popover::open_at_anchor(Self, @math.Rect, placement? : OverlayPlacement, opening_event? : @input.PointerEvent, mount_content? : (@core.OwnerScope, @math.SceneNodeId, @math.Rect) -> Unit) -> OverlayPlacementResult?
+pub fn Popover::open_at_point(Self, @math.Vec2, placement? : OverlayPlacement, opening_event? : @input.PointerEvent, mount_content? : (@core.OwnerScope, @math.SceneNodeId, @math.Rect) -> Unit) -> OverlayPlacementResult?
+pub fn Popover::open_for_node(Self, @math.SceneNodeId, local_rect? : @math.Rect, placement? : OverlayPlacement, opening_event? : @input.PointerEvent, mount_content? : (@core.OwnerScope, @math.SceneNodeId, @math.Rect) -> Unit) -> OverlayPlacementResult?
+pub fn Popover::open_scope(Self) -> @core.OwnerScope?
+pub fn Popover::panel_scene(Self) -> @math.SceneNodeId?
+pub fn Popover::reposition(Self, @math.Rect, placement? : OverlayPlacement) -> OverlayPlacementResult?
+pub fn Popover::scope(Self) -> @core.OwnerScope
+pub fn Popover::scrim_scene(Self) -> @math.SceneNodeId?
+pub fn Popover::stats(Self) -> PopoverStats
+pub fn Popover::try_new(OverlayLayer, owner~ : @core.OwnerScope, config~ : PopoverConfig, on_open? : ((@math.Rect, OverlayPlacement) -> Unit)?, on_close? : ((OverlayDismissReason) -> Unit)?) -> Result[Self, WidgetError]
+
+#derive(Eq, @debug.Debug)
+pub struct PopoverConfig {
+  width : Double
+  height : Double
+  placement : OverlayPlacement
+  offset : Double
+  padding : Double
+  backdrop : BackdropPolicy
+  dismiss_on_outside_click : Bool
+  background_color : @math.Color
+  border_color : @math.Color?
+  corner_radius : Double
+  panel_cursor : @wire.CursorKind
+  scrim_cursor : @wire.CursorKind
+}
+pub fn PopoverConfig::new(width~ : Double, height~ : Double, placement? : OverlayPlacement, offset? : Double, padding? : Double, backdrop? : BackdropPolicy, dismiss_on_outside_click? : Bool, background_color? : @math.Color, border_color? : @math.Color?, corner_radius? : Double, panel_cursor? : @wire.CursorKind, scrim_cursor? : @wire.CursorKind) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct PopoverStats {
+  open_count : Int32
+  close_count : Int32
+  outside_dismiss_count : Int32
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum ScrollAxis {
+  Horizontal
+  Vertical
+}
+
+pub struct ScrollView {
+  // private fields
+}
+pub fn ScrollView::active_drag_axis(Self) -> ScrollAxis?
+pub fn ScrollView::bind_viewport_size(Self, () -> (Double, Double)) -> Unit
+pub fn ScrollView::content_height(Self) -> Double
+pub fn ScrollView::content_layout(Self) -> @geom.LayoutNodeId
+pub fn ScrollView::content_scene(Self) -> @math.SceneNodeId
+pub fn ScrollView::content_width(Self) -> Double
+pub fn ScrollView::current_cursor(Self) -> @wire.CursorKind
+pub fn ScrollView::dispose(Self) -> Unit
+pub fn ScrollView::h_thumb_scene(Self) -> @math.SceneNodeId
+pub fn ScrollView::h_track_scene(Self) -> @math.SceneNodeId
+pub fn ScrollView::has_pending_smooth_scroll(Self) -> Bool
+pub fn ScrollView::horizontal_metrics(Self) -> ScrollbarMetrics
+pub fn ScrollView::is_disposed(Self) -> Bool
+pub fn ScrollView::is_dragging_thumb(Self) -> Bool
+pub fn ScrollView::max_scroll_x(Self) -> Double
+pub fn ScrollView::max_scroll_y(Self) -> Double
+pub fn ScrollView::root_layout(Self) -> @geom.LayoutNodeId
+pub fn ScrollView::root_scene(Self) -> @math.SceneNodeId
+pub fn ScrollView::scope(Self) -> @core.OwnerScope
+pub fn ScrollView::scroll_by(Self, Double, Double) -> (Double, Double)
+pub fn ScrollView::scroll_x(Self) -> Double
+pub fn ScrollView::scroll_y(Self) -> Double
+pub fn ScrollView::set_content_size(Self, Double, Double) -> Unit
+pub fn ScrollView::set_scroll_offset(Self, Double, Double) -> (Double, Double)
+pub fn ScrollView::set_viewport_size(Self, Double, Double) -> Unit
+pub fn ScrollView::stats(Self) -> ScrollViewStats
+pub fn ScrollView::step_smooth_scroll(Self, factor? : Double) -> Bool
+pub fn ScrollView::sync_content_size_from_layout(Self) -> Unit
+pub fn ScrollView::sync_hover(Self) -> @input.DispatchResult
+pub fn ScrollView::sync_layout(Self, &@text.TextMeasurer, scale_factor? : Double) -> Int32
+pub fn ScrollView::sync_layout_from_root(Self, @geom.LayoutNodeId, Double, Double, &@text.TextMeasurer, scale_factor? : Double) -> Int32
+pub fn ScrollView::target_scroll_x(Self) -> Double
+pub fn ScrollView::target_scroll_y(Self) -> Double
+pub fn ScrollView::try_new(@core.Runtime, @layout.LayoutEngine, @scene.SceneGraph, @input.PointerRouter, owner~ : @core.OwnerScope, config~ : ScrollViewConfig, parent_layout? : @geom.LayoutNodeId, parent_scene? : @math.SceneNodeId, cursors? : CursorRegistry, cursor_pointer_id? : Int32, on_scroll? : ((Double, Double) -> Unit)?, on_cursor_change? : ((@wire.CursorKind) -> Unit)?) -> Result[Self, WidgetError]
+pub fn ScrollView::v_thumb_scene(Self) -> @math.SceneNodeId
+pub fn ScrollView::v_track_scene(Self) -> @math.SceneNodeId
+pub fn ScrollView::vertical_metrics(Self) -> ScrollbarMetrics
+pub fn ScrollView::viewport_height(Self) -> Double
+pub fn ScrollView::viewport_layout(Self) -> @geom.LayoutNodeId
+pub fn ScrollView::viewport_scene(Self) -> @math.SceneNodeId
+pub fn ScrollView::viewport_width(Self) -> Double
+
+#derive(Eq, @debug.Debug)
+pub struct ScrollViewConfig {
+  viewport_width : Double
+  viewport_height : Double
+  content_width : Double?
+  content_height : Double?
+  wheel_step_x : Double
+  wheel_step_y : Double
+  smooth_scroll : Bool
+  smooth_factor : Double
+  smooth_snap_epsilon : Double
+  vertical_scrollbar : ScrollbarPolicy
+  horizontal_scrollbar : ScrollbarPolicy
+  scrollbar_thickness : Double
+  min_thumb_length : Double
+  scrollbar_z_index : Int32
+  delegate_scroll_offset : Bool
+  track_color : @math.Color
+  thumb_color : @math.Color
+}
+pub fn ScrollViewConfig::new(viewport_width~ : Double, viewport_height~ : Double, content_width? : Double?, content_height? : Double?, wheel_step_x? : Double, wheel_step_y? : Double, smooth_scroll? : Bool, smooth_factor? : Double, smooth_snap_epsilon? : Double, vertical_scrollbar? : ScrollbarPolicy, horizontal_scrollbar? : ScrollbarPolicy, scrollbar_thickness? : Double, min_thumb_length? : Double, scrollbar_z_index? : Int32, delegate_scroll_offset? : Bool, track_color? : @math.Color, thumb_color? : @math.Color) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ScrollViewStats {
+  scroll_changes : Int32
+  wheel_events : Int32
+  smooth_steps : Int32
+  track_pages : Int32
+  thumb_drag_moves : Int32
+  sync_hover_calls : Int32
+  last_sync_hover_events : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ScrollbarMetrics {
+  visible : Bool
+  track_length : Double
+  thumb_offset : Double
+  thumb_length : Double
+  max_scroll : Double
+  max_thumb_offset : Double
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum ScrollbarPolicy {
+  Auto
+  Always
+  Never
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum SplitDirection {
+  Horizontal
+  Vertical
+}
+pub fn SplitDirection::divider_cursor(Self) -> @wire.CursorKind
+
+pub struct SplitPane {
+  // private fields
+}
+pub fn SplitPane::active_drag_pointer(Self) -> Int32?
+pub fn SplitPane::bind_container_size(Self, () -> (Double, Double)) -> Unit
+pub fn SplitPane::direction(Self) -> SplitDirection
+pub fn SplitPane::dispose(Self) -> Unit
+pub fn SplitPane::divider_cursor(Self) -> @wire.CursorKind
+pub fn SplitPane::divider_layout(Self) -> @geom.LayoutNodeId
+pub fn SplitPane::divider_scene(Self) -> @math.SceneNodeId
+pub fn SplitPane::divider_size(Self) -> Double
+pub fn SplitPane::first_size(Self) -> Double
+pub fn SplitPane::geometry(Self) -> SplitPaneGeometry
+pub fn SplitPane::height(Self) -> Double
+pub fn SplitPane::is_collapsed(Self) -> Bool
+pub fn SplitPane::is_disposed(Self) -> Bool
+pub fn SplitPane::is_dragging(Self) -> Bool
+pub fn SplitPane::pane_a_height(Self) -> Double
+pub fn SplitPane::pane_a_layout(Self) -> @geom.LayoutNodeId
+pub fn SplitPane::pane_a_scene(Self) -> @math.SceneNodeId
+pub fn SplitPane::pane_a_width(Self) -> Double
+pub fn SplitPane::pane_b_height(Self) -> Double
+pub fn SplitPane::pane_b_layout(Self) -> @geom.LayoutNodeId
+pub fn SplitPane::pane_b_scene(Self) -> @math.SceneNodeId
+pub fn SplitPane::pane_b_width(Self) -> Double
+pub fn SplitPane::reset_to_default(Self) -> Double
+pub fn SplitPane::root_layout(Self) -> @geom.LayoutNodeId
+pub fn SplitPane::root_scene(Self) -> @math.SceneNodeId
+pub fn SplitPane::scope(Self) -> @core.OwnerScope
+pub fn SplitPane::second_size(Self) -> Double
+pub fn SplitPane::set_first_size(Self, Double, allow_collapse? : Bool) -> Double
+pub fn SplitPane::set_size(Self, Double, Double) -> Unit
+pub fn SplitPane::sync_clips(Self) -> Unit
+pub fn SplitPane::sync_layout(Self, &@text.TextMeasurer, scale_factor? : Double) -> Int32
+pub fn SplitPane::sync_layout_from_root(Self, @geom.LayoutNodeId, Double, Double, &@text.TextMeasurer, scale_factor? : Double) -> Int32
+pub fn SplitPane::try_new(@core.Runtime, @layout.LayoutEngine, @scene.SceneGraph, @input.PointerRouter, owner~ : @core.OwnerScope, config~ : SplitPaneConfig, parent_layout? : @geom.LayoutNodeId, parent_scene? : @math.SceneNodeId, cursors? : CursorRegistry, on_change? : ((SplitPaneGeometry) -> Unit)?) -> Result[Self, WidgetError]
+pub fn SplitPane::width(Self) -> Double
+
+#derive(Eq, @debug.Debug)
+pub struct SplitPaneConfig {
+  direction : SplitDirection
+  width : Double
+  height : Double
+  initial_size : Double
+  default_size : Double
+  min_first : Double
+  max_first : Double?
+  min_second : Double
+  divider_size : Double
+  collapse_threshold : Double?
+  clip_panes : Bool
+  divider_color : @math.Color
+}
+pub fn SplitPaneConfig::new(direction? : SplitDirection, width~ : Double, height~ : Double, initial_size~ : Double, default_size? : Double?, min_first? : Double, max_first? : Double?, min_second? : Double, divider_size? : Double, collapse_threshold? : Double?, clip_panes? : Bool, divider_color? : @math.Color) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SplitPaneGeometry {
+  first_size : Double
+  divider_size : Double
+  second_size : Double
+  collapsed : Bool
+  first_rect : @math.Rect
+  divider_rect : @math.Rect
+  second_rect : @math.Rect
+}
+
+pub struct Tooltip {
+  // private fields
+}
+pub fn Tooltip::active_text(Self) -> String?
+pub fn Tooltip::active_trigger(Self) -> @math.SceneNodeId?
+pub fn Tooltip::bind_trigger(Self, @math.SceneNodeId, text~ : String, size? : @math.Size, placement? : OverlayPlacement, scope? : @core.OwnerScope) -> Bool
+pub fn Tooltip::cancel(Self) -> Bool
+pub fn Tooltip::current_placement(Self) -> OverlayPlacement?
+pub fn Tooltip::current_rect(Self) -> @math.Rect?
+pub fn Tooltip::dispose(Self) -> Unit
+pub fn Tooltip::is_disposed(Self) -> Bool
+pub fn Tooltip::is_open(Self) -> Bool
+pub fn Tooltip::is_pending(Self) -> Bool
+pub fn Tooltip::notify_enter(Self, @math.SceneNodeId, text~ : String, now_ms~ : Int64, pointer_id? : Int32, size? : @math.Size, placement? : OverlayPlacement) -> TooltipPhase
+pub fn Tooltip::now_ms(Self) -> Int64
+pub fn Tooltip::phase(Self) -> TooltipPhase
+pub fn Tooltip::popup_scene(Self) -> @math.SceneNodeId?
+pub fn Tooltip::reposition(Self) -> OverlayPlacementResult?
+pub fn Tooltip::scope(Self) -> @core.OwnerScope
+pub fn Tooltip::set_time_ms(Self, Int64) -> Unit
+pub fn Tooltip::stats(Self) -> TooltipStats
+pub fn Tooltip::tick(Self, Int64) -> TooltipPhase
+pub fn Tooltip::try_new(OverlayLayer, owner~ : @core.OwnerScope, config? : TooltipConfig, initial_time_ms? : Int64, clock? : (() -> Int64)?, on_open? : ((String, @math.Rect, OverlayPlacement) -> Unit)?, on_close? : ((TooltipCancelReason) -> Unit)?) -> Result[Self, WidgetError]
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum TooltipCancelReason {
+  PointerLeave
+  PointerDown
+  PointerCancel
+  TriggerDisposed
+  Programmatic
+  Reentered
+  Disposed
+}
+
+#derive(Eq, @debug.Debug)
+pub struct TooltipConfig {
+  delay_ms : Int64
+  width : Double
+  height : Double
+  placement : OverlayPlacement
+  offset : Double
+  padding : Double
+  background_color : @math.Color
+  border_color : @math.Color?
+  corner_radius : Double
+}
+pub fn TooltipConfig::new(delay_ms? : Int64, width? : Double, height? : Double, placement? : OverlayPlacement, offset? : Double, padding? : Double, background_color? : @math.Color, border_color? : @math.Color?, corner_radius? : Double) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TooltipPhase {
+  Hidden
+  PendingOpen(deadline_ms~ : Int64)
+  Open
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TooltipStats {
+  pending_count : Int32
+  open_count : Int32
+  cancel_count : Int32
+  close_count : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum WidgetError {
+  ParentScopeDisposed
+}
+
+// Type aliases
+
+// Traits
