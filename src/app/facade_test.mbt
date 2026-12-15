@@ -454,3 +454,235 @@ test "facade: cross-subsystem builders (split_pane, scroll_view, text_editor, vi
   assert_eq(app.host().pool_of(handle).unwrap().active_count(), 0)
   assert_eq(app.host().pool_of(handle).unwrap().violation_count(), 0)
 }
+
+///|
+fn assert_frame0_menu_primary_modifier(
+  sess : @app.AppSession,
+  expected_mod : Int32,
+) -> Unit raise {
+  let patch = match sess.last_menu_patch() {
+    Some(p) => p
+    None => fail("expected non-empty Frame 0 MenuPatch")
+  }
+  let mut found = false
+  for item in patch.upserts {
+    if item.title == "Save" {
+      assert_eq(item.shortcut_modifiers, expected_mod)
+      found = true
+    }
+  }
+  assert_true(found)
+  let wire_bytes = match sess.last_menu_update_wire() {
+    Some(b) => b
+    None => fail("expected non-empty Frame 0 MenuUpdateWire")
+  }
+  let decoded = @wire.decode_menu_update(wire_bytes).unwrap()
+  let mut wire_found = false
+  for rec in decoded.upserts {
+    if rec.title == "Save" {
+      assert_eq(rec.shortcut_modifiers, expected_mod)
+      wire_found = true
+    }
+  }
+  assert_true(wire_found)
+}
+
+///|
+test "facade DEF-01: platform applies during mount, Frame 0 MenuPatch, and shortcut dispatch across open_window and open_custom" {
+  let verify_case = (
+    app_default : @focus.PlatformKind,
+    override_cfg : @app.WindowConfig?,
+    use_custom : Bool,
+    expected_platform : @focus.PlatformKind,
+  ) => {
+    let expected_mod = match expected_platform {
+      @focus.PlatformKind::MacOS => @wire.MODIFIER_META
+      @focus.PlatformKind::Windows => @wire.MODIFIER_CTRL
+    }
+    let wrong_mod = match expected_platform {
+      @focus.PlatformKind::MacOS => @wire.MODIFIER_CTRL
+      @focus.PlatformKind::Windows => @wire.MODIFIER_META
+    }
+    let mount_platform : Ref[@focus.PlatformKind?] = Ref(None)
+    let shortcut_hits : Ref[Int32] = Ref(0)
+
+    let root : (@app.ViewCtx) -> Unit = ctx => {
+      mount_platform.val = Some(ctx.focus_manager().platform())
+      ctx.set_menu_bar((mb, scope) => {
+        let file = mb.add_submenu("File", scope~)
+        let cmd = mb.allocate_command_id()
+        ignore(
+          mb.add_action(
+            "Save",
+            cmd,
+            parent=file,
+            shortcut=@focus.ShortcutCombo::primary(@focus.KeyCode::char("s")),
+            scope~,
+          ),
+        )
+      })
+      ignore(
+        ctx.register_shortcut(
+          @focus.ShortcutCombo::primary(@focus.KeyCode::char("k")),
+          sc => {
+            shortcut_hits.val = shortcut_hits.val + 1
+            sc.consume()
+          },
+        ),
+      )
+      ignore(@app.static_text(ctx, "Platform Probe"))
+    }
+
+    let app = @app.DesktopApp::new(platform=app_default)
+    let handle = if use_custom {
+      app.register_custom_root(root)
+      match override_cfg {
+        Some(cfg) => app.open_custom(config=cfg).unwrap()
+        None => app.open_custom().unwrap()
+      }
+    } else {
+      match override_cfg {
+        Some(cfg) => app.open_window(root, config=cfg).unwrap()
+        None => app.open_window(root).unwrap()
+      }
+    }
+
+    // 1. Platform must already be active during Run-Once root(ctx) mount.
+    assert_eq(mount_platform.val, Some(expected_platform))
+
+    // 2. Session query and Frame 0 MenuPatch / MenuUpdateWire must match expected_platform.
+    let sess = app.window_session(handle).unwrap()
+    assert_eq(sess.platform(), expected_platform)
+    assert_frame0_menu_primary_modifier(sess, expected_mod)
+
+    // 3. Wrong platform modifier must NOT trigger primary shortcut; expected modifier MUST.
+    ignore(
+      app
+      .dispatch_event(
+        handle,
+        @wire.HostEvent::KeyEvent(
+          key_kind=@wire.KEY_KIND_DOWN,
+          key_code_tag=@wire.KEY_CODE_CHAR,
+          key_arg=107, // 'k'
+          modifiers=wrong_mod,
+          text="k",
+        ),
+      )
+      .unwrap(),
+    )
+    assert_eq(shortcut_hits.val, 0)
+    ignore(
+      app
+      .dispatch_event(
+        handle,
+        @wire.HostEvent::KeyEvent(
+          key_kind=@wire.KEY_KIND_DOWN,
+          key_code_tag=@wire.KEY_CODE_CHAR,
+          key_arg=107, // 'k'
+          modifiers=expected_mod,
+          text="k",
+        ),
+      )
+      .unwrap(),
+    )
+    assert_eq(shortcut_hits.val, 1)
+
+    // 4. Strict teardown & zero leaks.
+    ignore(app.close_window(handle).unwrap())
+    assert_eq(app.active_window_count(), 0)
+    assert_true(
+      app.window_diagnostics(handle).unwrap().is_window_strictly_clean(),
+    )
+    assert_true(app.is_runtime_clean())
+  }
+
+  // Case 1: DesktopApp::new(Windows) + open_window (default inheritance -> Windows)
+  verify_case(
+    @focus.PlatformKind::Windows,
+    None,
+    false,
+    @focus.PlatformKind::Windows,
+  )
+  // Case 2: DesktopApp::new(MacOS) + open_window(config=Windows) (explicit override -> Windows)
+  verify_case(
+    @focus.PlatformKind::MacOS,
+    Some(@app.WindowConfig::new(platform=@focus.PlatformKind::Windows)),
+    false,
+    @focus.PlatformKind::Windows,
+  )
+  // Case 3: DesktopApp::new(Windows) + open_custom (default inheritance -> Windows)
+  verify_case(
+    @focus.PlatformKind::Windows,
+    None,
+    true,
+    @focus.PlatformKind::Windows,
+  )
+  // Case 4: DesktopApp::new(Windows) + open_custom(config=MacOS) (explicit override -> MacOS)
+  verify_case(
+    @focus.PlatformKind::Windows,
+    Some(@app.WindowConfig::new(platform=@focus.PlatformKind::MacOS)),
+    true,
+    @focus.PlatformKind::MacOS,
+  )
+}
+
+///|
+test "facade DEF-01: VirtualHost and DesktopRuntime direct platform parameter propagates before mount and Frame 0" {
+  let vh_mount_plat : Ref[@focus.PlatformKind?] = Ref(None)
+  let vh = @app.VirtualHost::new(
+    ctx => {
+      vh_mount_plat.val = Some(ctx.focus_manager().platform())
+      ctx.set_menu_bar((mb, scope) => {
+        let file = mb.add_submenu("File", scope~)
+        let cmd = mb.allocate_command_id()
+        ignore(
+          mb.add_action(
+            "Save",
+            cmd,
+            parent=file,
+            shortcut=@focus.ShortcutCombo::primary(@focus.KeyCode::char("s")),
+            scope~,
+          ),
+        )
+      })
+      ignore(@app.static_text(ctx, "VH Windows"))
+    },
+    platform=@focus.PlatformKind::Windows,
+  )
+  assert_eq(vh_mount_plat.val, Some(@focus.PlatformKind::Windows))
+  assert_eq(vh.platform(), @focus.PlatformKind::Windows)
+  assert_frame0_menu_primary_modifier(vh.app_session(), @wire.MODIFIER_CTRL)
+  ignore(vh.close().unwrap())
+  assert_true(vh.diagnostics().is_all_strictly_clean())
+
+  let rt_mount_plat : Ref[@focus.PlatformKind?] = Ref(None)
+  let mw = @app.MultiWindowVirtualHost::new()
+  let h = mw
+    .open_window(
+      ctx => {
+        rt_mount_plat.val = Some(ctx.focus_manager().platform())
+        ctx.set_menu_bar((mb, scope) => {
+          let file = mb.add_submenu("File", scope~)
+          let cmd = mb.allocate_command_id()
+          ignore(
+            mb.add_action(
+              "Save",
+              cmd,
+              parent=file,
+              shortcut=@focus.ShortcutCombo::primary(@focus.KeyCode::char("s")),
+              scope~,
+            ),
+          )
+        })
+      },
+      platform=@focus.PlatformKind::Windows,
+    )
+    .unwrap()
+  assert_eq(rt_mount_plat.val, Some(@focus.PlatformKind::Windows))
+  assert_frame0_menu_primary_modifier(
+    mw.runtime().window_session(h).unwrap(),
+    @wire.MODIFIER_CTRL,
+  )
+  ignore(mw.close_window(h).unwrap())
+  assert_true(mw.runtime().is_runtime_clean())
+}

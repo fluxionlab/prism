@@ -702,8 +702,15 @@ pub fn VirtualHost::new(
   width~ : Double = 400.0,
   height~ : Double = 300.0,
   scale_factor~ : Double = 1.0,
+  platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
 ) -> VirtualHost {
-  let session = AppSession::new(root, width~, height~, scale_factor~)
+  let session = AppSession::new(
+    root,
+    width~,
+    height~,
+    scale_factor~,
+    platform~,
+  )
   let pool = ShapedTextPool::new()
   session.set_text_layout_query(Some(pool))
   let host : VirtualHost = {
@@ -720,15 +727,17 @@ pub fn VirtualHost::new(
 }
 
 ///|
-/// Creates a `VirtualHost` for a built-in business root kind (`0` or `1`).
+/// Creates a `VirtualHost` for a built-in business root kind (`0..4`).
 pub fn VirtualHost::new_by_kind(
   app_kind : Int32,
   width~ : Double = 400.0,
   height~ : Double = 300.0,
   scale_factor~ : Double = 1.0,
+  platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
 ) -> VirtualHost? {
   match root_by_kind(app_kind) {
-    Some(root) => Some(VirtualHost::new(root, width~, height~, scale_factor~))
+    Some(root) =>
+      Some(VirtualHost::new(root, width~, height~, scale_factor~, platform~))
     None => None
   }
 }

@@ -107,49 +107,41 @@ fn DesktopApp::resolve_config(
 
 ///|
 /// Opens a new window mounting Run-Once business root `(ViewCtx) -> Unit` with
-/// `config`, applies the configured platform convention, and renders + confirms
-/// frame 0.
+/// `config`, installing the configured platform convention BEFORE `root(ctx)`
+/// mounts and BEFORE Frame 0 renders and commits.
 pub fn DesktopApp::open_window(
   self : DesktopApp,
   root : (ViewCtx) -> Unit,
   config? : WindowConfig,
 ) -> Result[@wire.WindowHandle, WindowError] {
   let cfg = self.resolve_config(config)
-  let handle = match
-    self.host.open_window(
-      root,
-      width=cfg.width,
-      height=cfg.height,
-      scale_factor=cfg.scale_factor,
-    ) {
-    Ok(h) => h
-    Err(e) => return Err(e)
-  }
-  ignore(self.host.runtime().set_window_platform(handle, cfg.platform))
-  Ok(handle)
+  self.host.open_window(
+    root,
+    width=cfg.width,
+    height=cfg.height,
+    scale_factor=cfg.scale_factor,
+    platform=cfg.platform,
+  )
 }
 
 ///|
 /// Opens a new window mounting a registered custom root (defaulting to
-/// `APP_KIND_CUSTOM`) or a built-in root kind (`0..4`).
+/// `APP_KIND_CUSTOM`) or a built-in root kind (`0..4`), installing the
+/// configured platform convention BEFORE `root(ctx)` mounts and BEFORE Frame 0
+/// renders and commits.
 pub fn DesktopApp::open_custom(
   self : DesktopApp,
   kind? : Int32 = APP_KIND_CUSTOM,
   config? : WindowConfig,
 ) -> Result[@wire.WindowHandle, WindowError] {
   let cfg = self.resolve_config(config)
-  let handle = match
-    self.host.open_window_by_kind(
-      kind,
-      width=cfg.width,
-      height=cfg.height,
-      scale_factor=cfg.scale_factor,
-    ) {
-    Ok(h) => h
-    Err(e) => return Err(e)
-  }
-  ignore(self.host.runtime().set_window_platform(handle, cfg.platform))
-  Ok(handle)
+  self.host.open_window_by_kind(
+    kind,
+    width=cfg.width,
+    height=cfg.height,
+    scale_factor=cfg.scale_factor,
+    platform=cfg.platform,
+  )
 }
 
 ///|

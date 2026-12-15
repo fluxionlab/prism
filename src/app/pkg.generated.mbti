@@ -143,9 +143,9 @@ pub fn AppSession::last_menu_update_wire(Self) -> Bytes?
 pub fn AppSession::last_stats(Self) -> FrameStats
 pub fn AppSession::layout_engine(Self) -> @layout.LayoutEngine
 pub fn AppSession::menu_bar(Self) -> @shell.MenuBar
-pub fn AppSession::new((ViewCtx) -> Unit, width~ : Double, height~ : Double, scale_factor? : Double) -> Self
-pub fn AppSession::new_by_kind(Int32, width~ : Double, height~ : Double, scale_factor? : Double) -> Self?
-pub fn AppSession::new_with_runtime(@core.Runtime, @core.QueueScheduler, (ViewCtx) -> Unit, width~ : Double, height~ : Double, scale_factor? : Double) -> Self
+pub fn AppSession::new((ViewCtx) -> Unit, width~ : Double, height~ : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Self
+pub fn AppSession::new_by_kind(Int32, width~ : Double, height~ : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Self?
+pub fn AppSession::new_with_runtime(@core.Runtime, @core.QueueScheduler, (ViewCtx) -> Unit, width~ : Double, height~ : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Self
 pub fn AppSession::on_surface_lost(Self) -> Unit
 pub fn AppSession::pending_frame_seq(Self) -> Int32?
 pub fn AppSession::platform(Self) -> @focus.PlatformKind
@@ -234,8 +234,8 @@ pub struct DesktopRuntime {
 }
 pub fn DesktopRuntime::ack_frame(Self, @wire.WindowHandle, Int32) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::active_window_count(Self) -> Int32
-pub fn DesktopRuntime::create_window(Self, (ViewCtx) -> Unit, width~ : Double, height~ : Double, scale_factor? : Double) -> Result[@wire.WindowHandle, WindowError]
-pub fn DesktopRuntime::create_window_by_kind(Self, Int32, width~ : Double, height~ : Double, scale_factor? : Double) -> Result[@wire.WindowHandle, WindowError]
+pub fn DesktopRuntime::create_window(Self, (ViewCtx) -> Unit, width~ : Double, height~ : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Result[@wire.WindowHandle, WindowError]
+pub fn DesktopRuntime::create_window_by_kind(Self, Int32, width~ : Double, height~ : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Result[@wire.WindowHandle, WindowError]
 pub fn DesktopRuntime::destroy_window_wire(Self, @wire.WindowHandle, &@text.TextMeasurer) -> Result[Bytes, WindowError]
 pub fn DesktopRuntime::dispatch_event(Self, @wire.WindowHandle, @wire.HostEvent, &@text.TextMeasurer) -> Result[Bytes, WindowError]
 pub fn DesktopRuntime::dispatch_event_wire(Self, @wire.WindowHandle, Bytes, &@text.TextMeasurer) -> Result[Bytes, WindowError]
@@ -340,8 +340,8 @@ pub fn MultiWindowVirtualHost::finish_gpu_flight(Self, @wire.WindowHandle, GpuFl
 pub fn MultiWindowVirtualHost::last_drawn_texts_of(Self, @wire.WindowHandle) -> Array[String]
 pub fn MultiWindowVirtualHost::last_frame_of(Self, @wire.WindowHandle) -> @wire.DecodedFrameCommit?
 pub fn MultiWindowVirtualHost::new() -> Self
-pub fn MultiWindowVirtualHost::open_window(Self, (ViewCtx) -> Unit, width? : Double, height? : Double, scale_factor? : Double) -> Result[@wire.WindowHandle, WindowError]
-pub fn MultiWindowVirtualHost::open_window_by_kind(Self, Int32, width? : Double, height? : Double, scale_factor? : Double) -> Result[@wire.WindowHandle, WindowError]
+pub fn MultiWindowVirtualHost::open_window(Self, (ViewCtx) -> Unit, width? : Double, height? : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Result[@wire.WindowHandle, WindowError]
+pub fn MultiWindowVirtualHost::open_window_by_kind(Self, Int32, width? : Double, height? : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Result[@wire.WindowHandle, WindowError]
 pub fn MultiWindowVirtualHost::pool_of(Self, @wire.WindowHandle) -> ShapedTextPool?
 pub fn MultiWindowVirtualHost::register_root(Self, Int32, (ViewCtx) -> Unit) -> Unit
 pub fn MultiWindowVirtualHost::reject_staged(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
@@ -480,8 +480,8 @@ pub fn VirtualHost::last_menu_patch(Self) -> @shell.MenuPatch?
 pub fn VirtualHost::last_menu_update_wire(Self) -> Bytes?
 pub fn VirtualHost::last_stats(Self) -> FrameStats
 pub fn VirtualHost::menu_bar(Self) -> @shell.MenuBar
-pub fn VirtualHost::new((ViewCtx) -> Unit, width? : Double, height? : Double, scale_factor? : Double) -> Self
-pub fn VirtualHost::new_by_kind(Int32, width? : Double, height? : Double, scale_factor? : Double) -> Self?
+pub fn VirtualHost::new((ViewCtx) -> Unit, width? : Double, height? : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Self
+pub fn VirtualHost::new_by_kind(Int32, width? : Double, height? : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Self?
 pub fn VirtualHost::platform(Self) -> @focus.PlatformKind
 pub fn VirtualHost::query_drag_feedback(Self) -> @shell.DragFeedback
 pub fn VirtualHost::query_ime_rect_for_range(Self, Int32, Int32) -> (@math.Rect, Int32, Int32)?

@@ -139,6 +139,7 @@ pub fn DesktopRuntime::create_window(
   width~ : Double,
   height~ : Double,
   scale_factor~ : Double = 1.0,
+  platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
 ) -> Result[@wire.WindowHandle, WindowError] {
   if !is_valid_positive_dim(width) ||
     !is_valid_positive_dim(height) ||
@@ -152,6 +153,7 @@ pub fn DesktopRuntime::create_window(
     width~,
     height~,
     scale_factor~,
+    platform~,
   )
   let handle = if self.free_slots.length() > 0 {
     let idx = self.free_slots.pop().unwrap()
@@ -185,9 +187,11 @@ pub fn DesktopRuntime::create_window_by_kind(
   width~ : Double,
   height~ : Double,
   scale_factor~ : Double = 1.0,
+  platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
 ) -> Result[@wire.WindowHandle, WindowError] {
   match self.resolve_root(app_kind) {
-    Some(root) => self.create_window(root, width~, height~, scale_factor~)
+    Some(root) =>
+      self.create_window(root, width~, height~, scale_factor~, platform~)
     None => Err(WindowError::InvalidAppKind(app_kind))
   }
 }
@@ -736,9 +740,10 @@ pub fn MultiWindowVirtualHost::open_window(
   width~ : Double = 400.0,
   height~ : Double = 300.0,
   scale_factor~ : Double = 1.0,
+  platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
 ) -> Result[@wire.WindowHandle, WindowError] {
   let handle = match
-    self.runtime.create_window(root, width~, height~, scale_factor~) {
+    self.runtime.create_window(root, width~, height~, scale_factor~, platform~) {
     Ok(h) => h
     Err(e) => return Err(e)
   }
@@ -792,9 +797,11 @@ pub fn MultiWindowVirtualHost::open_window_by_kind(
   width~ : Double = 400.0,
   height~ : Double = 300.0,
   scale_factor~ : Double = 1.0,
+  platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
 ) -> Result[@wire.WindowHandle, WindowError] {
   match self.runtime.resolve_root(app_kind) {
-    Some(root) => self.open_window(root, width~, height~, scale_factor~)
+    Some(root) =>
+      self.open_window(root, width~, height~, scale_factor~, platform~)
     None => Err(WindowError::InvalidAppKind(app_kind))
   }
 }

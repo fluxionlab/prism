@@ -338,6 +338,7 @@ pub fn AppSession::new_with_runtime(
   width~ : Double,
   height~ : Double,
   scale_factor~ : Double = 1.0,
+  platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
 ) -> AppSession {
   let safe_w = if width > 0.0 && !width.is_nan() && !width.is_inf() {
     width
@@ -359,7 +360,7 @@ pub fn AppSession::new_with_runtime(
   let layout = @layout.LayoutEngine::new(rt)
   let scene = @locus.scene_graph(rt)
   let router = @locus.pointer_router(rt)
-  let focus = @focus.FocusManager::new(rt, platform=@focus.PlatformKind::MacOS)
+  let focus = @focus.FocusManager::new(rt, platform~)
   let a11y = @a11y.A11yTree::new(
     rt,
     name="Window",
@@ -460,6 +461,7 @@ pub fn AppSession::new(
   width~ : Double,
   height~ : Double,
   scale_factor~ : Double = 1.0,
+  platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
 ) -> AppSession {
   let rt = @delta.Runtime::new()
   let scheduler = @delta.QueueScheduler::new()
@@ -470,19 +472,22 @@ pub fn AppSession::new(
     width~,
     height~,
     scale_factor~,
+    platform~,
   )
 }
 
 ///|
-/// Mounts one of the built-in business roots (`0..3`).
+/// Mounts one of the built-in business roots (`0..4`).
 pub fn AppSession::new_by_kind(
   app_kind : Int32,
   width~ : Double,
   height~ : Double,
   scale_factor~ : Double = 1.0,
+  platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
 ) -> AppSession? {
   match root_by_kind(app_kind) {
-    Some(root) => Some(AppSession::new(root, width~, height~, scale_factor~))
+    Some(root) =>
+      Some(AppSession::new(root, width~, height~, scale_factor~, platform~))
     None => None
   }
 }
