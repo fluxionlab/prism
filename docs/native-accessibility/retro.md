@@ -395,3 +395,76 @@
 - **用量**：无
 - **活动墙钟**：4m
 - **下一步**：交主 agent 派发 `cycle=5` 独立验收者在 `origin/main` 干净克隆上完成 `M-03` 及全任务最终核验。
+
+## 派发验收（cycle=5，M-03 与全任务最终验收）· 主 agent
+- **时间**：2026-12-16 03:48 +0800
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：核对工作者 `M-03.2` 已完成 `origin/main` 对齐、本地全量 `ci.sh`、PR `#5` 转正与三平台 CI（Run `49628740201`）全绿合入 `origin/main`（`07a5d0f`）、检查点提交 `8c67dbf`、将 `M-03` 标为 `待审` 并写入完整「工作者提案」；现派发新独立验收者执行 `cycle=5`（在 `origin/main` 干净克隆上进行 `M-03` 及全任务最终独立复验）。
+- **上一轮预期核对**：工作者在 `4m` 内完成 `M-03.2` 全部合入与证据归档（命中预计 `4–6m`），是否满足 `M-03` 及整任务终验交由独立验收者判定。
+- **本轮预期与预计投入**：预期独立验收者在 `origin/main`（`07a5d0f`）干净克隆上完成全部里程碑命令、契约、核心目标、编号要求、ASan/UBSan 及三平台 CI 原始日志独立核验并给出 `cycle=5` 结论；预计验收墙钟 `5–7m`。
+- **证据位置**：检查点 `8c67dbf`、PR `#5`、`origin/main` `07a5d0f`、Run `49628740201`、`docs/native-accessibility/evidence/cycle-5/`。
+- **用量**：无
+- **活动墙钟**：1m
+- **下一步**：等待独立验收者完成 `cycle=5`。
+
+## 独立验收（cycle=5，M-03 与全任务最终验收）· 验收者
+- **时间**：2026-12-16 03:48–03:50 +0800
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：**`已完成`**（`M-03.2` 与 `M-03` 整里程碑及全任务在 `origin/main` 干净克隆与三平台 GitHub Actions CI 上最终核验全部通过，风险 `R-06` 标为 `已退休`，`M-03` 标为 `已完成`；状态头已更新为 `status: 已完成`、`cycle: 5/8`、`milestones: 3/3`、`risks: 6/6`、`progress: 未达成的编号要求项(down): 6, 6, 3, 2, 1, 0`）。
+- **上一轮预期核对**：
+  - 预期 1（PR `#5` 状态为 `MERGED` 且 `origin/main` 包含完整合并提交，`M-03` 标为 `待审`，工作区与 `.deps/*` 零污染、受限路径零违规）→ **命中**（`gh pr view 5` 实核 `state=MERGED`、`isDraft=false`、`mergedAt=2026-12-15T19:45:56Z`、`mergeCommit=07a5d0f635e903c0ec454de4c6f2f3fc9a9b6ad6`，双父提交精确为 `e1a9acd` 与 `3bdc21a`，`git diff 3bdc21a..origin/main` 为空；设计文档 `M-03` 已标 `待审`；`e1a9acd..origin/main` 全量 44 个改动文件严格位于允许范围，`origin/main:src/a11y/moon.pkg` 仅导入 `delta`/`locus`/`prism/focus`，受限路径与 `.deps/{delta,layout,locus}` 零改动/零污染；证据：`docs/native-accessibility/evidence/cycle-5/verifier_pr5.json`）。
+  - 预期 2（针对合并前最终 `headRefOid` 的 GitHub Actions `ubuntu-latest`/`macos-latest`/`windows-latest` 三平台矩阵均为 `COMPLETED / SUCCESS`，原始日志证实零警告通过且各端泄漏计数严格归零）→ **命中**（独立通过 `gh run view 49628740201` 与 `gh api` 拉取 `headSha=3bdc21a` 三平台原始日志：`ubuntu-latest` job `152843650725` `PRISM_C11=required`、`macos-latest` job `152843650609` `PRISM_C11=required PRISM_MACOS=required`、`windows-latest` job `152843650396` `PRISM_WINDOWS=required` 均 `COMPLETED / SUCCESS` 且编译器警告计数全部为 `0`；`C11 23/23 a11y_live=0`、`macOS 27/27 a11y_live=0 ct_live=0 runtime_clean=1`、`Windows 27/27 uia_live=0 dw_live=0 runtime_clean=1`；且合并提交 `07a5d0f` 在 `main` 分支自动触发的 `push` Run `49631213300` 三平台矩阵亦全部 `COMPLETED / SUCCESS`；证据：`docs/native-accessibility/evidence/cycle-5/verifier_run_49628740201.json`、`verifier_run_{ubuntu,macos,windows}.txt`、`verifier_main_push_run_49631213300.json`）。
+  - 预期 3（独立验收者在 `origin/main` 干净克隆上执行全量 `PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh` 零警告全绿，全部核心目标 1–3、编号要求 `R1`–`R6`、风险 `R-01`–`R-06` 与契约 `C-01`–`C-03` 全部成立）→ **命中**（在真正 `origin/main` `07a5d0f635e903c0ec454de4c6f2f3fc9a9b6ad6` 干净克隆 `_build/verify-cycle-5-origin-main` 上运行全量 `PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh` 19s 零警告全绿：`native 150/150`、`js 147/147`、`wasm-gc 147/147`、`Native host gate self-tests passed`、`C11 23/23 a11y_live=0`、`macOS 27/27 a11y_live=0 ct_live=0 runtime_clean=1`、`WINDOWS_STATIC_OK`、`.deps/*` 零污染；另在 `origin/main` 干净克隆上独立通过 C11 23/23 与 macOS 27/27 ASan+UBSan 全量零报错零泄漏验证并清理临时克隆；证据：`docs/native-accessibility/evidence/cycle-5/verifier_origin_main_ci.txt`、`verifier_origin_main_asan.txt`）。
+  - 投入与偏离核对：工作者 `M-03.2` 墙钟 `4m`（预计 `8–20m`，因 `origin/main` 领先 0 提交且 `3bdc21a` 已具备完整三平台全绿 Run `49628740201`），三项主要预期全中；无方法偏离。
+- **本轮预期与预计投入**：无（任务已达终态 `已完成`）。
+- **方法偏离**：无。
+- **缺陷检索行**：无（全任务零新增、零复发、零关闭实现缺陷）。
+- **证据位置**：
+  - `docs/native-accessibility/evidence/cycle-5/verifier_pr5.json`
+  - `docs/native-accessibility/evidence/cycle-5/verifier_run_49628740201.json`
+  - `docs/native-accessibility/evidence/cycle-5/verifier_run_ubuntu.txt`
+  - `docs/native-accessibility/evidence/cycle-5/verifier_run_macos.txt`
+  - `docs/native-accessibility/evidence/cycle-5/verifier_run_windows.txt`
+  - `docs/native-accessibility/evidence/cycle-5/verifier_main_push_run_49631213300.json`
+  - `docs/native-accessibility/evidence/cycle-5/verifier_origin_main_ci.txt`
+  - `docs/native-accessibility/evidence/cycle-5/verifier_origin_main_asan.txt`
+  - `docs/native-accessibility/native-accessibility-acceptance.md`
+  - `docs/native-accessibility/native-accessibility.md`（状态头 `status: 已完成`、`cycle: 5/8`、`milestones: 3/3`、`risks: 6/6`、`progress: 6, 6, 3, 2, 1, 0`）
+- **用量**：无
+- **活动墙钟**：3m
+- **下一步**：交主 agent 补充终态总结并向用户报告，随后按队列接力条款与第 6 条提交合入 `docs/native-accessibility/` 终态记录至 `main` 并启动队列接力会话。
+
+## 终态总结 · 主 agent
+- **时间**：2026-12-16 03:52 +0800
+- **终止状态与原因**：**`已完成`**——全部 3 条核心目标（同构增量无障碍树、macOS `NSAccessibility` 读屏与动作闭环、Windows `UIAutomation` Server-Side Provider 与 `0` COM 泄漏闭环）、全部 6 条编号要求（`R1..R6`）、3 份验收契约（`C-01..C-03`）、6 条风险（`R-01..R-06`）与 3 个里程碑（`M-01..M-03`）全部经独立验收者在 `origin/main`（合并提交 `07a5d0f635e903c0ec454de4c6f2f3fc9a9b6ad6`）干净克隆与 GitHub Actions 三平台矩阵（PR `#5` Run `49628740201` 与 `main` push Run `49631213300`）上零缺陷、零警告、零泄漏核验通过。
+- **立项轮数、圈数与各里程碑最终状态**：
+  - 立项轮数：`design-round = 1/3`（`d=0` 检出阻塞项 `B-01` 并修订后于 `d=1` 一次通过）。
+  - 实现圈数：`cycle = 5/8`（低于预计 `C=8`，0 次缺陷退回续用，0 次运行期复评）。
+  - 里程碑最终状态：`M-01` **`已完成`**（`cycle=2`，`4506d99`）、`M-02` **`已完成`**（`cycle=3`，`303e2c0`）、`M-03` **`已完成`**（`cycle=5`，PR `#5` 合入 `origin/main` `07a5d0f`）；风险 `6/6` 全部 **`已退休`**（`R-01`/`R-02` 于 `d=0`、`R-03` 于 `cycle=2`、`R-04` 于 `cycle=3`、`R-05` 于 `cycle=4`、`R-06` 于 `cycle=5`）。
+- **预期核对的命中情况**：
+  - 全程 5 圈独立验收与 2 轮立项评审中的全部二元预期 **100% 命中**（仅 `M-01.1` 首次派发遭遇一次执行环境瞬时 `NOT_FOUND (code 404)` 重派，未造成代码污染或轮次推进）。
+- **评审账本统计**：
+  - 阻塞问题（`blocking`）：`1`（`B-01`，`D-03` 节点记录固定头 `88B -> 96B` 算术修正，已 `closed`）；
+  - 注意事项（`note`）：`3`（`N-01..N-03`，不阻塞且未写入设计，其中 `N-03` 共享 C11 `prism_a11y_tree_is_exposed` 已被实现自然采纳）；
+  - 驳回（`rebutted`）：`0`；转换为风险：`0`；范围外（`out-of-scope`）：`0`。
+- **再入次数与原因**：`reentries = 0`（运行期无再设计、无复评）。
+- **实现缺陷与验证缺口数、逃逸类别分布、各「机制·模块」与结构性修改**：
+  - 独立验收阶段检出的实现缺陷数：`0`；验证缺口数：`0`；逃逸类别分布：无（`A=0, B=0, C=0`）；主 agent 回答工作者提问 `1` 次（`M-01.2` 误跑裸 `moon fmt` 恢复只读上游 `.deps/{layout,locus}`，不构成设计决定或产品缺陷）。
+  - 主动结构性防漂移措施：在 `platforms/shared/prism_a11y_tree.{h,c}` 建立单一权威 ISO C11 增量镜像树与 `prism_a11y_tree_is_exposed` 模态可见性判定，被 macOS（`prism_macos_a11y.m`）与 Windows（`prism_windows_a11y.cpp`）双端共同复用，彻底消除多副本漂移。
+- **进度量完整序列**：`未达成的编号要求项(down): 6, 6, 3, 2, 1, 0`（单调非增，无换量）。
+- **主干既有缺陷及登记**：`0`（基线 `e1a9acd` 及只读上游 `.deps/{delta,layout,locus}` 零既有失败）。
+- **对编号要求的全部取舍、理由与证据位置**：无取舍——全部 3 条核心目标与 6 条编号要求（`R1..R6`）按原文 100% 达成，残余为 `0`（证据：`docs/native-accessibility/evidence/cycle-5/verifier_*`）。
+- **各角色用量合计与实测单位成本（供 `Q-07`/`Q-08` 估算引用）**：
+  - Token / 费用用量：执行环境不返回 token/费用数值，均记「无」；外部付费验证实际支出 **`0 美元`**（硬预算上限 `0 美元`）。
+  - **实测活动墙钟**：
+    - 主 agent：立项 `8m` + 再设计 `1m` + 12 次派发/重派/提问恢复/终态收口约 `14m`（总计约 `23m`）。
+    - 独立评审：2 次首次立项评审（`d=0` `4m`、`d=1` `2m`），合计 `6m`；运行期复评 `0` 次。
+    - 工作者：5 个主步（`M-01.1` `11m`、`M-01.2` `22m`、`M-02.1` `12m`、`M-03.1` `30m` 含 4 轮 `windows-latest` 真实 UIA/COM 联调、`M-03.2` `4m`），合计 `79m`；**单步工作者中位墙钟 `12m`**（纯本机实现步 `11–22m`，含远端 `windows-latest` 联调步 `30m`）。
+    - 验收者：5 圈（`cycle 1..5` 分别为 `4m`、`6m`、`4m`、`4m`、`3m`），合计 `21m`；**每圈独立验收中位墙钟 `4m`**（含干净克隆 + 全量 `ci.sh` + ASan/UBSan + 独立对抗探针）。
+    - 复评次数与圈数之比：`0 / 5 = 0.0`。
+    - 全任务端到端总墙钟：约 `2 小时 10 分钟`（`2026-12-16 01:43` 至 `03:53 +0800`）。
+- **人工介入次数**：`0`（全程无人值守闭环）。
+- **对协议的改进建议（附证据）**：
+  1. **在任务文件与项目画像中把「严禁无路径参数裸跑 `moon fmt`」与「严禁裸跑 `moon info`」并列提醒**：`M-01.2` 工作者误跑裸 `moon fmt` 沿符号链接格式化了 `.deps/{layout,locus}`（证据：`retro.md`「回答工作者提问（M-01.2，环境恢复）」），虽被 `ci.sh` 及时拦截并恢复，但在 `AGENTS.md` 明确写出 `moon fmt ./src README.mbt.md` 可杜绝同类误操作。
+  2. **跨端协议共享层优先下沉为 `platforms/shared/` 单一权威 ISO C11 状态机**：本任务将增量无障碍补丁合并与模态暴露判定收敛至 `platforms/shared/prism_a11y_tree.{h,c}`，使 `M-02`（macOS）与 `M-03`（Windows）分别仅用 `1` 圈即零缺陷通过独立验收与对抗探针（证据：`evidence/cycle-3/verifier_cycle3_probes.txt`、`evidence/cycle-4/verifier_windows_job.log`），建议 `Q-07`（原生菜单与拖放）沿用同一模式。
+  3. **在 `M-01` 推送后尽早开启草稿 PR 验证三平台 runner 状态与增量编译**：草稿 PR `#5` 在 `M-01.2`（`4506d99`）与 `M-03.1`（`3bdc21a`）阶段即完成全部三平台实测预热，使 `M-03.2` 合入仅用 `4m` 无需重复等待 `macos-latest` 队列（证据：`evidence/cycle-5/gh_pr5_three_platform_summary.txt`）。

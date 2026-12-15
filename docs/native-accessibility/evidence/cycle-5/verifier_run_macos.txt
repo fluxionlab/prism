@@ -1,0 +1,7 @@
+check (macos-latest)	Run CI gates	2026-12-15T19:39:36.5201470Z Total tests: 150, passed: 150, failed: 0.
+check (macos-latest)	Run CI gates	2026-12-15T19:39:46.0306900Z Total tests: 147, passed: 147, failed: 0.
+check (macos-latest)	Run CI gates	2026-12-15T19:39:50.6802350Z Total tests: 147, passed: 147, failed: 0.
+check (macos-latest)	Run CI gates	2026-12-15T19:40:18.4258120Z C11_ROUNDTRIP_PASS tests=23 moonbit_init=1 bytes_rc=158/158 active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0
+check (macos-latest)	Run CI gates	2026-12-15T19:40:23.0343660Z   [ok] m02_1_macos_a11y_workspace_all_13_roles_5_actions_100k_bound_scroll_retina_and_modal (roles=13/13, peak_elems=118<=160, actions=11, rejected=2, a11y_live=0, ct_live=0)
+check (macos-latest)	Run CI gates	2026-12-15T19:40:23.0345590Z MACOS_HOST_PASS tests=27 moonbit_init=1 bytes_rc=290/290 active_sessions=0 active_windows=0 a11y_live=0 ct_live=0 runtime_clean=1
+check (macos-latest)	Run CI gates	2026-12-15T19:40:23.2697810Z ==> [native-hosts] Windows static & protocol boundary checks passed (WINDOWS_STATIC_OK).

@@ -1,13 +1,13 @@
 ```text
-status: 实现中
+status: 已完成
 design-round: 1/3
-cycle: 4/8
+cycle: 5/8
 current-milestone: M-03
-milestones: 2/3
-risks: 5/6
-progress: 未达成的编号要求项(down): 6, 6, 3, 2, 1
+milestones: 3/3
+risks: 6/6
+progress: 未达成的编号要求项(down): 6, 6, 3, 2, 1, 0
 reentries: 0
-next-step: M-03.2: 合并最新 origin/main，本地 ci.sh 全绿后推送，PR #5 转正并等待三平台 CI 全绿后合入 main，整理三平台 CI 与合入证据并标 M-03 为待审
+next-step: 已完成：全部里程碑（M-01..M-03）与风险（R-01..R-06）已通过 origin/main 干净克隆与三平台 CI 最终核验，交主 agent 写入终态总结、提交合入终态文档并启动队列接力
 ```
 
 # native-accessibility：原生无障碍语义树增量同步与双端读屏接入（设计文档）
@@ -135,7 +135,7 @@ next-step: M-03.2: 合并最新 origin/main，本地 ci.sh 全绿后推送，PR 
 | **R-03** | `APP_KIND_WORKSPACE` 100,000 行表格下局部改标签/移焦点时 `A11yTree::sync` 是否真正做到 `O(\|\Delta_{a11y}\|)` 常数级补丁且不误标脏全树 | `D-02`, `D-08` | 在 `M-01`（提交 `4506d99`，`cycle=2` 独立复验）实测验证：100,000 行表格存活无障碍节点数 `<= 160` 且 `Table.row_count == 100000`，空闲帧与光标闪烁 `0` 补丁，单按钮改标签 `upserts == 1, removed == 0`，焦点转移 `upserts <= 2, removed == 0`（证据：`evidence/cycle-2/verifier_cycle2_{ci,asan,probes}.txt`）。 | **已退休** |
 | **R-04** | macOS `NSAccessibility` 动作回调或 `NSAccessibilityPostNotification` 在真实宿主上是否引发重入错误或 ARC 强引用环泄漏 | `D-04`, `D-06` | 在 `M-02`（提交 `303e2c0`，`cycle=3` 独立复验）用 `test_macos_host`（27/27）+ ASan/UBSan + 独立对抗探针（含焦点通知回调内链式触发聚焦动作）实测通过：`a11y_live == 0`、`ct_live == 0`、`runtime_clean == 1`、`reentrancy_errors == 0`（证据：`evidence/cycle-3/verifier_cycle3_{ci,asan,probes}.txt`）。 | **已退休** |
 | **R-05** | Windows `windows-latest` 无头 CI（MSVC）下 `<uiautomation.h>`、`uiautomationcore.lib`、`oleaut32.lib` 链接、`WM_GETOBJECT` `UiaReturnRawElementProvider`、`UiaRaiseAutomationEvent` 与 `UiaDisconnectProvider` 实测是否零警告且 `0` COM 泄漏 | `D-07` | 在 `M-03.1`（提交 `3bdc21a`，`cycle=4` 独立复验）于 `windows-latest`（`PRISM_WINDOWS=required`，Run `49628740201` Job `152843650396`）MSVC `-std:c++17 -MT -W4 -WX` 零警告编译链接并通过全部 27 项测试：经真实独立 MTA 线程 `IUIAutomation::ElementFromHandle` 驱动 `WM_GETOBJECT` -> `UiaReturnRawElementProvider`，先子节点后根节点且在 `DestroyWindow` 前执行 `BeginDisconnect()` -> `UiaDisconnectProvider` -> `EndDisconnectAndInvalidate()` + `PeekMessageW` 排空，输出 `WINDOWS_HOST_PASS tests=27 moonbit_init=1 bytes_rc=298/298 active_sessions=0 active_windows=0 uia_live=0 dw_live=0 runtime_clean=1`（`roles=13/13`, `peak_providers=117<=160`；证据：`evidence/cycle-4/verifier_windows_job.log`）。 | **已退休** |
-| **R-06** | GitHub Actions `macos-latest` arm64 runner 容量拥堵导致三平台 CI 排队取消 | `R6` | 在 `M-01` 推送后开启草稿 PR 提前获得 `ubuntu-latest`/`windows-latest` 反馈；在 `M-03` 遇到 runner 排队超时时按「资源等待不结束轮次」使用 `gh run rerun --failed` 仅重跑排队失败作业，直至三平台全绿。 | 开放（`M-03` 消除） |
+| **R-06** | GitHub Actions `macos-latest` arm64 runner 容量拥堵导致三平台 CI 排队取消 | `R6` | 在 `M-03.2`（`cycle=5` 独立复验）实测消除：PR `#5` 转正后合并前提交 `3bdc21a` 在 Run `49628740201` 上 `ubuntu-latest`/`macos-latest`/`windows-latest` 三平台矩阵全部 `COMPLETED / SUCCESS` 并合入 `origin/main`（`07a5d0f`），合入后 `main` push Run `49631213300` 三平台矩阵亦全部 `COMPLETED / SUCCESS`（证据：`evidence/cycle-5/verifier_pr5.json`、`verifier_run_49628740201.json`、`verifier_main_push_run_49631213300.json`、`verifier_run_{ubuntu,macos,windows}.txt`）。 | **已退休** |
 
 ## 5. 验收契约
 
@@ -197,7 +197,7 @@ next-step: M-03.2: 合并最新 origin/main，本地 ci.sh 全绿后推送，PR 
 |---|---|---|---|---|---|---|---|
 | **M-01**（竖切：同构 `src/a11y/` + `src/wire/` + `src/app/` 集成 + `src/spine_native/` + `platforms/shared/` C11 镜像树与往返） | 已完成 | `src/a11y/` 单向无环同构建成，`APP_KIND_COUNTER` 与 `APP_KIND_WORKSPACE` 暴露完整 13 角色/5 动作/世界包围盒/模态隔离/十万行常数上界增量补丁，`A11yUpdate` & `A11yAction` 打通 C-FFI 与共享 C11 镜像树并开启草稿 PR 预热 `ubuntu-latest` CI | `R1`, `R2`, `R3` | 无 | `bash scripts/ci.sh`（三后端 + `PRISM_C11=required` + ASan/UBSan） | `R-03` | `未达成的编号要求项(down)`：`6 -> 3`；预计 `2–3` 圈（2 主步 + 1 余量） |
 | **M-02**（macOS `NSAccessibility` 真实原生读屏与动作闭环） | 已完成 | `platforms/macos/` 挂载 `NSAccessibilityElement` 树，通过真实 `NSAccessibility` API 遍历 `APP_KIND_COUNTER` & `APP_KIND_WORKSPACE`、校验 `1x`/`2x` 翻转后 `accessibilityFrame` 与滚动同步、模态背景隔离、焦点通知及动作回写，销毁后 `a11y_live==0`、`ct_live==0`、ASan/UBSan 零报错 | `R4` | `M-01` | `PRISM_C11=required PRISM_MACOS=required bash scripts/test-native-hosts.sh` + `bash scripts/ci.sh` + ASan/UBSan | `R-04` | `未达成的编号要求项(down)`：`3 -> 2`；预计 `1–2` 圈（1 主步 + 1 余量） |
-| **M-03**（Windows `UIAutomation` Server-Side Provider、三平台 CI 全绿与 PR 合入 `main`） | 待审 | `platforms/windows/` 实现 COM UIAutomation Server-Side Provider + `WM_GETOBJECT` + 物理 DPI `BoundingRectangle` + `Invoke`/`SetValue`/`ExpandCollapse`/`ScrollIntoView` + `0` COM 泄漏，三平台 GitHub Actions CI 全绿并 `gh pr merge native-accessibility --merge` 合入 `main`，`origin/main` 干净克隆最终核验通过 | `R5`, `R6` | `M-02` | `bash scripts/ci.sh` + GitHub Actions 三平台矩阵全绿 + `origin/main` 干净克隆全量核验 | `R-05`, `R-06` | `未达成的编号要求项(down)`：`2 -> 0`；预计 `2–3` 圈（2 主步 + 1 余量） |
+| **M-03**（Windows `UIAutomation` Server-Side Provider、三平台 CI 全绿与 PR 合入 `main`） | 已完成 | `platforms/windows/` 实现 COM UIAutomation Server-Side Provider + `WM_GETOBJECT` + 物理 DPI `BoundingRectangle` + `Invoke`/`SetValue`/`ExpandCollapse`/`ScrollIntoView` + `0` COM 泄漏，三平台 GitHub Actions CI 全绿并 `gh pr merge native-accessibility --merge` 合入 `main`，`origin/main` 干净克隆最终核验通过 | `R5`, `R6` | `M-02` | `bash scripts/ci.sh` + GitHub Actions 三平台矩阵全绿 + `origin/main` 干净克隆全量核验 | `R-05`, `R-06` | `未达成的编号要求项(down)`：`2 -> 0`；预计 `2–3` 圈（2 主步 + 1 余量） |
 
 ### 初始步划分（按「步的大小」）
 - **M-01.1**：新建 `src/a11y/`（13 角色、5 动作、状态位、UTF-16 选区、容器行数元数据、`OwnerScope` 自动清理、`@locus` `local_to_world_rect`、`O(|Δ_a11y|)` 差分、模态背景隔离、`A11yDiagnostics::is_clean()` 与全量三后端单测）并扩展 `src/wire/`（`A11yUpdate` 与 `HostEvent::A11yAction` tag 23 编解码与严格边界单测），运行 `bash scripts/update-mbti.sh` 与 `bash scripts/ci.sh` 全绿并提交检查点。

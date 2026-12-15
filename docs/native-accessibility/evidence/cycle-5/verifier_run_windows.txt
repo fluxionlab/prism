@@ -1,0 +1,6 @@
+check (windows-latest)	Run CI gates	2026-12-15T19:35:10.7637946Z Total tests: 150, passed: 150, failed: 0.
+check (windows-latest)	Run CI gates	2026-12-15T19:35:22.3863499Z Total tests: 147, passed: 147, failed: 0.
+check (windows-latest)	Run CI gates	2026-12-15T19:35:27.0806864Z Total tests: 147, passed: 147, failed: 0.
+check (windows-latest)	Run CI gates	2026-12-15T19:35:54.0993445Z C11_ROUNDTRIP_PASS tests=23 moonbit_init=1 bytes_rc=158/158 active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0
+check (windows-latest)	Run CI gates	2026-12-15T19:36:02.5021717Z   [ok] m03_1_windows_uia_workspace_all_13_roles_5_actions_100k_bound_dpi_scroll_modal_and_zero_com_leak (roles=13/13, peak_providers=117<=160, actions=12, rejected=2, uia_live=0, dw_live=0)
+check (windows-latest)	Run CI gates	2026-12-15T19:36:02.5024305Z WINDOWS_HOST_PASS tests=27 moonbit_init=1 bytes_rc=298/298 active_sessions=0 active_windows=0 uia_live=0 dw_live=0 runtime_clean=1

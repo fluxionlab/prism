@@ -1,0 +1,5 @@
+check (ubuntu-latest)	Run CI gates	2026-12-15T19:34:24.6259592Z Total tests: 150, passed: 150, failed: 0.
+check (ubuntu-latest)	Run CI gates	2026-12-15T19:34:31.8284977Z Total tests: 147, passed: 147, failed: 0.
+check (ubuntu-latest)	Run CI gates	2026-12-15T19:34:35.1254368Z Total tests: 147, passed: 147, failed: 0.
+check (ubuntu-latest)	Run CI gates	2026-12-15T19:35:08.0116577Z C11_ROUNDTRIP_PASS tests=23 moonbit_init=1 bytes_rc=158/158 active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0
+check (ubuntu-latest)	Run CI gates	2026-12-15T19:35:08.0912014Z ==> [native-hosts] Windows static & protocol boundary checks passed (WINDOWS_STATIC_OK).
