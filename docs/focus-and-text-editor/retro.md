@@ -529,3 +529,83 @@
 - **本轮用量**：无
 - **活动墙钟**：约 5 分钟
 - **下一步**：交由主 agent 派发 `cycle 8` 独立验收者在 `origin/main` 干净克隆上复验 `M-03` 与终态门禁。
+
+## 2026-12-15 20:15 +0800 | 派发 cycle 8 验收者 | 主 agent
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：核对 `M-03.1` 工作者已完成 `origin/main` 合并（`fa035bb` 零冲突）、本地全套门禁通过、PR #2 获三平台 GitHub Actions CI（Run `49536859056`：`ubuntu-latest` / `macos-latest` / `windows-latest`）一次全绿并已合入 `origin/main`（`27e2517d93f76ab8e25d51e784ff639fec9989ea`），文档与提案检查点提交（`27fd42f`），工作区干净，`M-03` 已标为 `待审`；准备新起独立验收者执行 `cycle 8`（`M-03` 与全任务终态核验）。
+- **上一轮预期核对**：工作者 `M-03.1` 预计 `8–15m` 完成合并、三平台 CI 与合入 → 命中（约 `5m`，一次全绿合入）。
+- **本轮预期与预计投入**：独立验收者在 `origin/main`（`27e2517`）干净克隆上复验 `M-03`、三平台 CI 运行记录与全任务终态核验（预计 `4–5m`）。
+- **偏离**：无。
+- **证据位置**：`fa035bb`、`27e2517`、`27fd42f`、`docs/focus-and-text-editor/focus-and-text-editor-acceptance.md`
+- **本轮用量**：无
+- **活动墙钟**：约 1 分钟
+- **下一步**：派发新起验收者（`cycle 8`，模型 Gemini 4 Neon / High）执行。
+
+## 2026-12-15 20:16 +0800 | cycle 8 验收 M-03.1 与全任务终态核验 | 验收者
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：`已完成`（在 `origin/main` 合并提交 `27e2517d93f76ab8e25d51e784ff639fec9989ea` 的干净克隆 `_build/verify-cycle-8` 上完成 `M-03` 及全任务最终终态核验：PR #2 `state == MERGED`，PR Run `49536859056` 及合入后 `main` push Run `49537275151` 三平台矩阵 `ubuntu-latest`/`macos-latest`/`windows-latest` 全部 `success` 且 `Run CI gates == success`；合并边界 `MERGED_OUT_OF_BOUNDS=[]`，`origin/main` 与 `HEAD` 在 `src/` 上零差异 `SRC_DIFF_BYTES=0`，禁止导入 `FORBIDDEN=[]`；`C-1` `./src/focus` 三后端 `--deny-warn` 0 警告 `16/16` 全绿、`C-2` `./src/editor` 三后端 `--deny-warn` 0 警告 `26/26` 全绿、全仓 `bash scripts/ci.sh` 全 7 步零警告通过（`native 78/78`、`js 75/75`、`wasm-gc 75/75`、`C11_ROUNDTRIP_PASS tests=15`、`MACOS_HOST_PASS tests=16`、`WINDOWS_STATIC_OK`）、`.deps/{delta,layout,locus}` 全干净；退休风险 `R-03`（`risks: 3/3`），里程碑 `M-03` 标为 `已完成`（`milestones: 3/3`），进度量 `未达成的编号要求项(down)` 降至 `0`，`cycle` 推进至 `8/9`，状态头置为 `已完成`）。
+- **上一轮预期核对**（核对 `cycle 7` 验收记录写下的 3 条预期）：
+  - 预期 1（PR 通过 `gh pr merge focus-and-text-editor --merge` 合入 `origin/main`、`state == MERGED`、三平台 CI 全部 `success` 且无越界文件或禁止导入）：**命中**（PR #2 `MERGED` @ `27e2517`，Run `49536859056` 与 `49537275151` 三平台均 `success`，`MERGED_OUT_OF_BOUNDS=[]`，`FORBIDDEN=[]`；证据：`docs/focus-and-text-editor/evidence/cycle-8/verify_cycle8_independent.log`）。
+  - 预期 2（在 `origin/main` 干净克隆上执行 `ensure-deps.sh` 后，独立复跑 `C-1`、`C-2`、`C-3` 与全仓 `bash scripts/ci.sh` 全部退出码 `0`、零警告、`.deps/*` 零污染）：**命中**（`_build/verify-cycle-8` 上 `C1_EXIT=0`、`C2_EXIT=0`、`CI_EXIT=0`，`.deps/{delta,layout,locus}` 均干净，临时目录已清理 `CLEANUP_DONE=yes`）。
+  - 预期 3（进度量由 `1` 降至 `0`、`R-03` 退休、`M-03` 转为 `已完成`、终态核验通过且状态头转为 `已完成`）：**命中**（`progress: 0`、`risks: 3/3`、`milestones: 3/3`、`status: 已完成`，付费硬预算已用 `0 美元`）。
+- **本轮预期与预计投入**：无（任务已达终态 `已完成`，交由主 agent 执行终态总结、文档合入推送与队列接力）。
+- **偏离**：无（干净克隆 `_build/verify-cycle-8` 已在复验结束后彻底清理）。
+- **证据位置**：
+  - 独立复验与终态核验日志：`docs/focus-and-text-editor/evidence/cycle-8/verify_cycle8_independent.log`
+  - PR 与三平台 CI：`https://github.com/fluxionlab/prism/pull/2`、`https://github.com/fluxionlab/prism/actions/runs/49536859056`、`https://github.com/fluxionlab/prism/actions/runs/49537275151`
+  - 验收记录：`docs/focus-and-text-editor/focus-and-text-editor-acceptance.md`
+  - 状态头、风险与里程碑终态更新：`docs/focus-and-text-editor/focus-and-text-editor.md#L1-L11,L140,L191`
+- **本轮用量**：无
+- **活动墙钟**：约 3 分钟
+- **下一步**：无（交由主 agent 补充终态总结、提交并同步 `docs/focus-and-text-editor/` 至 `origin/main` 后启动队列接力会话）。
+
+## 终态总结（2026-12-15 20:18 +0800 | 主 agent）
+
+- **终止状态与原因**：**`已完成`**。全部三条核心目标（核心目标 1–3）、全部编号要求（R1–R8）、全部验收契约（`C-1..C-3`）、全部里程碑（`M-01..M-03`）与全部风险（`R-01..R-03`）均经独立验收者（`cycle 8`）在 `origin/main`（PR #2 合并提交 `27e2517d93f76ab8e25d51e784ff639fec9989ea`）的干净克隆与 GitHub Actions 三平台运行记录（PR CI Run `49536859056` 及 `main` push CI Run `49537275151`）上独立核验通过；残余为 `0`，硬预算外部付费验证已用量 **`0 美元`**。
+- **立项轮数、圈数与各里程碑最终状态**：
+  - 立项轮数：`d = 0`（`design-round: 0/3`，首次立项一次评审通过）。
+  - 执行圈数：`cycle = 8 / 9`（初始估算 `C = 5`，`cycle 6` 运行期复评按实测修正为 `C = 9`）。
+  - 里程碑最终状态：
+    - `M-01`（`src/focus/` 窗口级焦点环、多层嵌套陷阱、方向键漫游、双平台快捷键与 `RxList` 保焦）：**`已完成`**（`cycle 2`，代码提交 `98a86e9`、`ae4f92a`）
+    - `M-02`（`src/editor/` UTF-16 簇安全缓冲、多行导航/Undo-Redo/剪贴板、双平台 IME 组合状态机与 `@layout`+`@locus` 保留场景图编辑视图 `TextEditorView`、4K 光标单微脏区零重测量、跨界指针捕获及 `R-02` 复合回归）：**`已完成`**（`cycle 7`，代码提交 `c5432ca`、`35d2e07`、`c6e413c`、`46d5d11`）
+    - `M-03`（合入最新 `origin/main`、并行隔离边界核验、三平台 PR+CI 全绿合入 `origin/main` 与干净克隆终态复验）：**`已完成`**（`cycle 8`，合并提交 `fa035bb`、PR #2 合并提交 `27e2517d93f76ab8e25d51e784ff639fec9989ea`、Run `49536859056` & `49537275151`）
+  - 风险最终状态：`R-01`（立项期退休）、`R-02`（`cycle 7` 退休）、`R-03`（`cycle 8` 退休），全部 **`已退休`**（`risks: 3/3`）。
+- **预期核对的命中情况**：
+  - 门禁/边界类预期（0 越界、0 禁止导入、`bash scripts/ci.sh` 全绿、`.deps/*` 零污染）：`cycle 1..8` 全部命中（`7/7` 可核对圈 100% 命中，`cycle 6` 为中途暂停复评）。
+  - 推进类预期：立项评审（`d=0`）命中；实现步首轮验收（`cycle 1`、`cycle 3`、`cycle 5`）因独立对抗审查检出深层状态机/异步竞态边界缺陷未命中，但在随后第 1 次续用收口（`cycle 2`、`cycle 4`、`cycle 7`）及收官合并步（`cycle 8`）均 **3/3 全预期命中**。
+- **账本统计**：
+  - 阻塞问题（`blocking`）：`0`
+  - 注意事项（`note`）：`3`（`N-01..N-03`，均于立项 `d=0` 登记并在实现期被采纳）
+  - 驳回（`rebutted`）：`0`
+  - 转换为风险：`0`
+  - 范围外发现（`out-of-scope`）：`1`（`OOS-01`，`cycle 6` 登记：只读上游 `.deps/locus` `PointerRouter` 为单指针无 `buttons` 位掩码捕获模型，多键和弦拖拽中副键抬起仍保捕获归属上游 `fluxionlab/locus` 或 `Q-05` 原生输入适配层）
+- **再入次数与原因**：`0`（`reentries: 0`；`cycle 6` 运行期复评直接裁定上游边界口径并修正 `C`，结论为 `继续`，未触发再设计）。
+- **实现缺陷与验证缺口统计**：
+  - 验收阶段检出并全部闭合的实现缺陷：**`10` 项（`DEF-01..DEF-10`）**，未闭合 `0` 项；验证缺口：**`0` 项**。
+  - 逃逸类别分布：**`A = 0`、`B（用例不足）= 10`、`C = 0`**（所有缺陷均在独立对抗审查中被捕获，全部经先红后绿回归单测与负向变异验证闭合）。
+  - 各「机制 · 模块」分布与完成的结构性修改：
+    - `状态模型缺维度 · src/focus/`：`4` 项（`DEF-01..DEF-04`，`cycle 2` 闭合 @ `ae4f92a`）——完成结构性修改：显式拆分固有可聚焦性 `is_intrinsically_focusable` 与瞬态陷阱域 `is_effectively_focusable`，使 `RovingGroup` 持久化元数据维护与瞬态 `FocusTrap` 域解耦。
+    - `跨边界丢字段 · src/editor/`：`1` 项（`DEF-05`，`cycle 4` 闭合 @ `35d2e07`）——收束立即/延迟外部同步至单一 `apply_external_payload` 传递 `record_undo`。
+    - `状态模型缺维度 · src/editor/`：`2` 项（`DEF-06` @ `35d2e07`、`DEF-10` 按 `cycle 6` 复评方案 A @ `46d5d11`）。
+    - `多副本漂移 · src/editor/`：`1` 项（`DEF-07`，`cycle 4` 闭合 @ `35d2e07`）——完成结构性修改：将全部 `replacement_range` 等价判定收束至单一权威入口 `is_replacement_matching_marked`。
+    - `异步竞态 · src/editor/`：`2` 项（`DEF-08` @ `35d2e07` 及跨层复发 `DEF-09` @ `46d5d11`）——完成全包结构性修改：将 `src/editor/{state,view}.mbt` 内全部接受外部坐标、`TextRange`、`ShapedTextId` 或跨事件拖拽状态的入口 100% 收束至 `finalize_composition_for_edit()` 与 `drag_edit_version`/`is_drag_state_stale()` 门控，静态审计 0 处绕过。
+- **进度量完整序列**：`未达成的编号要求项(down): 8, 6, 4, 4, 3, 3, 1, 0`（无换量）。
+- **主干既有缺陷及登记**：`0`（基线 `dbe1032` 与只读上游 `.deps/{delta,layout,locus}` 均无既有失败）。
+- **对编号要求的全部取舍、理由与证据位置**：
+  - 核心目标 1–3 与编号要求 R1–R8 全部按原文全额达成，无删减或放宽。
+  - `cycle 6` 运行期复评针对 `cycle 5` 验收记录自拟的 `DEF-10` 局部判定条款（「同 `pointer_id` 非左键 `Up` 后仍保持 `router.captured_node(pid) == Some(scene_root)`」）进行了对齐只读上游契约的口径修正（采纳**方案 A**：非左键 `Down` 与异 `pointer_id` 事件不干扰拖拽，同 `pointer_id` 非左键 `Up` 不改选区并同步清零 `dragging_pointer` 防止裂脑），理由是只读上游 `.deps/locus/src/input/router.mbt#L867-L883` 在任意 `Up` 后无条件清空捕获；证据：`docs/focus-and-text-editor/focus-and-text-editor-review.md`（`OOS-01` 与 `cycle 6` 结论）、`evidence/snapshots/review-c5/`。
+- **各角色用量合计与实测单位成本（供 `Q-05..Q-08` 估算引用）**：
+  - Token / 费用用量：执行环境不向工具返回 token/费用明细，均记「无」；外部付费验证实际支出 **`0 美元`**。
+  - **实测活动墙钟**（总任务墙钟约 `2h23m`，`17:55`–`20:18`）：
+    - 主 agent：立项 `6m` + 12 次派发/续用/问答与终态收口合计约 `15m`（总计约 `21m`）。
+    - 独立评审：2 次（`d=0` `4m`、`cycle 6` 运行期复评 `3m`），合计约 `7m`。
+    - 工作者：4 个初始步 + 3 次同一步续用（`M-01.1` `12m + 5m`、`M-02.1` `12m + 9m`、`M-02.2` `13m + 8m`、`M-03.1` `5m`），合计约 `64m`；**同构复杂状态机单步首轮中位墙钟 `~12m`，第 1 次续用收口中位墙钟 `~8m`，纯同构三平台 PR+CI 合入步 `~5m`**。
+    - 验收者：7 次干净克隆独立验收（`cycle 1` `5m`、`cycle 2` `4m`、`cycle 3` `6m`、`cycle 4` `4m`、`cycle 5` `7m`、`cycle 7` `5m`、`cycle 8` `3m`），合计约 `34m`；**每圈独立验收中位墙钟约 `5m`**。
+    - 复评次数与圈数之比：`1 / 8 = 0.125`。
+- **人工介入次数**：`0`（全程无人值守自动完成立项、实现、独立对抗验收、运行期复评裁定、三平台 PR+CI 合入与终态核验）。
+- **对协议的改进建议（最多三项，附证据）**：
+  1. **防误跑裸 `moon fmt` / `moon info` 污染 `.deps/` 符号链接**：`M-02.2` 工作者误跑不带路径参数的 `moon fmt` 即顺着符号链接改写了 `.deps/layout`（19 文件）与 `.deps/locus`（23 文件）（证据：`retro.md` 19:39 问答记录）。建议在 `AGENTS.md` 与任务特定说明中与「禁裸跑 `moon info`」并列明示「**严禁不带路径裸跑 `moon fmt`，统一运行 `moon fmt ./src README.mbt.md` 或 `bash scripts/update-mbti.sh`**」。
+  2. **复杂交互状态机步估算计入首轮对抗审查与续用收口**：本任务三个复杂状态机步（`M-01.1`、`M-02.1`、`M-02.2`）均呈现「首轮实现过基础门禁 → 独立对抗审查挖出 2–4 个深层组合边界缺陷 → 第 1 次续用 100% 闭合」的稳定规律（证据：`DEF-01..DEF-10`、`cycle 1..7`），后续 `Q-05..Q-07` 估算 `C` 时宜按每个状态机步 `1.5–2` 圈预算，减少运行期因圈数接近初始 `C` 带来的噪声。
+  3. **验收者写「下一步要达成的结果」前须核对只读上游契约**：`cycle 5` 验收者针对 `DEF-10` 提出的不变量 2 未先核对 `.deps/locus/src/input/router.mbt#L867-L883`，导致消耗一次运行期复评（`cycle 6`）修正口径（证据：`focus-and-text-editor-review.md` `OOS-01`）。建议在涉及外部/上游状态机交互的缺陷卡片中先核验上游源码再冻结下圈判定标准。

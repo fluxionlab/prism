@@ -1,13 +1,13 @@
 ```text
-status: 实现中
+status: 已完成
 design-round: 0/3
-cycle: 7/9
+cycle: 8/9
 current-milestone: M-03
-milestones: 2/3
-risks: 2/3
-progress: 未达成的编号要求项(down): 8, 6, 4, 4, 3, 3, 1
+milestones: 3/3
+risks: 3/3
+progress: 未达成的编号要求项(down): 8, 6, 4, 4, 3, 3, 1, 0
 reentries: 0
-next-step: M-03.1：合入最新 origin/main、复跑边界/依赖检查与全仓 bash scripts/ci.sh、推送分支并创建 PR 获 ubuntu-latest/macos-latest/windows-latest 三平台 CI 全绿后执行 gh pr merge focus-and-text-editor --merge
+next-step: 无（全部里程碑与终态核验已通过，待主 agent 终态总结、同步文档并启动队列接力）
 ```
 
 # 设计文档：focus-and-text-editor（Q-03）
@@ -137,7 +137,7 @@ next-step: M-03.1：合入最新 origin/main、复跑边界/依赖检查与全�
 |---|---|---|---|---|
 | **R-01** | `已退休`（立项期） | 上游 `@layout.VirtualTextMeasurer`、`@locus.SceneGraph` / `PointerRouter` 与 `@delta.RxList` 在三后端对 UTF-16 簇对齐、`W_children` 坐标映射、4K 微脏区与 `DISPOSING` 拦截的真实行为 | `D-02`, `D-05`, `D-06`, `D-08` | 立项期已阅读上游源码并运行 `src/upstream_contract_test.mbt` 三后端 `8/8` 通过（证据：`evidence/d0/upstream_slice.log`），已证实完全成立并退休。 |
 | **R-02** | `已退休`（`M-02` / `cycle 7`） | 中文 IME 组合态进行中并发发生「外层 `RxList` 同 key `Reorder` + 外部迟到响应式文本回写 + 嵌套滚动容器 `set_scroll_offset` 变化」时，组合串保持、焦点稳定性与候选窗 `local_to_world_rect` 实时精度 | `D-05`, `D-07`, `D-08` | 已在 `src/editor/view_test.mbt` 固化 `R-02` 复合集成回归与未 flush/flush 后 `local_to_world_rect` 逐位一致断言，并于 `cycle 7` 干净克隆三后端全绿与独立深化对抗验证通过后退休（证据：`docs/focus-and-text-editor/evidence/cycle-7/verify_cycle7_independent.log`）。 |
-| **R-03** | `开放`（`M-03` 退休） | 并行 worktree `Q-04` 可能先于本任务合入 `origin/main`，以及 `ubuntu-latest` / `windows-latest` 远端 CI 矩阵是否出现平台相关差异（如行尾/路径/类型检查） | `D-01`, `D-09` | 全程严格零越界修改；`M-03.1` 执行 `git fetch origin && git merge --no-edit origin/main` + 本地 `bash scripts/ci.sh` + PR 三平台 CI 实测全绿合入；若远端某平台报错则用 `gh run view --log-failed` 定位修复直至全绿。 |
+| **R-03** | `已退休`（`M-03` / `cycle 8`） | 并行 worktree `Q-04` 可能先于本任务合入 `origin/main`，以及 `ubuntu-latest` / `windows-latest` 远端 CI 矩阵是否出现平台相关差异（如行尾/路径/类型检查） | `D-01`, `D-09` | 全程严格零越界修改；`M-03.1` 零冲突合入 `origin/main`（`fa035bb`），PR #2 获三平台 CI Run `49536859056`（`ubuntu-latest`/`macos-latest`/`windows-latest`）一次全绿并 `--merge` 合入 `origin/main`（`27e2517`，合入后 `main` push Run `49537275151` 亦三平台全绿）；`cycle 8` 独立验收者在 `origin/main` 干净克隆 `_build/verify-cycle-8` 上复验全套门禁通过后退休（证据：`docs/focus-and-text-editor/evidence/cycle-8/verify_cycle8_independent.log`）。 |
 
 ## 5. 验收契约
 
@@ -188,7 +188,7 @@ next-step: M-03.1：合入最新 origin/main、复跑边界/依赖检查与全�
 |---|---|---|---|---|---|---|---|---|---|
 | **M-01** | `已完成` | 无 | 核心目标 1、R1–R4、R8（隔离） | — | `src/focus/` 完整落地并通过三后端全量单测与清零诊断（含焦点环、嵌套陷阱与原节点销毁回退、漫游、双平台快捷键与冒泡拦截、`RxList` 全 5 种 `ListPatch` 保焦） | `C-1` 命令集 + `C-3` 本地边界/依赖/`bash scripts/ci.sh` | `未达成的编号要求项(down)`（预期 `8 → 4`） | `1` 圈（参考 Q-02 同构竖切步 `M-01.1` 实测 14m 一次过验） | `M-01.1`：实现 `src/focus/` 全部核心模块、更新 `.mbti` 并通过三后端全覆盖单测与 `bash scripts/ci.sh` |
 | **M-02** | `已完成` | `M-01` | 核心目标 2、R5–R7、R8（隔离） | `R-02` | `src/editor/` 完整落地并通过三后端全量单测（UTF-16 代理对/CRLF、多行导航/`preferred_x`、Undo/Redo、剪贴板、鼠标跨界拖拽捕获、4K 光标闪烁 1 个微脏区且 `text_measure_calls==0`、IME 组合下划线与版本锁+重排不吞词不断词+嵌套滚动世界坐标、全层 `is_strictly_clean()`） | `C-2` 命令集 + `C-3` 本地边界/依赖/`bash scripts/ci.sh` | `未达成的编号要求项(down)`（实测 `4 → 4 → 3 → 3 → 1`） | 原估 `2` 圈；`cycle 6` 复评按实测修正为 `5` 圈，实际于 `cycle 7` 按计划闭环（`M-02.1` 2 圈、`M-02.2` 首轮 `cycle 5` + 运行期复评 `cycle 6` + 闭合 `cycle 7`） | `M-02.1`：实现 `src/editor/` UTF-16 安全缓冲、导航/选区/Undo-Redo/剪贴板与完整 IME 状态机及三后端单测；`M-02.2`：实现 `@layout`+`@locus` 保留场景图编辑视图 `TextEditorView`、4K 闪烁微脏区、鼠标捕获拖拽、嵌套滚动候选窗坐标、与 `src/focus/`+`RxList` 重排组合集成回归与严格清零 |
-| **M-03** | `待审` | `M-02` | 核心目标 3、R8（合入） | `R-03` | 合并最新 `origin/main`、通过本地 `bash scripts/ci.sh`、开启 PR 获 `ubuntu-latest`/`macos-latest`/`windows-latest` 三平台 CI 全绿并合入 `origin/main`，经独立验收者在 `origin/main` 干净克隆上复验通过 | `C-3` 全量命令集（含 `origin/main` 干净克隆 `bash scripts/ci.sh` 与三平台 CI 运行记录核验） | `未达成的编号要求项(down)`（预期 `1 → 0`） | `1` 圈（参考 Q-02 `M-03.1` 含三平台 CI 纯活动 18m） | `M-03.1`：合入最新 `origin/main`、复跑 `bash scripts/ci.sh`、推送分支创建 PR、等待三平台 CI 全绿后 `gh pr merge focus-and-text-editor --merge` |
+| **M-03** | `已完成` | `M-02` | 核心目标 3、R8（合入） | `R-03` | 合并最新 `origin/main`、通过本地 `bash scripts/ci.sh`、开启 PR 获 `ubuntu-latest`/`macos-latest`/`windows-latest` 三平台 CI 全绿并合入 `origin/main`，经独立验收者在 `origin/main` 干净克隆上复验通过 | `C-3` 全量命令集（含 `origin/main` 干净克隆 `bash scripts/ci.sh` 与三平台 CI 运行记录核验） | `未达成的编号要求项(down)`（实测 `1 → 0`） | `1` 圈（实测 `1` 圈于 `cycle 8` 一次过验，含三平台 CI 全绿合入） | `M-03.1`：合入最新 `origin/main`、复跑 `bash scripts/ci.sh`、推送分支创建 PR、等待三平台 CI 全绿后 `gh pr merge focus-and-text-editor --merge` |
 
 **进度量反映不了但每圈须核对的完成条件**：
 - 变更边界零越界（`git diff --name-only origin/main...HEAD` 严禁触碰 `src/focus/`、`src/editor/`、`docs/focus-and-text-editor/` 以外文件）与 `moon.pkg` 单向无环零禁止导入。
