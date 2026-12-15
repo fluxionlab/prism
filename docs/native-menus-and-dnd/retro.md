@@ -262,3 +262,21 @@
 - **模型与强度**：Gemini 4 Neon / High（`invoke_subagent(TypeName="self", Model="inherit")`）
 - **摘要**：`cycle=4` 独立验收结论为 `接受`，`R5` 达成，`R-04`/`R-05` 退休（`risks: 6/6`），`progress` 推进为 `6, 5, 3, 2, 1`；核对状态头与验收记录一致后派发新工作者执行最终步 `M-03.2`（合并最新 `origin/main`、转正 PR `#6`、三平台 CI 全绿后合入 `main` 并标 `M-03` 为 `待审`）。
 - **用量**：无
+
+## 圈 5（步 M-03.2） | 工作者
+- **模型与强度**：Gemini 4 Neon / High（Antigravity `invoke_subagent(TypeName="self", Model="inherit")`）
+- **结论**：完成 `M-03.2`——合并最新 `origin/main`（无冲突）、通过本机全量 `bash scripts/ci.sh`（`7s`）与 `bash scripts/test-native-host-gate.sh`、推送合并前检查点 `9db407a` 至 `origin/native-menus-and-dnd`、执行 `gh pr ready native-menus-and-dnd` 将 PR `#6` 转为正式 PR、等待并核实三平台 GitHub Actions 运行 `49656563695`（`ubuntu-latest`、`macos-latest`、`windows-latest`）全部 `success` 且零泄漏断言全绿后，执行 `gh pr merge native-menus-and-dnd --merge` 合入 `origin/main`（合并提交 `0e8050f`）；已留存 `evidence/cycle-5/` 证据、将 `M-03` 标为 `待审` 并填写「工作者提案」，交 `cycle=5` 独立验收者在 `origin/main` 干净克隆终验判定。
+- **对上一轮预期的逐条核对**：
+  1. 「PR `#6` 已转正并 `MERGED` 合入 `origin/main`，其合并前最终 HEAD 对应的 GitHub Actions `ubuntu-latest`、`macos-latest`、`windows-latest` 三平台矩阵全部 `conclusion=success`（含全部零泄漏断言）」→ **待验收者独立核对**（`gh pr view 6` 显示 `state=MERGED`、`isDraft=false`、`headRefOid=9db407a`、`mergeCommit=0e8050f`，运行 `49656563695` 三平台 job `152943443221`/`152943443740`/`152943443837` 全绿；证据：`docs/native-menus-and-dnd/evidence/cycle-5/m03_2_pr_ci_and_merge.txt`）。
+  2. 「验收者在 `origin/main` 干净克隆上独立执行全量 `bash scripts/ci.sh` 与 `bash scripts/test-native-host-gate.sh` 全部零警告通过，且 `.deps/{delta,layout,locus}` 零污染、`.mbti` 零漂移」→ **待验收者独立核对**（本机合并前实测全绿；证据：`docs/native-menus-and-dnd/evidence/cycle-5/m03_2_ci.txt`、`m03_2_gate.txt`）。
+  3. 「`docs/native-menus-and-dnd/evidence/cycle-5/` 证据齐全且 `M-03` 已标为 `待审`；预计 `M-03.2` 工作者投入 `10–15m`（含远端三平台 CI 与合并）」→ 实际活动墙钟 `10m`（`05:51`–`06:01 +0800`，含本机验证/合并/文档 `~3m` + 远端三平台 CI 等待 `~7m`）。
+- **本轮写下的预期与预计投入**：提案由 `cycle=5` 独立验收者在 `origin/main`（`0e8050f`）干净克隆独立终验全量门禁与运行 `49656563695` 记录，通过后将 `M-03` 标为 `已完成` 并推进任务至终态 `已完成`（预计验收墙钟约 `4m`）。
+- **偏离说明**：无（等待三平台 CI 时 `gh run watch` 偶遇一次瞬态 `connection reset by peer`，按「资源等待不结束轮次」在同会话内切换为带错误重试的 `gh run view` 轮询直至运行 `49656563695` 全绿完成）。
+- **证据位置**：
+  - `docs/native-menus-and-dnd/evidence/cycle-5/m03_2_ci.txt`
+  - `docs/native-menus-and-dnd/evidence/cycle-5/m03_2_gate.txt`
+  - `docs/native-menus-and-dnd/evidence/cycle-5/m03_2_pr_ci_and_merge.txt`
+  - `docs/native-menus-and-dnd/native-menus-and-dnd-acceptance.md`（「工作者提案」段）
+- **本轮用量**：无（执行环境未报告 token/费用；外部付费 `0 美元`）
+- **活动墙钟**：`10m`（`05:51`–`06:01 +0800`）
+- **下一步**：提交 `M-03.2` 文档与证据检查点（留在分支 `native-menus-and-dnd`），交由主 agent 派发 `cycle=5` 独立验收者在 `origin/main` 干净克隆执行最终验收。

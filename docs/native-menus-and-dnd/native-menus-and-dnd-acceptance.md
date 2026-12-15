@@ -52,4 +52,19 @@
 
 ## 工作者提案
 
-（待 `M-03.2` 工作者填写）
+- **本步（`M-03.2`）做了什么**：
+  1. 执行 `git fetch origin && git merge --no-edit origin/main`（`Already up to date.`，严守无 rebase 约定），核实 `bash scripts/update-mbti.sh` 与 `.mbti` 零漂移、`moon fmt --check ./src README.mbt.md` 通过、只读上游 `.deps/{delta,layout,locus}` 零污染、队列文档 `docs/prism/prism.md` 未被改动、且 `src/shell/moon.pkg` 无反向依赖。
+  2. 运行全量本机门禁 `bash scripts/ci.sh`（耗时 `7s`）与 `bash scripts/test-native-host-gate.sh` 零警告通过（Native `163/163`、JS `160/160`、Wasm-GC `160/160`、`C11_ROUNDTRIP_PASS tests=27 moonbit_init=1 bytes_rc=184/184 active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0`、`MACOS_HOST_PASS tests=31 moonbit_init=1 bytes_rc=362/362 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 runtime_clean=1`、`WINDOWS_STATIC_OK`），证据留存于 `docs/native-menus-and-dnd/evidence/cycle-5/m03_2_ci.txt` 与 `m03_2_gate.txt`。
+  3. 提交合并前检查点 `9db407a824d9faca2cee07fefa16a5679a8ca5af` 并推送至 `origin/native-menus-and-dnd`，执行 `gh pr ready native-menus-and-dnd` 将 PR `#6` 转为正式 PR。
+  4. 等待正式 PR `#6` 对应 HEAD `9db407a` 的 GitHub Actions 三平台矩阵运行 `49656563695` 全部 `conclusion=success` 并逐一核查日志（`windows-latest` job `152943443221`：`WINDOWS_HOST_PASS tests=31 ... hmenu_live=0 haccel_live=0 drop_target_live=0 uia_live=0 dw_live=0 runtime_clean=1`、`C11_ROUNDTRIP_PASS tests=27 ... a11y_live=0 menu_live=0`；`macos-latest` job `152943443740`：`MACOS_HOST_PASS tests=31 ... menu_live=0 a11y_live=0 ct_live=0 runtime_clean=1`、`WINDOWS_STATIC_OK`；`ubuntu-latest` job `152943443837`：`C11_ROUNDTRIP_PASS tests=27 ... a11y_live=0 menu_live=0`、`WINDOWS_STATIC_OK`）。
+  5. 执行 `gh pr merge native-menus-and-dnd --merge`（未传 `--delete-branch`）合入 `main`，经 `git fetch origin` 与 `gh pr view 6` 核实 PR `#6` 状态为 `MERGED`（`mergedAt=2026-12-15T22:00:32Z`），`origin/main` 已更新至合并提交 `0e8050f1c7291e15d8ac2a0aa0b19cb62f682554`；证据留存于 `docs/native-menus-and-dnd/evidence/cycle-5/m03_2_pr_ci_and_merge.txt`。
+  6. 在设计文档圈计划表中将 `M-03` 标为 `待审`（不标 `已完成`），文档检查点提交留在 `native-menus-and-dnd` 分支供 `cycle=5` 独立验收者在 `origin/main` 干净克隆终验通过后由主 agent 按终态条款收口。
+- **实际投入**：活动墙钟 `10m`（`05:51`–`06:01 +0800`，含本机验证、合并与文档 `~3m` 及远端三平台 GitHub Actions 等待 `~7m`），符合预计投入 `10–15m`；外部付费 `0 美元`。
+- **对照预期的完成情况**：
+  1. 合并最新 `origin/main` 并保持本机全量 `bash scripts/ci.sh` 与 `bash scripts/test-native-host-gate.sh` 零警告通过、`.mbti` 零漂移、`.deps/*` 零污染、队列文档未改动 → **已完成**（`docs/native-menus-and-dnd/evidence/cycle-5/m03_2_ci.txt`、`m03_2_gate.txt`）。
+  2. PR `#6` 已转正、最终 HEAD `9db407a` 对应三平台 GitHub Actions 运行 `49656563695` 全部 `success` 且已执行 `gh pr merge native-menus-and-dnd --merge` 合入 `origin/main`（`0e8050f`）→ **已完成**（`docs/native-menus-and-dnd/evidence/cycle-5/m03_2_pr_ci_and_merge.txt`）。
+  3. `docs/native-menus-and-dnd/evidence/cycle-5/` 证据齐全、`M-03` 已标为 `待审` 且已提交文档检查点 → **已完成**。
+- **进度量的本步值及来源**：`未达成的编号要求项(down)` 建议记账为 **`0`**（`R1`–`R5` 已在前四圈达成，本步完成 `R6`——全量门禁、`.mbti` 同步、三平台 CI 全绿与 PR `#6` 合入 `origin/main`；最终数值待 `cycle=5` 验收者在 `origin/main` 干净克隆独立终验后裁定）。
+- **下一步提案及理由**：提案由 `cycle=5` 独立验收者在 `origin/main`（`0e8050f1c7291e15d8ac2a0aa0b19cb62f682554`）的干净克隆上独立复验全量 `bash scripts/ci.sh`、`bash scripts/test-native-host-gate.sh` 与三平台 CI 运行 `49656563695` 核查；通过后将 `M-03` 标为 `已完成`（`milestones: 3/3`、`risks: 6/6`、`progress: 6, 5, 3, 2, 1, 0`）并裁定任务 `已完成`。
+- **复评或换量提案**：无。
+- **向主 agent 提过的问题及得到的回答**：无。

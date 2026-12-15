@@ -1,0 +1,73 @@
+=== PR #6 Ready, Three-Platform CI & Merge Evidence (M-03.2 / cycle-5) ===
+
+PR URL: https://github.com/fluxionlab/prism/pull/6
+PR State: MERGED
+isDraft: false
+Merged At: 2026-12-15T22:00:32Z
+Pre-merge HEAD SHA: 9db407a824d9faca2cee07fefa16a5679a8ca5af
+Merged origin/main SHA: 0e8050f1c7291e15d8ac2a0aa0b19cb62f682554
+
+--- git log -n 3 --oneline origin/main ---
+0e8050f (origin/main, origin/HEAD) Merge pull request #6 from fluxionlab/native-menus-and-dnd
+9db407a (HEAD -> native-menus-and-dnd, origin/native-menus-and-dnd) docs(native-menus-and-dnd): record cycle 4 acceptance and M-03.2 pre-merge local CI evidence
+5551555 docs(native-menus-and-dnd): record M-03.1 evidence and proposal
+
+--- gh pr view 6 ---
+{
+  "headRefOid": "9db407a824d9faca2cee07fefa16a5679a8ca5af",
+  "isDraft": false,
+  "mergeCommit": {
+    "oid": "0e8050f1c7291e15d8ac2a0aa0b19cb62f682554"
+  },
+  "mergedAt": "2026-12-15T22:00:32Z",
+  "number": 6,
+  "state": "MERGED",
+  "url": "https://github.com/fluxionlab/prism/pull/6"
+}
+
+--- GitHub Actions Three-Platform Matrix Run ---
+Run ID: 49656563695
+Run URL: https://github.com/fluxionlab/prism/actions/runs/49656563695
+headSha: 9db407a824d9faca2cee07fefa16a5679a8ca5af
+status: completed
+conclusion: success
+
+Jobs:
+1. check (windows-latest) | job 152943443221 | conclusion: success
+   URL: https://github.com/fluxionlab/prism/actions/runs/49656563695/job/152943443221
+   - Native: Total tests: 163, passed: 163, failed: 0.
+   - JS: Total tests: 160, passed: 160, failed: 0.
+   - Wasm-GC: Total tests: 160, passed: 160, failed: 0.
+   - Native host gate self-tests passed.
+   - C11_ROUNDTRIP_PASS tests=27 moonbit_init=1 bytes_rc=184/184 active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0
+   - [ok] m03_1_windows_hmenu_accels_wm_command_modal_dpi_and_rebuilds (cmds=8, rejected=4, rebuilds=8, hmenu_live=0, haccel_live=0, drop_target_live=0)
+   - [ok] m03_1_windows_menu_multiwindow_isolation_and_close_path (hmenu_live=0, haccel_live=0, drop_target_live=0, runtime_clean=1)
+   - [ok] m03_1_windows_com_idrop_target_rounded_clip_scroll_pixels_payloads_and_modal [AUTO] (enter=10, over=3, leave=8, drop=3, hl_files=5600, hl_text=6160, hl_hidden=6160, drop_target_live=0)
+   - [ok] m03_1_windows_com_idrop_target_rounded_clip_scroll_pixels_payloads_and_modal [D3D11-WARP] (enter=10, over=3, leave=8, drop=3, hl_files=5600, hl_text=6160, hl_hidden=6160, drop_target_live=0)
+   - WINDOWS_HOST_PASS tests=31 moonbit_init=1 bytes_rc=381/381 active_sessions=0 active_windows=0 hmenu_live=0 haccel_live=0 drop_target_live=0 uia_live=0 dw_live=0 runtime_clean=1
+   - ==> All prism CI gates passed.
+
+2. check (macos-latest) | job 152943443740 | conclusion: success
+   URL: https://github.com/fluxionlab/prism/actions/runs/49656563695/job/152943443740
+   - Native: Total tests: 163, passed: 163, failed: 0.
+   - JS: Total tests: 160, passed: 160, failed: 0.
+   - Wasm-GC: Total tests: 160, passed: 160, failed: 0.
+   - Native host gate self-tests passed.
+   - C11_ROUNDTRIP_PASS tests=27 moonbit_init=1 bytes_rc=184/184 active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0
+   - [ok] m02_1_macos_native_menu_sync_shortcuts_popup_modal_and_rebuilds (cmds=8, rejected=4, rebuilds=8, live_pre=18, menu_live=0)
+   - [ok] m02_1_macos_menu_multiwindow_isolation_n04 (menu_live=0, runtime_clean=1)
+   - [ok] m02_1_macos_dnd_rounded_clip_scroll_pixels_payloads_and_modal [AUTO/Metal] (drag_evs=21, hl_files=5600, hl_text=6160, hl_hidden=6160, menu_live=0, ct_live=0)
+   - [ok] m02_1_macos_dnd_rounded_clip_scroll_pixels_payloads_and_modal [CG-fallback] (drag_evs=21, hl_files=5600, hl_text=6160, hl_hidden=6160, menu_live=0, ct_live=0)
+   - MACOS_HOST_PASS tests=31 moonbit_init=1 bytes_rc=362/362 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 runtime_clean=1
+   - ==> [native-hosts] Windows static & protocol boundary checks passed (WINDOWS_STATIC_OK).
+   - ==> All prism CI gates passed.
+
+3. check (ubuntu-latest) | job 152943443837 | conclusion: success
+   URL: https://github.com/fluxionlab/prism/actions/runs/49656563695/job/152943443837
+   - Native: Total tests: 163, passed: 163, failed: 0.
+   - JS: Total tests: 160, passed: 160, failed: 0.
+   - Wasm-GC: Total tests: 160, passed: 160, failed: 0.
+   - Native host gate self-tests passed.
+   - C11_ROUNDTRIP_PASS tests=27 moonbit_init=1 bytes_rc=184/184 active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0
+   - ==> [native-hosts] Windows static & protocol boundary checks passed (WINDOWS_STATIC_OK).
+   - ==> All prism CI gates passed.
