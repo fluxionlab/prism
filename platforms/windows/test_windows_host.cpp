@@ -3637,6 +3637,80 @@ static void win_a11y_test_focus_observer(
   }
 }
 
+struct uia_client_probe_args_t {
+  HWND hwnd;
+  HRESULT hr_coinit;
+  HRESULT hr_create;
+  HRESULT hr_from_hwnd;
+  CONTROLTYPEID control_type;
+  int32_t framework_is_prism;
+  volatile LONG done;
+};
+
+static DWORD WINAPI uia_client_probe_thread(LPVOID param) {
+  uia_client_probe_args_t *args = static_cast<uia_client_probe_args_t *>(param);
+  args->hr_coinit = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  if (SUCCEEDED(args->hr_coinit)) {
+    WinComPtr<IUIAutomation> uia;
+    args->hr_create = CoCreateInstance(
+        __uuidof(CUIAutomation),
+        nullptr,
+        CLSCTX_INPROC_SERVER,
+        __uuidof(IUIAutomation),
+        reinterpret_cast<void **>(uia.put()));
+    if (SUCCEEDED(args->hr_create) && uia) {
+      WinComPtr<IUIAutomationElement> elem;
+      args->hr_from_hwnd = uia->ElementFromHandle(args->hwnd, elem.put());
+      if (SUCCEEDED(args->hr_from_hwnd) && elem) {
+        (void)elem->get_CurrentControlType(&args->control_type);
+        WinBstr fw;
+        if (SUCCEEDED(elem->get_CurrentFrameworkId(fw.put())) && fw.b != nullptr &&
+            std::wcscmp(fw.b, L"Prism") == 0) {
+          args->framework_is_prism = 1;
+        }
+      }
+    }
+    CoUninitialize();
+  }
+  InterlockedExchange(&args->done, 1);
+  return 0;
+}
+
+static bool run_real_uia_client_wm_getobject_probe(HWND hwnd, uia_client_probe_args_t *out_args) {
+  std::memset(out_args, 0, sizeof(*out_args));
+  out_args->hwnd = hwnd;
+  HANDLE th = CreateThread(nullptr, 0, uia_client_probe_thread, out_args, 0, nullptr);
+  if (th == nullptr) {
+    return false;
+  }
+  ULONGLONG start_ms = GetTickCount64();
+  while (true) {
+    DWORD wait_res = MsgWaitForMultipleObjects(1, &th, FALSE, 50, QS_ALLINPUT);
+    MSG msg = {};
+    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+      TranslateMessage(&msg);
+      DispatchMessageW(&msg);
+    }
+    if (wait_res == WAIT_OBJECT_0) {
+      break;
+    }
+    if (GetTickCount64() - start_ms > 5000ULL) {
+      break;
+    }
+  }
+  WaitForSingleObject(th, 1000);
+  CloseHandle(th);
+  MSG tail = {};
+  for (int i = 0; i < 64 && PeekMessageW(&tail, nullptr, 0, 0, PM_REMOVE); i++) {
+    TranslateMessage(&tail);
+    DispatchMessageW(&tail);
+  }
+  return (InterlockedCompareExchange(&out_args->done, 0, 0) == 1) &&
+         SUCCEEDED(out_args->hr_from_hwnd) &&
+         out_args->control_type == UIA_WindowControlTypeId &&
+         out_args->framework_is_prism == 1;
+}
+
 /* ---- Test 23 (Q-06 M-03.1): APP_KIND_COUNTER UIA WM_GETOBJECT, DPI coords, actions, focus order, chained focus & 0 COM leak ---- */
 
 static void test_m03_1_windows_uia_counter_wm_getobject_coords_actions_focus_and_zero_com_leak(void) {
@@ -3693,10 +3767,12 @@ static void test_m03_1_windows_uia_counter_wm_getobject_coords_actions_focus_and
   HWND hwnd = prism_windows_host_get_hwnd(host);
   CHECK(hwnd != nullptr, "Counter HWND valid");
 
-  /* 1. Exercise genuine WM_GETOBJECT -> UiaReturnRawElementProvider path. */
-  (void)SendMessageW(hwnd, WM_GETOBJECT, 0, static_cast<LPARAM>(UiaRootObjectId));
+  /* 1. Exercise genuine end-to-end IUIAutomation::ElementFromHandle -> WM_GETOBJECT -> UiaReturnRawElementProvider! */
+  uia_client_probe_args_t uia_probe = {};
+  CHECK(run_real_uia_client_wm_getobject_probe(hwnd, &uia_probe),
+        "real IUIAutomation::ElementFromHandle traversed WM_GETOBJECT -> UiaReturnRawElementProvider and read Window/Prism");
   prism_windows_host_stats_t st_wm = prism_windows_host_get_stats(host);
-  CHECK_EQ_I32(st_wm.a11y_wm_getobject_count, 1, "WM_GETOBJECT handled via UiaReturnRawElementProvider");
+  CHECK(st_wm.a11y_wm_getobject_count >= 1, "WM_GETOBJECT handled via UiaReturnRawElementProvider");
 
   int32_t inc_id = 0;
   int32_t theme_id = 0;
@@ -4010,7 +4086,9 @@ static void test_m03_1_windows_uia_workspace_all_13_roles_5_actions_100k_bound_d
   CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "render Workspace frame 0");
   HWND hwnd = prism_windows_host_get_hwnd(host);
   CHECK(hwnd != nullptr, "Workspace HWND valid");
-  (void)SendMessageW(hwnd, WM_GETOBJECT, 0, static_cast<LPARAM>(UiaRootObjectId));
+  uia_client_probe_args_t ws_uia_probe = {};
+  CHECK(run_real_uia_client_wm_getobject_probe(hwnd, &ws_uia_probe),
+        "real IUIAutomation::ElementFromHandle succeeded on Workspace HWND");
   CHECK(prism_windows_host_get_stats(host).a11y_wm_getobject_count >= 1, "Workspace WM_GETOBJECT handled");
 
   uint32_t roles_seen_mask = 0U;
@@ -4641,8 +4719,11 @@ static void test_m03_1_windows_uia_multiwindow_isolation_and_full_reset(void) {
   CHECK_EQ_I32(prism_windows_host_render_frame(win_a), PRISM_OK, "render win_a");
   CHECK_EQ_I32(prism_windows_host_render_frame(win_b), PRISM_OK, "render win_b");
 
-  (void)SendMessageW(prism_windows_host_get_hwnd(win_a), WM_GETOBJECT, 0, static_cast<LPARAM>(UiaRootObjectId));
-  (void)SendMessageW(prism_windows_host_get_hwnd(win_b), WM_GETOBJECT, 0, static_cast<LPARAM>(UiaRootObjectId));
+  uia_client_probe_args_t probe_a = {}, probe_b = {};
+  CHECK(run_real_uia_client_wm_getobject_probe(prism_windows_host_get_hwnd(win_a), &probe_a),
+        "real IUIAutomation::ElementFromHandle succeeded on win_a");
+  CHECK(run_real_uia_client_wm_getobject_probe(prism_windows_host_get_hwnd(win_b), &probe_b),
+        "real IUIAutomation::ElementFromHandle succeeded on win_b");
 
   {
     WinComPtr<IRawElementProviderFragmentRoot> root_a, root_b;

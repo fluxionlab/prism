@@ -900,6 +900,14 @@ class PrismUiaNodeProvider final
         AddRef();
         return S_OK;
       }
+      if (owner_ != nullptr && owner_->tree.root_id >= 1) {
+        PrismUiaNodeProvider *root = lookup_provider_for_id(owner_, owner_->tree.root_id);
+        if (root != nullptr) {
+          *pRetVal = static_cast<IRawElementProviderFragmentRoot *>(root);
+          root->AddRef();
+          return S_OK;
+        }
+      }
       return S_OK;
     }
     if (ExposedNode() == nullptr || owner_ == nullptr) {
@@ -2037,17 +2045,34 @@ void prism_windows_a11y_teardown_tree(prism_windows_a11y_t *a11y) {
   a11y->pending_focus.clear();
   a11y->pending_modal_notification = 0;
   /*
-   * Move all live providers into `pending_disconnect` and run `UiaDisconnectProvider`
-   * BEFORE clearing the mirror tree or destroying the HWND so UIA Core can query
-   * RuntimeId / HostRawElementProvider during disconnect and synchronously drop its refs.
+   * Disconnect all non-root providers first while root and HWND remain resolvable,
+   * then disconnect the root provider last before clearing the mirror tree (D-07).
    */
+  std::vector<PrismUiaNodeProvider *> non_roots;
+  std::vector<PrismUiaNodeProvider *> roots;
   for (auto &kv : a11y->providers) {
-    if (kv.second != nullptr) {
-      a11y->pending_disconnect.push_back(kv.second);
+    if (kv.second == nullptr) {
+      continue;
     }
+    if (kv.second->IsRootFlag()) {
+      roots.push_back(kv.second);
+    } else {
+      non_roots.push_back(kv.second);
+    }
+  }
+  for (PrismUiaNodeProvider *p : non_roots) {
+    a11y->providers.erase(p->RawNodeId());
+    a11y->pending_disconnect.push_back(p);
+  }
+  drain_pending_disconnect(a11y);
+
+  for (PrismUiaNodeProvider *r : roots) {
+    a11y->providers.erase(r->RawNodeId());
+    a11y->pending_disconnect.push_back(r);
   }
   a11y->providers.clear();
   drain_pending_disconnect(a11y);
+
   prism_a11y_tree_clear(&a11y->tree);
   drain_pending_disconnect(a11y);
 
