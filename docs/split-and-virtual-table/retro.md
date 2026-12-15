@@ -595,3 +595,53 @@
 - **本轮用量**：无
 - **活动墙钟**：约 2 分钟
 - **下一步**：交由主 agent 派发 `cycle 9` 独立验收者复验 `M-02` 及 `DEF-06`/`DEF-07` 闭合。
+
+## 2026-12-15 20:25 +0800 | 派发 cycle 9 验收者（M-02 完整里程碑复验） | 主 agent
+
+- **模型与强度**：Gemini 4 Neon / High（派发验收者：Gemini 4 Neon / High，`TypeName: "self", Model: "inherit"`）
+- **结论**：核对续用工作者已完成 `DEF-06` 修复与 `DEF-07` 单点结构性收口（提交 `b85ebb4` 与 `a15d5aa`，已推送至 `origin split-and-virtual-table`，工作树干净且改动面仅限 `src/virtual/`、`src/widgets/` 与 `docs/split-and-virtual-table/`），重新将 `M-02` 标为 **`待审`** 并填写「工作者提案」（附先红后绿证据 `evidence/cycle-9/`），现新起独立验收者执行 `cycle 9`（含 `DEF-06`/`DEF-07` 闭合、`M-02` 全部验收命令、契约 `C-2` 与 `R-02` 退休核验）。
+- **上一轮预期核对**：命中（续用工作者在约 2–3 分钟内完成 `DEF-06`/`DEF-07` 修复、三后端先红后绿回归 `26/26` 全绿、全量 CI 零警告通过、检查点推送与 `M-02` 标 `待审`；证据：`b85ebb4`、`a15d5aa`、`docs/split-and-virtual-table/evidence/cycle-9/`）。
+- **本轮预期与预计投入**：独立验收者在 `a15d5aa` 干净克隆上复验 `DEF-06`/`DEF-07` 闭合、`M-02` 全里程碑命令与契约 `C-2` 并给出结论；预计投入 `3–5 分钟`。
+- **方法偏离**：无。
+- **证据位置**：`b85ebb4`、`a15d5aa`、`docs/split-and-virtual-table/split-and-virtual-table-acceptance.md`
+- **本轮用量**：无
+- **活动墙钟**：< 1 分钟
+- **下一步**：等待 `cycle 9` 独立验收者完成并交付 `M-02` 验收结论。
+
+## 2026-12-15 20:29 +0800 | cycle 9 独立验收（M-02 完整里程碑复验、DEF-06/DEF-07 闭合与 R-02 退休） | 验收者
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：**`接受`**（在干净克隆 `_build/verify-cycle-9` @ `a15d5aa` / 修复代码 `b85ebb4` 上，`DEF-06` 与 `DEF-07` 均经独立负向资格化、结构性单点收口核验与 3 组三后端独立对抗探针 `C9-ADV-1..3` 正式**闭合**；`M-02` 全部验收命令、契约 `C-2` 与全量 7 步 `bash scripts/ci.sh` 零警告全绿；`M-02` 标为 **`已完成`**，`R-02` 标为 **`已退休`**，`milestones: 2/3`，`risks: 2/3`，`current-milestone: M-03`，`cycle: 9/6`，`progress: 未达成的编号要求项(down): 8, 7, 6, 6, 5, 5, 4, 3, 3, 1`，`next-step` 推进至 **`M-03.1`**）。
+- **上一轮预期核对**：
+  1. **【推进预期】**（`DEF-06` 与 `DEF-07` 经独立负向资格化、结构性单点收口核验与三后端复跑正式闭合，`src/widgets` 全部测试三后端 100% 通过且全诊断严零，`M-02` 标为 `已完成`、`R-02` 标为 `已退休`，未达成编号要求项由 `3` 降至 `1`，推进至 `M-03.1`）：**命中**——独立负向资格化（在 `_build/verify-cycle-9` 将 `src/widgets/{overlay.mbt,tooltip.mbt}` 临时回退至 `448f9ef`）确认两项新增回归测试精确在目标断言失败（`src/widgets/overlay_test.mbt:1408` 与 `1531`，`24 passed, 2 failed`，`NEG_EXIT=2`），还原 `a15d5aa` 后恢复 `26/26` 三后端全绿；静态核验确认 `src/widgets/tooltip.mbt:235` 为全文件唯一 `is_effectively_visible` 调用点（5 处触发器检查全部收敛至 `Tooltip::is_trigger_live_and_visible`），`src/widgets/common.mbt:136` 为生产代码唯一 `release_pointer_capture` 调用点且零 `flush_frame()`；独立追加 3 组三后端对抗探针 `C9-ADV-1`（4 负/跨零视口 × 4 尺寸 × 9 锚点 × 12 方向 = 1,728 组扫频 + 精确等宽/超宽钳制 + 负副屏 `(-800, -600, 800, 600)` 实测 `ContextMenu` 翻转选区与遮罩关闭）、`C9-ADV-2`（`Tooltip` 脱离父节点 `remove_child` 后 `reposition()` 取消、滚动追踪、`on_close` 重入 `reposition()` 安全、`PendingOpen` 取消重显不复活、零延迟隐藏触发器忽略）与 `C9-ADV-3`（`R-02` 奇数宽 `601.0` `SplitPane` @ `1.5x` 零裂缝 + 负坐标拖拽中途 `dispose` 归零 `active_captures == 0` + 严零诊断）在 `native`/`js`/`wasm-gc` 三后端 `29/29` 全绿，`M-02` 正式闭合且 `R-02` 退休，进度由 `3` 降至 `1`（证据：`docs/split-and-virtual-table/evidence/cycle-9/{verifier_neg_qual.log,verifier_adversarial.log}`）。
+  2. **【门禁预期】**（`update-mbti.sh` 零漂移、`scripts/ci.sh` 全 7 步退出码 `0` 零警告、改动面仅限 `src/virtual/`、`src/widgets/` 与 `docs/split-and-virtual-table/`、`src/widgets/moon.pkg` 无违规依赖、`.deps/{delta,layout,locus}` 均 `dirty=0`）：**命中**——干净克隆 `_build/verify-cycle-9` 实测 `MBTI_EXIT=0`、`OUT_OF_BOUNDS=[]`、`FORBIDDEN_DEPS=[]`，`bash scripts/ci.sh` 全 7 步 `11.223s` 退出码 `0` 零警告（`native 88/88`、`js 85/85`、`wasm-gc 85/85`、`C11_ROUNDTRIP_PASS tests=15`、`MACOS_HOST_PASS tests=16`、`WINDOWS_STATIC_OK`），`.deps/{delta,layout,locus}` 全程 `dirty=0`（证据：`docs/split-and-virtual-table/evidence/cycle-9/verifier_ci.log`）。
+  3. **【预计投入核对】**：续用工作者实耗约 `2 分钟`（预计 `3–5 分钟`），独立验收实耗约 `4 分钟`（预计 `3–5 分钟`），推进与门禁预期全部命中且投入准确。当前仅余最后一个里程碑 `M-03`（单步 `M-03.1` 合并 `origin/main`、PR 三平台 CI 合入 `main` 与终验），无需提请复评。
+- **本轮写下的预期与预计投入**：
+  - `cycle 10` 推进预期：PR 经 GitHub Actions `ubuntu-latest`、`macos-latest`、`windows-latest` 三平台矩阵全绿并以 `--merge` 合入 `origin/main`；独立验收者在 `origin/main` 干净克隆上复验 `bash scripts/ci.sh` 零警告通过并核验 `gh pr view`（`MERGED`）与 `gh run view` 三平台实测日志，`M-03` 标为 `已完成`、`R-03` 退休，进度由 `1` 降至 `0`，全任务状态进入 `已完成`；
+  - `cycle 10` 门禁预期：合并后本地与 `origin/main` 干净克隆 `bash scripts/ci.sh` 均退出码 `0` 零警告、改动面零越界、`src/{virtual,widgets}/moon.pkg` 无违规依赖、`.deps/{delta,layout,locus}` 均 `dirty=0`、worktree 分支状态健康；
+  - 预计投入：工作者 `15–25 分钟`（含远端三平台 CI 排队与执行），独立验收 `4–6 分钟`。
+- **方法偏离**：无。
+- **缺陷检索行**：
+  - `缺陷 | 编号要求 6 / D-06 / C-2（compute_overlay_placement 视口钳制坐标域正确性） | 其它（视口原点隐含零坐标假设）·src/widgets | overlay.mbt:304-313 以 safe_max > out_len 而非 safe_max - out_len > safe_min 计算 max_origin，导致负原点（左/上副屏）或跨零视口下将浮层强行钉死至 safe_min | DEF-06（已闭合·改为相对可用跨度比较并覆盖负/跨零视口回归与 1,728 组扫频） | b85ebb45d50038314da9f90b4ad77dae5494fcb7 / docs/split-and-virtual-table/evidence/cycle-9/{verifier_neg_qual.log,verifier_adversarial.log}`
+  - `缺陷 | 编号要求 6 / D-06 / C-2（Tooltip 触发器隐藏失效零残留） | 多副本漂移·src/widgets | tooltip.mbt 分散在 5 处校验触发器存活，reposition() 仅经 anchor_world_rect 查 scene.contains 漏掉 is_effectively_visible，触发器隐藏后 reposition() 未取消而遗留孤儿 Open 浮层 | DEF-07（已闭合·收敛单一权威 Tooltip::is_trigger_live_and_visible 且 reposition() 覆盖 Open/PendingOpen 取消） | b85ebb45d50038314da9f90b4ad77dae5494fcb7 / docs/split-and-virtual-table/evidence/cycle-9/{verifier_neg_qual.log,verifier_adversarial.log}`
+- **证据位置**：
+  - 验收记录：`docs/split-and-virtual-table/split-and-virtual-table-acceptance.md`
+  - 状态头、风险表与里程碑表：`docs/split-and-virtual-table/split-and-virtual-table.md` L1-11、L125、L177
+  - 干净克隆全量门禁：`docs/split-and-virtual-table/evidence/cycle-9/verifier_ci.log`
+  - 独立负向资格化日志：`docs/split-and-virtual-table/evidence/cycle-9/verifier_neg_qual.log`
+  - 三后端独立对抗探针日志：`docs/split-and-virtual-table/evidence/cycle-9/verifier_adversarial.log`
+- **本轮用量**：无
+- **活动墙钟**：约 4 分钟
+- **下一步**：交由主 agent 按状态头 `next-step` 派发新工作者执行 `M-03.1`（合并最新 `origin/main`、PR 三平台 CI 全绿合入 `main` 并将 `M-03` 标为 `待审`）。
+
+## 2026-12-15 20:31 +0800 | 派发 M-03.1 工作者 | 主 agent
+
+- **模型与强度**：Gemini 4 Neon / High（派发工作者：Gemini 4 Neon / High，`TypeName: "self", Model: "inherit"`）
+- **结论**：`cycle 9` 独立验收结论为 **`接受`**，`M-02` 已正式标为 **`已完成`**，`R-02` 已 **`已退休`**（`milestones: 2/3`，`risks: 2/3`，`cycle: 9/6`，`progress: 8, 7, 6, 6, 5, 5, 4, 3, 3, 1`，`current-milestone: M-03`，`next-step: M-03.1`）。核对状态头与验收记录一致，现新起工作者执行 `M-03.1`（并行边界自检、合并最新 `origin/main`、本地 `bash scripts/ci.sh` 全绿、推送并创建 PR、跟踪 GitHub Actions `ubuntu-latest`/`macos-latest`/`windows-latest` 三平台矩阵全绿、`gh pr merge split-and-virtual-table --merge` 合入 `main` 并留存证据，将 `M-03` 标为 `待审`）。
+- **上一轮预期核对**：命中（独立验收者在约 5 分钟内完成干净克隆 `M-02` 全里程碑复验、负向资格化与 3 组独立对抗探针 `C9-ADV-1..3`，2 条预期全部命中并关闭 `M-02`、退休 `R-02`；证据：`docs/split-and-virtual-table/evidence/cycle-9/{verifier_ci.log,verifier_neg_qual.log,verifier_adversarial.log}`）。
+- **本轮预期与预计投入**：工作者完成 `M-03.1` 全部动作、三平台 CI 全绿合入 `main`、留存日志证据、标 `M-03` `待审` 并填写「工作者提案」；预计投入 `15–25 分钟`（含远端 CI 排队与运行）。
+- **方法偏离**：无。
+- **证据位置**：`docs/split-and-virtual-table/split-and-virtual-table-acceptance.md`
+- **本轮用量**：无
+- **活动墙钟**：< 1 分钟
+- **下一步**：等待 `M-03.1` 工作者完成并交付 PR 合并记录、三平台 CI 证据与「工作者提案」。
