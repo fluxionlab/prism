@@ -7,6 +7,11 @@
 #include <vector>
 
 static const FLOAT kPrismDwUnconstrainedExtent = 1000000.0f;
+static volatile LONG g_prism_win_dw_live_count = 0;
+
+int32_t prism_windows_text_global_live_count(void) {
+  return static_cast<int32_t>(InterlockedCompareExchange(&g_prism_win_dw_live_count, 0, 0));
+}
 
 template <typename T>
 static void dw_safe_release(T *&ptr) {
@@ -75,6 +80,7 @@ void prism_windows_text_destroy_callback(
     engine->stats.dw_release_count += 1;
     engine->stats.dw_live_count -= 1;
   }
+  InterlockedDecrement(&g_prism_win_dw_live_count);
 }
 
 int prism_windows_text_equals_ascii(
@@ -421,6 +427,7 @@ int32_t prism_windows_text_measure(
 
   engine->stats.dw_alloc_count += 1;
   engine->stats.dw_live_count += 1;
+  InterlockedIncrement(&g_prism_win_dw_live_count);
 
   int32_t id = prism_text_pool_alloc(engine->pool, shaped);
   if (id < PRISM_SHAPED_TEXT_ID_MIN) {

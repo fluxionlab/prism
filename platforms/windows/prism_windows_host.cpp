@@ -1,4 +1,5 @@
 #include "prism_windows_host.h"
+#include "prism_windows_a11y.h"
 #include "prism_windows_text.h"
 
 #ifndef WINVER
@@ -117,6 +118,9 @@ struct prism_windows_host {
   /* Four-party shared text pool + DirectWrite shaper */
   prism_text_pool_t text_pool;
   prism_windows_text_engine_t text_engine;
+
+  /* Q-06 Windows UIAutomation Server-Side Provider tree */
+  prism_windows_a11y_t *a11y;
 
   /* Two-phase staged candidate (copied out of borrowed callback bytes, N-02) */
   int32_t has_staged_commit;
@@ -502,6 +506,17 @@ static LRESULT CALLBACK prism_win_wndproc(
   }
 
   switch (msg) {
+    case WM_GETOBJECT:
+      if (static_cast<long>(lparam) == static_cast<long>(UiaRootObjectId) &&
+          host->a11y != nullptr && !host->session_closed && !host->session_destroyed) {
+        int32_t prev_getobj = prism_windows_a11y_get_stats(host->a11y).wm_getobject_count;
+        LRESULT uia_lr = prism_windows_a11y_handle_wm_getobject(host->a11y, hwnd, wparam, lparam);
+        if (prism_windows_a11y_get_stats(host->a11y).wm_getobject_count > prev_getobj) {
+          return uia_lr;
+        }
+      }
+      break;
+
     case WM_SETCURSOR:
       if (LOWORD(lparam) == HTCLIENT && host->current_hcursor != nullptr) {
         SetCursor(host->current_hcursor);
@@ -2198,6 +2213,18 @@ static int32_t win_window_clipboard_read_utf16(
   return win_clipboard_read_internal(host, out_utf16, out_cap, out_len);
 }
 
+static void win_window_on_a11y_update(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *update_bytes,
+    int32_t update_len) {
+  prism_windows_host_t *host = static_cast<prism_windows_host_t *>(user_data);
+  if (host == nullptr || host->a11y == nullptr) {
+    return;
+  }
+  prism_windows_a11y_on_update(host->a11y, window_handle, update_bytes, update_len);
+}
+
 static int32_t win_pool_rasterize_adapter(
     void *rasterize_ctx,
     const prism_frame_commit_view_t *commit) {
@@ -2456,6 +2483,7 @@ static int32_t win_handle_live_size_or_scale_change(
   host->in_programmatic_resize = 0;
   if (rc == PRISM_OK) {
     win_sync_post_dispatch_state(host);
+    prism_windows_a11y_flush_notifications(host->a11y);
   }
   return rc;
 }
@@ -2537,6 +2565,12 @@ prism_windows_host_t *prism_windows_host_create(const prism_windows_host_config_
   }
   host->stats.hwnd_created = 1;
 
+  host->a11y = prism_windows_a11y_create(host);
+  if (host->a11y == nullptr) {
+    prism_windows_host_destroy(host, nullptr, nullptr);
+    return nullptr;
+  }
+
   win_apply_cursor(host, PRISM_CURSOR_ARROW);
   host->stats.cursor_change_count = 0;
 
@@ -2579,6 +2613,15 @@ prism_windows_host_t *prism_windows_host_create(const prism_windows_host_config_
   icbs.clipboard_read_utf16 = win_window_clipboard_read_utf16;
   if (prism_bridge_window_set_interaction_callbacks(handle, &icbs) != PRISM_OK ||
       prism_bridge_window_set_platform(handle, PRISM_PLATFORM_WINDOWS) != PRISM_OK) {
+    prism_windows_host_destroy(host, nullptr, nullptr);
+    return nullptr;
+  }
+
+  prism_window_a11y_callbacks_t acbs;
+  std::memset(&acbs, 0, sizeof(acbs));
+  acbs.user_data = host;
+  acbs.on_a11y_update = win_window_on_a11y_update;
+  if (prism_bridge_window_set_a11y_callbacks(handle, &acbs) != PRISM_OK) {
     prism_windows_host_destroy(host, nullptr, nullptr);
     return nullptr;
   }
@@ -2751,6 +2794,7 @@ int32_t prism_windows_host_recover_device(prism_windows_host_t *host) {
   }
 
   host->stats.device_recovery_count += 1;
+  prism_windows_a11y_flush_notifications(host->a11y);
   return PRISM_OK;
 }
 
@@ -2864,6 +2908,9 @@ int32_t prism_windows_host_render_frame(prism_windows_host_t *host) {
   if (rc == PRISM_OK && !host->defer_frame_commit) {
     rc = prism_windows_host_commit_pending_frame(host);
   }
+  if (rc == PRISM_OK) {
+    prism_windows_a11y_flush_notifications(host->a11y);
+  }
   return rc;
 }
 
@@ -2917,6 +2964,7 @@ int32_t prism_windows_host_dispatch_event(
   if (rc == PRISM_OK && event->tag == PRISM_EVENT_TAG_CLOSE) {
     host->session_closed = 1;
     host->session_destroyed = 1;
+    prism_windows_a11y_teardown_tree(host->a11y);
     (void)apply_teardown_staged(host);
     if (prism_bridge_window_get_diagnostics(host->window_handle, &host->cached_final_diag) ==
         PRISM_OK) {
@@ -2929,6 +2977,7 @@ int32_t prism_windows_host_dispatch_event(
   }
   if (rc == PRISM_OK) {
     win_sync_post_dispatch_state(host);
+    prism_windows_a11y_flush_notifications(host->a11y);
   }
   return rc;
 }
@@ -3312,7 +3361,97 @@ prism_windows_host_stats_t prism_windows_host_get_stats(const prism_windows_host
   st.active_backend = host->active_backend;
   st.active_gpu_flights = static_cast<int32_t>(host->gpu_flight_count);
   st.has_staged_commit = host->has_staged_commit;
+  prism_windows_a11y_stats_t ast = prism_windows_a11y_get_stats(host->a11y);
+  st.a11y_update_calls = ast.update_calls;
+  st.a11y_decode_errors = ast.decode_errors;
+  st.a11y_live_node_count = ast.live_node_count;
+  st.a11y_exposed_node_count = ast.exposed_node_count;
+  st.a11y_provider_live_count = ast.provider_live_count;
+  st.a11y_global_provider_live_count = prism_windows_a11y_live_provider_count();
+  st.a11y_wm_getobject_count = ast.wm_getobject_count;
+  st.a11y_focus_notifications_posted = ast.focus_notifications_posted;
+  st.a11y_actions_dispatched = ast.actions_dispatched;
+  st.a11y_actions_rejected = ast.actions_rejected;
+  st.a11y_reentrancy_errors = ast.reentrancy_errors;
   return st;
+}
+
+HWND prism_windows_host_get_hwnd(const prism_windows_host_t *host) {
+  return (host != nullptr) ? host->hwnd : nullptr;
+}
+
+int32_t prism_windows_host_is_closed_or_destroyed(const prism_windows_host_t *host) {
+  if (host == nullptr) {
+    return 1;
+  }
+  return (host->session_closed || host->session_destroyed) ? 1 : 0;
+}
+
+void prism_windows_host_note_wrong_handle_callback(prism_windows_host_t *host) {
+  if (host != nullptr) {
+    host->stats.wrong_handle_callbacks += 1;
+  }
+}
+
+HRESULT prism_windows_host_get_a11y_root_provider(
+    prism_windows_host_t *host,
+    IRawElementProviderFragmentRoot **out_root) {
+  if (host == nullptr) {
+    if (out_root != nullptr) *out_root = nullptr;
+    return E_INVALIDARG;
+  }
+  return prism_windows_a11y_get_root_provider(host->a11y, out_root);
+}
+
+HRESULT prism_windows_host_get_a11y_provider_for_node_id(
+    prism_windows_host_t *host,
+    int32_t node_id,
+    IRawElementProviderSimple **out_provider) {
+  if (host == nullptr) {
+    if (out_provider != nullptr) *out_provider = nullptr;
+    return E_INVALIDARG;
+  }
+  return prism_windows_a11y_get_provider_for_node_id(host->a11y, node_id, out_provider);
+}
+
+const prism_a11y_tree_t *prism_windows_host_get_a11y_tree(const prism_windows_host_t *host) {
+  return (host != nullptr) ? prism_windows_a11y_get_tree(host->a11y) : nullptr;
+}
+
+void prism_windows_host_set_a11y_focus_observer(
+    prism_windows_host_t *host,
+    prism_windows_a11y_focus_observer_fn observer,
+    void *ctx) {
+  if (host != nullptr) {
+    prism_windows_a11y_set_focus_observer(host->a11y, observer, ctx);
+  }
+}
+
+int32_t prism_windows_host_get_a11y_focus_notification_count(const prism_windows_host_t *host) {
+  return (host != nullptr) ? prism_windows_a11y_get_focus_notification_count(host->a11y) : 0;
+}
+
+int32_t prism_windows_host_get_a11y_focus_notification(
+    const prism_windows_host_t *host,
+    int32_t index,
+    prism_windows_a11y_focus_notif_t *out_notif) {
+  if (host == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  return prism_windows_a11y_get_focus_notification(host->a11y, index, out_notif);
+}
+
+void prism_windows_host_clear_a11y_focus_notifications(prism_windows_host_t *host) {
+  if (host != nullptr) {
+    prism_windows_a11y_clear_focus_notifications(host->a11y);
+  }
+}
+
+int32_t prism_windows_host_a11y_request_full_reset(prism_windows_host_t *host) {
+  if (host == nullptr || host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  return prism_bridge_window_request_a11y_full_reset(host->window_handle);
 }
 
 void prism_windows_host_get_physical_size(
@@ -3488,6 +3627,9 @@ int32_t prism_windows_host_close_window(
       (void)prism_bridge_window_get_diagnostics(host->window_handle, out_diag);
     }
   }
+  if (host->a11y != nullptr) {
+    prism_windows_a11y_teardown_tree(host->a11y);
+  }
   if (host->hwnd != nullptr) {
     if (host->os_capture_active) {
       host->in_programmatic_release_capture = 1;
@@ -3545,6 +3687,11 @@ size_t prism_windows_host_destroy(
 
   if (out_final_stats != nullptr) {
     *out_final_stats = prism_windows_host_get_stats(host);
+  }
+
+  if (host->a11y != nullptr) {
+    prism_windows_a11y_destroy(host->a11y);
+    host->a11y = nullptr;
   }
 
   size_t leaked = prism_text_pool_deinit(&host->text_pool);

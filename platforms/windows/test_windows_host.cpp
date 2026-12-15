@@ -3,8 +3,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
+#include <string>
+#include <vector>
 
 #include "prism_spine_bridge.h"
+#include "prism_windows_a11y.h"
 #include "prism_windows_host.h"
 #include "prism_windows_text.h"
 #include "prism_wire.h"
@@ -3267,6 +3271,1481 @@ static void test_m03_1_default_imm32_path_and_all_five_hcursors(void) {
               final_stats.dw_live_count);
 }
 
+/* ---- Q-06 M-03.1: Windows UIAutomation Server-Side Provider helpers & RAII wrappers ---- */
+
+template <typename T>
+struct WinComPtr {
+  T *p;
+  WinComPtr() : p(nullptr) {}
+  explicit WinComPtr(T *ptr) : p(ptr) {}
+  ~WinComPtr() { reset(); }
+  WinComPtr(const WinComPtr &) = delete;
+  WinComPtr &operator=(const WinComPtr &) = delete;
+  WinComPtr(WinComPtr &&other) noexcept : p(other.p) { other.p = nullptr; }
+  WinComPtr &operator=(WinComPtr &&other) noexcept {
+    if (this != &other) {
+      reset();
+      p = other.p;
+      other.p = nullptr;
+    }
+    return *this;
+  }
+  void reset(T *next = nullptr) {
+    if (p != nullptr) {
+      p->Release();
+    }
+    p = next;
+  }
+  T **put() {
+    reset();
+    return &p;
+  }
+  T *get() const { return p; }
+  T *operator->() const { return p; }
+  explicit operator bool() const { return p != nullptr; }
+};
+
+struct WinVariant {
+  VARIANT v;
+  WinVariant() { VariantInit(&v); }
+  ~WinVariant() { (void)VariantClear(&v); }
+  WinVariant(const WinVariant &) = delete;
+  WinVariant &operator=(const WinVariant &) = delete;
+};
+
+struct WinBstr {
+  BSTR b;
+  WinBstr() : b(nullptr) {}
+  explicit WinBstr(BSTR s) : b(s) {}
+  ~WinBstr() {
+    if (b != nullptr) {
+      SysFreeString(b);
+      b = nullptr;
+    }
+  }
+  WinBstr(const WinBstr &) = delete;
+  WinBstr &operator=(const WinBstr &) = delete;
+  BSTR *put() {
+    if (b != nullptr) {
+      SysFreeString(b);
+      b = nullptr;
+    }
+    return &b;
+  }
+};
+
+struct WinSafeArray {
+  SAFEARRAY *sa;
+  WinSafeArray() : sa(nullptr) {}
+  ~WinSafeArray() {
+    if (sa != nullptr) {
+      (void)SafeArrayDestroy(sa);
+      sa = nullptr;
+    }
+  }
+  WinSafeArray(const WinSafeArray &) = delete;
+  WinSafeArray &operator=(const WinSafeArray &) = delete;
+  SAFEARRAY **put() {
+    if (sa != nullptr) {
+      (void)SafeArrayDestroy(sa);
+      sa = nullptr;
+    }
+    return &sa;
+  }
+};
+
+static bool uia_get_i32_prop(IRawElementProviderSimple *p, PROPERTYID pid, int32_t *out) {
+  if (p == nullptr || out == nullptr) return false;
+  WinVariant var;
+  if (FAILED(p->GetPropertyValue(pid, &var.v)) || var.v.vt != VT_I4) {
+    return false;
+  }
+  *out = static_cast<int32_t>(var.v.lVal);
+  return true;
+}
+
+static bool uia_get_bool_prop(IRawElementProviderSimple *p, PROPERTYID pid, bool *out) {
+  if (p == nullptr || out == nullptr) return false;
+  WinVariant var;
+  if (FAILED(p->GetPropertyValue(pid, &var.v)) || var.v.vt != VT_BOOL) {
+    return false;
+  }
+  *out = (var.v.boolVal != VARIANT_FALSE);
+  return true;
+}
+
+static bool uia_get_str_prop(IRawElementProviderSimple *p, PROPERTYID pid, std::wstring *out) {
+  if (p == nullptr || out == nullptr) return false;
+  WinVariant var;
+  if (FAILED(p->GetPropertyValue(pid, &var.v)) || var.v.vt != VT_BSTR || var.v.bstrVal == nullptr) {
+    return false;
+  }
+  out->assign(var.v.bstrVal, SysStringLen(var.v.bstrVal));
+  return true;
+}
+
+static bool uia_node_matches(
+    IRawElementProviderSimple *simple,
+    int32_t control_type,
+    const wchar_t *localized_type,
+    const wchar_t *name) {
+  int32_t ct = 0;
+  if (!uia_get_i32_prop(simple, UIA_ControlTypePropertyId, &ct) || ct != control_type) {
+    return false;
+  }
+  if (localized_type != nullptr) {
+    std::wstring loc;
+    if (!uia_get_str_prop(simple, UIA_LocalizedControlTypePropertyId, &loc) ||
+        loc != localized_type) {
+      return false;
+    }
+  }
+  if (name != nullptr) {
+    std::wstring n;
+    if (!uia_get_str_prop(simple, UIA_NamePropertyId, &n) || n != name) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static WinComPtr<IRawElementProviderSimple> uia_find_recursive(
+    IRawElementProviderFragment *frag,
+    int32_t control_type,
+    const wchar_t *localized_type,
+    const wchar_t *name,
+    int depth) {
+  if (frag == nullptr || depth > 256) {
+    return WinComPtr<IRawElementProviderSimple>();
+  }
+  WinComPtr<IRawElementProviderSimple> simple;
+  if (SUCCEEDED(frag->QueryInterface(
+          __uuidof(IRawElementProviderSimple), reinterpret_cast<void **>(simple.put()))) &&
+      simple) {
+    if (uia_node_matches(simple.get(), control_type, localized_type, name)) {
+      return simple;
+    }
+  }
+  WinComPtr<IRawElementProviderFragment> child;
+  if (SUCCEEDED(frag->Navigate(NavigateDirection_FirstChild, child.put()))) {
+    while (child) {
+      WinComPtr<IRawElementProviderSimple> found =
+          uia_find_recursive(child.get(), control_type, localized_type, name, depth + 1);
+      if (found) {
+        return found;
+      }
+      WinComPtr<IRawElementProviderFragment> next;
+      if (FAILED(child->Navigate(NavigateDirection_NextSibling, next.put()))) {
+        break;
+      }
+      child = std::move(next);
+    }
+  }
+  return WinComPtr<IRawElementProviderSimple>();
+}
+
+static int32_t uia_count_recursive(
+    IRawElementProviderFragment *frag,
+    int32_t control_type,
+    const wchar_t *localized_type,
+    int depth) {
+  if (frag == nullptr || depth > 256) {
+    return 0;
+  }
+  int32_t total = 0;
+  WinComPtr<IRawElementProviderSimple> simple;
+  if (SUCCEEDED(frag->QueryInterface(
+          __uuidof(IRawElementProviderSimple), reinterpret_cast<void **>(simple.put()))) &&
+      simple) {
+    if (uia_node_matches(simple.get(), control_type, localized_type, nullptr)) {
+      total += 1;
+    }
+  }
+  WinComPtr<IRawElementProviderFragment> child;
+  if (SUCCEEDED(frag->Navigate(NavigateDirection_FirstChild, child.put()))) {
+    while (child) {
+      total += uia_count_recursive(child.get(), control_type, localized_type, depth + 1);
+      WinComPtr<IRawElementProviderFragment> next;
+      if (FAILED(child->Navigate(NavigateDirection_NextSibling, next.put()))) {
+        break;
+      }
+      child = std::move(next);
+    }
+  }
+  return total;
+}
+
+static bool uia_verify_all_exposed_physical_bounds_and_links(
+    prism_windows_host_t *host,
+    IRawElementProviderFragment *frag,
+    IRawElementProviderFragment *expected_parent,
+    int32_t *visited_count,
+    int depth) {
+  if (frag == nullptr || depth > 256) {
+    return false;
+  }
+  const prism_a11y_tree_t *tree = prism_windows_host_get_a11y_tree(host);
+  HWND hwnd = prism_windows_host_get_hwnd(host);
+  if (tree == nullptr || hwnd == nullptr) {
+    return false;
+  }
+  double scale = prism_windows_host_get_scale_factor(host);
+  POINT origin = {0, 0};
+  if (!ClientToScreen(hwnd, &origin)) {
+    return false;
+  }
+
+  WinComPtr<IRawElementProviderSimple> simple;
+  if (FAILED(frag->QueryInterface(
+          __uuidof(IRawElementProviderSimple), reinterpret_cast<void **>(simple.put()))) ||
+      !simple) {
+    return false;
+  }
+  int32_t nid = prism_windows_a11y_provider_node_id(simple.get());
+  const prism_a11y_node_t *node = prism_a11y_tree_find(tree, nid);
+  if (node == nullptr || !prism_a11y_tree_is_exposed(tree, nid)) {
+    return false;
+  }
+
+  UiaRect r = {};
+  if (FAILED(frag->get_BoundingRectangle(&r))) {
+    return false;
+  }
+  double exp_left = static_cast<double>(origin.x) + node->bounds.x * scale;
+  double exp_top = static_cast<double>(origin.y) + node->bounds.y * scale;
+  double exp_w = node->bounds.width * scale;
+  double exp_h = node->bounds.height * scale;
+  if (std::fabs(r.left - exp_left) > 0.05 ||
+      std::fabs(r.top - exp_top) > 0.05 ||
+      std::fabs(r.width - exp_w) > 0.05 ||
+      std::fabs(r.height - exp_h) > 0.05) {
+    return false;
+  }
+
+  /* Verify Parent link consistency. */
+  WinComPtr<IRawElementProviderFragment> parent;
+  if (FAILED(frag->Navigate(NavigateDirection_Parent, parent.put()))) {
+    return false;
+  }
+  if (expected_parent == nullptr) {
+    if (parent.get() != nullptr) {
+      return false;
+    }
+  } else {
+    if (parent.get() != expected_parent) {
+      return false;
+    }
+  }
+
+  /* Verify RuntimeId is [UiaAppendRuntimeId, nid]. */
+  WinSafeArray rid;
+  if (FAILED(frag->GetRuntimeId(rid.put())) || rid.sa == nullptr) {
+    return false;
+  }
+  int32_t rid0 = 0, rid1 = 0;
+  LONG i0 = 0, i1 = 1;
+  if (FAILED(SafeArrayGetElement(rid.sa, &i0, &rid0)) ||
+      FAILED(SafeArrayGetElement(rid.sa, &i1, &rid1)) ||
+      rid0 != UiaAppendRuntimeId || rid1 != nid) {
+    return false;
+  }
+
+  *visited_count += 1;
+
+  /* Verify FirstChild/NextSibling/LastChild/PreviousSibling bidirectional traversal. */
+  std::vector<IRawElementProviderFragment *> raw_kids;
+  WinComPtr<IRawElementProviderFragment> child;
+  if (FAILED(frag->Navigate(NavigateDirection_FirstChild, child.put()))) {
+    return false;
+  }
+  while (child) {
+    raw_kids.push_back(child.get());
+    if (!uia_verify_all_exposed_physical_bounds_and_links(
+            host, child.get(), frag, visited_count, depth + 1)) {
+      return false;
+    }
+    WinComPtr<IRawElementProviderFragment> next;
+    if (FAILED(child->Navigate(NavigateDirection_NextSibling, next.put()))) {
+      return false;
+    }
+    child = std::move(next);
+  }
+  if (!raw_kids.empty()) {
+    WinComPtr<IRawElementProviderFragment> last;
+    if (FAILED(frag->Navigate(NavigateDirection_LastChild, last.put())) ||
+        last.get() != raw_kids.back()) {
+      return false;
+    }
+    if (raw_kids.size() >= 2) {
+      WinComPtr<IRawElementProviderFragment> prev;
+      if (FAILED(last->Navigate(NavigateDirection_PreviousSibling, prev.put())) ||
+          prev.get() != raw_kids[raw_kids.size() - 2]) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+struct win_a11y_focus_obs_ctx_t {
+  prism_windows_host_t *host;
+  int32_t call_count;
+  int32_t query_ok_count;
+  int32_t reentrancy_errors;
+  int32_t chain_target_node_id;
+  int32_t chain_fired;
+};
+
+static void win_a11y_test_focus_observer(
+    void *ctx,
+    int32_t previous_id,
+    int32_t current_id,
+    HRESULT uia_hr,
+    IRawElementProviderSimple *posted_provider) {
+  (void)previous_id;
+  (void)current_id;
+  (void)uia_hr;
+  win_a11y_focus_obs_ctx_t *obs = static_cast<win_a11y_focus_obs_ctx_t *>(ctx);
+  if (obs == nullptr || obs->host == nullptr) {
+    return;
+  }
+  obs->call_count += 1;
+  if (posted_provider != nullptr) {
+    prism_interaction_state_t ist;
+    std::memset(&ist, 0, sizeof(ist));
+    int32_t rc = prism_windows_host_query_interaction_state(obs->host, &ist);
+    if (rc == PRISM_OK) {
+      obs->query_ok_count += 1;
+    } else if (rc == PRISM_ERR_REENTRANCY) {
+      obs->reentrancy_errors += 1;
+    }
+  }
+  if (obs->chain_target_node_id >= 1 && !obs->chain_fired) {
+    obs->chain_fired = 1;
+    WinComPtr<IRawElementProviderSimple> target_simple;
+    if (SUCCEEDED(prism_windows_host_get_a11y_provider_for_node_id(
+            obs->host, obs->chain_target_node_id, target_simple.put())) &&
+        target_simple) {
+      WinComPtr<IRawElementProviderFragment> target_frag;
+      if (SUCCEEDED(target_simple->QueryInterface(
+              __uuidof(IRawElementProviderFragment),
+              reinterpret_cast<void **>(target_frag.put()))) &&
+          target_frag) {
+        (void)target_frag->SetFocus();
+      }
+    }
+  }
+}
+
+/* ---- Test 23 (Q-06 M-03.1): APP_KIND_COUNTER UIA WM_GETOBJECT, DPI coords, actions, focus order, chained focus & 0 COM leak ---- */
+
+static void test_m03_1_windows_uia_counter_wm_getobject_coords_actions_focus_and_zero_com_leak(void) {
+  g_tests_run += 1;
+
+  CHECK_EQ_I32(prism_windows_a11y_live_provider_count(), 0, "uia_live == 0 before Counter test");
+  CHECK_EQ_I32(prism_windows_text_global_live_count(), 0, "dw_live == 0 before Counter test");
+
+  /* 0. Zero-frame destroy boundary: WM_GETOBJECT before frame 0 safely yields 0 & zero leak. */
+  {
+    prism_windows_host_config_t cfg0 = prism_windows_host_default_config(PRISM_APP_KIND_COUNTER);
+    prism_windows_host_t *h0 = prism_windows_host_create(&cfg0);
+    CHECK(h0 != nullptr, "create zero-frame Counter host");
+    HWND hwnd0 = prism_windows_host_get_hwnd(h0);
+    CHECK(hwnd0 != nullptr, "zero-frame HWND valid");
+    LRESULT lr0 = SendMessageW(hwnd0, WM_GETOBJECT, 0, static_cast<LPARAM>(UiaRootObjectId));
+    CHECK(lr0 == 0, "zero-frame WM_GETOBJECT returns 0 before frame 0");
+    WinComPtr<IRawElementProviderFragmentRoot> r0;
+    CHECK(prism_windows_host_get_a11y_root_provider(h0, r0.put()) == UIA_E_ELEMENTNOTAVAILABLE,
+          "zero-frame get_root_provider returns UIA_E_ELEMENTNOTAVAILABLE");
+    prism_session_diagnostics_t d0 = {};
+    prism_windows_host_stats_t s0 = {};
+    size_t leak0 = prism_windows_host_destroy(h0, &d0, &s0);
+    CHECK_EQ_I32(static_cast<int32_t>(leak0), 0, "zero-frame pool leaked 0");
+    CHECK_EQ_I32(d0.a11y_clean, 1, "zero-frame a11y_clean == 1");
+    CHECK_EQ_I32(d0.is_strictly_clean, 1, "zero-frame is_strictly_clean == 1");
+    CHECK_EQ_I32(prism_windows_a11y_live_provider_count(), 0, "zero-frame uia_live == 0");
+  }
+
+  /* Verify all 13 Prism roles map to valid UIA ControlTypeId & localized name, and unknown tags fail. */
+  for (int32_t r = PRISM_A11Y_ROLE_MIN; r <= PRISM_A11Y_ROLE_MAX; r++) {
+    CHECK(prism_windows_a11y_control_type_for_role(r) != 0, "role tag 1..13 maps to valid UIA ControlTypeId");
+    CHECK(prism_windows_a11y_localized_type_for_role(r) != nullptr, "role tag 1..13 maps to localized type");
+  }
+  CHECK_EQ_I32(prism_windows_a11y_control_type_for_role(0), 0, "unknown role 0 rejected");
+  CHECK_EQ_I32(prism_windows_a11y_control_type_for_role(99), 0, "unknown role 99 rejected");
+  CHECK(prism_windows_a11y_localized_type_for_role(0) == nullptr, "unknown role 0 localized == nullptr");
+
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg.logical_width = 420.0;
+  cfg.logical_height = 320.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = PRISM_WINDOWS_BACKEND_AUTO;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "create Windows Counter host for UIA test");
+
+  win_a11y_focus_obs_ctx_t obs = {};
+  obs.host = host;
+  prism_windows_host_set_a11y_focus_observer(host, win_a11y_test_focus_observer, &obs);
+
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "render Counter frame 0");
+
+  HWND hwnd = prism_windows_host_get_hwnd(host);
+  CHECK(hwnd != nullptr, "Counter HWND valid");
+
+  /* 1. Exercise genuine WM_GETOBJECT -> UiaReturnRawElementProvider path. */
+  (void)SendMessageW(hwnd, WM_GETOBJECT, 0, static_cast<LPARAM>(UiaRootObjectId));
+  prism_windows_host_stats_t st_wm = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st_wm.a11y_wm_getobject_count, 1, "WM_GETOBJECT handled via UiaReturnRawElementProvider");
+
+  int32_t inc_id = 0;
+  int32_t theme_id = 0;
+
+  {
+    WinComPtr<IRawElementProviderFragmentRoot> root;
+    CHECK(SUCCEEDED(prism_windows_host_get_a11y_root_provider(host, root.put())) && root,
+          "get Counter IRawElementProviderFragmentRoot");
+
+    WinComPtr<IRawElementProviderSimple> rootSimple;
+    WinComPtr<IRawElementProviderFragment> rootFrag;
+    CHECK(SUCCEEDED(root->QueryInterface(
+              __uuidof(IRawElementProviderSimple),
+              reinterpret_cast<void **>(rootSimple.put()))) &&
+              rootSimple,
+          "QI IRawElementProviderSimple on root");
+    CHECK(SUCCEEDED(root->QueryInterface(
+              __uuidof(IRawElementProviderFragment),
+              reinterpret_cast<void **>(rootFrag.put()))) &&
+              rootFrag,
+          "QI IRawElementProviderFragment on root");
+
+    ProviderOptions opts = ProviderOptions_ClientSideProvider;
+    CHECK(SUCCEEDED(rootSimple->get_ProviderOptions(&opts)) &&
+              (opts & ProviderOptions_ServerSideProvider) != 0,
+          "root ProviderOptions includes ServerSideProvider");
+
+    WinComPtr<IRawElementProviderSimple> hostRaw;
+    CHECK(SUCCEEDED(rootSimple->get_HostRawElementProvider(hostRaw.put())) && hostRaw,
+          "root get_HostRawElementProvider returns UiaHostProviderFromHwnd");
+    hostRaw.reset();
+
+    int32_t visited = 0;
+    CHECK(uia_verify_all_exposed_physical_bounds_and_links(host, rootFrag.get(), nullptr, &visited, 0),
+          "all Counter exposed providers match physical screen coords, RuntimeIds & fragment links at 1x");
+    CHECK_EQ_I32(visited, prism_a11y_tree_exposed_count(prism_windows_host_get_a11y_tree(host)),
+                 "Fragment traversal visited every exposed Counter node");
+
+    WinComPtr<IRawElementProviderSimple> counterSimple =
+        uia_find_recursive(rootFrag.get(), UIA_GroupControlTypeId, L"group", L"Counter", 0);
+    WinComPtr<IRawElementProviderSimple> incSimple =
+        uia_find_recursive(rootFrag.get(), UIA_ButtonControlTypeId, L"button", L"Increment", 0);
+    WinComPtr<IRawElementProviderSimple> themeSimple =
+        uia_find_recursive(rootFrag.get(), UIA_ButtonControlTypeId, L"button", L"Theme", 0);
+    CHECK(counterSimple && incSimple && themeSimple,
+          "Counter, Increment, and Theme providers discovered via IRawElementProviderFragment::Navigate");
+
+    /* Non-root provider must NOT expose IRawElementProviderFragmentRoot or HostRawElementProvider. */
+    WinComPtr<IRawElementProviderFragmentRoot> badRoot;
+    CHECK(incSimple->QueryInterface(
+              __uuidof(IRawElementProviderFragmentRoot),
+              reinterpret_cast<void **>(badRoot.put())) == E_NOINTERFACE,
+          "non-root button does not expose IRawElementProviderFragmentRoot");
+    WinComPtr<IRawElementProviderSimple> incHostRaw;
+    CHECK(SUCCEEDED(incSimple->get_HostRawElementProvider(incHostRaw.put())) && !incHostRaw,
+          "non-root button get_HostRawElementProvider == nullptr");
+
+    inc_id = prism_windows_a11y_provider_node_id(incSimple.get());
+    theme_id = prism_windows_a11y_provider_node_id(themeSimple.get());
+    CHECK(inc_id >= 1 && theme_id >= 1 && inc_id != theme_id, "distinct positive node IDs");
+
+    /* Check initial Counter value via IValueProvider & Increment enabled/patterns. */
+    WinComPtr<IUnknown> cntValUnk;
+    WinComPtr<IValueProvider> cntVal;
+    CHECK(SUCCEEDED(counterSimple->GetPatternProvider(UIA_ValuePatternId, cntValUnk.put())) && cntValUnk,
+          "Counter exposes IValueProvider");
+    CHECK(SUCCEEDED(cntValUnk->QueryInterface(
+              __uuidof(IValueProvider), reinterpret_cast<void **>(cntVal.put()))) &&
+              cntVal,
+          "QI IValueProvider on Counter");
+    WinBstr initVal;
+    CHECK(SUCCEEDED(cntVal->get_Value(initVal.put())) && initVal.b != nullptr &&
+              std::wcscmp(initVal.b, L"Count: 0") == 0,
+          "Counter initial IValueProvider::get_Value == 'Count: 0'");
+
+    bool incEnabled = false;
+    CHECK(uia_get_bool_prop(incSimple.get(), UIA_IsEnabledPropertyId, &incEnabled) && incEnabled,
+          "Increment IsEnabled == true");
+    WinComPtr<IUnknown> incValUnk;
+    CHECK(SUCCEEDED(incSimple->GetPatternProvider(UIA_ValuePatternId, incValUnk.put())) && !incValUnk,
+          "Increment does not expose IValueProvider");
+
+    /* Verify exact physical BoundingRectangle & ElementProviderFromPoint hit-test on Increment. */
+    WinComPtr<IRawElementProviderFragment> incFrag;
+    WinComPtr<IRawElementProviderFragment> themeFrag;
+    CHECK(SUCCEEDED(incSimple->QueryInterface(
+              __uuidof(IRawElementProviderFragment), reinterpret_cast<void **>(incFrag.put()))) &&
+              incFrag,
+          "QI IRawElementProviderFragment on Increment");
+    CHECK(SUCCEEDED(themeSimple->QueryInterface(
+              __uuidof(IRawElementProviderFragment), reinterpret_cast<void **>(themeFrag.put()))) &&
+              themeFrag,
+          "QI IRawElementProviderFragment on Theme");
+
+    POINT origin = {0, 0};
+    CHECK(ClientToScreen(hwnd, &origin) != FALSE, "ClientToScreen succeeded");
+    UiaRect incRect = {};
+    CHECK(SUCCEEDED(incFrag->get_BoundingRectangle(&incRect)), "Increment get_BoundingRectangle");
+    CHECK(std::fabs(incRect.left - (static_cast<double>(origin.x) + 16.0)) < 0.05 &&
+              std::fabs(incRect.top - (static_cast<double>(origin.y) + 56.0)) < 0.05 &&
+              std::fabs(incRect.width - 160.0) < 0.05 &&
+              std::fabs(incRect.height - 40.0) < 0.05,
+          "Increment physical BoundingRectangle matches (origin+16, origin+56, 160, 40) at 1x");
+
+    WinComPtr<IRawElementProviderFragment> hitFrag;
+    CHECK(SUCCEEDED(root->ElementProviderFromPoint(
+              incRect.left + incRect.width * 0.5,
+              incRect.top + incRect.height * 0.5,
+              hitFrag.put())) &&
+              hitFrag.get() == incFrag.get(),
+          "ElementProviderFromPoint at Increment center returns Increment provider");
+
+    /* 2. Real IInvokeProvider::Invoke() on Increment updates Counter value AND backing pixels! */
+    int32_t pw = 0, ph = 0;
+    prism_windows_host_get_physical_size(host, &pw, &ph);
+    size_t pbytes = static_cast<size_t>(pw) * static_cast<size_t>(ph) * 4U;
+    std::vector<uint8_t> px_before(pbytes, 0);
+    std::vector<uint8_t> px_after(pbytes, 0);
+    CHECK_EQ_I32(prism_windows_host_read_pixels(host, px_before.data(), pbytes), PRISM_OK, "read Counter px_before");
+
+    WinComPtr<IUnknown> incInvokeUnk;
+    WinComPtr<IInvokeProvider> incInvoke;
+    CHECK(SUCCEEDED(incSimple->GetPatternProvider(UIA_InvokePatternId, incInvokeUnk.put())) && incInvokeUnk,
+          "Increment exposes IInvokeProvider");
+    CHECK(SUCCEEDED(incInvokeUnk->QueryInterface(
+              __uuidof(IInvokeProvider), reinterpret_cast<void **>(incInvoke.put()))) &&
+              incInvoke,
+          "QI IInvokeProvider on Increment");
+
+    CHECK(SUCCEEDED(incInvoke->Invoke()), "Increment IInvokeProvider::Invoke() succeeded");
+    WinBstr val1;
+    CHECK(SUCCEEDED(cntVal->get_Value(val1.put())) && val1.b != nullptr &&
+              std::wcscmp(val1.b, L"Count: 1") == 0,
+          "Counter IValueProvider::get_Value updated to 'Count: 1' after Invoke()");
+
+    CHECK_EQ_I32(prism_windows_host_read_pixels(host, px_after.data(), pbytes), PRISM_OK, "read Counter px_after");
+    const prism_a11y_node_t *cnt_node =
+        prism_a11y_tree_find(prism_windows_host_get_a11y_tree(host),
+                             prism_windows_a11y_provider_node_id(counterSimple.get()));
+    CHECK(cnt_node != nullptr, "Counter node in mirror tree");
+    int32_t diff_cnt = count_differing_pixels(
+        px_before.data(),
+        px_after.data(),
+        pw,
+        ph,
+        static_cast<int32_t>(std::floor(cnt_node->bounds.x)),
+        static_cast<int32_t>(std::floor(cnt_node->bounds.y)),
+        static_cast<int32_t>(std::ceil(cnt_node->bounds.x + cnt_node->bounds.width)),
+        static_cast<int32_t>(std::ceil(cnt_node->bounds.y + cnt_node->bounds.height)));
+    CHECK(diff_cnt > 0, "Counter backing pixels visibly changed inside BoundingRectangle region");
+
+    /* 3. Theme IInvokeProvider::Invoke() toggles ToggleState with 0 layout patches & O(1) upsert. */
+    WinComPtr<IUnknown> themeInvokeUnk;
+    WinComPtr<IInvokeProvider> themeInvoke;
+    CHECK(SUCCEEDED(themeSimple->GetPatternProvider(UIA_InvokePatternId, themeInvokeUnk.put())) &&
+              themeInvokeUnk &&
+              SUCCEEDED(themeInvokeUnk->QueryInterface(
+                  __uuidof(IInvokeProvider), reinterpret_cast<void **>(themeInvoke.put()))) &&
+              themeInvoke,
+          "Theme exposes IInvokeProvider");
+    int32_t toggle_before = -1, toggle_after = -1;
+    CHECK(uia_get_i32_prop(themeSimple.get(), UIA_ToggleToggleStatePropertyId, &toggle_before) &&
+              toggle_before == ToggleState_Off,
+          "Theme initially ToggleState_Off");
+    CHECK(SUCCEEDED(themeInvoke->Invoke()), "Theme Invoke() succeeded");
+    CHECK(uia_get_i32_prop(themeSimple.get(), UIA_ToggleToggleStatePropertyId, &toggle_after) &&
+              toggle_after == ToggleState_On,
+          "Theme updated to ToggleState_On after Invoke()");
+    prism_frame_stats_t fstats = {};
+    CHECK_EQ_I32(prism_windows_host_get_frame_stats(host, &fstats), PRISM_OK, "frame stats after Theme Invoke");
+    CHECK_EQ_I32(fstats.layout_patches, 0, "Theme toggle caused 0 layout patches");
+    const prism_a11y_tree_t *tree = prism_windows_host_get_a11y_tree(host);
+    CHECK_EQ_I32(tree->last_upsert_count, 1, "Theme toggle emitted strictly 1 a11y upsert");
+    CHECK_EQ_I32(tree->last_remove_count, 0, "Theme toggle emitted 0 a11y removes");
+
+    /* IdleTick emits strictly 0 a11y updates. */
+    prism_windows_host_stats_t st_pre_idle = prism_windows_host_get_stats(host);
+    prism_host_event_t ev_idle = prism_event_idle_tick();
+    CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &ev_idle), PRISM_OK, "IdleTick ok");
+    CHECK_EQ_I32(prism_windows_host_get_stats(host).a11y_update_calls, st_pre_idle.a11y_update_calls,
+                 "IdleTick emits 0 a11y updates");
+
+    /* 4. Ordered focus transfer via SetFocus() + chained focus inside UiaRaiseAutomationEvent observer (D-04). */
+    prism_windows_host_clear_a11y_focus_notifications(host);
+    obs.call_count = 0;
+    obs.query_ok_count = 0;
+    obs.reentrancy_errors = 0;
+    obs.chain_target_node_id = theme_id;
+    obs.chain_fired = 0;
+
+    CHECK(SUCCEEDED(incFrag->SetFocus()), "Increment SetFocus() succeeded (chaining to Theme)");
+    WinComPtr<IRawElementProviderFragment> focusedFrag;
+    CHECK(SUCCEEDED(root->GetFocus(focusedFrag.put())) && focusedFrag.get() == themeFrag.get(),
+          "root->GetFocus() == Theme after chained SetFocus()");
+    bool themeHasFocus = false, incHasFocus = true;
+    CHECK(uia_get_bool_prop(themeSimple.get(), UIA_HasKeyboardFocusPropertyId, &themeHasFocus) && themeHasFocus,
+          "Theme HasKeyboardFocus == true");
+    CHECK(uia_get_bool_prop(incSimple.get(), UIA_HasKeyboardFocusPropertyId, &incHasFocus) && !incHasFocus,
+          "Increment HasKeyboardFocus == false");
+
+    CHECK_EQ_I32(prism_windows_host_get_a11y_focus_notification_count(host), 2,
+                 "exact 2 UiaRaiseAutomationEvent focus notifications posted in order");
+    prism_windows_a11y_focus_notif_t fn0 = {}, fn1 = {};
+    CHECK_EQ_I32(prism_windows_host_get_a11y_focus_notification(host, 0, &fn0), PRISM_OK, "read focus notif 0");
+    CHECK_EQ_I32(prism_windows_host_get_a11y_focus_notification(host, 1, &fn1), PRISM_OK, "read focus notif 1");
+    CHECK_EQ_I32(fn0.previous_id, 0, "notif 0 prev == 0");
+    CHECK_EQ_I32(fn0.current_id, inc_id, "notif 0 cur == inc_id");
+    CHECK(SUCCEEDED(static_cast<HRESULT>(fn0.uia_hr)), "notif 0 UiaRaiseAutomationEvent SUCCEEDED");
+    CHECK_EQ_I32(fn1.previous_id, inc_id, "notif 1 prev == inc_id");
+    CHECK_EQ_I32(fn1.current_id, theme_id, "notif 1 cur == theme_id");
+    CHECK(SUCCEEDED(static_cast<HRESULT>(fn1.uia_hr)), "notif 1 UiaRaiseAutomationEvent SUCCEEDED");
+    CHECK_EQ_I32(obs.call_count, 2, "focus observer ran twice");
+    CHECK_EQ_I32(obs.query_ok_count, 2, "synchronous bridge query inside UIA focus notification succeeded (in_host_callback==0)");
+    CHECK_EQ_I32(obs.reentrancy_errors, 0, "0 reentrancy errors during chained UIA focus notifications");
+
+    /* 5. Real WM_DPICHANGED (1.25x & 2.0x) + DeviceRemoved/RecoverDevice physical BoundingRectangle parity. */
+    CHECK_EQ_I32(prism_windows_host_trigger_dpi_changed(host, 1.25), PRISM_OK, "WM_DPICHANGED to 1.25x");
+    int32_t vis_125 = 0;
+    CHECK(uia_verify_all_exposed_physical_bounds_and_links(host, rootFrag.get(), nullptr, &vis_125, 0),
+          "all Counter providers match physical BoundingRectangle at 1.25x DPI");
+    UiaRect incRect125 = {};
+    CHECK(SUCCEEDED(incFrag->get_BoundingRectangle(&incRect125)), "Increment BoundingRectangle at 1.25x");
+    CHECK(std::fabs(incRect125.width - 200.0) < 0.1 && std::fabs(incRect125.height - 50.0) < 0.1,
+          "Increment physical size == 200x50 at 1.25x DPI");
+
+    CHECK_EQ_I32(prism_windows_host_trigger_dpi_changed(host, 2.0), PRISM_OK, "WM_DPICHANGED to 2.0x");
+    int32_t vis_2x = 0;
+    CHECK(uia_verify_all_exposed_physical_bounds_and_links(host, rootFrag.get(), nullptr, &vis_2x, 0),
+          "all Counter providers match physical BoundingRectangle at 2.0x DPI");
+    UiaRect incRect2x = {};
+    CHECK(SUCCEEDED(incFrag->get_BoundingRectangle(&incRect2x)), "Increment BoundingRectangle at 2.0x");
+    CHECK(std::fabs(incRect2x.width - 320.0) < 0.1 && std::fabs(incRect2x.height - 80.0) < 0.1,
+          "Increment physical size == 320x80 at 2.0x DPI");
+
+    CHECK_EQ_I32(prism_windows_host_inject_device_removed(host), PRISM_OK, "inject device removed");
+    CHECK_EQ_I32(prism_windows_host_recover_device(host), PRISM_OK, "recover device");
+    int32_t vis_rec = 0;
+    CHECK(uia_verify_all_exposed_physical_bounds_and_links(host, rootFrag.get(), nullptr, &vis_rec, 0),
+          "all Counter providers remain intact after DeviceRemoved + RecoverDevice");
+
+    /* 6. Close & destroy while retaining strong COM refs: negative controls return UIA_E_ELEMENTNOTAVAILABLE & 0 UAF! */
+    prism_host_event_t ev_close = prism_event_close();
+    CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &ev_close), PRISM_OK, "HostEvent::Close ok");
+
+    WinComPtr<IRawElementProviderFragmentRoot> closedRoot;
+    CHECK(prism_windows_host_get_a11y_root_provider(host, closedRoot.put()) == UIA_E_ELEMENTNOTAVAILABLE,
+          "closed window has no root provider");
+    CHECK(incInvoke->Invoke() == UIA_E_ELEMENTNOTAVAILABLE,
+          "closed-window retained IInvokeProvider returns UIA_E_ELEMENTNOTAVAILABLE");
+    UiaRect closedRect = {};
+    CHECK(incFrag->get_BoundingRectangle(&closedRect) == UIA_E_ELEMENTNOTAVAILABLE,
+          "closed-window retained BoundingRectangle returns UIA_E_ELEMENTNOTAVAILABLE");
+    WinVariant closedProp;
+    CHECK(incSimple->GetPropertyValue(UIA_NamePropertyId, &closedProp.v) == UIA_E_ELEMENTNOTAVAILABLE,
+          "closed-window retained GetPropertyValue returns UIA_E_ELEMENTNOTAVAILABLE");
+
+    prism_session_diagnostics_t final_diag = {};
+    prism_windows_host_stats_t final_stats = {};
+    size_t leaked = prism_windows_host_destroy(host, &final_diag, &final_stats);
+    host = nullptr;
+    CHECK_EQ_I32(static_cast<int32_t>(leaked), 0, "Counter pool leaked 0");
+    CHECK_EQ_I32(final_diag.a11y_clean, 1, "Counter a11y_clean == 1");
+    CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "Counter is_strictly_clean == 1");
+    CHECK_EQ_I32(final_stats.dw_live_count, 0, "Counter dw_live == 0");
+    CHECK_EQ_I32(final_stats.a11y_live_node_count, 0, "Counter a11y_live_node_count == 0");
+    CHECK_EQ_I32(final_stats.a11y_provider_live_count, 0, "Counter a11y_provider_live_count == 0");
+    CHECK_EQ_I32(final_stats.a11y_decode_errors, 0, "Counter a11y_decode_errors == 0");
+    CHECK_EQ_I32(final_stats.a11y_reentrancy_errors, 0, "Counter a11y_reentrancy_errors == 0");
+
+    /* Post-destroy COM safety: calling methods on retained COM pointers after host free never crashes! */
+    CHECK(incInvoke->Invoke() == UIA_E_ELEMENTNOTAVAILABLE, "post-destroy Invoke returns UIA_E_ELEMENTNOTAVAILABLE");
+    CHECK(incFrag->SetFocus() == UIA_E_ELEMENTNOTAVAILABLE, "post-destroy SetFocus returns UIA_E_ELEMENTNOTAVAILABLE");
+    CHECK(incFrag->get_BoundingRectangle(&closedRect) == UIA_E_ELEMENTNOTAVAILABLE,
+          "post-destroy BoundingRectangle returns UIA_E_ELEMENTNOTAVAILABLE");
+    WinComPtr<IRawElementProviderFragment> deadNav;
+    CHECK(incFrag->Navigate(NavigateDirection_Parent, deadNav.put()) == UIA_E_ELEMENTNOTAVAILABLE,
+          "post-destroy Navigate returns UIA_E_ELEMENTNOTAVAILABLE");
+  } /* All WinComPtr COM refs Release() here! */
+
+  CHECK_EQ_I32(prism_windows_a11y_live_provider_count(), 0,
+               "0 COM leaks: global UIA Provider live count == 0 after Counter teardown");
+  CHECK_EQ_I32(prism_windows_text_global_live_count(), 0, "dw_live == 0 after Counter teardown");
+
+  std::printf("  [ok] m03_1_windows_uia_counter_wm_getobject_coords_actions_focus_and_zero_com_leak "
+              "(uia_live=%d, dw_live=%d)\n",
+              prism_windows_a11y_live_provider_count(),
+              prism_windows_text_global_live_count());
+}
+
+/* ---- Test 24 (Q-06 M-03.1, R-05): APP_KIND_WORKSPACE all 13 roles, 5 actions, 100k bound, DPI/scroll/split, modal isolation & 0 COM leak ---- */
+
+static void test_m03_1_windows_uia_workspace_all_13_roles_5_actions_100k_bound_dpi_scroll_modal_and_zero_com_leak(void) {
+  g_tests_run += 1;
+
+  CHECK_EQ_I32(prism_windows_a11y_live_provider_count(), 0, "uia_live == 0 before Workspace test");
+  CHECK_EQ_I32(prism_windows_text_global_live_count(), 0, "dw_live == 0 before Workspace test");
+
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 960.0;
+  cfg.logical_height = 600.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = PRISM_WINDOWS_BACKEND_AUTO;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "create Windows Workspace host for UIA test");
+
+  win_a11y_focus_obs_ctx_t obs = {};
+  obs.host = host;
+  prism_windows_host_set_a11y_focus_observer(host, win_a11y_test_focus_observer, &obs);
+
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "render Workspace frame 0");
+  HWND hwnd = prism_windows_host_get_hwnd(host);
+  CHECK(hwnd != nullptr, "Workspace HWND valid");
+  (void)SendMessageW(hwnd, WM_GETOBJECT, 0, static_cast<LPARAM>(UiaRootObjectId));
+  CHECK(prism_windows_host_get_stats(host).a11y_wm_getobject_count >= 1, "Workspace WM_GETOBJECT handled");
+
+  uint32_t roles_seen_mask = 0U;
+  int32_t peak_live_providers = 0;
+
+  {
+    WinComPtr<IRawElementProviderFragmentRoot> root;
+    WinComPtr<IRawElementProviderFragment> rootFrag;
+    CHECK(SUCCEEDED(prism_windows_host_get_a11y_root_provider(host, root.put())) && root,
+          "get Workspace IRawElementProviderFragmentRoot");
+    CHECK(SUCCEEDED(root->QueryInterface(
+              __uuidof(IRawElementProviderFragment),
+              reinterpret_cast<void **>(rootFrag.put()))) &&
+              rootFrag,
+          "QI IRawElementProviderFragment on Workspace root");
+
+    int32_t vis0 = 0;
+    CHECK(uia_verify_all_exposed_physical_bounds_and_links(host, rootFrag.get(), nullptr, &vis0, 0),
+          "all initial Workspace UIA providers match physical screen bounds at 1x");
+
+    /* 1. Verify initial 10 of 13 roles (Menu, MenuItem, Dialog verified below) & 100,000-row constant Provider bound. */
+    CHECK_EQ_I32(uia_count_recursive(rootFrag.get(), UIA_WindowControlTypeId, L"window", 0), 1, "1 Window");
+    CHECK_EQ_I32(uia_count_recursive(rootFrag.get(), UIA_PaneControlTypeId, L"split group", 0), 1, "1 SplitGroup");
+    CHECK(uia_count_recursive(rootFrag.get(), UIA_GroupControlTypeId, L"group", 0) >= 3, ">= 3 Group");
+    CHECK_EQ_I32(uia_count_recursive(rootFrag.get(), UIA_ListControlTypeId, L"list", 0), 1, "1 List");
+    CHECK_EQ_I32(uia_count_recursive(rootFrag.get(), UIA_TreeItemControlTypeId, L"tree item", 0), 11, "11 TreeItem");
+    CHECK_EQ_I32(uia_count_recursive(rootFrag.get(), UIA_TableControlTypeId, L"table", 0), 1, "1 Table");
+    CHECK(uia_count_recursive(rootFrag.get(), UIA_DataItemControlTypeId, L"row", 0) >= 10, ">= 10 visible Row");
+    CHECK(uia_count_recursive(rootFrag.get(), UIA_CustomControlTypeId, L"cell", 0) >= 30, ">= 30 Cell");
+    CHECK(uia_count_recursive(rootFrag.get(), UIA_EditControlTypeId, L"text field", 0) >= 5, ">= 5 TextField");
+    CHECK(uia_count_recursive(rootFrag.get(), UIA_ButtonControlTypeId, L"button", 0) >= 9, ">= 9 Button");
+    roles_seen_mask |= (1U << 0) | (1U << 1) | (1U << 2) | (1U << 3) | (1U << 4) |
+                       (1U << 5) | (1U << 6) | (1U << 7) | (1U << 8) | (1U << 9);
+
+    int32_t live_init = prism_windows_a11y_live_provider_count();
+    peak_live_providers = live_init;
+    CHECK(live_init > 20 && live_init <= 160,
+          "100,000-row Workspace live COM Provider count strictly bounded <= 160");
+
+    WinComPtr<IRawElementProviderSimple> tableSimple =
+        uia_find_recursive(rootFrag.get(), UIA_TableControlTypeId, L"table", L"Workspace Table", 0);
+    WinComPtr<IRawElementProviderSimple> navListSimple =
+        uia_find_recursive(rootFrag.get(), UIA_ListControlTypeId, L"list", L"Navigation Tree", 0);
+    WinComPtr<IRawElementProviderSimple> row0Simple =
+        uia_find_recursive(rootFrag.get(), UIA_DataItemControlTypeId, L"row", L"Row #0", 0);
+    WinComPtr<IRawElementProviderSimple> editor0Simple =
+        uia_find_recursive(rootFrag.get(), UIA_EditControlTypeId, L"text field", L"Editor #0", 0);
+    WinComPtr<IRawElementProviderSimple> inspect1Simple =
+        uia_find_recursive(rootFrag.get(), UIA_ButtonControlTypeId, L"button", L"Inspect #1", 0);
+    WinComPtr<IRawElementProviderSimple> modalBtnSimple =
+        uia_find_recursive(rootFrag.get(), UIA_ButtonControlTypeId, L"button", L"Modal", 0);
+    WinComPtr<IRawElementProviderSimple> reorderBtnSimple =
+        uia_find_recursive(rootFrag.get(), UIA_ButtonControlTypeId, L"button", L"Reorder", 0);
+    WinComPtr<IRawElementProviderSimple> menuBtnSimple =
+        uia_find_recursive(rootFrag.get(), UIA_ButtonControlTypeId, L"button", L"Menu", 0);
+    WinComPtr<IRawElementProviderSimple> archiveSimple =
+        uia_find_recursive(rootFrag.get(), UIA_TreeItemControlTypeId, L"tree item", L"Archive", 0);
+    WinComPtr<IRawElementProviderSimple> statusSimple =
+        uia_find_recursive(rootFrag.get(), UIA_GroupControlTypeId, L"group", L"Workspace Status", 0);
+
+    CHECK(tableSimple && navListSimple && row0Simple && editor0Simple && inspect1Simple &&
+              modalBtnSimple && reorderBtnSimple && menuBtnSimple && archiveSimple && statusSimple,
+          "all core Workspace UIA providers discovered");
+
+    /* Verify IGridProvider / IGridItemProvider metadata on 100,000-row Workspace Table. */
+    WinComPtr<IUnknown> gridUnk;
+    WinComPtr<IGridProvider> tableGrid;
+    CHECK(SUCCEEDED(tableSimple->GetPatternProvider(UIA_GridPatternId, gridUnk.put())) && gridUnk &&
+              SUCCEEDED(gridUnk->QueryInterface(
+                  __uuidof(IGridProvider), reinterpret_cast<void **>(tableGrid.put()))) &&
+              tableGrid,
+          "Workspace Table exposes IGridProvider");
+    int tbl_rows = 0, tbl_cols = 0;
+    CHECK(SUCCEEDED(tableGrid->get_RowCount(&tbl_rows)) && tbl_rows == 100000,
+          "Workspace Table IGridProvider::get_RowCount == 100000");
+    CHECK(SUCCEEDED(tableGrid->get_ColumnCount(&tbl_cols)) && tbl_cols == 3,
+          "Workspace Table IGridProvider::get_ColumnCount == 3");
+
+    WinComPtr<IRawElementProviderSimple> cell00;
+    CHECK(SUCCEEDED(tableGrid->GetItem(0, 0, cell00.put())) && cell00,
+          "Workspace Table GetItem(0, 0) returns mounted Cell");
+    WinComPtr<IUnknown> cellItemUnk;
+    WinComPtr<IGridItemProvider> cellItem;
+    CHECK(SUCCEEDED(cell00->GetPatternProvider(UIA_GridItemPatternId, cellItemUnk.put())) && cellItemUnk &&
+              SUCCEEDED(cellItemUnk->QueryInterface(
+                  __uuidof(IGridItemProvider), reinterpret_cast<void **>(cellItem.put()))) &&
+              cellItem,
+          "Cell exposes IGridItemProvider");
+    int c_row = -1, c_col = -1;
+    CHECK(SUCCEEDED(cellItem->get_Row(&c_row)) && c_row == 0, "Cell(0,0) get_Row == 0");
+    CHECK(SUCCEEDED(cellItem->get_Column(&c_col)) && c_col == 0, "Cell(0,0) get_Column == 0");
+    WinComPtr<IRawElementProviderSimple> c_grid;
+    CHECK(SUCCEEDED(cellItem->get_ContainingGrid(c_grid.put())) && c_grid.get() == tableSimple.get(),
+          "Cell(0,0) get_ContainingGrid == Workspace Table");
+    c_grid.reset();
+    cellItem.reset();
+    cellItemUnk.reset();
+    cell00.reset();
+
+    WinComPtr<IUnknown> navGridUnk;
+    WinComPtr<IGridProvider> navGrid;
+    CHECK(SUCCEEDED(navListSimple->GetPatternProvider(UIA_GridPatternId, navGridUnk.put())) && navGridUnk &&
+              SUCCEEDED(navGridUnk->QueryInterface(
+                  __uuidof(IGridProvider), reinterpret_cast<void **>(navGrid.put()))) &&
+              navGrid,
+          "Navigation Tree exposes IGridProvider");
+    int nav_rows = 0;
+    CHECK(SUCCEEDED(navGrid->get_RowCount(&nav_rows)) && nav_rows == 11,
+          "Navigation Tree initial row_count == 11");
+
+    /* 2. Action 1 (SetFocus) + Action 2 (IValueProvider::SetValue with Emoji & embedded NUL) + ITextProvider selection + pixels. */
+    WinComPtr<IRawElementProviderFragment> editor0Frag;
+    CHECK(SUCCEEDED(editor0Simple->QueryInterface(
+              __uuidof(IRawElementProviderFragment),
+              reinterpret_cast<void **>(editor0Frag.put()))) &&
+              editor0Frag,
+          "QI IRawElementProviderFragment on Editor #0");
+    CHECK(SUCCEEDED(editor0Frag->SetFocus()), "Editor #0 SetFocus() succeeded");
+    WinComPtr<IRawElementProviderFragment> curFocus;
+    CHECK(SUCCEEDED(root->GetFocus(curFocus.put())) && curFocus.get() == editor0Frag.get(),
+          "root->GetFocus() == Editor #0");
+    curFocus.reset();
+
+    /* CaretBlinkTick emits 0 a11y updates. */
+    prism_windows_host_stats_t st_pre_blink = prism_windows_host_get_stats(host);
+    CHECK_EQ_I32(prism_windows_host_send_caret_blink_tick(host), PRISM_OK, "CaretBlinkTick ok");
+    CHECK_EQ_I32(prism_windows_host_get_stats(host).a11y_update_calls, st_pre_blink.a11y_update_calls,
+                 "CaretBlinkTick emits 0 a11y updates");
+
+    WinComPtr<IUnknown> edValUnk;
+    WinComPtr<IValueProvider> edVal;
+    CHECK(SUCCEEDED(editor0Simple->GetPatternProvider(UIA_ValuePatternId, edValUnk.put())) && edValUnk &&
+              SUCCEEDED(edValUnk->QueryInterface(
+                  __uuidof(IValueProvider), reinterpret_cast<void **>(edVal.put()))) &&
+              edVal,
+          "Editor #0 exposes IValueProvider");
+    BOOL edReadOnly = TRUE;
+    CHECK(SUCCEEDED(edVal->get_IsReadOnly(&edReadOnly)) && edReadOnly == FALSE,
+          "Editor #0 IsReadOnly == FALSE");
+    WinBstr edInit;
+    CHECK(SUCCEEDED(edVal->get_Value(edInit.put())) && edInit.b != nullptr &&
+              std::wcscmp(edInit.b, L"Hello") == 0,
+          "Editor #0 initial value == 'Hello'");
+
+    int32_t pw1 = 0, ph1 = 0;
+    prism_windows_host_get_physical_size(host, &pw1, &ph1);
+    size_t bytes1 = static_cast<size_t>(pw1) * static_cast<size_t>(ph1) * 4U;
+    std::vector<uint8_t> px_before(bytes1, 0);
+    std::vector<uint8_t> px_after(bytes1, 0);
+    CHECK_EQ_I32(prism_windows_host_read_pixels(host, px_before.data(), bytes1), PRISM_OK, "read Workspace px_before");
+
+    /* Standard LPCWSTR IValueProvider::SetValue with Emoji surrogate pair. */
+    const wchar_t emoji_cstr[] = {L'W', L'i', L'n', L' ', 0xD83D, 0xDE00, L'!', L'\0'};
+    CHECK(SUCCEEDED(edVal->SetValue(emoji_cstr)), "IValueProvider::SetValue(LPCWSTR with Emoji) succeeded");
+    WinBstr edAfterEmoji;
+    CHECK(SUCCEEDED(edVal->get_Value(edAfterEmoji.put())) && edAfterEmoji.b != nullptr &&
+              SysStringLen(edAfterEmoji.b) == 7 &&
+              u16_equals_units(reinterpret_cast<const uint16_t *>(edAfterEmoji.b),
+                               7,
+                               reinterpret_cast<const uint16_t *>(emoji_cstr),
+                               7),
+          "IValueProvider::get_Value preserved Emoji surrogate pair verbatim");
+
+    /* Explicit-length BSTR SetValue preserving embedded NUL + Emoji surrogate pair. */
+    const uint16_t payload_units[5] = {'A', 0x0000U, 0xD83DU, 0xDE00U, '!'};
+    WinBstr payloadBstr(SysAllocStringLen(reinterpret_cast<const OLECHAR *>(payload_units), 5));
+    CHECK(payloadBstr.b != nullptr, "alloc 5-unit BSTR with embedded NUL & Emoji");
+    CHECK(SUCCEEDED(prism_windows_a11y_value_provider_set_bstr(edVal.get(), payloadBstr.b)),
+          "SetValue BSTR with embedded NUL & Emoji succeeded");
+    WinBstr edReadNul;
+    CHECK(SUCCEEDED(edVal->get_Value(edReadNul.put())) && edReadNul.b != nullptr &&
+              SysStringLen(edReadNul.b) == 5 &&
+              u16_equals_units(reinterpret_cast<const uint16_t *>(edReadNul.b), 5, payload_units, 5),
+          "IValueProvider::get_Value preserved embedded NUL and Emoji surrogate pair verbatim");
+
+    /* Verify ITextProvider::GetSelection before & after Ctrl+A (with 0 COM leaks of ITextRangeProvider). */
+    {
+      WinComPtr<IUnknown> edTextUnk;
+      WinComPtr<ITextProvider> edText;
+      CHECK(SUCCEEDED(editor0Simple->GetPatternProvider(UIA_TextPatternId, edTextUnk.put())) && edTextUnk &&
+                SUCCEEDED(edTextUnk->QueryInterface(
+                    __uuidof(ITextProvider), reinterpret_cast<void **>(edText.put()))) &&
+                edText,
+            "Editor #0 exposes ITextProvider");
+      WinComPtr<ITextRangeProvider> docRange;
+      CHECK(SUCCEEDED(edText->get_DocumentRange(docRange.put())) && docRange, "get_DocumentRange ok");
+
+      WinSafeArray selBefore;
+      CHECK(SUCCEEDED(edText->GetSelection(selBefore.put())) && selBefore.sa != nullptr,
+            "GetSelection before Ctrl+A ok");
+      IUnknown *selUnk0 = nullptr;
+      LONG sidx = 0;
+      CHECK(SUCCEEDED(SafeArrayGetElement(selBefore.sa, &sidx, &selUnk0)) && selUnk0 != nullptr,
+            "extract ITextRangeProvider from GetSelection SAFEARRAY");
+      WinComPtr<IUnknown> selUnkHolder(selUnk0);
+      WinComPtr<ITextRangeProvider> selRange0;
+      CHECK(SUCCEEDED(selUnkHolder->QueryInterface(
+                __uuidof(ITextRangeProvider), reinterpret_cast<void **>(selRange0.put()))) &&
+                selRange0,
+            "QI ITextRangeProvider");
+      int cmp_end = -999;
+      CHECK(SUCCEEDED(selRange0->CompareEndpoints(
+                TextPatternRangeEndpoint_Start, docRange.get(), TextPatternRangeEndpoint_End, &cmp_end)) &&
+                cmp_end == 0,
+            "caret at UTF-16 offset 5 (DocumentRange End) after SetValue");
+      WinBstr selTxt0;
+      CHECK(SUCCEEDED(selRange0->GetText(-1, selTxt0.put())) && selTxt0.b != nullptr &&
+                SysStringLen(selTxt0.b) == 0,
+            "collapsed selection GetText length == 0");
+
+      /* Send Ctrl+A -> selection covers all 5 UTF-16 code units including embedded NUL & Emoji! */
+      CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, 'A', PRISM_MODIFIER_CTRL, 0),
+                   PRISM_OK, "Ctrl+A on Editor #0");
+      WinSafeArray selAfter;
+      CHECK(SUCCEEDED(edText->GetSelection(selAfter.put())) && selAfter.sa != nullptr,
+            "GetSelection after Ctrl+A ok");
+      IUnknown *selUnk1 = nullptr;
+      CHECK(SUCCEEDED(SafeArrayGetElement(selAfter.sa, &sidx, &selUnk1)) && selUnk1 != nullptr,
+            "extract post-Ctrl+A ITextRangeProvider");
+      WinComPtr<IUnknown> selUnkHolder1(selUnk1);
+      WinComPtr<ITextRangeProvider> selRange1;
+      CHECK(SUCCEEDED(selUnkHolder1->QueryInterface(
+                __uuidof(ITextRangeProvider), reinterpret_cast<void **>(selRange1.put()))) &&
+                selRange1,
+            "QI post-Ctrl+A ITextRangeProvider");
+      WinBstr selTxt1;
+      CHECK(SUCCEEDED(selRange1->GetText(-1, selTxt1.put())) && selTxt1.b != nullptr &&
+                SysStringLen(selTxt1.b) == 5 &&
+                u16_equals_units(reinterpret_cast<const uint16_t *>(selTxt1.b), 5, payload_units, 5),
+            "Ctrl+A ITextRangeProvider::GetText returns exact 5 UTF-16 units with embedded NUL & Emoji");
+    }
+
+    CHECK_EQ_I32(prism_windows_host_read_pixels(host, px_after.data(), bytes1), PRISM_OK, "read px after SetValue+Ctrl+A");
+    const prism_a11y_node_t *ed_node =
+        prism_a11y_tree_find(prism_windows_host_get_a11y_tree(host),
+                             prism_windows_a11y_provider_node_id(editor0Simple.get()));
+    CHECK(ed_node != nullptr, "Editor #0 node in mirror tree");
+    int32_t ed_diff = count_differing_pixels(
+        px_before.data(),
+        px_after.data(),
+        pw1,
+        ph1,
+        static_cast<int32_t>(std::floor(ed_node->bounds.x)),
+        static_cast<int32_t>(std::floor(ed_node->bounds.y)),
+        static_cast<int32_t>(std::ceil(ed_node->bounds.x + ed_node->bounds.width)),
+        static_cast<int32_t>(std::ceil(ed_node->bounds.y + ed_node->bounds.height)));
+    CHECK(ed_diff > 20, "Editor #0 backing pixels visibly changed after SetValue + Ctrl+A");
+
+    /* 3. Action 3 (Invoke): Inspect #1 & Context Menu (roles #11 Menu & #12 MenuItem). */
+    {
+      WinComPtr<IUnknown> u;
+      WinComPtr<IInvokeProvider> inv;
+      CHECK(SUCCEEDED(inspect1Simple->GetPatternProvider(UIA_InvokePatternId, u.put())) && u &&
+                SUCCEEDED(u->QueryInterface(__uuidof(IInvokeProvider), reinterpret_cast<void **>(inv.put()))) &&
+                inv,
+            "Inspect #1 exposes IInvokeProvider");
+      CHECK(SUCCEEDED(inv->Invoke()), "Inspect #1 Invoke() ok");
+    }
+    std::wstring statusVal;
+    CHECK(uia_get_str_prop(statusSimple.get(), UIA_ValueValuePropertyId, &statusVal) &&
+              statusVal.find(L"Inspect: 1") != std::wstring::npos,
+          "Workspace Status updated to contain 'Inspect: 1'");
+
+    {
+      WinComPtr<IUnknown> u;
+      WinComPtr<IInvokeProvider> inv;
+      CHECK(SUCCEEDED(menuBtnSimple->GetPatternProvider(UIA_InvokePatternId, u.put())) && u &&
+                SUCCEEDED(u->QueryInterface(__uuidof(IInvokeProvider), reinterpret_cast<void **>(inv.put()))) &&
+                inv,
+            "Menu button exposes IInvokeProvider");
+      CHECK(SUCCEEDED(inv->Invoke()), "Menu button Invoke() opens ContextMenu");
+    }
+    CHECK_EQ_I32(uia_count_recursive(rootFrag.get(), UIA_MenuControlTypeId, L"menu", 0), 1,
+                 "1 Menu exposed when ContextMenu open");
+    CHECK_EQ_I32(uia_count_recursive(rootFrag.get(), UIA_MenuItemControlTypeId, L"menu item", 0), 3,
+                 "3 MenuItem exposed when ContextMenu open");
+    roles_seen_mask |= (1U << 10) | (1U << 11);
+
+    {
+      WinComPtr<IRawElementProviderSimple> pinItem =
+          uia_find_recursive(rootFrag.get(), UIA_MenuItemControlTypeId, L"menu item", L"Pin Active Row", 0);
+      CHECK(pinItem, "Pin Active Row MenuItem discovered");
+      WinComPtr<IUnknown> u;
+      WinComPtr<IInvokeProvider> inv;
+      CHECK(SUCCEEDED(pinItem->GetPatternProvider(UIA_InvokePatternId, u.put())) && u &&
+                SUCCEEDED(u->QueryInterface(__uuidof(IInvokeProvider), reinterpret_cast<void **>(inv.put()))) &&
+                inv,
+            "Pin Active Row exposes IInvokeProvider");
+      CHECK(SUCCEEDED(inv->Invoke()), "Pin Active Row Invoke() ok");
+    }
+    CHECK_EQ_I32(uia_count_recursive(rootFrag.get(), UIA_MenuControlTypeId, L"menu", 0), 0,
+                 "Menu unmounted after MenuItem Invoke");
+    prism_workspace_snapshot_t snap = {};
+    CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "query snap after menu");
+    CHECK(u16_equals_ascii(snap.last_menu_action_utf16, snap.last_menu_action_utf16_len, "pin-row"),
+          "last_menu_action == pin-row");
+
+    /* 4. Action 4 (IExpandCollapseProvider): Archive expands 11 -> 24, idempotent Expand, collapses 24 -> 11. */
+    {
+      WinComPtr<IUnknown> ecUnk;
+      WinComPtr<IExpandCollapseProvider> ec;
+      CHECK(SUCCEEDED(archiveSimple->GetPatternProvider(UIA_ExpandCollapsePatternId, ecUnk.put())) && ecUnk &&
+                SUCCEEDED(ecUnk->QueryInterface(
+                    __uuidof(IExpandCollapseProvider), reinterpret_cast<void **>(ec.put()))) &&
+                ec,
+            "Archive exposes IExpandCollapseProvider");
+      ExpandCollapseState ecState = ExpandCollapseState_LeafNode;
+      CHECK(SUCCEEDED(ec->get_ExpandCollapseState(&ecState)) && ecState == ExpandCollapseState_Collapsed,
+            "Archive initially Collapsed");
+      CHECK(SUCCEEDED(ec->Expand()), "Archive Expand() ok");
+      CHECK(SUCCEEDED(ec->get_ExpandCollapseState(&ecState)) && ecState == ExpandCollapseState_Expanded,
+            "Archive state == Expanded");
+      CHECK(SUCCEEDED(navGrid->get_RowCount(&nav_rows)) && nav_rows == 24,
+            "Navigation Tree row_count == 24 after Expand");
+      CHECK(prism_windows_a11y_live_provider_count() <= 160, "live COM Providers <= 160 after Tree expand");
+      CHECK(SUCCEEDED(ec->Expand()), "repeated Expand() is idempotent");
+      CHECK(SUCCEEDED(navGrid->get_RowCount(&nav_rows)) && nav_rows == 24,
+            "Navigation Tree row_count stays 24 on idempotent Expand");
+      CHECK(SUCCEEDED(ec->Collapse()), "Archive Collapse() ok");
+      CHECK(SUCCEEDED(ec->get_ExpandCollapseState(&ecState)) && ecState == ExpandCollapseState_Collapsed,
+            "Archive restored to Collapsed");
+      CHECK(SUCCEEDED(navGrid->get_RowCount(&nav_rows)) && nav_rows == 11,
+            "Navigation Tree row_count == 11 after Collapse");
+    }
+
+    /* 5. Real WM_MOUSEWHEEL + SplitPane drag + 2.0x WM_DPICHANGED physical BoundingRectangle tracking. */
+    UiaRect edRectBeforeScroll = {};
+    CHECK(SUCCEEDED(editor0Frag->get_BoundingRectangle(&edRectBeforeScroll)), "Editor #0 rect before scroll");
+    CHECK_EQ_I32(prism_windows_host_send_win32_mouse_wheel(host, 400.0, 200.0, 0.0, 10.0, 0),
+                 PRISM_OK, "WM_MOUSEWHEEL +10px on table");
+    UiaRect edRectAfterScroll = {};
+    CHECK(SUCCEEDED(editor0Frag->get_BoundingRectangle(&edRectAfterScroll)), "Editor #0 rect after scroll");
+    CHECK(std::fabs((edRectBeforeScroll.top - edRectAfterScroll.top) - 10.0) < 0.05,
+          "WM_MOUSEWHEEL +10px shifts Editor #0 physical top up by -10.0px at 1x");
+    int32_t vis_scroll = 0;
+    CHECK(uia_verify_all_exposed_physical_bounds_and_links(host, rootFrag.get(), nullptr, &vis_scroll, 0),
+          "all Workspace providers match physical coords after WM_MOUSEWHEEL");
+    WinComPtr<IRawElementProviderFragment> scrolledHit;
+    CHECK(SUCCEEDED(root->ElementProviderFromPoint(
+              edRectAfterScroll.left + edRectAfterScroll.width * 0.5,
+              edRectAfterScroll.top + edRectAfterScroll.height * 0.5,
+              scrolledHit.put())) &&
+              scrolledHit.get() == editor0Frag.get(),
+          "ElementProviderFromPoint hits scrolled Editor #0 at shifted physical coords");
+    scrolledHit.reset();
+
+    WinComPtr<IRawElementProviderFragment> modalBtnFrag;
+    CHECK(SUCCEEDED(modalBtnSimple->QueryInterface(
+              __uuidof(IRawElementProviderFragment),
+              reinterpret_cast<void **>(modalBtnFrag.put()))) &&
+              modalBtnFrag,
+          "QI IRawElementProviderFragment on Modal button");
+    UiaRect modalBeforeSplit = {};
+    CHECK(SUCCEEDED(modalBtnFrag->get_BoundingRectangle(&modalBeforeSplit)), "Modal rect before split");
+    CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(host, 224.0, 200.0, 0), PRISM_OK, "split move");
+    CHECK_EQ_I32(prism_windows_host_send_win32_mouse_down(host, 224.0, 200.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "split down");
+    CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(host, 300.0, 200.0, 0), PRISM_OK, "split drag 300");
+    CHECK_EQ_I32(prism_windows_host_send_win32_mouse_up(host, 300.0, 200.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "split up 300");
+    UiaRect modalAfterSplit = {};
+    CHECK(SUCCEEDED(modalBtnFrag->get_BoundingRectangle(&modalAfterSplit)), "Modal rect after split");
+    CHECK(std::fabs((modalAfterSplit.left - modalBeforeSplit.left) - 76.0) < 0.5,
+          "SplitPane drag +76px shifts Modal button physical left by +76px");
+    CHECK_EQ_I32(prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_RESET_SPLIT, 0, 0),
+                 PRISM_OK, "reset split");
+
+    CHECK_EQ_I32(prism_windows_host_trigger_dpi_changed(host, 2.0), PRISM_OK, "WM_DPICHANGED to 2.0x");
+    int32_t pw2 = 0, ph2 = 0;
+    prism_windows_host_get_physical_size(host, &pw2, &ph2);
+    CHECK_EQ_I32(pw2, 1920, "2.0x phys_w == 1920");
+    CHECK_EQ_I32(ph2, 1200, "2.0x phys_h == 1200");
+    int32_t vis_2x = 0;
+    CHECK(uia_verify_all_exposed_physical_bounds_and_links(host, rootFrag.get(), nullptr, &vis_2x, 0),
+          "all Workspace providers match 2.0x physical BoundingRectangle");
+    /* Cross-verify rendered 2.0x backing pixels align inside Editor #0 physical BoundingRectangle. */
+    {
+      size_t bytes2 = static_cast<size_t>(pw2) * static_cast<size_t>(ph2) * 4U;
+      std::vector<uint8_t> px_2x(bytes2, 0);
+      CHECK_EQ_I32(prism_windows_host_read_pixels(host, px_2x.data(), bytes2), PRISM_OK, "read 2.0x pixels");
+      POINT org2 = {0, 0};
+      CHECK(ClientToScreen(hwnd, &org2) != FALSE, "ClientToScreen at 2.0x");
+      UiaRect edRect2x = {};
+      CHECK(SUCCEEDED(editor0Frag->get_BoundingRectangle(&edRect2x)), "Editor #0 rect at 2.0x");
+      int32_t x0 = static_cast<int32_t>(std::floor(edRect2x.left - static_cast<double>(org2.x)));
+      int32_t y0 = static_cast<int32_t>(std::floor(edRect2x.top - static_cast<double>(org2.y)));
+      int32_t x1 = static_cast<int32_t>(std::ceil(edRect2x.left - static_cast<double>(org2.x) + edRect2x.width));
+      int32_t y1 = static_cast<int32_t>(std::ceil(edRect2x.top - static_cast<double>(org2.y) + edRect2x.height));
+      int32_t non_white = count_non_bg_pixels(px_2x.data(), pw2, ph2, x0, y0, x1, y1, 255, 255, 255);
+      CHECK(non_white > 100, "2.0x backing contains rendered Editor #0 pixels inside physical BoundingRectangle");
+    }
+
+    /* 6. 100,000-row scroll stops (50000 & 99999) + Action 5 (IScrollItemProvider::ScrollIntoView). */
+    row0Simple.reset();
+    inspect1Simple.reset();
+    CHECK_EQ_I32(prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_SCROLL_TABLE_TO_ROW, 50000, 0),
+                 PRISM_OK, "scroll table to row 50000");
+    int32_t live_50k = prism_windows_a11y_live_provider_count();
+    if (live_50k > peak_live_providers) peak_live_providers = live_50k;
+    CHECK(live_50k <= 160, "live COM Provider count strictly <= 160 at row 50000 of 100,000");
+    {
+      WinComPtr<IRawElementProviderSimple> row50k =
+          uia_find_recursive(rootFrag.get(), UIA_DataItemControlTypeId, L"row", L"Row #50000", 0);
+      CHECK(row50k, "Row #50000 exposed in UIA Table at row 50000");
+      WinComPtr<IUnknown> u;
+      WinComPtr<IGridItemProvider> gi;
+      CHECK(SUCCEEDED(row50k->GetPatternProvider(UIA_GridItemPatternId, u.put())) && u &&
+                SUCCEEDED(u->QueryInterface(__uuidof(IGridItemProvider), reinterpret_cast<void **>(gi.put()))) &&
+                gi,
+            "Row #50000 exposes IGridItemProvider");
+      int r50 = -1;
+      CHECK(SUCCEEDED(gi->get_Row(&r50)) && r50 == 50000, "Row #50000 get_Row == 50000");
+    }
+
+    /* Offscreen pinned Editor #0 must NOT be hit-tested outside clipped Table viewport! */
+    {
+      UiaRect edOffRect = {};
+      CHECK(SUCCEEDED(editor0Frag->get_BoundingRectangle(&edOffRect)), "pinned Editor #0 rect");
+      WinComPtr<IRawElementProviderFragment> offHit;
+      CHECK(SUCCEEDED(root->ElementProviderFromPoint(
+                edOffRect.left + edOffRect.width * 0.5,
+                edOffRect.top + edOffRect.height * 0.5,
+                offHit.put())) &&
+                offHit.get() != editor0Frag.get(),
+            "clipped Table prevents offscreen pinned Editor #0 from hijacking ElementProviderFromPoint");
+    }
+
+    CHECK_EQ_I32(prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_SCROLL_TABLE_TO_ROW, 99999, 0),
+                 PRISM_OK, "scroll table to row 99999");
+    int32_t live_99k = prism_windows_a11y_live_provider_count();
+    if (live_99k > peak_live_providers) peak_live_providers = live_99k;
+    CHECK(live_99k <= 160, "live COM Provider count strictly <= 160 at row 99999 of 100,000");
+
+    {
+      WinComPtr<IUnknown> siUnk;
+      WinComPtr<IScrollItemProvider> si;
+      CHECK(SUCCEEDED(editor0Simple->GetPatternProvider(UIA_ScrollItemPatternId, siUnk.put())) && siUnk &&
+                SUCCEEDED(siUnk->QueryInterface(
+                    __uuidof(IScrollItemProvider), reinterpret_cast<void **>(si.put()))) &&
+                si,
+            "Editor #0 exposes IScrollItemProvider");
+      CHECK(SUCCEEDED(si->ScrollIntoView()), "Editor #0 IScrollItemProvider::ScrollIntoView() ok");
+      CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after ScrollIntoView");
+      CHECK(std::fabs(snap.table_scroll_y) < 0.05, "ScrollIntoView scrolled table back to row 0 (scroll_y == 0)");
+    }
+
+    /* 7. Modal FocusTrap isolation (role #13 Dialog), negative controls & exact focus notification order. */
+    CHECK(SUCCEEDED(modalBtnFrag->SetFocus()), "Modal button SetFocus() before opening modal");
+    int32_t modal_btn_id = prism_windows_a11y_provider_node_id(modalBtnSimple.get());
+    prism_windows_host_clear_a11y_focus_notifications(host);
+    obs.call_count = 0;
+    obs.query_ok_count = 0;
+    obs.reentrancy_errors = 0;
+
+    WinComPtr<IRawElementProviderFragment> reorderFrag;
+    CHECK(SUCCEEDED(reorderBtnSimple->QueryInterface(
+              __uuidof(IRawElementProviderFragment),
+              reinterpret_cast<void **>(reorderFrag.put()))) &&
+              reorderFrag,
+          "QI IRawElementProviderFragment on Reorder");
+    UiaRect bgReorderRect = {};
+    CHECK(SUCCEEDED(reorderFrag->get_BoundingRectangle(&bgReorderRect)), "Reorder rect before modal");
+
+    WinComPtr<IUnknown> reorderInvUnk;
+    WinComPtr<IInvokeProvider> reorderInvoke;
+    CHECK(SUCCEEDED(reorderBtnSimple->GetPatternProvider(UIA_InvokePatternId, reorderInvUnk.put())) &&
+              reorderInvUnk &&
+              SUCCEEDED(reorderInvUnk->QueryInterface(
+                  __uuidof(IInvokeProvider), reinterpret_cast<void **>(reorderInvoke.put()))) &&
+              reorderInvoke,
+          "acquire Reorder IInvokeProvider before modal for negative control");
+
+    {
+      WinComPtr<IUnknown> u;
+      WinComPtr<IInvokeProvider> modalInvoke;
+      CHECK(SUCCEEDED(modalBtnSimple->GetPatternProvider(UIA_InvokePatternId, u.put())) && u &&
+                SUCCEEDED(u->QueryInterface(
+                    __uuidof(IInvokeProvider), reinterpret_cast<void **>(modalInvoke.put()))) &&
+                modalInvoke,
+            "Modal button exposes IInvokeProvider");
+      CHECK(SUCCEEDED(modalInvoke->Invoke()), "Modal button Invoke() opens modal dialog");
+    }
+
+    CHECK_EQ_I32(uia_count_recursive(rootFrag.get(), UIA_WindowControlTypeId, L"dialog", 0), 1,
+                 "1 Dialog exposed when modal open");
+    roles_seen_mask |= (1U << 12);
+
+    WinComPtr<IRawElementProviderSimple> dialogSimple =
+        uia_find_recursive(rootFrag.get(), UIA_WindowControlTypeId, L"dialog", L"Confirm Dialog", 0);
+    WinComPtr<IRawElementProviderSimple> confirmSimple =
+        uia_find_recursive(rootFrag.get(), UIA_ButtonControlTypeId, L"button", L"Confirm", 0);
+    WinComPtr<IRawElementProviderSimple> cancelSimple =
+        uia_find_recursive(rootFrag.get(), UIA_ButtonControlTypeId, L"button", L"Cancel", 0);
+    CHECK(dialogSimple && confirmSimple && cancelSimple,
+          "Confirm Dialog, Confirm, and Cancel providers exposed during modal");
+#ifdef UIA_IsDialogPropertyId
+    bool isDlg = false;
+    CHECK(uia_get_bool_prop(dialogSimple.get(), UIA_IsDialogPropertyId, &isDlg) && isDlg,
+          "Confirm Dialog UIA_IsDialogPropertyId == true");
+#endif
+    int32_t confirm_btn_id = prism_windows_a11y_provider_node_id(confirmSimple.get());
+
+    /* Background controls MUST disappear from UIA fragment tree & reject all actions with UIA_E_ELEMENTNOTAVAILABLE! */
+    CHECK(!uia_find_recursive(rootFrag.get(), UIA_ButtonControlTypeId, L"button", L"Modal", 0),
+          "background Modal button hidden from UIA fragment tree during modal");
+    CHECK(!uia_find_recursive(rootFrag.get(), UIA_ButtonControlTypeId, L"button", L"Reorder", 0),
+          "background Reorder button hidden from UIA fragment tree during modal");
+    CHECK(!uia_find_recursive(rootFrag.get(), UIA_TableControlTypeId, L"table", L"Workspace Table", 0),
+          "background Workspace Table hidden from UIA fragment tree during modal");
+
+    prism_windows_host_stats_t st_pre_rej = prism_windows_host_get_stats(host);
+    CHECK(reorderInvoke->Invoke() == UIA_E_ELEMENTNOTAVAILABLE,
+          "negative control: modal-hidden background Invoke returns UIA_E_ELEMENTNOTAVAILABLE");
+    CHECK(reorderFrag->SetFocus() == UIA_E_ELEMENTNOTAVAILABLE,
+          "negative control: modal-hidden background SetFocus returns UIA_E_ELEMENTNOTAVAILABLE");
+    UiaRect hiddenRect = {};
+    CHECK(reorderFrag->get_BoundingRectangle(&hiddenRect) == UIA_E_ELEMENTNOTAVAILABLE,
+          "negative control: modal-hidden background BoundingRectangle returns UIA_E_ELEMENTNOTAVAILABLE");
+    WinComPtr<IRawElementProviderFragment> modalHit;
+    CHECK(SUCCEEDED(root->ElementProviderFromPoint(
+              bgReorderRect.left + bgReorderRect.width * 0.5,
+              bgReorderRect.top + bgReorderRect.height * 0.5,
+              modalHit.put())) &&
+              modalHit.get() != reorderFrag.get(),
+          "negative control: ElementProviderFromPoint does not return modal-hidden background button");
+    modalHit.reset();
+    prism_windows_host_stats_t st_post_rej = prism_windows_host_get_stats(host);
+    CHECK(st_post_rej.a11y_actions_rejected >= st_pre_rej.a11y_actions_rejected + 2,
+          "rejected modal-hidden actions counted in host stats");
+
+    WinComPtr<IRawElementProviderFragment> focusInModal;
+    CHECK(SUCCEEDED(root->GetFocus(focusInModal.put())) && focusInModal, "focus exists inside modal");
+    WinComPtr<IRawElementProviderSimple> focusInModalSimple;
+    CHECK(SUCCEEDED(focusInModal->QueryInterface(
+              __uuidof(IRawElementProviderSimple),
+              reinterpret_cast<void **>(focusInModalSimple.put()))) &&
+              focusInModalSimple.get() == confirmSimple.get(),
+          "focus stays on Confirm inside modal");
+    focusInModalSimple.reset();
+    focusInModal.reset();
+
+    /* Close modal via Confirm Invoke -> background controls restored & focus restored in exact order! */
+    {
+      WinComPtr<IUnknown> u;
+      WinComPtr<IInvokeProvider> confirmInvoke;
+      CHECK(SUCCEEDED(confirmSimple->GetPatternProvider(UIA_InvokePatternId, u.put())) && u &&
+                SUCCEEDED(u->QueryInterface(
+                    __uuidof(IInvokeProvider), reinterpret_cast<void **>(confirmInvoke.put()))) &&
+                confirmInvoke,
+            "Confirm exposes IInvokeProvider");
+      CHECK(SUCCEEDED(confirmInvoke->Invoke()), "Confirm Invoke() closes modal");
+    }
+    CHECK_EQ_I32(uia_count_recursive(rootFrag.get(), UIA_WindowControlTypeId, L"dialog", 0), 0,
+                 "Dialog gone after Confirm Invoke");
+    CHECK(uia_find_recursive(rootFrag.get(), UIA_ButtonControlTypeId, L"button", L"Reorder", 0).get() ==
+              reorderBtnSimple.get(),
+          "background Reorder button restored to UIA fragment tree after modal close");
+    WinComPtr<IRawElementProviderFragment> focusRestored;
+    CHECK(SUCCEEDED(root->GetFocus(focusRestored.put())) && focusRestored.get() == modalBtnFrag.get(),
+          "focus restored to Modal button after modal close");
+
+    CHECK_EQ_I32(prism_windows_host_get_a11y_focus_notification_count(host), 2,
+                 "exact 2 UiaRaiseAutomationEvent focus notifications across modal open + close");
+    prism_windows_a11y_focus_notif_t mf0 = {}, mf1 = {};
+    CHECK_EQ_I32(prism_windows_host_get_a11y_focus_notification(host, 0, &mf0), PRISM_OK, "modal notif 0");
+    CHECK_EQ_I32(prism_windows_host_get_a11y_focus_notification(host, 1, &mf1), PRISM_OK, "modal notif 1");
+    CHECK_EQ_I32(mf0.previous_id, modal_btn_id, "modal notif 0 prev == modal_btn_id");
+    CHECK_EQ_I32(mf0.current_id, confirm_btn_id, "modal notif 0 cur == confirm_btn_id");
+    CHECK(SUCCEEDED(static_cast<HRESULT>(mf0.uia_hr)), "modal notif 0 UiaRaiseAutomationEvent SUCCEEDED");
+    CHECK_EQ_I32(mf1.previous_id, confirm_btn_id, "modal notif 1 prev == confirm_btn_id");
+    CHECK_EQ_I32(mf1.current_id, modal_btn_id, "modal notif 1 cur == modal_btn_id");
+    CHECK(SUCCEEDED(static_cast<HRESULT>(mf1.uia_hr)), "modal notif 1 UiaRaiseAutomationEvent SUCCEEDED");
+    CHECK_EQ_I32(obs.call_count, 2, "modal focus observer ran twice");
+    CHECK_EQ_I32(obs.query_ok_count, 2, "0 reentrancy on modal UIA focus notifications");
+    CHECK_EQ_I32(obs.reentrancy_errors, 0, "obs.reentrancy_errors == 0");
+
+    CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "query final snap");
+    CHECK_EQ_I32(snap.modal_open, 0, "modal_open == 0");
+    CHECK_EQ_I32(snap.modal_confirm_count, 1, "modal_confirm_count == 1");
+  } /* All WinComPtr COM refs Release() here! */
+
+  CHECK_EQ_I32(static_cast<int32_t>(roles_seen_mask), (1 << 13) - 1,
+               "all 13 accessibility roles verified live on Windows UIAutomation");
+
+  prism_session_diagnostics_t final_diag = {};
+  prism_windows_host_stats_t final_stats = {};
+  size_t leaked = prism_windows_host_destroy(host, &final_diag, &final_stats);
+  CHECK_EQ_I32(static_cast<int32_t>(leaked), 0, "Workspace a11y pool leaked 0");
+  CHECK_EQ_I32(final_diag.a11y_clean, 1, "Workspace a11y_clean == 1");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "Workspace is_strictly_clean == 1");
+  CHECK_EQ_I32(final_stats.dw_live_count, 0, "Workspace dw_live == 0");
+  CHECK_EQ_I32(final_stats.a11y_live_node_count, 0, "Workspace a11y_live_node_count == 0");
+  CHECK_EQ_I32(final_stats.a11y_provider_live_count, 0, "Workspace a11y_provider_live_count == 0");
+  CHECK_EQ_I32(final_stats.a11y_decode_errors, 0, "Workspace a11y_decode_errors == 0");
+  CHECK_EQ_I32(final_stats.a11y_reentrancy_errors, 0, "Workspace a11y_reentrancy_errors == 0");
+  CHECK_EQ_I32(prism_windows_a11y_live_provider_count(), 0,
+               "0 COM leaks: global UIA Provider live count == 0 after Workspace teardown");
+  CHECK_EQ_I32(prism_windows_text_global_live_count(), 0, "dw_live == 0 after Workspace teardown");
+
+  std::printf(
+      "  [ok] m03_1_windows_uia_workspace_all_13_roles_5_actions_100k_bound_dpi_scroll_modal_and_zero_com_leak "
+      "(roles=13/13, peak_providers=%d<=160, actions=%d, rejected=%d, uia_live=%d, dw_live=%d)\n",
+      peak_live_providers,
+      final_stats.a11y_actions_dispatched,
+      final_stats.a11y_actions_rejected,
+      prism_windows_a11y_live_provider_count(),
+      prism_windows_text_global_live_count());
+}
+
+/* ---- Test 25 (Q-06 M-03.1): Multi-window UIA Provider isolation, full-reset rebuild & per-window UiaDisconnectProvider ---- */
+
+static void test_m03_1_windows_uia_multiwindow_isolation_and_full_reset(void) {
+  g_tests_run += 1;
+
+  CHECK_EQ_I32(prism_windows_a11y_live_provider_count(), 0, "uia_live == 0 before multiwindow test");
+
+  prism_windows_host_config_t cfg_a = prism_windows_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg_a.logical_width = 400.0;
+  cfg_a.logical_height = 300.0;
+  cfg_a.scale_factor = 1.0;
+
+  prism_windows_host_config_t cfg_b = prism_windows_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg_b.logical_width = 420.0;
+  cfg_b.logical_height = 320.0;
+  cfg_b.scale_factor = 2.0;
+
+  prism_windows_host_t *win_a = prism_windows_host_create(&cfg_a);
+  prism_windows_host_t *win_b = prism_windows_host_create(&cfg_b);
+  CHECK(win_a != nullptr && win_b != nullptr, "create two concurrent Windows hosts");
+  CHECK_EQ_I32(prism_windows_host_render_frame(win_a), PRISM_OK, "render win_a");
+  CHECK_EQ_I32(prism_windows_host_render_frame(win_b), PRISM_OK, "render win_b");
+
+  (void)SendMessageW(prism_windows_host_get_hwnd(win_a), WM_GETOBJECT, 0, static_cast<LPARAM>(UiaRootObjectId));
+  (void)SendMessageW(prism_windows_host_get_hwnd(win_b), WM_GETOBJECT, 0, static_cast<LPARAM>(UiaRootObjectId));
+
+  {
+    WinComPtr<IRawElementProviderFragmentRoot> root_a, root_b;
+    WinComPtr<IRawElementProviderFragment> frag_a, frag_b;
+    CHECK(SUCCEEDED(prism_windows_host_get_a11y_root_provider(win_a, root_a.put())) && root_a &&
+              SUCCEEDED(root_a->QueryInterface(
+                  __uuidof(IRawElementProviderFragment), reinterpret_cast<void **>(frag_a.put()))) &&
+              frag_a,
+          "get win_a root");
+    CHECK(SUCCEEDED(prism_windows_host_get_a11y_root_provider(win_b, root_b.put())) && root_b &&
+              SUCCEEDED(root_b->QueryInterface(
+                  __uuidof(IRawElementProviderFragment), reinterpret_cast<void **>(frag_b.put()))) &&
+              frag_b,
+          "get win_b root");
+
+    WinComPtr<IRawElementProviderSimple> inc_a =
+        uia_find_recursive(frag_a.get(), UIA_ButtonControlTypeId, L"button", L"Increment", 0);
+    WinComPtr<IRawElementProviderSimple> cnt_a =
+        uia_find_recursive(frag_a.get(), UIA_GroupControlTypeId, L"group", L"Counter", 0);
+    WinComPtr<IRawElementProviderSimple> inc_b =
+        uia_find_recursive(frag_b.get(), UIA_ButtonControlTypeId, L"button", L"Increment", 0);
+    WinComPtr<IRawElementProviderSimple> cnt_b =
+        uia_find_recursive(frag_b.get(), UIA_GroupControlTypeId, L"group", L"Counter", 0);
+    CHECK(inc_a && cnt_a && inc_b && cnt_b, "both windows expose independent providers");
+    CHECK(inc_a.get() != inc_b.get(), "distinct COM Provider instances across windows");
+
+    {
+      WinComPtr<IUnknown> u;
+      WinComPtr<IInvokeProvider> inv;
+      CHECK(SUCCEEDED(inc_a->GetPatternProvider(UIA_InvokePatternId, u.put())) && u &&
+                SUCCEEDED(u->QueryInterface(__uuidof(IInvokeProvider), reinterpret_cast<void **>(inv.put()))) &&
+                inv,
+            "win_a Increment IInvokeProvider");
+      CHECK(SUCCEEDED(inv->Invoke()), "win_a Increment Invoke");
+    }
+    std::wstring va, vb;
+    CHECK(uia_get_str_prop(cnt_a.get(), UIA_ValueValuePropertyId, &va) && va == L"Count: 1",
+          "win_a updated to Count: 1");
+    CHECK(uia_get_str_prop(cnt_b.get(), UIA_ValueValuePropertyId, &vb) && vb == L"Count: 0",
+          "win_b untouched at Count: 0");
+
+    /* Request full reset on win_a: stale old provider safely rejects; rebuilt tree works! */
+    WinComPtr<IRawElementProviderSimple> stale_inc_a = std::move(inc_a);
+    cnt_a.reset();
+    frag_a.reset();
+    root_a.reset();
+    CHECK_EQ_I32(prism_windows_host_a11y_request_full_reset(win_a), PRISM_OK, "win_a full reset request");
+    CHECK_EQ_I32(prism_windows_host_render_frame(win_a), PRISM_OK, "win_a render after full reset");
+    WinVariant stale_v;
+    CHECK(stale_inc_a->GetPropertyValue(UIA_NamePropertyId, &stale_v.v) == UIA_E_ELEMENTNOTAVAILABLE,
+          "pre-reset win_a provider disconnected & returns UIA_E_ELEMENTNOTAVAILABLE");
+    stale_inc_a.reset();
+
+    CHECK(SUCCEEDED(prism_windows_host_get_a11y_root_provider(win_a, root_a.put())) && root_a &&
+              SUCCEEDED(root_a->QueryInterface(
+                  __uuidof(IRawElementProviderFragment), reinterpret_cast<void **>(frag_a.put()))) &&
+              frag_a,
+          "get rebuilt win_a root");
+    WinComPtr<IRawElementProviderSimple> rebuilt_cnt_a =
+        uia_find_recursive(frag_a.get(), UIA_GroupControlTypeId, L"group", L"Counter", 0);
+    CHECK(rebuilt_cnt_a && uia_get_str_prop(rebuilt_cnt_a.get(), UIA_ValueValuePropertyId, &va) &&
+              va == L"Count: 1",
+          "rebuilt win_a preserves Count: 1");
+    rebuilt_cnt_a.reset();
+    frag_a.reset();
+    root_a.reset();
+
+    /* Destroy win_a first -> win_b MUST stay fully operational (per-window UiaDisconnectProvider)! */
+    prism_session_diagnostics_t da = {};
+    prism_windows_host_stats_t sa = {};
+    CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(win_a, &da, &sa)), 0, "win_a leaked 0");
+    win_a = nullptr;
+    CHECK_EQ_I32(da.a11y_clean, 1, "win_a a11y_clean == 1");
+    CHECK_EQ_I32(sa.a11y_provider_live_count, 0, "win_a provider live == 0");
+
+    {
+      WinComPtr<IUnknown> u;
+      WinComPtr<IInvokeProvider> inv_b;
+      CHECK(SUCCEEDED(inc_b->GetPatternProvider(UIA_InvokePatternId, u.put())) && u &&
+                SUCCEEDED(u->QueryInterface(__uuidof(IInvokeProvider), reinterpret_cast<void **>(inv_b.put()))) &&
+                inv_b,
+            "win_b Increment still exposes IInvokeProvider after win_a destroy");
+      CHECK(SUCCEEDED(inv_b->Invoke()), "win_b Increment Invoke works after win_a destroy");
+    }
+    CHECK(uia_get_str_prop(cnt_b.get(), UIA_ValueValuePropertyId, &vb) && vb == L"Count: 1",
+          "win_b updated to Count: 1 after win_a destroy");
+  }
+
+  prism_session_diagnostics_t db = {};
+  prism_windows_host_stats_t sb = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(win_b, &db, &sb)), 0, "win_b leaked 0");
+  CHECK_EQ_I32(db.a11y_clean, 1, "win_b a11y_clean == 1");
+  CHECK_EQ_I32(db.is_strictly_clean, 1, "win_b is_strictly_clean == 1");
+  CHECK_EQ_I32(sb.a11y_provider_live_count, 0, "win_b provider live == 0");
+  CHECK_EQ_I32(prism_windows_a11y_live_provider_count(), 0,
+               "0 COM leaks: global UIA Provider live count == 0 after multiwindow teardown");
+  CHECK_EQ_I32(prism_windows_text_global_live_count(), 0, "dw_live == 0 after multiwindow teardown");
+
+  std::printf("  [ok] m03_1_windows_uia_multiwindow_isolation_and_full_reset (uia_live=%d, dw_live=%d)\n",
+              prism_windows_a11y_live_provider_count(),
+              prism_windows_text_global_live_count());
+}
+
 int main(void) {
   std::printf("==> Running Windows headless/offscreen native host pixel & lifecycle tests...\n");
   test_counter_app_full_pixel_sequence(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
@@ -3295,6 +4774,10 @@ int main(void) {
   test_m03_1_4k_caret_blink_micro_damage_and_zero_remeasure();
   test_m03_1_cross_edge_split_drag_capture_focustrap_wheel_cursor_menu_and_leave();
   test_m03_1_default_imm32_path_and_all_five_hcursors();
+  /* Q-06 M-03.1 Windows UIAutomation Server-Side Provider, WM_GETOBJECT, DPI coords, 5 actions, 100k bound, modal & 0 COM leak */
+  test_m03_1_windows_uia_counter_wm_getobject_coords_actions_focus_and_zero_com_leak();
+  test_m03_1_windows_uia_workspace_all_13_roles_5_actions_100k_bound_dpi_scroll_modal_and_zero_com_leak();
+  test_m03_1_windows_uia_multiwindow_isolation_and_full_reset();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
   if (rc.moonbit_init_calls != 1) {
@@ -3327,19 +4810,32 @@ int main(void) {
                  static_cast<long long>(rstats.registered_windows));
     g_failures += 1;
   }
+  int32_t final_uia_live = prism_windows_a11y_live_provider_count();
+  if (final_uia_live != 0) {
+    std::fprintf(stderr, "FAIL: leaked Windows UIAutomation COM providers = %d\n", final_uia_live);
+    g_failures += 1;
+  }
+  int32_t final_dw_live = prism_windows_text_global_live_count();
+  if (final_dw_live != 0) {
+    std::fprintf(stderr, "FAIL: leaked DirectWrite layouts = %d\n", final_dw_live);
+    g_failures += 1;
+  }
 
   if (g_failures != 0) {
-    std::fprintf(stderr, "WINDOWS_HOST_FAIL failures=%d tests=%d\n", g_failures, g_tests_run);
+    std::fprintf(stderr, "WINDOWS_HOST_FAIL failures=%d tests=%d uia_live=%d dw_live=%d\n",
+                 g_failures, g_tests_run, final_uia_live, final_dw_live);
     return 1;
   }
   std::printf(
-      "WINDOWS_HOST_PASS tests=%d moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=%d active_windows=%d runtime_clean=%d\n",
+      "WINDOWS_HOST_PASS tests=%d moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=%d active_windows=%d uia_live=%d dw_live=%d runtime_clean=%d\n",
       g_tests_run,
       static_cast<long long>(rc.moonbit_init_calls),
       static_cast<long long>(rc.bytes_alloc_count),
       static_cast<long long>(rc.bytes_decref_count),
       prism_bridge_active_session_count(),
       prism_bridge_window_active_count(),
+      final_uia_live,
+      final_dw_live,
       prism_bridge_runtime_is_clean());
   return 0;
 }

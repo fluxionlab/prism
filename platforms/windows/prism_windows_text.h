@@ -36,6 +36,9 @@ typedef struct prism_windows_text_stats {
   int32_t hit_test_calls;
 } prism_windows_text_stats_t;
 
+/* Global atomic live count of active DirectWrite shaped text layouts across all windows. */
+int32_t prism_windows_text_global_live_count(void);
+
 #ifdef _WIN32
 
 typedef struct prism_windows_shaped_text {
