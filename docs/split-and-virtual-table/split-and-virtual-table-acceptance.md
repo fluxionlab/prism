@@ -69,4 +69,26 @@
 
 ## 工作者提案
 
-（待 `M-03.1` 工作者完成检查点提交后填写。）
+- **本步（`M-03.1`）做了什么**：
+  1. **合并前并行隔离与依赖自检**（证据：`docs/split-and-virtual-table/evidence/cycle-10/pre_merge_boundary.log`）：核验 `PRE_MERGE_BASE=a70dbb5f0f531c208302e108c7e26e557391d231` 至 `HEAD=a15d5aa74adac54ddf381ede4074dc7d9ad4cd82` 及工作树变更严格限定在 `src/virtual/`、`src/widgets/` 与 `docs/split-and-virtual-table/`（`OUT_OF_BOUNDS_COMMITTED_COUNT=0`、`OUT_OF_BOUNDS_WT_COUNT=0`），`src/virtual/moon.pkg` 与 `src/widgets/moon.pkg` 零违规导入（`FORBIDDEN_DEPS_COUNT=0`），`.deps/{delta,layout,locus}` 分别为 `77b41bb` / `c36d709` / `bb7d918`（均 `dirty=0`）。
+  2. **合并最新 `origin/main`（禁用 rebase）**：先提交 `cycle 9` 验收与 `M-03.1` 派发文档（`47f1125`），再执行 `git fetch origin && git merge --no-edit origin/main`（`origin/main` = `3021abc751847f531bc2215b728d492d9d458a99`，含并行完成的 `Q-03` `src/focus/` 与 `src/editor/`），零冲突生成合并提交 `414f3ed87b174aee340bed13946f1ad691543f3e`；合并后复检 `git diff --name-only origin/main..HEAD` 零越界（`POST_MERGE_OOB_COUNT=0`、`FORBIDDEN_DEPS_COUNT=0`，证据：`docs/split-and-virtual-table/evidence/cycle-10/post_merge_boundary.log`）。
+  3. **本地全量零警告门禁**：在合并提交 `414f3ed` 上执行 `bash scripts/update-mbti.sh && git diff --exit-code -- 'src/*.mbti' 'src/**/*.mbti'`（`MBTI_EXIT=0`）与 `bash scripts/ci.sh`（耗时 `6.35s`，退出码 `0` 零警告：`native 130/130`、`js 127/127`、`wasm-gc 127/127`、`C11_ROUNDTRIP_PASS tests=15`、`MACOS_HOST_PASS tests=16`、`WINDOWS_STATIC_OK`、`.deps/{delta,layout,locus}` 均 `dirty=0`，证据：`docs/split-and-virtual-table/evidence/cycle-10/local_ci.log`）。
+  4. **推送分支、创建 PR 与三平台远端 CI 实测全绿**：推送 `origin split-and-virtual-table`（`HEAD_SHA=414f3ed87b174aee340bed13946f1ad691543f3e`），创建 PR `#3`（`https://github.com/fluxionlab/prism/pull/3`）；按任务特定说明与 `N-05` 使用非阻塞 `gh run list --commit` + `gh pr checks --json name --jq 'length'` 确认检查注册并获取 `RUN_ID=49540703946`（`https://github.com/fluxionlab/prism/actions/runs/49540703946`），经 `gh run watch 49540703946 --exit-status`（期间一次网络 EOF 按「资源等待不结束轮次」续接跟踪至完成）确认三平台矩阵全部 `success`：
+     - `check (ubuntu-latest)`（Job ID `152528797032`）：`pass`（`1m2s`，`native 130/130`、`js 127/127`、`wasm-gc 127/127`、`C11_ROUNDTRIP_PASS tests=15`、`WINDOWS_STATIC_OK`）；
+     - `check (windows-latest)`（Job ID `152528797416`）：`pass`（`1m54s`，`native 130/130`、`js 127/127`、`wasm-gc 127/127`、`C11_ROUNDTRIP_PASS tests=15`、`WINDOWS_HOST_PASS tests=16`）；
+     - `check (macos-latest)`（Job ID `152528797778`）：`pass`（`1m18s`，`native 130/130`、`js 127/127`、`wasm-gc 127/127`、`C11_ROUNDTRIP_PASS tests=15`、`MACOS_HOST_PASS tests=16`、`WINDOWS_STATIC_OK`）。
+     （证据：`docs/split-and-virtual-table/evidence/cycle-10/pr_ci_checks.log`、`ci_jobs_summary.log`）。
+  5. **合入 `main` 与里程碑标待审**：执行 `gh pr merge split-and-virtual-table --merge`（未传 `--delete-branch`），PR `#3` 状态变为 `MERGED`（`mergedAt: 2026-12-15T12:44:22Z`），`origin/main` 合并提交为 `9306fbc7216f0a9962a6b692145901bdb36e0649`（`Merge pull request #3 from fluxionlab/split-and-virtual-table`），当前 worktree 分支仍为 `split-and-virtual-table` 且状态健康（证据：`docs/split-and-virtual-table/evidence/cycle-10/pr_merge.log`）。已将 `docs/split-and-virtual-table/split-and-virtual-table.md` 中 `M-03` 标为 **`待审`**。
+- **实际投入**：活动墙钟约 `15 分钟`（含 GitHub Actions `macos-latest` 排队与三平台 CI 全量执行，在预计 `15–25 分钟` 区间内）。
+- **对照预期的完成情况**：
+  - 推进预期（PR 经三平台矩阵全绿并以 `--merge` 合入 `origin/main`，交由独立验收者在 `origin/main` 干净克隆复验）：工作者侧全部完成，待 `cycle 10` 独立验收者终验确认 `M-03` `已完成`、`R-03` `已退休` 并关闭全任务；
+  - 门禁预期（合并后本地 `bash scripts/ci.sh` 全 7 步零警告通过、改动面零越界、`moon.pkg` 无违规依赖、`.deps/*` 均 `dirty=0`、worktree 分支健康）：全部命中。
+- **进度量的本步值及来源**：建议由独立验收者在 `origin/main`（`9306fbc7216f0a9962a6b692145901bdb36e0649`）干净克隆复验及三平台 CI 日志核验后将 `未达成的编号要求项(down)` 记为 `0`（编号要求 1..8 全部达成；来源：`pr_ci_checks.log`、`pr_merge.log`、`ci_jobs_summary.log`、`local_ci.log`）。
+- **下一步提案及理由**：由 `cycle 10` 独立验收者在 `origin/main`（`9306fbc7216f0a9962a6b692145901bdb36e0649`）干净克隆 `_build/verify-cycle-10` 上执行全量终验（`bash scripts/ci.sh`、边界与依赖检查、亲自用 `gh pr view 3` 与 `gh run view 49540703946` 核验三平台实测日志），核验通过后将 `M-03` 标为 **`已完成`**、`R-03` 标为 **`已退休`**、全任务状态置为 **`已完成`**。
+- **复评或换量提案**：无。
+- **向主 agent 提过的问题及得到的回答**：无。
+- **检查点与关键标识**：
+  - 合并前分支检查点（PR `#3` HEAD）：`414f3ed87b174aee340bed13946f1ad691543f3e`
+  - `origin/main` PR 合并提交：`9306fbc7216f0a9962a6b692145901bdb36e0649`
+  - PR 链接：`https://github.com/fluxionlab/prism/pull/3`（`MERGED`）
+  - 三平台 CI Run ID：`49540703946`（`https://github.com/fluxionlab/prism/actions/runs/49540703946`；Jobs：`ubuntu-latest` `152528797032`、`windows-latest` `152528797416`、`macos-latest` `152528797778`）
