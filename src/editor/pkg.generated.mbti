@@ -2,12 +2,25 @@
 package "fluxionlab/prism/editor"
 
 import {
+  "fluxionlab/delta/core",
+  "fluxionlab/layout",
   "fluxionlab/layout/geom",
+  "fluxionlab/layout/style",
   "fluxionlab/layout/text",
+  "fluxionlab/layout/tree",
+  "fluxionlab/layout/wire",
+  "fluxionlab/locus/input",
+  "fluxionlab/locus/math",
+  "fluxionlab/locus/scene",
+  "fluxionlab/prism/focus",
   "moonbitlang/core/debug",
 }
 
 // Values
+pub fn apply_layout_patches(@layout.LayoutEngine, @scene.SceneGraph, Array[@geom.LayoutPatch]) -> Int32
+
+pub fn apply_layout_wire(@layout.LayoutEngine, @scene.SceneGraph, Bytes) -> Int32 raise @wire.WireError
+
 pub fn clamp_utf16(String, Int32) -> Int32
 
 pub fn cluster_column_on_line(String, Int32) -> Int32
@@ -87,6 +100,41 @@ pub struct EditorDiagnostics {
   edit_version : Int64
 }
 
+#derive(Eq, @debug.Debug)
+pub struct EditorViewDiagnostics {
+  is_alive : Bool
+  has_child_scope : Bool
+  active_pointer_listeners : Int32
+  has_active_capture : Bool
+  has_focus_listener : Bool
+  pooled_selection_nodes : Int32
+  visible_selection_nodes : Int32
+  pooled_ime_underline_nodes : Int32
+  visible_ime_underline_nodes : Int32
+  editor : EditorDiagnostics
+}
+pub fn EditorViewDiagnostics::is_clean(Self) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub struct EditorViewStyle {
+  box_style : @style.BoxStyle
+  text_layout_style : @style.BoxStyle
+  text_style : @text.TextStyle
+  background_color : @math.Color
+  text_color : @math.Color
+  selection_color : @math.Color
+  caret_color : @math.Color
+  caret_width : Double
+  ime_underline_color : @math.Color
+  ime_sub_selection_underline_color : @math.Color
+  ime_underline_thickness : Double
+  ime_sub_selection_underline_thickness : Double
+  blur_policy : BlurPolicy
+  caret_visible_when_unfocused : Bool
+}
+pub fn EditorViewStyle::default() -> Self
+pub fn EditorViewStyle::new(box_style? : @style.BoxStyle, text_layout_style? : @style.BoxStyle, text_style? : @text.TextStyle, background_color? : @math.Color, text_color? : @math.Color, selection_color? : @math.Color, caret_color? : @math.Color, caret_width? : Double, ime_underline_color? : @math.Color, ime_sub_selection_underline_color? : @math.Color, ime_underline_thickness? : Double, ime_sub_selection_underline_thickness? : Double, blur_policy? : BlurPolicy, caret_visible_when_unfocused? : Bool) -> Self
+
 #derive(Eq, Hash, @debug.Debug)
 pub(all) enum ExternalSyncResult {
   Applied
@@ -156,6 +204,80 @@ pub fn TextEditorState::undo_depth(Self) -> Int32
 pub fn TextEditorState::unmark_text(Self) -> Bool
 pub fn TextEditorState::update_composition(Self, String, Int32) -> Unit
 pub fn TextEditorState::utf16_len(Self) -> Int32
+
+pub struct TextEditorView {
+  // private fields
+}
+pub fn TextEditorView::apply_external_text(Self, String, Int64, record_undo? : Bool) -> ExternalSyncResult
+pub fn TextEditorView::bind_focus(Self, @focus.FocusManager, @focus.FocusId) -> Bool
+pub fn TextEditorView::cancel_composition(Self) -> Bool
+pub fn TextEditorView::caret_scene_rect(Self) -> @math.Rect?
+pub fn TextEditorView::caret_world_rect(Self, query? : &@text.TextLayoutQuery) -> @math.Rect?
+pub fn TextEditorView::commit_composition(Self, text? : String) -> Bool
+pub fn TextEditorView::compute_and_sync(Self, @style.AvailableSpace, @style.AvailableSpace, &@text.TextMeasurer, query? : &@text.TextLayoutQuery, scale_factor? : Double) -> @tree.ComputeResult
+pub fn TextEditorView::copy(Self) -> String?
+pub fn TextEditorView::cut(Self) -> String?
+pub fn TextEditorView::delete_backward(Self) -> Bool
+pub fn TextEditorView::delete_forward(Self) -> Bool
+pub fn TextEditorView::delete_word_backward(Self) -> Bool
+pub fn TextEditorView::delete_word_forward(Self) -> Bool
+pub fn TextEditorView::diagnostics(Self) -> EditorViewDiagnostics
+pub fn TextEditorView::dispose(Self) -> Unit
+pub fn TextEditorView::dragging_pointer_id(Self) -> Int32?
+pub fn TextEditorView::hit_test_world_point(Self, @math.Vec2, query? : &@text.TextLayoutQuery) -> @text.TextHitResult?
+pub fn TextEditorView::ime_candidate_world_rect(Self, offset? : Int32, query? : &@text.TextLayoutQuery) -> @math.Rect?
+pub fn TextEditorView::ime_marked_world_rects(Self, query? : &@text.TextLayoutQuery) -> Array[@math.Rect]
+pub fn TextEditorView::insert_newline(Self) -> Bool
+pub fn TextEditorView::insert_text(Self, String, replacement_range? : TextRange) -> Bool
+pub fn TextEditorView::is_alive(Self) -> Bool
+pub fn TextEditorView::is_caret_blink_on(Self) -> Bool
+pub fn TextEditorView::is_caret_scene_visible(Self) -> Bool
+pub fn TextEditorView::is_dragging(Self) -> Bool
+pub fn TextEditorView::is_focused(Self) -> Bool
+pub fn TextEditorView::is_valid(Self) -> Bool
+pub fn TextEditorView::layout_box(Self) -> @geom.LayoutNodeId
+pub fn TextEditorView::layout_text(Self) -> @geom.LayoutNodeId
+pub fn TextEditorView::move_doc_end(Self, extend_selection? : Bool) -> Bool
+pub fn TextEditorView::move_doc_start(Self, extend_selection? : Bool) -> Bool
+pub fn TextEditorView::move_down(Self, extend_selection? : Bool, query? : &@text.TextLayoutQuery) -> Bool
+pub fn TextEditorView::move_left(Self, extend_selection? : Bool) -> Bool
+pub fn TextEditorView::move_line_end(Self, extend_selection? : Bool) -> Bool
+pub fn TextEditorView::move_line_start(Self, extend_selection? : Bool) -> Bool
+pub fn TextEditorView::move_right(Self, extend_selection? : Bool) -> Bool
+pub fn TextEditorView::move_up(Self, extend_selection? : Bool, query? : &@text.TextLayoutQuery) -> Bool
+pub fn TextEditorView::move_word_left(Self, extend_selection? : Bool) -> Bool
+pub fn TextEditorView::move_word_right(Self, extend_selection? : Bool) -> Bool
+pub fn TextEditorView::new(@core.Runtime, @layout.LayoutEngine, @scene.SceneGraph, @input.PointerRouter, &@text.TextLayoutQuery, state? : TextEditorState, style? : EditorViewStyle, layout_parent? : @geom.LayoutNodeId, scene_parent? : @math.SceneNodeId, focus_manager? : @focus.FocusManager, focus_node? : @focus.FocusId, focused? : Bool, scope? : @core.OwnerScope) -> Self
+pub fn TextEditorView::paste(Self, String) -> Bool
+pub fn TextEditorView::redo(Self) -> Bool
+pub fn TextEditorView::release_active_capture(Self) -> Unit
+pub fn TextEditorView::scene_caret(Self) -> @math.SceneNodeId
+pub fn TextEditorView::scene_ime_underline_layer(Self) -> @math.SceneNodeId
+pub fn TextEditorView::scene_root(Self) -> @math.SceneNodeId
+pub fn TextEditorView::scene_selection_layer(Self) -> @math.SceneNodeId
+pub fn TextEditorView::scene_text(Self) -> @math.SceneNodeId
+pub fn TextEditorView::select_all(Self) -> Unit
+pub fn TextEditorView::selection_world_rects(Self, query? : &@text.TextLayoutQuery) -> Array[@math.Rect]
+pub fn TextEditorView::set_caret(Self, Int32) -> Unit
+pub fn TextEditorView::set_caret_visible(Self, Bool) -> Bool
+pub fn TextEditorView::set_focused(Self, Bool) -> Unit
+pub fn TextEditorView::set_marked_text(Self, String, Int32, Int32, replacement_range? : TextRange) -> Unit
+pub fn TextEditorView::set_selection(Self, Int32, Int32) -> Unit
+pub fn TextEditorView::set_style(Self, EditorViewStyle) -> Unit
+pub fn TextEditorView::set_text(Self, String) -> Unit
+pub fn TextEditorView::state(Self) -> TextEditorState
+pub fn TextEditorView::style(Self) -> EditorViewStyle
+pub fn TextEditorView::sync_text_to_layout(Self) -> Bool
+pub fn TextEditorView::sync_visuals(Self, query? : &@text.TextLayoutQuery) -> Unit
+pub fn TextEditorView::toggle_caret_blink(Self) -> Bool
+pub fn TextEditorView::unbind_focus(Self) -> Unit
+pub fn TextEditorView::undo(Self) -> Bool
+pub fn TextEditorView::unmark_text(Self) -> Bool
+pub fn TextEditorView::update_composition(Self, String, Int32) -> Unit
+pub fn TextEditorView::visible_ime_underline_count(Self) -> Int32
+pub fn TextEditorView::visible_ime_underline_rects(Self) -> Array[@math.Rect]
+pub fn TextEditorView::visible_selection_rect_count(Self) -> Int32
+pub fn TextEditorView::visible_selection_rects(Self) -> Array[@math.Rect]
 
 #derive(Eq, Hash, @debug.Debug)
 pub struct TextRange {

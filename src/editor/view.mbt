@@ -1,0 +1,1909 @@
+///|
+fn sanitize_positive(value : Double, fallback : Double) -> Double {
+  if value.is_nan() || value.is_inf() || value <= 0.0 {
+    fallback
+  } else {
+    value
+  }
+}
+
+///|
+fn layout_rect_to_locus(rect : @layout.Rect) -> @locus.Rect {
+  @locus.Rect::new(rect.x(), rect.y(), rect.width(), rect.height())
+}
+
+///|
+/// Visual and layout styling for `TextEditorView`.
+///
+/// All `Double` dimensions are sanitized to strictly positive finite values
+/// so `Eq` never encounters `NaN`.
+#derive(Eq, Debug)
+pub struct EditorViewStyle {
+  box_style : @layout.BoxStyle
+  text_layout_style : @layout.BoxStyle
+  text_style : @layout.TextStyle
+  background_color : @locus.Color
+  text_color : @locus.Color
+  selection_color : @locus.Color
+  caret_color : @locus.Color
+  caret_width : Double
+  ime_underline_color : @locus.Color
+  ime_sub_selection_underline_color : @locus.Color
+  ime_underline_thickness : Double
+  ime_sub_selection_underline_thickness : Double
+  blur_policy : BlurPolicy
+  caret_visible_when_unfocused : Bool
+}
+
+///|
+pub fn EditorViewStyle::default() -> EditorViewStyle {
+  {
+    box_style: @layout.flex_column(),
+    text_layout_style: @layout.block_style(),
+    text_style: @layout.TextStyle::default(),
+    background_color: @locus.Color::white(),
+    text_color: @locus.Color::black(),
+    selection_color: @locus.Color::from_rgba8(51, 122, 230, 96),
+    caret_color: @locus.Color::black(),
+    caret_width: 2.0,
+    ime_underline_color: @locus.Color::from_rgba8(80, 80, 80, 255),
+    ime_sub_selection_underline_color: @locus.Color::from_rgba8(
+      26, 115, 232, 255,
+    ),
+    ime_underline_thickness: 1.0,
+    ime_sub_selection_underline_thickness: 2.0,
+    blur_policy: BlurPolicy::CommitComposition,
+    caret_visible_when_unfocused: false,
+  }
+}
+
+///|
+pub fn EditorViewStyle::new(
+  box_style~ : @layout.BoxStyle = @layout.flex_column(),
+  text_layout_style~ : @layout.BoxStyle = @layout.block_style(),
+  text_style~ : @layout.TextStyle = @layout.TextStyle::default(),
+  background_color~ : @locus.Color = @locus.Color::white(),
+  text_color~ : @locus.Color = @locus.Color::black(),
+  selection_color~ : @locus.Color = @locus.Color::from_rgba8(51, 122, 230, 96),
+  caret_color~ : @locus.Color = @locus.Color::black(),
+  caret_width~ : Double = 2.0,
+  ime_underline_color~ : @locus.Color = @locus.Color::from_rgba8(
+    80, 80, 80, 255,
+  ),
+  ime_sub_selection_underline_color~ : @locus.Color = @locus.Color::from_rgba8(
+    26, 115, 232, 255,
+  ),
+  ime_underline_thickness~ : Double = 1.0,
+  ime_sub_selection_underline_thickness~ : Double = 2.0,
+  blur_policy~ : BlurPolicy = BlurPolicy::CommitComposition,
+  caret_visible_when_unfocused~ : Bool = false,
+) -> EditorViewStyle {
+  {
+    box_style,
+    text_layout_style,
+    text_style,
+    background_color,
+    text_color,
+    selection_color,
+    caret_color,
+    caret_width: sanitize_positive(caret_width, 2.0),
+    ime_underline_color,
+    ime_sub_selection_underline_color,
+    ime_underline_thickness: sanitize_positive(ime_underline_thickness, 1.0),
+    ime_sub_selection_underline_thickness: sanitize_positive(
+      ime_sub_selection_underline_thickness, 2.0,
+    ),
+    blur_policy,
+    caret_visible_when_unfocused,
+  }
+}
+
+///|
+/// Retained lifecycle diagnostics snapshot for `TextEditorView`.
+#derive(Eq, Debug)
+pub struct EditorViewDiagnostics {
+  is_alive : Bool
+  has_child_scope : Bool
+  active_pointer_listeners : Int32
+  has_active_capture : Bool
+  has_focus_listener : Bool
+  pooled_selection_nodes : Int32
+  visible_selection_nodes : Int32
+  pooled_ime_underline_nodes : Int32
+  visible_ime_underline_nodes : Int32
+  editor : EditorDiagnostics
+}
+
+///|
+/// Returns `true` when all retained view resources (listeners, captures,
+/// child scopes, and pooled scene overlay nodes) have been released.
+pub fn EditorViewDiagnostics::is_clean(self : EditorViewDiagnostics) -> Bool {
+  !self.is_alive &&
+  !self.has_child_scope &&
+  self.active_pointer_listeners == 0 &&
+  !self.has_active_capture &&
+  !self.has_focus_listener &&
+  self.pooled_selection_nodes == 0 &&
+  self.visible_selection_nodes == 0 &&
+  self.pooled_ime_underline_nodes == 0 &&
+  self.visible_ime_underline_nodes == 0
+}
+
+///|
+/// Applies `@layout.LayoutPatch` items tagged with `@locus.SceneNodeId` onto
+/// `scene`, bridging `@layout.LayoutEngine` frames and shared `ShapedTextId`
+/// handles (`1..2147483647`) into `@locus.SceneGraph`.
+///
+/// Returns the number of scene nodes updated or removed.
+pub fn apply_layout_patches(
+  layout : @layout.LayoutEngine,
+  scene : @locus.SceneGraph,
+  patches : Array[@layout.LayoutPatch],
+) -> Int32 {
+  let mut applied : Int32 = 0
+  for patch in patches {
+    let tag = patch.user_tag()
+    if tag == 0UL {
+      continue
+    }
+    match patch {
+      Upsert(user_tag~, frame~, ..) => {
+        let target = @locus.SceneNodeId::from_u64(user_tag)
+        if !scene.contains(target) {
+          continue
+        }
+        let rect = frame.rect()
+        let content = frame.content_size()
+        let raw = frame.shaped_text_id().to_u64()
+        let shaped = if raw == 0UL || raw > 2147483647UL {
+          @locus.ShapedTextId::none()
+        } else {
+          @locus.ShapedTextId::from_raw(raw.to_int())
+        }
+        ignore(scene.set_visible(target, true))
+        if scene.apply_layout_by_user_tag(
+            user_tag,
+            @locus.Rect::new(rect.x(), rect.y(), rect.width(), rect.height()),
+            content_size=@locus.Size::new(content.width(), content.height()),
+            first_baseline=frame.first_baseline(),
+            shaped_text=shaped,
+          ) {
+          applied = applied + 1
+        }
+      }
+      Remove(node_id~, user_tag~) => {
+        let target = @locus.SceneNodeId::from_u64(user_tag)
+        if !scene.contains(target) {
+          continue
+        }
+        if layout.is_alive(node_id) {
+          ignore(scene.set_visible(target, false))
+          ignore(scene.set_shaped_text(target, @locus.ShapedTextId::none()))
+          applied = applied + 1
+        } else if scene.remove_node(target) {
+          applied = applied + 1
+        }
+      }
+    }
+  }
+  applied
+}
+
+///|
+/// Decodes a layout wire frame and applies all tagged patches onto `scene`.
+pub fn apply_layout_wire(
+  layout : @layout.LayoutEngine,
+  scene : @locus.SceneGraph,
+  wire : Bytes,
+) -> Int32 raise @layout.WireError {
+  let patches = @layout.decode_patches(wire)
+  apply_layout_patches(layout, scene, patches)
+}
+
+///|
+priv enum ViewScopeAcquire {
+  Attached(@delta.OwnerScope)
+  Detached
+  Rejected
+}
+
+///|
+fn acquire_view_scope(
+  rt : @delta.Runtime,
+  scope : @delta.OwnerScope?,
+) -> ViewScopeAcquire {
+  match scope {
+    Some(owner) =>
+      match rt.try_create_child_scope(owner~) {
+        Some(cs) => ViewScopeAcquire::Attached(cs)
+        None => ViewScopeAcquire::Rejected
+      }
+    None =>
+      match rt.try_create_child_scope() {
+        Some(cs) => ViewScopeAcquire::Attached(cs)
+        None => ViewScopeAcquire::Detached
+      }
+  }
+}
+
+///|
+/// Retained-mode self-drawn text editor view controller backed by
+/// `@layout.LayoutEngine`, `@locus.SceneGraph`, `@locus.PointerRouter`,
+/// `@delta.Runtime` / `OwnerScope`, and optional `@focus.FocusManager`.
+///
+/// Follows the cycle-free ownership model: holds only `@delta.ScopeId?` (never
+/// strong `@delta.OwnerScope` references) and rejects construction against
+/// dead, foreign, or `DISPOSING` scopes without allocating any layout, scene,
+/// or listener resources.
+pub struct TextEditorView {
+  priv rt : @delta.Runtime
+  priv layout : @layout.LayoutEngine
+  priv scene : @locus.SceneGraph
+  priv router : @locus.PointerRouter
+  priv query : &@layout.TextLayoutQuery
+  priv state : TextEditorState
+  priv mut style : EditorViewStyle
+  priv mut alive : Bool
+  priv mut scope_id : @delta.ScopeId?
+  priv layout_box : @layout.LayoutNodeId
+  priv layout_text : @layout.LayoutNodeId
+  priv scene_root : @locus.SceneNodeId
+  priv scene_selection_layer : @locus.SceneNodeId
+  priv scene_text : @locus.SceneNodeId
+  priv scene_ime_underline_layer : @locus.SceneNodeId
+  priv scene_caret : @locus.SceneNodeId
+  priv selection_nodes : Array[@locus.SceneNodeId]
+  priv mut visible_selection_count : Int32
+  priv ime_underline_nodes : Array[@locus.SceneNodeId]
+  priv mut visible_ime_underline_count : Int32
+  priv pointer_listeners : Array[@locus.ListenerHandle]
+  priv mut dragging_pointer : Int32?
+  priv mut drag_anchor : Int32
+  priv mut last_synced_text : String
+  priv mut focused : Bool
+  priv mut caret_blink_on : Bool
+  priv mut focus_manager : @focus.FocusManager?
+  priv mut focus_node : @focus.FocusId
+  priv mut focus_listener : @focus.FocusListenerId
+}
+
+///|
+fn make_rejected_view(
+  rt : @delta.Runtime,
+  layout : @layout.LayoutEngine,
+  scene : @locus.SceneGraph,
+  router : @locus.PointerRouter,
+  query : &@layout.TextLayoutQuery,
+  state : TextEditorState,
+  style : EditorViewStyle,
+) -> TextEditorView {
+  {
+    rt,
+    layout,
+    scene,
+    router,
+    query,
+    state,
+    style,
+    alive: false,
+    scope_id: None,
+    layout_box: @layout.LayoutNodeId::invalid(),
+    layout_text: @layout.LayoutNodeId::invalid(),
+    scene_root: @locus.SceneNodeId::none(),
+    scene_selection_layer: @locus.SceneNodeId::none(),
+    scene_text: @locus.SceneNodeId::none(),
+    scene_ime_underline_layer: @locus.SceneNodeId::none(),
+    scene_caret: @locus.SceneNodeId::none(),
+    selection_nodes: [],
+    visible_selection_count: 0,
+    ime_underline_nodes: [],
+    visible_ime_underline_count: 0,
+    pointer_listeners: [],
+    dragging_pointer: None,
+    drag_anchor: 0,
+    last_synced_text: state.display_text(),
+    focused: false,
+    caret_blink_on: false,
+    focus_manager: None,
+    focus_node: @focus.FocusId::none(),
+    focus_listener: @focus.FocusListenerId::none(),
+  }
+}
+
+///|
+/// Creates a retained `TextEditorView` attaching its layout nodes, scene
+/// layers, independent `2px` caret node, pointer handlers, and optional focus
+/// binding under `scope` (or ambient scope if active).
+///
+/// If `scope` is dead, foreign, or `DISPOSING`, returns an invalid view
+/// (`!is_valid()`) with zero allocations across `@delta`, `@layout`, `@locus`,
+/// and `@focus`.
+pub fn TextEditorView::new(
+  rt : @delta.Runtime,
+  layout : @layout.LayoutEngine,
+  scene : @locus.SceneGraph,
+  router : @locus.PointerRouter,
+  query : &@layout.TextLayoutQuery,
+  state~ : TextEditorState = TextEditorState::new(),
+  style~ : EditorViewStyle = EditorViewStyle::default(),
+  layout_parent? : @layout.LayoutNodeId,
+  scene_parent? : @locus.SceneNodeId,
+  focus_manager? : @focus.FocusManager,
+  focus_node? : @focus.FocusId,
+  focused~ : Bool = true,
+  scope? : @delta.OwnerScope,
+) -> TextEditorView {
+  let acquired = acquire_view_scope(rt, scope)
+  let child_scope : @delta.OwnerScope? = match acquired {
+    Rejected =>
+      return make_rejected_view(rt, layout, scene, router, query, state, style)
+    Attached(cs) => Some(cs)
+    Detached => None
+  }
+  let initial_text = state.display_text()
+  let mut layout_box = @layout.LayoutNodeId::invalid()
+  let mut layout_text = @layout.LayoutNodeId::invalid()
+  let mut scene_root = @locus.SceneNodeId::none()
+  let mut scene_selection_layer = @locus.SceneNodeId::none()
+  let mut scene_text = @locus.SceneNodeId::none()
+  let mut scene_ime_underline_layer = @locus.SceneNodeId::none()
+  let mut scene_caret = @locus.SceneNodeId::none()
+  let initial_focused = match (focus_manager, focus_node) {
+    (Some(fm), Some(fid)) =>
+      if fm.is_alive(fid) {
+        fm.focused() == Some(fid)
+      } else {
+        focused
+      }
+    _ => focused
+  }
+  let initial_collapsed = match state.composition() {
+    Some(comp) => comp.selected_range().is_empty()
+    None => state.selection().is_collapsed()
+  }
+  let initial_caret_visible = (
+      initial_focused || style.caret_visible_when_unfocused
+    ) &&
+    initial_collapsed
+  // Allocate all owned nodes detached from ambient scope so the single
+  // `child_scope` cleanup tears down every resource in strict order.
+  rt.without_owner(() => {
+    scene_root = scene.create_node(
+      visual=@locus.NodeVisual::from_box(
+        @locus.BoxVisual::solid(style.background_color),
+        pointer_events=@locus.PointerEvents::Auto,
+      ),
+    )
+    scene_selection_layer = scene.create_node(
+      visual=@locus.NodeVisual::container(
+        pointer_events=@locus.PointerEvents::None,
+      ),
+    )
+    scene_text = scene.create_node(
+      visual=@locus.NodeVisual::from_text_run(
+        @locus.TextRunVisual::new(style.text_color),
+        pointer_events=@locus.PointerEvents::None,
+      ),
+    )
+    scene_ime_underline_layer = scene.create_node(
+      visual=@locus.NodeVisual::container(
+        pointer_events=@locus.PointerEvents::None,
+      ),
+    )
+    scene_caret = scene.create_node(
+      visual=@locus.NodeVisual::from_box(
+        @locus.BoxVisual::solid(style.caret_color),
+        pointer_events=@locus.PointerEvents::None,
+      ),
+      rect=@locus.Rect::new(
+        0.0,
+        0.0,
+        style.caret_width,
+        fallback_line_height(style.text_style),
+      ),
+      visible=initial_caret_visible,
+    )
+    ignore(scene.append_child(scene_root, scene_selection_layer))
+    ignore(scene.append_child(scene_root, scene_text))
+    ignore(scene.append_child(scene_root, scene_ime_underline_layer))
+    ignore(scene.append_child(scene_root, scene_caret))
+    match scene_parent {
+      Some(sp) =>
+        if sp.is_valid() && scene.contains(sp) {
+          ignore(scene.append_child(sp, scene_root))
+        }
+      None => ()
+    }
+    layout_box = layout.create_node(
+      style=style.box_style,
+      user_tag=scene_root.to_u64(),
+    )
+    layout_text = layout.create_text_node(
+      initial_text,
+      text_style=style.text_style,
+      style=style.text_layout_style,
+      user_tag=scene_text.to_u64(),
+    )
+    ignore(layout.append_child(layout_box, layout_text))
+    match layout_parent {
+      Some(lp) =>
+        if lp.is_valid() && layout.is_alive(lp) {
+          ignore(layout.append_child(lp, layout_box))
+        }
+      None => ()
+    }
+  })
+  let scope_id : @delta.ScopeId? = match child_scope {
+    Some(cs) => Some(cs.id())
+    None => None
+  }
+  let view : TextEditorView = {
+    rt,
+    layout,
+    scene,
+    router,
+    query,
+    state,
+    style,
+    alive: true,
+    scope_id,
+    layout_box,
+    layout_text,
+    scene_root,
+    scene_selection_layer,
+    scene_text,
+    scene_ime_underline_layer,
+    scene_caret,
+    selection_nodes: [],
+    visible_selection_count: 0,
+    ime_underline_nodes: [],
+    visible_ime_underline_count: 0,
+    pointer_listeners: [],
+    dragging_pointer: None,
+    drag_anchor: state.selection().anchor,
+    last_synced_text: initial_text,
+    focused: initial_focused,
+    caret_blink_on: true,
+    focus_manager: None,
+    focus_node: @focus.FocusId::none(),
+    focus_listener: @focus.FocusListenerId::none(),
+  }
+  view.register_pointer_listeners()
+  match (focus_manager, focus_node) {
+    (Some(fm), Some(fid)) => ignore(view.bind_focus(fm, fid))
+    _ => ()
+  }
+  match child_scope {
+    Some(cs) => cs.on_cleanup(() => view.dispose_internal(true))
+    None => ()
+  }
+  view
+}
+
+///|
+fn fallback_line_height(text_style : @layout.TextStyle) -> Double {
+  let fs = text_style.font_size()
+  let base = if fs.is_nan() || fs.is_inf() || fs <= 0.0 { 16.0 } else { fs }
+  sanitize_positive(text_style.line_height().resolve(base), base * 1.2)
+}
+
+///|
+fn TextEditorView::register_pointer_listeners(self : TextEditorView) -> Unit {
+  self.rt.without_owner(() => {
+    let h_down = self.router.on(
+      self.scene_root,
+      @locus.PointerEventKind::Down,
+      ctx => self.handle_pointer_down(ctx),
+    )
+    let h_move = self.router.on(
+      self.scene_root,
+      @locus.PointerEventKind::Move,
+      ctx => self.handle_pointer_move(ctx),
+    )
+    let h_up = self.router.on(self.scene_root, @locus.PointerEventKind::Up, ctx => {
+      self.handle_pointer_up(ctx)
+    })
+    let h_cancel = self.router.on(
+      self.scene_root,
+      @locus.PointerEventKind::Cancel,
+      ctx => self.handle_pointer_cancel(ctx),
+    )
+    if h_down.is_valid() {
+      self.pointer_listeners.push(h_down)
+    }
+    if h_move.is_valid() {
+      self.pointer_listeners.push(h_move)
+    }
+    if h_up.is_valid() {
+      self.pointer_listeners.push(h_up)
+    }
+    if h_cancel.is_valid() {
+      self.pointer_listeners.push(h_cancel)
+    }
+  })
+}
+
+///|
+fn TextEditorView::dispose_internal(
+  self : TextEditorView,
+  from_scope_cleanup : Bool,
+) -> Unit {
+  if !self.alive {
+    return
+  }
+  self.alive = false
+  self.release_active_capture()
+  for h in self.pointer_listeners {
+    ignore(self.router.off(h))
+  }
+  self.pointer_listeners.clear()
+  self.unbind_focus_internal()
+  self.selection_nodes.clear()
+  self.visible_selection_count = 0
+  self.ime_underline_nodes.clear()
+  self.visible_ime_underline_count = 0
+  if self.scene_root.is_valid() {
+    ignore(self.scene.remove_node(self.scene_root))
+  }
+  if self.layout_box.is_valid() {
+    ignore(self.layout.remove_node(self.layout_box))
+  }
+  match self.scope_id {
+    Some(sid) => {
+      self.scope_id = None
+      if !from_scope_cleanup {
+        self.rt.dispose_scope(sid)
+      }
+    }
+    None => ()
+  }
+}
+
+///|
+/// Idempotently disposes the view, releasing any active pointer capture,
+/// unregistering router and focus listeners, removing layout and scene
+/// subtrees, and disposing its child `@delta.OwnerScope` if attached.
+pub fn TextEditorView::dispose(self : TextEditorView) -> Unit {
+  self.dispose_internal(false)
+}
+
+///|
+/// Returns `true` when the view is live and owns valid layout/scene handles.
+pub fn TextEditorView::is_valid(self : TextEditorView) -> Bool {
+  self.alive && self.layout_box.is_valid() && self.scene_root.is_valid()
+}
+
+///|
+pub fn TextEditorView::is_alive(self : TextEditorView) -> Bool {
+  self.alive
+}
+
+///|
+pub fn TextEditorView::state(self : TextEditorView) -> TextEditorState {
+  self.state
+}
+
+///|
+pub fn TextEditorView::style(self : TextEditorView) -> EditorViewStyle {
+  self.style
+}
+
+///|
+pub fn TextEditorView::layout_box(
+  self : TextEditorView,
+) -> @layout.LayoutNodeId {
+  self.layout_box
+}
+
+///|
+pub fn TextEditorView::layout_text(
+  self : TextEditorView,
+) -> @layout.LayoutNodeId {
+  self.layout_text
+}
+
+///|
+pub fn TextEditorView::scene_root(self : TextEditorView) -> @locus.SceneNodeId {
+  self.scene_root
+}
+
+///|
+pub fn TextEditorView::scene_selection_layer(
+  self : TextEditorView,
+) -> @locus.SceneNodeId {
+  self.scene_selection_layer
+}
+
+///|
+pub fn TextEditorView::scene_text(self : TextEditorView) -> @locus.SceneNodeId {
+  self.scene_text
+}
+
+///|
+pub fn TextEditorView::scene_ime_underline_layer(
+  self : TextEditorView,
+) -> @locus.SceneNodeId {
+  self.scene_ime_underline_layer
+}
+
+///|
+pub fn TextEditorView::scene_caret(self : TextEditorView) -> @locus.SceneNodeId {
+  self.scene_caret
+}
+
+///|
+pub fn TextEditorView::is_focused(self : TextEditorView) -> Bool {
+  self.focused
+}
+
+///|
+pub fn TextEditorView::is_caret_blink_on(self : TextEditorView) -> Bool {
+  self.caret_blink_on
+}
+
+///|
+pub fn TextEditorView::is_dragging(self : TextEditorView) -> Bool {
+  self.dragging_pointer is Some(_)
+}
+
+///|
+pub fn TextEditorView::dragging_pointer_id(self : TextEditorView) -> Int32? {
+  self.dragging_pointer
+}
+
+///|
+pub fn TextEditorView::diagnostics(
+  self : TextEditorView,
+) -> EditorViewDiagnostics {
+  let active_capture = match self.dragging_pointer {
+    Some(pid) => self.router.captured_node(pid) == Some(self.scene_root)
+    None => false
+  }
+  {
+    is_alive: self.alive,
+    has_child_scope: self.scope_id is Some(_),
+    active_pointer_listeners: self.pointer_listeners.length(),
+    has_active_capture: active_capture,
+    has_focus_listener: self.focus_listener.is_valid(),
+    pooled_selection_nodes: self.selection_nodes.length(),
+    visible_selection_nodes: self.visible_selection_count,
+    pooled_ime_underline_nodes: self.ime_underline_nodes.length(),
+    visible_ime_underline_nodes: self.visible_ime_underline_count,
+    editor: self.state.diagnostics(),
+  }
+}
+
+///|
+/// Releases any active pointer capture currently held by this view.
+pub fn TextEditorView::release_active_capture(self : TextEditorView) -> Unit {
+  match self.dragging_pointer {
+    Some(pid) => {
+      self.dragging_pointer = None
+      if self.router.captured_node(pid) == Some(self.scene_root) {
+        ignore(self.router.release_pointer_capture(pid))
+      }
+    }
+    None => ()
+  }
+}
+
+///|
+fn TextEditorView::unbind_focus_internal(self : TextEditorView) -> Unit {
+  match self.focus_manager {
+    Some(fm) =>
+      if self.focus_listener.is_valid() {
+        ignore(fm.off_focus_listener(self.focus_listener))
+      }
+    None => ()
+  }
+  self.focus_manager = None
+  self.focus_node = @focus.FocusId::none()
+  self.focus_listener = @focus.FocusListenerId::none()
+}
+
+///|
+/// Unbinds any attached `FocusManager` listener without disposing the view.
+pub fn TextEditorView::unbind_focus(self : TextEditorView) -> Unit {
+  self.unbind_focus_internal()
+}
+
+///|
+/// Binds this editor view to a live `@focus.FocusId` inside `focus_manager`.
+///
+/// Focus transitions toggle caret visibility with zero layout invalidation;
+/// blur transitions finalize active IME composition per `style.blur_policy`
+/// and hide the caret.
+pub fn TextEditorView::bind_focus(
+  self : TextEditorView,
+  focus_manager : @focus.FocusManager,
+  focus_node : @focus.FocusId,
+) -> Bool {
+  if !self.alive || !focus_manager.is_alive(focus_node) {
+    return false
+  }
+  self.unbind_focus_internal()
+  let mut handle = @focus.FocusListenerId::none()
+  self.rt.without_owner(() => {
+    handle = focus_manager.on_node_focus(focus_node, kind => {
+      if !self.alive {
+        return
+      }
+      match kind {
+        Focus => self.set_focused(true)
+        Blur => self.set_focused(false)
+      }
+    })
+  })
+  if !handle.is_valid() {
+    return false
+  }
+  self.focus_manager = Some(focus_manager)
+  self.focus_node = focus_node
+  self.focus_listener = handle
+  self.focused = focus_manager.focused() == Some(focus_node)
+  ignore(self.apply_caret_scene_visibility())
+  true
+}
+
+///|
+fn TextEditorView::should_show_caret(self : TextEditorView) -> Bool {
+  if !self.alive {
+    return false
+  }
+  if !self.focused && !self.style.caret_visible_when_unfocused {
+    return false
+  }
+  if !self.caret_blink_on {
+    return false
+  }
+  match self.state.composition() {
+    Some(comp) => comp.selected_range().is_empty()
+    None => self.state.selection().is_collapsed()
+  }
+}
+
+///|
+/// Updates ONLY `scene.set_visible(self.scene_caret, ...)` without touching
+/// layout, text nodes, or any other scene node.
+fn TextEditorView::apply_caret_scene_visibility(self : TextEditorView) -> Bool {
+  if !self.alive {
+    return false
+  }
+  let target = self.should_show_caret()
+  let current = self.scene.visible(self.scene_caret).unwrap_or(false)
+  if current != target {
+    ignore(self.scene.set_visible(self.scene_caret, target))
+  }
+  target
+}
+
+///|
+/// Sets the blink phase of the independent `2px` caret node.
+///
+/// Touches ONLY `scene.set_visible(self.scene_caret, ...)` — guaranteed zero
+/// layout invalidation and zero `text_measure_calls`, producing at most a
+/// single micro-damage rectangle (`< 1000 px²`) under a 4K viewport.
+pub fn TextEditorView::set_caret_visible(
+  self : TextEditorView,
+  visible : Bool,
+) -> Bool {
+  if !self.alive {
+    return false
+  }
+  self.caret_blink_on = visible
+  self.apply_caret_scene_visibility()
+}
+
+///|
+/// Toggles the caret blink phase. Touches ONLY `scene.set_visible(scene_caret)`
+/// with zero layout invalidation and zero `text_measure_calls`.
+pub fn TextEditorView::toggle_caret_blink(self : TextEditorView) -> Bool {
+  if !self.alive {
+    return false
+  }
+  self.caret_blink_on = !self.caret_blink_on
+  self.apply_caret_scene_visibility()
+}
+
+///|
+/// Returns the current scene visibility of the independent `scene_caret` node.
+pub fn TextEditorView::is_caret_scene_visible(self : TextEditorView) -> Bool {
+  if !self.alive {
+    return false
+  }
+  self.scene.visible(self.scene_caret).unwrap_or(false)
+}
+
+///|
+/// Returns the current local rect of `scene_caret` in `scene_root` coordinates.
+pub fn TextEditorView::caret_scene_rect(self : TextEditorView) -> @locus.Rect? {
+  if !self.alive {
+    return None
+  }
+  self.scene.rect(self.scene_caret)
+}
+
+///|
+/// Updates keyboard focus state on this view.
+///
+/// - When focusing: resets `caret_blink_on = true` and shows `scene_caret`
+///   without touching layout or text measurement.
+/// - When blurring: if an IME composition is active, finalizes it according to
+///   `style.blur_policy` and syncs layout/underlines; otherwise ONLY hides
+///   `scene_caret` with zero layout invalidation.
+pub fn TextEditorView::set_focused(
+  self : TextEditorView,
+  focused : Bool,
+) -> Unit {
+  if !self.alive {
+    return
+  }
+  if focused {
+    self.focused = true
+    self.caret_blink_on = true
+    ignore(self.apply_caret_scene_visibility())
+    return
+  }
+  let had_composition = self.state.has_marked_text()
+  self.focused = false
+  self.release_active_capture()
+  if had_composition {
+    ignore(self.state.on_blur(policy=self.style.blur_policy))
+    ignore(self.sync_text_to_layout())
+    self.sync_visuals()
+  } else {
+    ignore(self.apply_caret_scene_visibility())
+  }
+}
+
+///|
+/// Updates `EditorViewStyle` on this view, dirtying layout only if layout or
+/// text styles actually changed.
+pub fn TextEditorView::set_style(
+  self : TextEditorView,
+  style : EditorViewStyle,
+) -> Unit {
+  if !self.alive {
+    return
+  }
+  let prev = self.style
+  self.style = style
+  if prev.box_style != style.box_style {
+    ignore(self.layout.set_style(self.layout_box, style.box_style))
+  }
+  if prev.text_layout_style != style.text_layout_style {
+    ignore(self.layout.set_style(self.layout_text, style.text_layout_style))
+  }
+  if prev.text_style != style.text_style {
+    let text = self.state.display_text()
+    self.last_synced_text = text
+    ignore(
+      self.layout.set_text(self.layout_text, text, text_style=style.text_style),
+    )
+  }
+  if prev.background_color != style.background_color {
+    ignore(
+      self.scene.set_visual(
+        self.scene_root,
+        @locus.NodeVisual::from_box(
+          @locus.BoxVisual::solid(style.background_color),
+          pointer_events=@locus.PointerEvents::Auto,
+        ),
+      ),
+    )
+  }
+  if prev.text_color != style.text_color {
+    ignore(
+      self.scene.set_visual(
+        self.scene_text,
+        @locus.NodeVisual::from_text_run(
+          @locus.TextRunVisual::new(style.text_color),
+          pointer_events=@locus.PointerEvents::None,
+        ),
+      ),
+    )
+  }
+  if prev.caret_color != style.caret_color {
+    ignore(
+      self.scene.set_visual(
+        self.scene_caret,
+        @locus.NodeVisual::from_box(
+          @locus.BoxVisual::solid(style.caret_color),
+          pointer_events=@locus.PointerEvents::None,
+        ),
+      ),
+    )
+  }
+  self.sync_visuals()
+}
+
+///|
+/// Synchronizes `state.display_text()` into `layout_text` only when the
+/// display text actually changed since the last sync. Returns `true` if
+/// `layout.set_text(...)` was invoked.
+pub fn TextEditorView::sync_text_to_layout(self : TextEditorView) -> Bool {
+  if !self.alive {
+    return false
+  }
+  let display = self.state.display_text()
+  if display == self.last_synced_text {
+    return false
+  }
+  self.last_synced_text = display
+  ignore(
+    self.layout.set_text(
+      self.layout_text,
+      display,
+      text_style=self.style.text_style,
+    ),
+  )
+  true
+}
+
+///|
+fn TextEditorView::text_origin_in_root(
+  self : TextEditorView,
+) -> (Double, Double) {
+  match self.scene.rect(self.scene_text) {
+    Some(r) => (r.min_x(), r.min_y())
+    None => (0.0, 0.0)
+  }
+}
+
+///|
+fn TextEditorView::sync_rect_pool(
+  self : TextEditorView,
+  layer : @locus.SceneNodeId,
+  pool : Array[@locus.SceneNodeId],
+  specs : Array[(@locus.Rect, @locus.Color)],
+) -> Int32 {
+  let count = specs.length()
+  while pool.length() < count {
+    let (_, color) = specs[pool.length()]
+    let mut node = @locus.SceneNodeId::none()
+    self.rt.without_owner(() => {
+      node = self.scene.create_node(
+        visual=@locus.NodeVisual::from_box(
+          @locus.BoxVisual::solid(color),
+          pointer_events=@locus.PointerEvents::None,
+        ),
+        visible=false,
+      )
+      ignore(self.scene.append_child(layer, node))
+    })
+    pool.push(node)
+  }
+  for i = 0; i < count; i = i + 1 {
+    let node = pool[i]
+    let (rect, color) = specs[i]
+    let target_visual = @locus.NodeVisual::from_box(
+      @locus.BoxVisual::solid(color),
+      pointer_events=@locus.PointerEvents::None,
+    )
+    if self.scene.visual(node) != Some(target_visual) {
+      ignore(self.scene.set_visual(node, target_visual))
+    }
+    if self.scene.rect(node) != Some(rect) {
+      ignore(self.scene.set_rect(node, rect))
+    }
+    if self.scene.visible(node) != Some(true) {
+      ignore(self.scene.set_visible(node, true))
+    }
+  }
+  for i = count; i < pool.length(); i = i + 1 {
+    let node = pool[i]
+    if self.scene.visible(node) != Some(false) {
+      ignore(self.scene.set_visible(node, false))
+    }
+  }
+  count
+}
+
+///|
+/// Synchronizes `scene_caret`, `scene_selection_layer`, and
+/// `scene_ime_underline_layer` against the current `state` and `layout_text`'s
+/// committed shaped text frame, aligning all overlay geometry to `scene_text`'s
+/// origin inside `scene_root` (preserving non-zero padding and inner offsets).
+///
+/// Never calls `layout.set_text` or dirties layout nodes.
+pub fn TextEditorView::sync_visuals(
+  self : TextEditorView,
+  query? : &@layout.TextLayoutQuery,
+) -> Unit {
+  if !self.alive {
+    return
+  }
+  let q = match query {
+    Some(override_q) => override_q
+    None => self.query
+  }
+  let (ox, oy) = self.text_origin_in_root()
+  // 1. Sync caret rect in `scene_root` coordinates.
+  let caret_offset = self.state.caret_offset()
+  let caret_rect = match
+    self.layout.caret_rect(self.layout_text, caret_offset, q) {
+    Some(local_c) => {
+      let h = if local_c.height() > 0.0 {
+        local_c.height()
+      } else {
+        fallback_line_height(self.style.text_style)
+      }
+      @locus.Rect::new(
+        ox + local_c.x(),
+        oy + local_c.y(),
+        self.style.caret_width,
+        h,
+      )
+    }
+    None =>
+      @locus.Rect::new(
+        ox,
+        oy,
+        self.style.caret_width,
+        fallback_line_height(self.style.text_style),
+      )
+  }
+  if self.scene.rect(self.scene_caret) != Some(caret_rect) {
+    ignore(self.scene.set_rect(self.scene_caret, caret_rect))
+  }
+  ignore(self.apply_caret_scene_visibility())
+  // 2. Sync selection highlight rectangles.
+  let sel_specs : Array[(@locus.Rect, @locus.Color)] = []
+  let active_sel = self.state.selected_range()
+  if !active_sel.is_empty() {
+    let rects = self.layout.selection_rects(
+      self.layout_text,
+      active_sel.start,
+      active_sel.end,
+      q,
+    )
+    for r in rects {
+      if r.width() > 0.0 && r.height() > 0.0 {
+        sel_specs.push(
+          (
+            @locus.Rect::new(ox + r.x(), oy + r.y(), r.width(), r.height()),
+            self.style.selection_color,
+          ),
+        )
+      }
+    }
+  }
+  self.visible_selection_count = self.sync_rect_pool(
+    self.scene_selection_layer,
+    self.selection_nodes,
+    sel_specs,
+  )
+  // 3. Sync IME marked-text underlines and sub-selection thick underlines.
+  let ime_specs : Array[(@locus.Rect, @locus.Color)] = []
+  match self.state.composition() {
+    Some(comp) => {
+      let mr = comp.marked_range()
+      if !mr.is_empty() {
+        let base_t = self.style.ime_underline_thickness
+        let m_rects = self.layout.selection_rects(
+          self.layout_text,
+          mr.start,
+          mr.end,
+          q,
+        )
+        for r in m_rects {
+          if r.width() > 0.0 {
+            let y_off = if r.height() > base_t {
+              r.height() - base_t
+            } else {
+              0.0
+            }
+            ime_specs.push(
+              (
+                @locus.Rect::new(
+                  ox + r.x(),
+                  oy + r.y() + y_off,
+                  r.width(),
+                  base_t,
+                ),
+                self.style.ime_underline_color,
+              ),
+            )
+          }
+        }
+      }
+      let sr = comp.selected_range()
+      if !sr.is_empty() {
+        let sub_t = self.style.ime_sub_selection_underline_thickness
+        let s_rects = self.layout.selection_rects(
+          self.layout_text,
+          sr.start,
+          sr.end,
+          q,
+        )
+        for r in s_rects {
+          if r.width() > 0.0 {
+            let y_off = if r.height() > sub_t {
+              r.height() - sub_t
+            } else {
+              0.0
+            }
+            ime_specs.push(
+              (
+                @locus.Rect::new(
+                  ox + r.x(),
+                  oy + r.y() + y_off,
+                  r.width(),
+                  sub_t,
+                ),
+                self.style.ime_sub_selection_underline_color,
+              ),
+            )
+          }
+        }
+      }
+    }
+    None => ()
+  }
+  self.visible_ime_underline_count = self.sync_rect_pool(
+    self.scene_ime_underline_layer,
+    self.ime_underline_nodes,
+    ime_specs,
+  )
+}
+
+///|
+/// Standalone convenience helper: syncs display text to `layout_text`, runs
+/// incremental layout rooted at `layout_box`, applies all emitted patches to
+/// `scene`, and synchronizes caret/selection/IME overlay visuals.
+pub fn TextEditorView::compute_and_sync(
+  self : TextEditorView,
+  available_width : @layout.AvailableSpace,
+  available_height : @layout.AvailableSpace,
+  measurer : &@layout.TextMeasurer,
+  query? : &@layout.TextLayoutQuery,
+  scale_factor~ : Double = 1.0,
+) -> @layout.ComputeResult {
+  ignore(self.sync_text_to_layout())
+  let res = self.layout.compute_incremental(
+    self.layout_box,
+    available_width,
+    available_height,
+    measurer,
+    scale_factor~,
+  )
+  ignore(apply_layout_patches(self.layout, self.scene, res.patches))
+  self.sync_visuals(query?)
+  res
+}
+
+///|
+/// Returns the number of currently visible selection highlight rects.
+pub fn TextEditorView::visible_selection_rect_count(
+  self : TextEditorView,
+) -> Int32 {
+  self.visible_selection_count
+}
+
+///|
+/// Returns the local rects (in `scene_root` coordinates) of all currently
+/// visible selection highlight nodes.
+pub fn TextEditorView::visible_selection_rects(
+  self : TextEditorView,
+) -> Array[@locus.Rect] {
+  let out : Array[@locus.Rect] = []
+  for i = 0; i < self.visible_selection_count; i = i + 1 {
+    if i < self.selection_nodes.length() {
+      match self.scene.rect(self.selection_nodes[i]) {
+        Some(r) => out.push(r)
+        None => ()
+      }
+    }
+  }
+  out
+}
+
+///|
+/// Returns the number of currently visible IME underline nodes (marked base
+/// underlines plus sub-selection thick underlines).
+pub fn TextEditorView::visible_ime_underline_count(
+  self : TextEditorView,
+) -> Int32 {
+  self.visible_ime_underline_count
+}
+
+///|
+/// Returns the local rects (in `scene_root` coordinates) of all currently
+/// visible IME underline nodes.
+pub fn TextEditorView::visible_ime_underline_rects(
+  self : TextEditorView,
+) -> Array[@locus.Rect] {
+  let out : Array[@locus.Rect] = []
+  for i = 0; i < self.visible_ime_underline_count; i = i + 1 {
+    if i < self.ime_underline_nodes.length() {
+      match self.scene.rect(self.ime_underline_nodes[i]) {
+        Some(r) => out.push(r)
+        None => ()
+      }
+    }
+  }
+  out
+}
+
+///|
+/// Hit-tests a world-space point against `scene_text` using
+/// `SceneGraph::world_to_local_point` + `LayoutEngine::hit_test_point`.
+///
+/// Automatically accounts for editor padding, ancestor scroll containers
+/// (`W_children`), and affine transforms (`Transform2D`). Returns `None` if
+/// the view is disposed, unlaid out, or has a singular transform.
+pub fn TextEditorView::hit_test_world_point(
+  self : TextEditorView,
+  world_pos : @locus.Vec2,
+  query? : &@layout.TextLayoutQuery,
+) -> @layout.TextHitResult? {
+  if !self.alive {
+    return None
+  }
+  let q = match query {
+    Some(override_q) => override_q
+    None => self.query
+  }
+  match self.scene.world_to_local_point(self.scene_text, world_pos) {
+    None => None
+    Some(local_pt) =>
+      if !local_pt.is_finite() {
+        None
+      } else {
+        self.layout.hit_test_point(
+          self.layout_text,
+          @layout.Point::new(local_pt.x(), local_pt.y()),
+          q,
+        )
+      }
+  }
+}
+
+///|
+fn TextEditorView::handle_pointer_down(
+  self : TextEditorView,
+  ctx : @locus.PointerEventContext,
+) -> Unit {
+  if !self.alive {
+    return
+  }
+  let ev = ctx.event()
+  if ev.button() != @locus.MouseButton::Left {
+    return
+  }
+  // Release any previous pointer's capture before acquiring a new one.
+  self.release_active_capture()
+  // Acquire keyboard focus if bound to FocusManager. If FocusManager rejects
+  // focus (e.g. disabled or blocked by an active modal FocusTrap), do not
+  // mutate selection or steal pointer capture.
+  match self.focus_manager {
+    Some(fm) =>
+      if fm.is_alive(self.focus_node) {
+        if !fm.focus(self.focus_node) {
+          return
+        }
+        if !self.alive {
+          return
+        }
+      } else {
+        self.focused = true
+      }
+    None => self.focused = true
+  }
+  match self.hit_test_world_point(ev.world_pos()) {
+    Some(hit) => {
+      let offset = hit.utf16_offset()
+      if ev.modifiers().shift() {
+        let anchor = self.state.selection().anchor
+        self.state.set_selection(anchor, offset)
+      } else {
+        self.state.set_caret(offset)
+      }
+    }
+    None => ()
+  }
+  ignore(self.sync_text_to_layout())
+  self.drag_anchor = self.state.selection().anchor
+  let pid = ev.pointer_id()
+  if self.router.set_pointer_capture(pid, self.scene_root) {
+    self.dragging_pointer = Some(pid)
+  }
+  self.caret_blink_on = true
+  self.sync_visuals()
+}
+
+///|
+fn TextEditorView::handle_pointer_move(
+  self : TextEditorView,
+  ctx : @locus.PointerEventContext,
+) -> Unit {
+  if !self.alive {
+    return
+  }
+  let ev = ctx.event()
+  match self.dragging_pointer {
+    None => return
+    Some(pid) => {
+      if pid != ev.pointer_id() {
+        return
+      }
+      if self.router.captured_node(pid) != Some(self.scene_root) {
+        self.dragging_pointer = None
+        return
+      }
+    }
+  }
+  match self.hit_test_world_point(ev.world_pos()) {
+    Some(hit) => {
+      self.state.set_selection(self.drag_anchor, hit.utf16_offset())
+      ignore(self.sync_text_to_layout())
+      self.caret_blink_on = true
+      self.sync_visuals()
+    }
+    None => ()
+  }
+}
+
+///|
+fn TextEditorView::handle_pointer_up(
+  self : TextEditorView,
+  ctx : @locus.PointerEventContext,
+) -> Unit {
+  if !self.alive {
+    return
+  }
+  let ev = ctx.event()
+  match self.dragging_pointer {
+    Some(pid) if pid == ev.pointer_id() => {
+      if self.router.captured_node(pid) == Some(self.scene_root) {
+        match self.hit_test_world_point(ev.world_pos()) {
+          Some(hit) => {
+            self.state.set_selection(self.drag_anchor, hit.utf16_offset())
+            ignore(self.sync_text_to_layout())
+          }
+          None => ()
+        }
+      }
+      self.release_active_capture()
+      self.sync_visuals()
+    }
+    _ => ()
+  }
+}
+
+///|
+fn TextEditorView::handle_pointer_cancel(
+  self : TextEditorView,
+  ctx : @locus.PointerEventContext,
+) -> Unit {
+  if !self.alive {
+    return
+  }
+  let ev = ctx.event()
+  match self.dragging_pointer {
+    Some(pid) if pid == ev.pointer_id() => {
+      self.release_active_capture()
+      self.sync_visuals()
+    }
+    _ => ()
+  }
+}
+
+///|
+/// Computes the IME candidate window anchor rectangle in world coordinates
+/// via `LayoutEngine::caret_rect` + `SceneGraph::local_to_world_rect`.
+///
+/// Reflects live ancestor `W_children` scroll offsets and affine transforms
+/// immediately even before `SceneGraph::flush_frame()` is called.
+pub fn TextEditorView::ime_candidate_world_rect(
+  self : TextEditorView,
+  offset? : Int32,
+  query? : &@layout.TextLayoutQuery,
+) -> @locus.Rect? {
+  if !self.alive {
+    return None
+  }
+  let q = match query {
+    Some(override_q) => override_q
+    None => self.query
+  }
+  let target_offset = match offset {
+    Some(off) => off
+    None => self.state.caret_offset()
+  }
+  match self.layout.caret_rect(self.layout_text, target_offset, q) {
+    None => None
+    Some(local_caret) =>
+      self.scene.local_to_world_rect(
+        self.scene_text,
+        layout_rect_to_locus(local_caret),
+      )
+  }
+}
+
+///|
+/// Computes the world-space rectangles covering the active IME marked range
+/// (`LayoutEngine::selection_rects` + `SceneGraph::local_to_world_rect`).
+///
+/// Returns `[]` when no IME composition is active or the view is disposed.
+pub fn TextEditorView::ime_marked_world_rects(
+  self : TextEditorView,
+  query? : &@layout.TextLayoutQuery,
+) -> Array[@locus.Rect] {
+  if !self.alive {
+    return []
+  }
+  let mr = match self.state.marked_range() {
+    Some(r) if !r.is_empty() => r
+    _ => return []
+  }
+  let q = match query {
+    Some(override_q) => override_q
+    None => self.query
+  }
+  let out : Array[@locus.Rect] = []
+  for r in self.layout.selection_rects(self.layout_text, mr.start, mr.end, q) {
+    match
+      self.scene.local_to_world_rect(self.scene_text, layout_rect_to_locus(r)) {
+      Some(wr) => out.push(wr)
+      None => ()
+    }
+  }
+  out
+}
+
+///|
+/// Computes the current caret rectangle in world coordinates.
+pub fn TextEditorView::caret_world_rect(
+  self : TextEditorView,
+  query? : &@layout.TextLayoutQuery,
+) -> @locus.Rect? {
+  self.ime_candidate_world_rect(query?)
+}
+
+///|
+/// Computes the world-space rectangles for the active selection range.
+pub fn TextEditorView::selection_world_rects(
+  self : TextEditorView,
+  query? : &@layout.TextLayoutQuery,
+) -> Array[@locus.Rect] {
+  if !self.alive {
+    return []
+  }
+  let sr = self.state.selected_range()
+  if sr.is_empty() {
+    return []
+  }
+  let q = match query {
+    Some(override_q) => override_q
+    None => self.query
+  }
+  let out : Array[@locus.Rect] = []
+  for r in self.layout.selection_rects(self.layout_text, sr.start, sr.end, q) {
+    match
+      self.scene.local_to_world_rect(self.scene_text, layout_rect_to_locus(r)) {
+      Some(wr) => out.push(wr)
+      None => ()
+    }
+  }
+  out
+}
+
+///|
+fn TextEditorView::after_state_mutation(self : TextEditorView) -> Unit {
+  if !self.alive {
+    return
+  }
+  ignore(self.sync_text_to_layout())
+  self.caret_blink_on = true
+  self.sync_visuals()
+}
+
+///|
+pub fn TextEditorView::set_text(self : TextEditorView, text : String) -> Unit {
+  if !self.alive {
+    return
+  }
+  self.state.set_text(text)
+  self.after_state_mutation()
+}
+
+///|
+pub fn TextEditorView::insert_text(
+  self : TextEditorView,
+  text : String,
+  replacement_range? : TextRange,
+) -> Bool {
+  if !self.alive {
+    return false
+  }
+  let changed = self.state.insert_text(text, replacement_range?)
+  self.after_state_mutation()
+  changed
+}
+
+///|
+pub fn TextEditorView::insert_newline(self : TextEditorView) -> Bool {
+  if !self.alive {
+    return false
+  }
+  let changed = self.state.insert_newline()
+  self.after_state_mutation()
+  changed
+}
+
+///|
+pub fn TextEditorView::delete_backward(self : TextEditorView) -> Bool {
+  if !self.alive {
+    return false
+  }
+  let changed = self.state.delete_backward()
+  self.after_state_mutation()
+  changed
+}
+
+///|
+pub fn TextEditorView::delete_forward(self : TextEditorView) -> Bool {
+  if !self.alive {
+    return false
+  }
+  let changed = self.state.delete_forward()
+  self.after_state_mutation()
+  changed
+}
+
+///|
+pub fn TextEditorView::delete_word_backward(self : TextEditorView) -> Bool {
+  if !self.alive {
+    return false
+  }
+  let changed = self.state.delete_word_backward()
+  self.after_state_mutation()
+  changed
+}
+
+///|
+pub fn TextEditorView::delete_word_forward(self : TextEditorView) -> Bool {
+  if !self.alive {
+    return false
+  }
+  let changed = self.state.delete_word_forward()
+  self.after_state_mutation()
+  changed
+}
+
+///|
+pub fn TextEditorView::set_caret(self : TextEditorView, offset : Int32) -> Unit {
+  if !self.alive {
+    return
+  }
+  self.state.set_caret(offset)
+  self.after_state_mutation()
+}
+
+///|
+pub fn TextEditorView::set_selection(
+  self : TextEditorView,
+  anchor : Int32,
+  focus : Int32,
+) -> Unit {
+  if !self.alive {
+    return
+  }
+  self.state.set_selection(anchor, focus)
+  self.after_state_mutation()
+}
+
+///|
+pub fn TextEditorView::select_all(self : TextEditorView) -> Unit {
+  if !self.alive {
+    return
+  }
+  self.state.select_all()
+  self.after_state_mutation()
+}
+
+///|
+pub fn TextEditorView::move_left(
+  self : TextEditorView,
+  extend_selection~ : Bool = false,
+) -> Bool {
+  if !self.alive {
+    return false
+  }
+  let moved = self.state.move_left(extend_selection~)
+  self.after_state_mutation()
+  moved
+}
+
+///|
+pub fn TextEditorView::move_right(
+  self : TextEditorView,
+  extend_selection~ : Bool = false,
+) -> Bool {
+  if !self.alive {
+    return false
+  }
+  let moved = self.state.move_right(extend_selection~)
+  self.after_state_mutation()
+  moved
+}
+
+///|
+pub fn TextEditorView::move_word_left(
+  self : TextEditorView,
+  extend_selection~ : Bool = false,
+) -> Bool {
+  if !self.alive {
+    return false
+  }
+  let moved = self.state.move_word_left(extend_selection~)
+  self.after_state_mutation()
+  moved
+}
+
+///|
+pub fn TextEditorView::move_word_right(
+  self : TextEditorView,
+  extend_selection~ : Bool = false,
+) -> Bool {
+  if !self.alive {
+    return false
+  }
+  let moved = self.state.move_word_right(extend_selection~)
+  self.after_state_mutation()
+  moved
+}
+
+///|
+pub fn TextEditorView::move_line_start(
+  self : TextEditorView,
+  extend_selection~ : Bool = false,
+) -> Bool {
+  if !self.alive {
+    return false
+  }
+  let moved = self.state.move_line_start(extend_selection~)
+  self.after_state_mutation()
+  moved
+}
+
+///|
+pub fn TextEditorView::move_line_end(
+  self : TextEditorView,
+  extend_selection~ : Bool = false,
+) -> Bool {
+  if !self.alive {
+    return false
+  }
+  let moved = self.state.move_line_end(extend_selection~)
+  self.after_state_mutation()
+  moved
+}
+
+///|
+pub fn TextEditorView::move_doc_start(
+  self : TextEditorView,
+  extend_selection~ : Bool = false,
+) -> Bool {
+  if !self.alive {
+    return false
+  }
+  let moved = self.state.move_doc_start(extend_selection~)
+  self.after_state_mutation()
+  moved
+}
+
+///|
+pub fn TextEditorView::move_doc_end(
+  self : TextEditorView,
+  extend_selection~ : Bool = false,
+) -> Bool {
+  if !self.alive {
+    return false
+  }
+  let moved = self.state.move_doc_end(extend_selection~)
+  self.after_state_mutation()
+  moved
+}
+
+///|
+/// Moves the caret up one visual line using `layout_text`'s committed
+/// `ShapedTextId` and `preferred_x` when laid out, falling back to logical
+/// line navigation otherwise.
+pub fn TextEditorView::move_up(
+  self : TextEditorView,
+  extend_selection~ : Bool = false,
+  query? : &@layout.TextLayoutQuery,
+) -> Bool {
+  if !self.alive {
+    return false
+  }
+  let q = match query {
+    Some(override_q) => override_q
+    None => self.query
+  }
+  let layout_fresh = !self.layout.is_dirty(self.layout_text) &&
+    self.state.display_text() == self.last_synced_text
+  let moved = if layout_fresh {
+    match self.layout.committed_frame(self.layout_text) {
+      Some(frame) if !frame.shaped_text_id().is_none() =>
+        self.state.move_up_with_layout(
+          frame.shaped_text_id(),
+          q,
+          extend_selection~,
+        )
+      _ => self.state.move_up(extend_selection~)
+    }
+  } else {
+    self.state.move_up(extend_selection~)
+  }
+  self.after_state_mutation()
+  moved
+}
+
+///|
+/// Moves the caret down one visual line using `layout_text`'s committed
+/// `ShapedTextId` and `preferred_x` when laid out, falling back to logical
+/// line navigation otherwise.
+pub fn TextEditorView::move_down(
+  self : TextEditorView,
+  extend_selection~ : Bool = false,
+  query? : &@layout.TextLayoutQuery,
+) -> Bool {
+  if !self.alive {
+    return false
+  }
+  let q = match query {
+    Some(override_q) => override_q
+    None => self.query
+  }
+  let layout_fresh = !self.layout.is_dirty(self.layout_text) &&
+    self.state.display_text() == self.last_synced_text
+  let moved = if layout_fresh {
+    match self.layout.committed_frame(self.layout_text) {
+      Some(frame) if !frame.shaped_text_id().is_none() =>
+        self.state.move_down_with_layout(
+          frame.shaped_text_id(),
+          q,
+          extend_selection~,
+        )
+      _ => self.state.move_down(extend_selection~)
+    }
+  } else {
+    self.state.move_down(extend_selection~)
+  }
+  self.after_state_mutation()
+  moved
+}
+
+///|
+pub fn TextEditorView::undo(self : TextEditorView) -> Bool {
+  if !self.alive {
+    return false
+  }
+  let changed = self.state.undo()
+  self.after_state_mutation()
+  changed
+}
+
+///|
+pub fn TextEditorView::redo(self : TextEditorView) -> Bool {
+  if !self.alive {
+    return false
+  }
+  let changed = self.state.redo()
+  self.after_state_mutation()
+  changed
+}
+
+///|
+pub fn TextEditorView::copy(self : TextEditorView) -> String? {
+  if !self.alive {
+    return None
+  }
+  self.state.copy()
+}
+
+///|
+pub fn TextEditorView::cut(self : TextEditorView) -> String? {
+  if !self.alive {
+    return None
+  }
+  let res = self.state.cut()
+  self.after_state_mutation()
+  res
+}
+
+///|
+pub fn TextEditorView::paste(self : TextEditorView, text : String) -> Bool {
+  if !self.alive {
+    return false
+  }
+  let changed = self.state.paste(text)
+  self.after_state_mutation()
+  changed
+}
+
+///|
+pub fn TextEditorView::set_marked_text(
+  self : TextEditorView,
+  marked : String,
+  sub_sel_start : Int32,
+  sub_sel_end : Int32,
+  replacement_range? : TextRange,
+) -> Unit {
+  if !self.alive {
+    return
+  }
+  self.state.set_marked_text(
+    marked,
+    sub_sel_start,
+    sub_sel_end,
+    replacement_range?,
+  )
+  self.after_state_mutation()
+}
+
+///|
+pub fn TextEditorView::update_composition(
+  self : TextEditorView,
+  marked : String,
+  cursor_pos : Int32,
+) -> Unit {
+  if !self.alive {
+    return
+  }
+  self.state.update_composition(marked, cursor_pos)
+  self.after_state_mutation()
+}
+
+///|
+pub fn TextEditorView::commit_composition(
+  self : TextEditorView,
+  text? : String,
+) -> Bool {
+  if !self.alive {
+    return false
+  }
+  let committed = self.state.commit_composition(text?)
+  self.after_state_mutation()
+  committed
+}
+
+///|
+pub fn TextEditorView::unmark_text(self : TextEditorView) -> Bool {
+  if !self.alive {
+    return false
+  }
+  let committed = self.state.unmark_text()
+  self.after_state_mutation()
+  committed
+}
+
+///|
+pub fn TextEditorView::cancel_composition(self : TextEditorView) -> Bool {
+  if !self.alive {
+    return false
+  }
+  let cancelled = self.state.cancel_composition()
+  self.after_state_mutation()
+  cancelled
+}
+
+///|
+pub fn TextEditorView::apply_external_text(
+  self : TextEditorView,
+  text : String,
+  expected_version : Int64,
+  record_undo~ : Bool = false,
+) -> ExternalSyncResult {
+  if !self.alive {
+    return ExternalSyncResult::IgnoredStale
+  }
+  let res = self.state.apply_external_text(text, expected_version, record_undo~)
+  if res == ExternalSyncResult::Applied {
+    self.after_state_mutation()
+  }
+  res
+}
