@@ -1,0 +1,69 @@
+# 运行记录：focus-and-text-editor（Q-03）
+
+本任务属于队列 `/Users/draco/Work/fluxionlab/prism/main/docs/prism/prism.md`。主 agent 在任何终止出口（状态头 status 为 已完成、停止尝试、不可实现 或 协议失败）写入终态总结并向用户报告之后、启动接力会话之前，必须先把 `docs/focus-and-text-editor/` 的终态记录提交落盘（执行 `git add -A docs/focus-and-text-editor && (git diff --cached --quiet || git commit -m "docs(focus-and-text-editor): record terminal status")` 并确认 `git status --porcelain` 为空；若本任务直接在 `main` 分支执行，紧接着执行 `git pull --rebase origin main && git push origin main` 将该纯文档终态记录推送至远端，无需为此纯文档提交重跑 CI；若本任务在隔离 worktree 执行，仅当终态 status 为 `已完成` 时按第 6 条将终态记录合入并推送 `main`，当终态 status 为 `停止尝试`、`不可实现` 或 `协议失败` 时只执行 `git push -u origin focus-and-text-editor` 保留分支与 worktree 现场，严禁将未验收通过的分支推送至 `main`）。完成上述终态记录同步后，使用 `/Users/draco/Work/fluxionlab/prism/main/prompt/skill/new-antigravity-session.md` 中的方法启动一个新的 chat（执行 `bash /Users/draco/Work/fluxionlab/prism/main/prompt/skill/new_antigravity_session.sh -w /Users/draco/Work/fluxionlab/prism/main --model gemini-4-neon-high 'Please execute /Users/draco/Work/fluxionlab/prism/main/docs/prism/prism.md'`），只要启动并确认输出 conversationId 就可以结束，不要自己执行队列文档。主会话中断后恢复的主 agent 到终态时同样执行本条。
+
+- **生成印记**：`generated-by: orchestrated-task | template-sha256: e585c1c01309 | generated-at: 2026-12-15`
+- **执行环境差异说明**：在 Antigravity 内通过 `invoke_subagent(TypeName="self", Model="inherit")` 派发隔离上下文的子角色（独立评审、工作者、验收者），并经 `send_message` 实现同一步续用与双工问答；工具不返回 token/费用明细时用量记「无」。
+
+## 2026-12-15 17:55 +0800 | d=0 首次立项 | 主 agent
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：已生成自包含任务文件 `docs/focus-and-text-editor/focus-and-text-editor-task.md` 与七部分设计文档 `docs/focus-and-text-editor/focus-and-text-editor.md`，用 `prompt/skill/cycle.mjs` 初始化状态头（`status: 立项中`、`design-round: 0/3`、`cycle: 0/5`、`milestones: 0/3`、`risks: 1/3`、`progress: 未达成的编号要求项(down): 8`、`next-step: 待评审`），并完成基线切片验证与风险 `R-01` 立项期退休。
+- **上一轮预期核对**：无（首轮立项）。
+- **本轮预期与预计投入**：独立评审完成 `d=0` 首次立项四条件审查（预计 `3–6m`），若无阻塞项直接通过并开启 `M-01.1`，若有阻塞项则在 `d=1` 一次修订闭合。
+- **偏离**：无。
+- **证据位置**：
+  - 任务文件：`docs/focus-and-text-editor/focus-and-text-editor-task.md`
+  - 设计文档：`docs/focus-and-text-editor/focus-and-text-editor.md`
+  - 立项切片证据：`docs/focus-and-text-editor/evidence/d0/upstream_slice.log`、`docs/focus-and-text-editor/evidence/d0/baseline_ci.log`、`docs/focus-and-text-editor/evidence/d0/boundary_check.log`
+- **本轮用量**：无
+- **活动墙钟**：约 6 分钟
+- **下一步**：派发独立评审（进入方式：首次立项的评审）。
+
+## 2026-12-15 18:02 +0800 | d=0 首次立项评审 | 独立评审
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：`通过`（四条评审条件全部满足，无阻塞项；记入 3 条非阻塞注意事项 `N-01..N-03`）。
+- **上一轮预期核对**：
+  - 预期 1（独立评审完成 `d=0` 首次立项四条件审查，预计 `3–6m`，无阻塞项直接通过并开启 `M-01.1`）：**命中**（约 `4m` 完成独立源码/基线核验并直接通过；证据：`docs/focus-and-text-editor/focus-and-text-editor-review.md`）。
+- **本轮预期与预计投入**：
+  - 预期 1：`./src/focus` 在 `native`/`js`/`wasm-gc` 三后端 `--deny-warn` 类型检查与单元测试全部零警告、0 失败通过，覆盖 R1–R4 及清零诊断。
+  - 预期 2：`git diff --name-only origin/main...HEAD` 越界文件数为 `0`，`src/focus/moon.pkg` 禁止导入数为 `0`，全仓 `bash scripts/ci.sh` 退出码 `0`。
+  - 预期 3：进度量 `未达成的编号要求项(down)` 由 `8` 降至 `4`，且 `evidence/cycle-1/` 留存至少 1 处负向资格化证据。
+  - 预计投入：工作者 `M-01.1` 活动墙钟 `12–18m`，独立验收者 `cycle 1` `4–5m`。
+- **偏离**：无。
+- **证据位置**：
+  - 评审账本：`docs/focus-and-text-editor/focus-and-text-editor-review.md`
+  - 验收记录：`docs/focus-and-text-editor/focus-and-text-editor-acceptance.md`
+  - 状态头更新：`docs/focus-and-text-editor/focus-and-text-editor.md#L1-L11`
+  - 独立复核的上游接口与基线：`.deps/delta/src/{core,list,patch}`、`.deps/layout/src/{engine,text/virtual_measurer,tree}`、`.deps/locus/src/{input,scene}`、`scripts/ci.sh`、`src/upstream_contract_test.mbt`（三后端 `8/8` 复跑通过）
+- **本轮用量**：无
+- **活动墙钟**：约 4 分钟
+- **下一步**：由主 agent 派发工作者执行 `M-01.1`。
+
+## 2026-12-15 18:03 +0800 | 派发 M-01.1 工作者 | 主 agent
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：收到 `d=0` 独立评审结论 **`通过`**（0 阻塞项，3 条非阻塞注意事项 `N-01..N-03`），核对状态头（`status: 实现中`、`current-milestone: M-01`、`next-step: M-01.1：实现 src/focus/ 全部核心模块、更新 .mbti 并通过三后端全覆盖单测与 bash scripts/ci.sh`）与验收记录一致；准备派发工作者执行 `M-01.1`。
+- **上一轮预期核对**：立项评审预计 `3–6m` 无阻塞一次通过 → 命中（`d=0` 约 `4m` 一次通过）。
+- **本轮预期与预计投入**：按验收记录预计工作者 `12–18m` 完成 `M-01.1` 并提交检查点与提案。
+- **偏离**：无。
+- **证据位置**：`docs/focus-and-text-editor/focus-and-text-editor-review.md`、`docs/focus-and-text-editor/focus-and-text-editor-acceptance.md`
+- **本轮用量**：无
+- **活动墙钟**：约 1 分钟
+- **下一步**：派发工作者（`M-01.1`，模型 Gemini 4 Neon / High）执行。
+
+## 2026-12-15 18:16 +0800 | M-01.1 实现 src/focus/ | 工作者
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：完成 `src/focus/` 全部核心模块（`handles.mbt`、`types.mbt`、`manager.mbt`、`list_binding.mbt`、`focus_test.mbt`、`moon.pkg`、`pkg.generated.mbti`），代码检查点提交 `98a86e9`；三后端 `--deny-warn` 类型检查与 11/11 单测、2 组负向资格化对照、边界/依赖检查与全仓 `bash scripts/ci.sh` 全 7 步均通过；已将里程碑 `M-01` 标为 `待审` 并在验收记录末尾提交「工作者提案」。
+- **上一轮预期核对**：本角色为工作者，待 `cycle 1` 验收者独立核对三项预期（本步自查全部满足：`C-1` 三后端 11/11 通过、`C-3` 0 越界 0 禁止导入且 `ci.sh` 全绿、负向资格化 2/2 检出并还原通过）。
+- **本轮预期与预计投入**：交付 `cycle 1` 验收者复验 `M-01`（预计验收 `4–5m`）。
+- **偏离**：无。
+- **证据位置**：
+  - 代码提交：`98a86e9`
+  - 验收记录工作者提案：`docs/focus-and-text-editor/focus-and-text-editor-acceptance.md`
+  - 证据日志：`docs/focus-and-text-editor/evidence/cycle-1/c1_focus_tests.log`、`negative_qualification.log`、`c3_boundary_and_deps.log`、`ci_full.log`
+- **本轮用量**：无
+- **活动墙钟**：约 12 分钟
+- **下一步**：交由主 agent 派发 `cycle 1` 独立验收者复验 `M-01`。
