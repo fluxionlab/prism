@@ -128,3 +128,58 @@
 - **本轮用量**：无（执行环境未报告 token/费用；外部付费 `0 美元`）
 - **活动墙钟**：`2m`（`06:44`–`06:46 +0800`）
 - **下一步**：交由独立验收者执行 `cycle 2` 验收。
+
+## 派发验收 cycle=2 | 主 agent
+- **时间**：`2026-12-16 06:47 +0800`
+- **派发对象**：验收者（圈 `2`，核验 `M-01.1` `DEF-01` 修复与里程碑 `M-01` 待审）
+- **模型与强度**：Gemini 4 Neon / High（`invoke_subagent(TypeName="self", Model="inherit")`）
+- **摘要**：核对 `M-01.1` 续用已留下代码提交 `1a9809e` 与记录提交 `0dde1ad`、工作树干净、`M-01` 已重新标为 `待审` 且已更新「工作者提案」，新起独立验收者执行 `cycle=2` 复验。
+- **用量**：无
+
+
+## 验收 cycle=2 | 验收者
+- **模型与强度**：Gemini 4 Neon / High（`invoke_subagent(TypeName="self", Model="inherit")`）
+- **结论**：**`接受`**（`M-01` 标为 **`已完成`**，`milestones: 1/3`；退休风险 `R-03`、`R-04`，`risks: 4/6`；进度量 `未达成的编号要求项(down) = 5`；`cycle: 2/5`；`current-milestone: M-02`；`next-step` 推进至 `M-02.1`）。
+- **对上一轮预期的逐条核对**（在提交 `1a9809eef6b5fcf64d6c28aba4ba172904e39f3f` 干净克隆 `_build/verify-cycle-2` 上独立核验，验后已清理）：
+  1. 「`DEF-01` 在 `open_window` 与 `open_custom` 的 `Windows` 挂载期平台与首帧 `MenuPatch` 回归测试上完成先红后绿闭合，且在 `native`/`js`/`wasm-gc` 三后端全绿」：**命中**（先红证据 `evidence/cycle-2/def01_red_before_fix.txt` 复现 `Some(MacOS) != Some(Windows)`；干净克隆 `1a9809e` 全量三后端测试通过：Native `169/169`、JS `166/166`、Wasm-GC `166/166`，净增 `2` 个 `DEF-01` 回归用例并核查 `src/app/` 全部 9 处底层 + 2 处门面同构开窗入口均已透传 `platform~` 至 `root(ctx)` 与 Frame 0 之前）。
+  2. 「`bash scripts/update-mbti.sh` 零漂移、`src/pkg.generated.mbti` 仅含 `version()`、`src/app/pkg.generated.mbti` 0 泄漏钩子，且全量 `bash scripts/ci.sh` 零警告通过，`M-01` 可验收通过并退休 `R-03`、`R-04`」：**命中**（干净克隆 `_build/verify-cycle-2` 实测 `MBTI_DRIFT_CHECK=PASS`、`src/pkg.generated.mbti` 仅 `pub fn version() -> String`、`LEAKED_HOOKS=[]`、`WIRE_OFFSET_LEAKS=[]`、`bash scripts/ci.sh` `21.6s` 全绿零警告（C11 `tests=28` `bytes_rc=185/185`、macOS `tests=32` `bytes_rc=363/363` `ct_live=0`、`WINDOWS_STATIC_OK`、三上游 `dirty=0`）；release `spine_native.a` `nm -g` 实测 `moonbit_init=1` 及 `29/29` `#export_name` 符号齐全；独立 200 轮交替 `APP_KIND_WORKSPACE`/`prism_bridge_window_create_app` C11 RSS 探针实测 `drift=0.00MB` / `slope=0.00KB/r` / `alloc=13400/rel=13400` / `live=0`）。
+  3. 「预计投入 `5–10m`」：**命中**（工作者实测活动墙钟 `2m` 且全部 2 条预期命中）。
+- **缺陷检索行**：
+  - `缺陷 | R1 / D-01（src/app/facade.mbt DesktopApp 平台惯例与首帧渲染契约） | 跨边界丢字段·src/app | 同构开窗入口未在 root(ctx) 与 Frame 0 前透传 PlatformKind | DEF-01（已关闭） | 修复提交 1a9809e，三后端先红后绿回归全绿（169/166/166）`
+- **本轮写下的预期与预计投入**：
+  1. `M-02.1` 落地同构三后端 `src/app/endurance_stress_test.mbt` 以及 C11、macOS（含 `CFGetRetainCount` 零异常）、Windows（含 `GetProcessMemoryInfo` / `psapi.lib`）共 4 层 `>= 200` 轮 8 阶段全栈长稳压力与 OS 级 RSS 稳态回归套件，本机全量 `bash scripts/ci.sh` 零警告全绿且 `.mbti` 零漂移、三上游零污染。
+  2. 推送至 `origin main` 的 `M-02` 代码检查点在 GitHub Actions 上经 `gh run watch "$RUN_ID" --exit-status` / `gh run view "$RUN_ID"` 确认 `ubuntu-latest`、`macos-latest`、`windows-latest` 三平台 100% 绿色通过且原始日志实证满 `>= 200` 轮指标、全部原生资源账本 `== 0` 及 RSS/PrivateUsage 稳态达标（退休 `R-05`）。
+  3. 预计投入：`25–40m`（含四层 200 轮实现、本机验证与三平台 CI 实测）。
+- **偏离**：切换至 `M-02` 时未调用 `progress redefine`，因为设计文档规定 `M-01..M-03` 全程共用同一进度量 `未达成的编号要求项(down)`（`6 -> 5 -> 3 -> 0`），直接 `progress append 5` 保持单一口径连续性且避免无意义切分，目的（使当前里程碑剩余工作可见且不跨口径比较）仍完全满足。
+- **证据位置**：
+  - 代码验证提交：`1a9809eef6b5fcf64d6c28aba4ba172904e39f3f`（干净克隆 `_build/verify-cycle-2` 复验，已清理）
+  - `docs/app-facade-and-acceptance/evidence/cycle-2/def01_red_before_fix.txt`
+  - `docs/app-facade-and-acceptance/app-facade-and-acceptance-acceptance.md`
+  - `docs/app-facade-and-acceptance/app-facade-and-acceptance.md`（状态头、Section 4 `R-03`/`R-04`、Section 6 `M-01`）
+- **本轮用量**：无（执行环境未报告 token/费用；外部付费 `0 美元`）
+- **活动墙钟**：`4m`（`06:47`–`06:51 +0800`）
+- **下一步**：主 agent 派发新工作者执行 `M-02.1`。
+
+## 派发工作者 M-02.1 | 主 agent
+- **时间**：`2026-12-16 06:52 +0800`
+- **派发对象**：工作者（新起，步 `M-02.1`）
+- **模型与强度**：Gemini 4 Neon / High（`invoke_subagent(TypeName="self", Model="inherit")`）
+- **摘要**：`cycle 2` 验收结论为 `接受`，`M-01` 已标为 `已完成`（`milestones: 1/3`、`risks: 4/6`，`R-03`/`R-04` 退休、`DEF-01` 全同类闭合）；核对状态头与验收记录一致，新起工作者执行 `M-02.1`。
+- **用量**：无
+
+
+## 步 M-02.1 | 工作者
+- **模型与强度**：Gemini 4 Neon / High（`invoke_subagent(TypeName="self", Model="inherit")`）
+- **结论**：完成 `M-02.1` 四层（同构三后端 + C11 + macOS 含 `CFGetRetainCount` 零异常 + Windows 含 `GetProcessMemoryInfo`/`psapi.lib`）`>= 200` 轮全栈 8 阶段长稳压力与 OS 级 RSS 稳态回归套件落地、问题排障与三平台 GitHub Actions 全绿实测（最终代码检查点提交 `92432fa`，对应 CI `RUN_ID=49674383166`），并将 `M-02` 标为 `待审`。关键成果：① `src/app/endurance_stress_test.mbt` 在 `native`/`js`/`wasm-gc` 三后端全部跑通 200 轮 8 阶段闭环（`6.3s`/`6.7s`/`2.9s`，`shaped=78560/78560`、`blink4k_max_area=35`、`runtime_clean=true`）；② `platforms/shared/test_c11_roundtrip.c` 落地跨平台无 `<windows.h>` 的 250 轮 OS RSS 稳态回归（`ubuntu-latest` `drift=0.00MB`/`slope=0.00KB/r`、`macos-latest` `drift=0.05MB`/`slope=0.21KB/r`、`windows-latest` `drift=9.53MB`/`slope=43.38KB/r`/`tail_slope=-17.08KB/r`）；③ `platforms/macos/` 新增 `CFGetRetainCount(shaped->frame) == 1` 校验、释放/替换 `MTLTexture` 前调用 `setPurgeableState:MTLPurgeableStateEmpty` 及每轮 `@autoreleasepool` + `CATransaction`/`NSRunLoop` 排空，将 `macos-latest` 200 轮 RSS 稳态斜率从 `+216.59 KB/r` 降至 `-63.73 KB/r`（`ct_retain_anomalies=0`、`ct_live=0`、`a11y_live=0`、`menu_live=0`）；④ `platforms/windows/test_windows_host.cpp` 与 `scripts/test-native-hosts.sh`（补充 `psapi.lib` 与非 Windows 静态校验）在 `windows-latest` 首次零警告编译并通过 200 轮压测（`PrivateUsage` `drift=-0.47MB`/`slope=-2.77KB/r`、`dw_shaped=78560/78560`、`dw_nonzero_final_release=0`、`dw_live=0`/`uia_live=0`/`hmenu_live=0`/`haccel_live=0`/`drop_target_live=0`）；⑤ 本机 `bash scripts/ci.sh`（`46.0s`）与三平台 CI `RUN_ID=49674383166`（`ubuntu-latest` `1m51s`、`macos-latest` `2m5s`、`windows-latest` `3m23s`）均 100% 绿色通过，`.mbti` 零漂移、三上游零污染。
+- **对上一轮预期的逐条核对**：由 `cycle 3` 独立验收者核对（工作者自查 2 条预期均已达成）。
+- **本轮写下的预期与预计投入**：交由 `cycle 3` 独立验收者复验 `92432fa` 与 CI `RUN_ID=49674383166` 并确认 `M-02` 完成、退休 `R-05`（预计验收墙钟 `4–5m`）。
+- **偏离**：无。
+- **证据位置**：
+  - 代码检查点提交：`92432fac2d268cdf63bd7ba2b51e092bd9fea6dc`（序列 `9ca38ae` → `a619298` → `92432fa`）
+  - 远端三平台 CI：`RUN_ID=49674383166`（`ubuntu-latest` `153006766512`、`macos-latest` `153006766607`、`windows-latest` `153006766180`）
+  - `docs/app-facade-and-acceptance/evidence/cycle-3/ci_local_m02_final.txt`
+  - `docs/app-facade-and-acceptance/evidence/cycle-3/ci_run_49674383166_summary.txt`
+  - `docs/app-facade-and-acceptance/app-facade-and-acceptance-acceptance.md`（「工作者提案」）
+- **本轮用量**：无（执行环境未报告 token/费用；外部付费 `0 美元`）
+- **活动墙钟**：`47m`（`06:52`–`07:39 +0800`，含 3 次远端三平台 CI 等待约 `23m`）
+- **下一步**：交由独立验收者执行 `cycle 3` 验收。
