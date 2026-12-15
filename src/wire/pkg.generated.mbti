@@ -8,9 +8,27 @@ import {
 }
 
 // Values
+pub const EVENT_TAG_CARET_BLINK_TICK : Int32 = 14
+
+pub const EVENT_TAG_CLIPBOARD_PASTE : Int32 = 22
+
 pub const EVENT_TAG_CLOSE : Int32 = 6
 
 pub const EVENT_TAG_IDLE_TICK : Int32 = 9
+
+pub const EVENT_TAG_IME_CANCEL_COMPOSITION : Int32 = 19
+
+pub const EVENT_TAG_IME_INSERT_TEXT : Int32 = 20
+
+pub const EVENT_TAG_IME_SET_MARKED_TEXT : Int32 = 16
+
+pub const EVENT_TAG_IME_UNMARK_TEXT : Int32 = 18
+
+pub const EVENT_TAG_IME_UPDATE_COMPOSITION : Int32 = 17
+
+pub const EVENT_TAG_KEY_EVENT : Int32 = 15
+
+pub const EVENT_TAG_POINTER_CANCEL : Int32 = 13
 
 pub const EVENT_TAG_POINTER_DOWN : Int32 = 2
 
@@ -19,6 +37,8 @@ pub const EVENT_TAG_POINTER_LEAVE_VIEWPORT : Int32 = 4
 pub const EVENT_TAG_POINTER_MOVE : Int32 = 1
 
 pub const EVENT_TAG_POINTER_UP : Int32 = 3
+
+pub const EVENT_TAG_POINTER_WHEEL : Int32 = 12
 
 pub const EVENT_TAG_PROBE_STEP : Int32 = 11
 
@@ -29,6 +49,8 @@ pub const EVENT_TAG_SURFACE_LOST : Int32 = 10
 pub const EVENT_TAG_TRIGGER_CLEAR_LAST_NODE : Int32 = 7
 
 pub const EVENT_TAG_TRIGGER_VISUAL_ONLY_UPDATE : Int32 = 8
+
+pub const EVENT_TAG_WORKSPACE_ACTION : Int32 = 21
 
 pub const FRAME_COMMIT_HEADER_BYTES : Int32 = 40
 
@@ -45,6 +67,52 @@ pub const FRAME_FLAG_IS_NOOP : Int32 = 1
 pub const HOST_EVENT_BYTES : Int32 = 56
 
 pub const HOST_EVENT_MAGIC : UInt32 = 0x454D5250
+
+pub const HOST_EVENT_MAX_UTF16_LEN : Int32 = 1048576
+
+pub const HOST_EVENT_WHEEL_BYTES : Int32 = 64
+
+pub const IME_NO_REPLACEMENT : Int32 = -1
+
+pub const KEY_CODE_ARROW_DOWN : Int32 = 8
+
+pub const KEY_CODE_ARROW_LEFT : Int32 = 9
+
+pub const KEY_CODE_ARROW_RIGHT : Int32 = 10
+
+pub const KEY_CODE_ARROW_UP : Int32 = 7
+
+pub const KEY_CODE_BACKSPACE : Int32 = 5
+
+pub const KEY_CODE_CHAR : Int32 = 0
+
+pub const KEY_CODE_DELETE : Int32 = 6
+
+pub const KEY_CODE_END : Int32 = 12
+
+pub const KEY_CODE_ENTER : Int32 = 2
+
+pub const KEY_CODE_ESCAPE : Int32 = 3
+
+pub const KEY_CODE_F : Int32 = 15
+
+pub const KEY_CODE_HOME : Int32 = 11
+
+pub const KEY_CODE_NAMED : Int32 = 16
+
+pub const KEY_CODE_PAGE_DOWN : Int32 = 14
+
+pub const KEY_CODE_PAGE_UP : Int32 = 13
+
+pub const KEY_CODE_SPACE : Int32 = 4
+
+pub const KEY_CODE_TAB : Int32 = 1
+
+pub const KEY_KIND_DOWN : Int32 = 0
+
+pub const KEY_KIND_REPEAT : Int32 = 1
+
+pub const KEY_KIND_UP : Int32 = 2
 
 pub const MODIFIERS_VALID_MASK : Int32 = 15
 
@@ -76,6 +144,26 @@ pub const TEXT_MEASURE_RESULT_MAGIC : UInt32 = 0x524D5250
 
 pub const WIRE_ALIGNMENT : Int32 = 8
 
+pub const WORKSPACE_ACTION_CLOSE_MODAL : Int32 = 3
+
+pub const WORKSPACE_ACTION_FOCUS_EDITOR : Int32 = 6
+
+pub const WORKSPACE_ACTION_MAX : Int32 = 8
+
+pub const WORKSPACE_ACTION_MIN : Int32 = 1
+
+pub const WORKSPACE_ACTION_OPEN_CONTEXT_MENU : Int32 = 8
+
+pub const WORKSPACE_ACTION_OPEN_MODAL : Int32 = 2
+
+pub const WORKSPACE_ACTION_REORDER_ROWS : Int32 = 1
+
+pub const WORKSPACE_ACTION_RESET_SPLIT : Int32 = 7
+
+pub const WORKSPACE_ACTION_SCROLL_TABLE_TO_ROW : Int32 = 5
+
+pub const WORKSPACE_ACTION_TOGGLE_TREE_NODE : Int32 = 4
+
 pub fn decode_frame_commit(Bytes) -> Result[DecodedFrameCommit, ProtocolError]
 
 pub fn decode_host_event(Bytes) -> Result[HostEvent, ProtocolError]
@@ -93,6 +181,8 @@ pub fn encode_text_measure_query(TextMeasureQueryWire) -> Result[Bytes, Protocol
 pub fn encode_text_measure_result(TextMeasureResultWire) -> Result[Bytes, ProtocolError]
 
 pub fn frame_commit_display_offset(Int32, Int32) -> Int32
+
+pub fn host_event_aligned_bytes(Int32) -> Int32
 
 // Errors
 
@@ -150,6 +240,17 @@ pub(all) enum HostEvent {
   IdleTick
   SurfaceLost
   ProbeStep(step~ : Int32)
+  PointerWheel(pointer_id~ : Int32, x~ : Double, y~ : Double, delta_x~ : Double, delta_y~ : Double, modifiers~ : Int32)
+  PointerCancel(pointer_id~ : Int32)
+  CaretBlinkTick
+  KeyEvent(key_kind~ : Int32, key_code_tag~ : Int32, key_arg~ : Int32, modifiers~ : Int32, text~ : String)
+  ImeSetMarkedText(text~ : String, sub_sel_start~ : Int32, sub_sel_len~ : Int32, rep_start~ : Int32, rep_len~ : Int32)
+  ImeUpdateComposition(text~ : String, cursor_pos~ : Int32)
+  ImeUnmarkText
+  ImeCancelComposition
+  ImeInsertText(text~ : String, rep_start~ : Int32, rep_len~ : Int32)
+  WorkspaceAction(action~ : Int32, arg0~ : Int32, arg1~ : Int32)
+  ClipboardPaste(text~ : String)
 }
 
 #derive(Eq, @debug.Debug)

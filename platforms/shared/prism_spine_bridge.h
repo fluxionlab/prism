@@ -24,6 +24,15 @@ typedef struct prism_window_callbacks {
   prism_window_on_frame_commit_fn on_frame_commit;
 } prism_window_callbacks_t;
 
+typedef struct prism_window_interaction_callbacks {
+  void *user_data;
+  prism_window_caret_rect_fn caret_rect;
+  prism_window_selection_rects_fn selection_rects;
+  prism_window_hit_test_point_fn hit_test_point;
+  prism_window_clipboard_write_utf16_fn clipboard_write_utf16;
+  prism_window_clipboard_read_utf16_fn clipboard_read_utf16;
+} prism_window_interaction_callbacks_t;
+
 typedef struct prism_window_router_stats {
   int64_t registered_windows;
   int64_t dropped_measure_callbacks;
@@ -136,8 +145,9 @@ int32_t prism_bridge_window_create_utf16_probe(
 int32_t prism_bridge_window_render_frame(uint64_t window_handle);
 
 /*
- * Encodes `event` to 56-byte wire format, wraps in `moonbit_make_bytes_raw`,
- * dispatches across `#borrow`, and unconditionally calls `moonbit_decref`.
+ * Encodes `event` (fixed 56B, 64B PointerWheel, or variable-length UTF-16 LE),
+ * wraps in `moonbit_make_bytes_raw`, dispatches across `#borrow`, and
+ * unconditionally calls `moonbit_decref`.
  * Unregisters `window_handle` after a successful `HostEvent::Close`.
  */
 int32_t prism_bridge_window_dispatch_event(
@@ -172,6 +182,51 @@ int32_t prism_bridge_window_get_diagnostics(
 int32_t prism_bridge_window_get_last_stats(
     uint64_t window_handle,
     prism_frame_stats_t *out_stats);
+
+/* ---- Q-05 Per-window interaction callbacks & non-reentrant query API (D-03) ---- */
+
+/*
+ * Attaches or clears (when `callbacks == NULL`) optional synchronous TextLayoutQuery
+ * and clipboard callbacks for a registered `window_handle`.
+ */
+int32_t prism_bridge_window_set_interaction_callbacks(
+    uint64_t window_handle,
+    const prism_window_interaction_callbacks_t *callbacks);
+
+/* Configures platform kind (`PRISM_PLATFORM_MACOS` / `PRISM_PLATFORM_WINDOWS`). */
+int32_t prism_bridge_window_set_platform(
+    uint64_t window_handle,
+    int32_t platform_tag);
+
+/* Queries non-reentrant InteractionState (pointer capture, cursor, IME, FocusTrap). */
+int32_t prism_bridge_window_query_interaction_state(
+    uint64_t window_handle,
+    prism_interaction_state_t *out_state);
+
+/* Queries world-space rectangle for UTF-16 range `(start, len)` in focused editor. */
+int32_t prism_bridge_window_query_ime_rect_for_range(
+    uint64_t window_handle,
+    int32_t start,
+    int32_t len,
+    prism_ime_rect_result_t *out_rect);
+
+/*
+ * Queries UTF-16 substring for range `(start, len)` in focused editor.
+ * Always fills `*out_res`; returns PRISM_ERR_BUFFER_TOO_SMALL if `out_utf16` is
+ * NULL or `out_cap < out_res->utf16_len` (when valid && utf16_len > 0).
+ */
+int32_t prism_bridge_window_query_ime_substring(
+    uint64_t window_handle,
+    int32_t start,
+    int32_t len,
+    prism_ime_substring_result_t *out_res,
+    uint16_t *out_utf16,
+    int32_t out_cap);
+
+/* Queries unified WorkspaceSnapshot for a live APP_KIND_WORKSPACE window. */
+int32_t prism_bridge_window_query_workspace_snapshot(
+    uint64_t window_handle,
+    prism_workspace_snapshot_t *out_snap);
 
 /* Returns count of currently open multi-window instances on the shared DesktopRuntime. */
 int32_t prism_bridge_window_active_count(void);

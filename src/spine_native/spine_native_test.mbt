@@ -39,6 +39,13 @@ test "spine_native multi-window exports reject missing vtable, invalid args, and
   assert_eq(@spine_native.window_destroy(0x0000000100000001UL), -32)
   assert_eq(@spine_native.window_query_diagnostics(0UL), -32)
   assert_eq(@spine_native.window_query_last_stats(0UL), -32)
+  assert_eq(@spine_native.window_set_platform(0UL, 0), -32)
+  assert_eq(@spine_native.window_set_platform(0UL, -1), -1)
+  assert_eq(@spine_native.window_set_platform(0UL, 2), -1)
+  assert_eq(@spine_native.window_query_interaction_state(0UL), -32)
+  assert_eq(@spine_native.window_query_ime_rect_for_range(0UL, 0, 1), -32)
+  assert_eq(@spine_native.window_query_ime_substring(0UL, 0, 1), -32)
+  assert_eq(@spine_native.window_query_workspace_snapshot(0UL), -32)
   assert_eq(@spine_native.window_active_count(), 0)
   assert_eq(@spine_native.runtime_is_clean(), 1)
 }

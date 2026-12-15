@@ -1,0 +1,16 @@
+=== Negative PRISM_WINDOWS=required check on macOS ===
+PRISM_WINDOWS=required exit_code=1
+  [ok] m02_2_ime_pixels_scroll_retina_reorder_offscreen_emoji_clipboard_undo [CG-fallback] (sub_1x=84, base_1x=56, sub_scroll=84, sub_2x=336, ct_live=0)
+  [ok] m02_2_4k_caret_blink_micro_damage_and_zero_remeasure (viewport=3840x2160, area_off=28.0, area_on=28.0, metal_px=45, caret_dark=12->40, ct_live=0)
+  [ok] m02_2_cross_edge_split_drag_focustrap_wheel_cursor_context_menu_and_exit (cursor_changes=13, hit_tests=2, ct_live=0)
+MACOS_HOST_PASS tests=24 moonbit_init=1 bytes_rc=260/260 active_sessions=0 active_windows=0 runtime_clean=1
+error: PRISM_WINDOWS=required can only run on Windows (current OS: Darwin)
+=== Negative Win32 EDIT control regex qualification ===
+/var/folders/9r/155c_1zj17jfky9mn950rc3r0000gp/T/tmp.6VHev2LzD8:1:CreateWindowExW(0, L"EDIT", L"", 0, 0, 0, 0, 0, 0, 0, 0, 0);
+NEGATIVE_WIN32_EDIT_BLOCKED=1
+=== Upstream .deps cleanliness ===
+delta dirty=0
+layout dirty=0
+locus dirty=0
+=== Unidirectional DAG & OS header boundary ===
+DAG_CLEAN=1

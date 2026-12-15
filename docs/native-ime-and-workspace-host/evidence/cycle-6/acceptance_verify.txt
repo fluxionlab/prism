@@ -1,0 +1,45 @@
+# Cycle 6 Independent Verification Evidence (M-02 Full Milestone Acceptance)
+
+- Verified commit: `7bef1b07424f7896a7d7769c7387a051a1f455c3` (clean detached clone `_build/verify-cycle-6`)
+- Upstream `.deps/*`:
+  - `.deps/delta`: `77b41bb` (`dirty=0`)
+  - `.deps/layout`: `c36d709` (`dirty=0`)
+  - `.deps/locus`: `bb7d918` (`dirty=0`)
+
+## 1. Full 7-Step CI Gate (`PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh`)
+- Exit code: `0` (elapsed `18.6s`)
+- `[1/7]` `moon fmt --check ./src README.mbt.md`: PASS
+- `[2/7]` `.mbti` update & drift check: PASS (zero drift)
+- `[3/7]` `moon check --deny-warn` (`native`, `js`, `wasm-gc`): PASS
+- `[4/7]` `moon test --target native`: `137/137` PASS + `spine_native.a` built
+- `[5/7]` `moon test --target js`: `134/134` PASS
+- `[6/7]` `moon test --target wasm-gc`: `134/134` PASS
+- `[7/7]` Native host gate & suites:
+  - `Native host gate self-tests passed.`
+  - `Archive moonbit_init defined symbol count: 1`
+  - `C11_ROUNDTRIP_PASS tests=19 moonbit_init=1 bytes_rc=135/135 active_sessions=0 active_windows=0 runtime_clean=1`
+  - `MACOS_HOST_PASS tests=24 moonbit_init=1 bytes_rc=260/260 active_sessions=0 active_windows=0 runtime_clean=1`
+    - `m02_2_workspace_deterministic_replay_parity (mounted=16, scopes=807, layout=306, scene=337, shaped=79, ct_live=0)`
+    - `m02_2_ime_pixels_scroll_retina_reorder_offscreen_emoji_clipboard_undo [AUTO/Metal] (sub_1x=84, base_1x=56, sub_scroll=84, sub_2x=336, ct_live=0)`
+    - `m02_2_ime_pixels_scroll_retina_reorder_offscreen_emoji_clipboard_undo [CG-fallback] (sub_1x=84, base_1x=56, sub_scroll=84, sub_2x=336, ct_live=0)`
+    - `m02_2_4k_caret_blink_micro_damage_and_zero_remeasure (viewport=3840x2160, area_off=28.0, area_on=28.0, metal_px=45, caret_dark=12->40, ct_live=0)`
+    - `m02_2_cross_edge_split_drag_focustrap_wheel_cursor_context_menu_and_exit (cursor_changes=13, hit_tests=2, ct_live=0)`
+  - `WINDOWS_STATIC_OK`
+
+## 2. Strict Warnings + ASan + UBSan (`test_macos_host.m`)
+- Command: `clang -fobjc-arc -Wall -Wextra -Werror -Wshadow -Wstrict-prototypes -fsanitize=address,undefined -fno-sanitize-recover=all -g -O1 ...`
+- Result: `MACOS_HOST_PASS tests=24 moonbit_init=1 bytes_rc=260/260 active_sessions=0 active_windows=0 runtime_clean=1` (0 warnings, 0 sanitizer errors, 0 leaks)
+
+## 3. Negative Gate & Boundary Checks
+- `PRISM_WINDOWS=required bash scripts/test-native-hosts.sh` on macOS: exit code `1` (PASS)
+- Prohibited AppKit control injection (`/* NSTextField negative probe */` appended to `platforms/macos/prism_macos_host.m`): `PRISM_MACOS=required bash scripts/test-native-hosts.sh` exited `1` with `error: platforms/macos must not substitute native AppKit controls (NSTextField/NSTextView/NSButton/NSControl/NSScrollView/NSTableView)` (PASS)
+- `src/moon.pkg`: only `delta`/`layout`/`locus` `for "test"`, zero native imports (PASS)
+- `src/spine_native` and `platforms/shared`: `ZERO_OS_HEADERS_OK` (PASS)
+- Trajectory parity audit: verified all 24 events and final snapshot assertions in `platforms/macos/test_macos_host.m` (Test 20) match `src/app/workspace_test.mbt` (`workspace_core_trajectory`) and `platforms/shared/test_c11_roundtrip.c` (Test 18) 1:1.
+
+## 4. Independent Adversarial Probes (ASan + UBSan + `-Wshadow -Wstrict-prototypes`)
+- Probe 1 (`probe_1_nstextinputclient_protocol_edges`): direct `<NSTextInputClient>` calls with `NSAttributedString`, empty-replacement `setMarkedText("")` clean cancel vs non-empty `replacementRange` deletion commit + `Cmd+Z` restore, explicit `replacementRange` `insertText`, `unmarkText` commit, >256 UTF-16 heap paths (320 CJK chars) across `setMarkedText`/`attributedSubstringForProposedRange`/`insertText`, `NSNotFound` & `NULL` `actualRange` safety, `doCommandBySelector:` (`moveToEndOfLine:`/`deleteBackward:`/`insertTab:`/`insertBacktab:`), `characterIndexForScreenPoint:` in/out of bounds -> PASS
+- Probe 2 (`probe_2_origin_live_resize_dpi_and_non_precise_wheel`): non-zero window origin `(230, 190)` + live resize (`960x600 -> 1120x680`) + fractional `1.25x` DPI + non-precise scroll wheel (`+1 line = 20.0px`) + `firstRectForCharacterRange:` bottom-left screen coordinate formula exact within `0.05pt` -> PASS
+- Probe 3 (`probe_3_multiwindow_concurrent_workspace_isolation`): two concurrent `APP_KIND_WORKSPACE` windows (`1.0x` vs `2.0x`) with independent isolated `NSPasteboard`, simultaneous IME composition in Window A and SplitPane drag + paste in Window B, zero cross-talk, sequential destruction with `is_strictly_clean=1` and `ct_live=0` -> PASS
+- Probe 4 (`probe_4_coretext_newline_and_maxlines_edges`): trailing newline `"abc\n"` and `max_lines=1` truncation on `"abc\ndef\nghi"` across `caret_rect`/`selection_rects`/`hit_test_point`, zero CoreText reshapes, `ct_live=0` -> PASS
+- Overall adversarial summary: `ADV_CYCLE6_PASS moonbit_init=1 bytes_rc=28/28 runtime_clean=1`

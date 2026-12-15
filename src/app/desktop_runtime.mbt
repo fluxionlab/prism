@@ -369,6 +369,107 @@ pub fn DesktopRuntime::window_session(
 }
 
 ///|
+/// Configures the platform kind (`MacOS` or `Windows`) on `handle`.
+pub fn DesktopRuntime::set_window_platform(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  platform : @focus.PlatformKind,
+) -> Result[Unit, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => {
+      session.set_platform(platform)
+      Ok(())
+    }
+  }
+}
+
+///|
+/// Attaches or clears the `@layout.TextLayoutQuery` delegate on `handle` (`N-02`).
+pub fn DesktopRuntime::set_window_text_layout_query(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  query : (&@layout.TextLayoutQuery)?,
+) -> Result[Unit, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => {
+      session.set_text_layout_query(query)
+      Ok(())
+    }
+  }
+}
+
+///|
+/// Attaches or clears clipboard write/read delegates on `handle`.
+pub fn DesktopRuntime::set_window_clipboard_handlers(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  write~ : ((String) -> Bool)?,
+  read~ : (() -> String?)?,
+) -> Result[Unit, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => {
+      session.set_clipboard_handlers(write~, read~)
+      Ok(())
+    }
+  }
+}
+
+///|
+/// Queries non-reentrant `InteractionState` for a live window.
+pub fn DesktopRuntime::query_interaction_state(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[InteractionState, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.query_interaction_state())
+  }
+}
+
+///|
+/// Queries world-space IME range rect `(rect, actual_start, actual_len)` for `handle`.
+pub fn DesktopRuntime::query_ime_rect_for_range(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  start : Int32,
+  len : Int32,
+) -> Result[(@locus.Rect, Int32, Int32)?, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.query_ime_rect_for_range(start, len))
+  }
+}
+
+///|
+/// Queries IME substring `(substr, actual_start, actual_len)` for `handle`.
+pub fn DesktopRuntime::query_ime_substring(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  start : Int32,
+  len : Int32,
+) -> Result[(String, Int32, Int32)?, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.query_ime_substring(start, len))
+  }
+}
+
+///|
+/// Queries unified `WorkspaceSnapshot` for a live `APP_KIND_WORKSPACE` window.
+pub fn DesktopRuntime::query_workspace_snapshot(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[WorkspaceSnapshot?, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.query_workspace_snapshot())
+  }
+}
+
+///|
 /// Returns `true` iff zero windows remain active and the shared `@delta.Runtime`
 /// reports `is_clean() == true`.
 pub fn DesktopRuntime::is_runtime_clean(self : DesktopRuntime) -> Bool {
@@ -486,6 +587,7 @@ pub fn MultiWindowVirtualHost::open_window(
     last_frame: None,
   }
   self.windows.set(handle.to_u64(), rec)
+  ignore(self.runtime.set_window_text_layout_query(handle, Some(rec.pool)))
   match self.render_frame_staged(handle) {
     Err(e) => return Err(e)
     Ok(_) => ()

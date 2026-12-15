@@ -22,7 +22,7 @@ typedef enum prism_macos_backend {
 } prism_macos_backend_t;
 
 typedef struct prism_macos_host_config {
-  int32_t app_kind;        /* PRISM_APP_KIND_COUNTER (0) .. PRISM_APP_KIND_LIFECYCLE_PROBE (3) */
+  int32_t app_kind;        /* PRISM_APP_KIND_COUNTER (0) .. PRISM_APP_KIND_WORKSPACE (4) */
   int32_t use_utf16_probe; /* 1 to mount `"A\0😀"` probe session instead of app_kind */
   double logical_width;
   double logical_height;
@@ -32,6 +32,7 @@ typedef struct prism_macos_host_config {
   uint8_t bg_g;
   uint8_t bg_b;
   uint8_t bg_a;
+  int32_t use_isolated_pasteboard; /* 1 to use unique real NSPasteboard released on teardown */
 } prism_macos_host_config_t;
 
 typedef struct prism_macos_host_stats {
@@ -57,6 +58,9 @@ typedef struct prism_macos_host_stats {
   int32_t ct_release_count;
   int32_t ct_live_count;
   int32_t ct_draw_calls;
+  int32_t ct_caret_rect_calls;
+  int32_t ct_selection_rects_calls;
+  int32_t ct_hit_test_calls;
   /* Shared text pool counters */
   int32_t pool_active_count;
   int32_t pool_violation_count;
@@ -64,8 +68,16 @@ typedef struct prism_macos_host_stats {
   int32_t nswindow_created;
   int32_t nswindow_released_when_closed;
   int32_t nsview_is_flipped;
+  int32_t nsview_conforms_text_input_client;
   int32_t nscursor_matches_kind;
   int32_t ns_mouse_events_handled;
+  int32_t ns_key_events_handled;
+  int32_t ns_scroll_events_handled;
+  int32_t ns_ime_events_handled;
+  int32_t clipboard_write_calls;
+  int32_t clipboard_read_calls;
+  int32_t has_pointer_capture;
+  int32_t captured_pointer_id;
   prism_macos_backend_t active_backend;
   /* Q-02 Multi-window, Live Resize, DPI, two-phase ack/reject & recovery telemetry */
   int32_t wrong_handle_callbacks;
@@ -205,6 +217,130 @@ int32_t prism_macos_host_send_ns_mouse_up(
     int32_t click_count,
     int32_t modifiers);
 int32_t prism_macos_host_send_ns_mouse_exit(prism_macos_host_t *host);
+int32_t prism_macos_host_send_ns_mouse_drag(
+    prism_macos_host_t *host,
+    double logical_x,
+    double logical_y,
+    int32_t button,
+    int32_t modifiers);
+int32_t prism_macos_host_send_ns_scroll_wheel(
+    prism_macos_host_t *host,
+    double logical_x,
+    double logical_y,
+    double delta_x,
+    double delta_y,
+    int32_t precise,
+    int32_t modifiers);
+int32_t prism_macos_host_send_ns_key_down(
+    prism_macos_host_t *host,
+    uint16_t key_code,
+    const uint16_t *chars_utf16,
+    int32_t chars_len,
+    const uint16_t *chars_ignoring_mods_utf16,
+    int32_t chars_ignoring_mods_len,
+    int32_t modifiers,
+    int32_t is_repeat);
+int32_t prism_macos_host_send_ns_key_up(
+    prism_macos_host_t *host,
+    uint16_t key_code,
+    const uint16_t *chars_utf16,
+    int32_t chars_len,
+    const uint16_t *chars_ignoring_mods_utf16,
+    int32_t chars_ignoring_mods_len,
+    int32_t modifiers);
+int32_t prism_macos_host_send_caret_blink_tick(prism_macos_host_t *host);
+int32_t prism_macos_host_send_workspace_action(
+    prism_macos_host_t *host,
+    int32_t action,
+    int32_t arg0,
+    int32_t arg1);
+int32_t prism_macos_host_trigger_resign_key(prism_macos_host_t *host);
+
+/*
+ * Genuine AppKit `NSTextInputClient` protocol drivers routing directly through
+ * `[PrismHostView ...]` so macOS IME marked-text, insertion, substring query,
+ * and bottom-left global screen rectangle conversion are exercised end-to-end.
+ */
+int32_t prism_macos_host_ime_set_marked_text(
+    prism_macos_host_t *host,
+    const uint16_t *text_utf16,
+    int32_t text_len,
+    int32_t sub_sel_start,
+    int32_t sub_sel_len,
+    int32_t rep_start,
+    int32_t rep_len);
+int32_t prism_macos_host_ime_insert_text(
+    prism_macos_host_t *host,
+    const uint16_t *text_utf16,
+    int32_t text_len,
+    int32_t rep_start,
+    int32_t rep_len);
+int32_t prism_macos_host_ime_unmark_text(prism_macos_host_t *host);
+int32_t prism_macos_host_ime_has_marked_text(const prism_macos_host_t *host);
+int32_t prism_macos_host_ime_marked_range(
+    const prism_macos_host_t *host,
+    int32_t *out_location,
+    int32_t *out_length);
+int32_t prism_macos_host_ime_selected_range(
+    const prism_macos_host_t *host,
+    int32_t *out_location,
+    int32_t *out_length);
+int32_t prism_macos_host_ime_attributed_substring(
+    const prism_macos_host_t *host,
+    int32_t start,
+    int32_t len,
+    int32_t *out_actual_start,
+    int32_t *out_actual_len,
+    uint16_t *out_utf16,
+    int32_t out_cap,
+    int32_t *out_utf16_len);
+int32_t prism_macos_host_ime_first_rect_for_range(
+    const prism_macos_host_t *host,
+    int32_t start,
+    int32_t len,
+    int32_t *out_actual_start,
+    int32_t *out_actual_len,
+    prism_rect_t *out_screen_rect);
+int32_t prism_macos_host_ime_character_index_for_screen_point(
+    const prism_macos_host_t *host,
+    double screen_x,
+    double screen_y,
+    int32_t *out_index);
+
+/* Window screen positioning & real NSPasteboard test helpers */
+int32_t prism_macos_host_set_window_origin(
+    prism_macos_host_t *host,
+    double screen_x,
+    double screen_y);
+int32_t prism_macos_host_get_window_content_screen_rect(
+    const prism_macos_host_t *host,
+    prism_rect_t *out_rect);
+int32_t prism_macos_host_pasteboard_write_utf16(
+    prism_macos_host_t *host,
+    const uint16_t *text_utf16,
+    int32_t text_len);
+int32_t prism_macos_host_pasteboard_read_utf16(
+    const prism_macos_host_t *host,
+    uint16_t *out_utf16,
+    int32_t out_cap,
+    int32_t *out_len);
+
+/* Non-reentrant interaction state, IME world rect & workspace snapshot queries */
+int32_t prism_macos_host_query_interaction_state(
+    const prism_macos_host_t *host,
+    prism_interaction_state_t *out_state);
+int32_t prism_macos_host_query_ime_rect_for_range(
+    const prism_macos_host_t *host,
+    int32_t start,
+    int32_t len,
+    prism_ime_rect_result_t *out_rect);
+int32_t prism_macos_host_query_workspace_snapshot(
+    const prism_macos_host_t *host,
+    prism_workspace_snapshot_t *out_snap);
+int32_t prism_macos_host_get_last_drawn_count(const prism_macos_host_t *host);
+int32_t prism_macos_host_apply_cursor_for_test(
+    prism_macos_host_t *host,
+    int32_t cursor_kind);
 
 /* Queries MoonBit window diagnostics & last frame stats. */
 int32_t prism_macos_host_get_diagnostics(

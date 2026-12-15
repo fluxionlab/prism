@@ -38,6 +38,11 @@ void prism_macos_text_destroy_callback(
   free(shaped->text_utf16);
   free(shaped->line_x);
   free(shaped->line_baseline_y);
+  free(shaped->line_top);
+  free(shaped->line_height);
+  free(shaped->line_width);
+  free(shaped->line_start_utf16);
+  free(shaped->line_len_utf16);
   free(shaped);
   if (engine != NULL) {
     engine->stats.ct_release_count += 1;
@@ -187,6 +192,10 @@ int32_t prism_macos_text_measure(
   }
   shaped->font = font;
   shaped->utf16_len = text_utf16_len;
+  shaped->default_line_height = ceil(target_line_h);
+  if (shaped->default_line_height <= 0.0) {
+    shaped->default_line_height = 16.0;
+  }
   if (text_utf16_len > 0) {
     shaped->text_utf16 = (uint16_t *)malloc((size_t)text_utf16_len * sizeof(uint16_t));
     if (shaped->text_utf16 == NULL) {
@@ -359,10 +368,22 @@ int32_t prism_macos_text_measure(
     CGPoint *origins = (CGPoint *)calloc((size_t)used_lines, sizeof(CGPoint));
     shaped->line_x = (double *)calloc((size_t)used_lines, sizeof(double));
     shaped->line_baseline_y = (double *)calloc((size_t)used_lines, sizeof(double));
-    if (origins == NULL || shaped->line_x == NULL || shaped->line_baseline_y == NULL) {
+    shaped->line_top = (double *)calloc((size_t)used_lines, sizeof(double));
+    shaped->line_height = (double *)calloc((size_t)used_lines, sizeof(double));
+    shaped->line_width = (double *)calloc((size_t)used_lines, sizeof(double));
+    shaped->line_start_utf16 = (int32_t *)calloc((size_t)used_lines, sizeof(int32_t));
+    shaped->line_len_utf16 = (int32_t *)calloc((size_t)used_lines, sizeof(int32_t));
+    if (origins == NULL || shaped->line_x == NULL || shaped->line_baseline_y == NULL ||
+        shaped->line_top == NULL || shaped->line_height == NULL || shaped->line_width == NULL ||
+        shaped->line_start_utf16 == NULL || shaped->line_len_utf16 == NULL) {
       free(origins);
       free(shaped->line_x);
       free(shaped->line_baseline_y);
+      free(shaped->line_top);
+      free(shaped->line_height);
+      free(shaped->line_width);
+      free(shaped->line_start_utf16);
+      free(shaped->line_len_utf16);
       free(shaped->text_utf16);
       CFRelease(frame);
       CFRelease(font);
@@ -394,8 +415,37 @@ int32_t prism_macos_text_measure(
       if (!isfinite(by) || by < 0.0) by = font_ascent;
       shaped->line_x[i] = bx;
       shaped->line_baseline_y[i] = by;
+      shaped->line_width[i] = lw;
 
-      double line_bottom = by + (double)desc + ((lead > 0.0) ? (double)lead : 0.0);
+      double asc_d = (isfinite((double)asc) && asc > 0.0) ? (double)asc : font_ascent;
+      double desc_d = (isfinite((double)desc) && desc >= 0.0) ? (double)desc : font_descent;
+      double lead_d = (isfinite((double)lead) && lead > 0.0) ? (double)lead : 0.0;
+      double ltop = by - asc_d;
+      if (ltop < 0.0) {
+        ltop = 0.0;
+      }
+      double line_bottom = by + desc_d + lead_d;
+      double lh = line_bottom - ltop;
+      if (has_explicit_line_h && target_line_h > lh) {
+        lh = target_line_h;
+      }
+      if (!isfinite(lh) || lh <= 0.0) {
+        lh = shaped->default_line_height;
+      }
+      shaped->line_top[i] = ltop;
+      shaped->line_height[i] = lh;
+
+      CFRange srange = CTLineGetStringRange(line);
+      int32_t ls = (srange.location >= 0 && srange.location <= (CFIndex)text_utf16_len)
+                       ? (int32_t)srange.location
+                       : 0;
+      int32_t ll = (srange.length >= 0) ? (int32_t)srange.length : 0;
+      if (ls + ll > text_utf16_len) {
+        ll = text_utf16_len - ls;
+      }
+      shaped->line_start_utf16[i] = ls;
+      shaped->line_len_utf16[i] = ll;
+
       if (line_bottom > max_bottom) {
         max_bottom = line_bottom;
       }
@@ -519,5 +569,380 @@ int32_t prism_macos_text_draw(
   }
 
   CGContextRestoreGState(cg);
+  return PRISM_OK;
+}
+
+/* ---- Zero-reshape cached CoreText TextLayoutQuery helpers ---- */
+
+static int ct_is_high_surrogate(uint16_t u) {
+  return u >= 0xD800U && u <= 0xDBFFU;
+}
+
+static int ct_is_low_surrogate(uint16_t u) {
+  return u >= 0xDC00U && u <= 0xDFFFU;
+}
+
+static int32_t ct_snap_utf16_down(const prism_macos_shaped_text_t *shaped, int32_t offset) {
+  if (shaped == NULL || offset <= 0) {
+    return 0;
+  }
+  if (offset >= shaped->utf16_len) {
+    return shaped->utf16_len;
+  }
+  if (shaped->text_utf16 != NULL &&
+      ct_is_low_surrogate(shaped->text_utf16[offset]) &&
+      ct_is_high_surrogate(shaped->text_utf16[offset - 1])) {
+    return offset - 1;
+  }
+  return offset;
+}
+
+static int32_t ct_snap_utf16_up(const prism_macos_shaped_text_t *shaped, int32_t offset) {
+  if (shaped == NULL || offset <= 0) {
+    return 0;
+  }
+  if (offset >= shaped->utf16_len) {
+    return shaped->utf16_len;
+  }
+  if (shaped->text_utf16 != NULL &&
+      ct_is_low_surrogate(shaped->text_utf16[offset]) &&
+      ct_is_high_surrogate(shaped->text_utf16[offset - 1])) {
+    return offset + 1;
+  }
+  return offset;
+}
+
+static int32_t ct_line_visual_end(
+    const prism_macos_shaped_text_t *shaped,
+    int32_t line_start,
+    int32_t line_end) {
+  int32_t vend = line_end;
+  if (shaped->text_utf16 != NULL && vend > line_start &&
+      shaped->text_utf16[vend - 1] == (uint16_t)'\n') {
+    vend -= 1;
+    if (vend > line_start && shaped->text_utf16[vend - 1] == (uint16_t)'\r') {
+      vend -= 1;
+    }
+  } else if (shaped->text_utf16 != NULL && vend > line_start &&
+             shaped->text_utf16[vend - 1] == (uint16_t)'\r') {
+    vend -= 1;
+  }
+  return vend;
+}
+
+int32_t prism_macos_text_caret_rect(
+    prism_macos_text_engine_t *engine,
+    int32_t shaped_text_id,
+    int32_t utf16_offset,
+    int32_t *out_valid,
+    prism_rect_t *out_rect) {
+  if (engine == NULL || engine->pool == NULL || out_valid == NULL || out_rect == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  engine->stats.caret_rect_calls += 1;
+  *out_valid = 0;
+  memset(out_rect, 0, sizeof(*out_rect));
+
+  const prism_macos_shaped_text_t *shaped =
+      (const prism_macos_shaped_text_t *)prism_text_pool_get(engine->pool, shaped_text_id);
+  if (shaped == NULL) {
+    return PRISM_OK;
+  }
+
+  /* Empty text fast-path: valid caret at origin with cached line height. */
+  if (shaped->frame == NULL || shaped->line_count <= 0 || shaped->utf16_len <= 0) {
+    out_rect->x = 0.0;
+    out_rect->y = 0.0;
+    out_rect->width = 2.0;
+    out_rect->height = (shaped->measured_height > 0.0)
+                           ? shaped->measured_height
+                           : shaped->default_line_height;
+    *out_valid = 1;
+    return PRISM_OK;
+  }
+
+  CFArrayRef lines = CTFrameGetLines(shaped->frame);
+  if (lines == NULL) {
+    return PRISM_OK;
+  }
+  CFIndex avail_lines = CFArrayGetCount(lines);
+  int32_t line_count = shaped->line_count;
+  if ((CFIndex)line_count > avail_lines) {
+    line_count = (int32_t)avail_lines;
+  }
+  if (line_count <= 0) {
+    out_rect->x = 0.0;
+    out_rect->y = 0.0;
+    out_rect->width = 2.0;
+    out_rect->height = shaped->default_line_height;
+    *out_valid = 1;
+    return PRISM_OK;
+  }
+
+  int32_t off = ct_snap_utf16_down(shaped, utf16_offset);
+  int32_t line_idx = line_count - 1;
+  for (int32_t i = 0; i < line_count; i++) {
+    int32_t ls = shaped->line_start_utf16[i];
+    int32_t le = ls + shaped->line_len_utf16[i];
+    if (off >= ls && off < le) {
+      line_idx = i;
+      break;
+    }
+    if (off == le && i == line_count - 1) {
+      line_idx = i;
+      break;
+    }
+  }
+
+  int32_t ls = shaped->line_start_utf16[line_idx];
+  int32_t le = ls + shaped->line_len_utf16[line_idx];
+  int32_t query_off = off;
+  if (query_off < ls) {
+    query_off = ls;
+  } else if (query_off > le) {
+    query_off = le;
+  }
+
+  CTLineRef line = (CTLineRef)CFArrayGetValueAtIndex(lines, (CFIndex)line_idx);
+  CGFloat x_off = CTLineGetOffsetForStringIndex(line, (CFIndex)query_off, NULL);
+  double x = shaped->line_x[line_idx] + (isfinite((double)x_off) ? (double)x_off : 0.0);
+  if (x < 0.0) {
+    x = 0.0;
+  }
+
+  out_rect->x = x;
+  out_rect->y = shaped->line_top[line_idx];
+  out_rect->width = 2.0;
+  out_rect->height = shaped->line_height[line_idx];
+  *out_valid = 1;
+  return PRISM_OK;
+}
+
+int32_t prism_macos_text_selection_rects(
+    prism_macos_text_engine_t *engine,
+    int32_t shaped_text_id,
+    int32_t start_utf16,
+    int32_t end_utf16,
+    prism_rect_t *out_rects,
+    int32_t max_rects,
+    int32_t *out_count) {
+  if (engine == NULL || engine->pool == NULL || out_count == NULL ||
+      max_rects < 0 || (max_rects > 0 && out_rects == NULL)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  engine->stats.selection_rects_calls += 1;
+  *out_count = 0;
+
+  const prism_macos_shaped_text_t *shaped =
+      (const prism_macos_shaped_text_t *)prism_text_pool_get(engine->pool, shaped_text_id);
+  if (shaped == NULL || shaped->frame == NULL ||
+      shaped->line_count <= 0 || shaped->utf16_len <= 0) {
+    return PRISM_OK;
+  }
+
+  /* Collapsed/empty range always yields 0 rects even if offset lands mid-surrogate (DEF-03). */
+  if (start_utf16 == end_utf16) {
+    return PRISM_OK;
+  }
+
+  int32_t lo = (start_utf16 <= end_utf16) ? start_utf16 : end_utf16;
+  int32_t hi = (start_utf16 <= end_utf16) ? end_utf16 : start_utf16;
+  int32_t s = ct_snap_utf16_down(shaped, lo);
+  int32_t e = ct_snap_utf16_up(shaped, hi);
+  if (e <= s) {
+    return PRISM_OK;
+  }
+
+  CFArrayRef lines = CTFrameGetLines(shaped->frame);
+  if (lines == NULL) {
+    return PRISM_OK;
+  }
+  CFIndex avail_lines = CFArrayGetCount(lines);
+  int32_t line_count = shaped->line_count;
+  if ((CFIndex)line_count > avail_lines) {
+    line_count = (int32_t)avail_lines;
+  }
+
+  int32_t count = 0;
+  for (int32_t i = 0; i < line_count; i++) {
+    int32_t ls = shaped->line_start_utf16[i];
+    int32_t le = ls + shaped->line_len_utf16[i];
+    int32_t seg_s = (s > ls) ? s : ls;
+    int32_t seg_e = (e < le) ? e : le;
+    if (seg_e <= seg_s) {
+      continue;
+    }
+
+    CTLineRef line = (CTLineRef)CFArrayGetValueAtIndex(lines, (CFIndex)i);
+    double x0 = (double)CTLineGetOffsetForStringIndex(line, (CFIndex)seg_s, NULL);
+    double x1 = (double)CTLineGetOffsetForStringIndex(line, (CFIndex)seg_e, NULL);
+    if (!isfinite(x0)) x0 = 0.0;
+    if (!isfinite(x1)) x1 = x0;
+    if (x1 < x0) {
+      double tmp = x0;
+      x0 = x1;
+      x1 = tmp;
+    }
+    double rw = x1 - x0;
+    if (rw < 0.0) {
+      rw = 0.0;
+    }
+    double rx = shaped->line_x[i] + x0;
+    if (rx < 0.0) {
+      rx = 0.0;
+    }
+    if (count < max_rects) {
+      out_rects[count].x = rx;
+      out_rects[count].y = shaped->line_top[i];
+      out_rects[count].width = rw;
+      out_rects[count].height = shaped->line_height[i];
+    }
+    count += 1;
+  }
+
+  *out_count = count;
+  return (count > max_rects) ? PRISM_ERR_BUFFER_TOO_SMALL : PRISM_OK;
+}
+
+int32_t prism_macos_text_hit_test_point(
+    prism_macos_text_engine_t *engine,
+    int32_t shaped_text_id,
+    double local_x,
+    double local_y,
+    int32_t *out_valid,
+    prism_text_hit_result_t *out_hit) {
+  if (engine == NULL || engine->pool == NULL || out_valid == NULL || out_hit == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (!isfinite(local_x) || !isfinite(local_y)) {
+    return PRISM_ERR_NON_FINITE_FLOAT;
+  }
+  engine->stats.hit_test_calls += 1;
+  *out_valid = 0;
+  memset(out_hit, 0, sizeof(*out_hit));
+
+  const prism_macos_shaped_text_t *shaped =
+      (const prism_macos_shaped_text_t *)prism_text_pool_get(engine->pool, shaped_text_id);
+  if (shaped == NULL) {
+    return PRISM_OK;
+  }
+
+  if (shaped->frame == NULL || shaped->line_count <= 0 || shaped->utf16_len <= 0) {
+    out_hit->utf16_offset = 0;
+    out_hit->affinity = PRISM_TEXT_AFFINITY_LEADING;
+    out_hit->line_index = 0;
+    out_hit->reserved = 0;
+    *out_valid = 1;
+    return PRISM_OK;
+  }
+
+  CFArrayRef lines = CTFrameGetLines(shaped->frame);
+  if (lines == NULL) {
+    return PRISM_OK;
+  }
+  CFIndex avail_lines = CFArrayGetCount(lines);
+  int32_t line_count = shaped->line_count;
+  if ((CFIndex)line_count > avail_lines) {
+    line_count = (int32_t)avail_lines;
+  }
+  if (line_count <= 0) {
+    out_hit->utf16_offset = 0;
+    out_hit->affinity = PRISM_TEXT_AFFINITY_LEADING;
+    out_hit->line_index = 0;
+    out_hit->reserved = 0;
+    *out_valid = 1;
+    return PRISM_OK;
+  }
+
+  /* Select target line in top-left origin (+Y down). */
+  int32_t line_idx = 0;
+  if (local_y <= shaped->line_top[0]) {
+    line_idx = 0;
+  } else if (local_y >= shaped->line_top[line_count - 1] + shaped->line_height[line_count - 1]) {
+    line_idx = line_count - 1;
+  } else {
+    int found = 0;
+    double best_dist = 1e30;
+    int32_t best_idx = 0;
+    for (int32_t i = 0; i < line_count; i++) {
+      double top = shaped->line_top[i];
+      double bot = top + shaped->line_height[i];
+      if (local_y >= top && local_y < bot) {
+        line_idx = i;
+        found = 1;
+        break;
+      }
+      double mid = top + shaped->line_height[i] * 0.5;
+      double dist = fabs(local_y - mid);
+      if (dist < best_dist) {
+        best_dist = dist;
+        best_idx = i;
+      }
+    }
+    if (!found) {
+      line_idx = best_idx;
+    }
+  }
+
+  CTLineRef line = (CTLineRef)CFArrayGetValueAtIndex(lines, (CFIndex)line_idx);
+  int32_t ls = shaped->line_start_utf16[line_idx];
+  int32_t le = ls + shaped->line_len_utf16[line_idx];
+  int32_t max_off = ct_line_visual_end(shaped, ls, le);
+  double rel_x = local_x - shaped->line_x[line_idx];
+
+  int32_t idx = ls;
+  int32_t affinity = PRISM_TEXT_AFFINITY_LEADING;
+
+  if (rel_x <= 0.0 || max_off <= ls) {
+    idx = ls;
+    affinity = PRISM_TEXT_AFFINITY_LEADING;
+  } else {
+    CFIndex raw_idx = CTLineGetStringIndexForPosition(line, CGPointMake((CGFloat)rel_x, 0.0));
+    if (raw_idx == kCFNotFound) {
+      idx = max_off;
+    } else if (raw_idx < (CFIndex)ls) {
+      idx = ls;
+    } else if (raw_idx > (CFIndex)max_off) {
+      idx = max_off;
+    } else {
+      idx = (int32_t)raw_idx;
+    }
+
+    /* Guarantee UTF-16 surrogate pair is never split by hit testing. */
+    if (idx > ls && idx < shaped->utf16_len && shaped->text_utf16 != NULL &&
+        ct_is_low_surrogate(shaped->text_utf16[idx]) &&
+        ct_is_high_surrogate(shaped->text_utf16[idx - 1])) {
+      double xl = (double)CTLineGetOffsetForStringIndex(line, (CFIndex)(idx - 1), NULL);
+      double xr = (double)CTLineGetOffsetForStringIndex(line, (CFIndex)(idx + 1), NULL);
+      if (!isfinite(xl)) xl = 0.0;
+      if (!isfinite(xr)) xr = xl;
+      if (rel_x < (xl + xr) * 0.5) {
+        idx = idx - 1;
+      } else {
+        idx = (idx + 1 <= max_off) ? (idx + 1) : max_off;
+      }
+    }
+
+    if (idx <= ls) {
+      affinity = PRISM_TEXT_AFFINITY_LEADING;
+    } else if (idx >= max_off) {
+      affinity = PRISM_TEXT_AFFINITY_TRAILING;
+    } else {
+      double x_at_idx = (double)CTLineGetOffsetForStringIndex(line, (CFIndex)idx, NULL);
+      if (!isfinite(x_at_idx)) {
+        affinity = PRISM_TEXT_AFFINITY_LEADING;
+      } else {
+        affinity = (rel_x >= x_at_idx)
+                       ? PRISM_TEXT_AFFINITY_LEADING
+                       : PRISM_TEXT_AFFINITY_TRAILING;
+      }
+    }
+  }
+
+  out_hit->utf16_offset = idx;
+  out_hit->affinity = affinity;
+  out_hit->line_index = line_idx;
+  out_hit->reserved = 0;
+  *out_valid = 1;
   return PRISM_OK;
 }

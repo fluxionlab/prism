@@ -249,6 +249,15 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
     fi
   done
 
+  if grep -rnE '\b(NSTextField|NSTextView|NSButton|NSControl|NSScrollView|NSTableView)\b' \
+      "$ROOT_DIR/platforms/macos/prism_macos_host.h" \
+      "$ROOT_DIR/platforms/macos/prism_macos_host.m" \
+      "$ROOT_DIR/platforms/macos/prism_macos_text.h" \
+      "$ROOT_DIR/platforms/macos/prism_macos_text.m"; then
+    echo "error: platforms/macos must not substitute native AppKit controls (NSTextField/NSTextView/NSButton/NSControl/NSScrollView/NSTableView)" >&2
+    exit 1
+  fi
+
   MACOS_COMMON_FLAGS=(
     -Wall
     -Wextra
@@ -310,6 +319,15 @@ for wf in "${WIN_REQUIRED_FILES[@]}"; do
   fi
 done
 
+if grep -rnE '(L?"(EDIT|BUTTON|LISTBOX|COMBOBOX|RICHEDIT|RICHEDIT20W|RICHEDIT50W)"|\b(RICHEDIT_CLASS|MSFTEDIT_CLASS|WC_LISTVIEW|WC_TREEVIEW)\b)' \
+    "$ROOT_DIR/platforms/windows/prism_windows_host.h" \
+    "$ROOT_DIR/platforms/windows/prism_windows_host.cpp" \
+    "$ROOT_DIR/platforms/windows/prism_windows_text.h" \
+    "$ROOT_DIR/platforms/windows/prism_windows_text.cpp"; then
+  echo "error: platforms/windows must not substitute native Win32 controls (EDIT/BUTTON/LISTBOX/COMBOBOX/RICHEDIT/WC_LISTVIEW/WC_TREEVIEW)" >&2
+  exit 1
+fi
+
 if [[ "$PRISM_WINDOWS" == "required" && "$IS_WINDOWS" -ne 1 ]]; then
   echo "error: PRISM_WINDOWS=required can only run on Windows (current OS: $HOST_OS)" >&2
   exit 1
@@ -364,7 +382,7 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
   done
 
   WIN_SYS_LIBS=(
-    user32.lib gdi32.lib ole32.lib d2d1.lib dwrite.lib d3d11.lib dxgi.lib windowscodecs.lib
+    user32.lib gdi32.lib imm32.lib ole32.lib d2d1.lib dwrite.lib d3d11.lib dxgi.lib windowscodecs.lib
     advapi32.lib secur32.lib crypt32.lib bcrypt.lib pathcch.lib ntdll.lib ws2_32.lib dbghelp.lib
   )
 
@@ -504,6 +522,38 @@ EOF
       "prism_text_pool_stage_candidate",
       "prism_text_pool_commit_candidate_async",
       "prism_text_pool_finish_gpu_flight",
+      /* Q-05 Windows exoskeleton: IMM32 thin layer, keyboard, wheel, capture, leave, clipboard */
+      "imm.h",
+      "ImmGetContext",
+      "ImmReleaseContext",
+      "ImmGetCompositionStringW",
+      "ImmSetCandidateWindow",
+      "WM_IME_STARTCOMPOSITION",
+      "WM_IME_COMPOSITION",
+      "WM_IME_ENDCOMPOSITION",
+      "GCS_COMPSTR",
+      "GCS_CURSORPOS",
+      "GCS_RESULTSTR",
+      "WM_KEYDOWN",
+      "WM_KEYUP",
+      "WM_CHAR",
+      "WM_MOUSEWHEEL",
+      "WM_MOUSEHWHEEL",
+      "SetCapture",
+      "ReleaseCapture",
+      "WM_CAPTURECHANGED",
+      "TrackMouseEvent",
+      "TME_LEAVE",
+      "WM_MOUSELEAVE",
+      "CF_UNICODETEXT",
+      "OpenClipboard",
+      "SetClipboardData",
+      "GetClipboardData",
+      "PRISM_PLATFORM_WINDOWS",
+      "prism_bridge_window_set_interaction_callbacks",
+      "prism_bridge_window_set_platform",
+      "prism_bridge_window_query_interaction_state",
+      "prism_bridge_window_query_workspace_snapshot",
     ];
     for (const sym of requiredHost) {
       if (!hostSrc.includes(sym)) {
@@ -515,12 +565,22 @@ EOF
       console.error("error: platforms/windows/prism_windows_host.cpp must not use single-global prism_bridge_set_host_vtable");
       process.exit(1);
     }
+    if (hostSrc.includes("PRISM_WIN_MAX_TRACKED_IDS")) {
+      console.error("error: platforms/windows/prism_windows_host.cpp must dynamically grow tracked text ID arrays (N-03, no fixed 64 cap)");
+      process.exit(1);
+    }
     const requiredText = [
       "DWriteCreateFactory",
       "CreateTextLayout",
       "DrawTextLayout",
       "->Release()",
       "prism_windows_text_equals_ascii",
+      "HitTestTextPosition",
+      "HitTestTextRange",
+      "HitTestPoint",
+      "prism_windows_text_caret_rect",
+      "prism_windows_text_selection_rects",
+      "prism_windows_text_hit_test_point",
     ];
     for (const sym of requiredText) {
       if (!textSrc.includes(sym)) {
@@ -532,11 +592,19 @@ EOF
       "WINDOWS_HOST_PASS",
       "PRISM_APP_KIND_DPI_SEAM_TEST",
       "PRISM_APP_KIND_LIFECYCLE_PROBE",
+      "PRISM_APP_KIND_WORKSPACE",
       "prism_windows_host_trigger_dpi_changed",
       "prism_windows_host_inject_device_removed",
       "prism_windows_host_recover_device",
       "prism_windows_host_finish_gpu_flights",
       "prism_windows_host_close_window",
+      "prism_windows_host_set_imm_ops",
+      "prism_windows_host_send_win32_ime_composition",
+      "prism_windows_host_send_win32_mouse_wheel",
+      "prism_windows_host_send_win32_key_down",
+      "prism_windows_host_send_win32_char",
+      "prism_windows_host_query_workspace_snapshot",
+      "3840.0",
     ];
     for (const sym of requiredTests) {
       if (!testSrc.includes(sym)) {

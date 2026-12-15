@@ -10,12 +10,22 @@ extern "C" {
 
 #define PRISM_SPINE_ABI_VERSION 1U
 #define PRISM_WINDOW_ABI_VERSION 2U
+#define PRISM_WINDOW_INTERACTION_ABI_VERSION 1U
 
 /* Built-in business root kinds matching src/app/roots.mbt */
 #define PRISM_APP_KIND_COUNTER 0
 #define PRISM_APP_KIND_TOGGLE_BANNER 1
 #define PRISM_APP_KIND_DPI_SEAM_TEST 2
 #define PRISM_APP_KIND_LIFECYCLE_PROBE 3
+#define PRISM_APP_KIND_WORKSPACE 4
+
+/* Platform kinds matching src/focus/types.mbt */
+#define PRISM_PLATFORM_MACOS 0
+#define PRISM_PLATFORM_WINDOWS 1
+
+/* Text hit-test affinity tags matching @layout.TextAffinity */
+#define PRISM_TEXT_AFFINITY_LEADING 0
+#define PRISM_TEXT_AFFINITY_TRAILING 1
 
 /* Invalid sentinel for 64-bit generational WindowHandle ((host_generation << 32) | window_id) */
 #define PRISM_INVALID_WINDOW_HANDLE 0ULL
@@ -72,6 +82,22 @@ static inline int prism_window_handle_is_valid(uint64_t handle) {
 #define PRISM_ERR_FRAME_SEQ_MISMATCH -34
 #define PRISM_ERR_WINDOW_NOT_REGISTERED -35
 #define PRISM_ERR_WINDOW_ALREADY_REGISTERED -36
+#define PRISM_ERR_NOT_AVAILABLE -37
+#define PRISM_ERR_BUFFER_TOO_SMALL -38
+
+typedef struct prism_rect {
+  double x;
+  double y;
+  double width;
+  double height;
+} prism_rect_t;
+
+typedef struct prism_text_hit_result {
+  int32_t utf16_offset;
+  int32_t affinity; /* PRISM_TEXT_AFFINITY_LEADING / PRISM_TEXT_AFFINITY_TRAILING */
+  int32_t line_index;
+  int32_t reserved;
+} prism_text_hit_result_t;
 
 /* Font style tags */
 #define PRISM_FONT_STYLE_NORMAL 0
@@ -203,6 +229,64 @@ typedef struct prism_window_host_vtable {
   prism_window_on_frame_commit_fn on_frame_commit;
 } prism_window_host_vtable_t;
 
+/*
+ * Optional per-window interaction callback table (Q-05, ABI v1, D-03).
+ * Routes synchronous TextLayoutQuery (`caret_rect`/`selection_rects`/`hit_test_point`)
+ * and system clipboard (`clipboard_write_utf16`/`clipboard_read_utf16`) callbacks
+ * keyed by 64-bit `window_handle` without breaking ABI v2 `prism_window_host_vtable_t`.
+ * All callbacks execute with `in_host_callback` reentrancy guard active.
+ */
+typedef int32_t (*prism_window_caret_rect_fn)(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t shaped_text_id,
+    int32_t utf16_offset,
+    int32_t *out_valid,
+    prism_rect_t *out_rect);
+
+typedef int32_t (*prism_window_selection_rects_fn)(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t shaped_text_id,
+    int32_t start_utf16,
+    int32_t end_utf16,
+    prism_rect_t *out_rects,
+    int32_t max_rects,
+    int32_t *out_count);
+
+typedef int32_t (*prism_window_hit_test_point_fn)(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t shaped_text_id,
+    double local_x,
+    double local_y,
+    int32_t *out_valid,
+    prism_text_hit_result_t *out_hit);
+
+typedef int32_t (*prism_window_clipboard_write_utf16_fn)(
+    void *user_data,
+    uint64_t window_handle,
+    const uint16_t *text_utf16,
+    int32_t text_utf16_len);
+
+typedef int32_t (*prism_window_clipboard_read_utf16_fn)(
+    void *user_data,
+    uint64_t window_handle,
+    uint16_t *out_utf16,
+    int32_t out_cap,
+    int32_t *out_len);
+
+typedef struct prism_window_interaction_vtable {
+  uint32_t abi_version;
+  uint32_t struct_size;
+  void *user_data;
+  prism_window_caret_rect_fn caret_rect;
+  prism_window_selection_rects_fn selection_rects;
+  prism_window_hit_test_point_fn hit_test_point;
+  prism_window_clipboard_write_utf16_fn clipboard_write_utf16;
+  prism_window_clipboard_read_utf16_fn clipboard_read_utf16;
+} prism_window_interaction_vtable_t;
+
 typedef struct prism_session_diagnostics {
   int32_t delta_clean;
   int32_t layout_clean;
@@ -215,7 +299,83 @@ typedef struct prism_session_diagnostics {
   int32_t disposed;
   int32_t is_window_strictly_clean;
   int32_t is_strictly_clean;
+  int32_t focus_clean;
+  int32_t registered_editors;
 } prism_session_diagnostics_t;
+
+#define PRISM_INTERACTION_KEY_MAX_UTF16 128
+#define PRISM_WORKSPACE_KEY_MAX_UTF16 128
+#define PRISM_WORKSPACE_TEXT_MAX_UTF16 1024
+
+typedef struct prism_interaction_state {
+  int32_t has_pointer_capture;
+  int32_t captured_pointer_id;
+  int32_t cursor_kind;
+  int32_t has_focused_editor;
+  int32_t has_marked_text;
+  int32_t marked_start;
+  int32_t marked_len;
+  int32_t selected_start;
+  int32_t selected_len;
+  int32_t ime_candidate_valid;
+  int32_t trap_depth;
+  int32_t focused_key_utf16_len;
+  prism_rect_t ime_candidate_rect;
+  uint16_t focused_key_utf16[PRISM_INTERACTION_KEY_MAX_UTF16];
+} prism_interaction_state_t;
+
+typedef struct prism_ime_rect_result {
+  int32_t valid;
+  int32_t actual_start;
+  int32_t actual_len;
+  int32_t reserved;
+  prism_rect_t world_rect;
+} prism_ime_rect_result_t;
+
+typedef struct prism_ime_substring_result {
+  int32_t valid;
+  int32_t actual_start;
+  int32_t actual_len;
+  int32_t utf16_len;
+} prism_ime_substring_result_t;
+
+typedef struct prism_workspace_snapshot {
+  int32_t valid;
+  int32_t tree_visible_count;
+  int32_t tree_mounted_count;
+  int32_t table_item_count;
+  int32_t table_mounted_count;
+  int32_t table_pinned_count;
+  int32_t active_row_key;
+  int32_t active_row_index;
+  int32_t active_row_mount_count;
+  int32_t editor_sel_start;
+  int32_t editor_sel_end;
+  int32_t editor_has_marked;
+  int32_t editor_visible_ime_underlines;
+  int32_t editor_caret_visible;
+  int32_t modal_open;
+  int32_t modal_confirm_count;
+  int32_t context_menu_open;
+  int32_t cursor_kind;
+  int32_t active_scopes;
+  int32_t active_layout_nodes;
+  int32_t active_scene_nodes;
+  int32_t active_shaped_texts;
+  double split_first_size;
+  double table_scroll_y;
+  int32_t focused_key_utf16_len;
+  int32_t editor_text_utf16_len;
+  int32_t editor_committed_utf16_len;
+  int32_t editor_marked_utf16_len;
+  int32_t last_menu_action_utf16_len;
+  int32_t reserved;
+  uint16_t focused_key_utf16[PRISM_WORKSPACE_KEY_MAX_UTF16];
+  uint16_t editor_text_utf16[PRISM_WORKSPACE_TEXT_MAX_UTF16];
+  uint16_t editor_committed_utf16[PRISM_WORKSPACE_TEXT_MAX_UTF16];
+  uint16_t editor_marked_utf16[PRISM_WORKSPACE_TEXT_MAX_UTF16];
+  uint16_t last_menu_action_utf16[PRISM_WORKSPACE_KEY_MAX_UTF16];
+} prism_workspace_snapshot_t;
 
 typedef struct prism_frame_stats {
   int32_t frame_seq;
@@ -244,9 +404,19 @@ int32_t prism_spine_set_host_vtable(const prism_host_vtable_t *vtable);
 void prism_spine_clear_host_vtable(void);
 int32_t prism_spine_set_window_vtable(const prism_window_host_vtable_t *vtable);
 void prism_spine_clear_window_vtable(void);
+int32_t prism_spine_set_window_interaction_vtable(
+    const prism_window_interaction_vtable_t *vtable);
+void prism_spine_clear_window_interaction_vtable(void);
 int32_t prism_spine_last_window_error(void);
 int32_t prism_spine_read_last_diagnostics(prism_session_diagnostics_t *out_diag);
 int32_t prism_spine_read_last_frame_stats(prism_frame_stats_t *out_stats);
+int32_t prism_spine_read_last_interaction_state(prism_interaction_state_t *out_state);
+int32_t prism_spine_read_last_ime_rect(prism_ime_rect_result_t *out_rect);
+int32_t prism_spine_read_last_ime_substring(
+    prism_ime_substring_result_t *out_res,
+    uint16_t *out_utf16,
+    int32_t out_cap);
+int32_t prism_spine_read_last_workspace_snapshot(prism_workspace_snapshot_t *out_snap);
 
 #ifdef __cplusplus
 }

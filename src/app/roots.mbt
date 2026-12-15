@@ -18,6 +18,12 @@ pub const APP_KIND_DPI_SEAM_TEST : Int32 = 2
 pub const APP_KIND_LIFECYCLE_PROBE : Int32 = 3
 
 ///|
+/// Built-in root kind identifier for `workspace_app_root` (high-density desktop
+/// workbench: `SplitPane` + `VirtualTree` + `100,000`-row `VirtualTable` with
+/// embedded `TextEditorView` + `ContextMenu` + modal `FocusTrap` + status bar).
+pub const APP_KIND_WORKSPACE : Int32 = 4
+
+///|
 /// Business root #0 (`counter_app_root`):
 /// - Explicit window-sized flex column container (transparent `NodeVisual::container()`
 ///   so deleting inner visible nodes yields `has_damage() && !has_ops()`).
@@ -575,13 +581,14 @@ pub fn lifecycle_probe_root(ctx : ViewCtx) -> Unit {
 }
 
 ///|
-/// Looks up a built-in business root component by integer kind (`0..3`).
+/// Looks up a built-in business root component by integer kind (`0..4`).
 pub fn root_by_kind(kind : Int32) -> ((ViewCtx) -> Unit)? {
   match kind {
     0 => Some(counter_app_root)
     1 => Some(toggle_banner_root)
     2 => Some(dpi_seam_root)
     3 => Some(lifecycle_probe_root)
+    4 => Some(workspace_app_root)
     _ => None
   }
 }

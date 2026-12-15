@@ -1,0 +1,46 @@
+=== Cycle-2 Independent Acceptance Verification (commit 02451c3) ===
+Date: 2026-12-15
+Clean clone path: _build/verify-cycle-2 (HEAD detached at 02451c332d5181d4244f754d8e0bed4e879ec3d9)
+
+[1] Full CI Gate in clean clone:
+Command: PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh
+Exit code: 0 (duration: 18s)
+- [1/7] moon fmt --check ./src README.mbt.md: PASS
+- [2/7] update-mbti.sh (.mbti drift check): PASS (0 drift)
+- [3/7] moon check --deny-warn (native/js/wasm-gc): PASS
+- [4/7] moon test --target native: 137/137 passed, 0 failed
+- [5/7] moon test --target js: 134/134 passed, 0 failed
+- [6/7] moon test --target wasm-gc: 134/134 passed, 0 failed
+- [7/7] native host gate self-test + C11 + macOS + Windows static:
+  - Archive moonbit_init defined symbol count: 1
+  - C11_ROUNDTRIP_PASS tests=16 moonbit_init=1 bytes_rc=59/59 active_sessions=0 active_windows=0 runtime_clean=1
+  - MACOS_HOST_PASS tests=16 moonbit_init=1 bytes_rc=99/99 active_sessions=0 active_windows=0 runtime_clean=1
+  - WINDOWS_STATIC_OK
+
+[2] Independent red-before-fix proof (a2a6fc5 prod files + 02451c3 workspace_test.mbt):
+Command: git checkout a2a6fc5 -- src/app/blueprint.mbt src/app/session.mbt src/app/workspace.mbt && moon test --target native ./src/app
+Exit code: 2 (Total tests: 20, passed: 18, failed: 2)
+- DEF-01 regression failed: Some(("", 2, 0)) != Some(("llo", 2, 3))
+- DEF-02 regression failed: Arrow != ResizeEW
+After restoring 02451c3 prod files:
+Command: git checkout 02451c3 -- src/app/blueprint.mbt src/app/session.mbt src/app/workspace.mbt && moon test --target native ./src/app
+Exit code: 0 (Total tests: 20, passed: 20, failed: 0)
+
+[3] Independent adversarial boundary probe on 02451c3:
+Probed:
+- query_ime_substring & query_ime_rect_for_range with (INT32_MIN, INT32_MIN), (INT32_MIN, INT32_MAX), (INT32_MAX, INT32_MAX), (2, -100)
+- Wire ImeInsertText(rep_start=INT32_MAX, rep_len=INT32_MAX) -> appends safely at end without corrupting prefix
+- Wire rejects ImeSetMarkedText(sub_sel_start=INT32_MIN, rep_start=INT32_MIN)
+- Direct AppSession::dispatch_event with extreme negative sub_sel/rep_start and invalid key_arg scalars (0xDFFF, INT32_MIN, INT32_MAX, 0)
+- Multi-pointer cursor authority across pointer_id=7 -> 2 -> leave across FrameCommit, InteractionState, WorkspaceSnapshot
+Results:
+- native: Total tests: 21, passed: 21, failed: 0.
+- js: Total tests: 21, passed: 21, failed: 0.
+- wasm-gc: Total tests: 21, passed: 21, failed: 0.
+
+[4] Static structural audit & negative gates:
+- src/app non-test cursor authority grep: single AppCore::resolve_cursor() shared by AppSession::resolve_cursor, query_interaction_state, and workspace.mbt:1327; zero hardcoded pointer_id=0 cursor paths.
+- src/app IME (start, len) range conversion: all 4 sites (ImeSetMarkedText, ImeInsertText, query_ime_rect_for_range, query_ime_substring) route through saturating_range_end; single unsafe_to_char guarded by is_valid_unicode_scalar.
+- Package DAG (src/*/moon.pkg): strictly acyclic, root src/ has zero native imports, src/spine_native has supported_targets="native" + foreign_library.
+- .deps cleanliness: delta=77b41bb dirty=0, layout=c36d709 dirty=0, locus=bb7d918 dirty=0.
+- Negative gate: PRISM_WINDOWS=required bash scripts/test-native-hosts.sh on macOS -> exit_code=1.

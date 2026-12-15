@@ -2,6 +2,7 @@
 
 #include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "moonbit.h"
@@ -11,6 +12,10 @@ static int32_t g_has_host_vtable = 0;
 
 static prism_window_host_vtable_t g_window_vtable;
 static int32_t g_has_window_vtable = 0;
+
+static prism_window_interaction_vtable_t g_interaction_vtable;
+static int32_t g_has_interaction_vtable = 0;
+
 static int32_t g_last_window_error = PRISM_OK;
 
 static prism_session_diagnostics_t g_last_diag;
@@ -18,6 +23,42 @@ static int32_t g_has_last_diag = 0;
 
 static prism_frame_stats_t g_last_stats;
 static int32_t g_has_last_stats = 0;
+
+static prism_interaction_state_t g_last_interaction;
+static int32_t g_has_last_interaction = 0;
+
+static prism_ime_rect_result_t g_last_ime_rect;
+static int32_t g_has_last_ime_rect = 0;
+
+#define PRISM_IME_SUBSTR_INLINE_CAP 1024
+static prism_ime_substring_result_t g_last_ime_substr;
+static uint16_t g_last_ime_substr_inline[PRISM_IME_SUBSTR_INLINE_CAP];
+static uint16_t *g_last_ime_substr_heap = NULL;
+static int32_t g_last_ime_substr_heap_cap = 0;
+static int32_t g_has_last_ime_substr = 0;
+
+static prism_workspace_snapshot_t g_last_workspace_snap;
+static int32_t g_has_last_workspace_snap = 0;
+
+static int32_t copy_mb_string_to_u16_buf(
+    moonbit_string_t src,
+    uint16_t *dst,
+    int32_t dst_cap) {
+  if (dst == NULL || dst_cap <= 0) {
+    return 0;
+  }
+  memset(dst, 0, (size_t)dst_cap * sizeof(uint16_t));
+  if (src == NULL) {
+    return 0;
+  }
+  int32_t len = (int32_t)Moonbit_array_length(src);
+  if (len <= 0) {
+    return 0;
+  }
+  int32_t n = (len < dst_cap) ? len : dst_cap;
+  memcpy(dst, (const uint16_t *)src, (size_t)n * sizeof(uint16_t));
+  return n;
+}
 
 int32_t prism_spine_set_host_vtable(const prism_host_vtable_t *vtable) {
   if (vtable == NULL) {
@@ -65,6 +106,30 @@ void prism_spine_clear_window_vtable(void) {
   g_has_window_vtable = 0;
 }
 
+int32_t prism_spine_set_window_interaction_vtable(
+    const prism_window_interaction_vtable_t *vtable) {
+  if (vtable == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (vtable->abi_version != PRISM_WINDOW_INTERACTION_ABI_VERSION ||
+      vtable->struct_size != (uint32_t)sizeof(prism_window_interaction_vtable_t)) {
+    return PRISM_ERR_UNSUPPORTED_VERSION;
+  }
+  g_interaction_vtable = *vtable;
+  g_has_interaction_vtable = 1;
+  return PRISM_OK;
+}
+
+void prism_spine_clear_window_interaction_vtable(void) {
+  memset(&g_interaction_vtable, 0, sizeof(g_interaction_vtable));
+  g_has_interaction_vtable = 0;
+  if (g_last_ime_substr_heap != NULL) {
+    free(g_last_ime_substr_heap);
+    g_last_ime_substr_heap = NULL;
+    g_last_ime_substr_heap_cap = 0;
+  }
+}
+
 int32_t prism_spine_last_window_error(void) {
   return g_last_window_error;
 }
@@ -88,6 +153,69 @@ int32_t prism_spine_read_last_frame_stats(prism_frame_stats_t *out_stats) {
     return PRISM_ERR_INVALID_SESSION;
   }
   *out_stats = g_last_stats;
+  return PRISM_OK;
+}
+
+int32_t prism_spine_read_last_interaction_state(prism_interaction_state_t *out_state) {
+  if (out_state == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (!g_has_last_interaction) {
+    return PRISM_ERR_NOT_AVAILABLE;
+  }
+  *out_state = g_last_interaction;
+  return PRISM_OK;
+}
+
+int32_t prism_spine_read_last_ime_rect(prism_ime_rect_result_t *out_rect) {
+  if (out_rect == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (!g_has_last_ime_rect) {
+    return PRISM_ERR_NOT_AVAILABLE;
+  }
+  *out_rect = g_last_ime_rect;
+  return PRISM_OK;
+}
+
+int32_t prism_spine_read_last_ime_substring(
+    prism_ime_substring_result_t *out_res,
+    uint16_t *out_utf16,
+    int32_t out_cap) {
+  if (out_res == NULL || out_cap < 0) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (!g_has_last_ime_substr) {
+    return PRISM_ERR_NOT_AVAILABLE;
+  }
+  *out_res = g_last_ime_substr;
+  if (!g_last_ime_substr.valid || g_last_ime_substr.utf16_len <= 0) {
+    return PRISM_OK;
+  }
+  const uint16_t *src = (g_last_ime_substr.utf16_len <= PRISM_IME_SUBSTR_INLINE_CAP)
+      ? g_last_ime_substr_inline
+      : g_last_ime_substr_heap;
+  if (src == NULL) {
+    return PRISM_ERR_OUT_OF_MEMORY;
+  }
+  if (out_utf16 == NULL || out_cap < g_last_ime_substr.utf16_len) {
+    if (out_utf16 != NULL && out_cap > 0) {
+      memcpy(out_utf16, src, (size_t)out_cap * sizeof(uint16_t));
+    }
+    return PRISM_ERR_BUFFER_TOO_SMALL;
+  }
+  memcpy(out_utf16, src, (size_t)g_last_ime_substr.utf16_len * sizeof(uint16_t));
+  return PRISM_OK;
+}
+
+int32_t prism_spine_read_last_workspace_snapshot(prism_workspace_snapshot_t *out_snap) {
+  if (out_snap == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (!g_has_last_workspace_snap) {
+    return PRISM_ERR_NOT_AVAILABLE;
+  }
+  *out_snap = g_last_workspace_snap;
   return PRISM_OK;
 }
 
@@ -309,7 +437,9 @@ void prism_stub_store_diagnostics(
     int32_t registered_hooks,
     int32_t disposed,
     int32_t is_window_strictly_clean,
-    int32_t is_strictly_clean) {
+    int32_t is_strictly_clean,
+    int32_t focus_clean,
+    int32_t registered_editors) {
   g_last_diag.delta_clean = delta_clean;
   g_last_diag.layout_clean = layout_clean;
   g_last_diag.scene_strictly_clean = scene_strictly_clean;
@@ -321,7 +451,395 @@ void prism_stub_store_diagnostics(
   g_last_diag.disposed = disposed;
   g_last_diag.is_window_strictly_clean = is_window_strictly_clean;
   g_last_diag.is_strictly_clean = is_strictly_clean;
+  g_last_diag.focus_clean = focus_clean;
+  g_last_diag.registered_editors = registered_editors;
   g_has_last_diag = 1;
+}
+
+int32_t prism_stub_window_caret_rect(
+    uint64_t window_handle,
+    int32_t shaped_text_id,
+    int32_t utf16_offset,
+    double *out_rect_doubles) {
+  if (!g_has_interaction_vtable || g_interaction_vtable.caret_rect == NULL) {
+    return PRISM_ERR_NO_VTABLE;
+  }
+  if (out_rect_doubles == NULL || Moonbit_array_length(out_rect_doubles) < 4) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  int32_t valid = 0;
+  prism_rect_t rect;
+  memset(&rect, 0, sizeof(rect));
+  int32_t rc = g_interaction_vtable.caret_rect(
+      g_interaction_vtable.user_data,
+      window_handle,
+      shaped_text_id,
+      utf16_offset,
+      &valid,
+      &rect);
+  if (rc != PRISM_OK) {
+    return rc;
+  }
+  if (!valid) {
+    return PRISM_ERR_NOT_AVAILABLE;
+  }
+  if (!isfinite(rect.x) || !isfinite(rect.y) ||
+      !isfinite(rect.width) || !isfinite(rect.height) ||
+      rect.width < 0.0 || rect.height < 0.0) {
+    return PRISM_ERR_INVALID_VALUE;
+  }
+  out_rect_doubles[0] = rect.x;
+  out_rect_doubles[1] = rect.y;
+  out_rect_doubles[2] = rect.width;
+  out_rect_doubles[3] = rect.height;
+  return PRISM_OK;
+}
+
+int32_t prism_stub_window_selection_rects(
+    uint64_t window_handle,
+    int32_t shaped_text_id,
+    int32_t start_utf16,
+    int32_t end_utf16,
+    double *out_rects_doubles,
+    int32_t *out_count) {
+  if (!g_has_interaction_vtable || g_interaction_vtable.selection_rects == NULL) {
+    return PRISM_ERR_NO_VTABLE;
+  }
+  if (out_rects_doubles == NULL || out_count == NULL ||
+      Moonbit_array_length(out_count) < 1) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  int32_t max_rects = (int32_t)(Moonbit_array_length(out_rects_doubles) / 4);
+  if (max_rects <= 0) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  prism_rect_t stack_rects[64];
+  prism_rect_t *rects = stack_rects;
+  if (max_rects > 64) {
+    rects = (prism_rect_t *)malloc((size_t)max_rects * sizeof(prism_rect_t));
+    if (rects == NULL) {
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
+  }
+  int32_t count = 0;
+  int32_t rc = g_interaction_vtable.selection_rects(
+      g_interaction_vtable.user_data,
+      window_handle,
+      shaped_text_id,
+      start_utf16,
+      end_utf16,
+      rects,
+      max_rects,
+      &count);
+  if (rc == PRISM_ERR_BUFFER_TOO_SMALL) {
+    out_count[0] = count;
+    if (rects != stack_rects) {
+      free(rects);
+    }
+    return PRISM_ERR_BUFFER_TOO_SMALL;
+  }
+  if (rc != PRISM_OK) {
+    if (rects != stack_rects) {
+      free(rects);
+    }
+    return rc;
+  }
+  if (count < 0 || count > max_rects) {
+    if (rects != stack_rects) {
+      free(rects);
+    }
+    return PRISM_ERR_INVALID_VALUE;
+  }
+  for (int32_t i = 0; i < count; i++) {
+    if (!isfinite(rects[i].x) || !isfinite(rects[i].y) ||
+        !isfinite(rects[i].width) || !isfinite(rects[i].height) ||
+        rects[i].width < 0.0 || rects[i].height < 0.0) {
+      if (rects != stack_rects) {
+        free(rects);
+      }
+      return PRISM_ERR_INVALID_VALUE;
+    }
+    out_rects_doubles[i * 4 + 0] = rects[i].x;
+    out_rects_doubles[i * 4 + 1] = rects[i].y;
+    out_rects_doubles[i * 4 + 2] = rects[i].width;
+    out_rects_doubles[i * 4 + 3] = rects[i].height;
+  }
+  out_count[0] = count;
+  if (rects != stack_rects) {
+    free(rects);
+  }
+  return PRISM_OK;
+}
+
+int32_t prism_stub_window_hit_test_point(
+    uint64_t window_handle,
+    int32_t shaped_text_id,
+    double local_x,
+    double local_y,
+    int32_t *out_ints) {
+  if (!g_has_interaction_vtable || g_interaction_vtable.hit_test_point == NULL) {
+    return PRISM_ERR_NO_VTABLE;
+  }
+  if (out_ints == NULL || Moonbit_array_length(out_ints) < 3) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (!isfinite(local_x) || !isfinite(local_y)) {
+    return PRISM_ERR_NON_FINITE_FLOAT;
+  }
+  int32_t valid = 0;
+  prism_text_hit_result_t hit;
+  memset(&hit, 0, sizeof(hit));
+  int32_t rc = g_interaction_vtable.hit_test_point(
+      g_interaction_vtable.user_data,
+      window_handle,
+      shaped_text_id,
+      local_x,
+      local_y,
+      &valid,
+      &hit);
+  if (rc != PRISM_OK) {
+    return rc;
+  }
+  if (!valid) {
+    return PRISM_ERR_NOT_AVAILABLE;
+  }
+  if (hit.utf16_offset < 0 || hit.line_index < 0 ||
+      (hit.affinity != PRISM_TEXT_AFFINITY_LEADING &&
+       hit.affinity != PRISM_TEXT_AFFINITY_TRAILING)) {
+    return PRISM_ERR_INVALID_VALUE;
+  }
+  out_ints[0] = hit.utf16_offset;
+  out_ints[1] = hit.affinity;
+  out_ints[2] = hit.line_index;
+  return PRISM_OK;
+}
+
+int32_t prism_stub_window_clipboard_write_utf16(
+    uint64_t window_handle,
+    moonbit_string_t text) {
+  if (!g_has_interaction_vtable || g_interaction_vtable.clipboard_write_utf16 == NULL) {
+    return PRISM_ERR_NO_VTABLE;
+  }
+  int32_t len = (text != NULL) ? (int32_t)Moonbit_array_length(text) : 0;
+  return g_interaction_vtable.clipboard_write_utf16(
+      g_interaction_vtable.user_data,
+      window_handle,
+      (const uint16_t *)text,
+      len);
+}
+
+int32_t prism_stub_window_clipboard_read_utf16(
+    uint64_t window_handle,
+    int32_t *out_units,
+    int32_t *out_len) {
+  if (!g_has_interaction_vtable || g_interaction_vtable.clipboard_read_utf16 == NULL) {
+    return PRISM_ERR_NO_VTABLE;
+  }
+  if (out_len == NULL || Moonbit_array_length(out_len) < 1) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  int32_t cap = (out_units != NULL) ? (int32_t)Moonbit_array_length(out_units) : 0;
+  uint16_t stack_buf[256];
+  uint16_t *buf = stack_buf;
+  if (cap > 256) {
+    buf = (uint16_t *)malloc((size_t)cap * sizeof(uint16_t));
+    if (buf == NULL) {
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
+  }
+  int32_t actual_len = 0;
+  int32_t rc = g_interaction_vtable.clipboard_read_utf16(
+      g_interaction_vtable.user_data,
+      window_handle,
+      (cap > 0) ? buf : NULL,
+      cap,
+      &actual_len);
+  if (rc == PRISM_ERR_BUFFER_TOO_SMALL) {
+    out_len[0] = actual_len;
+    if (buf != stack_buf) {
+      free(buf);
+    }
+    return PRISM_ERR_BUFFER_TOO_SMALL;
+  }
+  if (rc != PRISM_OK) {
+    if (buf != stack_buf) {
+      free(buf);
+    }
+    return rc;
+  }
+  if (actual_len < 0 || actual_len > cap) {
+    if (buf != stack_buf) {
+      free(buf);
+    }
+    return PRISM_ERR_INVALID_VALUE;
+  }
+  for (int32_t i = 0; i < actual_len; i++) {
+    out_units[i] = (int32_t)buf[i];
+  }
+  out_len[0] = actual_len;
+  if (buf != stack_buf) {
+    free(buf);
+  }
+  return PRISM_OK;
+}
+
+void prism_stub_store_interaction_state(
+    int32_t has_pointer_capture,
+    int32_t captured_pointer_id,
+    int32_t cursor_kind,
+    int32_t has_focused_editor,
+    int32_t has_marked_text,
+    int32_t marked_start,
+    int32_t marked_len,
+    int32_t selected_start,
+    int32_t selected_len,
+    int32_t ime_candidate_valid,
+    int32_t trap_depth,
+    double rect_x,
+    double rect_y,
+    double rect_w,
+    double rect_h,
+    moonbit_string_t focused_key) {
+  memset(&g_last_interaction, 0, sizeof(g_last_interaction));
+  g_last_interaction.has_pointer_capture = has_pointer_capture;
+  g_last_interaction.captured_pointer_id = captured_pointer_id;
+  g_last_interaction.cursor_kind = cursor_kind;
+  g_last_interaction.has_focused_editor = has_focused_editor;
+  g_last_interaction.has_marked_text = has_marked_text;
+  g_last_interaction.marked_start = marked_start;
+  g_last_interaction.marked_len = marked_len;
+  g_last_interaction.selected_start = selected_start;
+  g_last_interaction.selected_len = selected_len;
+  g_last_interaction.ime_candidate_valid = ime_candidate_valid;
+  g_last_interaction.trap_depth = trap_depth;
+  g_last_interaction.ime_candidate_rect.x = rect_x;
+  g_last_interaction.ime_candidate_rect.y = rect_y;
+  g_last_interaction.ime_candidate_rect.width = rect_w;
+  g_last_interaction.ime_candidate_rect.height = rect_h;
+  g_last_interaction.focused_key_utf16_len = copy_mb_string_to_u16_buf(
+      focused_key,
+      g_last_interaction.focused_key_utf16,
+      PRISM_INTERACTION_KEY_MAX_UTF16);
+  g_has_last_interaction = 1;
+}
+
+void prism_stub_store_ime_rect(
+    int32_t valid,
+    int32_t actual_start,
+    int32_t actual_len,
+    double rect_x,
+    double rect_y,
+    double rect_w,
+    double rect_h) {
+  memset(&g_last_ime_rect, 0, sizeof(g_last_ime_rect));
+  g_last_ime_rect.valid = valid;
+  g_last_ime_rect.actual_start = actual_start;
+  g_last_ime_rect.actual_len = actual_len;
+  g_last_ime_rect.reserved = 0;
+  g_last_ime_rect.world_rect.x = rect_x;
+  g_last_ime_rect.world_rect.y = rect_y;
+  g_last_ime_rect.world_rect.width = rect_w;
+  g_last_ime_rect.world_rect.height = rect_h;
+  g_has_last_ime_rect = 1;
+}
+
+void prism_stub_store_ime_substring(
+    int32_t valid,
+    int32_t actual_start,
+    int32_t actual_len,
+    moonbit_string_t text) {
+  memset(&g_last_ime_substr, 0, sizeof(g_last_ime_substr));
+  g_last_ime_substr.valid = valid;
+  g_last_ime_substr.actual_start = actual_start;
+  g_last_ime_substr.actual_len = actual_len;
+  int32_t len = (valid && text != NULL) ? (int32_t)Moonbit_array_length(text) : 0;
+  if (len < 0) {
+    len = 0;
+  }
+  g_last_ime_substr.utf16_len = len;
+  if (len > 0) {
+    if (len <= PRISM_IME_SUBSTR_INLINE_CAP) {
+      memcpy(g_last_ime_substr_inline, (const uint16_t *)text, (size_t)len * sizeof(uint16_t));
+    } else {
+      if (len > g_last_ime_substr_heap_cap) {
+        uint16_t *next = (uint16_t *)malloc((size_t)len * sizeof(uint16_t));
+        if (next == NULL) {
+          g_last_ime_substr.valid = 0;
+          g_last_ime_substr.utf16_len = 0;
+          g_has_last_ime_substr = 1;
+          return;
+        }
+        free(g_last_ime_substr_heap);
+        g_last_ime_substr_heap = next;
+        g_last_ime_substr_heap_cap = len;
+      }
+      memcpy(g_last_ime_substr_heap, (const uint16_t *)text, (size_t)len * sizeof(uint16_t));
+    }
+  }
+  g_has_last_ime_substr = 1;
+}
+
+void prism_stub_store_workspace_snapshot(
+    const int32_t *ints,
+    const double *doubles,
+    moonbit_string_t focused_key,
+    moonbit_string_t editor_text,
+    moonbit_string_t editor_committed_text,
+    moonbit_string_t editor_marked_text,
+    moonbit_string_t last_menu_action) {
+  memset(&g_last_workspace_snap, 0, sizeof(g_last_workspace_snap));
+  if (ints == NULL || doubles == NULL ||
+      Moonbit_array_length(ints) < 22 ||
+      Moonbit_array_length(doubles) < 2) {
+    g_has_last_workspace_snap = 0;
+    return;
+  }
+  g_last_workspace_snap.valid = ints[0];
+  g_last_workspace_snap.tree_visible_count = ints[1];
+  g_last_workspace_snap.tree_mounted_count = ints[2];
+  g_last_workspace_snap.table_item_count = ints[3];
+  g_last_workspace_snap.table_mounted_count = ints[4];
+  g_last_workspace_snap.table_pinned_count = ints[5];
+  g_last_workspace_snap.active_row_key = ints[6];
+  g_last_workspace_snap.active_row_index = ints[7];
+  g_last_workspace_snap.active_row_mount_count = ints[8];
+  g_last_workspace_snap.editor_sel_start = ints[9];
+  g_last_workspace_snap.editor_sel_end = ints[10];
+  g_last_workspace_snap.editor_has_marked = ints[11];
+  g_last_workspace_snap.editor_visible_ime_underlines = ints[12];
+  g_last_workspace_snap.editor_caret_visible = ints[13];
+  g_last_workspace_snap.modal_open = ints[14];
+  g_last_workspace_snap.modal_confirm_count = ints[15];
+  g_last_workspace_snap.context_menu_open = ints[16];
+  g_last_workspace_snap.cursor_kind = ints[17];
+  g_last_workspace_snap.active_scopes = ints[18];
+  g_last_workspace_snap.active_layout_nodes = ints[19];
+  g_last_workspace_snap.active_scene_nodes = ints[20];
+  g_last_workspace_snap.active_shaped_texts = ints[21];
+  g_last_workspace_snap.split_first_size = doubles[0];
+  g_last_workspace_snap.table_scroll_y = doubles[1];
+  g_last_workspace_snap.focused_key_utf16_len = copy_mb_string_to_u16_buf(
+      focused_key,
+      g_last_workspace_snap.focused_key_utf16,
+      PRISM_WORKSPACE_KEY_MAX_UTF16);
+  g_last_workspace_snap.editor_text_utf16_len = copy_mb_string_to_u16_buf(
+      editor_text,
+      g_last_workspace_snap.editor_text_utf16,
+      PRISM_WORKSPACE_TEXT_MAX_UTF16);
+  g_last_workspace_snap.editor_committed_utf16_len = copy_mb_string_to_u16_buf(
+      editor_committed_text,
+      g_last_workspace_snap.editor_committed_utf16,
+      PRISM_WORKSPACE_TEXT_MAX_UTF16);
+  g_last_workspace_snap.editor_marked_utf16_len = copy_mb_string_to_u16_buf(
+      editor_marked_text,
+      g_last_workspace_snap.editor_marked_utf16,
+      PRISM_WORKSPACE_TEXT_MAX_UTF16);
+  g_last_workspace_snap.last_menu_action_utf16_len = copy_mb_string_to_u16_buf(
+      last_menu_action,
+      g_last_workspace_snap.last_menu_action_utf16,
+      PRISM_WORKSPACE_KEY_MAX_UTF16);
+  g_last_workspace_snap.reserved = 0;
+  g_has_last_workspace_snap = 1;
 }
 
 void prism_stub_store_frame_stats(

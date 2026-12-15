@@ -1,0 +1,56 @@
+=== Cycle 4 Independent Acceptance Verification ===
+Commit verified: 9c026b1493a5e447ba8e7a0364108dcac78ba03b (clean clone at _build/verify-cycle-4, removed after run)
+
+1. Full CI Gate (PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh):
+   - Exit code: 0 (duration: 17.9s)
+   - [1/7] moon fmt --check ./src README.mbt.md: PASS
+   - [2/7] scripts/update-mbti.sh drift check: PASS
+   - [3/7] moon check --deny-warn (native, js, wasm-gc): PASS
+   - [4/7] moon test --target native: 137/137 passed, 0 failed; spine_native.a built
+   - [5/7] moon test --target js: 134/134 passed, 0 failed
+   - [6/7] moon test --target wasm-gc: 134/134 passed, 0 failed
+   - [7/7] Native host gate self-tests: PASS
+           Archive moonbit_init defined symbol count: 1
+           C11_ROUNDTRIP_PASS tests=19 moonbit_init=1 bytes_rc=135/135 active_sessions=0 active_windows=0 runtime_clean=1
+           MACOS_HOST_PASS tests=18 moonbit_init=1 bytes_rc=115/115 active_sessions=0 active_windows=0 runtime_clean=1
+           WINDOWS_STATIC_OK
+
+2. Negative Gate, Strict Compile, ASan+UBSan & Boundary Checks:
+   - PRISM_WINDOWS=required bash scripts/test-native-hosts.sh on macOS: EXPECTED_FAIL_EXIT=1
+   - Forbidden symbols (NSTextField|NSTextView in platforms/macos/): 0 matches
+   - OS headers in src/spine_native/ & platforms/shared/: 0 matches
+   - .deps/{delta,layout,locus}: all dirty=0
+   - clang -fobjc-arc -Wall -Wextra -Werror -Wshadow -Wstrict-prototypes on prism_macos_text.m & prism_macos_host.m: 0 warnings, exit 0
+   - ASan+UBSan (-fsanitize=address,undefined -fno-sanitize-recover=all) on test_macos_host.m: MACOS_HOST_PASS tests=18 bytes_rc=115/115 runtime_clean=1 (0 sanitizer errors)
+
+3. Adversarial Probe Reproduction on 9c026b1 (ASan+UBSan, run in clean clone then removed):
+   Passing adversarial checks:
+   - Double newline "A\n\nB" 3 lines monotonic top-down Y & empty middle line hit-test (line=1, off=2): PASS
+   - max_lines=1 truncated text caret_rect past line 0: PASS
+   - Extreme selection [INT32_MIN, INT32_MAX], [INT32_MAX, INT32_MIN], max_rects=0 NULL -> BUFFER_TOO_SMALL: PASS
+   - >256 UTF-16 setMarkedText & attributedSubstring heap paths: PASS
+   - Retina 2x firstRectForCharacterRange screen coordinate exact Y-flip: PASS
+   - scrollWheel coordinate routing (left pane x=80 does not scroll table; right pane x=500 scrolls exact 40px): PASS
+   - mouseExited clears hover/cursor (ResizeEW -> Arrow): PASS
+   - 600 UTF-16 NSPasteboard write + Cmd+V roundtrip: PASS
+   - 4K (3840x2160) CaretBlinkTick on macOS host: damage_area=28.0 (<1000 px^2), ct_measure_calls delta=0, ct_live=0: PASS
+
+   Blocking defects reproduced live:
+   - DEF-03 (Blocking, 状态模型缺维度 · platforms/macos):
+     Command/Input: prism_macos_text_selection_rects(&eng, r_mix.shaped_text_id, 4, 4, srects, 8, &scount) on "A你好😀B" (UTF-16 offsets 3..4 = surrogate pair 😀).
+     Actual output:  [INFO] collapsed mid-surrogate selection [4,4]: rc=0 count=1
+                     [FAIL] collapsed mid-surrogate range [4,4] returns 0 selection rects
+     Expected:       rc=PRISM_OK, count=0 (an empty/collapsed range start_utf16 == end_utf16 must never expand into a non-empty selection rectangle).
+     Location:       platforms/macos/prism_macos_text.m:743-749 (missing empty-range check before asymmetric ct_snap_utf16_down(lo) / ct_snap_utf16_up(hi)).
+
+   - DEF-04 (Blocking, 跨边界丢字段 · platforms/macos):
+     Command/Input: Genuine AppKit NSEvent Ctrl+<key> events routed via PrismHostView::keyDown: where charactersIgnoringModifiers holds the printable base key and characters holds the ASCII control character produced by AppKit when Control is held:
+       (a) Ctrl+H: keyCode=0x04, characters="\x08" ('\b'), charactersIgnoringModifiers="h", modifiers=CTRL on focused editor ("Hello").
+           Actual output: [INFO] Ctrl+H on 'Hello': before_len=5 after_len=4
+                          [FAIL] Ctrl+H misclassified as PRISM_KEY_CODE_BACKSPACE and deleted 'o'!
+       (b) Ctrl+C: keyCode=0x08, characters="\x03" (ETX), charactersIgnoringModifiers="c", modifiers=CTRL while confirmation modal is open.
+           Actual output: BEFORE Ctrl+C: modal_open=1 confirmed=0
+                          AFTER  Ctrl+C: modal_open=0 confirmed=1
+                          [FAIL] Ctrl+C misclassified as PRISM_KEY_CODE_ENTER and confirmed & closed the modal!
+     Expected:       Ctrl+C/H/I/J/M/Y/[ with non-empty charactersIgnoringModifiers ("c"/"h"/"i"/"j"/"m"/"y"/"[") must dispatch as KeyCode::Char with CTRL modifier, never hijacked by AppKit's control-character translation in event.characters into Enter/Backspace/Tab/Escape.
+     Location:       platforms/macos/prism_macos_host.m:343-348 (unconditional fallback to macos_map_special_unichar([chars characterAtIndex:0]) even when chars_ign is non-empty).

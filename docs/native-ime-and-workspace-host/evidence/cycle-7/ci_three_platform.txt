@@ -1,0 +1,107 @@
+=== GitHub Actions Three-Platform CI Summary (Run 49581187704, commit db048039dd3d3771478799bf22991d13d34076be) ===
+
+✓ native-ime-and-workspace-host CI fluxionlab/prism#4 · 49581187704
+Triggered via pull_request about 7 minutes ago
+
+JOBS
+✓ check (macos-latest) in 1m52s (ID 152722025071)
+✓ check (windows-latest) in 1m46s (ID 152722027627)
+✓ check (ubuntu-latest) in 1m19s (ID 152722028499)
+
+ANNOTATIONS
+! Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-node@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
+check (macos-latest): .github#2
+
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+check (macos-latest): .github#1
+
+
+For more information about a job, try: gh run view --job=<job-id>
+View this run on GitHub: https://github.com/fluxionlab/prism/actions/runs/49581187704
+
+=== PR #4 Status ===
+{"headRefName":"native-ime-and-workspace-host","headRefOid":"db048039dd3d3771478799bf22991d13d34076be","isDraft":true,"number":4,"state":"OPEN","url":"https://github.com/fluxionlab/prism/pull/4"}
+
+=== Jobs JSON ===
+{"conclusion":"success","databaseId":49581187704,"headSha":"db048039dd3d3771478799bf22991d13d34076be","jobs":[{"completedAt":"2026-12-15T16:59:10Z","conclusion":"success","databaseId":152722025071,"name":"check (macos-latest)","startedAt":"2026-12-15T16:57:18Z","status":"completed"},{"completedAt":"2026-12-15T15:52:12Z","conclusion":"success","databaseId":152722027627,"name":"check (windows-latest)","startedAt":"2026-12-15T15:50:26Z","status":"completed"},{"completedAt":"2026-12-15T15:51:45Z","conclusion":"success","databaseId":152722028499,"name":"check (ubuntu-latest)","startedAt":"2026-12-15T15:50:26Z","status":"completed"}],"status":"completed","url":"https://github.com/fluxionlab/prism/actions/runs/49581187704"}
+
+=== check (windows-latest) job 152722027627 key output ===
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:51:27.1569775Z Total tests: 137, passed: 137, failed: 0.
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:51:35.4967342Z Total tests: 134, passed: 134, failed: 0.
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:51:38.8885797Z Total tests: 134, passed: 134, failed: 0.
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:51:41.2701436Z Native host gate self-tests passed.
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:51:56.9539398Z ==> [native-hosts] Windows COFF archive moonbit_init defined symbol count: 1
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:51:57.1205520Z ==> [native-hosts] Compiling shared C11 bridge with MSVC cl.exe (-std:c11 -MT -W4 -WX)...
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:51:57.5446181Z ==> [native-hosts] Compiling & running C11 roundtrip suite with MSVC cl.exe (-std:c11 -MT -W4 -WX)...
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:51:58.2229978Z C11_ROUNDTRIP_PASS tests=19 moonbit_init=1 bytes_rc=135/135 active_sessions=0 active_windows=0 runtime_clean=1
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:51:58.2490725Z ==> [native-hosts] Compiling Windows native host & tests with MSVC cl.exe (-std:c++17 -MT -W4 -WX)...
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:52:03.8742587Z   [ok] counter_app_root (AUTO, backend=D3D11_HW, dw_alloc=4, dw_rel=4, dw_live=0, label_px=160)
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:52:03.8743723Z   [ok] counter_app_root (D3D11-WARP, backend=D3D11_WARP, dw_alloc=4, dw_rel=4, dw_live=0, label_px=160)
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:52:03.8744431Z   [ok] toggle_banner_root (HiDPI 2x 840x560, dw_alloc=3, dw_rel=3, dw_live=0, banner_px=2175)
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:52:03.8746159Z   [ok] utf16_probe ('A\0😀', non_white_px=271, emoji_chromatic_px=162, dw_live=0)
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:52:03.8747013Z   [ok] overlapping_damage_union_clip (r1=(255,127,127) overlap=(255,127,127) bbox_outside=(0,128,128))
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:52:03.8747561Z   [ok] resize_and_dpi_scale_change (1000x720@2x -> 600x450@1.5x, label_px_2x=698, dw_live=0)
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:52:03.8748193Z   [ok] directwrite_upright_multiline_recolor (TTTT top=442>bot=264, LLLL bot=404>top=253, red_px=737, dw_live=0)
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:52:03.8748814Z   [ok] close_event_and_invalid_create_boundaries (dw_live_after_close=0, clean=1)
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:52:03.8749379Z   [ok] multiwindow_hwnd_isolation_aba (w1@1x + w2@2x + w3@1.5x gen=8->9, stale_rejects=6, clean=1)
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:52:03.8750044Z   [ok] live_resize_dpi_50_5px_seam (AUTO, backend=D3D11_HW, seams=[1x:0,2x:0,1.25x:0], wm_size=4, wm_dpichanged=2, dw_live=0)
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:52:03.8750826Z   [ok] live_resize_dpi_50_5px_seam (D3D11-WARP, backend=D3D11_WARP, seams=[1x:0,2x:0,1.25x:0], wm_size=4, wm_dpichanged=2, dw_live=0)
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:52:03.8751820Z   [ok] goal3_shared_aba_user_tag_windows (s1=2 shared_b_px=327, aba_rel_delta=0, rebind_measures=0, dw_live=0)
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:52:03.8752427Z   [ok] goal3_frame_rejection_click_resync_windows (rejected=1, full_resync=1, clicks=2, dw_live=0)
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:52:03.8753091Z   [ok] goal3_device_removed_cold_render_exact (AUTO, backend=D3D11_HW, 525x375 787500 bytes memcmp==0, recoveries=2, dw_live=0)
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:52:03.8753884Z   [ok] goal3_device_removed_cold_render_exact (D3D11-WARP, backend=D3D11_WARP, 525x375 787500 bytes memcmp==0, recoveries=2, dw_live=0)
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:52:03.8754664Z   [ok] goal3_async_gpu_early_close_deferred_release (dw_alloc=4, dw_rel=4, dw_live=0, violations=0)
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:52:03.8755169Z   [ok] m03_1_directwrite_zero_reshape_layout_queries (measures_delta=0, dw_live=0)
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:52:03.8755579Z   [ok] m03_1_win32_keys_ctrl_control_chars_and_surrogate_wm_char (keys=30, chars=20, dw_live=0)
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:52:03.8756085Z   [ok] m03_1_workspace_deterministic_replay_parity (mounted=16, scopes=807, layout=306, scene=336, shaped=79, os_clip=3, dw_live=0)
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:52:03.8756713Z   [ok] m03_1_ime_pixels_scroll_dpi_reorder_offscreen_emoji_clipboard_undo [AUTO] (ul_1x=108, ul_scroll=108, ul_2x=432, cand_updates=11, os_clip=5, dw_live=0)
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:52:03.8757560Z   [ok] m03_1_ime_pixels_scroll_dpi_reorder_offscreen_emoji_clipboard_undo [D3D11-WARP] (ul_1x=108, ul_scroll=108, ul_2x=432, cand_updates=11, os_clip=5, dw_live=0)
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:52:03.8758267Z   [ok] m03_1_4k_caret_blink_micro_damage_and_zero_remeasure (viewport=3840x2160, backend=D3D11_WARP, area_off=37.2, area_on=37.2, caret_dark=6->44, dw_live=0)
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:52:03.8758974Z   [ok] m03_1_cross_edge_split_drag_capture_focustrap_wheel_cursor_menu_and_leave (cursor_changes=13, set_cap=4, rel_cap=3, cap_chg=5, tme=1, hit_tests=2, dw_live=0)
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:52:03.8759796Z   [ok] m03_1_default_imm32_path_and_all_five_hcursors (wm_ime=2, dw_live=0)
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:52:03.8760489Z WINDOWS_HOST_PASS tests=24 moonbit_init=1 bytes_rc=249/249 active_sessions=0 active_windows=0 runtime_clean=1
+check (windows-latest)	UNKNOWN STEP	2026-12-15T15:52:04.2396461Z ==> All prism CI gates passed.
+
+=== check (macos-latest) job 152722025071 key output ===
+check (macos-latest)	Run CI gates	2026-12-15T16:58:04.7345100Z Total tests: 137, passed: 137, failed: 0.
+check (macos-latest)	Run CI gates	2026-12-15T16:58:14.2190570Z Total tests: 134, passed: 134, failed: 0.
+check (macos-latest)	Run CI gates	2026-12-15T16:58:19.3029870Z Total tests: 134, passed: 134, failed: 0.
+check (macos-latest)	Run CI gates	2026-12-15T16:58:55.0778590Z ==> [native-hosts] Archive moonbit_init defined symbol count: 1
+check (macos-latest)	Run CI gates	2026-12-15T16:58:57.7029730Z C11_ROUNDTRIP_PASS tests=19 moonbit_init=1 bytes_rc=135/135 active_sessions=0 active_windows=0 runtime_clean=1
+check (macos-latest)	Run CI gates	2026-12-15T16:59:03.8787660Z   [ok] counter_app_root (AUTO/Metal, backend=MTLTexture, ct_alloc=4, ct_rel=4, ct_live=0, label_px=241)
+check (macos-latest)	Run CI gates	2026-12-15T16:59:03.8794870Z   [ok] counter_app_root (CG-fallback, backend=CGBitmapContext, ct_alloc=4, ct_rel=4, ct_live=0, label_px=241)
+check (macos-latest)	Run CI gates	2026-12-15T16:59:03.8903880Z   [ok] toggle_banner_root (Retina 2x 840x560, ct_alloc=3, ct_rel=3, ct_live=0, banner_px=2450)
+check (macos-latest)	Run CI gates	2026-12-15T16:59:03.8959350Z   [ok] utf16_probe ('A\0😀', non_white_px=378, emoji_chromatic_px=266, ct_live=0)
+check (macos-latest)	Run CI gates	2026-12-15T16:59:03.8960990Z   [ok] overlapping_damage_union_clip (r1=(255,127,127) overlap=(255,127,127) bbox_outside=(255,255,255))
+check (macos-latest)	Run CI gates	2026-12-15T16:59:03.8961780Z   [ok] resize_and_scale_change (1000x720, label_px=925, ct_live=0)
+check (macos-latest)	Run CI gates	2026-12-15T16:59:03.8964270Z   [ok] coretext_y_axis_upright (TTTT top=452>bot=264, LLLL bot=402>top=220, ct_live=0)
+check (macos-latest)	Run CI gates	2026-12-15T16:59:03.8965170Z   [ok] close_event_and_invalid_create_boundaries (ct_live_after_close=0, clean=1)
+check (macos-latest)	Run CI gates	2026-12-15T16:59:03.8967460Z   [ok] multiwindow_nswindow_isolation_aba (w1@1x + w2@2x + w3@1.5x gen=8->9, stale_rejects=6, clean=1)
+check (macos-latest)	Run CI gates	2026-12-15T16:59:03.8969810Z   [ok] live_resize_dpi_50_5px_seam (AUTO/Metal, seams=[1x:0,2x:0,1.25x:0], live_resizes=4, backing_changes=2, ct_live=0)
+check (macos-latest)	Run CI gates	2026-12-15T16:59:03.8971860Z   [ok] live_resize_dpi_50_5px_seam (CG-fallback, seams=[1x:0,2x:0,1.25x:0], live_resizes=4, backing_changes=2, ct_live=0)
+check (macos-latest)	Run CI gates	2026-12-15T16:59:03.8974110Z   [ok] goal3_shared_aba_user_tag_macos (s1=2 shared_b_px=484, aba_rel_delta=0, rebind_measures=0, ct_live=0)
+check (macos-latest)	Run CI gates	2026-12-15T16:59:03.8976090Z   [ok] goal3_frame_rejection_click_resync_macos (rejected=1, full_resync=1, clicks=2, ct_live=0)
+check (macos-latest)	Run CI gates	2026-12-15T16:59:03.8978050Z   [ok] goal3_surface_loss_cold_render_exact (AUTO/Metal, 525x375 787500 bytes memcmp==0, recoveries=2, ct_live=0)
+check (macos-latest)	Run CI gates	2026-12-15T16:59:03.8980080Z   [ok] goal3_surface_loss_cold_render_exact (CG-fallback, 525x375 787500 bytes memcmp==0, recoveries=2, ct_live=0)
+check (macos-latest)	Run CI gates	2026-12-15T16:59:03.8982290Z   [ok] goal3_async_gpu_early_close_deferred_cfrelease (ct_alloc=4, ct_rel=4, ct_live=0, violations=0)
+check (macos-latest)	Run CI gates	2026-12-15T16:59:03.8984000Z   [ok] m02_1_coretext_zero_reshape_layout_queries (measures=5, caret=20, sel=17, hit=8, ct_live=0)
+check (macos-latest)	Run CI gates	2026-12-15T16:59:03.8986070Z   [ok] m02_1_nstextinputclient_pasteboard_keys_scroll_drag_cursors (drawn_f0=91, ime=4, keys=5, scroll=2, ct_live=0)
+check (macos-latest)	Run CI gates	2026-12-15T16:59:03.8987810Z   [ok] m02_1_def04_ctrl_control_chars_do_not_hijack_special_keys (confirm=2, ct_live=0)
+check (macos-latest)	Run CI gates	2026-12-15T16:59:03.9105380Z   [ok] m02_2_workspace_deterministic_replay_parity (mounted=16, scopes=807, layout=306, scene=337, shaped=79, ct_live=0)
+check (macos-latest)	Run CI gates	2026-12-15T16:59:03.9108140Z   [ok] m02_2_ime_pixels_scroll_retina_reorder_offscreen_emoji_clipboard_undo [AUTO/Metal] (sub_1x=84, base_1x=56, sub_scroll=84, sub_2x=336, ct_live=0)
+check (macos-latest)	Run CI gates	2026-12-15T16:59:03.9110680Z   [ok] m02_2_ime_pixels_scroll_retina_reorder_offscreen_emoji_clipboard_undo [CG-fallback] (sub_1x=84, base_1x=56, sub_scroll=84, sub_2x=336, ct_live=0)
+check (macos-latest)	Run CI gates	2026-12-15T16:59:03.9113300Z   [ok] m02_2_4k_caret_blink_micro_damage_and_zero_remeasure (viewport=3840x2160, area_off=28.0, area_on=28.0, metal_px=45, caret_dark=12->40, ct_live=0)
+check (macos-latest)	Run CI gates	2026-12-15T16:59:03.9120440Z   [ok] m02_2_cross_edge_split_drag_focustrap_wheel_cursor_context_menu_and_exit (cursor_changes=13, hit_tests=2, ct_live=0)
+check (macos-latest)	Run CI gates	2026-12-15T16:59:03.9121340Z MACOS_HOST_PASS tests=24 moonbit_init=1 bytes_rc=260/260 active_sessions=0 active_windows=0 runtime_clean=1
+check (macos-latest)	Run CI gates	2026-12-15T16:59:04.1848070Z ==> [native-hosts] Windows static & protocol boundary checks passed (WINDOWS_STATIC_OK).
+check (macos-latest)	Run CI gates	2026-12-15T16:59:04.9147290Z ==> All prism CI gates passed.
+
+=== check (ubuntu-latest) job 152722028499 key output ===
+check (ubuntu-latest)	UNKNOWN STEP	2026-12-15T15:50:54.6237997Z Total tests: 137, passed: 137, failed: 0.
+check (ubuntu-latest)	UNKNOWN STEP	2026-12-15T15:51:02.2988681Z Total tests: 134, passed: 134, failed: 0.
+check (ubuntu-latest)	UNKNOWN STEP	2026-12-15T15:51:05.5698187Z Total tests: 134, passed: 134, failed: 0.
+check (ubuntu-latest)	UNKNOWN STEP	2026-12-15T15:51:05.7783278Z Native host gate self-tests passed.
+check (ubuntu-latest)	UNKNOWN STEP	2026-12-15T15:51:39.4667366Z ==> [native-hosts] Archive moonbit_init defined symbol count: 1
+check (ubuntu-latest)	UNKNOWN STEP	2026-12-15T15:51:41.9124640Z C11_ROUNDTRIP_PASS tests=19 moonbit_init=1 bytes_rc=135/135 active_sessions=0 active_windows=0 runtime_clean=1
+check (ubuntu-latest)	UNKNOWN STEP	2026-12-15T15:51:41.9990846Z ==> [native-hosts] Windows static & protocol boundary checks passed (WINDOWS_STATIC_OK).
+check (ubuntu-latest)	UNKNOWN STEP	2026-12-15T15:51:42.1135600Z ==> All prism CI gates passed.

@@ -62,6 +62,59 @@ static int color_near(const uint8_t px[4], uint8_t r, uint8_t g, uint8_t b, int 
   return dr <= tol && dg <= tol && db <= tol && px[3] >= 250;
 }
 
+static int32_t count_color_near_pixels(
+    const uint8_t *rgba,
+    int32_t width,
+    int32_t height,
+    int32_t x0,
+    int32_t y0,
+    int32_t x1,
+    int32_t y1,
+    uint8_t r,
+    uint8_t g,
+    uint8_t b,
+    int tol) {
+  if (x0 < 0) x0 = 0;
+  if (y0 < 0) y0 = 0;
+  if (x1 > width) x1 = width;
+  if (y1 > height) y1 = height;
+  int32_t count = 0;
+  for (int32_t y = y0; y < y1; y++) {
+    for (int32_t x = x0; x < x1; x++) {
+      uint8_t px[4];
+      sample_pixel(rgba, width, height, x, y, px);
+      if (color_near(px, r, g, b, tol)) {
+        count += 1;
+      }
+    }
+  }
+  return count;
+}
+
+static int u16_equals_ascii(const uint16_t *u16, int32_t len, const char *ascii) {
+  if (ascii == nullptr) return 0;
+  size_t alen = std::strlen(ascii);
+  if (len != static_cast<int32_t>(alen)) return 0;
+  for (int32_t i = 0; i < len; i++) {
+    if (u16[i] != static_cast<uint16_t>(static_cast<unsigned char>(ascii[i]))) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int u16_equals_units(
+    const uint16_t *a,
+    int32_t alen,
+    const uint16_t *b,
+    int32_t blen) {
+  if (alen != blen) return 0;
+  for (int32_t i = 0; i < alen; i++) {
+    if (a[i] != b[i]) return 0;
+  }
+  return 1;
+}
+
 static int32_t count_non_bg_pixels(
     const uint8_t *rgba,
     int32_t width,
@@ -2007,6 +2060,1213 @@ static void test_goal3_async_gpu_in_flight_early_close_deferred_release(void) {
       final_stats.dw_alloc_count, final_stats.dw_release_count, final_stats.dw_live_count);
 }
 
+/* ---- Injectable IMM32 thin-layer test harness (D-06) ---- */
+
+struct test_imm_harness {
+  const uint16_t *comp_str;
+  int32_t comp_len;
+  int32_t cursor_pos;
+  const uint16_t *result_str;
+  int32_t result_len;
+  int32_t get_ctx_calls;
+  int32_t rel_ctx_calls;
+  int32_t set_cand_calls;
+  CANDIDATEFORM last_cand;
+};
+
+static HIMC test_imm_get_context(void *user_data, HWND hwnd) {
+  (void)hwnd;
+  test_imm_harness *h = static_cast<test_imm_harness *>(user_data);
+  if (h == nullptr) return nullptr;
+  h->get_ctx_calls += 1;
+  return reinterpret_cast<HIMC>(static_cast<uintptr_t>(0x1234U));
+}
+
+static BOOL test_imm_release_context(void *user_data, HWND hwnd, HIMC himc) {
+  (void)hwnd;
+  (void)himc;
+  test_imm_harness *h = static_cast<test_imm_harness *>(user_data);
+  if (h == nullptr) return FALSE;
+  h->rel_ctx_calls += 1;
+  return TRUE;
+}
+
+static LONG test_imm_get_composition_string(
+    void *user_data,
+    HIMC himc,
+    DWORD index,
+    LPVOID buf,
+    DWORD buf_len) {
+  (void)himc;
+  test_imm_harness *h = static_cast<test_imm_harness *>(user_data);
+  if (h == nullptr) return IMM_ERROR_GENERAL;
+  if (index == GCS_CURSORPOS) {
+    return static_cast<LONG>(h->cursor_pos);
+  }
+  const uint16_t *src = nullptr;
+  int32_t slen = 0;
+  if (index == GCS_COMPSTR) {
+    src = h->comp_str;
+    slen = h->comp_len;
+  } else if (index == GCS_RESULTSTR) {
+    src = h->result_str;
+    slen = h->result_len;
+  } else {
+    return IMM_ERROR_NODATA;
+  }
+  if (slen < 0) return IMM_ERROR_NODATA;
+  LONG bytes = static_cast<LONG>(slen * 2);
+  if (buf == nullptr || buf_len == 0) {
+    return bytes;
+  }
+  DWORD copy_bytes = (static_cast<DWORD>(bytes) < buf_len) ? static_cast<DWORD>(bytes) : buf_len;
+  if (copy_bytes > 0 && src != nullptr) {
+    std::memcpy(buf, src, copy_bytes);
+  }
+  return static_cast<LONG>(copy_bytes);
+}
+
+static BOOL test_imm_set_candidate_window(
+    void *user_data,
+    HIMC himc,
+    LPCANDIDATEFORM candidate) {
+  (void)himc;
+  test_imm_harness *h = static_cast<test_imm_harness *>(user_data);
+  if (h == nullptr || candidate == nullptr) return FALSE;
+  h->set_cand_calls += 1;
+  h->last_cand = *candidate;
+  return TRUE;
+}
+
+static prism_win_imm_ops_t make_test_imm_ops(test_imm_harness *h) {
+  prism_win_imm_ops_t ops;
+  std::memset(&ops, 0, sizeof(ops));
+  ops.user_data = h;
+  ops.get_context = test_imm_get_context;
+  ops.release_context = test_imm_release_context;
+  ops.get_composition_string = test_imm_get_composition_string;
+  ops.set_candidate_window = test_imm_set_candidate_window;
+  return ops;
+}
+
+/* ---- Test 17 (M-03.1): DirectWrite zero-reshape caret_rect, selection_rects & hit_test_point ---- */
+
+static void test_m03_1_directwrite_zero_reshape_layout_queries(void) {
+  g_tests_run += 1;
+
+  prism_text_pool_t pool;
+  prism_windows_text_engine_t engine;
+  CHECK_EQ_I32(prism_text_pool_init(&pool, 1, prism_windows_text_destroy_callback, &engine), PRISM_OK, "init pool");
+  CHECK_EQ_I32(prism_windows_text_engine_init(&engine, &pool), PRISM_OK, "init dw engine");
+
+  prism_text_measure_params_t params;
+  std::memset(&params, 0, sizeof(params));
+  params.font_weight = 400;
+  params.font_style_tag = PRISM_FONT_STYLE_NORMAL;
+  params.wrap_mode_tag = PRISM_TEXT_WRAP_NO_WRAP;
+  params.line_height_kind = PRISM_LINE_HEIGHT_NORMAL;
+  params.max_lines = 0;
+  params.avail_width_kind = PRISM_AVAIL_MAX_CONTENT;
+  params.avail_height_kind = PRISM_AVAIL_MAX_CONTENT;
+  params.font_size = 16.0;
+
+  /* 1. Empty text */
+  prism_text_measure_result_t r_empty;
+  std::memset(&r_empty, 0, sizeof(r_empty));
+  CHECK_EQ_I32(prism_windows_text_measure(&engine, nullptr, 0, nullptr, 0, &params, &r_empty), PRISM_OK, "measure empty");
+  CHECK(r_empty.shaped_text_id >= 1, "empty shaped_text_id >= 1");
+
+  /* 2. Mixed ASCII + CJK + 4-byte Emoji surrogate pair: "A你好😀B" (len=6, 😀 at [3,5)) */
+  const uint16_t u16_mix[6] = {'A', 0x4F60U, 0x597DU, 0xD83DU, 0xDE00U, 'B'};
+  prism_text_measure_result_t r_mix;
+  std::memset(&r_mix, 0, sizeof(r_mix));
+  CHECK_EQ_I32(prism_windows_text_measure(&engine, u16_mix, 6, nullptr, 0, &params, &r_mix), PRISM_OK, "measure mix");
+  CHECK(r_mix.shaped_text_id >= 1 && r_mix.width > 20.0, "mix measured width > 20");
+
+  /* 3. Multi-line text "Hello\nWorld" */
+  const uint16_t u16_ml[11] = {'H', 'e', 'l', 'l', 'o', '\n', 'W', 'o', 'r', 'l', 'd'};
+  prism_text_measure_params_t ml_params = params;
+  ml_params.wrap_mode_tag = PRISM_TEXT_WRAP_WRAP;
+  ml_params.avail_width_kind = PRISM_AVAIL_DEFINITE;
+  ml_params.avail_width_value = 200.0;
+  prism_text_measure_result_t r_ml;
+  std::memset(&r_ml, 0, sizeof(r_ml));
+  CHECK_EQ_I32(prism_windows_text_measure(&engine, u16_ml, 11, nullptr, 0, &ml_params, &r_ml), PRISM_OK, "measure multiline");
+  CHECK_EQ_I32(r_ml.line_count, 2, "multiline line_count == 2");
+
+  /* 4. max_lines = 1 truncation */
+  prism_text_measure_params_t trunc_params = ml_params;
+  trunc_params.max_lines = 1;
+  prism_text_measure_result_t r_trunc;
+  std::memset(&r_trunc, 0, sizeof(r_trunc));
+  CHECK_EQ_I32(prism_windows_text_measure(&engine, u16_ml, 11, nullptr, 0, &trunc_params, &r_trunc), PRISM_OK, "measure max_lines=1");
+  CHECK_EQ_I32(r_trunc.line_count, 1, "max_lines=1 line_count == 1");
+
+  int32_t measures_before_queries = engine.stats.measure_calls;
+  int32_t allocs_before_queries = engine.stats.dw_alloc_count;
+
+  /* Caret rect queries (empty, monotonic offsets, mid-surrogate snap, multiline, unknown ID) */
+  int32_t valid = 0;
+  prism_rect_t c0, c1, c3, c4, c5, c6, c_empty, c_line0, c_line1;
+  CHECK_EQ_I32(prism_windows_text_caret_rect(&engine, r_empty.shaped_text_id, 0, &valid, &c_empty), PRISM_OK, "caret empty");
+  CHECK(valid == 1 && c_empty.x == 0.0 && c_empty.height > 0.0, "empty caret valid");
+
+  CHECK_EQ_I32(prism_windows_text_caret_rect(&engine, r_mix.shaped_text_id, 0, &valid, &c0), PRISM_OK, "caret 0");
+  CHECK(valid == 1, "caret 0 valid");
+  CHECK_EQ_I32(prism_windows_text_caret_rect(&engine, r_mix.shaped_text_id, 1, &valid, &c1), PRISM_OK, "caret 1");
+  CHECK_EQ_I32(prism_windows_text_caret_rect(&engine, r_mix.shaped_text_id, 3, &valid, &c3), PRISM_OK, "caret 3");
+  CHECK_EQ_I32(prism_windows_text_caret_rect(&engine, r_mix.shaped_text_id, 4, &valid, &c4), PRISM_OK, "caret 4 mid-surrogate");
+  CHECK_EQ_I32(prism_windows_text_caret_rect(&engine, r_mix.shaped_text_id, 5, &valid, &c5), PRISM_OK, "caret 5");
+  CHECK_EQ_I32(prism_windows_text_caret_rect(&engine, r_mix.shaped_text_id, 6, &valid, &c6), PRISM_OK, "caret 6");
+  CHECK(c0.x < c1.x && c1.x < c3.x && c3.x < c5.x && c5.x < c6.x, "caret x strictly monotonic across ASCII/CJK/Emoji");
+  CHECK(std::fabs(c4.x - c3.x) < 1e-6, "mid-surrogate offset 4 snapped down to 3");
+
+  CHECK_EQ_I32(prism_windows_text_caret_rect(&engine, r_ml.shaped_text_id, 0, &valid, &c_line0), PRISM_OK, "ml caret line 0");
+  CHECK_EQ_I32(prism_windows_text_caret_rect(&engine, r_ml.shaped_text_id, 6, &valid, &c_line1), PRISM_OK, "ml caret line 1");
+  CHECK(valid == 1 && c_line1.y > c_line0.y + 4.0, "multiline caret y advances on line 2");
+
+  prism_rect_t c_trunc_end;
+  CHECK_EQ_I32(prism_windows_text_caret_rect(&engine, r_trunc.shaped_text_id, 11, &valid, &c_trunc_end), PRISM_OK, "max_lines=1 caret clamped");
+  CHECK(valid == 1 && c_trunc_end.y < c_line1.y, "max_lines=1 caret remains on line 0");
+
+  prism_rect_t c_bad;
+  CHECK_EQ_I32(prism_windows_text_caret_rect(&engine, 99999, 0, &valid, &c_bad), PRISM_OK, "unknown id caret ok");
+  CHECK_EQ_I32(valid, 0, "unknown id caret valid == 0");
+
+  /* Selection rects: collapsed mid-surrogate [4,4) == 0 (DEF-03 parity), half-surrogate expands to [3,5), BUFFER_TOO_SMALL */
+  prism_rect_t srects[4];
+  int32_t scount = -1;
+  CHECK_EQ_I32(prism_windows_text_selection_rects(&engine, r_mix.shaped_text_id, 0, 0, srects, 4, &scount), PRISM_OK, "sel [0,0)");
+  CHECK_EQ_I32(scount, 0, "collapsed [0,0) -> 0");
+  CHECK_EQ_I32(prism_windows_text_selection_rects(&engine, r_mix.shaped_text_id, 3, 3, srects, 4, &scount), PRISM_OK, "sel [3,3)");
+  CHECK_EQ_I32(scount, 0, "collapsed high surrogate [3,3) -> 0");
+  CHECK_EQ_I32(prism_windows_text_selection_rects(&engine, r_mix.shaped_text_id, 4, 4, srects, 4, &scount), PRISM_OK, "sel [4,4)");
+  CHECK_EQ_I32(scount, 0, "DEF-03 parity: collapsed mid-surrogate [4,4) -> 0");
+  CHECK_EQ_I32(prism_windows_text_selection_rects(&engine, r_mix.shaped_text_id, 99, 99, srects, 4, &scount), PRISM_OK, "sel [99,99)");
+  CHECK_EQ_I32(scount, 0, "collapsed out-of-range [99,99) -> 0");
+
+  prism_rect_t sel_full[2], sel_half1[2], sel_half2[2], sel_rev[2];
+  CHECK_EQ_I32(prism_windows_text_selection_rects(&engine, r_mix.shaped_text_id, 3, 5, sel_full, 2, &scount), PRISM_OK, "sel [3,5)");
+  CHECK_EQ_I32(scount, 1, "emoji [3,5) -> 1 rect");
+  CHECK(sel_full[0].width > 5.0, "emoji rect width > 5");
+
+  CHECK_EQ_I32(prism_windows_text_selection_rects(&engine, r_mix.shaped_text_id, 3, 4, sel_half1, 2, &scount), PRISM_OK, "sel [3,4)");
+  CHECK_EQ_I32(scount, 1, "half-surrogate [3,4) -> 1 rect");
+  CHECK(std::fabs(sel_half1[0].x - sel_full[0].x) < 0.05 && std::fabs(sel_half1[0].width - sel_full[0].width) < 0.05,
+        "half-surrogate [3,4) expands to full [3,5)");
+
+  CHECK_EQ_I32(prism_windows_text_selection_rects(&engine, r_mix.shaped_text_id, 4, 5, sel_half2, 2, &scount), PRISM_OK, "sel [4,5)");
+  CHECK_EQ_I32(scount, 1, "half-surrogate [4,5) -> 1 rect");
+  CHECK(std::fabs(sel_half2[0].x - sel_full[0].x) < 0.05 && std::fabs(sel_half2[0].width - sel_full[0].width) < 0.05,
+        "half-surrogate [4,5) expands to full [3,5)");
+
+  CHECK_EQ_I32(prism_windows_text_selection_rects(&engine, r_mix.shaped_text_id, 5, 4, sel_rev, 2, &scount), PRISM_OK, "sel [5,4)");
+  CHECK_EQ_I32(scount, 1, "reversed half-surrogate [5,4) -> 1 rect");
+  CHECK(std::fabs(sel_rev[0].x - sel_full[0].x) < 0.05 && std::fabs(sel_rev[0].width - sel_full[0].width) < 0.05,
+        "reversed [5,4) expands to full [3,5)");
+
+  /* Multi-line selection + BUFFER_TOO_SMALL truncation */
+  CHECK_EQ_I32(prism_windows_text_selection_rects(&engine, r_ml.shaped_text_id, 2, 9, srects, 1, &scount),
+               PRISM_ERR_BUFFER_TOO_SMALL, "multiline sel max_rects=1 -> BUFFER_TOO_SMALL");
+  CHECK_EQ_I32(scount, 2, "multiline sel reports total count=2");
+  CHECK_EQ_I32(prism_windows_text_selection_rects(&engine, r_ml.shaped_text_id, 2, 9, srects, 4, &scount),
+               PRISM_OK, "multiline sel max_rects=4 -> PRISM_OK");
+  CHECK_EQ_I32(scount, 2, "multiline sel returns 2 rects");
+  CHECK(srects[1].y > srects[0].y + 4.0, "line 2 selection rect below line 1");
+
+  /* Hit-test point: never splits surrogate pair at 4, rejects NaN/Inf */
+  prism_text_hit_result_t hit;
+  CHECK_EQ_I32(prism_windows_text_hit_test_point(&engine, r_mix.shaped_text_id, std::nan(""), 5.0, &valid, &hit),
+               PRISM_ERR_NON_FINITE_FLOAT, "hit_test NaN rejected");
+  CHECK_EQ_I32(prism_windows_text_hit_test_point(&engine, r_mix.shaped_text_id, 5.0, HUGE_VAL, &valid, &hit),
+               PRISM_ERR_NON_FINITE_FLOAT, "hit_test Inf rejected");
+
+  for (int step = 0; step <= 10; step++) {
+    double px = sel_full[0].x + (sel_full[0].width * static_cast<double>(step)) / 10.0;
+    CHECK_EQ_I32(prism_windows_text_hit_test_point(&engine, r_mix.shaped_text_id, px, c3.height * 0.5, &valid, &hit),
+                 PRISM_OK, "hit_test across emoji ok");
+    CHECK_EQ_I32(valid, 1, "hit_test across emoji valid");
+    CHECK(hit.utf16_offset != 4, "hit_test NEVER splits UTF-16 surrogate pair at offset 4");
+  }
+
+  CHECK_EQ_I32(prism_windows_text_hit_test_point(&engine, r_ml.shaped_text_id, 10.0, c_line1.y + c_line1.height * 0.5, &valid, &hit),
+               PRISM_OK, "hit_test line 2 ok");
+  CHECK(valid == 1 && hit.line_index == 1 && hit.utf16_offset >= 6, "hit_test line 2 returns line_index=1 & offset>=6");
+
+  /* Zero reshapes & zero DirectWrite allocations during ALL queries */
+  CHECK_EQ_I32(engine.stats.measure_calls, measures_before_queries, "ZERO DirectWrite reshapes during layout queries");
+  CHECK_EQ_I32(engine.stats.dw_alloc_count, allocs_before_queries, "ZERO DirectWrite allocations during layout queries");
+  CHECK(engine.stats.caret_rect_calls >= 9 && engine.stats.selection_rects_calls >= 10 && engine.stats.hit_test_calls >= 12,
+        "all three DirectWrite query counters incremented");
+
+  /* Release all 4 texts and confirm dw_live == 0 */
+  CHECK_EQ_I32(prism_text_pool_release_layout(&pool, r_empty.shaped_text_id), PRISM_OK, "release empty");
+  CHECK_EQ_I32(prism_text_pool_release_layout(&pool, r_mix.shaped_text_id), PRISM_OK, "release mix");
+  CHECK_EQ_I32(prism_text_pool_release_layout(&pool, r_ml.shaped_text_id), PRISM_OK, "release ml");
+  CHECK_EQ_I32(prism_text_pool_release_layout(&pool, r_trunc.shaped_text_id), PRISM_OK, "release trunc");
+  CHECK_EQ_I32(static_cast<int32_t>(prism_text_pool_deinit(&pool)), 0, "pool leaked 0");
+  CHECK_EQ_I32(engine.stats.dw_live_count, 0, "dw_live_count == 0");
+  CHECK_EQ_I32(engine.stats.dw_nonzero_final_release_count, 0, "all IUnknown::Release == 0");
+  prism_windows_text_engine_deinit(&engine);
+
+  std::printf("  [ok] m03_1_directwrite_zero_reshape_layout_queries (measures_delta=0, dw_live=0)\n");
+}
+
+/* ---- Test 18 (M-03.1): Win32 WM_KEYDOWN/WM_CHAR Ctrl control-code immunity, Space dedup & surrogate pair ---- */
+
+static void test_m03_1_win32_keys_ctrl_control_chars_and_surrogate_wm_char(void) {
+  g_tests_run += 1;
+
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 960.0;
+  cfg.logical_height = 600.0;
+  cfg.scale_factor = 1.0;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "create workspace host for Win32 key/char test");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "frame 0 ok");
+  CHECK_EQ_I32(prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0), PRISM_OK, "focus editor");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_END, 0, 0), PRISM_OK, "End");
+
+  /* All 8 Ctrl+<key> + ASCII control-code WM_CHAR pairs must NOT delete text or move focus */
+  struct ctrl_case {
+    uint32_t vk;
+    uint16_t ctrl_ch;
+    int32_t mods;
+  };
+  const ctrl_case cases[8] = {
+      {'H', 0x0008U, PRISM_MODIFIER_CTRL},
+      {VK_OEM_2, 0x007FU, PRISM_MODIFIER_CTRL | PRISM_MODIFIER_SHIFT},
+      {'I', 0x0009U, PRISM_MODIFIER_CTRL},
+      {'Y', 0x0019U, PRISM_MODIFIER_CTRL},
+      {'C', 0x0003U, PRISM_MODIFIER_CTRL},
+      {'J', 0x000AU, PRISM_MODIFIER_CTRL},
+      {'M', 0x000DU, PRISM_MODIFIER_CTRL},
+      {VK_OEM_4, 0x001BU, PRISM_MODIFIER_CTRL},
+  };
+  prism_workspace_snapshot_t snap;
+  for (int i = 0; i < 8; i++) {
+    CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, cases[i].vk, cases[i].mods, 0), PRISM_OK, "ctrl keydown");
+    CHECK_EQ_I32(prism_windows_host_send_win32_char(host, cases[i].ctrl_ch, cases[i].mods), PRISM_OK, "ctrl wm_char");
+    CHECK_EQ_I32(prism_windows_host_send_win32_key_up(host, cases[i].vk, cases[i].mods), PRISM_OK, "ctrl keyup");
+    CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after ctrl");
+    CHECK(u16_equals_ascii(snap.editor_text_utf16, snap.editor_text_utf16_len, "Hello"),
+          "Ctrl+<key>+control WM_CHAR did NOT mutate 'Hello'");
+    CHECK(u16_equals_ascii(snap.focused_key_utf16, snap.focused_key_utf16_len, "editor-row-0"),
+          "Ctrl+<key>+control WM_CHAR did NOT move focus");
+  }
+
+  /* Open modal FocusTrap and verify Ctrl+<key>+control WM_CHAR does NOT confirm or close modal */
+  CHECK_EQ_I32(prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_OPEN_MODAL, 0, 0), PRISM_OK, "open modal");
+  for (int i = 0; i < 8; i++) {
+    CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, cases[i].vk, cases[i].mods, 0), PRISM_OK, "modal ctrl down");
+    CHECK_EQ_I32(prism_windows_host_send_win32_char(host, cases[i].ctrl_ch, cases[i].mods), PRISM_OK, "modal ctrl char");
+    CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap modal ctrl");
+    CHECK_EQ_I32(snap.modal_open, 1, "Ctrl+<key> did NOT close modal");
+    CHECK_EQ_I32(snap.modal_confirm_count, 0, "Ctrl+<key> did NOT confirm modal");
+  }
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_ESCAPE, 0, 0), PRISM_OK, "Escape closes modal");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap post esc");
+  CHECK_EQ_I32(snap.modal_open, 0, "Escape closed modal");
+
+  /* VK_SPACE + WM_CHAR(' ') inserts exactly ONE space, WM_KEYDOWN('A')+WM_CHAR('!') inserts ONE '!', surrogate WM_CHAR inserts 🚀 */
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_SPACE, 0, 0), PRISM_OK, "VK_SPACE down");
+  CHECK_EQ_I32(prism_windows_host_send_win32_char(host, ' ', 0), PRISM_OK, "WM_CHAR space dedup");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_up(host, VK_SPACE, 0), PRISM_OK, "VK_SPACE up");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, '1', PRISM_MODIFIER_SHIFT, 0), PRISM_OK, "VK '1' down");
+  CHECK_EQ_I32(prism_windows_host_send_win32_char(host, '!', PRISM_MODIFIER_SHIFT), PRISM_OK, "WM_CHAR '!'");
+  CHECK_EQ_I32(prism_windows_host_send_win32_char(host, 0xD83DU, 0), PRISM_OK, "WM_CHAR high surrogate");
+  CHECK_EQ_I32(prism_windows_host_send_win32_char(host, 0xDE80U, 0), PRISM_OK, "WM_CHAR low surrogate");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after space+!+rocket");
+  const uint16_t exp_typed[9] = {'H', 'e', 'l', 'l', 'o', ' ', '!', 0xD83DU, 0xDE80U};
+  CHECK(u16_equals_units(snap.editor_text_utf16, snap.editor_text_utf16_len, exp_typed, 9),
+        "WM_KEYDOWN+WM_CHAR produced exact 'Hello !🚀' without double-insert or surrogate split");
+
+  /* Genuine VK_BACK deletes entire surrogate pair 🚀 in one press */
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_BACK, 0, 0), PRISM_OK, "VK_BACK across 🚀");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after VK_BACK");
+  CHECK(u16_equals_ascii(snap.editor_text_utf16, snap.editor_text_utf16_len, "Hello !"),
+        "VK_BACK cleanly removed entire 4-byte Emoji surrogate pair");
+
+  prism_session_diagnostics_t final_diag;
+  prism_windows_host_stats_t final_stats;
+  size_t leaked = prism_windows_host_destroy(host, &final_diag, &final_stats);
+  CHECK_EQ_I32(static_cast<int32_t>(leaked), 0, "key test pool leaked 0");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "key test strictly clean");
+  CHECK_EQ_I32(final_stats.dw_live_count, 0, "key test dw_live == 0");
+  CHECK_EQ_I32(final_stats.dw_nonzero_final_release_count, 0, "key test final Release == 0");
+
+  std::printf("  [ok] m03_1_win32_keys_ctrl_control_chars_and_surrogate_wm_char (keys=%d, chars=%d, dw_live=%d)\n",
+              final_stats.wm_key_events_handled,
+              final_stats.wm_char_events_handled,
+              final_stats.dw_live_count);
+}
+
+/* ---- Test 19 (M-03.1): Workspace 24-event deterministic replay parity with VirtualHost, C11 & macOS ---- */
+
+static void test_m03_1_workspace_deterministic_replay_parity(void) {
+  g_tests_run += 1;
+
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 960.0;
+  cfg.logical_height = 600.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = PRISM_WINDOWS_BACKEND_AUTO;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "create Windows workspace host for deterministic parity replay");
+
+  test_imm_harness imm;
+  std::memset(&imm, 0, sizeof(imm));
+  prism_win_imm_ops_t imm_ops = make_test_imm_ops(&imm);
+  CHECK_EQ_I32(prism_windows_host_set_imm_ops(host, &imm_ops), PRISM_OK, "install injectable IMM32 ops");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "initial workspace render ok");
+
+  /* Verify N-03: dynamic drawn ID array tracks > 64 texts on workspace frame 0 without truncation */
+  prism_workspace_snapshot_t s0;
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &s0), PRISM_OK, "query s0");
+  CHECK_EQ_I32(s0.valid, 1, "s0 valid");
+  CHECK(std::fabs(s0.split_first_size - 220.0) < 0.01, "s0 split_first_size == 220.0");
+  CHECK_EQ_I32(s0.tree_visible_count, 11, "s0 tree_visible_count == 11");
+  CHECK_EQ_I32(s0.table_item_count, 100000, "s0 table_item_count == 100000");
+  CHECK(s0.table_mounted_count > 0 && s0.table_mounted_count <= 25, "s0 100k mounted bounded <= 25");
+  CHECK_EQ_I32(s0.table_pinned_count, 1, "s0 table_pinned_count == 1");
+  CHECK(u16_equals_ascii(s0.editor_text_utf16, s0.editor_text_utf16_len, "Hello"), "s0 editor == Hello");
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(host, "Hello") >= 1,
+        "N-03: dynamic drawn tracker finds 'Hello' beyond old 64-entry limit");
+
+  const uint16_t u16_marked[4] = {0x4E2DU, 0x6587U, 0x62FCU, 0x97F3U}; /* 中文拼音 */
+  const uint16_t u16_world[2] = {0x4E16U, 0x754CU};                   /* 世界 */
+  const uint16_t u16_expected_final[9] = {
+      0x0048U, 0x0065U, 0x006CU, 0x006CU, 0x006FU,
+      0x4E16U, 0x754CU, 0xD83DU, 0xDE80U}; /* Hello世界🚀 */
+
+  /* Exact 24-event workspace_core_trajectory() routed through genuine Win32 WndProc + IMM32 + CF_UNICODETEXT */
+  /* 0..4: SplitPane drag to negative X then wider then release */
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(host, 224.0, 200.0, 0), PRISM_OK, "traj[0] move divider");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_down(host, 224.0, 200.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "traj[1] down divider");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(host, -40.0, 200.0, 0), PRISM_OK, "traj[2] drag neg X");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(host, 320.0, 200.0, 0), PRISM_OK, "traj[3] drag 320");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_up(host, 320.0, 200.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "traj[4] up 320");
+  /* 5..7: Reset split, expand tree node 2, focus editor row 0 */
+  CHECK_EQ_I32(prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_RESET_SPLIT, 0, 0), PRISM_OK, "traj[5] reset split");
+  CHECK_EQ_I32(prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_TOGGLE_TREE_NODE, 2, 0), PRISM_OK, "traj[6] toggle tree");
+  CHECK_EQ_I32(prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0), PRISM_OK, "traj[7] focus editor");
+  /* 8..9: End + genuine Win32 WM_IME_STARTCOMPOSITION / WM_IME_COMPOSITION("中文拼音", cursor=2) */
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_END, 0, 0), PRISM_OK, "traj[8] End");
+  imm.comp_str = u16_marked;
+  imm.comp_len = 4;
+  imm.cursor_pos = 2;
+  CHECK_EQ_I32(prism_windows_host_send_win32_ime_start(host), PRISM_OK, "traj[9a] WM_IME_STARTCOMPOSITION");
+  CHECK_EQ_I32(prism_windows_host_send_win32_ime_composition(host, GCS_COMPSTR | GCS_CURSORPOS), PRISM_OK, "traj[9b] WM_IME_COMPOSITION");
+  /* 10..12: Same-key Reorder 0->2 + scroll offscreen to 5000 + scroll back to 0 */
+  CHECK_EQ_I32(prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_REORDER_ROWS, 0, 2), PRISM_OK, "traj[10] reorder 0->2");
+  CHECK_EQ_I32(prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_SCROLL_TABLE_TO_ROW, 5000, 0), PRISM_OK, "traj[11] scroll 5000");
+  CHECK_EQ_I32(prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_SCROLL_TABLE_TO_ROW, 0, 0), PRISM_OK, "traj[12] scroll 0");
+  /* 13..14: Commit Chinese "世界" via WM_IME_COMPOSITION(GCS_RESULTSTR) + 4-byte Emoji "🚀" via WM_CHAR surrogate pair */
+  imm.result_str = u16_world;
+  imm.result_len = 2;
+  imm.comp_str = nullptr;
+  imm.comp_len = 0;
+  CHECK_EQ_I32(prism_windows_host_send_win32_ime_composition(host, GCS_RESULTSTR), PRISM_OK, "traj[13a] GCS_RESULTSTR 世界");
+  CHECK_EQ_I32(prism_windows_host_send_win32_ime_end(host), PRISM_OK, "traj[13b] WM_IME_ENDCOMPOSITION");
+  CHECK_EQ_I32(prism_windows_host_send_win32_char(host, 0xD83DU, 0), PRISM_OK, "traj[14a] WM_CHAR high surrogate 🚀");
+  CHECK_EQ_I32(prism_windows_host_send_win32_char(host, 0xDE80U, 0), PRISM_OK, "traj[14b] WM_CHAR low surrogate 🚀");
+  /* 15..19: Ctrl+A -> Ctrl+C -> End -> Ctrl+V -> Ctrl+Z via real Win32 CF_UNICODETEXT */
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, 'A', PRISM_MODIFIER_CTRL, 0), PRISM_OK, "traj[15] Ctrl+A");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, 'C', PRISM_MODIFIER_CTRL, 0), PRISM_OK, "traj[16] Ctrl+C");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_END, 0, 0), PRISM_OK, "traj[17] End");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, 'V', PRISM_MODIFIER_CTRL, 0), PRISM_OK, "traj[18] Ctrl+V");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, 'Z', PRISM_MODIFIER_CTRL, 0), PRISM_OK, "traj[19] Ctrl+Z");
+  /* 20..23: Open modal FocusTrap, Tab twice (trapped), Enter confirms */
+  CHECK_EQ_I32(prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_OPEN_MODAL, 0, 0), PRISM_OK, "traj[20] open modal");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_TAB, 0, 0), PRISM_OK, "traj[21] Tab 1");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_TAB, 0, 0), PRISM_OK, "traj[22] Tab 2");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_RETURN, 0, 0), PRISM_OK, "traj[23] Return");
+
+  prism_workspace_snapshot_t snap;
+  prism_interaction_state_t ist;
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "query final snapshot");
+  CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK, "query final interaction state");
+
+  /* Field-by-field parity with VirtualHost, C11 Test 18, and macOS Test 20 */
+  CHECK_EQ_I32(snap.valid, 1, "snapshot valid == 1");
+  CHECK(std::fabs(snap.split_first_size - 220.0) < 0.01, "split_first_size == 220.0");
+  CHECK_EQ_I32(snap.tree_visible_count, 24, "tree_visible_count == 24");
+  CHECK_EQ_I32(snap.table_item_count, 100000, "table_item_count == 100000");
+  CHECK(snap.table_mounted_count > 0 && snap.table_mounted_count <= 25, "100k table_mounted_count bounded <= 25");
+  CHECK_EQ_I32(snap.table_pinned_count, 1, "table_pinned_count == 1");
+  CHECK(std::fabs(snap.table_scroll_y - 0.0) < 0.01, "table_scroll_y == 0.0");
+  CHECK_EQ_I32(snap.active_row_key, 0, "active_row_key == 0");
+  CHECK_EQ_I32(snap.active_row_index, 2, "active_row_index == 2");
+  CHECK_EQ_I32(snap.active_row_mount_count, 1, "active_row_mount_count == 1 (zero unmount)");
+  CHECK(u16_equals_ascii(snap.focused_key_utf16, snap.focused_key_utf16_len, "editor-row-0"), "focused_key == editor-row-0");
+  CHECK(u16_equals_units(snap.editor_text_utf16, snap.editor_text_utf16_len, u16_expected_final, 9), "editor_text == Hello世界🚀");
+  CHECK(u16_equals_units(snap.editor_committed_utf16, snap.editor_committed_utf16_len, u16_expected_final, 9), "editor_committed_text == Hello世界🚀");
+  CHECK_EQ_I32(snap.editor_marked_utf16_len, 0, "editor_marked_text empty");
+  CHECK_EQ_I32(snap.editor_sel_start, 9, "editor_sel_start == 9");
+  CHECK_EQ_I32(snap.editor_sel_end, 9, "editor_sel_end == 9");
+  CHECK_EQ_I32(snap.editor_has_marked, 0, "editor_has_marked == 0");
+  CHECK_EQ_I32(snap.editor_visible_ime_underlines, 0, "editor_visible_ime_underlines == 0");
+  CHECK_EQ_I32(snap.modal_open, 0, "modal_open == 0");
+  CHECK_EQ_I32(snap.modal_confirm_count, 1, "modal_confirm_count == 1");
+  CHECK_EQ_I32(snap.context_menu_open, 0, "context_menu_open == 0");
+  CHECK(snap.active_scopes < 900, "active_scopes < 900");
+  CHECK(snap.active_layout_nodes < 350, "active_layout_nodes < 350");
+  CHECK(snap.active_scene_nodes < 400, "active_scene_nodes < 400");
+  CHECK(snap.active_shaped_texts < 120, "active_shaped_texts < 120");
+
+  CHECK_EQ_I32(ist.has_pointer_capture, 0, "no pointer capture");
+  CHECK_EQ_I32(ist.captured_pointer_id, -1, "captured_pointer_id == -1");
+  CHECK_EQ_I32(ist.cursor_kind, snap.cursor_kind, "InteractionState & WorkspaceSnapshot cursor match");
+  CHECK(u16_equals_ascii(ist.focused_key_utf16, ist.focused_key_utf16_len, "editor-row-0"), "ist focused_key == editor-row-0");
+  CHECK_EQ_I32(ist.has_focused_editor, 1, "has_focused_editor == 1");
+  CHECK_EQ_I32(ist.has_marked_text, 0, "ist has_marked_text == 0");
+  CHECK_EQ_I32(ist.selected_start, 9, "ist selected_start == 9");
+  CHECK_EQ_I32(ist.selected_len, 0, "ist selected_len == 0");
+  CHECK_EQ_I32(ist.ime_candidate_valid, 1, "ime_candidate_valid == 1");
+  CHECK(ist.ime_candidate_rect.width > 0.0 && ist.ime_candidate_rect.height > 0.0, "ime_candidate_rect non-empty");
+  CHECK_EQ_I32(ist.trap_depth, 0, "trap_depth == 0");
+
+  /* Verify real Win32 CF_UNICODETEXT clipboard contents & host telemetry */
+  uint16_t cb_buf[32];
+  int32_t cb_len = 0;
+  CHECK_EQ_I32(prism_windows_host_clipboard_read_utf16(host, cb_buf, 32, &cb_len), PRISM_OK, "read CF_UNICODETEXT");
+  CHECK(u16_equals_units(cb_buf, cb_len, u16_expected_final, 9), "CF_UNICODETEXT == Hello世界🚀");
+
+  prism_windows_host_stats_t st = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st.current_cursor_kind, snap.cursor_kind, "host cursor matches snapshot");
+  CHECK_EQ_I32(st.hcursor_matches_kind, 1, "HCURSOR matches cursor kind");
+  CHECK(st.dw_caret_rect_calls > 0 && st.dw_selection_rects_calls > 0, "DirectWrite caret & selection queries ran");
+  CHECK(st.clipboard_write_calls >= 1 && st.clipboard_read_calls >= 1, "CF_UNICODETEXT write/read ran");
+  CHECK(imm.get_ctx_calls == imm.rel_ctx_calls && imm.get_ctx_calls >= 4, "ImmGetContext/ImmReleaseContext paired");
+  CHECK(imm.set_cand_calls >= 2, "ImmSetCandidateWindow called during composition & updates");
+  CHECK_EQ_I32(st.decode_errors + st.raster_errors + st.wrong_handle_callbacks, 0, "0 errors");
+
+  /* Strict zero-leak teardown */
+  prism_session_diagnostics_t final_diag;
+  prism_windows_host_stats_t final_stats;
+  std::memset(&final_diag, 0, sizeof(final_diag));
+  std::memset(&final_stats, 0, sizeof(final_stats));
+  size_t leaked = prism_windows_host_destroy(host, &final_diag, &final_stats);
+  CHECK_EQ_I32(static_cast<int32_t>(leaked), 0, "parity pool leaked 0");
+  CHECK_EQ_I32(final_diag.delta_clean, 1, "delta_clean == 1");
+  CHECK_EQ_I32(final_diag.layout_clean, 1, "layout_clean == 1");
+  CHECK_EQ_I32(final_diag.scene_strictly_clean, 1, "scene_strictly_clean == 1");
+  CHECK_EQ_I32(final_diag.router_strictly_clean, 1, "router_strictly_clean == 1");
+  CHECK_EQ_I32(final_diag.focus_clean, 1, "focus_clean == 1");
+  CHECK_EQ_I32(final_diag.registered_editors, 0, "registered_editors == 0");
+  CHECK_EQ_I32(final_diag.registered_node_cursors, 0, "registered_node_cursors == 0");
+  CHECK_EQ_I32(final_diag.is_window_strictly_clean, 1, "is_window_strictly_clean == 1");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "is_strictly_clean == 1");
+  CHECK_EQ_I32(final_stats.dw_live_count, 0, "dw_live_count == 0");
+  CHECK_EQ_I32(final_stats.dw_alloc_count, final_stats.dw_release_count, "dw_alloc == dw_release");
+  CHECK_EQ_I32(final_stats.dw_nonzero_final_release_count, 0, "all IUnknown::Release == 0");
+  CHECK_EQ_I32(final_stats.pool_active_count, 0, "pool_active_count == 0");
+  CHECK_EQ_I32(final_stats.pool_violation_count, 0, "pool_violation_count == 0");
+
+  std::printf(
+      "  [ok] m03_1_workspace_deterministic_replay_parity (mounted=%d, scopes=%d, layout=%d, scene=%d, shaped=%d, os_clip=%d, dw_live=%d)\n",
+      snap.table_mounted_count,
+      snap.active_scopes,
+      snap.active_layout_nodes,
+      snap.active_scene_nodes,
+      snap.active_shaped_texts,
+      final_stats.win32_clipboard_os_ops,
+      final_stats.dw_live_count);
+}
+
+/* ---- Test 20 & 21 (M-03.1, R-06): IMM32 underline pixels, physical DPI candidate coords, reorder/offscreen, Emoji/CF_UNICODETEXT/Ctrl+Z ---- */
+
+static void test_m03_1_ime_pixels_scroll_dpi_reorder_offscreen_emoji_clipboard_undo(
+    prism_windows_backend_t requested_backend,
+    const char *label) {
+  g_tests_run += 1;
+
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 960.0;
+  cfg.logical_height = 600.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = requested_backend;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "create Windows workspace host for IME pixel/DPI test");
+
+  test_imm_harness imm;
+  std::memset(&imm, 0, sizeof(imm));
+  prism_win_imm_ops_t imm_ops = make_test_imm_ops(&imm);
+  CHECK_EQ_I32(prism_windows_host_set_imm_ops(host, &imm_ops), PRISM_OK, "install injectable IMM32 ops");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "initial render ok");
+
+  const uint16_t u16_marked[4] = {0x4E2DU, 0x6587U, 0x62FCU, 0x97F3U}; /* 中文拼音 */
+  const uint16_t u16_world[2] = {0x4E16U, 0x754CU};                   /* 世界 */
+  const uint16_t u16_ext[4] = {0xD83CU, 0xDF89U, 0x6D4BU, 0x8BD5U};   /* 🎉测试 */
+  const uint16_t u16_hello_world[7] = {'H', 'e', 'l', 'l', 'o', 0x4E16U, 0x754CU};
+  const uint16_t u16_hello_world_rocket[9] = {
+      'H', 'e', 'l', 'l', 'o', 0x4E16U, 0x754CU, 0xD83DU, 0xDE80U};
+  const uint16_t u16_hello_world_rocket_x2[18] = {
+      'H', 'e', 'l', 'l', 'o', 0x4E16U, 0x754CU, 0xD83DU, 0xDE80U,
+      'H', 'e', 'l', 'l', 'o', 0x4E16U, 0x754CU, 0xD83DU, 0xDE80U};
+  const uint16_t u16_hello_world_rocket_ext[13] = {
+      'H', 'e', 'l', 'l', 'o', 0x4E16U, 0x754CU, 0xD83DU, 0xDE80U,
+      0xD83CU, 0xDF89U, 0x6D4BU, 0x8BD5U};
+
+  CHECK_EQ_I32(prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0), PRISM_OK, "focus row 0");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_END, 0, 0), PRISM_OK, "End key");
+
+  /* Snapshot 1.0x offscreen D2D/WARP backing pixels BEFORE IME composition */
+  int32_t pw1 = 0, ph1 = 0;
+  prism_windows_host_get_physical_size(host, &pw1, &ph1);
+  CHECK_EQ_I32(pw1, 960, "1.0x phys_w == 960");
+  CHECK_EQ_I32(ph1, 600, "1.0x phys_h == 600");
+  size_t bytes1 = static_cast<size_t>(pw1) * static_cast<size_t>(ph1) * 4U;
+  uint8_t *px_before = static_cast<uint8_t *>(std::malloc(bytes1));
+  uint8_t *px_marked = static_cast<uint8_t *>(std::malloc(bytes1));
+  CHECK(px_before != nullptr && px_marked != nullptr, "alloc 1.0x pixel buffers");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, px_before, bytes1), PRISM_OK, "read px_before");
+
+  /* 1. Drive genuine SendMessageW(WM_IME_STARTCOMPOSITION / WM_IME_COMPOSITION) -> "中文拼音", cursor=2 */
+  imm.comp_str = u16_marked;
+  imm.comp_len = 4;
+  imm.cursor_pos = 2;
+  CHECK_EQ_I32(prism_windows_host_send_win32_ime_start(host), PRISM_OK, "WM_IME_STARTCOMPOSITION");
+  CHECK_EQ_I32(prism_windows_host_send_win32_ime_composition(host, GCS_COMPSTR | GCS_CURSORPOS), PRISM_OK, "WM_IME_COMPOSITION");
+
+  prism_workspace_snapshot_t snap;
+  prism_interaction_state_t ist;
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap during IMM32 comp");
+  CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK, "ist during IMM32 comp");
+  CHECK_EQ_I32(snap.editor_has_marked, 1, "editor_has_marked == 1");
+  CHECK(snap.editor_visible_ime_underlines >= 1, "visible IME underline >= 1");
+  CHECK(u16_equals_units(snap.editor_marked_utf16, snap.editor_marked_utf16_len, u16_marked, 4), "marked == 中文拼音");
+  CHECK_EQ_I32(ist.has_marked_text, 1, "ist has_marked_text == 1");
+  CHECK_EQ_I32(ist.marked_start, 5, "marked_start == 5");
+  CHECK_EQ_I32(ist.marked_len, 4, "marked_len == 4");
+  CHECK_EQ_I32(ist.selected_start, 7, "cursor_pos=2 -> selected_start == 7");
+  CHECK_EQ_I32(ist.ime_candidate_valid, 1, "ime_candidate_valid == 1");
+
+  /* Verify ZERO DirectWrite reshapes during IME queries & exact 1.0x CANDIDATEFORM client coordinates */
+  prism_windows_host_stats_t st_q0 = prism_windows_host_get_stats(host);
+  prism_ime_rect_result_t world_marked;
+  CHECK_EQ_I32(prism_windows_host_query_ime_rect_for_range(host, 5, 4, &world_marked), PRISM_OK, "world [5,4)");
+  CHECK(world_marked.valid == 1 && world_marked.world_rect.width > 20.0, "world marked rect positive width");
+  prism_ime_substring_result_t sub_res;
+  uint16_t sub_buf[16];
+  CHECK_EQ_I32(prism_windows_host_query_ime_substring(host, 5, 4, &sub_res, sub_buf, 16), PRISM_OK, "query ime substring");
+  CHECK(sub_res.valid == 1 && u16_equals_units(sub_buf, sub_res.utf16_len, u16_marked, 4), "ime substring == 中文拼音");
+  prism_windows_host_stats_t st_q1 = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st_q1.dw_measure_calls, st_q0.dw_measure_calls, "ZERO DirectWrite reshapes during IME queries at 1.0x");
+
+  prism_win_imm_candidate_record_t cand_1x;
+  CHECK_EQ_I32(prism_windows_host_get_last_ime_candidate(host, &cand_1x), PRISM_OK, "get 1.0x candidate");
+  CHECK_EQ_I32(cand_1x.valid, 1, "1.0x candidate valid");
+  CHECK_EQ_I32(cand_1x.style, static_cast<int32_t>(CFS_EXCLUDE), "candidate style == CFS_EXCLUDE");
+  int32_t exp_1x_x = static_cast<int32_t>(std::llround(ist.ime_candidate_rect.x * 1.0));
+  int32_t exp_1x_y = static_cast<int32_t>(std::llround((ist.ime_candidate_rect.y + ist.ime_candidate_rect.height) * 1.0));
+  CHECK(std::abs(cand_1x.pt_x - exp_1x_x) <= 1 && std::abs(cand_1x.pt_y - exp_1x_y) <= 1,
+        "1.0x ImmSetCandidateWindow physical client coords match world_rect * 1.0");
+  CHECK_EQ_I32(static_cast<int32_t>(imm.last_cand.ptCurrentPos.x), cand_1x.pt_x, "harness captured exact ptCurrentPos.x");
+  CHECK_EQ_I32(static_cast<int32_t>(imm.last_cand.ptCurrentPos.y), cand_1x.pt_y, "harness captured exact ptCurrentPos.y");
+
+  /* Offscreen pixel readback: prove (37,99,235) IME underline is genuinely drawn in D2D/WARP backing */
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, px_marked, bytes1), PRISM_OK, "read px_marked");
+  int32_t ul_x0 = static_cast<int32_t>(std::floor(world_marked.world_rect.x));
+  int32_t ul_x1 = static_cast<int32_t>(std::ceil(world_marked.world_rect.x + world_marked.world_rect.width));
+  int32_t ul_y0 = static_cast<int32_t>(std::floor(world_marked.world_rect.y + world_marked.world_rect.height - 2.5));
+  int32_t ul_y1 = static_cast<int32_t>(std::ceil(world_marked.world_rect.y + world_marked.world_rect.height + 0.5));
+  int32_t blue_before = count_color_near_pixels(px_before, pw1, ph1, ul_x0, ul_y0, ul_x1, ul_y1, 37, 99, 235, 3);
+  int32_t blue_marked = count_color_near_pixels(px_marked, pw1, ph1, ul_x0, ul_y0, ul_x1, ul_y1, 37, 99, 235, 3);
+  int32_t diff_ul = count_differing_pixels(px_before, px_marked, pw1, ph1, ul_x0, ul_y0, ul_x1, ul_y1);
+  CHECK_EQ_I32(blue_before, 0, "0 IME underline pixels before WM_IME_COMPOSITION");
+  CHECK(blue_marked >= 20, "genuine (37,99,235) IME underline rendered in offscreen D2D/WARP backing");
+  CHECK(diff_ul >= 20, "deterministic non-zero pixel diff in IME underline strip");
+
+  /* 2. Scroll nested table down +10px via genuine WM_MOUSEWHEEL -> candidate & underline move -10px with 0 reshapes on query */
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_wheel(host, 400.0, 200.0, 0.0, 10.0, 0), PRISM_OK, "WM_MOUSEWHEEL +10px");
+  st_q0 = prism_windows_host_get_stats(host);
+  prism_ime_rect_result_t world_scrolled;
+  CHECK_EQ_I32(prism_windows_host_query_ime_rect_for_range(host, 5, 4, &world_scrolled), PRISM_OK, "world after +10 scroll");
+  st_q1 = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st_q1.dw_measure_calls, st_q0.dw_measure_calls, "ZERO DirectWrite reshapes during post-scroll IME query");
+  CHECK(std::fabs((world_marked.world_rect.y - world_scrolled.world_rect.y) - 10.0) < 0.05,
+        "world IME rect shifted up -10px on wheel scroll");
+  prism_win_imm_candidate_record_t cand_scroll;
+  CHECK_EQ_I32(prism_windows_host_get_last_ime_candidate(host, &cand_scroll), PRISM_OK, "get post-scroll candidate");
+  CHECK(std::abs((cand_1x.pt_y - cand_scroll.pt_y) - 10) <= 1,
+        "ImmSetCandidateWindow Y shifted up -10 physical px on +10px wheel scroll");
+
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, px_marked, bytes1), PRISM_OK, "read px after scroll");
+  int32_t blue_scrolled = count_color_near_pixels(
+      px_marked, pw1, ph1, ul_x0, ul_y0 - 10, ul_x1, ul_y1 - 10, 37, 99, 235, 3);
+  CHECK(blue_scrolled >= 20, "IME underline pixels shifted up -10px in offscreen backing");
+  std::free(px_before);
+  std::free(px_marked);
+  px_before = nullptr;
+  px_marked = nullptr;
+
+  /* 3. Per-Monitor DPI v2 hot-switch 1.0x -> 1.5x -> 2.0x via genuine WM_DPICHANGED */
+  CHECK_EQ_I32(prism_windows_host_trigger_dpi_changed(host, 1.5), PRISM_OK, "WM_DPICHANGED -> 1.5x");
+  CHECK(std::fabs(prism_windows_host_get_scale_factor(host) - 1.5) < 1e-6, "scale == 1.5");
+  CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK, "ist at 1.5x");
+  prism_win_imm_candidate_record_t cand_15x;
+  CHECK_EQ_I32(prism_windows_host_get_last_ime_candidate(host, &cand_15x), PRISM_OK, "get 1.5x candidate");
+  int32_t exp_15x_x = static_cast<int32_t>(std::llround(ist.ime_candidate_rect.x * 1.5));
+  int32_t exp_15x_y = static_cast<int32_t>(std::llround((ist.ime_candidate_rect.y + ist.ime_candidate_rect.height) * 1.5));
+  CHECK(std::abs(cand_15x.pt_x - exp_15x_x) <= 2 && std::abs(cand_15x.pt_y - exp_15x_y) <= 2,
+        "1.5x ImmSetCandidateWindow physical coords scale accurately with DPI");
+
+  CHECK_EQ_I32(prism_windows_host_trigger_dpi_changed(host, 2.0), PRISM_OK, "WM_DPICHANGED -> 2.0x");
+  CHECK(std::fabs(prism_windows_host_get_scale_factor(host) - 2.0) < 1e-6, "scale == 2.0");
+  int32_t pw2 = 0, ph2 = 0;
+  prism_windows_host_get_physical_size(host, &pw2, &ph2);
+  CHECK_EQ_I32(pw2, 1920, "2.0x phys_w == 1920");
+  CHECK_EQ_I32(ph2, 1200, "2.0x phys_h == 1200");
+
+  st_q0 = prism_windows_host_get_stats(host);
+  prism_ime_rect_result_t world_marked_2x;
+  CHECK_EQ_I32(prism_windows_host_query_ime_rect_for_range(host, 5, 4, &world_marked_2x), PRISM_OK, "world [5,4) at 2.0x");
+  CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK, "ist at 2.0x");
+  st_q1 = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st_q1.dw_measure_calls, st_q0.dw_measure_calls, "ZERO DirectWrite reshapes during 2.0x IME query");
+
+  prism_win_imm_candidate_record_t cand_2x;
+  CHECK_EQ_I32(prism_windows_host_get_last_ime_candidate(host, &cand_2x), PRISM_OK, "get 2.0x candidate");
+  int32_t exp_2x_x = static_cast<int32_t>(std::llround(ist.ime_candidate_rect.x * 2.0));
+  int32_t exp_2x_y = static_cast<int32_t>(std::llround((ist.ime_candidate_rect.y + ist.ime_candidate_rect.height) * 2.0));
+  CHECK(std::abs(cand_2x.pt_x - exp_2x_x) <= 2 && std::abs(cand_2x.pt_y - exp_2x_y) <= 2,
+        "2.0x ImmSetCandidateWindow physical coords scale accurately (2.0x)");
+
+  size_t bytes2 = static_cast<size_t>(pw2) * static_cast<size_t>(ph2) * 4U;
+  uint8_t *px_2x = static_cast<uint8_t *>(std::malloc(bytes2));
+  CHECK(px_2x != nullptr, "alloc 2.0x pixel buffer");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, px_2x, bytes2), PRISM_OK, "read 2.0x pixels");
+  int32_t ul2_x0 = static_cast<int32_t>(std::floor(world_marked_2x.world_rect.x * 2.0));
+  int32_t ul2_x1 = static_cast<int32_t>(std::ceil((world_marked_2x.world_rect.x + world_marked_2x.world_rect.width) * 2.0));
+  int32_t ul2_y0 = static_cast<int32_t>(std::floor((world_marked_2x.world_rect.y + world_marked_2x.world_rect.height - 2.5) * 2.0));
+  int32_t ul2_y1 = static_cast<int32_t>(std::ceil((world_marked_2x.world_rect.y + world_marked_2x.world_rect.height + 0.5) * 2.0));
+  int32_t blue_2x = count_color_near_pixels(px_2x, pw2, ph2, ul2_x0, ul2_y0, ul2_x1, ul2_y1, 37, 99, 235, 3);
+  CHECK(blue_2x >= 60, "2.0x backing renders scaled IME underline (>= 60 physical px)");
+  std::free(px_2x);
+  px_2x = nullptr;
+
+  /* Additional +6px scroll at 2.0x shifts physical candidate Y by -12 physical px */
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_wheel(host, 400.0, 200.0, 0.0, 6.0, 0), PRISM_OK, "2.0x wheel +6px");
+  prism_win_imm_candidate_record_t cand_2x_s2;
+  CHECK_EQ_I32(prism_windows_host_get_last_ime_candidate(host, &cand_2x_s2), PRISM_OK, "get 2.0x post-scroll candidate");
+  CHECK(std::abs((cand_2x.pt_y - cand_2x_s2.pt_y) - 12) <= 1,
+        "2.0x ImmSetCandidateWindow Y shifted -12 physical px on +6 logical px scroll");
+
+  /* Scroll back to 0 and return to 1.0x */
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_wheel(host, 400.0, 200.0, 0.0, -16.0, 0), PRISM_OK, "wheel back -16px");
+  CHECK_EQ_I32(prism_windows_host_trigger_dpi_changed(host, 1.0), PRISM_OK, "WM_DPICHANGED back to 1.0x");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap scroll 0");
+  CHECK(std::fabs(snap.table_scroll_y) < 0.05, "table_scroll_y == 0.0");
+
+  /* 4. Same-key Reorder (0 -> 2) & far-offscreen scroll (row 5000 -> 0) during active IMM32 composition */
+  prism_win_imm_candidate_record_t cand_pre_reorder;
+  CHECK_EQ_I32(prism_windows_host_get_last_ime_candidate(host, &cand_pre_reorder), PRISM_OK, "pre-reorder cand");
+
+  CHECK_EQ_I32(prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_REORDER_ROWS, 0, 2), PRISM_OK, "reorder 0->2");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap post reorder");
+  CHECK_EQ_I32(snap.active_row_key, 0, "active_row_key == 0");
+  CHECK_EQ_I32(snap.active_row_index, 2, "active_row_index == 2");
+  CHECK_EQ_I32(snap.active_row_mount_count, 1, "zero unmount on reorder");
+  CHECK_EQ_I32(snap.editor_has_marked, 1, "composition alive on reorder");
+  CHECK(u16_equals_units(snap.editor_marked_utf16, snap.editor_marked_utf16_len, u16_marked, 4), "marked text intact on reorder");
+  CHECK(u16_equals_ascii(snap.focused_key_utf16, snap.focused_key_utf16_len, "editor-row-0"), "focus kept on editor-row-0");
+
+  prism_win_imm_candidate_record_t cand_post_reorder;
+  CHECK_EQ_I32(prism_windows_host_get_last_ime_candidate(host, &cand_post_reorder), PRISM_OK, "post-reorder cand");
+  CHECK(std::abs((cand_post_reorder.pt_y - cand_pre_reorder.pt_y) - 72) <= 1,
+        "ImmSetCandidateWindow Y shifted down +72px (2 rows * 36px) after reorder");
+
+  CHECK_EQ_I32(prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_SCROLL_TABLE_TO_ROW, 5000, 0), PRISM_OK, "scroll offscreen 5000");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap offscreen");
+  CHECK(snap.table_scroll_y >= 179000.0, "scrolled offscreen >= 179000");
+  CHECK(snap.table_mounted_count <= 25, "100k offscreen mounted <= 25");
+  CHECK_EQ_I32(snap.table_pinned_count, 1, "active row pinned offscreen");
+  CHECK_EQ_I32(snap.active_row_mount_count, 1, "zero unmount offscreen");
+  CHECK(snap.active_scopes < 950 && snap.active_layout_nodes < 380 &&
+            snap.active_scene_nodes < 430 && snap.active_shaped_texts < 130,
+        "100k offscreen resource counts bounded");
+  CHECK_EQ_I32(snap.editor_has_marked, 1, "composition alive offscreen");
+  CHECK(u16_equals_units(snap.editor_marked_utf16, snap.editor_marked_utf16_len, u16_marked, 4), "marked text intact offscreen");
+  CHECK(u16_equals_ascii(snap.focused_key_utf16, snap.focused_key_utf16_len, "editor-row-0"), "focus intact offscreen");
+
+  CHECK_EQ_I32(prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_SCROLL_TABLE_TO_ROW, 0, 0), PRISM_OK, "scroll back 0");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap returned");
+  CHECK(std::fabs(snap.table_scroll_y) < 0.05, "returned to scroll_y == 0");
+  CHECK_EQ_I32(snap.active_row_mount_count, 1, "still mount_count == 1 after scroll return");
+  CHECK_EQ_I32(snap.editor_has_marked, 1, "composition intact after return");
+  CHECK(u16_equals_units(snap.editor_marked_utf16, snap.editor_marked_utf16_len, u16_marked, 4), "marked intact after return");
+
+  /* 5. Commit Chinese "世界" via WM_IME_COMPOSITION(GCS_RESULTSTR) -> verify underline erased in backing */
+  prism_ime_rect_result_t world_row2_marked;
+  CHECK_EQ_I32(prism_windows_host_query_ime_rect_for_range(host, 5, 4, &world_row2_marked), PRISM_OK, "row2 world marked rect");
+  imm.result_str = u16_world;
+  imm.result_len = 2;
+  imm.comp_str = nullptr;
+  imm.comp_len = 0;
+  CHECK_EQ_I32(prism_windows_host_send_win32_ime_composition(host, GCS_RESULTSTR), PRISM_OK, "commit 世界 via GCS_RESULTSTR");
+  CHECK_EQ_I32(prism_windows_host_send_win32_ime_end(host), PRISM_OK, "WM_IME_ENDCOMPOSITION");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after commit");
+  CHECK_EQ_I32(snap.editor_has_marked, 0, "has_marked == 0 after commit");
+  CHECK_EQ_I32(snap.editor_visible_ime_underlines, 0, "0 visible underlines after commit");
+  CHECK(u16_equals_units(snap.editor_text_utf16, snap.editor_text_utf16_len, u16_hello_world, 7), "text == Hello世界");
+
+  uint8_t *px_commit = static_cast<uint8_t *>(std::malloc(bytes1));
+  CHECK(px_commit != nullptr, "alloc commit pixel buffer");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, px_commit, bytes1), PRISM_OK, "read px after commit");
+  int32_t blue_after_commit = count_color_near_pixels(
+      px_commit,
+      pw1,
+      ph1,
+      static_cast<int32_t>(std::floor(world_row2_marked.world_rect.x)),
+      static_cast<int32_t>(std::floor(world_row2_marked.world_rect.y + world_row2_marked.world_rect.height - 2.5)),
+      static_cast<int32_t>(std::ceil(world_row2_marked.world_rect.x + world_row2_marked.world_rect.width)),
+      static_cast<int32_t>(std::ceil(world_row2_marked.world_rect.y + world_row2_marked.world_rect.height + 0.5)),
+      37,
+      99,
+      235,
+      3);
+  CHECK_EQ_I32(blue_after_commit, 0, "IME underline cleanly erased from backing after commit");
+  std::free(px_commit);
+  px_commit = nullptr;
+
+  /* 6. Insert 4-byte Emoji "🚀" via surrogate WM_CHAR + Left/Right non-split + CF_UNICODETEXT + Ctrl+Z */
+  CHECK_EQ_I32(prism_windows_host_send_win32_char(host, 0xD83DU, 0), PRISM_OK, "WM_CHAR high 🚀");
+  CHECK_EQ_I32(prism_windows_host_send_win32_char(host, 0xDE80U, 0), PRISM_OK, "WM_CHAR low 🚀");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after 🚀");
+  CHECK(u16_equals_units(snap.editor_text_utf16, snap.editor_text_utf16_len, u16_hello_world_rocket, 9), "text == Hello世界🚀");
+  CHECK_EQ_I32(snap.editor_sel_start, 9, "caret at 9");
+
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_LEFT, 0, 0), PRISM_OK, "Left across 🚀");
+  CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK, "ist after Left");
+  CHECK_EQ_I32(ist.selected_start, 7, "Left jumped whole Emoji surrogate pair 9 -> 7");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_RIGHT, 0, 0), PRISM_OK, "Right across 🚀");
+  CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK, "ist after Right");
+  CHECK_EQ_I32(ist.selected_start, 9, "Right jumped whole Emoji surrogate pair 7 -> 9");
+
+  /* Ctrl+A -> Ctrl+C -> End -> Ctrl+V -> Ctrl+Z -> external CF_UNICODETEXT -> Ctrl+V -> Ctrl+Z */
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, 'A', PRISM_MODIFIER_CTRL, 0), PRISM_OK, "Ctrl+A");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, 'C', PRISM_MODIFIER_CTRL, 0), PRISM_OK, "Ctrl+C");
+  uint16_t cb_buf[32];
+  int32_t cb_len = 0;
+  CHECK_EQ_I32(prism_windows_host_clipboard_read_utf16(host, cb_buf, 32, &cb_len), PRISM_OK, "read CF_UNICODETEXT");
+  CHECK(u16_equals_units(cb_buf, cb_len, u16_hello_world_rocket, 9), "CF_UNICODETEXT holds Hello世界🚀");
+
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_END, 0, 0), PRISM_OK, "End");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, 'V', PRISM_MODIFIER_CTRL, 0), PRISM_OK, "Ctrl+V");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after Ctrl+V");
+  CHECK(u16_equals_units(snap.editor_text_utf16, snap.editor_text_utf16_len, u16_hello_world_rocket_x2, 18), "Ctrl+V duplicated text");
+
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, 'Z', PRISM_MODIFIER_CTRL, 0), PRISM_OK, "Ctrl+Z 1");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after Ctrl+Z 1");
+  CHECK(u16_equals_units(snap.editor_text_utf16, snap.editor_text_utf16_len, u16_hello_world_rocket, 9), "Ctrl+Z restored Hello世界🚀");
+
+  CHECK_EQ_I32(prism_windows_host_clipboard_write_utf16(host, u16_ext, 4), PRISM_OK, "write external 🎉测试");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, 'V', PRISM_MODIFIER_CTRL, 0), PRISM_OK, "Ctrl+V external");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after external Ctrl+V");
+  CHECK(u16_equals_units(snap.editor_text_utf16, snap.editor_text_utf16_len, u16_hello_world_rocket_ext, 13), "Ctrl+V pasted 🎉测试");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, 'Z', PRISM_MODIFIER_CTRL, 0), PRISM_OK, "Ctrl+Z 2");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after Ctrl+Z 2");
+  CHECK(u16_equals_units(snap.editor_text_utf16, snap.editor_text_utf16_len, u16_hello_world_rocket, 9), "Ctrl+Z restored Hello世界🚀 again");
+
+  /* Strict zero-leak teardown */
+  prism_session_diagnostics_t final_diag;
+  prism_windows_host_stats_t final_stats;
+  std::memset(&final_diag, 0, sizeof(final_diag));
+  std::memset(&final_stats, 0, sizeof(final_stats));
+  size_t leaked = prism_windows_host_destroy(host, &final_diag, &final_stats);
+  CHECK_EQ_I32(static_cast<int32_t>(leaked), 0, "IME pixel test pool leaked 0");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "IME pixel test strictly clean");
+  CHECK_EQ_I32(final_diag.focus_clean, 1, "focus_clean == 1");
+  CHECK_EQ_I32(final_diag.registered_editors, 0, "registered_editors == 0");
+  CHECK_EQ_I32(final_stats.dw_live_count, 0, "dw_live_count == 0");
+  CHECK_EQ_I32(final_stats.dw_alloc_count, final_stats.dw_release_count, "dw_alloc == dw_release");
+  CHECK_EQ_I32(final_stats.dw_nonzero_final_release_count, 0, "all IUnknown::Release == 0");
+  CHECK_EQ_I32(final_stats.pool_violation_count, 0, "pool_violation_count == 0");
+  CHECK(imm.get_ctx_calls == imm.rel_ctx_calls && imm.set_cand_calls >= 6, "IMM32 ctx paired & cand updates >= 6");
+
+  std::printf(
+      "  [ok] m03_1_ime_pixels_scroll_dpi_reorder_offscreen_emoji_clipboard_undo [%s] "
+      "(ul_1x=%d, ul_scroll=%d, ul_2x=%d, cand_updates=%d, os_clip=%d, dw_live=%d)\n",
+      label,
+      blue_marked,
+      blue_scrolled,
+      blue_2x,
+      final_stats.ime_candidate_updates,
+      final_stats.win32_clipboard_os_ops,
+      final_stats.dw_live_count);
+}
+
+/* ---- Test 22 (M-03.1): 4K (3840x2160) CaretBlinkTick micro-damage < 1000 px^2 & 0 DirectWrite reshapes ---- */
+
+static void test_m03_1_4k_caret_blink_micro_damage_and_zero_remeasure(void) {
+  g_tests_run += 1;
+
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 3840.0;
+  cfg.logical_height = 2160.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = PRISM_WINDOWS_BACKEND_D3D11_WARP;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "create 4K (3840x2160) Windows workspace host");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "4K frame 0 ok");
+
+  int32_t pw = 0, ph = 0;
+  prism_windows_host_get_physical_size(host, &pw, &ph);
+  CHECK_EQ_I32(pw, 3840, "4K phys_width == 3840");
+  CHECK_EQ_I32(ph, 2160, "4K phys_height == 2160");
+
+  CHECK_EQ_I32(prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0), PRISM_OK, "focus row 0 in 4K");
+  prism_workspace_snapshot_t snap;
+  prism_interaction_state_t ist;
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "4K snap focused");
+  CHECK_EQ_I32(snap.editor_caret_visible, 1, "caret initially visible");
+  CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK, "4K interaction state");
+  CHECK_EQ_I32(ist.ime_candidate_valid, 1, "4K caret rect valid");
+
+  /* Idle frame on 4K must be skipped as no-op */
+  prism_windows_host_stats_t st_idle_before = prism_windows_host_get_stats(host);
+  prism_host_event_t ev_idle = prism_event_idle_tick();
+  CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &ev_idle), PRISM_OK, "4K idle tick ok");
+  prism_windows_host_stats_t st_idle_after = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st_idle_after.skipped_noop_frames, st_idle_before.skipped_noop_frames + 1, "4K idle skipped as noop");
+  CHECK_EQ_I32(st_idle_after.dw_measure_calls, st_idle_before.dw_measure_calls, "4K idle 0 DirectWrite measures");
+
+  int32_t dw_measures_before = st_idle_after.dw_measure_calls;
+  int32_t dw_allocs_before = st_idle_after.dw_alloc_count;
+  int32_t draws_before = st_idle_after.backing_draw_count;
+
+  /* Blink OFF on 4K */
+  CHECK_EQ_I32(prism_windows_host_send_caret_blink_tick(host), PRISM_OK, "4K CaretBlinkTick OFF");
+  prism_frame_stats_t fstats_off;
+  CHECK_EQ_I32(prism_windows_host_get_frame_stats(host, &fstats_off), PRISM_OK, "4K blink OFF frame stats");
+  prism_windows_host_stats_t st_off = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "4K snap blink OFF");
+  CHECK_EQ_I32(snap.editor_caret_visible, 0, "4K caret invisible after blink OFF");
+  CHECK_EQ_I32(fstats_off.layout_patches, 0, "4K blink OFF 0 layout patches");
+  CHECK_EQ_I32(fstats_off.text_measure_calls, 0, "4K blink OFF 0 text_measure_calls");
+  CHECK_EQ_I32(st_off.dw_measure_calls, dw_measures_before, "4K blink OFF 0 DirectWrite measure_calls");
+  CHECK_EQ_I32(st_off.dw_alloc_count, dw_allocs_before, "4K blink OFF 0 DirectWrite allocs");
+  CHECK_EQ_I32(fstats_off.damage_rect_count, 1, "4K blink OFF 1 damage rect");
+  CHECK(fstats_off.damage_area > 0.0 && fstats_off.damage_area < 1000.0, "4K blink OFF stats damage_area < 1000 px^2");
+  CHECK_EQ_I32(st_off.last_damage_count, 1, "4K blink OFF host damage_count == 1");
+  CHECK(st_off.last_damage_area > 0.0 && st_off.last_damage_area < 1000.0, "4K blink OFF host damage_area < 1000 px^2");
+  CHECK_EQ_I32(st_off.backing_draw_count, draws_before + 1, "4K blink OFF rasterized once");
+
+  size_t bytes_4k = static_cast<size_t>(pw) * static_cast<size_t>(ph) * 4U;
+  uint8_t *px_off = static_cast<uint8_t *>(std::malloc(bytes_4k));
+  CHECK(px_off != nullptr, "alloc 4K px_off");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, px_off, bytes_4k), PRISM_OK, "read 4K px_off");
+
+  int32_t cx0 = static_cast<int32_t>(std::floor(ist.ime_candidate_rect.x)) - 2;
+  int32_t cy0 = static_cast<int32_t>(std::floor(ist.ime_candidate_rect.y)) - 2;
+  int32_t cx1 = static_cast<int32_t>(std::ceil(ist.ime_candidate_rect.x + ist.ime_candidate_rect.width)) + 2;
+  int32_t cy1 = static_cast<int32_t>(std::ceil(ist.ime_candidate_rect.y + ist.ime_candidate_rect.height)) + 2;
+  int32_t caret_dark_off = count_dark_pixels(px_off, pw, ph, cx0, cy0, cx1, cy1);
+  uint8_t far_px_off[4];
+  sample_pixel(px_off, pw, ph, 3200, 1800, far_px_off);
+  std::free(px_off);
+  px_off = nullptr;
+
+  /* Blink ON on 4K */
+  CHECK_EQ_I32(prism_windows_host_send_caret_blink_tick(host), PRISM_OK, "4K CaretBlinkTick ON");
+  prism_frame_stats_t fstats_on;
+  CHECK_EQ_I32(prism_windows_host_get_frame_stats(host, &fstats_on), PRISM_OK, "4K blink ON frame stats");
+  prism_windows_host_stats_t st_on = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "4K snap blink ON");
+  CHECK_EQ_I32(snap.editor_caret_visible, 1, "4K caret visible after blink ON");
+  CHECK_EQ_I32(fstats_on.layout_patches, 0, "4K blink ON 0 layout patches");
+  CHECK_EQ_I32(fstats_on.text_measure_calls, 0, "4K blink ON 0 text_measure_calls");
+  CHECK_EQ_I32(st_on.dw_measure_calls, dw_measures_before, "4K blink ON 0 DirectWrite measure_calls");
+  CHECK_EQ_I32(st_on.dw_alloc_count, dw_allocs_before, "4K blink ON 0 DirectWrite allocs");
+  CHECK_EQ_I32(fstats_on.damage_rect_count, 1, "4K blink ON 1 damage rect");
+  CHECK(fstats_on.damage_area > 0.0 && fstats_on.damage_area < 1000.0, "4K blink ON stats damage_area < 1000 px^2");
+  CHECK_EQ_I32(st_on.last_damage_count, 1, "4K blink ON host damage_count == 1");
+  CHECK(st_on.last_damage_area > 0.0 && st_on.last_damage_area < 1000.0, "4K blink ON host damage_area < 1000 px^2");
+  CHECK_EQ_I32(st_on.backing_draw_count, draws_before + 2, "4K blink ON rasterized once");
+
+  uint8_t *px_on = static_cast<uint8_t *>(std::malloc(bytes_4k));
+  CHECK(px_on != nullptr, "alloc 4K px_on");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, px_on, bytes_4k), PRISM_OK, "read 4K px_on");
+  int32_t caret_dark_on = count_dark_pixels(px_on, pw, ph, cx0, cy0, cx1, cy1);
+  uint8_t far_px_on[4];
+  sample_pixel(px_on, pw, ph, 3200, 1800, far_px_on);
+  std::free(px_on);
+  px_on = nullptr;
+
+  CHECK(caret_dark_on > caret_dark_off, "4K backing caret pixels visibly toggled OFF -> ON");
+  CHECK(std::memcmp(far_px_off, far_px_on, 4) == 0, "4K far background pixel untouched during caret blink");
+
+  prism_session_diagnostics_t final_diag;
+  prism_windows_host_stats_t final_stats;
+  std::memset(&final_diag, 0, sizeof(final_diag));
+  std::memset(&final_stats, 0, sizeof(final_stats));
+  size_t leaked = prism_windows_host_destroy(host, &final_diag, &final_stats);
+  CHECK_EQ_I32(static_cast<int32_t>(leaked), 0, "4K host pool leaked 0");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "4K host strictly clean");
+  CHECK_EQ_I32(final_diag.focus_clean, 1, "4K focus_clean == 1");
+  CHECK_EQ_I32(final_stats.dw_live_count, 0, "4K dw_live_count == 0");
+  CHECK_EQ_I32(final_stats.dw_alloc_count, final_stats.dw_release_count, "4K dw_alloc == dw_release");
+  CHECK_EQ_I32(final_stats.dw_nonzero_final_release_count, 0, "4K final Release == 0");
+
+  std::printf(
+      "  [ok] m03_1_4k_caret_blink_micro_damage_and_zero_remeasure "
+      "(viewport=3840x2160, backend=%s, area_off=%.1f, area_on=%.1f, caret_dark=%d->%d, dw_live=%d)\n",
+      backend_name(final_stats.active_backend),
+      st_off.last_damage_area,
+      st_on.last_damage_area,
+      caret_dark_off,
+      caret_dark_on,
+      final_stats.dw_live_count);
+}
+
+/* ---- Test 23 (M-03.1): Cross-edge SplitPane drag, SetCapture/WM_CAPTURECHANGED, TrackMouseEvent/WM_MOUSELEAVE, FocusTrap, wheel IBeam<->PointingHand & ContextMenu ---- */
+
+static void test_m03_1_cross_edge_split_drag_capture_focustrap_wheel_cursor_menu_and_leave(void) {
+  g_tests_run += 1;
+
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 960.0;
+  cfg.logical_height = 600.0;
+  cfg.scale_factor = 1.0;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "create workspace host for Win32 interaction suite");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "frame 0 ok");
+
+  prism_workspace_snapshot_t snap;
+  prism_interaction_state_t ist;
+  prism_windows_host_stats_t st;
+
+  /* 1. Cross-edge SplitPane drag to negative X and release outside window + SetCapture/ReleaseCapture */
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(host, 224.0, 200.0, 0), PRISM_OK, "hover divider");
+  st = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st.current_cursor_kind, PRISM_CURSOR_RESIZE_EW, "divider hover cursor ResizeEW");
+  CHECK_EQ_I32(st.hcursor_matches_kind, 1, "HCURSOR matches ResizeEW");
+  CHECK(st.track_mouse_event_calls >= 1, "WM_MOUSEMOVE armed TrackMouseEvent(TME_LEAVE)");
+
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_down(host, 224.0, 200.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "divider down");
+  st = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st.has_pointer_capture, 1, "capture active during divider drag");
+  CHECK_EQ_I32(st.captured_pointer_id, 0, "captured_pointer_id == 0");
+  CHECK(st.set_capture_calls >= 1, "SetCapture invoked post-dispatch");
+
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(host, -60.0, 200.0, 0), PRISM_OK, "drag outside left edge x=-60");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap neg drag");
+  CHECK(std::fabs(snap.split_first_size - 120.0) < 0.05, "split clamped to min 120.0 at x=-60");
+  st = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st.has_pointer_capture, 1, "capture still held outside window before release");
+
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_up(host, -60.0, 200.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "release outside window x=-60");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after off-window release");
+  CHECK(std::fabs(snap.split_first_size - 120.0) < 0.05, "split proportion 120.0 preserved after off-window release");
+  st = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st.has_pointer_capture, 0, "capture safely released after off-window mouseUp");
+  CHECK(st.release_capture_calls >= 1, "ReleaseCapture synced post-dispatch");
+
+  /* Drag wider from new divider position (124, 200) -> (340, 200) and release */
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_down(host, 124.0, 200.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "divider down at 124");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(host, 340.0, 200.0, 0), PRISM_OK, "drag wider to 340");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_up(host, 340.0, 200.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "release at 340");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after wider drag");
+  CHECK(std::fabs(snap.split_first_size - 336.0) < 0.05, "split updated accurately to 336.0");
+
+  /* Genuine WM_CAPTURECHANGED cancels active drag capture safely */
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_down(host, 340.0, 200.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "re-capture divider");
+  st = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st.has_pointer_capture, 1, "re-captured");
+  CHECK_EQ_I32(prism_windows_host_send_win32_capture_changed(host), PRISM_OK, "WM_CAPTURECHANGED");
+  st = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st.has_pointer_capture, 0, "capture safely cancelled by WM_CAPTURECHANGED");
+  CHECK(st.wm_capturechanged_count >= 1, "WM_CAPTURECHANGED handled");
+
+  CHECK_EQ_I32(prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_RESET_SPLIT, 0, 0), PRISM_OK, "reset split to 220");
+
+  /* 2. Stationary pointer WM_MOUSEWHEEL switches HCURSOR IBeam <-> PointingHand + WM_MOUSELEAVE clears hover */
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(host, 400.0, 82.0, 0), PRISM_OK, "hover row 0 editor cell");
+  st = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st.current_cursor_kind, PRISM_CURSOR_IBEAM, "cursor IBeam over editor cell");
+  CHECK_EQ_I32(st.hcursor_matches_kind, 1, "HCURSOR matches IDC_IBEAM");
+  int32_t cursor_changes_0 = st.cursor_change_count;
+
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_wheel(host, 400.0, 82.0, 0.0, 36.0, 0), PRISM_OK, "WM_MOUSEWHEEL +36px");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after wheel +36");
+  CHECK(std::fabs(snap.table_scroll_y - 36.0) < 0.05, "table_scroll_y == 36.0");
+  st = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st.current_cursor_kind, PRISM_CURSOR_POINTING_HAND, "stationary pointer switched to PointingHand");
+  CHECK_EQ_I32(st.hcursor_matches_kind, 1, "HCURSOR matches IDC_HAND");
+  CHECK(st.cursor_change_count > cursor_changes_0, "cursor_change_count incremented on wheel sync_hover");
+
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_wheel(host, 400.0, 82.0, 0.0, -36.0, 0), PRISM_OK, "WM_MOUSEWHEEL -36px");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after wheel -36");
+  CHECK(std::fabs(snap.table_scroll_y) < 0.05, "table_scroll_y == 0.0");
+  st = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st.current_cursor_kind, PRISM_CURSOR_IBEAM, "stationary pointer switched back to IBeam");
+
+  /* Also exercise WM_MOUSEHWHEEL */
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_wheel(host, 400.0, 82.0, 12.0, 0.0, 0), PRISM_OK, "WM_MOUSEHWHEEL +12px");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_wheel(host, 400.0, 82.0, -12.0, 0.0, 0), PRISM_OK, "WM_MOUSEHWHEEL -12px");
+
+  /* WM_MOUSELEAVE clears hover and restores Arrow cursor */
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_leave(host), PRISM_OK, "WM_MOUSELEAVE clears hover");
+  st = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st.current_cursor_kind, PRISM_CURSOR_ARROW, "WM_MOUSELEAVE restored Arrow cursor");
+  CHECK_EQ_I32(st.hcursor_matches_kind, 1, "HCURSOR matches IDC_ARROW");
+  CHECK(st.wm_mouseleave_count >= 1, "WM_MOUSELEAVE counter incremented");
+
+  /* 3. Clicking editor triggers synchronous DirectWrite hit_test_point & focuses editor */
+  int32_t hits_before = st.dw_hit_test_calls;
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_down(host, 400.0, 82.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "click editor down");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_up(host, 400.0, 82.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "click editor up");
+  st = prism_windows_host_get_stats(host);
+  CHECK(st.dw_hit_test_calls > hits_before, "clicking editor invoked DirectWrite hit_test_point synchronously");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after editor click");
+  CHECK(u16_equals_ascii(snap.focused_key_utf16, snap.focused_key_utf16_len, "editor-row-0"), "click focused editor-row-0");
+
+  /* 4. Full Tab / Shift+Tab focus ring traversal + Modal FocusTrap containment + Escape restore */
+  const char *ring_after_editor[6] = {
+      "btn-status", "tree-root", "btn-modal", "btn-reorder", "btn-menu", "editor-row-0"};
+  for (int idx = 0; idx < 6; idx++) {
+    CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_TAB, 0, 0), PRISM_OK, "Tab ring step");
+    CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap Tab ring");
+    CHECK(u16_equals_ascii(snap.focused_key_utf16, snap.focused_key_utf16_len, ring_after_editor[idx]),
+          "Tab traversed expected focus ring order");
+  }
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_TAB, PRISM_MODIFIER_SHIFT, 0), PRISM_OK, "Shift+Tab");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap Shift+Tab");
+  CHECK(u16_equals_ascii(snap.focused_key_utf16, snap.focused_key_utf16_len, "btn-menu"), "Shift+Tab moved back to btn-menu");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_TAB, 0, 0), PRISM_OK, "Tab back to editor-row-0");
+
+  CHECK_EQ_I32(prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_OPEN_MODAL, 0, 0), PRISM_OK, "open modal");
+  CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK, "ist modal open");
+  CHECK_EQ_I32(ist.trap_depth, 1, "FocusTrap depth == 1");
+  CHECK(u16_equals_ascii(ist.focused_key_utf16, ist.focused_key_utf16_len, "modal-confirm"), "modal focused confirm");
+
+  const char *trap_seq[4] = {"modal-cancel", "modal-confirm", "modal-cancel", "modal-confirm"};
+  for (int idx = 0; idx < 4; idx++) {
+    CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_TAB, 0, 0), PRISM_OK, "Tab inside modal trap");
+    CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK, "ist modal Tab");
+    CHECK_EQ_I32(ist.trap_depth, 1, "FocusTrap depth stays 1");
+    CHECK(u16_equals_ascii(ist.focused_key_utf16, ist.focused_key_utf16_len, trap_seq[idx]),
+          "Tab strictly trapped inside modal");
+  }
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_TAB, PRISM_MODIFIER_SHIFT, 0), PRISM_OK, "Shift+Tab in modal");
+  CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK, "ist modal Shift+Tab");
+  CHECK(u16_equals_ascii(ist.focused_key_utf16, ist.focused_key_utf16_len, "modal-cancel"), "Shift+Tab trapped inside modal");
+
+  /* Clicking outside modal cannot steal focus while FocusTrap is active */
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_down(host, 400.0, 82.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "click outside modal down");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_up(host, 400.0, 82.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "click outside modal up");
+  CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK, "ist after outside click");
+  CHECK_EQ_I32(ist.trap_depth, 1, "FocusTrap still active after outside click");
+  CHECK(u16_equals_ascii(ist.focused_key_utf16, ist.focused_key_utf16_len, "modal-cancel"), "outside click could not steal focus");
+
+  /* Escape dismisses modal and restores focus to editor-row-0 */
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_ESCAPE, 0, 0), PRISM_OK, "Escape closes modal");
+  CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK, "ist post Escape");
+  CHECK_EQ_I32(ist.trap_depth, 0, "FocusTrap depth == 0 after Escape");
+  CHECK(u16_equals_ascii(ist.focused_key_utf16, ist.focused_key_utf16_len, "editor-row-0"), "Escape restored editor-row-0");
+
+  /* 5. Right-click ContextMenu open & item select via real WM_RBUTTONDOWN/UP */
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_down(host, 400.0, 118.0, PRISM_MOUSE_BUTTON_RIGHT, 1, 0), PRISM_OK, "WM_RBUTTONDOWN");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_up(host, 400.0, 118.0, PRISM_MOUSE_BUTTON_RIGHT, 1, 0), PRISM_OK, "WM_RBUTTONUP");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap context menu open");
+  CHECK_EQ_I32(snap.context_menu_open, 1, "context menu opened on right click");
+
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_down(host, 416.0, 134.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "click menu item down");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_up(host, 416.0, 134.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "click menu item up");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap context menu selected");
+  CHECK_EQ_I32(snap.context_menu_open, 0, "context menu closed after selection");
+  CHECK(u16_equals_ascii(snap.last_menu_action_utf16, snap.last_menu_action_utf16_len, "pin-row"),
+        "context menu selected pin-row");
+
+  /* 6. Strict zero-leak teardown */
+  prism_session_diagnostics_t final_diag;
+  prism_windows_host_stats_t final_stats;
+  std::memset(&final_diag, 0, sizeof(final_diag));
+  std::memset(&final_stats, 0, sizeof(final_stats));
+  size_t leaked = prism_windows_host_destroy(host, &final_diag, &final_stats);
+  CHECK_EQ_I32(static_cast<int32_t>(leaked), 0, "interaction suite pool leaked 0");
+  CHECK_EQ_I32(final_diag.delta_clean, 1, "delta_clean == 1");
+  CHECK_EQ_I32(final_diag.layout_clean, 1, "layout_clean == 1");
+  CHECK_EQ_I32(final_diag.scene_strictly_clean, 1, "scene_strictly_clean == 1");
+  CHECK_EQ_I32(final_diag.router_strictly_clean, 1, "router_strictly_clean == 1");
+  CHECK_EQ_I32(final_diag.focus_clean, 1, "focus_clean == 1");
+  CHECK_EQ_I32(final_diag.registered_editors, 0, "registered_editors == 0");
+  CHECK_EQ_I32(final_diag.registered_node_cursors, 0, "registered_node_cursors == 0");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "is_strictly_clean == 1");
+  CHECK_EQ_I32(final_stats.dw_live_count, 0, "dw_live_count == 0");
+  CHECK_EQ_I32(final_stats.dw_alloc_count, final_stats.dw_release_count, "dw_alloc == dw_release");
+  CHECK_EQ_I32(final_stats.dw_nonzero_final_release_count, 0, "all IUnknown::Release == 0");
+  CHECK_EQ_I32(final_stats.pool_violation_count, 0, "pool_violation_count == 0");
+
+  std::printf(
+      "  [ok] m03_1_cross_edge_split_drag_capture_focustrap_wheel_cursor_menu_and_leave "
+      "(cursor_changes=%d, set_cap=%d, rel_cap=%d, cap_chg=%d, tme=%d, hit_tests=%d, dw_live=%d)\n",
+      final_stats.cursor_change_count,
+      final_stats.set_capture_calls,
+      final_stats.release_capture_calls,
+      final_stats.wm_capturechanged_count,
+      final_stats.track_mouse_event_calls,
+      final_stats.dw_hit_test_calls,
+      final_stats.dw_live_count);
+}
+
+/* ---- Test 24 (M-03.1): Default production imm32.lib path smoke & all 5 Win32 HCURSOR handles ---- */
+
+static void test_m03_1_default_imm32_path_and_all_five_hcursors(void) {
+  g_tests_run += 1;
+
+  /* Verify all 5 system cursor resources load as non-null, distinct Win32 HCURSOR handles */
+  HCURSOR c_arrow = LoadCursorW(nullptr, IDC_ARROW);
+  HCURSOR c_hand = LoadCursorW(nullptr, IDC_HAND);
+  HCURSOR c_ibeam = LoadCursorW(nullptr, IDC_IBEAM);
+  HCURSOR c_we = LoadCursorW(nullptr, IDC_SIZEWE);
+  HCURSOR c_ns = LoadCursorW(nullptr, IDC_SIZENS);
+  CHECK(c_arrow != nullptr && c_hand != nullptr && c_ibeam != nullptr &&
+            c_we != nullptr && c_ns != nullptr,
+        "all 5 Win32 system HCURSORs loaded non-null");
+  CHECK(c_arrow != c_hand && c_arrow != c_ibeam && c_arrow != c_we && c_arrow != c_ns &&
+            c_hand != c_ibeam && c_we != c_ns,
+        "all 5 Win32 system HCURSOR handles are distinct");
+
+  /* Exercise real production imm32.lib default ops (no test injection) through WM_IME_* */
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 960.0;
+  cfg.logical_height = 600.0;
+  cfg.scale_factor = 1.0;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "create host with default production imm32.lib ops");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "frame 0 ok");
+  CHECK_EQ_I32(prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0), PRISM_OK, "focus editor");
+
+  CHECK_EQ_I32(prism_windows_host_send_win32_ime_start(host), PRISM_OK, "real imm32.lib WM_IME_STARTCOMPOSITION ok");
+  CHECK_EQ_I32(prism_windows_host_send_win32_ime_end(host), PRISM_OK, "real imm32.lib WM_IME_ENDCOMPOSITION ok");
+
+  /* Also verify set_imm_ops(host, nullptr) safely restores default ops */
+  CHECK_EQ_I32(prism_windows_host_set_imm_ops(host, nullptr), PRISM_OK, "reset default imm32.lib ops ok");
+
+  prism_session_diagnostics_t final_diag;
+  prism_windows_host_stats_t final_stats;
+  std::memset(&final_diag, 0, sizeof(final_diag));
+  std::memset(&final_stats, 0, sizeof(final_stats));
+  size_t leaked = prism_windows_host_destroy(host, &final_diag, &final_stats);
+  CHECK_EQ_I32(static_cast<int32_t>(leaked), 0, "default imm32 host leaked 0");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "default imm32 host strictly clean");
+  CHECK_EQ_I32(final_stats.dw_live_count, 0, "default imm32 dw_live == 0");
+  CHECK_EQ_I32(final_stats.dw_nonzero_final_release_count, 0, "default imm32 final Release == 0");
+  CHECK(final_stats.wm_ime_events_handled >= 2, "real imm32.lib WM_IME_* handled");
+
+  std::printf("  [ok] m03_1_default_imm32_path_and_all_five_hcursors (wm_ime=%d, dw_live=%d)\n",
+              final_stats.wm_ime_events_handled,
+              final_stats.dw_live_count);
+}
+
 int main(void) {
   std::printf("==> Running Windows headless/offscreen native host pixel & lifecycle tests...\n");
   test_counter_app_full_pixel_sequence(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
@@ -2026,6 +3286,15 @@ int main(void) {
   test_goal3_device_removed_recovery_cold_render_byte_exact(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
   test_goal3_device_removed_recovery_cold_render_byte_exact(PRISM_WINDOWS_BACKEND_D3D11_WARP, "D3D11-WARP");
   test_goal3_async_gpu_in_flight_early_close_deferred_release();
+  /* Q-05 M-03.1 DirectWrite zero-reshape queries, Win32 IMM32/CF_UNICODETEXT/Keyboard/Wheel/Capture/Cursors & 4K blink */
+  test_m03_1_directwrite_zero_reshape_layout_queries();
+  test_m03_1_win32_keys_ctrl_control_chars_and_surrogate_wm_char();
+  test_m03_1_workspace_deterministic_replay_parity();
+  test_m03_1_ime_pixels_scroll_dpi_reorder_offscreen_emoji_clipboard_undo(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
+  test_m03_1_ime_pixels_scroll_dpi_reorder_offscreen_emoji_clipboard_undo(PRISM_WINDOWS_BACKEND_D3D11_WARP, "D3D11-WARP");
+  test_m03_1_4k_caret_blink_micro_damage_and_zero_remeasure();
+  test_m03_1_cross_edge_split_drag_capture_focustrap_wheel_cursor_menu_and_leave();
+  test_m03_1_default_imm32_path_and_all_five_hcursors();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
   if (rc.moonbit_init_calls != 1) {
@@ -2050,6 +3319,12 @@ int main(void) {
   }
   if (prism_bridge_runtime_is_clean() != 1) {
     std::fprintf(stderr, "FAIL: shared DesktopRuntime not clean at exit\n");
+    g_failures += 1;
+  }
+  prism_window_router_stats_t rstats = prism_bridge_window_get_router_stats();
+  if (rstats.registered_windows != 0) {
+    std::fprintf(stderr, "FAIL: leaked router registrations = %lld\n",
+                 static_cast<long long>(rstats.registered_windows));
     g_failures += 1;
   }
 

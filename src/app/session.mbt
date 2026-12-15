@@ -59,17 +59,19 @@ pub(all) enum FrameAckError {
 
 ///|
 /// Aggregated teardown and leak diagnostics across `@delta`, `@layout`, `@locus`,
-/// and the coordinator's own maps/hooks.
+/// `@focus`, and the coordinator's own maps/hooks.
 #derive(Eq, Debug)
 pub(all) struct SessionDiagnostics {
   delta_clean : Bool
   layout_clean : Bool
   scene_strictly_clean : Bool
   router_strictly_clean : Bool
+  focus_clean : Bool
   tracked_scene_shaped_texts : Int32
   tracked_text_nodes : Int32
   registered_node_cursors : Int32
   registered_hooks : Int32
+  registered_editors : Int32
   disposed : Bool
 }
 
@@ -82,10 +84,69 @@ pub fn SessionDiagnostics::is_window_strictly_clean(
   self.layout_clean &&
   self.scene_strictly_clean &&
   self.router_strictly_clean &&
+  self.focus_clean &&
   self.tracked_scene_shaped_texts == 0 &&
   self.tracked_text_nodes == 0 &&
   self.registered_node_cursors == 0 &&
-  self.registered_hooks == 0
+  self.registered_hooks == 0 &&
+  self.registered_editors == 0
+}
+
+///|
+/// Non-reentrant interaction state snapshot queried by native hosts after event
+/// dispatch to synchronize OS pointer capture (`SetCapture`/`ReleaseCapture`),
+/// cursor, and IME state (`NSTextInputClient` / Win32 `IMM32`).
+#derive(Eq, Debug)
+pub(all) struct InteractionState {
+  has_pointer_capture : Bool
+  captured_pointer_id : Int32
+  cursor : @wire.CursorKind
+  focused_key : String
+  has_focused_editor : Bool
+  has_marked_text : Bool
+  marked_start : Int32
+  marked_len : Int32
+  selected_start : Int32
+  selected_len : Int32
+  ime_candidate_valid : Bool
+  ime_candidate_rect : @locus.Rect
+  trap_depth : Int32
+}
+
+///|
+/// Unified high-density workspace snapshot read back identically across
+/// `VirtualHost` (`native`/`js`/`wasm-gc`), C11 ABI, macOS, and Windows hosts
+/// for deterministic cross-host replay verification (`D-04`).
+#derive(Eq, Debug)
+pub(all) struct WorkspaceSnapshot {
+  split_first_size : Double
+  tree_visible_count : Int32
+  tree_mounted_count : Int32
+  table_item_count : Int32
+  table_mounted_count : Int32
+  table_pinned_count : Int32
+  table_scroll_y : Double
+  active_row_key : Int32
+  active_row_index : Int32
+  active_row_mount_count : Int32
+  focused_key : String
+  editor_text : String
+  editor_committed_text : String
+  editor_marked_text : String
+  editor_sel_start : Int32
+  editor_sel_end : Int32
+  editor_has_marked : Bool
+  editor_visible_ime_underlines : Int32
+  editor_caret_visible : Bool
+  modal_open : Bool
+  modal_confirm_count : Int32
+  context_menu_open : Bool
+  last_menu_action : String
+  cursor : @wire.CursorKind
+  active_scopes : Int32
+  active_layout_nodes : Int32
+  active_scene_nodes : Int32
+  active_shaped_texts : Int32
 }
 
 ///|
@@ -102,6 +163,74 @@ fn decode_key_modifiers(bits : Int32) -> @locus.KeyModifiers {
     ctrl=(bits & @wire.MODIFIER_CTRL) != 0,
     alt=(bits & @wire.MODIFIER_ALT) != 0,
     meta=(bits & @wire.MODIFIER_META) != 0,
+  )
+}
+
+///|
+/// Saturating `max(0, start) + max(0, len)` in `Int64`, clamped to `[0, 2147483647]`
+/// so large positive lengths (e.g. `INT32_MAX` / `NSRange` spanning to EOF)
+/// never wrap signed 32-bit addition to negative values (`DEF-01`).
+fn saturating_range_end(start : Int32, len : Int32) -> Int32 {
+  let s64 = if start < 0 { 0L } else { start.to_int64() }
+  let l64 = if len < 0 { 0L } else { len.to_int64() }
+  let sum = s64 + l64
+  if sum > 2147483647L {
+    2147483647
+  } else {
+    sum.to_int()
+  }
+}
+
+///|
+/// Returns `true` iff `cp` is a non-zero valid Unicode scalar value (`1..=0x10FFFF`
+/// excluding UTF-16 surrogates `0xD800..=0xDFFF`).
+fn is_valid_unicode_scalar(cp : Int32) -> Bool {
+  cp >= 1 && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF)
+}
+
+///|
+fn decode_wire_key_event(
+  key_kind : Int32,
+  key_code_tag : Int32,
+  key_arg : Int32,
+  modifiers : Int32,
+  text : String,
+) -> @focus.KeyEvent {
+  let kind = match key_kind {
+    0 => @focus.KeyEventKind::Down
+    1 => @focus.KeyEventKind::Repeat
+    _ => @focus.KeyEventKind::Up
+  }
+  let code = match key_code_tag {
+    0 =>
+      if is_valid_unicode_scalar(key_arg) {
+        @focus.KeyCode::char(String::from_array([key_arg.unsafe_to_char()]))
+      } else {
+        @focus.KeyCode::char(text)
+      }
+    1 => @focus.KeyCode::Tab
+    2 => @focus.KeyCode::Enter
+    3 => @focus.KeyCode::Escape
+    4 => @focus.KeyCode::Space
+    5 => @focus.KeyCode::Backspace
+    6 => @focus.KeyCode::Delete
+    7 => @focus.KeyCode::ArrowUp
+    8 => @focus.KeyCode::ArrowDown
+    9 => @focus.KeyCode::ArrowLeft
+    10 => @focus.KeyCode::ArrowRight
+    11 => @focus.KeyCode::Home
+    12 => @focus.KeyCode::End
+    13 => @focus.KeyCode::PageUp
+    14 => @focus.KeyCode::PageDown
+    15 => @focus.KeyCode::F(key_arg)
+    _ => @focus.KeyCode::Named(text)
+  }
+  let ev_text = if key_code_tag == @wire.KEY_CODE_NAMED { "" } else { text }
+  @focus.KeyEvent::new(
+    code,
+    modifiers=decode_key_modifiers(modifiers),
+    kind~,
+    text=ev_text,
   )
 }
 
@@ -123,7 +252,6 @@ pub struct AppSession {
   priv scene_active_ids : Map[Int32, Unit]
   priv host_confirmed_ids : Map[Int32, Unit]
   priv mut pending_commit : PendingCommit?
-  priv mut active_pointer_id : Int32
   priv mut frame_seq : Int32
   priv mut current_cursor : @wire.CursorKind
   priv mut needs_initial_full_dirty : Bool
@@ -162,6 +290,9 @@ pub fn AppSession::new_with_runtime(
   let layout = @layout.LayoutEngine::new(rt)
   let scene = @locus.scene_graph(rt)
   let router = @locus.pointer_router(rt)
+  let focus = @focus.FocusManager::new(rt, platform=@focus.PlatformKind::MacOS)
+  let cursors = @widgets.CursorRegistry::new()
+  let text_query = DelegatingTextLayoutQuery::new()
   let root_scope = rt.create_scope()
   let (viewport_w, viewport_h, scale_atom, root_layout) = root_scope.with_scope(() => {
       let vw = @delta.atom(rt, safe_w)
@@ -191,14 +322,23 @@ pub fn AppSession::new_with_runtime(
     layout,
     scene,
     router,
+    focus,
+    cursors,
+    text_query,
     viewport_w,
     viewport_h,
     scale_factor: scale_atom,
     text_nodes: Map([]),
-    node_cursors: Map([]),
+    editors: [],
+    clipboard_write: Ref(None),
+    clipboard_read: Ref(None),
+    in_memory_clipboard: Ref(""),
     clear_hooks: [],
     visual_hooks: [],
     probe_hooks: [],
+    workspace_hooks: [],
+    snapshot_provider: Ref(None),
+    active_pointer_id: 0,
     next_hook_id: 1,
   }
   let ctx : ViewCtx = {
@@ -217,7 +357,6 @@ pub fn AppSession::new_with_runtime(
     scene_active_ids: Map([]),
     host_confirmed_ids: Map([]),
     pending_commit: None,
-    active_pointer_id: 0,
     frame_seq: 0,
     current_cursor: @wire.CursorKind::Arrow,
     needs_initial_full_dirty: true,
@@ -322,14 +461,7 @@ fn AppSession::apply_layout_patches(
 
 ///|
 fn AppSession::resolve_cursor(self : AppSession) -> @wire.CursorKind {
-  let path = self.core.router.hover_path(self.active_pointer_id)
-  for i = path.length() - 1; i >= 0; i = i - 1 {
-    match self.core.node_cursors.get(path[i]) {
-      Some(c) => return c
-      None => ()
-    }
-  }
-  @wire.CursorKind::Arrow
+  self.core.resolve_cursor()
 }
 
 ///|
@@ -474,6 +606,12 @@ pub fn AppSession::render_frame_wire(
   if patch_count > 0 {
     self.apply_layout_patches(layout_result.patches)
   }
+  for ed in self.core.editors {
+    if ed.view.is_alive() && (patch_count > 0 || ed.visuals_dirty) {
+      ed.visuals_dirty = false
+      ed.view.sync_visuals()
+    }
+  }
   if self.pending_commit is Some(_) {
     self.pending_commit = None
     self.core.scene.mark_full_viewport_dirty()
@@ -486,7 +624,7 @@ pub fn AppSession::render_frame_wire(
   }
   let damage = self.core.scene.flush_frame(viewport~)
   let mut recomputed_nodes = self.core.scene.last_flush_recomputed_nodes()
-  if patch_count > 0 {
+  if patch_count > 0 || recomputed_nodes > 0 {
     let sync_res = self.core.rt.batch(() => {
       self.core.router.sync_hover(self.core.scene)
     })
@@ -582,7 +720,7 @@ pub fn AppSession::dispatch_event(
   self.core.rt.batch(() => {
     match event {
       PointerMove(pointer_id~, x~, y~, modifiers~) => {
-        self.active_pointer_id = pointer_id
+        self.core.active_pointer_id = pointer_id
         ignore(
           self.core.router.dispatch(
             self.core.scene,
@@ -595,7 +733,7 @@ pub fn AppSession::dispatch_event(
         )
       }
       PointerDown(pointer_id~, x~, y~, button~, click_count~, modifiers~) => {
-        self.active_pointer_id = pointer_id
+        self.core.active_pointer_id = pointer_id
         ignore(
           self.core.router.dispatch(
             self.core.scene,
@@ -610,7 +748,7 @@ pub fn AppSession::dispatch_event(
         )
       }
       PointerUp(pointer_id~, x~, y~, button~, click_count~, modifiers~) => {
-        self.active_pointer_id = pointer_id
+        self.core.active_pointer_id = pointer_id
         ignore(
           self.core.router.dispatch(
             self.core.scene,
@@ -625,7 +763,7 @@ pub fn AppSession::dispatch_event(
         )
       }
       PointerLeaveViewport(pointer_id~) => {
-        self.active_pointer_id = pointer_id
+        self.core.active_pointer_id = pointer_id
         ignore(
           self.core.router.pointer_leave_viewport(self.core.scene, pointer_id),
         )
@@ -649,6 +787,9 @@ pub fn AppSession::dispatch_event(
             self.core.text_nodes.each((node_id, _) => {
               ignore(self.core.layout.invalidate_text_measurement(node_id))
             })
+            for ed in self.core.editors {
+              ed.visuals_dirty = true
+            }
           }
           if size_changed {
             self.core.viewport_w.set(width)
@@ -679,6 +820,119 @@ pub fn AppSession::dispatch_event(
           for h in hooks {
             (h.cb)(step)
           }
+        }
+      PointerWheel(pointer_id~, x~, y~, delta_x~, delta_y~, modifiers~) => {
+        self.core.active_pointer_id = pointer_id
+        ignore(
+          self.core.router.dispatch(
+            self.core.scene,
+            @locus.PointerInput::wheel(
+              @locus.Vec2::new(x, y),
+              delta_x,
+              delta_y,
+              pointer_id~,
+              modifiers=decode_key_modifiers(modifiers),
+            ),
+          ),
+        )
+      }
+      PointerCancel(pointer_id~) => {
+        self.core.active_pointer_id = pointer_id
+        ignore(
+          self.core.router.dispatch(
+            self.core.scene,
+            @locus.PointerInput::cancel(pointer_id~),
+          ),
+        )
+      }
+      CaretBlinkTick =>
+        // Touches ONLY `scene_caret` visibility (zero layout/remeasure, <1000 px² in 4K).
+        match self.core.focused_editor() {
+          Some(ed) => ignore(ed.view.toggle_caret_blink())
+          None => ()
+        }
+      KeyEvent(key_kind~, key_code_tag~, key_arg~, modifiers~, text~) => {
+        let key_ev = decode_wire_key_event(
+          key_kind, key_code_tag, key_arg, modifiers, text,
+        )
+        ignore(self.core.focus.dispatch_key(key_ev))
+      }
+      ImeSetMarkedText(text~, sub_sel_start~, sub_sel_len~, rep_start~, rep_len~) =>
+        match self.core.focused_editor() {
+          Some(ed) => {
+            let sub_start = if sub_sel_start < 0 { 0 } else { sub_sel_start }
+            let sub_end = saturating_range_end(sub_start, sub_sel_len)
+            if rep_start < 0 {
+              ed.view.set_marked_text(text, sub_start, sub_end)
+            } else {
+              let rep_end = saturating_range_end(rep_start, rep_len)
+              ed.view.set_marked_text(
+                text,
+                sub_start,
+                sub_end,
+                replacement_range=@editor.TextRange::new(rep_start, rep_end),
+              )
+            }
+            ed.visuals_dirty = true
+          }
+          None => ()
+        }
+      ImeUpdateComposition(text~, cursor_pos~) =>
+        match self.core.focused_editor() {
+          Some(ed) => {
+            let safe_pos = if cursor_pos < 0 { 0 } else { cursor_pos }
+            ed.view.update_composition(text, safe_pos)
+            ed.visuals_dirty = true
+          }
+          None => ()
+        }
+      ImeUnmarkText =>
+        match self.core.focused_editor() {
+          Some(ed) => {
+            ignore(ed.view.unmark_text())
+            ed.visuals_dirty = true
+          }
+          None => ()
+        }
+      ImeCancelComposition =>
+        match self.core.focused_editor() {
+          Some(ed) => {
+            ignore(ed.view.cancel_composition())
+            ed.visuals_dirty = true
+          }
+          None => ()
+        }
+      ImeInsertText(text~, rep_start~, rep_len~) =>
+        match self.core.focused_editor() {
+          Some(ed) => {
+            if rep_start < 0 {
+              ignore(ed.view.insert_text(text))
+            } else {
+              let rep_end = saturating_range_end(rep_start, rep_len)
+              ignore(
+                ed.view.insert_text(
+                  text,
+                  replacement_range=@editor.TextRange::new(rep_start, rep_end),
+                ),
+              )
+            }
+            ed.visuals_dirty = true
+          }
+          None => ()
+        }
+      WorkspaceAction(action~, arg0~, arg1~) => {
+        let hooks = self.core.workspace_hooks.copy()
+        for h in hooks {
+          (h.cb)(action, arg0, arg1)
+        }
+      }
+      ClipboardPaste(text~) =>
+        match self.core.focused_editor() {
+          Some(ed) => {
+            ignore(ed.view.paste(text))
+            ed.visuals_dirty = true
+          }
+          None => ()
         }
       IdleTick | Close | SurfaceLost => ()
     }
@@ -719,6 +973,7 @@ pub fn AppSession::destroy_wire(
     }
     self.core.scheduler.flush()
     ignore(self.core.layout.release_retired_shaped_texts(measurer))
+    self.core.focus.dispose()
     self.core.router.dispose()
     self.core.scene.dispose()
     ignore(self.core.scene.drain_retired_shaped_texts())
@@ -729,10 +984,16 @@ pub fn AppSession::destroy_wire(
     self.host_confirmed_ids.clear()
     retired.sort_by((a, b) => if a < b { -1 } else if a > b { 1 } else { 0 })
     self.core.text_nodes.clear()
-    self.core.node_cursors.clear()
+    self.core.cursors.clear_all()
+    self.core.editors.clear()
     self.core.clear_hooks.clear()
     self.core.visual_hooks.clear()
     self.core.probe_hooks.clear()
+    self.core.workspace_hooks.clear()
+    self.core.snapshot_provider.val = None
+    self.core.text_query.inner = None
+    self.core.clipboard_write.val = None
+    self.core.clipboard_read.val = None
     self.current_cursor = @wire.CursorKind::Arrow
     let empty_display = self.wire_encoder.encode(@locus.DisplayFrame::empty())
     let seq = self.frame_seq
@@ -847,14 +1108,240 @@ pub fn AppSession::diagnostics(self : AppSession) -> SessionDiagnostics {
     layout_clean: self.core.layout.diagnostics().is_clean(),
     scene_strictly_clean: self.core.scene.diagnostics().is_strictly_clean(),
     router_strictly_clean: self.core.router.diagnostics().is_strictly_clean(),
+    focus_clean: self.core.focus.diagnostics().is_clean(),
     tracked_scene_shaped_texts: tracked_scene_count,
     tracked_text_nodes: self.core.text_nodes.length(),
-    registered_node_cursors: self.core.node_cursors.length(),
+    registered_node_cursors: self.core.cursors.active_count(),
     registered_hooks: self.core.clear_hooks.length() +
     self.core.visual_hooks.length() +
-    self.core.probe_hooks.length(),
+    self.core.probe_hooks.length() +
+    self.core.workspace_hooks.length(),
+    registered_editors: self.core.editors.length(),
     disposed: self.disposed,
   }
+}
+
+///|
+/// Sets the desktop platform kind (`MacOS` -> `Cmd` primary, `Windows` -> `Ctrl` primary).
+pub fn AppSession::set_platform(
+  self : AppSession,
+  platform : @focus.PlatformKind,
+) -> Unit {
+  if !self.disposed {
+    self.core.focus.set_platform(platform)
+  }
+}
+
+///|
+/// Returns the active platform kind configured on this window's `FocusManager`.
+pub fn AppSession::platform(self : AppSession) -> @focus.PlatformKind {
+  self.core.focus.platform()
+}
+
+///|
+/// Attaches or clears the underlying `@layout.TextLayoutQuery` delegate used by
+/// all `TextEditorView` instances mounted in this window (`N-02`).
+pub fn AppSession::set_text_layout_query(
+  self : AppSession,
+  query : (&@layout.TextLayoutQuery)?,
+) -> Unit {
+  if !self.disposed {
+    self.core.text_query.inner = query
+  }
+}
+
+///|
+/// Attaches or clears host clipboard write/read delegates (`NSPasteboard` / `CF_UNICODETEXT`).
+pub fn AppSession::set_clipboard_handlers(
+  self : AppSession,
+  write~ : ((String) -> Bool)?,
+  read~ : (() -> String?)?,
+) -> Unit {
+  if !self.disposed {
+    self.core.clipboard_write.val = write
+    self.core.clipboard_read.val = read
+  }
+}
+
+///|
+/// Sets the in-memory clipboard buffer (also used when no native delegate is registered).
+pub fn AppSession::set_clipboard_text(self : AppSession, text : String) -> Unit {
+  self.core.in_memory_clipboard.val = text
+}
+
+///|
+/// Returns the latest clipboard text written or read through this session.
+pub fn AppSession::clipboard_text(self : AppSession) -> String {
+  self.core.in_memory_clipboard.val
+}
+
+///|
+/// Queries non-reentrant interaction state (pointer capture, cursor, focus key,
+/// active IME marked/selected ranges and candidate world rectangle, trap depth).
+pub fn AppSession::query_interaction_state(
+  self : AppSession,
+) -> InteractionState {
+  if self.disposed {
+    return {
+      has_pointer_capture: false,
+      captured_pointer_id: -1,
+      cursor: @wire.CursorKind::Arrow,
+      focused_key: "",
+      has_focused_editor: false,
+      has_marked_text: false,
+      marked_start: 0,
+      marked_len: 0,
+      selected_start: 0,
+      selected_len: 0,
+      ime_candidate_valid: false,
+      ime_candidate_rect: @locus.Rect::new(0.0, 0.0, 0.0, 0.0),
+      trap_depth: 0,
+    }
+  }
+  let (has_capture, cap_pid) = match
+    self.core.router.captured_node(self.core.active_pointer_id) {
+    Some(_) => (true, self.core.active_pointer_id)
+    None => (false, -1)
+  }
+  let focused_key = match self.core.focus.focused() {
+    Some(fid) => self.core.focus.node_key(fid).unwrap_or("")
+    None => ""
+  }
+  let (
+    has_ed,
+    has_marked,
+    m_start,
+    m_len,
+    s_start,
+    s_len,
+    cand_valid,
+    cand_rect,
+  ) = match self.core.focused_editor() {
+    Some(ed) => {
+      let st = ed.view.state()
+      let sel = st.selected_range()
+      let (hm, ms, ml) = match st.marked_range() {
+        Some(mr) => (true, mr.start, mr.len())
+        None => (false, 0, 0)
+      }
+      let (cv, cr) = match ed.view.ime_candidate_world_rect() {
+        Some(r) => (true, r)
+        None => (false, @locus.Rect::new(0.0, 0.0, 0.0, 0.0))
+      }
+      (true, hm, ms, ml, sel.start, sel.len(), cv, cr)
+    }
+    None => (false, false, 0, 0, 0, 0, false, @locus.Rect::new(0.0, 0.0, 0.0, 0.0))
+  }
+  {
+    has_pointer_capture: has_capture,
+    captured_pointer_id: cap_pid,
+    cursor: self.core.resolve_cursor(),
+    focused_key,
+    has_focused_editor: has_ed,
+    has_marked_text: has_marked,
+    marked_start: m_start,
+    marked_len: m_len,
+    selected_start: s_start,
+    selected_len: s_len,
+    ime_candidate_valid: cand_valid,
+    ime_candidate_rect: cand_rect,
+    trap_depth: self.core.focus.trap_depth(),
+  }
+}
+
+///|
+/// Queries the world-space rectangle for a UTF-16 range `(start, len)` inside the
+/// focused `TextEditorView` (backing macOS `firstRectForCharacterRange:actualRange:`).
+pub fn AppSession::query_ime_rect_for_range(
+  self : AppSession,
+  start : Int32,
+  len : Int32,
+) -> (@locus.Rect, Int32, Int32)? {
+  if self.disposed {
+    return None
+  }
+  match self.core.focused_editor() {
+    None => None
+    Some(ed) => {
+      let text = ed.view.state().display_text()
+      let clamped_start = @editor.snap_utf16_down(text, start)
+      let clamped_end = @editor.snap_utf16_up(
+        text,
+        saturating_range_end(clamped_start, len),
+      )
+      if clamped_end > clamped_start {
+        let rects = self.core.layout.selection_rects(
+          ed.view.layout_text(),
+          clamped_start,
+          clamped_end,
+          self.core.text_query,
+        )
+        if rects.length() > 0 {
+          let r0 = rects[0]
+          let local_r = @locus.Rect::new(r0.x(), r0.y(), r0.width(), r0.height())
+          match
+            self.core.scene.local_to_world_rect(ed.view.scene_text(), local_r) {
+            Some(wr) => return Some((wr, clamped_start, clamped_end - clamped_start))
+            None => ()
+          }
+        }
+      }
+      match ed.view.ime_candidate_world_rect(offset=clamped_start) {
+        Some(wr) => Some((wr, clamped_start, 0))
+        None => None
+      }
+    }
+  }
+}
+
+///|
+/// Queries the UTF-16 substring and actual snapped range for `(start, len)` inside
+/// the focused `TextEditorView` (backing macOS `attributedSubstringForProposedRange:actualRange:`).
+pub fn AppSession::query_ime_substring(
+  self : AppSession,
+  start : Int32,
+  len : Int32,
+) -> (String, Int32, Int32)? {
+  if self.disposed {
+    return None
+  }
+  match self.core.focused_editor() {
+    None => None
+    Some(ed) => {
+      let safe_start = if start < 0 { 0 } else { start }
+      let end_off = saturating_range_end(safe_start, len)
+      let (sub, actual) = ed.view
+        .state()
+        .attributed_substring(safe_start, end_off)
+      Some((sub, actual.start, actual.len()))
+    }
+  }
+}
+
+///|
+/// Returns the unified `WorkspaceSnapshot` when mounted with `APP_KIND_WORKSPACE`.
+pub fn AppSession::query_workspace_snapshot(
+  self : AppSession,
+) -> WorkspaceSnapshot? {
+  if self.disposed {
+    return None
+  }
+  match self.core.snapshot_provider.val {
+    Some(f) => Some(f())
+    None => None
+  }
+}
+
+///|
+/// Exposes read/inspection access to the underlying `@focus.FocusManager`.
+pub fn AppSession::focus_manager(self : AppSession) -> @focus.FocusManager {
+  self.core.focus
+}
+
+///|
+/// Exposes read/inspection access to the underlying `@widgets.CursorRegistry`.
+pub fn AppSession::cursor_registry(self : AppSession) -> @widgets.CursorRegistry {
+  self.core.cursors
 }
 
 ///|
