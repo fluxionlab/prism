@@ -4,9 +4,9 @@
 
 `fluxionlab/prism` 是 FluxionLab 的 L3 Desktop 项目（macOS 与 Windows），目标是把 MoonBit 应用逻辑 AOT 编译为原生代码，以 `@layout.LayoutEngine`、`@locus.SceneGraph` 与 `@locus.PointerRouter` 统一驱动保留模式 2D GPU 场景图渲染桌面高密度界面，并深度接入双端原生窗口、字体塑形、输入法、菜单、剪贴板与无障碍外壳。
 
-**当前为工程骨架。** [根包公开接口](../src/pkg.generated.mbti)只有 `version()`。[包清单](../src/moon.pkg)仅在测试中导入 `@delta`、`@layout`、`@locus`。[烟测](../src/prism_test.mbt)覆盖三层绑定与严格清理。[跨仓回归](../src/upstream_contract_test.mbt)验证共享文本退役、代数换绑、滚动容器下 IME 光标世界坐标映射、4K 双角微脏区与静止指针滚轮悬停同步，以及父作用域销毁期拦截。尚无组件协调器、桌面宿主协议、原生导出包或 macOS / Windows 宿主工程。
+**当前已落地全栈桌面实现与三平台 CI 验收闭环。** [根包公开接口](../src/pkg.generated.mbti)保持极简同构门面（仅导出 `version()`），与 [`README.mbt.md`](../README.mbt.md) 一起在 `native`、`js`、`wasm-gc` 三后端验证；[同构应用门面](../src/app/pkg.generated.mbti)与 7 个同构核心子包（`wire`、`focus`、`editor`、`virtual`、`widgets`、`a11y`、`shell`）覆盖响应式协调、多窗口与焦点/快捷键、自绘文本编辑、100,000 行窗口化表格/列表/树、分栏/滚动/浮层、无障碍树增量同步、原生菜单与拖放以及内存测试宿主 `VirtualHost`；[原生导出包](../src/spine_native/pkg.generated.mbti)以单一 `foreign_library` 归档与可替换业务入口 [`app_entry.mbt`](../src/spine_native/app_entry.mbt) 暴露可移植 C11 ABI；`platforms/{shared,macos,windows}/` 落地共享 C11 协议桥接与 macOS（AppKit + CoreText + Metal/CoreGraphics + NSTextInputClient + NSMenu + NSAccessibility + NSDraggingDestination）、Windows（Win32 DPI v2 + DirectWrite + Direct2D/D3D11 WARP + IMM32 + HMENU/HACCEL + COM IDropTarget + UIAutomation）双端原生宿主与 200+ 轮长稳压力套件。[烟测](../src/prism_test.mbt)与[跨仓回归](../src/upstream_contract_test.mbt)持续守卫 L0–L2 接缝不变量。
 
-本文约束项目目标、包边界和验收条件。[桌面架构指南](desktop-architecture-overview.md)记录上游行为、C-FFI 与双端接入要点。[统一门禁](../scripts/ci.sh)检查当前已落地的部分。
+本文约束项目目标、包边界和验收条件。[桌面架构指南](desktop-architecture-overview.md)记录上游行为、公开门面、C-FFI 与双端接入要点。[统一门禁](../scripts/ci.sh)与[文档一致性门禁](../scripts/check-docs.sh)自动校验全仓与三平台实测门槛。
 
 ## 2. 功能目标
 
@@ -46,14 +46,21 @@
 
 ## 4. 代码职责
 
-`moon.mod` 设置 `source = "src"`。保持包依赖单向无环，按以下边界演进。
+`moon.mod` 设置 `source = "src"`。保持 10 个 MoonBit 包与双端原生目录依赖单向无环，按以下边界演进：
 
 | 位置 | 职责与约束 |
 | --- | --- |
-| `src/` 根包 | 轻量同构门面。与 `README.mbt.md` 一起在 native、js、wasm-gc 上编译测试，严禁导入 native 专用包 |
-| 同构子包 | 蓝图构建器、作用域协调、多窗口与焦点/快捷键管理、自绘编辑与窗口化状态机、协议编解码、内存测试宿主。不得引入平台 FFI |
-| `src/ffi/` 或 `src/*_native/` | Native C-ABI 导出包声明 `supported_targets = "native"` 和 `pkgtype(kind: "foreign_library")`，只绑定可移植 ISO C11 函数表桩；每个可执行程序只由单一最终入口包导出符号 |
-| `platforms/` | `shared/` 共享 C11 协议与资源账本层，以及 `macos/`、`windows/` 原生宿主工程。AppKit、CoreText、Metal、Win32、DirectWrite、Direct2D/D3D12、TSF、无障碍代码留在此层 |
+| `src/` 根包（`fluxionlab/prism`） | 轻量同构门面，仅暴露 `pub fn version() -> String`；与 `README.mbt.md` 一起在 `native`、`js`、`wasm-gc` 上编译测试，严禁导入任何 native 专用包（`src/moon.pkg` 仅在 `for "test"` 段导入同构包供测试与 doctest 使用） |
+| `src/wire/` | 8 字节对齐小端二进制协议编解码（`HostEvent`、`FrameCommit`、`A11yUpdate`、`MenuUpdate`、64 位代数 `WindowHandle`）。纯同构，不得引入平台 FFI |
+| `src/focus/` | 窗口级 `FocusRing`、模态/菜单 `FocusTrap`、按平台惯例（macOS `Cmd` / Windows `Ctrl`）匹配的快捷键路由。纯同构 |
+| `src/editor/` | 自绘文本编辑器状态机与视图（UTF-16 选区、闪烁光标、撤销/重做、剪贴板、IME 组合态保护）。纯同构 |
+| `src/virtual/` | 有界挂载变高 `VirtualList`、多列 `VirtualTable`（实测 100,000 行）与可折叠 `VirtualTree`。纯同构 |
+| `src/widgets/` | 可拖拽 `SplitPane`、平滑 `ScrollView`、`OverlayLayer`、`ContextMenu`、`Tooltip` 与 `CursorRegistry`。纯同构 |
+| `src/a11y/` | 增量无障碍语义树、世界坐标同步与屏幕阅读器动作路由。纯同构 |
+| `src/shell/` | 声明式原生 `MenuBar` 差异同步与裁剪/滚动感知 `DropRouter`（跨平台路径规范化）。纯同构 |
+| `src/app/` | 公开应用门面（`DesktopApp`、`WindowConfig`、`ViewCtx` 与全子系统正交构建器）、多窗口 `DesktopRuntime`、`AppSession` 及确定性内存测试宿主 `VirtualHost` / `MultiWindowVirtualHost`。不得向业务层泄漏内部测试桩或协议字节偏移 |
+| `src/spine_native/` | Native C-ABI 导出包，声明 `supported_targets = "native"` 和 `pkgtype(kind: "foreign_library")`，只绑定可移植 ISO C11 函数表桩；通过 [`app_entry.mbt`](../src/spine_native/app_entry.mbt) 与 `prism_window_create_app` / `PRISM_APP_KIND_CUSTOM` 提供可替换业务根入口；每个可执行程序只链接单一最终导出归档（恰好 1 个 `moonbit_init`） |
+| `platforms/` | `shared/` 共享 ISO C11 协议解码、四方 `ShapedTextId` 资源池、无障碍/菜单镜像与 `#borrow`/`#owned` 桥接层；`macos/` 与 `windows/` 原生宿主工程（AppKit、CoreText、Metal/CoreGraphics、Win32、DirectWrite、Direct2D/D3D11 WARP、IMM32、无障碍、原生菜单与拖放留在此层） |
 
 ## 5. 编码与修改原则
 
@@ -68,9 +75,12 @@
 
 ## 7. 测试与分级验收门禁
 
-每步与每个里程碑结束前运行 `bash scripts/ci.sh`，所有适用门禁须零警告通过。
+每步与每个里程碑结束前运行 `bash scripts/ci.sh`（以及文档/发布验证 `bash scripts/check-docs.sh`、`bash scripts/verify-clean-clone.sh`），所有适用门禁须零警告通过。
 
-1. 检查格式、`.mbti` 漂移与未跟踪生成物；全包通过 `native` 类型检查与测试，同构包与 `README.mbt.md` 同时通过 `js`、`wasm-gc` 检查与测试（`--deny-warn`）；末尾校验三个上游工作树零污染。
-2. [原生门禁](../scripts/check-native-hosts.sh)在检测到 native 专用包、`src/ffi`、`src/*_native`、`platforms/{shared,macos,windows}` 或 `.c`、`.h`、`.m`、`.mm`、`.cpp`、`.swift` 文件时，强制要求非空的 `scripts/test-native-hosts.sh` 并执行一次，失败码原样上抛（由 `bash scripts/test-native-host-gate.sh` 自测分派与错误传播）。
-3. 导出包由 `moon build --target native` 生成归档。桥接落地起，runner 须在 macOS 与 Linux（`PRISM_C11=required`）用 `-std=c11 -Wall -Wextra -Werror` 编译、链接并运行真实的事件、同步测量、帧提交、拒帧恢复与销毁释放往返测试。
-4. 宿主落地起，macOS 在本机与 `macos-latest`（`PRISM_MACOS=required`）编译并运行无头/离屏 AppKit + CoreText + Metal/CoreGraphics 真实宿主测试；Windows 在 `windows-latest`（`PRISM_WINDOWS=required`）编译并运行 Win32 + DirectWrite + Direct2D/D3D12（无独显 CI 自动启用 WARP 光栅化）+ 输入法/无障碍真实宿主测试。非 Windows 开发机本机至少跑共享 C11 往返与 Windows 宿主源码语法/协议检查，且合入主分支前必须通过 GitHub Actions 三平台 CI 实测；任何 `required` 平台缺工具、缺产物或零测试均须失败。
+1. **格式、接口、文档与三后端同构门禁**：检查 `moon fmt --check ./src README.mbt.md`、`.mbti` 零漂移与未跟踪生成物、[文档与公开接口门禁](../scripts/check-docs.sh)（0 坏链、0 硬编码私有路径、0 骨架残留、根包极简与 `src/app/` 零内部桩泄漏）；全 10 包通过 `native` 类型检查与测试，9 个同构包与 `README.mbt.md` `mbt check` 同时通过 `js`、`wasm-gc` 检查与测试（`--deny-warn`），包含同构三后端 200 轮全栈长稳压力回归（`src/app/endurance_stress_test.mbt`）；末尾校验三个只读上游工作树零污染。
+2. **原生门禁分派自测**：[原生门禁](../scripts/check-native-hosts.sh)在检测到 native 专用包、`src/ffi`、`src/*_native`、`platforms/{shared,macos,windows}` 或 `.c`、`.h`、`.m`、`.mm`、`.cpp`、`.swift` 文件时，强制要求非空的 [原生宿主测试脚本](../scripts/test-native-hosts.sh)并执行一次，失败码原样上抛（由 `bash scripts/test-native-host-gate.sh` 自测分派与错误传播）。
+3. **单一发布归档与可移植 C11 ABI 往返（`PRISM_C11=required`）**：通过 `moon build --target native --release --output-json ./src/spine_native` 生成单一归档并校验恰好 1 个 `moonbit_init` 定义与全部 `#export_name` 导出符号（含 `prism_window_create_app`）；在 macOS 与 Linux 用 `-std=c11 -Wall -Wextra -Werror`（Windows 用 MSVC `-std:c11 -W4 -WX`）编译链接并运行 29 项事件、同步测量、帧提交、拒帧恢复、销毁释放与 **250 轮跨子系统 OS RSS 稳态长稳回归**。
+4. **双端真实原生宿主与干净克隆端到端复现（`PRISM_MACOS=required` / `PRISM_WINDOWS=required`）**：
+   - **macOS（本机与 `macos-latest`）**：以 `-fobjc-arc -Wall -Wextra -Werror` 编译运行 33 项无头/离屏 AppKit + CoreText + Metal/CoreGraphics 真实宿主测试，包含 **200 轮全栈长稳压测**、`CFGetRetainCount` 零异常检查与 `mach_task_basic_info` RSS 稳态断言。
+   - **Windows（`windows-latest`）**：在 MSVC 环境下以 `-std:c++17 -W4 -WX` 编译运行 32 项 Win32 + DirectWrite + Direct2D/D3D11（无独显 CI 自动启用 WARP 光栅化）+ IMM32 + UIAutomation + HMENU/HACCEL + COM `IDropTarget` 真实宿主测试，包含 **200 轮全栈长稳压测**、COM/DirectWrite 最终释放计数与 `GetProcessMemoryInfo` 内存稳态断言；非 Windows 开发机本机执行共享 C11 往返与 Windows 宿主源码语法/协议/边界静态校验，合入主分支前通过 GitHub Actions 三平台 CI 实测；任何 `required` 平台缺工具、缺产物或零测试均须失败。
+   - **独立干净克隆端到端核验**：[干净克隆验证脚本](../scripts/verify-clean-clone.sh)在独立临时克隆上零手工修补完成 `ensure-deps.sh`、`ci.sh`、替换 `src/spine_native/app_entry.mbt` 自定义业务根、`moon build --target native --release` 符号表全量核验、C11 往返及本机 macOS 真实启动/点击/像素回读与严格零泄漏关闭。

@@ -52,6 +52,7 @@ fi
   echo "error: missing or out-of-sync root README test link (src/README.mbt.md -> ../README.mbt.md)" >&2
   exit 1
 }
+bash scripts/check-docs.sh
 
 echo "==> [3/7] Typechecking across targets (moon check --deny-warn)..."
 moon check --deny-warn --target native "${ALL_PKGS[@]}"

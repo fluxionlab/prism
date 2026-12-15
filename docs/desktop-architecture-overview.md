@@ -138,12 +138,62 @@ MoonBit Native 运行时的 `String` 内存布局天然是 **UTF-16 代码单元
 
 ---
 
-## 6. 双层测试体系与分阶段验收证据
+## 6. 已落地包拓扑、公开应用门面与可替换业务根发布规范
 
-桌面端采用 **「纯内存 `VirtualHost` 全量确定性回放 + 真实双端无头原生宿主 CI 门禁」** 双层验证体系：
+### 6.1 单向无环 10 包依赖拓扑
 
-1. **同构内存宿主（`VirtualHost`）**：在纯 MoonBit 中实现可控字体度量、帧指令解码校验、输入事件（鼠标移动/捕获/滚轮/键盘按键与修饰键/IME 组合序列/窗口缩放/DPI 切换/拒帧故障注入）回放器，在 `native`、`js`、`wasm-gc` 三后端上对每一帧的分层增量计数与 `is_strictly_clean()` 资源清零做 100% 确定性断言。
-2. **可移植 C11 ABI 往返程序（`PRISM_C11=required`）**：在 macOS 与 Linux 上用 `-std=c11 -Wall -Wextra -Werror` 链接真实 `moon build --target native` 归档，覆盖二进制协议越界/截断防护、引用计数平衡、同步测量重入拒绝、拒帧恢复与无下一帧直接销毁。
+仓库已落地 10 个 MoonBit 包（9 个三后端同构包 + 1 个 `native` 专用 `foreign_library` 导出包）与 3 个原生平台目录：
+
+```text
+src/ (fluxionlab/prism: 极简同构根门面, 仅暴露 version(); for "test" 消费 delta/layout/locus/app/wire)
+
+src/wire/     ──▶ @locus
+src/focus/    ──▶ @delta, @locus
+src/virtual/  ──▶ @delta, @layout, @locus
+src/editor/   ──▶ @delta, @layout, @locus, @focus
+src/widgets/  ──▶ @delta, @layout, @locus, @wire
+src/a11y/     ──▶ @delta, @locus, @focus
+src/shell/    ──▶ @delta, @locus, @focus, @wire
+src/app/      ──▶ @delta, @layout, @locus, @wire, @focus, @editor, @virtual, @widgets, @a11y, @shell
+src/spine_native/ (supported_targets="native", foreign_library)
+              ──▶ @layout, @app, @focus, @shell, @wire + spine_stub.c (ISO C11)
+```
+
+- `platforms/shared/`：`prism_wire.{h,c}`、`prism_text_pool.{h,c}`、`prism_a11y_tree.{h,c}`、`prism_menu_tree.{h,c}`、`prism_spine_bridge.{h,c}` 与 `test_c11_roundtrip.c`（严格 `-std=c11`，零 OS 头文件依赖，通过 `extern "C"` 兼容 C++17）。
+- `platforms/macos/`：`prism_macos_text.{h,m}`、`prism_macos_a11y.{h,m}`、`prism_macos_menu.{h,m}`、`prism_macos_host.{h,m}` 与 `test_macos_host.m`（ARC、CoreText、离屏 Metal/CoreGraphics 持久背板、`NSTextInputClient`、`NSMenu`、`NSAccessibility`、`NSDraggingDestination`）。
+- `platforms/windows/`：`prism_windows_text.{h,cpp}`、`prism_windows_a11y.{h,cpp}`、`prism_windows_menu.{h,cpp}`、`prism_windows_dnd.{h,cpp}`、`prism_windows_host.{h,cpp}` 与 `test_windows_host.cpp`（MSVC C++17、Win32 DPI v2、DirectWrite、Direct2D/D3D11 WARP、IMM32、`HMENU`/`HACCEL`、COM `IDropTarget`、`UIAutomation`）。
+
+### 6.2 `src/app/` 正交公开应用门面
+
+业务层面向 [`src/app/facade.mbt`](../src/app/facade.mbt) 与 [`src/app/pkg.generated.mbti`](../src/app/pkg.generated.mbti) 编程，不接触任何内部测试桩或 wire 协议字节偏移：
+
+- **应用与多窗口挂载**：`WindowConfig::new(width?, height?, scale_factor?, platform?)`、`DesktopApp::new(platform?)`、`register_root` / `register_custom_root`（`APP_KIND_CUSTOM = 100`）、`open_window` / `open_custom`（在 `root(ctx)` 挂载与 Frame 0 提交前生效平台惯例）、`dispatch_event`、`send_menu_command`、`send_a11y_action`、`close_window`、`window_diagnostics`、`is_runtime_clean`。
+- **跨子系统 Run-Once 构建器**：`box`、`text`、`static_text`、`button`、`split_pane`、`scroll_view`、`text_editor`（自动联动 `FocusManager`、`IBeam` 光标与无障碍节点）、`virtual_list`、`virtual_table`、`virtual_tree`、`drop_zone`、`menu_bar`，以及 `ViewCtx::{child_ctx, register_focus_node, register_shortcut, push_focus_trap, set_menu_bar}`。
+
+### 6.3 可替换业务根与单归档发布构建规范
+
+1. **仓内快速替换路径**：直接修改 [`src/spine_native/app_entry.mbt`](../src/spine_native/app_entry.mbt) 中的 `fn custom_app_root(ctx : @app.ViewCtx) -> Unit`（默认挂载 `@app.workspace_app_root(ctx)`），保持内置测试根 `0..4` 零改动；执行 `moon build --target native --release --output-json ./src/spine_native` 产出单一归档，以 `nm -g`（macOS/Linux）或 `dumpbin.exe -nologo -symbols`（Windows MSVC）核验恰好 `1` 个 `moonbit_init` 定义以及 [`src/spine_native/spine_native.mbt`](../src/spine_native/spine_native.mbt) 中全部 29 个 `#export_name` 符号（含 `prism_window_create_app`）；原生宿主通过 `prism_bridge_window_create_app(...)` 或 `PRISM_APP_KIND_CUSTOM`（`100`）挂载自定义业务根。
+2. **下游独立入口包路径**：外部仓库依赖 `fluxionlab/prism/app`，创建单一 `supported_targets = "native"` + `pkgtype(kind: "foreign_library")` 入口包导出 C 符号并同样强制核验 `moonbit_init == 1`，再链接 `platforms/shared/` 与目标平台宿主。
+3. **端到端干净克隆复现**：运行 [`scripts/verify-clean-clone.sh`](../scripts/verify-clean-clone.sh) 可在 `_build/` 临时克隆中自动验证 `ensure-deps.sh`、`check-docs.sh`、`ci.sh`、替换 `app_entry.mbt`、`moon build --target native --release` 符号表核对、C11 ABI 往返与本机 macOS 原生宿主启动/点击/像素回读全流程。
+
+---
+
+## 7. 双层测试体系与三平台 200+ 轮长稳实测矩阵
+
+桌面端采用 **「纯内存 `VirtualHost` 全量确定性回放 + 真实双端无头原生宿主 CI 门禁 + 200+ 轮全栈长稳零泄漏压测」** 验证体系：
+
+1. **同构内存宿主（`VirtualHost` / `MultiWindowVirtualHost`）**：在纯 MoonBit 中实现可控字体度量、帧指令解码校验、输入事件（鼠标移动/捕获/滚轮/键盘按键与修饰键/IME 组合序列/窗口缩放/DPI 切换/菜单/无障碍/拖放/拒帧故障注入）回放器，在 `native`、`js`、`wasm-gc` 三后端上运行全量单测，包含 [`src/app/endurance_stress_test.mbt`](../src/app/endurance_stress_test.mbt) 200 轮 8 阶段全栈长稳回归与 `is_all_strictly_clean()` 断言。
+2. **可移植 C11 ABI 往返程序（`PRISM_C11=required`）**：在 macOS、Linux（`-std=c11 -Wall -Wextra -Werror`）与 Windows（MSVC `-std:c11 -W4 -WX`）上链接真实 `moon build --target native --release` 归档，运行 29 项往返与 **250 轮跨子系统 OS RSS 稳态压测**（Linux `/proc/self/statm`、macOS `mach_task_basic_info`、Windows `GetProcessMemoryInfo`），断言 `bytes_rc` 严格平衡及全资源归零。
 3. **macOS 与 Windows 真实无头原生宿主测试（`PRISM_MACOS=required` / `PRISM_WINDOWS=required`）**：
-   - **macOS（本机 + GitHub Actions `macos-latest`）**：离屏/无头 `NSWindow` + `NSView` + `CoreText` + 离屏 `MTLTexture`（无 GPU 虚拟化环境自动回退 `CGBitmapContext`）持久背板光栅化回读像素，驱动真实点击、悬停、实时缩放、`NSTextInputClient` 中文组合输入与 `firstRectForCharacterRange:` 坐标核验、`NSMenu` 与 `NSAccessibility` 节点检查。
-   - **Windows（GitHub Actions `windows-latest`）**：在 MSVC 开发者环境下编译链接 MoonBit `.lib`，创建真实离屏/隐藏 Win32 `HWND` + `DirectWrite` + Direct2D/D3D（自动适配硬件或 WARP 光栅化）持久背板回读像素，发送鼠标/捕获/`WM_DPICHANGED`/`WM_SIZE`/可注入 IMM32 组合与候选框查询、加速键与 `UIAutomation` 树节点检查。本机为 macOS 时，所有 `worktree` PR 合入 `main` 前均须通过 GitHub Actions `ubuntu-latest` + `macos-latest` + `windows-latest` 三平台矩阵全绿核验。
+   - **macOS（本机 + GitHub Actions `macos-latest`）**：33 项测试覆盖离屏 `NSWindow` + `NSView` + `CoreText` + `MTLTexture`/`CGBitmapContext` 持久背板像素回读、`NSTextInputClient` 中文组合与 `firstRectForCharacterRange:`、`NSMenu`、`NSAccessibility`、`NSDraggingDestination`，以及 **200 轮全栈长稳回归**（`CFGetRetainCount(shaped->frame) == 1` 零异常检查、每轮独立 `@autoreleasepool`、离屏 `MTLTexture` 释放前置 `MTLPurgeableStateEmpty` 与 `mach_task_basic_info` 稳态校验）。
+   - **Windows（GitHub Actions `windows-latest`）**：32 项测试在 MSVC 环境下覆盖离屏 Win32 `HWND` + `DirectWrite` + Direct2D/D3D11（无独显自动启用 WARP）持久背板像素回读、`WM_DPICHANGED`/`WM_SIZE`/可注入 IMM32 组合与候选框、`HMENU`/`HACCEL`、COM `IDropTarget`、`UIAutomation`，以及 **200 轮全栈长稳回归**（DirectWrite 终态 `Release() == 0` 计数、全 COM/GDI 账本归零与 `GetProcessMemoryInfo` `PrivateUsage` 稳态校验）。非 Windows 开发机本机执行 Windows 头文件语法与协议/边界静态检查（`WINDOWS_STATIC_OK`）。
+
+### 三平台 CI 实测支持矩阵（GitHub Actions 运行 `49674383166`，提交 `92432fa`，release 归档）
+
+> 测试条件：主窗口 `1000x600`（`100,000` 行 `VirtualTable` 工作台 + 伴随副窗）执行完整 8 阶段循环（多窗口、100k 滚动与同 key 重排、Live Resize 与 `1.0x↔2.0x↔1.25x` DPI 切换、中文 IME + 剪贴板 + Undo、右键浮层 + 模态 `FocusTrap`、无障碍查询/动作 + 原生菜单 + 拖放、拒帧恢复、无下一帧直接关窗销毁），每 50 轮附加 `3840x2160` 4K 光标闪烁微脏区实测采样。
+
+| 平台与作业 | 测试项与编译模式 | 分层增量与 4K 微脏区实测 | 200+/250 轮 OS 内存稳态（第 25 轮→末轮）与零泄漏账本 |
+| --- | --- | --- | --- |
+| **`ubuntu-latest`**<br>Job `153006766512`（`1m51s`） | Native `170/170`、JS `167/167`、Wasm-GC `167/167`、C11 `29` 项（release） | Iso 200r：`layout_hits=176985/648005 (27%)`、`blink4k_max_area=35 px²`、`shaped=78560/78560`；C11 250r：`blink4k_max_area=35.0 px²`、`shaped=98035/98035` | `/proc/self/statm` VmRSS：`35.14 → 35.14 MB`（`drift=0.00 MB`，`slope=0.00 KB/r`）；`bytes_rc=8210/8210`、`text_live=0`、`a11y_live=0`、`menu_live=0`、`runtime_clean=1` |
+| **`macos-latest`**<br>Job `153006766607`（`2m5s`） | Native `170/170`、JS `167/167`、Wasm-GC `167/167`、C11 `29` 项、macOS `33` 项（release） | macOS 200r：`layout_hits=173785/626005 (27%)`、`max_scene=839`、`blink4k_max_area=28.0 px²`、`ct_shaped=78560/78560` | `mach_task_basic_info`：`212.78 → 201.89 MB`（`drift=-10.89 MB`，`slope=-63.73 KB/r`）；`ct_retain_anomalies=0`、`ct_live=0`、`a11y_live=0`、`menu_live=0`、`runtime_clean=1` |
+| **`windows-latest`**<br>Job `153006766180`（`3m23s`） | Native `170/170`、JS `167/167`、Wasm-GC `167/167`、MSVC C11 `29` 项、Windows `32` 项（release + WARP） | Windows 200r：`layout_hits=173785/626005 (27%)`、`max_scene=839`、`blink4k_max_area=37.2 px²`、`dw_shaped=78560/78560` | `GetProcessMemoryInfo` `PrivateUsage`：`192.68 → 192.21 MB`（`drift=-0.47 MB`，`slope=-2.77 KB/r`）；`dw_nonzero_final_release=0`、`dw_live=0`、`uia_live=0`、`hmenu_live=0`、`haccel_live=0`、`drop_target_live=0`、`runtime_clean=1` |
