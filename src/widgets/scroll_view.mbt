@@ -385,6 +385,88 @@ fn ScrollView::compute_both_metrics(
 }
 
 ///|
+fn ScrollView::thumb_scene_for_axis(
+  self : ScrollView,
+  axis : ScrollAxis,
+) -> @locus.SceneNodeId {
+  match axis {
+    Vertical => self.v_thumb_scene
+    Horizontal => self.h_thumb_scene
+  }
+}
+
+///|
+/// Verifies thumb drag capture against `PointerRouter::captured_node` as the
+/// single source of truth, clearing stale local drag metadata if capture was
+/// released externally, taken over by another widget, or the scrollbar hid.
+fn ScrollView::verified_drag(self : ScrollView) -> (Int32, ScrollAxis)? {
+  if self.disposed {
+    self.active_drag_pointer = None
+    self.active_drag_axis = None
+    return None
+  }
+  match (self.active_drag_pointer, self.active_drag_axis) {
+    (Some(pid), Some(axis)) => {
+      let thumb = self.thumb_scene_for_axis(axis)
+      let axis_visible = match axis {
+        Vertical => self.v_metrics.visible
+        Horizontal => self.h_metrics.visible
+      }
+      if axis_visible &&
+        owns_pointer_capture(self.router, self.scene, pid, thumb) {
+        Some((pid, axis))
+      } else {
+        self.active_drag_pointer = None
+        self.active_drag_axis = None
+        None
+      }
+    }
+    _ => {
+      self.active_drag_pointer = None
+      self.active_drag_axis = None
+      None
+    }
+  }
+}
+
+///|
+/// Releases any tracked thumb drag capture ONLY when `PointerRouter::captured_node`
+/// still belongs to this `ScrollView`'s active thumb scene node.
+fn ScrollView::release_drag_capture(self : ScrollView) -> Bool {
+  match (self.active_drag_pointer, self.active_drag_axis) {
+    (Some(pid), Some(axis)) => {
+      let thumb = self.thumb_scene_for_axis(axis)
+      self.active_drag_pointer = None
+      self.active_drag_axis = None
+      release_owned_pointer_capture(self.router, pid, thumb)
+    }
+    _ => {
+      self.active_drag_pointer = None
+      self.active_drag_axis = None
+      false
+    }
+  }
+}
+
+///|
+/// Releases thumb drag capture for a specific `axis` ONLY if that axis is the
+/// active drag and `PointerRouter::captured_node` still belongs to that thumb.
+fn ScrollView::release_axis_capture_if_owned(
+  self : ScrollView,
+  axis : ScrollAxis,
+) -> Bool {
+  match (self.active_drag_pointer, self.active_drag_axis) {
+    (Some(pid), Some(cur_axis)) if cur_axis == axis => {
+      let thumb = self.thumb_scene_for_axis(axis)
+      self.active_drag_pointer = None
+      self.active_drag_axis = None
+      release_owned_pointer_capture(self.router, pid, thumb)
+    }
+    _ => false
+  }
+}
+
+///|
 fn ScrollView::update_scrollbars(self : ScrollView) -> Unit {
   if self.disposed {
     return
@@ -397,6 +479,8 @@ fn ScrollView::update_scrollbars(self : ScrollView) -> Unit {
   let thick = self.config.scrollbar_thickness
   let vx = if vw > thick { vw - thick } else { 0.0 }
   let hy = if vh > thick { vh - thick } else { 0.0 }
+
+  let mut released_hidden_capture = false
 
   ignore(self.scene.set_visible(self.v_track_scene, vm.visible))
   ignore(self.scene.set_visible(self.v_thumb_scene, vm.visible))
@@ -413,6 +497,8 @@ fn ScrollView::update_scrollbars(self : ScrollView) -> Unit {
         @locus.Rect::new(0.0, vm.thumb_offset, thick, vm.thumb_length),
       ),
     )
+  } else if self.release_axis_capture_if_owned(Vertical) {
+    released_hidden_capture = true
   }
 
   ignore(self.scene.set_visible(self.h_track_scene, hm.visible))
@@ -430,6 +516,35 @@ fn ScrollView::update_scrollbars(self : ScrollView) -> Unit {
         @locus.Rect::new(hm.thumb_offset, 0.0, hm.thumb_length, thick),
       ),
     )
+  } else if self.release_axis_capture_if_owned(Horizontal) {
+    released_hidden_capture = true
+  }
+
+  // If hiding a scrollbar released an owned thumb capture, immediately re-sync
+  // hover & cursor without flushing pending scene damage.
+  if released_hidden_capture && !self.disposed {
+    let hover_res = self.router.sync_hover(self.scene)
+    self.sync_hover_calls = self.sync_hover_calls + 1
+    self.last_sync_hover_events = hover_res.events().length()
+    self.refresh_cursor()
+  }
+}
+
+///|
+fn ScrollView::set_resolved_cursor(
+  self : ScrollView,
+  next : @wire.CursorKind,
+) -> Unit {
+  if self.disposed {
+    return
+  }
+  if next != self.current_cursor {
+    self.current_cursor = next
+    self.cursor_atom.set(next)
+    match self.on_cursor_change {
+      Some(cb) => cb(next)
+      None => ()
+    }
   }
 }
 
@@ -445,14 +560,92 @@ fn ScrollView::refresh_cursor(self : ScrollView) -> Unit {
         self.scene,
         pointer_id=self.cursor_pointer_id,
       )
-      if next != self.current_cursor {
-        self.current_cursor = next
-        self.cursor_atom.set(next)
-        match self.on_cursor_change {
-          Some(cb) => cb(next)
-          None => ()
-        }
+      self.set_resolved_cursor(next)
+    }
+    None => ()
+  }
+}
+
+///|
+/// Resolves and applies the post-release cursor at `world_pos` (used during
+/// thumb `Up` right after releasing capture, before `PointerRouter::dispatch`
+/// reconciles hover at `world_pos`).
+fn ScrollView::refresh_cursor_at_world_pos(
+  self : ScrollView,
+  world_pos : @locus.Vec2,
+) -> Unit {
+  if self.disposed {
+    return
+  }
+  match self.cursors {
+    Some(reg) => {
+      let next = match self.router.captured_node(self.cursor_pointer_id) {
+        Some(cap) if self.scene.contains(cap) =>
+          reg.resolve_cursor(
+            self.router,
+            self.scene,
+            pointer_id=self.cursor_pointer_id,
+          )
+        _ =>
+          match @locus.hit_test(self.scene, world_pos) {
+            Some(hit) =>
+              reg.resolve_cursor_for_path(self.scene, hit.node_path())
+            None => @wire.CursorKind::Arrow
+          }
       }
+      self.set_resolved_cursor(next)
+    }
+    None => ()
+  }
+}
+
+///|
+/// Resolves and applies the cursor when `self.root_scene` receives `Leave`.
+///
+/// Upstream `PointerRouter::reconcile_hover` dispatches `Leave` on `root_scene`
+/// right before popping `root_scene` and installing `new_path`. If `world_pos`
+/// hits a node outside `self.root_scene` (e.g. a sibling widget or ancestor),
+/// adopts that target's cursor; if `world_pos` hits empty space OR still hits
+/// inside `self.root_scene` (which occurs on `pointer_leave_viewport` / `Cancel`),
+/// reliably falls back to `@wire.CursorKind::Arrow` even when `self.root_scene`
+/// itself has a custom cursor registered.
+fn ScrollView::refresh_cursor_on_leave_root(
+  self : ScrollView,
+  world_pos : @locus.Vec2,
+) -> Unit {
+  if self.disposed {
+    return
+  }
+  match self.cursors {
+    Some(reg) => {
+      let next = match self.router.captured_node(self.cursor_pointer_id) {
+        Some(cap) if self.scene.contains(cap) =>
+          reg.resolve_cursor(
+            self.router,
+            self.scene,
+            pointer_id=self.cursor_pointer_id,
+          )
+        _ =>
+          match @locus.hit_test(self.scene, world_pos) {
+            None => @wire.CursorKind::Arrow
+            Some(hit) => {
+              let path = hit.node_path()
+              let mut inside_root = false
+              for i = 0; i < path.length(); i = i + 1 {
+                if path[i] == self.root_scene {
+                  inside_root = true
+                  break
+                }
+              }
+              if inside_root {
+                @wire.CursorKind::Arrow
+              } else {
+                reg.resolve_cursor_for_path(self.scene, path)
+              }
+            }
+          }
+      }
+      self.set_resolved_cursor(next)
     }
     None => ()
   }
@@ -724,12 +917,36 @@ pub fn ScrollView::try_new(
 
   sv.update_scrollbars()
 
-  // Keep cursor synchronized on normal hover moves over the ScrollView.
+  // Keep cursor synchronized on enter, hover move, and leave of the ScrollView.
+  ignore(
+    router.on(
+      root_scene,
+      Enter,
+      ctx => {
+        if !sv.disposed && ctx.event().pointer_id() == sv.cursor_pointer_id {
+          sv.refresh_cursor()
+        }
+      },
+      scope~,
+    ),
+  )
   ignore(
     router.on(
       root_scene,
       Move,
       _ => if !sv.disposed { sv.refresh_cursor() },
+      scope~,
+    ),
+  )
+  ignore(
+    router.on(
+      root_scene,
+      Leave,
+      ctx => {
+        if !sv.disposed && ctx.event().pointer_id() == sv.cursor_pointer_id {
+          sv.refresh_cursor_on_leave_root(ctx.event().world_pos())
+        }
+      },
       scope~,
     ),
   )
@@ -793,7 +1010,7 @@ pub fn ScrollView::try_new(
       v_thumb_scene,
       Down,
       ctx => {
-        if sv.disposed {
+        if sv.disposed || !sv.v_metrics.visible {
           return
         }
         let ev = ctx.event()
@@ -802,9 +1019,9 @@ pub fn ScrollView::try_new(
         }
         ctx.stop_propagation()
         let pid = ev.pointer_id()
-        match sv.active_drag_pointer {
-          Some(old_pid) if old_pid != pid =>
-            ignore(sv.router.release_pointer_capture(old_pid))
+        match (sv.active_drag_pointer, sv.active_drag_axis) {
+          (Some(old_pid), Some(old_axis)) if old_pid != pid ||
+            old_axis != Vertical => ignore(sv.release_drag_capture())
           _ => ()
         }
         let local_pos = sv.pointer_local_pos(ev.world_pos())
@@ -819,6 +1036,9 @@ pub fn ScrollView::try_new(
         if sv.router.set_pointer_capture(pid, sv.v_thumb_scene) {
           sv.active_drag_pointer = Some(pid)
           sv.active_drag_axis = Some(Vertical)
+          if pid == sv.cursor_pointer_id {
+            sv.refresh_cursor()
+          }
         }
       },
       scope~,
@@ -834,8 +1054,16 @@ pub fn ScrollView::try_new(
           return
         }
         let ev = ctx.event()
-        match (sv.active_drag_pointer, sv.active_drag_axis) {
-          (Some(pid), Some(Vertical)) if pid == ev.pointer_id() => {
+        if !ev.is_captured() {
+          if sv.active_drag_pointer == Some(ev.pointer_id()) &&
+            sv.active_drag_axis == Some(Vertical) {
+            sv.active_drag_pointer = None
+            sv.active_drag_axis = None
+          }
+          return
+        }
+        match sv.verified_drag() {
+          Some((pid, Vertical)) if pid == ev.pointer_id() => {
             let local_pos = sv.pointer_local_pos(ev.world_pos())
             if !is_finite_double(local_pos.y()) {
               return
@@ -871,14 +1099,15 @@ pub fn ScrollView::try_new(
       Up,
       ctx => {
         let ev = ctx.event()
-        match (sv.active_drag_pointer, sv.active_drag_axis) {
-          (Some(pid), Some(Vertical)) if pid == ev.pointer_id() => {
-            sv.active_drag_pointer = None
-            sv.active_drag_axis = None
-            ignore(sv.router.release_pointer_capture(pid))
+        if sv.active_drag_pointer == Some(ev.pointer_id()) &&
+          sv.active_drag_axis == Some(Vertical) {
+          let released = sv.release_drag_capture()
+          if released || ev.is_captured() {
             ctx.stop_propagation()
+            if ev.pointer_id() == sv.cursor_pointer_id {
+              sv.refresh_cursor_at_world_pos(ev.world_pos())
+            }
           }
-          _ => ()
         }
       },
       scope~,
@@ -891,13 +1120,13 @@ pub fn ScrollView::try_new(
       Cancel,
       ctx => {
         let ev = ctx.event()
-        match (sv.active_drag_pointer, sv.active_drag_axis) {
-          (Some(pid), Some(Vertical)) if pid == ev.pointer_id() => {
-            sv.active_drag_pointer = None
-            sv.active_drag_axis = None
-            ignore(sv.router.release_pointer_capture(pid))
+        if sv.active_drag_pointer == Some(ev.pointer_id()) &&
+          sv.active_drag_axis == Some(Vertical) {
+          let released = sv.release_drag_capture()
+          if (released || ev.is_captured()) &&
+            ev.pointer_id() == sv.cursor_pointer_id {
+            sv.set_resolved_cursor(@wire.CursorKind::Arrow)
           }
-          _ => ()
         }
       },
       scope~,
@@ -910,7 +1139,7 @@ pub fn ScrollView::try_new(
       h_thumb_scene,
       Down,
       ctx => {
-        if sv.disposed {
+        if sv.disposed || !sv.h_metrics.visible {
           return
         }
         let ev = ctx.event()
@@ -919,9 +1148,9 @@ pub fn ScrollView::try_new(
         }
         ctx.stop_propagation()
         let pid = ev.pointer_id()
-        match sv.active_drag_pointer {
-          Some(old_pid) if old_pid != pid =>
-            ignore(sv.router.release_pointer_capture(old_pid))
+        match (sv.active_drag_pointer, sv.active_drag_axis) {
+          (Some(old_pid), Some(old_axis)) if old_pid != pid ||
+            old_axis != Horizontal => ignore(sv.release_drag_capture())
           _ => ()
         }
         let local_pos = sv.pointer_local_pos(ev.world_pos())
@@ -935,6 +1164,9 @@ pub fn ScrollView::try_new(
         if sv.router.set_pointer_capture(pid, sv.h_thumb_scene) {
           sv.active_drag_pointer = Some(pid)
           sv.active_drag_axis = Some(Horizontal)
+          if pid == sv.cursor_pointer_id {
+            sv.refresh_cursor()
+          }
         }
       },
       scope~,
@@ -950,8 +1182,16 @@ pub fn ScrollView::try_new(
           return
         }
         let ev = ctx.event()
-        match (sv.active_drag_pointer, sv.active_drag_axis) {
-          (Some(pid), Some(Horizontal)) if pid == ev.pointer_id() => {
+        if !ev.is_captured() {
+          if sv.active_drag_pointer == Some(ev.pointer_id()) &&
+            sv.active_drag_axis == Some(Horizontal) {
+            sv.active_drag_pointer = None
+            sv.active_drag_axis = None
+          }
+          return
+        }
+        match sv.verified_drag() {
+          Some((pid, Horizontal)) if pid == ev.pointer_id() => {
             let local_pos = sv.pointer_local_pos(ev.world_pos())
             if !is_finite_double(local_pos.x()) {
               return
@@ -987,14 +1227,15 @@ pub fn ScrollView::try_new(
       Up,
       ctx => {
         let ev = ctx.event()
-        match (sv.active_drag_pointer, sv.active_drag_axis) {
-          (Some(pid), Some(Horizontal)) if pid == ev.pointer_id() => {
-            sv.active_drag_pointer = None
-            sv.active_drag_axis = None
-            ignore(sv.router.release_pointer_capture(pid))
+        if sv.active_drag_pointer == Some(ev.pointer_id()) &&
+          sv.active_drag_axis == Some(Horizontal) {
+          let released = sv.release_drag_capture()
+          if released || ev.is_captured() {
             ctx.stop_propagation()
+            if ev.pointer_id() == sv.cursor_pointer_id {
+              sv.refresh_cursor_at_world_pos(ev.world_pos())
+            }
           }
-          _ => ()
         }
       },
       scope~,
@@ -1007,13 +1248,13 @@ pub fn ScrollView::try_new(
       Cancel,
       ctx => {
         let ev = ctx.event()
-        match (sv.active_drag_pointer, sv.active_drag_axis) {
-          (Some(pid), Some(Horizontal)) if pid == ev.pointer_id() => {
-            sv.active_drag_pointer = None
-            sv.active_drag_axis = None
-            ignore(sv.router.release_pointer_capture(pid))
+        if sv.active_drag_pointer == Some(ev.pointer_id()) &&
+          sv.active_drag_axis == Some(Horizontal) {
+          let released = sv.release_drag_capture()
+          if (released || ev.is_captured()) &&
+            ev.pointer_id() == sv.cursor_pointer_id {
+            sv.set_resolved_cursor(@wire.CursorKind::Arrow)
           }
-          _ => ()
         }
       },
       scope~,
@@ -1087,17 +1328,11 @@ pub fn ScrollView::try_new(
     ),
   )
 
-  // Guarantee active thumb pointer capture is released immediately on dispose.
+  // Guarantee owned thumb pointer capture is released immediately on dispose
+  // without ever disturbing a capture taken over by another widget.
   scope.on_cleanup(() => {
     sv.disposed = true
-    match sv.active_drag_pointer {
-      Some(pid) => {
-        sv.active_drag_pointer = None
-        sv.active_drag_axis = None
-        ignore(sv.router.release_pointer_capture(pid))
-      }
-      None => ()
-    }
+    ignore(sv.release_drag_capture())
   })
 
   Ok(sv)
@@ -1568,12 +1803,15 @@ pub fn ScrollView::horizontal_metrics(self : ScrollView) -> ScrollbarMetrics {
 
 ///|
 pub fn ScrollView::is_dragging_thumb(self : ScrollView) -> Bool {
-  self.active_drag_pointer is Some(_)
+  self.verified_drag() is Some(_)
 }
 
 ///|
 pub fn ScrollView::active_drag_axis(self : ScrollView) -> ScrollAxis? {
-  self.active_drag_axis
+  match self.verified_drag() {
+    Some((_, axis)) => Some(axis)
+    None => None
+  }
 }
 
 ///|

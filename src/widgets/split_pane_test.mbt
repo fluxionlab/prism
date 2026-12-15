@@ -921,3 +921,126 @@ test "Same-axis nested Horizontal SplitPanes maintain zero world-space physical 
   assert_true(scene.diagnostics().is_strictly_clean())
   assert_true(router.diagnostics().is_strictly_clean())
 }
+
+///|
+test "DEF-04 regression: SplitPane ignores uncaptured hover after external capture release and never steals another widget's capture on dispose" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let cursors = @widgets.CursorRegistry::new()
+  let measurer = @layout.VirtualTextMeasurer::new()
+  let owner = rt.create_scope()
+
+  let host_scene = scene.create_node(
+    visual=@locus.NodeVisual::container(),
+    rect=@locus.Rect::new(0.0, 0.0, 400.0, 450.0),
+    scope=owner,
+  )
+  ignore(scene.append_child(scene.root(), host_scene))
+  let host_layout = layout.create_node(
+    style=@layout.flex_column()
+      .with_size(@layout.px(400.0), @layout.px(450.0))
+      .with_flex_shrink(0.0),
+    user_tag=host_scene.to_u64(),
+    owner~,
+  )
+  let split1 = @widgets.SplitPane::try_new(
+    rt,
+    layout,
+    scene,
+    router,
+    owner~,
+    config=@widgets.SplitPaneConfig::new(
+      direction=Horizontal,
+      width=400.0,
+      height=200.0,
+      initial_size=200.0,
+      divider_size=6.0,
+    ),
+    parent_layout=host_layout,
+    parent_scene=host_scene,
+    cursors~,
+  ).unwrap()
+  let split2 = @widgets.SplitPane::try_new(
+    rt,
+    layout,
+    scene,
+    router,
+    owner~,
+    config=@widgets.SplitPaneConfig::new(
+      direction=Horizontal,
+      width=400.0,
+      height=200.0,
+      initial_size=120.0,
+      divider_size=6.0,
+    ),
+    parent_layout=host_layout,
+    parent_scene=host_scene,
+    cursors~,
+  ).unwrap()
+  ignore(split1.sync_layout_from_root(host_layout, 400.0, 450.0, measurer))
+  split2.sync_clips()
+
+  // ADV-1A: Start drag on split1, then externally release pointer capture.
+  // split1 must report !is_dragging() and ignore subsequent uncaptured hover Move over divider.
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::down(
+        @locus.Vec2::new(203.0, 100.0),
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  assert_true(split1.is_dragging())
+  assert_eq(router.captured_node(0), Some(split1.divider_scene()))
+  assert_true(router.release_pointer_capture(0))
+
+  assert_false(split1.is_dragging())
+  assert_eq(split1.active_drag_pointer(), None)
+  // Uncaptured hover Move onto split1 divider must NOT cause ghost drag!
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(@locus.Vec2::new(205.0, 100.0)),
+    ),
+  )
+  assert_eq(split1.first_size(), 200.0)
+  assert_false(split1.is_dragging())
+
+  // ADV-1B: Start drag on split1, then split2 takes over pointer 0 capture.
+  // Disposing split1 must NOT release split2's live capture!
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::down(
+        @locus.Vec2::new(203.0, 100.0),
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  assert_true(split1.is_dragging())
+  assert_true(router.set_pointer_capture(0, split2.divider_scene()))
+  assert_false(split1.is_dragging())
+  assert_eq(split1.active_drag_pointer(), None)
+
+  split1.dispose()
+  assert_eq(router.captured_node(0), Some(split2.divider_scene()))
+  assert_eq(router.diagnostics().active_captures, 1)
+
+  // Release split2's capture cleanly and tear down.
+  assert_true(router.release_pointer_capture(0))
+  assert_eq(router.diagnostics().active_captures, 0)
+  ignore(router.pointer_leave_viewport(scene, 0))
+  assert_true(router.remove_pointer(0))
+  owner.dispose()
+  assert_true(cursors.is_clean())
+  router.dispose()
+  scene.dispose()
+  measurer.assert_clean()
+  assert_true(rt.diagnostics().is_clean())
+  assert_true(layout.diagnostics().is_clean())
+  assert_true(scene.diagnostics().is_strictly_clean())
+  assert_true(router.diagnostics().is_strictly_clean())
+}

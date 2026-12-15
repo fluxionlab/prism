@@ -33,6 +33,7 @@ pub fn CursorRegistry::cursor_for_node(Self, @math.SceneNodeId) -> @wire.CursorK
 pub fn CursorRegistry::is_clean(Self) -> Bool
 pub fn CursorRegistry::new() -> Self
 pub fn CursorRegistry::resolve_cursor(Self, @input.PointerRouter, @scene.SceneGraph, pointer_id? : Int32, default_cursor? : @wire.CursorKind) -> @wire.CursorKind
+pub fn CursorRegistry::resolve_cursor_for_path(Self, @scene.SceneGraph, Array[@math.SceneNodeId], default_cursor? : @wire.CursorKind) -> @wire.CursorKind
 pub fn CursorRegistry::set_cursor(Self, @math.SceneNodeId, @wire.CursorKind, scope? : @core.OwnerScope) -> Bool
 
 #derive(Eq, Hash, @debug.Debug)

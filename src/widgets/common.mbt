@@ -98,6 +98,37 @@ pub fn apply_layout_patches_to_scene(
 }
 
 ///|
+/// Returns `true` iff `router` currently assigns pointer capture for `pid` to
+/// `expected_node` and `expected_node` is still live in `scene`.
+fn owns_pointer_capture(
+  router : @locus.PointerRouter,
+  scene : @locus.SceneGraph,
+  pid : Int32,
+  expected_node : @locus.SceneNodeId,
+) -> Bool {
+  scene.contains(expected_node) &&
+  router.captured_node(pid) == Some(expected_node)
+}
+
+///|
+/// Releases pointer capture for `pid` ONLY when `router.captured_node(pid)` is
+/// still `Some(expected_node)`. Never steals or clears a capture taken over by
+/// another node/widget. Safe to invoke during `OwnerScope::dispose()` even if
+/// `expected_node` has already been removed from `scene`, because generational
+/// `SceneNodeId` equality still uniquely identifies ownership.
+fn release_owned_pointer_capture(
+  router : @locus.PointerRouter,
+  pid : Int32,
+  expected_node : @locus.SceneNodeId,
+) -> Bool {
+  if router.captured_node(pid) == Some(expected_node) {
+    router.release_pointer_capture(pid)
+  } else {
+    false
+  }
+}
+
+///|
 /// Scope-aware mapping from `@locus.SceneNodeId` to `@wire.CursorKind` used by
 /// desktop widgets (`SplitPane`, `ScrollView`, overlays, and user rows) to
 /// resolve the active system cursor for captured or hovered nodes without
@@ -175,6 +206,29 @@ pub fn CursorRegistry::cursor_for_node(
 }
 
 ///|
+/// Resolves the first registered cursor walking from the innermost node in
+/// `path` (end of array) toward the root (index 0), ignoring dead scene nodes
+/// and falling back to `default_cursor`.
+pub fn CursorRegistry::resolve_cursor_for_path(
+  self : CursorRegistry,
+  scene : @locus.SceneGraph,
+  path : Array[@locus.SceneNodeId],
+  default_cursor~ : @wire.CursorKind = @wire.CursorKind::Arrow,
+) -> @wire.CursorKind {
+  let mut i = path.length() - 1
+  while i >= 0 {
+    let node = path[i]
+    if scene.contains(node) {
+      if self.cursors.get(node) is Some(c) {
+        return c
+      }
+    }
+    i = i - 1
+  }
+  default_cursor
+}
+
+///|
 /// Resolves the active cursor for `pointer_id`:
 /// - While `pointer_id` holds a live capture on a node in `scene`, walks from
 ///   the captured node up its ancestors to lock the drag cursor (e.g.
@@ -205,17 +259,7 @@ pub fn CursorRegistry::resolve_cursor(
     _ => ()
   }
   let hover = router.hover_path(pointer_id)
-  let mut i = hover.length() - 1
-  while i >= 0 {
-    let node = hover[i]
-    if scene.contains(node) {
-      if self.cursors.get(node) is Some(c) {
-        return c
-      }
-    }
-    i = i - 1
-  }
-  default_cursor
+  self.resolve_cursor_for_path(scene, hover, default_cursor~)
 }
 
 ///|

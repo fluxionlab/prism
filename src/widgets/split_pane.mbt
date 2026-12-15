@@ -262,6 +262,40 @@ fn make_divider_style(w : Double, h : Double) -> @layout.BoxStyle {
 }
 
 ///|
+/// Verifies drag capture against `PointerRouter::captured_node` as the single
+/// source of truth, clearing stale local drag metadata if capture was released
+/// externally or taken over by another widget.
+fn SplitPane::verified_drag_pointer(self : SplitPane) -> Int32? {
+  if self.disposed {
+    self.active_drag_pointer = None
+    return None
+  }
+  match self.active_drag_pointer {
+    None => None
+    Some(pid) =>
+      if owns_pointer_capture(self.router, self.scene, pid, self.divider_scene) {
+        Some(pid)
+      } else {
+        self.active_drag_pointer = None
+        None
+      }
+  }
+}
+
+///|
+/// Releases any tracked drag capture ONLY when `PointerRouter::captured_node`
+/// still belongs to `self.divider_scene`.
+fn SplitPane::release_drag_capture(self : SplitPane) -> Bool {
+  match self.active_drag_pointer {
+    None => false
+    Some(pid) => {
+      self.active_drag_pointer = None
+      release_owned_pointer_capture(self.router, pid, self.divider_scene)
+    }
+  }
+}
+
+///|
 fn SplitPane::pointer_axis_pos(
   self : SplitPane,
   world_pos : @locus.Vec2,
@@ -523,20 +557,14 @@ pub fn SplitPane::try_new(
         }
         ctx.stop_propagation()
         if ev.click_count() >= 2 {
-          match split.active_drag_pointer {
-            Some(old_pid) => {
-              split.active_drag_pointer = None
-              ignore(split.router.release_pointer_capture(old_pid))
-            }
-            None => ()
-          }
+          ignore(split.release_drag_capture())
           ignore(split.reset_to_default())
           return
         }
         let pid = ev.pointer_id()
         match split.active_drag_pointer {
           Some(old_pid) if old_pid != pid =>
-            ignore(split.router.release_pointer_capture(old_pid))
+            ignore(split.release_drag_capture())
           _ => ()
         }
         let start_axis = split.pointer_axis_pos(ev.world_pos())
@@ -562,7 +590,13 @@ pub fn SplitPane::try_new(
           return
         }
         let ev = ctx.event()
-        match split.active_drag_pointer {
+        if !ev.is_captured() {
+          if split.active_drag_pointer == Some(ev.pointer_id()) {
+            split.active_drag_pointer = None
+          }
+          return
+        }
+        match split.verified_drag_pointer() {
           Some(pid) if pid == ev.pointer_id() => {
             let cur_axis = split.pointer_axis_pos(ev.world_pos())
             if !is_finite_double(cur_axis) {
@@ -594,13 +628,11 @@ pub fn SplitPane::try_new(
       Up,
       ctx => {
         let ev = ctx.event()
-        match split.active_drag_pointer {
-          Some(pid) if pid == ev.pointer_id() => {
-            split.active_drag_pointer = None
-            ignore(split.router.release_pointer_capture(pid))
+        if split.active_drag_pointer == Some(ev.pointer_id()) {
+          let released = split.release_drag_capture()
+          if released || ev.is_captured() {
             ctx.stop_propagation()
           }
-          _ => ()
         }
       },
       scope~,
@@ -613,29 +645,19 @@ pub fn SplitPane::try_new(
       Cancel,
       ctx => {
         let ev = ctx.event()
-        match split.active_drag_pointer {
-          Some(pid) if pid == ev.pointer_id() => {
-            split.active_drag_pointer = None
-            ignore(split.router.release_pointer_capture(pid))
-          }
-          _ => ()
+        if split.active_drag_pointer == Some(ev.pointer_id()) {
+          ignore(split.release_drag_capture())
         }
       },
       scope~,
     ),
   )
 
-  // Guarantee active pointer capture is released immediately on unmount/dispose
-  // so `router.diagnostics().active_captures == 0` holds synchronously.
+  // Guarantee owned pointer capture is released immediately on unmount/dispose
+  // without ever disturbing a capture taken over by another widget.
   scope.on_cleanup(() => {
     split.disposed = true
-    match split.active_drag_pointer {
-      Some(pid) => {
-        split.active_drag_pointer = None
-        ignore(split.router.release_pointer_capture(pid))
-      }
-      None => ()
-    }
+    ignore(split.release_drag_capture())
   })
 
   Ok(split)
@@ -932,12 +954,12 @@ pub fn SplitPane::pane_b_height(self : SplitPane) -> Double {
 
 ///|
 pub fn SplitPane::is_dragging(self : SplitPane) -> Bool {
-  self.active_drag_pointer is Some(_)
+  self.verified_drag_pointer() is Some(_)
 }
 
 ///|
 pub fn SplitPane::active_drag_pointer(self : SplitPane) -> Int32? {
-  self.active_drag_pointer
+  self.verified_drag_pointer()
 }
 
 ///|
