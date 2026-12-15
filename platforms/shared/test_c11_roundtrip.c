@@ -1158,6 +1158,8 @@ static int mw_last_acquired_contains(const mw_win_ctx_t *ctx, int32_t id) {
   return 0;
 }
 
+extern uint64_t prism_window_create(int32_t, double, double, double);
+
 static void mw_run_reentrancy_probes(mw_win_ctx_t *ctx, uint64_t handle) {
   prism_host_event_t ev = prism_event_idle_tick();
   prism_session_diagnostics_t d;
@@ -1178,7 +1180,6 @@ static void mw_run_reentrancy_probes(mw_win_ctx_t *ctx, uint64_t handle) {
   ctx->reentrancy_rcs[ctx->reentrancy_count++] = prism_bridge_window_get_last_stats(handle, &s);
   /* Also test prism_window_create reentrancy directly */
   (void)dummy_h;
-  extern uint64_t prism_window_create(int32_t, double, double, double);
   uint64_t created = prism_window_create(PRISM_APP_KIND_COUNTER, 300.0, 200.0, 1.0);
   ctx->reentrancy_rcs[ctx->reentrancy_count++] =
       (created == PRISM_INVALID_WINDOW_HANDLE) ? prism_spine_last_window_error() : PRISM_OK;
