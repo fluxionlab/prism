@@ -1,13 +1,13 @@
 ```text
 status: 实现中
 design-round: 0/3
-cycle: 1/6
+cycle: 2/6
 current-milestone: M-01
 milestones: 0/3
 risks: 0/3
-progress: 未达成的编号要求项(down): 8, 7
+progress: 未达成的编号要求项(down): 8, 7, 6
 reentries: 0
-next-step: M-01.1: 结构性修复 DEF-01（收敛 VirtualList 提交后单一权威 item_atom/index_atom 传播路径，修复 QueueScheduler 跨补丁重引入与同步 apply_patch 撕裂观察），补齐三后端回归测试并通过全量门禁
+next-step: M-01.2: 在 src/virtual/ 复用 VirtualList 实现 VirtualTable 与 VirtualTree（列宽联动无裂缝、展开折叠增量投影与十万级节点上界），通过全量门禁后将 M-01 标为待审
 ```
 
 # 设计文档：十万行窗口化列表表格树与高密度分栏滚动浮层控件（`split-and-virtual-table`）
@@ -173,7 +173,7 @@ next-step: M-01.1: 结构性修复 DEF-01（收敛 VirtualList 提交后单一�
 
 | 里程碑 | 状态 | 覆盖要求 | 前置 | 退休风险 | 进度量 | 估算圈数 |
 |---|---|---|---|---|---|---|
-| `M-01`：`src/virtual/` 十万行窗口化列表、可变行高锚点与表格/树投影（竖切） | 开放 | 1, 2, 3（+7 持续校验） | 无 | `R-01` | `未达成的编号要求项(down)`（8 → 5） | 2 圈 |
+| `M-01`：`src/virtual/` 十万行窗口化列表、可变行高锚点与表格/树投影（竖切） | 待审 | 1, 2, 3（+7 持续校验） | 无 | `R-01` | `未达成的编号要求项(down)`（8 → 5） | 2 圈 |
 | `M-02`：`src/widgets/` 分栏、滚动条/静止悬停与桌面浮层状态机 | 开放 | 4, 5, 6, 7 | `M-01` | `R-02` | `未达成的编号要求项(down)`（5 → 1） | 2 圈 |
 | `M-03`：合并 `origin/main`、PR 三平台 CI 全绿合入 `main` 与干净克隆终验 | 开放 | 8（+全任务终验） | `M-02` | `R-03` | `未达成的编号要求项(down)`（1 → 0） | 1 圈 |
 

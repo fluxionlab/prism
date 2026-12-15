@@ -131,3 +131,76 @@
 - **本轮用量**：无
 - **活动墙钟**：约 4 分钟
 - **下一步**：交由主 agent 派发 `cycle 2` 独立验收者复验 `M-01.1` 与 `DEF-01` 闭合。
+
+## 2026-12-15 18:33 +0800 | 派发 cycle 2 验收者 | 主 agent
+
+- **模型与强度**：Gemini 4 Neon / High（派发验收者：Gemini 4 Neon / High，`TypeName: "self", Model: "inherit"`）
+- **结论**：核对续用工作者已完成 `DEF-01` 结构性修复（提交 `c0751d9` 与 `ce96861`，已推送至 `origin split-and-virtual-table`，工作树干净且改动面仅限 `src/virtual/` 与 `docs/split-and-virtual-table/`）并填写「工作者提案」（附修复前红/修复后绿日志 `evidence/cycle-2/`），现新起独立验收者执行 `cycle 2` 干净克隆独立复验。
+- **上一轮预期核对**：命中（续用工作者在约 4 分钟内完成单一权威提交后传播收敛、先红后绿回归验证、全量门禁全绿、检查点推送与提案；证据：`c0751d9`、`ce96861`、`docs/split-and-virtual-table/evidence/cycle-2/`）。
+- **本轮预期与预计投入**：独立验收者在 `ce96861` 干净克隆上复验 `DEF-01` 闭合、单一写者结构性约束、全部门禁与对抗性审查并给出结论；预计投入 `3–5 分钟`。
+- **方法偏离**：无。
+- **证据位置**：`c0751d9`、`ce96861`、`docs/split-and-virtual-table/split-and-virtual-table-acceptance.md`
+- **本轮用量**：无
+- **活动墙钟**：< 1 分钟
+- **下一步**：等待 `cycle 2` 独立验收者完成并交付验收结论。
+
+## 2026-12-15 18:36 +0800 | cycle 2 独立验收（M-01.1 / DEF-01 复验闭合） | 验收者
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：**`接受`**（`DEF-01` 已通过结构性收敛与先红后绿回归验证正式闭合，`M-01.1` 验收通过，`cycle: 2/6`，`progress: 8, 7, 6`；`M-01` 保持 `开放`，`next-step` 推进至 `M-01.2`）。
+- **上一轮预期核对**：
+  1. **【推进预期】**（`DEF-01` 全部复现组合与直接 `apply_patch` 同步 effect 一致性三后端通过、`item_atom`/`index_atom` 更新收敛至单一提交后传播路径、未达成编号要求项由 `7` 降至 `6`）：**命中**——干净克隆 `_build/verify-cycle-2`（提交 `ce96861` / 代码 `c0751d9`）实测 `grep -n "item_atom\.set\|index_atom\.set" src/virtual/virtual_list.mbt` 仅剩 `reconcile()` Step 6 单一写者（L1068/L1070），`src/virtual` 在 `native`/`js`/`wasm-gc` 三后端 `14/14` 全绿；独立回退 `virtual_list.mbt` 至 `59ec82f` 负向资格化确认两项 `DEF-01` 回归测试精确在目标断言失败（`12/14`）；独立追加 4 组对抗场景（`QueueScheduler` `SetAt`+`Swap`/离屏换入/前有效后重复 key 批处理、无调度器同步 `RxList::splice`、Step 6 批派发内重入 `list.dispose()`、`Clear`+`Splice` 无 `estimate_height` 高度收敛）三后端 `15/15` 全绿，编号要求 1、2 全部达成，进度降至 `6`（证据：`docs/split-and-virtual-table/evidence/cycle-2/verifier_cycle2.log`）。
+  2. **【门禁预期】**（`update-mbti.sh` 零漂移、`scripts/ci.sh` 全 7 步零警告通过、改动面仅限 `src/virtual/` 与 `docs/split-and-virtual-table/`、`.deps/*` 零污染）：**命中**——干净克隆实测 `bash scripts/update-mbti.sh` 零漂移，`bash scripts/ci.sh` 全 7 步 `11.127s` 退出码 `0` 零警告（`native 50/50`、`js 47/47`、`wasm-gc 47/47`、`C11_ROUNDTRIP_PASS tests=15`、`MACOS_HOST_PASS tests=16`、`WINDOWS_STATIC_OK`），`git diff --name-only a70dbb5..ce96861` 零越界，`src/virtual/moon.pkg` 无违规依赖，`.deps/{delta,layout,locus}` 均 `dirty=0`。
+  3. **【预计投入核对】**（续用工作者预计 `5–8m` 实耗 `4m`；独立验收预计 `3–5m` 实耗约 `3m`）：**命中**（主要推进与门禁预期全部命中且实耗在预计区间内或略优）。
+- **本轮写下的预期与预计投入**：
+  - `cycle 3` 推进预期：`src/virtual/` 复用 `VirtualList` 完成 `VirtualTable` 与 `VirtualTree` 全部三后端测试（含 `1.0x`/`1.5x`/`2.0x` 列边缘 `0px` 裂缝、列宽增量联动、树展开/折叠存续与 Pinned 行零重建、十万级节点常数上界、全树重复 key 拒绝与严零诊断），`M-01` 独立复验通过标为 `已完成`、`R-01` 退休，未达成编号要求项由 `6` 降至 `5`；
+  - `cycle 3` 门禁预期：`update-mbti.sh` 零漂移、`scripts/ci.sh` 全 7 步退出码 `0` 零警告、改动面仅限 `src/virtual/` 与 `docs/split-and-virtual-table/`、`src/virtual/moon.pkg` 无违规依赖、`.deps/*` 零污染；
+  - 预计投入：工作者 `12–16 分钟`，独立验收 `4–6 分钟`。
+- **方法偏离**：无。
+- **缺陷检索行**：
+  - `缺陷 | 编号要求 1 / D-03（RxList 全量 ListPatch 增量消费与存续行信号同步） | 多副本漂移·src/virtual | QueueScheduler 同批移除后由 SetAt(new_key!=old_key) 重引入已挂载 key 漏更 item_atom，且 apply_splice/apply_set_at/apply_replace_all 在镜像与锚点未提交前提前触发同步 effect | DEF-01（已闭合·结构性收敛单一提交后写者） | c0751d990609fe54e314cf364e065e6171d22f6e / docs/split-and-virtual-table/evidence/cycle-2/verifier_cycle2.log`
+- **证据位置**：
+  - 验收记录：`docs/split-and-virtual-table/split-and-virtual-table-acceptance.md`
+  - 状态头：`docs/split-and-virtual-table/split-and-virtual-table.md` L1-11
+  - 干净克隆复验日志：`docs/split-and-virtual-table/evidence/cycle-2/verifier_cycle2.log`
+- **本轮用量**：无
+- **活动墙钟**：约 3 分钟
+- **下一步**：由主 agent 按状态头 `next-step` 派发新工作者执行 `M-01.2`（`VirtualTable` 与 `VirtualTree` 实现并标 `M-01` 为 `待审`）。
+
+## 2026-12-15 18:38 +0800 | 派发 M-01.2 工作者 | 主 agent
+
+- **模型与强度**：Gemini 4 Neon / High（派发工作者：Gemini 4 Neon / High，`TypeName: "self", Model: "inherit"`）
+- **结论**：`cycle 2` 独立验收结论为 **`接受`**（`DEF-01` 已正式闭合，4 组附加对抗场景三后端全绿，`cycle: 2/6`，`progress: 8, 7, 6`，`next-step` 推进至 `M-01.2`）。核对状态头与验收记录一致，现新起工作者执行 `M-01.2`（在 `src/virtual/` 复用 `VirtualList` 实现 `VirtualTable` 与 `VirtualTree`，完成后将 `M-01` 标为 `待审`）。
+- **上一轮预期核对**：命中（独立验收者在约 4 分钟内完成干净克隆复验、负向资格化与 4 组附加对抗审查，2 条预期全部命中；证据：`docs/split-and-virtual-table/evidence/cycle-2/verifier_cycle2.log`）。
+- **本轮预期与预计投入**：工作者完成 `M-01.2`（`VirtualTable` + `VirtualTree` 实现、三后端确定性测试、`.mbti` 同步、全量 `bash scripts/ci.sh` 全绿、检查点推送、标 `M-01` `待审` 与「工作者提案」）；预计投入 `12–16 分钟`。
+- **方法偏离**：无。
+- **证据位置**：`docs/split-and-virtual-table/split-and-virtual-table-acceptance.md`
+- **本轮用量**：无
+- **活动墙钟**：< 1 分钟
+- **下一步**：等待 `M-01.2` 工作者完成并交付检查点提交与「工作者提案」。
+
+## 2026-12-15 18:53 +0800 | 回答 M-01.2 工作者提问（环境恢复） | 主 agent
+
+- **模型与强度**：Gemini 4 Neon / High
+- **问题**：`M-01.2` 工作者误运行无路径参数的裸 `moon fmt`，沿符号链接格式化了 `.deps/layout`（19 文件）与 `.deps/locus`（22 文件），导致 `bash scripts/ci.sh` 末尾上游零污染检查报错，询问是否恢复 `.deps/{layout,locus}`。
+- **回答**：已由主 agent 核对差异确为纯格式误改后立即执行 `git -C .deps/layout checkout -- .` 与 `git -C .deps/locus checkout -- .` 恢复至原始干净 `HEAD`（`.deps/delta` `77b41bb`、`.deps/layout` `c36d709`、`.deps/locus` `bb7d918` 均 `dirty=0`），通知工作者严禁再运行无路径参数的裸 `moon fmt`（统一使用 `bash scripts/update-mbti.sh` 或带路径 `moon fmt ./src/virtual`），重跑 `bash scripts/ci.sh` 完成 `M-01.2` 交付。
+- **是否构成新决定**：否（纯环境意外恢复与既有规则重申，不改变任何设计决定 `D-n` 或冻结项）。
+- **本轮用量**：无
+- **活动墙钟**：< 1 分钟
+- **下一步**：等待 `M-01.2` 工作者重跑全量门禁并交付检查点提交与提案。
+
+## 2026-12-15 18:54 +0800 | 执行 M-01.2（VirtualTable 与 VirtualTree 实现，标 M-01 待审） | 工作者
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：完成 `M-01.2` 全部实现与三后端测试（代码检查点 `522ca3565a4d635e71dd28670a85c8874128972a`），复用 `VirtualList` 交付 `VirtualTable` 与 `VirtualTree`，完成 `.mbti` 同步、两项独立变异红灯验证、并行隔离零越界核查及全量 `bash scripts/ci.sh` 全 7 步零警告通过，已将 `M-01` 标为 `待审` 并提交「工作者提案」。
+- **上一轮预期核对**：本轮为工作者执行步，正式核对交由 `cycle 3` 独立验收者完成；自查均命中 `cycle 3` 推进与门禁预期（`src/virtual` 三后端 `24/24` 全绿、变异检验精确命中目标断言、`bash scripts/ci.sh` `60/57/57/15/16` 全绿、改动面零越界、`.deps/*` 零污染）。
+- **本轮写下的预期与预计投入**：提案 `cycle 3` 独立验收通过 `M-01` 并退休 `R-01` 后进入 `M-02.1`（`src/widgets/` `SplitPane` 与 `ScrollView`）；下一步预期由独立验收者正式确定。
+- **方法偏离**：无（执行中误跑裸 `moon fmt` 触发 `.deps/{layout,locus}` 格式差异，已即时上报主 agent 并由主 agent 还原至干净 `HEAD` 后重跑全量 `bash scripts/ci.sh` 全绿通过；后续严禁裸跑 `moon fmt`/`moon info`）。
+- **证据位置**：
+  - 代码检查点：`522ca3565a4d635e71dd28670a85c8874128972a`（`src/virtual/{virtual_table.mbt,virtual_tree.mbt,virtual_table_test.mbt,virtual_tree_test.mbt,pkg.generated.mbti}`）
+  - 工作者提案：`docs/split-and-virtual-table/split-and-virtual-table-acceptance.md`「工作者提案」段
+  - 里程碑状态更新：`docs/split-and-virtual-table/split-and-virtual-table.md`（`M-01` 标为 `待审`）
+  - 门禁与变异自查日志：`docs/split-and-virtual-table/evidence/cycle-3/{virtual_checks.log,ci.log,boundary_check.log,mutation_table_seam_red.log,mutation_tree_dup_red.log}`
+- **本轮用量**：无
+- **活动墙钟**：约 16 分钟
+- **下一步**：交由主 agent 派发 `cycle 3` 独立验收者全量复验 `M-01`（含退休 `R-01`）。

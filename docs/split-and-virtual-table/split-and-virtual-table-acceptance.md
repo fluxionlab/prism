@@ -1,85 +1,83 @@
 # 验收记录：十万行窗口化列表表格树与高密度分栏滚动浮层控件（`split-and-virtual-table`）
 
-> 当前轮次：`cycle 1` 独立验收完成，结论：**`不接受`**（`M-01.1` 检出阻塞性实现缺陷 `DEF-01`，`M-01` 保持 `开放`，`next-step` 仍指向 `M-01.1`）。
+> 当前轮次：`cycle 2` 独立验收完成，结论：**`接受`**（`DEF-01` 已通过单一提交后传播路径结构性闭合，`M-01.1` 验收通过，进度 `未达成的编号要求项(down): 8, 7, 6`；`M-01` 保持 `开放`，`next-step` 推进至 `M-01.2`）。
 
 ## 未闭合缺陷
 
-### `DEF-01`（阻塞 · 范围内）：跨补丁批次 `SetAt` 重引入已挂载 key 丢弃 `item_atom` 更新，且 `apply_splice` 等补丁路径中途触发同步 effect 暴露撕裂态
-
-- **现象**：
-  1. 在 `QueueScheduler` 批处理模式下，同一批次内先经 `Splice` / `SetAt` / `Clear` 移除已挂载的业务 key `K`，再经 `SetAt` 以新数据重新引入 `K`（`new_key != old_key`）并 `flush()` 时，`reconcile()` 复用已有行作用域但 `row.item_atom` 永久停留在旧值，导致行渲染内容与高度失真，并在下一次 `sync_layout()` 时被 `sync_measured_heights()` 将旧布局高度反写覆盖 `FenwickHeights`。
-  2. 在同步 `VirtualList::apply_patch(Splice)`（同批删后重插已挂载 key）路径下，`apply_splice` 在更新 `self.keys`、`self.items_mirror`、尾部 `self.key_to_index`、`self.heights` 与滚动锚点之前即触发 `row.item_atom.set` / `row.index_atom.set`，使绑定于 `ctx.item` 的同步 effect 观测到半更新的撕裂状态（`item_count() == 2` 而非 `3`、`index_of_key` 仍指向旧尾部下标）。
-- **当前失败证据**（干净克隆 `_build/verify-cycle-1` @ `2e8b7ed`，完整输出见 `docs/split-and-virtual-table/evidence/cycle-1/verifier_adversarial_repro.log`）：
-  - `ADVERSARIAL_A`（`QueueScheduler` 同批 `Splice` 删 key `0` + `SetAt` 重引入 key `0`）：`FAILED: Some("row-0-v1") != Some("row-0-v2-reintroduced")`
-  - `ADVERSARIAL_B`（`QueueScheduler` 同批 `SetAt` 暂替换 key `10` + `SetAt` 重引入 key `10`）：`FAILED: Some("k10-v1") != Some("k10-v2")`
-  - `ADVERSARIAL_C`（直接 `apply_patch(Splice)` 同步 effect 读取 `list.item_count()`）：`FAILED: [2] != [3]`
-- **源码位置**：
-  - `src/virtual/virtual_list.mbt` L695-702（`apply_splice` 循环中途写 `item_atom`/`index_atom`）
-  - `src/virtual/virtual_list.mbt` L742-759（`apply_set_at` 在 `new_key != old_key` 分支遗漏同步 `mounted_rows.get(new_key)`，且 `new_key == old_key` 分支在 `heights.update` 与 `apply_anchor` 之前提前写 `item_atom`）
-  - `src/virtual/virtual_list.mbt` L854-865（`apply_replace_all` 在 `apply_anchor` 之前提前写 `item_atom`/`index_atom`）
-- **阻塞判断**：**阻塞（范围内）**。
+无（本里程碑 `M-01` 的阻塞性实现缺陷 `DEF-01` 已于 `cycle 2` 经结构性修复与独立干净克隆复验正式闭合；保留历史卡片于「根因与范围」供跨步检索）。
 
 ## 根因与范围
 
-### `DEF-01` 缺陷卡片分析
+### `DEF-01` 缺陷卡片（已闭合 · 修复提交 `c0751d9`）
 
-- **根因机制与模块**：`多副本漂移` · `src/virtual`（同一「数据镜像变更 → 存续挂载行 `item_atom` / `index_atom` 响应式传播」逻辑被分散手写在 `apply_splice`、`apply_set_at`、`apply_replace_all` 三处补丁分支中，造成 `apply_set_at` 的 `new_key != old_key` 分支遗漏传播，且各分支在镜像/高度/锚点尚未全部提交时过早触发同步 reactive 通知）。
-- **能否在任务基线上复现**：否（任务基线 `a70dbb5` 不存在 `src/virtual/`，该缺陷位于 `M-01.1` 新建代码中）。
-- **逃逸证明**：在修复前代码（`59ec82f` / `2e8b7ed`）的干净克隆 `_build/verify-cycle-1` 上独立复跑工作者声称通过的全部验收命令（`moon test --target {native,js,wasm-gc} ./src/virtual` 12/12 与 `bash scripts/ci.sh` 全 7 步 48/45/45/15/16 全绿）：**没有相关测试**——既有 `virtual_list_test.mbt` 的 `QueueScheduler` 用例每次变更后均立即 `scheduler.flush()`，未覆盖同一队列批次内跨补丁删除后由 `SetAt` 重引入已挂载 key 的组合，也未覆盖直接 `apply_patch` 时同步 effect 读取 `VirtualList` 一致性的场景。
-- **逃逸类别与补救**：**B 用例不足**（同时涉及结构性多副本写者，按「复现与结构性修改」须在当前里程碑消除多处分散传播机制，收敛为单一权威的提交后传播路径，并补齐覆盖全部跨补丁批处理重引入/删除组合与同步 effect 一致性的三后端回归测试）。
-- **同类普查**：核查 `src/virtual/virtual_list.mbt` 全部 5 种 `ListPatch`（`Splice`、`SetAt`、`Reorder`、`ReplaceAll`、`Clear`）、批处理入口 `handle_incoming_patches`、直接入口 `apply_patch` 以及 `reconcile` 中全部 `item_atom` / `index_atom` 写者：
-  1. `apply_splice` L695-702：在 `self.keys`、`self.items_mirror`、尾部 `self.key_to_index`、`self.heights` 与 `apply_anchor` 提交前中途触发 `item_atom.set` / `index_atom.set`；
-  2. `apply_set_at` L742-749（`new_key != old_key`）：当同批先前补丁（`Splice` / `SetAt` / `Clear`）移除某已挂载 key 且本条 `SetAt` 重新引入该 key 时完全遗漏更新其 `item_atom`；
-  3. `apply_set_at` L751-759（`new_key == old_key`）与 `apply_replace_all` L854-865：在 `heights.update` / `apply_anchor` 完成前提前触发 `item_atom.set`；
-  4. 批处理内先 `SetAt(k)` 再 `Splice` 删除 `k` 时，旧实现还会对即将卸载的 `k` 触发多余的 `item_atom.set`；
-  5. 另独立抽查 `FenwickHeights`（`0.0` 行高、`y == 0.0`、`NaN`/`Inf`、100k 行）、双矩阵 `W_children` 零二次扣除（变异验证必红）、重复 key 4 入口（变异验证 `apply_set_at` 必红）、`scale_factor` `1.0`/`1.5`/`2.0` 收敛、全挂载逐框一致、`1,000` vs `100,000` 行上界与 Pinned 零重建、以及并行边界与 `.deps/*` 零污染，均未检出其他缺陷。
-- **复现判断**：首次发现（`cycle 1` 首检，无历史复发）。
-- **阻塞判断依据（概念 8）**：缺陷位于 `M-01.1` 新建产品代码 `src/virtual/virtual_list.mbt` 中，直接违反核心目标 1、编号要求 1（`RxList` 全量 `ListPatch` 增量消费，残余容忍 `0`）与 `D-03`，且将在 `M-01.2` 被 `VirtualTable` / `VirtualTree` 直接复用，必须在本步闭合后方可推进。
+- **状态**：**已闭合**（`cycle 2` 独立验收于干净克隆 `_build/verify-cycle-2` @ `ce96861` 复验通过，证据：`docs/split-and-virtual-table/evidence/cycle-2/verifier_cycle2.log`）。
+- **根因机制与模块**：`多副本漂移` · `src/virtual`（原实现将存续挂载行 `item_atom` / `index_atom` 传播逻辑分散手写在 `apply_splice`、`apply_set_at`、`apply_replace_all` 三处补丁分支中，造成 `apply_set_at` 在 `new_key != old_key` 分支漏更，且在镜像/高度/锚点提交前中途触发同步 effect 暴露撕裂态）。
+- **结构性修复核验**：
+  - `grep -n "item_atom\.set\|index_atom\.set" src/virtual/virtual_list.mbt` 确认全包仅存单一权威写者（`reconcile()` Step 6 L1068 / L1070，在镜像、高度、锚点、离屏卸载、存续几何同步与新行挂载全部提交后经 `self.rt.batch` 派发）；
+  - 独立负向资格化：在干净克隆中仅将 `src/virtual/virtual_list.mbt` 回退至 `59ec82f` 并保留新测试，两项 `DEF-01` 回归测试精确命中目标断言失败（`Some("row-0-v1") != Some("row-0-v2-reintroduced")` 与 `2 != 1`，`12/14`），还原 `ce96861` 后三后端 `14/14` 全绿；
+  - 独立对抗性审查：追加 4 组附加场景（`QueueScheduler` 同批 `SetAt`+`Swap` 与离屏 `SetAt`+`Swap` 换入、同批前有效 `SetAt` 后 `DuplicateKey` 拒错、无调度器同步 `RxList::splice` effect 一致性、Step 6 批派发内重入 `list.dispose()`、`Clear`+`Splice` 无 `estimate_height` 实测高度收敛），`native`/`js`/`wasm-gc` 三后端 `15/15` 全绿，全诊断严格归零。
+- **逃逸证明与类别**：`cycle 1` 原 `12/12` 用例缺失跨补丁重引入与同步 effect 观察用例（逃逸类 **B 用例不足** + 结构性多副本写者）；已在 `c0751d9` 补齐三后端回归用例并消除多写者结构根因。
+- **复现判断**：首次发现并已闭合，无复发。
 
 ## 下一步要达成的结果
 
-- **所属里程碑与步**：`M-01`（`src/virtual/` 竖切） / `M-01.1`（修复 `DEF-01` 后保持 `M-01` 为 `开放`，待验收通过后再推进 `M-01.2`）。
-- **需成立的不变量与范围**：
-  1. **单一权威的提交后响应式传播（结构性消除 `DEF-01`）**：`VirtualList` 内对存续已挂载行 `item_atom` / `index_atom` 的更新须收口到单一权威位置，禁止分散在各补丁镜像变更中途触发；镜像字段（`keys`、`items_mirror`、`key_to_index`、`heights`）与视觉滚动锚点（`scroll_y`）须先全部提交完毕，且离屏/已删除行完成卸载后，再向存续已挂载行派发最终的 `item_atom` / `index_atom` 更新。
-  2. **跨补丁批处理全组合一致性（编号要求 1、`D-03`）**：在 `QueueScheduler` 批处理模式下，任意将已挂载 key 移除后于同一批次内重新引入的补丁组合——至少覆盖 `Splice` 删 + `SetAt` 重引入、`SetAt` 替换 + `SetAt` 重引入、`Clear` + `Splice` / `SetAt` 重引入，以及先 `SetAt` 改值后同批 `Splice` 删除（被删行不得收到多余更新且卸载严零）——`flush()` 后所有存续行必须保留原 `OwnerScope`（重建计数 `== 0`）并收到最终 `item` 与 `index`、同步更新后的布局高度与 `FenwickHeights` 一致，无陈旧数据残留。
-  3. **同步补丁下的无撕裂观察保证**：通过 `RxList` 订阅及直接调用 `VirtualList::apply_patch`（覆盖 `Splice` 同批删后重插、`SetAt`、`ReplaceAll`）触发的同步 row effect 在回调中读取 `item_count()`、`index_of_key(...)`、`row_offset(...)`、`scroll_y()` 时，必须观测到完全提交后的一致状态（而非循环中途的半更新状态）。
-  4. **不退化全部既有 `M-01.1` 不变量**：保持 `FenwickHeights`、`1,000` vs `100,000` 行常数上界、小规模全挂载逐框一致、Pinned 离屏恢复零重建、重复 key 4 入口原子拒绝、`DISPOSING` 守卫、全诊断严零清理、并行改动面隔离（仅 `src/virtual/` 与 `docs/split-and-virtual-table/`）及三后端零警告通过。
+- **所属里程碑与步**：`M-01`（`src/virtual/` 竖切） / `M-01.2`（完成 `VirtualTable` 与 `VirtualTree` 并通过全部 `M-01` 契约与全量门禁后，将 `M-01` 标为 `待审`，交下一圈独立验收者全量复验并退休 `R-01`）。
+- **需成立的不变量与范围（编号要求 3、`D-04`、契约 `C-1` 与 `C-3`）**：
+  1. **单一窗口化内核复用（`D-04`）**：`VirtualTable` 与 `VirtualTree` 均在 `src/virtual/` 内组合复用 `VirtualList` 作为纵向行窗口化内核，不得复制第二套虚拟滚动/前缀和/作用域对账实现。
+  2. **多列表格 `VirtualTable`（编号要求 3）**：
+     - 维护有序多列定义（列宽、最小/最大宽、可调宽约束等）及独立水平同步表头（纵向滚动时表头不随行内容滚走，水平滚动时表头与内容视口严格同步，不二次扣除滚动偏移）；
+     - 列宽调整仅增量更新表头、总内容宽度及当前物化行（`O(window + overscan + pinned)`）的单元格几何，不得遍历全量十万行或销毁重建存续行作用域；
+     - 在 `1.0x`、`1.5x`、`2.0x` 缩放比下，表头与可见行相邻列的物理右边界与下一列物理左边界严格闭合（`0px` 像素裂缝），且内容总宽/总高与实际列宽和行高总和一致；
+     - 继承 `VirtualList` 的 `ListPatch` 增量消费、重复 key 拒绝、`1,000` vs `100,000` 行常数上界、Pinned 行保留与严零清理。
+  3. **可折叠树 `VirtualTree`（编号要求 3）**：
+     - 维护全树节点与展开/折叠状态，严格拒绝全树范围内重复业务 key（含初始化与增量变更）；
+     - 展开/折叠节点时增量维护可见扁平投影与节点深度/缩进元数据，仅增删受影响子树范围，未折叠兄弟节点与 Pinned 节点保留原 `OwnerScope`/`LayoutNodeId`/`SceneNodeId`（重建计数 `== 0`）；
+     - 支持 `100,000` 级节点规模（含深度嵌套与大批量展开/折叠），固定视口下存活的 `OwnerScope`、`@layout` 节点、`@locus` 场景节点与塑形段落数严格受 `window + overscan + pinned` 常数上界约束；
+     - 折叠移除某已 Pinned 子树节点后再重新展开，以及整棵 `VirtualTree` 或其父作用域销毁后，`@delta`、`@layout` `is_clean()` 与 `@locus` 场景图及指针路由 `is_strictly_clean()` 严格归零。
+  4. **并行隔离与三后端零警告门禁（编号要求 7、`C-3`）**：
+     - 改动严格限定在 `src/virtual/` 与 `docs/split-and-virtual-table/`；`src/virtual/moon.pkg` 严禁导入 `fluxionlab/prism/app` 或任何 `src/*_native`；`.deps/{delta,layout,locus}` 零修改；
+     - 同步 `src/virtual/pkg.generated.mbti`（`bash scripts/update-mbti.sh` 零漂移），在 `native`、`js`、`wasm-gc` 三后端零警告全绿通过 `bash scripts/ci.sh`。
 - **完成条件**：
-  1. 结构性修复 `DEF-01` 并在 `src/virtual/virtual_list_test.mbt` 新增先红后绿回归测试，覆盖上述全部跨补丁重引入/删除批处理组合与直接 `apply_patch` 同步 effect 一致性断言；
-  2. 若公开接口有变同步 `src/virtual/pkg.generated.mbti`（`bash scripts/update-mbti.sh` 零漂移）；
-  3. `bash scripts/ci.sh` 在 `native`、`js`、`wasm-gc` 三后端及既有原生门禁零警告全绿，改动面严格仅限 `src/virtual/` 与 `docs/split-and-virtual-table/`，提交新检查点并推送至 `origin split-and-virtual-table`，在文末更新「工作者提案」（附修复前红/修复后绿证据路径）。
-- **下一圈（`cycle 2`）可二元判定预期**：
-  1. **【推进预期】** `DEF-01` 全部复现用例（`QueueScheduler` `Splice`+`SetAt`、`SetAt`+`SetAt`、`Clear`+`SetAt`/`Splice` 重引入及直接 `apply_patch(Splice)` 同步 effect 一致性）在 `native`/`js`/`wasm-gc` 三后端 100% 通过，且 `src/virtual/virtual_list.mbt` 中 `item_atom` 更新已收敛至单一提交后传播路径，未达成编号要求项由 `7` 降至 `6`（`M-01.1` 验收通过，可推进 `M-01.2`）。
-  2. **【门禁预期】** `bash scripts/update-mbti.sh` 零漂移、`bash scripts/ci.sh` 全 7 步退出码 `0` 零警告，改动面仅限 `src/virtual/` 与 `docs/split-and-virtual-table/`，`.deps/{delta,layout,locus}` 保持 `dirty=0`。
-- **预计投入**：续用工作者活动墙钟约 `5–8 分钟`；独立验收活动墙钟约 `3–5 分钟`。
+  1. 在 `src/virtual/` 中实现 `VirtualTable` 与 `VirtualTree` 及其确定性三后端单元测试（覆盖上述全部功能、边界、负向重复 key、多缩放 `1.0x`/`1.5x`/`2.0x` 零裂缝、100k 规模常数上界、Pinned 保留与严零诊断）；
+  2. 运行 `bash scripts/update-mbti.sh` 更新并核对 `src/virtual/pkg.generated.mbti` 零漂移；
+  3. 执行交验前自查（含独立负向/变异验证证明 `VirtualTable` 裂缝断言或 `VirtualTree` 上界/复用断言在被破坏时必红），运行完整 `bash scripts/ci.sh`（全 7 步零警告通过）并留存证据于 `docs/split-and-virtual-table/evidence/cycle-3/`；
+  4. 核验 `git diff --name-only "$(git merge-base origin/main HEAD)"..HEAD` 零越界，提交检查点并推送至 `origin split-and-virtual-table`，将 `M-01` 状态标为 `待审`，在文末填写「工作者提案」。
+- **下一圈（`cycle 3`）可二元判定预期**：
+  1. **【推进预期】** `src/virtual/` 完成 `VirtualTable` 与 `VirtualTree` 全部测试（含 `1.0x`/`1.5x`/`2.0x` 列边缘 `0px` 裂缝、列宽增量联动、树展开/折叠存续与 Pinned 行零重建、十万级节点常数上界、全树重复 key 拒绝及卸载严零诊断），在 `native`/`js`/`wasm-gc` 三后端 100% 通过，`M-01` 独立复验通过标为 `已完成`、`R-01` 退休，未达成编号要求项由 `6` 降至 `5`。
+  2. **【门禁预期】** `bash scripts/update-mbti.sh` 零漂移、`bash scripts/ci.sh` 全 7 步退出码 `0` 零警告，改动面仅限 `src/virtual/` 与 `docs/split-and-virtual-table/`，`src/virtual/moon.pkg` 无违规依赖，`.deps/{delta,layout,locus}` 保持 `dirty=0`。
+- **预计投入**：工作者活动墙钟约 `12–16 分钟`；独立验收（`M-01` 全里程碑复验）活动墙钟约 `4–6 分钟`。
 
 ## 门禁
 
-- **当前应红（`DEF-01` 未修复）**：
-  - `QueueScheduler` 同批 `Splice` 删 + `SetAt` 重引入已挂载 key、同批 `SetAt` 替 + `SetAt` 重引入已挂载 key、以及直接 `apply_patch(Splice)` 同步 effect 观察 `item_count()` / `index_of_key()` 回归用例（见 `docs/split-and-virtual-table/evidence/cycle-1/verifier_adversarial_repro.log`）。
-- **本步完成应绿**：
+- **当前应红（`M-01.2` 尚未实现）**：
+  - `src/virtual/` 尚未导出 `VirtualTable` 与 `VirtualTree`，编号要求 3 对应验收项尚未覆盖。
+- **本步完成应绿（`M-01` 待审全量门禁）**：
   - `bash scripts/update-mbti.sh && git diff --exit-code -- 'src/*.mbti' 'src/**/*.mbti'`
   - `moon check --deny-warn --target native ./src/virtual && moon check --deny-warn --target js ./src/virtual && moon check --deny-warn --target wasm-gc ./src/virtual`
-  - `moon test --target native ./src/virtual && moon test --target js ./src/virtual && moon test --target wasm-gc ./src/virtual`（含 `DEF-01` 全部回归测试）
+  - `moon test --target native ./src/virtual && moon test --target js ./src/virtual && moon test --target wasm-gc ./src/virtual`（覆盖 `FenwickHeights`、`VirtualList`、`VirtualTable`、`VirtualTree` 全部测试）
   - 边界与依赖检查：`git diff --name-only "$(git merge-base origin/main HEAD)"..HEAD` 仅含 `src/virtual/` 与 `docs/split-and-virtual-table/`，且 `src/virtual/moon.pkg` 不含 `fluxionlab/prism/app` 或 `_native`
+  - `bash scripts/ci.sh`（全 7 步零警告通过，含 `native`/`js`/`wasm-gc`、C11 `15/15`、macOS `16/16`、`WINDOWS_STATIC_OK` 与 `.deps/*` 零污染校验）
 - **不得退化**：
-  - `bash scripts/ci.sh`（全 7 步零警告通过，含 `native`/`js`/`wasm-gc`、C11 `15/15`、macOS `16/16`、`WINDOWS_STATIC_OK` 与 `.deps/*` 零污染校验）。
+  - `M-01.1` 全部 14 项 `FenwickHeights` / `VirtualList` / `DEF-01` 回归测试与全部既有基线门禁（`native`/`js`/`wasm-gc`/C11/macOS/Windows 静态检查）。
 
 ## 工作者提案
 
-- **检查点提交标识**：代码检查点 `c0751d990609fe54e314cf364e065e6171d22f6e`（`c0751d9`，`fix(virtual): unify post-commit row atom propagation in reconcile (DEF-01)`），随后提交本提案与 `retro.md` 更新并推送至 `origin split-and-virtual-table`。
-- **本步做了什么（结构性消除 `DEF-01`）**：
-  1. **单一权威的提交后响应式传播**：在 [`src/virtual/virtual_list.mbt`](../../src/virtual/virtual_list.mbt) 引入延迟待同步标记（`pending_item_updates : Map[K, Unit]` 与 `pending_replace_all_items : Bool`，在 `list_scope.on_cleanup` 与每次 `reconcile()` 分发前清零防重入），彻底删除 `apply_splice`、`apply_set_at`、`apply_replace_all` 中所有中途 `item_atom.set` / `index_atom.set` 调用，仅记录键级变更标记（其中 `apply_set_at` 统一覆盖 `new_key == old_key` 与 `new_key != old_key`）。
-  2. **完整提交后批量派发**：`reconcile()` 严格按序执行：先钳制并同步 `scroll_x`/`scroll_y` 与 `content_layout` 尺寸 → 卸载全部离屏/已删除行 → 提交全部存续行的新 `current_index`/`current_top`/`row_layout` 样式 → 挂载新进入窗口的行 → 最后在单一权威 Step 6（全文件唯一 `item_atom.set` L1068 / `index_atom.set` L1070）经 `self.rt.batch(...)` 向存续已挂载行原子派发最终 `item_atom` / `index_atom` 更新（带 `is_live()` 与 `is_scope_alive()` 守卫，保证已删除行零多余通知、同步 effect 无撕裂观察、item+index 合并单次触发）。
-  3. **同类普查与排除依据**：逐一核对全部 5 种 `ListPatch`（`Splice`、`SetAt`、`Reorder`、`ReplaceAll`、`Clear`）、队列批处理入口 `handle_incoming_patches`、直接入口 `apply_patch` 及 `reconcile()`，经 `grep -n "item_atom\.set\|index_atom\.set" src/virtual/virtual_list.mbt` 确认全包仅存单一写者（`evidence/cycle-2/virtual_checks.log`）。
-  4. **先红后绿回归证据**：在 [`src/virtual/virtual_list_test.mbt`](../../src/virtual/virtual_list_test.mbt) 新增 2 项完整回归测试，覆盖 `QueueScheduler` 同批 `Splice` 删 + `SetAt` 重引入、`SetAt` 替 + `SetAt` 重引入、`Clear` + `Splice`/`SetAt` 重引入、先 `SetAt` 后同批 `Splice` 删除（零多余更新与严零清理），以及直接 `apply_patch`（`Splice`/`SetAt`/`ReplaceAll`）同步 effect 观察 `item_count()`/`index_of_key()`/`row_offset()`/`scroll_y()`/`mounted_row_info()` 一致性与单次批触发：
-     - 修复前（`59ec82f`）运行同一回归测试失败 `2/14`（命中 `Some("row-0-v1") != Some("row-0-v2-reintroduced")` 与 `2 != 1`；证据：`evidence/cycle-2/def01_red.log`）；
-     - 修复后（`c0751d9`）运行同一回归测试三后端全部通过 `14/14`（证据：`evidence/cycle-2/virtual_checks.log`）。
-- **实际投入**：续用活动墙钟约 `4 分钟`（预计 `5–8 分钟`）。
+- **本步做了什么（`M-01.2`）**：
+  - 在 `src/virtual/` 中严格遵循 `D-04` 单一窗口化内核复用原则，组合 `VirtualList` 实现了多列表格 `VirtualTable[T, K]`（`src/virtual/virtual_table.mbt`）与可折叠树 `VirtualTree[T, K]`（`src/virtual/virtual_tree.mbt`），同步更新 `src/virtual/pkg.generated.mbti`（`bash scripts/update-mbti.sh` 零漂移）。
+  - **`VirtualTable[T, K]`**：维护有序多列定义（`TableColumn` 含 `id`/`title`/`width`/`min_width`/`max_width`/`resizable` 校验与重复列 ID 拒绝）及独立水平同步表头视口（`header_viewport_scene.set_scroll_offset(Vec2::new(scroll_x, 0.0))` 纵向固定、横向与内容视口严格同步且不二次扣除滚动偏移）；列宽调整仅增量更新表头、总内容宽与当前物化行（`O(window + overscan + pinned)`，不遍历全量行、不销毁重建存续/Pinned 行作用域，并按 `N-01` 显式设置 `flex_shrink(0.0)`），在 `1.0x`/`1.5x`/`2.0x` 下经 `@layout` 累积边缘像素网格对齐实现表头与可见行相邻列 `0px` 物理像素裂缝与表头/正文精确对齐；完整继承 `VirtualList` 的 5 种 `ListPatch` 消费、重复行 key 拒绝、变高测量回写、跨窗口 `Reorder`、Pinned 行保留与严零清理。
+  - **`VirtualTree[T, K]`**：维护单一权威全树节点表 `nodes`（纯迭代式遍历支持深度嵌套无栈溢出，初始化与增量 `insert_node`/`replace_roots` 严格拒绝含折叠子树在内的全树重复业务 key），通过内部 `@delta.RxList[K]` 向组合的 `VirtualList` 执行精确 `splice`/`replace_data` 增量维护可见扁平投影与 `depth * indent_width` 缩进；展开/折叠通过提交后细粒度 `expanded`/`has_children`/`data`/`depth` 原子更新，确保被切换节点本身、未折叠兄弟与 Pinned 行零销毁重建；正确处理 Pinned 子树折叠卸载与再展开自动恢复，支持 `100,000+` 节点规模下的常数物化上界与全诊断严零清理。
+  - **测试覆盖与独立变异自查**：新增 `src/virtual/virtual_table_test.mbt`（5 项测试）与 `src/virtual/virtual_tree_test.mbt`（5 项测试），连同 `M-01.1` 共 `24/24` 项在 `native`/`js`/`wasm-gc` 三后端全部通过（耗时 `1.27s` / `0.48s` / `0.45s`）；交验前执行 2 项独立变异验证并还原：向表格行注入 `1px` 列间距时裂缝与世界坐标对齐断言精确红灯（`47 != 48`、`22/24`），关闭折叠子树重复 key 校验时树重复 key 测试精确红灯（`Ok(()) != Err(DuplicateKey(10))`、`23/24`）；全量 `bash scripts/ci.sh` 全 7 步零警告通过（`native 60/60`、`js 57/57`、`wasm-gc 57/57`、`C11_ROUNDTRIP_PASS tests=15`、`MACOS_HOST_PASS tests=16`、`WINDOWS_STATIC_OK`、`.deps/*` 均 `dirty=0`）。
+  - 已将里程碑 `M-01` 标为 **`待审`**（代码检查点提交：`522ca3565a4d635e71dd28670a85c8874128972a`）。
+- **实际投入**：约 `16 分钟`（预计 `12–16 分钟`，命中预计投入上限）。
 - **对照预期的完成情况**：
-  1. **推进预期**：全部达成——`DEF-01` 全部复现组合与同步 effect 一致性测试在 `native`/`js`/`wasm-gc` 三后端 `14/14` 全绿，`item_atom`/`index_atom` 写者已收口至 `reconcile()` Step 6 单一路径。
-  2. **门禁预期**：全部达成——`bash scripts/update-mbti.sh` 零漂移，`bash scripts/ci.sh` 全 7 步零警告通过（`native 50/50`、`js 47/47`、`wasm-gc 47/47`、`C11_ROUNDTRIP_PASS tests=15`、`MACOS_HOST_PASS tests=16`、`WINDOWS_STATIC_OK`、`.deps/*` 零污染；证据：`evidence/cycle-2/ci.log`），改动面严格仅限 `src/virtual/` 与 `docs/split-and-virtual-table/`，且 `src/virtual/moon.pkg` 无违规导入（证据：`evidence/cycle-2/boundary_check.log`）。
-- **进度量的本步值及来源**：建议更新为 `6`（`未达成的编号要求项(down)`: `7 -> 6`，`M-01.1` 编号要求 1、2 闭合；来源：`evidence/cycle-2/{def01_red.log,virtual_checks.log,ci.log,boundary_check.log}`）。`M-01` 保持 `开放`，待验收通过后推进 `M-01.2`。
-- **下一步提案及理由**：`M-01.1` 验收通过后推进至 `M-01.2`（基于 `VirtualList` 实现 `VirtualTable[T, K]` 与 `VirtualTree[T, K]` 并标 `M-01` 为 `待审`、退休 `R-01`）。
-- **复评或换量提案**：无。
-- **向主 agent 提过的问题及得到的回答**：无。
+  1. `VirtualTable` 与 `VirtualTree` 全部不变量与三后端测试（含 `1.0x`/`1.5x`/`2.0x` 零裂缝、列宽 `O(mounted)` 增量联动、`1,000` vs `100,000` 行/节点常数上界、Pinned 行保留与折叠再展开、全树重复 key 与 `DISPOSING` 拒绝及严零诊断）：全部达成并留存证据于 `docs/split-and-virtual-table/evidence/cycle-3/`；
+  2. 全量门禁与隔离边界：`bash scripts/update-mbti.sh` 零漂移、`bash scripts/ci.sh` 退出码 `0` 零警告、改动面仅限 `src/virtual/` 与 `docs/split-and-virtual-table/`（`out_of_bounds_count=0`）、`src/virtual/moon.pkg` 无违规依赖、`.deps/{delta,layout,locus}` 均 `dirty=0`。
+- **进度量的本步值及来源**：待验收者独立复验确认，预计 `未达成的编号要求项(down)` 由 `6` 降至 `5`（编号要求 1、2、3 全部达成，来源：`docs/split-and-virtual-table/evidence/cycle-3/{virtual_checks.log,ci.log,boundary_check.log}`）。
+- **下一步提案及理由**：待 `cycle 3` 独立验收者全量复验 `M-01` 通过并退休 `R-01` 后，推进至 `M-02.1`（在 `src/widgets/` 建立 `moon.pkg`、实现 `SplitPane` 与 `ScrollView`，含 `ScrollView` + `VirtualList` 静止鼠标滚轮 `sync_hover` 集成测试与 `1.0x`/`1.5x`/`2.0x` 分栏无裂缝验证）。
+- **复评或换量提案**：无（进度量与圈数估算 `C = 6` 均与实测吻合，`100,000` 行/节点三后端测试单后端均 `< 1.3s`，无需换量或复评）。
+- **向主 agent 提过的问题及得到的回答**：
+  - 问题：自查时误执行无路径参数的裸 `moon fmt` 顺带格式化了 `.deps/layout`（19 文件）与 `.deps/locus`（22 文件），鉴于 `.deps/*` 严格只读未私自还原，请示主 agent 处理。
+  - 回答：主 agent 核实均为纯格式差异并已立即还原至原始干净 `HEAD`（`.deps/delta 77b41bb`、`.deps/layout c36d709`、`.deps/locus bb7d918` 均 `dirty=0`），指示后续严禁运行裸 `moon fmt`/`moon info`，统一使用显式路径 `moon fmt ./src/virtual` 与 `bash scripts/update-mbti.sh` 并重跑 `bash scripts/ci.sh` 留存全绿证据。
+- **证据位置**：
+  - 代码检查点：`522ca3565a4d635e71dd28670a85c8874128972a`
+  - 门禁与自查日志：`docs/split-and-virtual-table/evidence/cycle-3/{virtual_checks.log,ci.log,boundary_check.log,mutation_table_seam_red.log,mutation_tree_dup_red.log}`
