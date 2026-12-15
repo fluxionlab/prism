@@ -9,10 +9,35 @@ extern "C" {
 #endif
 
 #define PRISM_SPINE_ABI_VERSION 1U
+#define PRISM_WINDOW_ABI_VERSION 2U
 
 /* Built-in business root kinds matching src/app/roots.mbt */
 #define PRISM_APP_KIND_COUNTER 0
 #define PRISM_APP_KIND_TOGGLE_BANNER 1
+#define PRISM_APP_KIND_DPI_SEAM_TEST 2
+#define PRISM_APP_KIND_LIFECYCLE_PROBE 3
+
+/* Invalid sentinel for 64-bit generational WindowHandle ((host_generation << 32) | window_id) */
+#define PRISM_INVALID_WINDOW_HANDLE 0ULL
+
+static inline int32_t prism_window_handle_id(uint64_t handle) {
+  return (int32_t)(uint32_t)(handle & 0xFFFFFFFFULL);
+}
+
+static inline int32_t prism_window_handle_generation(uint64_t handle) {
+  return (int32_t)(uint32_t)((handle >> 32) & 0xFFFFFFFFULL);
+}
+
+static inline uint64_t prism_window_handle_pack(int32_t window_id, int32_t host_generation) {
+  if (window_id < 1 || host_generation < 1) {
+    return PRISM_INVALID_WINDOW_HANDLE;
+  }
+  return (((uint64_t)(uint32_t)host_generation) << 32) | ((uint64_t)(uint32_t)window_id);
+}
+
+static inline int prism_window_handle_is_valid(uint64_t handle) {
+  return prism_window_handle_id(handle) >= 1 && prism_window_handle_generation(handle) >= 1;
+}
 
 /* Status and error codes returned across the C-ABI and C11 wire codecs */
 #define PRISM_OK 0
@@ -42,6 +67,11 @@ extern "C" {
 #define PRISM_ERR_OUT_OF_MEMORY -29
 #define PRISM_ERR_REENTRANCY -30
 #define PRISM_ERR_POOL_VIOLATION -31
+#define PRISM_ERR_STALE_WINDOW -32
+#define PRISM_ERR_NO_PENDING_COMMIT -33
+#define PRISM_ERR_FRAME_SEQ_MISMATCH -34
+#define PRISM_ERR_WINDOW_NOT_REGISTERED -35
+#define PRISM_ERR_WINDOW_ALREADY_REGISTERED -36
 
 /* Font style tags */
 #define PRISM_FONT_STYLE_NORMAL 0
@@ -135,15 +165,55 @@ typedef struct prism_host_vtable {
   prism_host_on_frame_commit_fn on_frame_commit;
 } prism_host_vtable_t;
 
+/*
+ * Multi-window generational callback table (Q-02, ABI v2, N-02).
+ * Carries 64-bit `window_handle` (`((host_generation << 32) | window_id)`) so
+ * the shared router dispatches callbacks per window without global overwrite.
+ * Note: `in_host_callback` reentrancy protection is active during all callbacks;
+ * hosts must invoke `prism_window_ack_frame` / `prism_window_reject_frame`
+ * AFTER `on_frame_commit` returns.
+ */
+typedef int32_t (*prism_window_measure_text_fn)(
+    void *user_data,
+    uint64_t window_handle,
+    const uint16_t *text_utf16,
+    int32_t text_utf16_len,
+    const uint16_t *font_family_utf16,
+    int32_t font_family_utf16_len,
+    const prism_text_measure_params_t *params,
+    prism_text_measure_result_t *out_result);
+
+typedef void (*prism_window_release_layout_text_fn)(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t shaped_text_id);
+
+typedef void (*prism_window_on_frame_commit_fn)(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *commit_bytes,
+    int32_t commit_len);
+
+typedef struct prism_window_host_vtable {
+  uint32_t abi_version;
+  uint32_t struct_size;
+  void *user_data;
+  prism_window_measure_text_fn measure_text;
+  prism_window_release_layout_text_fn release_layout_text;
+  prism_window_on_frame_commit_fn on_frame_commit;
+} prism_window_host_vtable_t;
+
 typedef struct prism_session_diagnostics {
   int32_t delta_clean;
   int32_t layout_clean;
   int32_t scene_strictly_clean;
   int32_t router_strictly_clean;
   int32_t tracked_scene_shaped_texts;
+  int32_t tracked_text_nodes;
   int32_t registered_node_cursors;
   int32_t registered_hooks;
   int32_t disposed;
+  int32_t is_window_strictly_clean;
   int32_t is_strictly_clean;
 } prism_session_diagnostics_t;
 
@@ -172,6 +242,9 @@ typedef struct prism_frame_stats {
 /* C11 stub registration & out-record readback API (implemented in spine_stub.c) */
 int32_t prism_spine_set_host_vtable(const prism_host_vtable_t *vtable);
 void prism_spine_clear_host_vtable(void);
+int32_t prism_spine_set_window_vtable(const prism_window_host_vtable_t *vtable);
+void prism_spine_clear_window_vtable(void);
+int32_t prism_spine_last_window_error(void);
 int32_t prism_spine_read_last_diagnostics(prism_session_diagnostics_t *out_diag);
 int32_t prism_spine_read_last_frame_stats(prism_frame_stats_t *out_stats);
 

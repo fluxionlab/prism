@@ -1045,6 +1045,1222 @@ static void test_concurrent_dual_business_roots(void) {
   host_ctx_deinit(&ctx);
 }
 
+/* ============================================================================
+ * Q-02 Multi-window generational C-ABI, wire protocol, four-party text pool,
+ * and Core Goal 3 (all 6 fault/lifecycle scenarios) C11 roundtrip tests
+ * ============================================================================ */
+
+typedef struct mw_win_ctx {
+  uint64_t expected_handle;
+  prism_text_pool_t pool;
+  int32_t native_objects_live;
+  int32_t measure_calls;
+  int32_t release_calls;
+  int32_t commit_calls;
+  int32_t wrong_handle_callbacks;
+  int32_t decode_errors;
+  int32_t saw_utf16_probe_string;
+
+  /* Staged candidate & last commit buffer copy (never hold borrowed pointers) */
+  int32_t has_staged;
+  prism_staged_candidate_t staged;
+  uint8_t *last_commit_copy;
+  size_t last_commit_len;
+  int32_t last_frame_seq;
+  int32_t last_flags;
+  int32_t last_cursor;
+  int32_t last_acq_count;
+  int32_t last_ret_count;
+  int32_t last_acq_ids[32];
+  int32_t last_ret_ids[32];
+  int32_t last_damage_count;
+  double last_damage_area;
+  prism_rect_t last_damage_rects[16];
+  int32_t last_drawn_ids[32];
+  int32_t last_drawn_count;
+
+  /* Reentrancy probe toggles */
+  int32_t inject_reentrancy_on_measure;
+  int32_t inject_reentrancy_on_commit;
+  int32_t reentrancy_rcs[10];
+  int32_t reentrancy_count;
+} mw_win_ctx_t;
+
+static void mw_destroy_native_text(void *ctx_ptr, int32_t id, void *native_obj) {
+  (void)id;
+  mw_win_ctx_t *ctx = (mw_win_ctx_t *)ctx_ptr;
+  test_shaped_obj_t *obj = (test_shaped_obj_t *)native_obj;
+  if (obj != NULL) {
+    free(obj->utf16);
+    free(obj);
+    ctx->native_objects_live -= 1;
+  }
+}
+
+static void mw_win_ctx_init(mw_win_ctx_t *ctx, int32_t start_id) {
+  memset(ctx, 0, sizeof(*ctx));
+  (void)prism_text_pool_init(&ctx->pool, start_id, mw_destroy_native_text, ctx);
+}
+
+static void mw_win_ctx_deinit(mw_win_ctx_t *ctx) {
+  if (ctx->has_staged) {
+    (void)prism_text_pool_cancel_candidate(&ctx->pool, &ctx->staged);
+    ctx->has_staged = 0;
+  }
+  free(ctx->last_commit_copy);
+  ctx->last_commit_copy = NULL;
+  ctx->last_commit_len = 0;
+  (void)prism_text_pool_deinit(&ctx->pool);
+}
+
+static int mw_obj_equals_ascii(const test_shaped_obj_t *obj, const char *ascii) {
+  if (obj == NULL || ascii == NULL) {
+    return 0;
+  }
+  size_t len = strlen(ascii);
+  if ((size_t)obj->utf16_len != len) {
+    return 0;
+  }
+  for (size_t i = 0; i < len; i++) {
+    if (obj->utf16[i] != (uint16_t)(unsigned char)ascii[i]) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int32_t mw_find_drawn_id_by_ascii(const mw_win_ctx_t *ctx, const char *ascii) {
+  for (int32_t i = 0; i < ctx->last_drawn_count; i++) {
+    const test_shaped_obj_t *obj =
+        (const test_shaped_obj_t *)prism_text_pool_get(&ctx->pool, ctx->last_drawn_ids[i]);
+    if (mw_obj_equals_ascii(obj, ascii)) {
+      return ctx->last_drawn_ids[i];
+    }
+  }
+  return 0;
+}
+
+static int mw_last_retired_contains(const mw_win_ctx_t *ctx, int32_t id) {
+  for (int32_t i = 0; i < ctx->last_ret_count && i < 32; i++) {
+    if (ctx->last_ret_ids[i] == id) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int mw_last_acquired_contains(const mw_win_ctx_t *ctx, int32_t id) {
+  for (int32_t i = 0; i < ctx->last_acq_count && i < 32; i++) {
+    if (ctx->last_acq_ids[i] == id) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+extern uint64_t prism_window_create(int32_t, double, double, double);
+
+static void mw_run_reentrancy_probes(mw_win_ctx_t *ctx, uint64_t handle) {
+  prism_host_event_t ev = prism_event_idle_tick();
+  prism_session_diagnostics_t d;
+  prism_frame_stats_t s;
+  prism_window_callbacks_t dummy_cbs;
+  memset(&dummy_cbs, 0, sizeof(dummy_cbs));
+  dummy_cbs.measure_text = NULL;
+  uint64_t dummy_h = 0;
+
+  ctx->reentrancy_count = 0;
+  ctx->reentrancy_rcs[ctx->reentrancy_count++] = prism_bridge_window_render_frame(handle);
+  ctx->reentrancy_rcs[ctx->reentrancy_count++] = prism_bridge_window_dispatch_event(handle, &ev);
+  ctx->reentrancy_rcs[ctx->reentrancy_count++] = prism_bridge_window_ack_frame(handle, 0);
+  ctx->reentrancy_rcs[ctx->reentrancy_count++] = prism_bridge_window_reject_frame(handle, 0);
+  ctx->reentrancy_rcs[ctx->reentrancy_count++] = prism_bridge_window_surface_lost(handle);
+  ctx->reentrancy_rcs[ctx->reentrancy_count++] = prism_bridge_window_destroy(handle);
+  ctx->reentrancy_rcs[ctx->reentrancy_count++] = prism_bridge_window_get_diagnostics(handle, &d);
+  ctx->reentrancy_rcs[ctx->reentrancy_count++] = prism_bridge_window_get_last_stats(handle, &s);
+  /* Also test prism_window_create reentrancy directly */
+  (void)dummy_h;
+  uint64_t created = prism_window_create(PRISM_APP_KIND_COUNTER, 300.0, 200.0, 1.0);
+  ctx->reentrancy_rcs[ctx->reentrancy_count++] =
+      (created == PRISM_INVALID_WINDOW_HANDLE) ? prism_spine_last_window_error() : PRISM_OK;
+}
+
+static int32_t mw_cb_measure_text(
+    void *user_data,
+    uint64_t window_handle,
+    const uint16_t *text_utf16,
+    int32_t text_utf16_len,
+    const uint16_t *font_family_utf16,
+    int32_t font_family_utf16_len,
+    const prism_text_measure_params_t *params,
+    prism_text_measure_result_t *out_result) {
+  (void)font_family_utf16;
+  (void)font_family_utf16_len;
+  mw_win_ctx_t *ctx = (mw_win_ctx_t *)user_data;
+  if (ctx->expected_handle != 0 && window_handle != ctx->expected_handle) {
+    ctx->wrong_handle_callbacks += 1;
+  }
+  ctx->measure_calls += 1;
+
+  if (ctx->inject_reentrancy_on_measure) {
+    ctx->inject_reentrancy_on_measure = 0;
+    mw_run_reentrancy_probes(ctx, window_handle);
+  }
+
+  if (text_utf16_len == 4 && text_utf16 != NULL &&
+      text_utf16[0] == 0x0041U &&
+      text_utf16[1] == 0x0000U &&
+      text_utf16[2] == 0xD83DU &&
+      text_utf16[3] == 0xDE00U) {
+    ctx->saw_utf16_probe_string += 1;
+  }
+
+  test_shaped_obj_t *obj = (test_shaped_obj_t *)calloc(1, sizeof(test_shaped_obj_t));
+  if (obj == NULL) {
+    return PRISM_ERR_OUT_OF_MEMORY;
+  }
+  if (text_utf16_len > 0 && text_utf16 != NULL) {
+    obj->utf16 = (uint16_t *)malloc((size_t)text_utf16_len * sizeof(uint16_t));
+    if (obj->utf16 == NULL) {
+      free(obj);
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
+    memcpy(obj->utf16, text_utf16, (size_t)text_utf16_len * sizeof(uint16_t));
+  }
+  obj->utf16_len = text_utf16_len;
+  obj->font_size = params->font_size;
+  ctx->native_objects_live += 1;
+
+  int32_t id = prism_text_pool_alloc(&ctx->pool, obj);
+  if (id < PRISM_SHAPED_TEXT_ID_MIN) {
+    mw_destroy_native_text(ctx, 0, obj);
+    return id;
+  }
+
+  double font_size = params->font_size;
+  double line_height = font_size * 1.25;
+  if (params->line_height_kind == PRISM_LINE_HEIGHT_MULTIPLE) {
+    line_height = font_size * params->line_height_value;
+  } else if (params->line_height_kind == PRISM_LINE_HEIGHT_PX) {
+    line_height = params->line_height_value;
+  }
+  double char_w = font_size * 0.6;
+  double raw_w = (double)text_utf16_len * char_w;
+  int32_t line_count = 1;
+  double final_w = raw_w;
+  if (params->avail_width_kind == PRISM_AVAIL_DEFINITE &&
+      params->avail_width_value > 0.0 &&
+      raw_w > params->avail_width_value &&
+      params->wrap_mode_tag != PRISM_TEXT_WRAP_NO_WRAP) {
+    int32_t cpl = (int32_t)floor(params->avail_width_value / char_w);
+    if (cpl < 1) cpl = 1;
+    line_count = (text_utf16_len + cpl - 1) / cpl;
+    if (line_count < 1) line_count = 1;
+    if (params->max_lines > 0 && line_count > params->max_lines) {
+      line_count = params->max_lines;
+    }
+    final_w = params->avail_width_value;
+  }
+  double final_h = (double)line_count * line_height;
+  double first_baseline = font_size * 0.8;
+  double last_baseline = (double)(line_count - 1) * line_height + first_baseline;
+
+  out_result->line_count = line_count;
+  out_result->shaped_text_id = id;
+  out_result->width = final_w;
+  out_result->height = final_h;
+  out_result->first_baseline = first_baseline;
+  out_result->last_baseline = last_baseline;
+  return PRISM_OK;
+}
+
+static void mw_cb_release_layout_text(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t shaped_text_id) {
+  mw_win_ctx_t *ctx = (mw_win_ctx_t *)user_data;
+  if (ctx->expected_handle != 0 && window_handle != ctx->expected_handle) {
+    ctx->wrong_handle_callbacks += 1;
+  }
+  ctx->release_calls += 1;
+  (void)prism_text_pool_release_layout(&ctx->pool, shaped_text_id);
+}
+
+static void mw_cb_on_frame_commit(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *commit_bytes,
+    int32_t commit_len) {
+  mw_win_ctx_t *ctx = (mw_win_ctx_t *)user_data;
+  if (ctx->expected_handle != 0 && window_handle != ctx->expected_handle) {
+    ctx->wrong_handle_callbacks += 1;
+  }
+  ctx->commit_calls += 1;
+
+  if (ctx->inject_reentrancy_on_commit) {
+    ctx->inject_reentrancy_on_commit = 0;
+    mw_run_reentrancy_probes(ctx, window_handle);
+  }
+
+  if (commit_bytes == NULL || commit_len <= 0) {
+    ctx->decode_errors += 1;
+    return;
+  }
+
+  free(ctx->last_commit_copy);
+  ctx->last_commit_copy = (uint8_t *)malloc((size_t)commit_len);
+  if (ctx->last_commit_copy != NULL) {
+    memcpy(ctx->last_commit_copy, commit_bytes, (size_t)commit_len);
+    ctx->last_commit_len = (size_t)commit_len;
+  }
+
+  prism_frame_commit_view_t view;
+  int32_t err_off = 0;
+  int32_t rc = prism_decode_frame_commit(commit_bytes, (size_t)commit_len, &view, &err_off);
+  if (rc != PRISM_OK) {
+    fprintf(stderr, "mw FrameCommit decode error rc=%d offset=%d\n", rc, err_off);
+    ctx->decode_errors += 1;
+    return;
+  }
+
+  ctx->last_frame_seq = view.frame_seq;
+  ctx->last_flags = view.flags;
+  ctx->last_cursor = view.cursor_kind;
+  ctx->last_acq_count = view.scene_acquired_count;
+  ctx->last_ret_count = view.scene_retired_count;
+  for (int32_t i = 0; i < view.scene_acquired_count && i < 32; i++) {
+    ctx->last_acq_ids[i] = prism_frame_commit_acquired_id(&view, i);
+  }
+  for (int32_t i = 0; i < view.scene_retired_count && i < 32; i++) {
+    ctx->last_ret_ids[i] = prism_frame_commit_retired_id(&view, i);
+  }
+  ctx->last_damage_count = view.damage_count;
+  ctx->last_damage_area = 0.0;
+  for (int32_t i = 0; i < view.damage_count; i++) {
+    prism_rect_t r;
+    if (prism_locus_damage_rect(&view, i, &r) == PRISM_OK) {
+      ctx->last_damage_area += r.width * r.height;
+      if (i < 16) {
+        ctx->last_damage_rects[i] = r;
+      }
+    }
+  }
+
+  ctx->last_drawn_count = 0;
+  if (!prism_frame_commit_is_noop(&view) && prism_frame_commit_has_ops(&view)) {
+    prism_locus_op_cursor_t cur;
+    prism_locus_op_cursor_init(&cur, &view);
+    prism_locus_op_t op;
+    while (prism_locus_next_op(&cur, &op) == 1) {
+      if (op.opcode == PRISM_LOCUS_OP_DRAW_TEXT_RUN && op.shaped_text_id > 0) {
+        if (ctx->last_drawn_count < 32) {
+          ctx->last_drawn_ids[ctx->last_drawn_count++] = op.shaped_text_id;
+        }
+      }
+    }
+  }
+
+  /* Stage candidate in four-party pool WITHOUT advancing scene_held yet (D-03) */
+  if (ctx->has_staged) {
+    (void)prism_text_pool_cancel_candidate(&ctx->pool, &ctx->staged);
+    ctx->has_staged = 0;
+  }
+  int32_t src = prism_text_pool_stage_candidate(&ctx->pool, &view, &ctx->staged);
+  if (src != PRISM_OK) {
+    ctx->decode_errors += 1;
+  } else {
+    ctx->has_staged = 1;
+  }
+}
+
+static prism_window_callbacks_t mw_make_callbacks(mw_win_ctx_t *ctx) {
+  prism_window_callbacks_t cbs;
+  memset(&cbs, 0, sizeof(cbs));
+  cbs.user_data = ctx;
+  cbs.measure_text = mw_cb_measure_text;
+  cbs.release_layout_text = mw_cb_release_layout_text;
+  cbs.on_frame_commit = mw_cb_on_frame_commit;
+  return cbs;
+}
+
+static int32_t mw_raster_verify_live(
+    void *rasterize_ctx,
+    const prism_frame_commit_view_t *commit) {
+  mw_win_ctx_t *ctx = (mw_win_ctx_t *)rasterize_ctx;
+  if (!prism_frame_commit_is_noop(commit) && prism_frame_commit_has_ops(commit)) {
+    prism_locus_op_cursor_t cur;
+    prism_locus_op_cursor_init(&cur, commit);
+    prism_locus_op_t op;
+    while (prism_locus_next_op(&cur, &op) == 1) {
+      if (op.opcode == PRISM_LOCUS_OP_DRAW_TEXT_RUN && op.shaped_text_id > 0) {
+        prism_text_holder_counts_t hc;
+        if (!prism_text_pool_get_holders(&ctx->pool, op.shaped_text_id, &hc) ||
+            hc.gpu_in_flight < 1) {
+          return PRISM_ERR_POOL_VIOLATION;
+        }
+      }
+    }
+  }
+  return PRISM_OK;
+}
+
+static int32_t mw_commit_and_ack(
+    uint64_t handle,
+    mw_win_ctx_t *ctx,
+    prism_gpu_flight_ticket_t *async_ticket_opt) {
+  if (!ctx->has_staged || ctx->last_commit_copy == NULL) {
+    return PRISM_ERR_NO_PENDING_COMMIT;
+  }
+  prism_frame_commit_view_t view;
+  int32_t err_off = 0;
+  int32_t drc = prism_decode_frame_commit(
+      ctx->last_commit_copy, ctx->last_commit_len, &view, &err_off);
+  if (drc != PRISM_OK) {
+    return drc;
+  }
+  int32_t frame_seq = ctx->staged.frame_seq;
+  int32_t crc = prism_text_pool_commit_candidate_async(
+      &ctx->pool, &ctx->staged, &view, mw_raster_verify_live, ctx, async_ticket_opt);
+  ctx->has_staged = 0;
+  if (crc != PRISM_OK) {
+    return crc;
+  }
+  return prism_bridge_window_ack_frame(handle, frame_seq);
+}
+
+static int32_t mw_apply_teardown_staged(mw_win_ctx_t *ctx) {
+  if (!ctx->has_staged) {
+    return PRISM_OK;
+  }
+  int32_t crc = prism_text_pool_commit_candidate_sync(&ctx->pool, &ctx->staged, NULL, NULL, NULL);
+  ctx->has_staged = 0;
+  return crc;
+}
+
+static int32_t mw_reject_staged(uint64_t handle, mw_win_ctx_t *ctx) {
+  if (!ctx->has_staged) {
+    return PRISM_ERR_NO_PENDING_COMMIT;
+  }
+  int32_t frame_seq = ctx->staged.frame_seq;
+  int32_t crc = prism_text_pool_cancel_candidate(&ctx->pool, &ctx->staged);
+  ctx->has_staged = 0;
+  if (crc != PRISM_OK) {
+    return crc;
+  }
+  return prism_bridge_window_reject_frame(handle, frame_seq);
+}
+
+/* ---- Test 9: EVENT_TAG_SURFACE_LOST (10) & EVENT_TAG_PROBE_STEP (11) codec ---- */
+
+static void test_wire_surface_lost_and_probe_step_codec(void) {
+  uint8_t buf[PRISM_HOST_EVENT_BYTES];
+  prism_host_event_t decoded;
+  int32_t err_off = -1;
+
+  /* 1. SURFACE_LOST positive encode/decode */
+  prism_host_event_t ev_sl = prism_event_surface_lost();
+  CHECK_EQ_I32(prism_encode_host_event(&ev_sl, buf), PRISM_OK, "encode SURFACE_LOST ok");
+  CHECK_EQ_I32(prism_decode_host_event(buf, sizeof(buf), &decoded, &err_off), PRISM_OK, "decode SURFACE_LOST ok");
+  CHECK_EQ_I32(decoded.tag, PRISM_EVENT_TAG_SURFACE_LOST, "decoded tag == 10");
+
+  /* 2. SURFACE_LOST non-zero padding rejected at every payload/padding offset */
+  const int32_t sl_pad_offsets[] = {16, 20, 24, 28, 32, 40, 48};
+  for (size_t i = 0; i < sizeof(sl_pad_offsets) / sizeof(sl_pad_offsets[0]); i++) {
+    uint8_t bad[PRISM_HOST_EVENT_BYTES];
+    memcpy(bad, buf, sizeof(bad));
+    bad[sl_pad_offsets[i]] = 1;
+    err_off = -1;
+    CHECK_EQ_I32(
+        prism_decode_host_event(bad, sizeof(bad), &decoded, &err_off),
+        PRISM_ERR_NON_ZERO_PADDING,
+        "SURFACE_LOST non-zero padding rejected in C11");
+    CHECK_EQ_I32(err_off, sl_pad_offsets[i], "SURFACE_LOST padding err_off matches");
+  }
+
+  /* 3. PROBE_STEP valid 1..5 encode/decode */
+  for (int32_t step = PRISM_PROBE_STEP_MIN; step <= PRISM_PROBE_STEP_MAX; step++) {
+    prism_host_event_t ev_ps = prism_event_probe_step(step);
+    CHECK_EQ_I32(prism_encode_host_event(&ev_ps, buf), PRISM_OK, "encode PROBE_STEP valid");
+    CHECK_EQ_I32(prism_decode_host_event(buf, sizeof(buf), &decoded, &err_off), PRISM_OK, "decode PROBE_STEP valid");
+    CHECK_EQ_I32(decoded.tag, PRISM_EVENT_TAG_PROBE_STEP, "decoded tag == 11");
+    CHECK_EQ_I32(decoded.pointer_id, step, "decoded probe step matches");
+  }
+
+  /* 4. PROBE_STEP out-of-range (0, -1, 6) rejected by encoder & decoder */
+  const int32_t bad_steps[] = {0, -1, 6, 99};
+  for (size_t i = 0; i < sizeof(bad_steps) / sizeof(bad_steps[0]); i++) {
+    prism_host_event_t ev_bad = prism_event_probe_step(bad_steps[i]);
+    CHECK_EQ_I32(prism_encode_host_event(&ev_bad, buf), PRISM_ERR_INVALID_VALUE, "encode out-of-range probe step rejected");
+
+    prism_host_event_t ev_ok = prism_event_probe_step(1);
+    CHECK_EQ_I32(prism_encode_host_event(&ev_ok, buf), PRISM_OK, "encode base probe step");
+    write_i32_le_buf(buf + 16, bad_steps[i]);
+    err_off = -1;
+    CHECK_EQ_I32(prism_decode_host_event(buf, sizeof(buf), &decoded, &err_off), PRISM_ERR_INVALID_VALUE, "decode out-of-range probe step rejected");
+    CHECK_EQ_I32(err_off, 16, "out-of-range probe step err_off == 16");
+  }
+
+  /* 5. PROBE_STEP non-zero padding rejected at offsets 20, 24, 28, 32, 40, 48 */
+  const int32_t ps_pad_offsets[] = {20, 24, 28, 32, 40, 48};
+  prism_host_event_t ev_ps1 = prism_event_probe_step(2);
+  CHECK_EQ_I32(prism_encode_host_event(&ev_ps1, buf), PRISM_OK, "encode probe step 2");
+  for (size_t i = 0; i < sizeof(ps_pad_offsets) / sizeof(ps_pad_offsets[0]); i++) {
+    uint8_t bad[PRISM_HOST_EVENT_BYTES];
+    memcpy(bad, buf, sizeof(bad));
+    bad[ps_pad_offsets[i]] = 0x55;
+    err_off = -1;
+    CHECK_EQ_I32(
+        prism_decode_host_event(bad, sizeof(bad), &decoded, &err_off),
+        PRISM_ERR_NON_ZERO_PADDING,
+        "PROBE_STEP non-zero padding rejected");
+    CHECK_EQ_I32(err_off, ps_pad_offsets[i], "PROBE_STEP padding err_off matches");
+  }
+
+  /* 6. Cross-#borrow MoonBit decoder parity for malformed SURFACE_LOST / PROBE_STEP / truncated bytes */
+  mw_win_ctx_t wctx;
+  mw_win_ctx_init(&wctx, 1);
+  prism_window_callbacks_t cbs = mw_make_callbacks(&wctx);
+  uint64_t wh = 0;
+  CHECK_EQ_I32(
+      prism_bridge_window_create(PRISM_APP_KIND_LIFECYCLE_PROBE, 400.0, 300.0, 1.0, &cbs, &wh),
+      PRISM_OK,
+      "create lifecycle probe window for wire negative test");
+  wctx.expected_handle = wh;
+
+  prism_bridge_rc_stats_t rc_before = prism_bridge_get_rc_stats();
+
+  /* Non-zero padding in SURFACE_LOST across #borrow */
+  CHECK_EQ_I32(prism_encode_host_event(&ev_sl, buf), PRISM_OK, "encode SURFACE_LOST");
+  buf[32] = 1;
+  CHECK_EQ_I32(
+      prism_bridge_window_dispatch_raw_event_bytes(wh, buf, sizeof(buf)),
+      PRISM_ERR_NON_ZERO_PADDING,
+      "MoonBit rejects non-zero padding SURFACE_LOST");
+
+  /* Out-of-range PROBE_STEP(6) and (0) across #borrow */
+  CHECK_EQ_I32(prism_encode_host_event(&ev_ps1, buf), PRISM_OK, "encode PROBE_STEP");
+  write_i32_le_buf(buf + 16, 6);
+  CHECK_EQ_I32(
+      prism_bridge_window_dispatch_raw_event_bytes(wh, buf, sizeof(buf)),
+      PRISM_ERR_INVALID_VALUE,
+      "MoonBit rejects PROBE_STEP(6)");
+  write_i32_le_buf(buf + 16, 0);
+  CHECK_EQ_I32(
+      prism_bridge_window_dispatch_raw_event_bytes(wh, buf, sizeof(buf)),
+      PRISM_ERR_INVALID_VALUE,
+      "MoonBit rejects PROBE_STEP(0)");
+
+  /* Non-zero padding in PROBE_STEP across #borrow */
+  write_i32_le_buf(buf + 16, 1);
+  buf[24] = 7;
+  CHECK_EQ_I32(
+      prism_bridge_window_dispatch_raw_event_bytes(wh, buf, sizeof(buf)),
+      PRISM_ERR_NON_ZERO_PADDING,
+      "MoonBit rejects non-zero padding PROBE_STEP");
+
+  /* Truncated (12 bytes) & unaligned (57 bytes) across #borrow */
+  uint8_t unaligned[57];
+  memset(unaligned, 0, sizeof(unaligned));
+  memcpy(unaligned, buf, sizeof(buf));
+  CHECK_EQ_I32(
+      prism_bridge_window_dispatch_raw_event_bytes(wh, buf, 12),
+      PRISM_ERR_TRUNCATED_HEADER,
+      "MoonBit rejects truncated header");
+  CHECK_EQ_I32(
+      prism_bridge_window_dispatch_raw_event_bytes(wh, unaligned, sizeof(unaligned)),
+      PRISM_ERR_UNALIGNED_LENGTH,
+      "MoonBit rejects unaligned length");
+
+  prism_bridge_rc_stats_t rc_after = prism_bridge_get_rc_stats();
+  CHECK_EQ_I32((int32_t)(rc_after.bytes_alloc_count - rc_before.bytes_alloc_count), 6, "6 raw dispatches allocated");
+  CHECK_EQ_I32((int32_t)(rc_after.bytes_decref_count - rc_before.bytes_decref_count), 6, "6 raw dispatches decref'd");
+  CHECK_EQ_I32((int32_t)rc_after.live_bytes_count, 0, "0 live bytes after malformed dispatches");
+
+  CHECK_EQ_I32(prism_bridge_window_destroy(wh), PRISM_OK, "destroy wire test window");
+  CHECK_EQ_I32(mw_apply_teardown_staged(&wctx), PRISM_OK, "apply teardown");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "0 active windows");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "runtime clean");
+  mw_win_ctx_deinit(&wctx);
+}
+
+/* ---- Test 10: Concurrent multi-window isolation, DPI seam check, reentrancy & ABA stale handles ---- */
+
+static prism_transform2d_t t2d_mul(prism_transform2d_t lhs, prism_transform2d_t rhs) {
+  prism_transform2d_t out;
+  out.a = lhs.a * rhs.a + lhs.c * rhs.b;
+  out.b = lhs.b * rhs.a + lhs.d * rhs.b;
+  out.c = lhs.a * rhs.c + lhs.c * rhs.d;
+  out.d = lhs.b * rhs.c + lhs.d * rhs.d;
+  out.e = lhs.a * rhs.e + lhs.c * rhs.f + lhs.e;
+  out.f = lhs.b * rhs.e + lhs.d * rhs.f + lhs.f;
+  return out;
+}
+
+static int verify_dpi_seam_zero_gap_in_commit(const mw_win_ctx_t *ctx, double scale) {
+  if (ctx->last_commit_copy == NULL || ctx->last_commit_len == 0) {
+    return 0;
+  }
+  prism_frame_commit_view_t view;
+  int32_t err_off = 0;
+  if (prism_decode_frame_commit(ctx->last_commit_copy, ctx->last_commit_len, &view, &err_off) != PRISM_OK) {
+    return 0;
+  }
+  prism_transform2d_t stack[32];
+  int32_t sp = 0;
+  stack[0].a = 1.0; stack[0].b = 0.0;
+  stack[0].c = 0.0; stack[0].d = 1.0;
+  stack[0].e = 0.0; stack[0].f = 0.0;
+
+  int found_red = 0;
+  int found_blue = 0;
+  prism_rect_t red_rect;
+  prism_rect_t blue_rect;
+  memset(&red_rect, 0, sizeof(red_rect));
+  memset(&blue_rect, 0, sizeof(blue_rect));
+
+  prism_locus_op_cursor_t cur;
+  prism_locus_op_cursor_init(&cur, &view);
+  prism_locus_op_t op;
+  while (prism_locus_next_op(&cur, &op) == 1) {
+    if (op.opcode == PRISM_LOCUS_OP_PUSH_TRANSFORM) {
+      if (sp + 1 < 32) {
+        stack[sp + 1] = t2d_mul(stack[sp], op.transform);
+        sp += 1;
+      }
+    } else if (op.opcode == PRISM_LOCUS_OP_POP_TRANSFORM) {
+      if (sp > 0) {
+        sp -= 1;
+      }
+    } else if (op.opcode == PRISM_LOCUS_OP_DRAW_RECT_FILL && op.paint_kind == PRISM_PAINT_SOLID) {
+      prism_transform2d_t t = stack[sp];
+      prism_rect_t world;
+      world.x = t.a * op.rect.x + t.c * op.rect.y + t.e;
+      world.y = t.b * op.rect.x + t.d * op.rect.y + t.f;
+      world.width = fabs(t.a * op.rect.width);
+      world.height = fabs(t.d * op.rect.height);
+      /* Red box (#DC2626 -> r~0.86, g~0.15, b~0.15) & Blue box (#2563EB -> r~0.145, g~0.388, b~0.922) */
+      if (op.color.r > 0.7 && op.color.b < 0.3) {
+        red_rect = world;
+        found_red = 1;
+      } else if (op.color.b > 0.7 && op.color.r < 0.3) {
+        blue_rect = world;
+        found_blue = 1;
+      }
+    }
+  }
+  if (!found_red || !found_blue) {
+    return 0;
+  }
+  double red_right_phys = (red_rect.x + red_rect.width) * scale;
+  double blue_left_phys = blue_rect.x * scale;
+  double gap_phys = fabs(blue_left_phys - red_right_phys);
+  double red_right_frac = fabs(red_right_phys - floor(red_right_phys + 0.5));
+  double blue_left_frac = fabs(blue_left_phys - floor(blue_left_phys + 0.5));
+  return (gap_phys < 1e-6) && (red_right_frac < 1e-6) && (blue_left_frac < 1e-6);
+}
+
+static void test_multiwindow_concurrent_isolation_and_aba_stale_handles(void) {
+  prism_bridge_window_router_reset_stats();
+
+  mw_win_ctx_t w1_ctx;
+  mw_win_ctx_t w2_ctx;
+  mw_win_ctx_t w3_ctx;
+  mw_win_ctx_init(&w1_ctx, 1);
+  mw_win_ctx_init(&w2_ctx, 100);
+  mw_win_ctx_init(&w3_ctx, 200);
+
+  prism_window_callbacks_t cbs1 = mw_make_callbacks(&w1_ctx);
+  prism_window_callbacks_t cbs2 = mw_make_callbacks(&w2_ctx);
+  prism_window_callbacks_t cbs3 = mw_make_callbacks(&w3_ctx);
+
+  /* Invalid create args & v2 vtable validation must fail cleanly */
+  prism_window_host_vtable_t bad_vt;
+  memset(&bad_vt, 0, sizeof(bad_vt));
+  CHECK_EQ_I32(prism_spine_set_window_vtable(NULL), PRISM_ERR_INVALID_ARG, "NULL v2 vtable rejected");
+  bad_vt.abi_version = 999U;
+  bad_vt.struct_size = (uint32_t)sizeof(bad_vt);
+  CHECK_EQ_I32(prism_spine_set_window_vtable(&bad_vt), PRISM_ERR_UNSUPPORTED_VERSION, "bad v2 abi_version rejected");
+  bad_vt.abi_version = PRISM_WINDOW_ABI_VERSION;
+  bad_vt.struct_size = 4U;
+  CHECK_EQ_I32(prism_spine_set_window_vtable(&bad_vt), PRISM_ERR_UNSUPPORTED_VERSION, "bad v2 struct_size rejected");
+  bad_vt.struct_size = (uint32_t)sizeof(bad_vt);
+  CHECK_EQ_I32(prism_spine_set_window_vtable(&bad_vt), PRISM_ERR_INVALID_ARG, "NULL v2 callbacks rejected");
+  CHECK_EQ_I32(prism_bridge_window_router_init(), PRISM_OK, "re-init window router ok");
+
+  uint64_t bad_h = 0;
+  CHECK_EQ_I32(prism_bridge_window_create(99, 400.0, 300.0, 1.0, &cbs1, &bad_h), PRISM_ERR_INVALID_ARG, "invalid app_kind rejected");
+  CHECK_EQ_I32(prism_bridge_window_create(PRISM_APP_KIND_COUNTER, -10.0, 300.0, 1.0, &cbs1, &bad_h), PRISM_ERR_INVALID_ARG, "negative width rejected");
+  CHECK_EQ_I32(prism_bridge_window_create(PRISM_APP_KIND_COUNTER, 400.0, 300.0, 0.0, &cbs1, &bad_h), PRISM_ERR_INVALID_ARG, "zero scale rejected");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "0 active windows after invalid creates");
+
+  /* Open W1 (Counter, 1.0x) and W2 (DPI Seam, 2.0x) concurrently on shared DesktopRuntime */
+  uint64_t w1 = 0;
+  uint64_t w2 = 0;
+  CHECK_EQ_I32(prism_bridge_window_create(PRISM_APP_KIND_COUNTER, 400.0, 300.0, 1.0, &cbs1, &w1), PRISM_OK, "create w1");
+  CHECK_EQ_I32(prism_bridge_window_create(PRISM_APP_KIND_DPI_SEAM_TEST, 520.0, 360.0, 2.0, &cbs2, &w2), PRISM_OK, "create w2");
+  CHECK(prism_window_handle_is_valid(w1) && prism_window_handle_is_valid(w2) && w1 != w2, "distinct valid handles");
+  int32_t w1_id = prism_window_handle_id(w1);
+  int32_t w1_gen = prism_window_handle_generation(w1);
+  int32_t w2_id = prism_window_handle_id(w2);
+  int32_t w2_gen = prism_window_handle_generation(w2);
+  CHECK(w1_id >= 1 && w1_gen >= 1 && w2_id >= 1 && w2_gen >= 1 && w1_id != w2_id, "distinct slot IDs and positive generations");
+  w1_ctx.expected_handle = w1;
+  w2_ctx.expected_handle = w2;
+
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 2, "2 active concurrent windows");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 0, "shared runtime not clean while 2 windows open");
+
+  /* Reentrancy protection during measure_text & on_frame_commit on W1 */
+  w1_ctx.inject_reentrancy_on_measure = 1;
+  w1_ctx.inject_reentrancy_on_commit = 1;
+  CHECK_EQ_I32(prism_bridge_window_render_frame(w1), PRISM_OK, "w1 initial render ok");
+  CHECK_EQ_I32(w1_ctx.reentrancy_count, 9, "all 9 reentrancy probes ran inside on_frame_commit");
+  for (int32_t i = 0; i < w1_ctx.reentrancy_count; i++) {
+    CHECK_EQ_I32(w1_ctx.reentrancy_rcs[i], PRISM_ERR_REENTRANCY, "reentrant prism_window_* returns ERR_REENTRANCY");
+  }
+  CHECK_EQ_I32(mw_commit_and_ack(w1, &w1_ctx, NULL), PRISM_OK, "w1 initial ack ok");
+  CHECK(mw_find_drawn_id_by_ascii(&w1_ctx, "Count: 0") > 0, "w1 drew Count: 0");
+  CHECK_EQ_I32(w2_ctx.commit_calls, 0, "w2 untouched during w1 initial render");
+
+  /* Render & ack W2 */
+  CHECK_EQ_I32(prism_bridge_window_render_frame(w2), PRISM_OK, "w2 initial render ok");
+  CHECK_EQ_I32(mw_commit_and_ack(w2, &w2_ctx, NULL), PRISM_OK, "w2 initial ack ok");
+  CHECK(mw_find_drawn_id_by_ascii(&w2_ctx, "Scale: 2 Clicks: 0") > 0, "w2 drew Scale: 2 Clicks: 0");
+  CHECK(verify_dpi_seam_zero_gap_in_commit(&w2_ctx, 2.0), "w2 50.5px seam gap == 0 at 2.0x");
+
+  /* Click Increment on W1 -> W2 receives zero callbacks */
+  int32_t w2_commits_before = w2_ctx.commit_calls;
+  prism_host_event_t ev_w1_down = prism_event_pointer_down(0, 96.0, 76.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+  prism_host_event_t ev_w1_up = prism_event_pointer_up(0, 96.0, 76.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(w1, &ev_w1_down), PRISM_OK, "w1 down");
+  CHECK_EQ_I32(mw_commit_and_ack(w1, &w1_ctx, NULL), PRISM_OK, "w1 down ack");
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(w1, &ev_w1_up), PRISM_OK, "w1 up");
+  CHECK_EQ_I32(mw_commit_and_ack(w1, &w1_ctx, NULL), PRISM_OK, "w1 up ack");
+  CHECK(mw_find_drawn_id_by_ascii(&w1_ctx, "Count: 1") > 0, "w1 incremented to Count: 1");
+  CHECK_EQ_I32(w2_ctx.commit_calls, w2_commits_before, "w2 received 0 callbacks from w1 click");
+
+  /* Click Bump on W2 (center 96, 128) & DPI hot-switch 2.0x -> 1.25x -> 1.0x */
+  int32_t w1_commits_before = w1_ctx.commit_calls;
+  prism_host_event_t ev_w2_down = prism_event_pointer_down(0, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+  prism_host_event_t ev_w2_up = prism_event_pointer_up(0, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(w2, &ev_w2_down), PRISM_OK, "w2 down");
+  CHECK_EQ_I32(mw_commit_and_ack(w2, &w2_ctx, NULL), PRISM_OK, "w2 down ack");
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(w2, &ev_w2_up), PRISM_OK, "w2 up");
+  CHECK_EQ_I32(mw_commit_and_ack(w2, &w2_ctx, NULL), PRISM_OK, "w2 up ack");
+  CHECK(mw_find_drawn_id_by_ascii(&w2_ctx, "Scale: 2 Clicks: 1") > 0, "w2 incremented to Clicks: 1");
+  CHECK_EQ_I32(w1_ctx.commit_calls, w1_commits_before, "w1 received 0 callbacks from w2 click");
+
+  /* DPI switch on W2 to 1.25x -> invalidate_text_measurement fires & seam == 0 */
+  prism_host_event_t ev_dpi_125 = prism_event_resize(520.0, 360.0, 1.25);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(w2, &ev_dpi_125), PRISM_OK, "w2 dpi 1.25x");
+  CHECK_EQ_I32(mw_commit_and_ack(w2, &w2_ctx, NULL), PRISM_OK, "w2 dpi 1.25x ack");
+  prism_frame_stats_t w2_stats;
+  CHECK_EQ_I32(prism_bridge_window_get_last_stats(w2, &w2_stats), PRISM_OK, "w2 dpi stats");
+  CHECK(w2_stats.text_measure_calls >= 2, "DPI hot-switch invalidated & remeasured all text nodes");
+  CHECK(verify_dpi_seam_zero_gap_in_commit(&w2_ctx, 1.25), "w2 50.5px seam gap == 0 at 1.25x");
+  CHECK_EQ_I32(w1_ctx.commit_calls, w1_commits_before, "w1 untouched during w2 DPI switch");
+
+  /* Close W1 while W2 stays alive: verify N-01 distinction (window clean vs runtime clean) */
+  CHECK_EQ_I32(prism_bridge_window_destroy(w1), PRISM_OK, "destroy w1");
+  CHECK_EQ_I32(mw_apply_teardown_staged(&w1_ctx), PRISM_OK, "apply w1 teardown");
+  CHECK_EQ_I32((int32_t)w1_ctx.pool.active_count, 0, "w1 pool drained immediately on close");
+  CHECK_EQ_I32(w1_ctx.native_objects_live, 0, "w1 native objects == 0 immediately");
+  CHECK_EQ_I32(w1_ctx.pool.violation_count, 0, "w1 pool violations == 0");
+
+  prism_session_diagnostics_t d_w1;
+  CHECK_EQ_I32(prism_bridge_window_get_diagnostics(w1, &d_w1), PRISM_OK, "w1 post-destroy diag ok");
+  CHECK_EQ_I32(d_w1.disposed, 1, "w1 disposed == 1");
+  CHECK_EQ_I32(d_w1.layout_clean, 1, "w1 layout clean");
+  CHECK_EQ_I32(d_w1.scene_strictly_clean, 1, "w1 scene strictly clean");
+  CHECK_EQ_I32(d_w1.router_strictly_clean, 1, "w1 router strictly clean");
+  CHECK_EQ_I32(d_w1.tracked_text_nodes, 0, "w1 tracked_text_nodes == 0");
+  CHECK_EQ_I32(d_w1.is_window_strictly_clean, 1, "w1 window-level strictly clean == 1 (N-01)");
+  CHECK_EQ_I32(d_w1.delta_clean, 0, "shared delta runtime still has w2 alive");
+  CHECK_EQ_I32(d_w1.is_strictly_clean, 0, "runtime-wide is_strictly_clean == 0 while w2 alive");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 1, "1 active window remains");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 0, "runtime not clean while w2 alive");
+
+  /* Open W3 -> reuses W1's slot with generation bumped by 1 (ABA slot reuse) */
+  uint64_t w3 = 0;
+  CHECK_EQ_I32(prism_bridge_window_create(PRISM_APP_KIND_TOGGLE_BANNER, 420.0, 280.0, 1.5, &cbs3, &w3), PRISM_OK, "create w3");
+  CHECK_EQ_I32(prism_window_handle_id(w3), w1_id, "w3 reuses w1 slot id");
+  CHECK_EQ_I32(prism_window_handle_generation(w3), w1_gen + 1, "w3 bumped generation == w1_gen + 1 (ABA safe)");
+  CHECK(w3 != w1, "w3 != stale w1");
+  w3_ctx.expected_handle = w3;
+
+  CHECK_EQ_I32(prism_bridge_window_render_frame(w3), PRISM_OK, "w3 initial render ok");
+  CHECK_EQ_I32(mw_commit_and_ack(w3, &w3_ctx, NULL), PRISM_OK, "w3 initial ack ok");
+  CHECK(mw_find_drawn_id_by_ascii(&w3_ctx, "Status: Standby") > 0, "w3 drew Status: Standby");
+
+  /* Inject late events/operations to STALE w1 (id=1, gen=1) -> ALL rejected with ERR_STALE_WINDOW */
+  int32_t w3_commits_before = w3_ctx.commit_calls;
+  int32_t w2_commits_before_stale = w2_ctx.commit_calls;
+  prism_host_event_t ev_move = prism_event_pointer_move(0, 50.0, 50.0, 0);
+  uint8_t ev_buf[PRISM_HOST_EVENT_BYTES];
+  CHECK_EQ_I32(prism_encode_host_event(&ev_move, ev_buf), PRISM_OK, "encode stale move");
+
+  CHECK_EQ_I32(prism_bridge_window_render_frame(w1), PRISM_ERR_STALE_WINDOW, "stale render rejected");
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(w1, &ev_move), PRISM_ERR_STALE_WINDOW, "stale dispatch rejected");
+  CHECK_EQ_I32(prism_bridge_window_dispatch_raw_event_bytes(w1, ev_buf, sizeof(ev_buf)), PRISM_ERR_STALE_WINDOW, "stale raw dispatch rejected");
+  CHECK_EQ_I32(prism_bridge_window_ack_frame(w1, 0), PRISM_ERR_STALE_WINDOW, "stale ack rejected");
+  CHECK_EQ_I32(prism_bridge_window_reject_frame(w1, 0), PRISM_ERR_STALE_WINDOW, "stale reject rejected");
+  CHECK_EQ_I32(prism_bridge_window_surface_lost(w1), PRISM_ERR_STALE_WINDOW, "stale surface_lost rejected");
+  CHECK_EQ_I32(prism_bridge_window_destroy(w1), PRISM_ERR_STALE_WINDOW, "stale destroy rejected");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(PRISM_INVALID_WINDOW_HANDLE), PRISM_ERR_STALE_WINDOW, "zero handle rejected");
+
+  CHECK_EQ_I32(w3_ctx.commit_calls, w3_commits_before, "w3 completely isolated from stale w1 events");
+  CHECK_EQ_I32(w2_ctx.commit_calls, w2_commits_before_stale, "w2 completely isolated from stale w1 events");
+  prism_window_router_stats_t rstats = prism_bridge_window_get_router_stats();
+  CHECK(rstats.stale_handle_rejects >= 8, "router recorded >= 8 stale handle rejections");
+  CHECK_EQ_I32((int32_t)rstats.registered_windows, 2, "2 registered windows (w2, w3)");
+
+  /* Close W2 via HostEvent::Close and W3 via destroy */
+  prism_host_event_t ev_close = prism_event_close();
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(w2, &ev_close), PRISM_OK, "close w2 via HostEvent::Close");
+  CHECK_EQ_I32(mw_apply_teardown_staged(&w2_ctx), PRISM_OK, "apply w2 teardown");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 1, "1 window left after w2 Close");
+
+  CHECK_EQ_I32(prism_bridge_window_destroy(w3), PRISM_OK, "destroy w3");
+  CHECK_EQ_I32(mw_apply_teardown_staged(&w3_ctx), PRISM_OK, "apply w3 teardown");
+
+  /* All windows closed -> shared runtime strictly clean! */
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "0 active windows");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "shared DesktopRuntime is_clean == 1");
+
+  prism_session_diagnostics_t d_w3;
+  CHECK_EQ_I32(prism_bridge_window_get_diagnostics(w3, &d_w3), PRISM_OK, "w3 final diag ok");
+  CHECK_EQ_I32(d_w3.is_window_strictly_clean, 1, "w3 window clean");
+  CHECK_EQ_I32(d_w3.delta_clean, 1, "shared delta clean after last window closed");
+  CHECK_EQ_I32(d_w3.is_strictly_clean, 1, "w3 full is_strictly_clean == 1");
+
+  CHECK_EQ_I32(w1_ctx.wrong_handle_callbacks + w2_ctx.wrong_handle_callbacks + w3_ctx.wrong_handle_callbacks, 0, "0 wrong-handle callbacks");
+  CHECK_EQ_I32(w1_ctx.decode_errors + w2_ctx.decode_errors + w3_ctx.decode_errors, 0, "0 decode errors");
+  CHECK_EQ_I32((int32_t)(w1_ctx.pool.active_count + w2_ctx.pool.active_count + w3_ctx.pool.active_count), 0, "all 3 pools drained");
+  CHECK_EQ_I32(w1_ctx.native_objects_live + w2_ctx.native_objects_live + w3_ctx.native_objects_live, 0, "0 live native text objects");
+  CHECK_EQ_I32(w1_ctx.pool.violation_count + w2_ctx.pool.violation_count + w3_ctx.pool.violation_count, 0, "0 pool violations");
+
+  rstats = prism_bridge_window_get_router_stats();
+  CHECK_EQ_I32((int32_t)rstats.registered_windows, 0, "0 registered windows left in router");
+
+  mw_win_ctx_deinit(&w1_ctx);
+  mw_win_ctx_deinit(&w2_ctx);
+  mw_win_ctx_deinit(&w3_ctx);
+}
+
+/* ---- Test 11: Four-party prism_text_pool_t ledger & failed-raster rollback unit test ---- */
+
+static int32_t failing_raster_cb(void *ctx, const prism_frame_commit_view_t *commit) {
+  (void)ctx;
+  (void)commit;
+  return PRISM_ERR_INVALID_VALUE;
+}
+
+static void test_four_party_text_pool_unit_and_async_gpu_lifecycle(void) {
+  pool_unit_ctx_t uctx = {0, 0};
+  prism_text_pool_t pool;
+  CHECK_EQ_I32(prism_text_pool_init(&pool, 1, pool_unit_destroy, &uctx), PRISM_OK, "init 4-party pool");
+
+  int32_t id = prism_text_pool_alloc(&pool, (void *)(uintptr_t)0xCAFE);
+  CHECK_EQ_I32(id, 1, "alloc id == 1");
+
+  prism_text_holder_counts_t hc;
+  CHECK(prism_text_pool_get_holders(&pool, id, &hc) == 1, "live after alloc");
+  CHECK(hc.layout_held == 1 && hc.scene_held == 0 && hc.candidate_held == 0 && hc.gpu_in_flight == 0, "(1,0,0,0)");
+
+  CHECK_EQ_I32(prism_text_pool_begin_candidate(&pool, id), PRISM_OK, "begin_candidate");
+  CHECK_EQ_I32(prism_text_pool_release_layout(&pool, id), PRISM_OK, "release_layout");
+  CHECK(prism_text_pool_get_holders(&pool, id, &hc) == 1, "alive under candidate_held");
+  CHECK(hc.layout_held == 0 && hc.scene_held == 0 && hc.candidate_held == 1 && hc.gpu_in_flight == 0, "(0,0,1,0)");
+  CHECK_EQ_I32(uctx.destroyed_count, 0, "not destroyed while candidate_held > 0");
+
+  CHECK_EQ_I32(prism_text_pool_scene_acquire(&pool, id), PRISM_OK, "scene_acquire");
+  CHECK_EQ_I32(prism_text_pool_begin_gpu_flight(&pool, id), PRISM_OK, "begin_gpu_flight");
+  CHECK_EQ_I32(prism_text_pool_end_candidate(&pool, id), PRISM_OK, "end_candidate");
+  CHECK(prism_text_pool_get_holders(&pool, id, &hc) == 1, "alive under scene + gpu");
+  CHECK(hc.layout_held == 0 && hc.scene_held == 1 && hc.candidate_held == 0 && hc.gpu_in_flight == 1, "(0,1,0,1)");
+
+  CHECK_EQ_I32(prism_text_pool_scene_retire(&pool, id), PRISM_OK, "scene_retire");
+  CHECK(prism_text_pool_get_holders(&pool, id, &hc) == 1, "still alive solely under gpu_in_flight");
+  CHECK(hc.layout_held == 0 && hc.scene_held == 0 && hc.candidate_held == 0 && hc.gpu_in_flight == 1, "(0,0,0,1)");
+  CHECK_EQ_I32(uctx.destroyed_count, 0, "not destroyed while gpu_in_flight > 0");
+
+  CHECK_EQ_I32(prism_text_pool_end_gpu_flight(&pool, id), PRISM_OK, "end_gpu_flight");
+  CHECK(!prism_text_pool_is_live(&pool, id), "reclaimed when all 4 holders reach 0");
+  CHECK_EQ_I32(uctx.destroyed_count, 1, "destroy_fn called once");
+  CHECK_EQ_I32(uctx.last_destroyed_id, id, "destroyed id == 1");
+
+  /* Failed rasterize inside commit_candidate_async rolls back without altering scene_held */
+  int32_t id2 = prism_text_pool_alloc(&pool, (void *)(uintptr_t)0xBEEF);
+  CHECK_EQ_I32(prism_text_pool_scene_acquire(&pool, id2), PRISM_OK, "id2 scene_acquire");
+
+  prism_staged_candidate_t staged;
+  memset(&staged, 0, sizeof(staged));
+  staged.frame_seq = 7;
+  staged.retired_ids = (int32_t *)malloc(sizeof(int32_t));
+  staged.retired_ids[0] = id2;
+  staged.retired_count = 1;
+  staged.drawn_ids = (int32_t *)malloc(sizeof(int32_t));
+  staged.drawn_ids[0] = id2;
+  staged.drawn_count = 1;
+  staged.held_ids = (int32_t *)malloc(2 * sizeof(int32_t));
+  staged.held_ids[0] = id2;
+  staged.held_ids[1] = id2;
+  staged.held_count = 2;
+  CHECK_EQ_I32(prism_text_pool_begin_candidate(&pool, id2), PRISM_OK, "stage cand 1");
+  CHECK_EQ_I32(prism_text_pool_begin_candidate(&pool, id2), PRISM_OK, "stage cand 2");
+
+  prism_frame_commit_view_t dummy_view;
+  memset(&dummy_view, 0, sizeof(dummy_view));
+  prism_gpu_flight_ticket_t ticket;
+  CHECK_EQ_I32(
+      prism_text_pool_commit_candidate_async(&pool, &staged, &dummy_view, failing_raster_cb, NULL, &ticket),
+      PRISM_ERR_INVALID_VALUE,
+      "failed raster returns error");
+  CHECK_EQ_I32((int32_t)ticket.drawn_count, 0, "failed commit leaves empty ticket");
+  CHECK(prism_text_pool_get_holders(&pool, id2, &hc) == 1, "id2 still alive after failed commit");
+  CHECK(hc.layout_held == 1 && hc.scene_held == 1 && hc.candidate_held == 0 && hc.gpu_in_flight == 0,
+        "scene_held preserved & candidate/gpu rolled back cleanly");
+
+  /* Cleanly drain id2 */
+  CHECK_EQ_I32(prism_text_pool_release_layout(&pool, id2), PRISM_OK, "release id2 layout");
+  CHECK_EQ_I32(prism_text_pool_scene_retire(&pool, id2), PRISM_OK, "retire id2 scene");
+  CHECK_EQ_I32(uctx.destroyed_count, 2, "id2 reclaimed cleanly");
+  CHECK_EQ_I32(pool.violation_count, 0, "0 violations before negative tests");
+
+  /* Negative violation tests: double release / underflow / dangling */
+  CHECK_EQ_I32(prism_text_pool_end_candidate(&pool, id2), PRISM_ERR_POOL_VIOLATION, "end_candidate on dead id");
+  CHECK_EQ_I32(prism_text_pool_end_gpu_flight(&pool, id2), PRISM_ERR_POOL_VIOLATION, "end_gpu_flight on dead id");
+  CHECK_EQ_I32(prism_text_pool_release_layout(&pool, id2), PRISM_ERR_POOL_VIOLATION, "double release_layout");
+  CHECK_EQ_I32(pool.violation_count, 3, "3 violations recorded");
+  CHECK(prism_text_pool_deinit(&pool) == 0, "4-party pool deinit clean");
+}
+
+/* ---- Test 12: Core Goal 3 Scenarios (1) shared split-frame delete, (2) A->B->A, (3) user_tag 0-remeasure ---- */
+
+static void test_goal3_shared_text_aba_and_user_tag_zero_remeasure(void) {
+  mw_win_ctx_t ctx;
+  mw_win_ctx_init(&ctx, 1);
+  prism_window_callbacks_t cbs = mw_make_callbacks(&ctx);
+
+  uint64_t wh = 0;
+  CHECK_EQ_I32(
+      prism_bridge_window_create(PRISM_APP_KIND_LIFECYCLE_PROBE, 400.0, 300.0, 1.0, &cbs, &wh),
+      PRISM_OK,
+      "create lifecycle probe window");
+  ctx.expected_handle = wh;
+
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "initial render");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &ctx, NULL), PRISM_OK, "initial ack");
+
+  int32_t s1 = mw_find_drawn_id_by_ascii(&ctx, "Shared Paragraph");
+  int32_t aba_a = mw_find_drawn_id_by_ascii(&ctx, "ABA-Alpha");
+  int32_t rebind_id = mw_find_drawn_id_by_ascii(&ctx, "Rebind-Text");
+  CHECK(s1 >= 1 && aba_a >= 1 && rebind_id >= 1, "found real positive 31-bit IDs for probe texts");
+
+  /* Scenario 1: Dual-node sharing of S1 + split-frame deletion (ProbeStep 1 -> 2 -> 3) */
+  prism_host_event_t ev_s1 = prism_event_probe_step(1);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_s1), PRISM_OK, "ProbeStep(1) attach node_b");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &ctx, NULL), PRISM_OK, "ack step 1");
+  CHECK(prism_text_pool_is_live(&ctx.pool, s1), "S1 live after ProbeStep(1)");
+
+  prism_host_event_t ev_s2 = prism_event_probe_step(2);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_s2), PRISM_OK, "ProbeStep(2) remove node_a");
+  CHECK(!mw_last_retired_contains(&ctx, s1), "S1 NOT retired when node_b still holds it");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &ctx, NULL), PRISM_OK, "ack step 2");
+  prism_text_holder_counts_t hc;
+  CHECK(prism_text_pool_get_holders(&ctx.pool, s1, &hc) == 1, "S1 STILL live after first delete");
+  CHECK_EQ_I32(hc.layout_held, 0, "S1 layout_held == 0 after node_a disposed");
+  CHECK_EQ_I32(hc.scene_held, 1, "S1 scene_held == 1 while node_b alive");
+
+  prism_host_event_t ev_s3 = prism_event_probe_step(3);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_s3), PRISM_OK, "ProbeStep(3) remove node_b");
+  CHECK(mw_last_retired_contains(&ctx, s1), "S1 retired when last holder node_b removed");
+  /* Before ack, S1 is STILL alive under staged candidate + confirmed scene */
+  CHECK(prism_text_pool_get_holders(&ctx.pool, s1, &hc) == 1, "S1 alive before ack of step 3");
+  CHECK(hc.scene_held == 1 && hc.candidate_held >= 1, "S1 held by scene & staged candidate");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &ctx, NULL), PRISM_OK, "ack step 3");
+  CHECK(!prism_text_pool_is_live(&ctx.pool, s1), "S1 physically destroyed after step 3 ack");
+
+  /* Scenario 2: Same-frame A -> B -> A roundtrip (ProbeStep 4) */
+  int32_t phys_rel_before_aba = ctx.pool.physical_release_count;
+  prism_host_event_t ev_s4 = prism_event_probe_step(4);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_s4), PRISM_OK, "ProbeStep(4) A->B->A");
+  CHECK(!mw_last_retired_contains(&ctx, aba_a), "ABA-Alpha NOT retired on same-frame A->B->A");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &ctx, NULL), PRISM_OK, "ack step 4");
+  CHECK(prism_text_pool_get_holders(&ctx.pool, aba_a, &hc) == 1, "ABA-Alpha remains live");
+  CHECK_EQ_I32(hc.scene_held, 1, "ABA-Alpha scene_held == 1");
+  CHECK_EQ_I32(ctx.pool.physical_release_count, phys_rel_before_aba, "0 premature physical releases on A->B->A");
+
+  /* Scenario 3: set_user_tag zero-remeasure rebind (ProbeStep 5) */
+  int32_t measures_before_rebind = ctx.measure_calls;
+  prism_host_event_t ev_s5 = prism_event_probe_step(5);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_s5), PRISM_OK, "ProbeStep(5) user_tag rebind");
+  CHECK(!mw_last_retired_contains(&ctx, rebind_id), "Rebind-Text NOT retired");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &ctx, NULL), PRISM_OK, "ack step 5");
+
+  prism_frame_stats_t stats;
+  CHECK_EQ_I32(prism_bridge_window_get_last_stats(wh, &stats), PRISM_OK, "rebind stats ok");
+  CHECK_EQ_I32(stats.text_measure_calls, 0, "stats.text_measure_calls == 0 on user_tag rebind");
+  CHECK(stats.layout_upserts >= 1, "stats.layout_upserts >= 1 on user_tag rebind");
+  CHECK_EQ_I32(ctx.measure_calls, measures_before_rebind, "host measure_text calls delta == 0");
+  CHECK(prism_text_pool_is_live(&ctx.pool, rebind_id), "Rebind-Text ID preserved & live");
+  CHECK_EQ_I32(mw_find_drawn_id_by_ascii(&ctx, "Rebind-Text"), rebind_id, "same ShapedTextId drawn after rebind");
+
+  CHECK_EQ_I32(prism_bridge_window_destroy(wh), PRISM_OK, "destroy lifecycle probe");
+  CHECK_EQ_I32(mw_apply_teardown_staged(&ctx), PRISM_OK, "apply teardown");
+  CHECK_EQ_I32((int32_t)ctx.pool.active_count, 0, "pool drained == 0");
+  CHECK_EQ_I32(ctx.native_objects_live, 0, "native objects == 0");
+  CHECK_EQ_I32(ctx.pool.violation_count, 0, "0 pool violations");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "0 active windows");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "runtime clean");
+  mw_win_ctx_deinit(&ctx);
+}
+
+/* ---- Test 13: Core Goal 3 Scenarios (4) reject+click resync & (5) surface_lost dual paths ---- */
+
+static void test_goal3_frame_rejection_click_resync_and_surface_lost_both_paths(void) {
+  mw_win_ctx_t ctx;
+  mw_win_ctx_init(&ctx, 1);
+  prism_window_callbacks_t cbs = mw_make_callbacks(&ctx);
+
+  uint64_t wh = 0;
+  CHECK_EQ_I32(
+      prism_bridge_window_create(PRISM_APP_KIND_LIFECYCLE_PROBE, 400.0, 300.0, 1.0, &cbs, &wh),
+      PRISM_OK,
+      "create lifecycle probe window for reject/surface_lost");
+  ctx.expected_handle = wh;
+
+  /* No pending commit yet -> ack/reject must fail cleanly */
+  CHECK_EQ_I32(prism_bridge_window_ack_frame(wh, 0), PRISM_ERR_NO_PENDING_COMMIT, "ack with no pending commit");
+  CHECK_EQ_I32(prism_bridge_window_reject_frame(wh, 0), PRISM_ERR_NO_PENDING_COMMIT, "reject with no pending commit");
+
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "initial render");
+  /* Wrong frame_seq must fail with FRAME_SEQ_MISMATCH without clearing pending commit */
+  CHECK_EQ_I32(prism_bridge_window_ack_frame(wh, ctx.last_frame_seq + 99), PRISM_ERR_FRAME_SEQ_MISMATCH, "ack wrong seq rejected");
+  CHECK_EQ_I32(prism_bridge_window_reject_frame(wh, ctx.last_frame_seq + 99), PRISM_ERR_FRAME_SEQ_MISMATCH, "reject wrong seq rejected");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &ctx, NULL), PRISM_OK, "initial ack");
+
+  int32_t clicks0_id = mw_find_drawn_id_by_ascii(&ctx, "ProbeClicks: 0");
+  CHECK(clicks0_id >= 1, "found ProbeClicks: 0 ID");
+
+  /* Scenario 4: Click Probe Click button (center 96, 36) -> REJECT candidate frame on mouse-up! */
+  prism_host_event_t ev_down = prism_event_pointer_down(0, 96.0, 36.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+  prism_host_event_t ev_up = prism_event_pointer_up(0, 96.0, 36.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_down), PRISM_OK, "click 1 down");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &ctx, NULL), PRISM_OK, "ack click 1 down");
+
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_up), PRISM_OK, "click 1 up (will reject)");
+  CHECK(mw_last_retired_contains(&ctx, clicks0_id), "candidate frame proposed retiring ProbeClicks: 0");
+  int32_t clicks1_id = mw_find_drawn_id_by_ascii(&ctx, "ProbeClicks: 1");
+  CHECK(clicks1_id >= 1 && clicks1_id != clicks0_id, "candidate allocated ProbeClicks: 1");
+
+  /* Reject candidate -> baseline MUST stay at clicks0_id! */
+  CHECK_EQ_I32(mw_reject_staged(wh, &ctx), PRISM_OK, "reject click 1 up candidate");
+  prism_text_holder_counts_t hc;
+  CHECK(prism_text_pool_get_holders(&ctx.pool, clicks0_id, &hc) == 1, "clicks0_id STILL live after reject");
+  CHECK_EQ_I32(hc.scene_held, 1, "clicks0_id scene_held == 1 (baseline NOT advanced)");
+  CHECK_EQ_I32(hc.candidate_held, 0, "candidate_held released on reject");
+
+  /* Continue responding to clicks after rejection -> automatic full-viewport resync! */
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_down), PRISM_OK, "click 2 down after reject");
+  CHECK(ctx.last_damage_area >= 400.0 * 300.0 - 1.0, "first frame after reject triggers full-viewport resync");
+  CHECK(mw_last_retired_contains(&ctx, clicks0_id), "resync frame retires confirmed clicks0_id");
+  CHECK(mw_last_acquired_contains(&ctx, clicks1_id), "resync frame acquires clicks1_id");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &ctx, NULL), PRISM_OK, "ack click 2 down resync");
+  CHECK(!prism_text_pool_is_live(&ctx.pool, clicks0_id), "clicks0_id reclaimed after resync ack");
+
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_up), PRISM_OK, "click 2 up");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &ctx, NULL), PRISM_OK, "ack click 2 up");
+  CHECK(mw_find_drawn_id_by_ascii(&ctx, "ProbeClicks: 2") > 0, "continued click incremented to ProbeClicks: 2");
+
+  /* Scenario 5 Path A: prism_bridge_window_surface_lost + prism_bridge_window_render_frame */
+  int32_t commits_before_sl = ctx.commit_calls;
+  CHECK_EQ_I32(prism_bridge_window_surface_lost(wh), PRISM_OK, "surface_lost C-ABI call ok");
+  CHECK_EQ_I32(ctx.commit_calls, commits_before_sl, "surface_lost does NOT immediately emit frame (D-04 §2)");
+
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "recovery render_frame after surface_lost");
+  CHECK_EQ_I32(ctx.commit_calls, commits_before_sl + 1, "recovery frame emitted");
+  CHECK(ctx.last_damage_area >= 400.0 * 300.0 - 1.0, "surface_lost recovery covers full viewport");
+  CHECK((ctx.last_flags & PRISM_FRAME_FLAG_HAS_OPS) != 0, "surface_lost recovery has draw ops");
+  CHECK(mw_find_drawn_id_by_ascii(&ctx, "ProbeClicks: 2") > 0, "recovery frame draws ProbeClicks: 2");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &ctx, NULL), PRISM_OK, "ack surface_lost recovery");
+
+  /* Scenario 5 Path B: HostEvent::SurfaceLost over 56-byte wire protocol */
+  prism_host_event_t ev_sl = prism_event_surface_lost();
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_sl), PRISM_OK, "dispatch HostEvent::SurfaceLost ok");
+  CHECK(ctx.last_damage_area >= 400.0 * 300.0 - 1.0, "wire SurfaceLost triggers immediate full-viewport resync");
+  CHECK((ctx.last_flags & PRISM_FRAME_FLAG_HAS_OPS) != 0, "wire SurfaceLost has draw ops");
+  CHECK(mw_find_drawn_id_by_ascii(&ctx, "ProbeClicks: 2") > 0, "wire SurfaceLost draws ProbeClicks: 2");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &ctx, NULL), PRISM_OK, "ack wire SurfaceLost");
+
+  /* Move pointer off button so button displays normal color, then steady-state visual update returns to local micro-damage */
+  prism_host_event_t ev_leave = prism_event_pointer_leave_viewport(0);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_leave), PRISM_OK, "pointer leave viewport");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &ctx, NULL), PRISM_OK, "ack pointer leave");
+
+  prism_host_event_t ev_vis = prism_event_visual_only_update();
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_vis), PRISM_OK, "steady-state visual update");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &ctx, NULL), PRISM_OK, "ack visual update");
+  prism_frame_stats_t vis_stats;
+  CHECK_EQ_I32(prism_bridge_window_get_last_stats(wh, &vis_stats), PRISM_OK, "visual update stats");
+  CHECK_EQ_I32(vis_stats.text_measure_calls, 0, "0 text remeasures on steady-state visual update");
+  CHECK(vis_stats.damage_area > 0.0 && vis_stats.damage_area < 400.0 * 300.0 * 0.5, "returned to local micro-damage");
+
+  CHECK_EQ_I32(prism_bridge_window_destroy(wh), PRISM_OK, "destroy reject/surface_lost window");
+  CHECK_EQ_I32(mw_apply_teardown_staged(&ctx), PRISM_OK, "apply teardown");
+  CHECK_EQ_I32((int32_t)ctx.pool.active_count, 0, "pool drained == 0");
+  CHECK_EQ_I32(ctx.native_objects_live, 0, "native objects == 0");
+  CHECK_EQ_I32(ctx.pool.violation_count, 0, "0 pool violations");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "0 active windows");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "runtime clean");
+  mw_win_ctx_deinit(&ctx);
+}
+
+/* ---- Test 14: Core Goal 3 Scenario (6) Async GPU in-flight outliving early window close ---- */
+
+static void test_goal3_async_gpu_in_flight_early_window_close_deferred_release(void) {
+  mw_win_ctx_t ctx;
+  mw_win_ctx_init(&ctx, 1);
+  prism_window_callbacks_t cbs = mw_make_callbacks(&ctx);
+
+  uint64_t wh = 0;
+  CHECK_EQ_I32(
+      prism_bridge_window_create(PRISM_APP_KIND_COUNTER, 400.0, 300.0, 1.0, &cbs, &wh),
+      PRISM_OK,
+      "create counter window for async GPU test");
+  ctx.expected_handle = wh;
+
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "initial render");
+
+  /* Commit asynchronously: GPU draw remains in-flight after ack! */
+  prism_gpu_flight_ticket_t gpu_ticket;
+  memset(&gpu_ticket, 0, sizeof(gpu_ticket));
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &ctx, &gpu_ticket), PRISM_OK, "async commit + ack");
+  CHECK(gpu_ticket.drawn_count >= 2, "GPU ticket holds >= 2 drawn text IDs");
+
+  /* Also stage an unconfirmed candidate frame (click down+up -> Count: 1) WITHOUT acking before early close */
+  prism_host_event_t ev_down = prism_event_pointer_down(0, 96.0, 76.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+  prism_host_event_t ev_up = prism_event_pointer_up(0, 96.0, 76.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_down), PRISM_OK, "stage unacked down");
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_up), PRISM_OK, "stage unacked up (supersedes down)");
+  CHECK_EQ_I32(ctx.has_staged, 1, "unconfirmed candidate staged while GPU flight active");
+
+  /* Early window close WHILE both GPU draw is in flight AND an unconfirmed candidate is staged */
+  CHECK_EQ_I32(prism_bridge_window_destroy(wh), PRISM_OK, "early window close while GPU in flight");
+  CHECK_EQ_I32(mw_apply_teardown_staged(&ctx), PRISM_OK, "apply teardown commit");
+
+  /* MoonBit side is IMMEDIATELY clean, while native objects stay alive for in-flight GPU */
+  prism_session_diagnostics_t diag;
+  CHECK_EQ_I32(prism_bridge_window_get_diagnostics(wh, &diag), PRISM_OK, "early-close diag");
+  CHECK_EQ_I32(diag.is_window_strictly_clean, 1, "MoonBit window immediately strictly clean");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "0 active windows");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "MoonBit runtime immediately clean");
+
+  CHECK(ctx.pool.active_count > 0, "pool retains in-flight GPU entries after early close");
+  CHECK(ctx.native_objects_live > 0, "native shaped text objects stay alive during GPU flight");
+  for (size_t i = 0; i < gpu_ticket.drawn_count; i++) {
+    prism_text_holder_counts_t hc;
+    CHECK(prism_text_pool_get_holders(&ctx.pool, gpu_ticket.drawn_ids[i], &hc) == 1, "in-flight ID still live");
+    CHECK(hc.layout_held == 0 && hc.scene_held == 0 && hc.candidate_held == 0 && hc.gpu_in_flight >= 1,
+          "only gpu_in_flight keeps entry alive");
+  }
+
+  /* GPU finishes later -> deferred physical destruction reclaims everything to 0! */
+  CHECK_EQ_I32(prism_text_pool_finish_gpu_flight(&ctx.pool, &gpu_ticket), PRISM_OK, "finish async GPU flight");
+  CHECK_EQ_I32((int32_t)ctx.pool.active_count, 0, "pool drained to 0 after GPU finish");
+  CHECK_EQ_I32(ctx.native_objects_live, 0, "native objects drained to 0 after GPU finish");
+  CHECK_EQ_I32(ctx.pool.violation_count, 0, "0 pool violations");
+  CHECK(prism_text_pool_deinit(&ctx.pool) == 0, "0 leaked entries on deinit");
+
+  free(ctx.last_commit_copy);
+  ctx.last_commit_copy = NULL;
+}
+
+/* ---- Test 15: Multi-window UTF-16 probe & unregistered callback safe drop ---- */
+
+static void test_window_utf16_probe_and_unregistered_callback_drop(void) {
+  mw_win_ctx_t ctx;
+  mw_win_ctx_init(&ctx, 1);
+  prism_window_callbacks_t cbs = mw_make_callbacks(&ctx);
+
+  uint64_t wh = 0;
+  CHECK_EQ_I32(
+      prism_bridge_window_create_utf16_probe(400.0, 300.0, 1.0, &cbs, &wh),
+      PRISM_OK,
+      "create multi-window utf16 probe");
+  ctx.expected_handle = wh;
+
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "render multi-window utf16 probe");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &ctx, NULL), PRISM_OK, "ack utf16 probe");
+  CHECK(ctx.saw_utf16_probe_string >= 1, "multi-window UTF-16 embedded NUL + surrogate pair preserved");
+
+  CHECK_EQ_I32(prism_bridge_window_destroy(wh), PRISM_OK, "destroy utf16 probe");
+  CHECK_EQ_I32(mw_apply_teardown_staged(&ctx), PRISM_OK, "apply utf16 teardown");
+  CHECK_EQ_I32(ctx.native_objects_live, 0, "utf16 native objects == 0");
+  CHECK_EQ_I32(ctx.wrong_handle_callbacks, 0, "0 wrong handles");
+  mw_win_ctx_deinit(&ctx);
+
+  /* Verify router safely drops callbacks for an unregistered window handle and increments telemetry */
+  prism_bridge_window_router_reset_stats();
+  mw_win_ctx_t drop_ctx;
+  mw_win_ctx_init(&drop_ctx, 1);
+  prism_window_callbacks_t drop_cbs = mw_make_callbacks(&drop_ctx);
+  uint64_t wh_drop = 0;
+  CHECK_EQ_I32(
+      prism_bridge_window_create(PRISM_APP_KIND_COUNTER, 300.0, 200.0, 1.0, &drop_cbs, &wh_drop),
+      PRISM_OK,
+      "create window for unregistered drop test");
+  drop_ctx.expected_handle = wh_drop;
+  /* Unregister BEFORE rendering -> measure_text & on_frame_commit are safely dropped & counted */
+  CHECK_EQ_I32(prism_bridge_window_unregister(wh_drop), PRISM_OK, "unregister handle");
+  CHECK_EQ_I32(prism_bridge_window_unregister(wh_drop), PRISM_ERR_WINDOW_NOT_REGISTERED, "double unregister returns NOT_REGISTERED");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh_drop), PRISM_OK, "render on unregistered handle does not crash");
+  CHECK_EQ_I32(prism_bridge_window_destroy(wh_drop), PRISM_OK, "destroy on unregistered handle does not crash");
+
+  prism_window_router_stats_t rstats = prism_bridge_window_get_router_stats();
+  CHECK(rstats.dropped_measure_callbacks >= 1, "dropped_measure_callbacks >= 1");
+  CHECK(rstats.dropped_commit_callbacks >= 2, "dropped_commit_callbacks >= 2 (render + destroy)");
+  CHECK_EQ_I32(drop_ctx.measure_calls, 0, "unregistered ctx received 0 measure callbacks");
+  CHECK_EQ_I32(drop_ctx.commit_calls, 0, "unregistered ctx received 0 commit callbacks");
+  CHECK_EQ_I32((int32_t)rstats.registered_windows, 0, "0 registered windows");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "0 active windows");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "runtime clean after unregistered destroy");
+  mw_win_ctx_deinit(&drop_ctx);
+
+  /* Also test dropped_release_callbacks by unregistering AFTER initial render (with live layout texts) */
+  prism_bridge_window_router_reset_stats();
+  mw_win_ctx_t rel_drop_ctx;
+  mw_win_ctx_init(&rel_drop_ctx, 1);
+  prism_window_callbacks_t rel_drop_cbs = mw_make_callbacks(&rel_drop_ctx);
+  uint64_t wh_rel = 0;
+  CHECK_EQ_I32(
+      prism_bridge_window_create(PRISM_APP_KIND_COUNTER, 300.0, 200.0, 1.0, &rel_drop_cbs, &wh_rel),
+      PRISM_OK,
+      "create window for release drop test");
+  rel_drop_ctx.expected_handle = wh_rel;
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh_rel), PRISM_OK, "render before unregister");
+  CHECK_EQ_I32(mw_commit_and_ack(wh_rel, &rel_drop_ctx, NULL), PRISM_OK, "ack before unregister");
+  int32_t allocated_before_drop = rel_drop_ctx.pool.alloc_count;
+  CHECK(allocated_before_drop >= 2, "at least 2 shaped texts allocated");
+  CHECK_EQ_I32(prism_bridge_window_unregister(wh_rel), PRISM_OK, "unregister live window");
+  CHECK_EQ_I32(prism_bridge_window_destroy(wh_rel), PRISM_OK, "destroy unregistered live window");
+  rstats = prism_bridge_window_get_router_stats();
+  CHECK(rstats.dropped_release_callbacks >= 2, "dropped_release_callbacks >= 2");
+  CHECK(rstats.dropped_commit_callbacks >= 1, "dropped_commit_callbacks >= 1");
+  /* Manually release test-side pool entries whose callbacks were intentionally dropped */
+  for (int32_t id = 1; id <= allocated_before_drop; id++) {
+    if (prism_text_pool_is_live(&rel_drop_ctx.pool, id)) {
+      (void)prism_text_pool_release_layout(&rel_drop_ctx.pool, id);
+      if (prism_text_pool_is_live(&rel_drop_ctx.pool, id)) {
+        (void)prism_text_pool_scene_retire(&rel_drop_ctx.pool, id);
+      }
+    }
+  }
+  CHECK_EQ_I32((int32_t)rel_drop_ctx.pool.active_count, 0, "manual cleanup drained dropped test pool");
+  CHECK_EQ_I32(rel_drop_ctx.native_objects_live, 0, "manual cleanup freed test native objects");
+  mw_win_ctx_deinit(&rel_drop_ctx);
+}
+
 int main(void) {
   test_runtime_and_vtable_boundaries();
   test_utf16_embedded_nul_and_emoji_roundtrip();
@@ -1054,8 +2270,16 @@ int main(void) {
   test_text_pool_multi_holder_and_wraparound();
   test_n02_same_frame_acquire_draw_retire();
   test_concurrent_dual_business_roots();
+  test_wire_surface_lost_and_probe_step_codec();
+  test_multiwindow_concurrent_isolation_and_aba_stale_handles();
+  test_four_party_text_pool_unit_and_async_gpu_lifecycle();
+  test_goal3_shared_text_aba_and_user_tag_zero_remeasure();
+  test_goal3_frame_rejection_click_resync_and_surface_lost_both_paths();
+  test_goal3_async_gpu_in_flight_early_window_close_deferred_release();
+  test_window_utf16_probe_and_unregistered_callback_drop();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
+  prism_window_router_stats_t rstats = prism_bridge_window_get_router_stats();
   if (rc.moonbit_init_calls != 1) {
     fprintf(stderr, "FAIL: moonbit_init_calls=%lld expected 1\n", (long long)rc.moonbit_init_calls);
     g_failures += 1;
@@ -1071,12 +2295,24 @@ int main(void) {
     fprintf(stderr, "FAIL: active_session_count=%d expected 0\n", prism_bridge_active_session_count());
     g_failures += 1;
   }
+  if (prism_bridge_window_active_count() != 0) {
+    fprintf(stderr, "FAIL: active_window_count=%d expected 0\n", prism_bridge_window_active_count());
+    g_failures += 1;
+  }
+  if (prism_bridge_runtime_is_clean() != 1) {
+    fprintf(stderr, "FAIL: runtime_is_clean=%d expected 1\n", prism_bridge_runtime_is_clean());
+    g_failures += 1;
+  }
+  if (rstats.registered_windows != 0) {
+    fprintf(stderr, "FAIL: router registered_windows=%lld expected 0\n", (long long)rstats.registered_windows);
+    g_failures += 1;
+  }
 
   if (g_failures != 0) {
     fprintf(stderr, "C11_ROUNDTRIP_FAILED failures=%d\n", g_failures);
     return 1;
   }
-  printf("C11_ROUNDTRIP_PASS tests=8 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0\n",
+  printf("C11_ROUNDTRIP_PASS tests=15 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1\n",
          (long long)rc.moonbit_init_calls,
          (long long)rc.bytes_alloc_count,
          (long long)rc.bytes_decref_count);

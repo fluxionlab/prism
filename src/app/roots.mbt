@@ -7,6 +7,17 @@ pub const APP_KIND_COUNTER : Int32 = 0
 pub const APP_KIND_TOGGLE_BANNER : Int32 = 1
 
 ///|
+/// Built-in root kind identifier for `dpi_seam_root` (adjacent `50.5px` boxes
+/// + scale/click-reactive label + steady-state micro-damage button).
+pub const APP_KIND_DPI_SEAM_TEST : Int32 = 2
+
+///|
+/// Built-in root kind identifier for `lifecycle_probe_root` (deterministic
+/// `ProbeStep(1..5)` driver for shared text retirement, `A -> B -> A`, and
+/// `set_user_tag` zero-remeasure rebind across isomorphic, C11, macOS, Windows).
+pub const APP_KIND_LIFECYCLE_PROBE : Int32 = 3
+
+///|
 /// Business root #0 (`counter_app_root`):
 /// - Explicit window-sized flex column container (transparent `NodeVisual::container()`
 ///   so deleting inner visible nodes yields `has_damage() && !has_ops()`).
@@ -198,11 +209,379 @@ pub fn toggle_banner_root(ctx : ViewCtx) -> Unit {
 }
 
 ///|
-/// Looks up a built-in business root component by integer kind (`0` or `1`).
+/// Business root #2 (`dpi_seam_root`):
+/// - Explicit window-sized flex column container (`padding = 16`, `gap = 12`).
+/// - Row of two adjacent `50.5 x 40.0` logical-pixel solid boxes (`gap = 0`):
+///   left `#DC2626` at `[16.0, 66.5]`, right `#2563EB` at `[66.5, 117.0]`,
+///   verifying zero `1px` subpixel seams under `1.0x / 2.0x / 1.25x / 1.5x` and
+///   continuous Live Resize sequences.
+/// - Scale- and click-reactive text label (`"Scale: <s> Clicks: <n>"`) at `y = 68`.
+/// - Interactive `"Bump"` button (`160x40` at `(16, 108)`, center `(96, 128)`)
+///   so steady-state clicks/hovers/visual updates stay strictly local micro-damage
+///   leaving the top `50.5px` boxes untouched.
+pub fn dpi_seam_root(ctx : ViewCtx) -> Unit {
+  let clicks = ctx.atom(0)
+  let alt_color = ctx.atom(false)
+  let cleared = ctx.atom(false)
+  ctx.on_clear_last_node(() => cleared.set(true))
+  ctx.on_visual_only_trigger(() => alt_color.update(v => !v))
+  let red_box = @locus.Color::from_rgb8(220, 38, 38)
+  let blue_box = @locus.Color::from_rgb8(37, 99, 235)
+  let btn_normal = @locus.Color::from_rgb8(15, 118, 110)
+  let btn_alt = @locus.Color::from_rgb8(147, 51, 234)
+  let btn_hover = @locus.Color::from_rgb8(20, 184, 166)
+  let btn_pressed = @locus.Color::from_rgb8(17, 94, 89)
+  let label_style = @layout.TextStyle::new(font_size=15.0)
+  let btn_text_style = @layout.TextStyle::new(
+    font_size=14.0,
+    font_weight=@layout.FontWeight::bold(),
+  )
+  ignore(
+    box(ctx)
+    ..bind_style(() => {
+      @layout.flex_column()
+      .with_size(
+        @layout.px(ctx.viewport_width()),
+        @layout.px(ctx.viewport_height()),
+      )
+      .with_align_items(@layout.AlignItems::FlexStart)
+      .with_padding(@layout.edges_uniform(16.0))
+      .with_gap(@layout.lp_px(12.0), @layout.lp_px(12.0))
+    })
+    ..children(container => {
+      container.mount_dynamic(() => !cleared.get(), body => {
+        ignore(
+          box(body)
+          ..style(
+            @layout.flex_row()
+            .with_size(@layout.px(101.0), @layout.px(40.0))
+            .with_align_items(@layout.AlignItems::FlexStart),
+          )
+          ..children(row => {
+            ignore(
+              box(row)
+              ..style(
+                @layout.block_style().with_size(
+                  @layout.px(50.5),
+                  @layout.px(40.0),
+                ),
+              )
+              ..background(red_box),
+            )
+            ignore(
+              box(row)
+              ..style(
+                @layout.block_style().with_size(
+                  @layout.px(50.5),
+                  @layout.px(40.0),
+                ),
+              )
+              ..background(blue_box),
+            )
+          }),
+        )
+        ignore(
+          text(
+            body,
+            () => {
+              "Scale: " +
+              ctx.scale_factor().to_string() +
+              " Clicks: " +
+              clicks.get().to_string()
+            },
+            text_style=label_style,
+            color=@locus.Color::from_rgb8(15, 23, 42),
+          )..style(@layout.block_style().with_height(@layout.px(28.0))),
+        )
+        ignore(
+          button(body, () => "Bump", text_style=btn_text_style)
+          ..style(
+            @layout.flex_row()
+            .with_size(@layout.px(160.0), @layout.px(40.0))
+            .with_align_items(@layout.AlignItems::Center)
+            .with_justify_content(@layout.JustifyContent::Center),
+          )
+          ..colors(normal=btn_normal, hover=btn_hover, pressed=btn_pressed)
+          ..bind_normal_color(() => {
+            if alt_color.get() {
+              btn_alt
+            } else {
+              btn_normal
+            }
+          })
+          ..radii(@locus.CornerRadii::uniform(6.0))
+          ..on_click(() => clicks.update(n => n + 1)),
+        )
+      })
+    }),
+  )
+}
+
+///|
+/// Business root #3 (`lifecycle_probe_root`):
+/// Cross-ABI deterministic lifecycle probe driven by `HostEvent::ProbeStep(1..5)`
+/// and standard pointer clicks:
+/// - Interactive `"Probe Click"` button (`160x40` at `(16, 16)`, center `(96, 36)`)
+///   and reactive `"ProbeClicks: <n>"` text label at `y = 64` (proving continued
+///   click responsiveness after frame rejection or surface loss).
+/// - `step = 1`: binds a second scene node (`node_b`) to the same real positive
+///   31-bit `ShapedTextId` (`S1`) held by `node_a`.
+/// - `step = 2`: removes `node_a` (and its layout node) while keeping `node_b`
+///   alive (`S1` stays in `scene_active_ids`, not retired).
+/// - `step = 3`: removes `node_b` (`S1` drains and retires from scene).
+/// - `step = 4`: switches `aba_node_a` from `A -> B -> A` within one frame
+///   (`@locus` cancels `A`'s pending retirement; zero premature release).
+/// - `step = 5`: removes old rebind scene node, creates a replacement scene node
+///   and calls `layout.set_user_tag(rebind_layout, new_scene.to_u64())`
+///   (`text_measure_calls == 0`, `layout_upserts >= 1`, same `ShapedTextId` preserved).
+pub fn lifecycle_probe_root(ctx : ViewCtx) -> Unit {
+  let clicks = ctx.atom(0)
+  let alt_visual = ctx.atom(false)
+  let cleared = ctx.atom(false)
+  ctx.on_clear_last_node(() => cleared.set(true))
+  ctx.on_visual_only_trigger(() => alt_visual.update(v => !v))
+  let btn_normal = @locus.Color::from_rgb8(37, 99, 235)
+  let btn_alt = @locus.Color::from_rgb8(16, 185, 129)
+  let btn_hover = @locus.Color::from_rgb8(59, 130, 246)
+  let btn_pressed = @locus.Color::from_rgb8(29, 78, 216)
+  let label_style = @layout.TextStyle::new(font_size=14.0)
+  let btn_text_style = @layout.TextStyle::new(
+    font_size=14.0,
+    font_weight=@layout.FontWeight::bold(),
+  )
+  let text_color = @locus.Color::from_rgb8(15, 23, 42)
+  ignore(
+    box(ctx)
+    ..bind_style(() => {
+      @layout.flex_column()
+      .with_size(
+        @layout.px(ctx.viewport_width()),
+        @layout.px(ctx.viewport_height()),
+      )
+      .with_align_items(@layout.AlignItems::FlexStart)
+      .with_padding(@layout.edges_uniform(16.0))
+      .with_gap(@layout.lp_px(8.0), @layout.lp_px(8.0))
+    })
+    ..children(container => {
+      container.mount_dynamic(() => !cleared.get(), body => {
+        ignore(
+          button(body, () => "Probe Click", text_style=btn_text_style)
+          ..style(
+            @layout.flex_row()
+            .with_size(@layout.px(160.0), @layout.px(40.0))
+            .with_align_items(@layout.AlignItems::Center)
+            .with_justify_content(@layout.JustifyContent::Center),
+          )
+          ..colors(normal=btn_normal, hover=btn_hover, pressed=btn_pressed)
+          ..bind_normal_color(() => {
+            if alt_visual.get() {
+              btn_alt
+            } else {
+              btn_normal
+            }
+          })
+          ..radii(@locus.CornerRadii::uniform(6.0))
+          ..on_click(() => clicks.update(n => n + 1)),
+        )
+        ignore(
+          text(
+            body,
+            () => "ProbeClicks: " + clicks.get().to_string(),
+            text_style=label_style,
+            color=text_color,
+          )..style(@layout.block_style().with_height(@layout.px(24.0))),
+        )
+
+        // Shared ShapedTextId S1 primary node (`node_a`, removed in step 2).
+        let shared_a_scope_ref : Ref[@delta.OwnerScope?] = Ref(None)
+        let shared_a_scene_ref : Ref[@locus.SceneNodeId] = Ref(
+          @locus.SceneNodeId::none(),
+        )
+        let shared_b_scope_ref : Ref[@delta.OwnerScope?] = Ref(None)
+        match body.core.rt.try_create_child_scope(owner=body.owner) {
+          Some(sa_scope) => {
+            shared_a_scope_ref.val = Some(sa_scope)
+            let sa_scene = body.core.scene.create_node(
+              visual=@locus.NodeVisual::from_text_run(
+                @locus.TextRunVisual::new(text_color),
+              ),
+              scope=sa_scope,
+            )
+            ignore(body.core.scene.append_child(body.parent_scene, sa_scene))
+            let sa_layout = body.core.layout.create_text_node(
+              "Shared Paragraph",
+              text_style=label_style,
+              style=@layout.block_style().with_height(@layout.px(22.0)),
+              user_tag=sa_scene.to_u64(),
+              owner=sa_scope,
+            )
+            body.core.track_text_node(sa_layout, sa_scope)
+            ignore(body.core.layout.append_child(body.parent_layout, sa_layout))
+            shared_a_scene_ref.val = sa_scene
+          }
+          None => ()
+        }
+
+        // Same-frame A -> B -> A nodes (`step = 4`).
+        let aba_a = static_text(
+          body,
+          "ABA-Alpha",
+          text_style=label_style,
+          color=text_color,
+        )..style(@layout.block_style().with_height(@layout.px(22.0)))
+        let aba_b = static_text(
+          body,
+          "ABA-Beta",
+          text_style=label_style,
+          color=text_color,
+        )..style(@layout.block_style().with_height(@layout.px(22.0)))
+
+        // `set_user_tag` zero-remeasure rebind node (`step = 5`).
+        let rebind_scope_ref : Ref[@delta.OwnerScope?] = Ref(None)
+        let rebind_layout_ref : Ref[@layout.LayoutNodeId] = Ref(
+          @layout.LayoutNodeId::invalid(),
+        )
+        let rebind_scene_ref : Ref[@locus.SceneNodeId] = Ref(
+          @locus.SceneNodeId::none(),
+        )
+        match body.core.rt.try_create_child_scope(owner=body.owner) {
+          Some(rb_scope) => {
+            rebind_scope_ref.val = Some(rb_scope)
+            let rb_scene = body.core.scene.create_node(
+              visual=@locus.NodeVisual::from_text_run(
+                @locus.TextRunVisual::new(text_color),
+              ),
+              scope=rb_scope,
+            )
+            ignore(body.core.scene.append_child(body.parent_scene, rb_scene))
+            let rb_layout = body.core.layout.create_text_node(
+              "Rebind-Text",
+              text_style=label_style,
+              style=@layout.block_style().with_height(@layout.px(22.0)),
+              user_tag=rb_scene.to_u64(),
+              owner=rb_scope,
+            )
+            body.core.track_text_node(rb_layout, rb_scope)
+            ignore(body.core.layout.append_child(body.parent_layout, rb_layout))
+            rebind_layout_ref.val = rb_layout
+            rebind_scene_ref.val = rb_scene
+          }
+          None => ()
+        }
+
+        let core = body.core
+        let body_owner = body.owner
+        let body_parent_scene = body.parent_scene
+        body.on_probe_step(step => {
+          match step {
+            1 =>
+              // Attach second scene node (`node_b`) sharing the exact same ShapedTextId S1.
+              if shared_b_scope_ref.val is None {
+                let sa_scene = shared_a_scene_ref.val
+                if core.scene.contains(sa_scene) {
+                  match core.scene.shaped_text(sa_scene) {
+                    Some(s1) if s1.is_valid() =>
+                      match core.rt.try_create_child_scope(owner=body_owner) {
+                        Some(sb_scope) => {
+                          shared_b_scope_ref.val = Some(sb_scope)
+                          let baseline = core.scene.first_baseline(sa_scene)
+                          let sb_scene = core.scene.create_node(
+                            visual=@locus.NodeVisual::from_text_run(
+                              @locus.TextRunVisual::new(text_color),
+                            ),
+                            rect=@locus.Rect::new(200.0, 96.0, 180.0, 22.0),
+                            visible=true,
+                            scope=sb_scope,
+                          )
+                          ignore(
+                            core.scene.append_child(body_parent_scene, sb_scene),
+                          )
+                          ignore(
+                            core.scene.set_first_baseline(sb_scene, baseline),
+                          )
+                          ignore(core.scene.set_shaped_text(sb_scene, s1))
+                        }
+                        None => ()
+                      }
+                    _ => ()
+                  }
+                }
+              }
+            2 =>
+              // Remove first shared holder (`node_a` + its layout node) while `node_b` retains S1.
+              match shared_a_scope_ref.val {
+                Some(sa_scope) => {
+                  shared_a_scope_ref.val = None
+                  sa_scope.dispose()
+                }
+                None => ()
+              }
+            3 =>
+              // Remove last shared holder (`node_b`) -> S1 drains and retires from scene.
+              match shared_b_scope_ref.val {
+                Some(sb_scope) => {
+                  shared_b_scope_ref.val = None
+                  sb_scope.dispose()
+                }
+                None => ()
+              }
+            4 => {
+              // Same-frame A -> B -> A: `@locus` cancels A's pending retirement before drain.
+              let na = aba_a.scene_node()
+              let nb = aba_b.scene_node()
+              if core.scene.contains(na) && core.scene.contains(nb) {
+                match (core.scene.shaped_text(na), core.scene.shaped_text(nb)) {
+                  (Some(id_a), Some(id_b)) if id_a.is_valid() && id_b.is_valid() => {
+                    ignore(core.scene.set_shaped_text(na, id_b))
+                    ignore(core.scene.set_shaped_text(na, id_a))
+                  }
+                  _ => ()
+                }
+              }
+            }
+            5 =>
+              // Rebind cached layout text node to a fresh scene node via `set_user_tag` only
+              // (zero text remeasurement, `layout_upserts >= 1`, same ShapedTextId preserved).
+              match rebind_scope_ref.val {
+                Some(rb_scope) if rb_scope.is_alive() &&
+                  core.layout.is_alive(rebind_layout_ref.val) => {
+                  let old_scene = rebind_scene_ref.val
+                  if core.scene.contains(old_scene) {
+                    ignore(core.scene.remove_node(old_scene))
+                  }
+                  let new_scene = core.scene.create_node(
+                    visual=@locus.NodeVisual::from_text_run(
+                      @locus.TextRunVisual::new(text_color),
+                    ),
+                    scope=rb_scope,
+                  )
+                  ignore(core.scene.append_child(body_parent_scene, new_scene))
+                  rebind_scene_ref.val = new_scene
+                  ignore(
+                    core.layout.set_user_tag(
+                      rebind_layout_ref.val,
+                      new_scene.to_u64(),
+                    ),
+                  )
+                }
+                _ => ()
+              }
+            _ => ()
+          }
+        })
+      })
+    }),
+  )
+}
+
+///|
+/// Looks up a built-in business root component by integer kind (`0..3`).
 pub fn root_by_kind(kind : Int32) -> ((ViewCtx) -> Unit)? {
   match kind {
     0 => Some(counter_app_root)
     1 => Some(toggle_banner_root)
+    2 => Some(dpi_seam_root)
+    3 => Some(lifecycle_probe_root)
     _ => None
   }
 }

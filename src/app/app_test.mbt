@@ -6,9 +6,7 @@ fn click_at(
 ) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError] {
   ignore(
     host
-    .send_event(
-      @wire.HostEvent::PointerMove(pointer_id=0, x~, y~, modifiers=0),
-    )
+    .send_event(@wire.HostEvent::PointerMove(pointer_id=0, x~, y~, modifiers=0))
     .unwrap(),
   )
   ignore(
@@ -65,12 +63,7 @@ test "counter_app_root vertical spine: mount, hover/cursor, click, visual-only 0
   let measures_before_hover = host.text_pool().measure_calls()
   let hover_frame = host
     .send_event(
-      @wire.HostEvent::PointerMove(
-        pointer_id=0,
-        x=96.0,
-        y=76.0,
-        modifiers=0,
-      ),
+      @wire.HostEvent::PointerMove(pointer_id=0, x=96.0, y=76.0, modifiers=0),
     )
     .unwrap()
   assert_false(hover_frame.is_noop())
@@ -107,12 +100,7 @@ test "counter_app_root vertical spine: mount, hover/cursor, click, visual-only 0
   ignore(
     host
     .send_event(
-      @wire.HostEvent::PointerMove(
-        pointer_id=0,
-        x=320.0,
-        y=240.0,
-        modifiers=0,
-      ),
+      @wire.HostEvent::PointerMove(pointer_id=0, x=320.0, y=240.0, modifiers=0),
     )
     .unwrap(),
   )
@@ -186,12 +174,7 @@ test "toggle_banner_root proves replaceable business root and no-next-frame clos
   // Hover Toggle Mode button at (106, 92) -> PointingHand, 0 layout, 0 measure.
   let hover = host
     .send_event(
-      @wire.HostEvent::PointerMove(
-        pointer_id=0,
-        x=106.0,
-        y=92.0,
-        modifiers=0,
-      ),
+      @wire.HostEvent::PointerMove(pointer_id=0, x=106.0, y=92.0, modifiers=0),
     )
     .unwrap()
   assert_false(hover.is_noop())
@@ -225,15 +208,11 @@ test "Run-Once construction invariant and Display::None hide vs dynamic destroy 
   let hide_layout_ref : Ref[@layout.LayoutNodeId] = Ref(
     @layout.LayoutNodeId::invalid(),
   )
-  let hide_scene_ref : Ref[@locus.SceneNodeId] = Ref(
-    @locus.SceneNodeId::none(),
-  )
+  let hide_scene_ref : Ref[@locus.SceneNodeId] = Ref(@locus.SceneNodeId::none())
   let dyn_layout_ref : Ref[@layout.LayoutNodeId] = Ref(
     @layout.LayoutNodeId::invalid(),
   )
-  let dyn_scene_ref : Ref[@locus.SceneNodeId] = Ref(
-    @locus.SceneNodeId::none(),
-  )
+  let dyn_scene_ref : Ref[@locus.SceneNodeId] = Ref(@locus.SceneNodeId::none())
 
   let custom_root = fn(ctx : @app.ViewCtx) -> Unit {
     root_builds.val = root_builds.val + 1
@@ -254,8 +233,7 @@ test "Run-Once construction invariant and Display::None hide vs dynamic destroy 
       ..children(c => {
         c.component(sub => {
           child_builds.val = child_builds.val + 1
-          let tb = @app.text(sub, () => label.get())
-          ..bind_style(() => {
+          let tb = @app.text(sub, () => label.get())..bind_style(() => {
             if hidden.get() {
               @layout.block_style().with_display(@layout.Display::None)
             } else {
@@ -267,8 +245,13 @@ test "Run-Once construction invariant and Display::None hide vs dynamic destroy 
         })
         c.mount_dynamic(() => mounted.get(), branch => {
           let b = @app.box(branch)
-          ..style(@layout.block_style().with_size(@layout.px(40.0), @layout.px(20.0)))
-          ..background(@locus.Color::from_rgb8(200, 50, 50))
+            ..style(
+              @layout.block_style().with_size(
+                @layout.px(40.0),
+                @layout.px(20.0),
+              ),
+            )
+            ..background(@locus.Color::from_rgb8(200, 50, 50))
           dyn_layout_ref.val = b.layout_node()
           dyn_scene_ref.val = b.scene_node()
         })
@@ -558,13 +541,16 @@ test "AppSession deduplicates shared ShapedTextId acquisition and defers scene r
       }),
     )
   }
-  let measurer : SharedIdMeasurer = { fixed_id: 77, layout_releases: [] }
+  let measurer : SharedIdMeasurer = { fixed_id: 77, layout_releases: [], }
   let session = @app.AppSession::new(root, width=200.0, height=100.0)
 
-  // Mount: both labels share ShapedTextId 77 -> acquired ONCE.
+  // Mount: both labels share ShapedTextId 77 -> acquired ONCE; must explicitly ack to advance baseline.
   let f0 = @wire.decode_frame_commit(session.render_frame_wire(measurer)).unwrap()
   assert_eq(f0.scene_acquired_ids, [77])
   assert_eq(f0.scene_retired_ids, [])
+  assert_eq(session.confirmed_shaped_text_count(), 0)
+  assert_eq(session.ack_frame(f0.frame_seq), Ok(()))
+  assert_eq(session.confirmed_shaped_text_count(), 1)
 
   // Unmount first label -> second label still holds 77 -> NOT retired yet.
   show_first.val.unwrap().set(false)
@@ -572,6 +558,7 @@ test "AppSession deduplicates shared ShapedTextId acquisition and defers scene r
   assert_eq(f1.scene_acquired_ids, [])
   assert_eq(f1.scene_retired_ids, [])
   assert_eq(measurer.layout_releases, [])
+  assert_eq(session.ack_frame(f1.frame_seq), Ok(()))
 
   // Unmount second label -> last holder leaves -> retired ONCE & clear-only frame emitted!
   show_second.val.unwrap().set(false)
@@ -582,13 +569,17 @@ test "AppSession deduplicates shared ShapedTextId acquisition and defers scene r
   assert_true(f2.has_damage())
   assert_false(f2.has_ops())
   assert_false(f2.is_noop())
+  assert_eq(session.ack_frame(f2.frame_seq), Ok(()))
+  assert_eq(session.confirmed_shaped_text_count(), 0)
 
   ignore(session.destroy_wire(measurer))
   assert_true(session.diagnostics().is_strictly_clean())
 }
 
 ///|
-fn extract_text_run_colors(frame : @wire.DecodedFrameCommit) -> Array[@locus.Color] {
+fn extract_text_run_colors(
+  frame : @wire.DecodedFrameCommit,
+) -> Array[@locus.Color] {
   let out : Array[@locus.Color] = []
   for op in frame.display_frame.ops() {
     match op {
@@ -600,7 +591,9 @@ fn extract_text_run_colors(frame : @wire.DecodedFrameCommit) -> Array[@locus.Col
 }
 
 ///|
-fn extract_box_fill_colors(frame : @wire.DecodedFrameCommit) -> Array[@locus.Color] {
+fn extract_box_fill_colors(
+  frame : @wire.DecodedFrameCommit,
+) -> Array[@locus.Color] {
   let out : Array[@locus.Color] = []
   for op in frame.display_frame.ops() {
     match op {
@@ -634,13 +627,13 @@ test "DEF-01 regression: TextBuilder bind_color and pointer_events cascade in ei
       ..children(c => {
         // Order 1: bind_color followed by pointer_events
         let t_a = @app.static_text(c, "OrderA")
-        ..bind_color(() => col.get())
-        ..pointer_events(@locus.PointerEvents::None)
+          ..bind_color(() => col.get())
+          ..pointer_events(@locus.PointerEvents::None)
         node_a_ref.val = t_a.scene_node()
         // Order 2: pointer_events followed by bind_color
         let t_b = @app.static_text(c, "OrderB")
-        ..pointer_events(@locus.PointerEvents::None)
-        ..bind_color(() => col.get())
+          ..pointer_events(@locus.PointerEvents::None)
+          ..bind_color(() => col.get())
         node_b_ref.val = t_b.scene_node()
       }),
     )
@@ -713,17 +706,17 @@ test "DEF-01 sibling regression: static setters override prior reactive bindings
       ..children(c => {
         // BoxBuilder: bind_style -> style, bind_background -> background
         let b = @app.box(c)
-        ..bind_style(() => {
-          @layout.block_style().with_size(
-            @layout.px(dyn_w.get()),
-            @layout.px(24.0),
+          ..bind_style(() => {
+            @layout.block_style().with_size(
+              @layout.px(dyn_w.get()),
+              @layout.px(24.0),
+            )
+          })
+          ..style(
+            @layout.block_style().with_size(@layout.px(120.0), @layout.px(24.0)),
           )
-        })
-        ..style(
-          @layout.block_style().with_size(@layout.px(120.0), @layout.px(24.0)),
-        )
-        ..bind_background(() => dyn_col.get())
-        ..background(c_static_box)
+          ..bind_background(() => dyn_col.get())
+          ..background(c_static_box)
         box_layout_ref.val = b.layout_node()
 
         // BoxBuilder: bind_visual -> visual
@@ -742,32 +735,36 @@ test "DEF-01 sibling regression: static setters override prior reactive bindings
 
         // TextBuilder: bind_style -> style, bind_color -> color
         let t = @app.static_text(c, "StaticOverReactive")
-        ..bind_style(() => {
-          @layout.block_style().with_size(
-            @layout.px(dyn_w.get()),
-            @layout.px(20.0),
+          ..bind_style(() => {
+            @layout.block_style().with_size(
+              @layout.px(dyn_w.get()),
+              @layout.px(20.0),
+            )
+          })
+          ..style(
+            @layout.block_style().with_size(@layout.px(140.0), @layout.px(20.0)),
           )
-        })
-        ..style(
-          @layout.block_style().with_size(@layout.px(140.0), @layout.px(20.0)),
-        )
-        ..bind_color(() => dyn_col.get())
-        ..color(c_static_text)
+          ..bind_color(() => dyn_col.get())
+          ..color(c_static_text)
         text_layout_ref.val = t.layout_node()
 
         // ButtonBuilder: bind_style -> style, bind_normal_color -> colors
         let btn = @app.button(c, () => "Btn")
-        ..bind_style(() => {
-          @layout.flex_row().with_size(
-            @layout.px(dyn_w.get()),
-            @layout.px(32.0),
+          ..bind_style(() => {
+            @layout.flex_row().with_size(
+              @layout.px(dyn_w.get()),
+              @layout.px(32.0),
+            )
+          })
+          ..style(
+            @layout.flex_row().with_size(@layout.px(100.0), @layout.px(32.0)),
           )
-        })
-        ..style(
-          @layout.flex_row().with_size(@layout.px(100.0), @layout.px(32.0)),
-        )
-        ..bind_normal_color(() => dyn_col.get())
-        ..colors(normal=c_static_btn, hover=c_static_btn, pressed=c_static_btn)
+          ..bind_normal_color(() => dyn_col.get())
+          ..colors(
+            normal=c_static_btn,
+            hover=c_static_btn,
+            pressed=c_static_btn,
+          )
         btn_layout_ref.val = btn.layout_node()
       }),
     )
@@ -776,9 +773,18 @@ test "DEF-01 sibling regression: static setters override prior reactive bindings
   let host = @app.VirtualHost::new(root, width=320.0, height=240.0)
   let first = host.last_frame().unwrap()
   let layout = host.app_session().layout_engine()
-  assert_eq(layout.committed_frame(box_layout_ref.val).unwrap().rect().width(), 120.0)
-  assert_eq(layout.committed_frame(text_layout_ref.val).unwrap().rect().width(), 140.0)
-  assert_eq(layout.committed_frame(btn_layout_ref.val).unwrap().rect().width(), 100.0)
+  assert_eq(
+    layout.committed_frame(box_layout_ref.val).unwrap().rect().width(),
+    120.0,
+  )
+  assert_eq(
+    layout.committed_frame(text_layout_ref.val).unwrap().rect().width(),
+    140.0,
+  )
+  assert_eq(
+    layout.committed_frame(btn_layout_ref.val).unwrap().rect().width(),
+    100.0,
+  )
   assert_true(extract_box_fill_colors(first).contains(c_static_box))
   assert_true(extract_box_fill_colors(first).contains(c_static_btn))
   assert_true(extract_text_run_colors(first).contains(c_static_text))
@@ -788,9 +794,18 @@ test "DEF-01 sibling regression: static setters override prior reactive bindings
   width_atom_ref.val.unwrap().set(220.0)
   let after_signal = host.send_event(@wire.HostEvent::IdleTick).unwrap()
   assert_true(after_signal.is_noop())
-  assert_eq(layout.committed_frame(box_layout_ref.val).unwrap().rect().width(), 120.0)
-  assert_eq(layout.committed_frame(text_layout_ref.val).unwrap().rect().width(), 140.0)
-  assert_eq(layout.committed_frame(btn_layout_ref.val).unwrap().rect().width(), 100.0)
+  assert_eq(
+    layout.committed_frame(box_layout_ref.val).unwrap().rect().width(),
+    120.0,
+  )
+  assert_eq(
+    layout.committed_frame(text_layout_ref.val).unwrap().rect().width(),
+    140.0,
+  )
+  assert_eq(
+    layout.committed_frame(btn_layout_ref.val).unwrap().rect().width(),
+    100.0,
+  )
 
   ignore(host.close().unwrap())
   assert_true(host.diagnostics().is_all_strictly_clean())

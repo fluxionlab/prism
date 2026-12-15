@@ -20,7 +20,11 @@ pub const EVENT_TAG_POINTER_MOVE : Int32 = 1
 
 pub const EVENT_TAG_POINTER_UP : Int32 = 3
 
+pub const EVENT_TAG_PROBE_STEP : Int32 = 11
+
 pub const EVENT_TAG_RESIZE : Int32 = 5
+
+pub const EVENT_TAG_SURFACE_LOST : Int32 = 10
 
 pub const EVENT_TAG_TRIGGER_CLEAR_LAST_NODE : Int32 = 7
 
@@ -51,6 +55,10 @@ pub const MODIFIER_CTRL : Int32 = 2
 pub const MODIFIER_META : Int32 = 8
 
 pub const MODIFIER_SHIFT : Int32 = 1
+
+pub const PROBE_STEP_MAX : Int32 = 5
+
+pub const PROBE_STEP_MIN : Int32 = 1
 
 pub const PROTOCOL_VERSION : Int32 = 1
 
@@ -140,6 +148,8 @@ pub(all) enum HostEvent {
   TriggerClearLastNode
   TriggerVisualOnlyUpdate
   IdleTick
+  SurfaceLost
+  ProbeStep(step~ : Int32)
 }
 
 #derive(Eq, @debug.Debug)
@@ -185,6 +195,17 @@ pub(all) struct TextMeasureResultWire {
   first_baseline : Double
   last_baseline : Double
 }
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct WindowHandle {
+  window_id : Int32
+  host_generation : Int32
+}
+pub fn WindowHandle::from_u64(UInt64) -> Self?
+pub fn WindowHandle::invalid() -> Self
+pub fn WindowHandle::is_valid(Self) -> Bool
+pub fn WindowHandle::new(window_id~ : Int32, host_generation~ : Int32) -> Self
+pub fn WindowHandle::to_u64(Self) -> UInt64
 
 // Type aliases
 

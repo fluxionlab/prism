@@ -160,6 +160,21 @@ prism_host_event_t prism_event_idle_tick(void) {
   return ev;
 }
 
+prism_host_event_t prism_event_surface_lost(void) {
+  prism_host_event_t ev;
+  memset(&ev, 0, sizeof(ev));
+  ev.tag = PRISM_EVENT_TAG_SURFACE_LOST;
+  return ev;
+}
+
+prism_host_event_t prism_event_probe_step(int32_t step) {
+  prism_host_event_t ev;
+  memset(&ev, 0, sizeof(ev));
+  ev.tag = PRISM_EVENT_TAG_PROBE_STEP;
+  ev.pointer_id = step;
+  return ev;
+}
+
 int32_t prism_encode_host_event(
     const prism_host_event_t *ev,
     uint8_t out_buf[PRISM_HOST_EVENT_BYTES]) {
@@ -221,9 +236,200 @@ int32_t prism_encode_host_event(
     case PRISM_EVENT_TAG_TRIGGER_CLEAR_LAST_NODE:
     case PRISM_EVENT_TAG_TRIGGER_VISUAL_ONLY_UPDATE:
     case PRISM_EVENT_TAG_IDLE_TICK:
+    case PRISM_EVENT_TAG_SURFACE_LOST:
+      return PRISM_OK;
+
+    case PRISM_EVENT_TAG_PROBE_STEP:
+      if (ev->pointer_id < PRISM_PROBE_STEP_MIN ||
+          ev->pointer_id > PRISM_PROBE_STEP_MAX) {
+        return PRISM_ERR_INVALID_VALUE;
+      }
+      write_i32_le(out_buf + 16, ev->pointer_id);
       return PRISM_OK;
 
     default:
+      return PRISM_ERR_INVALID_ENUM_TAG;
+  }
+}
+
+static int32_t check_zero_i32_field(const uint8_t *bytes, int32_t off, int32_t *err_off) {
+  if (read_i32_le(bytes + off) != 0) {
+    set_err_off(err_off, off);
+    return PRISM_ERR_NON_ZERO_PADDING;
+  }
+  return PRISM_OK;
+}
+
+static int32_t check_zero_u64_field(const uint8_t *bytes, int32_t off, int32_t *err_off) {
+  if (read_u64_le(bytes + off) != 0ULL) {
+    set_err_off(err_off, off);
+    return PRISM_ERR_NON_ZERO_PADDING;
+  }
+  return PRISM_OK;
+}
+
+int32_t prism_decode_host_event(
+    const uint8_t *bytes,
+    size_t len,
+    prism_host_event_t *out_ev,
+    int32_t *out_err_offset) {
+  if (bytes == NULL || out_ev == NULL) {
+    set_err_off(out_err_offset, 0);
+    return PRISM_ERR_INVALID_ARG;
+  }
+  memset(out_ev, 0, sizeof(*out_ev));
+  if (len < 16) {
+    set_err_off(out_err_offset, 0);
+    return PRISM_ERR_TRUNCATED_HEADER;
+  }
+  uint32_t magic = read_u32_le(bytes + 0);
+  if (magic != PRISM_HOST_EVENT_MAGIC) {
+    set_err_off(out_err_offset, 0);
+    return PRISM_ERR_INVALID_MAGIC;
+  }
+  int32_t version = read_i32_le(bytes + 4);
+  if (version != PRISM_PROTOCOL_VERSION) {
+    set_err_off(out_err_offset, 4);
+    return PRISM_ERR_UNSUPPORTED_VERSION;
+  }
+  int32_t tag = read_i32_le(bytes + 8);
+  int32_t declared_len = read_i32_le(bytes + 12);
+  if ((len % (size_t)PRISM_WIRE_ALIGNMENT) != 0) {
+    set_err_off(out_err_offset, (int32_t)len);
+    return PRISM_ERR_UNALIGNED_LENGTH;
+  }
+  if (declared_len != PRISM_HOST_EVENT_BYTES) {
+    set_err_off(out_err_offset, 12);
+    return PRISM_ERR_LENGTH_MISMATCH;
+  }
+  if (len < (size_t)PRISM_HOST_EVENT_BYTES) {
+    set_err_off(out_err_offset, (int32_t)len);
+    return PRISM_ERR_TRUNCATED_PAYLOAD;
+  }
+  if (len > (size_t)PRISM_HOST_EVENT_BYTES) {
+    set_err_off(out_err_offset, PRISM_HOST_EVENT_BYTES);
+    return PRISM_ERR_TRAILING_BYTES;
+  }
+
+  int32_t pointer_id = read_i32_le(bytes + 16);
+  int32_t button = read_i32_le(bytes + 20);
+  int32_t click_count = read_i32_le(bytes + 24);
+  int32_t modifiers = read_i32_le(bytes + 28);
+  int32_t rc = PRISM_OK;
+
+  out_ev->tag = tag;
+
+  switch (tag) {
+    case PRISM_EVENT_TAG_POINTER_MOVE: {
+      if (pointer_id < 0) { set_err_off(out_err_offset, 16); return PRISM_ERR_INVALID_VALUE; }
+      if ((rc = check_zero_i32_field(bytes, 20, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_i32_field(bytes, 24, out_err_offset)) != PRISM_OK) return rc;
+      if ((modifiers & ~PRISM_MODIFIERS_VALID_MASK) != 0) {
+        set_err_off(out_err_offset, 28);
+        return PRISM_ERR_INVALID_FLAGS;
+      }
+      double x = read_f64_le(bytes + 32);
+      if (!isfinite(x)) { set_err_off(out_err_offset, 32); return PRISM_ERR_NON_FINITE_FLOAT; }
+      double y = read_f64_le(bytes + 40);
+      if (!isfinite(y)) { set_err_off(out_err_offset, 40); return PRISM_ERR_NON_FINITE_FLOAT; }
+      if ((rc = check_zero_u64_field(bytes, 48, out_err_offset)) != PRISM_OK) return rc;
+      out_ev->pointer_id = pointer_id;
+      out_ev->modifiers = modifiers;
+      out_ev->f0 = x;
+      out_ev->f1 = y;
+      return PRISM_OK;
+    }
+
+    case PRISM_EVENT_TAG_POINTER_DOWN:
+    case PRISM_EVENT_TAG_POINTER_UP: {
+      if (pointer_id < 0) { set_err_off(out_err_offset, 16); return PRISM_ERR_INVALID_VALUE; }
+      if (button < PRISM_MOUSE_BUTTON_NONE || button > PRISM_MOUSE_BUTTON_FORWARD) {
+        set_err_off(out_err_offset, 20);
+        return PRISM_ERR_INVALID_ENUM_TAG;
+      }
+      if (click_count < 0) { set_err_off(out_err_offset, 24); return PRISM_ERR_NEGATIVE_COUNT; }
+      if ((modifiers & ~PRISM_MODIFIERS_VALID_MASK) != 0) {
+        set_err_off(out_err_offset, 28);
+        return PRISM_ERR_INVALID_FLAGS;
+      }
+      double x = read_f64_le(bytes + 32);
+      if (!isfinite(x)) { set_err_off(out_err_offset, 32); return PRISM_ERR_NON_FINITE_FLOAT; }
+      double y = read_f64_le(bytes + 40);
+      if (!isfinite(y)) { set_err_off(out_err_offset, 40); return PRISM_ERR_NON_FINITE_FLOAT; }
+      if ((rc = check_zero_u64_field(bytes, 48, out_err_offset)) != PRISM_OK) return rc;
+      out_ev->pointer_id = pointer_id;
+      out_ev->button = button;
+      out_ev->click_count = click_count;
+      out_ev->modifiers = modifiers;
+      out_ev->f0 = x;
+      out_ev->f1 = y;
+      return PRISM_OK;
+    }
+
+    case PRISM_EVENT_TAG_POINTER_LEAVE_VIEWPORT: {
+      if (pointer_id < 0) { set_err_off(out_err_offset, 16); return PRISM_ERR_INVALID_VALUE; }
+      if ((rc = check_zero_i32_field(bytes, 20, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_i32_field(bytes, 24, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_i32_field(bytes, 28, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_u64_field(bytes, 32, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_u64_field(bytes, 40, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_u64_field(bytes, 48, out_err_offset)) != PRISM_OK) return rc;
+      out_ev->pointer_id = pointer_id;
+      return PRISM_OK;
+    }
+
+    case PRISM_EVENT_TAG_RESIZE: {
+      if ((rc = check_zero_i32_field(bytes, 16, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_i32_field(bytes, 20, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_i32_field(bytes, 24, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_i32_field(bytes, 28, out_err_offset)) != PRISM_OK) return rc;
+      double w = read_f64_le(bytes + 32);
+      if (!isfinite(w)) { set_err_off(out_err_offset, 32); return PRISM_ERR_NON_FINITE_FLOAT; }
+      double h = read_f64_le(bytes + 40);
+      if (!isfinite(h)) { set_err_off(out_err_offset, 40); return PRISM_ERR_NON_FINITE_FLOAT; }
+      double s = read_f64_le(bytes + 48);
+      if (!isfinite(s)) { set_err_off(out_err_offset, 48); return PRISM_ERR_NON_FINITE_FLOAT; }
+      if (w <= 0.0) { set_err_off(out_err_offset, 32); return PRISM_ERR_INVALID_VALUE; }
+      if (h <= 0.0) { set_err_off(out_err_offset, 40); return PRISM_ERR_INVALID_VALUE; }
+      if (s <= 0.0) { set_err_off(out_err_offset, 48); return PRISM_ERR_INVALID_VALUE; }
+      out_ev->f0 = w;
+      out_ev->f1 = h;
+      out_ev->f2 = s;
+      return PRISM_OK;
+    }
+
+    case PRISM_EVENT_TAG_CLOSE:
+    case PRISM_EVENT_TAG_TRIGGER_CLEAR_LAST_NODE:
+    case PRISM_EVENT_TAG_TRIGGER_VISUAL_ONLY_UPDATE:
+    case PRISM_EVENT_TAG_IDLE_TICK:
+    case PRISM_EVENT_TAG_SURFACE_LOST: {
+      if ((rc = check_zero_i32_field(bytes, 16, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_i32_field(bytes, 20, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_i32_field(bytes, 24, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_i32_field(bytes, 28, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_u64_field(bytes, 32, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_u64_field(bytes, 40, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_u64_field(bytes, 48, out_err_offset)) != PRISM_OK) return rc;
+      return PRISM_OK;
+    }
+
+    case PRISM_EVENT_TAG_PROBE_STEP: {
+      if (pointer_id < PRISM_PROBE_STEP_MIN || pointer_id > PRISM_PROBE_STEP_MAX) {
+        set_err_off(out_err_offset, 16);
+        return PRISM_ERR_INVALID_VALUE;
+      }
+      if ((rc = check_zero_i32_field(bytes, 20, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_i32_field(bytes, 24, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_i32_field(bytes, 28, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_u64_field(bytes, 32, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_u64_field(bytes, 40, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_u64_field(bytes, 48, out_err_offset)) != PRISM_OK) return rc;
+      out_ev->pointer_id = pointer_id;
+      return PRISM_OK;
+    }
+
+    default:
+      set_err_off(out_err_offset, 8);
       return PRISM_ERR_INVALID_ENUM_TAG;
   }
 }

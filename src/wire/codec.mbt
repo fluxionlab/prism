@@ -63,7 +63,10 @@ fn read_finite_double_at(
 }
 
 ///|
-fn check_zero_i32_at(bytes : Bytes, offset : Int32) -> Result[Unit, ProtocolError] {
+fn check_zero_i32_at(
+  bytes : Bytes,
+  offset : Int32,
+) -> Result[Unit, ProtocolError] {
   if read_i32_le_at(bytes, offset) != 0 {
     Err(ProtocolError::NonZeroPadding(offset~))
   } else {
@@ -72,7 +75,10 @@ fn check_zero_i32_at(bytes : Bytes, offset : Int32) -> Result[Unit, ProtocolErro
 }
 
 ///|
-fn check_zero_u64_at(bytes : Bytes, offset : Int32) -> Result[Unit, ProtocolError] {
+fn check_zero_u64_at(
+  bytes : Bytes,
+  offset : Int32,
+) -> Result[Unit, ProtocolError] {
   if read_u64_le_at(bytes, offset) != 0UL {
     Err(ProtocolError::NonZeroPadding(offset~))
   } else {
@@ -276,6 +282,31 @@ pub fn encode_host_event(event : HostEvent) -> Result[Bytes, ProtocolError] {
       write_f64_le(buf, 0.0)
       write_f64_le(buf, 0.0)
     }
+    SurfaceLost => {
+      write_i32_le(buf, EVENT_TAG_SURFACE_LOST)
+      write_i32_le(buf, HOST_EVENT_BYTES)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+    }
+    ProbeStep(step~) => {
+      if step < PROBE_STEP_MIN || step > PROBE_STEP_MAX {
+        return Err(ProtocolError::InvalidValue(offset=16))
+      }
+      write_i32_le(buf, EVENT_TAG_PROBE_STEP)
+      write_i32_le(buf, HOST_EVENT_BYTES)
+      write_i32_le(buf, step)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+    }
   }
   Ok(buf.to_bytes())
 }
@@ -455,7 +486,7 @@ pub fn decode_host_event(bytes : Bytes) -> Result[HostEvent, ProtocolError] {
       }
       Ok(HostEvent::Resize(width~, height~, scale_factor~))
     }
-    6 | 7 | 8 | 9 => {
+    6 | 7 | 8 | 9 | 10 => {
       if check_zero_i32_at(bytes, 16) is Err(e) {
         return Err(e)
       }
@@ -481,8 +512,33 @@ pub fn decode_host_event(bytes : Bytes) -> Result[HostEvent, ProtocolError] {
         6 => Ok(HostEvent::Close)
         7 => Ok(HostEvent::TriggerClearLastNode)
         8 => Ok(HostEvent::TriggerVisualOnlyUpdate)
-        _ => Ok(HostEvent::IdleTick)
+        9 => Ok(HostEvent::IdleTick)
+        _ => Ok(HostEvent::SurfaceLost)
       }
+    }
+    11 => {
+      if pointer_id < PROBE_STEP_MIN || pointer_id > PROBE_STEP_MAX {
+        return Err(ProtocolError::InvalidValue(offset=16))
+      }
+      if check_zero_i32_at(bytes, 20) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 24) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 28) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 32) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 40) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 48) is Err(e) {
+        return Err(e)
+      }
+      Ok(HostEvent::ProbeStep(step=pointer_id))
     }
     _ => Err(ProtocolError::InvalidEnumTag(offset=8, tag~))
   }

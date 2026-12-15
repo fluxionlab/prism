@@ -35,6 +35,7 @@ void prism_macos_text_destroy_callback(
     CFRelease(shaped->font);
     shaped->font = NULL;
   }
+  free(shaped->text_utf16);
   free(shaped->line_x);
   free(shaped->line_baseline_y);
   free(shaped);
@@ -42,6 +43,30 @@ void prism_macos_text_destroy_callback(
     engine->stats.ct_release_count += 1;
     engine->stats.ct_live_count -= 1;
   }
+}
+
+int prism_macos_text_equals_ascii(
+    const prism_macos_shaped_text_t *shaped,
+    const char *ascii) {
+  if (shaped == NULL || ascii == NULL) {
+    return 0;
+  }
+  size_t len = strlen(ascii);
+  if ((size_t)shaped->utf16_len != len) {
+    return 0;
+  }
+  if (len == 0) {
+    return 1;
+  }
+  if (shaped->text_utf16 == NULL) {
+    return 0;
+  }
+  for (size_t i = 0; i < len; i++) {
+    if (shaped->text_utf16[i] != (uint16_t)(unsigned char)ascii[i]) {
+      return 0;
+    }
+  }
+  return 1;
 }
 
 static CTFontRef create_ct_font(
@@ -162,6 +187,15 @@ int32_t prism_macos_text_measure(
   }
   shaped->font = font;
   shaped->utf16_len = text_utf16_len;
+  if (text_utf16_len > 0) {
+    shaped->text_utf16 = (uint16_t *)malloc((size_t)text_utf16_len * sizeof(uint16_t));
+    if (shaped->text_utf16 == NULL) {
+      CFRelease(font);
+      free(shaped);
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
+    memcpy(shaped->text_utf16, text_utf16, (size_t)text_utf16_len * sizeof(uint16_t));
+  }
 
   /* Empty text fast-path: valid shaped entry with 0 lines, symmetric CFRelease lifecycle. */
   if (text_utf16_len == 0) {
@@ -194,6 +228,7 @@ int32_t prism_macos_text_measure(
       kCFAllocatorDefault, (const UniChar *)text_utf16, (CFIndex)text_utf16_len);
   if (cf_str == NULL) {
     CFRelease(font);
+    free(shaped->text_utf16);
     free(shaped);
     return PRISM_ERR_OUT_OF_MEMORY;
   }
@@ -256,6 +291,7 @@ int32_t prism_macos_text_measure(
   if (attrs == NULL) {
     CFRelease(cf_str);
     CFRelease(font);
+    free(shaped->text_utf16);
     free(shaped);
     return PRISM_ERR_OUT_OF_MEMORY;
   }
@@ -265,6 +301,7 @@ int32_t prism_macos_text_measure(
   CFRelease(cf_str);
   if (attr_str == NULL) {
     CFRelease(font);
+    free(shaped->text_utf16);
     free(shaped);
     return PRISM_ERR_OUT_OF_MEMORY;
   }
@@ -273,6 +310,7 @@ int32_t prism_macos_text_measure(
   CFRelease(attr_str);
   if (framesetter == NULL) {
     CFRelease(font);
+    free(shaped->text_utf16);
     free(shaped);
     return PRISM_ERR_OUT_OF_MEMORY;
   }
@@ -293,6 +331,7 @@ int32_t prism_macos_text_measure(
   if (path == NULL) {
     CFRelease(framesetter);
     CFRelease(font);
+    free(shaped->text_utf16);
     free(shaped);
     return PRISM_ERR_OUT_OF_MEMORY;
   }
@@ -302,6 +341,7 @@ int32_t prism_macos_text_measure(
   CFRelease(framesetter);
   if (frame == NULL) {
     CFRelease(font);
+    free(shaped->text_utf16);
     free(shaped);
     return PRISM_ERR_OUT_OF_MEMORY;
   }
@@ -323,6 +363,7 @@ int32_t prism_macos_text_measure(
       free(origins);
       free(shaped->line_x);
       free(shaped->line_baseline_y);
+      free(shaped->text_utf16);
       CFRelease(frame);
       CFRelease(font);
       free(shaped);

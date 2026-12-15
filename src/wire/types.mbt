@@ -120,6 +120,77 @@ pub const EVENT_TAG_TRIGGER_VISUAL_ONLY_UPDATE : Int32 = 8
 pub const EVENT_TAG_IDLE_TICK : Int32 = 9
 
 ///|
+/// Event tag: host GPU backing surface lost (requires full viewport resync).
+pub const EVENT_TAG_SURFACE_LOST : Int32 = 10
+
+///|
+/// Event tag: deterministic lifecycle probe step (`1..5`) for `APP_KIND_LIFECYCLE_PROBE`.
+pub const EVENT_TAG_PROBE_STEP : Int32 = 11
+
+///|
+/// Minimum valid step value for `HostEvent::ProbeStep`.
+pub const PROBE_STEP_MIN : Int32 = 1
+
+///|
+/// Maximum valid step value for `HostEvent::ProbeStep`.
+pub const PROBE_STEP_MAX : Int32 = 5
+
+///|
+/// Generational desktop window handle (`window_id >= 1`, `host_generation >= 1`)
+/// packed into a 64-bit unsigned integer `((host_generation << 32) | window_id)`
+/// for ABA-safe multi-window routing across isomorphic and C-ABI boundaries.
+#derive(Eq, Hash, Debug)
+pub(all) struct WindowHandle {
+  window_id : Int32
+  host_generation : Int32
+}
+
+///|
+/// Constructs a `WindowHandle` from explicit `window_id` and `host_generation`.
+pub fn WindowHandle::new(
+  window_id~ : Int32,
+  host_generation~ : Int32,
+) -> WindowHandle {
+  { window_id, host_generation, }
+}
+
+///|
+/// Returns the canonical invalid sentinel handle (`window_id = 0, host_generation = 0`).
+pub fn WindowHandle::invalid() -> WindowHandle {
+  { window_id: 0, host_generation: 0, }
+}
+
+///|
+/// Returns `true` iff both `window_id >= 1` and `host_generation >= 1`.
+pub fn WindowHandle::is_valid(self : WindowHandle) -> Bool {
+  self.window_id >= 1 && self.host_generation >= 1
+}
+
+///|
+/// Packs a valid `WindowHandle` into `((host_generation << 32) | window_id)`.
+/// Returns `0UL` for invalid handles.
+pub fn WindowHandle::to_u64(self : WindowHandle) -> UInt64 {
+  if !self.is_valid() {
+    0UL
+  } else {
+    (self.host_generation.to_uint64() << 32) | self.window_id.to_uint64()
+  }
+}
+
+///|
+/// Unpacks a 64-bit generational window handle, rejecting zero or non-positive
+/// 31-bit components (`window_id < 1 || host_generation < 1`).
+pub fn WindowHandle::from_u64(raw : UInt64) -> WindowHandle? {
+  let wid = (raw & 0xFFFFFFFFUL).to_uint().reinterpret_as_int()
+  let gen = ((raw >> 32) & 0xFFFFFFFFUL).to_uint().reinterpret_as_int()
+  if wid >= 1 && gen >= 1 {
+    Some({ window_id: wid, host_generation: gen, })
+  } else {
+    None
+  }
+}
+
+///|
 /// Structured error returned by all wire encoders and decoders on malformed,
 /// truncated, unaligned, out-of-range, or invalid binary payloads.
 #derive(Eq, Debug)
@@ -188,7 +259,7 @@ pub(all) enum HostEvent {
     y~ : Double,
     button~ : @locus.MouseButton,
     click_count~ : Int32,
-    modifiers~ : Int32
+    modifiers~ : Int32,
   )
   PointerUp(
     pointer_id~ : Int32,
@@ -196,7 +267,7 @@ pub(all) enum HostEvent {
     y~ : Double,
     button~ : @locus.MouseButton,
     click_count~ : Int32,
-    modifiers~ : Int32
+    modifiers~ : Int32,
   )
   PointerLeaveViewport(pointer_id~ : Int32)
   Resize(width~ : Double, height~ : Double, scale_factor~ : Double)
@@ -204,6 +275,8 @@ pub(all) enum HostEvent {
   TriggerClearLastNode
   TriggerVisualOnlyUpdate
   IdleTick
+  SurfaceLost
+  ProbeStep(step~ : Int32)
 }
 
 ///|

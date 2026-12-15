@@ -1,0 +1,778 @@
+///|
+/// Structured error returned by generational multi-window operations on `DesktopRuntime`
+/// and `MultiWindowVirtualHost`.
+#derive(Eq, Debug)
+pub(all) enum WindowError {
+  StaleWindowHandle
+  InvalidAppKind(Int32)
+  InvalidDimensions
+  Protocol(@wire.ProtocolError)
+  FrameAck(FrameAckError)
+}
+
+///|
+priv struct WindowSlot {
+  mut generation : Int32
+  mut session : AppSession?
+  mut last_destroyed_handle : @wire.WindowHandle?
+  mut last_destroyed_diag : SessionDiagnostics?
+  mut last_destroyed_stats : FrameStats?
+}
+
+///|
+fn is_valid_positive_dim(v : Double) -> Bool {
+  !v.is_nan() && !v.is_inf() && v > 0.0
+}
+
+///|
+fn bump_generation(gen : Int32) -> Int32 {
+  if gen >= 2147483647 || gen < 1 {
+    1
+  } else {
+    gen + 1
+  }
+}
+
+///|
+/// Single-UI-thread multi-window coordinator owning one shared `@delta.Runtime`
+/// and `@delta.QueueScheduler`, isolating each window behind a generational
+/// `@wire.WindowHandle` (`window_id` + `host_generation`) with independent
+/// `@layout.LayoutEngine`, `@locus.SceneGraph`, `@locus.PointerRouter`, viewport,
+/// `scale_factor`, frame sequence, and two-phase commit state (`D-01`).
+pub struct DesktopRuntime {
+  priv rt : @delta.Runtime
+  priv scheduler : @delta.QueueScheduler
+  priv slots : Array[WindowSlot]
+  priv free_slots : Array[Int32]
+  priv mut active_count : Int32
+}
+
+///|
+/// Creates a fresh single-UI-thread `DesktopRuntime`.
+pub fn DesktopRuntime::new() -> DesktopRuntime {
+  {
+    rt: @delta.Runtime::new(),
+    scheduler: @delta.QueueScheduler::new(),
+    slots: [],
+    free_slots: [],
+    active_count: 0,
+  }
+}
+
+///|
+fn DesktopRuntime::resolve_live(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[(Int32, AppSession), WindowError] {
+  if !handle.is_valid() {
+    return Err(WindowError::StaleWindowHandle)
+  }
+  let idx = handle.window_id - 1
+  if idx < 0 || idx >= self.slots.length() {
+    return Err(WindowError::StaleWindowHandle)
+  }
+  let slot = self.slots[idx]
+  if slot.generation != handle.host_generation {
+    return Err(WindowError::StaleWindowHandle)
+  }
+  match slot.session {
+    Some(session) if !session.is_disposed() => Ok((idx, session))
+    _ => Err(WindowError::StaleWindowHandle)
+  }
+}
+
+///|
+/// Opens a new window mounting Run-Once root `(ViewCtx) -> Unit` on this shared
+/// runtime, returning its unique generational `@wire.WindowHandle`.
+pub fn DesktopRuntime::create_window(
+  self : DesktopRuntime,
+  root : (ViewCtx) -> Unit,
+  width~ : Double,
+  height~ : Double,
+  scale_factor~ : Double = 1.0,
+) -> Result[@wire.WindowHandle, WindowError] {
+  if !is_valid_positive_dim(width) ||
+    !is_valid_positive_dim(height) ||
+    !is_valid_positive_dim(scale_factor) {
+    return Err(WindowError::InvalidDimensions)
+  }
+  let session = AppSession::new_with_runtime(
+    self.rt,
+    self.scheduler,
+    root,
+    width~,
+    height~,
+    scale_factor~,
+  )
+  let handle = if self.free_slots.length() > 0 {
+    let idx = self.free_slots.pop().unwrap()
+    let slot = self.slots[idx]
+    slot.session = Some(session)
+    @wire.WindowHandle::new(window_id=idx + 1, host_generation=slot.generation)
+  } else {
+    let idx = self.slots.length()
+    self.slots.push({
+      generation: 1,
+      session: Some(session),
+      last_destroyed_handle: None,
+      last_destroyed_diag: None,
+      last_destroyed_stats: None,
+    })
+    @wire.WindowHandle::new(window_id=idx + 1, host_generation=1)
+  }
+  self.active_count = self.active_count + 1
+  Ok(handle)
+}
+
+///|
+/// Opens a new window mounting built-in business root kind `0..3`.
+pub fn DesktopRuntime::create_window_by_kind(
+  self : DesktopRuntime,
+  app_kind : Int32,
+  width~ : Double,
+  height~ : Double,
+  scale_factor~ : Double = 1.0,
+) -> Result[@wire.WindowHandle, WindowError] {
+  match root_by_kind(app_kind) {
+    Some(root) => self.create_window(root, width~, height~, scale_factor~)
+    None => Err(WindowError::InvalidAppKind(app_kind))
+  }
+}
+
+///|
+/// Renders one candidate `FrameCommit` wire buffer for `handle`.
+/// Rejects stale/closed handles with `WindowError::StaleWindowHandle` without
+/// mutating any live window.
+pub fn DesktopRuntime::render_frame_wire(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  measurer : &@layout.TextMeasurer,
+) -> Result[Bytes, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.render_frame_wire(measurer))
+  }
+}
+
+///|
+/// Dispatches a decoded `HostEvent` to `handle`. `HostEvent::Close` immediately
+/// tears down and retires the handle so any subsequent call returns `StaleWindowHandle`.
+pub fn DesktopRuntime::dispatch_event(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  event : @wire.HostEvent,
+  measurer : &@layout.TextMeasurer,
+) -> Result[Bytes, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) =>
+      match event {
+        Close => self.destroy_window_wire(handle, measurer)
+        _ => Ok(session.dispatch_event(event, measurer))
+      }
+  }
+}
+
+///|
+/// Strictly decodes and dispatches a 56-byte uplink `HostEvent` wire buffer to `handle`.
+/// Stale handles are rejected before decoding/mutation.
+pub fn DesktopRuntime::dispatch_event_wire(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  event_bytes : Bytes,
+  measurer : &@layout.TextMeasurer,
+) -> Result[Bytes, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok(_) =>
+      match @wire.decode_host_event(event_bytes) {
+        Err(e) => Err(WindowError::Protocol(e))
+        Ok(ev) => self.dispatch_event(handle, ev, measurer)
+      }
+  }
+}
+
+///|
+/// Explicitly confirms candidate `frame_seq` for `handle`, advancing its
+/// `host_confirmed_ids` baseline.
+pub fn DesktopRuntime::ack_frame(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  frame_seq : Int32,
+) -> Result[Unit, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) =>
+      match session.ack_frame(frame_seq) {
+        Ok(_) => Ok(())
+        Err(e) => Err(WindowError::FrameAck(e))
+      }
+  }
+}
+
+///|
+/// Explicitly rejects candidate `frame_seq` for `handle`, keeping its
+/// `host_confirmed_ids` baseline unchanged and marking the full viewport dirty.
+pub fn DesktopRuntime::reject_frame(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  frame_seq : Int32,
+) -> Result[Unit, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) =>
+      match session.reject_frame(frame_seq) {
+        Ok(_) => Ok(())
+        Err(e) => Err(WindowError::FrameAck(e))
+      }
+  }
+}
+
+///|
+/// Invokes the single authoritative `AppSession::on_surface_lost()` state
+/// transition on `handle` (without immediately emitting a frame).
+pub fn DesktopRuntime::on_surface_lost(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[Unit, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => {
+      session.on_surface_lost()
+      Ok(())
+    }
+  }
+}
+
+///|
+/// Performs immediate no-next-frame teardown of `handle`, snapshots its final
+/// diagnostics and stats, frees and bumps the slot generation (preventing ABA
+/// reuse of `handle`), and returns the final teardown `FrameCommit` wire bytes.
+pub fn DesktopRuntime::destroy_window_wire(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  measurer : &@layout.TextMeasurer,
+) -> Result[Bytes, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((idx, session)) => {
+      let commit_bytes = session.destroy_wire(measurer)
+      let diag = session.diagnostics()
+      let stats = session.last_stats()
+      let slot = self.slots[idx]
+      slot.session = None
+      slot.last_destroyed_handle = Some(handle)
+      slot.last_destroyed_diag = Some(diag)
+      slot.last_destroyed_stats = Some(stats)
+      slot.generation = bump_generation(slot.generation)
+      self.free_slots.push(idx)
+      self.active_count = self.active_count - 1
+      Ok(commit_bytes)
+    }
+  }
+}
+
+///|
+/// Returns `true` iff `handle` refers to a currently live window.
+pub fn DesktopRuntime::is_window_alive(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Bool {
+  self.resolve_live(handle) is Ok(_)
+}
+
+///|
+/// Returns the number of currently open windows on this runtime.
+pub fn DesktopRuntime::active_window_count(self : DesktopRuntime) -> Int32 {
+  self.active_count
+}
+
+///|
+/// Returns live `SessionDiagnostics` for an open window; returns `StaleWindowHandle`
+/// for closed or mismatched handles.
+pub fn DesktopRuntime::window_diagnostics(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[SessionDiagnostics, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.diagnostics())
+  }
+}
+
+///|
+/// Returns `SessionDiagnostics` for a live window OR the cached teardown snapshot
+/// of the most recently destroyed handle occupying that slot.
+pub fn DesktopRuntime::query_diagnostics(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[SessionDiagnostics, WindowError] {
+  if !handle.is_valid() {
+    return Err(WindowError::StaleWindowHandle)
+  }
+  let idx = handle.window_id - 1
+  if idx < 0 || idx >= self.slots.length() {
+    return Err(WindowError::StaleWindowHandle)
+  }
+  let slot = self.slots[idx]
+  if slot.generation == handle.host_generation {
+    match slot.session {
+      Some(session) => return Ok(session.diagnostics())
+      None => ()
+    }
+  }
+  match (slot.last_destroyed_handle, slot.last_destroyed_diag) {
+    (Some(dh), Some(diag)) if dh == handle =>
+      // Refresh `delta_clean` from live shared runtime so post-all-close checks see true.
+      Ok({ ..diag, delta_clean: self.rt.diagnostics().is_clean(), })
+    _ => Err(WindowError::StaleWindowHandle)
+  }
+}
+
+///|
+/// Returns `FrameStats` for a live window OR the cached teardown stats of the
+/// most recently destroyed handle occupying that slot.
+pub fn DesktopRuntime::query_last_stats(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[FrameStats, WindowError] {
+  if !handle.is_valid() {
+    return Err(WindowError::StaleWindowHandle)
+  }
+  let idx = handle.window_id - 1
+  if idx < 0 || idx >= self.slots.length() {
+    return Err(WindowError::StaleWindowHandle)
+  }
+  let slot = self.slots[idx]
+  if slot.generation == handle.host_generation {
+    match slot.session {
+      Some(session) => return Ok(session.last_stats())
+      None => ()
+    }
+  }
+  match (slot.last_destroyed_handle, slot.last_destroyed_stats) {
+    (Some(dh), Some(stats)) if dh == handle => Ok(stats)
+    _ => Err(WindowError::StaleWindowHandle)
+  }
+}
+
+///|
+/// Exposes the underlying `AppSession` of a live window for whitebox inspection.
+pub fn DesktopRuntime::window_session(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[AppSession, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session)
+  }
+}
+
+///|
+/// Returns `true` iff zero windows remain active and the shared `@delta.Runtime`
+/// reports `is_clean() == true`.
+pub fn DesktopRuntime::is_runtime_clean(self : DesktopRuntime) -> Bool {
+  self.active_count == 0 && self.rt.diagnostics().is_clean()
+}
+
+///|
+/// Returns diagnostics of the shared single-UI-thread `@delta.Runtime`.
+pub fn DesktopRuntime::runtime_diagnostics(
+  self : DesktopRuntime,
+) -> @delta.RetainedDiagnostics {
+  self.rt.diagnostics()
+}
+
+///|
+priv struct VirtualWindowRecord {
+  pool : ShapedTextPool
+  mut staged : (StagedCandidate, @wire.DecodedFrameCommit)?
+  mut backing_draw_count : Int32
+  mut skipped_noop_frames : Int32
+  mut clear_only_frames : Int32
+  mut current_cursor : @wire.CursorKind
+  mut last_frame : @wire.DecodedFrameCommit?
+}
+
+///|
+/// Multi-window isomorphic desktop test host backed by a single `DesktopRuntime`
+/// and per-window four-party `ShapedTextPool`s, supporting concurrent multi-window
+/// interaction, explicit two-phase ack/reject, surface-loss recovery, and
+/// asynchronous GPU flights outliving early window close.
+pub struct MultiWindowVirtualHost {
+  priv runtime : DesktopRuntime
+  priv windows : Map[UInt64, VirtualWindowRecord]
+  priv fallback_pool : ShapedTextPool
+}
+
+///|
+/// Creates a new `MultiWindowVirtualHost` with a fresh shared `DesktopRuntime`.
+pub fn MultiWindowVirtualHost::new() -> MultiWindowVirtualHost {
+  {
+    runtime: DesktopRuntime::new(),
+    windows: Map([]),
+    fallback_pool: ShapedTextPool::new(),
+  }
+}
+
+///|
+/// Returns the underlying shared `DesktopRuntime`.
+pub fn MultiWindowVirtualHost::runtime(
+  self : MultiWindowVirtualHost,
+) -> DesktopRuntime {
+  self.runtime
+}
+
+///|
+fn MultiWindowVirtualHost::pool_for(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+) -> ShapedTextPool {
+  match self.windows.get(handle.to_u64()) {
+    Some(rec) => rec.pool
+    None => self.fallback_pool
+  }
+}
+
+///|
+fn MultiWindowVirtualHost::stage_wire(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+  commit_bytes : Bytes,
+) -> Result[@wire.DecodedFrameCommit, WindowError] {
+  let decoded = match @wire.decode_frame_commit(commit_bytes) {
+    Ok(d) => d
+    Err(e) => return Err(WindowError::Protocol(e))
+  }
+  match self.windows.get(handle.to_u64()) {
+    Some(rec) => {
+      match rec.staged {
+        Some((prev_staged, _)) => {
+          rec.pool.cancel_candidate(prev_staged)
+          rec.staged = None
+        }
+        None => ()
+      }
+      let staged = rec.pool.stage_candidate(decoded)
+      rec.staged = Some((staged, decoded))
+      Ok(decoded)
+    }
+    None => Err(WindowError::StaleWindowHandle)
+  }
+}
+
+///|
+/// Opens a new window mounting `root`, renders its initial frame, and explicitly
+/// acknowledges it (`ack_frame`).
+pub fn MultiWindowVirtualHost::open_window(
+  self : MultiWindowVirtualHost,
+  root : (ViewCtx) -> Unit,
+  width~ : Double = 400.0,
+  height~ : Double = 300.0,
+  scale_factor~ : Double = 1.0,
+) -> Result[@wire.WindowHandle, WindowError] {
+  let handle = match
+    self.runtime.create_window(root, width~, height~, scale_factor~) {
+    Ok(h) => h
+    Err(e) => return Err(e)
+  }
+  let rec : VirtualWindowRecord = {
+    pool: ShapedTextPool::new(),
+    staged: None,
+    backing_draw_count: 0,
+    skipped_noop_frames: 0,
+    clear_only_frames: 0,
+    current_cursor: @wire.CursorKind::Arrow,
+    last_frame: None,
+  }
+  self.windows.set(handle.to_u64(), rec)
+  match self.render_frame_staged(handle) {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
+  match self.ack_staged(handle) {
+    Err(e) => Err(e)
+    Ok(_) => Ok(handle)
+  }
+}
+
+///|
+/// Opens a new window mounting built-in root kind `0..3` and renders + acks frame 0.
+pub fn MultiWindowVirtualHost::open_window_by_kind(
+  self : MultiWindowVirtualHost,
+  app_kind : Int32,
+  width~ : Double = 400.0,
+  height~ : Double = 300.0,
+  scale_factor~ : Double = 1.0,
+) -> Result[@wire.WindowHandle, WindowError] {
+  match root_by_kind(app_kind) {
+    Some(root) => self.open_window(root, width~, height~, scale_factor~)
+    None => Err(WindowError::InvalidAppKind(app_kind))
+  }
+}
+
+///|
+/// Renders a candidate frame for `handle` and stages it in the window's four-party
+/// `ShapedTextPool` WITHOUT confirming (`ack_frame`) it yet.
+pub fn MultiWindowVirtualHost::render_frame_staged(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+) -> Result[@wire.DecodedFrameCommit, WindowError] {
+  let pool = self.pool_for(handle)
+  match self.runtime.render_frame_wire(handle, pool) {
+    Err(e) => Err(e)
+    Ok(commit_bytes) => self.stage_wire(handle, commit_bytes)
+  }
+}
+
+///|
+/// Encodes and dispatches `event` to `handle`, staging the resulting candidate
+/// frame WITHOUT confirming (`ack_frame`) it yet. If `event` is `HostEvent::Close`,
+/// routes through `close_window`.
+pub fn MultiWindowVirtualHost::send_event_staged(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+  event : @wire.HostEvent,
+) -> Result[@wire.DecodedFrameCommit, WindowError] {
+  match event {
+    Close => return self.close_window(handle)
+    _ => ()
+  }
+  let encoded = match @wire.encode_host_event(event) {
+    Ok(b) => b
+    Err(e) => return Err(WindowError::Protocol(e))
+  }
+  let pool = self.pool_for(handle)
+  match self.runtime.dispatch_event_wire(handle, encoded, pool) {
+    Err(e) => Err(e)
+    Ok(commit_bytes) => self.stage_wire(handle, commit_bytes)
+  }
+}
+
+///|
+/// Commits the staged candidate for `handle` in its `ShapedTextPool` and explicitly
+/// calls `DesktopRuntime::ack_frame(handle, frame_seq)`. When `async_gpu` is `true`,
+/// returns `Some(GpuFlightTicket)` whose `gpu_in_flight` refs remain held until
+/// `finish_gpu_flight(handle, ticket)` is called.
+pub fn MultiWindowVirtualHost::ack_staged(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+  async_gpu~ : Bool = false,
+) -> Result[GpuFlightTicket?, WindowError] {
+  if !self.runtime.is_window_alive(handle) {
+    return Err(WindowError::StaleWindowHandle)
+  }
+  match self.windows.get(handle.to_u64()) {
+    None => Err(WindowError::StaleWindowHandle)
+    Some(rec) =>
+      match rec.staged {
+        None => Err(WindowError::FrameAck(FrameAckError::NoPendingCommit))
+        Some((staged, decoded)) => {
+          rec.staged = None
+          let ticket_opt = if async_gpu {
+            Some(rec.pool.commit_candidate_async(staged, decoded))
+          } else {
+            rec.pool.commit_candidate_sync(staged, decoded)
+            None
+          }
+          match self.runtime.ack_frame(handle, decoded.frame_seq) {
+            Err(e) => return Err(e)
+            Ok(_) => ()
+          }
+          if decoded.is_noop() {
+            rec.skipped_noop_frames = rec.skipped_noop_frames + 1
+          } else {
+            rec.backing_draw_count = rec.backing_draw_count + 1
+            if decoded.has_damage() && !decoded.has_ops() {
+              rec.clear_only_frames = rec.clear_only_frames + 1
+            }
+          }
+          rec.current_cursor = decoded.cursor
+          rec.last_frame = Some(decoded)
+          Ok(ticket_opt)
+        }
+      }
+  }
+}
+
+///|
+/// Rejects the staged candidate for `handle`, releasing `candidate_held` without
+/// altering `scene_held` and calling `DesktopRuntime::reject_frame`.
+pub fn MultiWindowVirtualHost::reject_staged(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+) -> Result[Unit, WindowError] {
+  if !self.runtime.is_window_alive(handle) {
+    return Err(WindowError::StaleWindowHandle)
+  }
+  match self.windows.get(handle.to_u64()) {
+    None => Err(WindowError::StaleWindowHandle)
+    Some(rec) =>
+      match rec.staged {
+        None => Err(WindowError::FrameAck(FrameAckError::NoPendingCommit))
+        Some((staged, decoded)) => {
+          rec.staged = None
+          rec.pool.cancel_candidate(staged)
+          self.runtime.reject_frame(handle, decoded.frame_seq)
+        }
+      }
+  }
+}
+
+///|
+/// Convenience single-step event dispatch that stages, synchronously applies,
+/// and explicitly acknowledges the resulting `FrameCommit`.
+pub fn MultiWindowVirtualHost::send_event(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+  event : @wire.HostEvent,
+) -> Result[@wire.DecodedFrameCommit, WindowError] {
+  match event {
+    Close => return self.close_window(handle)
+    _ => ()
+  }
+  let decoded = match self.send_event_staged(handle, event) {
+    Ok(d) => d
+    Err(e) => return Err(e)
+  }
+  match self.ack_staged(handle, async_gpu=false) {
+    Ok(_) => Ok(decoded)
+    Err(e) => Err(e)
+  }
+}
+
+///|
+/// Injects GPU backing surface loss on `handle`: cancels any staged candidate
+/// and invokes `DesktopRuntime::on_surface_lost(handle)` so the next rendered
+/// frame performs full-viewport resynchronization.
+pub fn MultiWindowVirtualHost::trigger_surface_lost(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+) -> Result[Unit, WindowError] {
+  if !self.runtime.is_window_alive(handle) {
+    return Err(WindowError::StaleWindowHandle)
+  }
+  match self.windows.get(handle.to_u64()) {
+    Some(rec) =>
+      match rec.staged {
+        Some((staged, _)) => {
+          rec.staged = None
+          rec.pool.cancel_candidate(staged)
+        }
+        None => ()
+      }
+    None => ()
+  }
+  self.runtime.on_surface_lost(handle)
+}
+
+///|
+/// Closes `handle`: cancels any unconfirmed staged candidate, tears down the
+/// window in `DesktopRuntime`, applies teardown `scene_retired_ids` to its pool,
+/// while preserving any active asynchronous `GpuFlightTicket`s until GPU completion.
+pub fn MultiWindowVirtualHost::close_window(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+) -> Result[@wire.DecodedFrameCommit, WindowError] {
+  let pool = self.pool_for(handle)
+  let commit_bytes = match self.runtime.destroy_window_wire(handle, pool) {
+    Ok(b) => b
+    Err(e) => return Err(e)
+  }
+  let decoded = match @wire.decode_frame_commit(commit_bytes) {
+    Ok(d) => d
+    Err(e) => return Err(WindowError::Protocol(e))
+  }
+  match self.windows.get(handle.to_u64()) {
+    Some(rec) => {
+      match rec.staged {
+        Some((staged, _)) => {
+          rec.staged = None
+          rec.pool.cancel_candidate(staged)
+        }
+        None => ()
+      }
+      rec.pool.apply_commit(decoded)
+      rec.current_cursor = decoded.cursor
+      rec.last_frame = Some(decoded)
+    }
+    None => ()
+  }
+  Ok(decoded)
+}
+
+///|
+/// Completes an asynchronous `GpuFlightTicket` for `handle` (valid even after
+/// `close_window` to model delayed GPU completion & deferred physical release).
+pub fn MultiWindowVirtualHost::finish_gpu_flight(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+  ticket : GpuFlightTicket,
+) -> Bool {
+  match self.windows.get(handle.to_u64()) {
+    Some(rec) => {
+      rec.pool.finish_gpu_flight(ticket)
+      true
+    }
+    None => false
+  }
+}
+
+///|
+/// Returns the per-window `ShapedTextPool` (remains inspectable after close to
+/// verify deferred GPU release reaches zero).
+pub fn MultiWindowVirtualHost::pool_of(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+) -> ShapedTextPool? {
+  self.windows.get(handle.to_u64()).map(r => r.pool)
+}
+
+///|
+/// Returns the last confirmed `DecodedFrameCommit` for `handle`.
+pub fn MultiWindowVirtualHost::last_frame_of(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+) -> @wire.DecodedFrameCommit? {
+  match self.windows.get(handle.to_u64()) {
+    Some(rec) => rec.last_frame
+    None => None
+  }
+}
+
+///|
+/// Returns the current cursor reported for `handle`.
+pub fn MultiWindowVirtualHost::cursor_of(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+) -> @wire.CursorKind? {
+  self.windows.get(handle.to_u64()).map(r => r.current_cursor)
+}
+
+///|
+/// Collects all live text strings drawn by `DrawTextRun` ops in `handle`'s last frame.
+pub fn MultiWindowVirtualHost::last_drawn_texts_of(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+) -> Array[String] {
+  let out : Array[String] = []
+  match self.windows.get(handle.to_u64()) {
+    Some(rec) =>
+      match rec.last_frame {
+        Some(frame) =>
+          for op in frame.display_frame.ops() {
+            match op {
+              @locus.RenderOp::DrawTextRun(shaped_text~, ..) =>
+                match rec.pool.text_of(shaped_text.to_raw()) {
+                  Some(t) => out.push(t)
+                  None => ()
+                }
+              _ => ()
+            }
+          }
+        None => ()
+      }
+    None => ()
+  }
+  out
+}

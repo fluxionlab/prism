@@ -12,6 +12,9 @@
 extern "C" {
 #endif
 
+/* Host-specific status code returned when rasterization fails due to lost GPU/backing surface. */
+#define PRISM_ERR_MACOS_SURFACE_LOST (-100)
+
 typedef enum prism_macos_backend {
   PRISM_MACOS_BACKEND_AUTO = 0,  /* Offscreen MTLTexture when GPU available, else CGBitmapContext */
   PRISM_MACOS_BACKEND_METAL = 1, /* Offscreen MTLTexture active */
@@ -19,7 +22,7 @@ typedef enum prism_macos_backend {
 } prism_macos_backend_t;
 
 typedef struct prism_macos_host_config {
-  int32_t app_kind;        /* PRISM_APP_KIND_COUNTER (0) or PRISM_APP_KIND_TOGGLE_BANNER (1) */
+  int32_t app_kind;        /* PRISM_APP_KIND_COUNTER (0) .. PRISM_APP_KIND_LIFECYCLE_PROBE (3) */
   int32_t use_utf16_probe; /* 1 to mount `"A\0😀"` probe session instead of app_kind */
   double logical_width;
   double logical_height;
@@ -64,6 +67,21 @@ typedef struct prism_macos_host_stats {
   int32_t nscursor_matches_kind;
   int32_t ns_mouse_events_handled;
   prism_macos_backend_t active_backend;
+  /* Q-02 Multi-window, Live Resize, DPI, two-phase ack/reject & recovery telemetry */
+  int32_t wrong_handle_callbacks;
+  int32_t rejected_frames;
+  int32_t surface_loss_count;
+  int32_t surface_loss_rejects;
+  int32_t surface_recovery_count;
+  int32_t live_resize_start_count;
+  int32_t live_resize_end_count;
+  int32_t delegate_did_resize_count;
+  int32_t view_set_frame_size_count;
+  int32_t backing_properties_change_count;
+  int32_t active_gpu_flights;
+  int32_t has_staged_commit;
+  int32_t last_acquired_count;
+  int32_t last_retired_count;
 } prism_macos_host_stats_t;
 
 typedef struct prism_macos_host prism_macos_host_t;
@@ -72,20 +90,95 @@ typedef struct prism_macos_host prism_macos_host_t;
 prism_macos_host_config_t prism_macos_host_default_config(int32_t app_kind);
 
 /*
- * Creates a headless/offscreen macOS host window (`NSWindow` + flipped `NSView`
- * + CoreText shaper + persistent RGBA8 backing surface + optional `MTLTexture`),
- * registers the C11 vtable with `spine_native`, and mounts the MoonBit session.
+ * Creates a headless/offscreen macOS host window (`PrismHostWindow` +
+ * `PrismWindowDelegate` + flipped `PrismHostView` + CoreText shaper +
+ * persistent RGBA8 backing surface + optional `MTLTexture`), registers its
+ * per-window generational handle in `prism_spine_bridge` (no global overwrite),
+ * and mounts the MoonBit window on the single shared DesktopRuntime.
  * Note: does not render frame 0 until `prism_macos_host_render_frame` is called.
  */
 prism_macos_host_t *prism_macos_host_create(const prism_macos_host_config_t *config);
 
-/* Renders one incremental frame. */
+/* Returns the 64-bit generational `WindowHandle` (`(gen << 32) | id`). */
+uint64_t prism_macos_host_get_window_handle(const prism_macos_host_t *host);
+
+/* Returns the current active logical-to-physical scale factor of `host`. */
+double prism_macos_host_get_scale_factor(const prism_macos_host_t *host);
+
+/*
+ * Controls whether `render_frame` / `dispatch_event` automatically rasterizes
+ * and acknowledges staged candidates (`defer == 0`, default) or leaves them
+ * staged in `candidate_held` for explicit `commit_pending_frame` / `reject_pending_frame`.
+ */
+void prism_macos_host_set_defer_commit(prism_macos_host_t *host, int32_t defer);
+
+/*
+ * Controls whether committing a frame keeps `gpu_in_flight > 0` in an async
+ * GPU flight queue until `prism_macos_host_finish_gpu_flights` is called.
+ */
+void prism_macos_host_set_async_gpu_flight(prism_macos_host_t *host, int32_t enabled);
+
+/* Renders one incremental candidate frame (auto-commits unless `defer_commit == 1`). */
 int32_t prism_macos_host_render_frame(prism_macos_host_t *host);
 
-/* Dispatches an encoded HostEvent directly (Resize resizes NSWindow & backing first). */
+/* Dispatches an encoded HostEvent directly (Resize resizes NSWindow & backing first with N-03 guard). */
 int32_t prism_macos_host_dispatch_event(
     prism_macos_host_t *host,
     const prism_host_event_t *event);
+
+/*
+ * Rasterizes the currently staged candidate commit onto the persistent backing,
+ * advances `scene_held`, releases `candidate_held`, and explicitly acknowledges
+ * the frame with `prism_bridge_window_ack_frame`. If rasterization fails (e.g.
+ * surface lost), rolls back without mutating `scene_held` and rejects the frame.
+ */
+int32_t prism_macos_host_commit_pending_frame(prism_macos_host_t *host);
+
+/*
+ * Explicitly rejects the currently staged candidate frame without altering
+ * `scene_held` or backing pixels, and calls `prism_bridge_window_reject_frame`.
+ */
+int32_t prism_macos_host_reject_pending_frame(prism_macos_host_t *host);
+
+/* Completes all queued async GPU flights, triggering deferred `CFRelease` for retired texts. */
+int32_t prism_macos_host_finish_gpu_flights(prism_macos_host_t *host);
+
+/*
+ * Injects GPU/backing surface loss by tearing down the active `MTLTexture` and
+ * `CGBitmapContext` backing surface (`surface_valid = 0`). Subsequent mid-flight
+ * commits fail with `PRISM_ERR_MACOS_SURFACE_LOST` and reject without corrupting `scene_held`.
+ */
+int32_t prism_macos_host_inject_surface_loss(prism_macos_host_t *host);
+
+/*
+ * Recovers from surface loss: invokes `prism_bridge_window_surface_lost`,
+ * rebuilds the persistent backing (`MTLTexture` + `CGBitmapContext`), pulls a
+ * full-viewport recovery frame via `prism_bridge_window_render_frame`, rasterizes, and acks it.
+ */
+int32_t prism_macos_host_recover_surface(prism_macos_host_t *host);
+
+/*
+ * Genuine AppKit Live Resize & `windowDidChangeBackingProperties:` drivers (`D-05`, `N-03`).
+ * `live_resize_to` updates `NSWindow` content size WITHOUT setting the programmatic
+ * resize guard so `PrismHostView::setFrameSize:` and `PrismWindowDelegate::windowDidResize:`
+ * synchronously rebuild the backing surface and render a border-free frame.
+ */
+int32_t prism_macos_host_begin_live_resize(prism_macos_host_t *host);
+int32_t prism_macos_host_live_resize_to(
+    prism_macos_host_t *host,
+    double logical_width,
+    double logical_height);
+int32_t prism_macos_host_end_live_resize(prism_macos_host_t *host);
+
+/*
+ * Updates `PrismHostWindow.backingScaleFactor` and posts the genuine AppKit
+ * `NSWindowDidChangeBackingPropertiesNotification` so `PrismWindowDelegate`
+ * synchronously handles `windowDidChangeBackingProperties:`, rebuilds the
+ * backing surface, invalidates text measurement, and renders at `new_scale_factor`.
+ */
+int32_t prism_macos_host_trigger_backing_scale_change(
+    prism_macos_host_t *host,
+    double new_scale_factor);
 
 /*
  * Constructs genuine AppKit `NSEvent` instances and routes them through
@@ -113,7 +206,7 @@ int32_t prism_macos_host_send_ns_mouse_up(
     int32_t modifiers);
 int32_t prism_macos_host_send_ns_mouse_exit(prism_macos_host_t *host);
 
-/* Queries MoonBit session diagnostics & last frame stats. */
+/* Queries MoonBit window diagnostics & last frame stats. */
 int32_t prism_macos_host_get_diagnostics(
     const prism_macos_host_t *host,
     prism_session_diagnostics_t *out_diag);
@@ -149,8 +242,33 @@ int32_t prism_macos_host_rasterize_commit_for_test(
     prism_macos_host_t *host,
     const prism_frame_commit_view_t *commit);
 
+/* Inspection helpers for verifying four-party text pool & CoreText lifecycle in tests. */
+int32_t prism_macos_host_find_drawn_text_id_ascii(
+    const prism_macos_host_t *host,
+    const char *ascii);
+int prism_macos_host_last_retired_contains(
+    const prism_macos_host_t *host,
+    int32_t shaped_text_id);
+int prism_macos_host_last_acquired_contains(
+    const prism_macos_host_t *host,
+    int32_t shaped_text_id);
+int prism_macos_host_get_text_holders(
+    const prism_macos_host_t *host,
+    int32_t shaped_text_id,
+    prism_text_holder_counts_t *out_counts);
+
 /*
- * Tears down the MoonBit session (if still alive, draining all retired texts),
+ * Closes the MoonBit window and AppKit `NSWindow` + backing surface immediately
+ * while keeping `host`'s `text_pool` and `text_engine` alive so queued async GPU
+ * flights can finish later via `prism_macos_host_finish_gpu_flights` before
+ * `prism_macos_host_destroy`.
+ */
+int32_t prism_macos_host_close_window(
+    prism_macos_host_t *host,
+    prism_session_diagnostics_t *out_diag);
+
+/*
+ * Tears down the MoonBit window (if still alive, draining all retired texts),
  * closes `NSWindow` cleanly under ARC, releases Metal/CG resources, and frees
  * `host`. If `out_final_diag` / `out_final_stats` are non-NULL, populates them
  * with post-teardown state BEFORE freeing `host`. Returns leaked pool count (0 = clean).

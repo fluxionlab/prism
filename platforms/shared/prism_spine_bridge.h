@@ -17,13 +17,30 @@ typedef struct prism_bridge_rc_stats {
   int64_t live_bytes_count;
 } prism_bridge_rc_stats_t;
 
+typedef struct prism_window_callbacks {
+  void *user_data;
+  prism_window_measure_text_fn measure_text;
+  prism_window_release_layout_text_fn release_layout_text;
+  prism_window_on_frame_commit_fn on_frame_commit;
+} prism_window_callbacks_t;
+
+typedef struct prism_window_router_stats {
+  int64_t registered_windows;
+  int64_t dropped_measure_callbacks;
+  int64_t dropped_release_callbacks;
+  int64_t dropped_commit_callbacks;
+  int64_t stale_handle_rejects;
+} prism_window_router_stats_t;
+
 /*
  * Initializes the MoonBit native runtime exactly once on the UI thread.
  * Safe to call multiple times (subsequent calls are no-ops).
  */
 void prism_bridge_runtime_init(void);
 
-/* Registers the host callback vtable (verifies ABI version and struct size). */
+/* ---- Q-01 Single-session compatibility API ---- */
+
+/* Registers the Q-01 host callback vtable (verifies ABI version and struct size). */
 int32_t prism_bridge_set_host_vtable(const prism_host_vtable_t *vtable);
 void prism_bridge_clear_host_vtable(void);
 
@@ -71,8 +88,96 @@ int32_t prism_bridge_get_last_stats(
     int32_t session_id,
     prism_frame_stats_t *out_stats);
 
-/* Returns count of currently live sessions in the MoonBit native registry. */
+/* Returns count of currently live Q-01 sessions in the MoonBit native registry. */
 int32_t prism_bridge_active_session_count(void);
+
+/* ---- Q-02 Multi-window generational router & bridge API (D-01, D-04, N-02) ---- */
+
+/* Installs the global per-window dispatcher v2 vtable into spine_stub.c. */
+int32_t prism_bridge_window_router_init(void);
+
+/* Resets dropped-callback and stale-reject telemetry counters (preserves live table). */
+void prism_bridge_window_router_reset_stats(void);
+
+/* Returns current multi-window router telemetry counters. */
+prism_window_router_stats_t prism_bridge_window_get_router_stats(void);
+
+/* Low-level routing table registration/unregistration keyed by 64-bit `window_handle`. */
+int32_t prism_bridge_window_register(
+    uint64_t window_handle,
+    const prism_window_callbacks_t *callbacks);
+int32_t prism_bridge_window_unregister(uint64_t window_handle);
+
+/*
+ * Creates a generational window on the single shared `@delta.Runtime` for
+ * `app_kind` (`0..3`) and registers its per-window callbacks in the router table.
+ */
+int32_t prism_bridge_window_create(
+    int32_t app_kind,
+    double width,
+    double height,
+    double scale_factor,
+    const prism_window_callbacks_t *callbacks,
+    uint64_t *out_handle);
+
+/* Creates a generational UTF-16 probe window (`"A\0😀"`) and registers its callbacks. */
+int32_t prism_bridge_window_create_utf16_probe(
+    double width,
+    double height,
+    double scale_factor,
+    const prism_window_callbacks_t *callbacks,
+    uint64_t *out_handle);
+
+/*
+ * Renders one candidate `FrameCommit` for `window_handle`. Does NOT advance
+ * `host_confirmed_ids`; caller must invoke `prism_bridge_window_ack_frame` or
+ * `prism_bridge_window_reject_frame` after `on_frame_commit` returns.
+ */
+int32_t prism_bridge_window_render_frame(uint64_t window_handle);
+
+/*
+ * Encodes `event` to 56-byte wire format, wraps in `moonbit_make_bytes_raw`,
+ * dispatches across `#borrow`, and unconditionally calls `moonbit_decref`.
+ * Unregisters `window_handle` after a successful `HostEvent::Close`.
+ */
+int32_t prism_bridge_window_dispatch_event(
+    uint64_t window_handle,
+    const prism_host_event_t *event);
+
+/*
+ * Wraps arbitrary raw bytes in `moonbit_make_bytes_raw`, dispatches across `#borrow`
+ * to `prism_window_dispatch_event_wire`, and unconditionally calls `moonbit_decref`.
+ */
+int32_t prism_bridge_window_dispatch_raw_event_bytes(
+    uint64_t window_handle,
+    const uint8_t *raw_bytes,
+    size_t raw_len);
+
+/* Explicitly confirms candidate `frame_seq` for `window_handle`. */
+int32_t prism_bridge_window_ack_frame(uint64_t window_handle, int32_t frame_seq);
+
+/* Explicitly rejects candidate `frame_seq` for `window_handle` and marks full viewport dirty. */
+int32_t prism_bridge_window_reject_frame(uint64_t window_handle, int32_t frame_seq);
+
+/* Invokes `AppSession::on_surface_lost()` on `window_handle` without immediately emitting a frame. */
+int32_t prism_bridge_window_surface_lost(uint64_t window_handle);
+
+/* Tears down `window_handle`, routes teardown callbacks, and unregisters the handle. */
+int32_t prism_bridge_window_destroy(uint64_t window_handle);
+
+/* Queries live or most-recently-destroyed window diagnostics / last frame stats. */
+int32_t prism_bridge_window_get_diagnostics(
+    uint64_t window_handle,
+    prism_session_diagnostics_t *out_diag);
+int32_t prism_bridge_window_get_last_stats(
+    uint64_t window_handle,
+    prism_frame_stats_t *out_stats);
+
+/* Returns count of currently open multi-window instances on the shared DesktopRuntime. */
+int32_t prism_bridge_window_active_count(void);
+
+/* Returns 1 iff zero windows are open and the shared `@delta.Runtime` reports `is_clean()`. */
+int32_t prism_bridge_runtime_is_clean(void);
 
 /* Returns exact MoonBit runtime init & moonbit_make_bytes_raw/decref balance stats. */
 prism_bridge_rc_stats_t prism_bridge_get_rc_stats(void);

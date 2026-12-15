@@ -49,6 +49,15 @@ pub fn FrameStats::zero() -> FrameStats {
 }
 
 ///|
+/// Structured error returned by explicit two-phase frame acknowledgement or rejection.
+#derive(Eq, Debug)
+pub(all) enum FrameAckError {
+  SessionDisposed
+  NoPendingCommit
+  FrameSeqMismatch(expected~ : Int32, actual~ : Int32)
+}
+
+///|
 /// Aggregated teardown and leak diagnostics across `@delta`, `@layout`, `@locus`,
 /// and the coordinator's own maps/hooks.
 #derive(Eq, Debug)
@@ -58,21 +67,32 @@ pub(all) struct SessionDiagnostics {
   scene_strictly_clean : Bool
   router_strictly_clean : Bool
   tracked_scene_shaped_texts : Int32
+  tracked_text_nodes : Int32
   registered_node_cursors : Int32
   registered_hooks : Int32
   disposed : Bool
 }
 
 ///|
-/// Returns `true` iff every retained subsystem and coordinator table is strictly clean.
-pub fn SessionDiagnostics::is_strictly_clean(self : SessionDiagnostics) -> Bool {
-  self.delta_clean &&
+/// Returns `true` iff every window-owned subsystem and coordinator table is strictly
+/// clean (without requiring a shared `@delta.Runtime` to have zero other open windows).
+pub fn SessionDiagnostics::is_window_strictly_clean(
+  self : SessionDiagnostics,
+) -> Bool {
   self.layout_clean &&
   self.scene_strictly_clean &&
   self.router_strictly_clean &&
   self.tracked_scene_shaped_texts == 0 &&
+  self.tracked_text_nodes == 0 &&
   self.registered_node_cursors == 0 &&
   self.registered_hooks == 0
+}
+
+///|
+/// Returns `true` iff every retained subsystem (including `@delta.Runtime`) and
+/// coordinator table is strictly clean.
+pub fn SessionDiagnostics::is_strictly_clean(self : SessionDiagnostics) -> Bool {
+  self.delta_clean && self.is_window_strictly_clean()
 }
 
 ///|
@@ -86,15 +106,23 @@ fn decode_key_modifiers(bits : Int32) -> @locus.KeyModifiers {
 }
 
 ///|
-/// Window-level coordinator owning a single `@delta.Runtime`, `@layout.LayoutEngine`,
-/// `@locus.SceneGraph`, `@locus.PointerRouter`, and Run-Once root `@delta.OwnerScope`.
+priv struct PendingCommit {
+  frame_seq : Int32
+  candidate_scene_ids : Map[Int32, Unit]
+}
+
+///|
+/// Window-level coordinator owning an isolated `@layout.LayoutEngine`,
+/// `@locus.SceneGraph`, `@locus.PointerRouter`, and Run-Once root `@delta.OwnerScope`
+/// bound to either a dedicated or shared single-UI-thread `@delta.Runtime`.
 pub struct AppSession {
   priv core : AppCore
   priv root_scope : @delta.OwnerScope
   priv root_layout : @layout.LayoutNodeId
   priv wire_encoder : @locus.WireEncoder
-  priv host_known_scene_ids : Map[Int32, Unit]
-  priv touched_acquired_ids : Map[Int32, Unit]
+  priv scene_active_ids : Map[Int32, Unit]
+  priv host_confirmed_ids : Map[Int32, Unit]
+  priv mut pending_commit : PendingCommit?
   priv mut active_pointer_id : Int32
   priv mut frame_seq : Int32
   priv mut current_cursor : @wire.CursorKind
@@ -104,13 +132,15 @@ pub struct AppSession {
 }
 
 ///|
-/// Mounts a Run-Once business root component `(ViewCtx) -> Unit` for a window
-/// of logical size `(width, height)` and DPI `scale_factor`.
-pub fn AppSession::new(
+/// Mounts a Run-Once business root component `(ViewCtx) -> Unit` on an explicit
+/// shared single-UI-thread `@delta.Runtime` and `@delta.QueueScheduler`.
+pub fn AppSession::new_with_runtime(
+  rt : @delta.Runtime,
+  scheduler : @delta.QueueScheduler,
   root : (ViewCtx) -> Unit,
   width~ : Double,
   height~ : Double,
-  scale_factor? : Double = 1.0,
+  scale_factor~ : Double = 1.0,
 ) -> AppSession {
   let safe_w = if width > 0.0 && !width.is_nan() && !width.is_inf() {
     width
@@ -129,33 +159,32 @@ pub fn AppSession::new(
   } else {
     1.0
   }
-  let rt = @delta.Runtime::new()
-  let scheduler = @delta.QueueScheduler::new()
   let layout = @layout.LayoutEngine::new(rt)
   let scene = @locus.scene_graph(rt)
   let router = @locus.pointer_router(rt)
   let root_scope = rt.create_scope()
   let (viewport_w, viewport_h, scale_atom, root_layout) = root_scope.with_scope(() => {
-    let vw = @delta.atom(rt, safe_w)
-    let vh = @delta.atom(rt, safe_h)
-    let sf = @delta.atom(rt, safe_scale)
-    let rl = layout.create_node(
-      style=@layout.flex_column().with_size(
-        @layout.px(safe_w),
-        @layout.px(safe_h),
-      ),
-      owner=root_scope,
-    )
-    ignore(
-      layout.bind_style(rl, scheduler~, () => {
-        @layout.flex_column().with_size(
-          @layout.px(vw.get()),
-          @layout.px(vh.get()),
-        )
-      }),
-    )
-    (vw, vh, sf, rl)
-  })
+      let vw = @delta.atom(rt, safe_w)
+      let vh = @delta.atom(rt, safe_h)
+      let sf = @delta.atom(rt, safe_scale)
+      let rl = layout.create_node(
+        style=@layout.flex_column().with_size(
+          @layout.px(safe_w),
+          @layout.px(safe_h),
+        ),
+        owner=root_scope,
+      )
+      ignore(
+        layout.bind_style(rl, scheduler~, () => {
+          @layout.flex_column().with_size(
+            @layout.px(vw.get()),
+            @layout.px(vh.get()),
+          )
+        }),
+      )
+      (vw, vh, sf, rl)
+    },
+  )
   let core : AppCore = {
     rt,
     scheduler,
@@ -165,9 +194,11 @@ pub fn AppSession::new(
     viewport_w,
     viewport_h,
     scale_factor: scale_atom,
+    text_nodes: Map([]),
     node_cursors: Map([]),
     clear_hooks: [],
     visual_hooks: [],
+    probe_hooks: [],
     next_hook_id: 1,
   }
   let ctx : ViewCtx = {
@@ -183,8 +214,9 @@ pub fn AppSession::new(
     root_scope,
     root_layout,
     wire_encoder: @locus.wire_encoder(),
-    host_known_scene_ids: Map([]),
-    touched_acquired_ids: Map([]),
+    scene_active_ids: Map([]),
+    host_confirmed_ids: Map([]),
+    pending_commit: None,
     active_pointer_id: 0,
     frame_seq: 0,
     current_cursor: @wire.CursorKind::Arrow,
@@ -195,12 +227,33 @@ pub fn AppSession::new(
 }
 
 ///|
-/// Mounts one of the built-in business roots (`0 = counter_app_root`, `1 = toggle_banner_root`).
+/// Mounts a Run-Once business root component `(ViewCtx) -> Unit` for a standalone
+/// window of logical size `(width, height)` and DPI `scale_factor`.
+pub fn AppSession::new(
+  root : (ViewCtx) -> Unit,
+  width~ : Double,
+  height~ : Double,
+  scale_factor~ : Double = 1.0,
+) -> AppSession {
+  let rt = @delta.Runtime::new()
+  let scheduler = @delta.QueueScheduler::new()
+  AppSession::new_with_runtime(
+    rt,
+    scheduler,
+    root,
+    width~,
+    height~,
+    scale_factor~,
+  )
+}
+
+///|
+/// Mounts one of the built-in business roots (`0..3`).
 pub fn AppSession::new_by_kind(
   app_kind : Int32,
   width~ : Double,
   height~ : Double,
-  scale_factor? : Double = 1.0,
+  scale_factor~ : Double = 1.0,
 ) -> AppSession? {
   match root_by_kind(app_kind) {
     Some(root) => Some(AppSession::new(root, width~, height~, scale_factor~))
@@ -244,9 +297,7 @@ fn AppSession::apply_layout_patches(
         )
         if applied && shaped.is_valid() {
           let raw_id = shaped.to_raw()
-          if !self.host_known_scene_ids.contains(raw_id) {
-            self.touched_acquired_ids.set(raw_id, ())
-          }
+          self.scene_active_ids.set(raw_id, ())
         }
       }
       Remove(node_id~, user_tag~) => {
@@ -285,28 +336,102 @@ fn AppSession::resolve_cursor(self : AppSession) -> @wire.CursorKind {
 fn AppSession::collect_text_lifecycle_deltas(
   self : AppSession,
 ) -> (Array[Int32], Array[Int32]) {
-  let acquired : Array[Int32] = []
-  self.touched_acquired_ids.each((raw_id, _) => {
-    if !self.host_known_scene_ids.contains(raw_id) {
-      acquired.push(raw_id)
-      self.host_known_scene_ids.set(raw_id, ())
-    }
-  })
-  self.touched_acquired_ids.clear()
-  acquired.sort_by((a, b) => if a < b { -1 } else if a > b { 1 } else { 0 })
-
   let drained = self.core.scene.drain_retired_shaped_texts()
-  let retired : Array[Int32] = []
   for st in drained {
     let raw_id = st.to_raw()
-    if raw_id >= @wire.SHAPED_TEXT_ID_MIN &&
-      self.host_known_scene_ids.contains(raw_id) {
-      retired.push(raw_id)
-      self.host_known_scene_ids.remove(raw_id)
+    if raw_id >= @wire.SHAPED_TEXT_ID_MIN {
+      self.scene_active_ids.remove(raw_id)
     }
   }
+  let acquired : Array[Int32] = []
+  self.scene_active_ids.each((raw_id, _) => {
+    if !self.host_confirmed_ids.contains(raw_id) {
+      acquired.push(raw_id)
+    }
+  })
+  acquired.sort_by((a, b) => if a < b { -1 } else if a > b { 1 } else { 0 })
+
+  let retired : Array[Int32] = []
+  self.host_confirmed_ids.each((raw_id, _) => {
+    if !self.scene_active_ids.contains(raw_id) {
+      retired.push(raw_id)
+    }
+  })
   retired.sort_by((a, b) => if a < b { -1 } else if a > b { 1 } else { 0 })
   (acquired, retired)
+}
+
+///|
+/// Explicitly confirms that the host has applied candidate `frame_seq`, advancing
+/// `host_confirmed_ids` to that candidate's active snapshot and clearing `pending_commit`.
+/// Never advances the baseline on invalid, stale, or mismatched `frame_seq`.
+pub fn AppSession::ack_frame(
+  self : AppSession,
+  frame_seq : Int32,
+) -> Result[Unit, FrameAckError] {
+  if self.disposed {
+    return Err(FrameAckError::SessionDisposed)
+  }
+  match self.pending_commit {
+    None => Err(FrameAckError::NoPendingCommit)
+    Some(pending) =>
+      if pending.frame_seq != frame_seq {
+        Err(
+          FrameAckError::FrameSeqMismatch(
+            expected=pending.frame_seq,
+            actual=frame_seq,
+          ),
+        )
+      } else {
+        self.host_confirmed_ids.clear()
+        pending.candidate_scene_ids.each((raw_id, _) => {
+          self.host_confirmed_ids.set(raw_id, ())
+        })
+        self.pending_commit = None
+        Ok(())
+      }
+  }
+}
+
+///|
+/// Explicitly rejects candidate `frame_seq`: keeps `host_confirmed_ids` at the
+/// last confirmed baseline, discards `pending_commit`, and marks the full viewport
+/// dirty so the next frame produces a complete resynchronization candidate.
+pub fn AppSession::reject_frame(
+  self : AppSession,
+  frame_seq : Int32,
+) -> Result[Unit, FrameAckError] {
+  if self.disposed {
+    return Err(FrameAckError::SessionDisposed)
+  }
+  match self.pending_commit {
+    None => Err(FrameAckError::NoPendingCommit)
+    Some(pending) =>
+      if pending.frame_seq != frame_seq {
+        Err(
+          FrameAckError::FrameSeqMismatch(
+            expected=pending.frame_seq,
+            actual=frame_seq,
+          ),
+        )
+      } else {
+        self.pending_commit = None
+        self.core.scene.mark_full_viewport_dirty()
+        Ok(())
+      }
+  }
+}
+
+///|
+/// Single authoritative surface-loss state transition (`D-04` §2): preserves
+/// `host_confirmed_ids`, drops any unconfirmed `pending_commit`, and marks the
+/// full viewport dirty so the next frame resynchronizes the rebuilt backing surface.
+pub fn AppSession::on_surface_lost(self : AppSession) -> Unit {
+  if self.disposed {
+    return
+  }
+  self.pending_commit = None
+  self.core.scene.mark_full_viewport_dirty()
 }
 
 ///|
@@ -330,6 +455,10 @@ pub fn AppSession::render_frame_wire(
     )
     return @wire.encode_frame_commit(commit).unwrap()
   }
+  if self.pending_commit is Some(_) {
+    self.pending_commit = None
+    self.core.scene.mark_full_viewport_dirty()
+  }
   self.core.scheduler.flush()
   let w = self.core.viewport_w.peek()
   let h = self.core.viewport_h.peek()
@@ -345,6 +474,10 @@ pub fn AppSession::render_frame_wire(
   if patch_count > 0 {
     self.apply_layout_patches(layout_result.patches)
   }
+  if self.pending_commit is Some(_) {
+    self.pending_commit = None
+    self.core.scene.mark_full_viewport_dirty()
+  }
   self.core.scheduler.flush()
   let viewport = @locus.Rect::new(0.0, 0.0, w, h)
   if self.needs_initial_full_dirty {
@@ -358,6 +491,10 @@ pub fn AppSession::render_frame_wire(
       self.core.router.sync_hover(self.core.scene)
     })
     if sync_res.events().length() > 0 {
+      if self.pending_commit is Some(_) {
+        self.pending_commit = None
+        self.core.scene.mark_full_viewport_dirty()
+      }
       self.core.scheduler.flush()
       let extra_damage = self.core.scene.flush_frame(viewport~)
       recomputed_nodes = recomputed_nodes +
@@ -378,6 +515,12 @@ pub fn AppSession::render_frame_wire(
   self.current_cursor = cursor
   let seq = self.frame_seq
   self.frame_seq = seq + 1
+  let candidate_snapshot : Map[Int32, Unit] = Map([])
+  self.scene_active_ids.each((raw_id, _) => candidate_snapshot.set(raw_id, ()))
+  self.pending_commit = Some({
+    frame_seq: seq,
+    candidate_scene_ids: candidate_snapshot,
+  })
   let commit = @wire.FrameCommit::new(
     frame_seq=seq,
     is_noop=display_frame.is_noop(),
@@ -430,6 +573,10 @@ pub fn AppSession::dispatch_event(
   }
   match event {
     Close => return self.destroy_wire(measurer)
+    SurfaceLost => {
+      self.on_surface_lost()
+      return self.render_frame_wire(measurer)
+    }
     _ => ()
   }
   self.core.rt.batch(() => {
@@ -483,12 +630,37 @@ pub fn AppSession::dispatch_event(
           self.core.router.pointer_leave_viewport(self.core.scene, pointer_id),
         )
       }
-      Resize(width~, height~, scale_factor~) => {
-        self.core.viewport_w.set(width)
-        self.core.viewport_h.set(height)
-        self.core.scale_factor.set(scale_factor)
-        self.core.scene.mark_full_viewport_dirty()
-      }
+      Resize(width~, height~, scale_factor~) =>
+        if width > 0.0 &&
+          height > 0.0 &&
+          scale_factor > 0.0 &&
+          !width.is_nan() &&
+          !height.is_nan() &&
+          !scale_factor.is_nan() &&
+          !width.is_inf() &&
+          !height.is_inf() &&
+          !scale_factor.is_inf() {
+          let prev_w = self.core.viewport_w.peek()
+          let prev_h = self.core.viewport_h.peek()
+          let prev_scale = self.core.scale_factor.peek()
+          let size_changed = width != prev_w || height != prev_h
+          let scale_changed = scale_factor != prev_scale
+          if scale_changed {
+            self.core.text_nodes.each((node_id, _) => {
+              ignore(self.core.layout.invalidate_text_measurement(node_id))
+            })
+          }
+          if size_changed {
+            self.core.viewport_w.set(width)
+            self.core.viewport_h.set(height)
+          }
+          if scale_changed {
+            self.core.scale_factor.set(scale_factor)
+          }
+          if size_changed || scale_changed {
+            self.core.scene.mark_full_viewport_dirty()
+          }
+        }
       TriggerClearLastNode => {
         let hooks = self.core.clear_hooks.copy()
         for h in hooks {
@@ -501,8 +673,14 @@ pub fn AppSession::dispatch_event(
           (h.cb)()
         }
       }
-      IdleTick => ()
-      Close => ()
+      ProbeStep(step~) =>
+        if step >= @wire.PROBE_STEP_MIN && step <= @wire.PROBE_STEP_MAX {
+          let hooks = self.core.probe_hooks.copy()
+          for h in hooks {
+            (h.cb)(step)
+          }
+        }
+      IdleTick | Close | SurfaceLost => ()
     }
   })
   self.render_frame_wire(measurer)
@@ -535,21 +713,26 @@ pub fn AppSession::destroy_wire(
   if !self.disposed {
     self.disposed = true
     self.root_scope.dispose()
+    if self.pending_commit is Some(_) {
+      self.pending_commit = None
+      self.core.scene.mark_full_viewport_dirty()
+    }
     self.core.scheduler.flush()
     ignore(self.core.layout.release_retired_shaped_texts(measurer))
     self.core.router.dispose()
     self.core.scene.dispose()
-    let (_, retired) = self.collect_text_lifecycle_deltas()
-    // Defensive sweep: if any tracked ID remained, emit it as retired too.
-    if !self.host_known_scene_ids.is_empty() {
-      self.host_known_scene_ids.each((raw_id, _) => retired.push(raw_id))
-      self.host_known_scene_ids.clear()
-      retired.sort_by((a, b) => if a < b { -1 } else if a > b { 1 } else { 0 })
-    }
+    ignore(self.core.scene.drain_retired_shaped_texts())
+    self.scene_active_ids.clear()
+    self.pending_commit = None
+    let retired : Array[Int32] = []
+    self.host_confirmed_ids.each((raw_id, _) => retired.push(raw_id))
+    self.host_confirmed_ids.clear()
+    retired.sort_by((a, b) => if a < b { -1 } else if a > b { 1 } else { 0 })
+    self.core.text_nodes.clear()
     self.core.node_cursors.clear()
     self.core.clear_hooks.clear()
     self.core.visual_hooks.clear()
-    self.touched_acquired_ids.clear()
+    self.core.probe_hooks.clear()
     self.current_cursor = @wire.CursorKind::Arrow
     let empty_display = self.wire_encoder.encode(@locus.DisplayFrame::empty())
     let seq = self.frame_seq
@@ -627,17 +810,49 @@ pub fn AppSession::scale_factor(self : AppSession) -> Double {
 }
 
 ///|
+/// Returns `true` when an unconfirmed candidate commit is awaiting `ack_frame`/`reject_frame`.
+pub fn AppSession::has_pending_commit(self : AppSession) -> Bool {
+  self.pending_commit is Some(_)
+}
+
+///|
+/// Returns the `frame_seq` of the pending unconfirmed candidate commit, if any.
+pub fn AppSession::pending_frame_seq(self : AppSession) -> Int32? {
+  self.pending_commit.map(p => p.frame_seq)
+}
+
+///|
+/// Returns the number of `ShapedTextId`s currently confirmed by the host.
+pub fn AppSession::confirmed_shaped_text_count(self : AppSession) -> Int32 {
+  self.host_confirmed_ids.length()
+}
+
+///|
+/// Returns the number of `ShapedTextId`s currently active in `@locus.SceneGraph`.
+pub fn AppSession::active_shaped_text_count(self : AppSession) -> Int32 {
+  self.scene_active_ids.length()
+}
+
+///|
 /// Returns aggregated cleanliness diagnostics across all retained subsystems.
 pub fn AppSession::diagnostics(self : AppSession) -> SessionDiagnostics {
+  let mut tracked_scene_count = self.scene_active_ids.length()
+  self.host_confirmed_ids.each((raw_id, _) => {
+    if !self.scene_active_ids.contains(raw_id) {
+      tracked_scene_count = tracked_scene_count + 1
+    }
+  })
   {
     delta_clean: self.core.rt.diagnostics().is_clean(),
     layout_clean: self.core.layout.diagnostics().is_clean(),
     scene_strictly_clean: self.core.scene.diagnostics().is_strictly_clean(),
     router_strictly_clean: self.core.router.diagnostics().is_strictly_clean(),
-    tracked_scene_shaped_texts: self.host_known_scene_ids.length(),
+    tracked_scene_shaped_texts: tracked_scene_count,
+    tracked_text_nodes: self.core.text_nodes.length(),
     registered_node_cursors: self.core.node_cursors.length(),
     registered_hooks: self.core.clear_hooks.length() +
-    self.core.visual_hooks.length(),
+    self.core.visual_hooks.length() +
+    self.core.probe_hooks.length(),
     disposed: self.disposed,
   }
 }
