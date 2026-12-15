@@ -107,31 +107,29 @@ pub struct CompositionState {
   marked_text : String
   sub_selection_start : Int32
   sub_selection_end : Int32
+  priv display_marked_range : TextRange
+  priv display_selected_range : TextRange
 }
 
 ///|
-/// Returns the marked-text UTF-16 range in `display_text()` coordinates.
-pub fn CompositionState::marked_range(self : CompositionState) -> TextRange {
-  TextRange::new(
-    self.replace_start,
-    self.replace_start + self.marked_text.length(),
-  )
-}
-
-///|
-/// Returns the active IME sub-selection UTF-16 range in `display_text()`
+/// Returns the cluster-aligned marked-text UTF-16 range in `display_text()`
 /// coordinates.
-pub fn CompositionState::selected_range(self : CompositionState) -> TextRange {
-  TextRange::new(
-    self.replace_start + self.sub_selection_start,
-    self.replace_start + self.sub_selection_end,
-  )
+pub fn CompositionState::marked_range(self : CompositionState) -> TextRange {
+  self.display_marked_range
 }
 
 ///|
-/// Returns the active IME caret UTF-16 offset in `display_text()` coordinates.
+/// Returns the cluster-aligned active IME sub-selection UTF-16 range in
+/// `display_text()` coordinates.
+pub fn CompositionState::selected_range(self : CompositionState) -> TextRange {
+  self.display_selected_range
+}
+
+///|
+/// Returns the cluster-aligned active IME caret UTF-16 offset in
+/// `display_text()` coordinates.
 pub fn CompositionState::caret_offset(self : CompositionState) -> Int32 {
-  self.replace_start + self.sub_selection_end
+  self.display_selected_range.end
 }
 
 ///|

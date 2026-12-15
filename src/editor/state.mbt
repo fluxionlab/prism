@@ -2,6 +2,7 @@
 priv struct PendingExternalSync {
   text : String
   expected_version : Int64
+  record_undo : Bool
 }
 
 ///|
@@ -37,6 +38,17 @@ fn normalize_selection_for(text : String, sel : TextSelection) -> TextSelection 
 }
 
 ///|
+fn normalize_range_for(text : String, range : TextRange) -> TextRange {
+  let a = clamp_utf16(text, range.start)
+  let b = clamp_utf16(text, range.end)
+  if a >= b {
+    TextRange::empty(snap_utf16_down(text, a))
+  } else {
+    TextRange::new(snap_utf16_down(text, a), snap_utf16_up(text, b))
+  }
+}
+
+///|
 fn sanitize_for_config(config : EditorConfig, text : String) -> String {
   if config.single_line {
     sanitize_single_line(text)
@@ -46,9 +58,39 @@ fn sanitize_for_config(config : EditorConfig, text : String) -> String {
 }
 
 ///|
-fn build_display_text(committed : String, comp : CompositionState) -> String {
-  let replace_end = comp.replace_start + comp.original_replaced_text.length()
-  replace_utf16_range(committed, comp.replace_start, replace_end, comp.marked_text)
+fn make_composition_state(
+  committed : String,
+  replace_start : Int32,
+  original_replaced_text : String,
+  original_selection : TextSelection,
+  marked_text : String,
+  sub_sel_start : Int32,
+  sub_sel_end : Int32,
+) -> (CompositionState, String) {
+  let (ss, se) = normalize_sub_selection(marked_text, sub_sel_start, sub_sel_end)
+  let replace_end = replace_start + original_replaced_text.length()
+  let display = replace_utf16_range(
+    committed, replace_start, replace_end, marked_text,
+  )
+  let display_marked_range = normalize_range_for(
+    display,
+    TextRange::new(replace_start, replace_start + marked_text.length()),
+  )
+  let display_selected_range = normalize_range_for(
+    display,
+    TextRange::new(replace_start + ss, replace_start + se),
+  )
+  let comp : CompositionState = {
+    replace_start,
+    original_replaced_text,
+    original_selection,
+    marked_text,
+    sub_selection_start: ss,
+    sub_selection_end: se,
+    display_marked_range,
+    display_selected_range,
+  }
+  (comp, display)
 }
 
 ///|
@@ -297,36 +339,103 @@ fn TextEditorState::discard_stale_pending_sync(self : TextEditorState) -> Unit {
 }
 
 ///|
+fn TextEditorState::apply_external_payload(
+  self : TextEditorState,
+  sanitized : String,
+  expected_version : Int64,
+  record_undo : Bool,
+) -> ExternalSyncResult {
+  if sanitized == self.committed_text {
+    return ExternalSyncResult::NoChange
+  }
+  let before_text = self.committed_text
+  let before_selection = self.selection
+  self.committed_text = sanitized
+  let after_selection = normalize_selection_for(
+    self.committed_text,
+    self.selection,
+  )
+  self.selection = after_selection
+  if record_undo {
+    self.undo.record(
+      before_text,
+      before_selection,
+      sanitized,
+      after_selection,
+      EditCoalesceKind::Atomic,
+    )
+  } else {
+    self.undo.clear()
+  }
+  self.clear_preferred_vertical()
+  let next_ver = if expected_version > self.edit_version {
+    expected_version + 1L
+  } else {
+    self.edit_version + 1L
+  }
+  self.edit_version = next_ver
+  ExternalSyncResult::Applied
+}
+
+///|
+/// Reconciles any deferred external sync after exiting IME composition.
+/// Returns `true` when an authoritative non-stale external sync took
+/// precedence over the pre-exit buffer (`pending.expected_version >= edit_version`).
 fn TextEditorState::reconcile_pending_sync_after_composition(
   self : TextEditorState,
-) -> Unit {
+) -> Bool {
   match self.pending_external_sync {
-    None => ()
+    None => false
     Some(pending) => {
       self.pending_external_sync = None
       if pending.expected_version < self.edit_version {
         // Composition committed and advanced edit_version; discard stale
         // pre-composition snapshot so newly committed text is never clobbered.
-        return
+        return false
       }
-      if pending.text == self.committed_text {
-        return
-      }
-      self.committed_text = pending.text
-      self.selection = normalize_selection_for(
-        self.committed_text,
-        self.selection,
+      ignore(
+        self.apply_external_payload(
+          pending.text,
+          pending.expected_version,
+          pending.record_undo,
+        ),
       )
-      self.undo.clear()
-      self.clear_preferred_vertical()
-      let next_ver = if pending.expected_version > self.edit_version {
-        pending.expected_version + 1L
-      } else {
-        self.edit_version + 1L
-      }
-      self.edit_version = next_ver
+      true
     }
   }
+}
+
+///|
+/// Single authoritative check determining whether an optional
+/// `replacement_range` refers to the active `marked_range()` after clamping
+/// and UTF-16 cluster-boundary alignment on `display_text()`.
+fn TextEditorState::is_replacement_matching_marked(
+  self : TextEditorState,
+  comp : CompositionState,
+  replacement_range : TextRange?,
+) -> Bool {
+  match replacement_range {
+    None => true
+    Some(rr) => {
+      let normalized = normalize_range_for(self.display_text(), rr)
+      normalized == comp.marked_range()
+    }
+  }
+}
+
+///|
+/// Finalizes any active IME composition before an edit or range-targeted
+/// composite operation. Returns `true` if a deferred authoritative external
+/// sync superseded the buffer during finalization, meaning any coordinates or
+/// edits derived from the pre-finalization `display_text()` are now stale and
+/// must not be applied to the newly landed authoritative buffer.
+fn TextEditorState::finalize_composition_for_edit(
+  self : TextEditorState,
+) -> Bool {
+  if self.composition is None {
+    return false
+  }
+  self.commit_composition_internal(None).1
 }
 
 ///|
@@ -421,41 +530,16 @@ pub fn TextEditorState::apply_external_text(
       Some(prev) => expected_version >= prev.expected_version
     }
     if should_store {
-      self.pending_external_sync = Some({ text: sanitized, expected_version })
+      self.pending_external_sync = Some({
+        text: sanitized,
+        expected_version,
+        record_undo,
+      })
     }
     return ExternalSyncResult::DeferredDuringComposition
   }
   self.pending_external_sync = None
-  if sanitized == self.committed_text {
-    return ExternalSyncResult::NoChange
-  }
-  let before_text = self.committed_text
-  let before_selection = self.selection
-  self.committed_text = sanitized
-  let after_selection = normalize_selection_for(
-    self.committed_text,
-    self.selection,
-  )
-  self.selection = after_selection
-  if record_undo {
-    self.undo.record(
-      before_text,
-      before_selection,
-      sanitized,
-      after_selection,
-      EditCoalesceKind::Atomic,
-    )
-  } else {
-    self.undo.clear()
-  }
-  self.clear_preferred_vertical()
-  let next_ver = if expected_version > self.edit_version {
-    expected_version + 1L
-  } else {
-    self.edit_version + 1L
-  }
-  self.edit_version = next_ver
-  ExternalSyncResult::Applied
+  self.apply_external_payload(sanitized, expected_version, record_undo)
 }
 
 ///|
@@ -466,8 +550,8 @@ pub fn TextEditorState::set_selection(
   anchor : Int32,
   focus : Int32,
 ) -> Unit {
-  if self.composition is Some(_) {
-    ignore(self.unmark_text())
+  if self.finalize_composition_for_edit() {
+    return
   }
   let next = normalize_selection_for(
     self.committed_text,
@@ -486,8 +570,8 @@ pub fn TextEditorState::set_caret(
   self : TextEditorState,
   offset : Int32,
 ) -> Unit {
-  if self.composition is Some(_) {
-    ignore(self.unmark_text())
+  if self.finalize_composition_for_edit() {
+    return
   }
   let p = snap_utf16_down(self.committed_text, offset)
   let next = TextSelection::caret(p)
@@ -524,14 +608,12 @@ pub fn TextEditorState::insert_text(
   let sanitized = sanitize_for_config(self.config, text)
   match self.composition {
     Some(comp) => {
-      let is_default_target = match replacement_range {
-        None => true
-        Some(rr) => rr == comp.marked_range()
-      }
-      if is_default_target {
+      if self.is_replacement_matching_marked(comp, replacement_range) {
         return self.commit_composition(text=sanitized)
       }
-      ignore(self.unmark_text())
+      if self.finalize_composition_for_edit() {
+        return false
+      }
       match replacement_range {
         Some(rr) =>
           self.apply_committed_edit(
@@ -582,8 +664,8 @@ pub fn TextEditorState::insert_newline(self : TextEditorState) -> Bool {
   if self.config.single_line {
     return false
   }
-  if self.composition is Some(_) {
-    ignore(self.unmark_text())
+  if self.finalize_composition_for_edit() {
+    return false
   }
   self.apply_committed_edit(
     self.selection.start(),
@@ -597,8 +679,8 @@ pub fn TextEditorState::insert_newline(self : TextEditorState) -> Bool {
 /// Deletes the current selection, or the preceding UTF-16 cluster (Backspace).
 /// Never splits a surrogate pair or `\r\n`.
 pub fn TextEditorState::delete_backward(self : TextEditorState) -> Bool {
-  if self.composition is Some(_) {
-    ignore(self.unmark_text())
+  if self.finalize_composition_for_edit() {
+    return false
   }
   if !self.selection.is_collapsed() {
     return self.apply_committed_edit(
@@ -627,8 +709,8 @@ pub fn TextEditorState::delete_backward(self : TextEditorState) -> Bool {
 /// Deletes the current selection, or the following UTF-16 cluster (Delete).
 /// Never splits a surrogate pair or `\r\n`.
 pub fn TextEditorState::delete_forward(self : TextEditorState) -> Bool {
-  if self.composition is Some(_) {
-    ignore(self.unmark_text())
+  if self.finalize_composition_for_edit() {
+    return false
   }
   if !self.selection.is_collapsed() {
     return self.apply_committed_edit(
@@ -657,8 +739,8 @@ pub fn TextEditorState::delete_forward(self : TextEditorState) -> Bool {
 ///|
 /// Deletes the current selection, or backward to the previous word boundary.
 pub fn TextEditorState::delete_word_backward(self : TextEditorState) -> Bool {
-  if self.composition is Some(_) {
-    ignore(self.unmark_text())
+  if self.finalize_composition_for_edit() {
+    return false
   }
   if !self.selection.is_collapsed() {
     return self.apply_committed_edit(
@@ -679,8 +761,8 @@ pub fn TextEditorState::delete_word_backward(self : TextEditorState) -> Bool {
 ///|
 /// Deletes the current selection, or forward to the next word boundary.
 pub fn TextEditorState::delete_word_forward(self : TextEditorState) -> Bool {
-  if self.composition is Some(_) {
-    ignore(self.unmark_text())
+  if self.finalize_composition_for_edit() {
+    return false
   }
   if !self.selection.is_collapsed() {
     return self.apply_committed_edit(
@@ -719,7 +801,7 @@ pub fn TextEditorState::undo(self : TextEditorState) -> Bool {
       )
       self.edit_version = self.edit_version + 1L
       self.clear_preferred_vertical()
-      self.reconcile_pending_sync_after_composition()
+      ignore(self.reconcile_pending_sync_after_composition())
       true
     }
   }
@@ -746,7 +828,7 @@ pub fn TextEditorState::redo(self : TextEditorState) -> Bool {
       )
       self.edit_version = self.edit_version + 1L
       self.clear_preferred_vertical()
-      self.reconcile_pending_sync_after_composition()
+      ignore(self.reconcile_pending_sync_after_composition())
       true
     }
   }
@@ -766,14 +848,17 @@ pub fn TextEditorState::copy(self : TextEditorState) -> String? {
 
 ///|
 /// Cuts the currently selected text into an atomic Undo step. Returns `None`
-/// when the selection is empty without mutating state.
+/// when the selection is empty without mutating state, or when a deferred
+/// authoritative external sync supersedes the buffer on composition exit.
 pub fn TextEditorState::cut(self : TextEditorState) -> String? {
   let active_range = self.selected_range()
   if active_range.is_empty() {
     return None
   }
   if self.composition is Some(_) {
-    ignore(self.unmark_text())
+    if self.finalize_composition_for_edit() {
+      return None
+    }
     self.selection = normalize_selection_for(
       self.committed_text,
       TextSelection::new(active_range.start, active_range.end),
@@ -1251,11 +1336,7 @@ pub fn TextEditorState::set_marked_text(
   if sanitized.is_empty() {
     match self.composition {
       Some(comp) => {
-        let same_target = match replacement_range {
-          None => true
-          Some(rr) => rr == comp.marked_range()
-        }
-        if same_target {
+        if self.is_replacement_matching_marked(comp, replacement_range) {
           if comp.original_replaced_text.is_empty() {
             // Backspaced out of an empty-replacement composition -> cancel cleanly.
             ignore(self.cancel_composition())
@@ -1265,7 +1346,9 @@ pub fn TextEditorState::set_marked_text(
           }
           return
         }
-        ignore(self.unmark_text())
+        if self.finalize_composition_for_edit() {
+          return
+        }
       }
       None => ()
     }
@@ -1286,78 +1369,61 @@ pub fn TextEditorState::set_marked_text(
     return
   }
 
-  let (ss, se) = normalize_sub_selection(sanitized, sub_sel_start, sub_sel_end)
   match self.composition {
     Some(comp) => {
-      let same_target = match replacement_range {
-        None => true
-        Some(rr) => rr == comp.marked_range()
-      }
-      if same_target {
-        let updated : CompositionState = {
-          replace_start: comp.replace_start,
-          original_replaced_text: comp.original_replaced_text,
-          original_selection: comp.original_selection,
-          marked_text: sanitized,
-          sub_selection_start: ss,
-          sub_selection_end: se,
-        }
-        self.composition = Some(updated)
-        self.cached_display_text = Some(
-          build_display_text(self.committed_text, updated),
+      if self.is_replacement_matching_marked(comp, replacement_range) {
+        let (updated, display) = make_composition_state(
+          self.committed_text,
+          comp.replace_start,
+          comp.original_replaced_text,
+          comp.original_selection,
+          sanitized,
+          sub_sel_start,
+          sub_sel_end,
         )
+        self.composition = Some(updated)
+        self.cached_display_text = Some(display)
         return
       }
       // Explicit replacement_range outside current marked range: confirm
-      // existing composition first so display_text == committed_text, then start
-      // fresh composition at the requested range.
-      ignore(self.unmark_text())
+      // existing composition first so display_text == committed_text; abort if
+      // an authoritative external sync superseded the buffer.
+      if self.finalize_composition_for_edit() {
+        return
+      }
     }
     None => ()
   }
 
-  let (s, e) = match replacement_range {
-    Some(rr) => {
-      let a = clamp_utf16(self.committed_text, rr.start)
-      let b = clamp_utf16(self.committed_text, rr.end)
-      if a >= b {
-        let p = snap_utf16_down(self.committed_text, a)
-        (p, p)
-      } else {
-        (
-          snap_utf16_down(self.committed_text, a),
-          snap_utf16_up(self.committed_text, b),
-        )
-      }
-    }
+  let target_range = match replacement_range {
+    Some(rr) => normalize_range_for(self.committed_text, rr)
     None => {
       let sel = self.selection
       if sel.is_collapsed() {
-        let p = snap_utf16_down(self.committed_text, sel.focus)
-        (p, p)
+        TextRange::empty(snap_utf16_down(self.committed_text, sel.focus))
       } else {
-        (
-          snap_utf16_down(self.committed_text, sel.start()),
-          snap_utf16_up(self.committed_text, sel.end()),
-        )
+        normalize_range_for(self.committed_text, sel.range())
       }
     }
   }
+  let s = target_range.start
+  let e = target_range.end
   let original_replaced_text = if s < e {
     slice_utf16(self.committed_text, s, e)
   } else {
     ""
   }
-  let comp : CompositionState = {
-    replace_start: s,
+  let (comp, display) = make_composition_state(
+    self.committed_text,
+    s,
     original_replaced_text,
-    original_selection: self.selection,
-    marked_text: sanitized,
-    sub_selection_start: ss,
-    sub_selection_end: se,
-  }
+    self.selection,
+    sanitized,
+    sub_sel_start,
+    sub_sel_end,
+  )
   self.composition = Some(comp)
-  self.cached_display_text = Some(build_display_text(self.committed_text, comp))
+  self.cached_display_text = Some(display)
 }
 
 ///|
@@ -1372,29 +1438,24 @@ pub fn TextEditorState::update_composition(
 }
 
 ///|
-/// Commits the active IME composition (Windows `GCS_RESULTSTR` or explicit
-/// commit). If `text` is `None`, commits the current `marked_text`.
-///
-/// Advances `edit_version`, writes a single atomic Undo entry, clears the
-/// composition, and discards any stale external sync deferred during the
-/// composition.
-pub fn TextEditorState::commit_composition(
+fn TextEditorState::commit_composition_internal(
   self : TextEditorState,
-  text? : String,
-) -> Bool {
+  text : String?,
+) -> (Bool, Bool) {
   match self.composition {
     None =>
       match text {
         Some(t) => {
           let sanitized = sanitize_for_config(self.config, t)
-          self.apply_committed_edit(
+          let changed = self.apply_committed_edit(
             self.selection.start(),
             self.selection.end(),
             sanitized,
             EditCoalesceKind::Atomic,
           )
+          (changed, false)
         }
-        None => false
+        None => (false, false)
       }
     Some(comp) => {
       let final_text = match text {
@@ -1433,10 +1494,24 @@ pub fn TextEditorState::commit_composition(
       }
       self.edit_version = self.edit_version + 1L
       self.clear_preferred_vertical()
-      self.reconcile_pending_sync_after_composition()
-      true
+      let superseded = self.reconcile_pending_sync_after_composition()
+      (true, superseded)
     }
   }
+}
+
+///|
+/// Commits the active IME composition (Windows `GCS_RESULTSTR` or explicit
+/// commit). If `text` is `None`, commits the current `marked_text`.
+///
+/// Advances `edit_version`, writes a single atomic Undo entry, clears the
+/// composition, and discards any stale external sync deferred during the
+/// composition.
+pub fn TextEditorState::commit_composition(
+  self : TextEditorState,
+  text? : String,
+) -> Bool {
+  self.commit_composition_internal(text).0
 }
 
 ///|
@@ -1446,7 +1521,7 @@ pub fn TextEditorState::unmark_text(self : TextEditorState) -> Bool {
   if self.composition is None {
     return false
   }
-  self.commit_composition()
+  self.commit_composition_internal(None).0
 }
 
 ///|
@@ -1466,7 +1541,7 @@ pub fn TextEditorState::cancel_composition(self : TextEditorState) -> Bool {
       )
       self.clear_preferred_vertical()
       self.undo.break_group()
-      self.reconcile_pending_sync_after_composition()
+      ignore(self.reconcile_pending_sync_after_composition())
       true
     }
   }

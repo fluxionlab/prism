@@ -63,6 +63,7 @@ pub struct CompositionState {
   marked_text : String
   sub_selection_start : Int32
   sub_selection_end : Int32
+  // private fields
 }
 pub fn CompositionState::caret_offset(Self) -> Int32
 pub fn CompositionState::marked_range(Self) -> TextRange

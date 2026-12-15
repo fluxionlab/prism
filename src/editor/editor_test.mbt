@@ -883,3 +883,278 @@ test "R5/R7: adversarial cross-feature edge cases (empty buffer, delete coalesci
   assert_eq(ed4.caret_offset(), 7)
   assert_state_boundaries(ed4)
 }
+
+///|
+test "DEF-05: deferred apply_external_text preserves record_undo across cancel and authoritative exits" {
+  // 1. Deferred record_undo=true landed via cancel_composition preserves Undo stack and pushes 1 atomic entry.
+  let ed = @editor.TextEditorState::new(initial_text="hello")
+  assert_true(ed.insert_text("!")) // committed="hello!", undo_depth=1, edit_version=1
+  let v1 = ed.edit_version()
+  assert_eq(ed.undo_depth(), 1)
+  ed.set_marked_text("ni", 2, 2)
+  assert_eq(
+    ed.apply_external_text("external_undoable", v1, record_undo=true),
+    @editor.ExternalSyncResult::DeferredDuringComposition,
+  )
+  assert_true(ed.cancel_composition())
+  assert_eq(ed.committed_text(), "external_undoable")
+  assert_eq(ed.undo_depth(), 2)
+  assert_true(ed.undo())
+  assert_eq(ed.committed_text(), "hello!")
+  assert_true(ed.undo())
+  assert_eq(ed.committed_text(), "hello")
+  assert_true(ed.redo())
+  assert_eq(ed.committed_text(), "hello!")
+  assert_true(ed.redo())
+  assert_eq(ed.committed_text(), "external_undoable")
+
+  // 2. Deferred record_undo=false clears Undo/Redo stack on cancel_composition.
+  let v2 = ed.edit_version()
+  ed.set_marked_text("draft", 5, 5)
+  assert_eq(
+    ed.apply_external_text("external_reset", v2, record_undo=false),
+    @editor.ExternalSyncResult::DeferredDuringComposition,
+  )
+  assert_true(ed.cancel_composition())
+  assert_eq(ed.committed_text(), "external_reset")
+  assert_eq(ed.undo_depth(), 0)
+  assert_eq(ed.redo_depth(), 0)
+
+  // 3. Same-version overwrite preserves the latest call's record_undo flag.
+  let ed2 = @editor.TextEditorState::new(initial_text="a")
+  assert_true(ed2.insert_text("b"))
+  let vb = ed2.edit_version()
+  ed2.set_marked_text("x", 1, 1)
+  assert_eq(
+    ed2.apply_external_text("first", vb, record_undo=false),
+    @editor.ExternalSyncResult::DeferredDuringComposition,
+  )
+  assert_eq(
+    ed2.apply_external_text("second", vb, record_undo=true),
+    @editor.ExternalSyncResult::DeferredDuringComposition,
+  )
+  assert_true(ed2.cancel_composition())
+  assert_eq(ed2.committed_text(), "second")
+  assert_eq(ed2.undo_depth(), 2)
+  assert_true(ed2.undo())
+  assert_eq(ed2.committed_text(), "ab")
+
+  // 4. High-version authoritative sync with record_undo=true landed via commit_composition / on_blur / undo.
+  let ed3 = @editor.TextEditorState::new(initial_text="base")
+  let v3 = ed3.edit_version()
+  ed3.set_marked_text("py", 2, 2)
+  assert_eq(
+    ed3.apply_external_text("auth_undoable", v3 + 10L, record_undo=true),
+    @editor.ExternalSyncResult::DeferredDuringComposition,
+  )
+  assert_true(ed3.commit_composition(text="拼"))
+  assert_eq(ed3.committed_text(), "auth_undoable")
+  assert_eq(ed3.undo_depth(), 2) // 1 for commit "base拼", 1 for authoritative "auth_undoable"
+  assert_true(ed3.undo())
+  assert_eq(ed3.committed_text(), "base拼")
+  assert_true(ed3.undo())
+  assert_eq(ed3.committed_text(), "base")
+
+  // Authoritative sync with record_undo=true landed via undo() also records undo cleanly.
+  assert_true(ed3.insert_text("1"))
+  let v4 = ed3.edit_version()
+  ed3.set_marked_text("m", 1, 1)
+  assert_eq(
+    ed3.apply_external_text("auth_after_undo", v4 + 5L, record_undo=true),
+    @editor.ExternalSyncResult::DeferredDuringComposition,
+  )
+  assert_true(ed3.undo())
+  assert_eq(ed3.committed_text(), "auth_after_undo")
+  assert_eq(ed3.undo_depth(), 1)
+  assert_true(ed3.undo())
+  assert_eq(ed3.committed_text(), "base")
+}
+
+///|
+test "DEF-06: composition at CR/LF seams preserves display_text cluster boundaries and lossless cancel" {
+  // 1. Right seam: marked "\r" inserted immediately before committed "\n" -> display_text "\r\n".
+  let ed1 = @editor.TextEditorState::new(initial_text="\n")
+  ed1.set_caret(0)
+  ed1.set_marked_text("\r", 1, 1)
+  assert_eq(ed1.display_text(), "\r\n")
+  assert_state_boundaries(ed1)
+  match ed1.composition() {
+    Some(comp) => {
+      let disp = ed1.display_text()
+      assert_true(@editor.is_cluster_boundary(disp, comp.marked_range().start))
+      assert_true(@editor.is_cluster_boundary(disp, comp.marked_range().end))
+      assert_true(@editor.is_cluster_boundary(disp, comp.selected_range().start))
+      assert_true(@editor.is_cluster_boundary(disp, comp.selected_range().end))
+      assert_true(@editor.is_cluster_boundary(disp, comp.caret_offset()))
+    }
+    None => fail("expected active composition")
+  }
+  assert_true(@editor.is_cluster_boundary(ed1.display_text(), ed1.caret_offset()))
+  // Updating marked text does NOT lose the committed "\n".
+  ed1.set_marked_text("X", 1, 1)
+  assert_eq(ed1.display_text(), "X\n")
+  assert_state_boundaries(ed1)
+  // Cancelling losslessly restores committed "\n" and caret(0).
+  assert_true(ed1.cancel_composition())
+  assert_eq(ed1.committed_text(), "\n")
+  assert_eq(ed1.selection(), @editor.TextSelection::caret(0))
+
+  // 2. Left seam: marked "\n" inserted immediately after committed "a\r" -> display_text "a\r\nb".
+  let ed2 = @editor.TextEditorState::new(initial_text="a\rb")
+  ed2.set_caret(2)
+  ed2.set_marked_text("\n", 0, 1)
+  assert_eq(ed2.display_text(), "a\r\nb")
+  assert_state_boundaries(ed2)
+  match ed2.composition() {
+    Some(comp) => {
+      let disp = ed2.display_text()
+      assert_true(@editor.is_cluster_boundary(disp, comp.marked_range().start))
+      assert_true(@editor.is_cluster_boundary(disp, comp.marked_range().end))
+      assert_true(@editor.is_cluster_boundary(disp, comp.selected_range().start))
+      assert_true(@editor.is_cluster_boundary(disp, comp.selected_range().end))
+      assert_true(@editor.is_cluster_boundary(disp, comp.caret_offset()))
+    }
+    None => fail("expected active composition")
+  }
+  assert_true(@editor.is_cluster_boundary(ed2.display_text(), ed2.caret_offset()))
+  // Collapsed cursor update at left seam also stays on cluster boundary.
+  ed2.update_composition("\n", 0)
+  assert_state_boundaries(ed2)
+  assert_true(@editor.is_cluster_boundary(ed2.display_text(), ed2.caret_offset()))
+  // Updating marked text does NOT lose committed "\r".
+  ed2.set_marked_text("Y", 1, 1)
+  assert_eq(ed2.display_text(), "a\rYb")
+  assert_state_boundaries(ed2)
+  // Cancelling losslessly restores "a\rb" and caret(2).
+  assert_true(ed2.cancel_composition())
+  assert_eq(ed2.committed_text(), "a\rb")
+  assert_eq(ed2.selection(), @editor.TextSelection::caret(2))
+}
+
+///|
+test "DEF-07: unaligned replacement_range inside Emoji or CRLF marked_range matches marked_range" {
+  // 1. set_marked_text (non-empty) with unaligned replacement_range inside Emoji marked_range updates in-place.
+  let ed1 = @editor.TextEditorState::new(initial_text="A")
+  ed1.set_marked_text("😀", 2, 2)
+  ed1.set_marked_text("好", 1, 1, replacement_range=@editor.TextRange::new(1, 2))
+  assert_true(ed1.has_marked_text())
+  assert_eq(ed1.committed_text(), "A")
+  assert_eq(ed1.display_text(), "A好")
+  assert_eq(ed1.undo_depth(), 0)
+  assert_true(ed1.cancel_composition())
+  assert_eq(ed1.committed_text(), "A")
+
+  // 2. insert_text with unaligned replacement_range inside Emoji marked_range performs single atomic commit.
+  let ed2 = @editor.TextEditorState::new(initial_text="A")
+  let v0 = ed2.edit_version()
+  ed2.set_marked_text("😀", 2, 2)
+  assert_true(ed2.insert_text("好", replacement_range=@editor.TextRange::new(1, 2)))
+  assert_false(ed2.has_marked_text())
+  assert_eq(ed2.committed_text(), "A好")
+  assert_eq(ed2.undo_depth(), 1)
+  assert_eq(ed2.edit_version(), v0 + 1L)
+  assert_true(ed2.undo())
+  assert_eq(ed2.committed_text(), "A")
+
+  // 3. set_marked_text (empty) with unaligned replacement_range inside Emoji marked_range cancels cleanly.
+  let ed3 = @editor.TextEditorState::new(initial_text="A")
+  let v3 = ed3.edit_version()
+  ed3.set_marked_text("😀", 2, 2)
+  ed3.set_marked_text("", 0, 0, replacement_range=@editor.TextRange::new(1, 2))
+  assert_false(ed3.has_marked_text())
+  assert_eq(ed3.committed_text(), "A")
+  assert_eq(ed3.undo_depth(), 0)
+  assert_eq(ed3.edit_version(), v3)
+
+  // 4. Same check for CRLF marked_range and clamped out-of-bounds replacement_range.
+  let ed4 = @editor.TextEditorState::new(initial_text="A")
+  ed4.set_marked_text("\r\n", 2, 2)
+  ed4.set_marked_text("Z", 1, 1, replacement_range=@editor.TextRange::new(1, 2))
+  assert_eq(ed4.committed_text(), "A")
+  assert_eq(ed4.display_text(), "AZ")
+  assert_true(
+    ed4.insert_text("OK", replacement_range=@editor.TextRange::new(1, 99)),
+  )
+  assert_eq(ed4.committed_text(), "AOK")
+  assert_eq(ed4.undo_depth(), 1)
+  assert_state_boundaries(ed4)
+}
+
+///|
+test "DEF-08: composite ops during composition never apply stale coordinates onto authoritative pending_external_sync" {
+  // 1. cut() during composition with authoritative pending sync does NOT slice or corrupt authoritative text.
+  let ed1 = @editor.TextEditorState::new(initial_text="hello")
+  ed1.set_marked_text("你hao", 0, 1) // sub-selection [5, 6) = "你"
+  assert_eq(
+    ed1.apply_external_text("0123456789", 10L),
+    @editor.ExternalSyncResult::DeferredDuringComposition,
+  )
+  let cut_res = ed1.cut()
+  assert_true(cut_res != Some("5"))
+  assert_eq(cut_res, None)
+  assert_eq(ed1.committed_text(), "0123456789")
+  assert_false(ed1.has_marked_text())
+  assert_eq(ed1.pending_external_sync_version(), None)
+
+  // 2. insert_text(..., external replacement_range) does NOT corrupt authoritative text.
+  let ed2 = @editor.TextEditorState::new(initial_text="hello")
+  ed2.set_marked_text("!", 1, 1)
+  assert_eq(
+    ed2.apply_external_text("AUTHORITATIVE", 10L),
+    @editor.ExternalSyncResult::DeferredDuringComposition,
+  )
+  ignore(ed2.insert_text("H", replacement_range=@editor.TextRange::new(0, 1)))
+  assert_eq(ed2.committed_text(), "AUTHORITATIVE")
+  assert_false(ed2.has_marked_text())
+  assert_eq(ed2.pending_external_sync_version(), None)
+
+  // 3. set_marked_text("", ..., external replacement_range) does NOT corrupt authoritative text.
+  let ed3 = @editor.TextEditorState::new(initial_text="hello")
+  ed3.set_marked_text("!", 1, 1)
+  assert_eq(
+    ed3.apply_external_text("AUTHORITATIVE", 10L),
+    @editor.ExternalSyncResult::DeferredDuringComposition,
+  )
+  ed3.set_marked_text("", 0, 0, replacement_range=@editor.TextRange::new(0, 1))
+  assert_eq(ed3.committed_text(), "AUTHORITATIVE")
+  assert_false(ed3.has_marked_text())
+  assert_eq(ed3.pending_external_sync_version(), None)
+
+  // 4. set_marked_text(non-empty, ..., external replacement_range) does NOT start stale composition on authoritative text.
+  let ed4 = @editor.TextEditorState::new(initial_text="hello")
+  ed4.set_marked_text("!", 1, 1)
+  assert_eq(
+    ed4.apply_external_text("AUTHORITATIVE", 10L),
+    @editor.ExternalSyncResult::DeferredDuringComposition,
+  )
+  ed4.set_marked_text("X", 1, 1, replacement_range=@editor.TextRange::new(0, 1))
+  assert_eq(ed4.committed_text(), "AUTHORITATIVE")
+  assert_eq(ed4.display_text(), "AUTHORITATIVE")
+  assert_false(ed4.has_marked_text())
+  assert_eq(ed4.pending_external_sync_version(), None)
+
+  // 5. delete_backward / delete_forward / insert_newline during composition + authoritative sync do NOT mutate authoritative text.
+  let ed5 = @editor.TextEditorState::new(initial_text="hello")
+  ed5.set_marked_text("!", 1, 1)
+  assert_eq(
+    ed5.apply_external_text("AUTHORITATIVE", 10L),
+    @editor.ExternalSyncResult::DeferredDuringComposition,
+  )
+  assert_false(ed5.delete_backward())
+  assert_eq(ed5.committed_text(), "AUTHORITATIVE")
+  assert_false(ed5.has_marked_text())
+  assert_eq(ed5.pending_external_sync_version(), None)
+
+  // 6. Normal stale reactive echo (expected_version == base_v) does NOT block cut() or external replacement_range.
+  let ed6 = @editor.TextEditorState::new(initial_text="hello")
+  let base_v = ed6.edit_version()
+  ed6.set_marked_text("你hao", 0, 1)
+  assert_eq(
+    ed6.apply_external_text("stale_echo", base_v),
+    @editor.ExternalSyncResult::DeferredDuringComposition,
+  )
+  assert_eq(ed6.cut(), Some("你"))
+  assert_eq(ed6.committed_text(), "hellohao")
+  assert_false(ed6.has_marked_text())
+  assert_eq(ed6.pending_external_sync_version(), None)
+}
