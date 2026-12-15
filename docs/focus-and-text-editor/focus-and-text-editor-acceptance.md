@@ -66,4 +66,24 @@
 
 ## 工作者提案
 
-（待 `M-03.1` 工作者填写）
+- **本步完成内容（`M-03.1`）**：
+  1. 先提交 `cycle 7` 验收与派发遗留文档改动（`3fe9fe5`），再按 `D-01` / 规范执行 `git fetch origin && git merge --no-edit origin/main`（无 rebase、零冲突，合并提交 `fa035bb` 引入 `origin/main` 的 `a70dbb5`）。
+  2. 合并后完整复跑并留存本地门禁：
+     - `C-3` 强隔离与依赖检查（`docs/focus-and-text-editor/evidence/cycle-8/c3_boundary_and_deps.log`）：`git diff --name-only origin/main...fa035bb` 越界文件 `OUT_OF_BOUNDS=[]`（0 条），`src/{focus,editor}/moon.pkg` 禁止导入 `FORBIDDEN=[]`（0 条），`.deps/{delta,layout,locus}` 均干净。
+     - `C-1` 与 `C-2` 三后端（`docs/focus-and-text-editor/evidence/cycle-8/c1_c2_packages.log`）：`./src/focus` 三后端 `--deny-warn` 0 警告且 `16/16` 全绿，`./src/editor` 三后端 `--deny-warn` 0 警告且 `26/26` 全绿（`C1_C2_EXIT=0`）。
+     - 全仓 `bash scripts/ci.sh`（`docs/focus-and-text-editor/evidence/cycle-8/ci_full.log`）：全 7 步零警告退出码 `0`（`native 78/78`、`js 75/75`、`wasm-gc 75/75`、`C11_ROUNDTRIP_PASS tests=15`、`MACOS_HOST_PASS tests=16`、`WINDOWS_STATIC_OK`、`.deps/*` 零污染）。
+  3. 推送分支 `focus-and-text-editor`（`fa035bb`）并创建 PR #2（`https://github.com/fluxionlab/prism/pull/2`），按 `D-09` 防挂起约定检索 `RUN_ID=49536859056`（`https://github.com/fluxionlab/prism/actions/runs/49536859056`）并执行 `gh run watch 49536859056 --exit-status`，三平台矩阵全部一次 `success`：
+     - `check (macos-latest)`（Job `152515324876`，`1m34s`，`success`）
+     - `check (ubuntu-latest)`（Job `152515325714`，`1m5s`，`success`）
+     - `check (windows-latest)`（Job `152515325361`，`1m40s`，`success`）
+  4. 三平台全绿后执行 `gh pr merge focus-and-text-editor --merge`（未传 `--delete-branch`），并执行 `git fetch origin` 核验：`gh pr view focus-and-text-editor` 为 `MERGED`（`mergeCommit: 27e2517d93f76ab8e25d51e784ff639fec9989ea`，`mergedAt: 2026-12-15T12:13:02Z`），`git diff --name-only 27e2517^1 27e2517` 越界文件 `MERGED_OUT_OF_BOUNDS=[]`（证据：`docs/focus-and-text-editor/evidence/cycle-8/pr_ci_checks.log`）。
+  5. 已将里程碑 `M-03` 标为 `待审`，并提交本步文档/提案检查点。
+- **实际投入**：活动墙钟约 5 分钟（其中远端三平台 CI 运行 `1m48s`）；外部付费验证消耗 `0 美元`。
+- **对照预期的完成情况**：
+  - 不变量 1（同步最新 `origin/main` 且 0 越界 / 0 禁止导入 / `.deps/*` 零污染）：自查已达成（`fa035bb` 零冲突合入 `a70dbb5`，`OUT_OF_BOUNDS=[]`、`FORBIDDEN=[]`、`.deps/*` 全干净）。
+  - 不变量 2（合并后本地 `bash scripts/ci.sh` 全 7 步零警告退出码 `0`）：自查已达成（`CI_EXIT=0`）。
+  - 不变量 3（PR 创建、按 `D-09` 防挂起等待三平台 CI 全绿并 `--merge` 合入 `origin/main`）：自查已达成（PR #2 `MERGED` @ `27e2517`，run `49536859056` 三平台全部 `success`，`MERGED_OUT_OF_BOUNDS=[]`）。
+- **进度量本步值及来源**：`未达成的编号要求项(down)` 自测为 **`0`**（来源：R1–R4 于 `M-01` 达成，R5–R7 于 `M-02` 达成，R8 对应的并行隔离、本地 `ci.sh`、PR #2 三平台 CI 全绿与合入 `origin/main` 均已于本步取得实证，待 `cycle 8` 独立验收者在 `origin/main` 干净克隆上最终复验并判定）。
+- **下一步提案及理由**：提请 `cycle 8` 独立验收者在 `origin/main`（`27e2517`）的干净克隆上独立复验 `C-1`、`C-2`、`C-3`、全仓 `bash scripts/ci.sh` 与 PR #2 / run `49536859056` 三平台 CI 记录；若全部通过，将 `R-03` 标为 `已退休`（`risks: 3/3`）、`M-03` 标为 `已完成`（`milestones: 3/3`）、进度量记为 `0`，并置状态头为 `已完成` 结束任务。
+- **复评或换量提案**：无。
+- **向主 agent 提过的问题及得到的回答**：无。

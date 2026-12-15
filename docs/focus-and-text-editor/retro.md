@@ -513,3 +513,19 @@
 - **本轮用量**：无
 - **活动墙钟**：约 1 分钟
 - **下一步**：派发新起工作者（`M-03.1`，模型 Gemini 4 Neon / High）执行。
+
+## 2026-12-15 20:13 +0800 | M-03.1 合并 origin/main、三平台 CI 全绿并合入 PR #2 | 工作者
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：提交 `cycle 7` 遗留文档检查点（`3fe9fe5`）后执行 `git fetch origin && git merge --no-edit origin/main`（合并提交 `fa035bb`，零冲突引入 `a70dbb5`）；合并后复跑 `C-3` 强隔离/依赖检查（`OUT_OF_BOUNDS=[]`、`FORBIDDEN=[]`、`.deps/{delta,layout,locus}` 全干净）、`C-1`（`./src/focus` 三后端 `16/16`）/`C-2`（`./src/editor` 三后端 `26/26`）与全仓 `bash scripts/ci.sh` 全 7 步零警告通过（`CI_EXIT=0`：`native 78/78`、`js 75/75`、`wasm-gc 75/75`、`C11_ROUNDTRIP_PASS tests=15`、`MACOS_HOST_PASS tests=16`、`WINDOWS_STATIC_OK`）；推送分支并创建 PR #2（`https://github.com/fluxionlab/prism/pull/2`），按 `D-09` 防挂起约定监视 GitHub Actions run `49536859056`（`macos-latest` `1m34s` / `ubuntu-latest` `1m5s` / `windows-latest` `1m40s` 三平台全部一次 `success`），随后执行 `gh pr merge focus-and-text-editor --merge` 成功合入 `origin/main`（`mergeCommit: 27e2517`，`MERGED_OUT_OF_BOUNDS=[]`）；已在设计文档将 `M-03` 标为 `待审` 并在验收记录末尾写入「工作者提案」。
+- **上一轮预期核对**：本角色为工作者，自查 `cycle 7` 验收记录写下的 3 条预期（PR #2 三平台 CI 全绿合入 `origin/main` 且零越界、本地全套门禁退出码 `0`、进度量自测值 `0`）均已达成，待 `cycle 8` 独立验收者在 `origin/main` 干净克隆上逐条核对。
+- **本轮预期与预计投入**：交付 `cycle 8` 独立验收者在 `origin/main`（`27e2517`）干净克隆上复验 `M-03` 及全任务终态核验（预计验收 `4–5m`）。
+- **偏离**：无。
+- **证据位置**：
+  - 合并分支提交：`fa035bb`（PR #2 合并至 `origin/main` 提交 `27e2517d93f76ab8e25d51e784ff639fec9989ea`）
+  - PR 与三平台 CI：`https://github.com/fluxionlab/prism/pull/2`、`https://github.com/fluxionlab/prism/actions/runs/49536859056`
+  - 证据日志：`docs/focus-and-text-editor/evidence/cycle-8/c3_boundary_and_deps.log`、`c1_c2_packages.log`、`ci_full.log`、`pr_ci_checks.log`
+  - 验收记录工作者提案：`docs/focus-and-text-editor/focus-and-text-editor-acceptance.md`
+- **本轮用量**：无
+- **活动墙钟**：约 5 分钟
+- **下一步**：交由主 agent 派发 `cycle 8` 独立验收者在 `origin/main` 干净克隆上复验 `M-03` 与终态门禁。
