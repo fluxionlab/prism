@@ -4796,7 +4796,7 @@ static void c11_endurance_record_stats(uint64_t wh, c11_endurance_acc_t *acc) {
 static void test_m02_c11_endurance_200_rounds_and_rss_steady_state(void) {
   CHECK_EQ_I32(prism_bridge_window_router_init(), PRISM_OK, "endurance router init");
 
-  const int32_t rounds = 200;
+  const int32_t rounds = 250;
   c11_endurance_acc_t acc;
   memset(&acc, 0, sizeof(acc));
   int64_t total_shaped_alloc = 0;
@@ -4831,6 +4831,7 @@ static void test_m02_c11_endurance_200_rounds_and_rss_steady_state(void) {
   uint64_t rss_r100 = 0ULL;
   uint64_t rss_r150 = 0ULL;
   uint64_t rss_r200 = 0ULL;
+  uint64_t rss_r250 = 0ULL;
 
   for (int32_t r = 0; r < rounds; r++) {
     int32_t use_windows = (r % 2 == 1);
@@ -5107,23 +5108,27 @@ static void test_m02_c11_endurance_200_rounds_and_rss_steady_state(void) {
     else if (done == 100) rss_r100 = c11_sample_process_rss_bytes();
     else if (done == 150) rss_r150 = c11_sample_process_rss_bytes();
     else if (done == 200) rss_r200 = c11_sample_process_rss_bytes();
+    else if (done == 250) rss_r250 = c11_sample_process_rss_bytes();
   }
 
-  CHECK(rss_r25 > 0ULL && rss_r50 > 0ULL && rss_r100 > 0ULL && rss_r150 > 0ULL && rss_r200 > 0ULL,
+  CHECK(rss_r25 > 0ULL && rss_r50 > 0ULL && rss_r100 > 0ULL && rss_r150 > 0ULL && rss_r200 > 0ULL && rss_r250 > 0ULL,
         "all OS RSS checkpoints non-zero");
-  double drift_mb = ((double)rss_r200 - (double)rss_r25) / (1024.0 * 1024.0);
-  double slope_kb_r = ((double)rss_r200 - (double)rss_r25) / 1024.0 / 175.0;
-  if (!(drift_mb < 32.0) || !(slope_kb_r < 64.0)) {
+  double drift_mb = ((double)rss_r250 - (double)rss_r25) / (1024.0 * 1024.0);
+  double slope_kb_r = ((double)rss_r250 - (double)rss_r25) / 1024.0 / 225.0;
+  double tail_slope_kb_r = ((double)rss_r250 - (double)rss_r150) / 1024.0 / 100.0;
+  if (!(drift_mb < 32.0) || !(slope_kb_r < 64.0) || !(tail_slope_kb_r < 32.0)) {
     fprintf(stderr,
-            "  [rss-fail] c11_endurance rss_mb=[r0:%.2f,r25:%.2f,r50:%.2f,r100:%.2f,r150:%.2f,r200:%.2f] drift_mb=%.2f slope_kb_r=%.2f\n",
+            "  [rss-fail] c11_endurance rss_mb=[r0:%.2f,r25:%.2f,r50:%.2f,r100:%.2f,r150:%.2f,r200:%.2f,r250:%.2f] drift_mb=%.2f slope_kb_r=%.2f tail_slope_kb_r=%.2f\n",
             (double)rss_r0 / (1024.0 * 1024.0),
             (double)rss_r25 / (1024.0 * 1024.0),
             (double)rss_r50 / (1024.0 * 1024.0),
             (double)rss_r100 / (1024.0 * 1024.0),
             (double)rss_r150 / (1024.0 * 1024.0),
             (double)rss_r200 / (1024.0 * 1024.0),
+            (double)rss_r250 / (1024.0 * 1024.0),
             drift_mb,
-            slope_kb_r);
+            slope_kb_r,
+            tail_slope_kb_r);
   }
 
   CHECK(acc.layout_visited > 0 && acc.layout_cache_hits > 0, "layout cache hits > 0");
@@ -5135,13 +5140,14 @@ static void test_m02_c11_endurance_200_rounds_and_rss_steady_state(void) {
   CHECK(acc.commit_bytes > 0, "protocol commit bytes recorded");
   CHECK(total_shaped_alloc > 0 && total_shaped_alloc == total_shaped_release,
         "shaped text alloc == release");
-  CHECK(drift_mb < 32.0, "C11 steady-state RSS drift (r25..r200) < 32 MB");
-  CHECK(slope_kb_r < 64.0, "C11 steady-state RSS slope (r25..r200) < 64 KB/round");
+  CHECK(drift_mb < 32.0, "C11 steady-state RSS drift (r25..r250) < 32 MB");
+  CHECK(slope_kb_r < 64.0, "C11 steady-state RSS slope (r25..r250) < 64 KB/round");
+  CHECK(tail_slope_kb_r < 32.0, "C11 tail steady-state RSS slope (r150..r250) < 32 KB/round");
 
   int64_t hit_pct = (acc.layout_visited > 0)
                         ? (acc.layout_cache_hits * 100 / acc.layout_visited)
                         : 0;
-  printf("ENDURANCE_200_C11_PASS rounds=%d layout_hits=%lld/%lld (%lld%%) scene_recomp=%lld max_scene=%d blink4k_max_area=%.1f commit_bytes=%lld shaped=%lld/%lld rss_mb=[r0:%.2f,r25:%.2f,r50:%.2f,r100:%.2f,r150:%.2f,r200:%.2f] drift_mb=%.2f slope_kb_r=%.2f a11y_live=0 menu_live=0 text_live=0 runtime_clean=1\n",
+  printf("ENDURANCE_200_C11_PASS rounds=%d layout_hits=%lld/%lld (%lld%%) scene_recomp=%lld max_scene=%d blink4k_max_area=%.1f commit_bytes=%lld shaped=%lld/%lld rss_mb=[r0:%.2f,r25:%.2f,r50:%.2f,r100:%.2f,r150:%.2f,r200:%.2f,r250:%.2f] drift_mb=%.2f slope_kb_r=%.2f tail_slope_kb_r=%.2f a11y_live=0 menu_live=0 text_live=0 runtime_clean=1\n",
          rounds,
          (long long)acc.layout_cache_hits,
          (long long)acc.layout_visited,
@@ -5158,8 +5164,10 @@ static void test_m02_c11_endurance_200_rounds_and_rss_steady_state(void) {
          (double)rss_r100 / (1024.0 * 1024.0),
          (double)rss_r150 / (1024.0 * 1024.0),
          (double)rss_r200 / (1024.0 * 1024.0),
+         (double)rss_r250 / (1024.0 * 1024.0),
          drift_mb,
-         slope_kb_r);
+         slope_kb_r,
+         tail_slope_kb_r);
 }
 
 int main(void) {
