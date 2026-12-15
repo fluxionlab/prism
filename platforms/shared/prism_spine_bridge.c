@@ -30,6 +30,10 @@ extern uint64_t prism_window_create(
     double width,
     double height,
     double scale_factor);
+extern uint64_t prism_window_create_app(
+    double width,
+    double height,
+    double scale_factor);
 extern uint64_t prism_window_create_utf16_probe(
     double width,
     double height,
@@ -607,6 +611,37 @@ int32_t prism_bridge_window_create(
     return init_rc;
   }
   uint64_t handle = prism_window_create(app_kind, width, height, scale_factor);
+  if (handle == PRISM_INVALID_WINDOW_HANDLE) {
+    int32_t err = prism_spine_last_window_error();
+    return (err != PRISM_OK) ? err : PRISM_ERR_INVALID_ARG;
+  }
+  int32_t reg_rc = prism_bridge_window_register(handle, callbacks);
+  if (reg_rc != PRISM_OK) {
+    (void)prism_window_destroy(handle);
+    return reg_rc;
+  }
+  *out_handle = handle;
+  return PRISM_OK;
+}
+
+int32_t prism_bridge_window_create_app(
+    double width,
+    double height,
+    double scale_factor,
+    const prism_window_callbacks_t *callbacks,
+    uint64_t *out_handle) {
+  if (out_handle == NULL || callbacks == NULL ||
+      callbacks->measure_text == NULL ||
+      callbacks->release_layout_text == NULL ||
+      callbacks->on_frame_commit == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  *out_handle = PRISM_INVALID_WINDOW_HANDLE;
+  int32_t init_rc = ensure_window_router_init();
+  if (init_rc != PRISM_OK) {
+    return init_rc;
+  }
+  uint64_t handle = prism_window_create_app(width, height, scale_factor);
   if (handle == PRISM_INVALID_WINDOW_HANDLE) {
     int32_t err = prism_spine_last_window_error();
     return (err != PRISM_OK) ? err : PRISM_ERR_INVALID_ARG;

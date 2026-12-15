@@ -3,6 +3,7 @@ package "fluxionlab/prism/app"
 
 import {
   "fluxionlab/delta/core",
+  "fluxionlab/delta/list",
   "fluxionlab/layout",
   "fluxionlab/layout/geom",
   "fluxionlab/layout/style",
@@ -15,6 +16,7 @@ import {
   "fluxionlab/prism/editor",
   "fluxionlab/prism/focus",
   "fluxionlab/prism/shell",
+  "fluxionlab/prism/virtual",
   "fluxionlab/prism/widgets",
   "fluxionlab/prism/wire",
   "moonbitlang/core/debug",
@@ -22,6 +24,8 @@ import {
 
 // Values
 pub const APP_KIND_COUNTER : Int32 = 0
+
+pub const APP_KIND_CUSTOM : Int32 = 100
 
 pub const APP_KIND_DPI_SEAM_TEST : Int32 = 2
 
@@ -83,15 +87,31 @@ pub fn counter_app_root(ViewCtx) -> Unit
 
 pub fn dpi_seam_root(ViewCtx) -> Unit
 
+pub fn drop_zone(ViewCtx, accepts_data_mask? : Int32, default_effect? : @shell.DropEffect, on_enter? : (@shell.DragEvent) -> Unit, on_over? : (@shell.DragEvent) -> @shell.DropEffect, on_leave? : (@shell.DragEvent) -> Unit, on_drop? : (@shell.DragEvent) -> @shell.DropEffect) -> MountedDropZone
+
 pub fn lifecycle_probe_root(ViewCtx) -> Unit
 
+pub fn menu_bar(ViewCtx) -> @shell.MenuBar
+
 pub fn root_by_kind(Int32) -> ((ViewCtx) -> Unit)?
+
+pub fn scroll_view(ViewCtx, config~ : @widgets.ScrollViewConfig, on_scroll? : ((Double, Double) -> Unit)?, on_cursor_change? : ((@wire.CursorKind) -> Unit)?, content? : (ViewCtx) -> Unit) -> Result[@widgets.ScrollView, @widgets.WidgetError]
+
+pub fn split_pane(ViewCtx, config~ : @widgets.SplitPaneConfig, on_change? : ((@widgets.SplitPaneGeometry) -> Unit)?, pane_a? : (ViewCtx) -> Unit, pane_b? : (ViewCtx) -> Unit) -> Result[@widgets.SplitPane, @widgets.WidgetError]
 
 pub fn static_text(ViewCtx, String, text_style? : @text.TextStyle, color? : @math.Color) -> TextBuilder
 
 pub fn text(ViewCtx, () -> String, text_style? : @text.TextStyle, color? : @math.Color) -> TextBuilder
 
+pub fn text_editor(ViewCtx, initial_text? : String, config? : @editor.EditorConfig, style? : @editor.EditorViewStyle, focus_key? : String, focus_parent? : @focus.FocusId, tab_index? : Int32, focused? : Bool, a11y_name? : String, a11y_role? : @a11y.A11yRole) -> MountedTextEditor
+
 pub fn toggle_banner_root(ViewCtx) -> Unit
+
+pub fn[T, K : Hash + Eq] virtual_list(ViewCtx, @list.RxList[T], config~ : @virtual.VirtualListConfig, key_of~ : (T) -> K, render_row~ : (@virtual.VirtualRowCtx[T, K]) -> Unit, estimate_height? : ((T) -> Double)?, on_error? : ((@virtual.VirtualListError[K]) -> Unit)?) -> Result[@virtual.VirtualList[T, K], @virtual.VirtualListError[K]]
+
+pub fn[T, K : Hash + Eq] virtual_table(ViewCtx, @list.RxList[T], columns~ : Array[@virtual.TableColumn], config~ : @virtual.VirtualTableConfig, key_of~ : (T) -> K, render_cell~ : (@virtual.TableCellCtx[T, K]) -> Unit, render_header_cell? : ((@virtual.TableHeaderCellCtx) -> Unit)?, estimate_height? : ((T) -> Double)?, on_error? : ((@virtual.VirtualListError[K]) -> Unit)?) -> Result[@virtual.VirtualTable[T, K], @virtual.VirtualTableError[K]]
+
+pub fn[T, K : Hash + Eq] virtual_tree(ViewCtx, roots~ : Array[@virtual.TreeNodeInput[T, K]], config~ : @virtual.VirtualTreeConfig, render_row~ : (@virtual.TreeRowCtx[T, K]) -> Unit, estimate_height? : ((T, Int32) -> Double)?, on_error? : ((@virtual.VirtualTreeError[K]) -> Unit)?) -> Result[@virtual.VirtualTree[T, K], @virtual.VirtualTreeError[K]]
 
 pub fn workspace_app_root(ViewCtx) -> Unit
 
@@ -184,6 +204,31 @@ pub fn ButtonBuilder::scene_node(Self) -> @math.SceneNodeId
 pub fn ButtonBuilder::style(Self, @style.BoxStyle) -> Unit
 pub fn ButtonBuilder::text_color(Self, @math.Color) -> Unit
 
+pub struct DesktopApp {
+  // private fields
+}
+pub fn DesktopApp::active_window_count(Self) -> Int32
+pub fn DesktopApp::close_window(Self, @wire.WindowHandle) -> Result[@wire.DecodedFrameCommit, WindowError]
+pub fn DesktopApp::dispatch_event(Self, @wire.WindowHandle, @wire.HostEvent) -> Result[@wire.DecodedFrameCommit, WindowError]
+pub fn DesktopApp::host(Self) -> MultiWindowVirtualHost
+pub fn DesktopApp::is_runtime_clean(Self) -> Bool
+pub fn DesktopApp::last_drawn_texts(Self, @wire.WindowHandle) -> Array[String]
+pub fn DesktopApp::last_frame(Self, @wire.WindowHandle) -> @wire.DecodedFrameCommit?
+pub fn DesktopApp::last_stats(Self, @wire.WindowHandle) -> Result[FrameStats, WindowError]
+pub fn DesktopApp::new(platform? : @focus.PlatformKind) -> Self
+pub fn DesktopApp::open_custom(Self, kind? : Int32, config? : WindowConfig) -> Result[@wire.WindowHandle, WindowError]
+pub fn DesktopApp::open_window(Self, (ViewCtx) -> Unit, config? : WindowConfig) -> Result[@wire.WindowHandle, WindowError]
+pub fn DesktopApp::query_drag_feedback(Self, @wire.WindowHandle) -> Result[@shell.DragFeedback, WindowError]
+pub fn DesktopApp::query_interaction_state(Self, @wire.WindowHandle) -> Result[InteractionState, WindowError]
+pub fn DesktopApp::register_custom_root(Self, (ViewCtx) -> Unit) -> Unit
+pub fn DesktopApp::register_root(Self, Int32, (ViewCtx) -> Unit) -> Unit
+pub fn DesktopApp::runtime(Self) -> DesktopRuntime
+pub fn DesktopApp::send_a11y_action(Self, @wire.WindowHandle, @a11y.A11yNodeId, @a11y.A11yAction) -> Result[@wire.DecodedFrameCommit, WindowError]
+pub fn DesktopApp::send_menu_command(Self, @wire.WindowHandle, @shell.MenuCommandId, source? : @shell.MenuCommandSource) -> Result[@wire.DecodedFrameCommit, WindowError]
+pub fn DesktopApp::unregister_root(Self, Int32) -> Bool
+pub fn DesktopApp::window_diagnostics(Self, @wire.WindowHandle) -> Result[SessionDiagnostics, WindowError]
+pub fn DesktopApp::window_session(Self, @wire.WindowHandle) -> Result[AppSession, WindowError]
+
 pub struct DesktopRuntime {
   // private fields
 }
@@ -194,6 +239,7 @@ pub fn DesktopRuntime::create_window_by_kind(Self, Int32, width~ : Double, heigh
 pub fn DesktopRuntime::destroy_window_wire(Self, @wire.WindowHandle, &@text.TextMeasurer) -> Result[Bytes, WindowError]
 pub fn DesktopRuntime::dispatch_event(Self, @wire.WindowHandle, @wire.HostEvent, &@text.TextMeasurer) -> Result[Bytes, WindowError]
 pub fn DesktopRuntime::dispatch_event_wire(Self, @wire.WindowHandle, Bytes, &@text.TextMeasurer) -> Result[Bytes, WindowError]
+pub fn DesktopRuntime::has_root(Self, Int32) -> Bool
 pub fn DesktopRuntime::is_runtime_clean(Self) -> Bool
 pub fn DesktopRuntime::is_window_alive(Self, @wire.WindowHandle) -> Bool
 pub fn DesktopRuntime::new() -> Self
@@ -205,6 +251,7 @@ pub fn DesktopRuntime::query_ime_substring(Self, @wire.WindowHandle, Int32, Int3
 pub fn DesktopRuntime::query_interaction_state(Self, @wire.WindowHandle) -> Result[InteractionState, WindowError]
 pub fn DesktopRuntime::query_last_stats(Self, @wire.WindowHandle) -> Result[FrameStats, WindowError]
 pub fn DesktopRuntime::query_workspace_snapshot(Self, @wire.WindowHandle) -> Result[WorkspaceSnapshot?, WindowError]
+pub fn DesktopRuntime::register_root(Self, Int32, (ViewCtx) -> Unit) -> Unit
 pub fn DesktopRuntime::reject_frame(Self, @wire.WindowHandle, Int32) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::render_frame_wire(Self, @wire.WindowHandle, &@text.TextMeasurer) -> Result[Bytes, WindowError]
 pub fn DesktopRuntime::request_a11y_full_reset(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
@@ -215,6 +262,7 @@ pub fn DesktopRuntime::set_window_platform(Self, @wire.WindowHandle, @focus.Plat
 pub fn DesktopRuntime::set_window_text_layout_query(Self, @wire.WindowHandle, &@text.TextLayoutQuery?) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::take_pending_a11y_update_wire(Self, @wire.WindowHandle) -> Result[Bytes?, WindowError]
 pub fn DesktopRuntime::take_pending_menu_update_wire(Self, @wire.WindowHandle) -> Result[Bytes?, WindowError]
+pub fn DesktopRuntime::unregister_root(Self, Int32) -> Bool
 pub fn DesktopRuntime::window_diagnostics(Self, @wire.WindowHandle) -> Result[SessionDiagnostics, WindowError]
 pub fn DesktopRuntime::window_session(Self, @wire.WindowHandle) -> Result[AppSession, WindowError]
 
@@ -271,6 +319,17 @@ pub(all) struct InteractionState {
   trap_depth : Int32
 }
 
+pub struct MountedDropZone {
+  container : BoxBuilder
+  target_id : @shell.DropTargetId
+}
+
+pub struct MountedTextEditor {
+  view : @editor.TextEditorView
+  focus_id : @focus.FocusId
+  a11y_id : @a11y.A11yNodeId
+}
+
 pub struct MultiWindowVirtualHost {
   // private fields
 }
@@ -284,12 +343,14 @@ pub fn MultiWindowVirtualHost::new() -> Self
 pub fn MultiWindowVirtualHost::open_window(Self, (ViewCtx) -> Unit, width? : Double, height? : Double, scale_factor? : Double) -> Result[@wire.WindowHandle, WindowError]
 pub fn MultiWindowVirtualHost::open_window_by_kind(Self, Int32, width? : Double, height? : Double, scale_factor? : Double) -> Result[@wire.WindowHandle, WindowError]
 pub fn MultiWindowVirtualHost::pool_of(Self, @wire.WindowHandle) -> ShapedTextPool?
+pub fn MultiWindowVirtualHost::register_root(Self, Int32, (ViewCtx) -> Unit) -> Unit
 pub fn MultiWindowVirtualHost::reject_staged(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
 pub fn MultiWindowVirtualHost::render_frame_staged(Self, @wire.WindowHandle) -> Result[@wire.DecodedFrameCommit, WindowError]
 pub fn MultiWindowVirtualHost::runtime(Self) -> DesktopRuntime
 pub fn MultiWindowVirtualHost::send_event(Self, @wire.WindowHandle, @wire.HostEvent) -> Result[@wire.DecodedFrameCommit, WindowError]
 pub fn MultiWindowVirtualHost::send_event_staged(Self, @wire.WindowHandle, @wire.HostEvent) -> Result[@wire.DecodedFrameCommit, WindowError]
 pub fn MultiWindowVirtualHost::trigger_surface_lost(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
+pub fn MultiWindowVirtualHost::unregister_root(Self, Int32) -> Bool
 
 #derive(Eq, @debug.Debug)
 pub(all) struct SessionDiagnostics {
@@ -371,6 +432,7 @@ pub fn ViewCtx::a11y_tree(Self) -> @a11y.A11yTree
 pub fn[T : Eq] ViewCtx::atom(Self, T) -> @core.Atom[T]
 pub fn ViewCtx::bind_a11y_name(Self, @a11y.A11yNodeId, () -> String, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::bind_a11y_value(Self, @a11y.A11yNodeId, () -> String, scope? : @core.OwnerScope) -> Unit
+pub fn ViewCtx::child_ctx(Self, layout_parent~ : @geom.LayoutNodeId, scene_parent~ : @math.SceneNodeId, a11y_parent? : @a11y.A11yNodeId, scope? : @core.OwnerScope) -> Self
 pub fn ViewCtx::component(Self, (Self) -> Unit) -> Unit
 pub fn[T : Eq] ViewCtx::computed(Self, () -> T) -> @core.Computed[T]
 pub fn ViewCtx::cursor_registry(Self) -> @widgets.CursorRegistry
@@ -379,19 +441,19 @@ pub fn ViewCtx::focus_manager(Self) -> @focus.FocusManager
 pub fn ViewCtx::layout_engine(Self) -> @layout.LayoutEngine
 pub fn ViewCtx::menu_bar(Self) -> @shell.MenuBar
 pub fn ViewCtx::mount_dynamic(Self, () -> Bool, (Self) -> Unit) -> Unit
-pub fn ViewCtx::on_clear_last_node(Self, () -> Unit) -> Unit
-pub fn ViewCtx::on_probe_step(Self, (Int32) -> Unit) -> Unit
-pub fn ViewCtx::on_visual_only_trigger(Self, () -> Unit) -> Unit
-pub fn ViewCtx::on_workspace_action(Self, (Int32, Int32, Int32) -> Unit) -> Unit
 pub fn ViewCtx::parent_a11y(Self) -> @a11y.A11yNodeId
 pub fn ViewCtx::pointer_router(Self) -> @input.PointerRouter
+pub fn ViewCtx::push_focus_trap(Self, @focus.FocusId, initial_focus? : @focus.FocusId, restore_on_pop? : Bool, block_global_shortcuts? : Bool, scope? : @core.OwnerScope) -> @focus.TrapId
 pub fn ViewCtx::register_a11y(Self, @a11y.A11yNodeOptions, parent? : @a11y.A11yNodeId, index? : Int32, on_action? : (@a11y.A11yAction) -> Bool, scope? : @core.OwnerScope) -> @a11y.A11yNodeId
 pub fn ViewCtx::register_editor(Self, @focus.FocusId, @editor.TextEditorView, scope? : @core.OwnerScope) -> Unit
+pub fn ViewCtx::register_focus_node(Self, parent? : @focus.FocusId, focusable? : Bool, enabled? : Bool, visible? : Bool, tab_index? : Int32, key? : String, scene_node? : @math.SceneNodeId, scope? : @core.OwnerScope) -> @focus.FocusId
+pub fn ViewCtx::register_shortcut(Self, @focus.ShortcutCombo, (@focus.ShortcutContext) -> Unit, target? : @focus.ShortcutScope, priority? : Int32, scope? : @core.OwnerScope) -> @focus.ShortcutId
 pub fn ViewCtx::runtime(Self) -> @core.Runtime
 pub fn ViewCtx::scale_factor(Self) -> Double
 pub fn ViewCtx::scene_graph(Self) -> @scene.SceneGraph
 pub fn ViewCtx::scheduler(Self) -> @core.QueueScheduler
 pub fn ViewCtx::scope(Self) -> @core.OwnerScope
+pub fn ViewCtx::set_menu_bar(Self, (@shell.MenuBar, @core.OwnerScope) -> Unit, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::text_layout_query(Self) -> &@text.TextLayoutQuery
 pub fn ViewCtx::track_text_node(Self, @geom.LayoutNodeId, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::viewport_height(Self) -> Double
@@ -442,6 +504,16 @@ pub(all) struct VirtualHostDiagnostics {
   pool_violations : Int32
 }
 pub fn VirtualHostDiagnostics::is_all_strictly_clean(Self) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub struct WindowConfig {
+  width : Double
+  height : Double
+  scale_factor : Double
+  platform : @focus.PlatformKind
+}
+pub fn WindowConfig::default() -> Self
+pub fn WindowConfig::new(width? : Double, height? : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) enum WindowError {

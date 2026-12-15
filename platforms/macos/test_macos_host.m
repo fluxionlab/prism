@@ -5138,6 +5138,66 @@ static void test_m02_1_macos_dnd_rounded_clip_scroll_pixels_payloads_and_modal(
          final_stats.ct_live_count);
 }
 
+static void test_custom_app_root_entry_macos(void) {
+  g_tests_run += 1;
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_CUSTOM);
+  cfg.logical_width = 1000.0;
+  cfg.logical_height = 600.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = PRISM_MACOS_BACKEND_AUTO;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "macOS host created with PRISM_APP_KIND_CUSTOM (prism_window_create_app)");
+
+  prism_workspace_snapshot_t snap;
+  memset(&snap, 0, sizeof(snap));
+  CHECK_EQ_I32(
+      prism_macos_host_query_workspace_snapshot(host, &snap),
+      PRISM_OK,
+      "custom root snapshot readable on macOS host");
+  CHECK_EQ_I32(snap.valid, 1, "default custom_app_root mounts workspace on macOS");
+  CHECK_EQ_I32(snap.table_item_count, 100000, "custom root 100k table items on macOS");
+
+  /* Verify non-empty offscreen backing pixels & interaction */
+  int32_t pw = 0, ph = 0;
+  prism_macos_host_get_physical_size(host, &pw, &ph);
+  CHECK_EQ_I32(pw, 1000, "custom root pw == 1000");
+  CHECK_EQ_I32(ph, 600, "custom root ph == 600");
+  size_t px_bytes = (size_t)pw * (size_t)ph * 4U;
+  uint8_t *px = (uint8_t *)malloc(px_bytes);
+  CHECK(px != NULL, "alloc custom root pixels");
+  CHECK_EQ_I32(prism_macos_host_read_pixels(host, px, px_bytes), PRISM_OK, "read custom root pixels");
+  int32_t non_black = 0;
+  for (size_t i = 0; i < px_bytes; i += 4U) {
+    if (px[i] != 0 || px[i + 1] != 0 || px[i + 2] != 0) {
+      non_black += 1;
+    }
+  }
+  CHECK(non_black > 10000, "custom root rendered visible backing pixels");
+  free(px);
+
+  CHECK_EQ_I32(
+      prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_SCROLL_TABLE_TO_ROW, 20, 0),
+      PRISM_OK,
+      "custom root interactive scroll on macOS");
+
+  prism_session_diagnostics_t final_diag;
+  prism_macos_host_stats_t final_stats;
+  memset(&final_diag, 0, sizeof(final_diag));
+  memset(&final_stats, 0, sizeof(final_stats));
+  size_t leaked = prism_macos_host_destroy(host, &final_diag, &final_stats);
+  CHECK_EQ_I32((int32_t)leaked, 0, "custom root macOS pool leaked 0");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "custom root macOS strictly clean");
+  CHECK_EQ_I32(final_stats.ct_live_count, 0, "custom root macOS ct_live == 0");
+  CHECK_EQ_I32(prism_macos_menu_live_object_count(), 0, "custom root macOS menu_live == 0");
+  CHECK_EQ_I32(prism_macos_a11y_live_element_count(), 0, "custom root macOS a11y_live == 0");
+  printf("  [ok] custom_app_root_entry_macos (non_black_px=%d, ct_live=%d, menu_live=%d, a11y_live=%d)\n",
+         non_black,
+         final_stats.ct_live_count,
+         prism_macos_menu_live_object_count(),
+         prism_macos_a11y_live_element_count());
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -5177,6 +5237,8 @@ int main(void) {
     test_m02_1_macos_menu_multiwindow_isolation_n04();
     test_m02_1_macos_dnd_rounded_clip_scroll_pixels_payloads_and_modal(PRISM_MACOS_BACKEND_AUTO, "AUTO/Metal");
     test_m02_1_macos_dnd_rounded_clip_scroll_pixels_payloads_and_modal(PRISM_MACOS_BACKEND_CG, "CG-fallback");
+    /* Q-08 M-01.1 Replaceable custom business root (PRISM_APP_KIND_CUSTOM / prism_window_create_app) */
+    test_custom_app_root_entry_macos();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();

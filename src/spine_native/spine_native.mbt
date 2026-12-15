@@ -1227,8 +1227,65 @@ pub fn spine_active_session_count() -> Int32 {
 }
 
 ///|
+fn attach_window_handle(handle : @wire.WindowHandle) -> UInt64 {
+  let raw = handle.to_u64()
+  let measurer = WindowTextMeasurer::new(raw)
+  registry.window_measurers.set(raw, measurer)
+  ignore(registry.desktop.set_window_text_layout_query(handle, Some(measurer)))
+  ignore(
+    registry.desktop.set_window_clipboard_handlers(
+      handle,
+      write=Some(text => window_clipboard_write_guarded(raw, text)),
+      read=Some(() => window_clipboard_read_guarded(raw, handle)),
+    ),
+  )
+  stub_store_last_window_error(STATUS_OK)
+  raw
+}
+
+///|
+/// Creates a multi-window generational desktop window mounting the replaceable
+/// custom business root defined in `src/spine_native/app_entry.mbt`
+/// (`custom_app_root`). Returns packed 64-bit `WindowHandle` or `0UL`.
+#export_name("prism_window_create_app")
+pub fn window_create_app(
+  width : Double,
+  height : Double,
+  scale_factor : Double,
+) -> UInt64 {
+  if registry.in_host_callback {
+    stub_store_last_window_error(ERR_REENTRANCY)
+    return 0UL
+  }
+  if !is_valid_positive_double(width) ||
+    !is_valid_positive_double(height) ||
+    !is_valid_positive_double(scale_factor) {
+    stub_store_last_window_error(ERR_INVALID_ARG)
+    return 0UL
+  }
+  if stub_has_window_vtable() == 0 {
+    stub_store_last_window_error(ERR_NO_VTABLE)
+    return 0UL
+  }
+  match
+    registry.desktop.create_window(
+      custom_app_root,
+      width~,
+      height~,
+      scale_factor~,
+    ) {
+    Ok(handle) => attach_window_handle(handle)
+    Err(err) => {
+      stub_store_last_window_error(window_error_to_code(err))
+      0UL
+    }
+  }
+}
+
+///|
 /// Creates a multi-window generational desktop window on the single shared
-/// `@delta.Runtime` for built-in business root `app_kind` (`0..3`).
+/// `@delta.Runtime` for built-in business root `app_kind` (`0..4`) or
+/// `PRISM_APP_KIND_CUSTOM` (`100`, routing to `custom_app_root`).
 /// Returns packed 64-bit `WindowHandle` (`((host_generation << 32) | window_id)`)
 /// on success, or `0UL` on failure (with exact `PRISM_ERR_*` stored for
 /// `prism_spine_last_window_error()`).
@@ -1239,6 +1296,9 @@ pub fn window_create(
   height : Double,
   scale_factor : Double,
 ) -> UInt64 {
+  if app_kind == @app.APP_KIND_CUSTOM {
+    return window_create_app(width, height, scale_factor)
+  }
   if registry.in_host_callback {
     stub_store_last_window_error(ERR_REENTRANCY)
     return 0UL
@@ -1260,23 +1320,7 @@ pub fn window_create(
       height~,
       scale_factor~,
     ) {
-    Ok(handle) => {
-      let raw = handle.to_u64()
-      let measurer = WindowTextMeasurer::new(raw)
-      registry.window_measurers.set(raw, measurer)
-      ignore(
-        registry.desktop.set_window_text_layout_query(handle, Some(measurer)),
-      )
-      ignore(
-        registry.desktop.set_window_clipboard_handlers(
-          handle,
-          write=Some(text => window_clipboard_write_guarded(raw, text)),
-          read=Some(() => window_clipboard_read_guarded(raw, handle)),
-        ),
-      )
-      stub_store_last_window_error(STATUS_OK)
-      raw
-    }
+    Ok(handle) => attach_window_handle(handle)
     Err(err) => {
       stub_store_last_window_error(window_error_to_code(err))
       0UL

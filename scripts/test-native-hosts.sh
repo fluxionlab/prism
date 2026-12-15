@@ -114,6 +114,10 @@ if [[ "$HOST_OS" == "Darwin" || "$HOST_OS" == "Linux" ]]; then
     printf '%s\n' "$INIT_LINES" >&2
     exit 1
   fi
+  if ! grep -Eq '^[0-9a-fA-F]+[[:space:]]+[Tt][[:space:]]+_?prism_window_create_app$' "$NM_OUT"; then
+    echo "error: expected exported symbol prism_window_create_app in $ARCHIVE_PATH" >&2
+    exit 1
+  fi
 elif [[ "$IS_WINDOWS" -eq 1 ]]; then
   if ! command -v dumpbin.exe >/dev/null 2>&1; then
     echo "error: dumpbin.exe not found in PATH (MSVC developer environment required)" >&2
@@ -128,6 +132,10 @@ elif [[ "$IS_WINDOWS" -eq 1 ]]; then
   if [[ "$INIT_COUNT" -ne 1 ]]; then
     echo "error: expected exactly 1 defined moonbit_init symbol in $ARCHIVE_PATH, found $INIT_COUNT" >&2
     printf '%s\n' "$INIT_LINES" >&2
+    exit 1
+  fi
+  if ! grep -Eq 'SECT[0-9a-fA-F]+[[:space:]].*External[[:space:]]+\|[[:space:]]+_?prism_window_create_app([[:space:]]|$)' "$DUMPBIN_OUT"; then
+    echo "error: expected exported symbol prism_window_create_app in $ARCHIVE_PATH" >&2
     exit 1
   fi
 fi

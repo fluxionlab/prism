@@ -604,6 +604,11 @@ pub fn lifecycle_probe_root(ctx : ViewCtx) -> Unit {
             _ => ()
           }
         })
+        body_owner.on_cleanup(() => {
+          shared_a_scope_ref.val = None
+          shared_b_scope_ref.val = None
+          rebind_scope_ref.val = None
+        })
       })
     }),
   )

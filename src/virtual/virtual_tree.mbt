@@ -300,13 +300,13 @@ pub struct VirtualTree[T, K] {
   priv rt : @delta.Runtime
   priv layout : @layout.LayoutEngine
   priv tree_scope : @delta.OwnerScope
-  priv nodes : Map[K, TreeNode[T, K]]
+  priv mut nodes : Map[K, TreeNode[T, K]]
   priv mut root_keys : Array[K]
   priv visible_list : @delta.RxList[K]
   priv inner_list : VirtualList[K, K]
-  priv mounted_tree_rows : Map[K, MountedTreeRow[T]]
-  priv estimate_height : ((T, Int32) -> Double)?
-  priv on_error : ((VirtualTreeError[K]) -> Unit)?
+  priv mut mounted_tree_rows : Map[K, MountedTreeRow[T]]
+  priv mut estimate_height : ((T, Int32) -> Double)?
+  priv mut on_error : ((VirtualTreeError[K]) -> Unit)?
   priv indent_width_ref : Ref[Double]
   priv mut last_error : VirtualTreeError[K]?
   priv mut expand_ops : Int32
@@ -483,8 +483,12 @@ pub fn[T, K : Hash + Eq] VirtualTree::try_new(
 
   tree_scope.on_cleanup(() => {
     tree.disposed = true
+    tree.estimate_height = None
+    tree.on_error = None
     tree.mounted_tree_rows.clear()
+    tree.mounted_tree_rows = Map([])
     tree.nodes.clear()
+    tree.nodes = Map([])
     tree.root_keys = []
   })
 

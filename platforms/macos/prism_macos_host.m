@@ -2548,6 +2548,9 @@ prism_macos_host_t *prism_macos_host_create(const prism_macos_host_config_t *con
     if (config->use_utf16_probe) {
       create_rc = prism_bridge_window_create_utf16_probe(
           config->logical_width, config->logical_height, config->scale_factor, &cbs, &handle);
+    } else if (config->app_kind == PRISM_APP_KIND_CUSTOM) {
+      create_rc = prism_bridge_window_create_app(
+          config->logical_width, config->logical_height, config->scale_factor, &cbs, &handle);
     } else {
       create_rc = prism_bridge_window_create(
           config->app_kind,

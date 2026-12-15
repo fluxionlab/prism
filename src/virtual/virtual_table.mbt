@@ -293,10 +293,10 @@ pub struct VirtualTable[T, K] {
   priv header_cell_layouts : Array[@layout.LayoutNodeId]
   priv header_cell_scenes : Array[@locus.SceneNodeId]
   priv columns : Array[TableColumn]
-  priv column_id_to_index : Map[String, Int32]
+  priv mut column_id_to_index : Map[String, Int32]
   priv column_width_atoms : Array[@delta.Atom[Double]]
   priv total_width_atom : @delta.Atom[Double]
-  priv mounted_row_cells : Map[K, MountedTableRow]
+  priv mut mounted_row_cells : Map[K, MountedTableRow]
   priv body_list : VirtualList[T, K]
   priv header_height : Double
   priv mut viewport_width : Double
@@ -662,10 +662,13 @@ pub fn[T, K : Hash + Eq] VirtualTable::try_new(
   table_scope.on_cleanup(() => {
     table.disposed = true
     table.mounted_row_cells.clear()
+    table.mounted_row_cells = Map([])
     table.header_cell_layouts.clear()
     table.header_cell_scenes.clear()
     table.column_width_atoms.clear()
+    table.columns.clear()
     table.column_id_to_index.clear()
+    table.column_id_to_index = Map([])
   })
 
   Ok(table)

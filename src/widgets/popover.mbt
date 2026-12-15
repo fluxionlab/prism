@@ -79,8 +79,8 @@ pub struct Popover {
   priv layer : OverlayLayer
   priv scope : @delta.OwnerScope
   priv config : PopoverConfig
-  priv on_open : ((@locus.Rect, OverlayPlacement) -> Unit)?
-  priv on_close : ((OverlayDismissReason) -> Unit)?
+  priv mut on_open : ((@locus.Rect, OverlayPlacement) -> Unit)?
+  priv mut on_close : ((OverlayDismissReason) -> Unit)?
   priv mut active : ActivePopover?
   priv binding_disposers : Map[Int32, () -> Unit]
   priv mut next_binding_id : Int32
@@ -127,6 +127,8 @@ pub fn Popover::try_new(
   let reg_id = layer.register_child(() => pop.dispose())
   pop_scope.on_cleanup(() => {
     pop.disposed = true
+    pop.on_open = None
+    pop.on_close = None
     layer.unregister_child(reg_id)
     let bdisposers : Array[() -> Unit] = []
     pop.binding_disposers.each((_, f) => bdisposers.push(f))

@@ -158,9 +158,9 @@ pub struct ContextMenu {
   priv layer : OverlayLayer
   priv scope : @delta.OwnerScope
   priv config : ContextMenuConfig
-  priv on_select : ((String) -> Unit)?
-  priv on_open : ((@locus.Rect, OverlayPlacement) -> Unit)?
-  priv on_close : ((OverlayDismissReason) -> Unit)?
+  priv mut on_select : ((String) -> Unit)?
+  priv mut on_open : ((@locus.Rect, OverlayPlacement) -> Unit)?
+  priv mut on_close : ((OverlayDismissReason) -> Unit)?
   priv mut active : ActiveContextMenu?
   priv binding_disposers : Map[Int32, () -> Unit]
   priv mut next_binding_id : Int32
@@ -215,6 +215,9 @@ pub fn ContextMenu::try_new(
   let reg_id = layer.register_child(() => menu.dispose())
   menu_scope.on_cleanup(() => {
     menu.disposed = true
+    menu.on_select = None
+    menu.on_open = None
+    menu.on_close = None
     layer.unregister_child(reg_id)
     let bdisposers : Array[() -> Unit] = []
     menu.binding_disposers.each((_, f) => bdisposers.push(f))

@@ -131,10 +131,23 @@ int32_t prism_bridge_window_unregister(uint64_t window_handle);
 
 /*
  * Creates a generational window on the single shared `@delta.Runtime` for
- * `app_kind` (`0..3`) and registers its per-window callbacks in the router table.
+ * `app_kind` (`0..4`, or `PRISM_APP_KIND_CUSTOM = 100`) and registers its
+ * per-window callbacks in the router table.
  */
 int32_t prism_bridge_window_create(
     int32_t app_kind,
+    double width,
+    double height,
+    double scale_factor,
+    const prism_window_callbacks_t *callbacks,
+    uint64_t *out_handle);
+
+/*
+ * Creates a generational window mounting the replaceable custom business root
+ * compiled into `src/spine_native/app_entry.mbt` (`prism_window_create_app`)
+ * and registers its per-window callbacks in the router table.
+ */
+int32_t prism_bridge_window_create_app(
     double width,
     double height,
     double scale_factor,

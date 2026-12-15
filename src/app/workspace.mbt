@@ -2341,6 +2341,21 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
     core.snapshot_provider.val = None
     dispose_app_menu()
     dispose_menu_a11y()
+    split_ref.val = None
+    tree_ref.val = None
+    dock_layout_ref.val = None
+    dock_scene_ref.val = None
+    drop_files_scene_ref.val = None
+    drop_text_scene_ref.val = None
+    drop_hidden_scene_ref.val = None
+    table_scroll_ref.val = None
+    table_ref.val = None
+    menu_ref.val = None
+    overlay_ref.val = None
+    modal_scope_ref.val = None
+    app_menu_scope_ref.val = None
+    menu_a11y_scope_ref.val = None
+    table_items.clear()
     mounted_editors.clear()
     row_mount_counts.clear()
     row_saved_texts.clear()

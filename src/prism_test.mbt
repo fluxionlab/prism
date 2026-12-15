@@ -26,3 +26,15 @@ test "workspace smoke check linking @delta, @layout, and @locus" {
   assert_true(router.diagnostics().is_strictly_clean())
   assert_true(rt.diagnostics().is_clean())
 }
+
+///|
+test "root package test facade smoke via @app.DesktopApp" {
+  let app = @app.DesktopApp::new()
+  app.register_custom_root(ctx => {
+    ignore(@app.static_text(ctx, "Prism " + @prism.version()))
+  })
+  let handle = app.open_custom().unwrap()
+  assert_true(app.last_drawn_texts(handle).contains("Prism 0.1.0"))
+  ignore(app.close_window(handle).unwrap())
+  assert_true(app.is_runtime_clean())
+}

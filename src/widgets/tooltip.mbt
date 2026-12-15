@@ -102,9 +102,9 @@ pub struct Tooltip {
   priv layer : OverlayLayer
   priv scope : @delta.OwnerScope
   priv config : TooltipConfig
-  priv clock : (() -> Int64)?
-  priv on_open : ((String, @locus.Rect, OverlayPlacement) -> Unit)?
-  priv on_close : ((TooltipCancelReason) -> Unit)?
+  priv mut clock : (() -> Int64)?
+  priv mut on_open : ((String, @locus.Rect, OverlayPlacement) -> Unit)?
+  priv mut on_close : ((TooltipCancelReason) -> Unit)?
   priv mut now_ms : Int64
   priv mut phase : TooltipPhase
   priv mut session : TooltipSession?
@@ -164,6 +164,9 @@ pub fn Tooltip::try_new(
   let reg_id = layer.register_child(() => tip.dispose())
   tip_scope.on_cleanup(() => {
     tip.disposed = true
+    tip.clock = None
+    tip.on_open = None
+    tip.on_close = None
     layer.unregister_child(reg_id)
     let bdisposers : Array[() -> Unit] = []
     tip.binding_disposers.each((_, f) => bdisposers.push(f))

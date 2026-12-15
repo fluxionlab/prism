@@ -257,10 +257,10 @@ pub struct VirtualList[T, K] {
   priv content_layout : @layout.LayoutNodeId
   priv viewport_scene : @locus.SceneNodeId
   priv content_scene : @locus.SceneNodeId
-  priv key_of : (T) -> K
-  priv estimate_height : ((T) -> Double)?
-  priv render_row : (VirtualRowCtx[T, K]) -> Unit
-  priv on_error : ((VirtualListError[K]) -> Unit)?
+  priv mut key_of : ((T) -> K)?
+  priv mut estimate_height : ((T) -> Double)?
+  priv mut render_row : ((VirtualRowCtx[T, K]) -> Unit)?
+  priv mut on_error : ((VirtualListError[K]) -> Unit)?
   priv default_row_height : Double
   priv overscan : Int32
   priv max_height_convergence_passes : Int32
@@ -276,9 +276,9 @@ pub struct VirtualList[T, K] {
   priv mut items_mirror : Array[T]
   priv mut key_to_index : Map[K, Int32]
   priv heights : FenwickHeights
-  priv mounted_rows : Map[K, MountedRow[T]]
-  priv pinned_keys : Map[K, Unit]
-  priv pending_item_updates : Map[K, Unit]
+  priv mut mounted_rows : Map[K, MountedRow[T]]
+  priv mut pinned_keys : Map[K, Unit]
+  priv mut pending_item_updates : Map[K, Unit]
   priv mut pending_replace_all_items : Bool
   priv mut subscription : @delta.PatchSubscription?
   priv mut last_error : VirtualListError[K]?
@@ -419,9 +419,9 @@ pub fn[T, K : Hash + Eq] VirtualList::try_new(
     content_layout,
     viewport_scene,
     content_scene,
-    key_of,
+    key_of: Some(key_of),
     estimate_height,
-    render_row,
+    render_row: Some(render_row),
     on_error,
     default_row_height: config.default_row_height,
     overscan: config.overscan,
@@ -467,11 +467,19 @@ pub fn[T, K : Hash + Eq] VirtualList::try_new(
       }
       None => ()
     }
+    list.key_of = None
+    list.estimate_height = None
+    list.render_row = None
+    list.on_error = None
     list.mounted_rows.clear()
+    list.mounted_rows = Map([])
     list.pinned_keys.clear()
+    list.pinned_keys = Map([])
     list.pending_item_updates.clear()
+    list.pending_item_updates = Map([])
     list.pending_replace_all_items = false
     list.key_to_index.clear()
+    list.key_to_index = Map([])
     list.keys = []
     list.items_mirror = []
     list.heights.clear()
@@ -638,8 +646,12 @@ fn[T, K : Hash + Eq] VirtualList::apply_splice(
   let del_end = start + delete_count
   let ins_keys : Array[K] = Array(capacity=ins_len)
   let ins_seen : Map[K, Unit] = Map([], capacity=ins_len)
+  let key_of = match self.key_of {
+    Some(f) => f
+    None => return Err(VirtualListError::ParentScopeDisposed)
+  }
   for i = 0; i < ins_len; i = i + 1 {
-    let k = (self.key_of)(inserted[i])
+    let k = key_of(inserted[i])
     if ins_seen.contains(k) {
       let err = VirtualListError::DuplicateKey(k)
       self.record_error(err)
@@ -730,8 +742,12 @@ fn[T, K : Hash + Eq] VirtualList::apply_set_at(
     self.record_error(err)
     return Err(err)
   }
+  let key_of = match self.key_of {
+    Some(f) => f
+    None => return Err(VirtualListError::ParentScopeDisposed)
+  }
   let old_key = self.keys[index]
-  let new_key = (self.key_of)(new_value)
+  let new_key = key_of(new_value)
   if new_key != old_key && self.key_to_index.contains(new_key) {
     let err = VirtualListError::DuplicateKey(new_key)
     self.record_error(err)
@@ -821,9 +837,13 @@ fn[T, K : Hash + Eq] VirtualList::apply_replace_all(
   let next_map : Map[K, Int32] = Map([], capacity=n)
   let next_heights : Array[Double] = Array(capacity=n)
 
+  let key_of = match self.key_of {
+    Some(f) => f
+    None => return Err(VirtualListError::ParentScopeDisposed)
+  }
   for i = 0; i < n; i = i + 1 {
     let item = new_items[i]
-    let k = (self.key_of)(item)
+    let k = key_of(item)
     if next_map.contains(k) {
       let err = VirtualListError::DuplicateKey(k)
       self.record_error(err)
@@ -856,10 +876,10 @@ fn[T, K : Hash + Eq] VirtualList::apply_replace_all(
 }
 
 ///|
-fn[T, K] VirtualList::apply_clear(self : VirtualList[T, K]) -> Unit {
+fn[T, K : Hash + Eq] VirtualList::apply_clear(self : VirtualList[T, K]) -> Unit {
   self.keys = []
   self.items_mirror = []
-  self.key_to_index.clear()
+  self.key_to_index = Map([])
   self.heights.clear()
   self.scroll_y = 0.0
 }
@@ -1039,7 +1059,10 @@ pub fn[T, K : Hash + Eq] VirtualList::reconcile(
       scene: self.scene,
       runtime: self.rt,
     }
-    row_scope.with_scope(() => (self.render_row)(ctx))
+    match self.render_row {
+      Some(render) => row_scope.with_scope(() => render(ctx))
+      None => ()
+    }
     self.mounted_rows.set(k, {
       scope: row_scope,
       item_atom,

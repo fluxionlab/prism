@@ -46,6 +46,7 @@ pub struct DesktopRuntime {
   priv scheduler : @delta.QueueScheduler
   priv slots : Array[WindowSlot]
   priv free_slots : Array[Int32]
+  priv custom_roots : Map[Int32, (ViewCtx) -> Unit]
   priv mut active_count : Int32
 }
 
@@ -57,7 +58,53 @@ pub fn DesktopRuntime::new() -> DesktopRuntime {
     scheduler: @delta.QueueScheduler::new(),
     slots: [],
     free_slots: [],
+    custom_roots: Map([]),
     active_count: 0,
+  }
+}
+
+///|
+/// Registers a custom business root component under `kind` (e.g. `APP_KIND_CUSTOM`)
+/// so `create_window_by_kind` and `MultiWindowVirtualHost::open_window_by_kind`
+/// can mount it without hardcoding internal built-in kinds.
+pub fn DesktopRuntime::register_root(
+  self : DesktopRuntime,
+  kind : Int32,
+  root : (ViewCtx) -> Unit,
+) -> Unit {
+  self.custom_roots.set(kind, root)
+}
+
+///|
+/// Removes a previously registered custom business root for `kind`.
+/// Returns `true` if an entry existed.
+pub fn DesktopRuntime::unregister_root(
+  self : DesktopRuntime,
+  kind : Int32,
+) -> Bool {
+  if self.custom_roots.contains(kind) {
+    self.custom_roots.remove(kind)
+    true
+  } else {
+    false
+  }
+}
+
+///|
+/// Returns `true` if `kind` resolves to either a registered custom root or a
+/// built-in root (`0..4`).
+pub fn DesktopRuntime::has_root(self : DesktopRuntime, kind : Int32) -> Bool {
+  self.resolve_root(kind) is Some(_)
+}
+
+///|
+fn DesktopRuntime::resolve_root(
+  self : DesktopRuntime,
+  kind : Int32,
+) -> ((ViewCtx) -> Unit)? {
+  match self.custom_roots.get(kind) {
+    Some(root) => Some(root)
+    None => root_by_kind(kind)
   }
 }
 
@@ -131,7 +178,7 @@ pub fn DesktopRuntime::create_window(
 }
 
 ///|
-/// Opens a new window mounting built-in business root kind `0..3`.
+/// Opens a new window mounting a registered custom root or built-in root (`0..4`).
 pub fn DesktopRuntime::create_window_by_kind(
   self : DesktopRuntime,
   app_kind : Int32,
@@ -139,7 +186,7 @@ pub fn DesktopRuntime::create_window_by_kind(
   height~ : Double,
   scale_factor~ : Double = 1.0,
 ) -> Result[@wire.WindowHandle, WindowError] {
-  match root_by_kind(app_kind) {
+  match self.resolve_root(app_kind) {
     Some(root) => self.create_window(root, width~, height~, scale_factor~)
     None => Err(WindowError::InvalidAppKind(app_kind))
   }
@@ -717,7 +764,28 @@ pub fn MultiWindowVirtualHost::open_window(
 }
 
 ///|
-/// Opens a new window mounting built-in root kind `0..3` and renders + acks frame 0.
+/// Registers a custom business root component under `kind` on the underlying
+/// `DesktopRuntime`.
+pub fn MultiWindowVirtualHost::register_root(
+  self : MultiWindowVirtualHost,
+  kind : Int32,
+  root : (ViewCtx) -> Unit,
+) -> Unit {
+  self.runtime.register_root(kind, root)
+}
+
+///|
+/// Unregisters a previously registered custom business root for `kind`.
+pub fn MultiWindowVirtualHost::unregister_root(
+  self : MultiWindowVirtualHost,
+  kind : Int32,
+) -> Bool {
+  self.runtime.unregister_root(kind)
+}
+
+///|
+/// Opens a new window mounting a registered custom root or built-in root (`0..4`)
+/// and renders + acks frame 0.
 pub fn MultiWindowVirtualHost::open_window_by_kind(
   self : MultiWindowVirtualHost,
   app_kind : Int32,
@@ -725,7 +793,7 @@ pub fn MultiWindowVirtualHost::open_window_by_kind(
   height~ : Double = 300.0,
   scale_factor~ : Double = 1.0,
 ) -> Result[@wire.WindowHandle, WindowError] {
-  match root_by_kind(app_kind) {
+  match self.runtime.resolve_root(app_kind) {
     Some(root) => self.open_window(root, width~, height~, scale_factor~)
     None => Err(WindowError::InvalidAppKind(app_kind))
   }

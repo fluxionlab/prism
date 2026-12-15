@@ -1,0 +1,737 @@
+///|
+/// Reserved business root kind identifier for custom application roots
+/// registered via `DesktopApp::register_custom_root` / `DesktopRuntime::register_root`
+/// or compiled into `src/spine_native/app_entry.mbt` (`PRISM_APP_KIND_CUSTOM`).
+pub const APP_KIND_CUSTOM : Int32 = 100
+
+///|
+fn sanitize_window_dim(value : Double, fallback : Double) -> Double {
+  if value.is_nan() || value.is_inf() || value <= 0.0 {
+    fallback
+  } else {
+    value
+  }
+}
+
+///|
+/// Declarative window creation parameters for `DesktopApp`.
+/// All floating-point fields are sanitized on construction so `WindowConfig`
+/// never stores `NaN`, infinite, or non-positive values.
+#derive(Eq, Debug)
+pub struct WindowConfig {
+  width : Double
+  height : Double
+  scale_factor : Double
+  platform : @focus.PlatformKind
+}
+
+///|
+/// Constructs a sanitized `WindowConfig`.
+pub fn WindowConfig::new(
+  width? : Double = 800.0,
+  height? : Double = 600.0,
+  scale_factor? : Double = 1.0,
+  platform? : @focus.PlatformKind = @focus.PlatformKind::MacOS,
+) -> WindowConfig {
+  {
+    width: sanitize_window_dim(width, 800.0),
+    height: sanitize_window_dim(height, 600.0),
+    scale_factor: sanitize_window_dim(scale_factor, 1.0),
+    platform,
+  }
+}
+
+///|
+/// Returns the default `WindowConfig` (`800x600`, `1.0x`, `MacOS`).
+pub fn WindowConfig::default() -> WindowConfig {
+  WindowConfig::new()
+}
+
+///|
+/// High-level orthogonal desktop application facade encapsulating a single-UI-thread
+/// multi-window host (`MultiWindowVirtualHost` / `DesktopRuntime`) with custom
+/// business root registration and zero wire-protocol byte exposure.
+///
+/// The exact same `(ViewCtx) -> Unit` root component mounted here runs identically
+/// inside the native C-ABI / macOS / Windows hosts (`src/spine_native/app_entry.mbt`).
+pub struct DesktopApp {
+  priv host : MultiWindowVirtualHost
+  priv default_platform : @focus.PlatformKind
+}
+
+///|
+/// Creates a fresh `DesktopApp` using `platform` as the default keyboard/menu
+/// shortcut convention when `WindowConfig` is omitted.
+pub fn DesktopApp::new(
+  platform? : @focus.PlatformKind = @focus.PlatformKind::MacOS,
+) -> DesktopApp {
+  { host: MultiWindowVirtualHost::new(), default_platform: platform }
+}
+
+///|
+/// Registers a custom Run-Once business root component under `kind`
+/// (for example `APP_KIND_CUSTOM` or any application-defined integer ID).
+pub fn DesktopApp::register_root(
+  self : DesktopApp,
+  kind : Int32,
+  root : (ViewCtx) -> Unit,
+) -> Unit {
+  self.host.register_root(kind, root)
+}
+
+///|
+/// Registers the primary custom business root component under `APP_KIND_CUSTOM`.
+pub fn DesktopApp::register_custom_root(
+  self : DesktopApp,
+  root : (ViewCtx) -> Unit,
+) -> Unit {
+  self.host.register_root(APP_KIND_CUSTOM, root)
+}
+
+///|
+/// Unregisters a previously registered custom business root for `kind`.
+pub fn DesktopApp::unregister_root(self : DesktopApp, kind : Int32) -> Bool {
+  self.host.unregister_root(kind)
+}
+
+///|
+fn DesktopApp::resolve_config(
+  self : DesktopApp,
+  config : WindowConfig?,
+) -> WindowConfig {
+  match config {
+    Some(c) => c
+    None => WindowConfig::new(platform=self.default_platform)
+  }
+}
+
+///|
+/// Opens a new window mounting Run-Once business root `(ViewCtx) -> Unit` with
+/// `config`, applies the configured platform convention, and renders + confirms
+/// frame 0.
+pub fn DesktopApp::open_window(
+  self : DesktopApp,
+  root : (ViewCtx) -> Unit,
+  config? : WindowConfig,
+) -> Result[@wire.WindowHandle, WindowError] {
+  let cfg = self.resolve_config(config)
+  let handle = match
+    self.host.open_window(
+      root,
+      width=cfg.width,
+      height=cfg.height,
+      scale_factor=cfg.scale_factor,
+    ) {
+    Ok(h) => h
+    Err(e) => return Err(e)
+  }
+  ignore(self.host.runtime().set_window_platform(handle, cfg.platform))
+  Ok(handle)
+}
+
+///|
+/// Opens a new window mounting a registered custom root (defaulting to
+/// `APP_KIND_CUSTOM`) or a built-in root kind (`0..4`).
+pub fn DesktopApp::open_custom(
+  self : DesktopApp,
+  kind? : Int32 = APP_KIND_CUSTOM,
+  config? : WindowConfig,
+) -> Result[@wire.WindowHandle, WindowError] {
+  let cfg = self.resolve_config(config)
+  let handle = match
+    self.host.open_window_by_kind(
+      kind,
+      width=cfg.width,
+      height=cfg.height,
+      scale_factor=cfg.scale_factor,
+    ) {
+    Ok(h) => h
+    Err(e) => return Err(e)
+  }
+  ignore(self.host.runtime().set_window_platform(handle, cfg.platform))
+  Ok(handle)
+}
+
+///|
+/// Dispatches a typed `@wire.HostEvent` to `handle` and commits the resulting frame.
+pub fn DesktopApp::dispatch_event(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+  event : @wire.HostEvent,
+) -> Result[@wire.DecodedFrameCommit, WindowError] {
+  self.host.send_event(handle, event)
+}
+
+///|
+/// Dispatches a native menu bar command to `handle` and commits the resulting frame.
+pub fn DesktopApp::send_menu_command(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+  command_id : @shell.MenuCommandId,
+  source? : @shell.MenuCommandSource = @shell.MenuCommandSource::Menu,
+) -> Result[@wire.DecodedFrameCommit, WindowError] {
+  self.host.send_event(
+    handle,
+    @wire.HostEvent::MenuCommand(
+      command_id=command_id.raw(),
+      source=source.to_tag(),
+    ),
+  )
+}
+
+///|
+/// Dispatches an accessibility action to `node_id` on `handle` and commits the
+/// resulting frame.
+pub fn DesktopApp::send_a11y_action(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+  node_id : @a11y.A11yNodeId,
+  action : @a11y.A11yAction,
+) -> Result[@wire.DecodedFrameCommit, WindowError] {
+  let text = match action {
+    SetValue(s) => s
+    _ => ""
+  }
+  self.host.send_event(
+    handle,
+    @wire.HostEvent::A11yAction(
+      node_id=node_id.raw(),
+      action=action.kind().to_tag(),
+      text~,
+    ),
+  )
+}
+
+///|
+/// Closes `handle` with strict no-next-frame teardown and drains all host-side
+/// shaped-text references.
+pub fn DesktopApp::close_window(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+) -> Result[@wire.DecodedFrameCommit, WindowError] {
+  self.host.close_window(handle)
+}
+
+///|
+/// Returns the number of currently open windows on this application runtime.
+pub fn DesktopApp::active_window_count(self : DesktopApp) -> Int32 {
+  self.host.runtime().active_window_count()
+}
+
+///|
+/// Returns `true` iff zero windows are open and the shared `@delta.Runtime`
+/// reports `is_clean()`.
+pub fn DesktopApp::is_runtime_clean(self : DesktopApp) -> Bool {
+  self.host.runtime().is_runtime_clean()
+}
+
+///|
+/// Returns per-window coordinator diagnostics (works for both live windows and
+/// the most recently destroyed handle on that slot).
+pub fn DesktopApp::window_diagnostics(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+) -> Result[SessionDiagnostics, WindowError] {
+  self.host.runtime().query_diagnostics(handle)
+}
+
+///|
+/// Queries non-reentrant interaction state (focus, IME, cursor, capture, trap depth).
+pub fn DesktopApp::query_interaction_state(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+) -> Result[InteractionState, WindowError] {
+  self.host.runtime().query_interaction_state(handle)
+}
+
+///|
+/// Queries non-reentrant drag-and-drop feedback for `handle`.
+pub fn DesktopApp::query_drag_feedback(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+) -> Result[@shell.DragFeedback, WindowError] {
+  self.host.runtime().query_drag_feedback(handle)
+}
+
+///|
+/// Returns all live text strings drawn by `DrawTextRun` ops in `handle`'s last frame.
+pub fn DesktopApp::last_drawn_texts(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+) -> Array[String] {
+  self.host.last_drawn_texts_of(handle)
+}
+
+///|
+/// Returns the last confirmed `DecodedFrameCommit` for `handle`.
+pub fn DesktopApp::last_frame(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+) -> @wire.DecodedFrameCommit? {
+  self.host.last_frame_of(handle)
+}
+
+///|
+/// Returns the last frame's incremental performance metrics for `handle`.
+pub fn DesktopApp::last_stats(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+) -> Result[FrameStats, WindowError] {
+  self.host.runtime().query_last_stats(handle)
+}
+
+///|
+/// Exposes the underlying `AppSession` for a live `handle`.
+pub fn DesktopApp::window_session(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+) -> Result[AppSession, WindowError] {
+  self.host.runtime().window_session(handle)
+}
+
+///|
+/// Exposes the underlying `MultiWindowVirtualHost`.
+pub fn DesktopApp::host(self : DesktopApp) -> MultiWindowVirtualHost {
+  self.host
+}
+
+///|
+/// Exposes the underlying single-UI-thread `DesktopRuntime`.
+pub fn DesktopApp::runtime(self : DesktopApp) -> DesktopRuntime {
+  self.host.runtime()
+}
+
+///|
+/// Creates a derived `ViewCtx` targeting custom layout/scene/a11y containers
+/// (useful when mounting declarative subtrees inside `SplitPane` panes,
+/// `ScrollView` content, or `VirtualList`/`VirtualTable`/`VirtualTree` rows).
+pub fn ViewCtx::child_ctx(
+  self : ViewCtx,
+  layout_parent~ : @layout.LayoutNodeId,
+  scene_parent~ : @locus.SceneNodeId,
+  a11y_parent? : @a11y.A11yNodeId,
+  scope? : @delta.OwnerScope,
+) -> ViewCtx {
+  {
+    core: self.core,
+    owner: match scope {
+      Some(s) => s
+      None => self.owner
+    },
+    parent_layout: layout_parent,
+    parent_scene: scene_parent,
+    parent_a11y: match a11y_parent {
+      Some(a) => a
+      None => self.parent_a11y
+    },
+  }
+}
+
+///|
+/// Registers a focusable node in the window's `FocusManager` FocusRing owned by
+/// `scope` (defaulting to `self.scope()`).
+pub fn ViewCtx::register_focus_node(
+  self : ViewCtx,
+  parent? : @focus.FocusId,
+  focusable? : Bool = true,
+  enabled? : Bool = true,
+  visible? : Bool = true,
+  tab_index? : Int32 = 0,
+  key? : String,
+  scene_node? : @locus.SceneNodeId,
+  scope? : @delta.OwnerScope,
+) -> @focus.FocusId {
+  let resolved_scope = match scope {
+    Some(s) => s
+    None => self.owner
+  }
+  self.core.focus.register_node(
+    parent?,
+    focusable~,
+    enabled~,
+    visible~,
+    tab_index~,
+    key?,
+    scene_node?,
+    scope=resolved_scope,
+  )
+}
+
+///|
+/// Registers a scope-owned keyboard shortcut combo on the window's `FocusManager`.
+pub fn ViewCtx::register_shortcut(
+  self : ViewCtx,
+  combo : @focus.ShortcutCombo,
+  handler : (@focus.ShortcutContext) -> Unit,
+  target? : @focus.ShortcutScope = @focus.ShortcutScope::Global,
+  priority? : Int32 = 0,
+  scope? : @delta.OwnerScope,
+) -> @focus.ShortcutId {
+  let resolved_scope = match scope {
+    Some(s) => s
+    None => self.owner
+  }
+  self.core.focus.register_shortcut(
+    combo,
+    handler,
+    target~,
+    priority~,
+    scope=resolved_scope,
+  )
+}
+
+///|
+/// Pushes a scope-owned modal/menu `FocusTrap` onto the window's `FocusManager`.
+pub fn ViewCtx::push_focus_trap(
+  self : ViewCtx,
+  root : @focus.FocusId,
+  initial_focus? : @focus.FocusId,
+  restore_on_pop? : Bool = true,
+  block_global_shortcuts? : Bool = true,
+  scope? : @delta.OwnerScope,
+) -> @focus.TrapId {
+  let resolved_scope = match scope {
+    Some(s) => s
+    None => self.owner
+  }
+  self.core.focus.push_trap(
+    root,
+    initial_focus?,
+    restore_on_pop~,
+    block_global_shortcuts~,
+    scope=resolved_scope,
+  )
+}
+
+///|
+/// Declaratively populates the window's native `@shell.MenuBar` inside `scope`
+/// (defaulting to `self.scope()`). Existing menu items are cleared before
+/// running `build`, and the menu bar is automatically cleared when `scope` disposes.
+pub fn ViewCtx::set_menu_bar(
+  self : ViewCtx,
+  build : (@shell.MenuBar, @delta.OwnerScope) -> Unit,
+  scope? : @delta.OwnerScope,
+) -> Unit {
+  let resolved_scope = match scope {
+    Some(s) => s
+    None => self.owner
+  }
+  if !resolved_scope.is_alive() {
+    return
+  }
+  let mb = self.core.menu_bar
+  mb.clear()
+  resolved_scope.with_scope(() => build(mb, resolved_scope))
+  resolved_scope.on_cleanup(() => mb.clear())
+}
+
+///|
+/// Top-level helper returning the window's declarative `@shell.MenuBar`.
+pub fn menu_bar(ctx : ViewCtx) -> @shell.MenuBar {
+  ctx.menu_bar()
+}
+
+///|
+/// Mounts a draggable `@widgets.SplitPane` under `ctx` with optional Run-Once
+/// builders for `pane_a` and `pane_b`.
+pub fn split_pane(
+  ctx : ViewCtx,
+  config~ : @widgets.SplitPaneConfig,
+  on_change? : ((@widgets.SplitPaneGeometry) -> Unit)? = None,
+  pane_a? : (ViewCtx) -> Unit,
+  pane_b? : (ViewCtx) -> Unit,
+) -> Result[@widgets.SplitPane, @widgets.WidgetError] {
+  let split = match
+    @widgets.SplitPane::try_new(
+      ctx.core.rt,
+      ctx.core.layout,
+      ctx.core.scene,
+      ctx.core.router,
+      owner=ctx.owner,
+      config~,
+      parent_layout=ctx.parent_layout,
+      parent_scene=ctx.parent_scene,
+      cursors=ctx.core.cursors,
+      on_change~,
+    ) {
+    Ok(sp) => sp
+    Err(e) => return Err(e)
+  }
+  match pane_a {
+    Some(build_a) => {
+      let a_ctx = ctx.child_ctx(
+        layout_parent=split.pane_a_layout(),
+        scene_parent=split.pane_a_scene(),
+        scope=split.scope(),
+      )
+      split.scope().with_scope(() => build_a(a_ctx))
+    }
+    None => ()
+  }
+  match pane_b {
+    Some(build_b) => {
+      let b_ctx = ctx.child_ctx(
+        layout_parent=split.pane_b_layout(),
+        scene_parent=split.pane_b_scene(),
+        scope=split.scope(),
+      )
+      split.scope().with_scope(() => build_b(b_ctx))
+    }
+    None => ()
+  }
+  Ok(split)
+}
+
+///|
+/// Mounts a smooth-scrolling `@widgets.ScrollView` under `ctx` with an optional
+/// Run-Once `content` builder.
+pub fn scroll_view(
+  ctx : ViewCtx,
+  config~ : @widgets.ScrollViewConfig,
+  on_scroll? : ((Double, Double) -> Unit)? = None,
+  on_cursor_change? : ((@wire.CursorKind) -> Unit)? = None,
+  content? : (ViewCtx) -> Unit,
+) -> Result[@widgets.ScrollView, @widgets.WidgetError] {
+  let sv = match
+    @widgets.ScrollView::try_new(
+      ctx.core.rt,
+      ctx.core.layout,
+      ctx.core.scene,
+      ctx.core.router,
+      owner=ctx.owner,
+      config~,
+      parent_layout=ctx.parent_layout,
+      parent_scene=ctx.parent_scene,
+      cursors=ctx.core.cursors,
+      on_scroll~,
+      on_cursor_change~,
+    ) {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
+  match content {
+    Some(build_content) => {
+      let content_ctx = ctx.child_ctx(
+        layout_parent=sv.content_layout(),
+        scene_parent=sv.content_scene(),
+        scope=sv.scope(),
+      )
+      sv.scope().with_scope(() => build_content(content_ctx))
+    }
+    None => ()
+  }
+  Ok(sv)
+}
+
+///|
+/// Handle returned by `text_editor(...)` grouping the mounted `TextEditorView`,
+/// its `FocusManager` node ID, and its semantic `A11yNodeId`.
+pub struct MountedTextEditor {
+  view : @editor.TextEditorView
+  focus_id : @focus.FocusId
+  a11y_id : @a11y.A11yNodeId
+}
+
+///|
+/// Mounts a self-drawn `@editor.TextEditorView` under `ctx`, automatically
+/// wiring `FocusManager` registration, `IBeam` cursor & IME/keyboard/clipboard
+/// routing via `ViewCtx::register_editor`, and an accessibility `TextField` node
+/// with `Focus` and `SetValue` actions.
+pub fn text_editor(
+  ctx : ViewCtx,
+  initial_text? : String = "",
+  config? : @editor.EditorConfig = @editor.EditorConfig::default(),
+  style? : @editor.EditorViewStyle = @editor.EditorViewStyle::default(),
+  focus_key? : String,
+  focus_parent? : @focus.FocusId,
+  tab_index? : Int32 = 0,
+  focused? : Bool = false,
+  a11y_name? : String = "Text Editor",
+  a11y_role? : @a11y.A11yRole = @a11y.A11yRole::TextField,
+) -> MountedTextEditor {
+  let state = @editor.TextEditorState::new(initial_text~, config~)
+  let focus_id = ctx.register_focus_node(
+    parent?=focus_parent,
+    focusable=true,
+    enabled=true,
+    visible=true,
+    tab_index~,
+    key?=focus_key,
+  )
+  let view = @editor.TextEditorView::new(
+    ctx.core.rt,
+    ctx.core.layout,
+    ctx.core.scene,
+    ctx.core.router,
+    ctx.core.text_query,
+    state~,
+    style~,
+    layout_parent=ctx.parent_layout,
+    scene_parent=ctx.parent_scene,
+    focus_manager=ctx.core.focus,
+    focus_node=focus_id,
+    focused~,
+    scope=ctx.owner,
+  )
+  ignore(ctx.core.focus.set_scene_node(focus_id, Some(view.scene_root())))
+  if focused {
+    ignore(ctx.core.focus.focus(focus_id))
+  }
+  ctx.register_editor(focus_id, view)
+  let core = ctx.core
+  let a11y_id = ctx.register_a11y(
+    @a11y.A11yNodeOptions::new(
+      a11y_role,
+      name=a11y_name,
+      value=view.state().display_text(),
+      action_mask=@a11y.A11Y_ACTION_MASK_FOCUS |
+        @a11y.A11Y_ACTION_MASK_SET_VALUE,
+      selection_start=view.state().selected_range().start,
+      selection_end=view.state().selected_range().end,
+      scene_node=view.scene_root(),
+      focus_node=focus_id,
+    ),
+    on_action=act => {
+      match act {
+        Focus => core.focus.focus(focus_id)
+        SetValue(next_text) => {
+          view.set_text(next_text)
+          core.mark_editor_visuals_dirty_by_focus(focus_id)
+          true
+        }
+        _ => false
+      }
+    },
+  )
+  if a11y_id.is_valid() {
+    core.set_editor_a11y_node(focus_id, a11y_id)
+    core.register_pre_a11y_hook(ctx.owner, () => {
+      if view.is_alive() && core.a11y.is_alive(a11y_id) {
+        let sel = view.state().selected_range()
+        ignore(core.a11y.set_value(a11y_id, view.state().display_text()))
+        ignore(core.a11y.set_selection(a11y_id, sel.start, sel.end))
+      }
+    })
+  }
+  { view, focus_id, a11y_id }
+}
+
+///|
+/// Mounts a windowed variable-height `@virtual.VirtualList` attached to `ctx`.
+pub fn[T, K : Hash + Eq] virtual_list(
+  ctx : ViewCtx,
+  items : @delta.RxList[T],
+  config~ : @virtual.VirtualListConfig,
+  key_of~ : (T) -> K,
+  render_row~ : (@virtual.VirtualRowCtx[T, K]) -> Unit,
+  estimate_height? : ((T) -> Double)? = None,
+  on_error? : ((@virtual.VirtualListError[K]) -> Unit)? = None,
+) -> Result[@virtual.VirtualList[T, K], @virtual.VirtualListError[K]] {
+  @virtual.VirtualList::try_new(
+    ctx.core.rt,
+    ctx.core.layout,
+    ctx.core.scene,
+    items,
+    owner=ctx.owner,
+    config~,
+    key_of~,
+    render_row~,
+    estimate_height~,
+    parent_layout=ctx.parent_layout,
+    parent_scene=ctx.parent_scene,
+    scheduler=ctx.core.scheduler,
+    on_error~,
+  )
+}
+
+///|
+/// Mounts a multi-column windowed `@virtual.VirtualTable` attached to `ctx`.
+pub fn[T, K : Hash + Eq] virtual_table(
+  ctx : ViewCtx,
+  items : @delta.RxList[T],
+  columns~ : Array[@virtual.TableColumn],
+  config~ : @virtual.VirtualTableConfig,
+  key_of~ : (T) -> K,
+  render_cell~ : (@virtual.TableCellCtx[T, K]) -> Unit,
+  render_header_cell? : ((@virtual.TableHeaderCellCtx) -> Unit)? = None,
+  estimate_height? : ((T) -> Double)? = None,
+  on_error? : ((@virtual.VirtualListError[K]) -> Unit)? = None,
+) -> Result[@virtual.VirtualTable[T, K], @virtual.VirtualTableError[K]] {
+  @virtual.VirtualTable::try_new(
+    ctx.core.rt,
+    ctx.core.layout,
+    ctx.core.scene,
+    items,
+    columns~,
+    owner=ctx.owner,
+    config~,
+    key_of~,
+    render_cell~,
+    render_header_cell~,
+    estimate_height~,
+    parent_layout=ctx.parent_layout,
+    parent_scene=ctx.parent_scene,
+    scheduler=ctx.core.scheduler,
+    on_error~,
+  )
+}
+
+///|
+/// Mounts a collapsible hierarchical `@virtual.VirtualTree` attached to `ctx`.
+pub fn[T, K : Hash + Eq] virtual_tree(
+  ctx : ViewCtx,
+  roots~ : Array[@virtual.TreeNodeInput[T, K]],
+  config~ : @virtual.VirtualTreeConfig,
+  render_row~ : (@virtual.TreeRowCtx[T, K]) -> Unit,
+  estimate_height? : ((T, Int32) -> Double)? = None,
+  on_error? : ((@virtual.VirtualTreeError[K]) -> Unit)? = None,
+) -> Result[@virtual.VirtualTree[T, K], @virtual.VirtualTreeError[K]] {
+  @virtual.VirtualTree::try_new(
+    ctx.core.rt,
+    ctx.core.layout,
+    ctx.core.scene,
+    roots~,
+    owner=ctx.owner,
+    config~,
+    render_row~,
+    estimate_height~,
+    parent_layout=ctx.parent_layout,
+    parent_scene=ctx.parent_scene,
+    on_error~,
+  )
+}
+
+///|
+/// Handle returned by `drop_zone(...)` pairing its `BoxBuilder` container with
+/// the registered `@shell.DropTargetId`.
+pub struct MountedDropZone {
+  container : BoxBuilder
+  target_id : @shell.DropTargetId
+}
+
+///|
+/// Mounts a `BoxBuilder` container under `ctx` and registers its scene node as
+/// a clip- and scroll-aware `@shell.DropRouter` drop zone owned by `ctx.scope()`.
+pub fn drop_zone(
+  ctx : ViewCtx,
+  accepts_data_mask? : Int32 = @wire.DRAG_DATA_TEXT | @wire.DRAG_DATA_FILES,
+  default_effect? : @shell.DropEffect = @shell.DropEffect::Copy,
+  on_enter? : (@shell.DragEvent) -> Unit,
+  on_over? : (@shell.DragEvent) -> @shell.DropEffect,
+  on_leave? : (@shell.DragEvent) -> Unit,
+  on_drop? : (@shell.DragEvent) -> @shell.DropEffect,
+) -> MountedDropZone {
+  let container = box(ctx)
+  container.background(@locus.Color::transparent())
+  let target_id = ctx.core.drop_router.register_target(
+    container.scene_node(),
+    accepts_data_mask~,
+    default_effect~,
+    on_enter?,
+    on_over?,
+    on_leave?,
+    on_drop?,
+    scope=ctx.owner,
+  )
+  { container, target_id }
+}

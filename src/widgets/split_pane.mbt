@@ -215,7 +215,7 @@ pub struct SplitPane {
   priv mut drag_start_axis : Double
   priv mut drag_start_size : Double
   priv mut disposed : Bool
-  priv on_change : ((SplitPaneGeometry) -> Unit)?
+  priv mut on_change : ((SplitPaneGeometry) -> Unit)?
 }
 
 ///|
@@ -657,6 +657,7 @@ pub fn SplitPane::try_new(
   // without ever disturbing a capture taken over by another widget.
   scope.on_cleanup(() => {
     split.disposed = true
+    split.on_change = None
     ignore(split.release_drag_capture())
   })
 

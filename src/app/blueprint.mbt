@@ -588,17 +588,14 @@ pub fn[T : Eq] ViewCtx::computed(
 }
 
 ///|
-/// Registers a scope-owned callback invoked when `HostEvent::TriggerClearLastNode` arrives.
-pub fn ViewCtx::on_clear_last_node(
-  self : ViewCtx,
-  handler : () -> Unit,
-) -> Unit {
+/// Package-internal hook invoked when `HostEvent::TriggerClearLastNode` arrives.
+fn ViewCtx::on_clear_last_node(self : ViewCtx, handler : () -> Unit) -> Unit {
   self.core.register_clear_hook(self.owner, handler)
 }
 
 ///|
-/// Registers a scope-owned callback invoked when `HostEvent::TriggerVisualOnlyUpdate` arrives.
-pub fn ViewCtx::on_visual_only_trigger(
+/// Package-internal hook invoked when `HostEvent::TriggerVisualOnlyUpdate` arrives.
+fn ViewCtx::on_visual_only_trigger(
   self : ViewCtx,
   handler : () -> Unit,
 ) -> Unit {
@@ -606,17 +603,14 @@ pub fn ViewCtx::on_visual_only_trigger(
 }
 
 ///|
-/// Registers a scope-owned callback invoked when `HostEvent::ProbeStep(step)` arrives.
-pub fn ViewCtx::on_probe_step(
-  self : ViewCtx,
-  handler : (Int32) -> Unit,
-) -> Unit {
+/// Package-internal hook invoked when `HostEvent::ProbeStep(step)` arrives.
+fn ViewCtx::on_probe_step(self : ViewCtx, handler : (Int32) -> Unit) -> Unit {
   self.core.register_probe_hook(self.owner, handler)
 }
 
 ///|
-/// Registers a scope-owned callback invoked when `HostEvent::WorkspaceAction` arrives.
-pub fn ViewCtx::on_workspace_action(
+/// Package-internal hook invoked when `HostEvent::WorkspaceAction` arrives.
+fn ViewCtx::on_workspace_action(
   self : ViewCtx,
   handler : (Int32, Int32, Int32) -> Unit,
 ) -> Unit {

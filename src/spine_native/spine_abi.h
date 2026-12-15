@@ -14,12 +14,13 @@ extern "C" {
 #define PRISM_WINDOW_A11Y_ABI_VERSION 1U
 #define PRISM_WINDOW_SHELL_ABI_VERSION 1U
 
-/* Built-in business root kinds matching src/app/roots.mbt */
+/* Built-in business root kinds matching src/app/roots.mbt and src/app/facade.mbt */
 #define PRISM_APP_KIND_COUNTER 0
 #define PRISM_APP_KIND_TOGGLE_BANNER 1
 #define PRISM_APP_KIND_DPI_SEAM_TEST 2
 #define PRISM_APP_KIND_LIFECYCLE_PROBE 3
 #define PRISM_APP_KIND_WORKSPACE 4
+#define PRISM_APP_KIND_CUSTOM 100
 
 /* Platform kinds matching src/focus/types.mbt */
 #define PRISM_PLATFORM_MACOS 0

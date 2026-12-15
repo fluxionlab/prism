@@ -254,8 +254,8 @@ pub struct ScrollView {
   priv mut pending_cancel_leave_reset : Bool
   priv cursors : CursorRegistry?
   priv cursor_pointer_id : Int32
-  priv on_scroll : ((Double, Double) -> Unit)?
-  priv on_cursor_change : ((@wire.CursorKind) -> Unit)?
+  priv mut on_scroll : ((Double, Double) -> Unit)?
+  priv mut on_cursor_change : ((@wire.CursorKind) -> Unit)?
   priv mut scroll_changes : Int32
   priv mut wheel_events : Int32
   priv mut smooth_steps : Int32
@@ -1381,6 +1381,8 @@ pub fn ScrollView::try_new(
   // without ever disturbing a capture taken over by another widget.
   scope.on_cleanup(() => {
     sv.disposed = true
+    sv.on_scroll = None
+    sv.on_cursor_change = None
     ignore(sv.release_drag_capture())
   })
 

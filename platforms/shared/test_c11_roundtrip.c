@@ -4606,6 +4606,95 @@ static void test_shell_multiwindow_isolation_and_stale_handles(void) {
   mw_win_ctx_deinit(&w2);
 }
 
+static void test_custom_app_root_entry_and_boundaries(void) {
+  CHECK_EQ_I32(prism_bridge_window_router_init(), PRISM_OK, "custom root router init");
+
+  /* Negative boundary checks: NULL handle/callbacks and invalid app_kind must fail cleanly */
+  uint64_t bad_h = PRISM_INVALID_WINDOW_HANDLE;
+  mw_win_ctx_t bad_ctx;
+  mw_win_ctx_init(&bad_ctx, 5000);
+  prism_window_callbacks_t bad_cb = mw_make_callbacks(&bad_ctx);
+  CHECK_EQ_I32(
+      prism_bridge_window_create_app(800.0, 600.0, 1.0, NULL, &bad_h),
+      PRISM_ERR_INVALID_ARG,
+      "create_app NULL callbacks rejected");
+  CHECK_EQ_I32(
+      prism_bridge_window_create_app(800.0, 600.0, 1.0, &bad_cb, NULL),
+      PRISM_ERR_INVALID_ARG,
+      "create_app NULL out_handle rejected");
+  CHECK_EQ_I32(
+      prism_bridge_window_create_app(-10.0, 600.0, 1.0, &bad_cb, &bad_h),
+      PRISM_ERR_INVALID_ARG,
+      "create_app negative width rejected");
+  CHECK_EQ_I32(
+      prism_bridge_window_create(999, 800.0, 600.0, 1.0, &bad_cb, &bad_h),
+      PRISM_ERR_INVALID_ARG,
+      "invalid app_kind 999 rejected");
+  mw_win_ctx_deinit(&bad_ctx);
+
+  /* Path 1: direct prism_bridge_window_create_app (app_entry.mbt::custom_app_root) */
+  mw_win_ctx_t w_app;
+  mw_win_ctx_init(&w_app, 6000);
+  prism_window_callbacks_t cb_app = mw_make_callbacks(&w_app);
+  uint64_t wh_app = PRISM_INVALID_WINDOW_HANDLE;
+  CHECK_EQ_I32(
+      prism_bridge_window_create_app(1000.0, 600.0, 1.0, &cb_app, &wh_app),
+      PRISM_OK,
+      "prism_bridge_window_create_app succeeded");
+  CHECK(prism_window_handle_is_valid(wh_app), "custom app handle valid");
+  w_app.expected_handle = wh_app;
+
+  /* Path 2: prism_bridge_window_create(PRISM_APP_KIND_CUSTOM, ...) concurrently */
+  mw_win_ctx_t w_kind;
+  mw_win_ctx_init(&w_kind, 7000);
+  prism_window_callbacks_t cb_kind = mw_make_callbacks(&w_kind);
+  uint64_t wh_kind = PRISM_INVALID_WINDOW_HANDLE;
+  CHECK_EQ_I32(
+      prism_bridge_window_create(
+          PRISM_APP_KIND_CUSTOM, 1000.0, 600.0, 2.0, &cb_kind, &wh_kind),
+      PRISM_OK,
+      "prism_bridge_window_create(PRISM_APP_KIND_CUSTOM) succeeded");
+  CHECK(prism_window_handle_is_valid(wh_kind) && wh_kind != wh_app, "distinct custom handles");
+  w_kind.expected_handle = wh_kind;
+
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh_app), PRISM_OK, "render create_app frame 0");
+  CHECK_EQ_I32(mw_commit_and_ack(wh_app, &w_app, NULL), PRISM_OK, "ack create_app frame 0");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh_kind), PRISM_OK, "render CUSTOM frame 0");
+  CHECK_EQ_I32(mw_commit_and_ack(wh_kind, &w_kind, NULL), PRISM_OK, "ack CUSTOM frame 0");
+
+  /* Default app_entry.mbt mounts workspace_app_root: verify live snapshot & interaction */
+  prism_workspace_snapshot_t snap;
+  memset(&snap, 0, sizeof(snap));
+  CHECK_EQ_I32(
+      prism_bridge_window_query_workspace_snapshot(wh_app, &snap),
+      PRISM_OK,
+      "query snapshot on create_app window");
+  CHECK_EQ_I32(snap.valid, 1, "default custom_app_root mounts workspace snapshot");
+  CHECK_EQ_I32(snap.table_item_count, 100000, "custom_app_root 100k table items");
+
+  prism_host_event_t ev = prism_event_workspace_action(
+      PRISM_WORKSPACE_ACTION_SCROLL_TABLE_TO_ROW, 42, 0);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh_kind, &ev), PRISM_OK, "scroll custom root");
+  CHECK_EQ_I32(mw_commit_and_ack(wh_kind, &w_kind, NULL), PRISM_OK, "ack scroll custom root");
+
+  /* Strict no-next-frame destroy for both windows */
+  CHECK_EQ_I32(prism_bridge_window_destroy(wh_app), PRISM_OK, "destroy wh_app");
+  CHECK_EQ_I32(mw_apply_teardown_staged(&w_app), PRISM_OK, "teardown wh_app");
+  CHECK_EQ_I32(prism_bridge_window_destroy(wh_kind), PRISM_OK, "destroy wh_kind");
+  CHECK_EQ_I32(mw_apply_teardown_staged(&w_kind), PRISM_OK, "teardown wh_kind");
+
+  prism_session_diagnostics_t diag1, diag2;
+  CHECK_EQ_I32(prism_bridge_window_get_diagnostics(wh_app, &diag1), PRISM_OK, "diag wh_app");
+  CHECK_EQ_I32(prism_bridge_window_get_diagnostics(wh_kind, &diag2), PRISM_OK, "diag wh_kind");
+  CHECK_EQ_I32(diag1.is_window_strictly_clean, 1, "wh_app strictly clean");
+  CHECK_EQ_I32(diag2.is_window_strictly_clean, 1, "wh_kind strictly clean");
+  CHECK_EQ_I32((int32_t)w_app.pool.active_count, 0, "wh_app text pool drained");
+  CHECK_EQ_I32((int32_t)w_kind.pool.active_count, 0, "wh_kind text pool drained");
+
+  mw_win_ctx_deinit(&w_app);
+  mw_win_ctx_deinit(&w_kind);
+}
+
 int main(void) {
   test_runtime_and_vtable_boundaries();
   test_utf16_embedded_nul_and_emoji_roundtrip();
@@ -4634,6 +4723,7 @@ int main(void) {
   test_shell_workspace_menu_reactive_modal_rebuild_and_reentrancy();
   test_shell_workspace_rounded_scroll_drop_dock_and_unicode_paths();
   test_shell_multiwindow_isolation_and_stale_handles();
+  test_custom_app_root_entry_and_boundaries();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
   prism_window_router_stats_t rstats = prism_bridge_window_get_router_stats();
@@ -4669,7 +4759,7 @@ int main(void) {
     fprintf(stderr, "C11_ROUNDTRIP_FAILED failures=%d\n", g_failures);
     return 1;
   }
-  printf("C11_ROUNDTRIP_PASS tests=27 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0\n",
+  printf("C11_ROUNDTRIP_PASS tests=28 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0\n",
          (long long)rc.moonbit_init_calls,
          (long long)rc.bytes_alloc_count,
          (long long)rc.bytes_decref_count);
