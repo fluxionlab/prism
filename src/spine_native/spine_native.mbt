@@ -71,6 +71,18 @@ const ERR_NO_PENDING_COMMIT : Int32 = -33
 const ERR_FRAME_SEQ_MISMATCH : Int32 = -34
 
 ///|
+const ERR_NOT_AVAILABLE : Int32 = -37
+
+///|
+const ERR_BUFFER_TOO_SMALL : Int32 = -38
+
+///|
+const PLATFORM_TAG_MACOS : Int32 = 0
+
+///|
+const PLATFORM_TAG_WINDOWS : Int32 = 1
+
+///|
 extern "C" fn stub_has_host_vtable() -> Int32 = "prism_stub_has_host_vtable"
 
 ///|
@@ -148,6 +160,51 @@ extern "C" fn stub_window_emit_frame_commit(
 ) -> Unit = "prism_stub_window_emit_frame_commit"
 
 ///|
+#borrow(out_rect_doubles)
+extern "C" fn stub_window_caret_rect(
+  window_handle : UInt64,
+  shaped_text_id : Int32,
+  utf16_offset : Int32,
+  out_rect_doubles : FixedArray[Double],
+) -> Int32 = "prism_stub_window_caret_rect"
+
+///|
+#borrow(out_rects_doubles, out_count)
+extern "C" fn stub_window_selection_rects(
+  window_handle : UInt64,
+  shaped_text_id : Int32,
+  start_utf16 : Int32,
+  end_utf16 : Int32,
+  out_rects_doubles : FixedArray[Double],
+  out_count : FixedArray[Int32],
+) -> Int32 = "prism_stub_window_selection_rects"
+
+///|
+#borrow(out_ints)
+extern "C" fn stub_window_hit_test_point(
+  window_handle : UInt64,
+  shaped_text_id : Int32,
+  local_x : Double,
+  local_y : Double,
+  out_ints : FixedArray[Int32],
+) -> Int32 = "prism_stub_window_hit_test_point"
+
+///|
+#borrow(text)
+extern "C" fn stub_window_clipboard_write_utf16(
+  window_handle : UInt64,
+  text : String,
+) -> Int32 = "prism_stub_window_clipboard_write_utf16"
+
+///|
+#borrow(out_units, out_len)
+extern "C" fn stub_window_clipboard_read_utf16(
+  window_handle : UInt64,
+  out_units : FixedArray[Int32],
+  out_len : FixedArray[Int32],
+) -> Int32 = "prism_stub_window_clipboard_read_utf16"
+
+///|
 extern "C" fn stub_store_diagnostics(
   delta_clean : Int32,
   layout_clean : Int32,
@@ -160,7 +217,62 @@ extern "C" fn stub_store_diagnostics(
   disposed : Int32,
   is_window_strictly_clean : Int32,
   is_strictly_clean : Int32,
+  focus_clean : Int32,
+  registered_editors : Int32,
 ) -> Unit = "prism_stub_store_diagnostics"
+
+///|
+#borrow(focused_key)
+extern "C" fn stub_store_interaction_state(
+  has_pointer_capture : Int32,
+  captured_pointer_id : Int32,
+  cursor_kind : Int32,
+  has_focused_editor : Int32,
+  has_marked_text : Int32,
+  marked_start : Int32,
+  marked_len : Int32,
+  selected_start : Int32,
+  selected_len : Int32,
+  ime_candidate_valid : Int32,
+  trap_depth : Int32,
+  rect_x : Double,
+  rect_y : Double,
+  rect_w : Double,
+  rect_h : Double,
+  focused_key : String,
+) -> Unit = "prism_stub_store_interaction_state"
+
+///|
+extern "C" fn stub_store_ime_rect(
+  valid : Int32,
+  actual_start : Int32,
+  actual_len : Int32,
+  rect_x : Double,
+  rect_y : Double,
+  rect_w : Double,
+  rect_h : Double,
+) -> Unit = "prism_stub_store_ime_rect"
+
+///|
+#borrow(text)
+extern "C" fn stub_store_ime_substring(
+  valid : Int32,
+  actual_start : Int32,
+  actual_len : Int32,
+  text : String,
+) -> Unit = "prism_stub_store_ime_substring"
+
+///|
+#borrow(ints, doubles, focused_key, editor_text, editor_committed_text, editor_marked_text, last_menu_action)
+extern "C" fn stub_store_workspace_snapshot(
+  ints : FixedArray[Int32],
+  doubles : FixedArray[Double],
+  focused_key : String,
+  editor_text : String,
+  editor_committed_text : String,
+  editor_marked_text : String,
+  last_menu_action : String,
+) -> Unit = "prism_stub_store_workspace_snapshot"
 
 ///|
 extern "C" fn stub_store_frame_stats(
@@ -213,6 +325,9 @@ priv struct WindowTextMeasurer {
   window_handle : UInt64
   out_ints : FixedArray[Int32]
   out_doubles : FixedArray[Double]
+  query_rect_doubles : FixedArray[Double]
+  query_sel_doubles : FixedArray[Double]
+  query_out_ints : FixedArray[Int32]
 }
 
 ///|
@@ -221,6 +336,9 @@ fn WindowTextMeasurer::new(window_handle : UInt64) -> WindowTextMeasurer {
     window_handle,
     out_ints: FixedArray::make(2, 0),
     out_doubles: FixedArray::make(4, 0.0),
+    query_rect_doubles: FixedArray::make(4, 0.0),
+    query_sel_doubles: FixedArray::make(256, 0.0),
+    query_out_ints: FixedArray::make(3, 0),
   }
 }
 
@@ -473,9 +591,198 @@ fn emit_window_commit_guarded(
   window_handle : UInt64,
   commit_bytes : Bytes,
 ) -> Unit {
+  let prev = registry.in_host_callback
   registry.in_host_callback = true
   stub_window_emit_frame_commit(window_handle, commit_bytes)
-  registry.in_host_callback = false
+  registry.in_host_callback = prev
+}
+
+///|
+fn utf16_units_to_string(units : FixedArray[Int32], len : Int32) -> String {
+  if len <= 0 {
+    return ""
+  }
+  let buf = Buffer(capacity=len * 2)
+  for i = 0; i < len; i = i + 1 {
+    let u = units[i] & 0xFFFF
+    buf.write_byte((u & 0xFF).to_byte())
+    buf.write_byte(((u >> 8) & 0xFF).to_byte())
+  }
+  buf.to_bytes().to_unchecked_string(offset=0, len=len * 2)
+}
+
+///|
+impl @layout.TextLayoutQuery for WindowTextMeasurer with fn caret_rect(
+  self,
+  id,
+  utf16_offset,
+) {
+  let raw_u64 = id.to_u64()
+  if raw_u64 == 0UL || raw_u64 > 2147483647UL {
+    return None
+  }
+  let prev = registry.in_host_callback
+  registry.in_host_callback = true
+  let rc = stub_window_caret_rect(
+    self.window_handle,
+    raw_u64.to_int(),
+    utf16_offset,
+    self.query_rect_doubles,
+  )
+  registry.in_host_callback = prev
+  if rc != STATUS_OK {
+    return None
+  }
+  Some(
+    @layout.Rect::new(
+      self.query_rect_doubles[0],
+      self.query_rect_doubles[1],
+      self.query_rect_doubles[2],
+      self.query_rect_doubles[3],
+    ),
+  )
+}
+
+///|
+impl @layout.TextLayoutQuery for WindowTextMeasurer with fn selection_rects(
+  self,
+  id,
+  start_utf16,
+  end_utf16,
+) {
+  let out : Array[@layout.Rect] = []
+  let raw_u64 = id.to_u64()
+  if raw_u64 == 0UL || raw_u64 > 2147483647UL {
+    return out
+  }
+  let raw_id = raw_u64.to_int()
+  self.query_out_ints[0] = 0
+  let prev = registry.in_host_callback
+  registry.in_host_callback = true
+  let mut rc = stub_window_selection_rects(
+    self.window_handle,
+    raw_id,
+    start_utf16,
+    end_utf16,
+    self.query_sel_doubles,
+    self.query_out_ints,
+  )
+  let mut buf = self.query_sel_doubles
+  if rc == ERR_BUFFER_TOO_SMALL {
+    let needed = self.query_out_ints[0]
+    if needed > 0 && needed <= 16384 {
+      let grown = FixedArray::make(needed * 4, 0.0)
+      self.query_out_ints[0] = 0
+      rc = stub_window_selection_rects(
+        self.window_handle,
+        raw_id,
+        start_utf16,
+        end_utf16,
+        grown,
+        self.query_out_ints,
+      )
+      buf = grown
+    }
+  }
+  registry.in_host_callback = prev
+  if rc != STATUS_OK {
+    return out
+  }
+  let count = self.query_out_ints[0]
+  let max_count = buf.length() / 4
+  let n = if count < max_count { count } else { max_count }
+  for i = 0; i < n; i = i + 1 {
+    let base = i * 4
+    out.push(
+      @layout.Rect::new(buf[base], buf[base + 1], buf[base + 2], buf[base + 3]),
+    )
+  }
+  out
+}
+
+///|
+impl @layout.TextLayoutQuery for WindowTextMeasurer with fn hit_test_point(
+  self,
+  id,
+  local_point,
+) {
+  let raw_u64 = id.to_u64()
+  if raw_u64 == 0UL || raw_u64 > 2147483647UL {
+    return None
+  }
+  let prev = registry.in_host_callback
+  registry.in_host_callback = true
+  let rc = stub_window_hit_test_point(
+    self.window_handle,
+    raw_u64.to_int(),
+    local_point.x(),
+    local_point.y(),
+    self.query_out_ints,
+  )
+  registry.in_host_callback = prev
+  if rc != STATUS_OK {
+    return None
+  }
+  let affinity = if self.query_out_ints[1] == 1 {
+    @layout.TextAffinity::Trailing
+  } else {
+    @layout.TextAffinity::Leading
+  }
+  Some(
+    @layout.TextHitResult::new(
+      self.query_out_ints[0],
+      affinity,
+      self.query_out_ints[2],
+    ),
+  )
+}
+
+///|
+fn window_clipboard_write_guarded(
+  window_handle : UInt64,
+  text : String,
+) -> Bool {
+  let prev = registry.in_host_callback
+  registry.in_host_callback = true
+  let rc = stub_window_clipboard_write_utf16(window_handle, text)
+  registry.in_host_callback = prev
+  rc == STATUS_OK
+}
+
+///|
+fn window_clipboard_read_guarded(
+  window_handle : UInt64,
+  handle : @wire.WindowHandle,
+) -> String? {
+  let mut buf = FixedArray::make(256, 0)
+  let out_len = FixedArray::make(1, 0)
+  let prev = registry.in_host_callback
+  registry.in_host_callback = true
+  let mut rc = stub_window_clipboard_read_utf16(window_handle, buf, out_len)
+  if rc == ERR_BUFFER_TOO_SMALL {
+    let needed = out_len[0]
+    if needed > 0 && needed <= @wire.HOST_EVENT_MAX_UTF16_LEN {
+      buf = FixedArray::make(needed, 0)
+      out_len[0] = 0
+      rc = stub_window_clipboard_read_utf16(window_handle, buf, out_len)
+    }
+  }
+  registry.in_host_callback = prev
+  if rc == ERR_NO_VTABLE {
+    match registry.desktop.window_session(handle) {
+      Ok(session) => Some(session.clipboard_text())
+      Err(_) => None
+    }
+  } else if rc == STATUS_OK {
+    let actual = out_len[0]
+    if actual < 0 || actual > buf.length() {
+      None
+    } else {
+      Some(utf16_units_to_string(buf, actual))
+    }
+  } else {
+    None
+  }
 }
 
 ///|
@@ -518,6 +825,72 @@ fn store_diag_record(diag : @app.SessionDiagnostics) -> Unit {
     bool_to_i32(diag.disposed),
     bool_to_i32(diag.is_window_strictly_clean()),
     bool_to_i32(diag.is_strictly_clean()),
+    bool_to_i32(diag.focus_clean),
+    diag.registered_editors,
+  )
+}
+
+///|
+fn store_interaction_record(state : @app.InteractionState) -> Unit {
+  let r = state.ime_candidate_rect
+  stub_store_interaction_state(
+    bool_to_i32(state.has_pointer_capture),
+    state.captured_pointer_id,
+    state.cursor.to_tag(),
+    bool_to_i32(state.has_focused_editor),
+    bool_to_i32(state.has_marked_text),
+    state.marked_start,
+    state.marked_len,
+    state.selected_start,
+    state.selected_len,
+    bool_to_i32(state.ime_candidate_valid),
+    state.trap_depth,
+    r.min_x(),
+    r.min_y(),
+    r.width(),
+    r.height(),
+    state.focused_key,
+  )
+}
+
+///|
+fn store_workspace_snapshot_record(snap : @app.WorkspaceSnapshot) -> Unit {
+  let ints : FixedArray[Int32] = [
+    1,
+    snap.tree_visible_count,
+    snap.tree_mounted_count,
+    snap.table_item_count,
+    snap.table_mounted_count,
+    snap.table_pinned_count,
+    snap.active_row_key,
+    snap.active_row_index,
+    snap.active_row_mount_count,
+    snap.editor_sel_start,
+    snap.editor_sel_end,
+    bool_to_i32(snap.editor_has_marked),
+    snap.editor_visible_ime_underlines,
+    bool_to_i32(snap.editor_caret_visible),
+    bool_to_i32(snap.modal_open),
+    snap.modal_confirm_count,
+    bool_to_i32(snap.context_menu_open),
+    snap.cursor.to_tag(),
+    snap.active_scopes,
+    snap.active_layout_nodes,
+    snap.active_scene_nodes,
+    snap.active_shaped_texts,
+  ]
+  let doubles : FixedArray[Double] = [
+    snap.split_first_size,
+    snap.table_scroll_y,
+  ]
+  stub_store_workspace_snapshot(
+    ints,
+    doubles,
+    snap.focused_key,
+    snap.editor_text,
+    snap.editor_committed_text,
+    snap.editor_marked_text,
+    snap.last_menu_action,
   )
 }
 
@@ -796,7 +1169,18 @@ pub fn window_create(
     ) {
     Ok(handle) => {
       let raw = handle.to_u64()
-      registry.window_measurers.set(raw, WindowTextMeasurer::new(raw))
+      let measurer = WindowTextMeasurer::new(raw)
+      registry.window_measurers.set(raw, measurer)
+      ignore(
+        registry.desktop.set_window_text_layout_query(handle, Some(measurer)),
+      )
+      ignore(
+        registry.desktop.set_window_clipboard_handlers(
+          handle,
+          write=Some(text => window_clipboard_write_guarded(raw, text)),
+          read=Some(() => window_clipboard_read_guarded(raw, handle)),
+        ),
+      )
       stub_store_last_window_error(STATUS_OK)
       raw
     }
@@ -839,7 +1223,18 @@ pub fn window_create_utf16_probe(
     ) {
     Ok(handle) => {
       let raw = handle.to_u64()
-      registry.window_measurers.set(raw, WindowTextMeasurer::new(raw))
+      let measurer = WindowTextMeasurer::new(raw)
+      registry.window_measurers.set(raw, measurer)
+      ignore(
+        registry.desktop.set_window_text_layout_query(handle, Some(measurer)),
+      )
+      ignore(
+        registry.desktop.set_window_clipboard_handlers(
+          handle,
+          write=Some(text => window_clipboard_write_guarded(raw, text)),
+          read=Some(() => window_clipboard_read_guarded(raw, handle)),
+        ),
+      )
       stub_store_last_window_error(STATUS_OK)
       raw
     }
@@ -1035,6 +1430,143 @@ pub fn window_query_last_stats(window_handle : UInt64) -> Int32 {
       store_stats_record(stats)
       STATUS_OK
     }
+    Err(err) => window_error_to_code(err)
+  }
+}
+
+///|
+/// Configures the desktop platform kind (`0 = MacOS`, `1 = Windows`) on a live window.
+#export_name("prism_window_set_platform")
+pub fn window_set_platform(
+  window_handle : UInt64,
+  platform_tag : Int32,
+) -> Int32 {
+  if registry.in_host_callback {
+    return ERR_REENTRANCY
+  }
+  let platform = if platform_tag == PLATFORM_TAG_MACOS {
+    @focus.PlatformKind::MacOS
+  } else if platform_tag == PLATFORM_TAG_WINDOWS {
+    @focus.PlatformKind::Windows
+  } else {
+    return ERR_INVALID_ARG
+  }
+  let handle = match @wire.WindowHandle::from_u64(window_handle) {
+    Some(h) => h
+    None => return ERR_STALE_WINDOW
+  }
+  match registry.desktop.set_window_platform(handle, platform) {
+    Ok(_) => STATUS_OK
+    Err(err) => window_error_to_code(err)
+  }
+}
+
+///|
+/// Queries non-reentrant `InteractionState` for a live window into the C stub
+/// readback buffer (`prism_spine_read_last_interaction_state`).
+#export_name("prism_window_query_interaction_state")
+pub fn window_query_interaction_state(window_handle : UInt64) -> Int32 {
+  if registry.in_host_callback {
+    return ERR_REENTRANCY
+  }
+  let handle = match @wire.WindowHandle::from_u64(window_handle) {
+    Some(h) => h
+    None => return ERR_STALE_WINDOW
+  }
+  match registry.desktop.query_interaction_state(handle) {
+    Ok(state) => {
+      store_interaction_record(state)
+      STATUS_OK
+    }
+    Err(err) => window_error_to_code(err)
+  }
+}
+
+///|
+/// Queries the world-space rectangle for UTF-16 range `(start, len)` in the
+/// focused editor of a live window (`prism_spine_read_last_ime_rect`).
+#export_name("prism_window_query_ime_rect_for_range")
+pub fn window_query_ime_rect_for_range(
+  window_handle : UInt64,
+  start : Int32,
+  len : Int32,
+) -> Int32 {
+  if registry.in_host_callback {
+    return ERR_REENTRANCY
+  }
+  let handle = match @wire.WindowHandle::from_u64(window_handle) {
+    Some(h) => h
+    None => return ERR_STALE_WINDOW
+  }
+  match registry.desktop.query_ime_rect_for_range(handle, start, len) {
+    Ok(Some((rect, actual_start, actual_len))) => {
+      stub_store_ime_rect(
+        1,
+        actual_start,
+        actual_len,
+        rect.min_x(),
+        rect.min_y(),
+        rect.width(),
+        rect.height(),
+      )
+      STATUS_OK
+    }
+    Ok(None) => {
+      stub_store_ime_rect(0, 0, 0, 0.0, 0.0, 0.0, 0.0)
+      STATUS_OK
+    }
+    Err(err) => window_error_to_code(err)
+  }
+}
+
+///|
+/// Queries the UTF-16 substring and snapped range `(start, len)` in the focused
+/// editor of a live window (`prism_spine_read_last_ime_substring`).
+#export_name("prism_window_query_ime_substring")
+pub fn window_query_ime_substring(
+  window_handle : UInt64,
+  start : Int32,
+  len : Int32,
+) -> Int32 {
+  if registry.in_host_callback {
+    return ERR_REENTRANCY
+  }
+  let handle = match @wire.WindowHandle::from_u64(window_handle) {
+    Some(h) => h
+    None => return ERR_STALE_WINDOW
+  }
+  match registry.desktop.query_ime_substring(handle, start, len) {
+    Ok(Some((substr, actual_start, actual_len))) => {
+      stub_store_ime_substring(1, actual_start, actual_len, substr)
+      STATUS_OK
+    }
+    Ok(None) => {
+      stub_store_ime_substring(0, 0, 0, "")
+      STATUS_OK
+    }
+    Err(err) => window_error_to_code(err)
+  }
+}
+
+///|
+/// Queries the unified `WorkspaceSnapshot` for a live `APP_KIND_WORKSPACE`
+/// window (`prism_spine_read_last_workspace_snapshot`). Returns
+/// `PRISM_ERR_NOT_AVAILABLE` for live non-workspace windows.
+#export_name("prism_window_query_workspace_snapshot")
+pub fn window_query_workspace_snapshot(window_handle : UInt64) -> Int32 {
+  if registry.in_host_callback {
+    return ERR_REENTRANCY
+  }
+  let handle = match @wire.WindowHandle::from_u64(window_handle) {
+    Some(h) => h
+    None => return ERR_STALE_WINDOW
+  }
+  match registry.desktop.query_workspace_snapshot(handle) {
+    Ok(Some(snap)) => {
+      store_workspace_snapshot_record(snap)
+      STATUS_OK
+    }
+    Ok(None) => ERR_NOT_AVAILABLE
     Err(err) => window_error_to_code(err)
   }
 }

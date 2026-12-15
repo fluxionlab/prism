@@ -144,12 +144,7 @@ typedef struct prism_vec2 {
   double y;
 } prism_vec2_t;
 
-typedef struct prism_rect {
-  double x;
-  double y;
-  double width;
-  double height;
-} prism_rect_t;
+/* prism_rect_t is defined in spine_abi.h */
 
 typedef struct prism_corner_radii {
   prism_vec2_t top_left;

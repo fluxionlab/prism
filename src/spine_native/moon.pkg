@@ -1,6 +1,7 @@
 import {
   "fluxionlab/layout",
   "fluxionlab/prism/app",
+  "fluxionlab/prism/focus",
   "fluxionlab/prism/wire",
 }
 
