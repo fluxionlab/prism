@@ -2,6 +2,7 @@ import {
   "fluxionlab/delta",
   "fluxionlab/layout",
   "fluxionlab/locus",
+  "fluxionlab/prism/a11y",
   "fluxionlab/prism/editor",
   "fluxionlab/prism/focus",
   "fluxionlab/prism/virtual",

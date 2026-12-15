@@ -16,6 +16,9 @@ static int32_t g_has_window_vtable = 0;
 static prism_window_interaction_vtable_t g_interaction_vtable;
 static int32_t g_has_interaction_vtable = 0;
 
+static prism_window_a11y_vtable_t g_a11y_vtable;
+static int32_t g_has_a11y_vtable = 0;
+
 static int32_t g_last_window_error = PRISM_OK;
 
 static prism_session_diagnostics_t g_last_diag;
@@ -128,6 +131,25 @@ void prism_spine_clear_window_interaction_vtable(void) {
     g_last_ime_substr_heap = NULL;
     g_last_ime_substr_heap_cap = 0;
   }
+}
+
+int32_t prism_spine_set_window_a11y_vtable(
+    const prism_window_a11y_vtable_t *vtable) {
+  if (vtable == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (vtable->abi_version != PRISM_WINDOW_A11Y_ABI_VERSION ||
+      vtable->struct_size != (uint32_t)sizeof(prism_window_a11y_vtable_t)) {
+    return PRISM_ERR_UNSUPPORTED_VERSION;
+  }
+  g_a11y_vtable = *vtable;
+  g_has_a11y_vtable = 1;
+  return PRISM_OK;
+}
+
+void prism_spine_clear_window_a11y_vtable(void) {
+  memset(&g_a11y_vtable, 0, sizeof(g_a11y_vtable));
+  g_has_a11y_vtable = 0;
 }
 
 int32_t prism_spine_last_window_error(void) {
@@ -426,6 +448,18 @@ void prism_stub_window_emit_frame_commit(uint64_t window_handle, moonbit_bytes_t
       len);
 }
 
+void prism_stub_window_emit_a11y_update(uint64_t window_handle, moonbit_bytes_t update_bytes) {
+  if (!g_has_a11y_vtable || g_a11y_vtable.on_a11y_update == NULL) {
+    return;
+  }
+  int32_t len = (update_bytes != NULL) ? (int32_t)Moonbit_array_length(update_bytes) : 0;
+  g_a11y_vtable.on_a11y_update(
+      g_a11y_vtable.user_data,
+      window_handle,
+      (const uint8_t *)update_bytes,
+      len);
+}
+
 void prism_stub_store_diagnostics(
     int32_t delta_clean,
     int32_t layout_clean,
@@ -439,7 +473,8 @@ void prism_stub_store_diagnostics(
     int32_t is_window_strictly_clean,
     int32_t is_strictly_clean,
     int32_t focus_clean,
-    int32_t registered_editors) {
+    int32_t registered_editors,
+    int32_t a11y_clean) {
   g_last_diag.delta_clean = delta_clean;
   g_last_diag.layout_clean = layout_clean;
   g_last_diag.scene_strictly_clean = scene_strictly_clean;
@@ -453,6 +488,7 @@ void prism_stub_store_diagnostics(
   g_last_diag.is_strictly_clean = is_strictly_clean;
   g_last_diag.focus_clean = focus_clean;
   g_last_diag.registered_editors = registered_editors;
+  g_last_diag.a11y_clean = a11y_clean;
   g_has_last_diag = 1;
 }
 

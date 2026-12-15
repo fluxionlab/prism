@@ -50,6 +50,8 @@ pub fn window_reject_frame(UInt64, Int32) -> Int32
 
 pub fn window_render_frame(UInt64) -> Int32
 
+pub fn window_request_a11y_full_reset(UInt64) -> Int32
+
 pub fn window_set_platform(UInt64, Int32) -> Int32
 
 pub fn window_surface_lost(UInt64) -> Int32

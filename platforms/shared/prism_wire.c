@@ -313,12 +313,28 @@ prism_host_event_t prism_event_clipboard_paste(
   return ev;
 }
 
+prism_host_event_t prism_event_a11y_action(
+    int32_t node_id,
+    int32_t action,
+    const uint16_t *text_utf16,
+    int32_t text_utf16_len) {
+  prism_host_event_t ev;
+  memset(&ev, 0, sizeof(ev));
+  ev.tag = PRISM_EVENT_TAG_A11Y_ACTION;
+  ev.pointer_id = node_id;
+  ev.button = action;
+  ev.text_utf16 = text_utf16;
+  ev.text_utf16_len = text_utf16_len;
+  return ev;
+}
+
 static int is_var_utf16_event_tag(int32_t tag) {
   return tag == PRISM_EVENT_TAG_KEY_EVENT ||
          tag == PRISM_EVENT_TAG_IME_SET_MARKED_TEXT ||
          tag == PRISM_EVENT_TAG_IME_UPDATE_COMPOSITION ||
          tag == PRISM_EVENT_TAG_IME_INSERT_TEXT ||
-         tag == PRISM_EVENT_TAG_CLIPBOARD_PASTE;
+         tag == PRISM_EVENT_TAG_CLIPBOARD_PASTE ||
+         tag == PRISM_EVENT_TAG_A11Y_ACTION;
 }
 
 static int32_t validate_key_fields(
@@ -598,6 +614,27 @@ int32_t prism_encode_host_event_ex(
       if (ev->text_utf16_len > 0 && ev->text_utf16 == NULL) {
         return PRISM_ERR_INVALID_ARG;
       }
+      write_i32_le(out_buf + 32, ev->text_utf16_len);
+      if (ev->text_utf16_len > 0) {
+        write_utf16le_units(out_buf + PRISM_HOST_EVENT_BYTES, ev->text_utf16, ev->text_utf16_len);
+      }
+      break;
+
+    case PRISM_EVENT_TAG_A11Y_ACTION:
+      if (ev->pointer_id < 1) {
+        return PRISM_ERR_INVALID_VALUE;
+      }
+      if (ev->button < PRISM_A11Y_ACTION_MIN || ev->button > PRISM_A11Y_ACTION_MAX) {
+        return PRISM_ERR_INVALID_ENUM_TAG;
+      }
+      if (ev->button != PRISM_A11Y_ACTION_SET_VALUE && ev->text_utf16_len != 0) {
+        return PRISM_ERR_INVALID_VALUE;
+      }
+      if (ev->text_utf16_len > 0 && ev->text_utf16 == NULL) {
+        return PRISM_ERR_INVALID_ARG;
+      }
+      write_i32_le(out_buf + 16, ev->pointer_id);
+      write_i32_le(out_buf + 20, ev->button);
       write_i32_le(out_buf + 32, ev->text_utf16_len);
       if (ev->text_utf16_len > 0) {
         write_utf16le_units(out_buf + PRISM_HOST_EVENT_BYTES, ev->text_utf16, ev->text_utf16_len);
@@ -936,7 +973,8 @@ int32_t prism_decode_host_event(
     case PRISM_EVENT_TAG_IME_SET_MARKED_TEXT:
     case PRISM_EVENT_TAG_IME_UPDATE_COMPOSITION:
     case PRISM_EVENT_TAG_IME_INSERT_TEXT:
-    case PRISM_EVENT_TAG_CLIPBOARD_PASTE: {
+    case PRISM_EVENT_TAG_CLIPBOARD_PASTE:
+    case PRISM_EVENT_TAG_A11Y_ACTION: {
       int32_t utf16_len = read_i32_le(bytes + 32);
       if (utf16_len < 0) {
         set_err_off(out_err_offset, 32);
@@ -992,11 +1030,28 @@ int32_t prism_decode_host_event(
         if ((rc = check_zero_i32_field(bytes, 28, out_err_offset)) != PRISM_OK) return rc;
         out_ev->pointer_id = pointer_id;
         out_ev->button = button;
-      } else {
+      } else if (tag == PRISM_EVENT_TAG_CLIPBOARD_PASTE) {
         if ((rc = check_zero_i32_field(bytes, 16, out_err_offset)) != PRISM_OK) return rc;
         if ((rc = check_zero_i32_field(bytes, 20, out_err_offset)) != PRISM_OK) return rc;
         if ((rc = check_zero_i32_field(bytes, 24, out_err_offset)) != PRISM_OK) return rc;
         if ((rc = check_zero_i32_field(bytes, 28, out_err_offset)) != PRISM_OK) return rc;
+      } else {
+        if (pointer_id < 1) {
+          set_err_off(out_err_offset, 16);
+          return PRISM_ERR_INVALID_VALUE;
+        }
+        if (button < PRISM_A11Y_ACTION_MIN || button > PRISM_A11Y_ACTION_MAX) {
+          set_err_off(out_err_offset, 20);
+          return PRISM_ERR_INVALID_ENUM_TAG;
+        }
+        if ((rc = check_zero_i32_field(bytes, 24, out_err_offset)) != PRISM_OK) return rc;
+        if ((rc = check_zero_i32_field(bytes, 28, out_err_offset)) != PRISM_OK) return rc;
+        if (button != PRISM_A11Y_ACTION_SET_VALUE && utf16_len != 0) {
+          set_err_off(out_err_offset, 32);
+          return PRISM_ERR_INVALID_VALUE;
+        }
+        out_ev->pointer_id = pointer_id;
+        out_ev->button = button;
       }
 
       int32_t payload_end = PRISM_HOST_EVENT_BYTES + utf16_len * 2;
@@ -2000,4 +2055,445 @@ int32_t prism_locus_next_op(
   cursor->offset = r.pos;
   cursor->index += 1;
   return 1;
+}
+
+/* ---- Downlink A11yUpdate ("PRMA" v1) wire decoder & zero-copy views ---- */
+
+int32_t prism_a11y_update_upserts_offset(int32_t remove_count) {
+  if (remove_count <= 0) {
+    return PRISM_A11Y_UPDATE_HEADER_BYTES;
+  }
+  int64_t pad = ((remove_count & 1) == 1) ? 4 : 0;
+  int64_t off = (int64_t)PRISM_A11Y_UPDATE_HEADER_BYTES + (int64_t)remove_count * 4 + pad;
+  if (off > (int64_t)INT32_MAX) {
+    return -1;
+  }
+  return (int32_t)off;
+}
+
+int32_t prism_a11y_node_record_aligned_bytes(
+    int32_t child_count,
+    int32_t name_utf16_len,
+    int32_t value_utf16_len) {
+  if (child_count < 0 || name_utf16_len < 0 || value_utf16_len < 0) {
+    return -1;
+  }
+  int64_t raw = (int64_t)PRISM_A11Y_NODE_HEADER_BYTES +
+                (int64_t)child_count * 4 +
+                (int64_t)name_utf16_len * 2 +
+                (int64_t)value_utf16_len * 2;
+  int64_t aligned = ((raw + 7) / (int64_t)PRISM_WIRE_ALIGNMENT) * (int64_t)PRISM_WIRE_ALIGNMENT;
+  if (aligned > (int64_t)INT32_MAX) {
+    return -1;
+  }
+  return (int32_t)aligned;
+}
+
+int32_t prism_decode_a11y_update(
+    const uint8_t *bytes,
+    size_t len,
+    prism_a11y_update_view_t *out_view,
+    int32_t *out_err_offset) {
+  if (bytes == NULL || out_view == NULL) {
+    set_err_off(out_err_offset, 0);
+    return PRISM_ERR_INVALID_ARG;
+  }
+  memset(out_view, 0, sizeof(*out_view));
+  if (len < (size_t)PRISM_A11Y_UPDATE_HEADER_BYTES) {
+    set_err_off(out_err_offset, 0);
+    return PRISM_ERR_TRUNCATED_HEADER;
+  }
+  uint32_t magic = read_u32_le(bytes + 0);
+  if (magic != PRISM_A11Y_UPDATE_MAGIC) {
+    set_err_off(out_err_offset, 0);
+    return PRISM_ERR_INVALID_MAGIC;
+  }
+  int32_t version = read_i32_le(bytes + 4);
+  if (version != PRISM_PROTOCOL_VERSION) {
+    set_err_off(out_err_offset, 4);
+    return PRISM_ERR_UNSUPPORTED_VERSION;
+  }
+  if ((len % (size_t)PRISM_WIRE_ALIGNMENT) != 0) {
+    set_err_off(out_err_offset, (int32_t)len);
+    return PRISM_ERR_UNALIGNED_LENGTH;
+  }
+  int32_t total_bytes = read_i32_le(bytes + 8);
+  if (total_bytes < PRISM_A11Y_UPDATE_HEADER_BYTES) {
+    set_err_off(out_err_offset, 8);
+    return PRISM_ERR_LENGTH_MISMATCH;
+  }
+  if ((total_bytes % PRISM_WIRE_ALIGNMENT) != 0) {
+    set_err_off(out_err_offset, 8);
+    return PRISM_ERR_UNALIGNED_LENGTH;
+  }
+  if (len < (size_t)total_bytes) {
+    set_err_off(out_err_offset, (int32_t)len);
+    return PRISM_ERR_TRUNCATED_PAYLOAD;
+  }
+  if (len > (size_t)total_bytes) {
+    set_err_off(out_err_offset, total_bytes);
+    return PRISM_ERR_TRAILING_BYTES;
+  }
+
+  int32_t seq = read_i32_le(bytes + 12);
+  if (seq < 0) {
+    set_err_off(out_err_offset, 12);
+    return PRISM_ERR_NEGATIVE_COUNT;
+  }
+  int32_t root_id = read_i32_le(bytes + 16);
+  if (root_id < 0) {
+    set_err_off(out_err_offset, 16);
+    return PRISM_ERR_NEGATIVE_COUNT;
+  }
+  int32_t focused_id = read_i32_le(bytes + 20);
+  if (focused_id < 0) {
+    set_err_off(out_err_offset, 20);
+    return PRISM_ERR_NEGATIVE_COUNT;
+  }
+  int32_t active_modal_id = read_i32_le(bytes + 24);
+  if (active_modal_id < 0) {
+    set_err_off(out_err_offset, 24);
+    return PRISM_ERR_NEGATIVE_COUNT;
+  }
+  int32_t flags = read_i32_le(bytes + 28);
+  if ((flags & ~PRISM_A11Y_UPDATE_FLAGS_VALID_MASK) != 0) {
+    set_err_off(out_err_offset, 28);
+    return PRISM_ERR_INVALID_FLAGS;
+  }
+  int32_t upsert_count = read_i32_le(bytes + 32);
+  if (upsert_count < 0) {
+    set_err_off(out_err_offset, 32);
+    return PRISM_ERR_NEGATIVE_COUNT;
+  }
+  int32_t remove_count = read_i32_le(bytes + 36);
+  if (remove_count < 0) {
+    set_err_off(out_err_offset, 36);
+    return PRISM_ERR_NEGATIVE_COUNT;
+  }
+
+  int64_t remove_pad64 = ((remove_count & 1) == 1) ? 4 : 0;
+  int64_t upserts_off64 =
+      (int64_t)PRISM_A11Y_UPDATE_HEADER_BYTES + (int64_t)remove_count * 4 + remove_pad64;
+  if (upserts_off64 > (int64_t)total_bytes) {
+    set_err_off(out_err_offset, total_bytes);
+    return PRISM_ERR_TRUNCATED_PAYLOAD;
+  }
+  int64_t min_upserts64 = (int64_t)upsert_count * (int64_t)PRISM_A11Y_NODE_HEADER_BYTES;
+  if (upserts_off64 + min_upserts64 > (int64_t)total_bytes) {
+    set_err_off(out_err_offset, total_bytes);
+    return PRISM_ERR_TRUNCATED_PAYLOAD;
+  }
+
+  int32_t cursor = PRISM_A11Y_UPDATE_HEADER_BYTES;
+  for (int32_t i = 0; i < remove_count; i++) {
+    int32_t rid = read_i32_le(bytes + cursor);
+    if (rid < 1) {
+      set_err_off(out_err_offset, cursor);
+      return PRISM_ERR_INVALID_VALUE;
+    }
+    cursor += 4;
+  }
+  if ((remove_count & 1) == 1) {
+    int32_t rc = check_zero_i32_field(bytes, cursor, out_err_offset);
+    if (rc != PRISM_OK) {
+      return rc;
+    }
+    cursor += 4;
+  }
+  int32_t upserts_offset = cursor;
+
+  for (int32_t i = 0; i < upsert_count; i++) {
+    int32_t rec_off = cursor;
+    if ((int64_t)rec_off + (int64_t)PRISM_A11Y_NODE_HEADER_BYTES > (int64_t)total_bytes) {
+      set_err_off(out_err_offset, total_bytes);
+      return PRISM_ERR_TRUNCATED_PAYLOAD;
+    }
+    int32_t node_id = read_i32_le(bytes + rec_off + 0);
+    int32_t parent_id = read_i32_le(bytes + rec_off + 4);
+    int32_t role_tag = read_i32_le(bytes + rec_off + 8);
+    int32_t state_flags = read_i32_le(bytes + rec_off + 12);
+    int32_t action_mask = read_i32_le(bytes + rec_off + 16);
+    int32_t sel_start = read_i32_le(bytes + rec_off + 20);
+    int32_t sel_end = read_i32_le(bytes + rec_off + 24);
+    int32_t row_count = read_i32_le(bytes + rec_off + 28);
+    int32_t row_index = read_i32_le(bytes + rec_off + 32);
+    int32_t col_count = read_i32_le(bytes + rec_off + 36);
+    int32_t col_index = read_i32_le(bytes + rec_off + 40);
+    int32_t tree_level = read_i32_le(bytes + rec_off + 44);
+    int32_t child_count = read_i32_le(bytes + rec_off + 48);
+    int32_t name_u16 = read_i32_le(bytes + rec_off + 52);
+    int32_t value_u16 = read_i32_le(bytes + rec_off + 56);
+    int32_t reserved = read_i32_le(bytes + rec_off + 60);
+
+    if (child_count < 0) {
+      set_err_off(out_err_offset, rec_off + 48);
+      return PRISM_ERR_NEGATIVE_COUNT;
+    }
+    if (name_u16 < 0) {
+      set_err_off(out_err_offset, rec_off + 52);
+      return PRISM_ERR_NEGATIVE_COUNT;
+    }
+    if (name_u16 > PRISM_A11Y_MAX_UTF16_LEN) {
+      set_err_off(out_err_offset, rec_off + 52);
+      return PRISM_ERR_INVALID_VALUE;
+    }
+    if (value_u16 < 0) {
+      set_err_off(out_err_offset, rec_off + 56);
+      return PRISM_ERR_NEGATIVE_COUNT;
+    }
+    if (value_u16 > PRISM_A11Y_MAX_UTF16_LEN) {
+      set_err_off(out_err_offset, rec_off + 56);
+      return PRISM_ERR_INVALID_VALUE;
+    }
+    if (reserved != 0) {
+      set_err_off(out_err_offset, rec_off + 60);
+      return PRISM_ERR_NON_ZERO_PADDING;
+    }
+
+    double bx = read_f64_le(bytes + rec_off + 64);
+    double by = read_f64_le(bytes + rec_off + 72);
+    double bw = read_f64_le(bytes + rec_off + 80);
+    double bh = read_f64_le(bytes + rec_off + 88);
+
+    int64_t raw_rec64 = (int64_t)PRISM_A11Y_NODE_HEADER_BYTES +
+                        (int64_t)child_count * 4 +
+                        (int64_t)name_u16 * 2 +
+                        (int64_t)value_u16 * 2;
+    int64_t aligned_rec64 = ((raw_rec64 + 7) / 8) * 8;
+    if ((int64_t)rec_off + aligned_rec64 > (int64_t)total_bytes) {
+      set_err_off(out_err_offset, total_bytes);
+      return PRISM_ERR_TRUNCATED_PAYLOAD;
+    }
+
+    int32_t payload_pos = rec_off + PRISM_A11Y_NODE_HEADER_BYTES;
+    for (int32_t c = 0; c < child_count; c++) {
+      int32_t cid = read_i32_le(bytes + payload_pos);
+      if (cid < 1) {
+        set_err_off(out_err_offset, payload_pos);
+        return PRISM_ERR_INVALID_VALUE;
+      }
+      payload_pos += 4;
+    }
+    payload_pos += name_u16 * 2;
+    payload_pos += value_u16 * 2;
+    int32_t rec_end = rec_off + (int32_t)aligned_rec64;
+    for (int32_t p = payload_pos; p < rec_end; p++) {
+      if (bytes[p] != 0) {
+        set_err_off(out_err_offset, p);
+        return PRISM_ERR_NON_ZERO_PADDING;
+      }
+    }
+
+    if (node_id < 1) {
+      set_err_off(out_err_offset, rec_off + 0);
+      return PRISM_ERR_INVALID_VALUE;
+    }
+    if (parent_id < 0) {
+      set_err_off(out_err_offset, rec_off + 4);
+      return PRISM_ERR_INVALID_VALUE;
+    }
+    if (role_tag < PRISM_A11Y_ROLE_MIN || role_tag > PRISM_A11Y_ROLE_MAX) {
+      set_err_off(out_err_offset, rec_off + 8);
+      return PRISM_ERR_INVALID_ENUM_TAG;
+    }
+    if ((state_flags & ~PRISM_A11Y_STATE_VALID_MASK) != 0) {
+      set_err_off(out_err_offset, rec_off + 12);
+      return PRISM_ERR_INVALID_FLAGS;
+    }
+    if ((action_mask & ~PRISM_A11Y_ACTION_MASK_VALID) != 0) {
+      set_err_off(out_err_offset, rec_off + 16);
+      return PRISM_ERR_INVALID_FLAGS;
+    }
+    if (sel_start < 0) {
+      set_err_off(out_err_offset, rec_off + 20);
+      return PRISM_ERR_NEGATIVE_COUNT;
+    }
+    if (sel_end < 0) {
+      set_err_off(out_err_offset, rec_off + 24);
+      return PRISM_ERR_NEGATIVE_COUNT;
+    }
+    if (row_count < 0) {
+      set_err_off(out_err_offset, rec_off + 28);
+      return PRISM_ERR_NEGATIVE_COUNT;
+    }
+    if (row_index < -1) {
+      set_err_off(out_err_offset, rec_off + 32);
+      return PRISM_ERR_INVALID_VALUE;
+    }
+    if (col_count < 0) {
+      set_err_off(out_err_offset, rec_off + 36);
+      return PRISM_ERR_NEGATIVE_COUNT;
+    }
+    if (col_index < -1) {
+      set_err_off(out_err_offset, rec_off + 40);
+      return PRISM_ERR_INVALID_VALUE;
+    }
+    if (tree_level < -1) {
+      set_err_off(out_err_offset, rec_off + 44);
+      return PRISM_ERR_INVALID_VALUE;
+    }
+    if (sel_start > value_u16) {
+      set_err_off(out_err_offset, rec_off + 20);
+      return PRISM_ERR_INVALID_VALUE;
+    }
+    if (sel_end > value_u16) {
+      set_err_off(out_err_offset, rec_off + 24);
+      return PRISM_ERR_INVALID_VALUE;
+    }
+    if (!isfinite(bx)) {
+      set_err_off(out_err_offset, rec_off + 64);
+      return PRISM_ERR_NON_FINITE_FLOAT;
+    }
+    if (!isfinite(by)) {
+      set_err_off(out_err_offset, rec_off + 72);
+      return PRISM_ERR_NON_FINITE_FLOAT;
+    }
+    if (!isfinite(bw)) {
+      set_err_off(out_err_offset, rec_off + 80);
+      return PRISM_ERR_NON_FINITE_FLOAT;
+    }
+    if (bw < 0.0) {
+      set_err_off(out_err_offset, rec_off + 80);
+      return PRISM_ERR_INVALID_VALUE;
+    }
+    if (!isfinite(bh)) {
+      set_err_off(out_err_offset, rec_off + 88);
+      return PRISM_ERR_NON_FINITE_FLOAT;
+    }
+    if (bh < 0.0) {
+      set_err_off(out_err_offset, rec_off + 88);
+      return PRISM_ERR_INVALID_VALUE;
+    }
+    cursor = rec_end;
+  }
+
+  if (cursor != total_bytes) {
+    set_err_off(out_err_offset, cursor);
+    return PRISM_ERR_TRAILING_BYTES;
+  }
+
+  out_view->raw_bytes = bytes;
+  out_view->raw_len = len;
+  out_view->seq = seq;
+  out_view->root_id = root_id;
+  out_view->focused_id = focused_id;
+  out_view->active_modal_id = active_modal_id;
+  out_view->flags = flags;
+  out_view->upsert_count = upsert_count;
+  out_view->remove_count = remove_count;
+  out_view->upserts_offset = upserts_offset;
+  return PRISM_OK;
+}
+
+int32_t prism_a11y_update_removed_id(
+    const prism_a11y_update_view_t *view,
+    int32_t index) {
+  if (view == NULL || view->raw_bytes == NULL || index < 0 || index >= view->remove_count) {
+    return 0;
+  }
+  return read_i32_le(view->raw_bytes + PRISM_A11Y_UPDATE_HEADER_BYTES + index * 4);
+}
+
+void prism_a11y_upsert_cursor_init(
+    prism_a11y_upsert_cursor_t *cursor,
+    const prism_a11y_update_view_t *view) {
+  if (cursor == NULL) {
+    return;
+  }
+  memset(cursor, 0, sizeof(*cursor));
+  if (view == NULL) {
+    return;
+  }
+  cursor->raw_bytes = view->raw_bytes;
+  cursor->total_bytes = (int32_t)view->raw_len;
+  cursor->upsert_count = view->upsert_count;
+  cursor->index = 0;
+  cursor->offset = view->upserts_offset;
+}
+
+int32_t prism_a11y_upsert_next(
+    prism_a11y_upsert_cursor_t *cursor,
+    prism_a11y_node_record_view_t *out_rec) {
+  if (cursor == NULL || out_rec == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (cursor->index >= cursor->upsert_count) {
+    return 0;
+  }
+  int32_t rec_off = cursor->offset;
+  if (cursor->raw_bytes == NULL ||
+      rec_off < 0 ||
+      (int64_t)rec_off + (int64_t)PRISM_A11Y_NODE_HEADER_BYTES > (int64_t)cursor->total_bytes) {
+    return PRISM_ERR_TRUNCATED_PAYLOAD;
+  }
+  const uint8_t *p = cursor->raw_bytes + rec_off;
+  memset(out_rec, 0, sizeof(*out_rec));
+  out_rec->node_id = read_i32_le(p + 0);
+  out_rec->parent_id = read_i32_le(p + 4);
+  out_rec->role_tag = read_i32_le(p + 8);
+  out_rec->state_flags = read_i32_le(p + 12);
+  out_rec->action_mask = read_i32_le(p + 16);
+  out_rec->selection_start = read_i32_le(p + 20);
+  out_rec->selection_end = read_i32_le(p + 24);
+  out_rec->row_count = read_i32_le(p + 28);
+  out_rec->row_index = read_i32_le(p + 32);
+  out_rec->col_count = read_i32_le(p + 36);
+  out_rec->col_index = read_i32_le(p + 40);
+  out_rec->tree_level = read_i32_le(p + 44);
+  out_rec->child_count = read_i32_le(p + 48);
+  out_rec->name_utf16_len = read_i32_le(p + 52);
+  out_rec->value_utf16_len = read_i32_le(p + 56);
+  out_rec->bounds.x = read_f64_le(p + 64);
+  out_rec->bounds.y = read_f64_le(p + 72);
+  out_rec->bounds.width = read_f64_le(p + 80);
+  out_rec->bounds.height = read_f64_le(p + 88);
+
+  int32_t aligned = prism_a11y_node_record_aligned_bytes(
+      out_rec->child_count, out_rec->name_utf16_len, out_rec->value_utf16_len);
+  if (aligned < PRISM_A11Y_NODE_HEADER_BYTES ||
+      (int64_t)rec_off + (int64_t)aligned > (int64_t)cursor->total_bytes) {
+    return PRISM_ERR_TRUNCATED_PAYLOAD;
+  }
+  const uint8_t *payload = p + PRISM_A11Y_NODE_HEADER_BYTES;
+  out_rec->children_le_bytes = (out_rec->child_count > 0) ? payload : NULL;
+  payload += out_rec->child_count * 4;
+  out_rec->name_utf16_le_bytes = (out_rec->name_utf16_len > 0) ? payload : NULL;
+  payload += out_rec->name_utf16_len * 2;
+  out_rec->value_utf16_le_bytes = (out_rec->value_utf16_len > 0) ? payload : NULL;
+
+  cursor->offset = rec_off + aligned;
+  cursor->index += 1;
+  return 1;
+}
+
+int32_t prism_a11y_record_child_id(
+    const prism_a11y_node_record_view_t *rec,
+    int32_t index) {
+  if (rec == NULL || rec->children_le_bytes == NULL ||
+      index < 0 || index >= rec->child_count) {
+    return 0;
+  }
+  return read_i32_le(rec->children_le_bytes + index * 4);
+}
+
+int32_t prism_a11y_read_utf16le(
+    const uint8_t *le_bytes,
+    int32_t utf16_len,
+    uint16_t *out_units,
+    int32_t out_cap) {
+  if (utf16_len < 0) {
+    return PRISM_ERR_NEGATIVE_COUNT;
+  }
+  if (utf16_len == 0) {
+    return PRISM_OK;
+  }
+  if (le_bytes == NULL || out_units == NULL || out_cap < utf16_len) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  for (int32_t i = 0; i < utf16_len; i++) {
+    uint16_t lo = (uint16_t)le_bytes[i * 2];
+    uint16_t hi = (uint16_t)le_bytes[i * 2 + 1];
+    out_units[i] = (uint16_t)(lo | (hi << 8));
+  }
+  return PRISM_OK;
 }

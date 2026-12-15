@@ -22,7 +22,7 @@ priv struct WorkspaceHookEntry {
 /// host-specific query provider (such as `ShapedTextPool` or native CoreText /
 /// DirectWrite bridge) is attached (`N-02`).
 priv struct DelegatingTextLayoutQuery {
-  mut inner : (&@layout.TextLayoutQuery)?
+  mut inner : &@layout.TextLayoutQuery?
 }
 
 ///|
@@ -72,6 +72,7 @@ priv struct RegisteredEditor {
   id : Int32
   focus_node : @focus.FocusId
   view : @editor.TextEditorView
+  mut a11y_node : @a11y.A11yNodeId
   mut visuals_dirty : Bool
 }
 
@@ -83,6 +84,7 @@ priv struct AppCore {
   scene : @locus.SceneGraph
   router : @locus.PointerRouter
   focus : @focus.FocusManager
+  a11y : @a11y.A11yTree
   cursors : @widgets.CursorRegistry
   text_query : DelegatingTextLayoutQuery
   viewport_w : @delta.Atom[Double]
@@ -97,6 +99,7 @@ priv struct AppCore {
   visual_hooks : Array[HookEntry]
   probe_hooks : Array[ProbeHookEntry]
   workspace_hooks : Array[WorkspaceHookEntry]
+  pre_a11y_hooks : Array[HookEntry]
   snapshot_provider : Ref[(() -> WorkspaceSnapshot)?]
   mut active_pointer_id : Int32
   mut next_hook_id : Int32
@@ -357,13 +360,14 @@ fn AppCore::register_editor(
   focus_node : @focus.FocusId,
   view : @editor.TextEditorView,
   scope : @delta.OwnerScope,
+  a11y_node~ : @a11y.A11yNodeId = @a11y.A11yNodeId::none(),
 ) -> Unit {
   if !scope.is_alive() || !view.is_alive() {
     return
   }
   let id = self.next_hook_id
   self.next_hook_id = id + 1
-  self.editors.push({ id, focus_node, view, visuals_dirty: true })
+  self.editors.push({ id, focus_node, view, a11y_node, visuals_dirty: true, })
   self.track_text_node(view.layout_text(), scope)
   self.set_node_cursor(view.scene_root(), @wire.CursorKind::IBeam, scope)
   ignore(
@@ -377,6 +381,55 @@ fn AppCore::register_editor(
     for i = 0; i < self.editors.length(); i = i + 1 {
       if self.editors[i].id == id {
         ignore(self.editors.remove(i))
+        break
+      }
+    }
+  })
+}
+
+///|
+fn AppCore::set_editor_a11y_node(
+  self : AppCore,
+  focus_node : @focus.FocusId,
+  a11y_node : @a11y.A11yNodeId,
+) -> Unit {
+  for ed in self.editors {
+    if ed.focus_node == focus_node {
+      ed.a11y_node = a11y_node
+      return
+    }
+  }
+}
+
+///|
+fn AppCore::mark_editor_visuals_dirty_by_focus(
+  self : AppCore,
+  focus_node : @focus.FocusId,
+) -> Unit {
+  for ed in self.editors {
+    if ed.focus_node == focus_node {
+      ed.visuals_dirty = true
+      return
+    }
+  }
+}
+
+///|
+fn AppCore::register_pre_a11y_hook(
+  self : AppCore,
+  scope : @delta.OwnerScope,
+  cb : () -> Unit,
+) -> Unit {
+  if !scope.is_alive() {
+    return
+  }
+  let id = self.next_hook_id
+  self.next_hook_id = id + 1
+  self.pre_a11y_hooks.push({ id, cb, })
+  scope.on_cleanup(() => {
+    for i = 0; i < self.pre_a11y_hooks.length(); i = i + 1 {
+      if self.pre_a11y_hooks[i].id == id {
+        ignore(self.pre_a11y_hooks.remove(i))
         break
       }
     }
@@ -478,6 +531,7 @@ pub struct ViewCtx {
   priv owner : @delta.OwnerScope
   priv parent_layout : @layout.LayoutNodeId
   priv parent_scene : @locus.SceneNodeId
+  priv parent_a11y : @a11y.A11yNodeId
 }
 
 ///|
@@ -574,6 +628,117 @@ pub fn ViewCtx::focus_manager(self : ViewCtx) -> @focus.FocusManager {
 }
 
 ///|
+/// Returns the window's retained `@a11y.A11yTree`.
+pub fn ViewCtx::a11y_tree(self : ViewCtx) -> @a11y.A11yTree {
+  self.core.a11y
+}
+
+///|
+/// Returns the current semantic parent accessibility node id in this build scope.
+pub fn ViewCtx::parent_a11y(self : ViewCtx) -> @a11y.A11yNodeId {
+  self.parent_a11y
+}
+
+///|
+/// Returns a derived `ViewCtx` targeting `parent` as its semantic accessibility parent.
+pub fn ViewCtx::with_a11y_parent(
+  self : ViewCtx,
+  parent : @a11y.A11yNodeId,
+) -> ViewCtx {
+  {
+    core: self.core,
+    owner: self.owner,
+    parent_layout: self.parent_layout,
+    parent_scene: self.parent_scene,
+    parent_a11y: parent,
+  }
+}
+
+///|
+/// Registers an accessibility node owned by `scope` (defaulting to `self.owner`)
+/// under `parent` (defaulting to `self.parent_a11y`).
+pub fn ViewCtx::register_a11y(
+  self : ViewCtx,
+  options : @a11y.A11yNodeOptions,
+  parent? : @a11y.A11yNodeId,
+  index? : Int32,
+  on_action? : (@a11y.A11yAction) -> Bool,
+  scope? : @delta.OwnerScope,
+) -> @a11y.A11yNodeId {
+  let resolved_parent = match parent {
+    Some(p) => p
+    None => self.parent_a11y
+  }
+  let resolved_scope = match scope {
+    Some(s) => s
+    None => self.owner
+  }
+  self.core.a11y.register_node(
+    options,
+    parent=resolved_parent,
+    index?,
+    on_action?,
+    scope=resolved_scope,
+  )
+}
+
+///|
+/// Binds a reactive accessibility `name` closure on `node` owned by `scope`.
+pub fn ViewCtx::bind_a11y_name(
+  self : ViewCtx,
+  node : @a11y.A11yNodeId,
+  getter : () -> String,
+  scope? : @delta.OwnerScope,
+) -> Unit {
+  if !node.is_valid() {
+    return
+  }
+  let owner = match scope {
+    Some(s) => s
+    None => self.owner
+  }
+  if !owner.is_alive() {
+    return
+  }
+  let a11y = self.core.a11y
+  ignore(
+    owner.with_scope(() => {
+      @delta.autorun_with_options(self.core.rt, scheduler=self.core.scheduler, _ctx => {
+        ignore(a11y.set_name(node, getter()))
+      })
+    }),
+  )
+}
+
+///|
+/// Binds a reactive accessibility `value` closure on `node` owned by `scope`.
+pub fn ViewCtx::bind_a11y_value(
+  self : ViewCtx,
+  node : @a11y.A11yNodeId,
+  getter : () -> String,
+  scope? : @delta.OwnerScope,
+) -> Unit {
+  if !node.is_valid() {
+    return
+  }
+  let owner = match scope {
+    Some(s) => s
+    None => self.owner
+  }
+  if !owner.is_alive() {
+    return
+  }
+  let a11y = self.core.a11y
+  ignore(
+    owner.with_scope(() => {
+      @delta.autorun_with_options(self.core.rt, scheduler=self.core.scheduler, _ctx => {
+        ignore(a11y.set_value(node, getter()))
+      })
+    }),
+  )
+}
+
+///|
 /// Returns the window's single authoritative `@widgets.CursorRegistry`.
 pub fn ViewCtx::cursor_registry(self : ViewCtx) -> @widgets.CursorRegistry {
   self.core.cursors
@@ -644,6 +809,7 @@ pub fn ViewCtx::component(self : ViewCtx, build : (ViewCtx) -> Unit) -> Unit {
         owner: child_scope,
         parent_layout: self.parent_layout,
         parent_scene: self.parent_scene,
+        parent_a11y: self.parent_a11y,
       }
       self.core.rt.untrack(() => child_scope.with_scope(() => build(child_ctx)))
     }
@@ -665,6 +831,7 @@ pub fn ViewCtx::mount_dynamic(
   let core = self.core
   let parent_layout = self.parent_layout
   let parent_scene = self.parent_scene
+  let parent_a11y = self.parent_a11y
   parent_scope.on_cleanup(() => {
     match active_scope.val {
       Some(s) => {
@@ -689,6 +856,7 @@ pub fn ViewCtx::mount_dynamic(
                 owner: child_scope,
                 parent_layout,
                 parent_scene,
+                parent_a11y,
               }
               core.rt.untrack(() => {
                 child_scope.with_scope(() => build(child_ctx))
@@ -718,11 +886,14 @@ pub struct BoxBuilder {
   priv scope : @delta.OwnerScope?
   priv layout_node : @layout.LayoutNodeId
   priv scene_node : @locus.SceneNodeId
+  priv parent_a11y : @a11y.A11yNodeId
+  priv a11y_node_ref : Ref[@a11y.A11yNodeId]
 }
 
 ///|
 /// Creates a Run-Once box element inside its own child `@delta.OwnerScope`.
 pub fn box(ctx : ViewCtx) -> BoxBuilder {
+  let a11y_node_ref = Ref(@a11y.A11yNodeId::none())
   match ctx.core.rt.try_create_child_scope(owner=ctx.owner) {
     Some(scope) => {
       let scene_node = ctx.core.scene.create_node(
@@ -736,7 +907,14 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
         owner=scope,
       )
       ignore(ctx.core.layout.append_child(ctx.parent_layout, layout_node))
-      { core: ctx.core, scope: Some(scope), layout_node, scene_node, }
+      {
+        core: ctx.core,
+        scope: Some(scope),
+        layout_node,
+        scene_node,
+        parent_a11y: ctx.parent_a11y,
+        a11y_node_ref,
+      }
     }
     None =>
       {
@@ -744,6 +922,8 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
         scope: None,
         layout_node: @layout.LayoutNodeId::invalid(),
         scene_node: @locus.SceneNodeId::none(),
+        parent_a11y: ctx.parent_a11y,
+        a11y_node_ref,
       }
   }
 }
@@ -858,6 +1038,55 @@ pub fn BoxBuilder::on_pointer(
 }
 
 ///|
+/// Declares an accessibility semantics node bound to this box's scene node and scope.
+/// Subsequent `..children(...)` calls automatically parent child accessibility nodes here.
+pub fn BoxBuilder::a11y(
+  self : BoxBuilder,
+  role~ : @a11y.A11yRole = @a11y.A11yRole::Group,
+  name~ : String = "",
+  value~ : String = "",
+  state_flags~ : Int32 = 0,
+  action_mask~ : Int32 = 0,
+  focus_node? : @focus.FocusId,
+  is_modal~ : Bool = false,
+  on_action? : (@a11y.A11yAction) -> Bool,
+) -> Unit {
+  match self.scope {
+    Some(scope) if self.scene_node.is_valid() => {
+      if self.a11y_node_ref.val.is_valid() {
+        ignore(self.core.a11y.unregister_node(self.a11y_node_ref.val))
+      }
+      let aid = self.core.a11y.register_node(
+        @a11y.A11yNodeOptions::new(
+          role,
+          name~,
+          value~,
+          state_flags~,
+          action_mask~,
+          scene_node=self.scene_node,
+          focus_node?,
+          is_modal~,
+        ),
+        parent=self.parent_a11y,
+        on_action?,
+      )
+      self.a11y_node_ref.val = aid
+      if aid.is_valid() {
+        let a11y = self.core.a11y
+        scope.on_cleanup(() => ignore(a11y.unregister_node(aid)))
+      }
+    }
+    _ => ()
+  }
+}
+
+///|
+/// Returns the accessibility node registered on this box, or `A11yNodeId::none()`.
+pub fn BoxBuilder::a11y_node(self : BoxBuilder) -> @a11y.A11yNodeId {
+  self.a11y_node_ref.val
+}
+
+///|
 /// Populates child components inside this box (executed Run-Once).
 pub fn BoxBuilder::children(
   self : BoxBuilder,
@@ -865,11 +1094,17 @@ pub fn BoxBuilder::children(
 ) -> Unit {
   match self.scope {
     Some(scope) if self.layout_node.is_valid() && self.scene_node.is_valid() => {
+      let next_parent_a11y = if self.a11y_node_ref.val.is_valid() {
+        self.a11y_node_ref.val
+      } else {
+        self.parent_a11y
+      }
       let child_ctx : ViewCtx = {
         core: self.core,
         owner: scope,
         parent_layout: self.layout_node,
         parent_scene: self.scene_node,
+        parent_a11y: next_parent_a11y,
       }
       self.core.rt.untrack(() => scope.with_scope(() => build(child_ctx)))
     }
@@ -902,6 +1137,8 @@ pub struct TextBuilder {
   priv scope : @delta.OwnerScope?
   priv layout_node : @layout.LayoutNodeId
   priv scene_node : @locus.SceneNodeId
+  priv parent_a11y : @a11y.A11yNodeId
+  priv a11y_node_ref : Ref[@a11y.A11yNodeId]
   priv content_fn : () -> String
   priv text_style_ref : Ref[@layout.TextStyle]
   priv color_source : Ref[TextColorSource]
@@ -996,6 +1233,8 @@ pub fn text(
         scope: Some(scope),
         layout_node,
         scene_node,
+        parent_a11y: ctx.parent_a11y,
+        a11y_node_ref: Ref(@a11y.A11yNodeId::none()),
         content_fn: content,
         text_style_ref,
         color_source,
@@ -1008,6 +1247,8 @@ pub fn text(
         scope: None,
         layout_node: @layout.LayoutNodeId::invalid(),
         scene_node: @locus.SceneNodeId::none(),
+        parent_a11y: ctx.parent_a11y,
+        a11y_node_ref: Ref(@a11y.A11yNodeId::none()),
         content_fn: content,
         text_style_ref,
         color_source,
@@ -1103,6 +1344,52 @@ pub fn TextBuilder::pointer_events(
 }
 
 ///|
+/// Declares an accessibility semantics node bound to this text element's scene node
+/// and optionally tracks its reactive text content as `value`.
+pub fn TextBuilder::a11y(
+  self : TextBuilder,
+  role~ : @a11y.A11yRole = @a11y.A11yRole::Group,
+  name~ : String = "",
+  bind_value~ : Bool = true,
+) -> Unit {
+  match self.scope {
+    Some(scope) if self.scene_node.is_valid() => {
+      if self.a11y_node_ref.val.is_valid() {
+        ignore(self.core.a11y.unregister_node(self.a11y_node_ref.val))
+      }
+      let aid = self.core.a11y.register_node(
+        @a11y.A11yNodeOptions::new(role, name~, scene_node=self.scene_node),
+        parent=self.parent_a11y,
+      )
+      self.a11y_node_ref.val = aid
+      if aid.is_valid() {
+        let a11y = self.core.a11y
+        scope.on_cleanup(() => ignore(a11y.unregister_node(aid)))
+        if bind_value {
+          let content_fn = self.content_fn
+          ignore(
+            scope.with_scope(() => {
+              @delta.autorun_with_options(
+                self.core.rt,
+                scheduler=self.core.scheduler,
+                _ctx => ignore(a11y.set_value(aid, content_fn())),
+              )
+            }),
+          )
+        }
+      }
+    }
+    _ => ()
+  }
+}
+
+///|
+/// Returns the accessibility node registered on this text element, or `A11yNodeId::none()`.
+pub fn TextBuilder::a11y_node(self : TextBuilder) -> @a11y.A11yNodeId {
+  self.a11y_node_ref.val
+}
+
+///|
 /// Returns this text element's underlying `@layout.LayoutNodeId`.
 pub fn TextBuilder::layout_node(self : TextBuilder) -> @layout.LayoutNodeId {
   self.layout_node
@@ -1122,6 +1409,9 @@ pub struct ButtonBuilder {
   priv scope : @delta.OwnerScope?
   priv layout_node : @layout.LayoutNodeId
   priv scene_node : @locus.SceneNodeId
+  priv parent_a11y : @a11y.A11yNodeId
+  priv a11y_node_ref : Ref[@a11y.A11yNodeId]
+  priv label_fn : () -> String
   priv label_builder : TextBuilder
   priv hovered : @delta.Atom[Bool]
   priv pressed : @delta.Atom[Bool]
@@ -1223,6 +1513,7 @@ pub fn button(
         owner: scope,
         parent_layout: layout_node,
         parent_scene: scene_node,
+        parent_a11y: ctx.parent_a11y,
       }
       let label_builder = text(
         inner_ctx,
@@ -1293,6 +1584,9 @@ pub fn button(
         scope: Some(scope),
         layout_node,
         scene_node,
+        parent_a11y: ctx.parent_a11y,
+        a11y_node_ref: Ref(@a11y.A11yNodeId::none()),
+        label_fn: label,
         label_builder,
         hovered,
         pressed,
@@ -1315,6 +1609,9 @@ pub fn button(
         scope: None,
         layout_node: @layout.LayoutNodeId::invalid(),
         scene_node: @locus.SceneNodeId::none(),
+        parent_a11y: ctx.parent_a11y,
+        a11y_node_ref: Ref(@a11y.A11yNodeId::none()),
+        label_fn: label,
         label_builder: dummy_label,
         hovered: dummy_hovered,
         pressed: dummy_pressed,
@@ -1419,6 +1716,98 @@ pub fn ButtonBuilder::on_click(
   handler : () -> Unit,
 ) -> Unit {
   self.click_handler.val = Some(handler)
+}
+
+///|
+/// Declares a `Button` accessibility node bound to this button's scene node, scope,
+/// reactive label (unless overridden by `name`), optional `focus_node`, and `Press`/`Focus`
+/// assistive actions wired to `on_click` and `FocusManager::focus`.
+pub fn ButtonBuilder::a11y(
+  self : ButtonBuilder,
+  name? : String,
+  focus_node? : @focus.FocusId,
+  state_flags~ : Int32 = 0,
+  extra_actions~ : Int32 = 0,
+  on_action? : (@a11y.A11yAction) -> Bool,
+) -> Unit {
+  match self.scope {
+    Some(scope) if self.scene_node.is_valid() => {
+      if self.a11y_node_ref.val.is_valid() {
+        ignore(self.core.a11y.unregister_node(self.a11y_node_ref.val))
+      }
+      let focus_mask = match focus_node {
+        Some(_) => @a11y.A11Y_ACTION_MASK_FOCUS
+        None => 0
+      }
+      let action_mask = @a11y.A11Y_ACTION_MASK_PRESS |
+        focus_mask |
+        extra_actions
+      let click_ref = self.click_handler
+      let focus_mgr = self.core.focus
+      let resolved_handler = match on_action {
+        Some(custom) => custom
+        None =>
+          (act : @a11y.A11yAction) => {
+            match act {
+              Press =>
+                match click_ref.val {
+                  Some(cb) => {
+                    cb()
+                    true
+                  }
+                  None => false
+                }
+              Focus =>
+                match focus_node {
+                  Some(fid) => focus_mgr.focus(fid)
+                  None => false
+                }
+              _ => false
+            }
+          }
+      }
+      let initial_name = match name {
+        Some(s) => s
+        None => ""
+      }
+      let aid = self.core.a11y.register_node(
+        @a11y.A11yNodeOptions::new(
+          @a11y.A11yRole::Button,
+          name=initial_name,
+          state_flags~,
+          action_mask~,
+          scene_node=self.scene_node,
+          focus_node?,
+        ),
+        parent=self.parent_a11y,
+        on_action=resolved_handler,
+      )
+      self.a11y_node_ref.val = aid
+      if aid.is_valid() {
+        let a11y = self.core.a11y
+        scope.on_cleanup(() => ignore(a11y.unregister_node(aid)))
+        if name is None {
+          let lbl_fn = self.label_fn
+          ignore(
+            scope.with_scope(() => {
+              @delta.autorun_with_options(
+                self.core.rt,
+                scheduler=self.core.scheduler,
+                _ctx => ignore(a11y.set_name(aid, lbl_fn())),
+              )
+            }),
+          )
+        }
+      }
+    }
+    _ => ()
+  }
+}
+
+///|
+/// Returns the accessibility node registered on this button, or `A11yNodeId::none()`.
+pub fn ButtonBuilder::a11y_node(self : ButtonBuilder) -> @a11y.A11yNodeId {
+  self.a11y_node_ref.val
 }
 
 ///|

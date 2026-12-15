@@ -11,6 +11,7 @@ import {
   "fluxionlab/locus/math",
   "fluxionlab/locus/primitive",
   "fluxionlab/locus/scene",
+  "fluxionlab/prism/a11y",
   "fluxionlab/prism/editor",
   "fluxionlab/prism/focus",
   "fluxionlab/prism/widgets",
@@ -75,6 +76,7 @@ pub fn workspace_app_root(ViewCtx) -> Unit
 pub struct AppSession {
   // private fields
 }
+pub fn AppSession::a11y_tree(Self) -> @a11y.A11yTree
 pub fn AppSession::ack_frame(Self, Int32) -> Result[Unit, FrameAckError]
 pub fn AppSession::active_shaped_text_count(Self) -> Int32
 pub fn AppSession::clipboard_text(Self) -> String
@@ -88,6 +90,8 @@ pub fn AppSession::dispatch_event_wire(Self, Bytes, &@text.TextMeasurer) -> Resu
 pub fn AppSession::focus_manager(Self) -> @focus.FocusManager
 pub fn AppSession::has_pending_commit(Self) -> Bool
 pub fn AppSession::is_disposed(Self) -> Bool
+pub fn AppSession::last_a11y_patch(Self) -> @a11y.A11yPatch?
+pub fn AppSession::last_a11y_update_wire(Self) -> Bytes?
 pub fn AppSession::last_stats(Self) -> FrameStats
 pub fn AppSession::layout_engine(Self) -> @layout.LayoutEngine
 pub fn AppSession::new((ViewCtx) -> Unit, width~ : Double, height~ : Double, scale_factor? : Double) -> Self
@@ -103,18 +107,22 @@ pub fn AppSession::query_interaction_state(Self) -> InteractionState
 pub fn AppSession::query_workspace_snapshot(Self) -> WorkspaceSnapshot?
 pub fn AppSession::reject_frame(Self, Int32) -> Result[Unit, FrameAckError]
 pub fn AppSession::render_frame_wire(Self, &@text.TextMeasurer) -> Bytes
+pub fn AppSession::request_a11y_full_reset(Self) -> Unit
 pub fn AppSession::scale_factor(Self) -> Double
 pub fn AppSession::scene_graph(Self) -> @scene.SceneGraph
 pub fn AppSession::set_clipboard_handlers(Self, write~ : ((String) -> Bool)?, read~ : (() -> String?)?) -> Unit
 pub fn AppSession::set_clipboard_text(Self, String) -> Unit
 pub fn AppSession::set_platform(Self, @focus.PlatformKind) -> Unit
 pub fn AppSession::set_text_layout_query(Self, &@text.TextLayoutQuery?) -> Unit
+pub fn AppSession::take_pending_a11y_update_wire(Self) -> Bytes?
 pub fn AppSession::viewport_height(Self) -> Double
 pub fn AppSession::viewport_width(Self) -> Double
 
 pub struct BoxBuilder {
   // private fields
 }
+pub fn BoxBuilder::a11y(Self, role? : @a11y.A11yRole, name? : String, value? : String, state_flags? : Int32, action_mask? : Int32, focus_node? : @focus.FocusId, is_modal? : Bool, on_action? : (@a11y.A11yAction) -> Bool) -> Unit
+pub fn BoxBuilder::a11y_node(Self) -> @a11y.A11yNodeId
 pub fn BoxBuilder::background(Self, @math.Color, radii? : @math.CornerRadii, stroke? : @primitive.StrokeStyle?) -> Unit
 pub fn BoxBuilder::bind_background(Self, () -> @math.Color, radii? : @math.CornerRadii, stroke? : @primitive.StrokeStyle?) -> Unit
 pub fn BoxBuilder::bind_style(Self, () -> @style.BoxStyle) -> Unit
@@ -130,6 +138,8 @@ pub fn BoxBuilder::visual(Self, @primitive.NodeVisual) -> Unit
 pub struct ButtonBuilder {
   // private fields
 }
+pub fn ButtonBuilder::a11y(Self, name? : String, focus_node? : @focus.FocusId, state_flags? : Int32, extra_actions? : Int32, on_action? : (@a11y.A11yAction) -> Bool) -> Unit
+pub fn ButtonBuilder::a11y_node(Self) -> @a11y.A11yNodeId
 pub fn ButtonBuilder::bind_normal_color(Self, () -> @math.Color) -> Unit
 pub fn ButtonBuilder::bind_style(Self, () -> @style.BoxStyle) -> Unit
 pub fn ButtonBuilder::colors(Self, normal~ : @math.Color, hover~ : @math.Color, pressed~ : @math.Color) -> Unit
@@ -163,10 +173,12 @@ pub fn DesktopRuntime::query_last_stats(Self, @wire.WindowHandle) -> Result[Fram
 pub fn DesktopRuntime::query_workspace_snapshot(Self, @wire.WindowHandle) -> Result[WorkspaceSnapshot?, WindowError]
 pub fn DesktopRuntime::reject_frame(Self, @wire.WindowHandle, Int32) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::render_frame_wire(Self, @wire.WindowHandle, &@text.TextMeasurer) -> Result[Bytes, WindowError]
+pub fn DesktopRuntime::request_a11y_full_reset(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::runtime_diagnostics(Self) -> @core.RetainedDiagnostics
 pub fn DesktopRuntime::set_window_clipboard_handlers(Self, @wire.WindowHandle, write~ : ((String) -> Bool)?, read~ : (() -> String?)?) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::set_window_platform(Self, @wire.WindowHandle, @focus.PlatformKind) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::set_window_text_layout_query(Self, @wire.WindowHandle, &@text.TextLayoutQuery?) -> Result[Unit, WindowError]
+pub fn DesktopRuntime::take_pending_a11y_update_wire(Self, @wire.WindowHandle) -> Result[Bytes?, WindowError]
 pub fn DesktopRuntime::window_diagnostics(Self, @wire.WindowHandle) -> Result[SessionDiagnostics, WindowError]
 pub fn DesktopRuntime::window_session(Self, @wire.WindowHandle) -> Result[AppSession, WindowError]
 
@@ -250,6 +262,7 @@ pub(all) struct SessionDiagnostics {
   scene_strictly_clean : Bool
   router_strictly_clean : Bool
   focus_clean : Bool
+  a11y_clean : Bool
   tracked_scene_shaped_texts : Int32
   tracked_text_nodes : Int32
   registered_node_cursors : Int32
@@ -303,6 +316,8 @@ pub struct StagedCandidate {
 pub struct TextBuilder {
   // private fields
 }
+pub fn TextBuilder::a11y(Self, role? : @a11y.A11yRole, name? : String, bind_value? : Bool) -> Unit
+pub fn TextBuilder::a11y_node(Self) -> @a11y.A11yNodeId
 pub fn TextBuilder::bind_color(Self, () -> @math.Color) -> Unit
 pub fn TextBuilder::bind_style(Self, () -> @style.BoxStyle) -> Unit
 pub fn TextBuilder::color(Self, @math.Color) -> Unit
@@ -315,7 +330,10 @@ pub fn TextBuilder::text_style(Self, @text.TextStyle) -> Unit
 pub struct ViewCtx {
   // private fields
 }
+pub fn ViewCtx::a11y_tree(Self) -> @a11y.A11yTree
 pub fn[T : Eq] ViewCtx::atom(Self, T) -> @core.Atom[T]
+pub fn ViewCtx::bind_a11y_name(Self, @a11y.A11yNodeId, () -> String, scope? : @core.OwnerScope) -> Unit
+pub fn ViewCtx::bind_a11y_value(Self, @a11y.A11yNodeId, () -> String, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::component(Self, (Self) -> Unit) -> Unit
 pub fn[T : Eq] ViewCtx::computed(Self, () -> T) -> @core.Computed[T]
 pub fn ViewCtx::cursor_registry(Self) -> @widgets.CursorRegistry
@@ -326,7 +344,9 @@ pub fn ViewCtx::on_clear_last_node(Self, () -> Unit) -> Unit
 pub fn ViewCtx::on_probe_step(Self, (Int32) -> Unit) -> Unit
 pub fn ViewCtx::on_visual_only_trigger(Self, () -> Unit) -> Unit
 pub fn ViewCtx::on_workspace_action(Self, (Int32, Int32, Int32) -> Unit) -> Unit
+pub fn ViewCtx::parent_a11y(Self) -> @a11y.A11yNodeId
 pub fn ViewCtx::pointer_router(Self) -> @input.PointerRouter
+pub fn ViewCtx::register_a11y(Self, @a11y.A11yNodeOptions, parent? : @a11y.A11yNodeId, index? : Int32, on_action? : (@a11y.A11yAction) -> Bool, scope? : @core.OwnerScope) -> @a11y.A11yNodeId
 pub fn ViewCtx::register_editor(Self, @focus.FocusId, @editor.TextEditorView, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::runtime(Self) -> @core.Runtime
 pub fn ViewCtx::scale_factor(Self) -> Double
@@ -337,10 +357,12 @@ pub fn ViewCtx::text_layout_query(Self) -> &@text.TextLayoutQuery
 pub fn ViewCtx::track_text_node(Self, @geom.LayoutNodeId, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::viewport_height(Self) -> Double
 pub fn ViewCtx::viewport_width(Self) -> Double
+pub fn ViewCtx::with_a11y_parent(Self, @a11y.A11yNodeId) -> Self
 
 pub struct VirtualHost {
   // private fields
 }
+pub fn VirtualHost::a11y_tree(Self) -> @a11y.A11yTree
 pub fn VirtualHost::app_session(Self) -> AppSession
 pub fn VirtualHost::backing_draw_count(Self) -> Int32
 pub fn VirtualHost::clear_only_frames(Self) -> Int32
@@ -348,6 +370,8 @@ pub fn VirtualHost::clipboard_text(Self) -> String
 pub fn VirtualHost::close(Self) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError]
 pub fn VirtualHost::current_cursor(Self) -> @wire.CursorKind
 pub fn VirtualHost::diagnostics(Self) -> VirtualHostDiagnostics
+pub fn VirtualHost::last_a11y_patch(Self) -> @a11y.A11yPatch?
+pub fn VirtualHost::last_a11y_update_wire(Self) -> Bytes?
 pub fn VirtualHost::last_drawn_texts(Self) -> Array[String]
 pub fn VirtualHost::last_frame(Self) -> @wire.DecodedFrameCommit?
 pub fn VirtualHost::last_stats(Self) -> FrameStats
@@ -358,6 +382,7 @@ pub fn VirtualHost::query_ime_rect_for_range(Self, Int32, Int32) -> (@math.Rect,
 pub fn VirtualHost::query_ime_substring(Self, Int32, Int32) -> (String, Int32, Int32)?
 pub fn VirtualHost::query_interaction_state(Self) -> InteractionState
 pub fn VirtualHost::query_workspace_snapshot(Self) -> WorkspaceSnapshot?
+pub fn VirtualHost::send_a11y_action(Self, @a11y.A11yNodeId, @a11y.A11yAction) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError]
 pub fn VirtualHost::send_event(Self, @wire.HostEvent) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError]
 pub fn VirtualHost::send_raw_event_wire(Self, Bytes) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError]
 pub fn VirtualHost::set_clipboard_text(Self, String) -> Unit

@@ -59,6 +59,7 @@ extern int32_t prism_window_query_ime_substring(
     int32_t start,
     int32_t len);
 extern int32_t prism_window_query_workspace_snapshot(uint64_t window_handle);
+extern int32_t prism_window_request_a11y_full_reset(uint64_t window_handle);
 
 static int32_t g_runtime_initialized = 0;
 static prism_bridge_rc_stats_t g_rc_stats = {0, 0, 0, 0};
@@ -70,13 +71,15 @@ typedef struct window_route_entry {
   prism_window_callbacks_t callbacks;
   int32_t has_interaction;
   prism_window_interaction_callbacks_t interaction;
+  int32_t has_a11y;
+  prism_window_a11y_callbacks_t a11y;
 } window_route_entry_t;
 
 static window_route_entry_t *g_routes = NULL;
 static size_t g_route_count = 0;
 static size_t g_route_capacity = 0;
 static int32_t g_window_router_initialized = 0;
-static prism_window_router_stats_t g_router_stats = {0, 0, 0, 0, 0};
+static prism_window_router_stats_t g_router_stats = {0, 0, 0, 0, 0, 0};
 
 static window_route_entry_t *find_route(uint64_t window_handle) {
   if (window_handle == PRISM_INVALID_WINDOW_HANDLE) {
@@ -148,6 +151,27 @@ static void router_on_frame_commit(
       window_handle,
       commit_bytes,
       commit_len);
+}
+
+static void router_on_a11y_update(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *update_bytes,
+    int32_t update_len) {
+  (void)user_data;
+  window_route_entry_t *entry = find_route(window_handle);
+  if (entry == NULL) {
+    g_router_stats.dropped_a11y_callbacks += 1;
+    return;
+  }
+  if (!entry->has_a11y || entry->a11y.on_a11y_update == NULL) {
+    return;
+  }
+  entry->a11y.on_a11y_update(
+      entry->a11y.user_data,
+      window_handle,
+      update_bytes,
+      update_len);
 }
 
 static int32_t router_caret_rect(
@@ -447,6 +471,16 @@ int32_t prism_bridge_window_router_init(void) {
   ivt.clipboard_write_utf16 = router_clipboard_write_utf16;
   ivt.clipboard_read_utf16 = router_clipboard_read_utf16;
   rc = prism_spine_set_window_interaction_vtable(&ivt);
+  if (rc != PRISM_OK) {
+    return rc;
+  }
+  prism_window_a11y_vtable_t avt;
+  memset(&avt, 0, sizeof(avt));
+  avt.abi_version = PRISM_WINDOW_A11Y_ABI_VERSION;
+  avt.struct_size = (uint32_t)sizeof(prism_window_a11y_vtable_t);
+  avt.user_data = NULL;
+  avt.on_a11y_update = router_on_a11y_update;
+  rc = prism_spine_set_window_a11y_vtable(&avt);
   if (rc == PRISM_OK) {
     g_window_router_initialized = 1;
   }
@@ -458,6 +492,7 @@ void prism_bridge_window_router_reset_stats(void) {
   g_router_stats.dropped_release_callbacks = 0;
   g_router_stats.dropped_commit_callbacks = 0;
   g_router_stats.stale_handle_rejects = 0;
+  g_router_stats.dropped_a11y_callbacks = 0;
   g_router_stats.registered_windows = (int64_t)g_route_count;
 }
 
@@ -499,6 +534,8 @@ int32_t prism_bridge_window_register(
   g_routes[g_route_count].callbacks = *callbacks;
   g_routes[g_route_count].has_interaction = 0;
   memset(&g_routes[g_route_count].interaction, 0, sizeof(g_routes[g_route_count].interaction));
+  g_routes[g_route_count].has_a11y = 0;
+  memset(&g_routes[g_route_count].a11y, 0, sizeof(g_routes[g_route_count].a11y));
   g_route_count += 1;
   g_router_stats.registered_windows = (int64_t)g_route_count;
   return PRISM_OK;
@@ -847,6 +884,39 @@ int32_t prism_bridge_window_query_workspace_snapshot(
     return rc;
   }
   return prism_spine_read_last_workspace_snapshot(out_snap);
+}
+
+int32_t prism_bridge_window_set_a11y_callbacks(
+    uint64_t window_handle,
+    const prism_window_a11y_callbacks_t *callbacks) {
+  if (!prism_window_handle_is_valid(window_handle)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  int32_t init_rc = ensure_window_router_init();
+  if (init_rc != PRISM_OK) {
+    return init_rc;
+  }
+  window_route_entry_t *entry = find_route(window_handle);
+  if (entry == NULL) {
+    return PRISM_ERR_WINDOW_NOT_REGISTERED;
+  }
+  if (callbacks == NULL) {
+    entry->has_a11y = 0;
+    memset(&entry->a11y, 0, sizeof(entry->a11y));
+  } else {
+    entry->a11y = *callbacks;
+    entry->has_a11y = 1;
+  }
+  return PRISM_OK;
+}
+
+int32_t prism_bridge_window_request_a11y_full_reset(uint64_t window_handle) {
+  prism_bridge_runtime_init();
+  int32_t rc = prism_window_request_a11y_full_reset(window_handle);
+  if (rc == PRISM_ERR_STALE_WINDOW) {
+    g_router_stats.stale_handle_rejects += 1;
+  }
+  return rc;
 }
 
 int32_t prism_bridge_window_active_count(void) {

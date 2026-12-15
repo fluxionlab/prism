@@ -67,6 +67,7 @@ pub(all) struct SessionDiagnostics {
   scene_strictly_clean : Bool
   router_strictly_clean : Bool
   focus_clean : Bool
+  a11y_clean : Bool
   tracked_scene_shaped_texts : Int32
   tracked_text_nodes : Int32
   registered_node_cursors : Int32
@@ -85,6 +86,7 @@ pub fn SessionDiagnostics::is_window_strictly_clean(
   self.scene_strictly_clean &&
   self.router_strictly_clean &&
   self.focus_clean &&
+  self.a11y_clean &&
   self.tracked_scene_shaped_texts == 0 &&
   self.tracked_text_nodes == 0 &&
   self.registered_node_cursors == 0 &&
@@ -241,9 +243,60 @@ priv struct PendingCommit {
 }
 
 ///|
+fn encode_a11y_patch_to_wire(patch : @a11y.A11yPatch) -> Bytes {
+  let removed_ids : Array[Int32] = Array(capacity=patch.removed.length())
+  for rid in patch.removed {
+    removed_ids.push(rid.raw())
+  }
+  let upserts : Array[@wire.A11yNodeRecordWire] = Array(
+    capacity=patch.upserts.length(),
+  )
+  for snap in patch.upserts {
+    let children : Array[Int32] = Array(capacity=snap.children.length())
+    for cid in snap.children {
+      children.push(cid.raw())
+    }
+    upserts.push({
+      node_id: snap.id.raw(),
+      parent_id: snap.parent_id.raw(),
+      role_tag: snap.role.to_tag(),
+      state_flags: snap.state_flags,
+      action_mask: snap.action_mask,
+      selection_start: snap.selection_start,
+      selection_end: snap.selection_end,
+      row_count: snap.row_count,
+      row_index: snap.row_index,
+      col_count: snap.col_count,
+      col_index: snap.col_index,
+      tree_level: snap.tree_level,
+      bounds_x: snap.bounds.x(),
+      bounds_y: snap.bounds.y(),
+      bounds_width: snap.bounds.width(),
+      bounds_height: snap.bounds.height(),
+      children,
+      name: snap.name,
+      value: snap.value,
+    })
+  }
+  let wire_update = @wire.A11yUpdateWire::new(
+    seq=patch.seq,
+    root_id=patch.root_id.raw(),
+    focused_id=patch.focused_id.raw(),
+    active_modal_id=patch.active_modal_id.raw(),
+    full_reset=patch.full_reset,
+    focus_changed=patch.focus_changed,
+    modal_changed=patch.modal_changed,
+    removed_ids~,
+    upserts~,
+  )
+  @wire.encode_a11y_update(wire_update).unwrap()
+}
+
+///|
 /// Window-level coordinator owning an isolated `@layout.LayoutEngine`,
-/// `@locus.SceneGraph`, `@locus.PointerRouter`, and Run-Once root `@delta.OwnerScope`
-/// bound to either a dedicated or shared single-UI-thread `@delta.Runtime`.
+/// `@locus.SceneGraph`, `@locus.PointerRouter`, `@a11y.A11yTree`, and Run-Once
+/// root `@delta.OwnerScope` bound to either a dedicated or shared single-UI-thread
+/// `@delta.Runtime`.
 pub struct AppSession {
   priv core : AppCore
   priv root_scope : @delta.OwnerScope
@@ -257,6 +310,9 @@ pub struct AppSession {
   priv mut needs_initial_full_dirty : Bool
   priv mut disposed : Bool
   priv mut last_stats : FrameStats
+  priv mut last_a11y_patch : @a11y.A11yPatch?
+  priv mut last_a11y_update_wire : Bytes?
+  priv mut pending_a11y_update_wire : Bytes?
 }
 
 ///|
@@ -291,6 +347,11 @@ pub fn AppSession::new_with_runtime(
   let scene = @locus.scene_graph(rt)
   let router = @locus.pointer_router(rt)
   let focus = @focus.FocusManager::new(rt, platform=@focus.PlatformKind::MacOS)
+  let a11y = @a11y.A11yTree::new(
+    rt,
+    name="Window",
+    bounds=@locus.Rect::new(0.0, 0.0, safe_w, safe_h),
+  )
   let cursors = @widgets.CursorRegistry::new()
   let text_query = DelegatingTextLayoutQuery::new()
   let root_scope = rt.create_scope()
@@ -323,6 +384,7 @@ pub fn AppSession::new_with_runtime(
     scene,
     router,
     focus,
+    a11y,
     cursors,
     text_query,
     viewport_w,
@@ -337,6 +399,7 @@ pub fn AppSession::new_with_runtime(
     visual_hooks: [],
     probe_hooks: [],
     workspace_hooks: [],
+    pre_a11y_hooks: [],
     snapshot_provider: Ref(None),
     active_pointer_id: 0,
     next_hook_id: 1,
@@ -346,6 +409,7 @@ pub fn AppSession::new_with_runtime(
     owner: root_scope,
     parent_layout: root_layout,
     parent_scene: scene.root(),
+    parent_a11y: a11y.root_id(),
   }
   root_scope.with_scope(() => root(ctx))
   scheduler.flush()
@@ -362,6 +426,9 @@ pub fn AppSession::new_with_runtime(
     needs_initial_full_dirty: true,
     disposed: false,
     last_stats: FrameStats::zero(),
+    last_a11y_patch: None,
+    last_a11y_update_wire: None,
+    pending_a11y_update_wire: None,
   }
 }
 
@@ -647,6 +714,33 @@ pub fn AppSession::render_frame_wire(
     damage,
     config=@locus.DisplayListConfig::with_pixel_snap(scale),
   )
+  // Run pre-sync accessibility hooks (e.g. virtual row indices & tree metadata)
+  // and synchronize live mounted editors' text & UTF-16 selection into A11yTree.
+  for h in self.core.pre_a11y_hooks {
+    (h.cb)()
+  }
+  for ed in self.core.editors {
+    if ed.a11y_node.is_valid() && ed.view.is_alive() {
+      let st = ed.view.state()
+      let sel = st.selected_range()
+      ignore(self.core.a11y.set_value(ed.a11y_node, st.display_text()))
+      ignore(self.core.a11y.set_selection(ed.a11y_node, sel.start, sel.end))
+    }
+  }
+  let geometry_changed = patch_count > 0 || recomputed_nodes > 0
+  let a11y_patch = self.core.a11y.sync(
+    scene=self.core.scene,
+    focus=self.core.focus,
+    geometry_changed~,
+  )
+  self.last_a11y_patch = Some(a11y_patch)
+  if !a11y_patch.is_empty() {
+    let a11y_wire = encode_a11y_patch_to_wire(a11y_patch)
+    self.last_a11y_update_wire = Some(a11y_wire)
+    self.pending_a11y_update_wire = Some(a11y_wire)
+  } else {
+    self.pending_a11y_update_wire = None
+  }
   let display_wire = self.wire_encoder.encode(display_frame)
   let (acquired, retired) = self.collect_text_lifecycle_deltas()
   let cursor = self.resolve_cursor()
@@ -794,6 +888,12 @@ pub fn AppSession::dispatch_event(
           if size_changed {
             self.core.viewport_w.set(width)
             self.core.viewport_h.set(height)
+            ignore(
+              self.core.a11y.set_bounds(
+                self.core.a11y.root_id(),
+                @locus.Rect::new(0.0, 0.0, width, height),
+              ),
+            )
           }
           if scale_changed {
             self.core.scale_factor.set(scale_factor)
@@ -857,7 +957,13 @@ pub fn AppSession::dispatch_event(
         )
         ignore(self.core.focus.dispatch_key(key_ev))
       }
-      ImeSetMarkedText(text~, sub_sel_start~, sub_sel_len~, rep_start~, rep_len~) =>
+      ImeSetMarkedText(
+        text~,
+        sub_sel_start~,
+        sub_sel_len~,
+        rep_start~,
+        rep_len~,
+      ) =>
         match self.core.focused_editor() {
           Some(ed) => {
             let sub_start = if sub_sel_start < 0 { 0 } else { sub_sel_start }
@@ -934,7 +1040,19 @@ pub fn AppSession::dispatch_event(
           }
           None => ()
         }
-      IdleTick | Close | SurfaceLost | A11yAction(..) => ()
+      A11yAction(node_id~, action~, text~) =>
+        match
+          (
+            @a11y.A11yNodeId::from_raw(node_id),
+            @a11y.A11yAction::from_wire_parts(action, text),
+          ) {
+          (Some(aid), Some(act)) =>
+            ignore(
+              self.core.a11y.dispatch_action(aid, act, focus=self.core.focus),
+            )
+          _ => ()
+        }
+      IdleTick | Close | SurfaceLost => ()
     }
   })
   self.render_frame_wire(measurer)
@@ -965,6 +1083,9 @@ pub fn AppSession::destroy_wire(
   measurer : &@layout.TextMeasurer,
 ) -> Bytes {
   if !self.disposed {
+    let had_focus = self.core.a11y.focused_id().is_valid()
+    let had_modal = self.core.a11y.active_modal_root() is Some(_)
+    let next_a11y_seq = self.core.a11y.seq() + 1
     self.disposed = true
     self.root_scope.dispose()
     if self.pending_commit is Some(_) {
@@ -973,12 +1094,29 @@ pub fn AppSession::destroy_wire(
     }
     self.core.scheduler.flush()
     ignore(self.core.layout.release_retired_shaped_texts(measurer))
+    self.core.a11y.dispose()
     self.core.focus.dispose()
     self.core.router.dispose()
     self.core.scene.dispose()
     ignore(self.core.scene.drain_retired_shaped_texts())
     self.scene_active_ids.clear()
     self.pending_commit = None
+    self.last_a11y_patch = None
+    let reset_wire = @wire.encode_a11y_update(
+      @wire.A11yUpdateWire::new(
+        seq=next_a11y_seq,
+        root_id=0,
+        focused_id=0,
+        active_modal_id=0,
+        full_reset=true,
+        focus_changed=had_focus,
+        modal_changed=had_modal,
+        removed_ids=[],
+        upserts=[],
+      ),
+    ).unwrap()
+    self.last_a11y_update_wire = Some(reset_wire)
+    self.pending_a11y_update_wire = Some(reset_wire)
     let retired : Array[Int32] = []
     self.host_confirmed_ids.each((raw_id, _) => retired.push(raw_id))
     self.host_confirmed_ids.clear()
@@ -990,6 +1128,7 @@ pub fn AppSession::destroy_wire(
     self.core.visual_hooks.clear()
     self.core.probe_hooks.clear()
     self.core.workspace_hooks.clear()
+    self.core.pre_a11y_hooks.clear()
     self.core.snapshot_provider.val = None
     self.core.text_query.inner = None
     self.core.clipboard_write.val = None
@@ -1109,13 +1248,15 @@ pub fn AppSession::diagnostics(self : AppSession) -> SessionDiagnostics {
     scene_strictly_clean: self.core.scene.diagnostics().is_strictly_clean(),
     router_strictly_clean: self.core.router.diagnostics().is_strictly_clean(),
     focus_clean: self.core.focus.diagnostics().is_clean(),
+    a11y_clean: self.core.a11y.diagnostics().is_clean(),
     tracked_scene_shaped_texts: tracked_scene_count,
     tracked_text_nodes: self.core.text_nodes.length(),
     registered_node_cursors: self.core.cursors.active_count(),
     registered_hooks: self.core.clear_hooks.length() +
     self.core.visual_hooks.length() +
     self.core.probe_hooks.length() +
-    self.core.workspace_hooks.length(),
+    self.core.workspace_hooks.length() +
+    self.core.pre_a11y_hooks.length(),
     registered_editors: self.core.editors.length(),
     disposed: self.disposed,
   }
@@ -1143,7 +1284,7 @@ pub fn AppSession::platform(self : AppSession) -> @focus.PlatformKind {
 /// all `TextEditorView` instances mounted in this window (`N-02`).
 pub fn AppSession::set_text_layout_query(
   self : AppSession,
-  query : (&@layout.TextLayoutQuery)?,
+  query : &@layout.TextLayoutQuery?,
 ) -> Unit {
   if !self.disposed {
     self.core.text_query.inner = query
@@ -1207,15 +1348,7 @@ pub fn AppSession::query_interaction_state(
     Some(fid) => self.core.focus.node_key(fid).unwrap_or("")
     None => ""
   }
-  let (
-    has_ed,
-    has_marked,
-    m_start,
-    m_len,
-    s_start,
-    s_len,
-    cand_valid,
-    cand_rect,
+  let (has_ed, has_marked, m_start, m_len, s_start, s_len, cand_valid, cand_rect
   ) = match self.core.focused_editor() {
     Some(ed) => {
       let st = ed.view.state()
@@ -1230,7 +1363,8 @@ pub fn AppSession::query_interaction_state(
       }
       (true, hm, ms, ml, sel.start, sel.len(), cv, cr)
     }
-    None => (false, false, 0, 0, 0, 0, false, @locus.Rect::new(0.0, 0.0, 0.0, 0.0))
+    None =>
+      (false, false, 0, 0, 0, 0, false, @locus.Rect::new(0.0, 0.0, 0.0, 0.0))
   }
   {
     has_pointer_capture: has_capture,
@@ -1278,10 +1412,16 @@ pub fn AppSession::query_ime_rect_for_range(
         )
         if rects.length() > 0 {
           let r0 = rects[0]
-          let local_r = @locus.Rect::new(r0.x(), r0.y(), r0.width(), r0.height())
+          let local_r = @locus.Rect::new(
+            r0.x(),
+            r0.y(),
+            r0.width(),
+            r0.height(),
+          )
           match
             self.core.scene.local_to_world_rect(ed.view.scene_text(), local_r) {
-            Some(wr) => return Some((wr, clamped_start, clamped_end - clamped_start))
+            Some(wr) =>
+              return Some((wr, clamped_start, clamped_end - clamped_start))
             None => ()
           }
         }
@@ -1339,8 +1479,45 @@ pub fn AppSession::focus_manager(self : AppSession) -> @focus.FocusManager {
 }
 
 ///|
+/// Exposes read/inspection access to the underlying retained `@a11y.A11yTree`.
+pub fn AppSession::a11y_tree(self : AppSession) -> @a11y.A11yTree {
+  self.core.a11y
+}
+
+///|
+/// Returns the most recent `A11yPatch` produced by `render_frame_wire`, if any.
+pub fn AppSession::last_a11y_patch(self : AppSession) -> @a11y.A11yPatch? {
+  self.last_a11y_patch
+}
+
+///|
+/// Returns the most recently encoded non-empty `A11yUpdateWire` bytes, if any.
+pub fn AppSession::last_a11y_update_wire(self : AppSession) -> Bytes? {
+  self.last_a11y_update_wire
+}
+
+///|
+/// Takes and clears the pending encoded `A11yUpdateWire` emitted by the latest
+/// frame or teardown (returns `None` when the latest frame had no a11y delta).
+pub fn AppSession::take_pending_a11y_update_wire(self : AppSession) -> Bytes? {
+  let out = self.pending_a11y_update_wire
+  self.pending_a11y_update_wire = None
+  out
+}
+
+///|
+/// Forces the next rendered frame to emit a `full_reset` accessibility update.
+pub fn AppSession::request_a11y_full_reset(self : AppSession) -> Unit {
+  if !self.disposed {
+    self.core.a11y.request_full_reset()
+  }
+}
+
+///|
 /// Exposes read/inspection access to the underlying `@widgets.CursorRegistry`.
-pub fn AppSession::cursor_registry(self : AppSession) -> @widgets.CursorRegistry {
+pub fn AppSession::cursor_registry(
+  self : AppSession,
+) -> @widgets.CursorRegistry {
   self.core.cursors
 }
 

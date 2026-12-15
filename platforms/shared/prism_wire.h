@@ -57,6 +57,58 @@ extern "C" {
 #define PRISM_EVENT_TAG_IME_INSERT_TEXT 20
 #define PRISM_EVENT_TAG_WORKSPACE_ACTION 21
 #define PRISM_EVENT_TAG_CLIPBOARD_PASTE 22
+#define PRISM_EVENT_TAG_A11Y_ACTION 23
+
+/* Accessibility wire constants matching src/wire/types.mbt (D-03) */
+#define PRISM_A11Y_UPDATE_MAGIC 0x414D5250U /* "PRMA" LE */
+#define PRISM_A11Y_UPDATE_HEADER_BYTES 40
+#define PRISM_A11Y_NODE_HEADER_BYTES 96
+#define PRISM_A11Y_MAX_UTF16_LEN 1048576
+
+#define PRISM_A11Y_UPDATE_FLAG_FULL_RESET 1
+#define PRISM_A11Y_UPDATE_FLAG_FOCUS_CHANGED 2
+#define PRISM_A11Y_UPDATE_FLAG_MODAL_CHANGED 4
+#define PRISM_A11Y_UPDATE_FLAGS_VALID_MASK 7
+
+#define PRISM_A11Y_ROLE_WINDOW 1
+#define PRISM_A11Y_ROLE_GROUP 2
+#define PRISM_A11Y_ROLE_SPLIT_GROUP 3
+#define PRISM_A11Y_ROLE_BUTTON 4
+#define PRISM_A11Y_ROLE_TEXT_FIELD 5
+#define PRISM_A11Y_ROLE_LIST 6
+#define PRISM_A11Y_ROLE_TABLE 7
+#define PRISM_A11Y_ROLE_ROW 8
+#define PRISM_A11Y_ROLE_CELL 9
+#define PRISM_A11Y_ROLE_TREE_ITEM 10
+#define PRISM_A11Y_ROLE_MENU 11
+#define PRISM_A11Y_ROLE_MENU_ITEM 12
+#define PRISM_A11Y_ROLE_DIALOG 13
+#define PRISM_A11Y_ROLE_MIN 1
+#define PRISM_A11Y_ROLE_MAX 13
+
+#define PRISM_A11Y_STATE_FOCUSED 1
+#define PRISM_A11Y_STATE_CHECKED 2
+#define PRISM_A11Y_STATE_EXPANDED 4
+#define PRISM_A11Y_STATE_DISABLED 8
+#define PRISM_A11Y_STATE_EXPANDABLE 16
+#define PRISM_A11Y_STATE_MODAL 32
+#define PRISM_A11Y_STATE_HIDDEN 64
+#define PRISM_A11Y_STATE_VALID_MASK 127
+
+#define PRISM_A11Y_ACTION_PRESS 1
+#define PRISM_A11Y_ACTION_FOCUS 2
+#define PRISM_A11Y_ACTION_SET_VALUE 3
+#define PRISM_A11Y_ACTION_EXPAND_COLLAPSE 4
+#define PRISM_A11Y_ACTION_SCROLL_INTO_VIEW 5
+#define PRISM_A11Y_ACTION_MIN 1
+#define PRISM_A11Y_ACTION_MAX 5
+
+#define PRISM_A11Y_ACTION_MASK_PRESS 1
+#define PRISM_A11Y_ACTION_MASK_FOCUS 2
+#define PRISM_A11Y_ACTION_MASK_SET_VALUE 4
+#define PRISM_A11Y_ACTION_MASK_EXPAND_COLLAPSE 8
+#define PRISM_A11Y_ACTION_MASK_SCROLL_INTO_VIEW 16
+#define PRISM_A11Y_ACTION_MASK_VALID 31
 
 #define PRISM_PROBE_STEP_MIN 1
 #define PRISM_PROBE_STEP_MAX 5
@@ -212,6 +264,7 @@ prism_host_event_t prism_event_ime_cancel_composition(void);
 prism_host_event_t prism_event_ime_insert_text(const uint16_t *text_utf16, int32_t text_utf16_len, int32_t rep_start, int32_t rep_len);
 prism_host_event_t prism_event_workspace_action(int32_t action, int32_t arg0, int32_t arg1);
 prism_host_event_t prism_event_clipboard_paste(const uint16_t *text_utf16, int32_t text_utf16_len);
+prism_host_event_t prism_event_a11y_action(int32_t node_id, int32_t action, const uint16_t *text_utf16, int32_t text_utf16_len);
 
 /* Computes aligned wire size for a variable-length UTF-16 HostEvent packet. */
 int32_t prism_host_event_aligned_bytes(int32_t utf16_len);
@@ -372,6 +425,114 @@ void prism_locus_op_cursor_init(
 int32_t prism_locus_next_op(
     prism_locus_op_cursor_t *cursor,
     prism_locus_op_t *out_op);
+
+/* ---- Downlink A11yUpdate ("PRMA" v1) wire decoder & zero-copy views (D-03) ---- */
+
+typedef struct prism_a11y_update_view {
+  const uint8_t *raw_bytes;
+  size_t raw_len;
+  int32_t seq;
+  int32_t root_id;
+  int32_t focused_id;
+  int32_t active_modal_id;
+  int32_t flags;
+  int32_t upsert_count;
+  int32_t remove_count;
+  int32_t upserts_offset;
+} prism_a11y_update_view_t;
+
+static inline int prism_a11y_update_is_full_reset(const prism_a11y_update_view_t *v) {
+  return (v != NULL) && ((v->flags & PRISM_A11Y_UPDATE_FLAG_FULL_RESET) != 0);
+}
+
+static inline int prism_a11y_update_is_focus_changed(const prism_a11y_update_view_t *v) {
+  return (v != NULL) && ((v->flags & PRISM_A11Y_UPDATE_FLAG_FOCUS_CHANGED) != 0);
+}
+
+static inline int prism_a11y_update_is_modal_changed(const prism_a11y_update_view_t *v) {
+  return (v != NULL) && ((v->flags & PRISM_A11Y_UPDATE_FLAG_MODAL_CHANGED) != 0);
+}
+
+typedef struct prism_a11y_node_record_view {
+  int32_t node_id;
+  int32_t parent_id;
+  int32_t role_tag;
+  int32_t state_flags;
+  int32_t action_mask;
+  int32_t selection_start;
+  int32_t selection_end;
+  int32_t row_count;
+  int32_t row_index;
+  int32_t col_count;
+  int32_t col_index;
+  int32_t tree_level;
+  int32_t child_count;
+  int32_t name_utf16_len;
+  int32_t value_utf16_len;
+  prism_rect_t bounds;
+  const uint8_t *children_le_bytes;
+  const uint8_t *name_utf16_le_bytes;
+  const uint8_t *value_utf16_le_bytes;
+} prism_a11y_node_record_view_t;
+
+typedef struct prism_a11y_upsert_cursor {
+  const uint8_t *raw_bytes;
+  int32_t total_bytes;
+  int32_t upsert_count;
+  int32_t index;
+  int32_t offset;
+} prism_a11y_upsert_cursor_t;
+
+/* Computes 8-byte aligned offset where upsert records start for `remove_count`. */
+int32_t prism_a11y_update_upserts_offset(int32_t remove_count);
+
+/* Computes 8-byte aligned byte length of one A11yNodeRecord. */
+int32_t prism_a11y_node_record_aligned_bytes(
+    int32_t child_count,
+    int32_t name_utf16_len,
+    int32_t value_utf16_len);
+
+/*
+ * Strictly validates and decodes an 8-byte aligned little-endian A11yUpdate
+ * ("PRMA" v1) wire buffer in one pass, verifying magic, version, alignment,
+ * header fields, odd-count padding, all removed IDs, all 96B-header upsert
+ * records, UTF-16 lengths, selection bounds, finite bounds, and zero padding.
+ */
+int32_t prism_decode_a11y_update(
+    const uint8_t *bytes,
+    size_t len,
+    prism_a11y_update_view_t *out_view,
+    int32_t *out_err_offset);
+
+/* Returns the `index`-th removed node_id from a validated view, or 0 if out of range. */
+int32_t prism_a11y_update_removed_id(
+    const prism_a11y_update_view_t *view,
+    int32_t index);
+
+/* Initializes a cursor over upsert records in a validated A11yUpdate view. */
+void prism_a11y_upsert_cursor_init(
+    prism_a11y_upsert_cursor_t *cursor,
+    const prism_a11y_update_view_t *view);
+
+/*
+ * Reads the next validated upsert record into `out_rec`.
+ * Returns 1 if a record was yielded, 0 at end of stream, or negative PRISM_ERR_*.
+ */
+int32_t prism_a11y_upsert_next(
+    prism_a11y_upsert_cursor_t *cursor,
+    prism_a11y_node_record_view_t *out_rec);
+
+/* Returns the `index`-th child node_id from a validated node record view, or 0. */
+int32_t prism_a11y_record_child_id(
+    const prism_a11y_node_record_view_t *rec,
+    int32_t index);
+
+/* Safely copies UTF-16 LE bytes from a validated wire slice into `out_units`. */
+int32_t prism_a11y_read_utf16le(
+    const uint8_t *le_bytes,
+    int32_t utf16_len,
+    uint16_t *out_units,
+    int32_t out_cap);
 
 #ifdef __cplusplus
 }

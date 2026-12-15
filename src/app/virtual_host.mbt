@@ -845,6 +845,44 @@ pub fn VirtualHost::app_session(self : VirtualHost) -> AppSession {
 }
 
 ///|
+/// Returns the window's retained `@a11y.A11yTree`.
+pub fn VirtualHost::a11y_tree(self : VirtualHost) -> @a11y.A11yTree {
+  self.session.a11y_tree()
+}
+
+///|
+/// Returns the most recent incremental `@a11y.A11yPatch` produced by the last frame.
+pub fn VirtualHost::last_a11y_patch(self : VirtualHost) -> @a11y.A11yPatch? {
+  self.session.last_a11y_patch()
+}
+
+///|
+/// Returns the most recently encoded non-empty `A11yUpdateWire` bytes, if any.
+pub fn VirtualHost::last_a11y_update_wire(self : VirtualHost) -> Bytes? {
+  self.session.last_a11y_update_wire()
+}
+
+///|
+/// Sends an encoded `HostEvent::A11yAction` through the wire roundtrip path.
+pub fn VirtualHost::send_a11y_action(
+  self : VirtualHost,
+  node_id : @a11y.A11yNodeId,
+  action : @a11y.A11yAction,
+) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError] {
+  let text = match action {
+    SetValue(s) => s
+    _ => ""
+  }
+  self.send_event(
+    @wire.HostEvent::A11yAction(
+      node_id=node_id.raw(),
+      action=action.kind().to_tag(),
+      text~,
+    ),
+  )
+}
+
+///|
 /// Sets the platform kind (`MacOS` or `Windows`) on this host's `FocusManager`.
 pub fn VirtualHost::set_platform(
   self : VirtualHost,

@@ -33,12 +33,18 @@ typedef struct prism_window_interaction_callbacks {
   prism_window_clipboard_read_utf16_fn clipboard_read_utf16;
 } prism_window_interaction_callbacks_t;
 
+typedef struct prism_window_a11y_callbacks {
+  void *user_data;
+  prism_window_on_a11y_update_fn on_a11y_update;
+} prism_window_a11y_callbacks_t;
+
 typedef struct prism_window_router_stats {
   int64_t registered_windows;
   int64_t dropped_measure_callbacks;
   int64_t dropped_release_callbacks;
   int64_t dropped_commit_callbacks;
   int64_t stale_handle_rejects;
+  int64_t dropped_a11y_callbacks;
 } prism_window_router_stats_t;
 
 /*
@@ -227,6 +233,19 @@ int32_t prism_bridge_window_query_ime_substring(
 int32_t prism_bridge_window_query_workspace_snapshot(
     uint64_t window_handle,
     prism_workspace_snapshot_t *out_snap);
+
+/* ---- Q-06 Per-window accessibility update callback & full-reset API (D-04) ---- */
+
+/*
+ * Attaches or clears (when `callbacks == NULL`) optional per-window accessibility
+ * update delivery for a registered `window_handle`.
+ */
+int32_t prism_bridge_window_set_a11y_callbacks(
+    uint64_t window_handle,
+    const prism_window_a11y_callbacks_t *callbacks);
+
+/* Requests a full-reset A11yUpdate on the next rendered frame for `window_handle`. */
+int32_t prism_bridge_window_request_a11y_full_reset(uint64_t window_handle);
 
 /* Returns count of currently open multi-window instances on the shared DesktopRuntime. */
 int32_t prism_bridge_window_active_count(void);
