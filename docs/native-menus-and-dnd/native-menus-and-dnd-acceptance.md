@@ -2,80 +2,82 @@
 
 ## 未闭合缺陷
 
-无未闭合缺陷（`cycle=1` 独立复验 `M-01.1` 检查点 `6e889ccbfcddaff83ceb5a7a3635f9798891ee4b` **接受**；`M-01` 维持 `开放`，等待 `M-01.2` 完成全部集成与草稿 PR 后标 `待审`）。
+无未闭合缺陷（`cycle=2` 独立复验 `M-01.2` 检查点 `aa3a8195622b02b486372e505920aa7f3d257500` / 文档提交 `c094085` **接受**；里程碑 **`M-01`** 已标为 **`已完成`**，风险 **`R-03`** 与 **`R-06`** 已标为 **`已退休`**，`current-milestone` 推进至 **`M-02`**）。
 
 ## 根因与范围
 
-- **本圈（`cycle=1`，核验 `M-01.1` @ `6e889cc`）独立复验结果**：在 `_build/verify-cycle-1` 干净克隆（显式传入只读上游路径执行 `ensure-deps.sh`，复验后已删除）上全量独立复验通过：
-  - `src/shell/moon.pkg` 仅导入 `fluxionlab/delta`、`fluxionlab/locus`、`fluxionlab/prism/focus`、`fluxionlab/prism/wire`（零 `src/app` 或 `*_native` 反向依赖），`R1` 全部验收条件已达成。
-  - `moon fmt --check ./src README.mbt.md` 与 `bash scripts/update-mbti.sh` 零漂移；`moon check --deny-warn` 在 `native`/`js`/`wasm-gc` 三后端零警告；`moon test ./src/shell ./src/wire` 在三后端均 `26 passed / 0 failed`。
-  - `bash scripts/ci.sh` 全绿（退出码 `0`）：Native `160/160`、JS `157/157`、Wasm-GC `157/157`、C11 `23/23`（`bytes_rc=158/158`、`a11y_live=0`、`runtime_clean=1`）、macOS `27/27`（`bytes_rc=290/290`、`a11y_live=0`、`ct_live=0`、`runtime_clean=1`）、`WINDOWS_STATIC_OK`，只读上游 `.deps/{delta,layout,locus}` 零污染。
-- **对抗性审查与非阻塞提示**：逐行核查 `MenuBar` 增量差分/作用域清理/祖先与模态禁用门控、`DropRouter` `@locus.hit_test` 裁剪与 LCA 派发、`normalize_local_paths` 与 `src/wire` `"PRMM"` v1 / `HostEvent 24..28` 对齐与防 OOM 边界，未发现阻塞性实现缺陷或验证缺口。一项非阻塞接口细节供 `M-01.2` 集成注意：`DropRouter::resolve_hit_chain` 当前在 `modal_root` 为 `Some(_)` 时即使 `modal_active == false` 也会按 `modal_root` 过滤；在 `M-01.2` 接入 `AppSession` 时须确保仅在模态激活时传入 `modal_root`（或在 `DropRouter` 内以 `modal_active` 门控 `modal_root`）。
+- **本圈（`cycle=2`，核验 `M-01.2` 及里程碑 `M-01` 待审）独立复验结果**：在 `_build/verify-cycle-2` 干净克隆（checkout `aa3a8195622b02b486372e505920aa7f3d257500`，并核实 `aa3a819..HEAD` 仅含 `docs/native-menus-and-dnd/` 差异；显式传入只读上游路径执行 `ensure-deps.sh`，复验后已彻底删除 `_build/verify-cycle-2`）上全量独立复验通过：
+  - **门禁与三后端单测**：`bash scripts/ci.sh` 与 `bash scripts/test-native-host-gate.sh` 退出码均为 `0`（耗时 `25s`）：`moon fmt --check ./src README.mbt.md` 通过；`.mbti` 零漂移；`moon check --deny-warn` 三后端零警告；Native `163/163`、JS `160/160`、Wasm-GC `160/160`；`C11_ROUNDTRIP_PASS tests=27 moonbit_init=1 bytes_rc=184/184 active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0`；C++17 `extern "C"` 探针含 `prism_menu_tree.h` 零警告通过；`MACOS_HOST_PASS tests=27 bytes_rc=290/290 a11y_live=0 ct_live=0 runtime_clean=1`；`WINDOWS_STATIC_OK`；三上游 `.deps/{delta,layout,locus}` `git status --porcelain` 全空。
+  - **独立 Clang ASan + UBSan 核验**：在 `_build/verify-cycle-2` 上独立以 `-std=c11 -fsanitize=address,undefined -Wall -Wextra -Werror` 编译运行 `test_c11_roundtrip`，零错误输出 `C11_ROUNDTRIP_PASS tests=27 ... bytes_rc=184/184 ... runtime_clean=1 a11y_live=0 menu_live=0`。
+  - **`R-03` 实测核验**：`APP_KIND_WORKSPACE` 节点规模实测 `scopes=752 (<900)`、`layout=279 (<350)`、`scene=313 (<400)`、`a11y peak_elems=118 (<=160)`，既有 `workspace_test.mbt`、`a11y_integration_test.mbt`、`test_macos_host.m` 全部零退化 → `R-03` 退休。
+  - **`R-06` 远端三平台 CI 实测核验**：独立执行 `gh pr view 6` 与 `gh run view 49643359226` 确认草稿 PR `#6`（`headRefOid == aa3a8195622b02b486372e505920aa7f3d257500`）的 GitHub Actions 运行 `49643359226` 在 `check (ubuntu-latest)`（`152906879522`）、`check (macos-latest)`（`152906875556`）与 `check (windows-latest)`（`152906984051`，MSVC `-std:c11 -W4 -WX`）全部 `conclusion=success` → `R-06` 退休。
+- **对抗性审查结论**：逐文件审查 `src/shell/{moon.pkg,dnd.mbt}`、`src/app/{session.mbt,desktop_runtime.mbt,workspace.mbt,shell_integration_test.mbt}`、`src/spine_native/{spine_abi.h,spine_stub.c,spine_native.mbt}`、`platforms/shared/{prism_wire.c,prism_menu_tree.{h,c},prism_spine_bridge.c,test_c11_roundtrip.c}` 与 `scripts/test-native-hosts.sh`：
+  - 核实 `DropDock` 圆角裁剪（`r=24px`）三个负例坐标 `(6,390)`、`(214,390)`、`(6,562)` 均严格落于对应投放卡片自身矩形内且严格位于 `24px` 圆角裁切弧外（`dist^2 = 808 / 648 > 576`），`DropDock` 容器本身未注册 `DropTarget`；滚动裁剪、微脏区高亮（`0` 布局补丁、`0` 文本重测量）、模态遮挡、多窗口隔离与零泄漏 teardown 全部成立。
+  - 核实 `prism_menu_tree.{h,c}` 事务性校验与祖先+模态门控、`prism_wire.c` 8B 对齐/零填充/防 OOM 边界与 `prism_spine_bridge.c` 全结构体 `memset(..., 0)` 槽位清零均无阻塞性缺陷。
+  - 估算核对点（`M-01` 结束）：预计 `2` 圈、实际 `2` 圈完成，单位成本与 `C = 6` 估算一致，无需复评或调整 `C`。
 
 ## 下一步要达成的结果
 
-- **目标步**：**`M-01.2`**（里程碑 `M-01` 收口步：集成 `src/app/` 工作台菜单与圆角滚动 `DropDock`、扩展 `src/spine_native/` 与 `platforms/shared/` C11 ABI 及 `prism_menu_tree.{h,c}`、扩充 `test_c11_roundtrip.c` 并开启草稿 PR 确认三平台 CI 全绿，退休 `R-03` 与 `R-06`，完成后将 `M-01` 标为 `待审`）。
-- **必须成立的不变量与覆盖范围**：
-  1. **`src/app/` 菜单栏与圆角裁剪滚动 `DropDock` 集成（R3、退休 R-03）**：
-     - `AppSession`、`DesktopRuntime`、`VirtualHost` 与 `workspace_app_root`（`APP_KIND_WORKSPACE`）完整集成 `src/shell/`（替换 `src/app/session.mbt` 中 `HostEvent 24..28` 的临时无操作分支），并在 `SessionDiagnostics` 中汇总 `shell_clean` 纳入 `is_strictly_clean()`。
-     - `APP_KIND_WORKSPACE` 挂载声明式响应式多级应用菜单栏（含 `File`/`View`/`Window` 与二级子菜单 `Export`、分隔线、绑定响应式 `enabled`/`checked` 信号与模态禁用/豁免策略；快捷键避开既有编辑器 `Cmd/Ctrl+A/C/V/Z`），并在左分栏底部划分带 `ClipShape::RoundedRect`（半径 `24px`）的滚动投放容器 `DropDock`（`DropDock` 容器本身不注册为 `DropTarget`；内含接受文件、接受文本与初始滚动隐藏的 3 个投放卡片，顶部卡片矩形须与 `24px` 圆角外裁切区存在真实整数坐标重叠；卡片高亮绑定仅产生单个卡片微脏区且 0 布局重算与 0 文本重测量；提供确定性工作台动作驱动 `DropDock` 滚动、菜单重建及响应式菜单状态切换）。
-     - 保持既有 `APP_KIND_WORKSPACE` 右分栏坐标、节点规模上限（`active_scopes < 900`、`active_layout_nodes < 350`、`active_scene_nodes < 400`、`a11y peak_elems <= 160`）以及既有 `workspace_test.mbt`、`a11y_integration_test.mbt`、`test_macos_host.m` 断言零退化。
-     - 在 `VirtualHost`（`native`/`js`/`wasm-gc` 三后端）单测中验证：菜单响应式增量同步与禁用/模态拦截、圆角裁剪角外整数坐标零误命中、滚动裁剪隐藏区零误命中与滚入恢复命中、移出与投放后高亮立即清除且高亮脏区面积远小于全窗口、中文路径与含四字节 Emoji 代理对 Unicode 文本无损回读、反复重建菜单与关窗后 `is_strictly_clean() == true` 且 `shell_clean == true`。
-  2. **`src/spine_native/` 与 `platforms/shared/` 跨语言 C11 ABI 与单一权威菜单镜像（R2、退休 R-06）**：
-     - `platforms/shared/` 严格遵守纯 ISO C11（零平台 OS 头文件）且通过 C++17 `extern "C"` 兼容探针：新增 `platforms/shared/prism_menu_tree.{h,c}` 实现 `"PRMM"` v1 事务性解码、增量镜像状态机与单一权威 `can_invoke_command`（启用/祖先/模态门控）；扩展 `platforms/shared/prism_wire.{h,c}` 与 `src/spine_native/` 支持窗口 `on_menu_update` 回调、`request_menu_full_reset`、`HostEvent 24..28` 编解码、非重入拖放反馈与全部规范化 `dropped_paths` UTF-16 回读，以及 `prism_session_diagnostics_t::shell_clean`。
-     - 严守 `#borrow`/`#owned`、`moonbit_make_bytes_raw`/`moonbit_decref` 全路径配对、`in_host_callback` 防重入保护及畸形/截断/越界/非法标签拒绝。
-     - 更新 `scripts/test-native-hosts.sh` 将新增共享 C11 源文件与头文件纳入 C11/macOS/Windows 构建清单与 C++17 头文件探针；扩充 `platforms/shared/test_c11_roundtrip.c` 覆盖菜单响应式同步、禁用与模态拦截、畸形 `"PRMM"` 事务拒绝、拖放命中/圆角与滚动裁剪零误命中/中文路径与 Emoji 文本跨 ABI 回读、反复重建菜单与关窗后 `bytes_rc` 全配对、菜单镜像存活计数归零、`a11y_live=0`、`runtime_clean=1`。
-  3. **接口同步、草稿 PR 与三平台 CI 实测（退休 R-06）**：
-     - 仅使用 `bash scripts/update-mbti.sh` 同步本仓所有 `.mbti`，`.deps/{delta,layout,locus}` 零污染，本机 `bash scripts/ci.sh` 全绿。
-     - 推送 `native-menus-and-dnd` 分支并开启草稿 PR（`gh pr create --draft --base main --head native-menus-and-dnd --fill`），等待并确认当前提交在 GitHub Actions `ubuntu-latest`、`macos-latest`、`windows-latest` 三平台矩阵全部通过（验证共享 C11 在 Linux GCC/Clang `-std=c11 -Wall -Wextra -Werror` 与 Windows MSVC `-W4 -WX` 全绿），将 CI 运行 ID 与结论写入 `evidence/cycle-2/`，并留存本步完整证据后标 `M-01` 为 `待审`。
-- **下一圈（`cycle=2`）可二元判定的预期**：
-  1. 在干净克隆上执行 `bash scripts/ci.sh` 全部零警告通过（含 `src/app/` 新增三后端测试、`test_c11_roundtrip` 新增菜单/拖放用例及零泄漏断言、既有 `test_macos_host` 27/27 零退化、`WINDOWS_STATIC_OK`、`.mbti` 零漂移与 `.deps/*` 零污染），且 `APP_KIND_WORKSPACE` 满足全部节点规模上限（证明 `R-03` 可退休）。
-  2. 分支 `native-menus-and-dnd` 已推送并开启草稿 PR，当前提交对应的 GitHub Actions `ubuntu-latest`、`macos-latest`、`windows-latest` 三平台矩阵全部 `conclusion=success`（证明 `R-06` 可退休）。
-  3. 检查点已提交，工作者已留存 `docs/native-menus-and-dnd/evidence/cycle-2/` 证据并将 `M-01` 标为 `待审`。
-- **预计投入**：工作者活动墙钟约 `20–30m`（含 `src/app/` + `src/spine_native/` + `platforms/shared/` 集成与草稿 PR 三平台 CI 实测等待）。
+- **目标步**：**`M-02.1`**（里程碑 `M-02`：macOS 原生菜单栏与 `NSDraggingDestination` 实测闭环，覆盖编号要求 **`R4`**，完成后将 `M-02` 标为 **`待审`**）。
+- **必须成立的不变量、输入范围与完成条件**：
+  1. **macOS 原生菜单栏与加速键同步（R4、契约 C1/C3）**：
+     - 接入 `prism_bridge_window_set_shell_callbacks` 与共享单一权威 `prism_menu_tree_t`，在 `render_frame`/`dispatch_event` 返回后（非回调重入期内）将增量 `MenuUpdate` 同步至真实 `NSApp.mainMenu` 及可独立验证的原生弹出 `NSMenu`（含多级子菜单 `File -> Export -> Export CSV`、分隔线、Checkbox `state` 与 `keyEquivalent`/`keyEquivalentModifierMask`）。
+     - 显式禁止 AppKit 自动覆写禁用态，确保响应式切换 `enabled: true ↔ false`、`checked: false ↔ true` 及模态 `FocusTrap` 开关实时反映在真实 `NSMenuItem` 属性上；启用菜单项动作点击与 `[mainMenu performKeyEquivalent:]` 均驱动业务状态更新，禁用项（含响应式禁用项与模态期间受控项）点击及快捷键均 **0 触发**，模态豁免项（`Dismiss Modal`）在模态期间仍可触发。
+     - 多窗口隔离满足 `N-04`：销毁窗口时仅在 `NSApp.mainMenu` 属于该窗口时才置空，不误清另一存活窗口的菜单栏；反复重建菜单（`>= 5` 次）与全部窗口销毁后，追踪的原生菜单对象计数 `menu_live` 严格归零（`0` 泄漏）。
+     - 严禁在 `platforms/macos/` 引入 `NSTextField`/`NSTextView`/`NSButton`/`NSControl`/`NSScrollView`/`NSTableView` 替代窗内自绘控件。
+  2. **macOS `NSDraggingDestination` 裁剪与滚动感知拖放闭环（R4、契约 C2/C3）**：
+     - `PrismHostView` 遵循 `NSDraggingDestination` 协议并注册文件与文本拖拽类型（`NSPasteboardTypeFileURL`、`NSPasteboardTypeString`），实现 `draggingEntered:`、`draggingUpdated:`、`draggingExited:`、`performDragOperation:`，将 AppKit 视图/窗口坐标正确转换至场景图左上角逻辑坐标，经 `HostEvent 25..28` 路由并返回匹配的 `NSDragOperation`（`None`/`Copy`/`Move`/`Link`）。
+     - 在 `APP_KIND_WORKSPACE` 真实 macOS 离屏宿主（含 Metal 与 CoreGraphics 背板像素回读）中自动验证：
+       - `DropDock` 圆角裁剪角外整数坐标零误命中（返回 `NSDragOperationNone` 且背板像素无高亮变化）；
+       - 滑入可见投放区（`drop-files`/`drop-text`）返回匹配 `NSDragOperationCopy`/`Move`，离屏持久背板像素回读证实卡片高亮绘制生效且脏区面积严格为局部微脏区（远小于全窗口、0 布局补丁与 0 文本重测量）；
+       - 移出投放区 / `draggingExited:` 后背板高亮像素立即恢复至基线（无残影）；
+       - 初始滚动隐藏区（`drop-hidden`）零误命中，滚动 `DropDock` 后滚出的顶部卡片零误命中而滚入的隐藏区命中并接受投放；
+       - 经真实 `NSPasteboard` 投放中文路径与含四字节 Emoji 代理对 Unicode 文本，经 `prism_bridge_window_query_drag_feedback` 与 `prism_bridge_window_read_dropped_path` 回读与 `VirtualHost` 100% 一致；
+       - 模态开启期间背景投放区零穿透。
+  3. **自动化实测与门禁强化（R4、契约 C3）**：
+     - 扩充 `platforms/macos/test_macos_host.m` 覆盖上述全部菜单、加速键、模态协同、多窗口隔离、`NSDraggingDestination` 像素脏区/载荷与反复重建/关窗零泄漏断言，输出强制包含 `menu_live=0`、`a11y_live=0`、`ct_live=0`、`runtime_clean=1`。
+     - 更新 `scripts/test-native-hosts.sh` 将新增 macOS 菜单源文件纳入构建清单，并强制校验 `MACOS_HOST_PASS` 输出同时包含 `menu_live=0`、`a11y_live=0`、`ct_live=0`、`runtime_clean=1`。
+     - 全量运行 `bash scripts/ci.sh` 与 `bash scripts/test-native-host-gate.sh` 零警告通过（`.mbti` 零漂移、`.deps/{delta,layout,locus}` 零污染），推送分支至草稿 PR `#6` 留存 `evidence/cycle-3/` 证据并将 `M-02` 标为 `待审`。
+- **下一圈（`cycle=3`）可二元判定的预期**：
+  1. 在干净克隆上执行 `bash scripts/ci.sh` 与 `bash scripts/test-native-host-gate.sh` 全部零警告通过，macOS 原生宿主实测输出包含 `MACOS_HOST_PASS` 且 `menu_live=0`、`a11y_live=0`、`ct_live=0`、`runtime_clean=1`，所有新增菜单与 `NSDraggingDestination` 用例及既有 27 项用例零失败、`.deps/*` 零污染。
+  2. `platforms/macos/test_macos_host.m` 实测覆盖真实 `NSApp.mainMenu`/弹出 `NSMenu`/`performKeyEquivalent:` 禁用拦截、多窗口菜单隔离、`NSDraggingDestination` 圆角/滚动裁剪零误命中、离屏持久背板局部高亮像素回读与移出擦除、以及真实 `NSPasteboard` 中文路径与 Emoji 文本跨端一致回读。
+  3. 检查点已提交至 `native-menus-and-dnd` 分支，工作者已留存 `docs/native-menus-and-dnd/evidence/cycle-3/` 证据并将 `M-02` 标为 `待审`。
+- **预计投入**：工作者活动墙钟约 `18–25m`（参照设计文档 `M-02` 估算 1 步 1 圈）。
 
 ## 门禁
 
 - **当前应绿（不得退化）**：
   - `moon fmt --check ./src README.mbt.md`
   - `bash scripts/update-mbti.sh` 且 `git diff --exit-code -- 'src/**/pkg.generated.mbti'`
-  - `moon test --target native ./src/shell ./src/wire`（`26/26`）
-  - `moon test --target js ./src/shell ./src/wire`（`26/26`）
-  - `moon test --target wasm-gc ./src/shell ./src/wire`（`26/26`）
-  - `bash scripts/ci.sh`（当前基线 `native 160/160`、`js 157/157`、`wasm-gc 157/157`、`C11 23/23`、`macOS 27/27`、`WINDOWS_STATIC_OK`，`.deps/*` 零污染）
-- **本步（`M-01.2`）完成应绿**：
-  - `bash scripts/ci.sh`（全量零警告通过，含 `src/app/` 新增菜单与圆角滚动拖放三后端单测、`test_c11_roundtrip` 新增菜单/拖放与 `menu_live=0` / `bytes_rc` 配对 / `runtime_clean=1`、C++17 头文件探针含 `prism_menu_tree.h`、`WINDOWS_STATIC_OK`）
-  - 草稿 PR 在 GitHub Actions `ubuntu-latest`、`macos-latest`、`windows-latest` 三平台矩阵全部 `conclusion=success`
+  - `bash scripts/ci.sh`（当前基线：Native `163/163`、JS `160/160`、Wasm-GC `160/160`、C11 `27/27` `bytes_rc=184/184` `a11y_live=0` `menu_live=0` `runtime_clean=1`、macOS `27/27` `a11y_live=0` `ct_live=0` `runtime_clean=1`、`WINDOWS_STATIC_OK`，`.deps/*` 零污染）
+  - `bash scripts/test-native-host-gate.sh`
+- **本步（`M-02.1`）完成应绿**：
+  - `bash scripts/ci.sh`（全量零警告通过，且 `scripts/test-native-hosts.sh` 强制断言 `MACOS_HOST_PASS` 同时含 `menu_live=0`、`a11y_live=0`、`ct_live=0`、`runtime_clean=1`，macOS 新增菜单与 `NSDraggingDestination` 像素/载荷/零泄漏用例全部通过）
+  - `bash scripts/test-native-host-gate.sh`
 
 ## 工作者提案
 
-- **目标步与里程碑状态**：完成 **`M-01.2`**，已在 [`docs/native-menus-and-dnd/native-menus-and-dnd.md`](native-menus-and-dnd.md) 将里程碑 **`M-01`** 标为 **`待审`**，交独立验收者判定。
-- **检查点提交**：
-  - 代码检查点（已推送 `origin/native-menus-and-dnd`、草稿 PR `#6` 实测三平台全绿）：`aa3a8195622b02b486372e505920aa7f3d257500`（`feat(app,spine,shared): integrate workspace menu/DropDock and C11 menu mirror/drag ABI (M-01.2)`）。
-  - 本步文档与证据提交：紧随 `aa3a819` 的纯 `docs/native-menus-and-dnd/` 提交（与 `aa3a819` 相比产品代码、测试、`.mbti` 与脚本零差异，保留 PR `#6` 远端 `aa3a819` 三平台绿色检查状态）。
-- **本步完成了什么**：
-  1. **`src/shell/` 与 `src/wire/` 收口细节**：
-     - 响应 `cycle=1` 验收非阻塞提示：在 [`src/shell/dnd.mbt`](../../src/shell/dnd.mbt) 的 `DropRouter::resolve_hit_chain` 中以 `if modal_active` 门控 `modal_root` 过滤，确保非模态时即使传入 `modal_root` 亦不会误裁。
-     - 在 [`src/wire/types.mbt`](../../src/wire/types.mbt) 与 [`src/wire/wire_test.mbt`](../../src/wire/wire_test.mbt) 扩充 `WORKSPACE_ACTION_SCROLL_DROP_DOCK (9)`、`WORKSPACE_ACTION_REBUILD_MENU (10)`、`WORKSPACE_ACTION_TOGGLE_MENU_SAVE_ENABLED (11)`、`WORKSPACE_ACTION_TOGGLE_MENU_AUTO_SAVE (12)`（`WORKSPACE_ACTION_MAX = 12`）。
-  2. **`src/app/` 完整集成（R3、退休 R-03）**：
-     - [`src/app/moon.pkg`](../../src/app/moon.pkg) 导入 `fluxionlab/prism/shell`；[`src/app/blueprint.mbt`](../../src/app/blueprint.mbt)、[`src/app/session.mbt`](../../src/app/session.mbt)、[`src/app/desktop_runtime.mbt`](../../src/app/desktop_runtime.mbt)、[`src/app/virtual_host.mbt`](../../src/app/virtual_host.mbt) 完整接入 `@shell.MenuBar` 与 `@shell.DropRouter`（替换 `HostEvent 24..28` 临时空臂，在 `KeyEvent` 未被焦点消费时路由平台快捷键，每帧同步增量 `MenuUpdateWire`、关窗发送空 `full_reset` `MenuUpdateWire`，汇总 `SessionDiagnostics::shell_clean` 纳入 `is_window_strictly_clean()` / `is_strictly_clean()`，扩充 `WorkspaceSnapshot` 菜单与拖放字段）。
-     - [`src/app/workspace.mbt`](../../src/app/workspace.mbt) 在 `APP_KIND_WORKSPACE` 挂载声明式响应式多级应用菜单栏（`File` -> `New Item`/`Save Workspace`[绑定 `menu_can_save`]/分隔线/`Export` -> `Export CSV`；`View` -> `Toggle Auto-Save`[Checkbox，绑定 `menu_auto_save_checked`]/`Toggle Save Enabled`/`Reset Split Pane`；`Window` -> `Open Confirm Dialog`[模态禁用]/`Dismiss Modal`[模态豁免]；全部快捷键避开编辑器 `Cmd/Ctrl+A/C/X/V/Z/Y`；支持 `WORKSPACE_ACTION_REBUILD_MENU` 反复重建），并在左分栏底部划分高 `180px`、`ClipShape::RoundedRect` 半径 `24px` 的滚动投放面板 `DropDock`（`DropDock` 本身不注册为 `DropTarget`；内含 `drop-files`/`drop-text`/`drop-hidden` 3 个无自身圆角的投放卡片，使 `(6,390)`/`(214,390)`/`(6,562)` 严格落于卡片自身矩形且严格位于 `24px` 圆角裁切弧外；高亮通过响应式 `Atom[Bool]` 仅更新单卡片 `NodeVisual`，0 布局求解与 0 文本重测量）。
-     - 新增 [`src/app/shell_integration_test.mbt`](../../src/app/shell_integration_test.mbt)（3 个端到端单测覆盖菜单响应式同步/快捷键/禁用与模态门控/5 次重建、圆角与滚动裁剪零误命中/微脏区高亮/中文路径与 Emoji 代理对/模态遮挡、多窗口隔离与严格归零），在 `native`/`js`/`wasm-gc` 三后端全部通过，且 `APP_KIND_WORKSPACE` 实测规模 `scopes=752 (<900)`、`layout=279 (<350)`、`scene=313 (<400)`、`a11y peak_elems=118 (<=160)`，既有 `workspace_test.mbt`、`a11y_integration_test.mbt`、`test_macos_host.m` 零退化。
-  3. **`src/spine_native/` 与 `platforms/shared/` 跨语言 C11 ABI 与单一权威菜单镜像（R2、退休 R-06）**：
-     - 扩展 [`src/spine_native/spine_abi.h`](../../src/spine_native/spine_abi.h)、[`src/spine_native/spine_stub.c`](../../src/spine_native/spine_stub.c)、[`src/spine_native/spine_native.mbt`](../../src/spine_native/spine_native.mbt) 新增 `prism_window_shell_vtable_t`（`on_menu_update`）、`prism_window_request_menu_full_reset`、`prism_window_query_drag_feedback`、`prism_spine_read_last_drag_feedback`、`prism_spine_read_last_dropped_path`（满足 `N-02` 完整 UTF-16 路径回读）与 `prism_session_diagnostics_t::shell_clean`，全路径保持 `in_host_callback` 防重入保护。
-     - 扩展 [`platforms/shared/prism_wire.h`](../../platforms/shared/prism_wire.h) / [`platforms/shared/prism_wire.c`](../../platforms/shared/prism_wire.c) 实现 `HostEvent 24..28` 编解码与 `"PRMM"` v1 单遍严格解码器；新建纯 ISO C11 [`platforms/shared/prism_menu_tree.h`](../../platforms/shared/prism_menu_tree.h) / [`platforms/shared/prism_menu_tree.c`](../../platforms/shared/prism_menu_tree.c) 实现事务性增量菜单镜像与单一权威 `prism_menu_tree_can_invoke_command`；扩展 [`platforms/shared/prism_spine_bridge.h`](../../platforms/shared/prism_spine_bridge.h) / [`platforms/shared/prism_spine_bridge.c`](../../platforms/shared/prism_spine_bridge.c)（并将 `prism_bridge_window_register` 槽位初始化结构性改为全结构体 `memset(..., 0)`，根治新增可选回调字段漏清零隐患，由本地 ASan+UBSan 先红后绿实证）。
-     - 更新 [`scripts/test-native-hosts.sh`](../../scripts/test-native-hosts.sh) 纳入 `prism_menu_tree.c`（`C11_SRCS`/`MACOS_SHARED_SRCS`/`WIN_SHARED_SRCS`）及 C++17 `extern "C"` 头文件探针（`N-05`），扩充 [`platforms/shared/test_c11_roundtrip.c`](../../platforms/shared/test_c11_roundtrip.c) 至 `27` 项用例并输出 `menu_live=0`。
-  4. **草稿 PR 与三平台 CI 实测**：
-     - 同步更新 `src/{app,spine_native,wire}/pkg.generated.mbti`（仅用 `bash scripts/update-mbti.sh`），推送 `native-menus-and-dnd` 并创建草稿 PR `#6`（`https://github.com/fluxionlab/prism/pull/6`）；GitHub Actions 运行 `49643359226`（`https://github.com/fluxionlab/prism/actions/runs/49643359226`）在 `ubuntu-latest`（`152906879522`）、`windows-latest`（`152906984051`）与 `macos-latest`（`152906875556`）三平台矩阵全部 `conclusion=success`。
-- **实际投入**：活动开发墙钟约 `18m`（另含 GitHub Actions macOS runner 排队等待 `~22m`：首次 `macos-latest` 排队 `15m` 触发 workflow 超时自动取消后 `gh run rerun --failed` 重排，实际运行 `1m56s` 一次通过）。
-- **对照上一圈预期的完成情况**：
-  1. 本机 `bash scripts/ci.sh` 全绿（Native `163/163`、JS `160/160`、Wasm-GC `160/160`、C11 `27/27` `bytes_rc=184/184` `a11y_live=0` `menu_live=0` `runtime_clean=1`、macOS `27/27` `a11y_live=0` `ct_live=0` `runtime_clean=1`、`WINDOWS_STATIC_OK`、`.mbti` 零漂移、`.deps/*` 零污染）且 C11 ASan+UBSan 全绿 → 证据：[`evidence/cycle-2/m01_2_ci.txt`](evidence/cycle-2/m01_2_ci.txt)、[`evidence/cycle-2/m01_2_asan.txt`](evidence/cycle-2/m01_2_asan.txt)。
-  2. 草稿 PR `#6` 对应提交 `aa3a8195622b02b486372e505920aa7f3d257500` 在 GitHub Actions `ubuntu-latest`、`macos-latest`、`windows-latest` 三平台矩阵全部 `conclusion=success`（含 `windows-latest` MSVC `-std:c11 -W4 -WX` `C11_ROUNDTRIP_PASS tests=27 menu_live=0` 与 `WINDOWS_HOST_PASS tests=27`） → 证据：[`evidence/cycle-2/m01_2_draft_pr_ci.txt`](evidence/cycle-2/m01_2_draft_pr_ci.txt)。
-  3. 检查点已提交，证据已落盘于 `docs/native-menus-and-dnd/evidence/cycle-2/`，设计文档已将 `M-01` 标为 `待审`。
-- **进度量的本步值及来源**：建议待验收者复验后将 `未达成的编号要求项(down)` 由 `5` 更新为 `3`（`R1`、`R2`、`R3` 全部达成，同时退休 `R-03` 与 `R-06`，`milestones: 1/3`、`risks: 4/6`）。
-- **本步自查与先红后绿结构性修复记录**：
-  - 首次运行 `test-native-hosts.sh` 时 `test_macos_host` 偶发 `Bus error: 10`；立即使用 Clang ASan+UBSan 对 `test_c11_roundtrip` 定位，在 `test_wire_surface_lost_and_probe_step_codec`（`prism_window_destroy` -> `emit_window_menu_guarded`）100% 稳定复现未初始化 `entry->has_shell` / `entry->shell` 函数指针解引用（`0xbebebebebebebebe`）。
-  - 根因属「手工注册表遗漏」：`prism_bridge_window_register` 仅逐字段清零 `has_interaction`/`has_a11y`，新增 `has_shell` 漏清零。结构性修复为在写入 `window_handle`/`callbacks` 前对整个 `g_routes[g_route_count]` 执行 `memset(..., 0, sizeof(...))`；修复后 ASan+UBSan、`test_c11_roundtrip`、`test_macos_host` 与三平台 CI 100% 零错误通过。
-- **下一步提案及理由**：若验收者复验通过并关闭 `M-01`（退休 `R-03`、`R-06`），建议推进至 **`M-02.1`**（macOS 原生菜单同步 `platforms/macos/prism_macos_menu.{h,m}`、`PrismHostView <NSDraggingDestination>` 接入、`platforms/macos/test_macos_host.m` 像素/载荷/禁用加速键/模态/零泄漏实测与 `scripts/test-native-hosts.sh` 更新）。
-- **复评或换量提案**：无（进度量与 `C = 6` 估算准确，无需复评或换量）。
-- **向主 agent 提过的问题与回答**：无。
+- **本步（`M-02.1`）完成了什么**：
+  1. **macOS 原生菜单栏与加速键同步（`platforms/macos/prism_macos_menu.{h,m}`）**：
+     - 接入 `prism_bridge_window_set_shell_callbacks` 与单一权威 `prism_menu_tree_t`，在 `on_menu_update` 内仅更新镜像树并记录脏位（零 AppKit/重入调用），在 `render_frame`/`dispatch_event`/`recover_surface`/`live_size_or_scale_change` 返回后由 `prism_macos_menu_flush` 增量同步至真实 `NSApp.mainMenu`（以及可独立构建与触发的原生弹出 `NSMenu`）。
+     - 通过追踪子类 `PrismMacosMenu` / `PrismMacosMenuItem` / `PrismMacosMenuTarget` 原子计数全部由 Prism 分配的原生菜单对象（`prism_macos_menu_live_object_count()` -> `menu_live`），全部菜单均显式关闭 `autoenablesItems = NO`，精确同步多级子菜单（`File -> Export -> Export CSV`）、分隔线、`enabled`、`state`（`NSControlStateValueOn/Off`）与 `keyEquivalent`+`keyEquivalentModifierMask`，增量属性更新原地复用同一 `NSMenuItem` 对象（`0` 新建、`0` 全量重建）。
+     - 菜单动作与 `performKeyEquivalent:` 统一经 `prism_menu_tree_can_invoke_command` 单一权威门控拦截禁用项、模态禁用项及过期弹出菜单项；遵循 `N-04` 多窗口隔离（`windowDidBecomeKey:` 切换 `NSApp.mainMenu`，销毁窗口仅在 `NSApp.mainMenu == menu->main_menu` 时置空，且同步解绑 `[NSWindow menu]` 与 `windowsMenu`/`servicesMenu`/`helpMenu` 特殊槽位，防止 AppKit 延迟释放导致泄漏）。
+  2. **macOS `NSDraggingDestination` 拖放闭环（`platforms/macos/prism_macos_host.{h,m}`）**：
+     - `PrismHostView` 遵循 `NSDraggingDestination` 协议并在初始化时注册 `NSPasteboardTypeFileURL` 与 `NSPasteboardTypeString`，实现 `draggingEntered:`、`draggingUpdated:`、`draggingExited:`、`prepareForDragOperation:`、`performDragOperation:` 与 `wantsPeriodicDraggingUpdates`，将 AppKit 窗口左下角坐标经 `convertPoint:fromView:nil` 转换至场景图左上角逻辑坐标，经 `HostEvent 25..28` 路由并返回匹配 `NSDragOperation`（`None`/`Copy`/`Move`/`Link`）。
+     - 提供真实隔离 `NSPasteboard` + `PrismHeadlessDraggingInfo` 驱动接口，端到端演练 `PrismHostView` 原生拖放协议与 `prism_bridge_window_query_drag_feedback` / `prism_bridge_window_read_dropped_path` 载荷回读。
+  3. **自动化实测与门禁强化（`platforms/macos/test_macos_host.m`、`scripts/test-native-hosts.sh`）**：
+     - 新增 4 个 macOS 实测用例（总计 `31/31` 通过），覆盖真实 `NSApp.mainMenu` / 弹出 `NSMenu` / `performKeyEquivalent:` 禁用与模态拦截、多窗口 `N-04` 与 `HostEvent::Close` 立即清零、`APP_KIND_WORKSPACE` 在 `AUTO/Metal` 与 `CG-fallback` 双后端下的圆角裁剪角外零误命中、离屏持久背板局部高亮像素回读（`0` 布局补丁、`0` CoreText 重塑、`< 25000 px^2` 微脏区与 Metal 局部上传）与 `draggingExited:` 字节级无残影恢复、滚动裁剪切换、Retina `2.0x` DPI 缩放拖放、中文路径与四字节 Emoji 代理对载荷精确一致、模态零穿透及 6 轮重建 + 全量重置后 `menu_live=0`。
+     - 更新 `scripts/test-native-hosts.sh` 纳入 `prism_macos_menu.m` 并强制校验 `MACOS_HOST_PASS` 同时输出 `menu_live=0`、`a11y_live=0`、`ct_live=0`、`runtime_clean=1`；严禁业务控件替代检查零命中。
+- **自查发现与先红后绿修复证据**：
+  - 交验前自查新增「在 `prism_macos_host_destroy()` 之前单独派发 `HostEvent::Close` 并立即断言 `menu_live == 0`」与多窗口 `NSWindowDidBecomeKeyNotification` 对照用例，复现到 `FAIL: menu_live == 0 immediately after HostEvent::Close (actual=1 expected=0)`。
+  - 根因定位：AppKit 在设置 `NSApp.mainMenu` 后会在存活的 `NSWindow`（`[win menu]`）缓存对该 `NSMenu` 的强引用，直到窗口关闭才释放；同时 `prism_macos_menu_get_stats` 内的 `[NSApp mainMenu]` 读取需包裹在 `@autoreleasepool` 中避免延迟释放。
+  - 结构性修复：在 `prism_macos_menu_teardown` 与空菜单栏路径中同步解绑 `[win setMenu:nil]`（仅当 `[win menu] == menu->main_menu`），并在全部子菜单移除/重建路径经 `detach_submenu_from_nsapp_special_slots` 解除 `windowsMenu`/`servicesMenu`/`helpMenu` 关联；复跑同组测试由红转绿（`menu_live=0` 在 `HostEvent::Close` 后立即成立，且 31/31 全绿 + Clang ASan/UBSan 零错误）。
+- **实际投入**：活动墙钟约 `13m`（`05:15`–`05:28 +0800`，低于预计 `18–25m`）。
+- **对照预期的完成情况**：
+  1. `bash scripts/ci.sh` 与 `bash scripts/test-native-host-gate.sh` 全部零警告通过，输出 `MACOS_HOST_PASS tests=31 moonbit_init=1 bytes_rc=362/362 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 runtime_clean=1`，`.mbti` 零漂移、`.deps/{delta,layout,locus}` 零污染（证据：`docs/native-menus-and-dnd/evidence/cycle-3/m02_1_ci.txt`、`m02_1_gate.txt`）。
+  2. Clang `-fsanitize=address,undefined` 独立编译运行全部 31 项 macOS 宿主测试零错误通过（证据：`docs/native-menus-and-dnd/evidence/cycle-3/m02_1_asan.txt`）。
+  3. 里程碑 `M-02` 已标为 **`待审`**，检查点已提交并推送至 `origin native-menus-and-dnd`（草稿 PR `#6`）。
+- **进度量本步值及来源**：待验收者独立确认后，`未达成的编号要求项(down)` 预计由 `3` 降至 `2`（`R4` 达成，剩余 `R5`、`R6`）。
+- **下一步提案及理由**：提案由验收者独立核验 `M-02`（`待审`），通过后推进至 **`M-03.1`**（实现 Windows 原生 `HMENU`+`CreateAcceleratorTableW`+`WM_COMMAND` 与 COM `IDropTarget` 闭环，更新 `scripts/test-native-hosts.sh`，并在草稿 PR `#6` 上通过 `windows-latest` / `ubuntu-latest` / `macos-latest` 三平台矩阵实测以退休 `R-04` 与 `R-05`）。
+- **复评或换量提案**：无（进度与单位成本完全符合估算）。
+- **向主 agent 提过的问题及回答**：无。

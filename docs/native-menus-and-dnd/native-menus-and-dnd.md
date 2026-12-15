@@ -1,13 +1,13 @@
 ```text
 status: 实现中
 design-round: 0/3
-cycle: 1/6
-current-milestone: M-01
-milestones: 0/3
-risks: 2/6
-progress: 未达成的编号要求项(down): 6, 5
+cycle: 2/6
+current-milestone: M-02
+milestones: 1/3
+risks: 4/6
+progress: 未达成的编号要求项(down): 6, 5, 3
 reentries: 0
-next-step: M-01.2：集成 src/app/ 工作台菜单与圆角滚动 DropDock、扩展 src/spine_native/ 与 platforms/shared/（含 prism_menu_tree.{h,c} 与 C11 往返），开草稿 PR 并确认三平台 CI 全绿以标 M-01 待审
+next-step: M-02.1：实现 macOS 原生菜单同步（platforms/macos/prism_macos_menu.{h,m}）与 PrismHostView <NSDraggingDestination> 拖放桥接，扩充 test_macos_host.m 实测与 scripts/test-native-hosts.sh 门禁（menu_live=0）并标 M-02 待审
 ```
 
 # 设计文档：`native-menus-and-dnd`（Q-07 桌面原生应用菜单栏与操作系统级拖放路由闭环）
@@ -106,10 +106,10 @@ next-step: M-01.2：集成 src/app/ 工作台菜单与圆角滚动 DropDock、�
 |---|---|---|---|---|
 | R-01 | macOS 无头环境下 `NSApp.mainMenu`、`[menu setAutoenablesItems:NO]`、`performKeyEquivalent:` 禁用拦截及 flipped `NSDraggingDestination` 坐标与 ARC 清理是否全部成立 | D-05 | 立项期最小实验 E1（[`evidence/d0/e1_macos_menu_dnd_probe.txt`](evidence/d0/e1_macos_menu_dnd_probe.txt)）已证实全部成立且 `live_targets=0` | **已退休** |
 | R-02 | `@locus.hit_test` 是否原生支持 `ClipShape::RoundedRect` 后代裁剪与滚动 `W_children` 逆变换且输出完整 `node_path()` | D-01, D-04 | 立项期核读 `.deps/locus/src/input/hit_testing.mbt#L328-L422` 证实原生支持；将在 `M-01.1` / `M-01.2` 以带圆角裁剪滚动场景的真实单测固化验证 | **已退休** |
-| R-03 | `APP_KIND_WORKSPACE` 增补菜单与左分栏 `DropDock` 后是否保持所有既有 Q-05/Q-06 坐标、节点上限（`<350/<400/<900`）与 `a11y<=160` 全绿 | D-04 | 在 `M-01.2` 集成后全量运行 `workspace_test.mbt`、`a11y_integration_test.mbt` 与 `test_macos_host.m` 实测；若节点预算吃紧，分支为精简 `DropDock` 内部装饰节点（保留 3 个卡片与 1 个圆角裁剪滚动容器）而不修改既有阈值 | 开放（`M-01` 退休） |
+| R-03 | `APP_KIND_WORKSPACE` 增补菜单与左分栏 `DropDock` 后是否保持所有既有 Q-05/Q-06 坐标、节点上限（`<350/<400/<900`）与 `a11y<=160` 全绿 | D-04 | `M-01.2` 集成后干净克隆全量实测通过（`scopes=752<900`、`layout=279<350`、`scene=313<400`、`a11y peak_elems=118<=160`，`workspace_test.mbt`/`a11y_integration_test.mbt`/`test_macos_host.m` 零退化） | **已退休** |
 | R-04 | `windows-latest` 上 `prism_windows_host.cpp` 当前已调用 `CoInitializeEx`，引入 `OleInitialize` + `RegisterDragDrop` 时是否因 COM 公寓模型冲突返回 `RPC_E_CHANGED_MODE` 或影响现有 UIAutomation COM Provider | D-06 | 在 `M-03.1` 核查现有 `CoInitializeEx` 参数（统一使用 `COINIT_APARTMENTTHREADED` / `OleInitialize`）并推送草稿 PR 到 `windows-latest` 实测；若 UIA 与 OLE 共存 STA 成立则全程验证 `RegisterDragDrop`/`RevokeDragDrop` 返回 `S_OK`；若某测试线程处于 MTA 则记录 `ole_register_hr` 并在 STA 测试线程与直接 `IDropTarget` 路径双验证，同时断言 `drop_target_live=0`、`uia_live=0` | 开放（`M-03` 退休） |
 | R-05 | `windows-latest` 无头 `HWND`（隐藏窗口 `WS_OVERLAPPEDWINDOW` 未显示）上 `SetMenu` / `GetMenuItemInfoW` / `TranslateAcceleratorW` / `ScreenToClient` 在不同 DPI 下的精确行为 | D-06 | 在 `M-03.1` 推送草稿 PR 到 `windows-latest` 实测；若隐藏窗口下 `SetMenu` 改变客户区高度影响既有像素坐标，分支为在测试窗口显式通过 `AdjustWindowRectExForDpi(..., bMenu=TRUE, ...)` 补偿窗口外框尺寸，或仅在挂载了菜单的会话按需附着 `HMENU` 并保持像素客户区尺寸恒定 | 开放（`M-03` 退休） |
-| R-06 | 共享 `MenuUpdate` / 变长拖放 `HostEvent` 在跨平台 MSVC `-W4 -WX` 与 Clang/GCC `-std=c11 -Wall -Wextra -Werror` 下是否存在对齐、有符号/无符号转换或内存/ASan 边界问题 | D-02, D-03 | 在 `M-01.2` 本机 Clang + ASan/UBSan 实测并经草稿 PR 在 `ubuntu-latest`（GCC/Clang）与 `windows-latest`（MSVC `-W4 -WX`）实测全绿退休 | 开放（`M-01` 退休） |
+| R-06 | 共享 `MenuUpdate` / 变长拖放 `HostEvent` 在跨平台 MSVC `-W4 -WX` 与 Clang/GCC `-std=c11 -Wall -Wextra -Werror` 下是否存在对齐、有符号/无符号转换或内存/ASan 边界问题 | D-02, D-03 | `M-01.2` 本机干净克隆 Clang `-std=c11 -Wall -Wextra -Werror` + ASan/UBSan 全绿，且草稿 PR `#6`（`aa3a819`）GitHub Actions 运行 `49643359226` 在 `ubuntu-latest`、`macos-latest`、`windows-latest`（MSVC `-std:c11 -W4 -WX`）三平台矩阵全绿 | **已退休** |
 
 ## 5. 验收契约
 
@@ -155,8 +155,8 @@ next-step: M-01.2：集成 src/app/ 工作台菜单与圆角滚动 DropDock、�
 
 | 里程碑 | 可观察结果 | 覆盖要求 | 前置 | 验收命令 | 退休风险 | 进度量 | 估算圈数与依据 | 量反映不了的完成条件 | 初始步划分 |
 |---|---|---|---|---|---|---|---|---|---|
-| **M-01**（竖切主干，状态：`待审`） | `src/shell/` 菜单与 `@locus.hit_test`/LCA 拖放内核、`src/wire/` `MenuUpdate`+拖放事件、`src/app/` 工作台集成（菜单栏 + 圆角裁剪滚动 `DropDock`）、`src/spine_native/` 与 `platforms/shared/prism_menu_tree.{h,c}` + C11 往返全绿并开草稿 PR | R1, R2, R3 | 无 | `bash scripts/ci.sh`（三后端 + C11 + 既有 macOS/Win 静态检查） | R-03, R-06 | `未达成的编号要求项(down)`（`6 -> 3`） | 2 圈（参照 Q-06 M-01 实测 2 步 × 1 圈/步） | `src/shell/moon.pkg` 无反向依赖；既有 Q-05/Q-06 断言零退化；草稿 PR 已建并触发 CI | `M-01.1`：`src/shell/` + `src/wire/` 及三后端测试；`M-01.2`：`src/app/` + `src/spine_native/` + `platforms/shared/`（含 `prism_menu_tree.{h,c}` 与 `test_c11_roundtrip.c`）+ 草稿 PR |
-| **M-02**（macOS 原生闭环） | macOS `NSApp.mainMenu`/原生弹出 `NSMenu`/`performKeyEquivalent:` 增量同步与 `PrismHostView <NSDraggingDestination>` 实测闭环（菜单响应、禁用拦截、模态协同、圆角/滚动裁剪拖放命中与局部像素脏区、中文路径/Emoji 载荷、反复重建与关窗零泄漏） | R4 | M-01 | `bash scripts/ci.sh`（含 `PRISM_MACOS=required`、`menu_live=0`、`ct_live=0`、`a11y_live=0`、`runtime_clean=1`） | 无（R-01 已退休） | `未达成的编号要求项(down)`（`3 -> 2`） | 1 圈（参照 Q-06 M-02 macOS 实测 1 步 1 圈） | 禁用菜单项快捷键 0 触发；离屏背板像素局部高亮脏区验证无全屏重绘与移出残留 | `M-02.1`：`platforms/macos/prism_macos_menu.{h,m}`、`prism_macos_host.{h,m}`、`test_macos_host.m` 与 `scripts/test-native-hosts.sh` 更新并全绿 |
+| **M-01**（竖切主干，状态：`已完成`） | `src/shell/` 菜单与 `@locus.hit_test`/LCA 拖放内核、`src/wire/` `MenuUpdate`+拖放事件、`src/app/` 工作台集成（菜单栏 + 圆角裁剪滚动 `DropDock`）、`src/spine_native/` 与 `platforms/shared/prism_menu_tree.{h,c}` + C11 往返全绿并开草稿 PR | R1, R2, R3 | 无 | `bash scripts/ci.sh`（三后端 + C11 + 既有 macOS/Win 静态检查） | R-03, R-06 | `未达成的编号要求项(down)`（`6 -> 3`） | 2 圈（参照 Q-06 M-01 实测 2 步 × 1 圈/步） | `src/shell/moon.pkg` 无反向依赖；既有 Q-05/Q-06 断言零退化；草稿 PR 已建并触发 CI | `M-01.1`：`src/shell/` + `src/wire/` 及三后端测试；`M-01.2`：`src/app/` + `src/spine_native/` + `platforms/shared/`（含 `prism_menu_tree.{h,c}` 与 `test_c11_roundtrip.c`）+ 草稿 PR |
+| **M-02**（macOS 原生闭环，状态：`待审`） | macOS `NSApp.mainMenu`/原生弹出 `NSMenu`/`performKeyEquivalent:` 增量同步与 `PrismHostView <NSDraggingDestination>` 实测闭环（菜单响应、禁用拦截、模态协同、圆角/滚动裁剪拖放命中与局部像素脏区、中文路径/Emoji 载荷、反复重建与关窗零泄漏） | R4 | M-01 | `bash scripts/ci.sh`（含 `PRISM_MACOS=required`、`menu_live=0`、`ct_live=0`、`a11y_live=0`、`runtime_clean=1`） | 无（R-01 已退休） | `未达成的编号要求项(down)`（`3 -> 2`） | 1 圈（参照 Q-06 M-02 macOS 实测 1 步 1 圈） | 禁用菜单项快捷键 0 触发；离屏背板像素局部高亮脏区验证无全屏重绘与移出残留 | `M-02.1`：`platforms/macos/prism_macos_menu.{h,m}`、`prism_macos_host.{h,m}`、`test_macos_host.m` 与 `scripts/test-native-hosts.sh` 更新并全绿 |
 | **M-03**（Windows 原生闭环与 PR 合入 `main`） | Windows `HMENU`+`CreateAcceleratorTableW`+`WM_COMMAND` 与 COM `IDropTarget` 实测闭环；三平台 GitHub Actions 全绿并合入 `origin/main` 且干净克隆核验通过 | R5, R6 | M-02 | 本机 `bash scripts/ci.sh` + GitHub Actions `ubuntu-latest`/`macos-latest`/`windows-latest` 全绿 + `gh pr merge --merge` + `origin/main` 干净克隆复验 | R-04, R-05 | `未达成的编号要求项(down)`（`2 -> 0`） | 2–3 圈（参照 Q-06 M-03 实测 2 步 + 预留 1 圈缓冲用于 Windows CI 实测修正） | `hmenu_live=0`、`haccel_live=0`、`drop_target_live=0`、`uia_live=0`、`dw_live=0`、`runtime_clean=1`；PR 已合入 `origin/main` 且 `.deps/*` 零污染 | `M-03.1`：`platforms/windows/prism_windows_menu.{h,cpp}`、`prism_windows_dnd.{h,cpp}`、`prism_windows_host.{h,cpp}`、`test_windows_host.cpp`、`scripts/test-native-hosts.sh` 及三平台草稿 PR CI 全绿；`M-03.2`：合并最新 `origin/main`、转正 PR、三平台 CI 全绿后 `gh pr merge --merge` 合入 `main` |
 
 ## 7. 估算与硬预算

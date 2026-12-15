@@ -118,3 +118,58 @@
 - **本轮用量**：无（执行环境未报告 token/费用；外部付费 `0 美元`）
 - **活动墙钟**：`18m` 开发 + `22m` 远端 CI 队列等待（`04:28`–`05:09 +0800`）
 - **下一步**：提交本步文档/证据落盘检查点并交由主 agent 派发 `cycle=2` 独立验收者核验 `M-01`（`待审`）。
+
+## 派发验收 cycle=2 | 主 agent
+- **时间**：`2026-12-16 05:11 +0800`
+- **派发对象**：验收者（圈 `2`，核验步 `M-01.2` 检查点 `aa3a819` / `c094085` 及里程碑 `M-01` 待审）
+- **模型与强度**：Gemini 4 Neon / High（`invoke_subagent(TypeName="self", Model="inherit")`）
+- **摘要**：核对 `M-01.2` 已提交检查点 `aa3a819`（草稿 PR `#6` 三平台 CI `49643359226` 全绿）与证据提交 `c094085`（工作树干净），已填写「工作者提案」并标 `M-01` 为 `待审`，派发独立验收者执行 `cycle=2` 全量核验。
+- **用量**：无
+
+
+## 圈 2（核验步 M-01.2 与里程碑 M-01 待审） | 验收者
+- **模型与强度**：Gemini 4 Neon / High（Antigravity `invoke_subagent(TypeName="self", Model="inherit")`）
+- **结论**：**`接受`**——在 `_build/verify-cycle-2` 干净克隆（checkout 代码检查点 `aa3a8195622b02b486372e505920aa7f3d257500`，确认 `aa3a819..HEAD` 仅含 `docs/native-menus-and-dnd/` 差异；显式传入只读上游路径执行 `ensure-deps.sh`，复验后已删除临时目录）上全量独立复验通过，无阻塞实现缺陷与验证缺口；里程碑 **`M-01`** 标为 **`已完成`**（`milestones: 1/3`），风险 **`R-03`** 与 **`R-06`** 标为 **`已退休`**（`risks: 4/6`），进度量 `未达成的编号要求项(down)` 记账 `6, 5 -> 3`（`R1`、`R2`、`R3` 全部达成），`cycle` 推进至 `2/6`，`current-milestone` 切至 `M-02`，`next-step` 推进至 `M-02.1`。
+- **对上一轮预期的逐条核对**：
+  1. 「干净克隆运行 `bash scripts/ci.sh` 零警告全绿且 `APP_KIND_WORKSPACE` 满足全部节点规模上限（可退休 `R-03`）」→ **命中**（干净克隆 `bash scripts/ci.sh` + `bash scripts/test-native-host-gate.sh` 退出码 `0`：Native `163/163`、JS `160/160`、Wasm-GC `160/160`、C11 `27/27` `bytes_rc=184/184` `a11y_live=0` `menu_live=0` `runtime_clean=1`、C++17 探针含 `prism_menu_tree.h` 通过、macOS `27/27` `scopes=752<900` `layout=279<350` `scene=313<400` `peak_elems=118<=160` `a11y_live=0` `ct_live=0` `runtime_clean=1`、`WINDOWS_STATIC_OK`，`.deps/*` 零污染；独立 Clang ASan+UBSan `test_c11_roundtrip` `27/27` 零错通过）。
+  2. 「分支 `native-menus-and-dnd` 已推送并开启草稿 PR，当前提交对应的 GitHub Actions `ubuntu-latest`、`macos-latest`、`windows-latest` 三平台检查全部 `conclusion=success`（可退休 `R-06`）」→ **命中**（独立执行 `gh pr view 6` 与 `gh run view 49643359226` 确认 PR `#6` `isDraft=true`、`headRefOid=aa3a8195622b02b486372e505920aa7f3d257500`，三平台 job `152906875556`/`152906879522`/`152906984051` 全部 `conclusion=success`）。
+  3. 「检查点已提交，留存 `evidence/cycle-2/` 证据并将 `M-01` 标为 `待审`；预计 `M-01.2` 工作者投入 `20–30m` 活动墙钟」→ **命中**（代码提交 `aa3a819` + 证据提交 `c094085`，`evidence/cycle-2/` 三份证据齐全，实际活动开发墙钟 `18m`，另含远端 macOS runner 排队重排等待 `22m`）。
+  - 偏离核对：无偏离（`macos-latest` 首次队列超时按「资源等待不结束轮次」重排通过）。
+  - 估算核对点（`M-01` 结束）：预计 `2` 圈、实际 `2` 圈完成，单位成本吻合 `C = 6` 估算，无需调整 `C` 或复评。
+- **本轮写下的预期与预计投入**：
+  1. 干净克隆运行 `bash scripts/ci.sh` 与 `bash scripts/test-native-host-gate.sh` 零警告通过，macOS 原生宿主实测输出包含 `MACOS_HOST_PASS` 且强制断言 `menu_live=0`、`a11y_live=0`、`ct_live=0`、`runtime_clean=1`，新增与既有 27 项用例零失败、`.deps/*` 零污染。
+  2. `platforms/macos/test_macos_host.m` 实测覆盖真实 `NSApp.mainMenu`/弹出 `NSMenu`/`performKeyEquivalent:` 禁用拦截、多窗口菜单隔离（`N-04`）、`NSDraggingDestination` 圆角/滚动裁剪零误命中、离屏背板局部高亮像素回读与移出擦除、以及真实 `NSPasteboard` 中文路径与 Emoji 文本跨端一致回读。
+  3. 检查点已提交，留存 `evidence/cycle-3/` 证据并将 `M-02` 标为 `待审`；预计 `M-02.1` 工作者投入 `18–25m` 活动墙钟。
+- **偏离说明**：无（严格在 `_build/verify-cycle-2` 干净克隆独立复验并清理临时克隆目录，同时补跑独立 Clang ASan+UBSan）。
+- **证据位置**：
+  - `docs/native-menus-and-dnd/native-menus-and-dnd-acceptance.md`
+  - `docs/native-menus-and-dnd/native-menus-and-dnd.md`（状态头 `cycle: 2/6`、`current-milestone: M-02`、`milestones: 1/3`、`risks: 4/6`、`progress: 6, 5, 3`、`next-step: M-02.1`）
+  - 独立干净克隆复验提交：`aa3a8195622b02b486372e505920aa7f3d257500`（`bash scripts/ci.sh` + `test-native-host-gate.sh` `25s` 全绿，Clang ASan+UBSan `test_c11_roundtrip` `27/27` 全绿，独立 `gh run view 49643359226` 三平台 `success`）
+- **本轮用量**：无（执行环境未报告 token/费用；外部付费 `0 美元`）
+- **活动墙钟**：`3m`（`05:10`–`05:13 +0800`）
+- **下一步**：交主 agent 按状态头 `next-step` 派发新工作者执行 `M-02.1`。
+
+## 派发 M-02.1 | 主 agent
+- **时间**：`2026-12-16 05:15 +0800`
+- **派发对象**：工作者（步 `M-02.1`）
+- **模型与强度**：Gemini 4 Neon / High（`invoke_subagent(TypeName="self", Model="inherit")`）
+- **摘要**：`cycle=2` 独立验收结论为 `接受`，里程碑 `M-01` 已标为 `已完成`，风险 `R-03`/`R-06` 已退休，`progress` 推进为 `6, 5, 3`；核对状态头与验收记录一致后派发新工作者执行 `M-02.1`（macOS `NSMenu` + `NSDraggingDestination` 闭环）。
+- **用量**：无
+
+## 圈 3（步 M-02.1） | 工作者
+- **模型与强度**：Gemini 4 Neon / High（Antigravity `invoke_subagent(TypeName="self", Model="inherit")`）
+- **结论**：完成 `M-02.1`——新增 `platforms/macos/prism_macos_menu.{h,m}` 实现基于共享 `prism_menu_tree_t` 的非重入增量 `NSApp.mainMenu` / 原生弹出 `NSMenu` / `performKeyEquivalent:` 同步与 `N-04` 多窗口隔离，在 `PrismHostView` 实现 `<NSDraggingDestination>`（`NSPasteboardTypeFileURL`/`NSPasteboardTypeString`、flipped 坐标转换与 `NSDragOperation` 反馈），在 `platforms/macos/test_macos_host.m` 增补 4 项端到端实测（总计 `31/31` 覆盖 `AUTO/Metal` 与 `CG-fallback` 像素回读、圆角/滚动裁剪、Retina `2.0x`、中文路径与 Emoji 代理对、模态协同与 6 轮重建零泄漏），强化 `scripts/test-native-hosts.sh` 门禁校验 `menu_live=0`；全量通过 `bash scripts/ci.sh`、`bash scripts/test-native-host-gate.sh` 与 Clang ASan+UBSan，标 `M-02` 为 `待审` 并提交推送交独立验收者判定。
+- **对上一轮预期的逐条核对**：
+  1. 「干净克隆运行 `bash scripts/ci.sh` 与 `bash scripts/test-native-host-gate.sh` 零警告通过，macOS 输出包含 `MACOS_HOST_PASS` 且 `menu_live=0`、`a11y_live=0`、`ct_live=0`、`runtime_clean=1`，新增与既有 27 项用例零失败、`.deps/*` 零污染」→ **待验收者独立核对**（本机实测全绿：`MACOS_HOST_PASS tests=31 moonbit_init=1 bytes_rc=362/362 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 runtime_clean=1`，ASan+UBSan `31/31` 零错，`.deps/*` 0 脏文件；证据：`docs/native-menus-and-dnd/evidence/cycle-3/m02_1_ci.txt`、`m02_1_gate.txt`、`m02_1_asan.txt`）。
+  2. 「`platforms/macos/test_macos_host.m` 实测覆盖真实 `NSApp.mainMenu`/弹出 `NSMenu`/`performKeyEquivalent:` 禁用拦截、多窗口菜单隔离（`N-04`）、`NSDraggingDestination` 圆角/滚动裁剪零误命中、离屏背板局部高亮像素回读与移出擦除、以及真实 `NSPasteboard` 中文路径与 Emoji 文本跨端一致回读」→ **待验收者独立核对**（已在 Test 28–31 全量实测并留存日志）。
+  3. 「检查点已提交，留存 `evidence/cycle-3/` 证据并将 `M-02` 标为 `待审`；预计 `M-02.1` 工作者投入 `18–25m` 活动墙钟」→ 实际活动墙钟 `13m`（`05:15`–`05:28 +0800`）。
+- **本轮写下的预期与预计投入**：提案下一步 `M-03.1`（Windows 原生 `HMENU`+`CreateAcceleratorTableW`+`WM_COMMAND` 与 COM `IDropTarget` 闭环及三平台草稿 PR CI 实测，预计活动墙钟 `25–35m`；最终预期由验收者定夺）。
+- **偏离说明**：无（自查阶段发现 `HostEvent::Close` 未销毁 `NSWindow` 前 `[win menu]` 持有 1 个 `PrismMacosMenu` 引用导致 `menu_live=1`，已在 `prism_macos_menu_teardown` 与空菜单路径统一解绑 `[win setMenu:nil]` 及 `NSApp` 特殊子菜单槽位并完成先红后绿回归验证）。
+- **证据位置**：
+  - `docs/native-menus-and-dnd/evidence/cycle-3/m02_1_ci.txt`
+  - `docs/native-menus-and-dnd/evidence/cycle-3/m02_1_gate.txt`
+  - `docs/native-menus-and-dnd/evidence/cycle-3/m02_1_asan.txt`
+  - `docs/native-menus-and-dnd/native-menus-and-dnd-acceptance.md`（「工作者提案」段）
+- **本轮用量**：无（执行环境未报告 token/费用；外部付费 `0 美元`）
+- **活动墙钟**：`13m`（`05:15`–`05:28 +0800`）
+- **下一步**：提交 `M-02.1` 检查点并推送至 `origin native-menus-and-dnd`，交主 agent 派发 `cycle=3` 独立验收者核验 `M-02`（`待审`）。
