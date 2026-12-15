@@ -1,13 +1,13 @@
 ```text
 status: 实现中
 design-round: 0/3
-cycle: 1/9
+cycle: 2/9
 current-milestone: M-01
 milestones: 0/3
 risks: 2/6
-progress: 未达成的编号要求项(down): 8, 8
+progress: 未达成的编号要求项(down): 8, 8, 8
 reentries: 0
-next-step: M-01.1: 修复 DEF-01（IME 范围 start+len Int32 溢出与 key_arg 标量防护）与 DEF-02（WorkspaceSnapshot.cursor 单一权威指针来源）并补充回归测试，全门禁零警告通过
+next-step: M-01.2: 扩展 src/spine_native 与 platforms/shared 交互回调表及非重入查询，实现 C11 工作台轨迹回放与 4K 微脏区/零泄漏实测，推送分支开草稿 PR 并标 M-01 待审
 ```
 
 # Q-05 设计文档：原生输入法闭环与高密度桌面工作台宿主集成
@@ -144,7 +144,7 @@ next-step: M-01.1: 修复 DEF-01（IME 范围 start+len Int32 溢出与 key_arg 
 
 | 里程碑 | 状态 | 前置 | 覆盖编号要求 | 退休风险 | 进度量 | 估算圈数 |
 |---|---|---|---|---|---|---|
-| **M-01**（竖切：协议 + `AppSession` 工作台聚合 + C-ABI 交互桥接 + C11 往返与草稿 PR 早期 CI） | `开放` | 无 | 1, 2, 3, 7(C11) | R-03, R-04 | `未达成的编号要求项(down)`（8→5） | 3 圈（2 主步 + 1 修复余量） |
+| **M-01**（竖切：协议 + `AppSession` 工作台聚合 + C-ABI 交互桥接 + C11 往返与草稿 PR 早期 CI） | `待审` | 无 | 1, 2, 3, 7(C11) | R-03, R-04 | `未达成的编号要求项(down)`（8→5） | 3 圈（2 主步 + 1 修复余量） |
 | **M-02**（macOS 原生外骨骼：CoreText 查询 + `NSTextInputClient` + `NSPasteboard` + 4K 微脏区/捕获得分实测） | `开放` | M-01 | 1, 3(macOS), 4(macOS), 5, 7(macOS) | R-05 | `未达成的编号要求项(down)`（5→3） | 3 圈（2 主步 + 1 修复余量） |
 | **M-03**（Windows 原生外骨骼：DirectWrite 查询 + Win32 IMM32 薄层 + `CF_UNICODETEXT` + 三平台 CI 合入 `main`） | `开放` | M-02 | 1, 3(Win), 4(Win), 6, 7(Win), 8 | R-06 | `未达成的编号要求项(down)`（3→0） | 3 圈（2 主步 + 1 修复余量） |
 

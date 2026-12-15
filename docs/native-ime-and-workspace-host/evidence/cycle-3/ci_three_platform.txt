@@ -1,0 +1,28 @@
+=== Draft PR #4 ===
+{"headRefName":"native-ime-and-workspace-host","headRefOid":"852bd661ea2ff5f81be91b97a35bbf1773dceff0","isDraft":true,"number":4,"state":"OPEN","url":"https://github.com/fluxionlab/prism/pull/4"}
+=== CI Run 49556564375 Summary ===
+{"conclusion":"success","databaseId":49556564375,"headSha":"852bd661ea2ff5f81be91b97a35bbf1773dceff0","jobs":[{"completedAt":"2026-12-15T14:22:34Z","conclusion":"success","id":152595619018,"name":"check (macos-latest)","startedAt":"2026-12-15T14:21:21Z","status":"completed"},{"completedAt":"2026-12-15T13:57:20Z","conclusion":"success","id":152595621137,"name":"check (ubuntu-latest)","startedAt":"2026-12-15T13:55:59Z","status":"completed"},{"completedAt":"2026-12-15T13:57:48Z","conclusion":"success","id":152595622814,"name":"check (windows-latest)","startedAt":"2026-12-15T13:55:59Z","status":"completed"}],"status":"completed","url":"https://github.com/fluxionlab/prism/actions/runs/49556564375"}
+=== Key PASS lines from 3-platform logs ===
+check (macos-latest)	Run CI gates	2026-12-15T14:21:52.6831320Z Total tests: 137, passed: 137, failed: 0.
+check (macos-latest)	Run CI gates	2026-12-15T14:22:01.0289220Z Total tests: 134, passed: 134, failed: 0.
+check (macos-latest)	Run CI gates	2026-12-15T14:22:04.9076230Z Total tests: 134, passed: 134, failed: 0.
+check (macos-latest)	Run CI gates	2026-12-15T14:22:25.2258040Z ==> [native-hosts] Archive moonbit_init defined symbol count: 1
+check (macos-latest)	Run CI gates	2026-12-15T14:22:26.4202960Z C11_ROUNDTRIP_PASS tests=19 moonbit_init=1 bytes_rc=135/135 active_sessions=0 active_windows=0 runtime_clean=1
+check (macos-latest)	Run CI gates	2026-12-15T14:22:29.1834510Z MACOS_HOST_PASS tests=16 moonbit_init=1 bytes_rc=99/99 active_sessions=0 active_windows=0 runtime_clean=1
+check (macos-latest)	Run CI gates	2026-12-15T14:22:29.3385740Z ==> [native-hosts] Windows static & protocol boundary checks passed (WINDOWS_STATIC_OK).
+check (macos-latest)	Run CI gates	2026-12-15T14:22:29.6205640Z ==> All prism CI gates passed.
+check (ubuntu-latest)	UNKNOWN STEP	2026-12-15T13:56:27.2106316Z Total tests: 137, passed: 137, failed: 0.
+check (ubuntu-latest)	UNKNOWN STEP	2026-12-15T13:56:35.2144289Z Total tests: 134, passed: 134, failed: 0.
+check (ubuntu-latest)	UNKNOWN STEP	2026-12-15T13:56:38.8380594Z Total tests: 134, passed: 134, failed: 0.
+check (ubuntu-latest)	UNKNOWN STEP	2026-12-15T13:57:13.1863509Z ==> [native-hosts] Archive moonbit_init defined symbol count: 1
+check (ubuntu-latest)	UNKNOWN STEP	2026-12-15T13:57:15.7028310Z C11_ROUNDTRIP_PASS tests=19 moonbit_init=1 bytes_rc=135/135 active_sessions=0 active_windows=0 runtime_clean=1
+check (ubuntu-latest)	UNKNOWN STEP	2026-12-15T13:57:15.7975471Z ==> [native-hosts] Windows static & protocol boundary checks passed (WINDOWS_STATIC_OK).
+check (ubuntu-latest)	UNKNOWN STEP	2026-12-15T13:57:15.8520823Z ==> All prism CI gates passed.
+check (windows-latest)	UNKNOWN STEP	2026-12-15T13:57:02.0150890Z Total tests: 137, passed: 137, failed: 0.
+check (windows-latest)	UNKNOWN STEP	2026-12-15T13:57:10.8797662Z Total tests: 134, passed: 134, failed: 0.
+check (windows-latest)	UNKNOWN STEP	2026-12-15T13:57:14.5361284Z Total tests: 134, passed: 134, failed: 0.
+check (windows-latest)	UNKNOWN STEP	2026-12-15T13:57:33.2191647Z ==> [native-hosts] Windows COFF archive moonbit_init defined symbol count: 1
+check (windows-latest)	UNKNOWN STEP	2026-12-15T13:57:33.3733864Z ==> [native-hosts] Windows MSVC CRT flag matched to archive: -MT
+check (windows-latest)	UNKNOWN STEP	2026-12-15T13:57:34.4704130Z C11_ROUNDTRIP_PASS tests=19 moonbit_init=1 bytes_rc=135/135 active_sessions=0 active_windows=0 runtime_clean=1
+check (windows-latest)	UNKNOWN STEP	2026-12-15T13:57:39.2980944Z WINDOWS_HOST_PASS tests=16 moonbit_init=1 bytes_rc=101/101 active_sessions=0 active_windows=0 runtime_clean=1
+check (windows-latest)	UNKNOWN STEP	2026-12-15T13:57:39.6469104Z ==> All prism CI gates passed.
