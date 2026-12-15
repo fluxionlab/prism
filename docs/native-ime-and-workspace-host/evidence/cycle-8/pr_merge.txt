@@ -1,0 +1,15 @@
+=== Merging PR #4 into main ===
+
+=== Fetching origin ===
+From github.com:fluxionlab/prism
+   8832106..d942662  main       -> origin/main
+
+=== PR #4 post-merge status ===
+{"isDraft":false,"mergeCommit":{"oid":"d942662e5d9e319d9057a62d717454073129626f"},"mergedAt":"2026-12-15T17:34:44Z","number":4,"state":"MERGED","url":"https://github.com/fluxionlab/prism/pull/4"}
+
+=== origin/main verification ===
+origin/main HEAD: d942662e5d9e319d9057a62d717454073129626f
+d942662 Merge pull request #4 from fluxionlab/native-ime-and-workspace-host
+76e5f2e docs(native-ime-and-workspace-host): record M-03.1 evidence, proposal and retro (cycle-7)
+db04803 feat(windows): implement DirectWrite queries, IMM32/Win32 exoskeleton and end-to-end workspace suite (M-03.1)
+diff between PR HEAD 76e5f2e and origin/main:

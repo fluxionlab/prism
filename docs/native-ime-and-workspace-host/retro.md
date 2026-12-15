@@ -451,3 +451,61 @@
 - **用量**：无
 - **活动墙钟**：85m（实现与本地自查 `15m` + GitHub Actions `macos-latest` 容量排队与重跑等待 `70m`）
 - **下一步**：提交最终检查点并移交主 agent 派发 `cycle=7` 独立验收。
+
+## 派发验收（cycle=7）· 主 agent
+- **时间**：2026-12-16 01:02 +0800
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：核对工作者 `M-03.1` 留下干净检查点 `76e5f2e`（代码提交 `db04803`，草稿 PR `#4`、三平台 CI Run `49581187704` 全绿，`M-03` 保持 `开放`）与完整「工作者提案」，派发新独立验收者执行 `cycle=7` 独立复验与对抗审查。
+- **上一轮预期核对**：工作者如期完成 `M-03.1` 实现（约 `15m`，低于预计 `18–25m`）并在草稿 PR `#4` 一次取得 `windows-latest`/`ubuntu-latest`/`macos-latest` 三平台全绿（因 GitHub `macos-latest` runner 排队拥堵耗时约 `69m`，按「资源等待不结束轮次」正确续等），具体质量与是否达成交由独立验收者判定。
+- **本轮预期与预计投入**：预期独立验收者在 `76e5f2e` 干净克隆上复验本机全门禁、负向/静态边界与 Run `49581187704` 三平台实测日志并给出 `cycle=7` 结论；预计验收墙钟 `6m`。
+- **证据位置**：检查点 `76e5f2e`、Run `49581187704`。
+- **用量**：无
+- **活动墙钟**：1m
+- **下一步**：等待独立验收者完成 `cycle=7`。
+
+## M-03.1 独立验收（cycle=7）· 验收者
+- **时间**：2026-12-16 01:02–01:07 +0800
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：**接受**（在检查点 `76e5f2e`（代码提交 `db04803`）的干净克隆 `_build/verify-cycle-7` 上独立复验全 7 步本地门禁、负向/静态边界资格化、Windows 跨平台头文件 `-Wpedantic -Werror`、GitHub Actions Run `49581187704` 三平台原始日志审计与对抗性代码审查；0 实现缺陷，0 验证缺口；风险 `R-06` 标为 `已退休（M-03.1）`、`risks` 更新为 `6/6`，`M-03` 保持 `开放`、`milestones` 保持 `2/3`，进度量 `未达成的编号要求项(down)` 记 `1`（`8, 8, 8, 5, 5, 5, 3, 1`，仅剩编号要求 8 合入 `main`），`cycle` 推进至 `7/9`，`next-step` 推进至 `M-03.2`）。
+- **上一轮预期核对**：
+  - 预期 1（Windows 实现 + `imm32.lib` + 扩展静态/禁用子控件检查落地，干净克隆运行 `PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh` 全 7 步零警告通过、`WINDOWS_STATIC_OK`、`PRISM_WINDOWS=required` 退出码非零、`.deps/*` 零污染）→ **命中**（`_build/verify-cycle-7` 全 7 步 `ci.sh` `18s` 零警告通过：`native 137/137`、`js 134/134`、`wasm-gc 134/134`、`moonbit_init == 1`、`C11_ROUNDTRIP_PASS tests=19 bytes_rc=135/135`、`MACOS_HOST_PASS tests=24 bytes_rc=260/260`、`WINDOWS_STATIC_OK`、`.deps/{delta,layout,locus}` `dirty=0`；负向验证 `PRISM_WINDOWS=required` 退出码 `1`，注入 `L"EDIT"` / `WC_TREEVIEW` / `PRISM_WIN_MAX_TRACKED_IDS` 均被门禁真实拦截退出码 `1`；证据：`evidence/cycle-7/acceptance_verify.txt`）。
+  - 预期 2（草稿 PR `#4` 最新代码提交在 GitHub Actions 取得 `ubuntu-latest` / `macos-latest` / `windows-latest` 三平台矩阵全绿，且 `windows-latest` 实测日志逐项证实 `WINDOWS_HOST_PASS` 及 7 组核心实测项与零泄漏，提供关闭 `R-06` 证据）→ **命中**（直接经 `gh run view 49581187704` 与各 Job 原始日志核实：`headSha = db048039dd3d3771478799bf22991d13d34076be`，`git diff db04803..76e5f2e` 仅含文档；`ubuntu-latest` Job `152722028499`、`macos-latest` Job `152722025071`、`windows-latest` Job `152722027627` 全部 `success`；`windows-latest` 零 MSVC 警告、`Windows COFF archive moonbit_init == 1`、`C11_ROUNDTRIP_PASS tests=19`、`WINDOWS_HOST_PASS tests=24 bytes_rc=249/249 active_sessions=0 active_windows=0 runtime_clean=1`，Test 17–24 实测证实零重塑形查询、24 步工作台一致与 100k 上界、`AUTO`/`D3D11-WARP` 下划线像素 `1x=108`/`2x=432` 与 DPI 候选窗坐标、真实 OS `CF_UNICODETEXT` `os_clip=3/5`、4K WARP 光标闪烁 `37.2 px² < 1000 px²` & `0` 重测、跨界拖拽/`SetCapture`/`WM_CAPTURECHANGED`/`TrackMouseEvent`/`WM_MOUSELEAVE`/`FocusTrap`/滚轮光标切换与 `dw_live=0`；证据：`evidence/cycle-7/acceptance_verify.txt`）。
+  - 预期 3（保持单向无环包依赖、根包 `src/` 零 native 依赖、`src/spine_native` 与 `platforms/shared` 零 OS 头文件、零 Win32 子控件偷换）→ **命中**（`git diff --name-only 7bef1b0..db04803` 严格仅改 `platforms/windows/*` 与 `scripts/test-native-hosts.sh`；`src/*/moon.pkg` 无环、根包零 native 依赖、跨平台头文件 `-Wpedantic -Werror` 零警告、零 Win32 子控件偷换；证据：`evidence/cycle-7/acceptance_verify.txt`）。
+- **方法偏离核对**：工作者在 `macos-latest` runner 容量排队取消 4 次后按「资源等待不结束轮次」在同会话内自动重排至第 5 次全绿，合乎规范，目的完全满足。
+- **本轮预期与预计投入**：预期 `M-03.2` 合并 `origin/main`（非 rebase）、转正 PR `#4` 并在最新提交上取得三平台 CI 全绿后经 `gh pr merge native-ime-and-workspace-host --merge` 合入 `main`、标 `M-03` 为 `待审`，且 `cycle=8` 最终验收者在 `origin/main` 干净克隆上完成整任务终验全绿；预计投入工作者 `10–20m`（不含 runner 排队）+ 最终验收 `6–8m`。
+- **证据位置**：
+  - `docs/native-ime-and-workspace-host/evidence/cycle-7/acceptance_verify.txt`
+  - `docs/native-ime-and-workspace-host/native-ime-and-workspace-host-acceptance.md`
+  - GitHub Actions Run `49581187704`（`https://github.com/fluxionlab/prism/actions/runs/49581187704`）
+- **用量**：无
+- **活动墙钟**：5m
+- **下一步**：交主 agent 派发 `M-03.2`（合并 `origin/main`、转正 PR `#4`、最终三平台 CI 全绿、合入 `main` 并标 `M-03` `待审`）。
+
+## 派发 M-03.2 · 主 agent
+- **时间**：2026-12-16 01:08 +0800
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：接收 `cycle=7` 验收结论「接受」（`M-03.1` 验收通过，风险 `R-06` 退休，`risks: 6/6`，进度量 `3 → 1`，`cycle: 7/9`），核对状态头与验收记录一致，派发新工作者执行最终步 `M-03.2`。
+- **上一轮预期核对**：预期独立验收者在 `76e5f2e` 干净克隆复验本机全门禁、负向边界与 Run `49581187704` 三平台实测日志并给出 `cycle=7` 结论 → **命中**（约 `5m` 完成，结论「接受」）。
+- **本轮预期与预计投入**：遵循验收记录中 `M-03.2` 预期；预计工作者墙钟 `10–20m`（不含可能的 GitHub runner 容量排队等待）。
+- **证据位置**：`docs/native-ime-and-workspace-host/evidence/cycle-7/acceptance_verify.txt`
+- **用量**：无
+- **活动墙钟**：1m
+- **下一步**：等待工作者完成 `M-03.2`（合并 `origin/main`、转正 PR `#4`、最终三平台 CI 全绿、`gh pr merge` 合入 `main`、标 `M-03` 为 `待审` 并提交检查点）。
+
+## M-03.2 实现（cycle-8）· 工作者
+- **时间**：2026-12-16 01:08–2026-12-16 01:36 +0800
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：完成 `M-03.2` 全部合流、PR 转正、三平台最终 CI 实测与合入 `main` 工作：执行 `git fetch origin && git merge --no-edit origin/main` 确认与 `origin/main`（`8832106`）无分歧；本地全 7 步 `PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh`（`5.15s`）与负向/边界自查零警告全绿；推送分支并执行 `gh pr ready native-ime-and-workspace-host` 转正 PR `#4`；在最新 PR HEAD `76e5f2e283874fe9935200cfced7f7e0d482bac5` 对应的 GitHub Actions Run `49596902011` 上取得 `ubuntu-latest`（Job `152753236051`）、`macos-latest`（Job `152753233921`）、`windows-latest`（Job `152753236550`）三平台矩阵全绿（`C11 tests=19`、`MACOS tests=24`、`WINDOWS tests=24`、4K `< 1000 px²`、`ct_live=0`、`dw_live=0`、`runtime_clean=1`）；随后执行 `gh pr merge native-ime-and-workspace-host --merge` 合入 `main`（合并提交 `d942662e5d9e319d9057a62d717454073129626f`，`PR #4` `state=MERGED`），将设计文档 `M-03` 标为 `待审` 并提交分支检查点交 `cycle=8` 最终验收者在 `origin/main` 干净克隆上独立终验。
+- **上一轮预期核对**：工作者不判定自身完成，已对照 `M-03.2` 全部预期产出本地全门禁、转正后三平台 CI Run `49596902011` 与 `origin/main` 合入（`d942662`）实测证据交验收者独立核验。
+- **本轮预期与预计投入**：预期 `cycle=8` 独立验收者在 `origin/main`（`d942662e5d9e319d9057a62d717454073129626f`）干净克隆上完成全部 7 步本地门禁、负向门禁、Run `49596902011` 审计与全任务 3 条核心目标/8 条编号要求核对，验收通过并标 `M-03` 为 `已完成`、任务终态 `已完成`；预计验收墙钟 `6–8m`。
+- **方法偏离**：无（`ubuntu-latest` 与 `windows-latest` 首次即绿，`macos-latest` 因 GitHub runner 容量排队 15m 超时取消 2 次，严格遵循「资源等待不结束轮次」在同会话内 `gh run rerun 49596902011 --failed` 至第 3 次 `1m31s` 全绿后合并）。
+- **证据位置**：
+  - `docs/native-ime-and-workspace-host/evidence/cycle-8/ci_local.txt`
+  - `docs/native-ime-and-workspace-host/evidence/cycle-8/self_audit.txt`
+  - `docs/native-ime-and-workspace-host/evidence/cycle-8/ci_three_platform.txt`
+  - `docs/native-ime-and-workspace-host/evidence/cycle-8/pr_merge.txt`
+  - PR `#4`（`https://github.com/fluxionlab/prism/pull/4`，`MERGED`），三平台 CI Run `49596902011`（`https://github.com/fluxionlab/prism/actions/runs/49596902011`），`origin/main` 合并提交 `d942662e5d9e319d9057a62d717454073129626f`
+  - 工作者提案：`docs/native-ime-and-workspace-host/native-ime-and-workspace-host-acceptance.md`（「工作者提案」段）
+- **用量**：无
+- **活动墙钟**：28m（本地门禁与自查 `2m` + GitHub Actions `macos-latest` 排队与重跑等待 `24m` + 合并与文档落盘 `2m`）
+- **下一步**：提交分支检查点并移交主 agent 派发 `cycle=8` 最终独立验收（`origin/main` 干净克隆）。

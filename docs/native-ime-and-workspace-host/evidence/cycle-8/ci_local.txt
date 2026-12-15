@@ -1,0 +1,69 @@
+=== git fetch & merge origin/main ===
+HEAD before merge: 76e5f2e283874fe9935200cfced7f7e0d482bac5
+origin/main: 8832106cb6311541a29607d3e9b400a4a6bdebb0
+Already up to date.
+HEAD after merge: 76e5f2e283874fe9935200cfced7f7e0d482bac5
+rev-list HEAD...origin/main: 9	0
+
+=== Local full 7-step CI ===
+==> [0/7] Ensuring local workspace dependencies (.deps/{delta,layout,locus})...
+==> [1/7] Checking formatting (moon fmt --check ./src README.mbt.md)...
+Finished. moon: no work to do
+==> [2/7] Updating & verifying package interfaces (.mbti)...
+Finished. moon: ran 33 tasks, now up to date
+==> [3/7] Typechecking across targets (moon check --deny-warn)...
+Finished. moon: ran 33 tasks, now up to date
+Finished. moon: no work to do
+Finished. moon: no work to do
+==> [4/7] Running test suite on native backend (and building foreign_library archives)...
+Total tests: 137, passed: 137, failed: 0.
+Finished. moon: no work to do
+Artifacts:
+  fluxionlab/prism/spine_native  native  /Users/draco/Work/fluxionlab/prism/native-ime-and-workspace-host/_build/native/debug/build/fluxionlab/prism/spine_native/spine_native.a
+==> [5/7] Running isomorphic test suite on js backend...
+Total tests: 134, passed: 134, failed: 0.
+==> [6/7] Running isomorphic test suite on wasm-gc backend...
+Total tests: 134, passed: 134, failed: 0.
+==> [7/7] Checking native gate dispatch and running required C-ABI & desktop host tests...
+Native host gate self-tests passed.
+==> [native-hosts] Building release foreign_library archive (src/spine_native)...
+Finished. moon: no work to do
+==> [native-hosts] Discovered archive: /Users/draco/Work/fluxionlab/prism/native-ime-and-workspace-host/_build/native/release/build/fluxionlab/prism/spine_native/spine_native.a
+==> [native-hosts] Archive moonbit_init defined symbol count: 1
+==> [native-hosts] Compiling C11 roundtrip suite with clang (-std=c11 -Wall -Wextra -Werror)...
+==> [native-hosts] Verifying C++17 extern "C" header compatibility with clang++...
+==> [native-hosts] Running C11 roundtrip test suite...
+C11_ROUNDTRIP_PASS tests=19 moonbit_init=1 bytes_rc=135/135 active_sessions=0 active_windows=0 runtime_clean=1
+==> [native-hosts] Compiling macOS native host suite (clang -fobjc-arc -Wall -Wextra -Werror)...
+==> [native-hosts] Running macOS headless/offscreen native host pixel & lifecycle suite...
+==> Running macOS headless/offscreen native host pixel & lifecycle tests...
+  [ok] counter_app_root (AUTO/Metal, backend=MTLTexture, ct_alloc=4, ct_rel=4, ct_live=0, label_px=241)
+  [ok] counter_app_root (CG-fallback, backend=CGBitmapContext, ct_alloc=4, ct_rel=4, ct_live=0, label_px=241)
+  [ok] toggle_banner_root (Retina 2x 840x560, ct_alloc=3, ct_rel=3, ct_live=0, banner_px=2448)
+  [ok] utf16_probe ('A\0😀', non_white_px=378, emoji_chromatic_px=266, ct_live=0)
+  [ok] overlapping_damage_union_clip (r1=(255,127,127) overlap=(255,127,127) bbox_outside=(255,255,255))
+  [ok] resize_and_scale_change (1000x720, label_px=926, ct_live=0)
+  [ok] coretext_y_axis_upright (TTTT top=452>bot=264, LLLL bot=402>top=220, ct_live=0)
+  [ok] close_event_and_invalid_create_boundaries (ct_live_after_close=0, clean=1)
+  [ok] multiwindow_nswindow_isolation_aba (w1@1x + w2@2x + w3@1.5x gen=8->9, stale_rejects=6, clean=1)
+  [ok] live_resize_dpi_50_5px_seam (AUTO/Metal, seams=[1x:0,2x:0,1.25x:0], live_resizes=4, backing_changes=6, ct_live=0)
+  [ok] live_resize_dpi_50_5px_seam (CG-fallback, seams=[1x:0,2x:0,1.25x:0], live_resizes=4, backing_changes=6, ct_live=0)
+  [ok] goal3_shared_aba_user_tag_macos (s1=2 shared_b_px=481, aba_rel_delta=0, rebind_measures=0, ct_live=0)
+  [ok] goal3_frame_rejection_click_resync_macos (rejected=1, full_resync=1, clicks=2, ct_live=0)
+  [ok] goal3_surface_loss_cold_render_exact (AUTO/Metal, 525x375 787500 bytes memcmp==0, recoveries=2, ct_live=0)
+  [ok] goal3_surface_loss_cold_render_exact (CG-fallback, 525x375 787500 bytes memcmp==0, recoveries=2, ct_live=0)
+  [ok] goal3_async_gpu_early_close_deferred_cfrelease (ct_alloc=4, ct_rel=4, ct_live=0, violations=0)
+  [ok] m02_1_coretext_zero_reshape_layout_queries (measures=5, caret=20, sel=17, hit=8, ct_live=0)
+  [ok] m02_1_nstextinputclient_pasteboard_keys_scroll_drag_cursors (drawn_f0=91, ime=4, keys=5, scroll=2, ct_live=0)
+  [ok] m02_1_def04_ctrl_control_chars_do_not_hijack_special_keys (confirm=2, ct_live=0)
+  [ok] m02_2_workspace_deterministic_replay_parity (mounted=16, scopes=807, layout=306, scene=337, shaped=79, ct_live=0)
+  [ok] m02_2_ime_pixels_scroll_retina_reorder_offscreen_emoji_clipboard_undo [AUTO/Metal] (sub_1x=84, base_1x=56, sub_scroll=84, sub_2x=336, ct_live=0)
+  [ok] m02_2_ime_pixels_scroll_retina_reorder_offscreen_emoji_clipboard_undo [CG-fallback] (sub_1x=84, base_1x=56, sub_scroll=84, sub_2x=336, ct_live=0)
+  [ok] m02_2_4k_caret_blink_micro_damage_and_zero_remeasure (viewport=3840x2160, area_off=28.0, area_on=28.0, metal_px=45, caret_dark=12->40, ct_live=0)
+  [ok] m02_2_cross_edge_split_drag_focustrap_wheel_cursor_context_menu_and_exit (cursor_changes=13, hit_tests=2, ct_live=0)
+MACOS_HOST_PASS tests=24 moonbit_init=1 bytes_rc=260/260 active_sessions=0 active_windows=0 runtime_clean=1
+==> [native-hosts] Running non-Windows static & protocol checks for platforms/windows/...
+==> [native-hosts] Windows static & protocol boundary checks passed (WINDOWS_STATIC_OK).
+==> [native-hosts] All requested native host checks passed.
+==> All prism CI gates passed.
+PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh  5.16s user 1.85s system 136% cpu 5.149 total

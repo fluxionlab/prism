@@ -1,0 +1,54 @@
+=== Independent Acceptance Verification (cycle=7, M-03.1) ===
+Commit verified: 76e5f2e283874fe9935200cfced7f7e0d482bac5 (docs/evidence on top of code commit db048039dd3d3771478799bf22991d13d34076be)
+Clean clone: _build/verify-cycle-7 (detached at 76e5f2e)
+
+1. Diff Scope & Boundary Audit:
+   - git diff --name-only db04803..76e5f2e: ONLY docs/native-ime-and-workspace-host/* (0 code changes)
+   - git diff --name-only 7bef1b0..db04803: ONLY platforms/windows/{prism_windows_host.{h,cpp},prism_windows_text.{h,cpp},test_windows_host.cpp} and scripts/test-native-hosts.sh
+   - Package DAG: src/moon.pkg zero native deps; src/{focus,editor,virtual,widgets}/moon.pkg acyclic & untouched; src/app/moon.pkg unidirectional; src/spine_native single foreign_library archive; zero OS headers in src/spine_native & platforms/shared.
+   - Read-only upstream deps: .deps/{delta,layout,locus} dirty=0.
+
+2. Clean Clone Full Local CI (PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh):
+   - Duration: 18s, exit=0, zero warnings
+   - [1/7] moon fmt --check ./src README.mbt.md: PASS
+   - [2/7] .mbti zero drift: PASS
+   - [3/7] moon check --deny-warn (native/js/wasm-gc): PASS
+   - [4/7] native tests: 137/137 passed, spine_native.a built
+   - [5/7] js tests: 134/134 passed
+   - [6/7] wasm-gc tests: 134/134 passed
+   - [7/7] Native host gate self-tests: PASS; moonbit_init defined count == 1;
+           C11_ROUNDTRIP_PASS tests=19 moonbit_init=1 bytes_rc=135/135 active_sessions=0 active_windows=0 runtime_clean=1
+           MACOS_HOST_PASS tests=24 moonbit_init=1 bytes_rc=260/260 active_sessions=0 active_windows=0 runtime_clean=1
+           WINDOWS_STATIC_OK
+
+3. Negative Qualification & Pedantic Header Checks (in clean clone):
+   - PRISM_WINDOWS=required bash scripts/test-native-hosts.sh on Darwin -> exit=1 (expected rejection)
+   - Injected L"EDIT" into platforms/windows/prism_windows_host.cpp -> exit=1 (blocked by Win32 control substitution guard)
+   - Injected WC_TREEVIEW into platforms/windows/prism_windows_host.cpp -> exit=1 (blocked by Win32 control substitution guard)
+   - Injected PRISM_WIN_MAX_TRACKED_IDS into platforms/windows/prism_windows_host.cpp -> exit=1 (blocked by N-03 dynamic tracking guard)
+   - clang -std=c11 -Wall -Wextra -Werror -Wpedantic -fsyntax-only on prism_windows_{host,text}.h -> exit=0
+   - clang++ -std=c++17 -Wall -Wextra -Werror -Wpedantic -fsyntax-only on prism_windows_{host,text}.h -> exit=0
+
+4. Independent Three-Platform GitHub Actions Audit (PR #4, Run 49581187704, headSha=db048039dd3d3771478799bf22991d13d34076be):
+   - Overall: status=completed, conclusion=success
+   - check (ubuntu-latest) Job 152722028499: success — 137/134/134, C11_ROUNDTRIP_PASS tests=19 bytes_rc=135/135, WINDOWS_STATIC_OK
+   - check (macos-latest) Job 152722025071: success — 137/134/134, C11_ROUNDTRIP_PASS tests=19, MACOS_HOST_PASS tests=24 bytes_rc=260/260, WINDOWS_STATIC_OK
+   - check (windows-latest) Job 152722027627: success — MSVC -std:c11/-std:c++17 -MT -W4 -WX + imm32.lib, ZERO MSVC warnings/errors,
+     Windows COFF archive moonbit_init == 1,
+     C11_ROUNDTRIP_PASS tests=19 moonbit_init=1 bytes_rc=135/135 active_sessions=0 active_windows=0 runtime_clean=1,
+     WINDOWS_HOST_PASS tests=24 moonbit_init=1 bytes_rc=249/249 active_sessions=0 active_windows=0 runtime_clean=1:
+     * Test 17: m03_1_directwrite_zero_reshape_layout_queries (measures_delta=0, dw_live=0)
+     * Test 18: m03_1_win32_keys_ctrl_control_chars_and_surrogate_wm_char (keys=30, chars=20, dw_live=0)
+     * Test 19: m03_1_workspace_deterministic_replay_parity (mounted=16, scopes=807, layout=306, scene=336, shaped=79, os_clip=3, dw_live=0)
+     * Test 20: m03_1_ime_pixels_scroll_dpi_reorder_offscreen_emoji_clipboard_undo [AUTO] (ul_1x=108, ul_scroll=108, ul_2x=432, cand_updates=11, os_clip=5, dw_live=0)
+     * Test 21: m03_1_ime_pixels_scroll_dpi_reorder_offscreen_emoji_clipboard_undo [D3D11-WARP] (ul_1x=108, ul_scroll=108, ul_2x=432, cand_updates=11, os_clip=5, dw_live=0)
+     * Test 22: m03_1_4k_caret_blink_micro_damage_and_zero_remeasure (viewport=3840x2160, backend=D3D11_WARP, area_off=37.2, area_on=37.2, caret_dark=6->44, dw_live=0)
+     * Test 23: m03_1_cross_edge_split_drag_capture_focustrap_wheel_cursor_menu_and_leave (cursor_changes=13, set_cap=4, rel_cap=3, cap_chg=5, tme=1, hit_tests=2, dw_live=0)
+     * Test 24: m03_1_default_imm32_path_and_all_five_hcursors (wm_ime=2, dw_live=0)
+
+5. Adversarial Code Review Findings:
+   - Verified scene=336 (Windows) vs scene=337 (macOS) in 24-step parity test is expected protocol semantics: NSTextInputClient setMarkedText sends non-empty sub_sel=[0,2) (2 pooled underline rects: base + sub-selection), while IMM32 GCS_CURSORPOS=2 is a collapsed caret (1 pooled base underline rect); both tear down strictly to 0.
+   - Verified WM_KEYDOWN + WM_CHAR dedup matches src/app/blueprint.mbt: Char(_) inserts only when ev.text().length() > 0 (WM_CHAR), VK_SPACE deduplicated via suppress_next_space_char, ASCII control codes & Ctrl/Meta chords filtered (DEF-04 parity), surrogate WM_CHAR pairs reassembled cleanly.
+   - Verified prism_windows_text.cpp DEF-03 collapsed mid-surrogate guard, max_lines clipping, NaN/Inf rejection, and complete free of all 8 allocated arrays on OOM and destroy.
+   - Verified prism_windows_host.cpp non-reentrant post-dispatch SetCapture/ReleaseCapture, WM_CAPTURECHANGED guard, GET_X_LPARAM/GET_Y_LPARAM signed negative-coord cross-edge drag, and real Win32 CF_UNICODETEXT ownership semantics (os_clip=3/5 on windows-latest).
+   - 0 implementation defects, 0 verification gaps. Risk R-06 retired.
