@@ -114,6 +114,34 @@ fn check_valid_modifiers(
 }
 
 ///|
+fn validate_key_code_and_arg(
+  key_code_tag : Int32,
+  key_arg : Int32,
+  modifiers : Int32,
+  tag_offset : Int32,
+  arg_offset : Int32,
+  mod_offset : Int32,
+) -> Result[Unit, ProtocolError] {
+  if key_code_tag < KEY_CODE_CHAR || key_code_tag > KEY_CODE_NAMED {
+    return Err(ProtocolError::InvalidEnumTag(offset=tag_offset, tag=key_code_tag))
+  }
+  if key_code_tag == KEY_CODE_CHAR {
+    if key_arg < 0 ||
+      key_arg > 0x10FFFF ||
+      (key_arg >= 0xD800 && key_arg <= 0xDFFF) {
+      return Err(ProtocolError::InvalidValue(offset=arg_offset))
+    }
+  } else if key_code_tag == KEY_CODE_F {
+    if key_arg < 1 || key_arg > 24 {
+      return Err(ProtocolError::InvalidValue(offset=arg_offset))
+    }
+  } else if key_arg != 0 {
+    return Err(ProtocolError::InvalidValue(offset=arg_offset))
+  }
+  check_valid_modifiers(modifiers, mod_offset)
+}
+
+///|
 fn validate_key_fields(
   key_kind : Int32,
   key_code_tag : Int32,
@@ -123,23 +151,7 @@ fn validate_key_fields(
   if key_kind < KEY_KIND_DOWN || key_kind > KEY_KIND_UP {
     return Err(ProtocolError::InvalidEnumTag(offset=16, tag=key_kind))
   }
-  if key_code_tag < KEY_CODE_CHAR || key_code_tag > KEY_CODE_NAMED {
-    return Err(ProtocolError::InvalidEnumTag(offset=20, tag=key_code_tag))
-  }
-  if key_code_tag == KEY_CODE_CHAR {
-    if key_arg < 0 ||
-      key_arg > 0x10FFFF ||
-      (key_arg >= 0xD800 && key_arg <= 0xDFFF) {
-      return Err(ProtocolError::InvalidValue(offset=24))
-    }
-  } else if key_code_tag == KEY_CODE_F {
-    if key_arg < 1 || key_arg > 24 {
-      return Err(ProtocolError::InvalidValue(offset=24))
-    }
-  } else if key_arg != 0 {
-    return Err(ProtocolError::InvalidValue(offset=24))
-  }
-  check_valid_modifiers(modifiers, 28)
+  validate_key_code_and_arg(key_code_tag, key_arg, modifiers, 20, 24, 28)
 }
 
 ///|
@@ -215,9 +227,117 @@ fn read_utf16le_padded(
 }
 
 ///|
+fn validate_drag_payload_and_measure(
+  x : Double,
+  y : Double,
+  allowed_effects : Int32,
+  data_kind : Int32,
+  modifiers : Int32,
+  text : String,
+  paths : Array[String],
+) -> Result[Int32, ProtocolError] {
+  if (allowed_effects & DROP_EFFECT_VALID_MASK.lnot()) != 0 {
+    return Err(ProtocolError::InvalidFlags(offset=16, flags=allowed_effects))
+  }
+  if (data_kind & DRAG_DATA_VALID_MASK.lnot()) != 0 {
+    return Err(ProtocolError::InvalidFlags(offset=20, flags=data_kind))
+  }
+  if check_valid_modifiers(modifiers, 28) is Err(e) {
+    return Err(e)
+  }
+  if !is_finite_double(x) {
+    return Err(ProtocolError::NonFiniteFloat(offset=32))
+  }
+  if !is_finite_double(y) {
+    return Err(ProtocolError::NonFiniteFloat(offset=40))
+  }
+  let text_u16 = text.length()
+  if text_u16 > HOST_EVENT_MAX_UTF16_LEN {
+    return Err(ProtocolError::InvalidValue(offset=56))
+  }
+  if (data_kind & DRAG_DATA_TEXT) == 0 && text_u16 != 0 {
+    return Err(ProtocolError::InvalidValue(offset=56))
+  }
+  let path_count = paths.length()
+  if path_count > HOST_EVENT_MAX_DRAG_PATHS {
+    return Err(ProtocolError::InvalidValue(offset=60))
+  }
+  if (data_kind & DRAG_DATA_FILES) == 0 && path_count != 0 {
+    return Err(ProtocolError::InvalidValue(offset=60))
+  }
+  let mut cursor64 = HOST_EVENT_DRAG_MIN_BYTES.to_int64() +
+    ((text_u16.to_int64() + 1L) / 2L) * 4L
+  for i = 0; i < path_count; i = i + 1 {
+    let pl = paths[i].length()
+    if pl > HOST_EVENT_MAX_UTF16_LEN {
+      return Err(ProtocolError::InvalidValue(offset=cursor64.to_int()))
+    }
+    cursor64 = cursor64 + 4L + ((pl.to_int64() + 1L) / 2L) * 4L
+    if cursor64 > 2147483647L {
+      return Err(ProtocolError::InvalidValue(offset=12))
+    }
+  }
+  let aligned64 = ((cursor64 + 7L) / 8L) * 8L
+  if aligned64 > 2147483647L {
+    return Err(ProtocolError::InvalidValue(offset=12))
+  }
+  Ok(aligned64.to_int())
+}
+
+///|
+fn write_utf16le_align4(buf : Buffer, text : String) -> Unit {
+  write_utf16le_raw(buf, text)
+  if (text.length() & 1) == 1 {
+    buf.write_byte(b'\x00')
+    buf.write_byte(b'\x00')
+  }
+}
+
+///|
+fn write_drag_event_body(
+  buf : Buffer,
+  tag : Int32,
+  total : Int32,
+  x : Double,
+  y : Double,
+  allowed_effects : Int32,
+  data_kind : Int32,
+  modifiers : Int32,
+  text : String,
+  paths : Array[String],
+) -> Unit {
+  write_i32_le(buf, tag)
+  write_i32_le(buf, total)
+  write_i32_le(buf, allowed_effects)
+  write_i32_le(buf, data_kind)
+  write_i32_le(buf, 0)
+  write_i32_le(buf, modifiers)
+  write_f64_le(buf, x)
+  write_f64_le(buf, y)
+  write_f64_le(buf, 0.0)
+  let text_u16 = text.length()
+  let path_count = paths.length()
+  write_i32_le(buf, text_u16)
+  write_i32_le(buf, path_count)
+  write_utf16le_align4(buf, text)
+  let mut pos = HOST_EVENT_DRAG_MIN_BYTES + ((text_u16 + 1) / 2) * 4
+  for i = 0; i < path_count; i = i + 1 {
+    let p = paths[i]
+    let pl = p.length()
+    write_i32_le(buf, pl)
+    write_utf16le_align4(buf, p)
+    pos = pos + 4 + ((pl + 1) / 2) * 4
+  }
+  if (pos % WIRE_ALIGNMENT) != 0 {
+    write_i32_le(buf, 0)
+  }
+}
+
+///|
 /// Encodes a `HostEvent` into an 8-byte aligned little-endian wire packet
-/// (`56` bytes for base events, `64` bytes for `PointerWheel`, or
-/// `align8(56 + utf16_len * 2)` for variable-length UTF-16 events).
+/// (`56` bytes for base events, `64` bytes for `PointerWheel`,
+/// `align8(56 + utf16_len * 2)` for variable-length UTF-16 events, or
+/// 8-byte aligned text+paths payload for `DragEnter`/`DragOver`/`DragDrop`).
 pub fn encode_host_event(event : HostEvent) -> Result[Bytes, ProtocolError] {
   let cap = match event {
     PointerWheel(..) => HOST_EVENT_WHEEL_BYTES
@@ -233,6 +353,16 @@ pub fn encode_host_event(event : HostEvent) -> Result[Bytes, ProtocolError] {
       }
       host_event_aligned_bytes(u16)
     }
+    DragEnter(x~, y~, allowed_effects~, data_kind~, modifiers~, text~, paths~)
+    | DragOver(x~, y~, allowed_effects~, data_kind~, modifiers~, text~, paths~)
+    | DragDrop(x~, y~, allowed_effects~, data_kind~, modifiers~, text~, paths~) =>
+      match
+        validate_drag_payload_and_measure(
+          x, y, allowed_effects, data_kind, modifiers, text, paths,
+        ) {
+        Ok(total) => total
+        Err(e) => return Err(e)
+      }
     _ => HOST_EVENT_BYTES
   }
   let buf = Buffer(capacity=cap)
@@ -635,13 +765,57 @@ pub fn encode_host_event(event : HostEvent) -> Result[Bytes, ProtocolError] {
       write_f64_le(buf, 0.0)
       write_utf16le_padded(buf, text, total)
     }
+    MenuCommand(command_id~, source~) => {
+      if command_id < 1 {
+        return Err(ProtocolError::InvalidValue(offset=16))
+      }
+      if source < MENU_COMMAND_SOURCE_MIN || source > MENU_COMMAND_SOURCE_MAX {
+        return Err(ProtocolError::InvalidEnumTag(offset=20, tag=source))
+      }
+      write_i32_le(buf, EVENT_TAG_MENU_COMMAND)
+      write_i32_le(buf, HOST_EVENT_BYTES)
+      write_i32_le(buf, command_id)
+      write_i32_le(buf, source)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+    }
+    DragEnter(x~, y~, allowed_effects~, data_kind~, modifiers~, text~, paths~) =>
+      write_drag_event_body(
+        buf, EVENT_TAG_DRAG_ENTER, cap, x, y, allowed_effects, data_kind, modifiers,
+        text, paths,
+      )
+    DragOver(x~, y~, allowed_effects~, data_kind~, modifiers~, text~, paths~) =>
+      write_drag_event_body(
+        buf, EVENT_TAG_DRAG_OVER, cap, x, y, allowed_effects, data_kind, modifiers,
+        text, paths,
+      )
+    DragLeave => {
+      write_i32_le(buf, EVENT_TAG_DRAG_LEAVE)
+      write_i32_le(buf, HOST_EVENT_BYTES)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+    }
+    DragDrop(x~, y~, allowed_effects~, data_kind~, modifiers~, text~, paths~) =>
+      write_drag_event_body(
+        buf, EVENT_TAG_DRAG_DROP, cap, x, y, allowed_effects, data_kind, modifiers,
+        text, paths,
+      )
   }
   Ok(buf.to_bytes())
 }
 
 ///|
 /// Decodes and strictly validates an 8-byte aligned little-endian `HostEvent` packet
-/// (tags `1..23`, supporting fixed 56B, 64B `PointerWheel`, and variable-length UTF-16 LE).
+/// (tags `1..28`, supporting fixed 56B, 64B `PointerWheel`, variable-length UTF-16 LE,
+/// and variable-length text+paths drag payloads).
 pub fn decode_host_event(bytes : Bytes) -> Result[HostEvent, ProtocolError] {
   let len = bytes.length()
   if len < 16 {
@@ -666,6 +840,9 @@ pub fn decode_host_event(bytes : Bytes) -> Result[HostEvent, ProtocolError] {
     tag == EVENT_TAG_IME_INSERT_TEXT ||
     tag == EVENT_TAG_CLIPBOARD_PASTE ||
     tag == EVENT_TAG_A11Y_ACTION
+  let is_var_drag = tag == EVENT_TAG_DRAG_ENTER ||
+    tag == EVENT_TAG_DRAG_OVER ||
+    tag == EVENT_TAG_DRAG_DROP
   if tag == EVENT_TAG_POINTER_WHEEL {
     if declared_len != HOST_EVENT_WHEEL_BYTES {
       return Err(
@@ -696,7 +873,27 @@ pub fn decode_host_event(bytes : Bytes) -> Result[HostEvent, ProtocolError] {
     if len < HOST_EVENT_BYTES {
       return Err(ProtocolError::TruncatedPayload(offset=len))
     }
-  } else if tag >= EVENT_TAG_POINTER_MOVE && tag <= EVENT_TAG_CLIPBOARD_PASTE {
+  } else if is_var_drag {
+    if declared_len < HOST_EVENT_DRAG_MIN_BYTES {
+      return Err(
+        ProtocolError::LengthMismatch(
+          expected=HOST_EVENT_DRAG_MIN_BYTES,
+          actual=declared_len,
+        ),
+      )
+    }
+    if declared_len % WIRE_ALIGNMENT != 0 {
+      return Err(ProtocolError::UnalignedLength(declared_len))
+    }
+    if len < declared_len {
+      return Err(ProtocolError::TruncatedPayload(offset=len))
+    }
+    if len > declared_len {
+      return Err(ProtocolError::TrailingBytes(offset=declared_len))
+    }
+  } else if (tag >= EVENT_TAG_POINTER_MOVE && tag <= EVENT_TAG_CLIPBOARD_PASTE) ||
+    tag == EVENT_TAG_MENU_COMMAND ||
+    tag == EVENT_TAG_DRAG_LEAVE {
     if declared_len != HOST_EVENT_BYTES {
       return Err(
         ProtocolError::LengthMismatch(
@@ -1192,6 +1389,194 @@ pub fn decode_host_event(bytes : Bytes) -> Result[HostEvent, ProtocolError] {
           arg1=click_count,
         ),
       )
+    }
+    24 => {
+      if pointer_id < 1 {
+        return Err(ProtocolError::InvalidValue(offset=16))
+      }
+      if button_tag < MENU_COMMAND_SOURCE_MIN ||
+        button_tag > MENU_COMMAND_SOURCE_MAX {
+        return Err(ProtocolError::InvalidEnumTag(offset=20, tag=button_tag))
+      }
+      if check_zero_i32_at(bytes, 24) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 28) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 32) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 40) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 48) is Err(e) {
+        return Err(e)
+      }
+      Ok(HostEvent::MenuCommand(command_id=pointer_id, source=button_tag))
+    }
+    27 => {
+      if check_zero_i32_at(bytes, 16) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 20) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 24) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 28) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 32) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 40) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 48) is Err(e) {
+        return Err(e)
+      }
+      Ok(HostEvent::DragLeave)
+    }
+    25 | 26 | 28 => {
+      if (pointer_id & DROP_EFFECT_VALID_MASK.lnot()) != 0 {
+        return Err(ProtocolError::InvalidFlags(offset=16, flags=pointer_id))
+      }
+      if (button_tag & DRAG_DATA_VALID_MASK.lnot()) != 0 {
+        return Err(ProtocolError::InvalidFlags(offset=20, flags=button_tag))
+      }
+      if check_zero_i32_at(bytes, 24) is Err(e) {
+        return Err(e)
+      }
+      if check_valid_modifiers(modifiers, 28) is Err(e) {
+        return Err(e)
+      }
+      let x = match read_finite_double_at(bytes, 32) {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      let y = match read_finite_double_at(bytes, 40) {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      if check_zero_u64_at(bytes, 48) is Err(e) {
+        return Err(e)
+      }
+      let text_u16 = read_i32_le_at(bytes, 56)
+      if text_u16 < 0 {
+        return Err(ProtocolError::NegativeCount(offset=56, value=text_u16))
+      }
+      if text_u16 > HOST_EVENT_MAX_UTF16_LEN {
+        return Err(ProtocolError::InvalidValue(offset=56))
+      }
+      if (button_tag & DRAG_DATA_TEXT) == 0 && text_u16 != 0 {
+        return Err(ProtocolError::InvalidValue(offset=56))
+      }
+      let path_count = read_i32_le_at(bytes, 60)
+      if path_count < 0 {
+        return Err(ProtocolError::NegativeCount(offset=60, value=path_count))
+      }
+      if path_count > HOST_EVENT_MAX_DRAG_PATHS {
+        return Err(ProtocolError::InvalidValue(offset=60))
+      }
+      if (button_tag & DRAG_DATA_FILES) == 0 && path_count != 0 {
+        return Err(ProtocolError::InvalidValue(offset=60))
+      }
+      let text_aligned64 = ((text_u16.to_int64() + 1L) / 2L) * 4L
+      let after_text64 = HOST_EVENT_DRAG_MIN_BYTES.to_int64() + text_aligned64
+      if after_text64 + path_count.to_int64() * 4L > declared_len.to_int64() {
+        return Err(ProtocolError::TruncatedPayload(offset=declared_len))
+      }
+      let text = read_utf16le_slice(bytes, HOST_EVENT_DRAG_MIN_BYTES, text_u16)
+      let text_raw_end = HOST_EVENT_DRAG_MIN_BYTES + text_u16 * 2
+      let mut pos = after_text64.to_int()
+      for p = text_raw_end; p < pos; p = p + 1 {
+        if bytes[p] != b'\x00' {
+          return Err(ProtocolError::NonZeroPadding(offset=p))
+        }
+      }
+      let paths : Array[String] = Array(capacity=path_count)
+      for _i = 0; _i < path_count; _i = _i + 1 {
+        if pos.to_int64() + 4L > declared_len.to_int64() {
+          return Err(ProtocolError::TruncatedPayload(offset=declared_len))
+        }
+        let pl = read_i32_le_at(bytes, pos)
+        if pl < 0 {
+          return Err(ProtocolError::NegativeCount(offset=pos, value=pl))
+        }
+        if pl > HOST_EVENT_MAX_UTF16_LEN {
+          return Err(ProtocolError::InvalidValue(offset=pos))
+        }
+        let p_aligned64 = ((pl.to_int64() + 1L) / 2L) * 4L
+        let next_pos64 = pos.to_int64() + 4L + p_aligned64
+        if next_pos64 > declared_len.to_int64() {
+          return Err(ProtocolError::TruncatedPayload(offset=declared_len))
+        }
+        let str_off = pos + 4
+        let path_str = read_utf16le_slice(bytes, str_off, pl)
+        let raw_end = str_off + pl * 2
+        let next_pos = next_pos64.to_int()
+        for p = raw_end; p < next_pos; p = p + 1 {
+          if bytes[p] != b'\x00' {
+            return Err(ProtocolError::NonZeroPadding(offset=p))
+          }
+        }
+        paths.push(path_str)
+        pos = next_pos
+      }
+      let expected_len64 = ((pos.to_int64() + 7L) / 8L) * 8L
+      let expected_len = expected_len64.to_int()
+      if declared_len != expected_len {
+        return Err(
+          ProtocolError::LengthMismatch(
+            expected=expected_len,
+            actual=declared_len,
+          ),
+        )
+      }
+      for p = pos; p < expected_len; p = p + 1 {
+        if bytes[p] != b'\x00' {
+          return Err(ProtocolError::NonZeroPadding(offset=p))
+        }
+      }
+      if tag == EVENT_TAG_DRAG_ENTER {
+        Ok(
+          HostEvent::DragEnter(
+            x~,
+            y~,
+            allowed_effects=pointer_id,
+            data_kind=button_tag,
+            modifiers~,
+            text~,
+            paths~,
+          ),
+        )
+      } else if tag == EVENT_TAG_DRAG_OVER {
+        Ok(
+          HostEvent::DragOver(
+            x~,
+            y~,
+            allowed_effects=pointer_id,
+            data_kind=button_tag,
+            modifiers~,
+            text~,
+            paths~,
+          ),
+        )
+      } else {
+        Ok(
+          HostEvent::DragDrop(
+            x~,
+            y~,
+            allowed_effects=pointer_id,
+            data_kind=button_tag,
+            modifiers~,
+            text~,
+            paths~,
+          ),
+        )
+      }
     }
     _ => Err(ProtocolError::InvalidEnumTag(offset=8, tag~))
   }
@@ -2127,4 +2512,455 @@ pub fn decode_a11y_update(
     return Err(ProtocolError::TrailingBytes(offset=cursor))
   }
   Ok({ seq, root_id, focused_id, active_modal_id, flags, removed_ids, upserts })
+}
+
+///|
+/// Shared authoritative header validator for `MenuUpdateWire`.
+fn validate_menu_update_header(
+  seq : Int32,
+  flags : Int32,
+) -> Result[Unit, ProtocolError] {
+  if seq < 0 {
+    return Err(ProtocolError::NegativeCount(offset=12, value=seq))
+  }
+  if (flags & MENU_UPDATE_FLAGS_VALID_MASK.lnot()) != 0 {
+    return Err(ProtocolError::InvalidFlags(offset=16, flags~))
+  }
+  Ok(())
+}
+
+///|
+/// Shared authoritative node record validator for `MenuNodeRecordWire`.
+fn validate_menu_node_record(
+  rec : MenuNodeRecordWire,
+  rec_off : Int32,
+) -> Result[Unit, ProtocolError] {
+  if rec.item_id < 1 {
+    return Err(ProtocolError::InvalidValue(offset=rec_off))
+  }
+  if rec.parent_id < 0 || rec.parent_id == rec.item_id {
+    return Err(ProtocolError::InvalidValue(offset=rec_off + 4))
+  }
+  if rec.kind < MENU_ITEM_KIND_MIN || rec.kind > MENU_ITEM_KIND_MAX {
+    return Err(ProtocolError::InvalidEnumTag(offset=rec_off + 8, tag=rec.kind))
+  }
+  if rec.kind == MENU_ITEM_KIND_ACTION || rec.kind == MENU_ITEM_KIND_CHECKBOX {
+    if rec.command_id < 1 {
+      return Err(ProtocolError::InvalidValue(offset=rec_off + 12))
+    }
+  } else if rec.command_id != 0 {
+    return Err(ProtocolError::InvalidValue(offset=rec_off + 12))
+  }
+  if (rec.state_flags & MENU_STATE_VALID_MASK.lnot()) != 0 {
+    return Err(
+      ProtocolError::InvalidFlags(offset=rec_off + 16, flags=rec.state_flags),
+    )
+  }
+  if (rec.state_flags & MENU_STATE_EFFECTIVE_ENABLED) != 0 &&
+    (rec.state_flags & MENU_STATE_ENABLED) == 0 {
+    return Err(
+      ProtocolError::InvalidFlags(offset=rec_off + 16, flags=rec.state_flags),
+    )
+  }
+  if rec.kind != MENU_ITEM_KIND_CHECKBOX &&
+    (rec.state_flags & MENU_STATE_CHECKED) != 0 {
+    return Err(
+      ProtocolError::InvalidFlags(offset=rec_off + 16, flags=rec.state_flags),
+    )
+  }
+  if rec.kind == MENU_ITEM_KIND_SEPARATOR &&
+    (rec.state_flags & (MENU_STATE_ENABLED | MENU_STATE_EFFECTIVE_ENABLED)) != 0 {
+    return Err(
+      ProtocolError::InvalidFlags(offset=rec_off + 16, flags=rec.state_flags),
+    )
+  }
+  // Shortcut validation (per N-01: MENU_SHORTCUT_KEY_NONE == -1 sentinel distinct from KEY_CODE_CHAR == 0)
+  if rec.shortcut_key_code_tag == MENU_SHORTCUT_KEY_NONE {
+    if rec.shortcut_key_arg != 0 {
+      return Err(ProtocolError::InvalidValue(offset=rec_off + 24))
+    }
+    if rec.shortcut_modifiers != 0 {
+      return Err(
+        ProtocolError::InvalidFlags(
+          offset=rec_off + 28,
+          flags=rec.shortcut_modifiers,
+        ),
+      )
+    }
+    if rec.shortcut_text.length() != 0 {
+      return Err(ProtocolError::InvalidValue(offset=rec_off + 40))
+    }
+  } else {
+    if rec.kind != MENU_ITEM_KIND_ACTION && rec.kind != MENU_ITEM_KIND_CHECKBOX {
+      return Err(
+        ProtocolError::InvalidEnumTag(
+          offset=rec_off + 20,
+          tag=rec.shortcut_key_code_tag,
+        ),
+      )
+    }
+    if validate_key_code_and_arg(
+        rec.shortcut_key_code_tag,
+        rec.shortcut_key_arg,
+        rec.shortcut_modifiers,
+        rec_off + 20,
+        rec_off + 24,
+        rec_off + 28,
+      )
+      is Err(e) {
+      return Err(e)
+    }
+  }
+  let child_count = rec.children.length()
+  if rec.kind != MENU_ITEM_KIND_SUBMENU && child_count != 0 {
+    return Err(ProtocolError::InvalidValue(offset=rec_off + 32))
+  }
+  let title_u16 = rec.title.length()
+  if title_u16 > MENU_MAX_UTF16_LEN {
+    return Err(ProtocolError::InvalidValue(offset=rec_off + 36))
+  }
+  let shortcut_u16 = rec.shortcut_text.length()
+  if shortcut_u16 > MENU_MAX_UTF16_LEN {
+    return Err(ProtocolError::InvalidValue(offset=rec_off + 40))
+  }
+  let seen_children : Map[Int32, Unit] = Map([])
+  for i = 0; i < child_count; i = i + 1 {
+    let cid = rec.children[i]
+    if cid < 1 || cid == rec.item_id || seen_children.contains(cid) {
+      return Err(
+        ProtocolError::InvalidValue(
+          offset=rec_off + MENU_NODE_HEADER_BYTES + i * 4,
+        ),
+      )
+    }
+    seen_children[cid] = ()
+  }
+  Ok(())
+}
+
+///|
+/// Encodes a `MenuUpdateWire` into an 8-byte aligned little-endian binary packet
+/// (`"PRMM"` v1): 32B top-level header + 8B-aligned root/removed IDs + 8B-aligned
+/// 48B-header variable-length `MenuNodeRecordWire` upserts.
+pub fn encode_menu_update(
+  update : MenuUpdateWire,
+) -> Result[Bytes, ProtocolError] {
+  if validate_menu_update_header(update.seq, update.flags) is Err(e) {
+    return Err(e)
+  }
+  let root_count = update.root_ids.length()
+  let remove_count = update.removed_ids.length()
+  let upsert_count = update.upserts.length()
+  let seen_roots : Map[Int32, Unit] = Map([])
+  for i = 0; i < root_count; i = i + 1 {
+    let rid = update.root_ids[i]
+    if rid < 1 || seen_roots.contains(rid) {
+      return Err(
+        ProtocolError::InvalidValue(offset=MENU_UPDATE_HEADER_BYTES + i * 4),
+      )
+    }
+    seen_roots[rid] = ()
+  }
+  let seen_removed : Map[Int32, Unit] = Map([])
+  for i = 0; i < remove_count; i = i + 1 {
+    let rid = update.removed_ids[i]
+    if rid < 1 || seen_removed.contains(rid) || seen_roots.contains(rid) {
+      return Err(
+        ProtocolError::InvalidValue(
+          offset=MENU_UPDATE_HEADER_BYTES + (root_count + i) * 4,
+        ),
+      )
+    }
+    seen_removed[rid] = ()
+  }
+  let seen_upserts : Map[Int32, Unit] = Map([])
+  let seen_commands : Map[Int32, Unit] = Map([])
+  let mut cursor64 = menu_update_upserts_offset(root_count, remove_count).to_int64()
+  for i = 0; i < upsert_count; i = i + 1 {
+    let rec = update.upserts[i]
+    let rec_off = cursor64.to_int()
+    if validate_menu_node_record(rec, rec_off) is Err(e) {
+      return Err(e)
+    }
+    if seen_upserts.contains(rec.item_id) || seen_removed.contains(rec.item_id) {
+      return Err(ProtocolError::InvalidValue(offset=rec_off))
+    }
+    seen_upserts[rec.item_id] = ()
+    if rec.command_id > 0 {
+      if seen_commands.contains(rec.command_id) {
+        return Err(ProtocolError::InvalidValue(offset=rec_off + 12))
+      }
+      seen_commands[rec.command_id] = ()
+    }
+    let raw_rec64 = MENU_NODE_HEADER_BYTES.to_int64() +
+      rec.children.length().to_int64() * 4L +
+      rec.title.length().to_int64() * 2L +
+      rec.shortcut_text.length().to_int64() * 2L
+    let aligned_rec64 = ((raw_rec64 + 7L) / 8L) * 8L
+    cursor64 = cursor64 + aligned_rec64
+    if cursor64 > 2147483647L {
+      return Err(ProtocolError::InvalidValue(offset=8))
+    }
+  }
+  let total_bytes = cursor64.to_int()
+  let buf = Buffer(capacity=total_bytes)
+  // 32-byte top-level header (`8 × i32`)
+  write_u32_le(buf, MENU_UPDATE_MAGIC)
+  write_i32_le(buf, PROTOCOL_VERSION)
+  write_i32_le(buf, total_bytes)
+  write_i32_le(buf, update.seq)
+  write_i32_le(buf, update.flags)
+  write_i32_le(buf, root_count)
+  write_i32_le(buf, remove_count)
+  write_i32_le(buf, upsert_count)
+  // root_ids + removed_ids + 8B alignment zero pad
+  for i = 0; i < root_count; i = i + 1 {
+    write_i32_le(buf, update.root_ids[i])
+  }
+  for i = 0; i < remove_count; i = i + 1 {
+    write_i32_le(buf, update.removed_ids[i])
+  }
+  if ((root_count + remove_count) & 1) == 1 {
+    write_i32_le(buf, 0)
+  }
+  // Upsert records
+  for i = 0; i < upsert_count; i = i + 1 {
+    let rec = update.upserts[i]
+    let child_count = rec.children.length()
+    let title_u16 = rec.title.length()
+    let shortcut_u16 = rec.shortcut_text.length()
+    // 48-byte fixed node header (`12 × i32`)
+    write_i32_le(buf, rec.item_id)
+    write_i32_le(buf, rec.parent_id)
+    write_i32_le(buf, rec.kind)
+    write_i32_le(buf, rec.command_id)
+    write_i32_le(buf, rec.state_flags)
+    write_i32_le(buf, rec.shortcut_key_code_tag)
+    write_i32_le(buf, rec.shortcut_key_arg)
+    write_i32_le(buf, rec.shortcut_modifiers)
+    write_i32_le(buf, child_count)
+    write_i32_le(buf, title_u16)
+    write_i32_le(buf, shortcut_u16)
+    write_i32_le(buf, 0) // reserved = 0 at offset +44
+    for c = 0; c < child_count; c = c + 1 {
+      write_i32_le(buf, rec.children[c])
+    }
+    write_utf16le_raw(buf, rec.title)
+    write_utf16le_raw(buf, rec.shortcut_text)
+    let raw_bytes = MENU_NODE_HEADER_BYTES +
+      child_count * 4 +
+      title_u16 * 2 +
+      shortcut_u16 * 2
+    let aligned_bytes = ((raw_bytes + 7) / WIRE_ALIGNMENT) * WIRE_ALIGNMENT
+    for _p = raw_bytes; _p < aligned_bytes; _p = _p + 1 {
+      buf.write_byte(b'\x00')
+    }
+  }
+  Ok(buf.to_bytes())
+}
+
+///|
+/// Decodes and strictly validates an 8-byte aligned little-endian `MenuUpdateWire`
+/// packet (`"PRMM"` v1), rejecting truncation, misalignment, bad magic/version/flags,
+/// invalid kinds/IDs/duplicates/shortcuts, non-zero reserved/padding bytes, and trailing bytes.
+pub fn decode_menu_update(
+  bytes : Bytes,
+) -> Result[MenuUpdateWire, ProtocolError] {
+  let len = bytes.length()
+  if len < MENU_UPDATE_HEADER_BYTES {
+    return Err(ProtocolError::TruncatedHeader)
+  }
+  let magic = read_u32_le_at(bytes, 0)
+  if magic != MENU_UPDATE_MAGIC {
+    return Err(ProtocolError::InvalidMagic(magic))
+  }
+  let version = read_i32_le_at(bytes, 4)
+  if version != PROTOCOL_VERSION {
+    return Err(ProtocolError::UnsupportedVersion(version))
+  }
+  if len % WIRE_ALIGNMENT != 0 {
+    return Err(ProtocolError::UnalignedLength(len))
+  }
+  let total_bytes = read_i32_le_at(bytes, 8)
+  if total_bytes < MENU_UPDATE_HEADER_BYTES {
+    return Err(
+      ProtocolError::LengthMismatch(
+        expected=MENU_UPDATE_HEADER_BYTES,
+        actual=total_bytes,
+      ),
+    )
+  }
+  if total_bytes % WIRE_ALIGNMENT != 0 {
+    return Err(ProtocolError::UnalignedLength(total_bytes))
+  }
+  if len < total_bytes {
+    return Err(ProtocolError::TruncatedPayload(offset=len))
+  }
+  if len > total_bytes {
+    return Err(ProtocolError::TrailingBytes(offset=total_bytes))
+  }
+  let seq = read_i32_le_at(bytes, 12)
+  let flags = read_i32_le_at(bytes, 16)
+  if validate_menu_update_header(seq, flags) is Err(e) {
+    return Err(e)
+  }
+  let root_count = read_i32_le_at(bytes, 20)
+  if root_count < 0 {
+    return Err(ProtocolError::NegativeCount(offset=20, value=root_count))
+  }
+  let remove_count = read_i32_le_at(bytes, 24)
+  if remove_count < 0 {
+    return Err(ProtocolError::NegativeCount(offset=24, value=remove_count))
+  }
+  let upsert_count = read_i32_le_at(bytes, 28)
+  if upsert_count < 0 {
+    return Err(ProtocolError::NegativeCount(offset=28, value=upsert_count))
+  }
+  let total_ids64 = root_count.to_int64() + remove_count.to_int64()
+  let id_pad64 : Int64 = if (total_ids64 & 1L) == 1L { 4L } else { 0L }
+  let upserts_off64 = MENU_UPDATE_HEADER_BYTES.to_int64() +
+    total_ids64 * 4L +
+    id_pad64
+  if upserts_off64 > total_bytes.to_int64() {
+    return Err(ProtocolError::TruncatedPayload(offset=total_bytes))
+  }
+  let min_upserts_bytes64 = upsert_count.to_int64() *
+    MENU_NODE_HEADER_BYTES.to_int64()
+  if upserts_off64 + min_upserts_bytes64 > total_bytes.to_int64() {
+    return Err(ProtocolError::TruncatedPayload(offset=total_bytes))
+  }
+  let root_ids : Array[Int32] = Array(capacity=root_count)
+  let seen_roots : Map[Int32, Unit] = Map([])
+  let mut cursor = MENU_UPDATE_HEADER_BYTES
+  for _i = 0; _i < root_count; _i = _i + 1 {
+    let rid = read_i32_le_at(bytes, cursor)
+    if rid < 1 || seen_roots.contains(rid) {
+      return Err(ProtocolError::InvalidValue(offset=cursor))
+    }
+    seen_roots[rid] = ()
+    root_ids.push(rid)
+    cursor = cursor + 4
+  }
+  let removed_ids : Array[Int32] = Array(capacity=remove_count)
+  let seen_removed : Map[Int32, Unit] = Map([])
+  for _i = 0; _i < remove_count; _i = _i + 1 {
+    let rid = read_i32_le_at(bytes, cursor)
+    if rid < 1 || seen_removed.contains(rid) || seen_roots.contains(rid) {
+      return Err(ProtocolError::InvalidValue(offset=cursor))
+    }
+    seen_removed[rid] = ()
+    removed_ids.push(rid)
+    cursor = cursor + 4
+  }
+  if ((root_count + remove_count) & 1) == 1 {
+    if check_zero_i32_at(bytes, cursor) is Err(e) {
+      return Err(e)
+    }
+    cursor = cursor + 4
+  }
+  let upserts : Array[MenuNodeRecordWire] = Array(capacity=upsert_count)
+  let seen_upserts : Map[Int32, Unit] = Map([])
+  let seen_commands : Map[Int32, Unit] = Map([])
+  for _i = 0; _i < upsert_count; _i = _i + 1 {
+    let rec_off = cursor
+    if rec_off.to_int64() + MENU_NODE_HEADER_BYTES.to_int64() >
+      total_bytes.to_int64() {
+      return Err(ProtocolError::TruncatedPayload(offset=total_bytes))
+    }
+    let item_id = read_i32_le_at(bytes, rec_off)
+    let parent_id = read_i32_le_at(bytes, rec_off + 4)
+    let kind = read_i32_le_at(bytes, rec_off + 8)
+    let command_id = read_i32_le_at(bytes, rec_off + 12)
+    let state_flags = read_i32_le_at(bytes, rec_off + 16)
+    let shortcut_key_code_tag = read_i32_le_at(bytes, rec_off + 20)
+    let shortcut_key_arg = read_i32_le_at(bytes, rec_off + 24)
+    let shortcut_modifiers = read_i32_le_at(bytes, rec_off + 28)
+    let child_count = read_i32_le_at(bytes, rec_off + 32)
+    if child_count < 0 {
+      return Err(
+        ProtocolError::NegativeCount(offset=rec_off + 32, value=child_count),
+      )
+    }
+    let title_u16 = read_i32_le_at(bytes, rec_off + 36)
+    if title_u16 < 0 {
+      return Err(
+        ProtocolError::NegativeCount(offset=rec_off + 36, value=title_u16),
+      )
+    }
+    if title_u16 > MENU_MAX_UTF16_LEN {
+      return Err(ProtocolError::InvalidValue(offset=rec_off + 36))
+    }
+    let shortcut_u16 = read_i32_le_at(bytes, rec_off + 40)
+    if shortcut_u16 < 0 {
+      return Err(
+        ProtocolError::NegativeCount(offset=rec_off + 40, value=shortcut_u16),
+      )
+    }
+    if shortcut_u16 > MENU_MAX_UTF16_LEN {
+      return Err(ProtocolError::InvalidValue(offset=rec_off + 40))
+    }
+    if check_zero_i32_at(bytes, rec_off + 44) is Err(e) {
+      return Err(e)
+    }
+    let raw_rec64 = MENU_NODE_HEADER_BYTES.to_int64() +
+      child_count.to_int64() * 4L +
+      title_u16.to_int64() * 2L +
+      shortcut_u16.to_int64() * 2L
+    let aligned_rec64 = ((raw_rec64 + 7L) / 8L) * 8L
+    if rec_off.to_int64() + aligned_rec64 > total_bytes.to_int64() {
+      return Err(ProtocolError::TruncatedPayload(offset=total_bytes))
+    }
+    let mut payload_pos = rec_off + MENU_NODE_HEADER_BYTES
+    let children : Array[Int32] = Array(capacity=child_count)
+    for _c = 0; _c < child_count; _c = _c + 1 {
+      let cid = read_i32_le_at(bytes, payload_pos)
+      if cid < 1 {
+        return Err(ProtocolError::InvalidValue(offset=payload_pos))
+      }
+      children.push(cid)
+      payload_pos = payload_pos + 4
+    }
+    let title = read_utf16le_slice(bytes, payload_pos, title_u16)
+    payload_pos = payload_pos + title_u16 * 2
+    let shortcut_text = read_utf16le_slice(bytes, payload_pos, shortcut_u16)
+    payload_pos = payload_pos + shortcut_u16 * 2
+    let rec_end = rec_off + aligned_rec64.to_int()
+    for p = payload_pos; p < rec_end; p = p + 1 {
+      if bytes[p] != b'\x00' {
+        return Err(ProtocolError::NonZeroPadding(offset=p))
+      }
+    }
+    let rec : MenuNodeRecordWire = {
+      item_id,
+      parent_id,
+      kind,
+      command_id,
+      state_flags,
+      shortcut_key_code_tag,
+      shortcut_key_arg,
+      shortcut_modifiers,
+      children,
+      title,
+      shortcut_text,
+    }
+    if validate_menu_node_record(rec, rec_off) is Err(e) {
+      return Err(e)
+    }
+    if seen_upserts.contains(item_id) || seen_removed.contains(item_id) {
+      return Err(ProtocolError::InvalidValue(offset=rec_off))
+    }
+    seen_upserts[item_id] = ()
+    if command_id > 0 {
+      if seen_commands.contains(command_id) {
+        return Err(ProtocolError::InvalidValue(offset=rec_off + 12))
+      }
+      seen_commands[command_id] = ()
+    }
+    upserts.push(rec)
+    cursor = rec_end
+  }
+  if cursor != total_bytes {
+    return Err(ProtocolError::TrailingBytes(offset=cursor))
+  }
+  Ok({ seq, flags, root_ids, removed_ids, upserts })
 }

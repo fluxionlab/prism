@@ -184,6 +184,211 @@ pub const EVENT_TAG_CLIPBOARD_PASTE : Int32 = 22
 pub const EVENT_TAG_A11Y_ACTION : Int32 = 23
 
 ///|
+/// Event tag: native menu command invocation (`command_id`, `source`; fixed 56B).
+pub const EVENT_TAG_MENU_COMMAND : Int32 = 24
+
+///|
+/// Event tag: OS drag entered host window (variable-length UTF-16 text + paths, 8B aligned).
+pub const EVENT_TAG_DRAG_ENTER : Int32 = 25
+
+///|
+/// Event tag: OS drag moved over host window (variable-length UTF-16 text + paths, 8B aligned).
+pub const EVENT_TAG_DRAG_OVER : Int32 = 26
+
+///|
+/// Event tag: OS drag exited host window (fixed 56B).
+pub const EVENT_TAG_DRAG_LEAVE : Int32 = 27
+
+///|
+/// Event tag: OS drag dropped on host window (variable-length UTF-16 text + paths, 8B aligned).
+pub const EVENT_TAG_DRAG_DROP : Int32 = 28
+
+///|
+/// Menu command invocation source: activated via OS menu item.
+pub const MENU_COMMAND_SOURCE_MENU : Int32 = 1
+
+///|
+/// Menu command invocation source: activated via keyboard accelerator / shortcut.
+pub const MENU_COMMAND_SOURCE_ACCELERATOR : Int32 = 2
+
+///|
+/// Menu command invocation source: programmatic dispatch.
+pub const MENU_COMMAND_SOURCE_PROGRAMMATIC : Int32 = 3
+
+///|
+/// Minimum valid menu command source tag.
+pub const MENU_COMMAND_SOURCE_MIN : Int32 = 1
+
+///|
+/// Maximum valid menu command source tag.
+pub const MENU_COMMAND_SOURCE_MAX : Int32 = 3
+
+///|
+/// Drag-and-drop effect bit: no drop accepted.
+pub const DROP_EFFECT_NONE : Int32 = 0
+
+///|
+/// Drag-and-drop effect bit: copy data.
+pub const DROP_EFFECT_COPY : Int32 = 1
+
+///|
+/// Drag-and-drop effect bit: move data.
+pub const DROP_EFFECT_MOVE : Int32 = 2
+
+///|
+/// Drag-and-drop effect bit: create link.
+pub const DROP_EFFECT_LINK : Int32 = 4
+
+///|
+/// Valid bitmask for drag-and-drop effects (`Copy | Move | Link`).
+pub const DROP_EFFECT_VALID_MASK : Int32 = 7
+
+///|
+/// Drag payload data kind bitmask: no data.
+pub const DRAG_DATA_NONE : Int32 = 0
+
+///|
+/// Drag payload data kind bitmask: carries UTF-16 text payload.
+pub const DRAG_DATA_TEXT : Int32 = 1
+
+///|
+/// Drag payload data kind bitmask: carries local file path list payload.
+pub const DRAG_DATA_FILES : Int32 = 2
+
+///|
+/// Valid bitmask for drag payload `data_kind` (`Text | Files`).
+pub const DRAG_DATA_VALID_MASK : Int32 = 3
+
+///|
+/// Minimum encoded byte length of a variable-length drag `HostEvent` (`56B header + 8B counts = 64B`).
+pub const HOST_EVENT_DRAG_MIN_BYTES : Int32 = 64
+
+///|
+/// Maximum number of local file paths accepted in a single drag `HostEvent`.
+pub const HOST_EVENT_MAX_DRAG_PATHS : Int32 = 4096
+
+///|
+/// Little-endian magic for downlink `MenuUpdate` packets (`"PRMM"`).
+pub const MENU_UPDATE_MAGIC : UInt32 = 0x4D4D5250U
+
+///|
+/// Fixed top-level header byte length of a `MenuUpdate` packet (`8 × i32 = 32B`, `32 % 8 == 0`).
+pub const MENU_UPDATE_HEADER_BYTES : Int32 = 32
+
+///|
+/// Fixed per-node record header byte length inside `MenuUpdate` (`12 × i32 = 48B`, `48 % 8 == 0`).
+pub const MENU_NODE_HEADER_BYTES : Int32 = 48
+
+///|
+/// Maximum UTF-16 code-unit length for `title` or `shortcut_text` inside `MenuNodeRecordWire`.
+pub const MENU_MAX_UTF16_LEN : Int32 = 1048576
+
+///|
+/// `MenuUpdate` header flag bit: host clears cached mirror menu tree before applying upserts.
+pub const MENU_UPDATE_FLAG_FULL_RESET : Int32 = 1
+
+///|
+/// `MenuUpdate` header flag bit: modal focus trap is currently active on the window.
+pub const MENU_UPDATE_FLAG_MODAL_ACTIVE : Int32 = 2
+
+///|
+/// Valid bitmask for `MenuUpdate` header flags.
+pub const MENU_UPDATE_FLAGS_VALID_MASK : Int32 = 3
+
+///|
+/// Menu item kind tag: standard command action item (`1`).
+pub const MENU_ITEM_KIND_ACTION : Int32 = 1
+
+///|
+/// Menu item kind tag: checkable toggle item (`2`).
+pub const MENU_ITEM_KIND_CHECKBOX : Int32 = 2
+
+///|
+/// Menu item kind tag: nested submenu container (`3`).
+pub const MENU_ITEM_KIND_SUBMENU : Int32 = 3
+
+///|
+/// Menu item kind tag: visual menu separator (`4`).
+pub const MENU_ITEM_KIND_SEPARATOR : Int32 = 4
+
+///|
+/// Minimum valid menu item kind wire tag.
+pub const MENU_ITEM_KIND_MIN : Int32 = 1
+
+///|
+/// Maximum valid menu item kind wire tag.
+pub const MENU_ITEM_KIND_MAX : Int32 = 4
+
+///|
+/// Menu node state flag bit: intrinsic `enabled` flag.
+pub const MENU_STATE_ENABLED : Int32 = 1
+
+///|
+/// Menu node state flag bit: checkbox `checked` state.
+pub const MENU_STATE_CHECKED : Int32 = 2
+
+///|
+/// Menu node state flag bit: item is disabled while a modal trap is active.
+pub const MENU_STATE_DISABLE_IN_MODAL : Int32 = 4
+
+///|
+/// Menu node state flag bit: computed effective enabled state (intrinsic, modal & ancestor).
+pub const MENU_STATE_EFFECTIVE_ENABLED : Int32 = 8
+
+///|
+/// Valid bitmask for menu node `state_flags` (`0..15`).
+pub const MENU_STATE_VALID_MASK : Int32 = 15
+
+///|
+/// Sentinel value (`-1`) for `MenuNodeRecordWire::shortcut_key_code_tag` indicating
+/// no accelerator is bound (distinct from `KEY_CODE_CHAR == 0`).
+pub const MENU_SHORTCUT_KEY_NONE : Int32 = -1
+
+///|
+/// Computes the 8-byte aligned byte offset where the `upserts` section begins
+/// inside a `MenuUpdate` wire packet given `root_count` and `remove_count`.
+pub fn menu_update_upserts_offset(
+  root_count : Int32,
+  remove_count : Int32,
+) -> Int32 {
+  let rc = if root_count < 0 { 0 } else { root_count }
+  let rm = if remove_count < 0 { 0 } else { remove_count }
+  let total_ids = rc + rm
+  let pad = if (total_ids & 1) == 1 { 4 } else { 0 }
+  MENU_UPDATE_HEADER_BYTES + total_ids * 4 + pad
+}
+
+///|
+/// Computes the 8-byte aligned encoded byte length of a single `MenuNodeRecordWire`.
+pub fn menu_node_record_aligned_bytes(
+  child_count : Int32,
+  title_utf16_len : Int32,
+  shortcut_text_utf16_len : Int32,
+) -> Int32 {
+  let cc = if child_count < 0 { 0 } else { child_count }
+  let tl = if title_utf16_len < 0 { 0 } else { title_utf16_len }
+  let sl = if shortcut_text_utf16_len < 0 { 0 } else { shortcut_text_utf16_len }
+  let raw = MENU_NODE_HEADER_BYTES + cc * 4 + tl * 2 + sl * 2
+  ((raw + 7) / WIRE_ALIGNMENT) * WIRE_ALIGNMENT
+}
+
+///|
+/// Computes the 8-byte aligned encoded byte length for a variable-length drag `HostEvent`
+/// (`DragEnter` / `DragOver` / `DragDrop`).
+pub fn host_event_drag_aligned_bytes(
+  text_utf16_len : Int32,
+  path_utf16_lens : Array[Int32],
+) -> Int32 {
+  let tl = if text_utf16_len < 0 { 0 } else { text_utf16_len }
+  let mut bytes = HOST_EVENT_DRAG_MIN_BYTES + ((tl + 1) / 2) * 4
+  for pl in path_utf16_lens {
+    let clamped = if pl < 0 { 0 } else { pl }
+    bytes = bytes + 4 + ((clamped + 1) / 2) * 4
+  }
+  ((bytes + 7) / WIRE_ALIGNMENT) * WIRE_ALIGNMENT
+}
+
+///|
 /// Assistive action tag: press / invoke (`1`).
 pub const A11Y_ACTION_PRESS : Int32 = 1
 
@@ -698,6 +903,35 @@ pub(all) enum HostEvent {
   WorkspaceAction(action~ : Int32, arg0~ : Int32, arg1~ : Int32)
   ClipboardPaste(text~ : String)
   A11yAction(node_id~ : Int32, action~ : Int32, text~ : String)
+  MenuCommand(command_id~ : Int32, source~ : Int32)
+  DragEnter(
+    x~ : Double,
+    y~ : Double,
+    allowed_effects~ : Int32,
+    data_kind~ : Int32,
+    modifiers~ : Int32,
+    text~ : String,
+    paths~ : Array[String],
+  )
+  DragOver(
+    x~ : Double,
+    y~ : Double,
+    allowed_effects~ : Int32,
+    data_kind~ : Int32,
+    modifiers~ : Int32,
+    text~ : String,
+    paths~ : Array[String],
+  )
+  DragLeave
+  DragDrop(
+    x~ : Double,
+    y~ : Double,
+    allowed_effects~ : Int32,
+    data_kind~ : Int32,
+    modifiers~ : Int32,
+    text~ : String,
+    paths~ : Array[String],
+  )
 }
 
 ///|
@@ -906,4 +1140,100 @@ pub fn A11yUpdateWire::is_focus_changed(self : A11yUpdateWire) -> Bool {
 /// Returns `true` when `A11Y_UPDATE_FLAG_MODAL_CHANGED` is set.
 pub fn A11yUpdateWire::is_modal_changed(self : A11yUpdateWire) -> Bool {
   (self.flags & A11Y_UPDATE_FLAG_MODAL_CHANGED) != 0
+}
+
+///|
+/// Wire representation of a single native menu node record inside `MenuUpdateWire`.
+/// Fixed header is 48 bytes (`12 × i32`), followed by `child_count × i32`,
+/// `title` UTF-16 LE, `shortcut_text` UTF-16 LE, and `0..7` zero-pad bytes.
+#derive(Eq, Debug)
+pub(all) struct MenuNodeRecordWire {
+  item_id : Int32
+  parent_id : Int32
+  kind : Int32
+  command_id : Int32
+  state_flags : Int32
+  shortcut_key_code_tag : Int32
+  shortcut_key_arg : Int32
+  shortcut_modifiers : Int32
+  children : Array[Int32]
+  title : String
+  shortcut_text : String
+}
+
+///|
+/// Returns `true` when `MENU_STATE_ENABLED` is set.
+pub fn MenuNodeRecordWire::is_enabled(self : MenuNodeRecordWire) -> Bool {
+  (self.state_flags & MENU_STATE_ENABLED) != 0
+}
+
+///|
+/// Returns `true` when `MENU_STATE_CHECKED` is set.
+pub fn MenuNodeRecordWire::is_checked(self : MenuNodeRecordWire) -> Bool {
+  (self.state_flags & MENU_STATE_CHECKED) != 0
+}
+
+///|
+/// Returns `true` when `MENU_STATE_DISABLE_IN_MODAL` is set.
+pub fn MenuNodeRecordWire::is_disable_in_modal(
+  self : MenuNodeRecordWire,
+) -> Bool {
+  (self.state_flags & MENU_STATE_DISABLE_IN_MODAL) != 0
+}
+
+///|
+/// Returns `true` when `MENU_STATE_EFFECTIVE_ENABLED` is set.
+pub fn MenuNodeRecordWire::is_effective_enabled(
+  self : MenuNodeRecordWire,
+) -> Bool {
+  (self.state_flags & MENU_STATE_EFFECTIVE_ENABLED) != 0
+}
+
+///|
+/// Returns `true` when this node binds a keyboard shortcut (`shortcut_key_code_tag != -1`).
+pub fn MenuNodeRecordWire::has_shortcut(self : MenuNodeRecordWire) -> Bool {
+  self.shortcut_key_code_tag != MENU_SHORTCUT_KEY_NONE
+}
+
+///|
+/// Downlink incremental native menu update packet (`"PRMM"` v1, 8-byte aligned).
+#derive(Eq, Debug)
+pub(all) struct MenuUpdateWire {
+  seq : Int32
+  flags : Int32
+  root_ids : Array[Int32]
+  removed_ids : Array[Int32]
+  upserts : Array[MenuNodeRecordWire]
+}
+
+///|
+/// Constructs a `MenuUpdateWire` with header flags built from boolean indicators.
+pub fn MenuUpdateWire::new(
+  seq~ : Int32,
+  full_reset~ : Bool,
+  modal_active~ : Bool,
+  root_ids~ : Array[Int32],
+  removed_ids~ : Array[Int32],
+  upserts~ : Array[MenuNodeRecordWire],
+) -> MenuUpdateWire {
+  let mut flags : Int32 = 0
+  if full_reset {
+    flags = flags | MENU_UPDATE_FLAG_FULL_RESET
+  }
+  if modal_active {
+    flags = flags | MENU_UPDATE_FLAG_MODAL_ACTIVE
+  }
+  { seq, flags, root_ids, removed_ids, upserts }
+}
+
+///|
+/// Returns `true` when `MENU_UPDATE_FLAG_FULL_RESET` is set.
+pub fn MenuUpdateWire::is_full_reset(self : MenuUpdateWire) -> Bool {
+  (self.flags & MENU_UPDATE_FLAG_FULL_RESET) != 0
+}
+
+///|
+/// Returns `true` when `MENU_UPDATE_FLAG_MODAL_ACTIVE` is set.
+pub fn MenuUpdateWire::is_modal_active(self : MenuUpdateWire) -> Bool {
+  (self.flags & MENU_UPDATE_FLAG_MODAL_ACTIVE) != 0
 }

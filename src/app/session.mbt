@@ -1052,7 +1052,14 @@ pub fn AppSession::dispatch_event(
             )
           _ => ()
         }
-      IdleTick | Close | SurfaceLost => ()
+      IdleTick
+      | Close
+      | SurfaceLost
+      | MenuCommand(..)
+      | DragEnter(..)
+      | DragOver(..)
+      | DragLeave
+      | DragDrop(..) => ()
     }
   })
   self.render_frame_wire(measurer)

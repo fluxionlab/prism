@@ -709,10 +709,10 @@ test "EVENT_TAG_SURFACE_LOST (10) and EVENT_TAG_PROBE_STEP (11) strict positive 
       Err(@wire.ProtocolError::NonZeroPadding(offset=off)),
     )
   }
-  // Tag 24 (first unassigned tag above 23) remains invalid.
+  // Tag 29 (first unassigned tag above 28) remains invalid.
   assert_eq(
-    @wire.decode_host_event(patch_u32_le(valid_probe, 8, 24U)),
-    Err(@wire.ProtocolError::InvalidEnumTag(offset=8, tag=24)),
+    @wire.decode_host_event(patch_u32_le(valid_probe, 8, 29U)),
+    Err(@wire.ProtocolError::InvalidEnumTag(offset=8, tag=29)),
   )
 }
 
@@ -1479,5 +1479,822 @@ test "A11yUpdateWire strictly rejects truncated, unaligned, malformed, non-zero 
   assert_eq(
     @wire.decode_a11y_update(slack_pkt),
     Err(@wire.ProtocolError::TrailingBytes(offset=40)),
+  )
+}
+
+///|
+test "HostEvent::MenuCommand (24) and DragLeave (27) roundtrip and negative rejection" {
+  let cmds : Array[@wire.HostEvent] = [
+    @wire.HostEvent::MenuCommand(
+      command_id=1,
+      source=@wire.MENU_COMMAND_SOURCE_MENU,
+    ),
+    @wire.HostEvent::MenuCommand(
+      command_id=42,
+      source=@wire.MENU_COMMAND_SOURCE_ACCELERATOR,
+    ),
+    @wire.HostEvent::MenuCommand(
+      command_id=999,
+      source=@wire.MENU_COMMAND_SOURCE_PROGRAMMATIC,
+    ),
+    @wire.HostEvent::DragLeave,
+  ]
+  for ev in cmds {
+    let encoded = @wire.encode_host_event(ev).unwrap()
+    assert_eq(encoded.length(), @wire.HOST_EVENT_BYTES)
+    assert_eq(@wire.decode_host_event(encoded), Ok(ev))
+  }
+  // Negative MenuCommand encode checks
+  assert_eq(
+    @wire.encode_host_event(
+      @wire.HostEvent::MenuCommand(
+        command_id=0,
+        source=@wire.MENU_COMMAND_SOURCE_MENU,
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=16)),
+  )
+  assert_eq(
+    @wire.encode_host_event(@wire.HostEvent::MenuCommand(command_id=1, source=0)),
+    Err(@wire.ProtocolError::InvalidEnumTag(offset=20, tag=0)),
+  )
+  assert_eq(
+    @wire.encode_host_event(@wire.HostEvent::MenuCommand(command_id=1, source=4)),
+    Err(@wire.ProtocolError::InvalidEnumTag(offset=20, tag=4)),
+  )
+  // Decode-side validation on MenuCommand
+  let valid_cmd = @wire.encode_host_event(
+    @wire.HostEvent::MenuCommand(
+      command_id=7,
+      source=@wire.MENU_COMMAND_SOURCE_MENU,
+    ),
+  ).unwrap()
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(valid_cmd, 16, 0U)),
+    Err(@wire.ProtocolError::InvalidValue(offset=16)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(valid_cmd, 20, 9U)),
+    Err(@wire.ProtocolError::InvalidEnumTag(offset=20, tag=9)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(valid_cmd, 24, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=24)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(valid_cmd, 28, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=28)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u64_le(valid_cmd, 32, 1UL)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=32)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u64_le(valid_cmd, 40, 1UL)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=40)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u64_le(valid_cmd, 48, 1UL)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=48)),
+  )
+  assert_eq(
+    @wire.decode_host_event(valid_cmd[0:48].to_owned()),
+    Err(@wire.ProtocolError::TruncatedPayload(offset=48)),
+  )
+  assert_eq(
+    @wire.decode_host_event(append_zero_bytes(valid_cmd, 8)),
+    Err(@wire.ProtocolError::TrailingBytes(offset=56)),
+  )
+  // Decode-side validation on DragLeave
+  let leave_pkt = @wire.encode_host_event(@wire.HostEvent::DragLeave).unwrap()
+  for off in [16, 20, 24, 28] {
+    assert_eq(
+      @wire.decode_host_event(patch_u32_le(leave_pkt, off, 1U)),
+      Err(@wire.ProtocolError::NonZeroPadding(offset=off)),
+    )
+  }
+  for off in [32, 40, 48] {
+    assert_eq(
+      @wire.decode_host_event(patch_u64_le(leave_pkt, off, 1UL)),
+      Err(@wire.ProtocolError::NonZeroPadding(offset=off)),
+    )
+  }
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(leave_pkt, 12, 64U)),
+    Err(@wire.ProtocolError::LengthMismatch(expected=56, actual=64)),
+  )
+}
+
+///|
+test "HostEvent drag tags 25, 26, 28 roundtrip with empty, Chinese paths, embedded NUL, and Emoji surrogate pairs" {
+  let events : Array[@wire.HostEvent] = [
+    // Empty drag payload (data_kind = 0)
+    @wire.HostEvent::DragEnter(
+      x=0.0,
+      y=0.0,
+      allowed_effects=@wire.DROP_EFFECT_NONE,
+      data_kind=@wire.DRAG_DATA_NONE,
+      modifiers=0,
+      text="",
+      paths=[],
+    ),
+    // Empty text payload (data_kind = TEXT)
+    @wire.HostEvent::DragOver(
+      x=12.5,
+      y=34.25,
+      allowed_effects=@wire.DROP_EFFECT_COPY | @wire.DROP_EFFECT_MOVE,
+      data_kind=@wire.DRAG_DATA_TEXT,
+      modifiers=@wire.MODIFIER_SHIFT,
+      text="",
+      paths=[],
+    ),
+    // Empty path list (data_kind = FILES)
+    @wire.HostEvent::DragOver(
+      x=50.0,
+      y=60.0,
+      allowed_effects=@wire.DROP_EFFECT_COPY,
+      data_kind=@wire.DRAG_DATA_FILES,
+      modifiers=0,
+      text="",
+      paths=[],
+    ),
+    // Text with odd UTF-16 length (1 unit -> 2B 4B-pad + 4B 8B-tail-pad)
+    @wire.HostEvent::DragEnter(
+      x=100.0,
+      y=200.0,
+      allowed_effects=@wire.DROP_EFFECT_MOVE,
+      data_kind=@wire.DRAG_DATA_TEXT,
+      modifiers=@wire.MODIFIER_META,
+      text="中",
+      paths=[],
+    ),
+    // Text with Emoji surrogate pairs + embedded NUL
+    @wire.HostEvent::DragDrop(
+      x=240.5,
+      y=410.75,
+      allowed_effects=@wire.DROP_EFFECT_VALID_MASK,
+      data_kind=@wire.DRAG_DATA_TEXT,
+      modifiers=@wire.MODIFIER_CTRL | @wire.MODIFIER_ALT,
+      text="你好🚀Prism\u0000😀!",
+      paths=[],
+    ),
+    // Multiple Chinese + Emoji file paths with mixed odd/even UTF-16 lengths
+    @wire.HostEvent::DragDrop(
+      x=180.0,
+      y=460.0,
+      allowed_effects=@wire.DROP_EFFECT_COPY,
+      data_kind=@wire.DRAG_DATA_FILES,
+      modifiers=0,
+      text="",
+      paths=[
+        "/tmp/测试目录/报告_😀.txt",
+        "C:\\Users\\测试\\a",
+        "",
+        "/data/emoji_🚀_文件.md",
+      ],
+    ),
+    // Combined text + files
+    @wire.HostEvent::DragOver(
+      x=88.0,
+      y=420.0,
+      allowed_effects=@wire.DROP_EFFECT_COPY | @wire.DROP_EFFECT_LINK,
+      data_kind=@wire.DRAG_DATA_TEXT | @wire.DRAG_DATA_FILES,
+      modifiers=@wire.MODIFIERS_VALID_MASK,
+      text="A😀",
+      paths=["/tmp/测试/文件1.txt"],
+    ),
+  ]
+  for ev in events {
+    let encoded = @wire.encode_host_event(ev).unwrap()
+    assert_eq(encoded.length() % @wire.WIRE_ALIGNMENT, 0)
+    assert_eq(@wire.decode_host_event(encoded), Ok(ev))
+  }
+  // Exact byte-length helper check
+  assert_eq(@wire.host_event_drag_aligned_bytes(0, []), 64)
+  assert_eq(@wire.host_event_drag_aligned_bytes(1, []), 72) // 64 + 4 + 4 tail pad
+  assert_eq(@wire.host_event_drag_aligned_bytes(2, []), 72) // 64 + 4 + 4 tail pad
+  assert_eq(@wire.host_event_drag_aligned_bytes(3, []), 72) // 64 + 8
+  assert_eq(@wire.host_event_drag_aligned_bytes(1, [1]), 80) // 64 + 4 + (4 + 4) = 76 -> 80
+}
+
+///|
+test "HostEvent drag tags 25, 26, 28 reject invalid flags, non-finite coords, non-zero pad, and truncation" {
+  // Encode-side rejections
+  assert_eq(
+    @wire.encode_host_event(
+      @wire.HostEvent::DragEnter(
+        x=0.0 / 0.0,
+        y=10.0,
+        allowed_effects=@wire.DROP_EFFECT_COPY,
+        data_kind=@wire.DRAG_DATA_TEXT,
+        modifiers=0,
+        text="ok",
+        paths=[],
+      ),
+    ),
+    Err(@wire.ProtocolError::NonFiniteFloat(offset=32)),
+  )
+  assert_eq(
+    @wire.encode_host_event(
+      @wire.HostEvent::DragOver(
+        x=10.0,
+        y=1.0 / 0.0,
+        allowed_effects=@wire.DROP_EFFECT_COPY,
+        data_kind=@wire.DRAG_DATA_TEXT,
+        modifiers=0,
+        text="ok",
+        paths=[],
+      ),
+    ),
+    Err(@wire.ProtocolError::NonFiniteFloat(offset=40)),
+  )
+  assert_eq(
+    @wire.encode_host_event(
+      @wire.HostEvent::DragDrop(
+        x=1.0,
+        y=2.0,
+        allowed_effects=8,
+        data_kind=@wire.DRAG_DATA_TEXT,
+        modifiers=0,
+        text="",
+        paths=[],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidFlags(offset=16, flags=8)),
+  )
+  assert_eq(
+    @wire.encode_host_event(
+      @wire.HostEvent::DragDrop(
+        x=1.0,
+        y=2.0,
+        allowed_effects=1,
+        data_kind=4,
+        modifiers=0,
+        text="",
+        paths=[],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidFlags(offset=20, flags=4)),
+  )
+  assert_eq(
+    @wire.encode_host_event(
+      @wire.HostEvent::DragDrop(
+        x=1.0,
+        y=2.0,
+        allowed_effects=1,
+        data_kind=@wire.DRAG_DATA_FILES,
+        modifiers=0,
+        text="unexpected",
+        paths=[],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=56)),
+  )
+  assert_eq(
+    @wire.encode_host_event(
+      @wire.HostEvent::DragDrop(
+        x=1.0,
+        y=2.0,
+        allowed_effects=1,
+        data_kind=@wire.DRAG_DATA_TEXT,
+        modifiers=0,
+        text="ok",
+        paths=["/tmp/unexpected"],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=60)),
+  )
+
+  // Decode-side rejections on valid packet:
+  // text = "中" (1 u16 -> 64..65 data, 66..67 4B pad), paths = ["a"] (len=1 at 68..71, data at 72..73, 4B pad at 74..75, 8B tail pad at 76..79) -> total = 80B
+  let valid = @wire.encode_host_event(
+    @wire.HostEvent::DragDrop(
+      x=10.0,
+      y=20.0,
+      allowed_effects=@wire.DROP_EFFECT_COPY,
+      data_kind=@wire.DRAG_DATA_TEXT | @wire.DRAG_DATA_FILES,
+      modifiers=@wire.MODIFIER_SHIFT,
+      text="中",
+      paths=["a"],
+    ),
+  ).unwrap()
+  assert_eq(valid.length(), 80)
+  // Non-zero header reserved slots (24, 48)
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(valid, 24, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=24)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u64_le(valid, 48, 1UL)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=48)),
+  )
+  // Non-finite x / y in wire bytes
+  assert_eq(
+    @wire.decode_host_event(patch_u64_le(valid, 32, 0x7FF8000000000000UL)),
+    Err(@wire.ProtocolError::NonFiniteFloat(offset=32)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u64_le(valid, 40, 0xFFF0000000000000UL)),
+    Err(@wire.ProtocolError::NonFiniteFloat(offset=40)),
+  )
+  // Non-zero 4B padding after text (offset 66, 67)
+  assert_eq(
+    @wire.decode_host_event(patch_byte(valid, 66, b'\x01')),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=66)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_byte(valid, 67, b'\x01')),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=67)),
+  )
+  // Non-zero 4B padding after path (offset 74, 75)
+  assert_eq(
+    @wire.decode_host_event(patch_byte(valid, 74, b'\x01')),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=74)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_byte(valid, 75, b'\x01')),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=75)),
+  )
+  // Non-zero 8B tail padding (offset 76..79)
+  for p = 76; p < 80; p = p + 1 {
+    assert_eq(
+      @wire.decode_host_event(patch_byte(valid, p, b'\x01')),
+      Err(@wire.ProtocolError::NonZeroPadding(offset=p)),
+    )
+  }
+  // Truncated / trailing / unaligned declared_len / huge path_count without OOM
+  assert_eq(
+    @wire.decode_host_event(valid[0:72].to_owned()),
+    Err(@wire.ProtocolError::TruncatedPayload(offset=72)),
+  )
+  assert_eq(
+    @wire.decode_host_event(append_zero_bytes(valid, 8)),
+    Err(@wire.ProtocolError::TrailingBytes(offset=80)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(valid, 12, 76U)),
+    Err(@wire.ProtocolError::UnalignedLength(76)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(valid, 60, 4000U)),
+    Err(@wire.ProtocolError::TruncatedPayload(offset=80)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(valid, 56, 0xFFFFFFFFU)),
+    Err(@wire.ProtocolError::NegativeCount(offset=56, value=-1)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(valid, 60, 0xFFFFFFFFU)),
+    Err(@wire.ProtocolError::NegativeCount(offset=60, value=-1)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(valid, 68, 0xFFFFFFFFU)),
+    Err(@wire.ProtocolError::NegativeCount(offset=68, value=-1)),
+  )
+  // Internal slack: declared_len inflated by 8 zero bytes past actual drag payload rejected
+  let drag_slack = patch_u32_le(append_zero_bytes(valid, 8), 12, 88U)
+  assert_eq(
+    @wire.decode_host_event(drag_slack),
+    Err(@wire.ProtocolError::LengthMismatch(expected=80, actual=88)),
+  )
+}
+
+///|
+test "MenuUpdateWire (PRMM v1) roundtrip across empty reset, odd/even IDs, all 4 kinds, shortcuts, and UTF-16 alignment" {
+  // 1. Minimal empty reset packet (32 bytes exact)
+  let empty_upd = @wire.MenuUpdateWire::new(
+    seq=0,
+    full_reset=true,
+    modal_active=false,
+    root_ids=[],
+    removed_ids=[],
+    upserts=[],
+  )
+  let empty_bytes = @wire.encode_menu_update(empty_upd).unwrap()
+  assert_eq(empty_bytes.length(), @wire.MENU_UPDATE_HEADER_BYTES)
+  let decoded_empty = @wire.decode_menu_update(empty_bytes).unwrap()
+  assert_eq(decoded_empty, empty_upd)
+  assert_true(decoded_empty.is_full_reset())
+  assert_false(decoded_empty.is_modal_active())
+
+  // 2. Helper arithmetic checks
+  assert_eq(@wire.menu_update_upserts_offset(0, 0), 32)
+  assert_eq(@wire.menu_update_upserts_offset(1, 0), 40) // odd -> +4B pad
+  assert_eq(@wire.menu_update_upserts_offset(2, 1), 48) // 3 ids -> +4B pad
+  assert_eq(@wire.menu_update_upserts_offset(2, 2), 48) // 4 ids -> 0B pad
+  assert_eq(@wire.menu_node_record_aligned_bytes(0, 0, 0), 48)
+  assert_eq(@wire.menu_node_record_aligned_bytes(0, 1, 0), 56)
+  assert_eq(@wire.menu_node_record_aligned_bytes(1, 1, 1), 56) // 48+4+2+2=56
+
+  // 3. Full multi-level update with odd root_count + remove_count, all 4 kinds, shortcuts, Chinese + Emoji + NUL
+  let rec_root : @wire.MenuNodeRecordWire = {
+    item_id: 1,
+    parent_id: 0,
+    kind: @wire.MENU_ITEM_KIND_SUBMENU,
+    command_id: 0,
+    state_flags: @wire.MENU_STATE_ENABLED | @wire.MENU_STATE_EFFECTIVE_ENABLED,
+    shortcut_key_code_tag: @wire.MENU_SHORTCUT_KEY_NONE,
+    shortcut_key_arg: 0,
+    shortcut_modifiers: 0,
+    children: [2, 3, 4],
+    title: "文件",
+    shortcut_text: "",
+  }
+  let rec_action : @wire.MenuNodeRecordWire = {
+    item_id: 2,
+    parent_id: 1,
+    kind: @wire.MENU_ITEM_KIND_ACTION,
+    command_id: 101,
+    state_flags: @wire.MENU_STATE_ENABLED |
+    @wire.MENU_STATE_DISABLE_IN_MODAL |
+    @wire.MENU_STATE_EFFECTIVE_ENABLED,
+    shortcut_key_code_tag: @wire.KEY_CODE_CHAR,
+    shortcut_key_arg: 's'.to_int(),
+    shortcut_modifiers: @wire.MODIFIER_META,
+    children: [],
+    title: "保存工作区🚀",
+    shortcut_text: "Cmd+S",
+  }
+  let rec_sep : @wire.MenuNodeRecordWire = {
+    item_id: 3,
+    parent_id: 1,
+    kind: @wire.MENU_ITEM_KIND_SEPARATOR,
+    command_id: 0,
+    state_flags: 0,
+    shortcut_key_code_tag: @wire.MENU_SHORTCUT_KEY_NONE,
+    shortcut_key_arg: 0,
+    shortcut_modifiers: 0,
+    children: [],
+    title: "",
+    shortcut_text: "",
+  }
+  let rec_check : @wire.MenuNodeRecordWire = {
+    item_id: 4,
+    parent_id: 1,
+    kind: @wire.MENU_ITEM_KIND_CHECKBOX,
+    command_id: 102,
+    state_flags: @wire.MENU_STATE_ENABLED |
+    @wire.MENU_STATE_CHECKED |
+    @wire.MENU_STATE_EFFECTIVE_ENABLED,
+    shortcut_key_code_tag: @wire.KEY_CODE_F,
+    shortcut_key_arg: 12,
+    shortcut_modifiers: @wire.MODIFIER_CTRL | @wire.MODIFIER_SHIFT,
+    children: [],
+    title: "自动保存\u0000😀",
+    shortcut_text: "Ctrl+Shift+F12",
+  }
+  let upd = @wire.MenuUpdateWire::new(
+    seq=5,
+    full_reset=false,
+    modal_active=true,
+    root_ids=[1],
+    removed_ids=[90, 91], // total_ids = 3 (odd -> 4B zero pad)
+    upserts=[rec_root, rec_action, rec_sep, rec_check],
+  )
+  let bytes = @wire.encode_menu_update(upd).unwrap()
+  assert_eq(bytes.length() % @wire.WIRE_ALIGNMENT, 0)
+  let decoded = @wire.decode_menu_update(bytes).unwrap()
+  assert_eq(decoded, upd)
+  assert_false(decoded.is_full_reset())
+  assert_true(decoded.is_modal_active())
+  assert_false(decoded.upserts[0].has_shortcut())
+  assert_true(decoded.upserts[1].has_shortcut())
+  assert_true(decoded.upserts[1].is_enabled())
+  assert_true(decoded.upserts[1].is_disable_in_modal())
+  assert_true(decoded.upserts[1].is_effective_enabled())
+  assert_true(decoded.upserts[3].is_checked())
+}
+
+///|
+test "MenuUpdateWire rejects truncation, bad header, invalid kinds/flags/shortcuts, duplicates, and non-zero padding" {
+  let valid_rec : @wire.MenuNodeRecordWire = {
+    item_id: 10,
+    parent_id: 0,
+    kind: @wire.MENU_ITEM_KIND_ACTION,
+    command_id: 201,
+    state_flags: @wire.MENU_STATE_ENABLED | @wire.MENU_STATE_EFFECTIVE_ENABLED,
+    shortcut_key_code_tag: @wire.MENU_SHORTCUT_KEY_NONE,
+    shortcut_key_arg: 0,
+    shortcut_modifiers: 0,
+    children: [],
+    title: "中", // 1 u16 -> 6B zero pad at record end
+    shortcut_text: "",
+  }
+  let valid_upd = @wire.MenuUpdateWire::new(
+    seq=1,
+    full_reset=true,
+    modal_active=false,
+    root_ids=[10], // odd total_ids = 1 -> 4B zero pad at offset 36
+    removed_ids=[],
+    upserts=[valid_rec],
+  )
+  let valid_bytes = @wire.encode_menu_update(valid_upd).unwrap()
+  assert_eq(valid_bytes.length(), 40 + 56)
+
+  // Header & framing rejections
+  assert_eq(
+    @wire.decode_menu_update(valid_bytes[0:24].to_owned()),
+    Err(@wire.ProtocolError::TruncatedHeader),
+  )
+  assert_eq(
+    @wire.decode_menu_update(patch_u32_le(valid_bytes, 0, 0x11223344U)),
+    Err(@wire.ProtocolError::InvalidMagic(0x11223344U)),
+  )
+  assert_eq(
+    @wire.decode_menu_update(patch_u32_le(valid_bytes, 4, 2U)),
+    Err(@wire.ProtocolError::UnsupportedVersion(2)),
+  )
+  assert_eq(
+    @wire.decode_menu_update(valid_bytes[0:92].to_owned()),
+    Err(@wire.ProtocolError::UnalignedLength(92)),
+  )
+  assert_eq(
+    @wire.decode_menu_update(valid_bytes[0:88].to_owned()),
+    Err(@wire.ProtocolError::TruncatedPayload(offset=88)),
+  )
+  assert_eq(
+    @wire.decode_menu_update(append_zero_bytes(valid_bytes, 8)),
+    Err(@wire.ProtocolError::TrailingBytes(offset=96)),
+  )
+  assert_eq(
+    @wire.decode_menu_update(patch_u32_le(valid_bytes, 8, 92U)),
+    Err(@wire.ProtocolError::UnalignedLength(92)),
+  )
+  assert_eq(
+    @wire.decode_menu_update(patch_u32_le(valid_bytes, 12, 0xFFFFFFFFU)),
+    Err(@wire.ProtocolError::NegativeCount(offset=12, value=-1)),
+  )
+  assert_eq(
+    @wire.decode_menu_update(patch_u32_le(valid_bytes, 16, 4U)),
+    Err(@wire.ProtocolError::InvalidFlags(offset=16, flags=4)),
+  )
+  // Non-zero 4B pad after odd root_ids (offset 36)
+  assert_eq(
+    @wire.decode_menu_update(patch_u32_le(valid_bytes, 36, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=36)),
+  )
+  // Non-zero reserved field at record +44 (offset 40 + 44 = 84)
+  assert_eq(
+    @wire.decode_menu_update(patch_u32_le(valid_bytes, 84, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=84)),
+  )
+  // Non-zero trailing record pad bytes (40 + 48 + 2 = 90..95)
+  for p = 90; p < 96; p = p + 1 {
+    assert_eq(
+      @wire.decode_menu_update(patch_byte(valid_bytes, p, b'\x01')),
+      Err(@wire.ProtocolError::NonZeroPadding(offset=p)),
+    )
+  }
+  // Huge upsert_count rejected O(1) without OOM
+  assert_eq(
+    @wire.decode_menu_update(patch_u32_le(valid_bytes, 28, 1000000000U)),
+    Err(@wire.ProtocolError::TruncatedPayload(offset=96)),
+  )
+
+  // N-01 shortcut sentinel checks: MENU_SHORTCUT_KEY_NONE (-1) must have arg=0, mods=0, shortcut_text=""
+  assert_eq(
+    @wire.encode_menu_update(
+      @wire.MenuUpdateWire::new(
+        seq=1,
+        full_reset=false,
+        modal_active=false,
+        root_ids=[],
+        removed_ids=[],
+        upserts=[{ ..valid_rec, shortcut_key_arg: 65 }],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=32 + 24)),
+  )
+  assert_eq(
+    @wire.encode_menu_update(
+      @wire.MenuUpdateWire::new(
+        seq=1,
+        full_reset=false,
+        modal_active=false,
+        root_ids=[],
+        removed_ids=[],
+        upserts=[{ ..valid_rec, shortcut_modifiers: @wire.MODIFIER_CTRL }],
+      ),
+    ),
+    Err(
+      @wire.ProtocolError::InvalidFlags(
+        offset=32 + 28,
+        flags=@wire.MODIFIER_CTRL,
+      ),
+    ),
+  )
+  assert_eq(
+    @wire.encode_menu_update(
+      @wire.MenuUpdateWire::new(
+        seq=1,
+        full_reset=false,
+        modal_active=false,
+        root_ids=[],
+        removed_ids=[],
+        upserts=[{ ..valid_rec, shortcut_text: "Ctrl+A" }],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=32 + 40)),
+  )
+  // Invalid shortcut key tag (-2) and surrogate char key_arg
+  assert_eq(
+    @wire.encode_menu_update(
+      @wire.MenuUpdateWire::new(
+        seq=1,
+        full_reset=false,
+        modal_active=false,
+        root_ids=[],
+        removed_ids=[],
+        upserts=[{ ..valid_rec, shortcut_key_code_tag: -2 }],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidEnumTag(offset=32 + 20, tag=-2)),
+  )
+  assert_eq(
+    @wire.encode_menu_update(
+      @wire.MenuUpdateWire::new(
+        seq=1,
+        full_reset=false,
+        modal_active=false,
+        root_ids=[],
+        removed_ids=[],
+        upserts=[
+          {
+            ..valid_rec,
+            shortcut_key_code_tag: @wire.KEY_CODE_CHAR,
+            shortcut_key_arg: 0xD800,
+          },
+        ],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=32 + 24)),
+  )
+
+  // Semantic & uniqueness rejections (duplicate item_id, duplicate command_id, removed/upsert overlap, bad kind/flags)
+  assert_eq(
+    @wire.encode_menu_update(
+      @wire.MenuUpdateWire::new(
+        seq=1,
+        full_reset=false,
+        modal_active=false,
+        root_ids=[10, 10],
+        removed_ids=[],
+        upserts=[],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=36)),
+  )
+  assert_eq(
+    @wire.encode_menu_update(
+      @wire.MenuUpdateWire::new(
+        seq=1,
+        full_reset=false,
+        modal_active=false,
+        root_ids=[10],
+        removed_ids=[10],
+        upserts=[],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=36)),
+  )
+  assert_eq(
+    @wire.encode_menu_update(
+      @wire.MenuUpdateWire::new(
+        seq=1,
+        full_reset=false,
+        modal_active=false,
+        root_ids=[],
+        removed_ids=[10],
+        upserts=[valid_rec],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=40)),
+  )
+  assert_eq(
+    @wire.encode_menu_update(
+      @wire.MenuUpdateWire::new(
+        seq=1,
+        full_reset=false,
+        modal_active=false,
+        root_ids=[],
+        removed_ids=[],
+        upserts=[valid_rec, { ..valid_rec, command_id: 202 }],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=32 + 56)),
+  )
+  assert_eq(
+    @wire.encode_menu_update(
+      @wire.MenuUpdateWire::new(
+        seq=1,
+        full_reset=false,
+        modal_active=false,
+        root_ids=[],
+        removed_ids=[],
+        upserts=[valid_rec, { ..valid_rec, item_id: 11 }],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=32 + 56 + 12)),
+  )
+  // EFFECTIVE_ENABLED without ENABLED rejected
+  assert_eq(
+    @wire.encode_menu_update(
+      @wire.MenuUpdateWire::new(
+        seq=1,
+        full_reset=false,
+        modal_active=false,
+        root_ids=[],
+        removed_ids=[],
+        upserts=[
+          { ..valid_rec, state_flags: @wire.MENU_STATE_EFFECTIVE_ENABLED },
+        ],
+      ),
+    ),
+    Err(
+      @wire.ProtocolError::InvalidFlags(
+        offset=32 + 16,
+        flags=@wire.MENU_STATE_EFFECTIVE_ENABLED,
+      ),
+    ),
+  )
+  // Action with checked flag rejected
+  assert_eq(
+    @wire.encode_menu_update(
+      @wire.MenuUpdateWire::new(
+        seq=1,
+        full_reset=false,
+        modal_active=false,
+        root_ids=[],
+        removed_ids=[],
+        upserts=[
+          {
+            ..valid_rec,
+            state_flags: @wire.MENU_STATE_ENABLED |
+            @wire.MENU_STATE_CHECKED |
+            @wire.MENU_STATE_EFFECTIVE_ENABLED,
+          },
+        ],
+      ),
+    ),
+    Err(
+      @wire.ProtocolError::InvalidFlags(
+        offset=32 + 16,
+        flags=@wire.MENU_STATE_ENABLED |
+        @wire.MENU_STATE_CHECKED |
+        @wire.MENU_STATE_EFFECTIVE_ENABLED,
+      ),
+    ),
+  )
+  // Separator with command_id != 0 rejected
+  assert_eq(
+    @wire.encode_menu_update(
+      @wire.MenuUpdateWire::new(
+        seq=1,
+        full_reset=false,
+        modal_active=false,
+        root_ids=[],
+        removed_ids=[],
+        upserts=[
+          {
+            ..valid_rec,
+            kind: @wire.MENU_ITEM_KIND_SEPARATOR,
+            state_flags: 0,
+            command_id: 5,
+          },
+        ],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=32 + 12)),
+  )
+  // Decode-side internal slack on empty MenuUpdate (declared total_bytes=40 vs 32) rejected
+  let empty_menu_pkt = @wire.encode_menu_update(
+    @wire.MenuUpdateWire::new(
+      seq=0,
+      full_reset=true,
+      modal_active=false,
+      root_ids=[],
+      removed_ids=[],
+      upserts=[],
+    ),
+  ).unwrap()
+  let menu_slack = patch_u32_le(append_zero_bytes(empty_menu_pkt, 8), 8, 40U)
+  assert_eq(
+    @wire.decode_menu_update(menu_slack),
+    Err(@wire.ProtocolError::TrailingBytes(offset=32)),
+  )
+  // Decode-side duplicate root_ids rejected
+  let two_roots_pkt = @wire.encode_menu_update(
+    @wire.MenuUpdateWire::new(
+      seq=1,
+      full_reset=false,
+      modal_active=false,
+      root_ids=[10, 11],
+      removed_ids=[],
+      upserts=[],
+    ),
+  ).unwrap()
+  assert_eq(
+    @wire.decode_menu_update(patch_u32_le(two_roots_pkt, 36, 10U)),
+    Err(@wire.ProtocolError::InvalidValue(offset=36)),
   )
 }
