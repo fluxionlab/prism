@@ -1,0 +1,2 @@
+E1_MACOS_PROBE firedEnabled=1 callsAfterEnabled=1 cmdId=101 firedDisabled=1 callsAfterDisabled=1 enabledIsNo=1 stateIsOn=1 enter=(250.0,150.0) opEnter=1 opUpdate=16 dropped=1 pathMatch=1 textMatch=1
+E1_MACOS_PROBE_CLEAN live_targets=0

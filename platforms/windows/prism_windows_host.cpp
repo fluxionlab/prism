@@ -1,5 +1,7 @@
 #include "prism_windows_host.h"
 #include "prism_windows_a11y.h"
+#include "prism_windows_dnd.h"
+#include "prism_windows_menu.h"
 #include "prism_windows_text.h"
 
 #ifndef WINVER
@@ -121,6 +123,10 @@ struct prism_windows_host {
 
   /* Q-06 Windows UIAutomation Server-Side Provider tree */
   prism_windows_a11y_t *a11y;
+
+  /* Q-07 Windows native HMENU/HACCEL & COM IDropTarget */
+  prism_windows_menu_t *menu;
+  prism_windows_dnd_t *dnd;
 
   /* Two-phase staged candidate (copied out of borrowed callback bytes, N-02) */
   int32_t has_staged_commit;
@@ -467,7 +473,13 @@ static void get_hwnd_nonclient_delta(HWND hwnd, int *out_nc_w, int *out_nc_h) {
   RECT r = {0, 0, 100, 100};
   DWORD style = (hwnd != nullptr) ? static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE))
                                   : WS_OVERLAPPEDWINDOW;
-  (void)AdjustWindowRectEx(&r, style, FALSE, 0);
+  DWORD ex_style = (hwnd != nullptr) ? static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE)) : 0;
+  BOOL has_menu = (hwnd != nullptr && GetMenu(hwnd) != nullptr) ? TRUE : FALSE;
+  UINT dpi = (hwnd != nullptr) ? GetDpiForWindow(hwnd) : 96;
+  if (dpi == 0) dpi = 96;
+  if (!AdjustWindowRectExForDpi(&r, style, has_menu, ex_style, dpi)) {
+    (void)AdjustWindowRectEx(&r, style, has_menu, ex_style);
+  }
   *out_nc_w = static_cast<int>((r.right - r.left) - 100);
   *out_nc_h = static_cast<int>((r.bottom - r.top) - 100);
 }
@@ -513,6 +525,21 @@ static LRESULT CALLBACK prism_win_wndproc(
         LRESULT uia_lr = prism_windows_a11y_handle_wm_getobject(host->a11y, hwnd, wparam, lparam);
         if (prism_windows_a11y_get_stats(host->a11y).wm_getobject_count > prev_getobj) {
           return uia_lr;
+        }
+      }
+      break;
+
+    case WM_COMMAND:
+      if (lparam == 0 && host->menu != nullptr) {
+        int32_t cmd_id = static_cast<int32_t>(LOWORD(wparam));
+        int32_t source = (HIWORD(wparam) == 1)
+                             ? PRISM_MENU_COMMAND_SOURCE_ACCELERATOR
+                             : PRISM_MENU_COMMAND_SOURCE_MENU;
+        int32_t handled = 0;
+        host->last_win32_event_rc =
+            prism_windows_menu_handle_wm_command(host->menu, cmd_id, source, &handled);
+        if (handled) {
+          return 0;
         }
       }
       break;
@@ -2225,6 +2252,18 @@ static void win_window_on_a11y_update(
   prism_windows_a11y_on_update(host->a11y, window_handle, update_bytes, update_len);
 }
 
+static void win_window_on_menu_update(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *update_bytes,
+    int32_t update_len) {
+  prism_windows_host_t *host = static_cast<prism_windows_host_t *>(user_data);
+  if (host == nullptr || host->menu == nullptr) {
+    return;
+  }
+  prism_windows_menu_on_update(host->menu, window_handle, update_bytes, update_len);
+}
+
 static int32_t win_pool_rasterize_adapter(
     void *rasterize_ctx,
     const prism_frame_commit_view_t *commit) {
@@ -2484,6 +2523,7 @@ static int32_t win_handle_live_size_or_scale_change(
   if (rc == PRISM_OK) {
     win_sync_post_dispatch_state(host);
     prism_windows_a11y_flush_notifications(host->a11y);
+    prism_windows_menu_flush(host->menu);
   }
   return rc;
 }
@@ -2571,6 +2611,18 @@ prism_windows_host_t *prism_windows_host_create(const prism_windows_host_config_
     return nullptr;
   }
 
+  host->menu = prism_windows_menu_create(host);
+  if (host->menu == nullptr) {
+    prism_windows_host_destroy(host, nullptr, nullptr);
+    return nullptr;
+  }
+
+  host->dnd = prism_windows_dnd_create(host);
+  if (host->dnd == nullptr) {
+    prism_windows_host_destroy(host, nullptr, nullptr);
+    return nullptr;
+  }
+
   win_apply_cursor(host, PRISM_CURSOR_ARROW);
   host->stats.cursor_change_count = 0;
 
@@ -2622,6 +2674,15 @@ prism_windows_host_t *prism_windows_host_create(const prism_windows_host_config_
   acbs.user_data = host;
   acbs.on_a11y_update = win_window_on_a11y_update;
   if (prism_bridge_window_set_a11y_callbacks(handle, &acbs) != PRISM_OK) {
+    prism_windows_host_destroy(host, nullptr, nullptr);
+    return nullptr;
+  }
+
+  prism_window_shell_callbacks_t scbs;
+  std::memset(&scbs, 0, sizeof(scbs));
+  scbs.user_data = host;
+  scbs.on_menu_update = win_window_on_menu_update;
+  if (prism_bridge_window_set_shell_callbacks(handle, &scbs) != PRISM_OK) {
     prism_windows_host_destroy(host, nullptr, nullptr);
     return nullptr;
   }
@@ -2795,6 +2856,7 @@ int32_t prism_windows_host_recover_device(prism_windows_host_t *host) {
 
   host->stats.device_recovery_count += 1;
   prism_windows_a11y_flush_notifications(host->a11y);
+  prism_windows_menu_flush(host->menu);
   return PRISM_OK;
 }
 
@@ -2910,6 +2972,7 @@ int32_t prism_windows_host_render_frame(prism_windows_host_t *host) {
   }
   if (rc == PRISM_OK) {
     prism_windows_a11y_flush_notifications(host->a11y);
+    prism_windows_menu_flush(host->menu);
   }
   return rc;
 }
@@ -2965,6 +3028,8 @@ int32_t prism_windows_host_dispatch_event(
     host->session_closed = 1;
     host->session_destroyed = 1;
     prism_windows_a11y_teardown_tree(host->a11y);
+    prism_windows_menu_teardown(host->menu);
+    prism_windows_dnd_revoke(host->dnd);
     (void)apply_teardown_staged(host);
     if (prism_bridge_window_get_diagnostics(host->window_handle, &host->cached_final_diag) ==
         PRISM_OK) {
@@ -2978,6 +3043,7 @@ int32_t prism_windows_host_dispatch_event(
   if (rc == PRISM_OK) {
     win_sync_post_dispatch_state(host);
     prism_windows_a11y_flush_notifications(host->a11y);
+    prism_windows_menu_flush(host->menu);
   }
   return rc;
 }
@@ -3373,6 +3439,31 @@ prism_windows_host_stats_t prism_windows_host_get_stats(const prism_windows_host
   st.a11y_actions_dispatched = ast.actions_dispatched;
   st.a11y_actions_rejected = ast.actions_rejected;
   st.a11y_reentrancy_errors = ast.reentrancy_errors;
+  prism_windows_menu_stats_t mst = prism_windows_menu_get_stats(host->menu);
+  st.menu_update_calls = mst.update_calls;
+  st.menu_decode_errors = mst.decode_errors;
+  st.menu_live_node_count = mst.live_node_count;
+  st.menu_hmenu_live_count = mst.hmenu_live_count;
+  st.menu_global_hmenu_live_count = prism_windows_menu_live_hmenu_count();
+  st.menu_haccel_live_count = mst.haccel_live_count;
+  st.menu_global_haccel_live_count = prism_windows_menu_live_haccel_count();
+  st.menu_hmenu_create_count = mst.hmenu_create_count;
+  st.menu_full_rebuild_count = mst.full_rebuild_count;
+  st.menu_incremental_sync_count = mst.incremental_sync_count;
+  st.menu_commands_dispatched = mst.commands_dispatched;
+  st.menu_commands_rejected = mst.commands_rejected;
+  st.menu_reentrancy_errors = mst.reentrancy_errors;
+  st.menu_attached_to_hwnd = mst.attached_to_hwnd;
+  prism_windows_dnd_stats_t dst = prism_windows_dnd_get_stats(host->dnd);
+  st.dnd_ole_init_hr = dst.ole_init_hr;
+  st.dnd_ole_register_hr = dst.ole_register_hr;
+  st.dnd_ole_revoke_hr = dst.ole_revoke_hr;
+  st.dnd_registered_with_ole = dst.registered_with_ole;
+  st.dnd_drag_enter_count = dst.drag_enter_count;
+  st.dnd_drag_over_count = dst.drag_over_count;
+  st.dnd_drag_leave_count = dst.drag_leave_count;
+  st.dnd_drop_count = dst.drop_count;
+  st.dnd_drop_target_live_count = prism_windows_dnd_live_drop_target_count();
   return st;
 }
 
@@ -3452,6 +3543,183 @@ int32_t prism_windows_host_a11y_request_full_reset(prism_windows_host_t *host) {
     return PRISM_ERR_INVALID_ARG;
   }
   return prism_bridge_window_request_a11y_full_reset(host->window_handle);
+}
+
+/* ---- Q-07 Host-level Win32 HMENU/HACCEL & COM IDropTarget helpers ---- */
+
+int32_t prism_windows_host_attach_hmenu(prism_windows_host_t *host, HMENU hmenu) {
+  if (host == nullptr || host->hwnd == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (GetMenu(host->hwnd) == hmenu) {
+    return PRISM_OK;
+  }
+  host->in_programmatic_resize = 1;
+  BOOL set_ok = SetMenu(host->hwnd, hmenu);
+  if (set_ok) {
+    DWORD style = static_cast<DWORD>(GetWindowLongPtrW(host->hwnd, GWL_STYLE));
+    DWORD ex_style = static_cast<DWORD>(GetWindowLongPtrW(host->hwnd, GWL_EXSTYLE));
+    UINT dpi = GetDpiForWindow(host->hwnd);
+    if (dpi == 0) {
+      dpi = static_cast<UINT>(std::llround(
+          ((host->scale_factor > 0.0) ? host->scale_factor : 1.0) * 96.0));
+      if (dpi == 0) dpi = 96;
+    }
+    RECT adj = {0, 0, host->phys_width, host->phys_height};
+    BOOL adj_ok = AdjustWindowRectExForDpi(
+        &adj, style, (hmenu != nullptr) ? TRUE : FALSE, ex_style, dpi);
+    if (!adj_ok) {
+      adj_ok = AdjustWindowRectEx(&adj, style, (hmenu != nullptr) ? TRUE : FALSE, ex_style);
+    }
+    if (adj_ok) {
+      int target_w = static_cast<int>(adj.right - adj.left);
+      int target_h = static_cast<int>(adj.bottom - adj.top);
+      if (target_w > 0 && target_h > 0) {
+        (void)SetWindowPos(
+            host->hwnd,
+            nullptr,
+            0,
+            0,
+            target_w,
+            target_h,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+      }
+    }
+    /* Compensate outer frame so physical client area stays exact (phys_width, phys_height) (R-05). */
+    for (int pass = 0; pass < 2; pass++) {
+      RECT win_rc = {};
+      RECT cli_rc = {};
+      if (!GetWindowRect(host->hwnd, &win_rc) || !GetClientRect(host->hwnd, &cli_rc)) {
+        break;
+      }
+      int cur_cw = static_cast<int>(cli_rc.right - cli_rc.left);
+      int cur_ch = static_cast<int>(cli_rc.bottom - cli_rc.top);
+      if (cur_cw == host->phys_width && cur_ch == host->phys_height) {
+        break;
+      }
+      int nc_w = static_cast<int>((win_rc.right - win_rc.left) - cur_cw);
+      int nc_h = static_cast<int>((win_rc.bottom - win_rc.top) - cur_ch);
+      if (nc_w < 0) nc_w = 0;
+      if (nc_h < 0) nc_h = 0;
+      (void)SetWindowPos(
+          host->hwnd,
+          nullptr,
+          0,
+          0,
+          host->phys_width + nc_w,
+          host->phys_height + nc_h,
+          SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+  }
+  host->in_programmatic_resize = 0;
+  return set_ok ? PRISM_OK : PRISM_ERR_NOT_AVAILABLE;
+}
+
+HMENU prism_windows_host_get_hmenu(const prism_windows_host_t *host) {
+  return (host != nullptr) ? prism_windows_menu_get_hmenu(host->menu) : nullptr;
+}
+
+HACCEL prism_windows_host_get_haccel(const prism_windows_host_t *host) {
+  return (host != nullptr) ? prism_windows_menu_get_haccel(host->menu) : nullptr;
+}
+
+HMENU prism_windows_host_get_submenu_for_id(
+    const prism_windows_host_t *host,
+    int32_t item_id) {
+  return (host != nullptr) ? prism_windows_menu_get_submenu_for_id(host->menu, item_id) : nullptr;
+}
+
+int32_t prism_windows_host_find_hmenu_item_by_id(
+    const prism_windows_host_t *host,
+    int32_t item_id,
+    HMENU *out_parent,
+    UINT *out_pos) {
+  if (host == nullptr) {
+    if (out_parent != nullptr) *out_parent = nullptr;
+    if (out_pos != nullptr) *out_pos = 0;
+    return 0;
+  }
+  return prism_windows_menu_find_hmenu_item_by_id(host->menu, item_id, out_parent, out_pos);
+}
+
+int32_t prism_windows_host_find_hmenu_item_by_command(
+    const prism_windows_host_t *host,
+    int32_t command_id,
+    HMENU *out_parent,
+    UINT *out_pos) {
+  if (host == nullptr) {
+    if (out_parent != nullptr) *out_parent = nullptr;
+    if (out_pos != nullptr) *out_pos = 0;
+    return 0;
+  }
+  return prism_windows_menu_find_hmenu_item_by_command(
+      host->menu, command_id, out_parent, out_pos);
+}
+
+int32_t prism_windows_host_send_win32_menu_command(
+    prism_windows_host_t *host,
+    int32_t command_id,
+    int32_t is_accelerator) {
+  if (host == nullptr || host->hwnd == nullptr || command_id < 0 || command_id > 0xFFFF) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  host->last_win32_event_rc = PRISM_OK;
+  WORD notify = (is_accelerator != 0) ? 1U : 0U;
+  (void)SendMessageW(
+      host->hwnd,
+      WM_COMMAND,
+      MAKEWPARAM(static_cast<WORD>(command_id), notify),
+      0);
+  return host->last_win32_event_rc;
+}
+
+int32_t prism_windows_host_translate_accelerator(
+    prism_windows_host_t *host,
+    uint32_t vk,
+    int32_t modifiers) {
+  if (host == nullptr) {
+    return 0;
+  }
+  return prism_windows_menu_translate_accelerator(host->menu, vk, modifiers);
+}
+
+const prism_menu_tree_t *prism_windows_host_get_menu_tree(const prism_windows_host_t *host) {
+  return (host != nullptr) ? prism_windows_menu_get_tree(host->menu) : nullptr;
+}
+
+int32_t prism_windows_host_menu_request_full_reset(prism_windows_host_t *host) {
+  if (host == nullptr || host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  return prism_bridge_window_request_menu_full_reset(host->window_handle);
+}
+
+HRESULT prism_windows_host_get_drop_target(
+    prism_windows_host_t *host,
+    IDropTarget **out_target) {
+  if (host == nullptr) {
+    if (out_target != nullptr) *out_target = nullptr;
+    return E_INVALIDARG;
+  }
+  return prism_windows_dnd_get_drop_target(host->dnd, out_target);
+}
+
+int32_t prism_windows_host_query_drag_feedback(
+    const prism_windows_host_t *host,
+    prism_drag_feedback_t *out_feedback) {
+  if (host == nullptr || out_feedback == nullptr ||
+      host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  return prism_bridge_window_query_drag_feedback(host->window_handle, out_feedback);
+}
+
+int32_t prism_windows_host_read_dropped_path(
+    int32_t index,
+    uint16_t *out_utf16,
+    int32_t out_cap,
+    int32_t *out_len) {
+  return prism_bridge_window_read_dropped_path(index, out_utf16, out_cap, out_len);
 }
 
 void prism_windows_host_get_physical_size(
@@ -3630,6 +3898,12 @@ int32_t prism_windows_host_close_window(
   if (host->a11y != nullptr) {
     prism_windows_a11y_teardown_tree(host->a11y);
   }
+  if (host->menu != nullptr) {
+    prism_windows_menu_teardown(host->menu);
+  }
+  if (host->dnd != nullptr) {
+    prism_windows_dnd_revoke(host->dnd);
+  }
   if (host->hwnd != nullptr) {
     if (host->os_capture_active) {
       host->in_programmatic_release_capture = 1;
@@ -3692,6 +3966,14 @@ size_t prism_windows_host_destroy(
   if (host->a11y != nullptr) {
     prism_windows_a11y_destroy(host->a11y);
     host->a11y = nullptr;
+  }
+  if (host->menu != nullptr) {
+    prism_windows_menu_destroy(host->menu);
+    host->menu = nullptr;
+  }
+  if (host->dnd != nullptr) {
+    prism_windows_dnd_destroy(host->dnd);
+    host->dnd = nullptr;
   }
 
   size_t leaked = prism_text_pool_deinit(&host->text_pool);

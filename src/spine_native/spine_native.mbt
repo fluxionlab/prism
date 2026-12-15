@@ -167,6 +167,13 @@ extern "C" fn stub_window_emit_a11y_update(
 ) -> Unit = "prism_stub_window_emit_a11y_update"
 
 ///|
+#borrow(update_bytes)
+extern "C" fn stub_window_emit_menu_update(
+  window_handle : UInt64,
+  update_bytes : Bytes,
+) -> Unit = "prism_stub_window_emit_menu_update"
+
+///|
 #borrow(out_rect_doubles)
 extern "C" fn stub_window_caret_rect(
   window_handle : UInt64,
@@ -227,6 +234,7 @@ extern "C" fn stub_store_diagnostics(
   focus_clean : Int32,
   registered_editors : Int32,
   a11y_clean : Int32,
+  shell_clean : Int32,
 ) -> Unit = "prism_stub_store_diagnostics"
 
 ///|
@@ -271,7 +279,7 @@ extern "C" fn stub_store_ime_substring(
 ) -> Unit = "prism_stub_store_ime_substring"
 
 ///|
-#borrow(ints, doubles, focused_key, editor_text, editor_committed_text, editor_marked_text, last_menu_action)
+#borrow(ints, doubles, focused_key, editor_text, editor_committed_text, editor_marked_text, last_menu_action, last_drop_zone)
 extern "C" fn stub_store_workspace_snapshot(
   ints : FixedArray[Int32],
   doubles : FixedArray[Double],
@@ -280,7 +288,25 @@ extern "C" fn stub_store_workspace_snapshot(
   editor_committed_text : String,
   editor_marked_text : String,
   last_menu_action : String,
+  last_drop_zone : String,
 ) -> Unit = "prism_stub_store_workspace_snapshot"
+
+///|
+#borrow(dropped_text)
+extern "C" fn stub_store_drag_feedback(
+  drag_active : Int32,
+  drop_effect : Int32,
+  active_target_id : Int32,
+  last_drop_accepted : Int32,
+  last_drop_effect : Int32,
+  last_drop_target_id : Int32,
+  dropped_path_count : Int32,
+  dropped_text : String,
+) -> Unit = "prism_stub_store_drag_feedback"
+
+///|
+#borrow(path)
+extern "C" fn stub_append_dropped_path(path : String) -> Unit = "prism_stub_append_dropped_path"
 
 ///|
 extern "C" fn stub_store_frame_stats(
@@ -622,6 +648,22 @@ fn emit_window_a11y_guarded(
 }
 
 ///|
+fn emit_window_menu_guarded(
+  window_handle : UInt64,
+  handle : @wire.WindowHandle,
+) -> Unit {
+  match registry.desktop.take_pending_menu_update_wire(handle) {
+    Ok(Some(menu_bytes)) => {
+      let prev = registry.in_host_callback
+      registry.in_host_callback = true
+      stub_window_emit_menu_update(window_handle, menu_bytes)
+      registry.in_host_callback = prev
+    }
+    _ => ()
+  }
+}
+
+///|
 fn utf16_units_to_string(units : FixedArray[Int32], len : Int32) -> String {
   if len <= 0 {
     return ""
@@ -852,6 +894,7 @@ fn store_diag_record(diag : @app.SessionDiagnostics) -> Unit {
     bool_to_i32(diag.focus_clean),
     diag.registered_editors,
     bool_to_i32(diag.a11y_clean),
+    bool_to_i32(diag.shell_clean),
   )
 }
 
@@ -903,10 +946,17 @@ fn store_workspace_snapshot_record(snap : @app.WorkspaceSnapshot) -> Unit {
     snap.active_layout_nodes,
     snap.active_scene_nodes,
     snap.active_shaped_texts,
+    snap.app_menu_command_count,
+    snap.last_app_menu_command_id,
+    bool_to_i32(snap.menu_can_save),
+    bool_to_i32(snap.menu_auto_save_checked),
+    snap.menu_rebuild_count,
+    snap.drop_count,
   ]
   let doubles : FixedArray[Double] = [
     snap.split_first_size,
     snap.table_scroll_y,
+    snap.drop_dock_scroll_y,
   ]
   stub_store_workspace_snapshot(
     ints,
@@ -916,7 +966,25 @@ fn store_workspace_snapshot_record(snap : @app.WorkspaceSnapshot) -> Unit {
     snap.editor_committed_text,
     snap.editor_marked_text,
     snap.last_menu_action,
+    snap.last_drop_zone,
   )
+}
+
+///|
+fn store_drag_feedback_record(fb : @shell.DragFeedback) -> Unit {
+  stub_store_drag_feedback(
+    bool_to_i32(fb.drag_active),
+    fb.drop_effect.to_mask(),
+    fb.active_target_id.raw(),
+    bool_to_i32(fb.last_drop_accepted),
+    fb.last_drop_effect.to_mask(),
+    fb.last_drop_target_id.raw(),
+    fb.last_dropped_paths.length(),
+    fb.last_dropped_text,
+  )
+  for p in fb.last_dropped_paths {
+    stub_append_dropped_path(p)
+  }
 }
 
 ///|
@@ -1295,6 +1363,7 @@ pub fn window_render_frame(window_handle : UInt64) -> Int32 {
     Ok(commit_bytes) => {
       emit_window_commit_guarded(window_handle, commit_bytes)
       emit_window_a11y_guarded(window_handle, handle)
+      emit_window_menu_guarded(window_handle, handle)
       STATUS_OK
     }
     Err(err) => window_error_to_code(err)
@@ -1332,6 +1401,7 @@ pub fn window_dispatch_event_wire(
       }
       emit_window_commit_guarded(window_handle, commit_bytes)
       emit_window_a11y_guarded(window_handle, handle)
+      emit_window_menu_guarded(window_handle, handle)
       STATUS_OK
     }
     Err(err) => window_error_to_code(err)
@@ -1413,6 +1483,7 @@ pub fn window_destroy(window_handle : UInt64) -> Int32 {
       registry.window_measurers.remove(window_handle)
       emit_window_commit_guarded(window_handle, commit_bytes)
       emit_window_a11y_guarded(window_handle, handle)
+      emit_window_menu_guarded(window_handle, handle)
       STATUS_OK
     }
     Err(err) => window_error_to_code(err)
@@ -1612,6 +1683,44 @@ pub fn window_request_a11y_full_reset(window_handle : UInt64) -> Int32 {
   }
   match registry.desktop.request_a11y_full_reset(handle) {
     Ok(_) => STATUS_OK
+    Err(err) => window_error_to_code(err)
+  }
+}
+
+///|
+/// Requests a `full_reset` menu update on the next rendered frame of `window_handle`.
+#export_name("prism_window_request_menu_full_reset")
+pub fn window_request_menu_full_reset(window_handle : UInt64) -> Int32 {
+  if registry.in_host_callback {
+    return ERR_REENTRANCY
+  }
+  let handle = match @wire.WindowHandle::from_u64(window_handle) {
+    Some(h) => h
+    None => return ERR_STALE_WINDOW
+  }
+  match registry.desktop.request_menu_full_reset(handle) {
+    Ok(_) => STATUS_OK
+    Err(err) => window_error_to_code(err)
+  }
+}
+
+///|
+/// Queries non-reentrant `@shell.DragFeedback` (plus all normalized dropped
+/// paths) for a live window into the C stub readback buffers.
+#export_name("prism_window_query_drag_feedback")
+pub fn window_query_drag_feedback(window_handle : UInt64) -> Int32 {
+  if registry.in_host_callback {
+    return ERR_REENTRANCY
+  }
+  let handle = match @wire.WindowHandle::from_u64(window_handle) {
+    Some(h) => h
+    None => return ERR_STALE_WINDOW
+  }
+  match registry.desktop.query_drag_feedback(handle) {
+    Ok(fb) => {
+      store_drag_feedback_record(fb)
+      STATUS_OK
+    }
     Err(err) => window_error_to_code(err)
   }
 }

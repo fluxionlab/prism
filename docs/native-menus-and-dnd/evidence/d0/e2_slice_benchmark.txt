@@ -1,0 +1,19 @@
+=== E2 Baseline Slice & Unit Cost Measurement ===
+git_head=e8ce15c86f9be89e2287739f906e3e0eee24a891
+date=2026-12-15T19:57:34Z
+sample_1_a11y_native_ms=66
+sample_2_a11y_native_ms=62
+sample_3_a11y_native_ms=64
+sample_4_a11y_native_ms=64
+sample_5_a11y_native_ms=64
+Total tests: 80, passed: 80, failed: 0.
+slice_isomorphic_native_ms=199
+Total tests: 80, passed: 80, failed: 0.
+slice_isomorphic_js_ms=407
+Total tests: 80, passed: 80, failed: 0.
+slice_isomorphic_wasm_gc_ms=234
+C11_ROUNDTRIP_PASS tests=23 moonbit_init=1 bytes_rc=158/158 active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0
+MACOS_HOST_PASS tests=27 moonbit_init=1 bytes_rc=290/290 active_sessions=0 active_windows=0 a11y_live=0 ct_live=0 runtime_clean=1
+==> [native-hosts] Windows static & protocol boundary checks passed (WINDOWS_STATIC_OK).
+==> [native-hosts] All requested native host checks passed.
+slice_native_hosts_ms=2897

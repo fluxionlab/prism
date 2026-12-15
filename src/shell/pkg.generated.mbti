@@ -1,0 +1,275 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "fluxionlab/prism/shell"
+
+import {
+  "fluxionlab/delta/core",
+  "fluxionlab/locus/math",
+  "fluxionlab/locus/scene",
+  "fluxionlab/prism/focus",
+  "fluxionlab/prism/wire",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn normalize_local_path(String) -> String
+
+pub fn normalize_local_paths(Array[String]) -> Array[String]
+
+pub fn resolve_shortcut_for_platform(@focus.ShortcutCombo, @focus.PlatformKind) -> (Int32, Int32, Int32, String)?
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct DragEvent {
+  phase : DragPhase
+  target_id : DropTargetId
+  scene_node : @math.SceneNodeId
+  world_pos : @math.Vec2
+  local_pos : @math.Vec2
+  allowed_effects : Int32
+  modifiers : Int32
+  payload : DragPayload
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct DragFeedback {
+  drag_active : Bool
+  drop_effect : DropEffect
+  active_target_id : DropTargetId
+  last_drop_accepted : Bool
+  last_drop_effect : DropEffect
+  last_drop_target_id : DropTargetId
+  last_dropped_text : String
+  last_dropped_paths : Array[String]
+}
+pub fn DragFeedback::idle() -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct DragPayload {
+  data_kind : Int32
+  text : String
+  paths : Array[String]
+}
+pub fn DragPayload::empty() -> Self
+pub fn DragPayload::files(Array[String]) -> Self
+pub fn DragPayload::has_files(Self) -> Bool
+pub fn DragPayload::has_text(Self) -> Bool
+pub fn DragPayload::new(data_kind~ : Int32, text~ : String, paths~ : Array[String]) -> Self
+pub fn DragPayload::text(String) -> Self
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum DragPhase {
+  Enter
+  Over
+  Leave
+  Drop
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct DropDiagnostics {
+  active_targets : Int32
+  active_child_scopes : Int32
+  active_chain_len : Int32
+  drag_active : Bool
+  disposed : Bool
+}
+pub fn DropDiagnostics::is_clean(Self) -> Bool
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum DropEffect {
+  None
+  Copy
+  Move
+  Link
+}
+pub fn DropEffect::from_mask_single(Int32) -> Self?
+pub fn DropEffect::is_allowed(Self, Int32) -> Bool
+pub fn DropEffect::to_mask(Self) -> Int32
+
+pub struct DropRouter {
+  // private fields
+}
+pub fn DropRouter::active_targets(Self) -> Array[DropTargetId]
+pub fn DropRouter::diagnostics(Self) -> DropDiagnostics
+pub fn DropRouter::dispose(Self) -> Unit
+pub fn DropRouter::find_by_scene_node(Self, @math.SceneNodeId) -> DropTargetId?
+pub fn DropRouter::handle_drag_drop(Self, @scene.SceneGraph, @math.Vec2, Int32, Int32, DragPayload, modal_active? : Bool, modal_root? : @math.SceneNodeId) -> DropEffect
+pub fn DropRouter::handle_drag_drop_xy(Self, @scene.SceneGraph, Double, Double, Int32, Int32, DragPayload, modal_active? : Bool, modal_root? : @math.SceneNodeId) -> DropEffect
+pub fn DropRouter::handle_drag_enter(Self, @scene.SceneGraph, @math.Vec2, Int32, Int32, DragPayload, modal_active? : Bool, modal_root? : @math.SceneNodeId) -> DropEffect
+pub fn DropRouter::handle_drag_enter_xy(Self, @scene.SceneGraph, Double, Double, Int32, Int32, DragPayload, modal_active? : Bool, modal_root? : @math.SceneNodeId) -> DropEffect
+pub fn DropRouter::handle_drag_leave(Self, modifiers? : Int32, world_pos? : @math.Vec2) -> Unit
+pub fn DropRouter::handle_drag_over(Self, @scene.SceneGraph, @math.Vec2, Int32, Int32, DragPayload, modal_active? : Bool, modal_root? : @math.SceneNodeId) -> DropEffect
+pub fn DropRouter::handle_drag_over_xy(Self, @scene.SceneGraph, Double, Double, Int32, Int32, DragPayload, modal_active? : Bool, modal_root? : @math.SceneNodeId) -> DropEffect
+pub fn DropRouter::is_alive(Self, DropTargetId) -> Bool
+pub fn DropRouter::is_disposed(Self) -> Bool
+pub fn DropRouter::new(@core.Runtime) -> Self
+pub fn DropRouter::query_drag_feedback(Self) -> DragFeedback
+pub fn DropRouter::register_target(Self, @math.SceneNodeId, accepts_data_mask? : Int32, default_effect? : DropEffect, on_enter? : (DragEvent) -> Unit, on_over? : (DragEvent) -> DropEffect, on_leave? : (DragEvent) -> Unit, on_drop? : (DragEvent) -> DropEffect, scope? : @core.OwnerScope) -> DropTargetId
+pub fn DropRouter::target_count(Self) -> Int32
+pub fn DropRouter::unregister_target(Self, DropTargetId) -> Bool
+
+#derive(Eq, Hash, @debug.Debug)
+pub struct DropTargetId {
+  // private fields
+}
+pub fn DropTargetId::from_raw(Int32) -> Self?
+pub fn DropTargetId::is_none(Self) -> Bool
+pub fn DropTargetId::is_valid(Self) -> Bool
+pub fn DropTargetId::none() -> Self
+pub fn DropTargetId::raw(Self) -> Int32
+
+pub struct MenuBar {
+  // private fields
+}
+pub fn MenuBar::add_action(Self, String, MenuCommandId, parent? : MenuItemId, index? : Int32, shortcut? : @focus.ShortcutCombo, enabled? : Bool, disable_in_modal? : Bool, on_command? : () -> Unit, scope? : @core.OwnerScope) -> MenuItemId
+pub fn MenuBar::add_checkbox(Self, String, MenuCommandId, parent? : MenuItemId, index? : Int32, shortcut? : @focus.ShortcutCombo, enabled? : Bool, checked? : Bool, disable_in_modal? : Bool, on_command? : () -> Unit, scope? : @core.OwnerScope) -> MenuItemId
+pub fn MenuBar::add_item(Self, MenuItemOptions, parent? : MenuItemId, index? : Int32, on_command? : () -> Unit, scope? : @core.OwnerScope) -> MenuItemId
+pub fn MenuBar::add_separator(Self, parent? : MenuItemId, index? : Int32, scope? : @core.OwnerScope) -> MenuItemId
+pub fn MenuBar::add_submenu(Self, String, parent? : MenuItemId, index? : Int32, enabled? : Bool, disable_in_modal? : Bool, scope? : @core.OwnerScope) -> MenuItemId
+pub fn MenuBar::allocate_command_id(Self) -> MenuCommandId
+pub fn MenuBar::bind_checked(Self, MenuItemId, () -> Bool, scope? : @core.OwnerScope, scheduler? : &@core.Scheduler) -> Bool
+pub fn MenuBar::bind_enabled(Self, MenuItemId, () -> Bool, scope? : @core.OwnerScope, scheduler? : &@core.Scheduler) -> Bool
+pub fn MenuBar::bind_title(Self, MenuItemId, () -> String, scope? : @core.OwnerScope, scheduler? : &@core.Scheduler) -> Bool
+pub fn MenuBar::can_invoke_command(Self, MenuCommandId, modal_active? : Bool) -> Bool
+pub fn MenuBar::clear(Self) -> Unit
+pub fn MenuBar::diagnostics(Self) -> MenuDiagnostics
+pub fn MenuBar::dispatch_command(Self, MenuCommandId, modal_active? : Bool, source? : MenuCommandSource) -> Bool
+pub fn MenuBar::dispatch_shortcut(Self, @focus.PlatformKind, @focus.KeyEvent, modal_active? : Bool) -> Bool
+pub fn MenuBar::dispose(Self) -> Unit
+pub fn MenuBar::find_by_command(Self, MenuCommandId) -> MenuItemId?
+pub fn MenuBar::is_alive(Self, MenuItemId) -> Bool
+pub fn MenuBar::is_disposed(Self) -> Bool
+pub fn MenuBar::is_effectively_enabled(Self, MenuItemId, modal_active? : Bool) -> Bool
+pub fn MenuBar::item_count(Self) -> Int32
+pub fn MenuBar::last_patch(Self) -> MenuPatch?
+pub fn MenuBar::match_shortcut(Self, @focus.PlatformKind, @focus.KeyEvent, modal_active? : Bool) -> MenuCommandId?
+pub fn MenuBar::new(@core.Runtime, scheduler? : &@core.Scheduler) -> Self
+pub fn MenuBar::published_snapshot(Self, MenuItemId) -> MenuItemSnapshot?
+pub fn MenuBar::remove_item(Self, MenuItemId) -> Bool
+pub fn MenuBar::request_full_reset(Self) -> Unit
+pub fn MenuBar::root_ids(Self) -> Array[MenuItemId]
+pub fn MenuBar::seq(Self) -> Int32
+pub fn MenuBar::set_checked(Self, MenuItemId, Bool) -> Bool
+pub fn MenuBar::set_disable_in_modal(Self, MenuItemId, Bool) -> Bool
+pub fn MenuBar::set_enabled(Self, MenuItemId, Bool) -> Bool
+pub fn MenuBar::set_on_command(Self, MenuItemId, (() -> Unit)?) -> Bool
+pub fn MenuBar::set_shortcut(Self, MenuItemId, @focus.ShortcutCombo?) -> Bool
+pub fn MenuBar::set_title(Self, MenuItemId, String) -> Bool
+pub fn MenuBar::sync(Self, platform? : @focus.PlatformKind, modal_active? : Bool) -> MenuPatch
+
+#derive(Eq, Hash, @debug.Debug)
+pub struct MenuCommandId {
+  // private fields
+}
+pub fn MenuCommandId::from_raw(Int32) -> Self?
+pub fn MenuCommandId::is_none(Self) -> Bool
+pub fn MenuCommandId::is_valid(Self) -> Bool
+pub fn MenuCommandId::none() -> Self
+pub fn MenuCommandId::raw(Self) -> Int32
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum MenuCommandSource {
+  Menu
+  Accelerator
+  Programmatic
+}
+pub fn MenuCommandSource::from_tag(Int32) -> Self?
+pub fn MenuCommandSource::to_tag(Self) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) struct MenuDiagnostics {
+  active_items : Int32
+  active_commands : Int32
+  active_handlers : Int32
+  active_child_scopes : Int32
+  active_binding_scopes : Int32
+  published_items : Int32
+  dirty_items : Int32
+  pending_removed : Int32
+  disposed : Bool
+}
+pub fn MenuDiagnostics::is_clean(Self) -> Bool
+
+#derive(Eq, Hash, @debug.Debug)
+pub struct MenuItemId {
+  // private fields
+}
+pub fn MenuItemId::from_raw(Int32) -> Self?
+pub fn MenuItemId::is_none(Self) -> Bool
+pub fn MenuItemId::is_valid(Self) -> Bool
+pub fn MenuItemId::none() -> Self
+pub fn MenuItemId::raw(Self) -> Int32
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum MenuItemKind {
+  Action
+  Checkbox
+  Submenu
+  Separator
+}
+pub fn MenuItemKind::from_tag(Int32) -> Self?
+pub fn MenuItemKind::to_tag(Self) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) struct MenuItemOptions {
+  kind : MenuItemKind
+  title : String
+  command_id : MenuCommandId
+  shortcut : @focus.ShortcutCombo?
+  enabled : Bool
+  checked : Bool
+  disable_in_modal : Bool
+}
+pub fn MenuItemOptions::action(String, MenuCommandId, shortcut? : @focus.ShortcutCombo, enabled? : Bool, disable_in_modal? : Bool) -> Self
+pub fn MenuItemOptions::checkbox(String, MenuCommandId, shortcut? : @focus.ShortcutCombo, enabled? : Bool, checked? : Bool, disable_in_modal? : Bool) -> Self
+pub fn MenuItemOptions::separator() -> Self
+pub fn MenuItemOptions::submenu(String, enabled? : Bool, disable_in_modal? : Bool) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct MenuItemSnapshot {
+  id : MenuItemId
+  parent_id : MenuItemId
+  kind : MenuItemKind
+  command_id : MenuCommandId
+  enabled : Bool
+  checked : Bool
+  disable_in_modal : Bool
+  effective_enabled : Bool
+  shortcut_key_code_tag : Int32
+  shortcut_key_arg : Int32
+  shortcut_modifiers : Int32
+  children : Array[MenuItemId]
+  title : String
+  shortcut_text : String
+}
+pub fn MenuItemSnapshot::state_flags(Self) -> Int32
+pub fn MenuItemSnapshot::to_wire(Self) -> @wire.MenuNodeRecordWire
+
+#derive(Eq, @debug.Debug)
+pub(all) struct MenuPatch {
+  seq : Int32
+  full_reset : Bool
+  modal_active : Bool
+  modal_changed : Bool
+  roots_changed : Bool
+  root_ids : Array[MenuItemId]
+  removed : Array[MenuItemId]
+  upserts : Array[MenuItemSnapshot]
+}
+pub fn MenuPatch::is_empty(Self) -> Bool
+pub fn MenuPatch::to_wire(Self) -> @wire.MenuUpdateWire
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ShellDiagnostics {
+  menu : MenuDiagnostics
+  drop : DropDiagnostics
+  menu_clean : Bool
+  drop_clean : Bool
+}
+pub fn ShellDiagnostics::from_parts(MenuDiagnostics, DropDiagnostics) -> Self
+pub fn ShellDiagnostics::is_clean(Self) -> Bool
+
+// Type aliases
+
+// Traits

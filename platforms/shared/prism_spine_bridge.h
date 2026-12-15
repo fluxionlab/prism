@@ -38,6 +38,11 @@ typedef struct prism_window_a11y_callbacks {
   prism_window_on_a11y_update_fn on_a11y_update;
 } prism_window_a11y_callbacks_t;
 
+typedef struct prism_window_shell_callbacks {
+  void *user_data;
+  prism_window_on_menu_update_fn on_menu_update;
+} prism_window_shell_callbacks_t;
+
 typedef struct prism_window_router_stats {
   int64_t registered_windows;
   int64_t dropped_measure_callbacks;
@@ -45,6 +50,7 @@ typedef struct prism_window_router_stats {
   int64_t dropped_commit_callbacks;
   int64_t stale_handle_rejects;
   int64_t dropped_a11y_callbacks;
+  int64_t dropped_menu_callbacks;
 } prism_window_router_stats_t;
 
 /*
@@ -246,6 +252,34 @@ int32_t prism_bridge_window_set_a11y_callbacks(
 
 /* Requests a full-reset A11yUpdate on the next rendered frame for `window_handle`. */
 int32_t prism_bridge_window_request_a11y_full_reset(uint64_t window_handle);
+
+/* ---- Q-07 Per-window shell (menu) callbacks & drag feedback API (D-03, N-02) ---- */
+
+/*
+ * Attaches or clears (when `callbacks == NULL`) optional per-window MenuUpdate
+ * ("PRMM" v1) delivery for a registered `window_handle`.
+ */
+int32_t prism_bridge_window_set_shell_callbacks(
+    uint64_t window_handle,
+    const prism_window_shell_callbacks_t *callbacks);
+
+/* Requests a full-reset MenuUpdate on the next rendered frame for `window_handle`. */
+int32_t prism_bridge_window_request_menu_full_reset(uint64_t window_handle);
+
+/* Queries non-reentrant DragFeedback (and caches all normalized dropped paths). */
+int32_t prism_bridge_window_query_drag_feedback(
+    uint64_t window_handle,
+    prism_drag_feedback_t *out_feedback);
+
+/*
+ * Reads the `index`-th normalized dropped path (UTF-16) cached by the most
+ * recent `prism_bridge_window_query_drag_feedback` call (N-02).
+ */
+int32_t prism_bridge_window_read_dropped_path(
+    int32_t index,
+    uint16_t *out_utf16,
+    int32_t out_cap,
+    int32_t *out_len);
 
 /* Returns count of currently open multi-window instances on the shared DesktopRuntime. */
 int32_t prism_bridge_window_active_count(void);

@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "prism_a11y_tree.h"
+#include "prism_menu_tree.h"
 #include "prism_spine_bridge.h"
 #include "prism_text_pool.h"
 #include "prism_wire.h"
@@ -2668,7 +2669,7 @@ static void test_extended_wire_host_events_tags_12_to_22(void) {
   /* Negative validation: surrogate key_arg, bad workspace action, invalid replacement range, tag 23 */
   prism_host_event_t bad_key = prism_event_key(PRISM_KEY_KIND_DOWN, PRISM_KEY_CODE_CHAR, 0xD800, 0, NULL, 0);
   CHECK_EQ_I32(prism_encode_host_event_ex(&bad_key, buf, sizeof(buf), &written), PRISM_ERR_INVALID_VALUE, "surrogate key_arg rejected");
-  prism_host_event_t bad_act = prism_event_workspace_action(9, 0, 0);
+  prism_host_event_t bad_act = prism_event_workspace_action(PRISM_WORKSPACE_ACTION_MAX + 1, 0, 0);
   CHECK_EQ_I32(prism_encode_host_event(&bad_act, buf), PRISM_ERR_INVALID_ENUM_TAG, "invalid workspace action rejected");
   prism_host_event_t bad_rep = prism_event_ime_insert_text(u16_z, 1, PRISM_IME_NO_REPLACEMENT, 2);
   CHECK_EQ_I32(prism_encode_host_event_ex(&bad_rep, buf, sizeof(buf), &written), PRISM_ERR_INVALID_VALUE, "invalid replacement range rejected");
@@ -4073,6 +4074,538 @@ static void test_a11y_multiwindow_isolation_and_full_reset(void) {
   mw_win_ctx_deinit(&w2_ctx);
 }
 
+/* ---- Q-07 Native Menu & Drag-and-Drop C11 Roundtrip Tests (R2, R-06) ---- */
+
+typedef struct test_menu_ctx {
+  uint64_t expected_handle;
+  prism_menu_tree_t tree;
+  int32_t callback_count;
+  int32_t wrong_handle_count;
+  int32_t apply_errors;
+  int32_t test_reentrancy_once;
+  int32_t reentrancy_render_rc;
+  int32_t reentrancy_drag_rc;
+  int32_t reentrancy_reset_rc;
+  uint8_t *last_wire_copy;
+  size_t last_wire_len;
+} test_menu_ctx_t;
+
+static void test_menu_ctx_init(test_menu_ctx_t *ctx, uint64_t expected_handle) {
+  memset(ctx, 0, sizeof(*ctx));
+  ctx->expected_handle = expected_handle;
+  prism_menu_tree_init(&ctx->tree, NULL);
+}
+
+static void test_menu_ctx_deinit(test_menu_ctx_t *ctx) {
+  prism_menu_tree_destroy(&ctx->tree);
+  free(ctx->last_wire_copy);
+  ctx->last_wire_copy = NULL;
+  ctx->last_wire_len = 0;
+}
+
+static void test_on_menu_update(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *update_bytes,
+    int32_t update_len) {
+  test_menu_ctx_t *ctx = (test_menu_ctx_t *)user_data;
+  ctx->callback_count += 1;
+  if (window_handle != ctx->expected_handle) {
+    ctx->wrong_handle_count += 1;
+  }
+  if (update_len > 0 && update_bytes != NULL) {
+    uint8_t *copy = (uint8_t *)malloc((size_t)update_len);
+    if (copy != NULL) {
+      memcpy(copy, update_bytes, (size_t)update_len);
+      free(ctx->last_wire_copy);
+      ctx->last_wire_copy = copy;
+      ctx->last_wire_len = (size_t)update_len;
+    }
+  }
+  int32_t err_off = 0;
+  int32_t rc = prism_menu_tree_apply_bytes(
+      &ctx->tree, update_bytes, (size_t)(update_len > 0 ? update_len : 0), &err_off);
+  if (rc != PRISM_OK) {
+    ctx->apply_errors += 1;
+  }
+  if (ctx->test_reentrancy_once) {
+    ctx->test_reentrancy_once = 0;
+    ctx->reentrancy_render_rc = prism_bridge_window_render_frame(window_handle);
+    prism_drag_feedback_t fb;
+    ctx->reentrancy_drag_rc = prism_bridge_window_query_drag_feedback(window_handle, &fb);
+    ctx->reentrancy_reset_rc = prism_bridge_window_request_menu_full_reset(window_handle);
+  }
+}
+
+static int u16_arrays_equal(
+    const uint16_t *a,
+    int32_t a_len,
+    const uint16_t *b,
+    int32_t b_len) {
+  if (a_len != b_len) {
+    return 0;
+  }
+  for (int32_t i = 0; i < a_len; i++) {
+    if (a[i] != b[i]) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static void test_shell_wire_codecs_and_adversarial_packets(void) {
+  /* 1. HostEvent tags 24..28 positive encode/decode roundtrip (with Chinese & Emoji surrogates) */
+  const uint16_t u16_text[] = {
+      0x4F60, 0x597D, 0xD83D, 0xDE80, 'P', 'r', 'i', 's', 'm', 0xD83D, 0xDE00, 0x4E2D, 0x6587};
+  const int32_t u16_text_len = (int32_t)(sizeof(u16_text) / sizeof(u16_text[0]));
+  const uint16_t u16_path0[] = {
+      'f', 'i', 'l', 'e', ':', '/', '/', '/', 't', 'm', 'p', '/',
+      0x6D4B, 0x8BD5, '/', 0x62A5, 0x544A, '_', 0xD83D, 0xDE00, '.', 't', 'x', 't'};
+  const int32_t u16_path0_len = (int32_t)(sizeof(u16_path0) / sizeof(u16_path0[0]));
+  const uint16_t u16_path1[] = {
+      'C', ':', '\\', 0x7528, 0x6237, '\\', 0x6C47, 0x603B, '_', 0xD83C, 0xDF89, '.', 'x', 'l', 's', 'x', '/'};
+  const int32_t u16_path1_len = (int32_t)(sizeof(u16_path1) / sizeof(u16_path1[0]));
+  prism_utf16_slice_t paths[2];
+  paths[0].units = u16_path0;
+  paths[0].len = u16_path0_len;
+  paths[1].units = u16_path1;
+  paths[1].len = u16_path1_len;
+
+  uint8_t buf[512];
+  size_t written = 0;
+  int32_t err_off = 0;
+
+  prism_host_event_t ev_cmd = prism_event_menu_command(102, PRISM_MENU_COMMAND_SOURCE_ACCELERATOR);
+  CHECK_EQ_I32(prism_encode_host_event_ex(&ev_cmd, buf, sizeof(buf), &written), PRISM_OK, "encode MenuCommand");
+  CHECK_EQ_I32((int32_t)written, PRISM_HOST_EVENT_BYTES, "MenuCommand is 56B");
+  prism_host_event_t dec_cmd;
+  CHECK_EQ_I32(prism_decode_host_event(buf, written, &dec_cmd, &err_off), PRISM_OK, "decode MenuCommand");
+  CHECK_EQ_I32(dec_cmd.tag, PRISM_EVENT_TAG_MENU_COMMAND, "dec MenuCommand tag");
+  CHECK_EQ_I32(dec_cmd.pointer_id, 102, "dec MenuCommand id");
+  CHECK_EQ_I32(dec_cmd.button, PRISM_MENU_COMMAND_SOURCE_ACCELERATOR, "dec MenuCommand source");
+
+  prism_host_event_t ev_leave = prism_event_drag_leave();
+  CHECK_EQ_I32(prism_encode_host_event_ex(&ev_leave, buf, sizeof(buf), &written), PRISM_OK, "encode DragLeave");
+  CHECK_EQ_I32((int32_t)written, PRISM_HOST_EVENT_BYTES, "DragLeave is 56B");
+  prism_host_event_t dec_leave;
+  CHECK_EQ_I32(prism_decode_host_event(buf, written, &dec_leave, &err_off), PRISM_OK, "decode DragLeave");
+  CHECK_EQ_I32(dec_leave.tag, PRISM_EVENT_TAG_DRAG_LEAVE, "dec DragLeave tag");
+
+  prism_host_event_t ev_drop = prism_event_drag_drop(
+      110.5,
+      490.25,
+      PRISM_DROP_EFFECT_COPY | PRISM_DROP_EFFECT_MOVE,
+      PRISM_DRAG_DATA_TEXT | PRISM_DRAG_DATA_FILES,
+      PRISM_MODIFIER_SHIFT,
+      u16_text,
+      u16_text_len,
+      paths,
+      2);
+  CHECK_EQ_I32(prism_encode_host_event_ex(&ev_drop, buf, sizeof(buf), &written), PRISM_OK, "encode DragDrop");
+  CHECK((written % PRISM_WIRE_ALIGNMENT) == 0, "DragDrop 8B aligned");
+  prism_host_event_t dec_drop;
+  CHECK_EQ_I32(prism_decode_host_event(buf, written, &dec_drop, &err_off), PRISM_OK, "decode DragDrop");
+  CHECK_EQ_I32(dec_drop.tag, PRISM_EVENT_TAG_DRAG_DROP, "dec DragDrop tag");
+  CHECK_EQ_I32(dec_drop.text_utf16_len, u16_text_len, "dec DragDrop text len");
+  CHECK_EQ_I32(dec_drop.path_count, 2, "dec DragDrop path_count");
+  uint16_t tmp_u16[64];
+  int32_t got_len = 0;
+  CHECK_EQ_I32(prism_host_event_read_utf16(&dec_drop, tmp_u16, 64), PRISM_OK, "read drag text");
+  CHECK(u16_arrays_equal(tmp_u16, dec_drop.text_utf16_len, u16_text, u16_text_len), "drag text lossless");
+  CHECK_EQ_I32(prism_host_event_read_drag_path(&dec_drop, 0, tmp_u16, 64, &got_len), PRISM_OK, "read path 0");
+  CHECK(u16_arrays_equal(tmp_u16, got_len, u16_path0, u16_path0_len), "drag path 0 lossless");
+  CHECK_EQ_I32(prism_host_event_read_drag_path(&dec_drop, 1, tmp_u16, 64, &got_len), PRISM_OK, "read path 1");
+  CHECK(u16_arrays_equal(tmp_u16, got_len, u16_path1, u16_path1_len), "drag path 1 lossless");
+
+  /* 2. Negative HostEvent 24..28 checks */
+  prism_host_event_t bad_cmd = prism_event_menu_command(0, PRISM_MENU_COMMAND_SOURCE_MENU);
+  CHECK_EQ_I32(prism_encode_host_event_ex(&bad_cmd, buf, sizeof(buf), &written), PRISM_ERR_INVALID_VALUE, "reject cmd_id=0");
+  prism_host_event_t bad_src = prism_event_menu_command(1, 99);
+  CHECK_EQ_I32(prism_encode_host_event_ex(&bad_src, buf, sizeof(buf), &written), PRISM_ERR_INVALID_ENUM_TAG, "reject bad cmd source");
+  prism_host_event_t bad_nan = prism_event_drag_enter(NAN, 10.0, PRISM_DROP_EFFECT_COPY, PRISM_DRAG_DATA_TEXT, 0, u16_text, 1, NULL, 0);
+  CHECK_EQ_I32(prism_encode_host_event_ex(&bad_nan, buf, sizeof(buf), &written), PRISM_ERR_NON_FINITE_FLOAT, "reject NaN drag x");
+  prism_host_event_t bad_kind = prism_event_drag_over(10.0, 10.0, PRISM_DROP_EFFECT_COPY, PRISM_DRAG_DATA_NONE, 0, u16_text, 1, NULL, 0);
+  CHECK_EQ_I32(prism_encode_host_event_ex(&bad_kind, buf, sizeof(buf), &written), PRISM_ERR_INVALID_VALUE, "reject text without DRAG_DATA_TEXT");
+  CHECK_EQ_I32(prism_encode_host_event_ex(&ev_drop, buf, sizeof(buf), &written), PRISM_OK, "re-encode valid DragDrop");
+  /* Corrupt non-zero padding byte at offset 24 (reserved click_count in drag event) */
+  buf[24] = 1;
+  CHECK_EQ_I32(prism_decode_host_event(buf, written, &dec_drop, &err_off), PRISM_ERR_NON_ZERO_PADDING, "reject non-zero drag pad");
+  buf[24] = 0;
+  /* Truncated drag event */
+  CHECK_EQ_I32(prism_decode_host_event(buf, written - 8, &dec_drop, &err_off), PRISM_ERR_TRUNCATED_PAYLOAD, "reject truncated drag event");
+
+  /* 3. Adversarial MenuUpdate ("PRMM" v1) packets & transactional mirror tree rejection */
+  prism_menu_update_view_t mview;
+  uint8_t bad_hdr[32];
+  memset(bad_hdr, 0, sizeof(bad_hdr));
+  CHECK_EQ_I32(prism_decode_menu_update(bad_hdr, 16, &mview, &err_off), PRISM_ERR_TRUNCATED_HEADER, "reject truncated PRMM");
+  CHECK_EQ_I32(prism_decode_menu_update(bad_hdr, 32, &mview, &err_off), PRISM_ERR_INVALID_MAGIC, "reject bad PRMM magic");
+
+  /* Build a valid minimal empty PRMM packet (32B) and mutate fields */
+  bad_hdr[0] = 'P'; bad_hdr[1] = 'R'; bad_hdr[2] = 'M'; bad_hdr[3] = 'M';
+  bad_hdr[4] = 1;
+  bad_hdr[8] = 32;
+  CHECK_EQ_I32(prism_decode_menu_update(bad_hdr, 32, &mview, &err_off), PRISM_OK, "valid empty PRMM");
+  bad_hdr[4] = 2;
+  CHECK_EQ_I32(prism_decode_menu_update(bad_hdr, 32, &mview, &err_off), PRISM_ERR_UNSUPPORTED_VERSION, "reject PRMM v2");
+  bad_hdr[4] = 1;
+  bad_hdr[16] = 0x7F;
+  CHECK_EQ_I32(prism_decode_menu_update(bad_hdr, 32, &mview, &err_off), PRISM_ERR_INVALID_FLAGS, "reject bad PRMM flags");
+}
+
+static void test_shell_workspace_menu_reactive_modal_rebuild_and_reentrancy(void) {
+  CHECK_EQ_I32(prism_bridge_window_router_init(), PRISM_OK, "router init");
+  mw_win_ctx_t wctx;
+  mw_win_ctx_init(&wctx, 1);
+  prism_window_callbacks_t cbs = mw_make_callbacks(&wctx);
+  uint64_t wh = PRISM_INVALID_WINDOW_HANDLE;
+  CHECK_EQ_I32(prism_bridge_window_create(PRISM_APP_KIND_WORKSPACE, 1000.0, 600.0, 1.0, &cbs, &wh), PRISM_OK, "create workspace");
+  wctx.expected_handle = wh;
+
+  test_menu_ctx_t mctx;
+  test_menu_ctx_init(&mctx, wh);
+  mctx.test_reentrancy_once = 1;
+  prism_window_shell_callbacks_t scbs = {&mctx, test_on_menu_update};
+  CHECK_EQ_I32(prism_bridge_window_set_shell_callbacks(wh, &scbs), PRISM_OK, "attach shell callbacks");
+
+  /* Initial render -> full_reset PRMM + reentrancy guard verified inside on_menu_update */
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "initial render");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "initial ack");
+  CHECK_EQ_I32(mctx.callback_count, 1, "initial menu callback fired");
+  CHECK_EQ_I32(mctx.apply_errors, 0, "0 apply errors");
+  CHECK_EQ_I32(mctx.wrong_handle_count, 0, "0 wrong handle");
+  CHECK_EQ_I32(mctx.reentrancy_render_rc, PRISM_ERR_REENTRANCY, "reentrant render rejected inside on_menu_update");
+  CHECK_EQ_I32(mctx.reentrancy_drag_rc, PRISM_ERR_REENTRANCY, "reentrant drag query rejected inside on_menu_update");
+  CHECK_EQ_I32(mctx.reentrancy_reset_rc, PRISM_ERR_REENTRANCY, "reentrant menu reset rejected inside on_menu_update");
+  CHECK_EQ_I32(mctx.tree.root_count, 3, "3 root submenus (File, View, Window)");
+  CHECK(prism_menu_tree_live_count(&mctx.tree) >= 12, "all workspace menu items mirrored");
+
+  /* Verify transactional rejection of corrupted copy of real PRMM wire packet */
+  CHECK(mctx.last_wire_copy != NULL && mctx.last_wire_len >= 48, "captured real PRMM wire");
+  int32_t live_before_bad = prism_menu_tree_live_count(&mctx.tree);
+  int32_t seq_before_bad = mctx.tree.seq;
+  mctx.last_wire_copy[mctx.last_wire_len - 1] ^= 0xFF;
+  int32_t bad_off = 0;
+  int32_t bad_rc = prism_menu_tree_apply_bytes(&mctx.tree, mctx.last_wire_copy, mctx.last_wire_len, &bad_off);
+  /* Either trailing pad non-zero or truncated/invalid; if tail byte was UTF-16 char, corrupt reserved byte at header+44 */
+  if (bad_rc == PRISM_OK) {
+    /* Restore and test guaranteed-invalid reserved/flags corruption instead */
+    mctx.last_wire_copy[mctx.last_wire_len - 1] ^= 0xFF;
+    CHECK_EQ_I32(prism_menu_tree_apply_bytes(&mctx.tree, mctx.last_wire_copy, mctx.last_wire_len, &bad_off), PRISM_OK, "restore valid");
+    mctx.last_wire_copy[16] = 0x40;
+    bad_rc = prism_menu_tree_apply_bytes(&mctx.tree, mctx.last_wire_copy, mctx.last_wire_len, &bad_off);
+    CHECK_EQ_I32(bad_rc, PRISM_ERR_INVALID_FLAGS, "corrupt flags rejected");
+  }
+  CHECK_EQ_I32(prism_menu_tree_live_count(&mctx.tree), live_before_bad, "transactional: live count untouched");
+  CHECK_EQ_I32(mctx.tree.seq, seq_before_bad, "transactional: seq untouched");
+
+  /* Verify single-authority command gate & reactive enabled/checked sync */
+  CHECK_EQ_I32(prism_menu_tree_can_invoke_command(&mctx.tree, PRISM_WORKSPACE_CMD_SAVE), 1, "Save initially enabled");
+  const prism_menu_node_t *save_node = prism_menu_tree_find_by_command(&mctx.tree, PRISM_WORKSPACE_CMD_SAVE);
+  CHECK(save_node != NULL, "found Save node");
+  CHECK_EQ_I32(save_node->shortcut_modifiers, PRISM_MODIFIER_META, "macOS Cmd+S");
+
+  prism_host_event_t ev = prism_event_menu_command(PRISM_WORKSPACE_CMD_SAVE, PRISM_MENU_COMMAND_SOURCE_MENU);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev), PRISM_OK, "dispatch Save command");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack Save");
+  prism_workspace_snapshot_t snap;
+  CHECK_EQ_I32(prism_bridge_window_query_workspace_snapshot(wh, &snap), PRISM_OK, "query snap");
+  CHECK_EQ_I32(snap.app_menu_command_count, 1, "cmd count == 1");
+  CHECK_EQ_I32(snap.last_app_menu_command_id, PRISM_WORKSPACE_CMD_SAVE, "last cmd == SAVE");
+
+  /* Switch platform to Windows -> shortcuts update incrementally to Ctrl */
+  CHECK_EQ_I32(prism_bridge_window_set_platform(wh, PRISM_PLATFORM_WINDOWS), PRISM_OK, "set Windows platform");
+  ev = prism_event_idle_tick();
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev), PRISM_OK, "sync Windows shortcuts");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack Windows shortcuts");
+  save_node = prism_menu_tree_find_by_command(&mctx.tree, PRISM_WORKSPACE_CMD_SAVE);
+  CHECK(save_node != NULL && save_node->shortcut_modifiers == PRISM_MODIFIER_CTRL, "Windows Ctrl+S");
+
+  /* Disable Save reactively -> incremental update (1 upsert) & blocked on both C11 mirror and MoonBit */
+  ev = prism_event_workspace_action(PRISM_WORKSPACE_ACTION_TOGGLE_MENU_SAVE_ENABLED, -1, 0);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev), PRISM_OK, "disable Save");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack disable Save");
+  CHECK_EQ_I32(mctx.tree.last_upsert_count, 1, "O(1) single upsert on Save disabled");
+  CHECK_EQ_I32(prism_menu_tree_can_invoke_command(&mctx.tree, PRISM_WORKSPACE_CMD_SAVE), 0, "C11 gate blocks disabled Save");
+  ev = prism_event_menu_command(PRISM_WORKSPACE_CMD_SAVE, PRISM_MENU_COMMAND_SOURCE_ACCELERATOR);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev), PRISM_OK, "attempt disabled Save");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack attempt");
+  CHECK_EQ_I32(prism_bridge_window_query_workspace_snapshot(wh, &snap), PRISM_OK, "query snap after blocked Save");
+  CHECK_EQ_I32(snap.app_menu_command_count, 1, "disabled Save 0 execution");
+
+  /* Toggle Auto-Save checkbox -> checked syncs to mirror tree */
+  ev = prism_event_menu_command(PRISM_WORKSPACE_CMD_TOGGLE_AUTO_SAVE, PRISM_MENU_COMMAND_SOURCE_MENU);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev), PRISM_OK, "toggle Auto-Save");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack Auto-Save");
+  const prism_menu_node_t *auto_node = prism_menu_tree_find_by_command(&mctx.tree, PRISM_WORKSPACE_CMD_TOGGLE_AUTO_SAVE);
+  CHECK(auto_node != NULL && ((auto_node->state_flags & PRISM_MENU_STATE_CHECKED) != 0), "Auto-Save checked");
+
+  /* Modal synergy: open modal -> Export CSV & New Item disabled, Dismiss Modal remains enabled */
+  ev = prism_event_menu_command(PRISM_WORKSPACE_CMD_OPEN_MODAL, PRISM_MENU_COMMAND_SOURCE_MENU);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev), PRISM_OK, "open modal via menu");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack open modal");
+  CHECK_EQ_I32(mctx.tree.modal_active, 1, "mirror modal_active == 1");
+  CHECK_EQ_I32(prism_menu_tree_can_invoke_command(&mctx.tree, PRISM_WORKSPACE_CMD_NEW_ITEM), 0, "New Item blocked in modal");
+  CHECK_EQ_I32(prism_menu_tree_can_invoke_command(&mctx.tree, PRISM_WORKSPACE_CMD_EXPORT_CSV), 0, "Export CSV blocked in modal");
+  CHECK_EQ_I32(prism_menu_tree_can_invoke_command(&mctx.tree, PRISM_WORKSPACE_CMD_DISMISS_MODAL), 1, "Dismiss Modal allowed in modal");
+
+  CHECK_EQ_I32(prism_bridge_window_query_workspace_snapshot(wh, &snap), PRISM_OK, "snap in modal");
+  int32_t cnt_modal = snap.app_menu_command_count;
+  ev = prism_event_menu_command(PRISM_WORKSPACE_CMD_EXPORT_CSV, PRISM_MENU_COMMAND_SOURCE_MENU);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev), PRISM_OK, "blocked Export CSV in modal");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack blocked Export CSV");
+  CHECK_EQ_I32(prism_bridge_window_query_workspace_snapshot(wh, &snap), PRISM_OK, "snap after blocked Export CSV");
+  CHECK_EQ_I32(snap.app_menu_command_count, cnt_modal, "Export CSV 0 execution in modal");
+
+  ev = prism_event_menu_command(PRISM_WORKSPACE_CMD_DISMISS_MODAL, PRISM_MENU_COMMAND_SOURCE_MENU);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev), PRISM_OK, "dismiss modal via menu");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack dismiss modal");
+  CHECK_EQ_I32(mctx.tree.modal_active, 0, "mirror modal_active == 0");
+  CHECK_EQ_I32(prism_menu_tree_can_invoke_command(&mctx.tree, PRISM_WORKSPACE_CMD_EXPORT_CSV), 1, "Export CSV restored");
+
+  /* Repeated menu rebuild x5 + request_menu_full_reset */
+  for (int i = 0; i < 5; i++) {
+    ev = prism_event_workspace_action(PRISM_WORKSPACE_ACTION_REBUILD_MENU, 0, 0);
+    CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev), PRISM_OK, "rebuild menu");
+    CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack rebuild menu");
+  }
+  CHECK_EQ_I32(prism_bridge_window_query_workspace_snapshot(wh, &snap), PRISM_OK, "snap after rebuild");
+  CHECK_EQ_I32(snap.menu_rebuild_count, 5, "menu_rebuild_count == 5");
+  CHECK(snap.active_scopes < 900, "active_scopes < 900 after 5 menu rebuilds");
+
+  int64_t resets_before = mctx.tree.reset_count;
+  CHECK_EQ_I32(prism_bridge_window_request_menu_full_reset(wh), PRISM_OK, "request menu full reset");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "render after menu full reset");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack after menu full reset");
+  CHECK_EQ_I32((int32_t)(mctx.tree.reset_count - resets_before), 1, "menu reset_count +1");
+
+  /* Teardown -> mirror tree emptied to 0 & diagnostics strictly clean */
+  CHECK_EQ_I32(prism_bridge_window_destroy(wh), PRISM_OK, "destroy workspace");
+  CHECK_EQ_I32(mw_apply_teardown_staged(&wctx), PRISM_OK, "apply teardown");
+  CHECK_EQ_I32(prism_menu_tree_live_count(&mctx.tree), 0, "menu_live == 0 after teardown");
+  prism_session_diagnostics_t diag;
+  CHECK_EQ_I32(prism_bridge_window_get_diagnostics(wh, &diag), PRISM_OK, "get diag");
+  CHECK_EQ_I32(diag.shell_clean, 1, "shell_clean == 1");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "is_strictly_clean == 1");
+  CHECK_EQ_I32(mctx.apply_errors, 0, "0 apply errors");
+
+  test_menu_ctx_deinit(&mctx);
+  mw_win_ctx_deinit(&wctx);
+}
+
+static void test_shell_workspace_rounded_scroll_drop_dock_and_unicode_paths(void) {
+  CHECK_EQ_I32(prism_bridge_window_router_init(), PRISM_OK, "router init");
+  mw_win_ctx_t wctx;
+  mw_win_ctx_init(&wctx, 1);
+  prism_window_callbacks_t cbs = mw_make_callbacks(&wctx);
+  uint64_t wh = PRISM_INVALID_WINDOW_HANDLE;
+  CHECK_EQ_I32(prism_bridge_window_create(PRISM_APP_KIND_WORKSPACE, 1000.0, 600.0, 1.0, &cbs, &wh), PRISM_OK, "create workspace");
+  wctx.expected_handle = wh;
+
+  test_menu_ctx_t mctx;
+  test_menu_ctx_init(&mctx, wh);
+  prism_window_shell_callbacks_t scbs = {&mctx, test_on_menu_update};
+  CHECK_EQ_I32(prism_bridge_window_set_shell_callbacks(wh, &scbs), PRISM_OK, "attach shell callbacks");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "initial render");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "initial ack");
+
+  const uint16_t raw_p0[] = {
+      'f', 'i', 'l', 'e', ':', '/', '/', '/', 't', 'm', 'p', '/',
+      0x6D4B, 0x8BD5, 0x76EE, 0x5F55, '/', 0x62A5, 0x544A, '_', 0xD83D, 0xDE00, '.', 't', 'x', 't'};
+  const int32_t raw_p0_len = (int32_t)(sizeof(raw_p0) / sizeof(raw_p0[0]));
+  const uint16_t exp_p0[] = {
+      '/', 't', 'm', 'p', '/',
+      0x6D4B, 0x8BD5, 0x76EE, 0x5F55, '/', 0x62A5, 0x544A, '_', 0xD83D, 0xDE00, '.', 't', 'x', 't'};
+  const int32_t exp_p0_len = (int32_t)(sizeof(exp_p0) / sizeof(exp_p0[0]));
+
+  const uint16_t raw_p1[] = {
+      'C', ':', '\\', 0x7528, 0x6237, '\\', 0x6587, 0x6863, '\\', 0x6C47, 0x603B, '_', 0xD83C, 0xDF89, '.', 'x', 'l', 's', 'x', '/'};
+  const int32_t raw_p1_len = (int32_t)(sizeof(raw_p1) / sizeof(raw_p1[0]));
+  const uint16_t exp_p1[] = {
+      'C', ':', '/', 0x7528, 0x6237, '/', 0x6587, 0x6863, '/', 0x6C47, 0x603B, '_', 0xD83C, 0xDF89, '.', 'x', 'l', 's', 'x'};
+  const int32_t exp_p1_len = (int32_t)(sizeof(exp_p1) / sizeof(exp_p1[0]));
+
+  const uint16_t emoji_txt[] = {
+      0x4F60, 0x597D, 0xD83D, 0xDE80, 'P', 'r', 'i', 's', 'm', 0xD83D, 0xDE00, 0x4E2D, 0x6587};
+  const int32_t emoji_txt_len = (int32_t)(sizeof(emoji_txt) / sizeof(emoji_txt[0]));
+
+  prism_utf16_slice_t paths[2];
+  paths[0].units = raw_p0;
+  paths[0].len = raw_p0_len;
+  paths[1].units = raw_p1;
+  paths[1].len = raw_p1_len;
+
+  /* 1. RoundedRect 24px corner clip negative tests: (6,390), (214,390), (6,562) */
+  const double corner_pts[3][2] = {{6.0, 390.0}, {214.0, 390.0}, {6.0, 562.0}};
+  prism_drag_feedback_t fb;
+  for (int i = 0; i < 3; i++) {
+    prism_host_event_t ev = prism_event_drag_enter(
+        corner_pts[i][0],
+        corner_pts[i][1],
+        PRISM_DROP_EFFECT_COPY | PRISM_DROP_EFFECT_MOVE,
+        PRISM_DRAG_DATA_FILES | PRISM_DRAG_DATA_TEXT,
+        0,
+        emoji_txt,
+        emoji_txt_len,
+        paths,
+        2);
+    CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev), PRISM_OK, "drag corner clip");
+    CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack corner clip");
+    CHECK_EQ_I32(prism_bridge_window_query_drag_feedback(wh, &fb), PRISM_OK, "query corner fb");
+    CHECK_EQ_I32(fb.drop_effect, PRISM_DROP_EFFECT_NONE, "rounded corner clip zero hit");
+    CHECK_EQ_I32(fb.active_target_id, 0, "rounded corner clip active_target_id == 0");
+  }
+
+  /* 2. Positive hit on visible drop-files at (110, 428) + micro-damage verification */
+  prism_host_event_t ev = prism_event_drag_over(
+      110.0,
+      428.0,
+      PRISM_DROP_EFFECT_COPY | PRISM_DROP_EFFECT_MOVE,
+      PRISM_DRAG_DATA_FILES,
+      0,
+      NULL,
+      0,
+      paths,
+      2);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev), PRISM_OK, "drag over drop-files");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack drop-files");
+  CHECK_EQ_I32(prism_bridge_window_query_drag_feedback(wh, &fb), PRISM_OK, "query drop-files fb");
+  CHECK_EQ_I32(fb.drag_active, 1, "drag_active == 1");
+  CHECK_EQ_I32(fb.drop_effect, PRISM_DROP_EFFECT_COPY, "drop-files Copy");
+  CHECK(fb.active_target_id > 0, "drop-files active_target_id > 0");
+  prism_frame_stats_t stats;
+  CHECK_EQ_I32(prism_bridge_window_get_last_stats(wh, &stats), PRISM_OK, "get highlight stats");
+  CHECK_EQ_I32(stats.layout_patches, 0, "highlight 0 layout patches");
+  CHECK_EQ_I32(stats.text_measure_calls, 0, "highlight 0 text measure");
+  CHECK(stats.damage_area > 0.0 && stats.damage_area < 25000.0, "highlight micro-damage area");
+
+  /* DragLeave clears highlight */
+  ev = prism_event_drag_leave();
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev), PRISM_OK, "drag leave");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack drag leave");
+  CHECK_EQ_I32(prism_bridge_window_query_drag_feedback(wh, &fb), PRISM_OK, "query leave fb");
+  CHECK_EQ_I32(fb.drag_active, 0, "drag_active == 0 after leave");
+  CHECK_EQ_I32(fb.drop_effect, PRISM_DROP_EFFECT_NONE, "drop_effect None after leave");
+
+  /* 3. Scroll DropDock to 160: drop-files scrolled out (0 hit), drop-hidden visible & accepts Chinese+Emoji paths */
+  ev = prism_event_workspace_action(PRISM_WORKSPACE_ACTION_SCROLL_DROP_DOCK, 160, 0);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev), PRISM_OK, "scroll drop dock 160");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack scroll drop dock");
+
+  ev = prism_event_drag_enter(110.0, 268.0, PRISM_DROP_EFFECT_COPY, PRISM_DRAG_DATA_FILES, 0, NULL, 0, paths, 2);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev), PRISM_OK, "drag scrolled-out drop-files");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack scrolled-out");
+  CHECK_EQ_I32(prism_bridge_window_query_drag_feedback(wh, &fb), PRISM_OK, "query scrolled-out fb");
+  CHECK_EQ_I32(fb.drop_effect, PRISM_DROP_EFFECT_NONE, "scrolled-out drop-files zero hit");
+
+  ev = prism_event_drag_drop(110.0, 490.0, PRISM_DROP_EFFECT_COPY, PRISM_DRAG_DATA_FILES, 0, NULL, 0, paths, 2);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev), PRISM_OK, "drop files on drop-hidden");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack drop files");
+  CHECK_EQ_I32(prism_bridge_window_query_drag_feedback(wh, &fb), PRISM_OK, "query drop files fb");
+  CHECK_EQ_I32(fb.last_drop_accepted, 1, "file drop accepted");
+  CHECK_EQ_I32(fb.last_drop_effect, PRISM_DROP_EFFECT_COPY, "file drop Copy");
+  CHECK_EQ_I32(fb.dropped_path_count, 2, "2 dropped paths");
+
+  /* N-02: full UTF-16 readback of every normalized dropped path + buffer-too-small check */
+  uint16_t got_path[64];
+  int32_t got_plen = 0;
+  CHECK_EQ_I32(prism_bridge_window_read_dropped_path(0, got_path, 2, &got_plen), PRISM_ERR_BUFFER_TOO_SMALL, "small cap rejected");
+  CHECK_EQ_I32(got_plen, exp_p0_len, "reported exact needed len for path 0");
+  CHECK_EQ_I32(prism_bridge_window_read_dropped_path(0, got_path, 64, &got_plen), PRISM_OK, "read dropped path 0");
+  CHECK(u16_arrays_equal(got_path, got_plen, exp_p0, exp_p0_len), "normalized Chinese+Emoji path 0 matches 100%");
+  CHECK_EQ_I32(prism_bridge_window_read_dropped_path(1, got_path, 64, &got_plen), PRISM_OK, "read dropped path 1");
+  CHECK(u16_arrays_equal(got_path, got_plen, exp_p1, exp_p1_len), "normalized Win+Emoji path 1 matches 100%");
+  CHECK_EQ_I32(prism_bridge_window_read_dropped_path(2, got_path, 64, &got_plen), PRISM_ERR_INVALID_ARG, "OOB path index rejected");
+
+  /* 4. Scroll back to 0 and drop Emoji Unicode text onto drop-text at (110, 522) */
+  ev = prism_event_workspace_action(PRISM_WORKSPACE_ACTION_SCROLL_DROP_DOCK, 0, 0);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev), PRISM_OK, "scroll back 0");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack scroll back");
+  ev = prism_event_drag_drop(110.0, 522.0, PRISM_DROP_EFFECT_MOVE, PRISM_DRAG_DATA_TEXT, 0, emoji_txt, emoji_txt_len, NULL, 0);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev), PRISM_OK, "drop emoji text");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack drop text");
+  CHECK_EQ_I32(prism_bridge_window_query_drag_feedback(wh, &fb), PRISM_OK, "query drop text fb");
+  CHECK_EQ_I32(fb.last_drop_accepted, 1, "text drop accepted");
+  CHECK_EQ_I32(fb.last_drop_effect, PRISM_DROP_EFFECT_MOVE, "text drop Move");
+  CHECK(u16_arrays_equal(fb.dropped_text_utf16, fb.dropped_text_utf16_len, emoji_txt, emoji_txt_len), "dropped Emoji text matches 100%");
+
+  /* 5. Modal occlusion: open modal -> background drop-files zero penetration */
+  ev = prism_event_workspace_action(PRISM_WORKSPACE_ACTION_OPEN_MODAL, 0, 0);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev), PRISM_OK, "open modal");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack modal");
+  ev = prism_event_drag_enter(110.0, 428.0, PRISM_DROP_EFFECT_COPY, PRISM_DRAG_DATA_FILES, 0, NULL, 0, paths, 2);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev), PRISM_OK, "drag during modal");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack drag during modal");
+  CHECK_EQ_I32(prism_bridge_window_query_drag_feedback(wh, &fb), PRISM_OK, "query modal drag fb");
+  CHECK_EQ_I32(fb.drop_effect, PRISM_DROP_EFFECT_NONE, "modal occludes background drop target");
+
+  /* Close window -> strict zero-leak cleanup */
+  CHECK_EQ_I32(prism_bridge_window_destroy(wh), PRISM_OK, "destroy workspace");
+  CHECK_EQ_I32(mw_apply_teardown_staged(&wctx), PRISM_OK, "teardown workspace");
+  CHECK_EQ_I32(prism_menu_tree_live_count(&mctx.tree), 0, "menu_live == 0");
+  prism_session_diagnostics_t diag;
+  CHECK_EQ_I32(prism_bridge_window_get_diagnostics(wh, &diag), PRISM_OK, "get diag");
+  CHECK_EQ_I32(diag.shell_clean, 1, "shell_clean == 1");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "is_strictly_clean == 1");
+  test_menu_ctx_deinit(&mctx);
+  mw_win_ctx_deinit(&wctx);
+}
+
+static void test_shell_multiwindow_isolation_and_stale_handles(void) {
+  CHECK_EQ_I32(prism_bridge_window_router_init(), PRISM_OK, "router init");
+  mw_win_ctx_t w1, w2;
+  mw_win_ctx_init(&w1, 1);
+  mw_win_ctx_init(&w2, 1000);
+  prism_window_callbacks_t cb1 = mw_make_callbacks(&w1);
+  prism_window_callbacks_t cb2 = mw_make_callbacks(&w2);
+  uint64_t wh1 = PRISM_INVALID_WINDOW_HANDLE;
+  uint64_t wh2 = PRISM_INVALID_WINDOW_HANDLE;
+  CHECK_EQ_I32(prism_bridge_window_create(PRISM_APP_KIND_WORKSPACE, 1000.0, 600.0, 1.0, &cb1, &wh1), PRISM_OK, "create w1");
+  CHECK_EQ_I32(prism_bridge_window_create(PRISM_APP_KIND_WORKSPACE, 1000.0, 600.0, 1.0, &cb2, &wh2), PRISM_OK, "create w2");
+  w1.expected_handle = wh1;
+  w2.expected_handle = wh2;
+
+  test_menu_ctx_t m1, m2;
+  test_menu_ctx_init(&m1, wh1);
+  test_menu_ctx_init(&m2, wh2);
+  prism_window_shell_callbacks_t sc1 = {&m1, test_on_menu_update};
+  prism_window_shell_callbacks_t sc2 = {&m2, test_on_menu_update};
+  CHECK_EQ_I32(prism_bridge_window_set_shell_callbacks(wh1, &sc1), PRISM_OK, "set shell cb1");
+  CHECK_EQ_I32(prism_bridge_window_set_shell_callbacks(wh2, &sc2), PRISM_OK, "set shell cb2");
+
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh1), PRISM_OK, "render w1");
+  CHECK_EQ_I32(mw_commit_and_ack(wh1, &w1, NULL), PRISM_OK, "ack w1");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh2), PRISM_OK, "render w2");
+  CHECK_EQ_I32(mw_commit_and_ack(wh2, &w2, NULL), PRISM_OK, "ack w2");
+
+  /* Disable Save only on w1; w2 remains enabled */
+  prism_host_event_t ev = prism_event_workspace_action(PRISM_WORKSPACE_ACTION_TOGGLE_MENU_SAVE_ENABLED, -1, 0);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh1, &ev), PRISM_OK, "disable Save w1");
+  CHECK_EQ_I32(mw_commit_and_ack(wh1, &w1, NULL), PRISM_OK, "ack disable Save w1");
+  CHECK_EQ_I32(prism_menu_tree_can_invoke_command(&m1.tree, PRISM_WORKSPACE_CMD_SAVE), 0, "w1 Save disabled");
+  CHECK_EQ_I32(prism_menu_tree_can_invoke_command(&m2.tree, PRISM_WORKSPACE_CMD_SAVE), 1, "w2 Save still enabled");
+
+  /* Close w1 -> w1 menu_live == 0, w2 menu_live unchanged; stale handle rejected */
+  int32_t m2_live = prism_menu_tree_live_count(&m2.tree);
+  CHECK_EQ_I32(prism_bridge_window_destroy(wh1), PRISM_OK, "destroy w1");
+  CHECK_EQ_I32(mw_apply_teardown_staged(&w1), PRISM_OK, "teardown w1");
+  CHECK_EQ_I32(prism_menu_tree_live_count(&m1.tree), 0, "w1 menu_live == 0");
+  CHECK_EQ_I32(prism_menu_tree_live_count(&m2.tree), m2_live, "w2 menu_live intact");
+  prism_drag_feedback_t fb;
+  CHECK_EQ_I32(prism_bridge_window_query_drag_feedback(wh1, &fb), PRISM_ERR_STALE_WINDOW, "stale w1 drag fb rejected");
+  CHECK_EQ_I32(prism_bridge_window_request_menu_full_reset(wh1), PRISM_ERR_STALE_WINDOW, "stale w1 menu reset rejected");
+
+  CHECK_EQ_I32(prism_bridge_window_destroy(wh2), PRISM_OK, "destroy w2");
+  CHECK_EQ_I32(mw_apply_teardown_staged(&w2), PRISM_OK, "teardown w2");
+  CHECK_EQ_I32(prism_menu_tree_live_count(&m2.tree), 0, "w2 menu_live == 0");
+  CHECK_EQ_I32(m1.wrong_handle_count + m2.wrong_handle_count, 0, "0 cross-window menu leaks");
+  CHECK_EQ_I32(m1.apply_errors + m2.apply_errors, 0, "0 menu apply errors");
+  test_menu_ctx_deinit(&m1);
+  test_menu_ctx_deinit(&m2);
+  mw_win_ctx_deinit(&w1);
+  mw_win_ctx_deinit(&w2);
+}
+
 int main(void) {
   test_runtime_and_vtable_boundaries();
   test_utf16_embedded_nul_and_emoji_roundtrip();
@@ -4097,6 +4630,10 @@ int main(void) {
   test_a11y_counter_roundtrip_and_reentrancy_guard();
   test_a11y_workspace_100k_modal_isolation_and_all_5_actions();
   test_a11y_multiwindow_isolation_and_full_reset();
+  test_shell_wire_codecs_and_adversarial_packets();
+  test_shell_workspace_menu_reactive_modal_rebuild_and_reentrancy();
+  test_shell_workspace_rounded_scroll_drop_dock_and_unicode_paths();
+  test_shell_multiwindow_isolation_and_stale_handles();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
   prism_window_router_stats_t rstats = prism_bridge_window_get_router_stats();
@@ -4132,7 +4669,7 @@ int main(void) {
     fprintf(stderr, "C11_ROUNDTRIP_FAILED failures=%d\n", g_failures);
     return 1;
   }
-  printf("C11_ROUNDTRIP_PASS tests=23 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0\n",
+  printf("C11_ROUNDTRIP_PASS tests=27 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0\n",
          (long long)rc.moonbit_init_calls,
          (long long)rc.bytes_alloc_count,
          (long long)rc.bytes_decref_count);

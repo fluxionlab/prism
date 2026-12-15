@@ -1,0 +1,76 @@
+=== gh pr view 6 ===
+{"headRefName":"native-menus-and-dnd","headRefOid":"a355191ff417b695315920a9b60e65fbd2a77d07","isDraft":true,"number":6,"state":"OPEN","statusCheckRollup":[{"__typename":"CheckRun","completedAt":"2026-12-15T21:44:44Z","conclusion":"SUCCESS","detailsUrl":"https://github.com/fluxionlab/prism/actions/runs/49654757782/job/152936929503","name":"check (ubuntu-latest)","startedAt":"2026-12-15T21:43:25Z","status":"COMPLETED","workflowName":"CI"},{"__typename":"CheckRun","completedAt":"2026-12-15T21:45:18Z","conclusion":"SUCCESS","detailsUrl":"https://github.com/fluxionlab/prism/actions/runs/49654757782/job/152936929477","name":"check (macos-latest)","startedAt":"2026-12-15T21:43:26Z","status":"COMPLETED","workflowName":"CI"},{"__typename":"CheckRun","completedAt":"2026-12-15T21:45:46Z","conclusion":"SUCCESS","detailsUrl":"https://github.com/fluxionlab/prism/actions/runs/49654757782/job/152936928918","name":"check (windows-latest)","startedAt":"2026-12-15T21:43:25Z","status":"COMPLETED","workflowName":"CI"}],"url":"https://github.com/fluxionlab/prism/pull/6"}
+
+=== gh run view 49654757782 ===
+
+✓ native-menus-and-dnd CI fluxionlab/prism#6 · 49654757782
+Triggered via pull_request about 2 minutes ago
+
+JOBS
+✓ check (windows-latest) in 2m21s (ID 152936928918)
+✓ check (macos-latest) in 1m52s (ID 152936929477)
+✓ check (ubuntu-latest) in 1m19s (ID 152936929503)
+
+ANNOTATIONS
+! Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-node@v4, ilammy/msvc-dev-cmd@v1. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
+check (windows-latest): .github#3
+
+! Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-node@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
+check (macos-latest): .github#2
+
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+check (macos-latest): .github#1
+
+! Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-node@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
+check (ubuntu-latest): .github#2
+
+
+For more information about a job, try: gh run view --job=<job-id>
+View this run on GitHub: https://github.com/fluxionlab/prism/actions/runs/49654757782
+
+=== windows-latest (152936928918) test_windows_host output ===
+check (windows-latest)	Run CI gates	2026-12-15T21:44:58.8129551Z Native host gate self-tests passed.
+check (windows-latest)	Run CI gates	2026-12-15T21:44:59.0748906Z ==> [native-hosts] Building release foreign_library archive (src/spine_native)...
+check (windows-latest)	Run CI gates	2026-12-15T21:45:22.2175797Z ==> [native-hosts] Discovered archive: D:\a\prism\prism\_build\native\release\build\fluxionlab\prism\spine_native\spine_native.lib
+check (windows-latest)	Run CI gates	2026-12-15T21:45:22.5124019Z ==> [native-hosts] Windows COFF archive moonbit_init defined symbol count: 1
+check (windows-latest)	Run CI gates	2026-12-15T21:45:22.7588624Z ==> [native-hosts] Windows MSVC CRT flag matched to archive: -MT
+check (windows-latest)	Run CI gates	2026-12-15T21:45:22.7589700Z ==> [native-hosts] Compiling shared C11 bridge with MSVC cl.exe (-std:c11 -MT -W4 -WX)...
+check (windows-latest)	Run CI gates	2026-12-15T21:45:23.6134842Z ==> [native-hosts] Compiling & running C11 roundtrip suite with MSVC cl.exe (-std:c11 -MT -W4 -WX)...
+check (windows-latest)	Run CI gates	2026-12-15T21:45:24.5991305Z C11_ROUNDTRIP_PASS tests=27 moonbit_init=1 bytes_rc=184/184 active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0
+check (windows-latest)	Run CI gates	2026-12-15T21:45:24.6279013Z ==> [native-hosts] Compiling Windows native host & tests with MSVC cl.exe (-std:c++17 -MT -W4 -WX)...
+check (windows-latest)	Run CI gates	2026-12-15T21:45:32.4035852Z ==> [native-hosts] Linking Windows host executable against D:/a/prism/prism/_build/native/release/build/fluxionlab/prism/spine_native/spine_native.lib...
+check (windows-latest)	Run CI gates	2026-12-15T21:45:32.9170695Z ==> [native-hosts] Running Windows headless/offscreen native host pixel & lifecycle suite...
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4247851Z   [ok] counter_app_root (AUTO, backend=D3D11_HW, dw_alloc=4, dw_rel=4, dw_live=0, label_px=160)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4249092Z   [ok] counter_app_root (D3D11-WARP, backend=D3D11_WARP, dw_alloc=4, dw_rel=4, dw_live=0, label_px=160)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4249731Z   [ok] toggle_banner_root (HiDPI 2x 840x560, dw_alloc=3, dw_rel=3, dw_live=0, banner_px=2175)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4250609Z   [ok] utf16_probe ('A\0😀', non_white_px=271, emoji_chromatic_px=162, dw_live=0)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4251180Z   [ok] overlapping_damage_union_clip (r1=(255,127,127) overlap=(255,127,127) bbox_outside=(0,128,128))
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4251758Z   [ok] resize_and_dpi_scale_change (1000x720@2x -> 600x450@1.5x, label_px_2x=698, dw_live=0)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4252403Z   [ok] directwrite_upright_multiline_recolor (TTTT top=442>bot=264, LLLL bot=404>top=253, red_px=737, dw_live=0)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4253009Z   [ok] close_event_and_invalid_create_boundaries (dw_live_after_close=0, clean=1)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4253593Z   [ok] multiwindow_hwnd_isolation_aba (w1@1x + w2@2x + w3@1.5x gen=8->9, stale_rejects=6, clean=1)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4254276Z   [ok] live_resize_dpi_50_5px_seam (AUTO, backend=D3D11_HW, seams=[1x:0,2x:0,1.25x:0], wm_size=4, wm_dpichanged=2, dw_live=0)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4255032Z   [ok] live_resize_dpi_50_5px_seam (D3D11-WARP, backend=D3D11_WARP, seams=[1x:0,2x:0,1.25x:0], wm_size=4, wm_dpichanged=2, dw_live=0)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4255766Z   [ok] goal3_shared_aba_user_tag_windows (s1=2 shared_b_px=327, aba_rel_delta=0, rebind_measures=0, dw_live=0)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4256414Z   [ok] goal3_frame_rejection_click_resync_windows (rejected=1, full_resync=1, clicks=2, dw_live=0)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4257105Z   [ok] goal3_device_removed_cold_render_exact (AUTO, backend=D3D11_HW, 525x375 787500 bytes memcmp==0, recoveries=2, dw_live=0)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4257896Z   [ok] goal3_device_removed_cold_render_exact (D3D11-WARP, backend=D3D11_WARP, 525x375 787500 bytes memcmp==0, recoveries=2, dw_live=0)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4258605Z   [ok] goal3_async_gpu_early_close_deferred_release (dw_alloc=4, dw_rel=4, dw_live=0, violations=0)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4259176Z   [ok] m03_1_directwrite_zero_reshape_layout_queries (measures_delta=0, dw_live=0)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4259726Z   [ok] m03_1_win32_keys_ctrl_control_chars_and_surrogate_wm_char (keys=30, chars=20, dw_live=0)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4260651Z   [ok] m03_1_workspace_deterministic_replay_parity (mounted=16, scopes=752, layout=279, scene=312, shaped=72, os_clip=3, dw_live=0)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4261560Z   [ok] m03_1_ime_pixels_scroll_dpi_reorder_offscreen_emoji_clipboard_undo [AUTO] (ul_1x=108, ul_scroll=108, ul_2x=432, cand_updates=11, os_clip=5, dw_live=0)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4262533Z   [ok] m03_1_ime_pixels_scroll_dpi_reorder_offscreen_emoji_clipboard_undo [D3D11-WARP] (ul_1x=108, ul_scroll=108, ul_2x=432, cand_updates=11, os_clip=5, dw_live=0)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4263632Z   [ok] m03_1_4k_caret_blink_micro_damage_and_zero_remeasure (viewport=3840x2160, backend=D3D11_WARP, area_off=37.2, area_on=37.2, caret_dark=6->44, dw_live=0)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4264671Z   [ok] m03_1_cross_edge_split_drag_capture_focustrap_wheel_cursor_menu_and_leave (cursor_changes=13, set_cap=4, rel_cap=3, cap_chg=5, tme=1, hit_tests=2, dw_live=0)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4265594Z   [ok] m03_1_default_imm32_path_and_all_five_hcursors (wm_ime=2, dw_live=0)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4266213Z   [ok] m03_1_windows_uia_counter_wm_getobject_coords_actions_focus_and_zero_com_leak (uia_live=0, dw_live=0)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4267155Z   [ok] m03_1_windows_uia_workspace_all_13_roles_5_actions_100k_bound_dpi_scroll_modal_and_zero_com_leak (roles=13/13, peak_providers=117<=160, actions=12, rejected=2, uia_live=0, dw_live=0)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4267992Z   [ok] m03_1_windows_uia_multiwindow_isolation_and_full_reset (uia_live=0, dw_live=0)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4268733Z   [ok] m03_1_windows_hmenu_accels_wm_command_modal_dpi_and_rebuilds (cmds=8, rejected=4, rebuilds=8, hmenu_live=0, haccel_live=0, drop_target_live=0)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4269573Z   [ok] m03_1_windows_menu_multiwindow_isolation_and_close_path (hmenu_live=0, haccel_live=0, drop_target_live=0, runtime_clean=1)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4270622Z   [ok] m03_1_windows_com_idrop_target_rounded_clip_scroll_pixels_payloads_and_modal [AUTO] (enter=10, over=3, leave=8, drop=3, hl_files=5600, hl_text=6160, hl_hidden=6160, drop_target_live=0)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4271715Z   [ok] m03_1_windows_com_idrop_target_rounded_clip_scroll_pixels_payloads_and_modal [D3D11-WARP] (enter=10, over=3, leave=8, drop=3, hl_files=5600, hl_text=6160, hl_hidden=6160, drop_target_live=0)
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.4272880Z WINDOWS_HOST_PASS tests=31 moonbit_init=1 bytes_rc=381/381 active_sessions=0 active_windows=0 hmenu_live=0 haccel_live=0 drop_target_live=0 uia_live=0 dw_live=0 runtime_clean=1
+check (windows-latest)	Run CI gates	2026-12-15T21:45:35.6327694Z ==> [native-hosts] All requested native host checks passed.
+check (windows-latest)	Run CI gates	2026-12-15T21:45:36.0261479Z ==> All prism CI gates passed.

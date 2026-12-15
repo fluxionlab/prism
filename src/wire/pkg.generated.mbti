@@ -96,6 +96,24 @@ pub const A11Y_UPDATE_HEADER_BYTES : Int32 = 40
 
 pub const A11Y_UPDATE_MAGIC : UInt32 = 0x414D5250
 
+pub const DRAG_DATA_FILES : Int32 = 2
+
+pub const DRAG_DATA_NONE : Int32 = 0
+
+pub const DRAG_DATA_TEXT : Int32 = 1
+
+pub const DRAG_DATA_VALID_MASK : Int32 = 3
+
+pub const DROP_EFFECT_COPY : Int32 = 1
+
+pub const DROP_EFFECT_LINK : Int32 = 4
+
+pub const DROP_EFFECT_MOVE : Int32 = 2
+
+pub const DROP_EFFECT_NONE : Int32 = 0
+
+pub const DROP_EFFECT_VALID_MASK : Int32 = 7
+
 pub const EVENT_TAG_A11Y_ACTION : Int32 = 23
 
 pub const EVENT_TAG_CARET_BLINK_TICK : Int32 = 14
@@ -103,6 +121,14 @@ pub const EVENT_TAG_CARET_BLINK_TICK : Int32 = 14
 pub const EVENT_TAG_CLIPBOARD_PASTE : Int32 = 22
 
 pub const EVENT_TAG_CLOSE : Int32 = 6
+
+pub const EVENT_TAG_DRAG_DROP : Int32 = 28
+
+pub const EVENT_TAG_DRAG_ENTER : Int32 = 25
+
+pub const EVENT_TAG_DRAG_LEAVE : Int32 = 27
+
+pub const EVENT_TAG_DRAG_OVER : Int32 = 26
 
 pub const EVENT_TAG_IDLE_TICK : Int32 = 9
 
@@ -117,6 +143,8 @@ pub const EVENT_TAG_IME_UNMARK_TEXT : Int32 = 18
 pub const EVENT_TAG_IME_UPDATE_COMPOSITION : Int32 = 17
 
 pub const EVENT_TAG_KEY_EVENT : Int32 = 15
+
+pub const EVENT_TAG_MENU_COMMAND : Int32 = 24
 
 pub const EVENT_TAG_POINTER_CANCEL : Int32 = 13
 
@@ -156,7 +184,11 @@ pub const FRAME_FLAG_IS_NOOP : Int32 = 1
 
 pub const HOST_EVENT_BYTES : Int32 = 56
 
+pub const HOST_EVENT_DRAG_MIN_BYTES : Int32 = 64
+
 pub const HOST_EVENT_MAGIC : UInt32 = 0x454D5250
+
+pub const HOST_EVENT_MAX_DRAG_PATHS : Int32 = 4096
 
 pub const HOST_EVENT_MAX_UTF16_LEN : Int32 = 1048576
 
@@ -204,6 +236,54 @@ pub const KEY_KIND_REPEAT : Int32 = 1
 
 pub const KEY_KIND_UP : Int32 = 2
 
+pub const MENU_COMMAND_SOURCE_ACCELERATOR : Int32 = 2
+
+pub const MENU_COMMAND_SOURCE_MAX : Int32 = 3
+
+pub const MENU_COMMAND_SOURCE_MENU : Int32 = 1
+
+pub const MENU_COMMAND_SOURCE_MIN : Int32 = 1
+
+pub const MENU_COMMAND_SOURCE_PROGRAMMATIC : Int32 = 3
+
+pub const MENU_ITEM_KIND_ACTION : Int32 = 1
+
+pub const MENU_ITEM_KIND_CHECKBOX : Int32 = 2
+
+pub const MENU_ITEM_KIND_MAX : Int32 = 4
+
+pub const MENU_ITEM_KIND_MIN : Int32 = 1
+
+pub const MENU_ITEM_KIND_SEPARATOR : Int32 = 4
+
+pub const MENU_ITEM_KIND_SUBMENU : Int32 = 3
+
+pub const MENU_MAX_UTF16_LEN : Int32 = 1048576
+
+pub const MENU_NODE_HEADER_BYTES : Int32 = 48
+
+pub const MENU_SHORTCUT_KEY_NONE : Int32 = -1
+
+pub const MENU_STATE_CHECKED : Int32 = 2
+
+pub const MENU_STATE_DISABLE_IN_MODAL : Int32 = 4
+
+pub const MENU_STATE_EFFECTIVE_ENABLED : Int32 = 8
+
+pub const MENU_STATE_ENABLED : Int32 = 1
+
+pub const MENU_STATE_VALID_MASK : Int32 = 15
+
+pub const MENU_UPDATE_FLAGS_VALID_MASK : Int32 = 3
+
+pub const MENU_UPDATE_FLAG_FULL_RESET : Int32 = 1
+
+pub const MENU_UPDATE_FLAG_MODAL_ACTIVE : Int32 = 2
+
+pub const MENU_UPDATE_HEADER_BYTES : Int32 = 32
+
+pub const MENU_UPDATE_MAGIC : UInt32 = 0x4D4D5250
+
 pub const MODIFIERS_VALID_MASK : Int32 = 15
 
 pub const MODIFIER_ALT : Int32 = 4
@@ -238,7 +318,7 @@ pub const WORKSPACE_ACTION_CLOSE_MODAL : Int32 = 3
 
 pub const WORKSPACE_ACTION_FOCUS_EDITOR : Int32 = 6
 
-pub const WORKSPACE_ACTION_MAX : Int32 = 8
+pub const WORKSPACE_ACTION_MAX : Int32 = 12
 
 pub const WORKSPACE_ACTION_MIN : Int32 = 1
 
@@ -246,11 +326,19 @@ pub const WORKSPACE_ACTION_OPEN_CONTEXT_MENU : Int32 = 8
 
 pub const WORKSPACE_ACTION_OPEN_MODAL : Int32 = 2
 
+pub const WORKSPACE_ACTION_REBUILD_MENU : Int32 = 10
+
 pub const WORKSPACE_ACTION_REORDER_ROWS : Int32 = 1
 
 pub const WORKSPACE_ACTION_RESET_SPLIT : Int32 = 7
 
+pub const WORKSPACE_ACTION_SCROLL_DROP_DOCK : Int32 = 9
+
 pub const WORKSPACE_ACTION_SCROLL_TABLE_TO_ROW : Int32 = 5
+
+pub const WORKSPACE_ACTION_TOGGLE_MENU_AUTO_SAVE : Int32 = 12
+
+pub const WORKSPACE_ACTION_TOGGLE_MENU_SAVE_ENABLED : Int32 = 11
 
 pub const WORKSPACE_ACTION_TOGGLE_TREE_NODE : Int32 = 4
 
@@ -264,6 +352,8 @@ pub fn decode_frame_commit(Bytes) -> Result[DecodedFrameCommit, ProtocolError]
 
 pub fn decode_host_event(Bytes) -> Result[HostEvent, ProtocolError]
 
+pub fn decode_menu_update(Bytes) -> Result[MenuUpdateWire, ProtocolError]
+
 pub fn decode_text_measure_query(Bytes) -> Result[TextMeasureQueryWire, ProtocolError]
 
 pub fn decode_text_measure_result(Bytes) -> Result[TextMeasureResultWire, ProtocolError]
@@ -274,6 +364,8 @@ pub fn encode_frame_commit(FrameCommit) -> Result[Bytes, ProtocolError]
 
 pub fn encode_host_event(HostEvent) -> Result[Bytes, ProtocolError]
 
+pub fn encode_menu_update(MenuUpdateWire) -> Result[Bytes, ProtocolError]
+
 pub fn encode_text_measure_query(TextMeasureQueryWire) -> Result[Bytes, ProtocolError]
 
 pub fn encode_text_measure_result(TextMeasureResultWire) -> Result[Bytes, ProtocolError]
@@ -281,6 +373,12 @@ pub fn encode_text_measure_result(TextMeasureResultWire) -> Result[Bytes, Protoc
 pub fn frame_commit_display_offset(Int32, Int32) -> Int32
 
 pub fn host_event_aligned_bytes(Int32) -> Int32
+
+pub fn host_event_drag_aligned_bytes(Int32, Array[Int32]) -> Int32
+
+pub fn menu_node_record_aligned_bytes(Int32, Int32, Int32) -> Int32
+
+pub fn menu_update_upserts_offset(Int32, Int32) -> Int32
 
 // Errors
 
@@ -388,7 +486,44 @@ pub(all) enum HostEvent {
   WorkspaceAction(action~ : Int32, arg0~ : Int32, arg1~ : Int32)
   ClipboardPaste(text~ : String)
   A11yAction(node_id~ : Int32, action~ : Int32, text~ : String)
+  MenuCommand(command_id~ : Int32, source~ : Int32)
+  DragEnter(x~ : Double, y~ : Double, allowed_effects~ : Int32, data_kind~ : Int32, modifiers~ : Int32, text~ : String, paths~ : Array[String])
+  DragOver(x~ : Double, y~ : Double, allowed_effects~ : Int32, data_kind~ : Int32, modifiers~ : Int32, text~ : String, paths~ : Array[String])
+  DragLeave
+  DragDrop(x~ : Double, y~ : Double, allowed_effects~ : Int32, data_kind~ : Int32, modifiers~ : Int32, text~ : String, paths~ : Array[String])
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) struct MenuNodeRecordWire {
+  item_id : Int32
+  parent_id : Int32
+  kind : Int32
+  command_id : Int32
+  state_flags : Int32
+  shortcut_key_code_tag : Int32
+  shortcut_key_arg : Int32
+  shortcut_modifiers : Int32
+  children : Array[Int32]
+  title : String
+  shortcut_text : String
+}
+pub fn MenuNodeRecordWire::has_shortcut(Self) -> Bool
+pub fn MenuNodeRecordWire::is_checked(Self) -> Bool
+pub fn MenuNodeRecordWire::is_disable_in_modal(Self) -> Bool
+pub fn MenuNodeRecordWire::is_effective_enabled(Self) -> Bool
+pub fn MenuNodeRecordWire::is_enabled(Self) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub(all) struct MenuUpdateWire {
+  seq : Int32
+  flags : Int32
+  root_ids : Array[Int32]
+  removed_ids : Array[Int32]
+  upserts : Array[MenuNodeRecordWire]
+}
+pub fn MenuUpdateWire::is_full_reset(Self) -> Bool
+pub fn MenuUpdateWire::is_modal_active(Self) -> Bool
+pub fn MenuUpdateWire::new(seq~ : Int32, full_reset~ : Bool, modal_active~ : Bool, root_ids~ : Array[Int32], removed_ids~ : Array[Int32], upserts~ : Array[MenuNodeRecordWire]) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) enum ProtocolError {

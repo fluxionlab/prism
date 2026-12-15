@@ -1,0 +1,1 @@
+Native host gate self-tests passed.

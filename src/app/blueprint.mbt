@@ -85,6 +85,8 @@ priv struct AppCore {
   router : @locus.PointerRouter
   focus : @focus.FocusManager
   a11y : @a11y.A11yTree
+  menu_bar : @shell.MenuBar
+  drop_router : @shell.DropRouter
   cursors : @widgets.CursorRegistry
   text_query : DelegatingTextLayoutQuery
   viewport_w : @delta.Atom[Double]
@@ -625,6 +627,18 @@ pub fn ViewCtx::on_workspace_action(
 /// Returns the window's `@focus.FocusManager`.
 pub fn ViewCtx::focus_manager(self : ViewCtx) -> @focus.FocusManager {
   self.core.focus
+}
+
+///|
+/// Returns the window's declarative `@shell.MenuBar`.
+pub fn ViewCtx::menu_bar(self : ViewCtx) -> @shell.MenuBar {
+  self.core.menu_bar
+}
+
+///|
+/// Returns the window's clip- and scroll-aware `@shell.DropRouter`.
+pub fn ViewCtx::drop_router(self : ViewCtx) -> @shell.DropRouter {
+  self.core.drop_router
 }
 
 ///|

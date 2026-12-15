@@ -1,0 +1,12 @@
+=== moon check --deny-warn --target native ===
+Finished. moon: ran 84 tasks, now up to date
+=== moon check --deny-warn --target js ===
+Finished. moon: ran 6 tasks, now up to date
+=== moon check --deny-warn --target wasm-gc ===
+Finished. moon: ran 6 tasks, now up to date
+=== moon test --target native ./src/shell ./src/wire ===
+Total tests: 26, passed: 26, failed: 0.
+=== moon test --target js ./src/shell ./src/wire ===
+Total tests: 26, passed: 26, failed: 0.
+=== moon test --target wasm-gc ./src/shell ./src/wire ===
+Total tests: 26, passed: 26, failed: 0.
