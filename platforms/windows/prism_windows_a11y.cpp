@@ -3,6 +3,7 @@
 #ifdef _WIN32
 
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
@@ -297,6 +298,10 @@ class PrismUiaNodeProvider final
 
   int32_t NodeId() const {
     return (owner_ != nullptr) ? node_id_ : 0;
+  }
+
+  int32_t RawNodeId() const {
+    return node_id_;
   }
 
   const prism_a11y_node_t *ExposedNode() const {
@@ -1800,9 +1805,21 @@ static void drain_pending_disconnect(prism_windows_a11y_t *a11y) {
   batch.swap(a11y->pending_disconnect);
   for (PrismUiaNodeProvider *p : batch) {
     if (p != nullptr) {
+      int32_t nid = p->RawNodeId();
       p->Invalidate();
-      (void)UiaDisconnectProvider(static_cast<IRawElementProviderSimple *>(p));
-      p->Release();
+      HRESULT dhr = UiaDisconnectProvider(static_cast<IRawElementProviderSimple *>(p));
+      ULONG rem = p->Release();
+      if (rem > 0) {
+        std::fprintf(
+            stderr,
+            "[prism-win-a11y] post-disconnect ref=%lu node_id=%d dhr=0x%08lx listening=%d wm_getobj=%d focus_posted=%d\n",
+            static_cast<unsigned long>(rem),
+            nid,
+            static_cast<unsigned long>(dhr),
+            UiaClientsAreListening() ? 1 : 0,
+            a11y->wm_getobject_count,
+            a11y->focus_notifications_posted);
+      }
     }
   }
 }
