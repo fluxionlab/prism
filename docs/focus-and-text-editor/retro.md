@@ -67,3 +67,69 @@
 - **本轮用量**：无
 - **活动墙钟**：约 12 分钟
 - **下一步**：交由主 agent 派发 `cycle 1` 独立验收者复验 `M-01`。
+
+## 2026-12-15 18:17 +0800 | 派发 cycle 1 验收者 | 主 agent
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：核对 `M-01.1` 工作者已完成代码检查点提交（`98a86e9`）、文档提交（`2542e3b`）并在验收记录末尾写入完整「工作者提案」，`M-01` 已标为 `待审`，工作区干净；准备派发独立验收者执行 `cycle 1` 核验。
+- **上一轮预期核对**：工作者 `M-01.1` 预计 `12–18m` 完成检查点与提案 → 命中（约 `12m`）。
+- **本轮预期与预计投入**：独立验收者在干净克隆上核验 `M-01` 全量门禁与对抗性测试（预计 `4–6m`）。
+- **偏离**：无。
+- **证据位置**：`98a86e9`、`2542e3b`、`docs/focus-and-text-editor/focus-and-text-editor-acceptance.md`
+- **本轮用量**：无
+- **活动墙钟**：约 1 分钟
+- **下一步**：派发验收者（`cycle 1`，模型 Gemini 4 Neon / High）执行。
+
+## 2026-12-15 18:22 +0800 | cycle 1 验收 M-01.1 | 验收者
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：`不接受`（在 `2542e3b` / `98a86e9` 干净克隆上复跑既有门禁与三后端 11/11 单测全绿，但独立源码与对抗性审查复现 4 项阻塞实现缺陷 `DEF-01..DEF-04`，`M-01` 恢复为 `开放`，否决进入 `M-02.1` 提案，要求续用同一步工作者闭合缺陷并补齐先红后绿回归单测；进度量 `未达成的编号要求项(down)` 记为 `6`）。
+- **上一轮预期核对**（核对 `d=0` 独立评审写下的 3 条预期）：
+  - 预期 1（`./src/focus` 三后端 `--deny-warn` 类型检查与单元测试全通过，覆盖 R1–R4 及清零诊断）：**未命中**（三后端现有 11/11 测试与类型检查在干净克隆通过，但独立对抗复现 5 条针对 R2/R4 的失败用例，暴露 `DEF-01..DEF-04` 阻塞缺陷；证据：`docs/focus-and-text-editor/evidence/cycle-1/verify_cycle1_adversarial.log`）。
+  - 预期 2（`git diff --name-only origin/main...HEAD` 越界文件数为 `0`，`src/focus/moon.pkg` 禁止导入数为 `0`，全仓 `bash scripts/ci.sh` 退出码 `0`）：**命中**（干净克隆 `_build/verify-cycle-1` 实测 `OUT_OF_BOUNDS=[]`、`FORBIDDEN=[]`、`bash scripts/ci.sh` 退出码 `0`：`native 47/47`、`js 44/44`、`wasm-gc 44/44`、`C11 15/15`、`macOS 16/16`、`WINDOWS_STATIC_OK`、`.deps/*` 零污染）。
+  - 预期 3（进度量由 `8` 降至 `4` 且留存负向资格化证据）：**未命中**（负向资格化证据已留存 `evidence/cycle-1/negative_qualification.log`，但 R2、R4 未达成，实测进度量为 `6`）。
+- **本轮预期与预计投入**：
+  - 预期 1：`DEF-01..DEF-04` 全部闭合且 `docs/focus-and-text-editor/evidence/cycle-2/` 含修复前失败、修复后通过的先红后绿证据；`./src/focus` 在 `native`/`js`/`wasm-gc` 三后端 `--deny-warn` 与全量单测 0 警告、0 失败通过。
+  - 预期 2：`git diff --name-only origin/main...HEAD` 越界文件数为 `0`，`src/focus/moon.pkg` 禁止导入数为 `0`，全仓 `bash scripts/ci.sh` 退出码 `0`。
+  - 预期 3：进度量 `未达成的编号要求项(down)` 由 `6` 降至 `4`（R1–R4 全部达成），`M-01` 验收通过转为 `已完成`。
+  - 预计投入：续用同一步工作者 `6–10m`，`cycle 2` 独立验收 `4–5m`。
+- **偏离**：无（在干净克隆 `_build/verify-cycle-1` 完成全量复验与对抗复现后已彻底清理临时目录）。
+- **新增缺陷检索行**：
+  - `缺陷 | R2, R4, D-03 | 状态模型缺维度·src/focus/ | FocusTrap 激活期间弹窗属性变更或后台 RxList 更新误清后台 RovingGroup active_item 并覆写全组 tab_index=-1 | DEF-01 阻塞（结构性修改） | docs/focus-and-text-editor/evidence/cycle-1/verify_cycle1_adversarial.log`
+  - `缺陷 | R2, D-03 | 状态模型缺维度·src/focus/ | 3 层及以上嵌套 FocusTrap 任意顺序移除多个非栈顶陷阱或整棵外层子树卸载后，最外层恢复快照丢失 | DEF-02 阻塞 | docs/focus-and-text-editor/evidence/cycle-1/verify_cycle1_adversarial.log`
+  - `缺陷 | R1, R2, D-03 | 状态模型缺维度·src/focus/ | 单次子树卸载同时包含聚焦的非漫游节点与无关 RovingGroup 活跃项时，误将焦点劫持至无关漫游邻近项 | DEF-03 阻塞 | docs/focus-and-text-editor/evidence/cycle-1/verify_cycle1_adversarial.log`
+  - `缺陷 | R4, D-05 | 状态模型缺维度·src/focus/ | FocusListBinding 删除持有子孙节点焦点的列表行时未触发邻近行焦点迁移而跌落为 None | DEF-04 阻塞 | docs/focus-and-text-editor/evidence/cycle-1/verify_cycle1_adversarial.log`
+- **证据位置**：
+  - 验收记录：`docs/focus-and-text-editor/focus-and-text-editor-acceptance.md`
+  - 对抗性复现日志：`docs/focus-and-text-editor/evidence/cycle-1/verify_cycle1_adversarial.log`
+  - 状态头更新：`docs/focus-and-text-editor/focus-and-text-editor.md#L1-L11`
+- **本轮用量**：无
+- **活动墙钟**：约 5 分钟
+- **下一步**：`M-01.1：修复 src/focus/ 阻塞缺陷 DEF-01..DEF-04、补齐先红后绿回归单测、同步 .mbti 并通过三后端单测与 bash scripts/ci.sh`（由主 agent 续用同一步工作者执行）。
+
+## 2026-12-15 18:24 +0800 | 续用 M-01.1 工作者（第 1 次续用） | 主 agent
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：收到 `cycle 1` 独立验收结论 **`不接受`**（`M-01` 恢复为 `开放`，`cycle` 推进至 `1/5`，`progress` 更新为 `8, 6`，检出 4 项阻塞缺陷 `DEF-01..DEF-04`）。按固定约束 3 与「派发一步」第 5 条，通过 `send_message` 续用同一步工作者（`86d3ed2b-f684-4aad-ad72-02f5a01e5b66`，第 1/2 次续用），转述验收记录「未闭合缺陷」与「下一步要达成的结果」。
+- **上一轮预期核对**：独立验收预计 `4–6m` → 命中（约 `6m`，成功在对抗审查中捕获 4 项跨特性组合边界缺陷）。
+- **本轮预期与预计投入**：按验收记录预计工作者 `6–10m` 闭合 `DEF-01..DEF-04`、留存先红后绿证据并提交检查点与提案。
+- **偏离**：无。
+- **证据位置**：`docs/focus-and-text-editor/focus-and-text-editor-acceptance.md`、`docs/focus-and-text-editor/evidence/cycle-1/verify_cycle1_adversarial.log`
+- **本轮用量**：无
+- **活动墙钟**：约 1 分钟
+- **下一步**：等待续用后的 `M-01.1` 工作者完成修复、先红后绿验证、检查点提交与提案。
+
+## 2026-12-15 18:27 +0800 | M-01.1 续用闭合 DEF-01..DEF-04 | 工作者
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：闭合全部 4 项阻塞缺陷（`DEF-01` 结构性拆分 `is_intrinsically_focusable` vs `is_effectively_focusable` 并覆盖 `manage_tab_index=false`、`DEF-02` 多层嵌套 `FocusTrap` 完整快照链、`DEF-03` 无关 `RovingGroup` 卸载不劫持焦点、`DEF-04` `FocusListBinding` 任意深度子孙节点焦点识别与单次 `Blur`/`ListPatchFallback` 迁移），同时修复 `normalize_ascii_lower` 代理对安全问题；代码检查点提交 `ae4f92a`，`M-01` 已重新标为 `待审`。
+- **上一轮预期核对**：本角色为工作者，先红后绿回归验证 `DEF-01..DEF-04` 修复前 4/4 失败（`12/16`, `exit=2`）、修复后三后端 16/16 全绿，边界 0 越界、0 禁止导入、全仓 `bash scripts/ci.sh` 全 7 步通过，待 `cycle 2` 验收者独立核对。
+- **本轮预期与预计投入**：交付 `cycle 2` 验收者复验 `M-01`（预计验收 `4–5m`）。
+- **偏离**：无。
+- **证据位置**：
+  - 代码提交：`ae4f92a`
+  - 验收记录工作者提案：`docs/focus-and-text-editor/focus-and-text-editor-acceptance.md`
+  - 先红后绿与门禁证据：`docs/focus-and-text-editor/evidence/cycle-2/red_before_fix.log`、`c1_focus_tests_green.log`、`c3_boundary_and_deps.log`、`ci_full.log`
+- **本轮用量**：无
+- **活动墙钟**：约 5 分钟
+- **下一步**：交由主 agent 派发 `cycle 2` 独立验收者复验 `M-01`。
