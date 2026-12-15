@@ -463,3 +463,53 @@
 - **本轮用量**：无
 - **活动墙钟**：约 8 分钟（其中复评答复后收尾约 4 分钟）
 - **下一步**：交由主 agent 派发 `cycle 7` 独立验收者复验 `M-02`。
+
+## 2026-12-15 20:03 +0800 | 派发 cycle 7 验收者 | 主 agent
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：核对 `M-02.2` 续用工作者已按 `cycle 6` 复评裁定闭合 `DEF-09`（结构性收束）与 `DEF-10`（方案 A），提交检查点（代码 `46d5d11`、文档 `ebfed48`），留存全部证据于 `evidence/cycle-7/` 并将 `M-02` 重新标为 `待审`；准备新起独立验收者执行 `cycle 7` 复验。
+- **上一轮预期核对**：复评后工作者收尾预计 `4–6m` → 命中（约 `4m`）。
+- **本轮预期与预计投入**：独立验收者在干净克隆上复验 `DEF-09`/`DEF-10`（方案 A）闭合、`R-02` 退休与 `M-02` 全套门禁（预计 `4–5m`）。
+- **偏离**：无。
+- **证据位置**：`46d5d11`、`ebfed48`、`docs/focus-and-text-editor/focus-and-text-editor-acceptance.md`
+- **本轮用量**：无
+- **活动墙钟**：约 1 分钟
+- **下一步**：派发新起验收者（`cycle 7`，模型 Gemini 4 Neon / High）执行。
+
+## 2026-12-15 20:07 +0800 | cycle 7 验收 M-02.2 | 验收者
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：`接受`（在 `ebfed48` / 代码 `46d5d11` 干净克隆 `_build/verify-cycle-7` 上完整复验 `C-2` 三后端 `--deny-warn` 与 `26/26` 单测、`M-01` 三后端 `16/16` 非退化、`C-3` 强隔离边界/依赖检查与全仓 `bash scripts/ci.sh` 全 7 步均零警告通过；独立静态审计确认全包坐标/`TextRange`/`ShapedTextId` 入口 0 处绕过 `finalize_composition_for_edit()`，独立复核修复前红测 `4/4` 目标断言失败、3 组定向负向变异 `3/3` 失败且还原全绿、3 组深化对抗测试 `ADV7-1..ADV7-3` 三后端 `29/29` 全绿；闭合 `DEF-09`、`DEF-10`，退休风险 `R-02`（`risks: 2/3`），里程碑 `M-02` 标为 `已完成`（`milestones: 2/3`），进度量 `未达成的编号要求项(down)` 降至 `1`，切换 `current-milestone` 至 `M-03` 并接受推进至 `M-03.1`）。
+- **上一轮预期核对**（核对 `cycle 6` 独立复评写下的 3 条预期与偏离）：
+  - 预期 1（`DEF-09` 与 `DEF-10` 按 `cycle 6` 方案 A 闭合、`evidence/cycle-7/` 留存先红后绿及负向变异证据、`./src/editor` 三后端 `--deny-warn` 与全量单测 0 警告 0 失败）：**命中**（干净克隆三后端 `--deny-warn` 0 警告、`26/26` 全绿；独立复核修复前红测 `22/26`、`IND_RED_BEFORE_FIX_EXIT=2`、3 组独立负向变异全失败 `exit=2`、`ADV7-1..ADV7-3` 三后端 `29/29` 全绿；失效草稿 `evidence/cycle-6/` 已清理；证据：`docs/focus-and-text-editor/evidence/cycle-7/verify_cycle7_independent.log`）。
+  - 预期 2（越界文件数为 `0`、`src/{focus,editor}/moon.pkg` 禁止导入数为 `0`、全仓 `bash scripts/ci.sh` 退出码 `0` 含 `.mbti` 零漂移、`.deps/*` 零污染及 `M-01` 零退化）：**命中**（干净克隆实测 `OUT_OF_BOUNDS=[]`、`FORBIDDEN=[]`、`./src/focus` 三后端 `16/16` 全绿、`bash scripts/ci.sh` 退出码 `0`：`native 78/78`、`js 75/75`、`wasm-gc 75/75`、`C11_ROUNDTRIP_PASS tests=15`、`MACOS_HOST_PASS tests=16`、`WINDOWS_STATIC_OK`、`.deps/{delta,layout,locus}` 零污染）。
+  - 预期 3（进度量由 `3` 降至 `1`、风险 `R-02` 退休、`M-02` 验收通过转为 `已完成`）：**命中**（R6 与 R7 全部达成，实测进度量 `1`，`R-02` 已退休，`M-02` 标为 `已完成`）。
+  - **估算核对点**（设计文档第 7 节 `M-02` 完成后核对）：`M-02` 实测 5 圈精准按 `cycle 6` 修正估算闭环，剩余 `M-03` 计划 `1` 圈（`cycle 8`）+ `1` 圈 `R-03` 远端 CI 风险缓冲，完全匹配 `C = 9`，无需调整或复评。
+- **关闭缺陷检索行**：
+  - `缺陷 | R5, R6, R7, D-07, D-08 | 异步竞态·src/editor/ | 活跃组合期存在高版本 pending_external_sync 时，TextEditorView 单击 Down+Up 仍捕获陈旧拖拽并篡改权威选区，且 move_up_with_layout/move_down_with_layout 仍用旧 shaped_id 跳转 | DEF-09 关闭（DEF-08 复发，已完成全包结构性收束） | 46d5d11, docs/focus-and-text-editor/evidence/cycle-7/verify_cycle7_independent.log`
+  - `缺陷 | R6, D-08 | 状态模型缺维度·src/editor/ | TextEditorView::handle_pointer_up 未校验 MouseButton::Left，左键拖拽期间释放右键/中键会误改写选区或制造拖拽裂脑 | DEF-10 关闭（按 cycle 6 复评裁定方案 A 闭合） | 46d5d11, docs/focus-and-text-editor/evidence/cycle-7/verify_cycle7_independent.log`
+- **本轮预期与预计投入**：
+  - 预期 1：PR 通过 `gh pr merge focus-and-text-editor --merge` 合入 `origin/main`（`state == MERGED`），对应 GitHub Actions 三平台矩阵（`ubuntu-latest`、`macos-latest`、`windows-latest`）全部 `success`，且合入变更相对合入前基线无越界文件与禁止导入。
+  - 预期 2：在 `origin/main` 干净克隆上复跑 `C-1`、`C-2`、`C-3` 与全仓 `bash scripts/ci.sh` 全部退出码 `0`、零警告、`.deps/*` 零污染。
+  - 预期 3：进度量 `未达成的编号要求项(down)` 由 `1` 降至 `0`（R8 达成），风险 `R-03` 退休（`risks: 3/3`），里程碑 `M-03` 转为 `已完成`（`milestones: 3/3`），最终终态核验通过、状态头转为 `已完成`。
+  - 预计投入：新起工作者 `M-03.1` 活动墙钟 `8–15m`（含远端三平台 CI 等待），`cycle 8` 独立验收者 `4–5m`。
+- **偏离**：无（干净克隆 `_build/verify-cycle-7` 已在复验结束后彻底清理）。
+- **证据位置**：
+  - 独立复验、静态审计、红测、负向变异与对抗日志：`docs/focus-and-text-editor/evidence/cycle-7/verify_cycle7_independent.log`
+  - 验收记录：`docs/focus-and-text-editor/focus-and-text-editor-acceptance.md`
+  - 状态头、风险与里程碑更新：`docs/focus-and-text-editor/focus-and-text-editor.md#L1-L11,L139,L190`
+- **本轮用量**：无
+- **活动墙钟**：约 4 分钟
+- **下一步**：`M-03.1：合入最新 origin/main、复跑边界/依赖检查与全仓 bash scripts/ci.sh、推送分支并创建 PR 获 ubuntu-latest/macos-latest/windows-latest 三平台 CI 全绿后执行 gh pr merge focus-and-text-editor --merge`（由主 agent 新起工作者执行）。
+
+## 2026-12-15 20:09 +0800 | 派发 M-03.1 工作者 | 主 agent
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：收到 `cycle 7` 独立验收结论 **`接受`**（`M-02` 标为 `已完成`，`R-02` 标为 `已退休`，`milestones: 2/3`，`risks: 2/3`，`cycle: 7/9`，`progress: 8, 6, 4, 4, 3, 3, 1`，`DEF-09`/`DEF-10` 闭合且 3 组深化对抗回归三后端 29/29 全绿）。核对状态头与验收记录一致（`current-milestone: M-03`，`next-step: M-03.1`），新起工作者执行 `M-03.1`。
+- **上一轮预期核对**：`cycle 7` 独立验收预计 `4–5m` → 命中（约 `5m`）。
+- **本轮预期与预计投入**：按验收记录预计新起工作者 `8–15m`（含远端三平台 CI）完成 `M-03.1`（合并最新 `origin/main`、通过本地与远端三平台 CI 并合入 `origin/main`），标 `M-03` 为 `待审` 并提交检查点与提案。
+- **偏离**：无。
+- **证据位置**：`docs/focus-and-text-editor/focus-and-text-editor-acceptance.md`、`docs/focus-and-text-editor/evidence/cycle-7/verify_cycle7_independent.log`
+- **本轮用量**：无
+- **活动墙钟**：约 1 分钟
+- **下一步**：派发新起工作者（`M-03.1`，模型 Gemini 4 Neon / High）执行。
