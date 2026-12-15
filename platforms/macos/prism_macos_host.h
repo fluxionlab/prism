@@ -57,6 +57,7 @@ typedef struct prism_macos_host_stats {
   int32_t ct_alloc_count;
   int32_t ct_release_count;
   int32_t ct_live_count;
+  int32_t ct_retain_anomalies;
   int32_t ct_draw_calls;
   int32_t ct_caret_rect_calls;
   int32_t ct_selection_rects_calls;

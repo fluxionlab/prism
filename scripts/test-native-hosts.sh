@@ -218,8 +218,9 @@ EOF
   echo "==> [native-hosts] Running C11 roundtrip test suite..."
   C11_OUT="$OUT_DIR/c11_roundtrip.log"
   "$C11_BIN" | tee "$C11_OUT"
-  if ! grep -Fq "C11_ROUNDTRIP_PASS" "$C11_OUT"; then
-    echo "error: C11 roundtrip suite did not report C11_ROUNDTRIP_PASS (zero tests or unexpected output)" >&2
+  if ! grep -Fq "C11_ROUNDTRIP_PASS" "$C11_OUT" ||
+     ! grep -Fq "ENDURANCE_200_C11_PASS" "$C11_OUT"; then
+    echo "error: C11 roundtrip suite did not report C11_ROUNDTRIP_PASS and ENDURANCE_200_C11_PASS" >&2
     exit 1
   fi
 fi
@@ -311,11 +312,13 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
   MACOS_OUT="$OUT_DIR/macos_host.log"
   "$MACOS_BIN" | tee "$MACOS_OUT"
   if ! grep -Fq "MACOS_HOST_PASS" "$MACOS_OUT" ||
+     ! grep -Fq "ENDURANCE_200_MACOS_PASS" "$MACOS_OUT" ||
      ! grep -Fq "menu_live=0" "$MACOS_OUT" ||
      ! grep -Fq "a11y_live=0" "$MACOS_OUT" ||
      ! grep -Fq "ct_live=0" "$MACOS_OUT" ||
+     ! grep -Fq "ct_retain_anomalies=0" "$MACOS_OUT" ||
      ! grep -Fq "runtime_clean=1" "$MACOS_OUT"; then
-    echo "error: macOS native host suite did not report MACOS_HOST_PASS with menu_live=0, a11y_live=0, ct_live=0, runtime_clean=1" >&2
+    echo "error: macOS native host suite did not report MACOS_HOST_PASS and ENDURANCE_200_MACOS_PASS with menu_live=0, a11y_live=0, ct_live=0, ct_retain_anomalies=0, runtime_clean=1" >&2
     exit 1
   fi
 fi
@@ -416,7 +419,7 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
   done
 
   WIN_SYS_LIBS=(
-    user32.lib gdi32.lib imm32.lib ole32.lib oleaut32.lib shell32.lib uiautomationcore.lib d2d1.lib dwrite.lib d3d11.lib dxgi.lib windowscodecs.lib
+    user32.lib gdi32.lib imm32.lib ole32.lib oleaut32.lib shell32.lib uiautomationcore.lib d2d1.lib dwrite.lib d3d11.lib dxgi.lib windowscodecs.lib psapi.lib
     advapi32.lib secur32.lib crypt32.lib bcrypt.lib pathcch.lib ntdll.lib ws2_32.lib dbghelp.lib
   )
 
@@ -435,8 +438,9 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
     "-Fe$WIN_C11_EXE" -link "${WIN_SYS_LIBS[@]}"
   WIN_C11_OUT="$OUT_DIR/c11_roundtrip.log"
   "$WIN_C11_EXE_POSIX" | tee "$WIN_C11_OUT"
-  if ! grep -Fq "C11_ROUNDTRIP_PASS" "$WIN_C11_OUT"; then
-    echo "error: Windows MSVC C11 roundtrip suite did not report C11_ROUNDTRIP_PASS" >&2
+  if ! grep -Fq "C11_ROUNDTRIP_PASS" "$WIN_C11_OUT" ||
+     ! grep -Fq "ENDURANCE_200_C11_PASS" "$WIN_C11_OUT"; then
+    echo "error: Windows MSVC C11 roundtrip suite did not report C11_ROUNDTRIP_PASS and ENDURANCE_200_C11_PASS" >&2
     exit 1
   fi
 
@@ -467,13 +471,14 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
   WIN_OUT="$OUT_DIR/windows_host.log"
   "$WIN_EXE_POSIX" | tee "$WIN_OUT"
   if ! grep -Fq "WINDOWS_HOST_PASS" "$WIN_OUT" ||
+     ! grep -Fq "ENDURANCE_200_WINDOWS_PASS" "$WIN_OUT" ||
      ! grep -Fq "hmenu_live=0" "$WIN_OUT" ||
      ! grep -Fq "haccel_live=0" "$WIN_OUT" ||
      ! grep -Fq "drop_target_live=0" "$WIN_OUT" ||
      ! grep -Fq "uia_live=0" "$WIN_OUT" ||
      ! grep -Fq "dw_live=0" "$WIN_OUT" ||
      ! grep -Fq "runtime_clean=1" "$WIN_OUT"; then
-    echo "error: Windows native host suite did not report WINDOWS_HOST_PASS with hmenu_live=0, haccel_live=0, drop_target_live=0, uia_live=0, dw_live=0, runtime_clean=1" >&2
+    echo "error: Windows native host suite did not report WINDOWS_HOST_PASS and ENDURANCE_200_WINDOWS_PASS with hmenu_live=0, haccel_live=0, drop_target_live=0, uia_live=0, dw_live=0, runtime_clean=1" >&2
     exit 1
   fi
 else
@@ -783,6 +788,11 @@ EOF
       "CF_HDROP",
       "DROPFILES",
       "3840.0",
+      "psapi.h",
+      "PROCESS_MEMORY_COUNTERS_EX",
+      "GetProcessMemoryInfo",
+      "ENDURANCE_200_WINDOWS_PASS",
+      "test_m02_windows_endurance_200_rounds_and_memory_steady_state",
     ];
     for (const sym of requiredTests) {
       if (!testSrc.includes(sym)) {

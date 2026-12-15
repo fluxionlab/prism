@@ -18,6 +18,7 @@ typedef struct prism_macos_text_stats {
   int32_t ct_alloc_count;
   int32_t ct_release_count;
   int32_t ct_live_count;
+  int32_t ct_retain_anomalies;
   int32_t draw_calls;
   int32_t caret_rect_calls;
   int32_t selection_rects_calls;
@@ -125,6 +126,9 @@ int32_t prism_macos_text_hit_test_point(
 
 /* Returns global atomic count of currently live CoreText shaped objects across all windows. */
 int32_t prism_macos_text_global_live_count(void);
+
+/* Returns global atomic count of CoreText frames whose CFGetRetainCount != 1 before final CFRelease. */
+int32_t prism_macos_text_global_retain_anomalies(void);
 
 #ifdef __cplusplus
 }

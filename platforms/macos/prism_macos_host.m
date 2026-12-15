@@ -3910,6 +3910,7 @@ prism_macos_host_stats_t prism_macos_host_get_stats(const prism_macos_host_t *ho
   st.ct_alloc_count = host->text_engine.stats.ct_alloc_count;
   st.ct_release_count = host->text_engine.stats.ct_release_count;
   st.ct_live_count = host->text_engine.stats.ct_live_count;
+  st.ct_retain_anomalies = host->text_engine.stats.ct_retain_anomalies;
   st.ct_draw_calls = host->text_engine.stats.draw_calls;
   st.ct_caret_rect_calls = host->text_engine.stats.caret_rect_calls;
   st.ct_selection_rects_calls = host->text_engine.stats.selection_rects_calls;

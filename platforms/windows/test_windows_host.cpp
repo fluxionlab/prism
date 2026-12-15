@@ -18,8 +18,32 @@
 #include <d2d1_1.h>
 #include <d2d1_1helper.h>
 #include <objbase.h>
+#include <psapi.h>
 #include <shlobj.h>
 #include <wincodec.h>
+
+static int win_sample_process_memory_bytes(
+    uint64_t *out_private_bytes,
+    uint64_t *out_working_set_bytes) {
+  PROCESS_MEMORY_COUNTERS_EX pmc;
+  std::memset(&pmc, 0, sizeof(pmc));
+  pmc.cb = static_cast<DWORD>(sizeof(pmc));
+  if (!GetProcessMemoryInfo(
+          GetCurrentProcess(),
+          reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&pmc),
+          pmc.cb)) {
+    if (out_private_bytes != nullptr) *out_private_bytes = 0ULL;
+    if (out_working_set_bytes != nullptr) *out_working_set_bytes = 0ULL;
+    return 0;
+  }
+  if (out_private_bytes != nullptr) {
+    *out_private_bytes = static_cast<uint64_t>(pmc.PrivateUsage);
+  }
+  if (out_working_set_bytes != nullptr) {
+    *out_working_set_bytes = static_cast<uint64_t>(pmc.WorkingSetSize);
+  }
+  return 1;
+}
 
 static int g_failures = 0;
 static int g_tests_run = 0;
@@ -5824,6 +5848,409 @@ static void test_m03_1_windows_com_idrop_target_rounded_clip_scroll_pixels_paylo
       prism_windows_dnd_live_drop_target_count());
 }
 
+/* ---- Test 30 (Q-08 M-02.1): 200-round full-stack 8-stage Windows endurance, COM/DW/GDI & GetProcessMemoryInfo ---- */
+
+typedef struct win_endurance_acc {
+  int64_t layout_visited;
+  int64_t layout_cache_hits;
+  int64_t scene_recomputed;
+  int32_t max_scene_recomputed;
+  int64_t commit_bytes;
+} win_endurance_acc_t;
+
+static void win_endurance_record_stats(
+    const prism_windows_host_t *host,
+    win_endurance_acc_t *acc) {
+  prism_frame_stats_t st = {};
+  if (prism_windows_host_get_frame_stats(host, &st) == PRISM_OK) {
+    acc->layout_visited += static_cast<int64_t>(st.layout_visited_nodes);
+    acc->layout_cache_hits += static_cast<int64_t>(st.layout_cache_hits);
+    acc->scene_recomputed += static_cast<int64_t>(st.scene_recomputed_nodes);
+    if (st.scene_recomputed_nodes > acc->max_scene_recomputed) {
+      acc->max_scene_recomputed = st.scene_recomputed_nodes;
+    }
+    acc->commit_bytes += static_cast<int64_t>(st.commit_bytes);
+  }
+}
+
+static void test_m02_windows_endurance_200_rounds_and_memory_steady_state(void) {
+  g_tests_run += 1;
+
+  const int32_t rounds = 200;
+  win_endurance_acc_t acc = {};
+  int64_t total_dw_alloc = 0;
+  int64_t total_dw_release = 0;
+  int64_t total_dw_nonzero_final = 0;
+  int32_t blink_4k_samples = 0;
+  double max_4k_blink_damage_area = 0.0;
+  int32_t blink_4k_measure_calls = 0;
+
+  const uint16_t u16_marked[4] = {0x4E2DU, 0x6587U, 0x62FCU, 0x97F3U}; /* 中文拼音 */
+  const uint16_t u16_commit[2] = {0x4E2DU, 0x6587U};                   /* 中文 */
+  const uint16_t u16_expected[7] = {'H', 'e', 'l', 'l', 'o', 0x4E2DU, 0x6587U};
+  const uint16_t u16_win_path0[17] = {
+      'C', ':', '\\', 0x6D4BU, 0x8BD5U, 0x76EEU, 0x5F55U, '\\',
+      0x62A5U, 0x544AU, '_', 0xD83DU, 0xDE00U, '.', 't', 'x', 't'};
+  const uint16_t u16_win_path1[17] = {
+      'C', ':', '\\', 0x6587U, 0x6863U, '\\', '\\',
+      0x6C47U, 0x603BU, '_', 0xD83CU, 0xDF89U, '.', 'x', 'l', 's', 'x'};
+  const prism_utf16_slice_t drag_paths[2] = {
+      {u16_win_path0, 17},
+      {u16_win_path1, 17},
+  };
+  const uint16_t u16_emoji_text[13] = {
+      0x4F60U, 0x597DU, 0xD83DU, 0xDE80U, 'P', 'r', 'i', 's', 'm',
+      0xD83DU, 0xDE00U, 0x4E2DU, 0x6587U};
+
+  uint64_t priv_r0 = 0ULL, ws_r0 = 0ULL;
+  CHECK(win_sample_process_memory_bytes(&priv_r0, &ws_r0) == 1 && priv_r0 > 0ULL && ws_r0 > 0ULL,
+        "GetProcessMemoryInfo before round 0 > 0");
+  uint64_t priv_r25 = 0ULL, priv_r50 = 0ULL, priv_r100 = 0ULL, priv_r150 = 0ULL, priv_r200 = 0ULL;
+  uint64_t ws_r25 = 0ULL, ws_r200 = 0ULL;
+
+  for (int32_t r = 0; r < rounds; r++) {
+    /* Stage 1: Multi-window concurrent creation (100k workspace + companion window). */
+    prism_windows_host_config_t ws_cfg = prism_windows_host_default_config(PRISM_APP_KIND_WORKSPACE);
+    ws_cfg.logical_width = 1000.0;
+    ws_cfg.logical_height = 600.0;
+    ws_cfg.scale_factor = 1.0;
+    ws_cfg.requested_backend = PRISM_WINDOWS_BACKEND_AUTO;
+
+    prism_windows_host_config_t aux_cfg = prism_windows_host_default_config(
+        (r % 2 == 0) ? PRISM_APP_KIND_COUNTER : PRISM_APP_KIND_DPI_SEAM_TEST);
+    aux_cfg.logical_width = 400.0;
+    aux_cfg.logical_height = 300.0;
+    aux_cfg.scale_factor = 2.0;
+    aux_cfg.requested_backend = PRISM_WINDOWS_BACKEND_AUTO;
+
+    prism_windows_host_t *ws = prism_windows_host_create(&ws_cfg);
+    prism_windows_host_t *aux = prism_windows_host_create(&aux_cfg);
+    CHECK(ws != nullptr && aux != nullptr, "Windows endurance created 2 concurrent windows");
+    CHECK_EQ_I32(prism_bridge_window_active_count(), 2, "2 active windows");
+
+    test_imm_harness imm = {};
+    prism_win_imm_ops_t imm_ops = make_test_imm_ops(&imm);
+    CHECK_EQ_I32(prism_windows_host_set_imm_ops(ws, &imm_ops), PRISM_OK, "install IMM32 ops");
+    CHECK_EQ_I32(prism_windows_host_render_frame(ws), PRISM_OK, "render ws frame 0");
+    win_endurance_record_stats(ws, &acc);
+    CHECK_EQ_I32(prism_windows_host_render_frame(aux), PRISM_OK, "render aux frame 0");
+    win_endurance_record_stats(aux, &acc);
+
+    /* Stage 2: 100,000-row virtual table scroll & same-key reorder. */
+    CHECK_EQ_I32(
+        prism_windows_host_send_workspace_action(ws, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+        PRISM_OK,
+        "focus editor");
+    win_endurance_record_stats(ws, &acc);
+    CHECK_EQ_I32(
+        prism_windows_host_send_workspace_action(ws, PRISM_WORKSPACE_ACTION_REORDER_ROWS, 0, 2),
+        PRISM_OK,
+        "reorder 0->2");
+    win_endurance_record_stats(ws, &acc);
+    CHECK_EQ_I32(
+        prism_windows_host_send_workspace_action(
+            ws, PRISM_WORKSPACE_ACTION_SCROLL_TABLE_TO_ROW, 5000 + (r % 50) * 100, 0),
+        PRISM_OK,
+        "scroll offscreen");
+    win_endurance_record_stats(ws, &acc);
+    prism_workspace_snapshot_t snap = {};
+    CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(ws, &snap), PRISM_OK, "snap offscreen");
+    CHECK_EQ_I32(snap.table_item_count, 100000, "100k table items");
+    CHECK(snap.table_mounted_count > 0 && snap.table_mounted_count <= 25, "bounded mounted <= 25");
+    CHECK_EQ_I32(snap.table_pinned_count, 1, "1 pinned row");
+    CHECK_EQ_I32(snap.active_row_mount_count, 1, "pinned row zero unmount");
+    CHECK_EQ_I32(snap.active_row_index, 2, "reordered index == 2");
+    CHECK_EQ_I32(
+        prism_windows_host_send_workspace_action(ws, PRISM_WORKSPACE_ACTION_SCROLL_TABLE_TO_ROW, 0, 0),
+        PRISM_OK,
+        "scroll back 0");
+    win_endurance_record_stats(ws, &acc);
+
+    /* Stage 3: Live Resize + Per-Monitor DPI v2 hot-switch + periodic 4K (3840x2160) caret blink. */
+    CHECK_EQ_I32(prism_windows_host_begin_live_resize(ws), PRISM_OK, "begin live resize");
+    CHECK_EQ_I32(prism_windows_host_live_resize_to(ws, 1120.0, 660.0), PRISM_OK, "live resize 1120x660");
+    win_endurance_record_stats(ws, &acc);
+    CHECK_EQ_I32(prism_windows_host_live_resize_to(ws, 1000.0, 600.0), PRISM_OK, "live resize 1000x600");
+    win_endurance_record_stats(ws, &acc);
+    CHECK_EQ_I32(prism_windows_host_end_live_resize(ws), PRISM_OK, "end live resize");
+
+    CHECK_EQ_I32(prism_windows_host_trigger_dpi_changed(ws, 2.0), PRISM_OK, "DPI 2.0x");
+    win_endurance_record_stats(ws, &acc);
+    CHECK_EQ_I32(prism_windows_host_trigger_dpi_changed(ws, 1.25), PRISM_OK, "DPI 1.25x");
+    win_endurance_record_stats(ws, &acc);
+    CHECK_EQ_I32(prism_windows_host_trigger_dpi_changed(ws, 1.0), PRISM_OK, "DPI 1.0x");
+    win_endurance_record_stats(ws, &acc);
+
+    if (r == 0 || r == 49 || r == 99 || r == 149 || r == 199) {
+      prism_host_event_t ev_4k = prism_event_resize(3840.0, 2160.0, 1.0);
+      CHECK_EQ_I32(prism_windows_host_dispatch_event(ws, &ev_4k), PRISM_OK, "resize 4K");
+      win_endurance_record_stats(ws, &acc);
+      prism_host_event_t ev_idle = prism_event_idle_tick();
+      CHECK_EQ_I32(prism_windows_host_dispatch_event(ws, &ev_idle), PRISM_OK, "4K idle tick");
+      prism_frame_stats_t st_4k = {};
+      CHECK_EQ_I32(prism_windows_host_get_frame_stats(ws, &st_4k), PRISM_OK, "4K idle stats");
+      CHECK_EQ_I32(st_4k.is_noop, 1, "4K idle noop");
+
+      int32_t dw_measures_before = prism_windows_host_get_stats(ws).dw_measure_calls;
+      for (int b = 0; b < 2; b++) {
+        CHECK_EQ_I32(prism_windows_host_send_caret_blink_tick(ws), PRISM_OK, "4K blink tick");
+        CHECK_EQ_I32(prism_windows_host_get_frame_stats(ws, &st_4k), PRISM_OK, "4K blink stats");
+        win_endurance_record_stats(ws, &acc);
+        CHECK_EQ_I32(st_4k.layout_patches, 0, "4K blink 0 layout patches");
+        CHECK_EQ_I32(st_4k.text_measure_calls, 0, "4K blink 0 text_measure_calls");
+        CHECK_EQ_I32(prism_windows_host_get_stats(ws).dw_measure_calls, dw_measures_before,
+                     "4K blink 0 DirectWrite reshapes");
+        CHECK_EQ_I32(st_4k.damage_rect_count, 1, "4K blink 1 damage rect");
+        CHECK(st_4k.damage_area > 0.0 && st_4k.damage_area < 1000.0,
+              "4K blink damage_area < 1000 px^2");
+        if (st_4k.damage_area > max_4k_blink_damage_area) {
+          max_4k_blink_damage_area = st_4k.damage_area;
+        }
+        blink_4k_measure_calls += st_4k.text_measure_calls;
+      }
+      blink_4k_samples += 1;
+
+      prism_host_event_t ev_back = prism_event_resize(1000.0, 600.0, 1.0);
+      CHECK_EQ_I32(prism_windows_host_dispatch_event(ws, &ev_back), PRISM_OK, "resize back from 4K");
+      win_endurance_record_stats(ws, &acc);
+    }
+
+    /* Stage 4: Chinese IMM32 composition + Win32 clipboard copy/paste + Ctrl+Z undo. */
+    CHECK_EQ_I32(prism_windows_host_send_win32_key_down(ws, VK_END, 0, 0), PRISM_OK, "VK_END");
+    imm.comp_str = u16_marked;
+    imm.comp_len = 4;
+    imm.cursor_pos = 2;
+    CHECK_EQ_I32(prism_windows_host_send_win32_ime_start(ws), PRISM_OK, "WM_IME_STARTCOMPOSITION");
+    CHECK_EQ_I32(prism_windows_host_send_win32_ime_composition(ws, GCS_COMPSTR | GCS_CURSORPOS), PRISM_OK, "GCS_COMPSTR");
+    imm.result_str = u16_commit;
+    imm.result_len = 2;
+    imm.comp_str = nullptr;
+    imm.comp_len = 0;
+    CHECK_EQ_I32(prism_windows_host_send_win32_ime_composition(ws, GCS_RESULTSTR), PRISM_OK, "GCS_RESULTSTR 中文");
+    CHECK_EQ_I32(prism_windows_host_send_win32_ime_end(ws), PRISM_OK, "WM_IME_ENDCOMPOSITION");
+
+    CHECK_EQ_I32(prism_windows_host_send_win32_key_down(ws, 'A', PRISM_MODIFIER_CTRL, 0), PRISM_OK, "Ctrl+A");
+    CHECK_EQ_I32(prism_windows_host_send_win32_key_down(ws, 'C', PRISM_MODIFIER_CTRL, 0), PRISM_OK, "Ctrl+C");
+    CHECK_EQ_I32(prism_windows_host_send_win32_key_down(ws, VK_END, 0, 0), PRISM_OK, "VK_END");
+    CHECK_EQ_I32(prism_windows_host_send_win32_key_down(ws, 'V', PRISM_MODIFIER_CTRL, 0), PRISM_OK, "Ctrl+V");
+    CHECK_EQ_I32(prism_windows_host_send_win32_key_down(ws, 'Z', PRISM_MODIFIER_CTRL, 0), PRISM_OK, "Ctrl+Z");
+    win_endurance_record_stats(ws, &acc);
+    CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(ws, &snap), PRISM_OK, "snap post undo");
+    CHECK_EQ_I32(snap.editor_has_marked, 0, "marked cleared");
+    CHECK(u16_equals_units(snap.editor_text_utf16, snap.editor_text_utf16_len, u16_expected, 7),
+          "editor_text == Hello中文");
+
+    /* Stage 5: ContextMenu overlay + Modal FocusTrap open/Tab/close. */
+    CHECK_EQ_I32(
+        prism_windows_host_send_workspace_action(ws, PRISM_WORKSPACE_ACTION_OPEN_CONTEXT_MENU, 420, 160),
+        PRISM_OK,
+        "open context menu");
+    CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(ws, &snap), PRISM_OK, "snap ctx open");
+    CHECK_EQ_I32(snap.context_menu_open, 1, "context_menu_open == 1");
+    CHECK_EQ_I32(prism_windows_host_send_win32_mouse_down(ws, 436.0, 176.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "ctx down");
+    CHECK_EQ_I32(prism_windows_host_send_win32_mouse_up(ws, 436.0, 176.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "ctx up");
+    CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(ws, &snap), PRISM_OK, "snap ctx close");
+    CHECK_EQ_I32(snap.context_menu_open, 0, "context_menu_open == 0");
+
+    CHECK_EQ_I32(prism_windows_host_send_workspace_action(ws, PRISM_WORKSPACE_ACTION_OPEN_MODAL, 0, 0), PRISM_OK, "open modal");
+    prism_interaction_state_t ist = {};
+    CHECK_EQ_I32(prism_windows_host_query_interaction_state(ws, &ist), PRISM_OK, "ist modal");
+    CHECK_EQ_I32(ist.trap_depth, 1, "trap_depth == 1");
+    CHECK_EQ_I32(prism_windows_host_send_win32_key_down(ws, VK_TAB, 0, 0), PRISM_OK, "VK_TAB in modal");
+    CHECK_EQ_I32(prism_windows_host_query_interaction_state(ws, &ist), PRISM_OK, "ist after Tab");
+    CHECK_EQ_I32(ist.trap_depth, 1, "still trapped");
+    CHECK_EQ_I32(prism_windows_host_send_workspace_action(ws, PRISM_WORKSPACE_ACTION_CLOSE_MODAL, 0, 0), PRISM_OK, "close modal");
+    CHECK_EQ_I32(prism_windows_host_query_interaction_state(ws, &ist), PRISM_OK, "ist post modal");
+    CHECK_EQ_I32(ist.trap_depth, 0, "trap_depth == 0");
+
+    /* Stage 6: UIAutomation query/Expand + Win32 HMENU/HACCEL + COM IDropTarget Unicode/Emoji DnD. */
+    {
+      WinComPtr<IRawElementProviderFragmentRoot> uia_root;
+      CHECK(SUCCEEDED(prism_windows_host_get_a11y_root_provider(ws, uia_root.put())) && uia_root,
+            "acquired UIA root provider");
+      WinComPtr<IRawElementProviderFragment> root_frag;
+      CHECK(SUCCEEDED(uia_root->QueryInterface(
+                __uuidof(IRawElementProviderFragment),
+                reinterpret_cast<void **>(root_frag.put()))) &&
+                root_frag,
+            "UIA root QI Fragment");
+      WinComPtr<IRawElementProviderSimple> archive_simple =
+          uia_find_recursive(root_frag.get(), UIA_TreeItemControlTypeId, L"tree item", L"Archive", 0);
+      CHECK(archive_simple, "UIA found Archive tree item");
+      WinComPtr<IUnknown> ec_unk;
+      WinComPtr<IExpandCollapseProvider> ec;
+      CHECK(SUCCEEDED(archive_simple->GetPatternProvider(UIA_ExpandCollapsePatternId, ec_unk.put())) && ec_unk &&
+                SUCCEEDED(ec_unk->QueryInterface(
+                    __uuidof(IExpandCollapseProvider), reinterpret_cast<void **>(ec.put()))) &&
+                ec,
+            "Archive IExpandCollapseProvider");
+      CHECK(SUCCEEDED(ec->Expand()), "UIA Archive Expand()");
+    }
+    CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(ws, &snap), PRISM_OK, "snap post UIA");
+    CHECK_EQ_I32(snap.tree_visible_count, 24, "Archive expanded -> 24");
+
+    CHECK_EQ_I32(prism_windows_host_translate_accelerator(ws, 'S', PRISM_MODIFIER_CTRL), 1, "Ctrl+S via HACCEL");
+    CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(ws, &snap), PRISM_OK, "snap Save");
+    CHECK_EQ_I32(snap.app_menu_command_count, 1, "Save executed");
+    CHECK_EQ_I32(
+        prism_windows_host_send_workspace_action(ws, PRISM_WORKSPACE_ACTION_TOGGLE_MENU_SAVE_ENABLED, -1, 0),
+        PRISM_OK,
+        "disable Save");
+    CHECK_EQ_I32(prism_windows_host_translate_accelerator(ws, 'S', PRISM_MODIFIER_CTRL), 0, "disabled Ctrl+S blocked");
+    CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(ws, &snap), PRISM_OK, "snap blocked Save");
+    CHECK_EQ_I32(snap.app_menu_command_count, 1, "disabled Save 0 execution");
+    CHECK_EQ_I32(
+        prism_windows_host_send_workspace_action(ws, PRISM_WORKSPACE_ACTION_TOGGLE_MENU_SAVE_ENABLED, 1, 0),
+        PRISM_OK,
+        "re-enable Save");
+
+    {
+      WinComPtr<IDropTarget> drop_target;
+      CHECK(SUCCEEDED(prism_windows_host_get_drop_target(ws, drop_target.put())) && drop_target,
+            "acquired COM IDropTarget");
+      WinComPtr<IDataObject> data_files(new TestWinDataObject(nullptr, 0, drag_paths, 2));
+      WinComPtr<IDataObject> data_text(new TestWinDataObject(u16_emoji_text, 13, nullptr, 0));
+
+      DWORD eff = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+      POINTL pt_files = logical_to_screen_pointl(ws, 110.0, 428.0);
+      CHECK(SUCCEEDED(drop_target->DragEnter(data_files.get(), 0, pt_files, &eff)), "COM DragEnter files");
+      CHECK_EQ_I32(static_cast<int32_t>(eff), static_cast<int32_t>(DROPEFFECT_COPY), "drop-files COPY");
+      eff = DROPEFFECT_COPY;
+      CHECK(SUCCEEDED(drop_target->Drop(data_files.get(), 0, pt_files, &eff)), "COM Drop files");
+      CHECK_EQ_I32(static_cast<int32_t>(eff), static_cast<int32_t>(DROPEFFECT_COPY), "file drop COPY");
+
+      eff = DROPEFFECT_MOVE;
+      POINTL pt_text = logical_to_screen_pointl(ws, 110.0, 522.0);
+      CHECK(SUCCEEDED(drop_target->Drop(data_text.get(), 0, pt_text, &eff)), "COM Drop emoji text");
+      CHECK_EQ_I32(static_cast<int32_t>(eff), static_cast<int32_t>(DROPEFFECT_MOVE), "text drop MOVE");
+    }
+    CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(ws, &snap), PRISM_OK, "snap post drops");
+    CHECK_EQ_I32(snap.drop_count, 2, "drop_count == 2");
+
+    /* Stage 7: Frame rejection recovery + companion window tick. */
+    prism_windows_host_set_defer_commit(ws, 1);
+    CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(ws, 420.0, 120.0, 0), PRISM_OK, "stage move");
+    CHECK_EQ_I32(prism_windows_host_reject_pending_frame(ws), PRISM_OK, "reject pending frame");
+    prism_windows_host_set_defer_commit(ws, 0);
+    CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(ws, 400.0, 82.0, 0), PRISM_OK, "recovery move");
+    win_endurance_record_stats(ws, &acc);
+
+    prism_host_event_t ev_aux_idle = prism_event_idle_tick();
+    CHECK_EQ_I32(prism_windows_host_dispatch_event(aux, &ev_aux_idle), PRISM_OK, "aux idle tick");
+    win_endurance_record_stats(aux, &acc);
+
+    /* Stage 8: No-next-frame direct window destroy & per-round strict zero-leak verification. */
+    prism_session_diagnostics_t d_ws = {}, d_aux = {};
+    prism_windows_host_stats_t s_ws = {}, s_aux = {};
+    CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(ws, &d_ws, &s_ws)), 0, "ws pool leaked 0");
+    CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(aux, &d_aux, &s_aux)), 0, "aux pool leaked 0");
+
+    MSG msg;
+    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+      TranslateMessage(&msg);
+      DispatchMessageW(&msg);
+    }
+
+    CHECK_EQ_I32(d_ws.is_window_strictly_clean, 1, "ws strictly clean");
+    CHECK_EQ_I32(d_aux.is_window_strictly_clean, 1, "aux strictly clean");
+    CHECK_EQ_I32(s_ws.dw_live_count, 0, "ws dw_live == 0");
+    CHECK_EQ_I32(s_aux.dw_live_count, 0, "aux dw_live == 0");
+    CHECK_EQ_I32(s_ws.dw_alloc_count, s_ws.dw_release_count, "ws dw_alloc == dw_release");
+    CHECK_EQ_I32(s_aux.dw_alloc_count, s_aux.dw_release_count, "aux dw_alloc == dw_release");
+    CHECK_EQ_I32(s_ws.dw_nonzero_final_release_count, 0, "ws final IUnknown::Release == 0");
+    CHECK_EQ_I32(s_aux.dw_nonzero_final_release_count, 0, "aux final IUnknown::Release == 0");
+    CHECK_EQ_I32(s_ws.decode_errors + s_aux.decode_errors, 0, "0 decode errors");
+    CHECK_EQ_I32(s_ws.raster_errors + s_aux.raster_errors, 0, "0 raster errors");
+    CHECK_EQ_I32(s_ws.pool_violation_count + s_aux.pool_violation_count, 0, "0 pool violations");
+
+    CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "0 active windows after round");
+    CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "runtime clean after round");
+    CHECK_EQ_I32(prism_windows_text_global_live_count(), 0, "global dw_live == 0 after round");
+    CHECK_EQ_I32(prism_windows_a11y_live_provider_count(), 0, "global uia_live == 0 after round");
+    CHECK_EQ_I32(prism_windows_menu_live_hmenu_count(), 0, "global hmenu_live == 0 after round");
+    CHECK_EQ_I32(prism_windows_menu_live_haccel_count(), 0, "global haccel_live == 0 after round");
+    CHECK_EQ_I32(prism_windows_dnd_live_drop_target_count(), 0, "global drop_target_live == 0 after round");
+    CHECK_EQ_I32(static_cast<int32_t>(InterlockedCompareExchange(&g_test_data_obj_live, 0, 0)),
+                 0, "0 leaked TestWinDataObject after round");
+
+    total_dw_alloc += static_cast<int64_t>(s_ws.dw_alloc_count) + static_cast<int64_t>(s_aux.dw_alloc_count);
+    total_dw_release += static_cast<int64_t>(s_ws.dw_release_count) + static_cast<int64_t>(s_aux.dw_release_count);
+    total_dw_nonzero_final += static_cast<int64_t>(s_ws.dw_nonzero_final_release_count) +
+                              static_cast<int64_t>(s_aux.dw_nonzero_final_release_count);
+
+    int32_t done = r + 1;
+    uint64_t cur_priv = 0ULL, cur_ws = 0ULL;
+    if (done == 25 || done == 50 || done == 100 || done == 150 || done == 200) {
+      CHECK(win_sample_process_memory_bytes(&cur_priv, &cur_ws) == 1 && cur_priv > 0ULL,
+            "GetProcessMemoryInfo checkpoint > 0");
+      if (done == 25) { priv_r25 = cur_priv; ws_r25 = cur_ws; }
+      else if (done == 50) priv_r50 = cur_priv;
+      else if (done == 100) priv_r100 = cur_priv;
+      else if (done == 150) priv_r150 = cur_priv;
+      else if (done == 200) { priv_r200 = cur_priv; ws_r200 = cur_ws; }
+    }
+  }
+
+  CHECK(priv_r25 > 0ULL && priv_r50 > 0ULL && priv_r100 > 0ULL && priv_r150 > 0ULL && priv_r200 > 0ULL,
+        "all Windows PrivateUsage checkpoints non-zero");
+  double drift_mb = (static_cast<double>(priv_r200) - static_cast<double>(priv_r25)) / (1024.0 * 1024.0);
+  double slope_kb_r = (static_cast<double>(priv_r200) - static_cast<double>(priv_r25)) / 1024.0 / 175.0;
+  if (!(drift_mb < 48.0) || !(slope_kb_r < 128.0)) {
+    std::fprintf(
+        stderr,
+        "  [mem-fail] windows_endurance private_mb=[r0:%.2f,r25:%.2f,r50:%.2f,r100:%.2f,r150:%.2f,r200:%.2f] ws_mb=[r25:%.2f,r200:%.2f] drift_mb=%.2f slope_kb_r=%.2f\n",
+        static_cast<double>(priv_r0) / (1024.0 * 1024.0),
+        static_cast<double>(priv_r25) / (1024.0 * 1024.0),
+        static_cast<double>(priv_r50) / (1024.0 * 1024.0),
+        static_cast<double>(priv_r100) / (1024.0 * 1024.0),
+        static_cast<double>(priv_r150) / (1024.0 * 1024.0),
+        static_cast<double>(priv_r200) / (1024.0 * 1024.0),
+        static_cast<double>(ws_r25) / (1024.0 * 1024.0),
+        static_cast<double>(ws_r200) / (1024.0 * 1024.0),
+        drift_mb,
+        slope_kb_r);
+  }
+
+  CHECK(acc.layout_visited > 0 && acc.layout_cache_hits > 0, "layout cache hits > 0");
+  CHECK(acc.scene_recomputed > 0 && acc.max_scene_recomputed < 1200, "scene recomputed bounded");
+  CHECK_EQ_I32(blink_4k_samples, 5, "5 periodic 4K blink samples");
+  CHECK(max_4k_blink_damage_area > 0.0 && max_4k_blink_damage_area < 1000.0,
+        "4K blink max damage_area < 1000 px^2");
+  CHECK_EQ_I32(blink_4k_measure_calls, 0, "4K blink 0 text_measure_calls");
+  CHECK(acc.commit_bytes > 0, "commit bytes recorded");
+  CHECK(total_dw_alloc > 0 && total_dw_alloc == total_dw_release, "DirectWrite alloc == release");
+  CHECK_EQ_I32(static_cast<int32_t>(total_dw_nonzero_final), 0, "DirectWrite final Release == 0");
+  CHECK(drift_mb < 48.0, "Windows steady-state PrivateUsage drift (r25..r200) < 48 MB");
+  CHECK(slope_kb_r < 128.0, "Windows steady-state PrivateUsage slope (r25..r200) < 128 KB/round");
+
+  int64_t hit_pct = (acc.layout_visited > 0)
+                        ? (acc.layout_cache_hits * 100 / acc.layout_visited)
+                        : 0;
+  std::printf(
+      "ENDURANCE_200_WINDOWS_PASS rounds=%d layout_hits=%lld/%lld (%lld%%) scene_recomp=%lld max_scene=%d blink4k_max_area=%.1f commit_bytes=%lld dw_shaped=%lld/%lld dw_nonzero_final_release=%lld private_mb=[r0:%.2f,r25:%.2f,r50:%.2f,r100:%.2f,r150:%.2f,r200:%.2f] ws_mb=[r25:%.2f,r200:%.2f] drift_mb=%.2f slope_kb_r=%.2f dw_live=0 uia_live=0 hmenu_live=0 haccel_live=0 drop_target_live=0 runtime_clean=1\n",
+      rounds,
+      static_cast<long long>(acc.layout_cache_hits),
+      static_cast<long long>(acc.layout_visited),
+      static_cast<long long>(hit_pct),
+      static_cast<long long>(acc.scene_recomputed),
+      acc.max_scene_recomputed,
+      max_4k_blink_damage_area,
+      static_cast<long long>(acc.commit_bytes),
+      static_cast<long long>(total_dw_alloc),
+      static_cast<long long>(total_dw_release),
+      static_cast<long long>(total_dw_nonzero_final),
+      static_cast<double>(priv_r0) / (1024.0 * 1024.0),
+      static_cast<double>(priv_r25) / (1024.0 * 1024.0),
+      static_cast<double>(priv_r50) / (1024.0 * 1024.0),
+      static_cast<double>(priv_r100) / (1024.0 * 1024.0),
+      static_cast<double>(priv_r150) / (1024.0 * 1024.0),
+      static_cast<double>(priv_r200) / (1024.0 * 1024.0),
+      static_cast<double>(ws_r25) / (1024.0 * 1024.0),
+      static_cast<double>(ws_r200) / (1024.0 * 1024.0),
+      drift_mb,
+      slope_kb_r);
+}
+
 int main(void) {
   std::printf("==> Running Windows headless/offscreen native host pixel & lifecycle tests...\n");
   test_counter_app_full_pixel_sequence(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
@@ -5861,6 +6288,8 @@ int main(void) {
   test_m03_1_windows_menu_multiwindow_isolation_and_close_path();
   test_m03_1_windows_com_idrop_target_rounded_clip_scroll_pixels_payloads_and_modal(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
   test_m03_1_windows_com_idrop_target_rounded_clip_scroll_pixels_payloads_and_modal(PRISM_WINDOWS_BACKEND_D3D11_WARP, "D3D11-WARP");
+  /* Q-08 M-02.1 200-round full-stack 8-stage Windows endurance, COM/DW/GDI & GetProcessMemoryInfo */
+  test_m02_windows_endurance_200_rounds_and_memory_steady_state();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
   if (rc.moonbit_init_calls != 1) {

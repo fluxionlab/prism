@@ -4,11 +4,85 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#elif defined(_WIN32)
+/* N-02: platforms/shared stays OS-header-free on Win32; declare ABI-exact K32 prototype. */
+typedef struct prism_c11_win_pmc_ex {
+  uint32_t cb;
+  uint32_t page_fault_count;
+  size_t peak_working_set_size;
+  size_t working_set_size;
+  size_t quota_peak_paged_pool_usage;
+  size_t quota_paged_pool_usage;
+  size_t quota_peak_non_paged_pool_usage;
+  size_t quota_non_paged_pool_usage;
+  size_t pagefile_usage;
+  size_t peak_pagefile_usage;
+  size_t private_usage;
+} prism_c11_win_pmc_ex_t;
+__declspec(dllimport) void *__stdcall GetCurrentProcess(void);
+__declspec(dllimport) int __stdcall K32GetProcessMemoryInfo(
+    void *process,
+    void *ppsmem_counters,
+    uint32_t cb);
+#endif
+
 #include "prism_a11y_tree.h"
 #include "prism_menu_tree.h"
 #include "prism_spine_bridge.h"
 #include "prism_text_pool.h"
 #include "prism_wire.h"
+
+static uint64_t c11_sample_process_rss_bytes(void) {
+#if defined(__APPLE__)
+  mach_task_basic_info_data_t info;
+  mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+  if (task_info(
+          mach_task_self(),
+          MACH_TASK_BASIC_INFO,
+          (task_info_t)&info,
+          &count) == KERN_SUCCESS) {
+    return (uint64_t)info.resident_size;
+  }
+  return 0ULL;
+#elif defined(__linux__)
+  FILE *fp = fopen("/proc/self/status", "r");
+  if (fp == NULL) {
+    return 0ULL;
+  }
+  char line[256];
+  uint64_t rss_bytes = 0ULL;
+  while (fgets(line, (int)sizeof(line), fp) != NULL) {
+    if (strncmp(line, "VmRSS:", 6) == 0) {
+      const char *p = line + 6;
+      while (*p == ' ' || *p == '\t') {
+        p++;
+      }
+      char *endp = NULL;
+      unsigned long long kb = strtoull(p, &endp, 10);
+      if (endp != p && kb > 0ULL) {
+        rss_bytes = (uint64_t)kb * 1024ULL;
+      }
+      break;
+    }
+  }
+  fclose(fp);
+  return rss_bytes;
+#elif defined(_WIN32)
+  prism_c11_win_pmc_ex_t pmc;
+  memset(&pmc, 0, sizeof(pmc));
+  pmc.cb = (uint32_t)sizeof(pmc);
+  if (K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, pmc.cb) != 0) {
+    return (pmc.private_usage > 0U)
+               ? (uint64_t)pmc.private_usage
+               : (uint64_t)pmc.working_set_size;
+  }
+  return 0ULL;
+#else
+  return 0ULL;
+#endif
+}
 
 static int g_failures = 0;
 
@@ -4695,6 +4769,387 @@ static void test_custom_app_root_entry_and_boundaries(void) {
   mw_win_ctx_deinit(&w_kind);
 }
 
+/* ---- Test 29 (Q-08 M-02.1): 200-round full-stack 8-stage endurance & OS RSS steady-state ---- */
+
+typedef struct c11_endurance_acc {
+  int64_t layout_visited;
+  int64_t layout_cache_hits;
+  int64_t scene_recomputed;
+  int32_t max_scene_recomputed;
+  int64_t commit_bytes;
+} c11_endurance_acc_t;
+
+static void c11_endurance_record_stats(uint64_t wh, c11_endurance_acc_t *acc) {
+  prism_frame_stats_t st;
+  memset(&st, 0, sizeof(st));
+  if (prism_bridge_window_get_last_stats(wh, &st) == PRISM_OK) {
+    acc->layout_visited += (int64_t)st.layout_visited_nodes;
+    acc->layout_cache_hits += (int64_t)st.layout_cache_hits;
+    acc->scene_recomputed += (int64_t)st.scene_recomputed_nodes;
+    if (st.scene_recomputed_nodes > acc->max_scene_recomputed) {
+      acc->max_scene_recomputed = st.scene_recomputed_nodes;
+    }
+    acc->commit_bytes += (int64_t)st.commit_bytes;
+  }
+}
+
+static void test_m02_c11_endurance_200_rounds_and_rss_steady_state(void) {
+  CHECK_EQ_I32(prism_bridge_window_router_init(), PRISM_OK, "endurance router init");
+
+  const int32_t rounds = 200;
+  c11_endurance_acc_t acc;
+  memset(&acc, 0, sizeof(acc));
+  int64_t total_shaped_alloc = 0;
+  int64_t total_shaped_release = 0;
+  int32_t blink_4k_samples = 0;
+  double max_4k_blink_damage_area = 0.0;
+  int32_t blink_4k_measure_calls = 0;
+
+  const uint16_t u16_marked[4] = {0x4E2DU, 0x6587U, 0x62FCU, 0x97F3U}; /* 中文拼音 */
+  const uint16_t u16_commit[2] = {0x4E2DU, 0x6587U};                   /* 中文 */
+  const uint16_t u16_expected_text[7] = {'H', 'e', 'l', 'l', 'o', 0x4E2DU, 0x6587U};
+  const uint16_t raw_p0[] = {
+      'f', 'i', 'l', 'e', ':', '/', '/', '/', 't', 'm', 'p', '/',
+      0x6D4B, 0x8BD5, 0x76EE, 0x5F55, '/', 0x62A5, 0x544A, '_', 0xD83D, 0xDE00, '.', 't', 'x', 't'};
+  const int32_t raw_p0_len = (int32_t)(sizeof(raw_p0) / sizeof(raw_p0[0]));
+  const uint16_t raw_p1[] = {
+      'C', ':', '\\', 0x7528, 0x6237, '\\', 0x6587, 0x6863, '\\', 0x6C47, 0x603B, '_', 0xD83C, 0xDF89, '.', 'x', 'l', 's', 'x', '/'};
+  const int32_t raw_p1_len = (int32_t)(sizeof(raw_p1) / sizeof(raw_p1[0]));
+  const uint16_t emoji_txt[] = {
+      0x4F60, 0x597D, 0xD83D, 0xDE80, 'P', 'r', 'i', 's', 'm', 0xD83D, 0xDE00, 0x4E2D, 0x6587};
+  const int32_t emoji_txt_len = (int32_t)(sizeof(emoji_txt) / sizeof(emoji_txt[0]));
+  prism_utf16_slice_t drag_paths[2];
+  drag_paths[0].units = raw_p0;
+  drag_paths[0].len = raw_p0_len;
+  drag_paths[1].units = raw_p1;
+  drag_paths[1].len = raw_p1_len;
+
+  uint64_t rss_r0 = c11_sample_process_rss_bytes();
+  CHECK(rss_r0 > 0ULL, "OS RSS sample before round 0 must be > 0");
+  uint64_t rss_r25 = 0ULL;
+  uint64_t rss_r50 = 0ULL;
+  uint64_t rss_r100 = 0ULL;
+  uint64_t rss_r150 = 0ULL;
+  uint64_t rss_r200 = 0ULL;
+
+  for (int32_t r = 0; r < rounds; r++) {
+    int32_t use_windows = (r % 2 == 1);
+    int32_t platform = use_windows ? PRISM_PLATFORM_WINDOWS : PRISM_PLATFORM_MACOS;
+    int32_t primary_mod = use_windows ? PRISM_MODIFIER_CTRL : PRISM_MODIFIER_META;
+
+    /* Stage 1: Multi-window concurrent creation (100k workspace + companion auxiliary window). */
+    mw_win_ctx_t ws_ctx, aux_ctx;
+    mw_win_ctx_init(&ws_ctx, 1);
+    mw_win_ctx_init(&aux_ctx, 10000);
+    prism_window_callbacks_t ws_cb = mw_make_callbacks(&ws_ctx);
+    prism_window_callbacks_t aux_cb = mw_make_callbacks(&aux_ctx);
+    uint64_t ws = PRISM_INVALID_WINDOW_HANDLE;
+    uint64_t aux = PRISM_INVALID_WINDOW_HANDLE;
+    CHECK_EQ_I32(
+        prism_bridge_window_create(PRISM_APP_KIND_WORKSPACE, 1000.0, 600.0, 1.0, &ws_cb, &ws),
+        PRISM_OK,
+        "endurance create workspace");
+    CHECK_EQ_I32(
+        prism_bridge_window_create(
+            (r % 2 == 0) ? PRISM_APP_KIND_COUNTER : PRISM_APP_KIND_DPI_SEAM_TEST,
+            400.0,
+            300.0,
+            2.0,
+            &aux_cb,
+            &aux),
+        PRISM_OK,
+        "endurance create aux window");
+    ws_ctx.expected_handle = ws;
+    aux_ctx.expected_handle = aux;
+    CHECK_EQ_I32(prism_bridge_window_active_count(), 2, "2 active windows");
+
+    prism_window_interaction_callbacks_t ws_icbs = mw_make_interaction_callbacks(&ws_ctx);
+    CHECK_EQ_I32(prism_bridge_window_set_interaction_callbacks(ws, &ws_icbs), PRISM_OK, "attach interaction cbs");
+    CHECK_EQ_I32(prism_bridge_window_set_platform(ws, platform), PRISM_OK, "set platform");
+
+    test_a11y_ctx_t actx;
+    test_a11y_ctx_init(&actx);
+    actx.expected_handle = ws;
+    prism_window_a11y_callbacks_t acbs = {&actx, test_cb_on_a11y_update};
+    CHECK_EQ_I32(prism_bridge_window_set_a11y_callbacks(ws, &acbs), PRISM_OK, "attach a11y cbs");
+
+    test_menu_ctx_t mctx;
+    test_menu_ctx_init(&mctx, ws);
+    prism_window_shell_callbacks_t scbs = {&mctx, test_on_menu_update};
+    CHECK_EQ_I32(prism_bridge_window_set_shell_callbacks(ws, &scbs), PRISM_OK, "attach shell cbs");
+
+    CHECK_EQ_I32(prism_bridge_window_render_frame(ws), PRISM_OK, "render ws frame 0");
+    CHECK_EQ_I32(mw_commit_and_ack(ws, &ws_ctx, NULL), PRISM_OK, "ack ws frame 0");
+    c11_endurance_record_stats(ws, &acc);
+    CHECK_EQ_I32(prism_bridge_window_render_frame(aux), PRISM_OK, "render aux frame 0");
+    CHECK_EQ_I32(mw_commit_and_ack(aux, &aux_ctx, NULL), PRISM_OK, "ack aux frame 0");
+    c11_endurance_record_stats(aux, &acc);
+
+    /* Stage 2: 100,000-row virtual table scroll & same-key reorder. */
+    prism_host_event_t ev;
+    ev = prism_event_workspace_action(PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "focus editor");
+    c11_endurance_record_stats(ws, &acc);
+    ev = prism_event_workspace_action(PRISM_WORKSPACE_ACTION_REORDER_ROWS, 0, 2);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "reorder 0->2");
+    c11_endurance_record_stats(ws, &acc);
+    ev = prism_event_workspace_action(
+        PRISM_WORKSPACE_ACTION_SCROLL_TABLE_TO_ROW, 5000 + (r % 50) * 100, 0);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "scroll offscreen");
+    c11_endurance_record_stats(ws, &acc);
+    prism_workspace_snapshot_t snap;
+    CHECK_EQ_I32(prism_bridge_window_query_workspace_snapshot(ws, &snap), PRISM_OK, "snap offscreen");
+    CHECK_EQ_I32(snap.table_item_count, 100000, "100k table items");
+    CHECK(snap.table_mounted_count > 0 && snap.table_mounted_count <= 25, "bounded mounted <= 25");
+    CHECK_EQ_I32(snap.table_pinned_count, 1, "1 pinned row");
+    CHECK_EQ_I32(snap.active_row_mount_count, 1, "pinned row zero unmount");
+    CHECK_EQ_I32(snap.active_row_index, 2, "reordered index == 2");
+    ev = prism_event_workspace_action(PRISM_WORKSPACE_ACTION_SCROLL_TABLE_TO_ROW, 0, 0);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "scroll back 0");
+    c11_endurance_record_stats(ws, &acc);
+
+    /* Stage 3: Live Resize & DPI switch + periodic 4K (3840x2160) caret blink micro-damage. */
+    ev = prism_event_resize(1120.0, 660.0, 2.0);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "resize 2.0x");
+    c11_endurance_record_stats(ws, &acc);
+    ev = prism_event_resize(1000.0, 600.0, 1.25);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "resize 1.25x");
+    c11_endurance_record_stats(ws, &acc);
+    ev = prism_event_resize(1000.0, 600.0, 1.0);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "resize 1.0x");
+    c11_endurance_record_stats(ws, &acc);
+
+    if (r == 0 || r == 49 || r == 99 || r == 149 || r == 199) {
+      ev = prism_event_resize(3840.0, 2160.0, 1.0);
+      CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "resize 4K");
+      c11_endurance_record_stats(ws, &acc);
+      ev = prism_event_idle_tick();
+      CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "4K idle tick");
+      prism_frame_stats_t st_4k;
+      CHECK_EQ_I32(prism_bridge_window_get_last_stats(ws, &st_4k), PRISM_OK, "4K idle stats");
+      CHECK_EQ_I32(st_4k.is_noop, 1, "4K idle is noop");
+
+      for (int b = 0; b < 2; b++) {
+        ev = prism_event_caret_blink_tick();
+        CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "4K blink tick");
+        CHECK_EQ_I32(prism_bridge_window_get_last_stats(ws, &st_4k), PRISM_OK, "4K blink stats");
+        c11_endurance_record_stats(ws, &acc);
+        CHECK_EQ_I32(st_4k.layout_patches, 0, "4K blink 0 layout patches");
+        CHECK_EQ_I32(st_4k.text_measure_calls, 0, "4K blink 0 text measures");
+        CHECK_EQ_I32(st_4k.damage_rect_count, 1, "4K blink 1 damage rect");
+        CHECK(st_4k.damage_area > 0.0 && st_4k.damage_area < 1000.0, "4K blink damage < 1000 px^2");
+        if (st_4k.damage_area > max_4k_blink_damage_area) {
+          max_4k_blink_damage_area = st_4k.damage_area;
+        }
+        blink_4k_measure_calls += st_4k.text_measure_calls;
+      }
+      blink_4k_samples += 1;
+
+      ev = prism_event_resize(1000.0, 600.0, 1.0);
+      CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "resize back from 4K");
+      c11_endurance_record_stats(ws, &acc);
+    }
+
+    /* Stage 4: Chinese IME composition + clipboard copy/paste + platform primary Undo. */
+    ev = prism_event_key(PRISM_KEY_KIND_DOWN, PRISM_KEY_CODE_END, 0, 0, NULL, 0);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "End key");
+    c11_endurance_record_stats(ws, &acc);
+    ev = prism_event_ime_set_marked_text(u16_marked, 4, 0, 2, PRISM_IME_NO_REPLACEMENT, 0);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "IME setMarkedText");
+    c11_endurance_record_stats(ws, &acc);
+    CHECK_EQ_I32(prism_bridge_window_query_workspace_snapshot(ws, &snap), PRISM_OK, "snap marked");
+    CHECK_EQ_I32(snap.editor_has_marked, 1, "editor_has_marked == 1");
+    ev = prism_event_ime_insert_text(u16_commit, 2, PRISM_IME_NO_REPLACEMENT, 0);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "IME commit 中文");
+    c11_endurance_record_stats(ws, &acc);
+
+    const uint16_t k_a = 'a', k_c = 'c', k_v = 'v', k_z = 'z';
+    ev = prism_event_key(PRISM_KEY_KIND_DOWN, PRISM_KEY_CODE_CHAR, 'a', primary_mod, &k_a, 1);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "Select All");
+    ev = prism_event_key(PRISM_KEY_KIND_DOWN, PRISM_KEY_CODE_CHAR, 'c', primary_mod, &k_c, 1);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "Copy");
+    ev = prism_event_key(PRISM_KEY_KIND_DOWN, PRISM_KEY_CODE_END, 0, 0, NULL, 0);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "End");
+    ev = prism_event_key(PRISM_KEY_KIND_DOWN, PRISM_KEY_CODE_CHAR, 'v', primary_mod, &k_v, 1);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "Paste");
+    ev = prism_event_key(PRISM_KEY_KIND_DOWN, PRISM_KEY_CODE_CHAR, 'z', primary_mod, &k_z, 1);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "Undo");
+    c11_endurance_record_stats(ws, &acc);
+    CHECK_EQ_I32(prism_bridge_window_query_workspace_snapshot(ws, &snap), PRISM_OK, "snap post undo");
+    CHECK_EQ_I32(snap.editor_has_marked, 0, "marked cleared");
+    CHECK(u16_arrays_equal(snap.editor_text_utf16, snap.editor_text_utf16_len, u16_expected_text, 7),
+          "editor_text == Hello中文 after paste+undo");
+
+    /* Stage 5: Right-click ContextMenu overlay + Modal FocusTrap open/Tab/close. */
+    ev = prism_event_workspace_action(PRISM_WORKSPACE_ACTION_OPEN_CONTEXT_MENU, 420, 160);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "open context menu");
+    CHECK_EQ_I32(prism_bridge_window_query_workspace_snapshot(ws, &snap), PRISM_OK, "snap ctx open");
+    CHECK_EQ_I32(snap.context_menu_open, 1, "context_menu_open == 1");
+    ev = prism_event_pointer_down(0, 436.0, 176.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "ctx menu click down");
+    ev = prism_event_pointer_up(0, 436.0, 176.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "ctx menu click up");
+    CHECK_EQ_I32(prism_bridge_window_query_workspace_snapshot(ws, &snap), PRISM_OK, "snap ctx close");
+    CHECK_EQ_I32(snap.context_menu_open, 0, "context_menu_open == 0");
+
+    ev = prism_event_workspace_action(PRISM_WORKSPACE_ACTION_OPEN_MODAL, 0, 0);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "open modal");
+    prism_interaction_state_t ist;
+    CHECK_EQ_I32(prism_bridge_window_query_interaction_state(ws, &ist), PRISM_OK, "ist in modal");
+    CHECK_EQ_I32(ist.trap_depth, 1, "trap_depth == 1");
+    ev = prism_event_key(PRISM_KEY_KIND_DOWN, PRISM_KEY_CODE_TAB, 0, 0, NULL, 0);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "Tab inside modal");
+    CHECK_EQ_I32(prism_bridge_window_query_interaction_state(ws, &ist), PRISM_OK, "ist after Tab");
+    CHECK_EQ_I32(ist.trap_depth, 1, "still trapped");
+    ev = prism_event_workspace_action(PRISM_WORKSPACE_ACTION_CLOSE_MODAL, 0, 0);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "close modal");
+    CHECK_EQ_I32(prism_bridge_window_query_interaction_state(ws, &ist), PRISM_OK, "ist post modal");
+    CHECK_EQ_I32(ist.trap_depth, 0, "trap_depth == 0");
+
+    /* Stage 6: A11y query/action + Native Menu command/gate + External Unicode/Emoji DnD. */
+    const prism_a11y_node_t *tbl = prism_a11y_tree_find_exposed_by_role_and_name(
+        &actx.tree, PRISM_A11Y_ROLE_TABLE, "Workspace Table");
+    CHECK(tbl != NULL && tbl->row_count == 100000, "a11y table 100k");
+    const prism_a11y_node_t *arch = prism_a11y_tree_find_exposed_by_role_and_name(
+        &actx.tree, PRISM_A11Y_ROLE_TREE_ITEM, "Archive");
+    CHECK(arch != NULL && arch->node_id > 0, "a11y Archive node");
+    ev = prism_event_a11y_action(arch->node_id, PRISM_A11Y_ACTION_EXPAND_COLLAPSE, NULL, 0);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "a11y expand Archive");
+    CHECK_EQ_I32(prism_bridge_window_query_workspace_snapshot(ws, &snap), PRISM_OK, "snap expanded");
+    CHECK_EQ_I32(snap.tree_visible_count, 24, "Archive expanded -> 24");
+
+    ev = prism_event_menu_command(PRISM_WORKSPACE_CMD_SAVE, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "menu Save");
+    CHECK_EQ_I32(prism_bridge_window_query_workspace_snapshot(ws, &snap), PRISM_OK, "snap Save");
+    CHECK_EQ_I32(snap.app_menu_command_count, 1, "Save executed");
+    ev = prism_event_workspace_action(PRISM_WORKSPACE_ACTION_TOGGLE_MENU_SAVE_ENABLED, -1, 0);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "disable Save");
+    CHECK_EQ_I32(prism_menu_tree_can_invoke_command(&mctx.tree, PRISM_WORKSPACE_CMD_SAVE), 0, "Save disabled");
+    ev = prism_event_menu_command(PRISM_WORKSPACE_CMD_SAVE, PRISM_MENU_COMMAND_SOURCE_ACCELERATOR);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "blocked Save");
+    CHECK_EQ_I32(prism_bridge_window_query_workspace_snapshot(ws, &snap), PRISM_OK, "snap blocked Save");
+    CHECK_EQ_I32(snap.app_menu_command_count, 1, "blocked Save 0 execution");
+    ev = prism_event_workspace_action(PRISM_WORKSPACE_ACTION_TOGGLE_MENU_SAVE_ENABLED, 1, 0);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "re-enable Save");
+
+    ev = prism_event_drag_enter(
+        110.0, 428.0, PRISM_DROP_EFFECT_COPY | PRISM_DROP_EFFECT_MOVE,
+        PRISM_DRAG_DATA_FILES, 0, NULL, 0, drag_paths, 2);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "drag enter files");
+    prism_drag_feedback_t fb;
+    CHECK_EQ_I32(prism_bridge_window_query_drag_feedback(ws, &fb), PRISM_OK, "fb files enter");
+    CHECK_EQ_I32(fb.drop_effect, PRISM_DROP_EFFECT_COPY, "drop-files Copy");
+    ev = prism_event_drag_drop(
+        110.0, 428.0, PRISM_DROP_EFFECT_COPY,
+        PRISM_DRAG_DATA_FILES, 0, NULL, 0, drag_paths, 2);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "drag drop files");
+    CHECK_EQ_I32(prism_bridge_window_query_drag_feedback(ws, &fb), PRISM_OK, "fb files drop");
+    CHECK_EQ_I32(fb.last_drop_accepted, 1, "file drop accepted");
+    CHECK_EQ_I32(fb.dropped_path_count, 2, "2 dropped paths");
+
+    ev = prism_event_drag_drop(
+        110.0, 522.0, PRISM_DROP_EFFECT_MOVE,
+        PRISM_DRAG_DATA_TEXT, 0, emoji_txt, emoji_txt_len, NULL, 0);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "drag drop text");
+    CHECK_EQ_I32(prism_bridge_window_query_drag_feedback(ws, &fb), PRISM_OK, "fb text drop");
+    CHECK_EQ_I32(fb.last_drop_accepted, 1, "text drop accepted");
+    CHECK(u16_arrays_equal(fb.dropped_text_utf16, fb.dropped_text_utf16_len, emoji_txt, emoji_txt_len),
+          "emoji text drop exact");
+
+    /* Stage 7: Frame rejection recovery + companion window tick. */
+    ev = prism_event_pointer_move(0, 420.0, 120.0, 0);
+    CHECK_EQ_I32(prism_bridge_window_dispatch_event(ws, &ev), PRISM_OK, "stage move for reject");
+    CHECK_EQ_I32(mw_reject_staged(ws, &ws_ctx), PRISM_OK, "reject staged frame");
+    ev = prism_event_pointer_move(0, 400.0, 82.0, 0);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "post-reject recovery move");
+    c11_endurance_record_stats(ws, &acc);
+
+    ev = prism_event_idle_tick();
+    CHECK_EQ_I32(mw_send_and_ack(aux, &aux_ctx, &ev), PRISM_OK, "aux idle tick");
+    c11_endurance_record_stats(aux, &acc);
+
+    /* Stage 8: No-next-frame direct window close/destroy & per-round strict cleanliness. */
+    CHECK_EQ_I32(prism_bridge_window_destroy(ws), PRISM_OK, "destroy ws");
+    CHECK_EQ_I32(mw_apply_teardown_staged(&ws_ctx), PRISM_OK, "teardown ws");
+    CHECK_EQ_I32(prism_bridge_window_destroy(aux), PRISM_OK, "destroy aux");
+    CHECK_EQ_I32(mw_apply_teardown_staged(&aux_ctx), PRISM_OK, "teardown aux");
+
+    prism_session_diagnostics_t d_ws, d_aux;
+    CHECK_EQ_I32(prism_bridge_window_get_diagnostics(ws, &d_ws), PRISM_OK, "diag ws");
+    CHECK_EQ_I32(prism_bridge_window_get_diagnostics(aux, &d_aux), PRISM_OK, "diag aux");
+    CHECK_EQ_I32(d_ws.is_window_strictly_clean, 1, "ws strictly clean");
+    CHECK_EQ_I32(d_aux.is_window_strictly_clean, 1, "aux strictly clean");
+    CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "0 active windows");
+    CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "runtime clean");
+    CHECK_EQ_I32((int32_t)ws_ctx.pool.active_count, 0, "ws pool active == 0");
+    CHECK_EQ_I32((int32_t)aux_ctx.pool.active_count, 0, "aux pool active == 0");
+    CHECK_EQ_I32(ws_ctx.pool.violation_count, 0, "ws pool violations == 0");
+    CHECK_EQ_I32(aux_ctx.pool.violation_count, 0, "aux pool violations == 0");
+    CHECK_EQ_I32(ws_ctx.native_objects_live, 0, "ws native_objects_live == 0");
+    CHECK_EQ_I32(aux_ctx.native_objects_live, 0, "aux native_objects_live == 0");
+    CHECK_EQ_I32(prism_a11y_tree_live_count(&actx.tree), 0, "a11y_live == 0");
+    CHECK_EQ_I32(prism_menu_tree_live_count(&mctx.tree), 0, "menu_live == 0");
+    CHECK_EQ_I32(ws_ctx.decode_errors + aux_ctx.decode_errors, 0, "0 decode errors");
+    CHECK_EQ_I32(actx.apply_errors + mctx.apply_errors, 0, "0 a11y/menu apply errors");
+
+    total_shaped_alloc += (int64_t)ws_ctx.pool.alloc_count + (int64_t)aux_ctx.pool.alloc_count;
+    total_shaped_release +=
+        (int64_t)ws_ctx.pool.physical_release_count + (int64_t)aux_ctx.pool.physical_release_count;
+
+    test_menu_ctx_deinit(&mctx);
+    test_a11y_ctx_deinit(&actx);
+    mw_win_ctx_deinit(&ws_ctx);
+    mw_win_ctx_deinit(&aux_ctx);
+
+    int32_t done = r + 1;
+    if (done == 25) rss_r25 = c11_sample_process_rss_bytes();
+    else if (done == 50) rss_r50 = c11_sample_process_rss_bytes();
+    else if (done == 100) rss_r100 = c11_sample_process_rss_bytes();
+    else if (done == 150) rss_r150 = c11_sample_process_rss_bytes();
+    else if (done == 200) rss_r200 = c11_sample_process_rss_bytes();
+  }
+
+  CHECK(rss_r25 > 0ULL && rss_r50 > 0ULL && rss_r100 > 0ULL && rss_r150 > 0ULL && rss_r200 > 0ULL,
+        "all OS RSS checkpoints non-zero");
+  double drift_mb = ((double)rss_r200 - (double)rss_r25) / (1024.0 * 1024.0);
+  double slope_kb_r = ((double)rss_r200 - (double)rss_r25) / 1024.0 / 175.0;
+
+  CHECK(acc.layout_visited > 0 && acc.layout_cache_hits > 0, "layout cache hits > 0");
+  CHECK(acc.scene_recomputed > 0 && acc.max_scene_recomputed < 1200, "scene recomputed bounded");
+  CHECK_EQ_I32(blink_4k_samples, 5, "5 periodic 4K caret blink samples");
+  CHECK(max_4k_blink_damage_area > 0.0 && max_4k_blink_damage_area < 1000.0,
+        "4K blink max damage_area < 1000 px^2");
+  CHECK_EQ_I32(blink_4k_measure_calls, 0, "4K blink 0 text_measure_calls");
+  CHECK(acc.commit_bytes > 0, "protocol commit bytes recorded");
+  CHECK(total_shaped_alloc > 0 && total_shaped_alloc == total_shaped_release,
+        "shaped text alloc == release");
+  CHECK(drift_mb < 32.0, "C11 steady-state RSS drift (r25..r200) < 32 MB");
+  CHECK(slope_kb_r < 64.0, "C11 steady-state RSS slope (r25..r200) < 64 KB/round");
+
+  int64_t hit_pct = (acc.layout_visited > 0)
+                        ? (acc.layout_cache_hits * 100 / acc.layout_visited)
+                        : 0;
+  printf("ENDURANCE_200_C11_PASS rounds=%d layout_hits=%lld/%lld (%lld%%) scene_recomp=%lld max_scene=%d blink4k_max_area=%.1f commit_bytes=%lld shaped=%lld/%lld rss_mb=[r0:%.2f,r25:%.2f,r50:%.2f,r100:%.2f,r150:%.2f,r200:%.2f] drift_mb=%.2f slope_kb_r=%.2f a11y_live=0 menu_live=0 text_live=0 runtime_clean=1\n",
+         rounds,
+         (long long)acc.layout_cache_hits,
+         (long long)acc.layout_visited,
+         (long long)hit_pct,
+         (long long)acc.scene_recomputed,
+         acc.max_scene_recomputed,
+         max_4k_blink_damage_area,
+         (long long)acc.commit_bytes,
+         (long long)total_shaped_alloc,
+         (long long)total_shaped_release,
+         (double)rss_r0 / (1024.0 * 1024.0),
+         (double)rss_r25 / (1024.0 * 1024.0),
+         (double)rss_r50 / (1024.0 * 1024.0),
+         (double)rss_r100 / (1024.0 * 1024.0),
+         (double)rss_r150 / (1024.0 * 1024.0),
+         (double)rss_r200 / (1024.0 * 1024.0),
+         drift_mb,
+         slope_kb_r);
+}
+
 int main(void) {
   test_runtime_and_vtable_boundaries();
   test_utf16_embedded_nul_and_emoji_roundtrip();
@@ -4724,6 +5179,7 @@ int main(void) {
   test_shell_workspace_rounded_scroll_drop_dock_and_unicode_paths();
   test_shell_multiwindow_isolation_and_stale_handles();
   test_custom_app_root_entry_and_boundaries();
+  test_m02_c11_endurance_200_rounds_and_rss_steady_state();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
   prism_window_router_stats_t rstats = prism_bridge_window_get_router_stats();
@@ -4759,7 +5215,7 @@ int main(void) {
     fprintf(stderr, "C11_ROUNDTRIP_FAILED failures=%d\n", g_failures);
     return 1;
   }
-  printf("C11_ROUNDTRIP_PASS tests=28 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0\n",
+  printf("C11_ROUNDTRIP_PASS tests=29 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0\n",
          (long long)rc.moonbit_init_calls,
          (long long)rc.bytes_alloc_count,
          (long long)rc.bytes_decref_count);

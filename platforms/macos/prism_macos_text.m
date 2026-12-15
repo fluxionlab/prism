@@ -8,9 +8,14 @@
 
 static const CGFloat kPrismUnconstrainedExtent = 1000000.0;
 static _Atomic int32_t g_prism_macos_ct_live_count = 0;
+static _Atomic int32_t g_prism_macos_ct_retain_anomalies = 0;
 
 int32_t prism_macos_text_global_live_count(void) {
   return atomic_load(&g_prism_macos_ct_live_count);
+}
+
+int32_t prism_macos_text_global_retain_anomalies(void) {
+  return atomic_load(&g_prism_macos_ct_retain_anomalies);
 }
 
 void prism_macos_text_engine_init(
@@ -34,6 +39,13 @@ void prism_macos_text_destroy_callback(
     return;
   }
   if (shaped->frame != NULL) {
+    CFIndex rc = CFGetRetainCount(shaped->frame);
+    if (rc != 1) {
+      if (engine != NULL) {
+        engine->stats.ct_retain_anomalies += 1;
+      }
+      atomic_fetch_add(&g_prism_macos_ct_retain_anomalies, 1);
+    }
     CFRelease(shaped->frame);
     shaped->frame = NULL;
   }
