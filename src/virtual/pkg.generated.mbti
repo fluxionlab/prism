@@ -52,6 +52,101 @@ pub(all) struct MountedRowInfo {
   height : Double
 }
 
+#derive(Eq, @debug.Debug)
+pub(all) struct MountedTableRowInfo {
+  scope_id : @core.ScopeId
+  row_layout : @geom.LayoutNodeId
+  row_scene : @math.SceneNodeId
+  cells_row_layout : @geom.LayoutNodeId
+  cells_row_scene : @math.SceneNodeId
+  cell_layouts : Array[@geom.LayoutNodeId]
+  cell_scenes : Array[@math.SceneNodeId]
+  index : Int32
+  top : Double
+  height : Double
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct MountedTreeRowInfo {
+  scope_id : @core.ScopeId
+  row_layout : @geom.LayoutNodeId
+  row_scene : @math.SceneNodeId
+  content_layout : @geom.LayoutNodeId
+  content_scene : @math.SceneNodeId
+  visible_index : Int32
+  depth : Int32
+  indent_px : Double
+  expanded : Bool
+  has_children : Bool
+  top : Double
+  height : Double
+}
+
+pub struct TableCellCtx[T, K] {
+  key : K
+  scope : @core.OwnerScope
+  item : @core.Atom[T]
+  index : @core.Atom[Int32]
+  column_index : Int32
+  column_id : String
+  column_width : @core.Atom[Double]
+  cell_layout : @geom.LayoutNodeId
+  cell_scene : @math.SceneNodeId
+  layout : @layout.LayoutEngine
+  scene : @scene.SceneGraph
+  runtime : @core.Runtime
+}
+
+#derive(Eq, @debug.Debug)
+pub struct TableColumn {
+  id : String
+  title : String
+  width : Double
+  min_width : Double
+  max_width : Double?
+  resizable : Bool
+}
+pub fn TableColumn::clamp_width(Self, Double) -> Double
+pub fn TableColumn::new(id~ : String, title? : String, width~ : Double, min_width? : Double, max_width? : Double?, resizable? : Bool) -> Self
+
+pub struct TableHeaderCellCtx {
+  scope : @core.OwnerScope
+  column_index : Int32
+  column_id : String
+  title : String
+  column_width : @core.Atom[Double]
+  cell_layout : @geom.LayoutNodeId
+  cell_scene : @math.SceneNodeId
+  layout : @layout.LayoutEngine
+  scene : @scene.SceneGraph
+  runtime : @core.Runtime
+}
+
+pub struct TreeNodeInput[T, K] {
+  key : K
+  data : T
+  expanded : Bool
+  children : Array[TreeNodeInput[T, K]]
+}
+pub fn[T, K] TreeNodeInput::new(key~ : K, data~ : T, expanded? : Bool, children? : Array[Self[T, K]]) -> Self[T, K]
+
+pub struct TreeRowCtx[T, K] {
+  key : K
+  scope : @core.OwnerScope
+  data : @core.Atom[T]
+  index : @core.Atom[Int32]
+  depth : @core.Atom[Int32]
+  expanded : @core.Atom[Bool]
+  has_children : @core.Atom[Bool]
+  row_layout : @geom.LayoutNodeId
+  row_scene : @math.SceneNodeId
+  content_layout : @geom.LayoutNodeId
+  content_scene : @math.SceneNodeId
+  layout : @layout.LayoutEngine
+  scene : @scene.SceneGraph
+  runtime : @core.Runtime
+}
+
 pub struct VirtualList[T, K] {
   // private fields
 }
@@ -153,6 +248,218 @@ pub(all) struct VirtualSyncStats {
   visited_nodes : Int32
   layout_cache_hits : Int32
   text_measure_calls : Int32
+}
+
+pub struct VirtualTable[T, K] {
+  // private fields
+}
+pub fn[T, K : Hash + Eq] VirtualTable::apply_patch(Self[T, K], @patch.ListPatch[T]) -> Result[Unit, VirtualListError[K]]
+pub fn[T, K] VirtualTable::body_viewport_height(Self[T, K]) -> Double
+pub fn[T, K] VirtualTable::clear_error(Self[T, K]) -> Unit
+pub fn[T, K : Hash + Eq] VirtualTable::clear_pins(Self[T, K]) -> Unit
+pub fn[T, K] VirtualTable::column_at(Self[T, K], Int32) -> TableColumn?
+pub fn[T, K] VirtualTable::column_count(Self[T, K]) -> Int32
+pub fn[T, K] VirtualTable::column_index_by_id(Self[T, K], String) -> Int32?
+pub fn[T, K] VirtualTable::column_width(Self[T, K], Int32) -> Double?
+pub fn[T, K] VirtualTable::columns(Self[T, K]) -> Array[TableColumn]
+pub fn[T, K] VirtualTable::content_layout(Self[T, K]) -> @geom.LayoutNodeId
+pub fn[T, K] VirtualTable::content_scene(Self[T, K]) -> @math.SceneNodeId
+pub fn[T, K] VirtualTable::content_width(Self[T, K]) -> Double
+pub fn[T, K] VirtualTable::dispose(Self[T, K]) -> Unit
+pub fn[T, K] VirtualTable::header_cell_layout(Self[T, K], Int32) -> @geom.LayoutNodeId?
+pub fn[T, K] VirtualTable::header_cell_scene(Self[T, K], Int32) -> @math.SceneNodeId?
+pub fn[T, K] VirtualTable::header_content_layout(Self[T, K]) -> @geom.LayoutNodeId
+pub fn[T, K] VirtualTable::header_content_scene(Self[T, K]) -> @math.SceneNodeId
+pub fn[T, K] VirtualTable::header_height(Self[T, K]) -> Double
+pub fn[T, K] VirtualTable::header_viewport_layout(Self[T, K]) -> @geom.LayoutNodeId
+pub fn[T, K] VirtualTable::header_viewport_scene(Self[T, K]) -> @math.SceneNodeId
+pub fn[T, K : Hash + Eq] VirtualTable::index_of_key(Self[T, K], K) -> Int32?
+pub fn[T, K] VirtualTable::is_disposed(Self[T, K]) -> Bool
+pub fn[T, K : Hash + Eq] VirtualTable::is_pinned(Self[T, K], K) -> Bool
+pub fn[T, K] VirtualTable::item_count(Self[T, K]) -> Int32
+pub fn[T, K] VirtualTable::key_at(Self[T, K], Int32) -> K?
+pub fn[T, K] VirtualTable::last_error(Self[T, K]) -> VirtualListError[K]?
+pub fn[T, K] VirtualTable::materialized_range(Self[T, K]) -> (Int32, Int32)
+pub fn[T, K] VirtualTable::max_scroll_x(Self[T, K]) -> Double
+pub fn[T, K] VirtualTable::max_scroll_y(Self[T, K]) -> Double
+pub fn[T, K] VirtualTable::mounted_count(Self[T, K]) -> Int32
+pub fn[T, K : Hash + Eq] VirtualTable::mounted_row_cells(Self[T, K], K) -> MountedTableRowInfo?
+pub fn[T, K : Hash + Eq] VirtualTable::mounted_row_info(Self[T, K], K) -> MountedRowInfo?
+pub fn[T, K : Hash + Eq] VirtualTable::pin_key(Self[T, K], K) -> Bool
+pub fn[T, K] VirtualTable::pinned_count(Self[T, K]) -> Int32
+pub fn[T, K : Hash + Eq] VirtualTable::reconcile(Self[T, K]) -> Unit
+pub fn[T, K : Hash + Eq] VirtualTable::resize_column_by(Self[T, K], Int32, Double) -> Bool
+pub fn[T, K] VirtualTable::root_layout(Self[T, K]) -> @geom.LayoutNodeId
+pub fn[T, K] VirtualTable::root_scene(Self[T, K]) -> @math.SceneNodeId
+pub fn[T, K] VirtualTable::row_height(Self[T, K], Int32) -> Double?
+pub fn[T, K] VirtualTable::row_offset(Self[T, K], Int32) -> Double
+pub fn[T, K : Hash + Eq] VirtualTable::scroll_by(Self[T, K], Double) -> Double
+pub fn[T, K] VirtualTable::scroll_x(Self[T, K]) -> Double
+pub fn[T, K] VirtualTable::scroll_y(Self[T, K]) -> Double
+pub fn[T, K : Hash + Eq] VirtualTable::set_column_width(Self[T, K], Int32, Double) -> Bool
+pub fn[T, K : Hash + Eq] VirtualTable::set_column_width_by_id(Self[T, K], String, Double) -> Bool
+pub fn[T, K] VirtualTable::set_preserve_anchor_at_top(Self[T, K], Bool) -> Unit
+pub fn[T, K : Hash + Eq] VirtualTable::set_scroll_offset(Self[T, K], Double, Double) -> (Double, Double)
+pub fn[T, K : Hash + Eq] VirtualTable::set_scroll_x(Self[T, K], Double) -> Double
+pub fn[T, K : Hash + Eq] VirtualTable::set_scroll_y(Self[T, K], Double) -> Double
+pub fn[T, K : Hash + Eq] VirtualTable::set_viewport_size(Self[T, K], Double, Double) -> Unit
+pub fn[T, K] VirtualTable::stats(Self[T, K]) -> VirtualTableStats
+pub fn[T, K : Hash + Eq] VirtualTable::sync_layout(Self[T, K], &@text.TextMeasurer, scale_factor? : Double) -> VirtualSyncStats
+pub fn[T, K : Hash + Eq] VirtualTable::sync_layout_from_root(Self[T, K], @geom.LayoutNodeId, Double, Double, &@text.TextMeasurer, scale_factor? : Double) -> VirtualSyncStats
+pub fn[T, K : Hash + Eq] VirtualTable::sync_measured_heights(Self[T, K]) -> Int32
+pub fn[T, K] VirtualTable::total_columns_width(Self[T, K]) -> Double
+pub fn[T, K] VirtualTable::total_height(Self[T, K]) -> Double
+pub fn[T, K : Hash + Eq] VirtualTable::try_new(@core.Runtime, @layout.LayoutEngine, @scene.SceneGraph, @list.RxList[T], columns~ : Array[TableColumn], owner~ : @core.OwnerScope, config~ : VirtualTableConfig, key_of~ : (T) -> K, render_cell~ : (TableCellCtx[T, K]) -> Unit, render_header_cell? : ((TableHeaderCellCtx) -> Unit)?, estimate_height? : ((T) -> Double)?, parent_layout? : @geom.LayoutNodeId, parent_scene? : @math.SceneNodeId, scheduler? : &@core.Scheduler, on_error? : ((VirtualListError[K]) -> Unit)?) -> Result[Self[T, K], VirtualTableError[K]]
+pub fn[T, K : Hash + Eq] VirtualTable::unpin_key(Self[T, K], K) -> Bool
+pub fn[T, K : Hash + Eq] VirtualTable::update_key_height(Self[T, K], K, Double) -> Bool
+pub fn[T, K : Hash + Eq] VirtualTable::update_row_height(Self[T, K], Int32, Double) -> Bool
+pub fn[T, K] VirtualTable::viewport_height(Self[T, K]) -> Double
+pub fn[T, K] VirtualTable::viewport_layout(Self[T, K]) -> @geom.LayoutNodeId
+pub fn[T, K] VirtualTable::viewport_scene(Self[T, K]) -> @math.SceneNodeId
+pub fn[T, K] VirtualTable::viewport_width(Self[T, K]) -> Double
+pub fn[T, K] VirtualTable::visible_range(Self[T, K]) -> (Int32, Int32)
+
+#derive(Eq, @debug.Debug)
+pub struct VirtualTableConfig {
+  viewport_width : Double
+  viewport_height : Double
+  header_height : Double
+  default_row_height : Double
+  overscan : Int32
+  preserve_anchor_at_top : Bool
+  max_height_convergence_passes : Int32
+}
+pub fn VirtualTableConfig::new(viewport_width~ : Double, viewport_height~ : Double, header_height? : Double, default_row_height? : Double, overscan? : Int32, preserve_anchor_at_top? : Bool, max_height_convergence_passes? : Int32) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum VirtualTableError[K] {
+  ParentScopeDisposed
+  DuplicateColumnId(String)
+  DuplicateRowKey(K)
+  InvalidPatch(String)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct VirtualTableStats {
+  list_stats : VirtualListStats
+  column_count : Int32
+  total_columns_width : Double
+  column_resize_count : Int32
+  column_resize_cell_updates : Int32
+}
+
+pub struct VirtualTree[T, K] {
+  // private fields
+}
+pub fn[T, K : Hash + Eq] VirtualTree::child_keys(Self[T, K], K) -> Array[K]?
+pub fn[T, K] VirtualTree::clear_error(Self[T, K]) -> Unit
+pub fn[T, K : Hash + Eq] VirtualTree::clear_pins(Self[T, K]) -> Unit
+pub fn[T, K : Hash + Eq] VirtualTree::collapse(Self[T, K], K) -> Result[Bool, VirtualTreeError[K]]
+pub fn[T, K] VirtualTree::collapse_all(Self[T, K]) -> Unit
+pub fn[T, K : Hash + Eq] VirtualTree::contains_key(Self[T, K], K) -> Bool
+pub fn[T, K] VirtualTree::content_layout(Self[T, K]) -> @geom.LayoutNodeId
+pub fn[T, K] VirtualTree::content_scene(Self[T, K]) -> @math.SceneNodeId
+pub fn[T, K] VirtualTree::dispose(Self[T, K]) -> Unit
+pub fn[T, K : Hash + Eq] VirtualTree::expand(Self[T, K], K) -> Result[Bool, VirtualTreeError[K]]
+pub fn[T, K : Hash + Eq] VirtualTree::expand_all(Self[T, K]) -> Unit
+pub fn[T, K : Hash + Eq] VirtualTree::has_children(Self[T, K], K) -> Bool?
+pub fn[T, K] VirtualTree::indent_width(Self[T, K]) -> Double
+pub fn[T, K : Hash + Eq] VirtualTree::insert_node(Self[T, K], K?, Int32, TreeNodeInput[T, K]) -> Result[Unit, VirtualTreeError[K]]
+pub fn[T, K] VirtualTree::is_disposed(Self[T, K]) -> Bool
+pub fn[T, K : Hash + Eq] VirtualTree::is_expanded(Self[T, K], K) -> Bool?
+pub fn[T, K : Hash + Eq] VirtualTree::is_pinned(Self[T, K], K) -> Bool
+pub fn[T, K] VirtualTree::last_error(Self[T, K]) -> VirtualTreeError[K]?
+pub fn[T, K] VirtualTree::materialized_range(Self[T, K]) -> (Int32, Int32)
+pub fn[T, K] VirtualTree::max_scroll_x(Self[T, K]) -> Double
+pub fn[T, K] VirtualTree::max_scroll_y(Self[T, K]) -> Double
+pub fn[T, K] VirtualTree::mounted_count(Self[T, K]) -> Int32
+pub fn[T, K : Hash + Eq] VirtualTree::mounted_row_info(Self[T, K], K) -> MountedTreeRowInfo?
+pub fn[T, K : Hash + Eq] VirtualTree::node_data(Self[T, K], K) -> T?
+pub fn[T, K : Hash + Eq] VirtualTree::node_depth(Self[T, K], K) -> Int32?
+pub fn[T, K : Hash + Eq] VirtualTree::pin_key(Self[T, K], K) -> Bool
+pub fn[T, K] VirtualTree::pinned_count(Self[T, K]) -> Int32
+pub fn[T, K : Hash + Eq] VirtualTree::reconcile(Self[T, K]) -> Unit
+pub fn[T, K : Hash + Eq] VirtualTree::remove_subtree(Self[T, K], K) -> Result[Int32, VirtualTreeError[K]]
+pub fn[T, K : Hash + Eq] VirtualTree::replace_roots(Self[T, K], Array[TreeNodeInput[T, K]]) -> Result[Unit, VirtualTreeError[K]]
+pub fn[T, K] VirtualTree::root_keys(Self[T, K]) -> Array[K]
+pub fn[T, K] VirtualTree::row_height(Self[T, K], Int32) -> Double?
+pub fn[T, K] VirtualTree::row_offset(Self[T, K], Int32) -> Double
+pub fn[T, K : Hash + Eq] VirtualTree::scroll_by(Self[T, K], Double) -> Double
+pub fn[T, K] VirtualTree::scroll_x(Self[T, K]) -> Double
+pub fn[T, K] VirtualTree::scroll_y(Self[T, K]) -> Double
+pub fn[T, K : Hash + Eq] VirtualTree::set_content_width(Self[T, K], Double?) -> Unit
+pub fn[T, K : Hash + Eq] VirtualTree::set_expanded(Self[T, K], K, Bool) -> Result[Bool, VirtualTreeError[K]]
+pub fn[T, K : Hash + Eq] VirtualTree::set_indent_width(Self[T, K], Double) -> Unit
+pub fn[T, K] VirtualTree::set_preserve_anchor_at_top(Self[T, K], Bool) -> Unit
+pub fn[T, K : Hash + Eq] VirtualTree::set_scroll_offset(Self[T, K], Double, Double) -> (Double, Double)
+pub fn[T, K : Hash + Eq] VirtualTree::set_scroll_x(Self[T, K], Double) -> Double
+pub fn[T, K : Hash + Eq] VirtualTree::set_scroll_y(Self[T, K], Double) -> Double
+pub fn[T, K : Hash + Eq] VirtualTree::set_viewport_size(Self[T, K], Double, Double) -> Unit
+pub fn[T, K] VirtualTree::stats(Self[T, K]) -> VirtualTreeStats
+pub fn[T, K : Hash + Eq] VirtualTree::sync_layout(Self[T, K], &@text.TextMeasurer, scale_factor? : Double) -> VirtualSyncStats
+pub fn[T, K : Hash + Eq] VirtualTree::sync_layout_from_root(Self[T, K], @geom.LayoutNodeId, Double, Double, &@text.TextMeasurer, scale_factor? : Double) -> VirtualSyncStats
+pub fn[T, K : Hash + Eq] VirtualTree::sync_measured_heights(Self[T, K]) -> Int32
+pub fn[T, K : Hash + Eq] VirtualTree::toggle_expanded(Self[T, K], K) -> Result[Bool, VirtualTreeError[K]]
+pub fn[T, K] VirtualTree::total_height(Self[T, K]) -> Double
+pub fn[T, K] VirtualTree::total_node_count(Self[T, K]) -> Int32
+pub fn[T, K : Hash + Eq] VirtualTree::try_new(@core.Runtime, @layout.LayoutEngine, @scene.SceneGraph, roots~ : Array[TreeNodeInput[T, K]], owner~ : @core.OwnerScope, config~ : VirtualTreeConfig, render_row~ : (TreeRowCtx[T, K]) -> Unit, estimate_height? : ((T, Int32) -> Double)?, parent_layout? : @geom.LayoutNodeId, parent_scene? : @math.SceneNodeId, on_error? : ((VirtualTreeError[K]) -> Unit)?) -> Result[Self[T, K], VirtualTreeError[K]]
+pub fn[T, K : Hash + Eq] VirtualTree::unpin_key(Self[T, K], K) -> Bool
+pub fn[T, K : Hash + Eq] VirtualTree::update_key_height(Self[T, K], K, Double) -> Bool
+pub fn[T, K : Hash + Eq] VirtualTree::update_node_data(Self[T, K], K, T) -> Result[Unit, VirtualTreeError[K]]
+pub fn[T, K : Hash + Eq] VirtualTree::update_row_height(Self[T, K], Int32, Double) -> Bool
+pub fn[T, K] VirtualTree::viewport_height(Self[T, K]) -> Double
+pub fn[T, K] VirtualTree::viewport_layout(Self[T, K]) -> @geom.LayoutNodeId
+pub fn[T, K] VirtualTree::viewport_scene(Self[T, K]) -> @math.SceneNodeId
+pub fn[T, K] VirtualTree::viewport_width(Self[T, K]) -> Double
+pub fn[T, K] VirtualTree::visible_count(Self[T, K]) -> Int32
+pub fn[T, K : Hash + Eq] VirtualTree::visible_index_of(Self[T, K], K) -> Int32?
+pub fn[T, K] VirtualTree::visible_key_at(Self[T, K], Int32) -> K?
+pub fn[T, K] VirtualTree::visible_range(Self[T, K]) -> (Int32, Int32)
+pub fn[T, K : Hash + Eq] VirtualTree::visible_row_at(Self[T, K], Int32) -> VisibleTreeRowInfo[T, K]?
+
+#derive(Eq, @debug.Debug)
+pub struct VirtualTreeConfig {
+  viewport_width : Double
+  viewport_height : Double
+  default_row_height : Double
+  overscan : Int32
+  indent_width : Double
+  content_width : Double?
+  preserve_anchor_at_top : Bool
+  max_height_convergence_passes : Int32
+}
+pub fn VirtualTreeConfig::new(viewport_width~ : Double, viewport_height~ : Double, default_row_height? : Double, overscan? : Int32, indent_width? : Double, content_width? : Double?, preserve_anchor_at_top? : Bool, max_height_convergence_passes? : Int32) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum VirtualTreeError[K] {
+  ParentScopeDisposed
+  DuplicateKey(K)
+  NodeNotFound(K)
+  InvalidIndex(Int32)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct VirtualTreeStats {
+  total_node_count : Int32
+  visible_row_count : Int32
+  mounted_count : Int32
+  pinned_count : Int32
+  total_mounts : Int32
+  total_unmounts : Int32
+  expand_ops : Int32
+  collapse_ops : Int32
+  rejected_ops : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct VisibleTreeRowInfo[T, K] {
+  key : K
+  data : T
+  visible_index : Int32
+  depth : Int32
+  indent_px : Double
+  expanded : Bool
+  has_children : Bool
 }
 
 // Type aliases
