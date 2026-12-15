@@ -1,0 +1,71 @@
+HEAD: 8832106cb6311541a29607d3e9b400a4a6bdebb0
+BRANCH: native-ime-and-workspace-host
+STATUS: 1 entries
+MOON: moon 0.1.20261207 (454d7df 2026-12-07)
+NODE: v26.13.0
+CLANG: Apple clang version 21.0.0 (clang-2100.4.1.1)
+DEP_delta: 77b41bbb4c6d8ce8a9a72b0c7fe42b8c5525eb06 dirty=0
+DEP_layout: c36d709db611daa51ce74a2422cce39eb9185dd3 dirty=0
+DEP_locus: bb7d9189293deb9def8e8677265867bb1a46705d dirty=0
+--- PKG IMPORTS ---
+[src/moon.pkg]
+import {
+  "fluxionlab/delta",
+  "fluxionlab/layout",
+  "fluxionlab/locus",
+} for "test"
+[src/wire/moon.pkg]
+import {
+  "fluxionlab/locus",
+}
+[src/focus/moon.pkg]
+import {
+  "fluxionlab/delta",
+  "fluxionlab/locus",
+}
+[src/editor/moon.pkg]
+import {
+  "fluxionlab/delta",
+  "fluxionlab/layout",
+  "fluxionlab/locus",
+  "fluxionlab/prism/focus",
+}
+[src/virtual/moon.pkg]
+import {
+  "fluxionlab/delta",
+  "fluxionlab/layout",
+  "fluxionlab/locus",
+}
+[src/widgets/moon.pkg]
+import {
+  "fluxionlab/delta",
+  "fluxionlab/layout",
+  "fluxionlab/locus",
+  "fluxionlab/prism/wire",
+}
+
+import {
+  "fluxionlab/prism/virtual",
+} for "test"
+[src/app/moon.pkg]
+import {
+  "fluxionlab/delta",
+  "fluxionlab/layout",
+  "fluxionlab/locus",
+  "fluxionlab/prism/wire",
+}
+[src/spine_native/moon.pkg]
+import {
+  "fluxionlab/layout",
+  "fluxionlab/prism/app",
+  "fluxionlab/prism/wire",
+}
+
+options(
+  "native-stub": ["spine_stub.c"],
+  "supported_targets": "native",
+)
+
+pkgtype(
+  kind: "foreign_library",
+)

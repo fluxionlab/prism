@@ -1,0 +1,72 @@
+=== src/**/moon.pkg DAG check ===
+--- src/app/moon.pkg ---
+import {
+  "fluxionlab/delta",
+  "fluxionlab/layout",
+  "fluxionlab/locus",
+  "fluxionlab/prism/editor",
+  "fluxionlab/prism/focus",
+  "fluxionlab/prism/virtual",
+  "fluxionlab/prism/widgets",
+  "fluxionlab/prism/wire",
+}
+--- src/editor/moon.pkg ---
+import {
+  "fluxionlab/delta",
+  "fluxionlab/layout",
+  "fluxionlab/locus",
+  "fluxionlab/prism/focus",
+}
+--- src/focus/moon.pkg ---
+import {
+  "fluxionlab/delta",
+  "fluxionlab/locus",
+}
+--- src/moon.pkg ---
+import {
+  "fluxionlab/delta",
+  "fluxionlab/layout",
+  "fluxionlab/locus",
+} for "test"
+--- src/spine_native/moon.pkg ---
+import {
+  "fluxionlab/layout",
+  "fluxionlab/prism/app",
+  "fluxionlab/prism/wire",
+}
+
+options(
+  "native-stub": ["spine_stub.c"],
+  "supported_targets": "native",
+)
+
+pkgtype(
+  kind: "foreign_library",
+)
+--- src/virtual/moon.pkg ---
+import {
+  "fluxionlab/delta",
+  "fluxionlab/layout",
+  "fluxionlab/locus",
+}
+--- src/widgets/moon.pkg ---
+import {
+  "fluxionlab/delta",
+  "fluxionlab/layout",
+  "fluxionlab/locus",
+  "fluxionlab/prism/wire",
+}
+
+import {
+  "fluxionlab/prism/virtual",
+} for "test"
+--- src/wire/moon.pkg ---
+import {
+  "fluxionlab/locus",
+}
+=== upstream .deps cleanliness ===
+delta dirty=0
+layout dirty=0
+locus dirty=0
+=== negative PRISM_WINDOWS=required check on macOS ===
+PRISM_WINDOWS_ON_MACOS_EXIT=1

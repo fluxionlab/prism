@@ -709,9 +709,290 @@ test "EVENT_TAG_SURFACE_LOST (10) and EVENT_TAG_PROBE_STEP (11) strict positive 
       Err(@wire.ProtocolError::NonZeroPadding(offset=off)),
     )
   }
-  // Tag 12 remains invalid.
+  // Tag 23 (first unassigned tag above 22) remains invalid.
   assert_eq(
-    @wire.decode_host_event(patch_u32_le(valid_probe, 8, 12U)),
-    Err(@wire.ProtocolError::InvalidEnumTag(offset=8, tag=12)),
+    @wire.decode_host_event(patch_u32_le(valid_probe, 8, 23U)),
+    Err(@wire.ProtocolError::InvalidEnumTag(offset=8, tag=23)),
+  )
+}
+
+///|
+test "Extended HostEvent tags 12..22 roundtrip with 8-byte alignment, CJK, and Emoji surrogate pairs" {
+  let events : Array[@wire.HostEvent] = [
+    @wire.HostEvent::PointerWheel(
+      pointer_id=0,
+      x=400.0,
+      y=82.5,
+      delta_x=-12.25,
+      delta_y=36.0,
+      modifiers=@wire.MODIFIER_SHIFT,
+    ),
+    @wire.HostEvent::PointerCancel(pointer_id=2),
+    @wire.HostEvent::CaretBlinkTick,
+    @wire.HostEvent::KeyEvent(
+      key_kind=@wire.KEY_KIND_DOWN,
+      key_code_tag=@wire.KEY_CODE_TAB,
+      key_arg=0,
+      modifiers=@wire.MODIFIER_SHIFT,
+      text="",
+    ),
+    @wire.HostEvent::KeyEvent(
+      key_kind=@wire.KEY_KIND_DOWN,
+      key_code_tag=@wire.KEY_CODE_CHAR,
+      key_arg=122, // 'z'
+      modifiers=@wire.MODIFIER_META,
+      text="z",
+    ),
+    @wire.HostEvent::KeyEvent(
+      key_kind=@wire.KEY_KIND_REPEAT,
+      key_code_tag=@wire.KEY_CODE_F,
+      key_arg=12,
+      modifiers=0,
+      text="",
+    ),
+    @wire.HostEvent::KeyEvent(
+      key_kind=@wire.KEY_KIND_UP,
+      key_code_tag=@wire.KEY_CODE_NAMED,
+      key_arg=0,
+      modifiers=0,
+      text="MediaPlay",
+    ),
+    // 0, 1, 2, 3, 4, 5 UTF-16 code units covering every 8-byte padding remainder!
+    @wire.HostEvent::ImeSetMarkedText(
+      text="",
+      sub_sel_start=0,
+      sub_sel_len=0,
+      rep_start=@wire.IME_NO_REPLACEMENT,
+      rep_len=0,
+    ),
+    @wire.HostEvent::ImeSetMarkedText(
+      text="中",
+      sub_sel_start=0,
+      sub_sel_len=1,
+      rep_start=0,
+      rep_len=2,
+    ),
+    @wire.HostEvent::ImeSetMarkedText(
+      text="你好",
+      sub_sel_start=1,
+      sub_sel_len=1,
+      rep_start=@wire.IME_NO_REPLACEMENT,
+      rep_len=0,
+    ),
+    @wire.HostEvent::ImeSetMarkedText(
+      text="A😀", // 3 UTF-16 code units (1 BMP + 1 surrogate pair)
+      sub_sel_start=1,
+      sub_sel_len=2,
+      rep_start=4,
+      rep_len=0,
+    ),
+    @wire.HostEvent::ImeUpdateComposition(text="拼音输入", cursor_pos=2),
+    @wire.HostEvent::ImeUpdateComposition(text="😀🎉A", cursor_pos=5),
+    @wire.HostEvent::ImeUnmarkText,
+    @wire.HostEvent::ImeCancelComposition,
+    @wire.HostEvent::ImeInsertText(
+      text="中文😀\u0000!",
+      rep_start=@wire.IME_NO_REPLACEMENT,
+      rep_len=0,
+    ),
+    @wire.HostEvent::ImeInsertText(text="词", rep_start=1, rep_len=3),
+    @wire.HostEvent::WorkspaceAction(
+      action=@wire.WORKSPACE_ACTION_REORDER_ROWS,
+      arg0=0,
+      arg1=2,
+    ),
+    @wire.HostEvent::WorkspaceAction(
+      action=@wire.WORKSPACE_ACTION_OPEN_CONTEXT_MENU,
+      arg0=400,
+      arg1=120,
+    ),
+    @wire.HostEvent::ClipboardPaste(text="Copied 中文 🚀 text"),
+    @wire.HostEvent::ClipboardPaste(text=""),
+  ]
+  for ev in events {
+    let encoded = @wire.encode_host_event(ev).unwrap()
+    assert_eq(encoded.length() % @wire.WIRE_ALIGNMENT, 0)
+    assert_eq(@wire.decode_host_event(encoded), Ok(ev))
+  }
+  // Verify exact padded byte lengths for 0..5 UTF-16 units.
+  assert_eq(@wire.host_event_aligned_bytes(0), 56)
+  assert_eq(@wire.host_event_aligned_bytes(1), 64)
+  assert_eq(@wire.host_event_aligned_bytes(2), 64)
+  assert_eq(@wire.host_event_aligned_bytes(3), 64)
+  assert_eq(@wire.host_event_aligned_bytes(4), 64)
+  assert_eq(@wire.host_event_aligned_bytes(5), 72)
+}
+
+///|
+test "Extended HostEvent tags 12..22 reject truncated, unaligned, out-of-range, non-zero pad, and non-finite inputs" {
+  // 1. PointerWheel (64 bytes)
+  let wheel = @wire.encode_host_event(
+    @wire.HostEvent::PointerWheel(
+      pointer_id=0,
+      x=10.0,
+      y=20.0,
+      delta_x=1.5,
+      delta_y=-3.0,
+      modifiers=0,
+    ),
+  ).unwrap()
+  assert_eq(wheel.length(), @wire.HOST_EVENT_WHEEL_BYTES)
+  // Truncated wheel to 56 bytes
+  assert_eq(
+    @wire.decode_host_event(wheel[0:56].to_owned()),
+    Err(@wire.ProtocolError::TruncatedPayload(offset=56)),
+  )
+  // Wheel with wrong declared_len (56 instead of 64)
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(wheel, 12, 56U)),
+    Err(@wire.ProtocolError::LengthMismatch(expected=64, actual=56)),
+  )
+  // Wheel with trailing bytes
+  assert_eq(
+    @wire.decode_host_event(append_zero_bytes(wheel, 8)),
+    Err(@wire.ProtocolError::TrailingBytes(offset=64)),
+  )
+  // Wheel with NaN delta_y (offset 56)
+  assert_eq(
+    @wire.decode_host_event(patch_u64_le(wheel, 56, 0x7FF8000000000000UL)),
+    Err(@wire.ProtocolError::NonFiniteFloat(offset=56)),
+  )
+  // Wheel with Inf delta_x (offset 48)
+  assert_eq(
+    @wire.decode_host_event(patch_u64_le(wheel, 48, 0x7FF0000000000000UL)),
+    Err(@wire.ProtocolError::NonFiniteFloat(offset=48)),
+  )
+  // Wheel encode rejects non-finite delta_y
+  assert_eq(
+    @wire.encode_host_event(
+      @wire.HostEvent::PointerWheel(
+        pointer_id=0,
+        x=0.0,
+        y=0.0,
+        delta_x=0.0,
+        delta_y=0.0 / 0.0,
+        modifiers=0,
+      ),
+    ),
+    Err(@wire.ProtocolError::NonFiniteFloat(offset=56)),
+  )
+
+  // 2. Variable-length UTF-16 events: non-zero trailing pad bytes rejected!
+  let marked_1 = @wire.encode_host_event(
+    @wire.HostEvent::ImeSetMarkedText(
+      text="中", // 1 UTF-16 unit = 2 bytes at 56..57; pad bytes at 58..63
+      sub_sel_start=0,
+      sub_sel_len=1,
+      rep_start=@wire.IME_NO_REPLACEMENT,
+      rep_len=0,
+    ),
+  ).unwrap()
+  assert_eq(marked_1.length(), 64)
+  for pad_off = 58; pad_off < 64; pad_off = pad_off + 1 {
+    assert_eq(
+      @wire.decode_host_event(patch_byte(marked_1, pad_off, b'\x01')),
+      Err(@wire.ProtocolError::NonZeroPadding(offset=pad_off)),
+    )
+  }
+  // Truncated variable-length payload (declared 64, actual 56)
+  assert_eq(
+    @wire.decode_host_event(marked_1[0:56].to_owned()),
+    Err(@wire.ProtocolError::TruncatedPayload(offset=56)),
+  )
+  // Trailing bytes after variable-length payload
+  assert_eq(
+    @wire.decode_host_event(append_zero_bytes(marked_1, 8)),
+    Err(@wire.ProtocolError::TrailingBytes(offset=64)),
+  )
+  // Unaligned declared_len on variable-length event
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(marked_1, 12, 60U)),
+    Err(@wire.ProtocolError::UnalignedLength(60)),
+  )
+  // Length mismatch between declared_len and utf16_len
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(marked_1, 32, 5U)),
+    Err(@wire.ProtocolError::LengthMismatch(expected=72, actual=64)),
+  )
+  // Negative utf16_len
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(marked_1, 32, 0xFFFFFFFFU)),
+    Err(@wire.ProtocolError::NegativeCount(offset=32, value=-1)),
+  )
+  // Invalid replacement range (rep_start == -1 with non-zero rep_len)
+  assert_eq(
+    @wire.encode_host_event(
+      @wire.HostEvent::ImeSetMarkedText(
+        text="a",
+        sub_sel_start=0,
+        sub_sel_len=1,
+        rep_start=-1,
+        rep_len=2,
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=28)),
+  )
+  assert_eq(
+    @wire.encode_host_event(
+      @wire.HostEvent::ImeInsertText(text="a", rep_start=-2, rep_len=0),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=16)),
+  )
+
+  // 3. KeyEvent validation (surrogate key_arg, bad F key, non-zero key_arg on Tab)
+  assert_eq(
+    @wire.encode_host_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_CHAR,
+        key_arg=0xD800,
+        modifiers=0,
+        text="",
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=24)),
+  )
+  assert_eq(
+    @wire.encode_host_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_F,
+        key_arg=25,
+        modifiers=0,
+        text="",
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=24)),
+  )
+  assert_eq(
+    @wire.encode_host_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_TAB,
+        key_arg=1,
+        modifiers=0,
+        text="",
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=24)),
+  )
+  // 4. WorkspaceAction invalid tag
+  assert_eq(
+    @wire.encode_host_event(
+      @wire.HostEvent::WorkspaceAction(action=0, arg0=0, arg1=0),
+    ),
+    Err(@wire.ProtocolError::InvalidEnumTag(offset=16, tag=0)),
+  )
+  assert_eq(
+    @wire.encode_host_event(
+      @wire.HostEvent::WorkspaceAction(action=9, arg0=0, arg1=0),
+    ),
+    Err(@wire.ProtocolError::InvalidEnumTag(offset=16, tag=9)),
+  )
+  // 5. CaretBlinkTick / ImeUnmarkText / ImeCancelComposition non-zero pad rejected
+  let blink = @wire.encode_host_event(@wire.HostEvent::CaretBlinkTick).unwrap()
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(blink, 16, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=16)),
   )
 }

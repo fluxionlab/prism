@@ -11,6 +11,9 @@ import {
   "fluxionlab/locus/math",
   "fluxionlab/locus/primitive",
   "fluxionlab/locus/scene",
+  "fluxionlab/prism/editor",
+  "fluxionlab/prism/focus",
+  "fluxionlab/prism/widgets",
   "fluxionlab/prism/wire",
   "moonbitlang/core/debug",
 }
@@ -23,6 +26,28 @@ pub const APP_KIND_DPI_SEAM_TEST : Int32 = 2
 pub const APP_KIND_LIFECYCLE_PROBE : Int32 = 3
 
 pub const APP_KIND_TOGGLE_BANNER : Int32 = 1
+
+pub const APP_KIND_WORKSPACE : Int32 = 4
+
+pub const WORKSPACE_ROW_COUNT : Int32 = 100000
+
+pub const WORKSPACE_SPLIT_DIVIDER_WIDTH : Double = 8.0
+
+pub const WORKSPACE_SPLIT_INITIAL_WIDTH : Double = 220.0
+
+pub const WORKSPACE_SPLIT_MIN_FIRST : Double = 120.0
+
+pub const WORKSPACE_SPLIT_MIN_SECOND : Double = 320.0
+
+pub const WORKSPACE_STATUS_BAR_HEIGHT : Double = 32.0
+
+pub const WORKSPACE_TABLE_HEADER_HEIGHT : Double = 28.0
+
+pub const WORKSPACE_TABLE_OVERSCAN : Int32 = 2
+
+pub const WORKSPACE_TABLE_ROW_HEIGHT : Double = 36.0
+
+pub const WORKSPACE_TOOLBAR_HEIGHT : Double = 36.0
 
 pub fn box(ViewCtx) -> BoxBuilder
 
@@ -42,6 +67,8 @@ pub fn text(ViewCtx, () -> String, text_style? : @text.TextStyle, color? : @math
 
 pub fn toggle_banner_root(ViewCtx) -> Unit
 
+pub fn workspace_app_root(ViewCtx) -> Unit
+
 // Errors
 
 // Types and methods
@@ -50,12 +77,15 @@ pub struct AppSession {
 }
 pub fn AppSession::ack_frame(Self, Int32) -> Result[Unit, FrameAckError]
 pub fn AppSession::active_shaped_text_count(Self) -> Int32
+pub fn AppSession::clipboard_text(Self) -> String
 pub fn AppSession::confirmed_shaped_text_count(Self) -> Int32
 pub fn AppSession::current_cursor(Self) -> @wire.CursorKind
+pub fn AppSession::cursor_registry(Self) -> @widgets.CursorRegistry
 pub fn AppSession::destroy_wire(Self, &@text.TextMeasurer) -> Bytes
 pub fn AppSession::diagnostics(Self) -> SessionDiagnostics
 pub fn AppSession::dispatch_event(Self, @wire.HostEvent, &@text.TextMeasurer) -> Bytes
 pub fn AppSession::dispatch_event_wire(Self, Bytes, &@text.TextMeasurer) -> Result[Bytes, @wire.ProtocolError]
+pub fn AppSession::focus_manager(Self) -> @focus.FocusManager
 pub fn AppSession::has_pending_commit(Self) -> Bool
 pub fn AppSession::is_disposed(Self) -> Bool
 pub fn AppSession::last_stats(Self) -> FrameStats
@@ -65,11 +95,20 @@ pub fn AppSession::new_by_kind(Int32, width~ : Double, height~ : Double, scale_f
 pub fn AppSession::new_with_runtime(@core.Runtime, @core.QueueScheduler, (ViewCtx) -> Unit, width~ : Double, height~ : Double, scale_factor? : Double) -> Self
 pub fn AppSession::on_surface_lost(Self) -> Unit
 pub fn AppSession::pending_frame_seq(Self) -> Int32?
+pub fn AppSession::platform(Self) -> @focus.PlatformKind
 pub fn AppSession::pointer_router(Self) -> @input.PointerRouter
+pub fn AppSession::query_ime_rect_for_range(Self, Int32, Int32) -> (@math.Rect, Int32, Int32)?
+pub fn AppSession::query_ime_substring(Self, Int32, Int32) -> (String, Int32, Int32)?
+pub fn AppSession::query_interaction_state(Self) -> InteractionState
+pub fn AppSession::query_workspace_snapshot(Self) -> WorkspaceSnapshot?
 pub fn AppSession::reject_frame(Self, Int32) -> Result[Unit, FrameAckError]
 pub fn AppSession::render_frame_wire(Self, &@text.TextMeasurer) -> Bytes
 pub fn AppSession::scale_factor(Self) -> Double
 pub fn AppSession::scene_graph(Self) -> @scene.SceneGraph
+pub fn AppSession::set_clipboard_handlers(Self, write~ : ((String) -> Bool)?, read~ : (() -> String?)?) -> Unit
+pub fn AppSession::set_clipboard_text(Self, String) -> Unit
+pub fn AppSession::set_platform(Self, @focus.PlatformKind) -> Unit
+pub fn AppSession::set_text_layout_query(Self, &@text.TextLayoutQuery?) -> Unit
 pub fn AppSession::viewport_height(Self) -> Double
 pub fn AppSession::viewport_width(Self) -> Double
 
@@ -117,10 +156,17 @@ pub fn DesktopRuntime::is_window_alive(Self, @wire.WindowHandle) -> Bool
 pub fn DesktopRuntime::new() -> Self
 pub fn DesktopRuntime::on_surface_lost(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::query_diagnostics(Self, @wire.WindowHandle) -> Result[SessionDiagnostics, WindowError]
+pub fn DesktopRuntime::query_ime_rect_for_range(Self, @wire.WindowHandle, Int32, Int32) -> Result[(@math.Rect, Int32, Int32)?, WindowError]
+pub fn DesktopRuntime::query_ime_substring(Self, @wire.WindowHandle, Int32, Int32) -> Result[(String, Int32, Int32)?, WindowError]
+pub fn DesktopRuntime::query_interaction_state(Self, @wire.WindowHandle) -> Result[InteractionState, WindowError]
 pub fn DesktopRuntime::query_last_stats(Self, @wire.WindowHandle) -> Result[FrameStats, WindowError]
+pub fn DesktopRuntime::query_workspace_snapshot(Self, @wire.WindowHandle) -> Result[WorkspaceSnapshot?, WindowError]
 pub fn DesktopRuntime::reject_frame(Self, @wire.WindowHandle, Int32) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::render_frame_wire(Self, @wire.WindowHandle, &@text.TextMeasurer) -> Result[Bytes, WindowError]
 pub fn DesktopRuntime::runtime_diagnostics(Self) -> @core.RetainedDiagnostics
+pub fn DesktopRuntime::set_window_clipboard_handlers(Self, @wire.WindowHandle, write~ : ((String) -> Bool)?, read~ : (() -> String?)?) -> Result[Unit, WindowError]
+pub fn DesktopRuntime::set_window_platform(Self, @wire.WindowHandle, @focus.PlatformKind) -> Result[Unit, WindowError]
+pub fn DesktopRuntime::set_window_text_layout_query(Self, @wire.WindowHandle, &@text.TextLayoutQuery?) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::window_diagnostics(Self, @wire.WindowHandle) -> Result[SessionDiagnostics, WindowError]
 pub fn DesktopRuntime::window_session(Self, @wire.WindowHandle) -> Result[AppSession, WindowError]
 
@@ -160,6 +206,23 @@ pub struct GpuFlightTicket {
   drawn_ids : Array[Int32]
 }
 
+#derive(Eq, @debug.Debug)
+pub(all) struct InteractionState {
+  has_pointer_capture : Bool
+  captured_pointer_id : Int32
+  cursor : @wire.CursorKind
+  focused_key : String
+  has_focused_editor : Bool
+  has_marked_text : Bool
+  marked_start : Int32
+  marked_len : Int32
+  selected_start : Int32
+  selected_len : Int32
+  ime_candidate_valid : Bool
+  ime_candidate_rect : @math.Rect
+  trap_depth : Int32
+}
+
 pub struct MultiWindowVirtualHost {
   // private fields
 }
@@ -186,10 +249,12 @@ pub(all) struct SessionDiagnostics {
   layout_clean : Bool
   scene_strictly_clean : Bool
   router_strictly_clean : Bool
+  focus_clean : Bool
   tracked_scene_shaped_texts : Int32
   tracked_text_nodes : Int32
   registered_node_cursors : Int32
   registered_hooks : Int32
+  registered_editors : Int32
   disposed : Bool
 }
 pub fn SessionDiagnostics::is_strictly_clean(Self) -> Bool
@@ -224,6 +289,7 @@ pub fn ShapedTextPool::scene_retire(Self, Int32) -> Unit
 pub fn ShapedTextPool::stage_candidate(Self, @wire.DecodedFrameCommit) -> StagedCandidate
 pub fn ShapedTextPool::text_of(Self, Int32) -> String?
 pub fn ShapedTextPool::violation_count(Self) -> Int32
+pub impl @text.TextLayoutQuery for ShapedTextPool
 pub impl @text.TextMeasurer for ShapedTextPool
 
 #derive(Eq, @debug.Debug)
@@ -252,14 +318,23 @@ pub struct ViewCtx {
 pub fn[T : Eq] ViewCtx::atom(Self, T) -> @core.Atom[T]
 pub fn ViewCtx::component(Self, (Self) -> Unit) -> Unit
 pub fn[T : Eq] ViewCtx::computed(Self, () -> T) -> @core.Computed[T]
+pub fn ViewCtx::cursor_registry(Self) -> @widgets.CursorRegistry
+pub fn ViewCtx::focus_manager(Self) -> @focus.FocusManager
+pub fn ViewCtx::layout_engine(Self) -> @layout.LayoutEngine
 pub fn ViewCtx::mount_dynamic(Self, () -> Bool, (Self) -> Unit) -> Unit
 pub fn ViewCtx::on_clear_last_node(Self, () -> Unit) -> Unit
 pub fn ViewCtx::on_probe_step(Self, (Int32) -> Unit) -> Unit
 pub fn ViewCtx::on_visual_only_trigger(Self, () -> Unit) -> Unit
+pub fn ViewCtx::on_workspace_action(Self, (Int32, Int32, Int32) -> Unit) -> Unit
+pub fn ViewCtx::pointer_router(Self) -> @input.PointerRouter
+pub fn ViewCtx::register_editor(Self, @focus.FocusId, @editor.TextEditorView, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::runtime(Self) -> @core.Runtime
 pub fn ViewCtx::scale_factor(Self) -> Double
+pub fn ViewCtx::scene_graph(Self) -> @scene.SceneGraph
 pub fn ViewCtx::scheduler(Self) -> @core.QueueScheduler
 pub fn ViewCtx::scope(Self) -> @core.OwnerScope
+pub fn ViewCtx::text_layout_query(Self) -> &@text.TextLayoutQuery
+pub fn ViewCtx::track_text_node(Self, @geom.LayoutNodeId, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::viewport_height(Self) -> Double
 pub fn ViewCtx::viewport_width(Self) -> Double
 
@@ -269,6 +344,7 @@ pub struct VirtualHost {
 pub fn VirtualHost::app_session(Self) -> AppSession
 pub fn VirtualHost::backing_draw_count(Self) -> Int32
 pub fn VirtualHost::clear_only_frames(Self) -> Int32
+pub fn VirtualHost::clipboard_text(Self) -> String
 pub fn VirtualHost::close(Self) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError]
 pub fn VirtualHost::current_cursor(Self) -> @wire.CursorKind
 pub fn VirtualHost::diagnostics(Self) -> VirtualHostDiagnostics
@@ -277,8 +353,15 @@ pub fn VirtualHost::last_frame(Self) -> @wire.DecodedFrameCommit?
 pub fn VirtualHost::last_stats(Self) -> FrameStats
 pub fn VirtualHost::new((ViewCtx) -> Unit, width? : Double, height? : Double, scale_factor? : Double) -> Self
 pub fn VirtualHost::new_by_kind(Int32, width? : Double, height? : Double, scale_factor? : Double) -> Self?
+pub fn VirtualHost::platform(Self) -> @focus.PlatformKind
+pub fn VirtualHost::query_ime_rect_for_range(Self, Int32, Int32) -> (@math.Rect, Int32, Int32)?
+pub fn VirtualHost::query_ime_substring(Self, Int32, Int32) -> (String, Int32, Int32)?
+pub fn VirtualHost::query_interaction_state(Self) -> InteractionState
+pub fn VirtualHost::query_workspace_snapshot(Self) -> WorkspaceSnapshot?
 pub fn VirtualHost::send_event(Self, @wire.HostEvent) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError]
 pub fn VirtualHost::send_raw_event_wire(Self, Bytes) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError]
+pub fn VirtualHost::set_clipboard_text(Self, String) -> Unit
+pub fn VirtualHost::set_platform(Self, @focus.PlatformKind) -> Unit
 pub fn VirtualHost::skipped_noop_frames(Self) -> Int32
 pub fn VirtualHost::text_pool(Self) -> ShapedTextPool
 
@@ -297,6 +380,38 @@ pub(all) enum WindowError {
   InvalidDimensions
   Protocol(@wire.ProtocolError)
   FrameAck(FrameAckError)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct WorkspaceSnapshot {
+  split_first_size : Double
+  tree_visible_count : Int32
+  tree_mounted_count : Int32
+  table_item_count : Int32
+  table_mounted_count : Int32
+  table_pinned_count : Int32
+  table_scroll_y : Double
+  active_row_key : Int32
+  active_row_index : Int32
+  active_row_mount_count : Int32
+  focused_key : String
+  editor_text : String
+  editor_committed_text : String
+  editor_marked_text : String
+  editor_sel_start : Int32
+  editor_sel_end : Int32
+  editor_has_marked : Bool
+  editor_visible_ime_underlines : Int32
+  editor_caret_visible : Bool
+  modal_open : Bool
+  modal_confirm_count : Int32
+  context_menu_open : Bool
+  last_menu_action : String
+  cursor : @wire.CursorKind
+  active_scopes : Int32
+  active_layout_nodes : Int32
+  active_scene_nodes : Int32
+  active_shaped_texts : Int32
 }
 
 // Type aliases

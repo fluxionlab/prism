@@ -1,0 +1,973 @@
+///|
+fn assert_near_ws(
+  actual : Double,
+  expected : Double,
+  eps~ : Double = 0.01,
+) -> Unit raise {
+  let diff = (actual - expected).abs()
+  if diff > eps {
+    assert_eq(actual, expected)
+  }
+}
+
+///|
+/// Shared deterministic workspace replay trajectory used to verify state parity
+/// across isomorphic hosts (`VirtualHost` / `MultiWindowVirtualHost`) and
+/// native hosts (`C11` / `macOS` / `Windows`).
+fn workspace_core_trajectory() -> Array[@wire.HostEvent] {
+  [
+    // 1. SplitPane drag off-window (negative X) then wider, then reset.
+    @wire.HostEvent::PointerMove(pointer_id=0, x=224.0, y=200.0, modifiers=0),
+    @wire.HostEvent::PointerDown(
+      pointer_id=0,
+      x=224.0,
+      y=200.0,
+      button=@locus.MouseButton::Left,
+      click_count=1,
+      modifiers=0,
+    ),
+    @wire.HostEvent::PointerMove(pointer_id=0, x=-40.0, y=200.0, modifiers=0),
+    @wire.HostEvent::PointerMove(pointer_id=0, x=320.0, y=200.0, modifiers=0),
+    @wire.HostEvent::PointerUp(
+      pointer_id=0,
+      x=320.0,
+      y=200.0,
+      button=@locus.MouseButton::Left,
+      click_count=1,
+      modifiers=0,
+    ),
+    @wire.HostEvent::WorkspaceAction(
+      action=@wire.WORKSPACE_ACTION_RESET_SPLIT,
+      arg0=0,
+      arg1=0,
+    ),
+    // 2. Tree folder expand then collapse.
+    @wire.HostEvent::WorkspaceAction(
+      action=@wire.WORKSPACE_ACTION_TOGGLE_TREE_NODE,
+      arg0=2,
+      arg1=0,
+    ),
+    // 3. Focus active editor row 0 and compose Chinese text.
+    @wire.HostEvent::WorkspaceAction(
+      action=@wire.WORKSPACE_ACTION_FOCUS_EDITOR,
+      arg0=0,
+      arg1=0,
+    ),
+    @wire.HostEvent::KeyEvent(
+      key_kind=@wire.KEY_KIND_DOWN,
+      key_code_tag=@wire.KEY_CODE_END,
+      key_arg=0,
+      modifiers=0,
+      text="",
+    ),
+    @wire.HostEvent::ImeSetMarkedText(
+      text="中文拼音",
+      sub_sel_start=0,
+      sub_sel_len=2,
+      rep_start=@wire.IME_NO_REPLACEMENT,
+      rep_len=0,
+    ),
+    // 4. Same-key Reorder while composing (row 0 moves from index 0 -> 2).
+    @wire.HostEvent::WorkspaceAction(
+      action=@wire.WORKSPACE_ACTION_REORDER_ROWS,
+      arg0=0,
+      arg1=2,
+    ),
+    // 5. Scroll active composing row completely offscreen (row 5000) then back to 0.
+    @wire.HostEvent::WorkspaceAction(
+      action=@wire.WORKSPACE_ACTION_SCROLL_TABLE_TO_ROW,
+      arg0=5000,
+      arg1=0,
+    ),
+    @wire.HostEvent::WorkspaceAction(
+      action=@wire.WORKSPACE_ACTION_SCROLL_TABLE_TO_ROW,
+      arg0=0,
+      arg1=0,
+    ),
+    // 6. Commit Chinese candidate + insert 4-byte Emoji surrogate pair.
+    @wire.HostEvent::ImeInsertText(
+      text="世界",
+      rep_start=@wire.IME_NO_REPLACEMENT,
+      rep_len=0,
+    ),
+    @wire.HostEvent::ImeInsertText(
+      text="🚀",
+      rep_start=@wire.IME_NO_REPLACEMENT,
+      rep_len=0,
+    ),
+    // 7. Select All -> Cmd+C -> End -> Cmd+V -> Cmd+Z Undo.
+    @wire.HostEvent::KeyEvent(
+      key_kind=@wire.KEY_KIND_DOWN,
+      key_code_tag=@wire.KEY_CODE_CHAR,
+      key_arg=97, // 'a'
+      modifiers=@wire.MODIFIER_META,
+      text="a",
+    ),
+    @wire.HostEvent::KeyEvent(
+      key_kind=@wire.KEY_KIND_DOWN,
+      key_code_tag=@wire.KEY_CODE_CHAR,
+      key_arg=99, // 'c'
+      modifiers=@wire.MODIFIER_META,
+      text="c",
+    ),
+    @wire.HostEvent::KeyEvent(
+      key_kind=@wire.KEY_KIND_DOWN,
+      key_code_tag=@wire.KEY_CODE_END,
+      key_arg=0,
+      modifiers=0,
+      text="",
+    ),
+    @wire.HostEvent::KeyEvent(
+      key_kind=@wire.KEY_KIND_DOWN,
+      key_code_tag=@wire.KEY_CODE_CHAR,
+      key_arg=118, // 'v'
+      modifiers=@wire.MODIFIER_META,
+      text="v",
+    ),
+    @wire.HostEvent::KeyEvent(
+      key_kind=@wire.KEY_KIND_DOWN,
+      key_code_tag=@wire.KEY_CODE_CHAR,
+      key_arg=122, // 'z'
+      modifiers=@wire.MODIFIER_META,
+      text="z",
+    ),
+    // 8. Open modal FocusTrap, Tab twice (must remain trapped), Enter confirms.
+    @wire.HostEvent::WorkspaceAction(
+      action=@wire.WORKSPACE_ACTION_OPEN_MODAL,
+      arg0=0,
+      arg1=0,
+    ),
+    @wire.HostEvent::KeyEvent(
+      key_kind=@wire.KEY_KIND_DOWN,
+      key_code_tag=@wire.KEY_CODE_TAB,
+      key_arg=0,
+      modifiers=0,
+      text="",
+    ),
+    @wire.HostEvent::KeyEvent(
+      key_kind=@wire.KEY_KIND_DOWN,
+      key_code_tag=@wire.KEY_CODE_TAB,
+      key_arg=0,
+      modifiers=0,
+      text="",
+    ),
+    @wire.HostEvent::KeyEvent(
+      key_kind=@wire.KEY_KIND_DOWN,
+      key_code_tag=@wire.KEY_CODE_ENTER,
+      key_arg=0,
+      modifiers=0,
+      text="",
+    ),
+  ]
+}
+
+///|
+test "APP_KIND_WORKSPACE 100k windowing bounds, split drag, wheel cursor switch, FocusTrap, IME, and 4K caret blink" {
+  let host = @app.VirtualHost::new_by_kind(
+    @app.APP_KIND_WORKSPACE,
+    width=960.0,
+    height=600.0,
+    scale_factor=1.0,
+  ).unwrap()
+
+  // Initial snapshot & 100k constant windowing bounds.
+  let s0 = host.query_workspace_snapshot().unwrap()
+  assert_near_ws(s0.split_first_size, 220.0)
+  assert_eq(s0.tree_visible_count, 11)
+  assert_eq(s0.table_item_count, 100000)
+  assert_true(s0.table_mounted_count > 0 && s0.table_mounted_count <= 25)
+  assert_eq(s0.table_pinned_count, 1)
+  assert_eq(s0.active_row_key, 0)
+  assert_eq(s0.active_row_index, 0)
+  assert_eq(s0.active_row_mount_count, 1)
+  assert_eq(s0.editor_text, "Hello")
+  assert_true(s0.active_scopes < 900)
+  assert_true(s0.active_layout_nodes < 350)
+  assert_true(s0.active_scene_nodes < 400)
+  assert_true(s0.active_shaped_texts < 120)
+
+  // 1. SplitPane hover ResizeEW + off-window negative X drag + PointerCancel safety.
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::PointerMove(
+        pointer_id=0,
+        x=224.0,
+        y=200.0,
+        modifiers=0,
+      ),
+    )
+    .unwrap(),
+  )
+  assert_eq(host.current_cursor(), @wire.CursorKind::ResizeEW)
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::PointerDown(
+        pointer_id=0,
+        x=224.0,
+        y=200.0,
+        button=@locus.MouseButton::Left,
+        click_count=1,
+        modifiers=0,
+      ),
+    )
+    .unwrap(),
+  )
+  assert_true(host.query_interaction_state().has_pointer_capture)
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::PointerMove(
+        pointer_id=0,
+        x=-50.0,
+        y=200.0,
+        modifiers=0,
+      ),
+    )
+    .unwrap(),
+  )
+  assert_near_ws(host.query_workspace_snapshot().unwrap().split_first_size, 120.0)
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::PointerMove(
+        pointer_id=0,
+        x=310.0,
+        y=200.0,
+        modifiers=0,
+      ),
+    )
+    .unwrap(),
+  )
+  assert_near_ws(host.query_workspace_snapshot().unwrap().split_first_size, 306.0)
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::PointerUp(
+        pointer_id=0,
+        x=310.0,
+        y=200.0,
+        button=@locus.MouseButton::Left,
+        click_count=1,
+        modifiers=0,
+      ),
+    )
+    .unwrap(),
+  )
+  assert_false(host.query_interaction_state().has_pointer_capture)
+
+  // Verify PointerCancel also releases SplitPane capture cleanly.
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::PointerDown(
+        pointer_id=0,
+        x=310.0,
+        y=200.0,
+        button=@locus.MouseButton::Left,
+        click_count=1,
+        modifiers=0,
+      ),
+    )
+    .unwrap(),
+  )
+  assert_true(host.query_interaction_state().has_pointer_capture)
+  ignore(host.send_event(@wire.HostEvent::PointerCancel(pointer_id=0)).unwrap())
+  assert_false(host.query_interaction_state().has_pointer_capture)
+
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::WorkspaceAction(
+        action=@wire.WORKSPACE_ACTION_RESET_SPLIT,
+        arg0=0,
+        arg1=0,
+      ),
+    )
+    .unwrap(),
+  )
+  assert_near_ws(host.query_workspace_snapshot().unwrap().split_first_size, 220.0)
+
+  // 2. Stationary pointer wheel scroll switches cursor IBeam <-> PointingHand.
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::PointerMove(
+        pointer_id=0,
+        x=400.0,
+        y=82.0,
+        modifiers=0,
+      ),
+    )
+    .unwrap(),
+  )
+  assert_eq(host.current_cursor(), @wire.CursorKind::IBeam)
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::PointerWheel(
+        pointer_id=0,
+        x=400.0,
+        y=82.0,
+        delta_x=0.0,
+        delta_y=36.0,
+        modifiers=0,
+      ),
+    )
+    .unwrap(),
+  )
+  assert_near_ws(host.query_workspace_snapshot().unwrap().table_scroll_y, 36.0)
+  assert_eq(host.current_cursor(), @wire.CursorKind::PointingHand)
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::PointerWheel(
+        pointer_id=0,
+        x=400.0,
+        y=82.0,
+        delta_x=0.0,
+        delta_y=-36.0,
+        modifiers=0,
+      ),
+    )
+    .unwrap(),
+  )
+  assert_near_ws(host.query_workspace_snapshot().unwrap().table_scroll_y, 0.0)
+  assert_eq(host.current_cursor(), @wire.CursorKind::IBeam)
+
+  // 3. Tab ring traversal + Modal FocusTrap + Escape restore.
+  let expected_ring = [
+    "tree-root", "btn-modal", "btn-reorder", "btn-menu", "editor-row-0", "btn-status",
+    "tree-root",
+  ]
+  for key in expected_ring {
+    ignore(
+      host
+      .send_event(
+        @wire.HostEvent::KeyEvent(
+          key_kind=@wire.KEY_KIND_DOWN,
+          key_code_tag=@wire.KEY_CODE_TAB,
+          key_arg=0,
+          modifiers=0,
+          text="",
+        ),
+      )
+      .unwrap(),
+    )
+    assert_eq(host.query_workspace_snapshot().unwrap().focused_key, key)
+  }
+
+  // Focus editor row 0, open modal, verify FocusTrap keeps Tab inside modal, Escape restores.
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::WorkspaceAction(
+        action=@wire.WORKSPACE_ACTION_FOCUS_EDITOR,
+        arg0=0,
+        arg1=0,
+      ),
+    )
+    .unwrap(),
+  )
+  assert_eq(host.query_workspace_snapshot().unwrap().focused_key, "editor-row-0")
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::WorkspaceAction(
+        action=@wire.WORKSPACE_ACTION_OPEN_MODAL,
+        arg0=0,
+        arg1=0,
+      ),
+    )
+    .unwrap(),
+  )
+  assert_true(host.query_workspace_snapshot().unwrap().modal_open)
+  assert_eq(host.query_interaction_state().trap_depth, 1)
+  assert_eq(host.query_workspace_snapshot().unwrap().focused_key, "modal-confirm")
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_TAB,
+        key_arg=0,
+        modifiers=0,
+        text="",
+      ),
+    )
+    .unwrap(),
+  )
+  assert_eq(host.query_workspace_snapshot().unwrap().focused_key, "modal-cancel")
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_TAB,
+        key_arg=0,
+        modifiers=0,
+        text="",
+      ),
+    )
+    .unwrap(),
+  )
+  assert_eq(host.query_workspace_snapshot().unwrap().focused_key, "modal-confirm")
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_ESCAPE,
+        key_arg=0,
+        modifiers=0,
+        text="",
+      ),
+    )
+    .unwrap(),
+  )
+  assert_false(host.query_workspace_snapshot().unwrap().modal_open)
+  assert_eq(host.query_interaction_state().trap_depth, 0)
+  assert_eq(host.query_workspace_snapshot().unwrap().focused_key, "editor-row-0")
+
+  // 4. Right-click ContextMenu open & select item.
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::PointerDown(
+        pointer_id=0,
+        x=400.0,
+        y=118.0,
+        button=@locus.MouseButton::Right,
+        click_count=1,
+        modifiers=0,
+      ),
+    )
+    .unwrap(),
+  )
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::PointerUp(
+        pointer_id=0,
+        x=400.0,
+        y=118.0,
+        button=@locus.MouseButton::Right,
+        click_count=1,
+        modifiers=0,
+      ),
+    )
+    .unwrap(),
+  )
+  assert_true(host.query_workspace_snapshot().unwrap().context_menu_open)
+  // Click first item ("pin-row") inside opened menu at (416, 134).
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::PointerDown(
+        pointer_id=0,
+        x=416.0,
+        y=134.0,
+        button=@locus.MouseButton::Left,
+        click_count=1,
+        modifiers=0,
+      ),
+    )
+    .unwrap(),
+  )
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::PointerUp(
+        pointer_id=0,
+        x=416.0,
+        y=134.0,
+        button=@locus.MouseButton::Left,
+        click_count=1,
+        modifiers=0,
+      ),
+    )
+    .unwrap(),
+  )
+  let s_menu = host.query_workspace_snapshot().unwrap()
+  assert_false(s_menu.context_menu_open)
+  assert_eq(s_menu.last_menu_action, "pin-row")
+
+  // 5. Nested scroll IME composition + candidate world rect tracking + reorder + offscreen scroll-back.
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::WorkspaceAction(
+        action=@wire.WORKSPACE_ACTION_FOCUS_EDITOR,
+        arg0=0,
+        arg1=0,
+      ),
+    )
+    .unwrap(),
+  )
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_END,
+        key_arg=0,
+        modifiers=0,
+        text="",
+      ),
+    )
+    .unwrap(),
+  )
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::ImeSetMarkedText(
+        text="中文拼音",
+        sub_sel_start=0,
+        sub_sel_len=2,
+        rep_start=@wire.IME_NO_REPLACEMENT,
+        rep_len=0,
+      ),
+    )
+    .unwrap(),
+  )
+  let s_ime = host.query_workspace_snapshot().unwrap()
+  assert_true(s_ime.editor_has_marked)
+  assert_eq(s_ime.editor_marked_text, "中文拼音")
+  assert_eq(s_ime.editor_text, "Hello中文拼音")
+  assert_eq(s_ime.editor_committed_text, "Hello")
+  assert_true(s_ime.editor_visible_ime_underlines >= 2)
+  assert_eq(host.query_ime_substring(5, 4), Some(("中文拼音", 5, 4)))
+
+  let ist_before_scroll = host.query_interaction_state()
+  assert_true(ist_before_scroll.ime_candidate_valid)
+  let (range_rect_before, r_start, r_len) = host
+    .query_ime_rect_for_range(5, 4)
+    .unwrap()
+  assert_eq(r_start, 5)
+  assert_eq(r_len, 4)
+
+  // Scroll outer table by +20px -> candidate & firstRect shift by exactly -20px.
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::PointerWheel(
+        pointer_id=0,
+        x=400.0,
+        y=82.0,
+        delta_x=0.0,
+        delta_y=20.0,
+        modifiers=0,
+      ),
+    )
+    .unwrap(),
+  )
+  let ist_after_scroll = host.query_interaction_state()
+  let (range_rect_after, _, _) = host.query_ime_rect_for_range(5, 4).unwrap()
+  assert_near_ws(
+    ist_before_scroll.ime_candidate_rect.min_y() -
+    ist_after_scroll.ime_candidate_rect.min_y(),
+    20.0,
+  )
+  assert_near_ws(
+    range_rect_before.min_y() - range_rect_after.min_y(),
+    20.0,
+  )
+  // Scroll back to 0.
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::PointerWheel(
+        pointer_id=0,
+        x=400.0,
+        y=82.0,
+        delta_x=0.0,
+        delta_y=-20.0,
+        modifiers=0,
+      ),
+    )
+    .unwrap(),
+  )
+
+  // Same-key Reorder during active composition: row 0 moves 0 -> 2 with ZERO unmount/loss.
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::WorkspaceAction(
+        action=@wire.WORKSPACE_ACTION_REORDER_ROWS,
+        arg0=0,
+        arg1=2,
+      ),
+    )
+    .unwrap(),
+  )
+  let s_reordered = host.query_workspace_snapshot().unwrap()
+  assert_eq(s_reordered.active_row_key, 0)
+  assert_eq(s_reordered.active_row_index, 2)
+  assert_eq(s_reordered.active_row_mount_count, 1)
+  assert_eq(s_reordered.focused_key, "editor-row-0")
+  assert_true(s_reordered.editor_has_marked)
+  assert_eq(s_reordered.editor_marked_text, "中文拼音")
+  let ist_reordered = host.query_interaction_state()
+  assert_near_ws(
+    ist_reordered.ime_candidate_rect.min_y() -
+    ist_before_scroll.ime_candidate_rect.min_y(),
+    72.0,
+  )
+
+  // Scroll focused composing row far offscreen (row 5000) and back to 0: zero loss & constant bounds!
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::WorkspaceAction(
+        action=@wire.WORKSPACE_ACTION_SCROLL_TABLE_TO_ROW,
+        arg0=5000,
+        arg1=0,
+      ),
+    )
+    .unwrap(),
+  )
+  let s_offscreen = host.query_workspace_snapshot().unwrap()
+  assert_true(s_offscreen.table_scroll_y >= 179000.0)
+  assert_true(s_offscreen.table_mounted_count <= 25)
+  assert_true(s_offscreen.active_scopes < 950)
+  assert_true(s_offscreen.active_layout_nodes < 380)
+  assert_true(s_offscreen.active_scene_nodes < 430)
+  assert_true(s_offscreen.active_shaped_texts < 130)
+  assert_eq(s_offscreen.table_pinned_count, 1)
+  assert_eq(s_offscreen.active_row_mount_count, 1)
+  assert_true(s_offscreen.editor_has_marked)
+  assert_eq(s_offscreen.editor_marked_text, "中文拼音")
+  assert_eq(s_offscreen.focused_key, "editor-row-0")
+
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::WorkspaceAction(
+        action=@wire.WORKSPACE_ACTION_SCROLL_TABLE_TO_ROW,
+        arg0=0,
+        arg1=0,
+      ),
+    )
+    .unwrap(),
+  )
+  let s_returned = host.query_workspace_snapshot().unwrap()
+  assert_near_ws(s_returned.table_scroll_y, 0.0)
+  assert_eq(s_returned.active_row_mount_count, 1)
+  assert_true(s_returned.editor_has_marked)
+  assert_eq(s_returned.editor_marked_text, "中文拼音")
+
+  // Commit Chinese candidate + Emoji surrogate pair + Copy/Paste + Cmd+Z / Ctrl+Z parity.
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::ImeInsertText(
+        text="世界",
+        rep_start=@wire.IME_NO_REPLACEMENT,
+        rep_len=0,
+      ),
+    )
+    .unwrap(),
+  )
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::ImeInsertText(
+        text="🚀",
+        rep_start=@wire.IME_NO_REPLACEMENT,
+        rep_len=0,
+      ),
+    )
+    .unwrap(),
+  )
+  let s_emoji = host.query_workspace_snapshot().unwrap()
+  assert_false(s_emoji.editor_has_marked)
+  assert_eq(s_emoji.editor_text, "Hello世界🚀")
+  assert_eq(s_emoji.editor_sel_start, 9) // 5 + 2 + 2 UTF-16 code units
+  assert_eq(s_emoji.editor_sel_end, 9)
+
+  // Select All + Cmd+C + End + Cmd+V + Cmd+Z
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_CHAR,
+        key_arg=97,
+        modifiers=@wire.MODIFIER_META,
+        text="a",
+      ),
+    )
+    .unwrap(),
+  )
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_CHAR,
+        key_arg=99,
+        modifiers=@wire.MODIFIER_META,
+        text="c",
+      ),
+    )
+    .unwrap(),
+  )
+  assert_eq(host.clipboard_text(), "Hello世界🚀")
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_END,
+        key_arg=0,
+        modifiers=0,
+        text="",
+      ),
+    )
+    .unwrap(),
+  )
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_CHAR,
+        key_arg=118,
+        modifiers=@wire.MODIFIER_META,
+        text="v",
+      ),
+    )
+    .unwrap(),
+  )
+  assert_eq(
+    host.query_workspace_snapshot().unwrap().editor_text,
+    "Hello世界🚀Hello世界🚀",
+  )
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_CHAR,
+        key_arg=122,
+        modifiers=@wire.MODIFIER_META,
+        text="z",
+      ),
+    )
+    .unwrap(),
+  )
+  assert_eq(host.query_workspace_snapshot().unwrap().editor_text, "Hello世界🚀")
+
+  // Switch platform to Windows -> Ctrl+Z undoes, Meta+Z does not undo.
+  host.set_platform(@focus.PlatformKind::Windows)
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_CHAR,
+        key_arg=122,
+        modifiers=@wire.MODIFIER_META,
+        text="z",
+      ),
+    )
+    .unwrap(),
+  )
+  assert_eq(host.query_workspace_snapshot().unwrap().editor_text, "Hello世界🚀")
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_CHAR,
+        key_arg=122,
+        modifiers=@wire.MODIFIER_CTRL,
+        text="z",
+      ),
+    )
+    .unwrap(),
+  )
+  assert_eq(host.query_workspace_snapshot().unwrap().editor_text, "Hello世界")
+
+  // 6. 4K (3840x2160 @ 2.0x) Resize + CaretBlinkTick micro-damage < 1000 px² & text_measure_calls == 0.
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::Resize(width=3840.0, height=2160.0, scale_factor=2.0),
+    )
+    .unwrap(),
+  )
+  // Scale change must remeasure text nodes (N-01).
+  assert_true(host.last_stats().text_measure_calls > 0)
+  // Idle frame after resize is strictly no-op.
+  let idle_frame = host.send_event(@wire.HostEvent::IdleTick).unwrap()
+  assert_true(idle_frame.is_noop())
+  assert_eq(host.last_stats().text_measure_calls, 0)
+
+  // Caret blink OFF under 4K viewport.
+  let blink_off = host.send_event(@wire.HostEvent::CaretBlinkTick).unwrap()
+  let st_off = host.last_stats()
+  assert_false(blink_off.is_noop())
+  assert_eq(st_off.layout_patches, 0)
+  assert_eq(st_off.text_measure_calls, 0)
+  assert_eq(st_off.damage_rect_count, 1)
+  assert_true(st_off.damage_area > 0.0 && st_off.damage_area < 1000.0)
+  assert_false(host.query_workspace_snapshot().unwrap().editor_caret_visible)
+
+  // Caret blink ON under 4K viewport.
+  let blink_on = host.send_event(@wire.HostEvent::CaretBlinkTick).unwrap()
+  let st_on = host.last_stats()
+  assert_false(blink_on.is_noop())
+  assert_eq(st_on.layout_patches, 0)
+  assert_eq(st_on.text_measure_calls, 0)
+  assert_eq(st_on.damage_rect_count, 1)
+  assert_true(st_on.damage_area > 0.0 && st_on.damage_area < 1000.0)
+  assert_true(host.query_workspace_snapshot().unwrap().editor_caret_visible)
+
+  // 7. PointerLeaveViewport clears hover -> Arrow cursor.
+  ignore(
+    host
+    .send_event(@wire.HostEvent::PointerLeaveViewport(pointer_id=0))
+    .unwrap(),
+  )
+  assert_eq(host.current_cursor(), @wire.CursorKind::Arrow)
+
+  // 8. Strict zero-leak teardown (including focus_clean & registered_editors == 0).
+  ignore(host.close().unwrap())
+  let diag = host.diagnostics()
+  assert_true(diag.session.focus_clean)
+  assert_eq(diag.session.registered_editors, 0)
+  assert_eq(diag.session.registered_node_cursors, 0)
+  assert_true(diag.is_all_strictly_clean())
+}
+
+///|
+test "APP_KIND_WORKSPACE identical replay parity across VirtualHost and MultiWindowVirtualHost" {
+  let traj = workspace_core_trajectory()
+
+  // Run on VirtualHost.
+  let vh = @app.VirtualHost::new_by_kind(
+    @app.APP_KIND_WORKSPACE,
+    width=960.0,
+    height=600.0,
+    scale_factor=1.0,
+  ).unwrap()
+  for ev in traj {
+    ignore(vh.send_event(ev).unwrap())
+  }
+  let snap_vh = vh.query_workspace_snapshot().unwrap()
+  let ist_vh = vh.query_interaction_state()
+
+  // Run exact same trajectory on MultiWindowVirtualHost.
+  let mw = @app.MultiWindowVirtualHost::new()
+  let win = mw
+    .open_window_by_kind(
+      @app.APP_KIND_WORKSPACE,
+      width=960.0,
+      height=600.0,
+      scale_factor=1.0,
+    )
+    .unwrap()
+  for ev in traj {
+    ignore(mw.send_event(win, ev).unwrap())
+  }
+  let snap_mw = mw.runtime().query_workspace_snapshot(win).unwrap().unwrap()
+  let ist_mw = mw.runtime().query_interaction_state(win).unwrap()
+
+  // Exact bit-for-bit parity across all snapshot & interaction fields.
+  assert_eq(snap_vh, snap_mw)
+  assert_eq(ist_vh, ist_mw)
+  assert_eq(snap_vh.editor_text, "Hello世界🚀")
+  assert_eq(snap_vh.active_row_index, 2)
+  assert_eq(snap_vh.active_row_mount_count, 1)
+  assert_eq(snap_vh.modal_confirm_count, 1)
+  assert_false(snap_vh.modal_open)
+  assert_eq(snap_vh.focused_key, "editor-row-0")
+  assert_eq(snap_vh.tree_visible_count, 24)
+  assert_eq(snap_vh.table_item_count, 100000)
+
+  // Both tear down strictly clean.
+  ignore(vh.close().unwrap())
+  assert_true(vh.diagnostics().is_all_strictly_clean())
+  ignore(mw.close_window(win).unwrap())
+  assert_true(mw.runtime().query_diagnostics(win).unwrap().is_strictly_clean())
+  assert_true(mw.runtime().is_runtime_clean())
+  assert_eq(mw.pool_of(win).unwrap().active_count(), 0)
+  assert_eq(mw.pool_of(win).unwrap().violation_count(), 0)
+}
+
+///|
+test "APP_KIND_WORKSPACE IMM32 update_composition, cancel, unmarkText, and ClipboardPaste wire paths" {
+  let host = @app.VirtualHost::new_by_kind(
+    @app.APP_KIND_WORKSPACE,
+    width=960.0,
+    height=600.0,
+    scale_factor=1.0,
+  ).unwrap()
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::WorkspaceAction(
+        action=@wire.WORKSPACE_ACTION_FOCUS_EDITOR,
+        arg0=0,
+        arg1=0,
+      ),
+    )
+    .unwrap(),
+  )
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_END,
+        key_arg=0,
+        modifiers=0,
+        text="",
+      ),
+    )
+    .unwrap(),
+  )
+  // Windows IMM32 style update composition -> cancel restores original text.
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::ImeUpdateComposition(text="测试", cursor_pos=2),
+    )
+    .unwrap(),
+  )
+  let s1 = host.query_workspace_snapshot().unwrap()
+  assert_true(s1.editor_has_marked)
+  assert_eq(s1.editor_text, "Hello测试")
+  assert_true(s1.editor_visible_ime_underlines >= 1)
+
+  ignore(host.send_event(@wire.HostEvent::ImeCancelComposition).unwrap())
+  let s2 = host.query_workspace_snapshot().unwrap()
+  assert_false(s2.editor_has_marked)
+  assert_eq(s2.editor_text, "Hello")
+  assert_eq(s2.editor_visible_ime_underlines, 0)
+
+  // Re-compose and commit via ImeUnmarkText.
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::ImeUpdateComposition(text="提交", cursor_pos=2),
+    )
+    .unwrap(),
+  )
+  ignore(host.send_event(@wire.HostEvent::ImeUnmarkText).unwrap())
+  let s3 = host.query_workspace_snapshot().unwrap()
+  assert_false(s3.editor_has_marked)
+  assert_eq(s3.editor_text, "Hello提交")
+  assert_eq(s3.editor_committed_text, "Hello提交")
+
+  // Direct ClipboardPaste wire event.
+  ignore(
+    host.send_event(@wire.HostEvent::ClipboardPaste(text="🎉")).unwrap(),
+  )
+  assert_eq(host.query_workspace_snapshot().unwrap().editor_text, "Hello提交🎉")
+
+  ignore(host.close().unwrap())
+  assert_true(host.diagnostics().is_all_strictly_clean())
+}

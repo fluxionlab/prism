@@ -11,20 +11,93 @@ priv struct ProbeHookEntry {
 }
 
 ///|
+priv struct WorkspaceHookEntry {
+  id : Int32
+  cb : (Int32, Int32, Int32) -> Unit
+}
+
+///|
+/// Delegating `@layout.TextLayoutQuery` wrapper held by `AppCore` so
+/// `TextEditorView::new` can bind during `root(ctx)` construction before a
+/// host-specific query provider (such as `ShapedTextPool` or native CoreText /
+/// DirectWrite bridge) is attached (`N-02`).
+priv struct DelegatingTextLayoutQuery {
+  mut inner : (&@layout.TextLayoutQuery)?
+}
+
+///|
+fn DelegatingTextLayoutQuery::new() -> DelegatingTextLayoutQuery {
+  { inner: None, }
+}
+
+///|
+impl @layout.TextLayoutQuery for DelegatingTextLayoutQuery with fn caret_rect(
+  self,
+  id,
+  utf16_offset,
+) {
+  match self.inner {
+    Some(q) => q.caret_rect(id, utf16_offset)
+    None => None
+  }
+}
+
+///|
+impl @layout.TextLayoutQuery for DelegatingTextLayoutQuery with fn selection_rects(
+  self,
+  id,
+  start_utf16,
+  end_utf16,
+) {
+  match self.inner {
+    Some(q) => q.selection_rects(id, start_utf16, end_utf16)
+    None => []
+  }
+}
+
+///|
+impl @layout.TextLayoutQuery for DelegatingTextLayoutQuery with fn hit_test_point(
+  self,
+  id,
+  local_point,
+) {
+  match self.inner {
+    Some(q) => q.hit_test_point(id, local_point)
+    None => None
+  }
+}
+
+///|
+priv struct RegisteredEditor {
+  id : Int32
+  focus_node : @focus.FocusId
+  view : @editor.TextEditorView
+  mut visuals_dirty : Bool
+}
+
+///|
 priv struct AppCore {
   rt : @delta.Runtime
   scheduler : @delta.QueueScheduler
   layout : @layout.LayoutEngine
   scene : @locus.SceneGraph
   router : @locus.PointerRouter
+  focus : @focus.FocusManager
+  cursors : @widgets.CursorRegistry
+  text_query : DelegatingTextLayoutQuery
   viewport_w : @delta.Atom[Double]
   viewport_h : @delta.Atom[Double]
   scale_factor : @delta.Atom[Double]
   text_nodes : Map[@layout.LayoutNodeId, Unit]
-  node_cursors : Map[@locus.SceneNodeId, @wire.CursorKind]
+  editors : Array[RegisteredEditor]
+  clipboard_write : Ref[((String) -> Bool)?]
+  clipboard_read : Ref[(() -> String?)?]
+  in_memory_clipboard : Ref[String]
   clear_hooks : Array[HookEntry]
   visual_hooks : Array[HookEntry]
   probe_hooks : Array[ProbeHookEntry]
+  workspace_hooks : Array[WorkspaceHookEntry]
+  snapshot_provider : Ref[(() -> WorkspaceSnapshot)?]
   mut next_hook_id : Int32
 }
 
@@ -51,11 +124,273 @@ fn AppCore::set_node_cursor(
   cursor : @wire.CursorKind,
   scope : @delta.OwnerScope,
 ) -> Unit {
-  let already_tracked = self.node_cursors.contains(node)
-  self.node_cursors.set(node, cursor)
-  if !already_tracked {
-    scope.on_cleanup(() => self.node_cursors.remove(node))
+  ignore(self.cursors.set_cursor(node, cursor, scope~))
+}
+
+///|
+fn AppCore::write_clipboard(self : AppCore, text : String) -> Unit {
+  self.in_memory_clipboard.val = text
+  match self.clipboard_write.val {
+    Some(cb) => ignore(cb(text))
+    None => ()
   }
+}
+
+///|
+fn AppCore::read_clipboard(self : AppCore) -> String? {
+  match self.clipboard_read.val {
+    Some(cb) =>
+      match cb() {
+        Some(s) => {
+          self.in_memory_clipboard.val = s
+          Some(s)
+        }
+        None => None
+      }
+    None => Some(self.in_memory_clipboard.val)
+  }
+}
+
+///|
+fn AppCore::mark_editor_visuals_dirty(self : AppCore, id : Int32) -> Unit {
+  for ed in self.editors {
+    if ed.id == id {
+      ed.visuals_dirty = true
+      return
+    }
+  }
+}
+
+///|
+fn AppCore::focused_editor(self : AppCore) -> RegisteredEditor? {
+  match self.focus.focused() {
+    Some(fid) => {
+      for ed in self.editors {
+        if ed.focus_node == fid && ed.view.is_alive() {
+          return Some(ed)
+        }
+      }
+      None
+    }
+    None => None
+  }
+}
+
+///|
+fn AppCore::handle_editor_key_event(
+  self : AppCore,
+  ed_id : Int32,
+  view : @editor.TextEditorView,
+  ctx : @focus.KeyEventContext,
+) -> Unit {
+  if !view.is_alive() {
+    return
+  }
+  let ev = ctx.event()
+  if !ev.is_down_or_repeat() {
+    return
+  }
+  let mods = ev.modifiers()
+  let platform = self.focus.platform()
+  let key = ev.key()
+
+  // Platform-aware shortcuts (`Cmd` on macOS, `Ctrl` on Windows)
+  if @focus.ShortcutModifiers::primary().matches(platform, mods) {
+    if key == @focus.KeyCode::char("z") {
+      ignore(view.undo())
+      self.mark_editor_visuals_dirty(ed_id)
+      ctx.consume()
+      ctx.stop_propagation()
+      return
+    } else if key == @focus.KeyCode::char("y") {
+      ignore(view.redo())
+      self.mark_editor_visuals_dirty(ed_id)
+      ctx.consume()
+      ctx.stop_propagation()
+      return
+    } else if key == @focus.KeyCode::char("a") {
+      view.select_all()
+      self.mark_editor_visuals_dirty(ed_id)
+      ctx.consume()
+      ctx.stop_propagation()
+      return
+    } else if key == @focus.KeyCode::char("c") {
+      match view.copy() {
+        Some(copied) => self.write_clipboard(copied)
+        None => ()
+      }
+      ctx.consume()
+      ctx.stop_propagation()
+      return
+    } else if key == @focus.KeyCode::char("x") {
+      match view.cut() {
+        Some(cut_text) => {
+          self.write_clipboard(cut_text)
+          self.mark_editor_visuals_dirty(ed_id)
+        }
+        None => ()
+      }
+      ctx.consume()
+      ctx.stop_propagation()
+      return
+    } else if key == @focus.KeyCode::char("v") {
+      match self.read_clipboard() {
+        Some(pasted) => {
+          ignore(view.paste(pasted))
+          self.mark_editor_visuals_dirty(ed_id)
+        }
+        None => ()
+      }
+      ctx.consume()
+      ctx.stop_propagation()
+      return
+    }
+  }
+  if @focus.ShortcutModifiers::primary(shift=true).matches(platform, mods) &&
+    key == @focus.KeyCode::char("z") {
+    ignore(view.redo())
+    self.mark_editor_visuals_dirty(ed_id)
+    ctx.consume()
+    ctx.stop_propagation()
+    return
+  }
+
+  let word_mod = match platform {
+    MacOS => mods.alt()
+    Windows => mods.ctrl()
+  }
+  let mut handled = false
+  match key {
+    Backspace => {
+      if word_mod {
+        ignore(view.delete_word_backward())
+      } else {
+        ignore(view.delete_backward())
+      }
+      handled = true
+    }
+    Delete => {
+      if word_mod {
+        ignore(view.delete_word_forward())
+      } else {
+        ignore(view.delete_forward())
+      }
+      handled = true
+    }
+    ArrowLeft => {
+      if word_mod {
+        ignore(view.move_word_left(extend_selection=mods.shift()))
+      } else {
+        ignore(view.move_left(extend_selection=mods.shift()))
+      }
+      handled = true
+    }
+    ArrowRight => {
+      if word_mod {
+        ignore(view.move_word_right(extend_selection=mods.shift()))
+      } else {
+        ignore(view.move_right(extend_selection=mods.shift()))
+      }
+      handled = true
+    }
+    ArrowUp => {
+      ignore(view.move_up(extend_selection=mods.shift()))
+      handled = true
+    }
+    ArrowDown => {
+      ignore(view.move_down(extend_selection=mods.shift()))
+      handled = true
+    }
+    Home => {
+      ignore(view.move_line_start(extend_selection=mods.shift()))
+      handled = true
+    }
+    End => {
+      ignore(view.move_line_end(extend_selection=mods.shift()))
+      handled = true
+    }
+    Enter =>
+      if !view.state().is_single_line() {
+        ignore(view.insert_newline())
+        handled = true
+      }
+    Escape =>
+      if view.state().has_marked_text() {
+        ignore(view.cancel_composition())
+        handled = true
+      }
+    Space =>
+      if !mods.ctrl() && !mods.meta() && !mods.alt() {
+        let t = if ev.text().length() > 0 { ev.text() } else { " " }
+        ignore(view.insert_text(t))
+        handled = true
+      }
+    Char(_) =>
+      if !mods.ctrl() && !mods.meta() && !mods.alt() && ev.text().length() > 0 {
+        ignore(view.insert_text(ev.text()))
+        handled = true
+      }
+    Tab | PageUp | PageDown | F(_) | Named(_) => ()
+  }
+  if handled {
+    self.mark_editor_visuals_dirty(ed_id)
+    ctx.consume()
+    ctx.stop_propagation()
+  }
+}
+
+///|
+fn AppCore::register_editor(
+  self : AppCore,
+  focus_node : @focus.FocusId,
+  view : @editor.TextEditorView,
+  scope : @delta.OwnerScope,
+) -> Unit {
+  if !scope.is_alive() || !view.is_alive() {
+    return
+  }
+  let id = self.next_hook_id
+  self.next_hook_id = id + 1
+  self.editors.push({ id, focus_node, view, visuals_dirty: true })
+  self.track_text_node(view.layout_text(), scope)
+  self.set_node_cursor(view.scene_root(), @wire.CursorKind::IBeam, scope)
+  ignore(
+    self.focus.on_key(
+      focus_node,
+      kctx => self.handle_editor_key_event(id, view, kctx),
+      scope~,
+    ),
+  )
+  scope.on_cleanup(() => {
+    for i = 0; i < self.editors.length(); i = i + 1 {
+      if self.editors[i].id == id {
+        ignore(self.editors.remove(i))
+        break
+      }
+    }
+  })
+}
+
+///|
+fn AppCore::register_workspace_hook(
+  self : AppCore,
+  scope : @delta.OwnerScope,
+  cb : (Int32, Int32, Int32) -> Unit,
+) -> Unit {
+  if !scope.is_alive() {
+    return
+  }
+  let id = self.next_hook_id
+  self.next_hook_id = id + 1
+  self.workspace_hooks.push({ id, cb, })
+  scope.on_cleanup(() => {
+    for i = 0; i < self.workspace_hooks.length(); i = i + 1 {
+      if self.workspace_hooks[i].id == id {
+        ignore(self.workspace_hooks.remove(i))
+        break
+      }
+    }
+  })
 }
 
 ///|
@@ -209,6 +544,81 @@ pub fn ViewCtx::on_probe_step(
   handler : (Int32) -> Unit,
 ) -> Unit {
   self.core.register_probe_hook(self.owner, handler)
+}
+
+///|
+/// Registers a scope-owned callback invoked when `HostEvent::WorkspaceAction` arrives.
+pub fn ViewCtx::on_workspace_action(
+  self : ViewCtx,
+  handler : (Int32, Int32, Int32) -> Unit,
+) -> Unit {
+  self.core.register_workspace_hook(self.owner, handler)
+}
+
+///|
+/// Returns the window's `@focus.FocusManager`.
+pub fn ViewCtx::focus_manager(self : ViewCtx) -> @focus.FocusManager {
+  self.core.focus
+}
+
+///|
+/// Returns the window's single authoritative `@widgets.CursorRegistry`.
+pub fn ViewCtx::cursor_registry(self : ViewCtx) -> @widgets.CursorRegistry {
+  self.core.cursors
+}
+
+///|
+/// Returns the window's `@layout.LayoutEngine`.
+pub fn ViewCtx::layout_engine(self : ViewCtx) -> @layout.LayoutEngine {
+  self.core.layout
+}
+
+///|
+/// Returns the window's `@locus.SceneGraph`.
+pub fn ViewCtx::scene_graph(self : ViewCtx) -> @locus.SceneGraph {
+  self.core.scene
+}
+
+///|
+/// Returns the window's `@locus.PointerRouter`.
+pub fn ViewCtx::pointer_router(self : ViewCtx) -> @locus.PointerRouter {
+  self.core.router
+}
+
+///|
+/// Returns the window's delegating `@layout.TextLayoutQuery` wrapper.
+pub fn ViewCtx::text_layout_query(self : ViewCtx) -> &@layout.TextLayoutQuery {
+  self.core.text_query
+}
+
+///|
+/// Tracks a manually created text layout node for DPI scale-factor invalidation (`N-01`).
+pub fn ViewCtx::track_text_node(
+  self : ViewCtx,
+  node : @layout.LayoutNodeId,
+  scope? : @delta.OwnerScope,
+) -> Unit {
+  let owner = match scope {
+    Some(s) => s
+    None => self.owner
+  }
+  self.core.track_text_node(node, owner)
+}
+
+///|
+/// Registers a `TextEditorView` on the window coordinator for keyboard/IME/clipboard
+/// routing, DPI invalidation, `IBeam` cursor declaration, and non-redundant visual sync.
+pub fn ViewCtx::register_editor(
+  self : ViewCtx,
+  focus_node : @focus.FocusId,
+  view : @editor.TextEditorView,
+  scope? : @delta.OwnerScope,
+) -> Unit {
+  let owner = match scope {
+    Some(s) => s
+    None => self.owner
+  }
+  self.core.register_editor(focus_node, view, owner)
 }
 
 ///|

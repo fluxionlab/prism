@@ -12,8 +12,16 @@ pub const PROTOCOL_VERSION : Int32 = 1
 pub const HOST_EVENT_MAGIC : UInt32 = 0x454D5250U
 
 ///|
-/// Fixed byte length of an encoded `HostEvent` packet (`56 % 8 == 0`).
+/// Fixed byte length of a base `HostEvent` packet (`56 % 8 == 0`).
 pub const HOST_EVENT_BYTES : Int32 = 56
+
+///|
+/// Fixed byte length of a `PointerWheel` `HostEvent` packet (`64 % 8 == 0`).
+pub const HOST_EVENT_WHEEL_BYTES : Int32 = 64
+
+///|
+/// Maximum UTF-16 code-unit payload length accepted in variable-length `HostEvent` packets.
+pub const HOST_EVENT_MAX_UTF16_LEN : Int32 = 1048576
 
 ///|
 /// Little-endian magic for downlink `FrameCommit` packets (`"PRMF"`).
@@ -126,6 +134,185 @@ pub const EVENT_TAG_SURFACE_LOST : Int32 = 10
 ///|
 /// Event tag: deterministic lifecycle probe step (`1..5`) for `APP_KIND_LIFECYCLE_PROBE`.
 pub const EVENT_TAG_PROBE_STEP : Int32 = 11
+
+///|
+/// Event tag: precise pixel wheel scroll (`delta_x`, `delta_y`), fixed 64 bytes.
+pub const EVENT_TAG_POINTER_WHEEL : Int32 = 12
+
+///|
+/// Event tag: pointer capture cancelled (e.g. window focus loss / `WM_CAPTURECHANGED`).
+pub const EVENT_TAG_POINTER_CANCEL : Int32 = 13
+
+///|
+/// Event tag: periodic caret blink heartbeat (zero layout/remeasure micro-damage).
+pub const EVENT_TAG_CARET_BLINK_TICK : Int32 = 14
+
+///|
+/// Event tag: keyboard key event (variable-length UTF-16 LE text payload).
+pub const EVENT_TAG_KEY_EVENT : Int32 = 15
+
+///|
+/// Event tag: macOS/unified IME `setMarkedText` (variable-length UTF-16 LE payload).
+pub const EVENT_TAG_IME_SET_MARKED_TEXT : Int32 = 16
+
+///|
+/// Event tag: Windows/IMM32 IME composition update (variable-length UTF-16 LE payload).
+pub const EVENT_TAG_IME_UPDATE_COMPOSITION : Int32 = 17
+
+///|
+/// Event tag: IME `unmarkText` (commits active composition in place).
+pub const EVENT_TAG_IME_UNMARK_TEXT : Int32 = 18
+
+///|
+/// Event tag: IME cancel composition (reverts marked text and restores original selection).
+pub const EVENT_TAG_IME_CANCEL_COMPOSITION : Int32 = 19
+
+///|
+/// Event tag: IME `insertText` / commit result string (variable-length UTF-16 LE payload).
+pub const EVENT_TAG_IME_INSERT_TEXT : Int32 = 20
+
+///|
+/// Event tag: deterministic workspace test/command action (`APP_KIND_WORKSPACE`).
+pub const EVENT_TAG_WORKSPACE_ACTION : Int32 = 21
+
+///|
+/// Event tag: clipboard paste payload (variable-length UTF-16 LE payload).
+pub const EVENT_TAG_CLIPBOARD_PASTE : Int32 = 22
+
+///|
+/// Key event lifecycle kind tags (`0..2`).
+pub const KEY_KIND_DOWN : Int32 = 0
+
+///|
+/// Key event kind: auto-repeat.
+pub const KEY_KIND_REPEAT : Int32 = 1
+
+///|
+/// Key event kind: key released.
+pub const KEY_KIND_UP : Int32 = 2
+
+///|
+/// Key code tags (`0..16`) mapping 1:1 to `@focus.KeyCode`.
+pub const KEY_CODE_CHAR : Int32 = 0
+
+///|
+/// Key code tag: Tab.
+pub const KEY_CODE_TAB : Int32 = 1
+
+///|
+/// Key code tag: Enter.
+pub const KEY_CODE_ENTER : Int32 = 2
+
+///|
+/// Key code tag: Escape.
+pub const KEY_CODE_ESCAPE : Int32 = 3
+
+///|
+/// Key code tag: Space.
+pub const KEY_CODE_SPACE : Int32 = 4
+
+///|
+/// Key code tag: Backspace.
+pub const KEY_CODE_BACKSPACE : Int32 = 5
+
+///|
+/// Key code tag: Delete.
+pub const KEY_CODE_DELETE : Int32 = 6
+
+///|
+/// Key code tag: ArrowUp.
+pub const KEY_CODE_ARROW_UP : Int32 = 7
+
+///|
+/// Key code tag: ArrowDown.
+pub const KEY_CODE_ARROW_DOWN : Int32 = 8
+
+///|
+/// Key code tag: ArrowLeft.
+pub const KEY_CODE_ARROW_LEFT : Int32 = 9
+
+///|
+/// Key code tag: ArrowRight.
+pub const KEY_CODE_ARROW_RIGHT : Int32 = 10
+
+///|
+/// Key code tag: Home.
+pub const KEY_CODE_HOME : Int32 = 11
+
+///|
+/// Key code tag: End.
+pub const KEY_CODE_END : Int32 = 12
+
+///|
+/// Key code tag: PageUp.
+pub const KEY_CODE_PAGE_UP : Int32 = 13
+
+///|
+/// Key code tag: PageDown.
+pub const KEY_CODE_PAGE_DOWN : Int32 = 14
+
+///|
+/// Key code tag: Function key `F(1..24)` (`key_arg = 1..24`).
+pub const KEY_CODE_F : Int32 = 15
+
+///|
+/// Key code tag: Named key (UTF-16 payload holds key name).
+pub const KEY_CODE_NAMED : Int32 = 16
+
+///|
+/// Sentinel value (`-1`) indicating no explicit IME replacement range (`NSNotFound`).
+pub const IME_NO_REPLACEMENT : Int32 = -1
+
+///|
+/// Workspace action tags (`1..8`) for `HostEvent::WorkspaceAction`.
+pub const WORKSPACE_ACTION_REORDER_ROWS : Int32 = 1
+
+///|
+/// Workspace action: open modal confirm dialog (`FocusTrap`).
+pub const WORKSPACE_ACTION_OPEN_MODAL : Int32 = 2
+
+///|
+/// Workspace action: close modal confirm dialog.
+pub const WORKSPACE_ACTION_CLOSE_MODAL : Int32 = 3
+
+///|
+/// Workspace action: toggle expand/collapse on a tree folder (`arg0` = folder index).
+pub const WORKSPACE_ACTION_TOGGLE_TREE_NODE : Int32 = 4
+
+///|
+/// Workspace action: scroll the 100k-row virtual table to row index `arg0`.
+pub const WORKSPACE_ACTION_SCROLL_TABLE_TO_ROW : Int32 = 5
+
+///|
+/// Workspace action: programmatically focus active row's editor.
+pub const WORKSPACE_ACTION_FOCUS_EDITOR : Int32 = 6
+
+///|
+/// Workspace action: reset horizontal `SplitPane` to default width.
+pub const WORKSPACE_ACTION_RESET_SPLIT : Int32 = 7
+
+///|
+/// Workspace action: open context menu at `(arg0, arg1)`.
+pub const WORKSPACE_ACTION_OPEN_CONTEXT_MENU : Int32 = 8
+
+///|
+/// Minimum valid workspace action tag.
+pub const WORKSPACE_ACTION_MIN : Int32 = 1
+
+///|
+/// Maximum valid workspace action tag.
+pub const WORKSPACE_ACTION_MAX : Int32 = 8
+
+///|
+/// Computes the 8-byte aligned encoded byte length for a variable-length UTF-16
+/// `HostEvent` packet carrying `utf16_len` code units (`align8(56 + utf16_len * 2)`).
+pub fn host_event_aligned_bytes(utf16_len : Int32) -> Int32 {
+  if utf16_len <= 0 {
+    HOST_EVENT_BYTES
+  } else {
+    HOST_EVENT_BYTES + ((utf16_len + 3) / 4) * WIRE_ALIGNMENT
+  }
+}
 
 ///|
 /// Minimum valid step value for `HostEvent::ProbeStep`.
@@ -249,7 +436,7 @@ pub fn CursorKind::from_tag(tag : Int32) -> CursorKind? {
 }
 
 ///|
-/// Uplink host-to-coordinator event message (fixed 56-byte little-endian wire packet).
+/// Uplink host-to-coordinator event message (8-byte aligned little-endian wire packet).
 #derive(Eq, Debug)
 pub(all) enum HostEvent {
   PointerMove(pointer_id~ : Int32, x~ : Double, y~ : Double, modifiers~ : Int32)
@@ -277,6 +464,36 @@ pub(all) enum HostEvent {
   IdleTick
   SurfaceLost
   ProbeStep(step~ : Int32)
+  PointerWheel(
+    pointer_id~ : Int32,
+    x~ : Double,
+    y~ : Double,
+    delta_x~ : Double,
+    delta_y~ : Double,
+    modifiers~ : Int32,
+  )
+  PointerCancel(pointer_id~ : Int32)
+  CaretBlinkTick
+  KeyEvent(
+    key_kind~ : Int32,
+    key_code_tag~ : Int32,
+    key_arg~ : Int32,
+    modifiers~ : Int32,
+    text~ : String,
+  )
+  ImeSetMarkedText(
+    text~ : String,
+    sub_sel_start~ : Int32,
+    sub_sel_len~ : Int32,
+    rep_start~ : Int32,
+    rep_len~ : Int32,
+  )
+  ImeUpdateComposition(text~ : String, cursor_pos~ : Int32)
+  ImeUnmarkText
+  ImeCancelComposition
+  ImeInsertText(text~ : String, rep_start~ : Int32, rep_len~ : Int32)
+  WorkspaceAction(action~ : Int32, arg0~ : Int32, arg1~ : Int32)
+  ClipboardPaste(text~ : String)
 }
 
 ///|

@@ -2,6 +2,10 @@
 priv struct ShapedEntry {
   text : String
   font_size : Double
+  line_height : Double
+  char_w : Double
+  line_count : Int32
+  chars_per_line : Int32
   mut layout_held : Bool
   mut scene_held : Bool
   mut candidate_held : Int32
@@ -110,23 +114,24 @@ pub fn ShapedTextPool::measure(
   let char_w = font_size * 0.6
   let utf16_len = text.length()
   let raw_w = utf16_len.to_double() * char_w
-  let (final_w, line_count) = match available_width {
+  let (final_w, line_count, cpl) = match available_width {
     Definite(max_w) =>
       if max_w > 0.0 &&
         raw_w > max_w &&
         style.wrap() != @layout.TextWrap::NoWrap {
         let chars_per_line = (max_w / char_w).floor().to_int()
-        let cpl = if chars_per_line < 1 { 1 } else { chars_per_line }
-        let lines = (utf16_len + cpl - 1) / cpl
+        let safe_cpl = if chars_per_line < 1 { 1 } else { chars_per_line }
+        let lines = (utf16_len + safe_cpl - 1) / safe_cpl
         let clamped_lines = match style.max_lines() {
           Some(limit) if limit > 0 && lines > limit => limit
           _ => if lines < 1 { 1 } else { lines }
         }
-        (max_w, clamped_lines)
+        (max_w, clamped_lines, safe_cpl)
       } else {
-        (raw_w, 1)
+        (raw_w, 1, if utf16_len > 0 { utf16_len } else { 1 })
       }
-    MinContent | MaxContent => (raw_w, 1)
+    MinContent | MaxContent =>
+      (raw_w, 1, if utf16_len > 0 { utf16_len } else { 1 })
   }
   let final_h = line_count.to_double() * line_height
   let first_baseline = font_size * 0.8
@@ -136,6 +141,10 @@ pub fn ShapedTextPool::measure(
   self.entries.set(id, {
     text,
     font_size,
+    line_height,
+    char_w,
+    line_count,
+    chars_per_line: cpl,
     layout_held: true,
     scene_held: false,
     candidate_held: 0,
@@ -191,6 +200,185 @@ pub impl @layout.TextMeasurer for ShapedTextPool with fn measure(
 ///|
 pub impl @layout.TextMeasurer for ShapedTextPool with fn release(self, id) {
   self.release(id)
+}
+
+///|
+fn ShapedTextPool::resolve_entry(
+  self : ShapedTextPool,
+  id : @layout.ShapedTextId,
+) -> ShapedEntry? {
+  let raw_u64 = id.to_u64()
+  if raw_u64 == 0UL || raw_u64 > 2147483647UL {
+    return None
+  }
+  self.entries.get(raw_u64.to_int())
+}
+
+///|
+fn ShapedTextPool::caret_rect_impl(
+  self : ShapedTextPool,
+  id : @layout.ShapedTextId,
+  utf16_offset : Int32,
+) -> @layout.Rect? {
+  match self.resolve_entry(id) {
+    None => None
+    Some(entry) => {
+      let off = @editor.snap_utf16_down(entry.text, utf16_offset)
+      let cpl = if entry.chars_per_line < 1 { 1 } else { entry.chars_per_line }
+      let line_idx = if entry.line_count <= 1 {
+        0
+      } else {
+        let raw_line = off / cpl
+        if raw_line >= entry.line_count {
+          entry.line_count - 1
+        } else {
+          raw_line
+        }
+      }
+      let col = off - line_idx * cpl
+      let x = col.to_double() * entry.char_w
+      let y = line_idx.to_double() * entry.line_height
+      Some(@layout.Rect::new(x, y, 2.0, entry.line_height))
+    }
+  }
+}
+
+///|
+fn ShapedTextPool::selection_rects_impl(
+  self : ShapedTextPool,
+  id : @layout.ShapedTextId,
+  start_utf16 : Int32,
+  end_utf16 : Int32,
+) -> Array[@layout.Rect] {
+  let out : Array[@layout.Rect] = []
+  match self.resolve_entry(id) {
+    None => out
+    Some(entry) => {
+      let lo = if start_utf16 <= end_utf16 { start_utf16 } else { end_utf16 }
+      let hi = if start_utf16 <= end_utf16 { end_utf16 } else { start_utf16 }
+      let s = @editor.snap_utf16_down(entry.text, lo)
+      let e = @editor.snap_utf16_up(entry.text, hi)
+      if e <= s {
+        return out
+      }
+      let cpl = if entry.chars_per_line < 1 { 1 } else { entry.chars_per_line }
+      if entry.line_count <= 1 {
+        let x0 = s.to_double() * entry.char_w
+        let x1 = e.to_double() * entry.char_w
+        out.push(@layout.Rect::new(x0, 0.0, x1 - x0, entry.line_height))
+        return out
+      }
+      for line = 0; line < entry.line_count; line = line + 1 {
+        let line_s = line * cpl
+        let line_e = if line + 1 == entry.line_count {
+          entry.text.length()
+        } else {
+          (line + 1) * cpl
+        }
+        let seg_s = if s > line_s { s } else { line_s }
+        let seg_e = if e < line_e { e } else { line_e }
+        if seg_e > seg_s {
+          let x0 = (seg_s - line_s).to_double() * entry.char_w
+          let x1 = (seg_e - line_s).to_double() * entry.char_w
+          out.push(
+            @layout.Rect::new(
+              x0,
+              line.to_double() * entry.line_height,
+              x1 - x0,
+              entry.line_height,
+            ),
+          )
+        }
+      }
+      out
+    }
+  }
+}
+
+///|
+fn ShapedTextPool::hit_test_point_impl(
+  self : ShapedTextPool,
+  id : @layout.ShapedTextId,
+  local_point : @layout.Point,
+) -> @layout.TextHitResult? {
+  match self.resolve_entry(id) {
+    None => None
+    Some(entry) => {
+      let line_idx = if entry.line_count <= 1 || entry.line_height <= 0.0 {
+        0
+      } else {
+        let raw = (local_point.y() / entry.line_height).floor().to_int()
+        if raw < 0 {
+          0
+        } else if raw >= entry.line_count {
+          entry.line_count - 1
+        } else {
+          raw
+        }
+      }
+      let cpl = if entry.chars_per_line < 1 { 1 } else { entry.chars_per_line }
+      let line_start = line_idx * cpl
+      let line_end = if line_idx + 1 >= entry.line_count {
+        entry.text.length()
+      } else {
+        let cand = (line_idx + 1) * cpl
+        if cand > entry.text.length() {
+          entry.text.length()
+        } else {
+          cand
+        }
+      }
+      let col_f = if local_point.x() <= 0.0 || entry.char_w <= 0.0 {
+        0.0
+      } else {
+        local_point.x() / entry.char_w
+      }
+      let col_idx = col_f.round().to_int()
+      let raw_off = line_start + col_idx
+      let clamped = if raw_off < line_start {
+        line_start
+      } else if raw_off > line_end {
+        line_end
+      } else {
+        raw_off
+      }
+      let snapped = @editor.snap_utf16_down(entry.text, clamped)
+      let affinity = if col_f - col_f.floor() >= 0.5 {
+        @layout.TextAffinity::Trailing
+      } else {
+        @layout.TextAffinity::Leading
+      }
+      Some(@layout.TextHitResult::new(snapped, affinity, line_idx))
+    }
+  }
+}
+
+///|
+pub impl @layout.TextLayoutQuery for ShapedTextPool with fn caret_rect(
+  self,
+  id,
+  utf16_offset,
+) {
+  self.caret_rect_impl(id, utf16_offset)
+}
+
+///|
+pub impl @layout.TextLayoutQuery for ShapedTextPool with fn selection_rects(
+  self,
+  id,
+  start_utf16,
+  end_utf16,
+) {
+  self.selection_rects_impl(id, start_utf16, end_utf16)
+}
+
+///|
+pub impl @layout.TextLayoutQuery for ShapedTextPool with fn hit_test_point(
+  self,
+  id,
+  local_point,
+) {
+  self.hit_test_point_impl(id, local_point)
 }
 
 ///|
@@ -517,6 +705,7 @@ pub fn VirtualHost::new(
 ) -> VirtualHost {
   let session = AppSession::new(root, width~, height~, scale_factor~)
   let pool = ShapedTextPool::new()
+  session.set_text_layout_query(Some(pool))
   let host : VirtualHost = {
     session,
     pool,
@@ -653,6 +842,72 @@ pub fn VirtualHost::text_pool(self : VirtualHost) -> ShapedTextPool {
 /// Returns the underlying `AppSession` of this `VirtualHost`.
 pub fn VirtualHost::app_session(self : VirtualHost) -> AppSession {
   self.session
+}
+
+///|
+/// Sets the platform kind (`MacOS` or `Windows`) on this host's `FocusManager`.
+pub fn VirtualHost::set_platform(
+  self : VirtualHost,
+  platform : @focus.PlatformKind,
+) -> Unit {
+  self.session.set_platform(platform)
+}
+
+///|
+/// Returns the active platform kind on this host's `FocusManager`.
+pub fn VirtualHost::platform(self : VirtualHost) -> @focus.PlatformKind {
+  self.session.platform()
+}
+
+///|
+/// Sets the virtual host's clipboard contents.
+pub fn VirtualHost::set_clipboard_text(
+  self : VirtualHost,
+  text : String,
+) -> Unit {
+  self.session.set_clipboard_text(text)
+}
+
+///|
+/// Returns the virtual host's current clipboard contents.
+pub fn VirtualHost::clipboard_text(self : VirtualHost) -> String {
+  self.session.clipboard_text()
+}
+
+///|
+/// Queries non-reentrant interaction state (pointer capture, IME, focus, cursor).
+pub fn VirtualHost::query_interaction_state(
+  self : VirtualHost,
+) -> InteractionState {
+  self.session.query_interaction_state()
+}
+
+///|
+/// Queries world-space IME range rect `(rect, actual_start, actual_len)`.
+pub fn VirtualHost::query_ime_rect_for_range(
+  self : VirtualHost,
+  start : Int32,
+  len : Int32,
+) -> (@locus.Rect, Int32, Int32)? {
+  self.session.query_ime_rect_for_range(start, len)
+}
+
+///|
+/// Queries IME substring `(substr, actual_start, actual_len)`.
+pub fn VirtualHost::query_ime_substring(
+  self : VirtualHost,
+  start : Int32,
+  len : Int32,
+) -> (String, Int32, Int32)? {
+  self.session.query_ime_substring(start, len)
+}
+
+///|
+/// Queries unified `WorkspaceSnapshot` when mounted with `APP_KIND_WORKSPACE`.
+pub fn VirtualHost::query_workspace_snapshot(
+  self : VirtualHost,
+) -> WorkspaceSnapshot? {
+  self.session.query_workspace_snapshot()
 }
 
 ///|

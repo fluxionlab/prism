@@ -2261,6 +2261,99 @@ static void test_window_utf16_probe_and_unregistered_callback_drop(void) {
   mw_win_ctx_deinit(&rel_drop_ctx);
 }
 
+static void test_extended_wire_host_events_tags_12_to_22(void) {
+  uint8_t buf[128];
+  size_t written = 0;
+  prism_host_event_t dec;
+  int32_t err_off = -1;
+
+  /* 1. PointerWheel (64 bytes, finite & non-finite rejection) */
+  prism_host_event_t ev_wheel = prism_event_pointer_wheel(
+      0, 400.0, 82.5, -12.5, 36.0, PRISM_MODIFIER_SHIFT);
+  CHECK_EQ_I32(
+      prism_encode_host_event_ex(&ev_wheel, buf, sizeof(buf), &written),
+      PRISM_OK, "encode PointerWheel ok");
+  CHECK_EQ_I32((int32_t)written, PRISM_HOST_EVENT_WHEEL_BYTES, "PointerWheel == 64B");
+  CHECK_EQ_I32(prism_encode_host_event(&ev_wheel, buf), PRISM_ERR_LENGTH_MISMATCH, "56B helper rejects 64B wheel");
+  CHECK_EQ_I32(prism_decode_host_event(buf, written, &dec, &err_off), PRISM_OK, "decode PointerWheel ok");
+  CHECK_EQ_I32(dec.tag, PRISM_EVENT_TAG_POINTER_WHEEL, "wheel tag == 12");
+  CHECK(dec.f0 == 400.0 && dec.f1 == 82.5 && dec.f2 == -12.5 && dec.f3 == 36.0, "wheel doubles match");
+  CHECK_EQ_I32(prism_decode_host_event(buf, 56, &dec, &err_off), PRISM_ERR_TRUNCATED_PAYLOAD, "truncated wheel rejected");
+  uint8_t bad_wheel[PRISM_HOST_EVENT_WHEEL_BYTES];
+  memcpy(bad_wheel, buf, sizeof(bad_wheel));
+  /* Patch NaN into delta_y at offset 56 */
+  uint64_t nan_bits = 0x7FF8000000000000ULL;
+  memcpy(bad_wheel + 56, &nan_bits, 8);
+  CHECK_EQ_I32(prism_decode_host_event(bad_wheel, sizeof(bad_wheel), &dec, &err_off), PRISM_ERR_NON_FINITE_FLOAT, "wheel NaN rejected");
+  CHECK_EQ_I32(err_off, 56, "wheel NaN err_off == 56");
+
+  /* 2. PointerCancel, CaretBlinkTick, ImeUnmarkText, ImeCancelComposition, WorkspaceAction */
+  prism_host_event_t fixed_evs[5];
+  fixed_evs[0] = prism_event_pointer_cancel(1);
+  fixed_evs[1] = prism_event_caret_blink_tick();
+  fixed_evs[2] = prism_event_ime_unmark_text();
+  fixed_evs[3] = prism_event_ime_cancel_composition();
+  fixed_evs[4] = prism_event_workspace_action(PRISM_WORKSPACE_ACTION_REORDER_ROWS, 0, 2);
+  for (size_t i = 0; i < 5; i++) {
+    uint8_t fbuf[PRISM_HOST_EVENT_BYTES];
+    CHECK_EQ_I32(prism_encode_host_event(&fixed_evs[i], fbuf), PRISM_OK, "encode fixed extended event");
+    CHECK_EQ_I32(prism_decode_host_event(fbuf, sizeof(fbuf), &dec, &err_off), PRISM_OK, "decode fixed extended event");
+    CHECK_EQ_I32(dec.tag, fixed_evs[i].tag, "fixed extended tag matches");
+  }
+
+  /* 3. Variable-length UTF-16 LE events: CJK + Emoji surrogate pair + 0..5 code units padding */
+  const uint16_t u16_cjk_emoji[5] = {0x4E2DU, 0x6587U, 0xD83DU, 0xDE80U, 0x0041U}; /* 中文🚀A */
+  prism_host_event_t ev_marked = prism_event_ime_set_marked_text(
+      u16_cjk_emoji, 5, 0, 2, PRISM_IME_NO_REPLACEMENT, 0);
+  CHECK_EQ_I32(prism_encode_host_event_ex(&ev_marked, buf, sizeof(buf), &written), PRISM_OK, "encode ImeSetMarkedText ok");
+  CHECK_EQ_I32((int32_t)written, 72, "5 UTF-16 units align to 72B");
+  CHECK_EQ_I32(prism_decode_host_event(buf, written, &dec, &err_off), PRISM_OK, "decode ImeSetMarkedText ok");
+  CHECK_EQ_I32(dec.text_utf16_len, 5, "decoded utf16_len == 5");
+  uint16_t read_back[8];
+  memset(read_back, 0, sizeof(read_back));
+  CHECK_EQ_I32(prism_host_event_read_utf16(&dec, read_back, 8), PRISM_OK, "read_utf16 ok");
+  CHECK(memcmp(read_back, u16_cjk_emoji, sizeof(u16_cjk_emoji)) == 0, "UTF-16 CJK+Emoji exact roundtrip");
+
+  /* Non-zero trailing padding bytes at [66..71] must be rejected */
+  for (int32_t pad = 66; pad < 72; pad++) {
+    uint8_t bad[72];
+    memcpy(bad, buf, 72);
+    bad[pad] = 0x01;
+    err_off = -1;
+    CHECK_EQ_I32(prism_decode_host_event(bad, 72, &dec, &err_off), PRISM_ERR_NON_ZERO_PADDING, "trailing UTF-16 pad rejected");
+    CHECK_EQ_I32(err_off, pad, "trailing pad err_off matches");
+  }
+
+  /* KeyEvent, ImeUpdateComposition, ImeInsertText, ClipboardPaste roundtrips */
+  const uint16_t u16_z[1] = {0x007AU};
+  prism_host_event_t ev_key = prism_event_key(
+      PRISM_KEY_KIND_DOWN, PRISM_KEY_CODE_CHAR, 122, PRISM_MODIFIER_META, u16_z, 1);
+  CHECK_EQ_I32(prism_encode_host_event_ex(&ev_key, buf, sizeof(buf), &written), PRISM_OK, "encode KeyEvent ok");
+  CHECK_EQ_I32((int32_t)written, 64, "1 UTF-16 unit aligns to 64B");
+  CHECK_EQ_I32(prism_decode_host_event(buf, written, &dec, &err_off), PRISM_OK, "decode KeyEvent ok");
+  CHECK_EQ_I32(dec.click_count, 122, "KeyEvent key_arg == 'z'");
+
+  prism_host_event_t ev_comp = prism_event_ime_update_composition(u16_cjk_emoji, 2, 2);
+  CHECK_EQ_I32(prism_encode_host_event_ex(&ev_comp, buf, sizeof(buf), &written), PRISM_OK, "encode ImeUpdateComposition ok");
+  CHECK_EQ_I32(prism_decode_host_event(buf, written, &dec, &err_off), PRISM_OK, "decode ImeUpdateComposition ok");
+
+  prism_host_event_t ev_ins = prism_event_ime_insert_text(u16_cjk_emoji, 4, PRISM_IME_NO_REPLACEMENT, 0);
+  CHECK_EQ_I32(prism_encode_host_event_ex(&ev_ins, buf, sizeof(buf), &written), PRISM_OK, "encode ImeInsertText ok");
+  CHECK_EQ_I32(prism_decode_host_event(buf, written, &dec, &err_off), PRISM_OK, "decode ImeInsertText ok");
+
+  prism_host_event_t ev_paste = prism_event_clipboard_paste(u16_cjk_emoji, 5);
+  CHECK_EQ_I32(prism_encode_host_event_ex(&ev_paste, buf, sizeof(buf), &written), PRISM_OK, "encode ClipboardPaste ok");
+  CHECK_EQ_I32(prism_decode_host_event(buf, written, &dec, &err_off), PRISM_OK, "decode ClipboardPaste ok");
+
+  /* Negative validation: surrogate key_arg, bad workspace action, invalid replacement range, tag 23 */
+  prism_host_event_t bad_key = prism_event_key(PRISM_KEY_KIND_DOWN, PRISM_KEY_CODE_CHAR, 0xD800, 0, NULL, 0);
+  CHECK_EQ_I32(prism_encode_host_event_ex(&bad_key, buf, sizeof(buf), &written), PRISM_ERR_INVALID_VALUE, "surrogate key_arg rejected");
+  prism_host_event_t bad_act = prism_event_workspace_action(9, 0, 0);
+  CHECK_EQ_I32(prism_encode_host_event(&bad_act, buf), PRISM_ERR_INVALID_ENUM_TAG, "invalid workspace action rejected");
+  prism_host_event_t bad_rep = prism_event_ime_insert_text(u16_z, 1, PRISM_IME_NO_REPLACEMENT, 2);
+  CHECK_EQ_I32(prism_encode_host_event_ex(&bad_rep, buf, sizeof(buf), &written), PRISM_ERR_INVALID_VALUE, "invalid replacement range rejected");
+}
+
 int main(void) {
   test_runtime_and_vtable_boundaries();
   test_utf16_embedded_nul_and_emoji_roundtrip();
@@ -2277,6 +2370,7 @@ int main(void) {
   test_goal3_frame_rejection_click_resync_and_surface_lost_both_paths();
   test_goal3_async_gpu_in_flight_early_window_close_deferred_release();
   test_window_utf16_probe_and_unregistered_callback_drop();
+  test_extended_wire_host_events_tags_12_to_22();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
   prism_window_router_stats_t rstats = prism_bridge_window_get_router_stats();
@@ -2312,7 +2406,7 @@ int main(void) {
     fprintf(stderr, "C11_ROUNDTRIP_FAILED failures=%d\n", g_failures);
     return 1;
   }
-  printf("C11_ROUNDTRIP_PASS tests=15 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1\n",
+  printf("C11_ROUNDTRIP_PASS tests=16 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1\n",
          (long long)rc.moonbit_init_calls,
          (long long)rc.bytes_alloc_count,
          (long long)rc.bytes_decref_count);

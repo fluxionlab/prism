@@ -114,9 +114,108 @@ fn check_valid_modifiers(
 }
 
 ///|
-/// Encodes a `HostEvent` into a fixed 56-byte (`% 8 == 0`) little-endian wire packet.
+fn validate_key_fields(
+  key_kind : Int32,
+  key_code_tag : Int32,
+  key_arg : Int32,
+  modifiers : Int32,
+) -> Result[Unit, ProtocolError] {
+  if key_kind < KEY_KIND_DOWN || key_kind > KEY_KIND_UP {
+    return Err(ProtocolError::InvalidEnumTag(offset=16, tag=key_kind))
+  }
+  if key_code_tag < KEY_CODE_CHAR || key_code_tag > KEY_CODE_NAMED {
+    return Err(ProtocolError::InvalidEnumTag(offset=20, tag=key_code_tag))
+  }
+  if key_code_tag == KEY_CODE_CHAR {
+    if key_arg < 0 ||
+      key_arg > 0x10FFFF ||
+      (key_arg >= 0xD800 && key_arg <= 0xDFFF) {
+      return Err(ProtocolError::InvalidValue(offset=24))
+    }
+  } else if key_code_tag == KEY_CODE_F {
+    if key_arg < 1 || key_arg > 24 {
+      return Err(ProtocolError::InvalidValue(offset=24))
+    }
+  } else if key_arg != 0 {
+    return Err(ProtocolError::InvalidValue(offset=24))
+  }
+  check_valid_modifiers(modifiers, 28)
+}
+
+///|
+fn validate_replacement_range(
+  rep_start : Int32,
+  rep_len : Int32,
+  start_offset : Int32,
+  len_offset : Int32,
+) -> Result[Unit, ProtocolError] {
+  if rep_start < IME_NO_REPLACEMENT {
+    return Err(ProtocolError::InvalidValue(offset=start_offset))
+  }
+  if rep_start == IME_NO_REPLACEMENT {
+    if rep_len != 0 {
+      return Err(ProtocolError::InvalidValue(offset=len_offset))
+    }
+  } else if rep_len < 0 {
+    return Err(ProtocolError::NegativeCount(offset=len_offset, value=rep_len))
+  }
+  Ok(())
+}
+
+///|
+fn write_utf16le_padded(buf : Buffer, text : String, aligned_len : Int32) -> Unit {
+  let utf16_len = text.length()
+  for i = 0; i < utf16_len; i = i + 1 {
+    let cu = text.code_unit_at(i).to_int()
+    buf.write_byte((cu & 0xFF).to_byte())
+    buf.write_byte(((cu >> 8) & 0xFF).to_byte())
+  }
+  let payload_end = HOST_EVENT_BYTES + utf16_len * 2
+  for _p = payload_end; _p < aligned_len; _p = _p + 1 {
+    buf.write_byte(b'\x00')
+  }
+}
+
+///|
+fn read_utf16le_padded(
+  bytes : Bytes,
+  utf16_len : Int32,
+  aligned_len : Int32,
+) -> Result[String, ProtocolError] {
+  let payload_end = HOST_EVENT_BYTES + utf16_len * 2
+  for p = payload_end; p < aligned_len; p = p + 1 {
+    if bytes[p] != b'\x00' {
+      return Err(ProtocolError::NonZeroPadding(offset=p))
+    }
+  }
+  if utf16_len == 0 {
+    Ok("")
+  } else {
+    Ok(bytes.to_unchecked_string(offset=HOST_EVENT_BYTES, len=utf16_len * 2))
+  }
+}
+
+///|
+/// Encodes a `HostEvent` into an 8-byte aligned little-endian wire packet
+/// (`56` bytes for base events, `64` bytes for `PointerWheel`, or
+/// `align8(56 + utf16_len * 2)` for variable-length UTF-16 events).
 pub fn encode_host_event(event : HostEvent) -> Result[Bytes, ProtocolError] {
-  let buf = Buffer(capacity=HOST_EVENT_BYTES)
+  let cap = match event {
+    PointerWheel(..) => HOST_EVENT_WHEEL_BYTES
+    KeyEvent(text~, ..)
+    | ImeSetMarkedText(text~, ..)
+    | ImeUpdateComposition(text~, ..)
+    | ImeInsertText(text~, ..)
+    | ClipboardPaste(text~) => {
+      let u16 = text.length()
+      if u16 > HOST_EVENT_MAX_UTF16_LEN {
+        return Err(ProtocolError::InvalidValue(offset=32))
+      }
+      host_event_aligned_bytes(u16)
+    }
+    _ => HOST_EVENT_BYTES
+  }
+  let buf = Buffer(capacity=cap)
   write_u32_le(buf, HOST_EVENT_MAGIC)
   write_i32_le(buf, PROTOCOL_VERSION)
   match event {
@@ -307,12 +406,198 @@ pub fn encode_host_event(event : HostEvent) -> Result[Bytes, ProtocolError] {
       write_f64_le(buf, 0.0)
       write_f64_le(buf, 0.0)
     }
+    PointerWheel(pointer_id~, x~, y~, delta_x~, delta_y~, modifiers~) => {
+      if pointer_id < 0 {
+        return Err(ProtocolError::InvalidValue(offset=16))
+      }
+      if check_valid_modifiers(modifiers, 28) is Err(e) {
+        return Err(e)
+      }
+      if !is_finite_double(x) {
+        return Err(ProtocolError::NonFiniteFloat(offset=32))
+      }
+      if !is_finite_double(y) {
+        return Err(ProtocolError::NonFiniteFloat(offset=40))
+      }
+      if !is_finite_double(delta_x) {
+        return Err(ProtocolError::NonFiniteFloat(offset=48))
+      }
+      if !is_finite_double(delta_y) {
+        return Err(ProtocolError::NonFiniteFloat(offset=56))
+      }
+      write_i32_le(buf, EVENT_TAG_POINTER_WHEEL)
+      write_i32_le(buf, HOST_EVENT_WHEEL_BYTES)
+      write_i32_le(buf, pointer_id)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, modifiers)
+      write_f64_le(buf, x)
+      write_f64_le(buf, y)
+      write_f64_le(buf, delta_x)
+      write_f64_le(buf, delta_y)
+    }
+    PointerCancel(pointer_id~) => {
+      if pointer_id < 0 {
+        return Err(ProtocolError::InvalidValue(offset=16))
+      }
+      write_i32_le(buf, EVENT_TAG_POINTER_CANCEL)
+      write_i32_le(buf, HOST_EVENT_BYTES)
+      write_i32_le(buf, pointer_id)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+    }
+    CaretBlinkTick => {
+      write_i32_le(buf, EVENT_TAG_CARET_BLINK_TICK)
+      write_i32_le(buf, HOST_EVENT_BYTES)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+    }
+    KeyEvent(key_kind~, key_code_tag~, key_arg~, modifiers~, text~) => {
+      if validate_key_fields(key_kind, key_code_tag, key_arg, modifiers)
+        is Err(e) {
+        return Err(e)
+      }
+      let utf16_len = text.length()
+      let total = host_event_aligned_bytes(utf16_len)
+      write_i32_le(buf, EVENT_TAG_KEY_EVENT)
+      write_i32_le(buf, total)
+      write_i32_le(buf, key_kind)
+      write_i32_le(buf, key_code_tag)
+      write_i32_le(buf, key_arg)
+      write_i32_le(buf, modifiers)
+      write_i32_le(buf, utf16_len)
+      write_i32_le(buf, 0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+      write_utf16le_padded(buf, text, total)
+    }
+    ImeSetMarkedText(text~, sub_sel_start~, sub_sel_len~, rep_start~, rep_len~) => {
+      if sub_sel_start < 0 {
+        return Err(ProtocolError::NegativeCount(offset=16, value=sub_sel_start))
+      }
+      if sub_sel_len < 0 {
+        return Err(ProtocolError::NegativeCount(offset=20, value=sub_sel_len))
+      }
+      if validate_replacement_range(rep_start, rep_len, 24, 28) is Err(e) {
+        return Err(e)
+      }
+      let utf16_len = text.length()
+      let total = host_event_aligned_bytes(utf16_len)
+      write_i32_le(buf, EVENT_TAG_IME_SET_MARKED_TEXT)
+      write_i32_le(buf, total)
+      write_i32_le(buf, sub_sel_start)
+      write_i32_le(buf, sub_sel_len)
+      write_i32_le(buf, rep_start)
+      write_i32_le(buf, rep_len)
+      write_i32_le(buf, utf16_len)
+      write_i32_le(buf, 0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+      write_utf16le_padded(buf, text, total)
+    }
+    ImeUpdateComposition(text~, cursor_pos~) => {
+      if cursor_pos < 0 {
+        return Err(ProtocolError::NegativeCount(offset=16, value=cursor_pos))
+      }
+      let utf16_len = text.length()
+      let total = host_event_aligned_bytes(utf16_len)
+      write_i32_le(buf, EVENT_TAG_IME_UPDATE_COMPOSITION)
+      write_i32_le(buf, total)
+      write_i32_le(buf, cursor_pos)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, utf16_len)
+      write_i32_le(buf, 0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+      write_utf16le_padded(buf, text, total)
+    }
+    ImeUnmarkText => {
+      write_i32_le(buf, EVENT_TAG_IME_UNMARK_TEXT)
+      write_i32_le(buf, HOST_EVENT_BYTES)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+    }
+    ImeCancelComposition => {
+      write_i32_le(buf, EVENT_TAG_IME_CANCEL_COMPOSITION)
+      write_i32_le(buf, HOST_EVENT_BYTES)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+    }
+    ImeInsertText(text~, rep_start~, rep_len~) => {
+      if validate_replacement_range(rep_start, rep_len, 16, 20) is Err(e) {
+        return Err(e)
+      }
+      let utf16_len = text.length()
+      let total = host_event_aligned_bytes(utf16_len)
+      write_i32_le(buf, EVENT_TAG_IME_INSERT_TEXT)
+      write_i32_le(buf, total)
+      write_i32_le(buf, rep_start)
+      write_i32_le(buf, rep_len)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, utf16_len)
+      write_i32_le(buf, 0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+      write_utf16le_padded(buf, text, total)
+    }
+    WorkspaceAction(action~, arg0~, arg1~) => {
+      if action < WORKSPACE_ACTION_MIN || action > WORKSPACE_ACTION_MAX {
+        return Err(ProtocolError::InvalidEnumTag(offset=16, tag=action))
+      }
+      write_i32_le(buf, EVENT_TAG_WORKSPACE_ACTION)
+      write_i32_le(buf, HOST_EVENT_BYTES)
+      write_i32_le(buf, action)
+      write_i32_le(buf, arg0)
+      write_i32_le(buf, arg1)
+      write_i32_le(buf, 0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+    }
+    ClipboardPaste(text~) => {
+      let utf16_len = text.length()
+      let total = host_event_aligned_bytes(utf16_len)
+      write_i32_le(buf, EVENT_TAG_CLIPBOARD_PASTE)
+      write_i32_le(buf, total)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, utf16_len)
+      write_i32_le(buf, 0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+      write_utf16le_padded(buf, text, total)
+    }
   }
   Ok(buf.to_bytes())
 }
 
 ///|
-/// Decodes and strictly validates a 56-byte little-endian `HostEvent` packet.
+/// Decodes and strictly validates an 8-byte aligned little-endian `HostEvent` packet
+/// (tags `1..22`, supporting fixed 56B, 64B `PointerWheel`, and variable-length UTF-16 LE).
 pub fn decode_host_event(bytes : Bytes) -> Result[HostEvent, ProtocolError] {
   let len = bytes.length()
   if len < 16 {
@@ -331,19 +616,58 @@ pub fn decode_host_event(bytes : Bytes) -> Result[HostEvent, ProtocolError] {
   if len % WIRE_ALIGNMENT != 0 {
     return Err(ProtocolError::UnalignedLength(len))
   }
-  if declared_len != HOST_EVENT_BYTES {
-    return Err(
-      ProtocolError::LengthMismatch(
-        expected=HOST_EVENT_BYTES,
-        actual=declared_len,
-      ),
-    )
-  }
-  if len < HOST_EVENT_BYTES {
-    return Err(ProtocolError::TruncatedPayload(offset=len))
-  }
-  if len > HOST_EVENT_BYTES {
-    return Err(ProtocolError::TrailingBytes(offset=HOST_EVENT_BYTES))
+  let is_var_utf16 = tag == EVENT_TAG_KEY_EVENT ||
+    tag == EVENT_TAG_IME_SET_MARKED_TEXT ||
+    tag == EVENT_TAG_IME_UPDATE_COMPOSITION ||
+    tag == EVENT_TAG_IME_INSERT_TEXT ||
+    tag == EVENT_TAG_CLIPBOARD_PASTE
+  if tag == EVENT_TAG_POINTER_WHEEL {
+    if declared_len != HOST_EVENT_WHEEL_BYTES {
+      return Err(
+        ProtocolError::LengthMismatch(
+          expected=HOST_EVENT_WHEEL_BYTES,
+          actual=declared_len,
+        ),
+      )
+    }
+    if len < HOST_EVENT_WHEEL_BYTES {
+      return Err(ProtocolError::TruncatedPayload(offset=len))
+    }
+    if len > HOST_EVENT_WHEEL_BYTES {
+      return Err(ProtocolError::TrailingBytes(offset=HOST_EVENT_WHEEL_BYTES))
+    }
+  } else if is_var_utf16 {
+    if declared_len < HOST_EVENT_BYTES {
+      return Err(
+        ProtocolError::LengthMismatch(
+          expected=HOST_EVENT_BYTES,
+          actual=declared_len,
+        ),
+      )
+    }
+    if declared_len % WIRE_ALIGNMENT != 0 {
+      return Err(ProtocolError::UnalignedLength(declared_len))
+    }
+    if len < HOST_EVENT_BYTES {
+      return Err(ProtocolError::TruncatedPayload(offset=len))
+    }
+  } else if tag >= EVENT_TAG_POINTER_MOVE && tag <= EVENT_TAG_CLIPBOARD_PASTE {
+    if declared_len != HOST_EVENT_BYTES {
+      return Err(
+        ProtocolError::LengthMismatch(
+          expected=HOST_EVENT_BYTES,
+          actual=declared_len,
+        ),
+      )
+    }
+    if len < HOST_EVENT_BYTES {
+      return Err(ProtocolError::TruncatedPayload(offset=len))
+    }
+    if len > HOST_EVENT_BYTES {
+      return Err(ProtocolError::TrailingBytes(offset=HOST_EVENT_BYTES))
+    }
+  } else {
+    return Err(ProtocolError::InvalidEnumTag(offset=8, tag~))
   }
   let pointer_id = read_i32_le_at(bytes, 16)
   let button_tag = read_i32_le_at(bytes, 20)
@@ -539,6 +863,262 @@ pub fn decode_host_event(bytes : Bytes) -> Result[HostEvent, ProtocolError] {
         return Err(e)
       }
       Ok(HostEvent::ProbeStep(step=pointer_id))
+    }
+    12 => {
+      if pointer_id < 0 {
+        return Err(ProtocolError::InvalidValue(offset=16))
+      }
+      if check_zero_i32_at(bytes, 20) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 24) is Err(e) {
+        return Err(e)
+      }
+      if check_valid_modifiers(modifiers, 28) is Err(e) {
+        return Err(e)
+      }
+      let x = match read_finite_double_at(bytes, 32) {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      let y = match read_finite_double_at(bytes, 40) {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      let delta_x = match read_finite_double_at(bytes, 48) {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      let delta_y = match read_finite_double_at(bytes, 56) {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      Ok(
+        HostEvent::PointerWheel(
+          pointer_id~,
+          x~,
+          y~,
+          delta_x~,
+          delta_y~,
+          modifiers~,
+        ),
+      )
+    }
+    13 => {
+      if pointer_id < 0 {
+        return Err(ProtocolError::InvalidValue(offset=16))
+      }
+      if check_zero_i32_at(bytes, 20) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 24) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 28) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 32) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 40) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 48) is Err(e) {
+        return Err(e)
+      }
+      Ok(HostEvent::PointerCancel(pointer_id~))
+    }
+    14 | 18 | 19 => {
+      if check_zero_i32_at(bytes, 16) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 20) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 24) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 28) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 32) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 40) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 48) is Err(e) {
+        return Err(e)
+      }
+      match tag {
+        14 => Ok(HostEvent::CaretBlinkTick)
+        18 => Ok(HostEvent::ImeUnmarkText)
+        _ => Ok(HostEvent::ImeCancelComposition)
+      }
+    }
+    15 | 16 | 17 | 20 | 22 => {
+      let utf16_len = read_i32_le_at(bytes, 32)
+      if utf16_len < 0 {
+        return Err(ProtocolError::NegativeCount(offset=32, value=utf16_len))
+      }
+      if utf16_len > HOST_EVENT_MAX_UTF16_LEN {
+        return Err(ProtocolError::InvalidValue(offset=32))
+      }
+      let expected_len = host_event_aligned_bytes(utf16_len)
+      if declared_len != expected_len {
+        return Err(
+          ProtocolError::LengthMismatch(
+            expected=expected_len,
+            actual=declared_len,
+          ),
+        )
+      }
+      if len < expected_len {
+        return Err(ProtocolError::TruncatedPayload(offset=len))
+      }
+      if len > expected_len {
+        return Err(ProtocolError::TrailingBytes(offset=expected_len))
+      }
+      if check_zero_i32_at(bytes, 36) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 40) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 48) is Err(e) {
+        return Err(e)
+      }
+      match tag {
+        15 => {
+          if validate_key_fields(pointer_id, button_tag, click_count, modifiers)
+            is Err(e) {
+            return Err(e)
+          }
+          let text = match read_utf16le_padded(bytes, utf16_len, expected_len) {
+            Ok(s) => s
+            Err(e) => return Err(e)
+          }
+          Ok(
+            HostEvent::KeyEvent(
+              key_kind=pointer_id,
+              key_code_tag=button_tag,
+              key_arg=click_count,
+              modifiers~,
+              text~,
+            ),
+          )
+        }
+        16 => {
+          if pointer_id < 0 {
+            return Err(ProtocolError::NegativeCount(offset=16, value=pointer_id))
+          }
+          if button_tag < 0 {
+            return Err(ProtocolError::NegativeCount(offset=20, value=button_tag))
+          }
+          if validate_replacement_range(click_count, modifiers, 24, 28)
+            is Err(e) {
+            return Err(e)
+          }
+          let text = match read_utf16le_padded(bytes, utf16_len, expected_len) {
+            Ok(s) => s
+            Err(e) => return Err(e)
+          }
+          Ok(
+            HostEvent::ImeSetMarkedText(
+              text~,
+              sub_sel_start=pointer_id,
+              sub_sel_len=button_tag,
+              rep_start=click_count,
+              rep_len=modifiers,
+            ),
+          )
+        }
+        17 => {
+          if pointer_id < 0 {
+            return Err(ProtocolError::NegativeCount(offset=16, value=pointer_id))
+          }
+          if check_zero_i32_at(bytes, 20) is Err(e) {
+            return Err(e)
+          }
+          if check_zero_i32_at(bytes, 24) is Err(e) {
+            return Err(e)
+          }
+          if check_zero_i32_at(bytes, 28) is Err(e) {
+            return Err(e)
+          }
+          let text = match read_utf16le_padded(bytes, utf16_len, expected_len) {
+            Ok(s) => s
+            Err(e) => return Err(e)
+          }
+          Ok(HostEvent::ImeUpdateComposition(text~, cursor_pos=pointer_id))
+        }
+        20 => {
+          if validate_replacement_range(pointer_id, button_tag, 16, 20)
+            is Err(e) {
+            return Err(e)
+          }
+          if check_zero_i32_at(bytes, 24) is Err(e) {
+            return Err(e)
+          }
+          if check_zero_i32_at(bytes, 28) is Err(e) {
+            return Err(e)
+          }
+          let text = match read_utf16le_padded(bytes, utf16_len, expected_len) {
+            Ok(s) => s
+            Err(e) => return Err(e)
+          }
+          Ok(
+            HostEvent::ImeInsertText(
+              text~,
+              rep_start=pointer_id,
+              rep_len=button_tag,
+            ),
+          )
+        }
+        _ => {
+          if check_zero_i32_at(bytes, 16) is Err(e) {
+            return Err(e)
+          }
+          if check_zero_i32_at(bytes, 20) is Err(e) {
+            return Err(e)
+          }
+          if check_zero_i32_at(bytes, 24) is Err(e) {
+            return Err(e)
+          }
+          if check_zero_i32_at(bytes, 28) is Err(e) {
+            return Err(e)
+          }
+          let text = match read_utf16le_padded(bytes, utf16_len, expected_len) {
+            Ok(s) => s
+            Err(e) => return Err(e)
+          }
+          Ok(HostEvent::ClipboardPaste(text~))
+        }
+      }
+    }
+    21 => {
+      if pointer_id < WORKSPACE_ACTION_MIN || pointer_id > WORKSPACE_ACTION_MAX {
+        return Err(ProtocolError::InvalidEnumTag(offset=16, tag=pointer_id))
+      }
+      if check_zero_i32_at(bytes, 28) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 32) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 40) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 48) is Err(e) {
+        return Err(e)
+      }
+      Ok(
+        HostEvent::WorkspaceAction(
+          action=pointer_id,
+          arg0=button_tag,
+          arg1=click_count,
+        ),
+      )
     }
     _ => Err(ProtocolError::InvalidEnumTag(offset=8, tag~))
   }
