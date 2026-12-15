@@ -66,6 +66,10 @@ void prism_windows_text_destroy_callback(
   std::free(shaped->line_widths);
   std::free(shaped->line_baselines);
   std::free(shaped->line_ascents);
+  std::free(shaped->line_tops);
+  std::free(shaped->line_heights);
+  std::free(shaped->line_start_utf16);
+  std::free(shaped->line_len_utf16);
   std::free(shaped);
   if (engine != nullptr) {
     engine->stats.dw_release_count += 1;
@@ -310,6 +314,7 @@ int32_t prism_windows_text_measure(
   }
   shaped->layout = layout;
   shaped->utf16_len = text_utf16_len;
+  shaped->default_line_height = (target_lh > 0.0) ? target_lh : (font_size * 1.25);
   if (text_utf16_len > 0) {
     shaped->text_utf16 = static_cast<uint16_t *>(
         std::malloc(static_cast<size_t>(text_utf16_len) * sizeof(uint16_t)));
@@ -328,13 +333,25 @@ int32_t prism_windows_text_measure(
     shaped->line_widths = static_cast<double *>(std::calloc(used_lines, sizeof(double)));
     shaped->line_baselines = static_cast<double *>(std::calloc(used_lines, sizeof(double)));
     shaped->line_ascents = static_cast<double *>(std::calloc(used_lines, sizeof(double)));
+    shaped->line_tops = static_cast<double *>(std::calloc(used_lines, sizeof(double)));
+    shaped->line_heights = static_cast<double *>(std::calloc(used_lines, sizeof(double)));
+    shaped->line_start_utf16 = static_cast<int32_t *>(std::calloc(used_lines, sizeof(int32_t)));
+    shaped->line_len_utf16 = static_cast<int32_t *>(std::calloc(used_lines, sizeof(int32_t)));
     if (shaped->line_widths == nullptr ||
         shaped->line_baselines == nullptr ||
-        shaped->line_ascents == nullptr) {
+        shaped->line_ascents == nullptr ||
+        shaped->line_tops == nullptr ||
+        shaped->line_heights == nullptr ||
+        shaped->line_start_utf16 == nullptr ||
+        shaped->line_len_utf16 == nullptr) {
       std::free(shaped->text_utf16);
       std::free(shaped->line_widths);
       std::free(shaped->line_baselines);
       std::free(shaped->line_ascents);
+      std::free(shaped->line_tops);
+      std::free(shaped->line_heights);
+      std::free(shaped->line_start_utf16);
+      std::free(shaped->line_len_utf16);
       layout->Release();
       std::free(shaped);
       return PRISM_ERR_OUT_OF_MEMORY;
@@ -349,8 +366,12 @@ int32_t prism_windows_text_measure(
       double lb = static_cast<double>(line_metrics[i].baseline);
       if (!std::isfinite(lh) || lh <= 0.0) lh = font_size * 1.25;
       if (!std::isfinite(lb) || lb < 0.0) lb = font_size * 0.8;
+      shaped->line_tops[i] = y_cursor;
+      shaped->line_heights[i] = lh;
       shaped->line_baselines[i] = y_cursor + lb;
       shaped->line_ascents[i] = lb;
+      shaped->line_start_utf16[i] = static_cast<int32_t>(char_offset);
+      shaped->line_len_utf16[i] = static_cast<int32_t>(line_metrics[i].length);
       y_cursor += lh;
 
       UINT32 visible_len = line_metrics[i].length;
@@ -518,5 +539,414 @@ int32_t prism_windows_text_draw(
     }
   }
 
+  return PRISM_OK;
+}
+
+/* ---- Zero-reshape cached DirectWrite TextLayoutQuery helpers ---- */
+
+static int dw_is_high_surrogate(uint16_t u) {
+  return (u >= 0xD800U && u <= 0xDBFFU) ? 1 : 0;
+}
+
+static int dw_is_low_surrogate(uint16_t u) {
+  return (u >= 0xDC00U && u <= 0xDFFFU) ? 1 : 0;
+}
+
+static int32_t dw_snap_utf16_down(
+    const prism_windows_shaped_text_t *shaped,
+    int32_t offset) {
+  if (shaped == nullptr || offset <= 0) {
+    return 0;
+  }
+  if (offset >= shaped->utf16_len) {
+    return shaped->utf16_len;
+  }
+  if (shaped->text_utf16 != nullptr &&
+      dw_is_low_surrogate(shaped->text_utf16[offset]) &&
+      dw_is_high_surrogate(shaped->text_utf16[offset - 1])) {
+    return offset - 1;
+  }
+  return offset;
+}
+
+static int32_t dw_snap_utf16_up(
+    const prism_windows_shaped_text_t *shaped,
+    int32_t offset) {
+  if (shaped == nullptr || offset <= 0) {
+    return 0;
+  }
+  if (offset >= shaped->utf16_len) {
+    return shaped->utf16_len;
+  }
+  if (shaped->text_utf16 != nullptr &&
+      dw_is_low_surrogate(shaped->text_utf16[offset]) &&
+      dw_is_high_surrogate(shaped->text_utf16[offset - 1])) {
+    return offset + 1;
+  }
+  return offset;
+}
+
+static int32_t dw_visible_max_utf16(const prism_windows_shaped_text_t *shaped) {
+  if (shaped == nullptr || shaped->line_count <= 0 ||
+      shaped->line_start_utf16 == nullptr || shaped->line_len_utf16 == nullptr) {
+    return (shaped != nullptr) ? shaped->utf16_len : 0;
+  }
+  int32_t last = shaped->line_count - 1;
+  int32_t end_off = shaped->line_start_utf16[last] + shaped->line_len_utf16[last];
+  if (end_off > shaped->utf16_len) {
+    end_off = shaped->utf16_len;
+  }
+  if (end_off < 0) {
+    end_off = 0;
+  }
+  return end_off;
+}
+
+static int32_t dw_line_visual_end(
+    const prism_windows_shaped_text_t *shaped,
+    int32_t line_start,
+    int32_t line_end) {
+  int32_t vend = line_end;
+  if (shaped->text_utf16 != nullptr && vend > line_start &&
+      shaped->text_utf16[vend - 1] == static_cast<uint16_t>('\n')) {
+    vend -= 1;
+    if (vend > line_start && shaped->text_utf16[vend - 1] == static_cast<uint16_t>('\r')) {
+      vend -= 1;
+    }
+  } else if (shaped->text_utf16 != nullptr && vend > line_start &&
+             shaped->text_utf16[vend - 1] == static_cast<uint16_t>('\r')) {
+    vend -= 1;
+  }
+  return vend;
+}
+
+static int32_t dw_find_line_for_offset(
+    const prism_windows_shaped_text_t *shaped,
+    int32_t offset) {
+  if (shaped == nullptr || shaped->line_count <= 0 ||
+      shaped->line_start_utf16 == nullptr || shaped->line_len_utf16 == nullptr) {
+    return 0;
+  }
+  int32_t line_idx = shaped->line_count - 1;
+  for (int32_t i = 0; i < shaped->line_count; i++) {
+    int32_t ls = shaped->line_start_utf16[i];
+    int32_t le = ls + shaped->line_len_utf16[i];
+    if (offset >= ls && offset < le) {
+      line_idx = i;
+      break;
+    }
+    if (offset == le && i == shaped->line_count - 1) {
+      line_idx = i;
+      break;
+    }
+  }
+  return line_idx;
+}
+
+static int32_t dw_find_line_for_y(
+    const prism_windows_shaped_text_t *shaped,
+    double y) {
+  if (shaped == nullptr || shaped->line_count <= 0 ||
+      shaped->line_tops == nullptr || shaped->line_heights == nullptr) {
+    return 0;
+  }
+  if (y <= shaped->line_tops[0]) {
+    return 0;
+  }
+  for (int32_t i = 0; i < shaped->line_count; i++) {
+    double bottom = shaped->line_tops[i] + shaped->line_heights[i];
+    if (y < bottom || i == shaped->line_count - 1) {
+      return i;
+    }
+  }
+  return shaped->line_count - 1;
+}
+
+int32_t prism_windows_text_caret_rect(
+    prism_windows_text_engine_t *engine,
+    int32_t shaped_text_id,
+    int32_t utf16_offset,
+    int32_t *out_valid,
+    prism_rect_t *out_rect) {
+  if (engine == nullptr || engine->pool == nullptr ||
+      out_valid == nullptr || out_rect == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  engine->stats.caret_rect_calls += 1;
+  *out_valid = 0;
+  std::memset(out_rect, 0, sizeof(*out_rect));
+
+  const prism_windows_shaped_text_t *shaped =
+      static_cast<const prism_windows_shaped_text_t *>(
+          prism_text_pool_get(engine->pool, shaped_text_id));
+  if (shaped == nullptr) {
+    return PRISM_OK;
+  }
+
+  /* Empty text fast-path: valid caret at origin with cached line height. */
+  if (shaped->layout == nullptr || shaped->line_count <= 0 || shaped->utf16_len <= 0) {
+    out_rect->x = 0.0;
+    out_rect->y = 0.0;
+    out_rect->width = 2.0;
+    out_rect->height = (shaped->measured_height > 0.0)
+                           ? shaped->measured_height
+                           : shaped->default_line_height;
+    *out_valid = 1;
+    return PRISM_OK;
+  }
+
+  int32_t max_end = dw_visible_max_utf16(shaped);
+  int32_t off = dw_snap_utf16_down(shaped, utf16_offset);
+  if (off > max_end) {
+    off = max_end;
+  }
+  int32_t line_idx = dw_find_line_for_offset(shaped, off);
+
+  /*
+   * When truncated by `max_lines` and querying the end of the last visible line,
+   * query trailing edge of the previous code unit so caret stays on the visible line.
+   */
+  UINT32 query_pos = static_cast<UINT32>(off);
+  BOOL trailing = FALSE;
+  if (shaped->clip_height > 0.0 && off == max_end && max_end > 0) {
+    int32_t ls = shaped->line_start_utf16[line_idx];
+    int32_t vend = dw_line_visual_end(shaped, ls, max_end);
+    if (vend > ls) {
+      int32_t prev = dw_snap_utf16_down(shaped, vend - 1);
+      query_pos = static_cast<UINT32>(prev);
+      trailing = TRUE;
+    } else {
+      query_pos = static_cast<UINT32>(ls);
+      trailing = FALSE;
+    }
+  }
+
+  FLOAT pt_x = 0.0f;
+  FLOAT pt_y = 0.0f;
+  DWRITE_HIT_TEST_METRICS metrics = {};
+  HRESULT hr = shaped->layout->HitTestTextPosition(query_pos, trailing, &pt_x, &pt_y, &metrics);
+  (void)pt_y;
+  if (FAILED(hr)) {
+    out_rect->x = 0.0;
+    out_rect->y = shaped->line_tops[line_idx];
+    out_rect->width = 2.0;
+    out_rect->height = shaped->line_heights[line_idx];
+    *out_valid = 1;
+    return PRISM_OK;
+  }
+
+  double x = (std::isfinite(static_cast<double>(pt_x)) && pt_x >= 0.0f)
+                 ? static_cast<double>(pt_x)
+                 : 0.0;
+  double y = (std::isfinite(static_cast<double>(metrics.top)) && metrics.top >= 0.0f)
+                 ? static_cast<double>(metrics.top)
+                 : shaped->line_tops[line_idx];
+  double h = (std::isfinite(static_cast<double>(metrics.height)) && metrics.height > 0.0f)
+                 ? static_cast<double>(metrics.height)
+                 : shaped->line_heights[line_idx];
+  if (shaped->clip_height > 0.0 && y >= shaped->clip_height - 0.5) {
+    y = shaped->line_tops[line_idx];
+    h = shaped->line_heights[line_idx];
+  }
+
+  out_rect->x = x;
+  out_rect->y = y;
+  out_rect->width = 2.0;
+  out_rect->height = h;
+  *out_valid = 1;
+  return PRISM_OK;
+}
+
+int32_t prism_windows_text_selection_rects(
+    prism_windows_text_engine_t *engine,
+    int32_t shaped_text_id,
+    int32_t start_utf16,
+    int32_t end_utf16,
+    prism_rect_t *out_rects,
+    int32_t max_rects,
+    int32_t *out_count) {
+  if (engine == nullptr || engine->pool == nullptr || out_count == nullptr ||
+      max_rects < 0 || (max_rects > 0 && out_rects == nullptr)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  engine->stats.selection_rects_calls += 1;
+  *out_count = 0;
+
+  const prism_windows_shaped_text_t *shaped =
+      static_cast<const prism_windows_shaped_text_t *>(
+          prism_text_pool_get(engine->pool, shaped_text_id));
+  if (shaped == nullptr || shaped->layout == nullptr ||
+      shaped->line_count <= 0 || shaped->utf16_len <= 0) {
+    return PRISM_OK;
+  }
+
+  /* Collapsed/empty range always yields 0 rects even if offset lands mid-surrogate (DEF-03 parity). */
+  if (start_utf16 == end_utf16) {
+    return PRISM_OK;
+  }
+
+  int32_t lo = (start_utf16 <= end_utf16) ? start_utf16 : end_utf16;
+  int32_t hi = (start_utf16 <= end_utf16) ? end_utf16 : start_utf16;
+  int32_t max_end = dw_visible_max_utf16(shaped);
+  int32_t s = dw_snap_utf16_down(shaped, lo);
+  int32_t e = dw_snap_utf16_up(shaped, hi);
+  if (s > max_end) s = max_end;
+  if (e > max_end) e = max_end;
+  if (e <= s) {
+    return PRISM_OK;
+  }
+
+  UINT32 range_len = static_cast<UINT32>(e - s);
+  UINT32 box_count = 0;
+  HRESULT hr = shaped->layout->HitTestTextRange(
+      static_cast<UINT32>(s), range_len, 0.0f, 0.0f, nullptr, 0, &box_count);
+  if (box_count == 0 ||
+      (FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER))) {
+    return PRISM_OK;
+  }
+
+  std::vector<DWRITE_HIT_TEST_METRICS> boxes(box_count);
+  UINT32 actual_count = 0;
+  hr = shaped->layout->HitTestTextRange(
+      static_cast<UINT32>(s), range_len, 0.0f, 0.0f, boxes.data(), box_count, &actual_count);
+  if (FAILED(hr) || actual_count == 0) {
+    return PRISM_OK;
+  }
+
+  /* Merge contiguous font-fallback runs on the same visual line into clean per-line rects. */
+  std::vector<prism_rect_t> merged;
+  merged.reserve(actual_count);
+  for (UINT32 i = 0; i < actual_count; i++) {
+    double bx = static_cast<double>(boxes[i].left);
+    double by = static_cast<double>(boxes[i].top);
+    double bw = static_cast<double>(boxes[i].width);
+    double bh = static_cast<double>(boxes[i].height);
+    if (!std::isfinite(bx) || !std::isfinite(by) ||
+        !std::isfinite(bw) || !std::isfinite(bh) || bh <= 0.0) {
+      continue;
+    }
+    if (shaped->clip_height > 0.0 && by >= shaped->clip_height - 0.5) {
+      continue;
+    }
+    if (bx < 0.0) {
+      if (bw > -bx) {
+        bw += bx;
+      } else {
+        bw = 0.0;
+      }
+      bx = 0.0;
+    }
+    if (bw < 0.0) {
+      bw = 0.0;
+    }
+    if (!merged.empty()) {
+      prism_rect_t &prev = merged.back();
+      if (std::fabs(prev.y - by) <= 1.0 && std::fabs(prev.height - bh) <= 2.0) {
+        double x0 = std::fmin(prev.x, bx);
+        double x1 = std::fmax(prev.x + prev.width, bx + bw);
+        prev.x = x0;
+        prev.width = x1 - x0;
+        if (bh > prev.height) {
+          prev.height = bh;
+        }
+        continue;
+      }
+    }
+    prism_rect_t r;
+    r.x = bx;
+    r.y = by;
+    r.width = bw;
+    r.height = bh;
+    merged.push_back(r);
+  }
+
+  int32_t total = static_cast<int32_t>(merged.size());
+  int32_t copy_n = (total <= max_rects) ? total : max_rects;
+  for (int32_t i = 0; i < copy_n; i++) {
+    out_rects[i] = merged[static_cast<size_t>(i)];
+  }
+  *out_count = total;
+  if (total > max_rects) {
+    return PRISM_ERR_BUFFER_TOO_SMALL;
+  }
+  return PRISM_OK;
+}
+
+int32_t prism_windows_text_hit_test_point(
+    prism_windows_text_engine_t *engine,
+    int32_t shaped_text_id,
+    double local_x,
+    double local_y,
+    int32_t *out_valid,
+    prism_text_hit_result_t *out_hit) {
+  if (engine == nullptr || engine->pool == nullptr ||
+      out_valid == nullptr || out_hit == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  *out_valid = 0;
+  std::memset(out_hit, 0, sizeof(*out_hit));
+  if (!std::isfinite(local_x) || !std::isfinite(local_y)) {
+    return PRISM_ERR_NON_FINITE_FLOAT;
+  }
+  engine->stats.hit_test_calls += 1;
+
+  const prism_windows_shaped_text_t *shaped =
+      static_cast<const prism_windows_shaped_text_t *>(
+          prism_text_pool_get(engine->pool, shaped_text_id));
+  if (shaped == nullptr) {
+    return PRISM_OK;
+  }
+
+  if (shaped->layout == nullptr || shaped->line_count <= 0 || shaped->utf16_len <= 0) {
+    out_hit->utf16_offset = 0;
+    out_hit->affinity = PRISM_TEXT_AFFINITY_LEADING;
+    out_hit->line_index = 0;
+    out_hit->reserved = 0;
+    *out_valid = 1;
+    return PRISM_OK;
+  }
+
+  double query_y = local_y;
+  if (shaped->clip_height > 0.0 && query_y > shaped->clip_height - 0.5) {
+    query_y = shaped->clip_height - 0.5;
+  }
+
+  BOOL is_trailing = FALSE;
+  BOOL is_inside = FALSE;
+  DWRITE_HIT_TEST_METRICS metrics = {};
+  HRESULT hr = shaped->layout->HitTestPoint(
+      static_cast<FLOAT>(local_x),
+      static_cast<FLOAT>(query_y),
+      &is_trailing,
+      &is_inside,
+      &metrics);
+  (void)is_inside;
+  if (FAILED(hr)) {
+    return PRISM_OK;
+  }
+
+  int32_t line_idx = dw_find_line_for_y(shaped, static_cast<double>(metrics.top) + 0.5);
+  int32_t ls = shaped->line_start_utf16[line_idx];
+  int32_t le = ls + shaped->line_len_utf16[line_idx];
+  int32_t vend = dw_line_visual_end(shaped, ls, le);
+
+  int32_t pos = static_cast<int32_t>(metrics.textPosition);
+  int32_t len = static_cast<int32_t>(metrics.length);
+  if (len < 0) len = 0;
+  int32_t raw_off = is_trailing ? (pos + len) : pos;
+  int32_t off = is_trailing ? dw_snap_utf16_up(shaped, raw_off) : dw_snap_utf16_down(shaped, raw_off);
+
+  if (off < ls) {
+    off = ls;
+  }
+  if (off > vend) {
+    off = vend;
+  }
+
+  out_hit->utf16_offset = off;
+  out_hit->affinity = is_trailing ? PRISM_TEXT_AFFINITY_TRAILING : PRISM_TEXT_AFFINITY_LEADING;
+  out_hit->line_index = line_idx;
+  out_hit->reserved = 0;
+  *out_valid = 1;
   return PRISM_OK;
 }

@@ -21,6 +21,7 @@
 #endif
 #include <windows.h>
 #include <windowsx.h>
+#include <imm.h>
 #include <objbase.h>
 #include <d2d1_1.h>
 #include <d2d1_1helper.h>
@@ -33,7 +34,7 @@
 #include <cstring>
 #include <vector>
 
-#define PRISM_WIN_MAX_TRACKED_IDS 64
+static const double kPrismWinWheelPixelsPerNotch = 60.0;
 
 static const wchar_t kPrismWinClassName[] = L"PrismWindowsSpineHostClass";
 static ATOM g_prism_wnd_class_atom = 0;
@@ -82,6 +83,22 @@ struct prism_windows_host {
   int32_t pending_win32_modifiers;
   int32_t pending_win32_click_count;
   int32_t last_win32_event_rc;
+  int32_t mouse_tracking_active;
+  int32_t os_capture_active;
+  int32_t in_programmatic_release_capture;
+  int32_t in_capture_changed;
+  int32_t ime_composing;
+  int32_t suppress_next_space_char;
+  uint16_t pending_high_surrogate;
+
+  /* Injectable thin IMM32 ops table (default: real imm32.lib) & last CANDIDATEFORM */
+  prism_win_imm_ops_t imm_ops;
+  prism_win_imm_candidate_record_t last_ime_candidate;
+
+  /* Bounded fallback clipboard buffer (used only if OS OpenClipboard fails all retries) */
+  uint16_t *fallback_clip_utf16;
+  int32_t fallback_clip_len;
+  int32_t fallback_clip_cap;
 
   /* Direct2D / D3D11 (HW or WARP) / WIC persistent backing surface */
   ID2D1Factory1 *d2d_factory;
@@ -112,13 +129,16 @@ struct prism_windows_host {
   size_t gpu_flight_count;
   size_t gpu_flight_cap;
 
-  /* Snapshot of last commit's acquired/retired/drawn IDs for test inspection */
-  int32_t last_acq_ids[PRISM_WIN_MAX_TRACKED_IDS];
+  /* Dynamic snapshot of last commit's acquired/retired/drawn IDs (N-03: no fixed 64 cap) */
+  int32_t *last_acq_ids;
   int32_t last_acq_count;
-  int32_t last_ret_ids[PRISM_WIN_MAX_TRACKED_IDS];
+  int32_t last_acq_cap;
+  int32_t *last_ret_ids;
   int32_t last_ret_count;
-  int32_t last_drawn_ids[PRISM_WIN_MAX_TRACKED_IDS];
+  int32_t last_ret_cap;
+  int32_t *last_drawn_ids;
   int32_t last_drawn_count;
+  int32_t last_drawn_cap;
 
   /* Cached final diagnostics captured on Close / destroy */
   int32_t has_cached_final_diag;
@@ -133,6 +153,72 @@ static int32_t win_handle_live_size_or_scale_change(
     double new_w,
     double new_h,
     double new_scale);
+
+static void win_sync_post_dispatch_state(prism_windows_host_t *host);
+static void win_update_ime_candidate_window(prism_windows_host_t *host);
+
+static int win_ensure_i32_cap(int32_t **buf, int32_t *cap, int32_t needed) {
+  if (needed <= *cap) {
+    return 1;
+  }
+  int32_t next_cap = (*cap > 0) ? *cap : 64;
+  while (next_cap < needed) {
+    if (next_cap > 1073741823) {
+      next_cap = needed;
+      break;
+    }
+    next_cap *= 2;
+  }
+  int32_t *next = static_cast<int32_t *>(
+      std::realloc(*buf, static_cast<size_t>(next_cap) * sizeof(int32_t)));
+  if (next == nullptr) {
+    return 0;
+  }
+  *buf = next;
+  *cap = next_cap;
+  return 1;
+}
+
+/* ---- Default production IMM32 thin-layer bindings (imm32.lib, D-06) ---- */
+
+static HIMC win_default_imm_get_context(void *user_data, HWND hwnd) {
+  (void)user_data;
+  return ImmGetContext(hwnd);
+}
+
+static BOOL win_default_imm_release_context(void *user_data, HWND hwnd, HIMC himc) {
+  (void)user_data;
+  return ImmReleaseContext(hwnd, himc);
+}
+
+static LONG win_default_imm_get_composition_string(
+    void *user_data,
+    HIMC himc,
+    DWORD index,
+    LPVOID buf,
+    DWORD buf_len) {
+  (void)user_data;
+  return ImmGetCompositionStringW(himc, index, buf, buf_len);
+}
+
+static BOOL win_default_imm_set_candidate_window(
+    void *user_data,
+    HIMC himc,
+    LPCANDIDATEFORM candidate) {
+  (void)user_data;
+  return ImmSetCandidateWindow(himc, candidate);
+}
+
+static void win_reset_default_imm_ops(prism_windows_host_t *host) {
+  if (host == nullptr) {
+    return;
+  }
+  host->imm_ops.user_data = nullptr;
+  host->imm_ops.get_context = win_default_imm_get_context;
+  host->imm_ops.release_context = win_default_imm_release_context;
+  host->imm_ops.get_composition_string = win_default_imm_get_composition_string;
+  host->imm_ops.set_candidate_window = win_default_imm_set_candidate_window;
+}
 
 /* ---- Per-Monitor DPI v2 process setup (D-06) ---- */
 
@@ -189,6 +275,177 @@ static WPARAM win32_wparam_from_modifiers(int32_t modifiers) {
   if ((modifiers & PRISM_MODIFIER_SHIFT) != 0) wp |= MK_SHIFT;
   if ((modifiers & PRISM_MODIFIER_CTRL) != 0) wp |= MK_CONTROL;
   return wp;
+}
+
+static int32_t win_query_key_modifiers(const prism_windows_host_t *host) {
+  int32_t mods = (host != nullptr) ? (host->pending_win32_modifiers & PRISM_MODIFIERS_VALID_MASK) : 0;
+  if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) mods |= PRISM_MODIFIER_SHIFT;
+  if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) mods |= PRISM_MODIFIER_CTRL;
+  if ((GetKeyState(VK_MENU) & 0x8000) != 0) mods |= PRISM_MODIFIER_ALT;
+  if (((GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000) != 0) mods |= PRISM_MODIFIER_META;
+  return mods;
+}
+
+static void win_map_vk_to_key_code(
+    WPARAM vk,
+    int32_t *out_tag,
+    int32_t *out_arg) {
+  switch (vk) {
+    case VK_TAB: *out_tag = PRISM_KEY_CODE_TAB; *out_arg = 0; return;
+    case VK_RETURN: *out_tag = PRISM_KEY_CODE_ENTER; *out_arg = 0; return;
+    case VK_ESCAPE: *out_tag = PRISM_KEY_CODE_ESCAPE; *out_arg = 0; return;
+    case VK_SPACE: *out_tag = PRISM_KEY_CODE_SPACE; *out_arg = 0; return;
+    case VK_BACK: *out_tag = PRISM_KEY_CODE_BACKSPACE; *out_arg = 0; return;
+    case VK_DELETE: *out_tag = PRISM_KEY_CODE_DELETE; *out_arg = 0; return;
+    case VK_UP: *out_tag = PRISM_KEY_CODE_ARROW_UP; *out_arg = 0; return;
+    case VK_DOWN: *out_tag = PRISM_KEY_CODE_ARROW_DOWN; *out_arg = 0; return;
+    case VK_LEFT: *out_tag = PRISM_KEY_CODE_ARROW_LEFT; *out_arg = 0; return;
+    case VK_RIGHT: *out_tag = PRISM_KEY_CODE_ARROW_RIGHT; *out_arg = 0; return;
+    case VK_HOME: *out_tag = PRISM_KEY_CODE_HOME; *out_arg = 0; return;
+    case VK_END: *out_tag = PRISM_KEY_CODE_END; *out_arg = 0; return;
+    case VK_PRIOR: *out_tag = PRISM_KEY_CODE_PAGE_UP; *out_arg = 0; return;
+    case VK_NEXT: *out_tag = PRISM_KEY_CODE_PAGE_DOWN; *out_arg = 0; return;
+    case VK_OEM_MINUS: *out_tag = PRISM_KEY_CODE_CHAR; *out_arg = '-'; return;
+    case VK_OEM_PLUS: *out_tag = PRISM_KEY_CODE_CHAR; *out_arg = '='; return;
+    case VK_OEM_4: *out_tag = PRISM_KEY_CODE_CHAR; *out_arg = '['; return;
+    case VK_OEM_6: *out_tag = PRISM_KEY_CODE_CHAR; *out_arg = ']'; return;
+    case VK_OEM_COMMA: *out_tag = PRISM_KEY_CODE_CHAR; *out_arg = ','; return;
+    case VK_OEM_PERIOD: *out_tag = PRISM_KEY_CODE_CHAR; *out_arg = '.'; return;
+    case VK_OEM_2: *out_tag = PRISM_KEY_CODE_CHAR; *out_arg = '/'; return;
+    case VK_OEM_1: *out_tag = PRISM_KEY_CODE_CHAR; *out_arg = ';'; return;
+    case VK_OEM_7: *out_tag = PRISM_KEY_CODE_CHAR; *out_arg = '\''; return;
+    case VK_OEM_5: *out_tag = PRISM_KEY_CODE_CHAR; *out_arg = '\\'; return;
+    case VK_OEM_3: *out_tag = PRISM_KEY_CODE_CHAR; *out_arg = '`'; return;
+    default: break;
+  }
+  if (vk >= VK_F1 && vk <= VK_F12) {
+    *out_tag = PRISM_KEY_CODE_F;
+    *out_arg = static_cast<int32_t>(vk - VK_F1 + 1);
+    return;
+  }
+  if (vk >= static_cast<WPARAM>('A') && vk <= static_cast<WPARAM>('Z')) {
+    *out_tag = PRISM_KEY_CODE_CHAR;
+    *out_arg = static_cast<int32_t>(vk - static_cast<WPARAM>('A') + static_cast<WPARAM>('a'));
+    return;
+  }
+  if (vk >= static_cast<WPARAM>('0') && vk <= static_cast<WPARAM>('9')) {
+    *out_tag = PRISM_KEY_CODE_CHAR;
+    *out_arg = static_cast<int32_t>(vk);
+    return;
+  }
+  *out_tag = PRISM_KEY_CODE_NAMED;
+  *out_arg = 0;
+}
+
+static void win_update_ime_candidate_window_with_state(
+    prism_windows_host_t *host,
+    const prism_interaction_state_t *ist) {
+  if (host == nullptr || host->hwnd == nullptr || ist == nullptr) {
+    return;
+  }
+  if (!ist->ime_candidate_valid) {
+    return;
+  }
+  double x = ist->ime_candidate_rect.x;
+  double y = ist->ime_candidate_rect.y;
+  double w = ist->ime_candidate_rect.width;
+  double h = ist->ime_candidate_rect.height;
+  if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(w) || !std::isfinite(h)) {
+    return;
+  }
+  double scale = (host->scale_factor > 0.0) ? host->scale_factor : 1.0;
+  LONG px_x = static_cast<LONG>(std::llround(x * scale));
+  LONG px_y = static_cast<LONG>(std::llround(y * scale));
+  LONG px_r = static_cast<LONG>(std::llround((x + w) * scale));
+  LONG px_b = static_cast<LONG>(std::llround((y + h) * scale));
+
+  CANDIDATEFORM cf = {};
+  cf.dwIndex = 0;
+  cf.dwStyle = CFS_EXCLUDE;
+  cf.ptCurrentPos.x = px_x;
+  cf.ptCurrentPos.y = px_b;
+  cf.rcArea.left = px_x;
+  cf.rcArea.top = px_y;
+  cf.rcArea.right = px_r;
+  cf.rcArea.bottom = px_b;
+
+  if (host->imm_ops.get_context == nullptr ||
+      host->imm_ops.set_candidate_window == nullptr ||
+      host->imm_ops.release_context == nullptr) {
+    return;
+  }
+  HIMC himc = host->imm_ops.get_context(host->imm_ops.user_data, host->hwnd);
+  if (himc != nullptr) {
+    BOOL ok = host->imm_ops.set_candidate_window(host->imm_ops.user_data, himc, &cf);
+    (void)host->imm_ops.release_context(host->imm_ops.user_data, host->hwnd, himc);
+    if (ok) {
+      host->last_ime_candidate.valid = 1;
+      host->last_ime_candidate.index = static_cast<int32_t>(cf.dwIndex);
+      host->last_ime_candidate.style = static_cast<int32_t>(cf.dwStyle);
+      host->last_ime_candidate.pt_x = static_cast<int32_t>(cf.ptCurrentPos.x);
+      host->last_ime_candidate.pt_y = static_cast<int32_t>(cf.ptCurrentPos.y);
+      host->last_ime_candidate.rc_left = static_cast<int32_t>(cf.rcArea.left);
+      host->last_ime_candidate.rc_top = static_cast<int32_t>(cf.rcArea.top);
+      host->last_ime_candidate.rc_right = static_cast<int32_t>(cf.rcArea.right);
+      host->last_ime_candidate.rc_bottom = static_cast<int32_t>(cf.rcArea.bottom);
+      host->stats.ime_candidate_updates += 1;
+    }
+  }
+}
+
+static void win_update_ime_candidate_window(prism_windows_host_t *host) {
+  if (host == nullptr || host->session_closed || host->session_destroyed ||
+      host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return;
+  }
+  prism_interaction_state_t ist;
+  std::memset(&ist, 0, sizeof(ist));
+  if (prism_bridge_window_query_interaction_state(host->window_handle, &ist) == PRISM_OK) {
+    win_update_ime_candidate_window_with_state(host, &ist);
+  }
+}
+
+static int32_t win_read_imm_utf16_string(
+    prism_windows_host_t *host,
+    HIMC himc,
+    DWORD index,
+    std::vector<uint16_t> &out_units,
+    int32_t *out_has_data) {
+  out_units.clear();
+  *out_has_data = 0;
+  if (host == nullptr || himc == nullptr || host->imm_ops.get_composition_string == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  LONG byte_len = host->imm_ops.get_composition_string(
+      host->imm_ops.user_data, himc, index, nullptr, 0);
+  if (byte_len < 0) {
+    return PRISM_OK;
+  }
+  *out_has_data = 1;
+  if (byte_len == 0) {
+    return PRISM_OK;
+  }
+  int32_t unit_len = static_cast<int32_t>(byte_len / 2);
+  if (unit_len <= 0 || unit_len > PRISM_HOST_EVENT_MAX_UTF16_LEN) {
+    return PRISM_ERR_LENGTH_MISMATCH;
+  }
+  out_units.resize(static_cast<size_t>(unit_len), 0);
+  LONG copied = host->imm_ops.get_composition_string(
+      host->imm_ops.user_data,
+      himc,
+      index,
+      out_units.data(),
+      static_cast<DWORD>(unit_len * 2));
+  if (copied < 0) {
+    out_units.clear();
+    *out_has_data = 0;
+    return PRISM_OK;
+  }
+  int32_t actual_units = static_cast<int32_t>(copied / 2);
+  if (actual_units < unit_len) {
+    out_units.resize(static_cast<size_t>(actual_units));
+  }
+  return PRISM_OK;
 }
 
 static void get_hwnd_nonclient_delta(HWND hwnd, int *out_nc_w, int *out_nc_h) {
@@ -335,6 +592,16 @@ static LRESULT CALLBACK prism_win_wndproc(
     }
 
     case WM_MOUSEMOVE: {
+      if (!host->mouse_tracking_active) {
+        TRACKMOUSEEVENT tme = {};
+        tme.cbSize = sizeof(tme);
+        tme.dwFlags = TME_LEAVE;
+        tme.hwndTrack = hwnd;
+        if (TrackMouseEvent(&tme)) {
+          host->mouse_tracking_active = 1;
+          host->stats.track_mouse_event_calls += 1;
+        }
+      }
       double scale = (host->scale_factor > 0.0) ? host->scale_factor : 1.0;
       double lx = static_cast<double>(GET_X_LPARAM(lparam)) / scale;
       double ly = static_cast<double>(GET_Y_LPARAM(lparam)) / scale;
@@ -374,9 +641,229 @@ static LRESULT CALLBACK prism_win_wndproc(
     }
 
     case WM_MOUSELEAVE: {
+      host->mouse_tracking_active = 0;
+      host->stats.wm_mouseleave_count += 1;
       prism_host_event_t ev = prism_event_pointer_leave_viewport(0);
       host->stats.win32_mouse_events_handled += 1;
       host->last_win32_event_rc = prism_windows_host_dispatch_event(host, &ev);
+      return 0;
+    }
+
+    case WM_CAPTURECHANGED: {
+      host->stats.wm_capturechanged_count += 1;
+      if (reinterpret_cast<HWND>(lparam) != hwnd && !host->in_programmatic_release_capture) {
+        int32_t ptr_id = (host->stats.captured_pointer_id >= 0)
+                             ? host->stats.captured_pointer_id
+                             : 0;
+        int32_t had_capture = (host->os_capture_active || host->stats.has_pointer_capture) ? 1 : 0;
+        host->os_capture_active = 0;
+        if (had_capture && !host->session_closed && !host->session_destroyed &&
+            host->window_handle != PRISM_INVALID_WINDOW_HANDLE) {
+          host->in_capture_changed = 1;
+          prism_host_event_t ev = prism_event_pointer_cancel(ptr_id);
+          host->last_win32_event_rc = prism_windows_host_dispatch_event(host, &ev);
+          host->in_capture_changed = 0;
+        } else {
+          host->last_win32_event_rc = PRISM_OK;
+        }
+      }
+      return 0;
+    }
+
+    case WM_MOUSEWHEEL:
+    case WM_MOUSEHWHEEL: {
+      POINT pt = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+      (void)ScreenToClient(hwnd, &pt);
+      double scale = (host->scale_factor > 0.0) ? host->scale_factor : 1.0;
+      double lx = static_cast<double>(pt.x) / scale;
+      double ly = static_cast<double>(pt.y) / scale;
+      short wd = GET_WHEEL_DELTA_WPARAM(wparam);
+      double step = (static_cast<double>(wd) / static_cast<double>(WHEEL_DELTA)) *
+                    kPrismWinWheelPixelsPerNotch;
+      double dx = (msg == WM_MOUSEHWHEEL) ? step : 0.0;
+      double dy = (msg == WM_MOUSEWHEEL) ? (-step) : 0.0;
+      int32_t mods = modifiers_from_win32_wparam(LOWORD(wparam), host->pending_win32_modifiers);
+      prism_host_event_t ev = prism_event_pointer_wheel(0, lx, ly, dx, dy, mods);
+      host->stats.wm_wheel_events_handled += 1;
+      host->last_win32_event_rc = prism_windows_host_dispatch_event(host, &ev);
+      return 0;
+    }
+
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:
+    case WM_KEYUP:
+    case WM_SYSKEYUP: {
+      int32_t mods = win_query_key_modifiers(host);
+      int32_t key_kind = PRISM_KEY_KIND_DOWN;
+      if (msg == WM_KEYUP || msg == WM_SYSKEYUP) {
+        key_kind = PRISM_KEY_KIND_UP;
+      } else if ((lparam & (1L << 30)) != 0) {
+        key_kind = PRISM_KEY_KIND_REPEAT;
+      }
+      int32_t tag = PRISM_KEY_CODE_NAMED;
+      int32_t arg = 0;
+      win_map_vk_to_key_code(wparam, &tag, &arg);
+      if (key_kind == PRISM_KEY_KIND_UP) {
+        if (wparam == VK_SPACE) {
+          host->suppress_next_space_char = 0;
+        }
+      } else if (wparam == VK_SPACE &&
+                 (mods & (PRISM_MODIFIER_CTRL | PRISM_MODIFIER_ALT | PRISM_MODIFIER_META)) == 0) {
+        host->suppress_next_space_char = 1;
+      } else if (wparam != VK_SPACE) {
+        host->suppress_next_space_char = 0;
+      }
+      prism_host_event_t ev = prism_event_key(key_kind, tag, arg, mods, nullptr, 0);
+      host->stats.wm_key_events_handled += 1;
+      host->last_win32_event_rc = prism_windows_host_dispatch_event(host, &ev);
+      return 0;
+    }
+
+    case WM_CHAR: {
+      uint16_t u16 = static_cast<uint16_t>(wparam & 0xFFFFU);
+      int32_t mods = win_query_key_modifiers(host);
+      host->stats.wm_char_events_handled += 1;
+      /* Ignore ASCII control codes (e.g. Ctrl+C=0x03, Ctrl+H=0x08, Tab/Enter/Esc) & shortcut chords. */
+      if ((mods & (PRISM_MODIFIER_CTRL | PRISM_MODIFIER_META)) != 0 ||
+          u16 < 0x0020U || u16 == 0x007FU) {
+        host->pending_high_surrogate = 0;
+        host->last_win32_event_rc = PRISM_OK;
+        return 0;
+      }
+      if (u16 >= 0xD800U && u16 <= 0xDBFFU) {
+        host->pending_high_surrogate = u16;
+        host->last_win32_event_rc = PRISM_OK;
+        return 0;
+      }
+      if (u16 >= 0xDC00U && u16 <= 0xDFFFU) {
+        if (host->pending_high_surrogate != 0) {
+          uint16_t pair[2] = {host->pending_high_surrogate, u16};
+          int32_t cp = 0x10000 +
+                       ((static_cast<int32_t>(pair[0]) - 0xD800) << 10) +
+                       (static_cast<int32_t>(pair[1]) - 0xDC00);
+          host->pending_high_surrogate = 0;
+          prism_host_event_t ev = prism_event_key(
+              PRISM_KEY_KIND_DOWN, PRISM_KEY_CODE_CHAR, cp, mods, pair, 2);
+          host->last_win32_event_rc = prism_windows_host_dispatch_event(host, &ev);
+        } else {
+          host->last_win32_event_rc = PRISM_OK;
+        }
+        return 0;
+      }
+      host->pending_high_surrogate = 0;
+      if (u16 == static_cast<uint16_t>(' ') && host->suppress_next_space_char) {
+        host->suppress_next_space_char = 0;
+        host->last_win32_event_rc = PRISM_OK;
+        return 0;
+      }
+      prism_host_event_t ev = prism_event_key(
+          PRISM_KEY_KIND_DOWN,
+          PRISM_KEY_CODE_CHAR,
+          static_cast<int32_t>(u16),
+          mods,
+          &u16,
+          1);
+      host->last_win32_event_rc = prism_windows_host_dispatch_event(host, &ev);
+      return 0;
+    }
+
+    case WM_IME_STARTCOMPOSITION: {
+      host->ime_composing = 1;
+      host->stats.wm_ime_events_handled += 1;
+      win_update_ime_candidate_window(host);
+      host->last_win32_event_rc = PRISM_OK;
+      return 0;
+    }
+
+    case WM_IME_COMPOSITION: {
+      host->stats.wm_ime_events_handled += 1;
+      int32_t rc = PRISM_OK;
+      std::vector<uint16_t> result_units;
+      int32_t has_result = 0;
+      std::vector<uint16_t> comp_units;
+      int32_t has_comp = 0;
+      int32_t has_cursor_pos = 0;
+      int32_t cursor_pos = 0;
+
+      if (host->imm_ops.get_context != nullptr &&
+          host->imm_ops.release_context != nullptr &&
+          host->imm_ops.get_composition_string != nullptr) {
+        HIMC himc = host->imm_ops.get_context(host->imm_ops.user_data, hwnd);
+        if (himc != nullptr) {
+          if ((lparam & GCS_RESULTSTR) != 0) {
+            int32_t rrc = win_read_imm_utf16_string(
+                host, himc, GCS_RESULTSTR, result_units, &has_result);
+            if (rrc != PRISM_OK && rc == PRISM_OK) rc = rrc;
+          }
+          if ((lparam & GCS_COMPSTR) != 0) {
+            int32_t crc = win_read_imm_utf16_string(
+                host, himc, GCS_COMPSTR, comp_units, &has_comp);
+            if (crc != PRISM_OK && rc == PRISM_OK) rc = crc;
+          }
+          if ((lparam & GCS_CURSORPOS) != 0) {
+            LONG cpos = host->imm_ops.get_composition_string(
+                host->imm_ops.user_data, himc, GCS_CURSORPOS, nullptr, 0);
+            if (cpos >= 0) {
+              has_cursor_pos = 1;
+              cursor_pos = static_cast<int32_t>(cpos & 0xFFFF);
+            }
+          }
+          (void)host->imm_ops.release_context(host->imm_ops.user_data, hwnd, himc);
+        }
+      }
+
+      if (rc == PRISM_OK && has_result && !result_units.empty()) {
+        if (!has_comp || comp_units.empty()) {
+          host->ime_composing = 0;
+        }
+        prism_host_event_t ev = prism_event_ime_insert_text(
+            result_units.data(),
+            static_cast<int32_t>(result_units.size()),
+            PRISM_IME_NO_REPLACEMENT,
+            0);
+        rc = prism_windows_host_dispatch_event(host, &ev);
+      }
+
+      if (rc == PRISM_OK && ((lparam & GCS_COMPSTR) != 0)) {
+        if (has_comp && !comp_units.empty()) {
+          host->ime_composing = 1;
+          int32_t clen = static_cast<int32_t>(comp_units.size());
+          int32_t cpos = has_cursor_pos ? cursor_pos : clen;
+          if (cpos < 0) cpos = 0;
+          if (cpos > clen) cpos = clen;
+          prism_host_event_t ev = prism_event_ime_update_composition(
+              comp_units.data(), clen, cpos);
+          rc = prism_windows_host_dispatch_event(host, &ev);
+        } else {
+          host->ime_composing = 0;
+          prism_host_event_t ev = prism_event_ime_cancel_composition();
+          rc = prism_windows_host_dispatch_event(host, &ev);
+        }
+      } else if (rc == PRISM_OK && lparam == 0) {
+        host->ime_composing = 0;
+        prism_host_event_t ev = prism_event_ime_cancel_composition();
+        rc = prism_windows_host_dispatch_event(host, &ev);
+      }
+
+      host->last_win32_event_rc = rc;
+      return 0;
+    }
+
+    case WM_IME_ENDCOMPOSITION: {
+      host->ime_composing = 0;
+      host->stats.wm_ime_events_handled += 1;
+      int32_t rc = PRISM_OK;
+      if (!host->session_closed && !host->session_destroyed &&
+          host->window_handle != PRISM_INVALID_WINDOW_HANDLE) {
+        prism_interaction_state_t ist;
+        std::memset(&ist, 0, sizeof(ist));
+        if (prism_bridge_window_query_interaction_state(host->window_handle, &ist) == PRISM_OK &&
+            ist.has_marked_text) {
+          prism_host_event_t ev = prism_event_ime_cancel_composition();
+          rc = prism_windows_host_dispatch_event(host, &ev);
+        }
+      }
+      host->last_win32_event_rc = rc;
       return 0;
     }
 
@@ -1461,6 +1948,256 @@ static void win_window_release_layout_text(
   (void)prism_text_pool_release_layout(&host->text_pool, shaped_text_id);
 }
 
+/* ---- Q-05 Synchronous TextLayoutQuery & Win32 CF_UNICODETEXT clipboard callbacks (D-03, D-06) ---- */
+
+static int32_t win_window_caret_rect(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t shaped_text_id,
+    int32_t utf16_offset,
+    int32_t *out_valid,
+    prism_rect_t *out_rect) {
+  prism_windows_host_t *host = static_cast<prism_windows_host_t *>(user_data);
+  if (host == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (host->window_handle != PRISM_INVALID_WINDOW_HANDLE &&
+      window_handle != host->window_handle) {
+    host->stats.wrong_handle_callbacks += 1;
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  return prism_windows_text_caret_rect(
+      &host->text_engine, shaped_text_id, utf16_offset, out_valid, out_rect);
+}
+
+static int32_t win_window_selection_rects(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t shaped_text_id,
+    int32_t start_utf16,
+    int32_t end_utf16,
+    prism_rect_t *out_rects,
+    int32_t max_rects,
+    int32_t *out_count) {
+  prism_windows_host_t *host = static_cast<prism_windows_host_t *>(user_data);
+  if (host == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (host->window_handle != PRISM_INVALID_WINDOW_HANDLE &&
+      window_handle != host->window_handle) {
+    host->stats.wrong_handle_callbacks += 1;
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  return prism_windows_text_selection_rects(
+      &host->text_engine,
+      shaped_text_id,
+      start_utf16,
+      end_utf16,
+      out_rects,
+      max_rects,
+      out_count);
+}
+
+static int32_t win_window_hit_test_point(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t shaped_text_id,
+    double local_x,
+    double local_y,
+    int32_t *out_valid,
+    prism_text_hit_result_t *out_hit) {
+  prism_windows_host_t *host = static_cast<prism_windows_host_t *>(user_data);
+  if (host == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (host->window_handle != PRISM_INVALID_WINDOW_HANDLE &&
+      window_handle != host->window_handle) {
+    host->stats.wrong_handle_callbacks += 1;
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  return prism_windows_text_hit_test_point(
+      &host->text_engine, shaped_text_id, local_x, local_y, out_valid, out_hit);
+}
+
+static BOOL win_open_clipboard_with_retry(HWND hwnd) {
+  for (int attempt = 0; attempt < 8; attempt++) {
+    if (OpenClipboard(hwnd)) {
+      return TRUE;
+    }
+    Sleep(2);
+  }
+  return FALSE;
+}
+
+static int32_t win_clipboard_write_internal(
+    prism_windows_host_t *host,
+    const uint16_t *text_utf16,
+    int32_t text_utf16_len) {
+  if (host == nullptr || text_utf16_len < 0 ||
+      (text_utf16_len > 0 && text_utf16 == nullptr) ||
+      text_utf16_len > PRISM_HOST_EVENT_MAX_UTF16_LEN) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  host->stats.clipboard_write_calls += 1;
+
+  if (win_open_clipboard_with_retry(host->hwnd)) {
+    if (!EmptyClipboard()) {
+      CloseClipboard();
+    } else {
+      size_t alloc_bytes = (static_cast<size_t>(text_utf16_len) + 1U) * sizeof(uint16_t);
+      HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE, alloc_bytes);
+      if (hmem == nullptr) {
+        CloseClipboard();
+        return PRISM_ERR_OUT_OF_MEMORY;
+      }
+      uint16_t *dst = static_cast<uint16_t *>(GlobalLock(hmem));
+      if (dst == nullptr) {
+        GlobalFree(hmem);
+        CloseClipboard();
+        return PRISM_ERR_OUT_OF_MEMORY;
+      }
+      if (text_utf16_len > 0) {
+        std::memcpy(dst, text_utf16, static_cast<size_t>(text_utf16_len) * sizeof(uint16_t));
+      }
+      dst[text_utf16_len] = 0;
+      GlobalUnlock(hmem);
+      if (SetClipboardData(CF_UNICODETEXT, hmem) == nullptr) {
+        GlobalFree(hmem);
+        CloseClipboard();
+      } else {
+        CloseClipboard();
+        host->stats.win32_clipboard_os_ops += 1;
+        return PRISM_OK;
+      }
+    }
+  }
+
+  /* Bounded fallback ONLY when headless OS clipboard could not be opened after retries (R-06). */
+  if (text_utf16_len > host->fallback_clip_cap) {
+    uint16_t *next = static_cast<uint16_t *>(
+        std::realloc(host->fallback_clip_utf16, static_cast<size_t>(text_utf16_len) * sizeof(uint16_t)));
+    if (next == nullptr) {
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
+    host->fallback_clip_utf16 = next;
+    host->fallback_clip_cap = text_utf16_len;
+  }
+  if (text_utf16_len > 0) {
+    std::memcpy(
+        host->fallback_clip_utf16,
+        text_utf16,
+        static_cast<size_t>(text_utf16_len) * sizeof(uint16_t));
+  }
+  host->fallback_clip_len = text_utf16_len;
+  host->stats.clipboard_fallback_ops += 1;
+  return PRISM_OK;
+}
+
+static int32_t win_clipboard_read_internal(
+    prism_windows_host_t *host,
+    uint16_t *out_utf16,
+    int32_t out_cap,
+    int32_t *out_len) {
+  if (host == nullptr || out_len == nullptr || out_cap < 0 ||
+      (out_cap > 0 && out_utf16 == nullptr)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  *out_len = 0;
+  host->stats.clipboard_read_calls += 1;
+
+  if (win_open_clipboard_with_retry(host->hwnd)) {
+    if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+      CloseClipboard();
+      host->stats.win32_clipboard_os_ops += 1;
+      *out_len = 0;
+      return PRISM_OK;
+    }
+    HANDLE hdata = GetClipboardData(CF_UNICODETEXT);
+    if (hdata == nullptr) {
+      CloseClipboard();
+      host->stats.win32_clipboard_os_ops += 1;
+      *out_len = 0;
+      return PRISM_OK;
+    }
+    size_t max_units = GlobalSize(hdata) / sizeof(uint16_t);
+    const uint16_t *src = static_cast<const uint16_t *>(GlobalLock(hdata));
+    if (src == nullptr) {
+      CloseClipboard();
+      return PRISM_ERR_NOT_AVAILABLE;
+    }
+    size_t slen = 0;
+    while (slen < max_units && src[slen] != 0) {
+      slen += 1;
+    }
+    if (slen > static_cast<size_t>(PRISM_HOST_EVENT_MAX_UTF16_LEN)) {
+      slen = static_cast<size_t>(PRISM_HOST_EVENT_MAX_UTF16_LEN);
+    }
+    int32_t len32 = static_cast<int32_t>(slen);
+    *out_len = len32;
+    if (len32 > out_cap) {
+      GlobalUnlock(hdata);
+      CloseClipboard();
+      return PRISM_ERR_BUFFER_TOO_SMALL;
+    }
+    if (len32 > 0) {
+      std::memcpy(out_utf16, src, static_cast<size_t>(len32) * sizeof(uint16_t));
+    }
+    GlobalUnlock(hdata);
+    CloseClipboard();
+    host->stats.win32_clipboard_os_ops += 1;
+    return PRISM_OK;
+  }
+
+  /* Bounded fallback read when OS clipboard lock could not be acquired after retries. */
+  host->stats.clipboard_fallback_ops += 1;
+  *out_len = host->fallback_clip_len;
+  if (host->fallback_clip_len > out_cap) {
+    return PRISM_ERR_BUFFER_TOO_SMALL;
+  }
+  if (host->fallback_clip_len > 0 && host->fallback_clip_utf16 != nullptr) {
+    std::memcpy(
+        out_utf16,
+        host->fallback_clip_utf16,
+        static_cast<size_t>(host->fallback_clip_len) * sizeof(uint16_t));
+  }
+  return PRISM_OK;
+}
+
+static int32_t win_window_clipboard_write_utf16(
+    void *user_data,
+    uint64_t window_handle,
+    const uint16_t *text_utf16,
+    int32_t text_utf16_len) {
+  prism_windows_host_t *host = static_cast<prism_windows_host_t *>(user_data);
+  if (host == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (host->window_handle != PRISM_INVALID_WINDOW_HANDLE &&
+      window_handle != host->window_handle) {
+    host->stats.wrong_handle_callbacks += 1;
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  return win_clipboard_write_internal(host, text_utf16, text_utf16_len);
+}
+
+static int32_t win_window_clipboard_read_utf16(
+    void *user_data,
+    uint64_t window_handle,
+    uint16_t *out_utf16,
+    int32_t out_cap,
+    int32_t *out_len) {
+  prism_windows_host_t *host = static_cast<prism_windows_host_t *>(user_data);
+  if (host == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (host->window_handle != PRISM_INVALID_WINDOW_HANDLE &&
+      window_handle != host->window_handle) {
+    host->stats.wrong_handle_callbacks += 1;
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  return win_clipboard_read_internal(host, out_utf16, out_cap, out_len);
+}
+
 static int32_t win_pool_rasterize_adapter(
     void *rasterize_ctx,
     const prism_frame_commit_view_t *commit) {
@@ -1564,20 +2301,25 @@ static void win_window_on_frame_commit(
   }
   host->stats.last_damage_area = area;
 
-  /* Snapshot acquired & retired IDs for deterministic verification. */
-  host->last_acq_count = owned_view.scene_acquired_count;
-  if (host->last_acq_count > PRISM_WIN_MAX_TRACKED_IDS) {
-    host->last_acq_count = PRISM_WIN_MAX_TRACKED_IDS;
+  /* Dynamically snapshot acquired & retired IDs without fixed 64 cap (N-03). */
+  int32_t acq_n = owned_view.scene_acquired_count;
+  if (acq_n > 0 && win_ensure_i32_cap(&host->last_acq_ids, &host->last_acq_cap, acq_n)) {
+    host->last_acq_count = acq_n;
+    for (int32_t i = 0; i < acq_n; i++) {
+      host->last_acq_ids[i] = prism_frame_commit_acquired_id(&owned_view, i);
+    }
+  } else {
+    host->last_acq_count = 0;
   }
-  for (int32_t i = 0; i < host->last_acq_count; i++) {
-    host->last_acq_ids[i] = prism_frame_commit_acquired_id(&owned_view, i);
-  }
-  host->last_ret_count = owned_view.scene_retired_count;
-  if (host->last_ret_count > PRISM_WIN_MAX_TRACKED_IDS) {
-    host->last_ret_count = PRISM_WIN_MAX_TRACKED_IDS;
-  }
-  for (int32_t i = 0; i < host->last_ret_count; i++) {
-    host->last_ret_ids[i] = prism_frame_commit_retired_id(&owned_view, i);
+
+  int32_t ret_n = owned_view.scene_retired_count;
+  if (ret_n > 0 && win_ensure_i32_cap(&host->last_ret_ids, &host->last_ret_cap, ret_n)) {
+    host->last_ret_count = ret_n;
+    for (int32_t i = 0; i < ret_n; i++) {
+      host->last_ret_ids[i] = prism_frame_commit_retired_id(&owned_view, i);
+    }
+  } else {
+    host->last_ret_count = 0;
   }
 
   /* Stage candidate in four-party pool (increments candidate_held; does NOT alter scene_held). */
@@ -1590,12 +2332,14 @@ static void win_window_on_frame_commit(
     return;
   }
 
-  host->last_drawn_count = static_cast<int32_t>(host->staged_commit.drawn_count);
-  if (host->last_drawn_count > PRISM_WIN_MAX_TRACKED_IDS) {
-    host->last_drawn_count = PRISM_WIN_MAX_TRACKED_IDS;
-  }
-  for (int32_t i = 0; i < host->last_drawn_count; i++) {
-    host->last_drawn_ids[i] = host->staged_commit.drawn_ids[i];
+  int32_t drawn_n = static_cast<int32_t>(host->staged_commit.drawn_count);
+  if (drawn_n > 0 && win_ensure_i32_cap(&host->last_drawn_ids, &host->last_drawn_cap, drawn_n)) {
+    host->last_drawn_count = drawn_n;
+    for (int32_t i = 0; i < drawn_n; i++) {
+      host->last_drawn_ids[i] = host->staged_commit.drawn_ids[i];
+    }
+  } else {
+    host->last_drawn_count = 0;
   }
 
   host->staged_commit_bytes = copy;
@@ -1642,6 +2386,42 @@ static int32_t apply_teardown_staged(prism_windows_host_t *host) {
   return rc;
 }
 
+static void win_sync_post_dispatch_state(prism_windows_host_t *host) {
+  if (host == nullptr || host->session_closed || host->session_destroyed ||
+      host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return;
+  }
+  prism_interaction_state_t ist;
+  std::memset(&ist, 0, sizeof(ist));
+  if (prism_bridge_window_query_interaction_state(host->window_handle, &ist) != PRISM_OK) {
+    return;
+  }
+  host->stats.has_pointer_capture = ist.has_pointer_capture;
+  host->stats.captured_pointer_id = ist.captured_pointer_id;
+
+  /* Synchronize OS pointer capture strictly OUTSIDE in_host_callback to prevent reentrancy (D-03). */
+  if (host->hwnd != nullptr && !host->in_capture_changed) {
+    if (ist.has_pointer_capture != 0 && !host->os_capture_active) {
+      (void)SetCapture(host->hwnd);
+      host->os_capture_active = 1;
+      host->stats.set_capture_calls += 1;
+    } else if (ist.has_pointer_capture == 0 && host->os_capture_active) {
+      host->in_programmatic_release_capture = 1;
+      if (GetCapture() == host->hwnd) {
+        (void)ReleaseCapture();
+      }
+      host->os_capture_active = 0;
+      host->in_programmatic_release_capture = 0;
+      host->stats.release_capture_calls += 1;
+    }
+  }
+
+  /* Keep IMM32 candidate window synced to physical-DPI coordinates on scroll, reorder & DPI switch. */
+  if (host->ime_composing || ist.has_marked_text) {
+    win_update_ime_candidate_window_with_state(host, &ist);
+  }
+}
+
 static int32_t win_handle_live_size_or_scale_change(
     prism_windows_host_t *host,
     double new_w,
@@ -1674,6 +2454,9 @@ static int32_t win_handle_live_size_or_scale_change(
     rc = prism_windows_host_commit_pending_frame(host);
   }
   host->in_programmatic_resize = 0;
+  if (rc == PRISM_OK) {
+    win_sync_post_dispatch_state(host);
+  }
   return rc;
 }
 
@@ -1709,8 +2492,10 @@ prism_windows_host_t *prism_windows_host_create(const prism_windows_host_config_
   }
   host->window_handle = PRISM_INVALID_WINDOW_HANDLE;
   host->last_device_hr = S_OK;
+  host->stats.captured_pointer_id = -1;
   host->stats.dpi_awareness_v2_attempted = g_dpi_awareness_attempted;
   host->stats.dpi_awareness_v2_enabled = g_dpi_awareness_enabled;
+  win_reset_default_imm_ops(host);
 
   HRESULT com_hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
   if (com_hr == S_OK || com_hr == S_FALSE) {
@@ -1783,6 +2568,20 @@ prism_windows_host_t *prism_windows_host_create(const prism_windows_host_config_
     return nullptr;
   }
   host->window_handle = handle;
+
+  prism_window_interaction_callbacks_t icbs;
+  std::memset(&icbs, 0, sizeof(icbs));
+  icbs.user_data = host;
+  icbs.caret_rect = win_window_caret_rect;
+  icbs.selection_rects = win_window_selection_rects;
+  icbs.hit_test_point = win_window_hit_test_point;
+  icbs.clipboard_write_utf16 = win_window_clipboard_write_utf16;
+  icbs.clipboard_read_utf16 = win_window_clipboard_read_utf16;
+  if (prism_bridge_window_set_interaction_callbacks(handle, &icbs) != PRISM_OK ||
+      prism_bridge_window_set_platform(handle, PRISM_PLATFORM_WINDOWS) != PRISM_OK) {
+    prism_windows_host_destroy(host, nullptr, nullptr);
+    return nullptr;
+  }
   return host;
 }
 
@@ -2128,6 +2927,9 @@ int32_t prism_windows_host_dispatch_event(
   if (rc == PRISM_OK && !host->defer_frame_commit) {
     rc = prism_windows_host_commit_pending_frame(host);
   }
+  if (rc == PRISM_OK) {
+    win_sync_post_dispatch_state(host);
+  }
   return rc;
 }
 
@@ -2139,15 +2941,15 @@ int32_t prism_windows_host_send_win32_mouse_move(
   if (host == nullptr || host->hwnd == nullptr) {
     return PRISM_ERR_INVALID_ARG;
   }
-  int px = static_cast<int>(std::llround(logical_x * host->scale_factor));
-  int py = static_cast<int>(std::llround(logical_y * host->scale_factor));
+  int16_t px = static_cast<int16_t>(std::llround(logical_x * host->scale_factor));
+  int16_t py = static_cast<int16_t>(std::llround(logical_y * host->scale_factor));
   host->pending_win32_modifiers = modifiers;
   host->last_win32_event_rc = PRISM_ERR_INVALID_ARG;
   (void)SendMessageW(
       host->hwnd,
       WM_MOUSEMOVE,
       win32_wparam_from_modifiers(modifiers),
-      MAKELPARAM(px, py));
+      MAKELPARAM(static_cast<WORD>(px), static_cast<WORD>(py)));
   host->pending_win32_modifiers = 0;
   return host->last_win32_event_rc;
 }
@@ -2162,15 +2964,19 @@ int32_t prism_windows_host_send_win32_mouse_down(
   if (host == nullptr || host->hwnd == nullptr) {
     return PRISM_ERR_INVALID_ARG;
   }
-  int px = static_cast<int>(std::llround(logical_x * host->scale_factor));
-  int py = static_cast<int>(std::llround(logical_y * host->scale_factor));
+  int16_t px = static_cast<int16_t>(std::llround(logical_x * host->scale_factor));
+  int16_t py = static_cast<int16_t>(std::llround(logical_y * host->scale_factor));
   UINT msg = (button == PRISM_MOUSE_BUTTON_RIGHT) ? WM_RBUTTONDOWN : WM_LBUTTONDOWN;
   WPARAM wp = win32_wparam_from_modifiers(modifiers) |
               ((button == PRISM_MOUSE_BUTTON_RIGHT) ? MK_RBUTTON : MK_LBUTTON);
   host->pending_win32_modifiers = modifiers;
   host->pending_win32_click_count = (click_count > 0) ? click_count : 1;
   host->last_win32_event_rc = PRISM_ERR_INVALID_ARG;
-  (void)SendMessageW(host->hwnd, msg, wp, MAKELPARAM(px, py));
+  (void)SendMessageW(
+      host->hwnd,
+      msg,
+      wp,
+      MAKELPARAM(static_cast<WORD>(px), static_cast<WORD>(py)));
   host->pending_win32_modifiers = 0;
   host->pending_win32_click_count = 0;
   return host->last_win32_event_rc;
@@ -2186,14 +2992,18 @@ int32_t prism_windows_host_send_win32_mouse_up(
   if (host == nullptr || host->hwnd == nullptr) {
     return PRISM_ERR_INVALID_ARG;
   }
-  int px = static_cast<int>(std::llround(logical_x * host->scale_factor));
-  int py = static_cast<int>(std::llround(logical_y * host->scale_factor));
+  int16_t px = static_cast<int16_t>(std::llround(logical_x * host->scale_factor));
+  int16_t py = static_cast<int16_t>(std::llround(logical_y * host->scale_factor));
   UINT msg = (button == PRISM_MOUSE_BUTTON_RIGHT) ? WM_RBUTTONUP : WM_LBUTTONUP;
   WPARAM wp = win32_wparam_from_modifiers(modifiers);
   host->pending_win32_modifiers = modifiers;
   host->pending_win32_click_count = (click_count > 0) ? click_count : 1;
   host->last_win32_event_rc = PRISM_ERR_INVALID_ARG;
-  (void)SendMessageW(host->hwnd, msg, wp, MAKELPARAM(px, py));
+  (void)SendMessageW(
+      host->hwnd,
+      msg,
+      wp,
+      MAKELPARAM(static_cast<WORD>(px), static_cast<WORD>(py)));
   host->pending_win32_modifiers = 0;
   host->pending_win32_click_count = 0;
   return host->last_win32_event_rc;
@@ -2206,6 +3016,256 @@ int32_t prism_windows_host_send_win32_mouse_leave(prism_windows_host_t *host) {
   host->last_win32_event_rc = PRISM_ERR_INVALID_ARG;
   (void)SendMessageW(host->hwnd, WM_MOUSELEAVE, 0, 0);
   return host->last_win32_event_rc;
+}
+
+int32_t prism_windows_host_send_win32_mouse_wheel(
+    prism_windows_host_t *host,
+    double logical_x,
+    double logical_y,
+    double logical_delta_x,
+    double logical_delta_y,
+    int32_t modifiers) {
+  if (host == nullptr || host->hwnd == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (!std::isfinite(logical_x) || !std::isfinite(logical_y) ||
+      !std::isfinite(logical_delta_x) || !std::isfinite(logical_delta_y)) {
+    return PRISM_ERR_NON_FINITE_FLOAT;
+  }
+  POINT pt;
+  pt.x = static_cast<LONG>(std::llround(logical_x * host->scale_factor));
+  pt.y = static_cast<LONG>(std::llround(logical_y * host->scale_factor));
+  (void)ClientToScreen(host->hwnd, &pt);
+  LPARAM lp = MAKELPARAM(
+      static_cast<WORD>(static_cast<int16_t>(pt.x)),
+      static_cast<WORD>(static_cast<int16_t>(pt.y)));
+  WORD ks = static_cast<WORD>(win32_wparam_from_modifiers(modifiers));
+
+  int32_t rc = PRISM_OK;
+  if (std::fabs(logical_delta_y) > 1e-9) {
+    short wdy = static_cast<short>(
+        std::llround((-logical_delta_y / kPrismWinWheelPixelsPerNotch) *
+                     static_cast<double>(WHEEL_DELTA)));
+    host->pending_win32_modifiers = modifiers;
+    host->last_win32_event_rc = PRISM_ERR_INVALID_ARG;
+    (void)SendMessageW(
+        host->hwnd,
+        WM_MOUSEWHEEL,
+        MAKEWPARAM(ks, static_cast<WORD>(wdy)),
+        lp);
+    host->pending_win32_modifiers = 0;
+    rc = host->last_win32_event_rc;
+  }
+  if (rc == PRISM_OK && std::fabs(logical_delta_x) > 1e-9) {
+    short wdx = static_cast<short>(
+        std::llround((logical_delta_x / kPrismWinWheelPixelsPerNotch) *
+                     static_cast<double>(WHEEL_DELTA)));
+    host->pending_win32_modifiers = modifiers;
+    host->last_win32_event_rc = PRISM_ERR_INVALID_ARG;
+    (void)SendMessageW(
+        host->hwnd,
+        WM_MOUSEHWHEEL,
+        MAKEWPARAM(ks, static_cast<WORD>(wdx)),
+        lp);
+    host->pending_win32_modifiers = 0;
+    rc = host->last_win32_event_rc;
+  }
+  return rc;
+}
+
+int32_t prism_windows_host_send_win32_key_down(
+    prism_windows_host_t *host,
+    uint32_t vk,
+    int32_t modifiers,
+    int32_t is_repeat) {
+  if (host == nullptr || host->hwnd == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  LPARAM lp = is_repeat ? static_cast<LPARAM>((1L << 30) | 1L) : static_cast<LPARAM>(1L);
+  host->pending_win32_modifiers = modifiers;
+  host->last_win32_event_rc = PRISM_ERR_INVALID_ARG;
+  (void)SendMessageW(host->hwnd, WM_KEYDOWN, static_cast<WPARAM>(vk), lp);
+  host->pending_win32_modifiers = 0;
+  return host->last_win32_event_rc;
+}
+
+int32_t prism_windows_host_send_win32_key_up(
+    prism_windows_host_t *host,
+    uint32_t vk,
+    int32_t modifiers) {
+  if (host == nullptr || host->hwnd == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  LPARAM lp = static_cast<LPARAM>((1UL << 31) | (1UL << 30) | 1UL);
+  host->pending_win32_modifiers = modifiers;
+  host->last_win32_event_rc = PRISM_ERR_INVALID_ARG;
+  (void)SendMessageW(host->hwnd, WM_KEYUP, static_cast<WPARAM>(vk), lp);
+  host->pending_win32_modifiers = 0;
+  return host->last_win32_event_rc;
+}
+
+int32_t prism_windows_host_send_win32_char(
+    prism_windows_host_t *host,
+    uint16_t utf16_unit,
+    int32_t modifiers) {
+  if (host == nullptr || host->hwnd == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  host->pending_win32_modifiers = modifiers;
+  host->last_win32_event_rc = PRISM_ERR_INVALID_ARG;
+  (void)SendMessageW(host->hwnd, WM_CHAR, static_cast<WPARAM>(utf16_unit), 1);
+  host->pending_win32_modifiers = 0;
+  return host->last_win32_event_rc;
+}
+
+int32_t prism_windows_host_send_win32_capture_changed(prism_windows_host_t *host) {
+  if (host == nullptr || host->hwnd == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  host->last_win32_event_rc = PRISM_OK;
+  (void)SendMessageW(host->hwnd, WM_CAPTURECHANGED, 0, 0);
+  return host->last_win32_event_rc;
+}
+
+int32_t prism_windows_host_send_win32_ime_start(prism_windows_host_t *host) {
+  if (host == nullptr || host->hwnd == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  host->last_win32_event_rc = PRISM_OK;
+  (void)SendMessageW(host->hwnd, WM_IME_STARTCOMPOSITION, 0, 0);
+  return host->last_win32_event_rc;
+}
+
+int32_t prism_windows_host_send_win32_ime_composition(
+    prism_windows_host_t *host,
+    uint32_t gcs_flags) {
+  if (host == nullptr || host->hwnd == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  host->last_win32_event_rc = PRISM_ERR_INVALID_ARG;
+  (void)SendMessageW(
+      host->hwnd, WM_IME_COMPOSITION, 0, static_cast<LPARAM>(gcs_flags));
+  return host->last_win32_event_rc;
+}
+
+int32_t prism_windows_host_send_win32_ime_end(prism_windows_host_t *host) {
+  if (host == nullptr || host->hwnd == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  host->last_win32_event_rc = PRISM_OK;
+  (void)SendMessageW(host->hwnd, WM_IME_ENDCOMPOSITION, 0, 0);
+  return host->last_win32_event_rc;
+}
+
+int32_t prism_windows_host_send_caret_blink_tick(prism_windows_host_t *host) {
+  if (host == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  prism_host_event_t ev = prism_event_caret_blink_tick();
+  return prism_windows_host_dispatch_event(host, &ev);
+}
+
+int32_t prism_windows_host_send_workspace_action(
+    prism_windows_host_t *host,
+    int32_t action,
+    int32_t arg0,
+    int32_t arg1) {
+  if (host == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  prism_host_event_t ev = prism_event_workspace_action(action, arg0, arg1);
+  return prism_windows_host_dispatch_event(host, &ev);
+}
+
+int32_t prism_windows_host_set_imm_ops(
+    prism_windows_host_t *host,
+    const prism_win_imm_ops_t *ops) {
+  if (host == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (ops == nullptr) {
+    win_reset_default_imm_ops(host);
+    return PRISM_OK;
+  }
+  if (ops->get_context == nullptr || ops->release_context == nullptr ||
+      ops->get_composition_string == nullptr || ops->set_candidate_window == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  host->imm_ops = *ops;
+  return PRISM_OK;
+}
+
+int32_t prism_windows_host_get_last_ime_candidate(
+    const prism_windows_host_t *host,
+    prism_win_imm_candidate_record_t *out_rec) {
+  if (host == nullptr || out_rec == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  *out_rec = host->last_ime_candidate;
+  return PRISM_OK;
+}
+
+int32_t prism_windows_host_clipboard_write_utf16(
+    prism_windows_host_t *host,
+    const uint16_t *text_utf16,
+    int32_t text_utf16_len) {
+  return win_clipboard_write_internal(host, text_utf16, text_utf16_len);
+}
+
+int32_t prism_windows_host_clipboard_read_utf16(
+    prism_windows_host_t *host,
+    uint16_t *out_utf16,
+    int32_t out_cap,
+    int32_t *out_len) {
+  return win_clipboard_read_internal(host, out_utf16, out_cap, out_len);
+}
+
+int32_t prism_windows_host_query_interaction_state(
+    const prism_windows_host_t *host,
+    prism_interaction_state_t *out_state) {
+  if (host == nullptr || out_state == nullptr ||
+      host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  return prism_bridge_window_query_interaction_state(host->window_handle, out_state);
+}
+
+int32_t prism_windows_host_query_ime_rect_for_range(
+    const prism_windows_host_t *host,
+    int32_t start,
+    int32_t len,
+    prism_ime_rect_result_t *out_rect) {
+  if (host == nullptr || out_rect == nullptr ||
+      host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  return prism_bridge_window_query_ime_rect_for_range(
+      host->window_handle, start, len, out_rect);
+}
+
+int32_t prism_windows_host_query_ime_substring(
+    const prism_windows_host_t *host,
+    int32_t start,
+    int32_t len,
+    prism_ime_substring_result_t *out_res,
+    uint16_t *out_utf16,
+    int32_t out_cap) {
+  if (host == nullptr || out_res == nullptr ||
+      host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  return prism_bridge_window_query_ime_substring(
+      host->window_handle, start, len, out_res, out_utf16, out_cap);
+}
+
+int32_t prism_windows_host_query_workspace_snapshot(
+    const prism_windows_host_t *host,
+    prism_workspace_snapshot_t *out_snap) {
+  if (host == nullptr || out_snap == nullptr ||
+      host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  return prism_bridge_window_query_workspace_snapshot(host->window_handle, out_snap);
 }
 
 int32_t prism_windows_host_get_diagnostics(
@@ -2244,6 +3304,9 @@ prism_windows_host_stats_t prism_windows_host_get_stats(const prism_windows_host
   st.dw_live_count = host->text_engine.stats.dw_live_count;
   st.dw_nonzero_final_release_count = host->text_engine.stats.dw_nonzero_final_release_count;
   st.dw_draw_calls = host->text_engine.stats.draw_calls;
+  st.dw_caret_rect_calls = host->text_engine.stats.caret_rect_calls;
+  st.dw_selection_rects_calls = host->text_engine.stats.selection_rects_calls;
+  st.dw_hit_test_calls = host->text_engine.stats.hit_test_calls;
   st.pool_active_count = static_cast<int32_t>(host->text_pool.active_count);
   st.pool_violation_count = host->text_pool.violation_count;
   st.active_backend = host->active_backend;
@@ -2426,9 +3489,18 @@ int32_t prism_windows_host_close_window(
     }
   }
   if (host->hwnd != nullptr) {
+    if (host->os_capture_active) {
+      host->in_programmatic_release_capture = 1;
+      if (GetCapture() == host->hwnd) {
+        (void)ReleaseCapture();
+      }
+      host->os_capture_active = 0;
+      host->in_programmatic_release_capture = 0;
+    }
     SetWindowLongPtrW(host->hwnd, GWLP_USERDATA, 0);
     (void)DestroyWindow(host->hwnd);
     host->hwnd = nullptr;
+    host->mouse_tracking_active = 0;
   }
   teardown_graphics_device_and_backing(host);
   return rc;
@@ -2447,6 +3519,23 @@ size_t prism_windows_host_destroy(
   std::free(host->gpu_flights);
   host->gpu_flights = nullptr;
   host->gpu_flight_cap = 0;
+
+  std::free(host->last_acq_ids);
+  host->last_acq_ids = nullptr;
+  host->last_acq_count = 0;
+  host->last_acq_cap = 0;
+  std::free(host->last_ret_ids);
+  host->last_ret_ids = nullptr;
+  host->last_ret_count = 0;
+  host->last_ret_cap = 0;
+  std::free(host->last_drawn_ids);
+  host->last_drawn_ids = nullptr;
+  host->last_drawn_count = 0;
+  host->last_drawn_cap = 0;
+  std::free(host->fallback_clip_utf16);
+  host->fallback_clip_utf16 = nullptr;
+  host->fallback_clip_len = 0;
+  host->fallback_clip_cap = 0;
 
   if (host->has_staged_commit) {
     (void)prism_text_pool_cancel_candidate(&host->text_pool, &host->staged_commit);

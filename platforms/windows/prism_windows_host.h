@@ -8,6 +8,17 @@
 #include "prism_text_pool.h"
 #include "prism_wire.h"
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <imm.h>
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -23,7 +34,7 @@ typedef enum prism_windows_backend {
 } prism_windows_backend_t;
 
 typedef struct prism_windows_host_config {
-  int32_t app_kind;        /* PRISM_APP_KIND_COUNTER (0) .. PRISM_APP_KIND_LIFECYCLE_PROBE (3) */
+  int32_t app_kind;        /* PRISM_APP_KIND_COUNTER (0) .. PRISM_APP_KIND_WORKSPACE (4) */
   int32_t use_utf16_probe; /* 1 to mount `"A\0😀"` probe session instead of app_kind */
   double logical_width;
   double logical_height;
@@ -34,6 +45,44 @@ typedef struct prism_windows_host_config {
   uint8_t bg_b;
   uint8_t bg_a;
 } prism_windows_host_config_t;
+
+typedef struct prism_win_imm_candidate_record {
+  int32_t valid;
+  int32_t index;
+  int32_t style;
+  int32_t pt_x;
+  int32_t pt_y;
+  int32_t rc_left;
+  int32_t rc_top;
+  int32_t rc_right;
+  int32_t rc_bottom;
+} prism_win_imm_candidate_record_t;
+
+#ifdef _WIN32
+/*
+ * Thin injectable IMM32 operations table (D-06).
+ * Production default binds directly to Win32 `imm32.lib` APIs
+ * (`ImmGetContext`, `ImmReleaseContext`, `ImmGetCompositionStringW`,
+ * `ImmSetCandidateWindow`). Headless tests may inject deterministic
+ * composition strings and inspect physical-DPI `CANDIDATEFORM` coordinates
+ * while routing genuine `SendMessageW(hwnd, WM_IME_*, ...)` through `WndProc`.
+ */
+typedef struct prism_win_imm_ops {
+  void *user_data;
+  HIMC (*get_context)(void *user_data, HWND hwnd);
+  BOOL (*release_context)(void *user_data, HWND hwnd, HIMC himc);
+  LONG (*get_composition_string)(
+      void *user_data,
+      HIMC himc,
+      DWORD index,
+      LPVOID buf,
+      DWORD buf_len);
+  BOOL (*set_candidate_window)(
+      void *user_data,
+      HIMC himc,
+      LPCANDIDATEFORM candidate);
+} prism_win_imm_ops_t;
+#endif
 
 typedef struct prism_windows_host_stats {
   int32_t commit_calls;
@@ -56,6 +105,9 @@ typedef struct prism_windows_host_stats {
   int32_t dw_live_count;
   int32_t dw_nonzero_final_release_count;
   int32_t dw_draw_calls;
+  int32_t dw_caret_rect_calls;
+  int32_t dw_selection_rects_calls;
+  int32_t dw_hit_test_calls;
   /* Shared text pool counters */
   int32_t pool_active_count;
   int32_t pool_violation_count;
@@ -64,6 +116,22 @@ typedef struct prism_windows_host_stats {
   int32_t hcursor_matches_kind;
   int32_t wm_setcursor_handled;
   int32_t win32_mouse_events_handled;
+  int32_t wm_key_events_handled;
+  int32_t wm_char_events_handled;
+  int32_t wm_wheel_events_handled;
+  int32_t wm_ime_events_handled;
+  int32_t ime_candidate_updates;
+  int32_t set_capture_calls;
+  int32_t release_capture_calls;
+  int32_t wm_capturechanged_count;
+  int32_t track_mouse_event_calls;
+  int32_t wm_mouseleave_count;
+  int32_t clipboard_write_calls;
+  int32_t clipboard_read_calls;
+  int32_t win32_clipboard_os_ops;
+  int32_t clipboard_fallback_ops;
+  int32_t has_pointer_capture;
+  int32_t captured_pointer_id;
   prism_windows_backend_t active_backend;
   /* Q-02 Multi-window, Per-Monitor DPI v2, Live Resize, two-phase ack/reject & recovery telemetry */
   int32_t dpi_awareness_v2_attempted;
@@ -206,6 +274,89 @@ int32_t prism_windows_host_send_win32_mouse_up(
     int32_t click_count,
     int32_t modifiers);
 int32_t prism_windows_host_send_win32_mouse_leave(prism_windows_host_t *host);
+
+/*
+ * Sends genuine Win32 `WM_MOUSEWHEEL` / `WM_MOUSEHWHEEL` (with `ClientToScreen`
+ * coordinates converted back via `ScreenToClient` in `WndProc`), keyboard
+ * (`WM_KEYDOWN` / `WM_KEYUP` / `WM_CHAR`), capture loss (`WM_CAPTURECHANGED`),
+ * and IMM32 (`WM_IME_STARTCOMPOSITION` / `WM_IME_COMPOSITION` / `WM_IME_ENDCOMPOSITION`)
+ * messages through `SendMessageW(hwnd, ...)`.
+ */
+int32_t prism_windows_host_send_win32_mouse_wheel(
+    prism_windows_host_t *host,
+    double logical_x,
+    double logical_y,
+    double logical_delta_x,
+    double logical_delta_y,
+    int32_t modifiers);
+int32_t prism_windows_host_send_win32_key_down(
+    prism_windows_host_t *host,
+    uint32_t vk,
+    int32_t modifiers,
+    int32_t is_repeat);
+int32_t prism_windows_host_send_win32_key_up(
+    prism_windows_host_t *host,
+    uint32_t vk,
+    int32_t modifiers);
+int32_t prism_windows_host_send_win32_char(
+    prism_windows_host_t *host,
+    uint16_t utf16_unit,
+    int32_t modifiers);
+int32_t prism_windows_host_send_win32_capture_changed(prism_windows_host_t *host);
+int32_t prism_windows_host_send_win32_ime_start(prism_windows_host_t *host);
+int32_t prism_windows_host_send_win32_ime_composition(
+    prism_windows_host_t *host,
+    uint32_t gcs_flags);
+int32_t prism_windows_host_send_win32_ime_end(prism_windows_host_t *host);
+int32_t prism_windows_host_send_caret_blink_tick(prism_windows_host_t *host);
+int32_t prism_windows_host_send_workspace_action(
+    prism_windows_host_t *host,
+    int32_t action,
+    int32_t arg0,
+    int32_t arg1);
+
+#ifdef _WIN32
+/* Installs optional injectable IMM32 ops (NULL restores default real imm32.lib ops). */
+int32_t prism_windows_host_set_imm_ops(
+    prism_windows_host_t *host,
+    const prism_win_imm_ops_t *ops);
+#endif
+
+/* Returns the most recent physical-DPI `CANDIDATEFORM` sent to `ImmSetCandidateWindow`. */
+int32_t prism_windows_host_get_last_ime_candidate(
+    const prism_windows_host_t *host,
+    prism_win_imm_candidate_record_t *out_rec);
+
+/* Direct Win32 `CF_UNICODETEXT` clipboard helpers (sharing bounded retry protection). */
+int32_t prism_windows_host_clipboard_write_utf16(
+    prism_windows_host_t *host,
+    const uint16_t *text_utf16,
+    int32_t text_utf16_len);
+int32_t prism_windows_host_clipboard_read_utf16(
+    prism_windows_host_t *host,
+    uint16_t *out_utf16,
+    int32_t out_cap,
+    int32_t *out_len);
+
+/* Non-reentrant interaction, IME, and unified WorkspaceSnapshot queries (D-03, D-04). */
+int32_t prism_windows_host_query_interaction_state(
+    const prism_windows_host_t *host,
+    prism_interaction_state_t *out_state);
+int32_t prism_windows_host_query_ime_rect_for_range(
+    const prism_windows_host_t *host,
+    int32_t start,
+    int32_t len,
+    prism_ime_rect_result_t *out_rect);
+int32_t prism_windows_host_query_ime_substring(
+    const prism_windows_host_t *host,
+    int32_t start,
+    int32_t len,
+    prism_ime_substring_result_t *out_res,
+    uint16_t *out_utf16,
+    int32_t out_cap);
+int32_t prism_windows_host_query_workspace_snapshot(
+    const prism_windows_host_t *host,
+    prism_workspace_snapshot_t *out_snap);
 
 /* Queries MoonBit window diagnostics & last frame stats. */
 int32_t prism_windows_host_get_diagnostics(

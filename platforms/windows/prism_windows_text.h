@@ -31,6 +31,9 @@ typedef struct prism_windows_text_stats {
   int32_t dw_live_count;
   int32_t dw_nonzero_final_release_count;
   int32_t draw_calls;
+  int32_t caret_rect_calls;
+  int32_t selection_rects_calls;
+  int32_t hit_test_calls;
 } prism_windows_text_stats_t;
 
 #ifdef _WIN32
@@ -42,12 +45,17 @@ typedef struct prism_windows_shaped_text {
   uint16_t *text_utf16;
   double measured_width;
   double measured_height;
+  double default_line_height;
   double clip_height; /* > 0 when max_lines truncated layout lines */
   double first_baseline;
   double last_baseline;
   double *line_widths;
   double *line_baselines;
   double *line_ascents;
+  double *line_tops;
+  double *line_heights;
+  int32_t *line_start_utf16;
+  int32_t *line_len_utf16;
 } prism_windows_shaped_text_t;
 
 typedef struct prism_windows_text_engine {
@@ -104,6 +112,35 @@ int32_t prism_windows_text_draw(
     prism_windows_text_engine_t *engine,
     ID2D1RenderTarget *rt,
     const prism_locus_op_t *op);
+
+/*
+ * Zero-reshape synchronous TextLayoutQuery operations on a cached
+ * `IDWriteTextLayout` (strictly 1:1 UTF-16 code unit indexing, never splits
+ * surrogate pairs, never increments `stats.measure_calls`).
+ */
+int32_t prism_windows_text_caret_rect(
+    prism_windows_text_engine_t *engine,
+    int32_t shaped_text_id,
+    int32_t utf16_offset,
+    int32_t *out_valid,
+    prism_rect_t *out_rect);
+
+int32_t prism_windows_text_selection_rects(
+    prism_windows_text_engine_t *engine,
+    int32_t shaped_text_id,
+    int32_t start_utf16,
+    int32_t end_utf16,
+    prism_rect_t *out_rects,
+    int32_t max_rects,
+    int32_t *out_count);
+
+int32_t prism_windows_text_hit_test_point(
+    prism_windows_text_engine_t *engine,
+    int32_t shaped_text_id,
+    double local_x,
+    double local_y,
+    int32_t *out_valid,
+    prism_text_hit_result_t *out_hit);
 
 #endif /* _WIN32 */
 
