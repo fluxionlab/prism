@@ -33,7 +33,7 @@ priv struct TrapEntry {
   restore_on_pop : Bool
   block_global_shortcuts : Bool
   snapshot : TrapRestoreSnapshot
-  mut inherited_snapshot : TrapRestoreSnapshot?
+  inherited_snapshots : Array[TrapRestoreSnapshot]
   mut scope_id : @delta.ScopeId?
 }
 
@@ -569,13 +569,18 @@ fn FocusManager::remove_node_internal(
   }
 
   // Update roving groups after nodes are removed so focusability checks see
-  // the post-removal state.
+  // the post-removal state. Only a roving group that actually owned the
+  // removed focused node may supply `roving_fallback`.
   self.roving_groups.each_alive((_, _, group) => {
     let mut removed_active_idx : Int32 = -1
+    let mut removed_focused_idx : Int32 = -1
     let mut j : Int32 = 0
     while j < group.items.length() {
       let item = group.items[j]
       if subtree_set.contains(item) {
+        if prev_focused == Some(item) {
+          removed_focused_idx = j
+        }
         if group.active_item == Some(item) {
           removed_active_idx = j
           group.active_item = None
@@ -589,9 +594,14 @@ fn FocusManager::remove_node_internal(
       let neighbor = self.find_roving_neighbor(group, removed_active_idx)
       group.active_item = neighbor
       self.sync_roving_tab_indices(group)
-      if focused_was_removed && roving_fallback is None {
-        roving_fallback = neighbor
-      }
+    }
+    if focused_was_removed &&
+      removed_focused_idx >= 0 &&
+      roving_fallback is None {
+      roving_fallback = self.find_roving_neighbor_in_domain(
+        group,
+        removed_focused_idx,
+      )
     }
   })
 
@@ -1017,38 +1027,49 @@ fn FocusManager::is_effectively_enabled_and_visible(
 }
 
 ///|
-/// Returns `true` when `node` is alive, `focusable`, effectively enabled and
-/// visible (including all ancestors), and inside the current active trap domain.
-pub fn FocusManager::is_effectively_focusable(
+/// Returns `true` when `node` is alive, `focusable`, and effectively enabled
+/// and visible (including all ancestors), independent of any transient active
+/// `FocusTrap` domain.
+pub fn FocusManager::is_intrinsically_focusable(
   self : FocusManager,
   node : FocusId,
 ) -> Bool {
   match self.get_node(node) {
     None => false
     Some(entry) =>
-      entry.focusable &&
-      self.is_effectively_enabled_and_visible(node) &&
-      self.is_in_active_domain(node)
+      entry.focusable && self.is_effectively_enabled_and_visible(node)
   }
 }
 
 ///|
+/// Returns `true` when `node` is intrinsically focusable AND inside the current
+/// active `FocusTrap` domain.
+pub fn FocusManager::is_effectively_focusable(
+  self : FocusManager,
+  node : FocusId,
+) -> Bool {
+  self.is_intrinsically_focusable(node) && self.is_in_active_domain(node)
+}
+
+///|
 fn FocusManager::reconcile_focus_after_attr_change(self : FocusManager) -> Unit {
-  // Sync roving groups whose active item became non-focusable.
+  // Maintain persistent RovingGroup metadata using intrinsic focusability so
+  // transient FocusTraps never corrupt background roving groups (both managed
+  // and unmanaged tab_index groups).
   self.roving_groups.each_alive((_, _, group) => {
-    if group.manage_tab_index {
-      match group.active_item {
-        Some(active) =>
-          if !self.is_effectively_focusable(active) {
-            let idx = index_of_focus_id(group.items, active)
-            if idx >= 0 {
-              group.active_item = self.find_roving_neighbor(group, idx)
-            }
+    match group.active_item {
+      Some(active) =>
+        if !self.is_intrinsically_focusable(active) {
+          let idx = index_of_focus_id(group.items, active)
+          if idx >= 0 {
+            group.active_item = self.find_roving_neighbor(group, idx)
+          } else {
+            group.active_item = self.pick_initial_roving_active(group)
           }
-        None => group.active_item = self.pick_initial_roving_active(group)
-      }
-      self.sync_roving_tab_indices(group)
+        }
+      None => group.active_item = self.pick_initial_roving_active(group)
     }
+    self.sync_roving_tab_indices(group)
   })
   match self.focused {
     Some(f) =>
@@ -1453,7 +1474,7 @@ pub fn FocusManager::push_trap(
     restore_on_pop,
     block_global_shortcuts,
     snapshot,
-    inherited_snapshot: None,
+    inherited_snapshots: [],
     scope_id,
   }
   let (index, gen) = self.traps.alloc(entry)
@@ -1528,16 +1549,20 @@ fn FocusManager::remove_trap_entry_only(
     None => return None
     Some(e) => e
   }
-  // If a non-top trap was removed, hand off its restore snapshot to the trap
-  // immediately above it so closing the upper trap can still fall back cleanly
-  // if its own restore node lived inside this removed trap.
+  // If a non-top trap was removed, append its full restore snapshot chain
+  // (nearest -> farthest) onto the trap immediately above it so closing upper
+  // traps preserves exact stack order across arbitrary depth and removal orders.
   if stack_idx >= 0 && stack_idx < self.trap_stack.length() {
     let upper_id = self.trap_stack[stack_idx]
     match self.traps.get(upper_id.index, upper_id.gen) {
-      Some(upper) =>
-        if entry.restore_on_pop && upper.inherited_snapshot is None {
-          upper.inherited_snapshot = Some(entry.snapshot)
+      Some(upper) => {
+        if entry.restore_on_pop {
+          upper.inherited_snapshots.push(entry.snapshot)
         }
+        for i = 0; i < entry.inherited_snapshots.length(); i = i + 1 {
+          upper.inherited_snapshots.push(entry.inherited_snapshots[i])
+        }
+      }
       None => ()
     }
   }
@@ -1669,19 +1694,11 @@ fn FocusManager::find_neighbor_in_siblings(
 }
 
 ///|
-fn FocusManager::find_restore_from_snapshot(
+fn FocusManager::find_neighbor_fallback_from_snapshot(
   self : FocusManager,
   snap : TrapRestoreSnapshot,
   exclude_subtree : FocusId,
 ) -> FocusId? {
-  // 1. Original restore node if still alive and focusable in new active domain.
-  match snap.restore_node {
-    Some(rn) =>
-      if self.is_effectively_focusable(rn) {
-        return Some(rn)
-      }
-    None => ()
-  }
   // 2. Remaining siblings of original parent (successors -> predecessors).
   if snap.restore_node is Some(_) {
     let siblings : Array[FocusId]? = if snap.ancestors.is_empty() {
@@ -1745,28 +1762,7 @@ fn FocusManager::find_restore_from_snapshot(
       None => ()
     }
   }
-  // 4. New active domain FocusRing nearest index -> first item -> None.
-  let full_ring = self.focus_ring()
-  if full_ring.is_empty() {
-    return None
-  }
-  let outside_ring : Array[FocusId] = []
-  for i = 0; i < full_ring.length(); i = i + 1 {
-    if !self.is_in_subtree(full_ring[i], exclude_subtree) {
-      outside_ring.push(full_ring[i])
-    }
-  }
-  let ring = if outside_ring.is_empty() { full_ring } else { outside_ring }
-  if snap.ring_index >= 0 {
-    let idx = if snap.ring_index < ring.length() {
-      snap.ring_index
-    } else {
-      ring.length() - 1
-    }
-    Some(ring[idx])
-  } else {
-    Some(ring[0])
-  }
+  None
 }
 
 ///|
@@ -1774,36 +1770,52 @@ fn FocusManager::find_restore_target(
   self : FocusManager,
   entry : TrapEntry,
 ) -> FocusId? {
-  // First try exact restore node from this trap's own snapshot.
-  match entry.snapshot.restore_node {
-    Some(rn) =>
-      if self.is_effectively_focusable(rn) {
-        return Some(rn)
-      }
-    None => ()
+  // Build full snapshot chain ordered nearest -> farthest.
+  let chain : Array[TrapRestoreSnapshot] = [entry.snapshot]
+  for i = 0; i < entry.inherited_snapshots.length(); i = i + 1 {
+    chain.push(entry.inherited_snapshots[i])
   }
-  // If an intermediate non-top trap was removed while we were on top and our
-  // own restore node is dead, check the inherited outer trap's exact restore
-  // node before falling back to neighbors.
-  match entry.inherited_snapshot {
-    Some(inherited) =>
-      match inherited.restore_node {
-        Some(rn) =>
-          if self.is_effectively_focusable(rn) {
-            return Some(rn)
-          }
-        None => ()
-      }
-    None => ()
+  // Pass 1: exact surviving restore_node from nearest to farthest.
+  for i = 0; i < chain.length(); i = i + 1 {
+    match chain[i].restore_node {
+      Some(rn) =>
+        if self.is_effectively_focusable(rn) {
+          return Some(rn)
+        }
+      None => ()
+    }
   }
-  match self.find_restore_from_snapshot(entry.snapshot, entry.container) {
-    Some(found) => Some(found)
-    None =>
-      match entry.inherited_snapshot {
-        Some(inherited) =>
-          self.find_restore_from_snapshot(inherited, entry.container)
-        None => None
-      }
+  // Pass 2: sibling & ancestor-sibling neighbor fallback from nearest to farthest.
+  for i = 0; i < chain.length(); i = i + 1 {
+    match self.find_neighbor_fallback_from_snapshot(chain[i], entry.container) {
+      Some(found) => return Some(found)
+      None => ()
+    }
+  }
+  // Pass 3: new active domain FocusRing nearest index -> first item -> None.
+  let full_ring = self.focus_ring()
+  if full_ring.is_empty() {
+    return None
+  }
+  let outside_ring : Array[FocusId] = []
+  for i = 0; i < full_ring.length(); i = i + 1 {
+    if !self.is_in_subtree(full_ring[i], entry.container) {
+      outside_ring.push(full_ring[i])
+    }
+  }
+  let ring = if outside_ring.is_empty() { full_ring } else { outside_ring }
+  let mut ring_idx : Int32 = -1
+  for i = 0; i < chain.length(); i = i + 1 {
+    if chain[i].ring_index >= 0 {
+      ring_idx = chain[i].ring_index
+      break
+    }
+  }
+  if ring_idx >= 0 {
+    let idx = if ring_idx < ring.length() { ring_idx } else { ring.length() - 1 }
+    Some(ring[idx])
+  } else {
+    Some(ring[0])
   }
 }
 
@@ -1902,25 +1914,51 @@ fn FocusManager::pick_initial_roving_active(
   match self.focused {
     Some(f) =>
       if index_of_focus_id(group.items, f) >= 0 &&
-        self.is_effectively_focusable(f) {
+        self.is_intrinsically_focusable(f) {
         return Some(f)
       }
     None => ()
   }
   for i = 0; i < group.items.length(); i = i + 1 {
-    if self.is_effectively_focusable(group.items[i]) {
+    if self.is_intrinsically_focusable(group.items[i]) {
       return Some(group.items[i])
     }
   }
-  if !group.items.is_empty() {
-    Some(group.items[0])
-  } else {
-    None
-  }
+  None
 }
 
 ///|
 fn FocusManager::find_roving_neighbor(
+  self : FocusManager,
+  group : RovingGroupEntry,
+  removed_idx : Int32,
+) -> FocusId? {
+  let len = group.items.length()
+  if len == 0 {
+    return None
+  }
+  let start = if removed_idx < 0 {
+    0
+  } else if removed_idx >= len {
+    len - 1
+  } else {
+    removed_idx
+  }
+  for i = start; i < len; i = i + 1 {
+    if self.is_intrinsically_focusable(group.items[i]) {
+      return Some(group.items[i])
+    }
+  }
+  for i = start - 1; i >= 0; i = i - 1 {
+    if self.is_intrinsically_focusable(group.items[i]) {
+      return Some(group.items[i])
+    }
+  }
+  None
+}
+
+///|
+fn FocusManager::find_roving_neighbor_in_domain(
   self : FocusManager,
   group : RovingGroupEntry,
   removed_idx : Int32,
@@ -1960,7 +1998,7 @@ fn FocusManager::sync_roving_tab_indices(
   let mut active : FocusId? = match group.active_item {
     Some(a) =>
       if index_of_focus_id(group.items, a) >= 0 &&
-        self.is_effectively_focusable(a) {
+        self.is_intrinsically_focusable(a) {
         Some(a)
       } else {
         None
@@ -1969,7 +2007,7 @@ fn FocusManager::sync_roving_tab_indices(
   }
   if active is None {
     for i = 0; i < group.items.length(); i = i + 1 {
-      if self.is_effectively_focusable(group.items[i]) {
+      if self.is_intrinsically_focusable(group.items[i]) {
         active = Some(group.items[i])
         break
       }

@@ -221,10 +221,14 @@ fn[T, K : Eq + Hash] apply_list_patches(
     Some(fb) =>
       for i = 0; i < state.keys.length(); i = i + 1 {
         let k = state.keys[i]
-        if state.key_to_node.get(k) == Some(fb) {
-          focused_key = Some(k)
-          focused_old_index = i
-          break
+        match state.key_to_node.get(k) {
+          Some(row_node) =>
+            if manager.is_in_subtree(fb, row_node) {
+              focused_key = Some(k)
+              focused_old_index = i
+              break
+            }
+          None => ()
         }
       }
     None => ()
@@ -389,16 +393,32 @@ fn[T, K : Eq + Hash] apply_list_patches(
         focused_old_index
       }
       for i = start; i < len; i = i + 1 {
-        if manager.is_effectively_focusable(ordered_nodes[i]) {
-          fallback = Some(ordered_nodes[i])
+        let row_node = ordered_nodes[i]
+        if manager.is_effectively_focusable(row_node) {
+          fallback = Some(row_node)
           break
+        }
+        match manager.first_focusable_in_subtree(row_node, FocusId::none()) {
+          Some(child) => {
+            fallback = Some(child)
+            break
+          }
+          None => ()
         }
       }
       if fallback is None {
         for i = start - 1; i >= 0; i = i - 1 {
-          if manager.is_effectively_focusable(ordered_nodes[i]) {
-            fallback = Some(ordered_nodes[i])
+          let row_node = ordered_nodes[i]
+          if manager.is_effectively_focusable(row_node) {
+            fallback = Some(row_node)
             break
+          }
+          match manager.first_focusable_in_subtree(row_node, FocusId::none()) {
+            Some(child) => {
+              fallback = Some(child)
+              break
+            }
+            None => ()
           }
         }
       }

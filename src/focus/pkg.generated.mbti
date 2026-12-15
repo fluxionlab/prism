@@ -98,6 +98,7 @@ pub fn FocusManager::focused(Self) -> FocusId?
 pub fn FocusManager::is_alive(Self, FocusId) -> Bool
 pub fn FocusManager::is_effectively_focusable(Self, FocusId) -> Bool
 pub fn FocusManager::is_in_subtree(Self, FocusId, FocusId) -> Bool
+pub fn FocusManager::is_intrinsically_focusable(Self, FocusId) -> Bool
 pub fn FocusManager::is_roving_group_alive(Self, RovingGroupId) -> Bool
 pub fn FocusManager::is_trap_alive(Self, TrapId) -> Bool
 pub fn FocusManager::new(@core.Runtime, platform? : PlatformKind) -> Self

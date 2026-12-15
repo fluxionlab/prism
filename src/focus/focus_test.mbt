@@ -1033,3 +1033,332 @@ test "R4: FocusListBinding preserves static siblings, middle deletion successor 
   assert_true(fm.diagnostics().is_clean())
   assert_true(rt.diagnostics().is_clean())
 }
+
+///|
+test "DEF-01: active FocusTrap does not corrupt background RovingGroup active_item or tab_index across attr, RxList, and membership mutations" {
+  let rt = @delta.Runtime::new()
+  let fm = @focus.FocusManager::new(rt)
+  let scope = rt.create_scope()
+
+  // Background nodes + managed RovingGroup + unmanaged RovingGroup + RxList-backed RovingGroup.
+  let bg_btn = fm.register_node(key="bg_btn", scope~)
+  let bar = fm.register_node(focusable=false, scope~)
+  let h0 = fm.register_node(parent=bar, key="h0", scope~)
+  let h1 = fm.register_node(parent=bar, key="h1", scope~)
+  let h2 = fm.register_node(parent=bar, key="h2", scope~)
+  let hg = fm.create_roving_group(
+    @focus.RovingOrientation::Horizontal,
+    items=[h0, h1, h2],
+    scope~,
+  )
+  assert_true(fm.focus(h1))
+  assert_eq(fm.roving_active_item(hg), Some(h1))
+
+  // Unmanaged RovingGroup (manage_tab_index=false).
+  let u0 = fm.register_node(scope~)
+  let u1 = fm.register_node(scope~)
+  let ug = fm.create_roving_group(
+    @focus.RovingOrientation::Horizontal,
+    manage_tab_index=false,
+    items=[u0, u1],
+    scope~,
+  )
+  assert_eq(fm.roving_active_item(ug), Some(u0))
+
+  // Background RxList-backed RovingGroup.
+  let list_box = fm.register_node(focusable=false, scope~)
+  let list_rg = fm.create_roving_group(
+    @focus.RovingOrientation::Vertical,
+    scope~,
+  )
+  let rx = scope.with_scope(() => {
+    @delta.rx_list(rt, [row("a", "A"), row("b", "B"), row("c", "C")])
+  })
+  let binding = fm.bind_list(
+    rx,
+    r => r.id,
+    parent=list_box,
+    roving_group=list_rg,
+    scope~,
+  )
+  let n_a = binding.node_for_key("a").unwrap()
+  assert_eq(fm.roving_active_item(list_rg), Some(n_a))
+
+  // Open modal FocusTrap.
+  let modal_scope = scope.with_scope(() => rt.create_scope())
+  let modal = fm.register_node(focusable=false, scope=modal_scope)
+  let m0 = fm.register_node(parent=modal, scope=modal_scope)
+  let m1 = fm.register_node(parent=modal, scope=modal_scope)
+  ignore(fm.push_trap(modal, scope=modal_scope))
+  assert_eq(fm.focused(), Some(m0))
+
+  // Trigger all 4 background mutation vectors while modal trap is active:
+  // (1) Modal attribute mutation
+  assert_true(fm.set_enabled(m1, false))
+  assert_true(fm.set_visible(m1, false))
+  // (2) Background RxList mutations (push + reorder)
+  rx.push(row("d", "D"))
+  rx.swap(1, 2)
+  // (3) Background RovingGroup add/remove + creating a new background RovingGroup
+  let h3 = fm.register_node(parent=bar, key="h3", scope~)
+  assert_true(fm.add_roving_item(hg, h3))
+  assert_true(fm.unregister_node(h2))
+  let late_bg = fm.register_node(scope~)
+  let late_rg = fm.create_roving_group(
+    @focus.RovingOrientation::Horizontal,
+    items=[late_bg],
+    scope~,
+  )
+  // (4) Unmanaged RovingGroup active item disabled while trap is active -> migrates to u1
+  assert_true(fm.set_enabled(u0, false))
+
+  // Close modal trap and verify every background RovingGroup survived intact.
+  modal_scope.dispose()
+  assert_eq(fm.focused(), Some(h1))
+  assert_eq(fm.roving_active_item(hg), Some(h1))
+  assert_eq(fm.roving_active_item(list_rg), Some(n_a))
+  assert_eq(fm.roving_active_item(late_rg), Some(late_bg))
+  assert_eq(fm.roving_active_item(ug), Some(u1))
+  assert_eq(fm.focus_ring(), [bg_btn, h1, u1, n_a, late_bg])
+
+  scope.dispose()
+  assert_true(fm.diagnostics().is_clean())
+  assert_true(rt.diagnostics().is_clean())
+}
+
+///|
+test "DEF-02: 3-layer nested FocusTrap preserves full snapshot chain across arbitrary non-top removals and subtree unload" {
+  let rt = @delta.Runtime::new()
+  let fm = @focus.FocusManager::new(rt)
+  let root_scope = rt.create_scope()
+
+  let other_bg = fm.register_node(key="other_bg", scope=root_scope)
+  let bg_btn = fm.register_node(key="bg_btn", scope=root_scope)
+  let tail_bg = fm.register_node(key="tail_bg", scope=root_scope)
+  ignore(other_bg)
+  ignore(tail_bg)
+
+  // Case A: 3 independent traps removed in order t1 -> t2 -> t3.
+  assert_true(fm.focus(bg_btn))
+  let s1 = root_scope.with_scope(() => rt.create_scope())
+  let c1 = fm.register_node(focusable=false, scope=s1)
+  let n1 = fm.register_node(parent=c1, scope=s1)
+  ignore(fm.push_trap(c1, scope=s1))
+  assert_eq(fm.focused(), Some(n1))
+
+  let s2 = root_scope.with_scope(() => rt.create_scope())
+  let c2 = fm.register_node(focusable=false, scope=s2)
+  let n2 = fm.register_node(parent=c2, scope=s2)
+  ignore(fm.push_trap(c2, scope=s2))
+  assert_eq(fm.focused(), Some(n2))
+
+  let s3 = root_scope.with_scope(() => rt.create_scope())
+  let c3 = fm.register_node(focusable=false, scope=s3)
+  let n3 = fm.register_node(parent=c3, scope=s3)
+  ignore(fm.push_trap(c3, scope=s3))
+  assert_eq(fm.focused(), Some(n3))
+
+  s1.dispose()
+  s2.dispose()
+  assert_eq(fm.trap_depth(), 1)
+  assert_eq(fm.focused(), Some(n3))
+  s3.dispose()
+  assert_eq(fm.trap_depth(), 0)
+  assert_eq(fm.focused(), Some(bg_btn))
+
+  // Case B: 3 independent traps removed in reverse non-top order t2 -> t1 -> t3.
+  assert_true(fm.focus(bg_btn))
+  let b1 = root_scope.with_scope(() => rt.create_scope())
+  let bc1 = fm.register_node(focusable=false, scope=b1)
+  ignore(fm.register_node(parent=bc1, scope=b1))
+  ignore(fm.push_trap(bc1, scope=b1))
+
+  let b2 = root_scope.with_scope(() => rt.create_scope())
+  let bc2 = fm.register_node(focusable=false, scope=b2)
+  ignore(fm.register_node(parent=bc2, scope=b2))
+  ignore(fm.push_trap(bc2, scope=b2))
+
+  let b3 = root_scope.with_scope(() => rt.create_scope())
+  let bc3 = fm.register_node(focusable=false, scope=b3)
+  let bn3 = fm.register_node(parent=bc3, scope=b3)
+  ignore(fm.push_trap(bc3, scope=b3))
+
+  b2.dispose()
+  b1.dispose()
+  assert_eq(fm.focused(), Some(bn3))
+  b3.dispose()
+  assert_eq(fm.focused(), Some(bg_btn))
+
+  // Case C: nested node hierarchy modal1 > dialog2 > menu3 unloaded in one unregister_node(modal1).
+  assert_true(fm.focus(bg_btn))
+  let modal1 = fm.register_node(focusable=false, scope=root_scope)
+  let m1_btn = fm.register_node(parent=modal1, scope=root_scope)
+  ignore(fm.push_trap(modal1, scope=root_scope))
+  assert_eq(fm.focused(), Some(m1_btn))
+
+  let dialog2 = fm.register_node(
+    parent=modal1,
+    focusable=false,
+    scope=root_scope,
+  )
+  let d2_btn = fm.register_node(parent=dialog2, scope=root_scope)
+  ignore(fm.push_trap(dialog2, scope=root_scope))
+  assert_eq(fm.focused(), Some(d2_btn))
+
+  let menu3 = fm.register_node(
+    parent=dialog2,
+    focusable=false,
+    scope=root_scope,
+  )
+  let m3_btn = fm.register_node(parent=menu3, scope=root_scope)
+  ignore(fm.push_trap(menu3, scope=root_scope))
+  assert_eq(fm.focused(), Some(m3_btn))
+
+  assert_true(fm.unregister_node(modal1))
+  assert_eq(fm.trap_depth(), 0)
+  assert_eq(fm.focused(), Some(bg_btn))
+
+  // Case D: 3-layer nested traps where ALL triggers (bg_btn + m1 + m2) die
+  // -> falls back through the full snapshot chain to bg_btn's sibling successor (tail_bg).
+  let bg_btn_scope = root_scope.with_scope(() => rt.create_scope())
+  let ephemeral_bg = fm.register_node(key="ephemeral_bg", scope=bg_btn_scope)
+  let after_ephemeral = fm.register_node(
+    key="after_ephemeral",
+    scope=root_scope,
+  )
+  assert_true(fm.focus(ephemeral_bg))
+  let d_s1 = root_scope.with_scope(() => rt.create_scope())
+  let d_c1 = fm.register_node(focusable=false, scope=d_s1)
+  ignore(fm.register_node(parent=d_c1, scope=d_s1))
+  ignore(fm.push_trap(d_c1, scope=d_s1))
+  let d_s2 = root_scope.with_scope(() => rt.create_scope())
+  let d_c2 = fm.register_node(focusable=false, scope=d_s2)
+  ignore(fm.register_node(parent=d_c2, scope=d_s2))
+  ignore(fm.push_trap(d_c2, scope=d_s2))
+  let d_s3 = root_scope.with_scope(() => rt.create_scope())
+  let d_c3 = fm.register_node(focusable=false, scope=d_s3)
+  ignore(fm.register_node(parent=d_c3, scope=d_s3))
+  ignore(fm.push_trap(d_c3, scope=d_s3))
+  bg_btn_scope.dispose()
+  d_s1.dispose()
+  d_s2.dispose()
+  d_s3.dispose()
+  assert_eq(fm.focused(), Some(after_ephemeral))
+
+  root_scope.dispose()
+  assert_true(fm.diagnostics().is_clean())
+  assert_true(rt.diagnostics().is_clean())
+}
+
+///|
+test "DEF-03: unloading subtree with focused non-roving node and unrelated RovingGroup active item does not hijack focus" {
+  let rt = @delta.Runtime::new()
+  let fm = @focus.FocusManager::new(rt)
+  let scope = rt.create_scope()
+
+  let panel = fm.register_node(focusable=false, scope~)
+  let non_roving = fm.register_node(parent=panel, key="non_roving", scope~)
+  let rg_a = fm.register_node(parent=panel, key="rg_a", scope~)
+  let rg_b = fm.register_node(key="rg_b", scope~)
+  let rg = fm.create_roving_group(
+    @focus.RovingOrientation::Horizontal,
+    items=[rg_a, rg_b],
+    scope~,
+  )
+  assert_eq(fm.roving_active_item(rg), Some(rg_a))
+
+  // Focus the non-roving node inside panel, then unload entire panel.
+  assert_true(fm.focus(non_roving))
+  assert_true(fm.unregister_node(panel))
+
+  // Unrelated RovingGroup updates its active_item to rg_b, but focus MUST be None.
+  assert_eq(fm.roving_active_item(rg), Some(rg_b))
+  assert_eq(fm.focused(), None)
+
+  // Contrast: unloading a focused RovingGroup member still migrates focus to neighbor.
+  let rg_c = fm.register_node(key="rg_c", scope~)
+  assert_true(fm.add_roving_item(rg, rg_c))
+  assert_true(fm.focus(rg_b))
+  assert_true(fm.unregister_node(rg_b))
+  assert_eq(fm.roving_active_item(rg), Some(rg_c))
+  assert_eq(fm.focused(), Some(rg_c))
+
+  scope.dispose()
+  assert_true(fm.diagnostics().is_clean())
+  assert_true(rt.diagnostics().is_clean())
+}
+
+///|
+test "DEF-04: FocusListBinding handles child and grandchild focus across survival and deletion patches" {
+  let rt = @delta.Runtime::new()
+  let fm = @focus.FocusManager::new(rt)
+  let scope = rt.create_scope()
+
+  let list_parent = fm.register_node(focusable=true, scope~)
+  let rx = scope.with_scope(() => {
+    @delta.rx_list(rt, [row("r1", "R1"), row("r2", "R2"), row("r3", "R3")])
+  })
+  let binding = fm.bind_list(rx, r => r.id, parent=list_parent, scope~)
+  let n1 = binding.node_for_key("r1").unwrap()
+  let n2 = binding.node_for_key("r2").unwrap()
+  let n3 = binding.node_for_key("r3").unwrap()
+
+  // Attach nested descendant controls inside row r2: n2 -> cell -> editor_input.
+  let cell = fm.register_node(parent=n2, focusable=false, scope~)
+  let editor_input = fm.register_node(parent=cell, key="r2_editor", scope~)
+  assert_true(fm.focus(editor_input))
+
+  let changes : Array[@focus.FocusChangeEvent] = []
+  let editor_events : Array[@focus.FocusChangeKind] = []
+  ignore(fm.on_focus_change(ev => changes.push(ev), scope~))
+  ignore(
+    fm.on_node_focus(editor_input, kind => editor_events.push(kind), scope~),
+  )
+
+  // Surviving patches (Reorder, prefix Splice, same-key SetAt, ReplaceAll) keep
+  // grandchild focus untouched with zero blur/focus churn.
+  rx.swap(0, 2)
+  rx.unshift(row("r0", "R0"))
+  ignore(rx.shift())
+  rx.set(1, row("r2", "R2 updated"))
+  rx.replace_data([row("r1", "R1"), row("r2", "R2 kept"), row("r3", "R3")])
+  assert_eq(fm.focused(), Some(editor_input))
+  assert_eq(changes.length(), 0)
+  assert_eq(editor_events.length(), 0)
+
+  // True deletion of row r2 via Splice triggers exactly one Blur + ListPatchFallback
+  // migrating to successor row r3.
+  ignore(rx.splice(1, 1))
+  assert_false(fm.is_alive(n2))
+  assert_false(fm.is_alive(editor_input))
+  assert_eq(fm.focused(), Some(n3))
+  assert_eq(editor_events, [@focus.FocusChangeKind::Blur])
+  assert_eq(changes.length(), 1)
+  assert_eq(changes[0].previous, Some(editor_input))
+  assert_eq(changes[0].current, Some(n3))
+  assert_eq(changes[0].reason, @focus.FocusReason::ListPatchFallback)
+
+  // Now attach child button under r3 and replace r3 with r4 via SetAt -> migrates to r4.
+  let r3_btn = fm.register_node(parent=n3, key="r3_btn", scope~)
+  assert_true(fm.focus(r3_btn))
+  rx.set(1, row("r4", "R4"))
+  let n4 = binding.node_for_key("r4").unwrap()
+  assert_eq(fm.focused(), Some(n4))
+
+  // Attach child under r4 and Clear -> falls back to focusable list_parent.
+  let r4_btn = fm.register_node(parent=n4, key="r4_btn", scope~)
+  assert_true(fm.focus(r4_btn))
+  rx.clear()
+  assert_eq(fm.focused(), Some(list_parent))
+  ignore(n1)
+
+  scope.dispose()
+  assert_true(fm.diagnostics().is_clean())
+  assert_true(rt.diagnostics().is_clean())
+}
+
+///|
+test "KeyCode::char preserves non-BMP surrogate pairs while folding ASCII uppercase" {
+  assert_eq(@focus.KeyCode::char("A😀Z"), @focus.KeyCode::Char("a😀z"))
+  assert_eq(@focus.KeyCode::char("😀"), @focus.KeyCode::Char("😀"))
+}

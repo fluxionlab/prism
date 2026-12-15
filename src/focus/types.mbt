@@ -9,11 +9,9 @@ pub(all) enum PlatformKind {
 
 ///|
 fn normalize_ascii_lower(s : String) -> String {
-  let len = s.length()
   let mut needs_change = false
-  for i = 0; i < len; i = i + 1 {
-    let c = s[i]
-    if c >= 0x41 && c <= 0x5A {
+  for ch in s {
+    if ch >= 'A' && ch <= 'Z' {
       needs_change = true
       break
     }
@@ -22,10 +20,12 @@ fn normalize_ascii_lower(s : String) -> String {
     return s
   }
   let buf = StringBuilder()
-  for i = 0; i < len; i = i + 1 {
-    let c = s[i]
-    let lowered = if c >= 0x41 && c <= 0x5A { c + 32 } else { c }
-    buf.write_char(lowered.to_int().unsafe_to_char())
+  for ch in s {
+    if ch >= 'A' && ch <= 'Z' {
+      buf.write_char((ch.to_int() + 32).unsafe_to_char())
+    } else {
+      buf.write_char(ch)
+    }
   }
   buf.to_string()
 }
