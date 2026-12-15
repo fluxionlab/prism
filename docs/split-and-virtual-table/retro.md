@@ -334,3 +334,67 @@
 - **本轮用量**：无
 - **活动墙钟**：约 13 分钟
 - **下一步**：交由主 agent 派发 `cycle 5` 独立验收者核验 `M-02.1`。
+
+## 2026-12-15 19:26 +0800 | 派发 cycle 5 验收者（M-02.1 复验） | 主 agent
+
+- **模型与强度**：Gemini 4 Neon / High（派发验收者：Gemini 4 Neon / High，`TypeName: "self", Model: "inherit"`）
+- **结论**：核对工作者 `M-02.1` 已提交并推送代码检查点 `ebf1d95` 与文档/提案提交 `f1d9855` 至 `origin split-and-virtual-table`，工作树干净且改动面仅限 `src/virtual/`、`src/widgets/` 与 `docs/split-and-virtual-table/`，`M-02` 保持 `开放` 并填写「工作者提案」（含两项变异红灯与全量 CI 日志 `evidence/cycle-5/`），现新起独立验收者执行 `cycle 5` 干净克隆独立复验。
+- **上一轮预期核对**：命中（工作者在约 13–14 分钟内完成 `SplitPane`、`ScrollView` 与 `CursorRegistry` 实现、三后端 `12/12` 全绿、两项负向变异检验、全量 CI 零警告通过与检查点推送；证据：`ebf1d95`、`f1d9855`、`docs/split-and-virtual-table/evidence/cycle-5/`）。
+- **本轮预期与预计投入**：独立验收者在 `f1d9855` 干净克隆上复验 `M-02.1` 全部门禁、边界与对抗性审查并给出结论；预计投入 `4–6 分钟`。
+- **方法偏离**：无。
+- **证据位置**：`ebf1d95`、`f1d9855`、`docs/split-and-virtual-table/split-and-virtual-table-acceptance.md`
+- **本轮用量**：无
+- **活动墙钟**：< 1 分钟
+- **下一步**：等待 `cycle 5` 独立验收者完成并交付验收结论。
+
+## 2026-12-15 19:33 +0800 | cycle 5 独立验收（M-02.1 复验） | 验收者
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：**`不接受`**（在干净克隆 `_build/verify-cycle-5` @ `f1d9855` / 代码 `ebf1d95` 上，`bash scripts/ci.sh` 全 7 步零警告通过且既有 `12/12` `src/widgets` 测试及独立对抗探针 `ADV-2`/`ADV-3`/`ADV-4` 全绿，但独立对抗审查复现两项阻塞性实现缺陷 **`DEF-04`** 与 **`DEF-05`**；`M-02` 保持 `开放`，`R-02` 保持 `开放`，`milestones: 1/3`，`risks: 1/3`，`cycle: 5/6`，`progress: 未达成的编号要求项(down): 8, 7, 6, 6, 5, 5`，`next-step` 保持指向 `M-02.1`）。
+- **上一轮预期核对**：
+  1. **【推进预期】**（`src/widgets/` 三后端通过 `SplitPane` 与 `ScrollView` 测试，满足跨界/负坐标捕获、中途卸载 `active_captures == 0`、`1.0x`/`1.5x`/`2.0x` `0px` 裂缝、单次 `W_children` 偏移、滚轮后不清空挂起脏区且精确触发 `Leave`/`Enter` 及全诊断严零，编号要求 4、5 达成，进度由 `5` 降至 `3`）：**未命中**——既有 12 项测试与对抗探针 `ADV-2`（自动测量水平溢出宽度与横向滚轮悬停同步）、`ADV-3`（非零分数父坐标 `1.0x`/`1.5x`/`2.0x` 扫频 60 组尺寸零物理裂缝）、`ADV-4`（折叠态释放后反向拖出恢复）均通过，但独立对抗探针在真实实现上复现阻塞缺陷 `DEF-04`（`ADV-1A`: `202 != 200`、`ADV-1B`: `None != Some({ index: 3, gen: 1 })`、`ADV-1C`: `60 != 0`、`ADV-1D`: `true is not false`）与 `DEF-05`（`ADV-5`: `IBeam != Arrow`），编号要求 4、5 暂未通过验收，进度维持 `5`（证据：`docs/split-and-virtual-table/evidence/cycle-5/verifier_adversarial.log`）。
+  2. **【门禁预期】**（`update-mbti.sh` 零漂移、`scripts/ci.sh` 全 7 步退出码 `0` 零警告、改动面仅限 `src/virtual/`、`src/widgets/` 与 `docs/split-and-virtual-table/`、`src/widgets/moon.pkg` 无违规依赖、`.deps/*` 零污染）：**命中**——干净克隆实测 `bash scripts/update-mbti.sh` 零漂移，`bash scripts/ci.sh` 全 7 步 `13s` 退出码 `0` 零警告（`native 74/74`、`js 71/71`、`wasm-gc 71/71`、`C11_ROUNDTRIP_PASS tests=15`、`MACOS_HOST_PASS tests=16`、`WINDOWS_STATIC_OK`），`OUT_OF_BOUNDS=[]`，`FORBIDDEN_DEPS=[]`，`.deps/{delta,layout,locus}` 均 `dirty=0`（证据：`docs/split-and-virtual-table/evidence/cycle-5/verifier_ci.log`）。
+  3. **【预计投入】**：工作者实耗 `13 分钟`（预计 `12–16 分钟`），独立验收实耗约 `5 分钟`（预计 `4–6 分钟`）；因核心推进预期未命中，按「可核对的预期」不记为投入预计准确。
+- **本轮写下的预期与预计投入**：
+  - `cycle 6` 推进预期：`DEF-04` 与 `DEF-05` 经先红后绿回归验证与结构性核验正式闭合，`src/widgets` 全部测试（含 `DEF-04`/`DEF-05` 回归）在 `native`/`js`/`wasm-gc` 三后端 100% 通过且全诊断严零，`M-02.1` 验收通过，未达成编号要求项由 `5` 降至 `3`，推进至 `M-02.2`；
+  - `cycle 6` 门禁预期：`update-mbti.sh` 零漂移、`scripts/ci.sh` 全 7 步退出码 `0` 零警告、改动面仅限 `src/virtual/`、`src/widgets/` 与 `docs/split-and-virtual-table/`、`src/widgets/moon.pkg` 无违规依赖、`.deps/*` 零污染；
+  - 预计投入：续用工作者 `6–10 分钟`，独立验收 `4–5 分钟`。
+- **方法偏离**：无。
+- **缺陷检索行**：
+  - `缺陷 | 编号要求 4, 5 / D-05 / C-2（SplitPane 与 ScrollView 指针捕获单一权威所有权与卸载/隐藏清理） | 多副本漂移·src/widgets | 本地 active_drag_pointer 副本未以 PointerRouter::captured_node 为权威且裸调 release_pointer_capture，导致外部失捕后幽灵拖拽/滚动、抢占后 dispose 误释放他人捕获及滚动条隐藏残留不可见滑块捕获 | DEF-04（阻塞·开放） | f1d985578bc159bc0b560e656ef223781edfd062 / docs/split-and-virtual-table/evidence/cycle-5/verifier_adversarial.log`
+  - `缺陷 | 编号要求 5 / D-05 / C-2（ScrollView 全路径悬停光标同步） | 状态模型缺维度·src/widgets | ScrollView 仅在 Move 与 commit_scroll 刷新光标，漏掉指针离开 ScrollView（root_scene Leave）与滑块结束捕获路径，导致移出后 current_cursor 滞留旧行光标 | DEF-05（阻塞·开放） | f1d985578bc159bc0b560e656ef223781edfd062 / docs/split-and-virtual-table/evidence/cycle-5/verifier_adversarial.log`
+- **证据位置**：
+  - 验收记录：`docs/split-and-virtual-table/split-and-virtual-table-acceptance.md`
+  - 干净克隆全量门禁：`docs/split-and-virtual-table/evidence/cycle-5/verifier_ci.log`
+  - 独立对抗复现日志：`docs/split-and-virtual-table/evidence/cycle-5/verifier_adversarial.log`
+- **本轮用量**：无
+- **活动墙钟**：约 5 分钟
+- **下一步**：交由主 agent 按 `不接受` 结论续用同一工作者执行 `M-02.1` 缺陷修复，结构性闭合 `DEF-04` 与 `DEF-05`。
+
+## 2026-12-15 19:35 +0800 | 续用 M-02.1 工作者修复 DEF-04 与 DEF-05（第 1 次续用） | 主 agent
+
+- **模型与强度**：Gemini 4 Neon / High（续用工作者 `491691ca-a289-4c34-8aeb-b74e377d11d1`：Gemini 4 Neon / High）
+- **结论**：`cycle 5` 独立验收结论为 **`不接受`**（`cycle: 5/6`，`progress: 8, 7, 6, 6, 5, 5`，`M-02` 保持 `开放`：全量既有门禁及 `ADV-2`/`ADV-3`/`ADV-4` 均通过，但独立对抗审查在 `src/widgets/{split_pane,scroll_view}.mbt` 检出两项阻塞缺陷 `DEF-04` 与 `DEF-05`）。按协议续用同一 `M-02.1` 工作者（第 1/2 次续用），转述验收记录「未闭合缺陷」与「下一步要达成的结果」完成结构性修复与先红后绿回归验证。
+- **上一轮预期核对**：命中（独立验收者在约 7 分钟内完成干净克隆全量复验与深度对抗审查，检出 `DEF-04`/`DEF-05` 并留存三后端复现日志；证据：`docs/split-and-virtual-table/evidence/cycle-5/verifier_adversarial.log`）。
+- **本轮预期与预计投入**：续用工作者结构性闭合 `DEF-04`（以 `PointerRouter::captured_node(pid)` 为唯一权威 + 所有权守卫释放 + 滚动条隐藏即时解捕）与 `DEF-05`（全路径光标同步含离开 `ScrollView` 与滑块释放）、补齐三后端先红后绿回归测试、全量门禁零警告通过、推送新检查点并更新「工作者提案」；预计投入 `6–10 分钟`。
+- **方法偏离**：无。
+- **证据位置**：`docs/split-and-virtual-table/split-and-virtual-table-acceptance.md`
+- **本轮用量**：无
+- **活动墙钟**：< 1 分钟
+- **下一步**：等待 `M-02.1` 续用工作者完成修复并交付新检查点与提案。
+
+
+## 2026-12-15 19:39 +0800 | 续用 M-02.1（结构性修复 DEF-04 与 DEF-05 并补齐三后端先红后绿回归） | 工作者
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：完成 `DEF-04`（以 `PointerRouter::captured_node` 与 `ev.is_captured()` 为唯一权威源，在 `common.mbt` 收口唯一 `release_owned_pointer_capture` 原语并在 `ScrollView` 隐藏滚动条时按所有权即时解捕）与 `DEF-05`（补齐 `ScrollView` `Enter`/`Move`/`Leave`/视口离开/滑块 `Down`/`Up`/`Cancel`/隐藏解捕全路径光标同步，保持不调 `scene.flush_frame()`）的结构性修复与先红后绿回归验证（代码检查点 `01d8d2d980d13bdf515688decbec74ed2aafbc49`），三后端 `15/15` 与完整 `bash scripts/ci.sh` 全 7 步零警告通过，`.deps/*` 均 `dirty=0`，保持 `M-02` 为 **`开放`** 并更新「工作者提案」。
+- **上一轮预期核对**：本轮为工作者续用步，正式核对交由 `cycle 6` 独立验收者完成；自查均命中 `cycle 6` 推进与门禁预期（先红 `12/15` → 修复后三后端 `15/15` 全绿、`release_pointer_capture` 生产代码收口为 `common.mbt:125` 单点、`bash scripts/ci.sh` `77/74/74/15/16` 全绿、`.mbti` 零漂移、`OUT_OF_BOUNDS_COUNT=0`、`.deps/*` 零污染）。
+- **本轮写下的预期与预计投入**：提案 `cycle 6` 独立验收确认 `DEF-04`/`DEF-05` 闭合且 `M-02.1` 通过后推进至 `M-02.2`（浮层控件并标 `M-02` `待审`）；具体下一圈预期由独立验收者确定。
+- **方法偏离**：无。
+- **证据位置**：
+  - 修复代码检查点：`01d8d2d980d13bdf515688decbec74ed2aafbc49`（`src/widgets/{common.mbt,split_pane.mbt,scroll_view.mbt,split_pane_test.mbt,scroll_view_test.mbt,pkg.generated.mbti}`）
+  - 工作者提案：`docs/split-and-virtual-table/split-and-virtual-table-acceptance.md`「工作者提案」段
+  - 证据日志：`docs/split-and-virtual-table/evidence/cycle-6/{def04_def05_red.log,widgets_checks.log,ci.log,boundary_check.log}`
+- **本轮用量**：无
+- **活动墙钟**：约 5 分钟
+- **下一步**：交由主 agent 派发 `cycle 6` 独立验收者复验 `M-02.1` 与 `DEF-04`/`DEF-05` 闭合。

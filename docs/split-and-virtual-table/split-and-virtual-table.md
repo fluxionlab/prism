@@ -1,13 +1,13 @@
 ```text
 status: 实现中
 design-round: 0/3
-cycle: 4/6
+cycle: 5/6
 current-milestone: M-02
 milestones: 1/3
 risks: 1/3
-progress: 未达成的编号要求项(down): 8, 7, 6, 6, 5
+progress: 未达成的编号要求项(down): 8, 7, 6, 6, 5, 5
 reentries: 0
-next-step: M-02.1: 建立 src/widgets/moon.pkg，实现支持水平/垂直嵌套、跨界与负坐标指针捕获、中途卸载捕获自清零、最小最大钳制/折叠吸附/双击复位、ResizeEW/ResizeNS 光标与 1.0x/1.5x/2.0x 零像素裂缝的 SplitPane，以及封装 SceneGraph::set_scroll_offset（零二次扣除）、平滑滚轮、滑块捕获拖拽与滚动后自动 PointerRouter::sync_hover 静止悬停同步（含 ScrollView + VirtualList 联动测试）的 ScrollView，通过三后端测试与全量门禁（保持 M-02 开放）
+next-step: M-02.1: 结构性闭合 DEF-04（SplitPane 与 ScrollView 统一以 PointerRouter::captured_node 为指针捕获单一权威，杜绝外部失捕后幽灵拖拽、跨控件 dispose 误释放他人捕获及隐藏滚动条残留悬垂捕获）与 DEF-05（ScrollView 覆盖 Leave 与滑块结束捕获时的悬停光标复位同步），补齐三后端先红后绿回归测试并全量门禁零警告通过（保持 M-02 开放）
 ```
 
 # 设计文档：十万行窗口化列表表格树与高密度分栏滚动浮层控件（`split-and-virtual-table`）
