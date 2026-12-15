@@ -1,13 +1,13 @@
 ```text
 status: 实现中
 design-round: 0/3
-cycle: 6/6
+cycle: 7/6
 current-milestone: M-02
 milestones: 1/3
 risks: 1/3
-progress: 未达成的编号要求项(down): 8, 7, 6, 6, 5, 5, 4
+progress: 未达成的编号要求项(down): 8, 7, 6, 6, 5, 5, 4, 3
 reentries: 0
-next-step: M-02.1: 彻底闭合 DEF-05（ScrollView 在垂直/水平滑块跨界拖拽至外部控件/父节点后触发 Cancel，以及隐藏/移动 root_scene 后触发 pointer_leave_viewport 时，root_scene Leave 必须以无悬停空路径回落 Arrow，绝不被外部节点光标覆写并与 PointerRouter::hover_path / CursorRegistry::resolve_cursor 严格一致），补齐三后端先红后绿回归测试并全量门禁零警告通过（保持 M-02 开放）
+next-step: M-02.2: 在 src/widgets/ 实现高 z_index 浮层定位器（OverlayLayer、compute_overlay_rect）、右键 ContextMenu、Popover（DismissScrim 与 PassThroughBoxNone 双遮罩模式）及确定性时钟 Tooltip，补齐三后端确定性对抗测试、并行隔离边界核查、.mbti 同步与全量 bash scripts/ci.sh 零警告通过后将 M-02 标为 待审
 ```
 
 # 设计文档：十万行窗口化列表表格树与高密度分栏滚动浮层控件（`split-and-virtual-table`）
@@ -174,7 +174,7 @@ next-step: M-02.1: 彻底闭合 DEF-05（ScrollView 在垂直/水平滑块跨界
 | 里程碑 | 状态 | 覆盖要求 | 前置 | 退休风险 | 进度量 | 估算圈数 |
 |---|---|---|---|---|---|---|
 | `M-01`：`src/virtual/` 十万行窗口化列表、可变行高锚点与表格/树投影（竖切） | 已完成 | 1, 2, 3（+7 持续校验） | 无 | `R-01` | `未达成的编号要求项(down)`（8 → 5） | 2 圈 |
-| `M-02`：`src/widgets/` 分栏、滚动条/静止悬停与桌面浮层状态机 | 开放 | 4, 5, 6, 7 | `M-01` | `R-02` | `未达成的编号要求项(down)`（5 → 1） | 2 圈 |
+| `M-02`：`src/widgets/` 分栏、滚动条/静止悬停与桌面浮层状态机 | 待审 | 4, 5, 6, 7 | `M-01` | `R-02` | `未达成的编号要求项(down)`（5 → 1） | 2 圈 |
 | `M-03`：合并 `origin/main`、PR 三平台 CI 全绿合入 `main` 与干净克隆终验 | 开放 | 8（+全任务终验） | `M-02` | `R-03` | `未达成的编号要求项(down)`（1 → 0） | 1 圈 |
 
 ### 各里程碑详情与初始步划分

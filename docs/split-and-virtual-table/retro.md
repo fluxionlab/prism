@@ -464,3 +464,68 @@
 - **本轮用量**：无
 - **活动墙钟**：约 3 分钟
 - **下一步**：交由主 agent 派发 `cycle 7` 独立验收者复验 `M-02.1` 与 `DEF-05` 闭合。
+
+## 2026-12-15 19:52 +0800 | 派发 cycle 7 验收者（M-02.1 DEF-05 闭合复验） | 主 agent
+
+- **模型与强度**：Gemini 4 Neon / High（派发验收者：Gemini 4 Neon / High，`TypeName: "self", Model: "inherit"`）
+- **结论**：核对第 2 次续用工作者已完成 `DEF-05` 残留边界修复（提交 `20e7961` 与 `b3828cf`，已推送至 `origin split-and-virtual-table`，工作树干净且改动面仅限 `src/virtual/`、`src/widgets/` 与 `docs/split-and-virtual-table/`），`M-02` 保持 `开放` 并填写「工作者提案」（附先红后绿证据 `evidence/cycle-7/`），现新起独立验收者执行 `cycle 7` 干净克隆独立复验。
+- **上一轮预期核对**：命中（第 2 次续用工作者在约 3 分钟内完成 `DEF-05` 残留边界修复、三后端先红后绿回归 `16/16` 全绿、全量 CI 零警告通过与检查点推送；证据：`20e7961`、`b3828cf`、`docs/split-and-virtual-table/evidence/cycle-7/`）。
+- **本轮预期与预计投入**：独立验收者在 `b3828cf` 干净克隆上复验 `DEF-05` 闭合、全量门禁与对抗性审查并给出结论；预计投入 `3–4 分钟`。
+- **方法偏离**：无。
+- **证据位置**：`20e7961`、`b3828cf`、`docs/split-and-virtual-table/split-and-virtual-table-acceptance.md`
+- **本轮用量**：无
+- **活动墙钟**：< 1 分钟
+- **下一步**：等待 `cycle 7` 独立验收者完成并交付 `M-02.1` 验收结论。
+
+## 2026-12-15 19:56 +0800 | cycle 7 独立验收（M-02.1 DEF-05 闭合复验） | 验收者
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：**`接受`**（在干净克隆 `_build/verify-cycle-7` @ `b3828cf` / 代码 `20e7961` 上，`bash scripts/ci.sh` 全 7 步零警告通过，`DEF-05` 经独立负向资格化、三后端恢复全绿及 5 组独立对抗探针 `C7-ADV-1`/`C7-ADV-2`/`C7-ADV-3`/`C7-ADV-5`/`C7-ADV-6` 正式**闭合**，编号要求 5 `ScrollView` 与 `M-02.1` 全部验收通过；`M-02` 保持 `开放`，`R-02` 保持 `开放`，`milestones: 1/3`，`risks: 1/3`，`cycle: 7/6`，`progress: 未达成的编号要求项(down): 8, 7, 6, 6, 5, 5, 4, 3`，`next-step` 推进至 `M-02.2`）。
+- **上一轮预期核对**：
+  1. **【推进预期】**（`DEF-05` 剩余场景经先红后绿回归验证与独立对抗抽检正式闭合，`src/widgets` 全部测试三后端 100% 通过且全诊断严零，`M-02.1` 验收通过，编号要求 5 达成，进度由 `4` 降至 `3`，推进至 `M-02.2`）：**命中**——独立负向资格化（临时将 `_build/verify-cycle-7/src/widgets/scroll_view.mbt` 回退至 `01d8d2d`）确认新增回归测试精确在目标断言失败（`src/widgets/scroll_view_test.mbt:1544 FAILED: ResizeEW != Arrow`，`15 passed, 1 failed`，`NEG_EXIT=2`）；还原后 `src/widgets` 在 `native`/`js`/`wasm-gc` 三后端 `16/16` 全绿；独立追加 5 组对抗探针 `C7-ADV-1`（多指针 `pid=1` 跨界 `Cancel` 不污染 `pid=0` 光标与标记）、`C7-ADV-2`（抓垂直滑块后隐藏 `root_scene` 再 `Cancel` 回落 `Arrow` 且无多余回调）、`C7-ADV-3`（移位 `root_scene` 后 `sync_hover` 采纳父容器 `PointingHand` 而 `pointer_leave_viewport` 回落 `Arrow`）、`C7-ADV-5`（滑块 `Up` 落于外部兄弟仅触发单次 `ResizeEW` 回调）、`C7-ADV-6`（拖至外部兄弟上方隐藏滚动条即时解捕、同步 `ResizeEW` 且保留 `scene.is_dirty()`）在三后端 `17/17` 全部通过，编号要求 5 达成，进度降至 `3`（证据：`docs/split-and-virtual-table/evidence/cycle-7/{verifier_neg_qual.log,verifier_adversarial.log}`）。
+  2. **【门禁预期】**（`update-mbti.sh` 零漂移、`scripts/ci.sh` 全 7 步退出码 `0` 零警告、改动面仅限 `src/virtual/`、`src/widgets/` 与 `docs/split-and-virtual-table/`、`src/widgets/moon.pkg` 无违规依赖、`.deps/*` 零污染）：**命中**——干净克隆实测 `bash scripts/update-mbti.sh` 零漂移（`MBTI_EXIT=0`），`bash scripts/ci.sh` 全 7 步 `12.295s` 退出码 `0` 零警告（`native 78/78`、`js 75/75`、`wasm-gc 75/75`、`C11_ROUNDTRIP_PASS tests=15`、`MACOS_HOST_PASS tests=16`、`WINDOWS_STATIC_OK`），`OUT_OF_BOUNDS=[]`，`FORBIDDEN_DEPS=[]`，`release_pointer_capture` 仍仅存 `src/widgets/common.mbt:125` 单点，生产代码零 `flush_frame()`，`.deps/{delta,layout,locus}` 均 `dirty=0`（证据：`docs/split-and-virtual-table/evidence/cycle-7/verifier_ci.log`）。
+  3. **【预计投入核对】**：续用工作者实耗约 `3 分钟`（预计 `3–5 分钟`），独立验收实耗约 `4 分钟`（预计 `3–4 分钟`），全部推进与门禁预期命中且投入准确。另注：`cycle` 已达 `7/6`（原估 `C=6`），按协议到达或超过 `C` 不触发动作，当前进度健康（`8 → 3`，`M-02.1` 全部闭合无遗留阻塞项），仅余 `M-02.2` 与 `M-03.1` 两步，无需提请复评。
+- **本轮写下的预期与预计投入**：
+  - `cycle 8` 推进预期：`src/widgets/` 完成 `OverlayLayer`、`compute_overlay_rect`、`ContextMenu`、`Popover`（`DismissScrim` 与 `PassThroughBoxNone` 双遮罩模式）与确定性时钟 `Tooltip`，全部三后端测试及独立对抗审查 100% 通过且全诊断严零，`M-02` 整里程碑验收通过标为 `已完成`、`R-02` 退休，未达成编号要求项由 `3` 降至 `1`，推进至 `M-03.1`；
+  - `cycle 8` 门禁预期：`update-mbti.sh` 零漂移、`scripts/ci.sh` 全 7 步退出码 `0` 零警告、改动面仅限 `src/virtual/`、`src/widgets/` 与 `docs/split-and-virtual-table/`、`src/widgets/moon.pkg` 无违规依赖、`.deps/*` 零污染；
+  - 预计投入：工作者 `12–16 分钟`，独立验收 `5–7 分钟`。
+- **方法偏离**：无。
+- **缺陷检索行**：
+  - `缺陷 | 编号要求 5 / D-05 / C-2（ScrollView 全路径悬停光标同步） | 状态模型缺维度·src/widgets | refresh_cursor_on_leave_root 未区分 PointerRouter 悬停清空（hit=None：垂直/水平滑块跨界拖拽后 Cancel teardown 与 last_world_pos==None 的 pointer_leave_viewport）与正常移至外部节点，导致滑块跨界 Cancel 或隐藏后离视口时误被外部控件/父节点光标覆写 | DEF-05（已闭合·pending_cancel_leave_reset 与 last_world_pos==None 显式区分） | 20e7961c1214a7a4661ffed9ca46db3384912b7e / docs/split-and-virtual-table/evidence/cycle-7/{verifier_neg_qual.log,verifier_adversarial.log}`
+- **证据位置**：
+  - 验收记录：`docs/split-and-virtual-table/split-and-virtual-table-acceptance.md`
+  - 状态头：`docs/split-and-virtual-table/split-and-virtual-table.md` L1-11
+  - 干净克隆全量门禁：`docs/split-and-virtual-table/evidence/cycle-7/verifier_ci.log`
+  - 独立负向资格化日志：`docs/split-and-virtual-table/evidence/cycle-7/verifier_neg_qual.log`
+  - 三后端独立对抗探针日志：`docs/split-and-virtual-table/evidence/cycle-7/verifier_adversarial.log`
+- **本轮用量**：无
+- **活动墙钟**：约 4 分钟
+- **下一步**：交由主 agent 按状态头 `next-step` 派发新工作者执行 `M-02.2`（`src/widgets/` 浮层定位器、`ContextMenu`、`Popover` 与确定性时钟 `Tooltip`，完成后将 `M-02` 标为 `待审`）。
+
+## 2026-12-15 19:58 +0800 | 派发 M-02.2 工作者 | 主 agent
+
+- **模型与强度**：Gemini 4 Neon / High（派发工作者：Gemini 4 Neon / High，`TypeName: "self", Model: "inherit"`）
+- **结论**：`cycle 7` 独立验收结论为 **`接受`**（`DEF-05` 正式闭合，编号要求 5 `ScrollView` 与 `M-02.1` 全部通过，5 组附加对抗探针三后端全绿，`cycle: 7/6`，`progress: 8, 7, 6, 6, 5, 5, 4, 3`，`next-step` 推进至 `M-02.2`）。核对状态头与验收记录一致，现新起工作者执行 `M-02.2`（`src/widgets/` 高 `z_index` `OverlayLayer`、`compute_overlay_rect`、`ContextMenu`、`Popover` 双遮罩模式与确定性时钟 `Tooltip`，完成后将 `M-02` 标为 `待审`）。
+- **上一轮预期核对**：命中（独立验收者在约 5 分钟内完成干净克隆复验、负向资格化与 5 组对抗探针，2 条预期全部命中并闭合 `M-02.1`；证据：`docs/split-and-virtual-table/evidence/cycle-7/{verifier_ci.log,verifier_neg_qual.log,verifier_adversarial.log}`）。
+- **本轮预期与预计投入**：工作者完成 `M-02.2` 实现、三后端确定性测试、两项变异自查、`.mbti` 同步、全量 `bash scripts/ci.sh` 零警告通过、检查点推送、标 `M-02` `待审` 与「工作者提案」；预计投入 `12–16 分钟`。
+- **方法偏离**：无。
+- **证据位置**：`docs/split-and-virtual-table/split-and-virtual-table-acceptance.md`
+- **本轮用量**：无
+- **活动墙钟**：< 1 分钟
+- **下一步**：等待 `M-02.2` 工作者完成并交付检查点提交与「工作者提案」。
+
+## 2026-12-15 20:11 +0800 | 执行 M-02.2（src/widgets 浮层定位器、Popover、ContextMenu 与确定性时钟 Tooltip 实现，标 M-02 待审） | 工作者
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：完成 `M-02.2` 全部实现与三后端确定性测试（代码检查点 `448f9ef0cb484d9aa6624aa2ff773d8c143b057e`），在 `src/widgets/` 交付高 `z_index` `OverlayLayer`、`compute_overlay_rect` / `compute_overlay_placement`（含点锚定变体与 `anchor_world_rect`）、双遮罩模式 `Popover` 与 `ContextMenu`（`DismissScrim` 无墨水零全屏脏区 + `PassThroughBoxNone` 透传外点关闭）及确定性时钟 `Tooltip` 状态机；完成 3 项独立负向变异红灯验证、`.mbti` 同步、全量 `bash scripts/ci.sh` 全 7 步零警告通过及并行隔离/结构不变量核查，已将 `M-02` 标为 **`待审`** 并填写「工作者提案」。
+- **上一轮预期核对**：本轮为工作者执行步，正式核对交由 `cycle 8` 独立验收者完成；自查均命中 `cycle 8` 推进与门禁预期（`src/widgets` 三后端 `24/24` 全绿、3 项负向变异精准在目标断言失败 `EXIT=2`、`bash scripts/ci.sh` `86/83/83/15/16` 全绿、`.mbti` 零漂移、`OUT_OF_BOUNDS_COUNT=0`、`FORBIDDEN_DEPS_COUNT=0`、生产代码仅保留 `src/widgets/common.mbt:136` 单一 `release_pointer_capture` 且零 `flush_frame()`、`.deps/*` 均 `dirty=0`）。
+- **本轮写下的预期与预计投入**：提案 `cycle 8` 独立验收完整复验 `M-02` 通过并退休 `R-02` 后推进至 `M-03.1`（合并 `origin/main` 与 PR 三平台 CI 全绿合入 `main`）；下一圈具体预期由独立验收者确定。
+- **方法偏离**：无。
+- **证据位置**：
+  - 代码检查点：`448f9ef0cb484d9aa6624aa2ff773d8c143b057e`（`src/widgets/{common.mbt,overlay.mbt,popover.mbt,context_menu.mbt,tooltip.mbt,overlay_test.mbt,pkg.generated.mbti}`）
+  - 工作者提案：`docs/split-and-virtual-table/split-and-virtual-table-acceptance.md`「工作者提案」段
+  - 里程碑状态更新：`docs/split-and-virtual-table/split-and-virtual-table.md`（`M-02` 标为 `待审`）
+  - 证据日志：`docs/split-and-virtual-table/evidence/cycle-8/{widgets_checks.log,ci.log,boundary_check.log,mutation_overlay_flip_red.log,mutation_backdrop_dismiss_red.log,mutation_tooltip_cancel_red.log}`
+- **本轮用量**：无
+- **活动墙钟**：约 13 分钟
+- **下一步**：交由主 agent 派发 `cycle 8` 独立验收者执行 `M-02` 完整里程碑复验（含退休 `R-02`）。
