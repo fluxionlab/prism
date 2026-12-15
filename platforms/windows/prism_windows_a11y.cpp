@@ -283,13 +283,40 @@ class PrismUiaNodeProvider final
       public IGridItemProvider,
       public ITextProvider {
  public:
-  PrismUiaNodeProvider(prism_windows_a11y_t *owner, int32_t node_id)
-      : ref_count_(1), owner_(owner), node_id_(node_id) {
+  PrismUiaNodeProvider(prism_windows_a11y_t *owner, int32_t node_id, HWND hwnd, bool is_root)
+      : ref_count_(1),
+        owner_(owner),
+        node_id_(node_id),
+        cached_hwnd_(hwnd),
+        is_root_(is_root),
+        disconnecting_(false) {
     InterlockedIncrement(&g_prism_uia_live_providers);
   }
 
   ~PrismUiaNodeProvider() {
     InterlockedDecrement(&g_prism_uia_live_providers);
+  }
+
+  void SetIsRoot(bool is_root) {
+    is_root_ = is_root;
+  }
+
+  void SetCachedHwnd(HWND hwnd) {
+    cached_hwnd_ = hwnd;
+  }
+
+  bool IsRootFlag() const {
+    return is_root_;
+  }
+
+  void BeginDisconnect() {
+    disconnecting_ = true;
+  }
+
+  void EndDisconnectAndInvalidate() {
+    disconnecting_ = false;
+    owner_ = nullptr;
+    cached_hwnd_ = nullptr;
   }
 
   void Invalidate() {
@@ -393,7 +420,7 @@ class PrismUiaNodeProvider final
     } else if (IsEqualIID(riid, __uuidof(IRawElementProviderFragment))) {
       *ppvObject = static_cast<IRawElementProviderFragment *>(this);
     } else if (IsEqualIID(riid, __uuidof(IRawElementProviderFragmentRoot))) {
-      if (!IsExposedRoot()) {
+      if (!IsExposedRoot() && !(disconnecting_ && is_root_)) {
         return E_NOINTERFACE;
       }
       *ppvObject = static_cast<IRawElementProviderFragmentRoot *>(this);
@@ -694,6 +721,12 @@ class PrismUiaNodeProvider final
       return E_POINTER;
     }
     *pRetVal = nullptr;
+    if (disconnecting_) {
+      if (is_root_ && cached_hwnd_ != nullptr && IsWindow(cached_hwnd_)) {
+        return UiaHostProviderFromHwnd(cached_hwnd_, pRetVal);
+      }
+      return S_OK;
+    }
     if (!IsExposedRoot() || owner_ == nullptr || owner_->host == nullptr) {
       return S_OK;
     }
@@ -809,7 +842,7 @@ class PrismUiaNodeProvider final
       return E_POINTER;
     }
     *pRetVal = nullptr;
-    if (ExposedNode() == nullptr) {
+    if (!disconnecting_ && ExposedNode() == nullptr) {
       return UIA_E_ELEMENTNOTAVAILABLE;
     }
     SAFEARRAY *sa = SafeArrayCreateVector(VT_I4, 0, 2);
@@ -861,6 +894,14 @@ class PrismUiaNodeProvider final
       return E_POINTER;
     }
     *pRetVal = nullptr;
+    if (disconnecting_) {
+      if (is_root_) {
+        *pRetVal = static_cast<IRawElementProviderFragmentRoot *>(this);
+        AddRef();
+        return S_OK;
+      }
+      return S_OK;
+    }
     if (ExposedNode() == nullptr || owner_ == nullptr) {
       return UIA_E_ELEMENTNOTAVAILABLE;
     }
@@ -1368,6 +1409,9 @@ class PrismUiaNodeProvider final
   volatile LONG ref_count_;
   prism_windows_a11y_t *owner_;
   int32_t node_id_;
+  HWND cached_hwnd_;
+  bool is_root_;
+  bool disconnecting_;
 };
 
 /* ---- PrismUiaTextRangeProvider implementation ---- */
@@ -1745,11 +1789,18 @@ static void win_a11y_hook_on_node_upsert(
   if (a11y == nullptr || node == nullptr || node->node_id < 1) {
     return;
   }
-  if (a11y->providers.find(node->node_id) == a11y->providers.end()) {
-    PrismUiaNodeProvider *provider = new (std::nothrow) PrismUiaNodeProvider(a11y, node->node_id);
+  HWND hwnd = (a11y->host != nullptr) ? prism_windows_host_get_hwnd(a11y->host) : nullptr;
+  bool is_root = (node->parent_id == 0 || node->role == PRISM_A11Y_ROLE_WINDOW);
+  auto it = a11y->providers.find(node->node_id);
+  if (it == a11y->providers.end()) {
+    PrismUiaNodeProvider *provider =
+        new (std::nothrow) PrismUiaNodeProvider(a11y, node->node_id, hwnd, is_root);
     if (provider != nullptr) {
       a11y->providers.emplace(node->node_id, provider);
     }
+  } else if (it->second != nullptr) {
+    it->second->SetIsRoot(is_root);
+    it->second->SetCachedHwnd(hwnd);
   }
 }
 
@@ -1797,30 +1848,47 @@ static void win_a11y_hook_on_modal_changed(
   a11y->pending_modal_notification = 1;
 }
 
+static void disconnect_one_provider(prism_windows_a11y_t *a11y, PrismUiaNodeProvider *p) {
+  if (p == nullptr) {
+    return;
+  }
+  int32_t nid = p->RawNodeId();
+  p->BeginDisconnect();
+  HRESULT dhr = UiaDisconnectProvider(static_cast<IRawElementProviderSimple *>(p));
+  p->EndDisconnectAndInvalidate();
+  ULONG rem = p->Release();
+  if (rem > 0 && a11y != nullptr) {
+    std::fprintf(
+        stderr,
+        "[prism-win-a11y] post-disconnect ref=%lu node_id=%d dhr=0x%08lx listening=%d wm_getobj=%d focus_posted=%d\n",
+        static_cast<unsigned long>(rem),
+        nid,
+        static_cast<unsigned long>(dhr),
+        UiaClientsAreListening() ? 1 : 0,
+        a11y->wm_getobject_count,
+        a11y->focus_notifications_posted);
+  }
+}
+
 static void drain_pending_disconnect(prism_windows_a11y_t *a11y) {
   if (a11y == nullptr || a11y->pending_disconnect.empty()) {
     return;
   }
   std::vector<PrismUiaNodeProvider *> batch;
   batch.swap(a11y->pending_disconnect);
+  std::vector<PrismUiaNodeProvider *> roots;
   for (PrismUiaNodeProvider *p : batch) {
-    if (p != nullptr) {
-      int32_t nid = p->RawNodeId();
-      p->Invalidate();
-      HRESULT dhr = UiaDisconnectProvider(static_cast<IRawElementProviderSimple *>(p));
-      ULONG rem = p->Release();
-      if (rem > 0) {
-        std::fprintf(
-            stderr,
-            "[prism-win-a11y] post-disconnect ref=%lu node_id=%d dhr=0x%08lx listening=%d wm_getobj=%d focus_posted=%d\n",
-            static_cast<unsigned long>(rem),
-            nid,
-            static_cast<unsigned long>(dhr),
-            UiaClientsAreListening() ? 1 : 0,
-            a11y->wm_getobject_count,
-            a11y->focus_notifications_posted);
-      }
+    if (p == nullptr) {
+      continue;
     }
+    if (p->IsRootFlag()) {
+      roots.push_back(p);
+    } else {
+      disconnect_one_provider(a11y, p);
+    }
+  }
+  for (PrismUiaNodeProvider *r : roots) {
+    disconnect_one_provider(a11y, r);
   }
 }
 
@@ -1968,14 +2036,19 @@ void prism_windows_a11y_teardown_tree(prism_windows_a11y_t *a11y) {
   }
   a11y->pending_focus.clear();
   a11y->pending_modal_notification = 0;
-  prism_a11y_tree_clear(&a11y->tree);
+  /*
+   * Move all live providers into `pending_disconnect` and run `UiaDisconnectProvider`
+   * BEFORE clearing the mirror tree or destroying the HWND so UIA Core can query
+   * RuntimeId / HostRawElementProvider during disconnect and synchronously drop its refs.
+   */
   for (auto &kv : a11y->providers) {
     if (kv.second != nullptr) {
-      kv.second->Invalidate();
       a11y->pending_disconnect.push_back(kv.second);
     }
   }
   a11y->providers.clear();
+  drain_pending_disconnect(a11y);
+  prism_a11y_tree_clear(&a11y->tree);
   drain_pending_disconnect(a11y);
 
   /* Pump any queued non-blocking STA cleanup messages from UIAutomationCore. */

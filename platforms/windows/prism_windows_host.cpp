@@ -3627,6 +3627,9 @@ int32_t prism_windows_host_close_window(
       (void)prism_bridge_window_get_diagnostics(host->window_handle, out_diag);
     }
   }
+  if (host->a11y != nullptr) {
+    prism_windows_a11y_teardown_tree(host->a11y);
+  }
   if (host->hwnd != nullptr) {
     if (host->os_capture_active) {
       host->in_programmatic_release_capture = 1;
@@ -3640,9 +3643,6 @@ int32_t prism_windows_host_close_window(
     (void)DestroyWindow(host->hwnd);
     host->hwnd = nullptr;
     host->mouse_tracking_active = 0;
-  }
-  if (host->a11y != nullptr) {
-    prism_windows_a11y_teardown_tree(host->a11y);
   }
   teardown_graphics_device_and_backing(host);
   return rc;
