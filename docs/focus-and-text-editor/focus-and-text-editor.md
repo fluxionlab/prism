@@ -1,13 +1,13 @@
 ```text
 status: 实现中
 design-round: 0/3
-cycle: 3/5
+cycle: 4/5
 current-milestone: M-02
 milestones: 1/3
 risks: 1/3
-progress: 未达成的编号要求项(down): 8, 6, 4, 4
+progress: 未达成的编号要求项(down): 8, 6, 4, 4, 3
 reentries: 0
-next-step: M-02.1：修复 src/editor/ 阻塞缺陷 DEF-05..DEF-08、补齐先红后绿回归单测、同步 .mbti 并通过三后端单测与 bash scripts/ci.sh
+next-step: M-02.2：实现 src/editor/ 保留场景图视图控制器 TextEditorView（@layout+@locus+@delta）、4K 独立 2px 闪烁光标微脏区与零重测量、鼠标跨界指针捕获拖拽与卸载自愈、嵌套滚动候选窗世界坐标及 RxList 重排与中文 IME 复合集成回归（退休 R-02），更新 .mbti 并通过三后端全量单测与 bash scripts/ci.sh
 ```
 
 # 设计文档：focus-and-text-editor（Q-03）
@@ -187,7 +187,7 @@ next-step: M-02.1：修复 src/editor/ 阻塞缺陷 DEF-05..DEF-08、补齐先�
 | 里程碑 | 状态 | 前置 | 覆盖要求 | 退休风险 | 可观察结果 | 验收命令 | 进度量 | 估算圈数与依据 | 初始步划分 |
 |---|---|---|---|---|---|---|---|---|---|
 | **M-01** | `已完成` | 无 | 核心目标 1、R1–R4、R8（隔离） | — | `src/focus/` 完整落地并通过三后端全量单测与清零诊断（含焦点环、嵌套陷阱与原节点销毁回退、漫游、双平台快捷键与冒泡拦截、`RxList` 全 5 种 `ListPatch` 保焦） | `C-1` 命令集 + `C-3` 本地边界/依赖/`bash scripts/ci.sh` | `未达成的编号要求项(down)`（预期 `8 → 4`） | `1` 圈（参考 Q-02 同构竖切步 `M-01.1` 实测 14m 一次过验） | `M-01.1`：实现 `src/focus/` 全部核心模块、更新 `.mbti` 并通过三后端全覆盖单测与 `bash scripts/ci.sh` |
-| **M-02** | `开放` | `M-01` | 核心目标 2、R5–R7、R8（隔离） | `R-02` | `src/editor/` 完整落地并通过三后端全量单测（UTF-16 代理对/CRLF、多行导航/`preferred_x`、Undo/Redo、剪贴板、鼠标跨界拖拽捕获、4K 光标闪烁 1 个微脏区且 `text_measure_calls==0`、IME 组合下划线与版本锁+重排不吞词不断词+嵌套滚动世界坐标、全层 `is_strictly_clean()`） | `C-2` 命令集 + `C-3` 本地边界/依赖/`bash scripts/ci.sh` | `未达成的编号要求项(down)`（预期 `4 → 3 → 1`） | `2` 圈（两步竖切，先纯数据编辑+IME 状态机，再场景图视图+复合集成，每步约 13–15m） | `M-02.1`：实现 `src/editor/` UTF-16 安全缓冲、导航/选区/Undo-Redo/剪贴板与完整 IME 状态机及三后端单测；`M-02.2`：实现 `@layout`+`@locus` 保留场景图编辑视图 `TextEditorView`、4K 闪烁微脏区、鼠标捕获拖拽、嵌套滚动候选窗坐标、与 `src/focus/`+`RxList` 重排组合集成回归与严格清零 |
+| **M-02** | `待审` | `M-01` | 核心目标 2、R5–R7、R8（隔离） | `R-02` | `src/editor/` 完整落地并通过三后端全量单测（UTF-16 代理对/CRLF、多行导航/`preferred_x`、Undo/Redo、剪贴板、鼠标跨界拖拽捕获、4K 光标闪烁 1 个微脏区且 `text_measure_calls==0`、IME 组合下划线与版本锁+重排不吞词不断词+嵌套滚动世界坐标、全层 `is_strictly_clean()`） | `C-2` 命令集 + `C-3` 本地边界/依赖/`bash scripts/ci.sh` | `未达成的编号要求项(down)`（预期 `4 → 3 → 1`） | `2` 圈（两步竖切，先纯数据编辑+IME 状态机，再场景图视图+复合集成，每步约 13–15m） | `M-02.1`：实现 `src/editor/` UTF-16 安全缓冲、导航/选区/Undo-Redo/剪贴板与完整 IME 状态机及三后端单测；`M-02.2`：实现 `@layout`+`@locus` 保留场景图编辑视图 `TextEditorView`、4K 闪烁微脏区、鼠标捕获拖拽、嵌套滚动候选窗坐标、与 `src/focus/`+`RxList` 重排组合集成回归与严格清零 |
 | **M-03** | `开放` | `M-02` | 核心目标 3、R8（合入） | `R-03` | 合并最新 `origin/main`、通过本地 `bash scripts/ci.sh`、开启 PR 获 `ubuntu-latest`/`macos-latest`/`windows-latest` 三平台 CI 全绿并合入 `origin/main`，经独立验收者在 `origin/main` 干净克隆上复验通过 | `C-3` 全量命令集（含 `origin/main` 干净克隆 `bash scripts/ci.sh` 与三平台 CI 运行记录核验） | `未达成的编号要求项(down)`（预期 `1 → 0`） | `1` 圈（参考 Q-02 `M-03.1` 含三平台 CI 纯活动 18m） | `M-03.1`：合入最新 `origin/main`、复跑 `bash scripts/ci.sh`、推送分支创建 PR、等待三平台 CI 全绿后 `gh pr merge focus-and-text-editor --merge` |
 
 **进度量反映不了但每圈须核对的完成条件**：

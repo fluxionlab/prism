@@ -266,3 +266,79 @@
 - **本轮用量**：无
 - **活动墙钟**：约 9 分钟
 - **下一步**：交由主 agent 派发 `cycle 4` 独立验收者复验 `M-02.1`。
+
+## 2026-12-15 19:21 +0800 | 派发 cycle 4 验收者 | 主 agent
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：核对 `M-02.1` 续用工作者已完成 `DEF-05..DEF-08` 修复（含 `DEF-07`/`DEF-08` 结构性收束）与先红后绿回归，提交检查点（代码 `35d2e07`、文档 `d2678bc`），工作区干净，`M-02` 按约定保持 `开放` 并写入「工作者提案」；准备新起独立验收者执行 `cycle 4` 复验。
+- **上一轮预期核对**：续用工作者预计 `6–10m` 闭合 `DEF-05..DEF-08` → 命中（约 `9m`，先红后绿证据与三后端 14/14 全绿日志齐备）。
+- **本轮预期与预计投入**：独立验收者在干净克隆上复验 `DEF-05..DEF-08` 闭合与 `M-02.1` 全套门禁（预计 `4–5m`）。
+- **偏离**：无。
+- **证据位置**：`35d2e07`、`d2678bc`、`docs/focus-and-text-editor/focus-and-text-editor-acceptance.md`
+- **本轮用量**：无
+- **活动墙钟**：约 1 分钟
+- **下一步**：派发新起验收者（`cycle 4`，模型 Gemini 4 Neon / High）执行。
+
+## 2026-12-15 19:24 +0800 | cycle 4 验收 M-02.1 | 验收者
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：`接受`（在 `d2678bc` / 代码 `35d2e07` 干净克隆 `_build/verify-cycle-4` 上独立复验 `C-2` `./src/editor` 三后端 `--deny-warn` 与 14/14 单测、`M-01` `./src/focus` 三后端 16/16 非退化、`C-3` 边界/依赖检查与全仓 `bash scripts/ci.sh` 全 7 步均零警告通过；独立对抗深化测试 `ADV4-1..ADV4-4` 三后端 18/18 全绿；独立复核修复前红测 `10/14` (`neg_pre_fix_exit=2`) 及两项结构性负向变异 `DEF-07`/`DEF-08` 均稳定失败 (`exit=2`)；`DEF-05..DEF-08` 全部闭合，进度量 `未达成的编号要求项(down)` 降至 `3`，`M-02` 保持 `开放` 并接受推进至 `M-02.2`）。
+- **上一轮预期核对**（核对 `cycle 3` 验收记录写下的 3 条预期）：
+  - 预期 1（`DEF-05..DEF-08` 全部闭合含结构性收束、`evidence/cycle-4/` 留存先红后绿证据、`./src/editor` 三后端 `--deny-warn` 与全部单测 0 警告 0 失败）：**命中**（独立复核先红后绿 4/4 目标断言失败、结构性负向变异 2/2 失败、三后端 14/14 + 深化对抗 4 组 18/18 全绿；证据：`docs/focus-and-text-editor/evidence/cycle-4/verify_cycle4_independent.log`）。
+  - 预期 2（越界文件数为 `0`、`src/{focus,editor}/moon.pkg` 禁止导入数为 `0`、全仓 `bash scripts/ci.sh` 退出码 `0`、`M-01` 零退化）：**命中**（干净克隆实测 `OUT_OF_BOUNDS=[]`、`FORBIDDEN=[]`、`bash scripts/ci.sh` 退出码 `0`：`native 66/66`、`js 63/63`、`wasm-gc 63/63`、`C11 15/15`、`macOS 16/16`、`WINDOWS_STATIC_OK`、`.deps/*` 零污染）。
+  - 预期 3（进度量 `未达成的编号要求项(down)` 由 `4` 降至 `3`，R5 完全达成，接受推进至 `M-02.2`）：**命中**（R5 全部达成，实测进度量 `3`）。
+- **关闭缺陷检索行**：
+  - `缺陷 | R5, R7, D-07 | 跨边界丢字段·src/editor/ | apply_external_text(..., record_undo=true) 经组合态延迟路径重验时丢失 record_undo 并清空 Undo 栈 | DEF-05 关闭 | 35d2e07, docs/focus-and-text-editor/evidence/cycle-4/verify_cycle4_independent.log`
+  - `缺陷 | R5, R7, D-06, D-07 | 状态模型缺维度·src/editor/ | set_marked_text/update_composition 在 \r 与 \n 接缝处产出劈裂 \r\n 簇的 marked_range/selected_range/caret_offset | DEF-06 关闭 | 35d2e07, docs/focus-and-text-editor/evidence/cycle-4/verify_cycle4_independent.log`
+  - `缺陷 | R5, R7, D-06, D-07 | 多副本漂移·src/editor/ | set_marked_text 与 insert_text 对未对齐 replacement_range 做裸相等比较导致提前提交、双条 Undo 与取消失真 | DEF-07 关闭（已完成结构性收束） | 35d2e07, docs/focus-and-text-editor/evidence/cycle-4/verify_cycle4_independent.log`
+  - `缺陷 | R5, R7, D-07 | 异步竞态·src/editor/ | 活跃组合期存在高版本 pending_external_sync 时，cut/insert_text/set_marked_text 中途 unmark_text 切换缓冲后仍把旧坐标施用于新权威文本 | DEF-08 关闭（已完成结构性收束） | 35d2e07, docs/focus-and-text-editor/evidence/cycle-4/verify_cycle4_independent.log`
+- **本轮预期与预计投入**：
+  - 预期 1：`./src/editor` 在 `native`/`js`/`wasm-gc` 三后端 `--deny-warn` 与全部单测 0 警告 0 失败通过，完整覆盖 R5–R7（含 4K 闪烁单微脏区 `< 1000 px²` 且 `text_measure_calls == 0`、跨界负坐标指针捕获拖拽与卸载自愈、组合下划线与嵌套滚动候选窗世界坐标、中文 IME 交错 `RxList` 同 key `Reorder` 与外部迟到信号回写、全层 `is_clean()`/`is_strictly_clean()`），且 `evidence/cycle-5/` 留存有效负向资格化证据。
+  - 预期 2：越界文件数为 `0`，`src/{focus,editor}/moon.pkg` 禁止导入数为 `0`，全仓 `bash scripts/ci.sh` 退出码 `0`（含 `.mbti` 零漂移、`.deps/*` 零污染及 `M-01` 零退化）。
+  - 预期 3：进度量 `未达成的编号要求项(down)` 由 `3` 降至 `1`（R6 与 R7 全部达成），风险 `R-02` 退休（`risks: 2/3`），里程碑 `M-02` 验收通过转为 `已完成`（`milestones: 2/3`）。
+  - 预计投入：新起工作者 `M-02.2` 活动墙钟 `12–18m`，`cycle 5` 独立验收者 `4–6m`。
+- **偏离**：无（干净克隆 `_build/verify-cycle-4`、`_build/verify-cycle-4-neg` 与 `_build/verify-cycle-4-mut` 均在复验结束后彻底清理）。
+- **证据位置**：
+  - 独立复验与对抗日志：`docs/focus-and-text-editor/evidence/cycle-4/verify_cycle4_independent.log`
+  - 验收记录：`docs/focus-and-text-editor/focus-and-text-editor-acceptance.md`
+  - 状态头更新：`docs/focus-and-text-editor/focus-and-text-editor.md#L1-L11`
+- **本轮用量**：无
+- **活动墙钟**：约 4 分钟
+- **下一步**：`M-02.2：实现 src/editor/ 保留场景图视图控制器 TextEditorView（@layout+@locus+@delta）、4K 独立 2px 闪烁光标微脏区与零重测量、鼠标跨界指针捕获拖拽与卸载自愈、嵌套滚动候选窗世界坐标及 RxList 重排与中文 IME 复合集成回归（退休 R-02），更新 .mbti 并通过三后端全量单测与 bash scripts/ci.sh`（由主 agent 新起工作者执行）。
+
+## 2026-12-15 19:26 +0800 | 派发 M-02.2 工作者 | 主 agent
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：收到 `cycle 4` 独立验收结论 **`接受`**（`cycle: 4/5`，`progress: 8, 6, 4, 4, 3`，`DEF-05..DEF-08` 全部闭合并经 `ADV4-1..ADV4-4` 三后端 18/18 深化对抗复验通过）。核对状态头与验收记录一致（`current-milestone: M-02`，`next-step: M-02.2`），新起工作者执行 `M-02.2`。
+- **上一轮预期核对**：`cycle 4` 独立验收预计 `4–5m` → 命中（约 `4m`）。
+- **本轮预期与预计投入**：按验收记录预计新起工作者 `12–18m` 完成 `M-02.2`（`TextEditorView`、4K 光标微脏区、跨界捕获拖拽、嵌套滚动候选窗世界坐标与 `R-02` 复合集成回归），将 `M-02` 标为 `待审` 并提交检查点与提案。
+- **偏离**：无。
+- **证据位置**：`docs/focus-and-text-editor/focus-and-text-editor-acceptance.md`、`docs/focus-and-text-editor/evidence/cycle-4/verify_cycle4_independent.log`
+- **本轮用量**：无
+- **活动墙钟**：约 1 分钟
+- **下一步**：派发新起工作者（`M-02.2`，模型 Gemini 4 Neon / High）执行。
+
+## 2026-12-15 19:39 +0800 | 回答 M-02.2 工作者请示（误跑裸 `moon fmt` 污染只读 `.deps/` 恢复） | 主 agent
+
+- **模型与强度**：Gemini 4 Neon / High
+- **问题**：`M-02.2` 工作者误执行不带路径参数的裸 `moon fmt`，顺符号链接对 `.deps/layout`（19 文件）与 `.deps/locus`（23 文件）产生纯格式化改动，触发 `scripts/ci.sh` 末尾上游零污染检查失败，请示如何恢复。
+- **回答与处理**：已核实 `.deps/layout` 与 `.deps/locus` 全部改动仅为本次裸 `moon fmt` 引入的纯格式化空白变更（`.deps/delta` 干净），由主 agent 立即执行 `git -C .deps/layout checkout -- . && git -C .deps/locus checkout -- .` 恢复两处上游工作树至基线 `HEAD` 并确认 `ALL_DEPS_CLEAN=1`；明确重申后续一律使用 `moon fmt ./src README.mbt.md` 或 `bash scripts/update-mbti.sh`，严禁不带路径裸跑 `moon fmt` 或 `moon info`。通知工作者直接重跑 `bash scripts/ci.sh`、落盘证据/提案并结束本步。
+- **是否构成新决定**：否（属既有规则澄清与环境现场复原，未改变任何冻结项）。
+- **本轮用量**：无
+- **活动墙钟**：约 1 分钟
+- **下一步**：等待 `M-02.2` 工作者完成最终 `bash scripts/ci.sh` 核验、标记 `M-02` 为 `待审` 并返回「工作者提案」。
+
+## 2026-12-15 19:40 +0800 | M-02.2 实现 src/editor/ TextEditorView 与 R-02 复合回归 | 工作者
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：完成 `src/editor/` 保留场景图编辑视图控制器 `TextEditorView`（`src/editor/view.mbt`、`src/editor/view_test.mbt`、`src/editor/moon.pkg`、`src/editor/pkg.generated.mbti`），覆盖非零不对称 padding 像素对齐、4K（`3840x2160`）独立 `2px` 闪烁光标单微脏区（`< 1000 px²`）且 `text_measure_calls == 0`、鼠标点击/`Shift+Click`/跨界负坐标指针捕获拖拽与 `Cancel`/中途 `dispose()` 自愈、IME 组合下划线与子选区加粗下划线渲染、嵌套滚动与仿射变换下未 flush/flush 后逐位一致的候选窗世界坐标、`RxList` 同 key `Reorder` + 中文 IME + 迟到外部回写复合回归（`R-02` 证据）及全层 `is_clean()`/`is_strictly_clean()`/`VirtualTextMeasurer::assert_clean()` 严格清零；代码检查点提交 `c6e413c`；三后端 `--deny-warn` 与 `22/22` 单测、2 组负向资格化对照（`NEG1_EXIT=2`、`NEG2_EXIT=2`）、`C-3` 边界/依赖检查与全仓 `bash scripts/ci.sh` 全 7 步（`native 74/74`、`js 71/71`、`wasm-gc 71/71`、`C11 15/15`、`macOS 16/16`、`WINDOWS_STATIC_OK`、`.deps/*` 零污染）均通过；已将里程碑 `M-02` 标为 `待审` 并在验收记录末尾提交「工作者提案」。
+- **上一轮预期核对**：本角色为工作者，待 `cycle 5` 独立验收者逐条核对三项预期（本步自查全部满足：`C-2` 三后端 `22/22` 与 `M-01` `16/16` 零退化、负向资格化 2/2 稳定失败并还原通过、`C-3` 0 越界 0 禁止导入且 `ci.sh` 全绿、进度量自测值 `1`）。
+- **本轮预期与预计投入**：交付 `cycle 5` 独立验收者复验 `M-02` 全套门禁与 `R-02` 退休（预计验收 `4–6m`）。
+- **偏离**：无（中途因误跑裸 `moon fmt` 触发只读上游 `.deps/{layout,locus}` 格式化污染，已按「对话边界」即时请示主 agent 复原至 `ALL_DEPS_CLEAN=1` 后完整重跑 `bash scripts/ci.sh` 全绿）。
+- **证据位置**：
+  - 代码提交：`c6e413c`
+  - 验收记录工作者提案：`docs/focus-and-text-editor/focus-and-text-editor-acceptance.md`
+  - 证据日志：`docs/focus-and-text-editor/evidence/cycle-5/c2_editor_tests.log`、`negative_qualification.log`、`c3_boundary_and_deps.log`、`ci_full.log`
+- **本轮用量**：无
+- **活动墙钟**：约 13 分钟
+- **下一步**：交由主 agent 派发 `cycle 5` 独立验收者复验 `M-02`。
