@@ -1423,3 +1423,207 @@ test "DEF-05 regression: ScrollView synchronizes hover cursor on Leave (includin
   assert_true(scene.diagnostics().is_strictly_clean())
   assert_true(router.diagnostics().is_strictly_clean())
 }
+
+///|
+test "DEF-05 residual regression: cross-boundary V/H thumb Cancel and hidden-root pointer_leave_viewport reliably reset cursor to Arrow without stale flags" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let cursors = @widgets.CursorRegistry::new()
+  let measurer = @layout.VirtualTextMeasurer::new()
+  let owner = rt.create_scope()
+
+  // Host parent with PointingHand cursor + external sibling with ResizeEW cursor.
+  let parent_scene = scene.create_node(
+    visual=@locus.NodeVisual::from_box(
+      @locus.BoxVisual::solid(@locus.Color::white()),
+    ),
+    rect=@locus.Rect::new(0.0, 0.0, 400.0, 260.0),
+    scope=owner,
+  )
+  ignore(scene.append_child(scene.root(), parent_scene))
+  ignore(
+    cursors.set_cursor(
+      parent_scene,
+      @wire.CursorKind::PointingHand,
+      scope=owner,
+    ),
+  )
+
+  let external_sibling = scene.create_node(
+    visual=@locus.NodeVisual::from_box(
+      @locus.BoxVisual::solid(@locus.Color::white()),
+    ),
+    rect=@locus.Rect::new(240.0, 0.0, 120.0, 200.0),
+    scope=owner,
+  )
+  ignore(scene.append_child(parent_scene, external_sibling))
+  ignore(
+    cursors.set_cursor(
+      external_sibling,
+      @wire.CursorKind::ResizeEW,
+      scope=owner,
+    ),
+  )
+
+  let cursor_log : Array[@wire.CursorKind] = []
+  let sv = @widgets.ScrollView::try_new(
+    rt,
+    layout,
+    scene,
+    router,
+    owner~,
+    config=@widgets.ScrollViewConfig::new(
+      viewport_width=200.0,
+      viewport_height=200.0,
+      content_width=Some(600.0),
+      content_height=Some(800.0),
+      vertical_scrollbar=Auto,
+      horizontal_scrollbar=Auto,
+      scrollbar_thickness=10.0,
+    ),
+    parent_scene~,
+    cursors~,
+    on_cursor_change=Some(c => cursor_log.push(c)),
+  ).unwrap()
+  ignore(
+    cursors.set_cursor(
+      sv.v_thumb_scene(),
+      @wire.CursorKind::ResizeNS,
+      scope=sv.scope(),
+    ),
+  )
+  ignore(
+    cursors.set_cursor(
+      sv.h_thumb_scene(),
+      @wire.CursorKind::ResizeEW,
+      scope=sv.scope(),
+    ),
+  )
+
+  let row_s = scene.create_node(
+    visual=@locus.NodeVisual::from_box(
+      @locus.BoxVisual::solid(@locus.Color::white()),
+    ),
+    scope=sv.scope(),
+  )
+  ignore(scene.append_child(sv.content_scene(), row_s))
+  let row_l = layout.create_node(
+    style=@layout.block_style()
+      .with_size(@layout.px(600.0), @layout.px(800.0))
+      .with_flex_shrink(0.0),
+    user_tag=row_s.to_u64(),
+    owner=sv.scope(),
+  )
+  ignore(layout.append_child(sv.content_layout(), row_l))
+  ignore(cursors.set_cursor(row_s, @wire.CursorKind::IBeam, scope=sv.scope()))
+  ignore(sv.sync_layout(measurer))
+
+  // C6-ADV-3: Drag vertical thumb out onto external_sibling (ResizeEW), then Cancel!
+  // Must end with Arrow (NOT ResizeEW) and must NOT emit ResizeEW into cursor_log during Cancel.
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::down(@locus.Vec2::new(195.0, 20.0)),
+    ),
+  )
+  assert_eq(sv.current_cursor(), @wire.CursorKind::ResizeNS)
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(@locus.Vec2::new(280.0, 60.0)),
+    ),
+  )
+  assert_eq(sv.current_cursor(), @wire.CursorKind::ResizeNS)
+  let log_len_before_v_cancel = cursor_log.length()
+  ignore(router.dispatch(scene, @locus.PointerInput::cancel()))
+  assert_eq(router.captured_node(0), None)
+  assert_eq(router.hover_path(0).length(), 0)
+  assert_eq(cursors.resolve_cursor(router, scene), @wire.CursorKind::Arrow)
+  assert_eq(sv.current_cursor(), @wire.CursorKind::Arrow)
+  assert_eq(cursor_log.length(), log_len_before_v_cancel + 1)
+  assert_eq(cursor_log[cursor_log.length() - 1], @wire.CursorKind::Arrow)
+
+  // Verify no stale cancel flag: re-enter ScrollView (IBeam) and normally move onto external_sibling (ResizeEW).
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(@locus.Vec2::new(50.0, 50.0)),
+    ),
+  )
+  assert_eq(sv.current_cursor(), @wire.CursorKind::IBeam)
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(@locus.Vec2::new(280.0, 60.0)),
+    ),
+  )
+  assert_eq(sv.current_cursor(), @wire.CursorKind::ResizeEW)
+
+  // C6-ADV-3B: Drag horizontal thumb out onto parent_scene (PointingHand at (50, 230)), then Cancel!
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::down(@locus.Vec2::new(20.0, 195.0)),
+    ),
+  )
+  assert_eq(sv.current_cursor(), @wire.CursorKind::ResizeEW)
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(@locus.Vec2::new(50.0, 230.0)),
+    ),
+  )
+  let log_len_before_h_cancel = cursor_log.length()
+  ignore(router.dispatch(scene, @locus.PointerInput::cancel()))
+  assert_eq(router.captured_node(0), None)
+  assert_eq(router.hover_path(0).length(), 0)
+  assert_eq(cursors.resolve_cursor(router, scene), @wire.CursorKind::Arrow)
+  assert_eq(sv.current_cursor(), @wire.CursorKind::Arrow)
+  assert_eq(cursor_log.length(), log_len_before_h_cancel + 1)
+  assert_eq(cursor_log[cursor_log.length() - 1], @wire.CursorKind::Arrow)
+
+  // Verify no stale cancel flag after H-thumb Cancel: re-enter ScrollView then move onto parent_scene -> PointingHand.
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(@locus.Vec2::new(50.0, 50.0)),
+    ),
+  )
+  assert_eq(sv.current_cursor(), @wire.CursorKind::IBeam)
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(@locus.Vec2::new(50.0, 230.0)),
+    ),
+  )
+  assert_eq(sv.current_cursor(), @wire.CursorKind::PointingHand)
+
+  // C6-ADV-3C: Hover ScrollView (IBeam), hide sv.root_scene() while parent_scene (PointingHand) sits behind,
+  // then call pointer_leave_viewport -> router.last_world_pos(0) == None -> must reset to Arrow!
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(@locus.Vec2::new(50.0, 50.0)),
+    ),
+  )
+  assert_eq(sv.current_cursor(), @wire.CursorKind::IBeam)
+  assert_true(scene.set_visible(sv.root_scene(), false))
+  ignore(router.pointer_leave_viewport(scene, 0))
+  assert_eq(router.last_world_pos(0), None)
+  assert_eq(router.hover_path(0).length(), 0)
+  assert_eq(cursors.resolve_cursor(router, scene), @wire.CursorKind::Arrow)
+  assert_eq(sv.current_cursor(), @wire.CursorKind::Arrow)
+
+  assert_true(router.remove_pointer(0))
+  owner.dispose()
+  assert_true(cursors.is_clean())
+  router.dispose()
+  scene.dispose()
+  measurer.assert_clean()
+  assert_true(rt.diagnostics().is_clean())
+  assert_true(layout.diagnostics().is_clean())
+  assert_true(scene.diagnostics().is_strictly_clean())
+  assert_true(router.diagnostics().is_strictly_clean())
+}

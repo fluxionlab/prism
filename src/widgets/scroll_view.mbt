@@ -251,6 +251,7 @@ pub struct ScrollView {
   priv mut drag_start_axis_pos : Double
   priv mut drag_start_scroll : Double
   priv mut current_cursor : @wire.CursorKind
+  priv mut pending_cancel_leave_reset : Bool
   priv cursors : CursorRegistry?
   priv cursor_pointer_id : Int32
   priv on_scroll : ((Double, Double) -> Unit)?
@@ -600,20 +601,40 @@ fn ScrollView::refresh_cursor_at_world_pos(
 }
 
 ///|
+fn ScrollView::mark_cancel_leave_if_hovered(self : ScrollView) -> Unit {
+  let hover = self.router.hover_path(self.cursor_pointer_id)
+  for i = 0; i < hover.length(); i = i + 1 {
+    if hover[i] == self.root_scene {
+      self.pending_cancel_leave_reset = true
+      return
+    }
+  }
+}
+
+///|
 /// Resolves and applies the cursor when `self.root_scene` receives `Leave`.
 ///
 /// Upstream `PointerRouter::reconcile_hover` dispatches `Leave` on `root_scene`
-/// right before popping `root_scene` and installing `new_path`. If `world_pos`
-/// hits a node outside `self.root_scene` (e.g. a sibling widget or ancestor),
-/// adopts that target's cursor; if `world_pos` hits empty space OR still hits
-/// inside `self.root_scene` (which occurs on `pointer_leave_viewport` / `Cancel`),
-/// reliably falls back to `@wire.CursorKind::Arrow` even when `self.root_scene`
-/// itself has a custom cursor registered.
+/// right before popping `root_scene` and installing `new_path`. Explicitly
+/// distinguishes `hit=None` hover teardowns from normal moves onto outside nodes:
+/// - `pending_cancel_leave_reset` (from `Cancel` on thumb/root): consumes the
+///   flag and resets to `@wire.CursorKind::Arrow` without emitting external cursors;
+/// - `router.last_world_pos(cursor_pointer_id) is None` (`pointer_leave_viewport`):
+///   resets to `@wire.CursorKind::Arrow` even if `root_scene` is hidden/moved over
+///   a custom-cursor parent or sibling;
+/// - Otherwise checks `hit_test(scene, world_pos)`: if outside `self.root_scene`,
+///   adopts the external target's cursor; if inside `self.root_scene` or empty,
+///   falls back to `@wire.CursorKind::Arrow`.
 fn ScrollView::refresh_cursor_on_leave_root(
   self : ScrollView,
   world_pos : @locus.Vec2,
 ) -> Unit {
   if self.disposed {
+    return
+  }
+  if self.pending_cancel_leave_reset {
+    self.pending_cancel_leave_reset = false
+    self.set_resolved_cursor(@wire.CursorKind::Arrow)
     return
   }
   match self.cursors {
@@ -626,23 +647,27 @@ fn ScrollView::refresh_cursor_on_leave_root(
             pointer_id=self.cursor_pointer_id,
           )
         _ =>
-          match @locus.hit_test(self.scene, world_pos) {
+          match self.router.last_world_pos(self.cursor_pointer_id) {
             None => @wire.CursorKind::Arrow
-            Some(hit) => {
-              let path = hit.node_path()
-              let mut inside_root = false
-              for i = 0; i < path.length(); i = i + 1 {
-                if path[i] == self.root_scene {
-                  inside_root = true
-                  break
+            Some(_) =>
+              match @locus.hit_test(self.scene, world_pos) {
+                None => @wire.CursorKind::Arrow
+                Some(hit) => {
+                  let path = hit.node_path()
+                  let mut inside_root = false
+                  for i = 0; i < path.length(); i = i + 1 {
+                    if path[i] == self.root_scene {
+                      inside_root = true
+                      break
+                    }
+                  }
+                  if inside_root {
+                    @wire.CursorKind::Arrow
+                  } else {
+                    reg.resolve_cursor_for_path(self.scene, path)
+                  }
                 }
               }
-              if inside_root {
-                @wire.CursorKind::Arrow
-              } else {
-                reg.resolve_cursor_for_path(self.scene, path)
-              }
-            }
           }
       }
       self.set_resolved_cursor(next)
@@ -901,6 +926,7 @@ pub fn ScrollView::try_new(
     drag_start_axis_pos: 0.0,
     drag_start_scroll: 0.0,
     current_cursor: @wire.CursorKind::Arrow,
+    pending_cancel_leave_reset: false,
     cursors,
     cursor_pointer_id,
     on_scroll,
@@ -917,13 +943,14 @@ pub fn ScrollView::try_new(
 
   sv.update_scrollbars()
 
-  // Keep cursor synchronized on enter, hover move, and leave of the ScrollView.
+  // Keep cursor synchronized on enter, hover move, leave, and cancel of the ScrollView.
   ignore(
     router.on(
       root_scene,
       Enter,
       ctx => {
         if !sv.disposed && ctx.event().pointer_id() == sv.cursor_pointer_id {
+          sv.pending_cancel_leave_reset = false
           sv.refresh_cursor()
         }
       },
@@ -934,7 +961,14 @@ pub fn ScrollView::try_new(
     router.on(
       root_scene,
       Move,
-      _ => if !sv.disposed { sv.refresh_cursor() },
+      ctx => {
+        if !sv.disposed {
+          if ctx.event().pointer_id() == sv.cursor_pointer_id {
+            sv.pending_cancel_leave_reset = false
+          }
+          sv.refresh_cursor()
+        }
+      },
       scope~,
     ),
   )
@@ -945,6 +979,19 @@ pub fn ScrollView::try_new(
       ctx => {
         if !sv.disposed && ctx.event().pointer_id() == sv.cursor_pointer_id {
           sv.refresh_cursor_on_leave_root(ctx.event().world_pos())
+        }
+      },
+      scope~,
+    ),
+  )
+  ignore(
+    router.on(
+      root_scene,
+      Cancel,
+      ctx => {
+        if !sv.disposed && ctx.event().pointer_id() == sv.cursor_pointer_id {
+          sv.mark_cancel_leave_if_hovered()
+          sv.set_resolved_cursor(@wire.CursorKind::Arrow)
         }
       },
       scope~,
@@ -1125,6 +1172,7 @@ pub fn ScrollView::try_new(
           let released = sv.release_drag_capture()
           if (released || ev.is_captured()) &&
             ev.pointer_id() == sv.cursor_pointer_id {
+            sv.mark_cancel_leave_if_hovered()
             sv.set_resolved_cursor(@wire.CursorKind::Arrow)
           }
         }
@@ -1253,6 +1301,7 @@ pub fn ScrollView::try_new(
           let released = sv.release_drag_capture()
           if (released || ev.is_captured()) &&
             ev.pointer_id() == sv.cursor_pointer_id {
+            sv.mark_cancel_leave_if_hovered()
             sv.set_resolved_cursor(@wire.CursorKind::Arrow)
           }
         }
