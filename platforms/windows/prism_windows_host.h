@@ -162,6 +162,30 @@ typedef struct prism_windows_host_stats {
   int32_t a11y_actions_dispatched;
   int32_t a11y_actions_rejected;
   int32_t a11y_reentrancy_errors;
+  /* Q-07 Windows native HMENU/HACCEL & COM IDropTarget telemetry */
+  int32_t menu_update_calls;
+  int32_t menu_decode_errors;
+  int32_t menu_live_node_count;
+  int32_t menu_hmenu_live_count;
+  int32_t menu_global_hmenu_live_count;
+  int32_t menu_haccel_live_count;
+  int32_t menu_global_haccel_live_count;
+  int32_t menu_hmenu_create_count;
+  int32_t menu_full_rebuild_count;
+  int32_t menu_incremental_sync_count;
+  int32_t menu_commands_dispatched;
+  int32_t menu_commands_rejected;
+  int32_t menu_reentrancy_errors;
+  int32_t menu_attached_to_hwnd;
+  int32_t dnd_ole_init_hr;
+  int32_t dnd_ole_register_hr;
+  int32_t dnd_ole_revoke_hr;
+  int32_t dnd_registered_with_ole;
+  int32_t dnd_drag_enter_count;
+  int32_t dnd_drag_over_count;
+  int32_t dnd_drag_leave_count;
+  int32_t dnd_drop_count;
+  int32_t dnd_drop_target_live_count;
 } prism_windows_host_stats_t;
 
 typedef struct prism_windows_host prism_windows_host_t;

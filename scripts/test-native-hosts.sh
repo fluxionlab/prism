@@ -320,6 +320,10 @@ WIN_REQUIRED_FILES=(
   "$ROOT_DIR/platforms/windows/prism_windows_text.cpp"
   "$ROOT_DIR/platforms/windows/prism_windows_a11y.h"
   "$ROOT_DIR/platforms/windows/prism_windows_a11y.cpp"
+  "$ROOT_DIR/platforms/windows/prism_windows_menu.h"
+  "$ROOT_DIR/platforms/windows/prism_windows_menu.cpp"
+  "$ROOT_DIR/platforms/windows/prism_windows_dnd.h"
+  "$ROOT_DIR/platforms/windows/prism_windows_dnd.cpp"
   "$ROOT_DIR/platforms/windows/prism_windows_host.cpp"
   "$ROOT_DIR/platforms/windows/test_windows_host.cpp"
 )
@@ -336,7 +340,11 @@ if grep -rnE '(L?"(EDIT|BUTTON|LISTBOX|COMBOBOX|RICHEDIT|RICHEDIT20W|RICHEDIT50W
     "$ROOT_DIR/platforms/windows/prism_windows_text.h" \
     "$ROOT_DIR/platforms/windows/prism_windows_text.cpp" \
     "$ROOT_DIR/platforms/windows/prism_windows_a11y.h" \
-    "$ROOT_DIR/platforms/windows/prism_windows_a11y.cpp"; then
+    "$ROOT_DIR/platforms/windows/prism_windows_a11y.cpp" \
+    "$ROOT_DIR/platforms/windows/prism_windows_menu.h" \
+    "$ROOT_DIR/platforms/windows/prism_windows_menu.cpp" \
+    "$ROOT_DIR/platforms/windows/prism_windows_dnd.h" \
+    "$ROOT_DIR/platforms/windows/prism_windows_dnd.cpp"; then
   echo "error: platforms/windows must not substitute native Win32 controls (EDIT/BUTTON/LISTBOX/COMBOBOX/RICHEDIT/WC_LISTVIEW/WC_TREEVIEW)" >&2
   exit 1
 fi
@@ -378,6 +386,8 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
   WIN_CPP_SRCS=(
     "$ROOT_DIR/platforms/windows/prism_windows_text.cpp"
     "$ROOT_DIR/platforms/windows/prism_windows_a11y.cpp"
+    "$ROOT_DIR/platforms/windows/prism_windows_menu.cpp"
+    "$ROOT_DIR/platforms/windows/prism_windows_dnd.cpp"
     "$ROOT_DIR/platforms/windows/prism_windows_host.cpp"
     "$ROOT_DIR/platforms/windows/test_windows_host.cpp"
   )
@@ -398,7 +408,7 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
   done
 
   WIN_SYS_LIBS=(
-    user32.lib gdi32.lib imm32.lib ole32.lib oleaut32.lib uiautomationcore.lib d2d1.lib dwrite.lib d3d11.lib dxgi.lib windowscodecs.lib
+    user32.lib gdi32.lib imm32.lib ole32.lib oleaut32.lib shell32.lib uiautomationcore.lib d2d1.lib dwrite.lib d3d11.lib dxgi.lib windowscodecs.lib
     advapi32.lib secur32.lib crypt32.lib bcrypt.lib pathcch.lib ntdll.lib ws2_32.lib dbghelp.lib
   )
 
@@ -449,10 +459,13 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
   WIN_OUT="$OUT_DIR/windows_host.log"
   "$WIN_EXE_POSIX" | tee "$WIN_OUT"
   if ! grep -Fq "WINDOWS_HOST_PASS" "$WIN_OUT" ||
+     ! grep -Fq "hmenu_live=0" "$WIN_OUT" ||
+     ! grep -Fq "haccel_live=0" "$WIN_OUT" ||
+     ! grep -Fq "drop_target_live=0" "$WIN_OUT" ||
      ! grep -Fq "uia_live=0" "$WIN_OUT" ||
      ! grep -Fq "dw_live=0" "$WIN_OUT" ||
      ! grep -Fq "runtime_clean=1" "$WIN_OUT"; then
-    echo "error: Windows native host suite did not report WINDOWS_HOST_PASS with uia_live=0, dw_live=0, runtime_clean=1" >&2
+    echo "error: Windows native host suite did not report WINDOWS_HOST_PASS with hmenu_live=0, haccel_live=0, drop_target_live=0, uia_live=0, dw_live=0, runtime_clean=1" >&2
     exit 1
   fi
 else
@@ -476,6 +489,8 @@ else
 #include "prism_windows_host.h"
 #include "prism_windows_text.h"
 #include "prism_windows_a11y.h"
+#include "prism_windows_menu.h"
+#include "prism_windows_dnd.h"
 int prism_win_c_probe(void) { return PRISM_OK; }
 EOF
     "$WIN_CC" -std=c11 -Wall -Wextra -Werror -fsyntax-only \
@@ -496,6 +511,8 @@ EOF
 #include "prism_windows_host.h"
 #include "prism_windows_text.h"
 #include "prism_windows_a11y.h"
+#include "prism_windows_menu.h"
+#include "prism_windows_dnd.h"
 int main() { return PRISM_OK; }
 EOF
     "$WIN_CXX" -std=c++17 -Wall -Wextra -Werror -fsyntax-only \
@@ -509,7 +526,9 @@ EOF
     const hostSrc = fs.readFileSync(process.argv[1], "utf8");
     const textSrc = fs.readFileSync(process.argv[2], "utf8");
     const a11ySrc = fs.readFileSync(process.argv[3], "utf8");
-    const testSrc = fs.readFileSync(process.argv[4], "utf8");
+    const menuSrc = fs.readFileSync(process.argv[4], "utf8");
+    const dndSrc = fs.readFileSync(process.argv[5], "utf8");
+    const testSrc = fs.readFileSync(process.argv[6], "utf8");
     const start = hostSrc.indexOf("static int32_t rasterize_commit_to_backing(");
     const end = hostSrc.indexOf("/* ---- C11 vtable callbacks", start);
     if (start < 0 || end <= start) {
@@ -585,6 +604,20 @@ EOF
       "prism_windows_a11y_flush_notifications",
       "prism_windows_a11y_teardown_tree",
       "prism_windows_a11y_destroy",
+      /* Q-07 Windows native HMENU/HACCEL & COM IDropTarget integration */
+      "prism_windows_menu.h",
+      "prism_windows_dnd.h",
+      "WM_COMMAND",
+      "SetMenu",
+      "AdjustWindowRectExForDpi",
+      "prism_bridge_window_set_shell_callbacks",
+      "prism_windows_menu_handle_wm_command",
+      "prism_windows_menu_flush",
+      "prism_windows_menu_teardown",
+      "prism_windows_menu_destroy",
+      "prism_windows_dnd_create",
+      "prism_windows_dnd_revoke",
+      "prism_windows_dnd_destroy",
     ];
     for (const sym of requiredHost) {
       if (!hostSrc.includes(sym)) {
@@ -650,8 +683,61 @@ EOF
         process.exit(1);
       }
     }
+    const requiredMenu = [
+      "CreateMenu",
+      "CreatePopupMenu",
+      "InsertMenuItemW",
+      "SetMenuItemInfoW",
+      "RemoveMenu",
+      "DestroyMenu",
+      "CreateAcceleratorTableW",
+      "DestroyAcceleratorTable",
+      "TranslateAcceleratorW",
+      "MFS_ENABLED",
+      "MFS_GRAYED",
+      "MFS_CHECKED",
+      "MFS_UNCHECKED",
+      "prism_menu_tree_can_invoke_command",
+      "prism_menu_tree_is_effectively_enabled",
+      "prism_windows_menu_live_hmenu_count",
+      "prism_windows_menu_live_haccel_count",
+    ];
+    for (const sym of requiredMenu) {
+      if (!menuSrc.includes(sym)) {
+        console.error("error: platforms/windows/prism_windows_menu.cpp missing required symbol: " + sym);
+        process.exit(1);
+      }
+    }
+    const requiredDnd = [
+      "IDropTarget",
+      "IDataObject",
+      "OleInitialize",
+      "OleUninitialize",
+      "RegisterDragDrop",
+      "RevokeDragDrop",
+      "CF_HDROP",
+      "CF_UNICODETEXT",
+      "DragQueryFileW",
+      "ReleaseStgMedium",
+      "ScreenToClient",
+      "DROPEFFECT_COPY",
+      "DROPEFFECT_MOVE",
+      "DROPEFFECT_NONE",
+      "InterlockedIncrement",
+      "InterlockedDecrement",
+      "prism_windows_dnd_live_drop_target_count",
+    ];
+    for (const sym of requiredDnd) {
+      if (!dndSrc.includes(sym)) {
+        console.error("error: platforms/windows/prism_windows_dnd.cpp missing required symbol: " + sym);
+        process.exit(1);
+      }
+    }
     const requiredTests = [
       "WINDOWS_HOST_PASS",
+      "hmenu_live=",
+      "haccel_live=",
+      "drop_target_live=",
       "uia_live=",
       "dw_live=",
       "PRISM_APP_KIND_DPI_SEAM_TEST",
@@ -679,6 +765,15 @@ EOF
       "ITextProvider",
       "UIA_E_ELEMENTNOTAVAILABLE",
       "prism_windows_a11y_live_provider_count",
+      "GetMenuItemInfoW",
+      "prism_windows_host_translate_accelerator",
+      "prism_windows_host_send_win32_menu_command",
+      "prism_windows_host_get_drop_target",
+      "prism_windows_menu_live_hmenu_count",
+      "prism_windows_menu_live_haccel_count",
+      "prism_windows_dnd_live_drop_target_count",
+      "CF_HDROP",
+      "DROPFILES",
       "3840.0",
     ];
     for (const sym of requiredTests) {
@@ -690,6 +785,8 @@ EOF
   ' "$ROOT_DIR/platforms/windows/prism_windows_host.cpp" \
     "$ROOT_DIR/platforms/windows/prism_windows_text.cpp" \
     "$ROOT_DIR/platforms/windows/prism_windows_a11y.cpp" \
+    "$ROOT_DIR/platforms/windows/prism_windows_menu.cpp" \
+    "$ROOT_DIR/platforms/windows/prism_windows_dnd.cpp" \
     "$ROOT_DIR/platforms/windows/test_windows_host.cpp"
   echo "==> [native-hosts] Windows static & protocol boundary checks passed (WINDOWS_STATIC_OK)."
 fi

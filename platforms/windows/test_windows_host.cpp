@@ -9,13 +9,16 @@
 
 #include "prism_spine_bridge.h"
 #include "prism_windows_a11y.h"
+#include "prism_windows_dnd.h"
 #include "prism_windows_host.h"
+#include "prism_windows_menu.h"
 #include "prism_windows_text.h"
 #include "prism_wire.h"
 
 #include <d2d1_1.h>
 #include <d2d1_1helper.h>
 #include <objbase.h>
+#include <shlobj.h>
 #include <wincodec.h>
 
 static int g_failures = 0;
@@ -4827,6 +4830,1000 @@ static void test_m03_1_windows_uia_multiwindow_isolation_and_full_reset(void) {
               prism_windows_text_global_live_count());
 }
 
+/* ---- Q-07 M-03.1 Helpers: Win32 HMENU readback & counted COM IDataObject ---- */
+
+static bool win_read_menu_item_info(
+    HMENU hmenu,
+    UINT pos,
+    UINT *out_state,
+    UINT *out_ftype,
+    UINT *out_id,
+    HMENU *out_sub,
+    std::wstring *out_text) {
+  wchar_t buf[256] = {};
+  MENUITEMINFOW mii = {};
+  mii.cbSize = sizeof(mii);
+  mii.fMask = MIIM_STATE | MIIM_FTYPE | MIIM_ID | MIIM_SUBMENU | MIIM_STRING;
+  mii.dwTypeData = buf;
+  mii.cch = 255;
+  if (!GetMenuItemInfoW(hmenu, pos, TRUE, &mii)) {
+    return false;
+  }
+  if (out_state != nullptr) *out_state = mii.fState;
+  if (out_ftype != nullptr) *out_ftype = mii.fType;
+  if (out_id != nullptr) *out_id = mii.wID;
+  if (out_sub != nullptr) *out_sub = mii.hSubMenu;
+  if (out_text != nullptr) {
+    size_t n = (mii.cch < 255U) ? static_cast<size_t>(mii.cch) : 255U;
+    *out_text = std::wstring(buf, n);
+  }
+  return true;
+}
+
+static volatile LONG g_test_data_obj_live = 0;
+
+class TestWinDataObject final : public IDataObject {
+ public:
+  TestWinDataObject(
+      const uint16_t *text_utf16,
+      int32_t text_len,
+      const prism_utf16_slice_t *paths,
+      int32_t path_count)
+      : ref_count_(1), has_text_(false), has_files_(false) {
+    InterlockedIncrement(&g_test_data_obj_live);
+    if (text_utf16 != nullptr && text_len >= 0) {
+      has_text_ = true;
+      text_.assign(text_utf16, text_utf16 + text_len);
+    }
+    if (paths != nullptr && path_count > 0) {
+      has_files_ = true;
+      for (int32_t i = 0; i < path_count; i++) {
+        std::vector<uint16_t> p;
+        if (paths[i].units != nullptr && paths[i].len > 0) {
+          p.assign(paths[i].units, paths[i].units + paths[i].len);
+        }
+        paths_.push_back(std::move(p));
+      }
+    }
+  }
+
+  ~TestWinDataObject(void) {
+    InterlockedDecrement(&g_test_data_obj_live);
+  }
+
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+    if (ppv == nullptr) return E_POINTER;
+    if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IDataObject)) {
+      *ppv = static_cast<IDataObject *>(this);
+      AddRef();
+      return S_OK;
+    }
+    *ppv = nullptr;
+    return E_NOINTERFACE;
+  }
+
+  ULONG STDMETHODCALLTYPE AddRef(void) override {
+    return static_cast<ULONG>(InterlockedIncrement(&ref_count_));
+  }
+
+  ULONG STDMETHODCALLTYPE Release(void) override {
+    ULONG next = static_cast<ULONG>(InterlockedDecrement(&ref_count_));
+    if (next == 0) {
+      delete this;
+    }
+    return next;
+  }
+
+  HRESULT STDMETHODCALLTYPE GetData(FORMATETC *pformatetc, STGMEDIUM *pmedium) override {
+    if (pformatetc == nullptr || pmedium == nullptr) {
+      return E_INVALIDARG;
+    }
+    std::memset(pmedium, 0, sizeof(*pmedium));
+    if ((pformatetc->tymed & TYMED_HGLOBAL) == 0 ||
+        pformatetc->dwAspect != DVASPECT_CONTENT) {
+      return DV_E_FORMATETC;
+    }
+    if (pformatetc->cfFormat == CF_HDROP && has_files_) {
+      size_t total_units = 1; /* trailing double-NUL terminator */
+      for (const auto &p : paths_) {
+        total_units += p.size() + 1U;
+      }
+      size_t alloc_bytes = sizeof(DROPFILES) + total_units * sizeof(uint16_t);
+      HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, alloc_bytes);
+      if (hmem == nullptr) {
+        return E_OUTOFMEMORY;
+      }
+      uint8_t *raw = static_cast<uint8_t *>(GlobalLock(hmem));
+      if (raw == nullptr) {
+        GlobalFree(hmem);
+        return E_OUTOFMEMORY;
+      }
+      DROPFILES *df = reinterpret_cast<DROPFILES *>(raw);
+      df->pFiles = sizeof(DROPFILES);
+      df->pt.x = 0;
+      df->pt.y = 0;
+      df->fNC = FALSE;
+      df->fWide = TRUE;
+      uint16_t *dst = reinterpret_cast<uint16_t *>(raw + sizeof(DROPFILES));
+      for (const auto &p : paths_) {
+        if (!p.empty()) {
+          std::memcpy(dst, p.data(), p.size() * sizeof(uint16_t));
+          dst += p.size();
+        }
+        *dst++ = 0;
+      }
+      *dst = 0;
+      GlobalUnlock(hmem);
+      pmedium->tymed = TYMED_HGLOBAL;
+      pmedium->hGlobal = hmem;
+      pmedium->pUnkForRelease = nullptr;
+      return S_OK;
+    }
+    if (pformatetc->cfFormat == CF_UNICODETEXT && has_text_) {
+      size_t alloc_bytes = (text_.size() + 1U) * sizeof(uint16_t);
+      HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, alloc_bytes);
+      if (hmem == nullptr) {
+        return E_OUTOFMEMORY;
+      }
+      uint16_t *dst = static_cast<uint16_t *>(GlobalLock(hmem));
+      if (dst == nullptr) {
+        GlobalFree(hmem);
+        return E_OUTOFMEMORY;
+      }
+      if (!text_.empty()) {
+        std::memcpy(dst, text_.data(), text_.size() * sizeof(uint16_t));
+      }
+      dst[text_.size()] = 0;
+      GlobalUnlock(hmem);
+      pmedium->tymed = TYMED_HGLOBAL;
+      pmedium->hGlobal = hmem;
+      pmedium->pUnkForRelease = nullptr;
+      return S_OK;
+    }
+    return DV_E_FORMATETC;
+  }
+
+  HRESULT STDMETHODCALLTYPE GetDataHere(FORMATETC *pformatetc, STGMEDIUM *pmedium) override {
+    (void)pformatetc;
+    (void)pmedium;
+    return E_NOTIMPL;
+  }
+
+  HRESULT STDMETHODCALLTYPE QueryGetData(FORMATETC *pformatetc) override {
+    if (pformatetc == nullptr) return E_INVALIDARG;
+    if ((pformatetc->tymed & TYMED_HGLOBAL) == 0) return DV_E_TYMED;
+    if (pformatetc->cfFormat == CF_HDROP && has_files_) return S_OK;
+    if (pformatetc->cfFormat == CF_UNICODETEXT && has_text_) return S_OK;
+    return DV_E_FORMATETC;
+  }
+
+  HRESULT STDMETHODCALLTYPE GetCanonicalFormatEtc(
+      FORMATETC *pformatectIn,
+      FORMATETC *pformatetcOut) override {
+    (void)pformatectIn;
+    if (pformatetcOut != nullptr) pformatetcOut->ptd = nullptr;
+    return E_NOTIMPL;
+  }
+
+  HRESULT STDMETHODCALLTYPE SetData(
+      FORMATETC *pformatetc,
+      STGMEDIUM *pmedium,
+      BOOL fRelease) override {
+    (void)pformatetc;
+    (void)pmedium;
+    (void)fRelease;
+    return E_NOTIMPL;
+  }
+
+  HRESULT STDMETHODCALLTYPE EnumFormatEtc(
+      DWORD dwDirection,
+      IEnumFORMATETC **ppenumFormatEtc) override {
+    (void)dwDirection;
+    if (ppenumFormatEtc != nullptr) *ppenumFormatEtc = nullptr;
+    return E_NOTIMPL;
+  }
+
+  HRESULT STDMETHODCALLTYPE DAdvise(
+      FORMATETC *pformatetc,
+      DWORD advf,
+      IAdviseSink *pAdvSink,
+      DWORD *pdwConnection) override {
+    (void)pformatetc;
+    (void)advf;
+    (void)pAdvSink;
+    (void)pdwConnection;
+    return OLE_E_ADVISENOTSUPPORTED;
+  }
+
+  HRESULT STDMETHODCALLTYPE DUnadvise(DWORD dwConnection) override {
+    (void)dwConnection;
+    return OLE_E_ADVISENOTSUPPORTED;
+  }
+
+  HRESULT STDMETHODCALLTYPE EnumDAdvise(IEnumSTATDATA **ppenumAdvise) override {
+    (void)ppenumAdvise;
+    return OLE_E_ADVISENOTSUPPORTED;
+  }
+
+ private:
+  volatile LONG ref_count_;
+  bool has_text_;
+  bool has_files_;
+  std::vector<uint16_t> text_;
+  std::vector<std::vector<uint16_t>> paths_;
+};
+
+static POINTL logical_to_screen_pointl(
+    const prism_windows_host_t *host,
+    double logical_x,
+    double logical_y) {
+  double scale = prism_windows_host_get_scale_factor(host);
+  if (scale <= 0.0) scale = 1.0;
+  POINT pt;
+  pt.x = static_cast<LONG>(std::llround(logical_x * scale));
+  pt.y = static_cast<LONG>(std::llround(logical_y * scale));
+  HWND hwnd = prism_windows_host_get_hwnd(host);
+  if (hwnd != nullptr) {
+    (void)ClientToScreen(hwnd, &pt);
+  }
+  POINTL ptl = {pt.x, pt.y};
+  return ptl;
+}
+
+/* ---- Test 26 (Q-07 M-03.1): Windows HMENU + CreateAcceleratorTableW + WM_COMMAND + Modal + DPI (R-05) + Rebuilds ---- */
+
+static void test_m03_1_windows_hmenu_accels_wm_command_modal_dpi_and_rebuilds(void) {
+  g_tests_run += 1;
+
+  CHECK_EQ_I32(prism_windows_menu_live_hmenu_count(), 0, "hmenu_live == 0 before menu test");
+  CHECK_EQ_I32(prism_windows_menu_live_haccel_count(), 0, "haccel_live == 0 before menu test");
+  CHECK_EQ_I32(prism_windows_dnd_live_drop_target_count(), 0, "drop_target_live == 0 before menu test");
+
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 1000.0;
+  cfg.logical_height = 600.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = PRISM_WINDOWS_BACKEND_AUTO;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "create workspace host for Windows HMENU/HACCEL test");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "render frame 0");
+
+  HWND hwnd = prism_windows_host_get_hwnd(host);
+  HMENU root_menu = prism_windows_host_get_hmenu(host);
+  HACCEL haccel0 = prism_windows_host_get_haccel(host);
+  CHECK(hwnd != nullptr && root_menu != nullptr && haccel0 != nullptr,
+        "HWND, HMENU and HACCEL created and mounted");
+  CHECK(GetMenu(hwnd) == root_menu, "GetMenu(hwnd) matches prism root HMENU");
+
+  /* Risk R-05: verify HMENU attachment preserved exact client area (1000x600) across 1.0x/1.5x/2.0x DPI! */
+  RECT cli = {};
+  CHECK(GetClientRect(hwnd, &cli) != FALSE, "GetClientRect 1.0x");
+  CHECK_EQ_I32(static_cast<int32_t>(cli.right - cli.left), 1000, "R-05: 1.0x client width == 1000 with HMENU");
+  CHECK_EQ_I32(static_cast<int32_t>(cli.bottom - cli.top), 600, "R-05: 1.0x client height == 600 with HMENU");
+  prism_windows_host_stats_t st = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st.wm_size_count, 0, "R-05: attaching HMENU triggered 0 spurious WM_SIZE events");
+  CHECK_EQ_I32(st.menu_attached_to_hwnd, 1, "menu_attached_to_hwnd == 1");
+  CHECK_EQ_I32(st.menu_decode_errors, 0, "0 menu decode errors");
+  CHECK_EQ_I32(st.menu_hmenu_live_count, 5, "5 live HMENUs (root + File, Export, View, Window)");
+  CHECK_EQ_I32(st.menu_haccel_live_count, 1, "1 live HACCEL");
+
+  CHECK_EQ_I32(prism_windows_host_trigger_dpi_changed(host, 1.5), PRISM_OK, "R-05: DPI 1.5x with HMENU");
+  CHECK(GetClientRect(hwnd, &cli) != FALSE, "GetClientRect 1.5x");
+  CHECK_EQ_I32(static_cast<int32_t>(cli.right - cli.left), 1500, "R-05: 1.5x client width == 1500");
+  CHECK_EQ_I32(static_cast<int32_t>(cli.bottom - cli.top), 900, "R-05: 1.5x client height == 900");
+  CHECK(GetMenu(hwnd) == root_menu, "R-05: HMENU preserved at 1.5x");
+
+  CHECK_EQ_I32(prism_windows_host_trigger_dpi_changed(host, 2.0), PRISM_OK, "R-05: DPI 2.0x with HMENU");
+  CHECK(GetClientRect(hwnd, &cli) != FALSE, "GetClientRect 2.0x");
+  CHECK_EQ_I32(static_cast<int32_t>(cli.right - cli.left), 2000, "R-05: 2.0x client width == 2000");
+  CHECK_EQ_I32(static_cast<int32_t>(cli.bottom - cli.top), 1200, "R-05: 2.0x client height == 1200");
+
+  CHECK_EQ_I32(prism_windows_host_trigger_dpi_changed(host, 1.0), PRISM_OK, "R-05: DPI back to 1.0x");
+  CHECK(GetClientRect(hwnd, &cli) != FALSE, "GetClientRect back to 1.0x");
+  CHECK_EQ_I32(static_cast<int32_t>(cli.right - cli.left), 1000, "R-05: restored 1.0x client width == 1000");
+  CHECK_EQ_I32(static_cast<int32_t>(cli.bottom - cli.top), 600, "R-05: restored 1.0x client height == 600");
+
+  /* 1. Verify multi-level Win32 HMENU hierarchy via GetMenuItemInfoW */
+  CHECK_EQ_I32(GetMenuItemCount(root_menu), 3, "root HMENU has 3 top-level menus (File/View/Window)");
+  UINT fstate = 0, ftype = 0, wid = 0;
+  HMENU sub = nullptr;
+  std::wstring text;
+
+  CHECK(win_read_menu_item_info(root_menu, 0, &fstate, &ftype, &wid, &sub, &text), "read File");
+  CHECK(text == L"File" && sub != nullptr && GetMenuItemCount(sub) == 4, "File submenu has 4 entries");
+  HMENU file_menu = sub;
+
+  CHECK(win_read_menu_item_info(file_menu, 0, &fstate, &ftype, &wid, &sub, &text), "read New Item");
+  CHECK(text == L"New Item\tCtrl+N" && wid == PRISM_WORKSPACE_CMD_NEW_ITEM &&
+            (fstate & MFS_GRAYED) == 0,
+        "New Item title/shortcut/id/enabled match");
+
+  CHECK(win_read_menu_item_info(file_menu, 1, &fstate, &ftype, &wid, &sub, &text), "read Save Workspace");
+  CHECK(text == L"Save Workspace\tCtrl+S" && wid == PRISM_WORKSPACE_CMD_SAVE &&
+            (fstate & MFS_GRAYED) == 0,
+        "Save Workspace title/shortcut/id/enabled match");
+
+  CHECK(win_read_menu_item_info(file_menu, 2, &fstate, &ftype, &wid, &sub, &text), "read Separator");
+  CHECK((ftype & MFT_SEPARATOR) != 0, "File index 2 is MFT_SEPARATOR");
+
+  CHECK(win_read_menu_item_info(file_menu, 3, &fstate, &ftype, &wid, &sub, &text), "read Export submenu");
+  CHECK(text == L"Export" && sub != nullptr && GetMenuItemCount(sub) == 1 &&
+            (fstate & MFS_GRAYED) == 0,
+        "Export nested submenu has 1 entry");
+  HMENU export_menu = sub;
+
+  CHECK(win_read_menu_item_info(export_menu, 0, &fstate, &ftype, &wid, &sub, &text), "read Export CSV");
+  CHECK(text == L"Export CSV\tCtrl+Shift+E" && wid == PRISM_WORKSPACE_CMD_EXPORT_CSV &&
+            (fstate & MFS_GRAYED) == 0,
+        "Export CSV title/shortcut/id/enabled match");
+
+  CHECK(win_read_menu_item_info(root_menu, 1, &fstate, &ftype, &wid, &sub, &text), "read View");
+  CHECK(text == L"View" && sub != nullptr && GetMenuItemCount(sub) == 3, "View submenu has 3 entries");
+  HMENU view_menu = sub;
+
+  CHECK(win_read_menu_item_info(view_menu, 0, &fstate, &ftype, &wid, &sub, &text), "read Toggle Auto-Save");
+  CHECK(text == L"Toggle Auto-Save\tCtrl+Shift+T" &&
+            wid == PRISM_WORKSPACE_CMD_TOGGLE_AUTO_SAVE &&
+            (fstate & MFS_GRAYED) == 0 && (fstate & MFS_CHECKED) == 0,
+        "Toggle Auto-Save initially enabled & unchecked");
+
+  CHECK(win_read_menu_item_info(root_menu, 2, &fstate, &ftype, &wid, &sub, &text), "read Window");
+  CHECK(text == L"Window" && sub != nullptr && GetMenuItemCount(sub) == 2, "Window submenu has 2 entries");
+  HMENU window_menu = sub;
+
+  CHECK(win_read_menu_item_info(window_menu, 0, &fstate, &ftype, &wid, &sub, &text), "read Open Confirm Dialog");
+  CHECK(text == L"Open Confirm Dialog\tCtrl+Shift+M" && (fstate & MFS_GRAYED) == 0,
+        "Open Confirm Dialog initially enabled");
+  CHECK(win_read_menu_item_info(window_menu, 1, &fstate, &ftype, &wid, &sub, &text), "read Dismiss Modal");
+  CHECK(text == L"Dismiss Modal\tCtrl+Shift+D" && (fstate & MFS_GRAYED) == 0,
+        "Dismiss Modal initially enabled");
+
+  /* 2. Enabled WM_COMMAND triggers Save Workspace */
+  prism_workspace_snapshot_t snap;
+  prism_interaction_state_t ist;
+  CHECK_EQ_I32(prism_windows_host_send_win32_menu_command(host, PRISM_WORKSPACE_CMD_SAVE, 0),
+               PRISM_OK, "WM_COMMAND Save");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after WM_COMMAND Save");
+  CHECK_EQ_I32(snap.app_menu_command_count, 1, "app_menu_command_count == 1");
+  CHECK_EQ_I32(snap.last_app_menu_command_id, PRISM_WORKSPACE_CMD_SAVE, "last cmd == SAVE");
+  CHECK(u16_equals_ascii(snap.last_menu_action_utf16, snap.last_menu_action_utf16_len, "app-save"),
+        "last_menu_action == app-save");
+
+  /* 3. Reactive enabled=false -> O(1) incremental SetMenuItemInfoW (0 full rebuilds, same HMENU handles!) */
+  st = prism_windows_host_get_stats(host);
+  int32_t rebuilds_before = st.menu_full_rebuild_count;
+  int32_t hmenu_creates_before = st.menu_hmenu_create_count;
+  int32_t inc_before = st.menu_incremental_sync_count;
+
+  CHECK_EQ_I32(
+      prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_TOGGLE_MENU_SAVE_ENABLED, -1, 0),
+      PRISM_OK,
+      "reactively disable Save Workspace");
+  st = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st.menu_full_rebuild_count, rebuilds_before, "incremental disable did 0 full rebuilds");
+  CHECK_EQ_I32(st.menu_hmenu_create_count, hmenu_creates_before, "incremental disable created 0 new HMENUs");
+  CHECK(st.menu_incremental_sync_count > inc_before, "incremental SetMenuItemInfoW counter incremented");
+  CHECK(prism_windows_host_get_hmenu(host) == root_menu, "root HMENU handle identity preserved");
+  CHECK(GetSubMenu(root_menu, 0) == file_menu, "File submenu HMENU handle identity preserved");
+
+  CHECK(win_read_menu_item_info(file_menu, 1, &fstate, &ftype, &wid, &sub, &text), "read disabled Save");
+  CHECK((fstate & MFS_GRAYED) == MFS_GRAYED, "Save Workspace has MFS_GRAYED after reactive disable");
+
+  /* Disabled negative tests: TranslateAcceleratorW, WM_COMMAND (menu & accel), and direct MoonBit event */
+  CHECK_EQ_I32(prism_windows_host_translate_accelerator(host, 'S', PRISM_MODIFIER_CTRL),
+               0, "Ctrl+S TranslateAcceleratorW returns 0 when Save disabled");
+  int32_t rej_before = prism_windows_host_get_stats(host).menu_commands_rejected;
+  CHECK_EQ_I32(prism_windows_host_send_win32_menu_command(host, PRISM_WORKSPACE_CMD_SAVE, 0),
+               PRISM_OK, "direct WM_COMMAND (menu) disabled intercepted");
+  CHECK_EQ_I32(prism_windows_host_send_win32_menu_command(host, PRISM_WORKSPACE_CMD_SAVE, 1),
+               PRISM_OK, "direct WM_COMMAND (accel) disabled intercepted");
+  int32_t rej_after = prism_windows_host_get_stats(host).menu_commands_rejected;
+  CHECK(rej_after >= rej_before + 2, "single-authority gate rejected direct disabled WM_COMMAND calls");
+  prism_host_event_t ev_dis = prism_event_menu_command(
+      PRISM_WORKSPACE_CMD_SAVE, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &ev_dis), PRISM_OK, "raw disabled event");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after disabled probes");
+  CHECK_EQ_I32(snap.app_menu_command_count, 1, "disabled Save Workspace had 0 triggers across all paths");
+
+  /* 4. Re-enable Save Workspace -> real TranslateAcceleratorW (Ctrl+S) fires! */
+  CHECK_EQ_I32(
+      prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_TOGGLE_MENU_SAVE_ENABLED, 1, 0),
+      PRISM_OK,
+      "re-enable Save Workspace");
+  CHECK(win_read_menu_item_info(file_menu, 1, &fstate, &ftype, &wid, &sub, &text), "read re-enabled Save");
+  CHECK((fstate & MFS_GRAYED) == 0, "Save Workspace MFS_ENABLED again");
+  CHECK_EQ_I32(prism_windows_host_translate_accelerator(host, 'S', PRISM_MODIFIER_CTRL),
+               1, "Ctrl+S TranslateAcceleratorW handled when enabled");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after Ctrl+S");
+  CHECK_EQ_I32(snap.app_menu_command_count, 2, "Ctrl+S incremented command count -> 2");
+
+  /* 5. Reactive Checkbox toggle via Ctrl+Shift+T & WM_COMMAND */
+  CHECK_EQ_I32(
+      prism_windows_host_translate_accelerator(host, 'T', PRISM_MODIFIER_CTRL | PRISM_MODIFIER_SHIFT),
+      1,
+      "Ctrl+Shift+T handled");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap checkbox ON");
+  CHECK_EQ_I32(snap.menu_auto_save_checked, 1, "menu_auto_save_checked == 1");
+  CHECK_EQ_I32(snap.app_menu_command_count, 3, "command count == 3");
+  CHECK(win_read_menu_item_info(view_menu, 0, &fstate, &ftype, &wid, &sub, &text), "read checked Auto-Save");
+  CHECK((fstate & MFS_CHECKED) != 0, "Toggle Auto-Save has MFS_CHECKED");
+
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_menu_command(host, PRISM_WORKSPACE_CMD_TOGGLE_AUTO_SAVE, 0),
+      PRISM_OK,
+      "WM_COMMAND toggle Auto-Save OFF");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap checkbox OFF");
+  CHECK_EQ_I32(snap.menu_auto_save_checked, 0, "menu_auto_save_checked == 0");
+  CHECK_EQ_I32(snap.app_menu_command_count, 4, "command count == 4");
+  CHECK(win_read_menu_item_info(view_menu, 0, &fstate, &ftype, &wid, &sub, &text), "read unchecked Auto-Save");
+  CHECK((fstate & MFS_CHECKED) == 0, "Toggle Auto-Save back to MFS_UNCHECKED");
+
+  /* 6. Nested Export -> Export CSV via Ctrl+Shift+E */
+  CHECK_EQ_I32(
+      prism_windows_host_translate_accelerator(host, 'E', PRISM_MODIFIER_CTRL | PRISM_MODIFIER_SHIFT),
+      1,
+      "Ctrl+Shift+E handled");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after Export CSV");
+  CHECK_EQ_I32(snap.app_menu_command_count, 5, "command count == 5");
+  CHECK_EQ_I32(snap.last_app_menu_command_id, PRISM_WORKSPACE_CMD_EXPORT_CSV, "last cmd == EXPORT_CSV");
+
+  /* 7. Modal FocusTrap synergy: Ctrl+Shift+M opens modal -> controlled items MFS_GRAYED, Dismiss Modal MFS_ENABLED */
+  int32_t rebuilds_pre_modal = prism_windows_host_get_stats(host).menu_full_rebuild_count;
+  CHECK_EQ_I32(
+      prism_windows_host_translate_accelerator(host, 'M', PRISM_MODIFIER_CTRL | PRISM_MODIFIER_SHIFT),
+      1,
+      "Ctrl+Shift+M opens modal");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap modal open");
+  CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK, "ist modal open");
+  CHECK_EQ_I32(snap.modal_open, 1, "modal_open == 1");
+  CHECK_EQ_I32(ist.trap_depth, 1, "FocusTrap depth == 1");
+  CHECK(u16_equals_ascii(ist.focused_key_utf16, ist.focused_key_utf16_len, "modal-confirm"),
+        "modal focused confirm");
+  CHECK_EQ_I32(snap.app_menu_command_count, 6, "command count == 6");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).menu_full_rebuild_count, rebuilds_pre_modal,
+               "modal toggle synced HMENU incrementally with 0 full rebuilds");
+
+  CHECK(win_read_menu_item_info(file_menu, 0, &fstate, &ftype, &wid, &sub, &text) && (fstate & MFS_GRAYED) == MFS_GRAYED,
+        "New Item MFS_GRAYED during modal");
+  CHECK(win_read_menu_item_info(file_menu, 1, &fstate, &ftype, &wid, &sub, &text) && (fstate & MFS_GRAYED) == MFS_GRAYED,
+        "Save Workspace MFS_GRAYED during modal");
+  CHECK(win_read_menu_item_info(file_menu, 3, &fstate, &ftype, &wid, &sub, &text) && (fstate & MFS_GRAYED) == MFS_GRAYED,
+        "Export submenu MFS_GRAYED during modal");
+  CHECK(win_read_menu_item_info(export_menu, 0, &fstate, &ftype, &wid, &sub, &text) && (fstate & MFS_GRAYED) == MFS_GRAYED,
+        "Export CSV MFS_GRAYED during modal");
+  CHECK(win_read_menu_item_info(view_menu, 0, &fstate, &ftype, &wid, &sub, &text) && (fstate & MFS_GRAYED) == MFS_GRAYED,
+        "Toggle Auto-Save MFS_GRAYED during modal");
+  CHECK(win_read_menu_item_info(window_menu, 0, &fstate, &ftype, &wid, &sub, &text) && (fstate & MFS_GRAYED) == MFS_GRAYED,
+        "Open Confirm Dialog MFS_GRAYED during modal");
+  CHECK(win_read_menu_item_info(window_menu, 1, &fstate, &ftype, &wid, &sub, &text) && (fstate & MFS_GRAYED) == 0,
+        "Dismiss Modal remains MFS_ENABLED during modal");
+
+  /* Attempt modal-disabled accelerators & direct WM_COMMAND -> 0 triggers! */
+  CHECK_EQ_I32(prism_windows_host_translate_accelerator(host, 'N', PRISM_MODIFIER_CTRL), 0, "Ctrl+N blocked in modal");
+  CHECK_EQ_I32(prism_windows_host_translate_accelerator(host, 'S', PRISM_MODIFIER_CTRL), 0, "Ctrl+S blocked in modal");
+  CHECK_EQ_I32(prism_windows_host_translate_accelerator(host, 'E', PRISM_MODIFIER_CTRL | PRISM_MODIFIER_SHIFT),
+               0, "Ctrl+Shift+E blocked in modal");
+  CHECK_EQ_I32(prism_windows_host_send_win32_menu_command(host, PRISM_WORKSPACE_CMD_NEW_ITEM, 0),
+               PRISM_OK, "direct NEW_ITEM blocked in modal");
+  CHECK_EQ_I32(prism_windows_host_send_win32_menu_command(host, PRISM_WORKSPACE_CMD_EXPORT_CSV, 0),
+               PRISM_OK, "direct EXPORT_CSV blocked in modal");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after modal blocked cmds");
+  CHECK_EQ_I32(snap.app_menu_command_count, 6, "0 triggers for modal-disabled commands/accelerators");
+
+  /* Exempt Dismiss Modal (Ctrl+Shift+D) dismisses modal & restores menu enablement */
+  CHECK_EQ_I32(
+      prism_windows_host_translate_accelerator(host, 'D', PRISM_MODIFIER_CTRL | PRISM_MODIFIER_SHIFT),
+      1,
+      "Ctrl+Shift+D dismisses modal");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap post modal");
+  CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK, "ist post modal");
+  CHECK_EQ_I32(snap.modal_open, 0, "modal_open == 0");
+  CHECK_EQ_I32(ist.trap_depth, 0, "FocusTrap depth == 0");
+  CHECK_EQ_I32(snap.app_menu_command_count, 7, "Dismiss Modal incremented command count -> 7");
+  CHECK(win_read_menu_item_info(file_menu, 0, &fstate, &ftype, &wid, &sub, &text) && (fstate & MFS_GRAYED) == 0,
+        "New Item restored MFS_ENABLED");
+  CHECK(win_read_menu_item_info(export_menu, 0, &fstate, &ftype, &wid, &sub, &text) && (fstate & MFS_GRAYED) == 0,
+        "Export CSV restored MFS_ENABLED");
+  CHECK_EQ_I32(
+      prism_windows_host_translate_accelerator(host, 'E', PRISM_MODIFIER_CTRL | PRISM_MODIFIER_SHIFT),
+      1,
+      "Ctrl+Shift+E fires again after modal close");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap post modal export");
+  CHECK_EQ_I32(snap.app_menu_command_count, 8, "command count == 8");
+
+  /* 8. Repeated menu rebuilds (>= 6 times) + explicit full reset -> 0 HMENU/HACCEL leaks */
+  int32_t hmenu_live_before = prism_windows_menu_live_hmenu_count();
+  int32_t haccel_live_before = prism_windows_menu_live_haccel_count();
+  for (int i = 0; i < 6; i++) {
+    CHECK_EQ_I32(
+        prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_REBUILD_MENU, 0, 0),
+        PRISM_OK,
+        "rebuild menu iteration");
+  }
+  CHECK_EQ_I32(prism_windows_host_menu_request_full_reset(host), PRISM_OK, "request menu full reset");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "render after menu full reset");
+  CHECK_EQ_I32(prism_windows_menu_live_hmenu_count(), hmenu_live_before,
+               "6 rebuilds + full reset leaked 0 HMENU handles");
+  CHECK_EQ_I32(prism_windows_menu_live_haccel_count(), haccel_live_before,
+               "6 rebuilds + full reset leaked 0 HACCEL handles");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after rebuilds");
+  CHECK_EQ_I32(snap.menu_rebuild_count, 6, "menu_rebuild_count == 6");
+
+  /* Reactive binding still works on rebuilt HMENU */
+  CHECK_EQ_I32(
+      prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_TOGGLE_MENU_AUTO_SAVE, 1, 0),
+      PRISM_OK,
+      "toggle auto-save ON after rebuild");
+  HMENU rebuilt_parent = nullptr;
+  UINT rebuilt_pos = 0;
+  CHECK_EQ_I32(
+      prism_windows_host_find_hmenu_item_by_command(
+          host, PRISM_WORKSPACE_CMD_TOGGLE_AUTO_SAVE, &rebuilt_parent, &rebuilt_pos),
+      1,
+      "find rebuilt Toggle Auto-Save item");
+  CHECK(win_read_menu_item_info(rebuilt_parent, rebuilt_pos, &fstate, &ftype, &wid, &sub, &text) &&
+            (fstate & MFS_CHECKED) != 0,
+        "rebuilt Toggle Auto-Save reflects reactive MFS_CHECKED");
+
+  /* Strict zero-leak teardown */
+  prism_session_diagnostics_t final_diag = {};
+  prism_windows_host_stats_t final_stats = {};
+  size_t leaked = prism_windows_host_destroy(host, &final_diag, &final_stats);
+  CHECK_EQ_I32(static_cast<int32_t>(leaked), 0, "menu test pool leaked 0");
+  CHECK_EQ_I32(final_diag.shell_clean, 1, "shell_clean == 1");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "is_strictly_clean == 1");
+  CHECK_EQ_I32(final_stats.menu_decode_errors, 0, "menu_decode_errors == 0");
+  CHECK_EQ_I32(final_stats.menu_reentrancy_errors, 0, "menu_reentrancy_errors == 0");
+  CHECK_EQ_I32(final_stats.menu_hmenu_live_count, 0, "local hmenu_live == 0");
+  CHECK_EQ_I32(final_stats.menu_haccel_live_count, 0, "local haccel_live == 0");
+  CHECK_EQ_I32(prism_windows_menu_live_hmenu_count(), 0, "global hmenu_live == 0");
+  CHECK_EQ_I32(prism_windows_menu_live_haccel_count(), 0, "global haccel_live == 0");
+  CHECK_EQ_I32(prism_windows_dnd_live_drop_target_count(), 0, "global drop_target_live == 0");
+  CHECK_EQ_I32(prism_windows_a11y_live_provider_count(), 0, "global uia_live == 0");
+  CHECK_EQ_I32(prism_windows_text_global_live_count(), 0, "global dw_live == 0");
+
+  std::printf(
+      "  [ok] m03_1_windows_hmenu_accels_wm_command_modal_dpi_and_rebuilds "
+      "(cmds=%d, rejected=%d, rebuilds=%d, hmenu_live=%d, haccel_live=%d, drop_target_live=%d)\n",
+      final_stats.menu_commands_dispatched,
+      final_stats.menu_commands_rejected,
+      final_stats.menu_full_rebuild_count,
+      prism_windows_menu_live_hmenu_count(),
+      prism_windows_menu_live_haccel_count(),
+      prism_windows_dnd_live_drop_target_count());
+}
+
+/* ---- Test 27 (Q-07 M-03.1): Multi-window HMENU/HACCEL isolation & HostEvent::Close immediate teardown ---- */
+
+static void test_m03_1_windows_menu_multiwindow_isolation_and_close_path(void) {
+  g_tests_run += 1;
+
+  CHECK_EQ_I32(prism_windows_menu_live_hmenu_count(), 0, "hmenu_live == 0 at start");
+  CHECK_EQ_I32(prism_windows_menu_live_haccel_count(), 0, "haccel_live == 0 at start");
+  CHECK_EQ_I32(prism_windows_dnd_live_drop_target_count(), 0, "drop_target_live == 0 at start");
+
+  prism_windows_host_config_t cfg_ws = prism_windows_host_default_config(PRISM_APP_KIND_WORKSPACE);
+  cfg_ws.logical_width = 1000.0;
+  cfg_ws.logical_height = 600.0;
+  prism_windows_host_config_t cfg_cnt = prism_windows_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg_cnt.logical_width = 400.0;
+  cfg_cnt.logical_height = 300.0;
+
+  prism_windows_host_t *win_a = prism_windows_host_create(&cfg_ws);
+  prism_windows_host_t *win_b = prism_windows_host_create(&cfg_ws);
+  prism_windows_host_t *win_c = prism_windows_host_create(&cfg_cnt);
+  CHECK(win_a != nullptr && win_b != nullptr && win_c != nullptr, "created 3 concurrent Windows hosts");
+
+  CHECK_EQ_I32(prism_windows_host_render_frame(win_a), PRISM_OK, "render win_a");
+  CHECK_EQ_I32(prism_windows_host_render_frame(win_b), PRISM_OK, "render win_b");
+  CHECK_EQ_I32(prism_windows_host_render_frame(win_c), PRISM_OK, "render win_c");
+
+  CHECK(prism_windows_host_get_hmenu(win_a) != nullptr &&
+            prism_windows_host_get_hmenu(win_b) != nullptr &&
+            prism_windows_host_get_hmenu(win_a) != prism_windows_host_get_hmenu(win_b),
+        "distinct HMENU handles per workspace window");
+  CHECK(prism_windows_host_get_hmenu(win_c) == nullptr &&
+            GetMenu(prism_windows_host_get_hwnd(win_c)) == nullptr,
+        "empty-menu counter window has no HMENU attached");
+  CHECK_EQ_I32(prism_windows_menu_live_hmenu_count(), 10, "10 live HMENUs across 2 workspace windows");
+  CHECK_EQ_I32(prism_windows_menu_live_haccel_count(), 2, "2 live HACCELs across 2 workspace windows");
+  CHECK_EQ_I32(prism_windows_dnd_live_drop_target_count(), 3, "3 live COM IDropTargets across 3 windows");
+
+  /* Disable Save on win_a only -> win_b unaffected */
+  CHECK_EQ_I32(
+      prism_windows_host_send_workspace_action(win_a, PRISM_WORKSPACE_ACTION_TOGGLE_MENU_SAVE_ENABLED, -1, 0),
+      PRISM_OK,
+      "disable Save on win_a only");
+  CHECK_EQ_I32(prism_windows_host_translate_accelerator(win_a, 'S', PRISM_MODIFIER_CTRL),
+               0, "win_a Ctrl+S disabled");
+  CHECK_EQ_I32(prism_windows_host_translate_accelerator(win_b, 'S', PRISM_MODIFIER_CTRL),
+               1, "win_b Ctrl+S still enabled");
+  prism_workspace_snapshot_t snap_a, snap_b;
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(win_a, &snap_a), PRISM_OK, "snap_a");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(win_b, &snap_b), PRISM_OK, "snap_b");
+  CHECK_EQ_I32(snap_a.app_menu_command_count, 0, "win_a cmd count == 0");
+  CHECK_EQ_I32(snap_b.app_menu_command_count, 1, "win_b cmd count == 1");
+
+  /* Destroy win_a -> win_b stays fully functional */
+  prism_session_diagnostics_t da = {}, db = {}, dc = {};
+  prism_windows_host_stats_t sa = {}, sb = {}, sc = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(win_a, &da, &sa)), 0, "destroy win_a");
+  CHECK_EQ_I32(da.shell_clean, 1, "win_a shell_clean == 1");
+  CHECK_EQ_I32(prism_windows_menu_live_hmenu_count(), 5, "5 live HMENUs remain for win_b");
+  CHECK_EQ_I32(prism_windows_menu_live_haccel_count(), 1, "1 live HACCEL remains for win_b");
+  CHECK_EQ_I32(prism_windows_host_translate_accelerator(win_b, 'E', PRISM_MODIFIER_CTRL | PRISM_MODIFIER_SHIFT),
+               1, "win_b Ctrl+Shift+E works after win_a destroy");
+
+  /* HostEvent::Close immediately tears down win_b's HMENU, HACCEL, and IDropTarget BEFORE destroy() */
+  prism_host_event_t ev_close = prism_event_close();
+  CHECK_EQ_I32(prism_windows_host_dispatch_event(win_b, &ev_close), PRISM_OK, "dispatch Close to win_b");
+  CHECK_EQ_I32(prism_windows_menu_live_hmenu_count(), 0, "hmenu_live == 0 immediately after HostEvent::Close");
+  CHECK_EQ_I32(prism_windows_menu_live_haccel_count(), 0, "haccel_live == 0 immediately after HostEvent::Close");
+  CHECK_EQ_I32(prism_windows_dnd_live_drop_target_count(), 1, "only win_c IDropTarget remains after win_b Close");
+
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(win_b, &db, &sb)), 0, "destroy win_b");
+  CHECK_EQ_I32(db.shell_clean, 1, "win_b shell_clean == 1");
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(win_c, &dc, &sc)), 0, "destroy win_c");
+  CHECK_EQ_I32(dc.shell_clean, 1, "win_c shell_clean == 1");
+  CHECK_EQ_I32(dc.is_strictly_clean, 1, "shared runtime strictly clean");
+  CHECK_EQ_I32(prism_windows_menu_live_hmenu_count(), 0, "hmenu_live == 0");
+  CHECK_EQ_I32(prism_windows_menu_live_haccel_count(), 0, "haccel_live == 0");
+  CHECK_EQ_I32(prism_windows_dnd_live_drop_target_count(), 0, "drop_target_live == 0");
+
+  std::printf(
+      "  [ok] m03_1_windows_menu_multiwindow_isolation_and_close_path "
+      "(hmenu_live=%d, haccel_live=%d, drop_target_live=%d, runtime_clean=%d)\n",
+      prism_windows_menu_live_hmenu_count(),
+      prism_windows_menu_live_haccel_count(),
+      prism_windows_dnd_live_drop_target_count(),
+      prism_bridge_runtime_is_clean());
+}
+
+/* ---- Test 28 & 29 (Q-07 M-03.1): COM IDropTarget + OLE/UIA STA coexistence (R-04), rounded/scroll clip, D2D/WARP pixels, Unicode/Emoji, modal & 2x DPI ---- */
+
+static void test_m03_1_windows_com_idrop_target_rounded_clip_scroll_pixels_payloads_and_modal(
+    prism_windows_backend_t requested_backend,
+    const char *label) {
+  g_tests_run += 1;
+
+  CHECK_EQ_I32(prism_windows_dnd_live_drop_target_count(), 0, "drop_target_live == 0 before DnD test");
+  CHECK_EQ_I32(static_cast<int32_t>(InterlockedCompareExchange(&g_test_data_obj_live, 0, 0)),
+               0, "test data object live == 0");
+
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 1000.0;
+  cfg.logical_height = 600.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = requested_backend;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "create workspace host for Windows COM IDropTarget test");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "render frame 0");
+
+  /* Risk R-04: verify OleInitialize + RegisterDragDrop succeeded alongside CoInitializeEx(STA) & UIAutomation! */
+  prism_windows_host_stats_t st = prism_windows_host_get_stats(host);
+  CHECK(SUCCEEDED(static_cast<HRESULT>(st.dnd_ole_init_hr)),
+        "R-04: OleInitialize succeeded on STA thread without RPC_E_CHANGED_MODE");
+  CHECK_EQ_I32(st.dnd_ole_register_hr, static_cast<int32_t>(S_OK),
+               "R-04: RegisterDragDrop(hwnd, IDropTarget) returned S_OK");
+  CHECK_EQ_I32(st.dnd_registered_with_ole, 1, "R-04: registered_with_ole == 1");
+  CHECK_EQ_I32(prism_windows_dnd_live_drop_target_count(), 1, "exactly 1 live COM IDropTarget");
+
+  /* Verify UIAutomation COM Provider still coexists cleanly on the same OLE-registered HWND (R-04). */
+  {
+    WinComPtr<IRawElementProviderFragmentRoot> uia_root;
+    CHECK(SUCCEEDED(prism_windows_host_get_a11y_root_provider(host, uia_root.put())) && uia_root,
+          "R-04: UIAutomation root provider coexists with OLE RegisterDragDrop");
+  }
+
+  int32_t pw = 0, ph = 0;
+  prism_windows_host_get_physical_size(host, &pw, &ph);
+  CHECK_EQ_I32(pw, 1000, "1.0x phys_w == 1000");
+  CHECK_EQ_I32(ph, 600, "1.0x phys_h == 600");
+  size_t px_bytes = static_cast<size_t>(pw) * static_cast<size_t>(ph) * 4U;
+  uint8_t *px_base = static_cast<uint8_t *>(std::malloc(px_bytes));
+  uint8_t *px_cur = static_cast<uint8_t *>(std::malloc(px_bytes));
+  CHECK(px_base != nullptr && px_cur != nullptr, "alloc 1.0x pixel buffers");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, px_base, px_bytes), PRISM_OK, "read baseline pixels");
+  CHECK_EQ_I32(count_color_near_pixels(px_base, pw, ph, 40, 408, 180, 448, 59, 130, 246, 2), 0,
+               "0 highlight pixels in drop-files baseline");
+  CHECK_EQ_I32(count_color_near_pixels(px_base, pw, ph, 40, 500, 180, 544, 59, 130, 246, 2), 0,
+               "0 highlight pixels in drop-text baseline");
+
+  /* Windows backslash paths with Chinese & 4-byte Emoji surrogate pairs + Unicode text */
+  /* Raw: "C:\测试目录\报告_😀.txt" -> Normalized: "C:/测试目录/报告_😀.txt" */
+  const uint16_t u16_win_path0[17] = {
+      'C', ':', '\\', 0x6D4BU, 0x8BD5U, 0x76EEU, 0x5F55U, '\\',
+      0x62A5U, 0x544AU, '_', 0xD83DU, 0xDE00U, '.', 't', 'x', 't'};
+  const uint16_t u16_exp_path0[17] = {
+      'C', ':', '/', 0x6D4BU, 0x8BD5U, 0x76EEU, 0x5F55U, '/',
+      0x62A5U, 0x544AU, '_', 0xD83DU, 0xDE00U, '.', 't', 'x', 't'};
+  /* Raw: "C:\文档\\汇总_🎉.xlsx" -> Normalized: "C:/文档/汇总_🎉.xlsx" */
+  const uint16_t u16_win_path1[17] = {
+      'C', ':', '\\', 0x6587U, 0x6863U, '\\', '\\',
+      0x6C47U, 0x603BU, '_', 0xD83CU, 0xDF89U, '.', 'x', 'l', 's', 'x'};
+  const uint16_t u16_exp_path1[16] = {
+      'C', ':', '/', 0x6587U, 0x6863U, '/',
+      0x6C47U, 0x603BU, '_', 0xD83CU, 0xDF89U, '.', 'x', 'l', 's', 'x'};
+  const prism_utf16_slice_t drag_paths[2] = {
+      {u16_win_path0, 17},
+      {u16_win_path1, 17},
+  };
+  /* "你好🚀Prism😀中文" */
+  const uint16_t u16_emoji_text[13] = {
+      0x4F60U, 0x597DU, 0xD83DU, 0xDE80U, 'P', 'r', 'i', 's', 'm',
+      0xD83DU, 0xDE00U, 0x4E2DU, 0x6587U};
+
+  int32_t files_hl_blue = 0;
+  int32_t text_hl_blue = 0;
+  int32_t hidden_hl_blue = 0;
+
+  {
+    WinComPtr<IDropTarget> drop_target;
+    CHECK(SUCCEEDED(prism_windows_host_get_drop_target(host, drop_target.put())) && drop_target,
+          "acquired live COM IDropTarget");
+    /* Verify standard COM QueryInterface identity */
+    {
+      WinComPtr<IUnknown> unk;
+      CHECK(SUCCEEDED(drop_target->QueryInterface(IID_IUnknown, reinterpret_cast<void **>(unk.put()))) && unk,
+            "IDropTarget QueryInterface(IID_IUnknown) S_OK");
+    }
+
+    WinComPtr<IDataObject> data_both(new TestWinDataObject(u16_emoji_text, 13, drag_paths, 2));
+    WinComPtr<IDataObject> data_files(new TestWinDataObject(nullptr, 0, drag_paths, 2));
+    WinComPtr<IDataObject> data_text(new TestWinDataObject(u16_emoji_text, 13, nullptr, 0));
+
+    prism_drag_feedback_t fb;
+    prism_frame_stats_t fstats;
+    prism_workspace_snapshot_t snap;
+
+    /* 1. RoundedRect (r=24px) corner clip negative controls: (6,390), (214,390), (6,562) */
+    const double corner_pts[3][2] = {{6.0, 390.0}, {214.0, 390.0}, {6.0, 562.0}};
+    for (int i = 0; i < 3; i++) {
+      DWORD eff = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+      POINTL ptl = logical_to_screen_pointl(host, corner_pts[i][0], corner_pts[i][1]);
+      CHECK(SUCCEEDED(drop_target->DragEnter(data_both.get(), 0, ptl, &eff)), "corner DragEnter S_OK");
+      CHECK_EQ_I32(static_cast<int32_t>(eff), static_cast<int32_t>(DROPEFFECT_NONE),
+                   "rounded corner clip negative returns DROPEFFECT_NONE");
+      CHECK_EQ_I32(prism_windows_host_query_drag_feedback(host, &fb), PRISM_OK, "query fb corner");
+      CHECK_EQ_I32(fb.active_target_id, 0, "0 active target outside rounded corner");
+      CHECK(SUCCEEDED(drop_target->DragLeave()), "corner DragLeave S_OK");
+    }
+    CHECK_EQ_I32(prism_windows_host_read_pixels(host, px_cur, px_bytes), PRISM_OK, "read px after corners");
+    CHECK_EQ_I32(count_differing_pixels(px_base, px_cur, pw, ph, 0, 0, pw, ph), 0,
+                 "0 backing pixel changes after rounded corner negative checks");
+
+    /* 2. Enter visible drop-files (110,428) -> DROPEFFECT_COPY + local micro-damage (0 layout, 0 DWrite reshape) */
+    int32_t dw_before = prism_windows_host_get_stats(host).dw_measure_calls;
+    DWORD eff = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+    POINTL pt_files = logical_to_screen_pointl(host, 110.0, 428.0);
+    CHECK(SUCCEEDED(drop_target->DragEnter(data_files.get(), 0, pt_files, &eff)), "drop-files DragEnter S_OK");
+    CHECK_EQ_I32(static_cast<int32_t>(eff), static_cast<int32_t>(DROPEFFECT_COPY),
+                 "drop-files returns DROPEFFECT_COPY");
+    CHECK_EQ_I32(prism_windows_host_query_drag_feedback(host, &fb), PRISM_OK, "query fb drop-files");
+    CHECK_EQ_I32(fb.drag_active, 1, "drag_active == 1");
+    CHECK(fb.active_target_id > 0, "drop-files target id valid");
+    int32_t files_target_id = fb.active_target_id;
+
+    CHECK_EQ_I32(prism_windows_host_get_frame_stats(host, &fstats), PRISM_OK, "frame stats highlight");
+    st = prism_windows_host_get_stats(host);
+    CHECK_EQ_I32(fstats.layout_patches, 0, "highlight triggered 0 layout patches");
+    CHECK_EQ_I32(fstats.text_measure_calls, 0, "highlight triggered 0 text measures");
+    CHECK_EQ_I32(st.dw_measure_calls, dw_before, "highlight triggered 0 DirectWrite reshapes");
+    CHECK_EQ_I32(fstats.damage_rect_count, 1, "highlight emitted 1 local damage rect");
+    CHECK(fstats.damage_area > 0.0 && fstats.damage_area < 25000.0,
+          "highlight damage_area strictly local (< 25000 px^2 vs 600000 viewport)");
+
+    CHECK_EQ_I32(prism_windows_host_read_pixels(host, px_cur, px_bytes), PRISM_OK, "read px drop-files highlight");
+    files_hl_blue = count_color_near_pixels(px_cur, pw, ph, 40, 408, 180, 448, 59, 130, 246, 2);
+    CHECK(files_hl_blue >= 5000, "drop-files rendered vivid blue highlight in D2D/WARP backing");
+    CHECK_EQ_I32(count_differing_pixels(px_base, px_cur, pw, ph, 240, 40, 980, 560), 0,
+                 "right pane pixels untouched during local drop-files highlight");
+
+    /* 3. Mismatched data kind (text-only over drop-files) -> DROPEFFECT_NONE, then DragOver to drop-text -> MOVE */
+    CHECK(SUCCEEDED(drop_target->DragLeave()), "leave files drag");
+    eff = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+    CHECK(SUCCEEDED(drop_target->DragEnter(data_text.get(), 0, pt_files, &eff)), "text over drop-files DragEnter");
+    CHECK_EQ_I32(static_cast<int32_t>(eff), static_cast<int32_t>(DROPEFFECT_NONE),
+                 "text-only over drop-files returns DROPEFFECT_NONE");
+
+    eff = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+    POINTL pt_text = logical_to_screen_pointl(host, 110.0, 522.0);
+    CHECK(SUCCEEDED(drop_target->DragOver(0, pt_text, &eff)), "DragOver drop-text with cached text payload");
+    CHECK_EQ_I32(static_cast<int32_t>(eff), static_cast<int32_t>(DROPEFFECT_MOVE),
+                 "drop-text returns DROPEFFECT_MOVE");
+    CHECK_EQ_I32(prism_windows_host_query_drag_feedback(host, &fb), PRISM_OK, "query fb drop-text");
+    CHECK(fb.active_target_id > 0 && fb.active_target_id != files_target_id, "switched to drop-text target");
+
+    CHECK_EQ_I32(prism_windows_host_read_pixels(host, px_cur, px_bytes), PRISM_OK, "read px drop-text highlight");
+    CHECK_EQ_I32(count_color_near_pixels(px_cur, pw, ph, 40, 408, 180, 448, 59, 130, 246, 2), 0,
+                 "drop-files highlight cleared");
+    text_hl_blue = count_color_near_pixels(px_cur, pw, ph, 40, 500, 180, 544, 59, 130, 246, 2);
+    CHECK(text_hl_blue >= 5000, "drop-text rendered vivid blue highlight in D2D/WARP backing");
+
+    /* 4. DragLeave clears highlight with byte-exact baseline recovery (zero afterimage) */
+    CHECK(SUCCEEDED(drop_target->DragLeave()), "DragLeave S_OK");
+    CHECK_EQ_I32(prism_windows_host_query_drag_feedback(host, &fb), PRISM_OK, "query fb after leave");
+    CHECK_EQ_I32(fb.drag_active, 0, "drag_active == 0 after DragLeave");
+    CHECK_EQ_I32(fb.active_target_id, 0, "active_target_id == 0 after DragLeave");
+    CHECK_EQ_I32(prism_windows_host_get_frame_stats(host, &fstats), PRISM_OK, "frame stats after leave");
+    CHECK_EQ_I32(fstats.layout_patches, 0, "leave triggered 0 layout patches");
+    CHECK(fstats.damage_area > 0.0 && fstats.damage_area < 25000.0, "leave erasure strictly local");
+    CHECK_EQ_I32(prism_windows_host_read_pixels(host, px_cur, px_bytes), PRISM_OK, "read px after leave");
+    CHECK_EQ_I32(count_differing_pixels(px_base, px_cur, pw, ph, 0, 0, pw, ph), 0,
+                 "backing pixels restored byte-for-byte to baseline after DragLeave");
+
+    /* 5. Scroll-clipped drop-hidden: negative at scroll_y=0, scroll to 160 -> drop-files clipped & drop-hidden accepts CF_HDROP! */
+    eff = DROPEFFECT_COPY;
+    POINTL pt_hidden0 = logical_to_screen_pointl(host, 110.0, 640.0);
+    CHECK(SUCCEEDED(drop_target->DragEnter(data_files.get(), 0, pt_hidden0, &eff)), "unscrolled hidden DragEnter");
+    CHECK_EQ_I32(static_cast<int32_t>(eff), static_cast<int32_t>(DROPEFFECT_NONE),
+                 "unscrolled drop-hidden returns DROPEFFECT_NONE");
+    CHECK(SUCCEEDED(drop_target->DragLeave()), "leave unscrolled hidden");
+
+    CHECK_EQ_I32(
+        prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_SCROLL_DROP_DOCK, 160, 0),
+        PRISM_OK,
+        "scroll DropDock to 160");
+    CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap dock scrolled");
+    CHECK(std::fabs(snap.drop_dock_scroll_y - 160.0) < 0.05, "drop_dock_scroll_y == 160.0");
+
+    eff = DROPEFFECT_COPY;
+    POINTL pt_scrolled_out = logical_to_screen_pointl(host, 110.0, 268.0);
+    CHECK(SUCCEEDED(drop_target->DragEnter(data_files.get(), 0, pt_scrolled_out, &eff)), "scrolled-out drop-files");
+    CHECK_EQ_I32(static_cast<int32_t>(eff), static_cast<int32_t>(DROPEFFECT_NONE),
+                 "scrolled-out drop-files returns DROPEFFECT_NONE");
+
+    eff = DROPEFFECT_COPY;
+    POINTL pt_hidden1 = logical_to_screen_pointl(host, 110.0, 490.0);
+    CHECK(SUCCEEDED(drop_target->DragOver(0, pt_hidden1, &eff)), "scrolled-in drop-hidden DragOver");
+    CHECK_EQ_I32(static_cast<int32_t>(eff), static_cast<int32_t>(DROPEFFECT_COPY),
+                 "scrolled-in drop-hidden returns DROPEFFECT_COPY");
+    CHECK_EQ_I32(prism_windows_host_read_pixels(host, px_cur, px_bytes), PRISM_OK, "read px drop-hidden highlight");
+    hidden_hl_blue = count_color_near_pixels(px_cur, pw, ph, 40, 468, 180, 512, 59, 130, 246, 2);
+    CHECK(hidden_hl_blue >= 5000, "scrolled-in drop-hidden rendered blue highlight");
+
+    eff = DROPEFFECT_COPY;
+    CHECK(SUCCEEDED(drop_target->Drop(data_files.get(), 0, pt_hidden1, &eff)), "Drop CF_HDROP onto drop-hidden");
+    CHECK_EQ_I32(static_cast<int32_t>(eff), static_cast<int32_t>(DROPEFFECT_COPY),
+                 "Drop returned DROPEFFECT_COPY");
+
+    CHECK_EQ_I32(prism_windows_host_query_drag_feedback(host, &fb), PRISM_OK, "query fb after file drop");
+    CHECK_EQ_I32(fb.drag_active, 0, "drag_active == 0 after drop");
+    CHECK_EQ_I32(fb.last_drop_accepted, 1, "last_drop_accepted == 1");
+    CHECK_EQ_I32(fb.last_drop_effect, PRISM_DROP_EFFECT_COPY, "last_drop_effect == COPY");
+    CHECK_EQ_I32(fb.dropped_path_count, 2, "dropped_path_count == 2");
+
+    uint16_t pbuf[64] = {};
+    int32_t plen = 0;
+    CHECK_EQ_I32(prism_windows_host_read_dropped_path(0, pbuf, 64, &plen), PRISM_OK, "read normalized path 0");
+    CHECK(u16_equals_units(pbuf, plen, u16_exp_path0, 17),
+          "CF_HDROP path 0 normalized to C:/测试目录/报告_😀.txt exact");
+    CHECK_EQ_I32(prism_windows_host_read_dropped_path(1, pbuf, 64, &plen), PRISM_OK, "read normalized path 1");
+    CHECK(u16_equals_units(pbuf, plen, u16_exp_path1, 16),
+          "CF_HDROP path 1 normalized to C:/文档/汇总_🎉.xlsx exact");
+
+    CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after file drop");
+    CHECK_EQ_I32(snap.drop_count, 1, "drop_count == 1");
+    CHECK(u16_equals_ascii(snap.last_drop_zone_utf16, snap.last_drop_zone_utf16_len, "drop-hidden"),
+          "last_drop_zone == drop-hidden");
+    CHECK_EQ_I32(prism_windows_host_read_pixels(host, px_cur, px_bytes), PRISM_OK, "read px after file drop");
+    CHECK_EQ_I32(count_color_near_pixels(px_cur, pw, ph, 40, 468, 180, 512, 59, 130, 246, 2), 0,
+                 "drop-hidden highlight cleared immediately after drop");
+
+    /* 6. Scroll back to 0 and Drop CF_UNICODETEXT with 4-byte Emoji surrogate pairs onto drop-text */
+    CHECK_EQ_I32(
+        prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_SCROLL_DROP_DOCK, 0, 0),
+        PRISM_OK,
+        "scroll DropDock back to 0");
+    eff = DROPEFFECT_MOVE;
+    CHECK(SUCCEEDED(drop_target->Drop(data_text.get(), 0, pt_text, &eff)), "Drop CF_UNICODETEXT onto drop-text");
+    CHECK_EQ_I32(static_cast<int32_t>(eff), static_cast<int32_t>(DROPEFFECT_MOVE),
+                 "text drop returned DROPEFFECT_MOVE");
+    CHECK_EQ_I32(prism_windows_host_query_drag_feedback(host, &fb), PRISM_OK, "query fb after text drop");
+    CHECK_EQ_I32(fb.last_drop_accepted, 1, "last_drop_accepted == 1");
+    CHECK_EQ_I32(fb.last_drop_effect, PRISM_DROP_EFFECT_MOVE, "last_drop_effect == MOVE");
+    CHECK(u16_equals_units(fb.dropped_text_utf16, fb.dropped_text_utf16_len, u16_emoji_text, 13),
+          "CF_UNICODETEXT dropped_text_utf16 matches 你好🚀Prism😀中文 exact");
+    CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after text drop");
+    CHECK_EQ_I32(snap.drop_count, 2, "drop_count == 2");
+    CHECK(u16_equals_ascii(snap.last_drop_zone_utf16, snap.last_drop_zone_utf16_len, "drop-text"),
+          "last_drop_zone == drop-text");
+
+    /* 7. Modal occlusion: open modal -> background DropDock zero penetration */
+    CHECK_EQ_I32(
+        prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_OPEN_MODAL, 0, 0),
+        PRISM_OK,
+        "open modal for drag occlusion");
+    eff = DROPEFFECT_COPY;
+    CHECK(SUCCEEDED(drop_target->DragEnter(data_files.get(), 0, pt_files, &eff)), "modal DragEnter");
+    CHECK_EQ_I32(static_cast<int32_t>(eff), static_cast<int32_t>(DROPEFFECT_NONE),
+                 "modal blocks background drop-files DragEnter");
+    eff = DROPEFFECT_COPY;
+    CHECK(SUCCEEDED(drop_target->Drop(data_files.get(), 0, pt_files, &eff)), "modal Drop");
+    CHECK_EQ_I32(static_cast<int32_t>(eff), static_cast<int32_t>(DROPEFFECT_NONE),
+                 "modal blocks background drop-files Drop");
+    CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap during modal");
+    CHECK_EQ_I32(snap.drop_count, 2, "drop_count unchanged during modal");
+
+    CHECK_EQ_I32(
+        prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_CLOSE_MODAL, 0, 0),
+        PRISM_OK,
+        "close modal");
+    eff = DROPEFFECT_COPY;
+    CHECK(SUCCEEDED(drop_target->DragEnter(data_files.get(), 0, pt_files, &eff)), "post-modal DragEnter");
+    CHECK_EQ_I32(static_cast<int32_t>(eff), static_cast<int32_t>(DROPEFFECT_COPY),
+                 "drop-files restored after modal close");
+    CHECK(SUCCEEDED(drop_target->DragLeave()), "leave post-modal");
+
+    /* 8. High-DPI 2.0x hot-switch: ScreenToClient + / 2.0 scaling & 2x physical highlight pixels */
+    CHECK_EQ_I32(prism_windows_host_trigger_dpi_changed(host, 2.0), PRISM_OK, "DPI hot-switch 2.0x for DnD");
+    int32_t pw2 = 0, ph2 = 0;
+    prism_windows_host_get_physical_size(host, &pw2, &ph2);
+    CHECK_EQ_I32(pw2, 2000, "2x phys_w == 2000");
+    CHECK_EQ_I32(ph2, 1200, "2x phys_h == 1200");
+
+    eff = DROPEFFECT_COPY;
+    POINTL pt_2x_corner = logical_to_screen_pointl(host, 6.0, 390.0);
+    CHECK(SUCCEEDED(drop_target->DragEnter(data_files.get(), 0, pt_2x_corner, &eff)), "2x corner DragEnter");
+    CHECK_EQ_I32(static_cast<int32_t>(eff), static_cast<int32_t>(DROPEFFECT_NONE),
+                 "2x rounded corner negative -> DROPEFFECT_NONE");
+    eff = DROPEFFECT_COPY;
+    POINTL pt_2x_files = logical_to_screen_pointl(host, 110.0, 428.0);
+    CHECK(SUCCEEDED(drop_target->DragOver(0, pt_2x_files, &eff)), "2x drop-files DragOver");
+    CHECK_EQ_I32(static_cast<int32_t>(eff), static_cast<int32_t>(DROPEFFECT_COPY),
+                 "2x drop-files hit -> DROPEFFECT_COPY");
+
+    size_t px2_bytes = static_cast<size_t>(pw2) * static_cast<size_t>(ph2) * 4U;
+    uint8_t *px_2x = static_cast<uint8_t *>(std::malloc(px2_bytes));
+    CHECK(px_2x != nullptr, "alloc 2x pixel buffer");
+    CHECK_EQ_I32(prism_windows_host_read_pixels(host, px_2x, px2_bytes), PRISM_OK, "read 2x pixels");
+    int32_t hl_2x_blue = count_color_near_pixels(px_2x, pw2, ph2, 80, 816, 360, 896, 59, 130, 246, 2);
+    CHECK(hl_2x_blue >= 20000, "2.0x D2D/WARP backing rendered scaled highlight (>= 20000 physical px)");
+    CHECK(SUCCEEDED(drop_target->DragLeave()), "2x DragLeave");
+    CHECK_EQ_I32(prism_windows_host_read_pixels(host, px_2x, px2_bytes), PRISM_OK, "read 2x pixels after leave");
+    CHECK_EQ_I32(count_color_near_pixels(px_2x, pw2, ph2, 80, 816, 360, 896, 59, 130, 246, 2), 0,
+                 "2.0x highlight cleanly erased after DragLeave");
+    std::free(px_2x);
+  } /* All COM WinComPtr<IDropTarget> and TestWinDataObject refs released here */
+
+  std::free(px_base);
+  std::free(px_cur);
+
+  CHECK_EQ_I32(static_cast<int32_t>(InterlockedCompareExchange(&g_test_data_obj_live, 0, 0)),
+               0, "0 leaked TestWinDataObject COM instances");
+
+  /* Strict zero-leak teardown */
+  prism_session_diagnostics_t final_diag = {};
+  prism_windows_host_stats_t final_stats = {};
+  size_t leaked = prism_windows_host_destroy(host, &final_diag, &final_stats);
+  CHECK_EQ_I32(static_cast<int32_t>(leaked), 0, "DnD test pool leaked 0");
+  CHECK_EQ_I32(final_diag.shell_clean, 1, "DnD test shell_clean == 1");
+  CHECK_EQ_I32(final_diag.a11y_clean, 1, "DnD test a11y_clean == 1");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "DnD test is_strictly_clean == 1");
+  CHECK_EQ_I32(final_stats.dnd_ole_revoke_hr, static_cast<int32_t>(S_OK),
+               "R-04: RevokeDragDrop returned S_OK");
+  CHECK_EQ_I32(prism_windows_menu_live_hmenu_count(), 0, "DnD test hmenu_live == 0");
+  CHECK_EQ_I32(prism_windows_menu_live_haccel_count(), 0, "DnD test haccel_live == 0");
+  CHECK_EQ_I32(prism_windows_dnd_live_drop_target_count(), 0, "DnD test drop_target_live == 0");
+  CHECK_EQ_I32(prism_windows_a11y_live_provider_count(), 0, "DnD test uia_live == 0");
+  CHECK_EQ_I32(prism_windows_text_global_live_count(), 0, "DnD test dw_live == 0");
+
+  std::printf(
+      "  [ok] m03_1_windows_com_idrop_target_rounded_clip_scroll_pixels_payloads_and_modal [%s] "
+      "(enter=%d, over=%d, leave=%d, drop=%d, hl_files=%d, hl_text=%d, hl_hidden=%d, drop_target_live=%d)\n",
+      label,
+      final_stats.dnd_drag_enter_count,
+      final_stats.dnd_drag_over_count,
+      final_stats.dnd_drag_leave_count,
+      final_stats.dnd_drop_count,
+      files_hl_blue,
+      text_hl_blue,
+      hidden_hl_blue,
+      prism_windows_dnd_live_drop_target_count());
+}
+
 int main(void) {
   std::printf("==> Running Windows headless/offscreen native host pixel & lifecycle tests...\n");
   test_counter_app_full_pixel_sequence(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
@@ -4859,6 +5856,11 @@ int main(void) {
   test_m03_1_windows_uia_counter_wm_getobject_coords_actions_focus_and_zero_com_leak();
   test_m03_1_windows_uia_workspace_all_13_roles_5_actions_100k_bound_dpi_scroll_modal_and_zero_com_leak();
   test_m03_1_windows_uia_multiwindow_isolation_and_full_reset();
+  /* Q-07 M-03.1 Windows HMENU/HACCEL/WM_COMMAND & COM IDropTarget + OLE/UIA STA coexistence (R-04, R-05) */
+  test_m03_1_windows_hmenu_accels_wm_command_modal_dpi_and_rebuilds();
+  test_m03_1_windows_menu_multiwindow_isolation_and_close_path();
+  test_m03_1_windows_com_idrop_target_rounded_clip_scroll_pixels_payloads_and_modal(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
+  test_m03_1_windows_com_idrop_target_rounded_clip_scroll_pixels_payloads_and_modal(PRISM_WINDOWS_BACKEND_D3D11_WARP, "D3D11-WARP");
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
   if (rc.moonbit_init_calls != 1) {
@@ -4891,6 +5893,21 @@ int main(void) {
                  static_cast<long long>(rstats.registered_windows));
     g_failures += 1;
   }
+  int32_t final_hmenu_live = prism_windows_menu_live_hmenu_count();
+  if (final_hmenu_live != 0) {
+    std::fprintf(stderr, "FAIL: leaked Win32 HMENU handles = %d\n", final_hmenu_live);
+    g_failures += 1;
+  }
+  int32_t final_haccel_live = prism_windows_menu_live_haccel_count();
+  if (final_haccel_live != 0) {
+    std::fprintf(stderr, "FAIL: leaked Win32 HACCEL tables = %d\n", final_haccel_live);
+    g_failures += 1;
+  }
+  int32_t final_drop_target_live = prism_windows_dnd_live_drop_target_count();
+  if (final_drop_target_live != 0) {
+    std::fprintf(stderr, "FAIL: leaked COM IDropTarget objects = %d\n", final_drop_target_live);
+    g_failures += 1;
+  }
   int32_t final_uia_live = prism_windows_a11y_live_provider_count();
   if (final_uia_live != 0) {
     std::fprintf(stderr, "FAIL: leaked Windows UIAutomation COM providers = %d\n", final_uia_live);
@@ -4903,18 +5920,29 @@ int main(void) {
   }
 
   if (g_failures != 0) {
-    std::fprintf(stderr, "WINDOWS_HOST_FAIL failures=%d tests=%d uia_live=%d dw_live=%d\n",
-                 g_failures, g_tests_run, final_uia_live, final_dw_live);
+    std::fprintf(
+        stderr,
+        "WINDOWS_HOST_FAIL failures=%d tests=%d hmenu_live=%d haccel_live=%d drop_target_live=%d uia_live=%d dw_live=%d\n",
+        g_failures,
+        g_tests_run,
+        final_hmenu_live,
+        final_haccel_live,
+        final_drop_target_live,
+        final_uia_live,
+        final_dw_live);
     return 1;
   }
   std::printf(
-      "WINDOWS_HOST_PASS tests=%d moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=%d active_windows=%d uia_live=%d dw_live=%d runtime_clean=%d\n",
+      "WINDOWS_HOST_PASS tests=%d moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=%d active_windows=%d hmenu_live=%d haccel_live=%d drop_target_live=%d uia_live=%d dw_live=%d runtime_clean=%d\n",
       g_tests_run,
       static_cast<long long>(rc.moonbit_init_calls),
       static_cast<long long>(rc.bytes_alloc_count),
       static_cast<long long>(rc.bytes_decref_count),
       prism_bridge_active_session_count(),
       prism_bridge_window_active_count(),
+      final_hmenu_live,
+      final_haccel_live,
+      final_drop_target_live,
       final_uia_live,
       final_dw_live,
       prism_bridge_runtime_is_clean());
