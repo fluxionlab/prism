@@ -540,21 +540,23 @@ fn DropRouter::resolve_hit_chain(
   let path = hit.path()
   let path_len = path.length()
   let mut start_idx : Int32 = 0
-  match modal_root {
-    Some(mroot) => {
-      let mut found_idx : Int32 = -1
-      for i = 0; i < path_len; i = i + 1 {
-        if path[i].node() == mroot {
-          found_idx = i
-          break
+  if modal_active {
+    match modal_root {
+      Some(mroot) => {
+        let mut found_idx : Int32 = -1
+        for i = 0; i < path_len; i = i + 1 {
+          if path[i].node() == mroot {
+            found_idx = i
+            break
+          }
         }
+        if found_idx < 0 {
+          return []
+        }
+        start_idx = found_idx
       }
-      if found_idx < 0 {
-        return []
-      }
-      start_idx = found_idx
+      None => return []
     }
-    None => if modal_active { return [] }
   }
   let chain : Array[ActiveTargetStep] = []
   for i = start_idx; i < path_len; i = i + 1 {

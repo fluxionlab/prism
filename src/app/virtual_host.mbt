@@ -883,6 +883,53 @@ pub fn VirtualHost::send_a11y_action(
 }
 
 ///|
+/// Returns the window's declarative `@shell.MenuBar`.
+pub fn VirtualHost::menu_bar(self : VirtualHost) -> @shell.MenuBar {
+  self.session.menu_bar()
+}
+
+///|
+/// Returns the window's clip- and scroll-aware `@shell.DropRouter`.
+pub fn VirtualHost::drop_router(self : VirtualHost) -> @shell.DropRouter {
+  self.session.drop_router()
+}
+
+///|
+/// Returns the most recent incremental `@shell.MenuPatch` produced by the last frame.
+pub fn VirtualHost::last_menu_patch(self : VirtualHost) -> @shell.MenuPatch? {
+  self.session.last_menu_patch()
+}
+
+///|
+/// Returns the most recently encoded non-empty `MenuUpdateWire` bytes, if any.
+pub fn VirtualHost::last_menu_update_wire(self : VirtualHost) -> Bytes? {
+  self.session.last_menu_update_wire()
+}
+
+///|
+/// Queries non-reentrant `@shell.DragFeedback` for this virtual host.
+pub fn VirtualHost::query_drag_feedback(
+  self : VirtualHost,
+) -> @shell.DragFeedback {
+  self.session.query_drag_feedback()
+}
+
+///|
+/// Sends an encoded `HostEvent::MenuCommand` through the wire roundtrip path.
+pub fn VirtualHost::send_menu_command(
+  self : VirtualHost,
+  command_id : @shell.MenuCommandId,
+  source? : @shell.MenuCommandSource = @shell.MenuCommandSource::Menu,
+) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError] {
+  self.send_event(
+    @wire.HostEvent::MenuCommand(
+      command_id=command_id.raw(),
+      source=source.to_tag(),
+    ),
+  )
+}
+
+///|
 /// Sets the platform kind (`MacOS` or `Windows`) on this host's `FocusManager`.
 pub fn VirtualHost::set_platform(
   self : VirtualHost,

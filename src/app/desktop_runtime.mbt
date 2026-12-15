@@ -18,6 +18,7 @@ priv struct WindowSlot {
   mut last_destroyed_diag : SessionDiagnostics?
   mut last_destroyed_stats : FrameStats?
   mut pending_teardown_a11y_wire : Bytes?
+  mut pending_teardown_menu_wire : Bytes?
 }
 
 ///|
@@ -110,6 +111,7 @@ pub fn DesktopRuntime::create_window(
     let slot = self.slots[idx]
     slot.session = Some(session)
     slot.pending_teardown_a11y_wire = None
+    slot.pending_teardown_menu_wire = None
     @wire.WindowHandle::new(window_id=idx + 1, host_generation=slot.generation)
   } else {
     let idx = self.slots.length()
@@ -120,6 +122,7 @@ pub fn DesktopRuntime::create_window(
       last_destroyed_diag: None,
       last_destroyed_stats: None,
       pending_teardown_a11y_wire: None,
+      pending_teardown_menu_wire: None,
     })
     @wire.WindowHandle::new(window_id=idx + 1, host_generation=1)
   }
@@ -261,6 +264,7 @@ pub fn DesktopRuntime::destroy_window_wire(
     Ok((idx, session)) => {
       let commit_bytes = session.destroy_wire(measurer)
       let teardown_a11y = session.take_pending_a11y_update_wire()
+      let teardown_menu = session.take_pending_menu_update_wire()
       let diag = session.diagnostics()
       let stats = session.last_stats()
       let slot = self.slots[idx]
@@ -269,6 +273,7 @@ pub fn DesktopRuntime::destroy_window_wire(
       slot.last_destroyed_diag = Some(diag)
       slot.last_destroyed_stats = Some(stats)
       slot.pending_teardown_a11y_wire = teardown_a11y
+      slot.pending_teardown_menu_wire = teardown_menu
       slot.generation = bump_generation(slot.generation)
       self.free_slots.push(idx)
       self.active_count = self.active_count - 1
@@ -519,6 +524,66 @@ pub fn DesktopRuntime::request_a11y_full_reset(
       session.request_a11y_full_reset()
       Ok(())
     }
+  }
+}
+
+///|
+/// Takes and clears the pending encoded `MenuUpdateWire` emitted by the latest
+/// frame or teardown for `handle` (returns `Ok(None)` when the latest frame had
+/// no menu changes).
+pub fn DesktopRuntime::take_pending_menu_update_wire(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[Bytes?, WindowError] {
+  if !handle.is_valid() {
+    return Err(WindowError::StaleWindowHandle)
+  }
+  let idx = handle.window_id - 1
+  if idx < 0 || idx >= self.slots.length() {
+    return Err(WindowError::StaleWindowHandle)
+  }
+  let slot = self.slots[idx]
+  if slot.generation == handle.host_generation {
+    match slot.session {
+      Some(session) if !session.is_disposed() =>
+        return Ok(session.take_pending_menu_update_wire())
+      _ => ()
+    }
+  }
+  match slot.last_destroyed_handle {
+    Some(dh) if dh == handle => {
+      let out = slot.pending_teardown_menu_wire
+      slot.pending_teardown_menu_wire = None
+      Ok(out)
+    }
+    _ => Err(WindowError::StaleWindowHandle)
+  }
+}
+
+///|
+/// Forces the next rendered frame on `handle` to emit a `full_reset` `MenuUpdateWire`.
+pub fn DesktopRuntime::request_menu_full_reset(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[Unit, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => {
+      session.request_menu_full_reset()
+      Ok(())
+    }
+  }
+}
+
+///|
+/// Queries non-reentrant `@shell.DragFeedback` for a live window.
+pub fn DesktopRuntime::query_drag_feedback(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[@shell.DragFeedback, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.query_drag_feedback())
   }
 }
 

@@ -19,6 +19,9 @@ static int32_t g_has_interaction_vtable = 0;
 static prism_window_a11y_vtable_t g_a11y_vtable;
 static int32_t g_has_a11y_vtable = 0;
 
+static prism_window_shell_vtable_t g_shell_vtable;
+static int32_t g_has_shell_vtable = 0;
+
 static int32_t g_last_window_error = PRISM_OK;
 
 static prism_session_diagnostics_t g_last_diag;
@@ -42,6 +45,31 @@ static int32_t g_has_last_ime_substr = 0;
 
 static prism_workspace_snapshot_t g_last_workspace_snap;
 static int32_t g_has_last_workspace_snap = 0;
+
+typedef struct prism_stored_u16_path {
+  uint16_t *units;
+  int32_t len;
+} prism_stored_u16_path_t;
+
+static prism_drag_feedback_t g_last_drag_feedback;
+static int32_t g_has_last_drag_feedback = 0;
+static prism_stored_u16_path_t *g_last_dropped_paths = NULL;
+static int32_t g_last_dropped_path_count = 0;
+static int32_t g_last_dropped_path_cap = 0;
+
+static void clear_last_dropped_paths(void) {
+  if (g_last_dropped_paths != NULL) {
+    for (int32_t i = 0; i < g_last_dropped_path_count; i++) {
+      free(g_last_dropped_paths[i].units);
+      g_last_dropped_paths[i].units = NULL;
+      g_last_dropped_paths[i].len = 0;
+    }
+    free(g_last_dropped_paths);
+    g_last_dropped_paths = NULL;
+  }
+  g_last_dropped_path_count = 0;
+  g_last_dropped_path_cap = 0;
+}
 
 static int32_t copy_mb_string_to_u16_buf(
     moonbit_string_t src,
@@ -152,6 +180,26 @@ void prism_spine_clear_window_a11y_vtable(void) {
   g_has_a11y_vtable = 0;
 }
 
+int32_t prism_spine_set_window_shell_vtable(
+    const prism_window_shell_vtable_t *vtable) {
+  if (vtable == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (vtable->abi_version != PRISM_WINDOW_SHELL_ABI_VERSION ||
+      vtable->struct_size != (uint32_t)sizeof(prism_window_shell_vtable_t)) {
+    return PRISM_ERR_UNSUPPORTED_VERSION;
+  }
+  g_shell_vtable = *vtable;
+  g_has_shell_vtable = 1;
+  return PRISM_OK;
+}
+
+void prism_spine_clear_window_shell_vtable(void) {
+  memset(&g_shell_vtable, 0, sizeof(g_shell_vtable));
+  g_has_shell_vtable = 0;
+  clear_last_dropped_paths();
+}
+
 int32_t prism_spine_last_window_error(void) {
   return g_last_window_error;
 }
@@ -238,6 +286,49 @@ int32_t prism_spine_read_last_workspace_snapshot(prism_workspace_snapshot_t *out
     return PRISM_ERR_NOT_AVAILABLE;
   }
   *out_snap = g_last_workspace_snap;
+  return PRISM_OK;
+}
+
+int32_t prism_spine_read_last_drag_feedback(prism_drag_feedback_t *out_feedback) {
+  if (out_feedback == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (!g_has_last_drag_feedback) {
+    return PRISM_ERR_NOT_AVAILABLE;
+  }
+  *out_feedback = g_last_drag_feedback;
+  return PRISM_OK;
+}
+
+int32_t prism_spine_read_last_dropped_path(
+    int32_t index,
+    uint16_t *out_utf16,
+    int32_t out_cap,
+    int32_t *out_len) {
+  if (out_len == NULL || out_cap < 0) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (!g_has_last_drag_feedback) {
+    return PRISM_ERR_NOT_AVAILABLE;
+  }
+  if (index < 0 || index >= g_last_dropped_path_count) {
+    *out_len = 0;
+    return PRISM_ERR_INVALID_ARG;
+  }
+  const prism_stored_u16_path_t *p = &g_last_dropped_paths[index];
+  *out_len = p->len;
+  if (p->len <= 0) {
+    return PRISM_OK;
+  }
+  if (out_utf16 == NULL || out_cap < p->len) {
+    if (out_utf16 != NULL && out_cap > 0 && p->units != NULL) {
+      memcpy(out_utf16, p->units, (size_t)out_cap * sizeof(uint16_t));
+    }
+    return PRISM_ERR_BUFFER_TOO_SMALL;
+  }
+  if (p->units != NULL) {
+    memcpy(out_utf16, p->units, (size_t)p->len * sizeof(uint16_t));
+  }
   return PRISM_OK;
 }
 
@@ -460,6 +551,18 @@ void prism_stub_window_emit_a11y_update(uint64_t window_handle, moonbit_bytes_t 
       len);
 }
 
+void prism_stub_window_emit_menu_update(uint64_t window_handle, moonbit_bytes_t update_bytes) {
+  if (!g_has_shell_vtable || g_shell_vtable.on_menu_update == NULL) {
+    return;
+  }
+  int32_t len = (update_bytes != NULL) ? (int32_t)Moonbit_array_length(update_bytes) : 0;
+  g_shell_vtable.on_menu_update(
+      g_shell_vtable.user_data,
+      window_handle,
+      (const uint8_t *)update_bytes,
+      len);
+}
+
 void prism_stub_store_diagnostics(
     int32_t delta_clean,
     int32_t layout_clean,
@@ -474,7 +577,8 @@ void prism_stub_store_diagnostics(
     int32_t is_strictly_clean,
     int32_t focus_clean,
     int32_t registered_editors,
-    int32_t a11y_clean) {
+    int32_t a11y_clean,
+    int32_t shell_clean) {
   g_last_diag.delta_clean = delta_clean;
   g_last_diag.layout_clean = layout_clean;
   g_last_diag.scene_strictly_clean = scene_strictly_clean;
@@ -489,6 +593,7 @@ void prism_stub_store_diagnostics(
   g_last_diag.focus_clean = focus_clean;
   g_last_diag.registered_editors = registered_editors;
   g_last_diag.a11y_clean = a11y_clean;
+  g_last_diag.shell_clean = shell_clean;
   g_has_last_diag = 1;
 }
 
@@ -822,11 +927,12 @@ void prism_stub_store_workspace_snapshot(
     moonbit_string_t editor_text,
     moonbit_string_t editor_committed_text,
     moonbit_string_t editor_marked_text,
-    moonbit_string_t last_menu_action) {
+    moonbit_string_t last_menu_action,
+    moonbit_string_t last_drop_zone) {
   memset(&g_last_workspace_snap, 0, sizeof(g_last_workspace_snap));
   if (ints == NULL || doubles == NULL ||
-      Moonbit_array_length(ints) < 22 ||
-      Moonbit_array_length(doubles) < 2) {
+      Moonbit_array_length(ints) < 28 ||
+      Moonbit_array_length(doubles) < 3) {
     g_has_last_workspace_snap = 0;
     return;
   }
@@ -852,8 +958,15 @@ void prism_stub_store_workspace_snapshot(
   g_last_workspace_snap.active_layout_nodes = ints[19];
   g_last_workspace_snap.active_scene_nodes = ints[20];
   g_last_workspace_snap.active_shaped_texts = ints[21];
+  g_last_workspace_snap.app_menu_command_count = ints[22];
+  g_last_workspace_snap.last_app_menu_command_id = ints[23];
+  g_last_workspace_snap.menu_can_save = ints[24];
+  g_last_workspace_snap.menu_auto_save_checked = ints[25];
+  g_last_workspace_snap.menu_rebuild_count = ints[26];
+  g_last_workspace_snap.drop_count = ints[27];
   g_last_workspace_snap.split_first_size = doubles[0];
   g_last_workspace_snap.table_scroll_y = doubles[1];
+  g_last_workspace_snap.drop_dock_scroll_y = doubles[2];
   g_last_workspace_snap.focused_key_utf16_len = copy_mb_string_to_u16_buf(
       focused_key,
       g_last_workspace_snap.focused_key_utf16,
@@ -874,8 +987,67 @@ void prism_stub_store_workspace_snapshot(
       last_menu_action,
       g_last_workspace_snap.last_menu_action_utf16,
       PRISM_WORKSPACE_KEY_MAX_UTF16);
+  g_last_workspace_snap.last_drop_zone_utf16_len = copy_mb_string_to_u16_buf(
+      last_drop_zone,
+      g_last_workspace_snap.last_drop_zone_utf16,
+      PRISM_WORKSPACE_KEY_MAX_UTF16);
   g_last_workspace_snap.reserved = 0;
+  g_last_workspace_snap.reserved2 = 0;
   g_has_last_workspace_snap = 1;
+}
+
+void prism_stub_store_drag_feedback(
+    int32_t drag_active,
+    int32_t drop_effect,
+    int32_t active_target_id,
+    int32_t last_drop_accepted,
+    int32_t last_drop_effect,
+    int32_t last_drop_target_id,
+    int32_t dropped_path_count,
+    moonbit_string_t dropped_text) {
+  memset(&g_last_drag_feedback, 0, sizeof(g_last_drag_feedback));
+  clear_last_dropped_paths();
+  g_last_drag_feedback.drag_active = drag_active;
+  g_last_drag_feedback.drop_effect = drop_effect;
+  g_last_drag_feedback.active_target_id = active_target_id;
+  g_last_drag_feedback.last_drop_accepted = last_drop_accepted;
+  g_last_drag_feedback.last_drop_effect = last_drop_effect;
+  g_last_drag_feedback.last_drop_target_id = last_drop_target_id;
+  g_last_drag_feedback.dropped_path_count = dropped_path_count;
+  g_last_drag_feedback.dropped_text_utf16_len = copy_mb_string_to_u16_buf(
+      dropped_text,
+      g_last_drag_feedback.dropped_text_utf16,
+      PRISM_DRAG_TEXT_MAX_UTF16);
+  g_has_last_drag_feedback = 1;
+}
+
+void prism_stub_append_dropped_path(moonbit_string_t path) {
+  if (g_last_dropped_path_count >= g_last_dropped_path_cap) {
+    int32_t next_cap = (g_last_dropped_path_cap == 0) ? 8 : (g_last_dropped_path_cap * 2);
+    prism_stored_u16_path_t *next = (prism_stored_u16_path_t *)realloc(
+        g_last_dropped_paths,
+        (size_t)next_cap * sizeof(prism_stored_u16_path_t));
+    if (next == NULL) {
+      return;
+    }
+    g_last_dropped_paths = next;
+    g_last_dropped_path_cap = next_cap;
+  }
+  int32_t len = (path != NULL) ? (int32_t)Moonbit_array_length(path) : 0;
+  if (len < 0) {
+    len = 0;
+  }
+  uint16_t *buf = NULL;
+  if (len > 0) {
+    buf = (uint16_t *)malloc((size_t)len * sizeof(uint16_t));
+    if (buf == NULL) {
+      return;
+    }
+    memcpy(buf, (const uint16_t *)path, (size_t)len * sizeof(uint16_t));
+  }
+  g_last_dropped_paths[g_last_dropped_path_count].units = buf;
+  g_last_dropped_paths[g_last_dropped_path_count].len = len;
+  g_last_dropped_path_count += 1;
 }
 
 void prism_stub_store_frame_stats(

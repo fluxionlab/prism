@@ -12,6 +12,7 @@ extern "C" {
 #define PRISM_WINDOW_ABI_VERSION 2U
 #define PRISM_WINDOW_INTERACTION_ABI_VERSION 1U
 #define PRISM_WINDOW_A11Y_ABI_VERSION 1U
+#define PRISM_WINDOW_SHELL_ABI_VERSION 1U
 
 /* Built-in business root kinds matching src/app/roots.mbt */
 #define PRISM_APP_KIND_COUNTER 0
@@ -309,6 +310,27 @@ typedef struct prism_window_a11y_vtable {
   prism_window_on_a11y_update_fn on_a11y_update;
 } prism_window_a11y_vtable_t;
 
+/*
+ * Optional per-window shell (menu) update callback table (Q-07, ABI v1, D-03).
+ * `update_bytes` is a borrowed 8-byte aligned little-endian MenuUpdate ("PRMM" v1)
+ * buffer valid ONLY for the duration of this callback. Hosts must decode/apply
+ * within the callback without retaining the pointer or calling moonbit_decref,
+ * and defer OS menu handle mutation until after render/dispatch returns
+ * (since `in_host_callback` reentrancy guard is active during this callback).
+ */
+typedef void (*prism_window_on_menu_update_fn)(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *update_bytes,
+    int32_t update_len);
+
+typedef struct prism_window_shell_vtable {
+  uint32_t abi_version;
+  uint32_t struct_size;
+  void *user_data;
+  prism_window_on_menu_update_fn on_menu_update;
+} prism_window_shell_vtable_t;
+
 typedef struct prism_session_diagnostics {
   int32_t delta_clean;
   int32_t layout_clean;
@@ -324,11 +346,13 @@ typedef struct prism_session_diagnostics {
   int32_t focus_clean;
   int32_t registered_editors;
   int32_t a11y_clean;
+  int32_t shell_clean;
 } prism_session_diagnostics_t;
 
 #define PRISM_INTERACTION_KEY_MAX_UTF16 128
 #define PRISM_WORKSPACE_KEY_MAX_UTF16 128
 #define PRISM_WORKSPACE_TEXT_MAX_UTF16 1024
+#define PRISM_DRAG_TEXT_MAX_UTF16 1024
 
 typedef struct prism_interaction_state {
   int32_t has_pointer_capture;
@@ -398,7 +422,29 @@ typedef struct prism_workspace_snapshot {
   uint16_t editor_committed_utf16[PRISM_WORKSPACE_TEXT_MAX_UTF16];
   uint16_t editor_marked_utf16[PRISM_WORKSPACE_TEXT_MAX_UTF16];
   uint16_t last_menu_action_utf16[PRISM_WORKSPACE_KEY_MAX_UTF16];
+  int32_t app_menu_command_count;
+  int32_t last_app_menu_command_id;
+  int32_t menu_can_save;
+  int32_t menu_auto_save_checked;
+  int32_t menu_rebuild_count;
+  int32_t drop_count;
+  double drop_dock_scroll_y;
+  int32_t last_drop_zone_utf16_len;
+  int32_t reserved2;
+  uint16_t last_drop_zone_utf16[PRISM_WORKSPACE_KEY_MAX_UTF16];
 } prism_workspace_snapshot_t;
+
+typedef struct prism_drag_feedback {
+  int32_t drag_active;
+  int32_t drop_effect;
+  int32_t active_target_id;
+  int32_t last_drop_accepted;
+  int32_t last_drop_effect;
+  int32_t last_drop_target_id;
+  int32_t dropped_path_count;
+  int32_t dropped_text_utf16_len;
+  uint16_t dropped_text_utf16[PRISM_DRAG_TEXT_MAX_UTF16];
+} prism_drag_feedback_t;
 
 typedef struct prism_frame_stats {
   int32_t frame_seq;
@@ -433,6 +479,9 @@ void prism_spine_clear_window_interaction_vtable(void);
 int32_t prism_spine_set_window_a11y_vtable(
     const prism_window_a11y_vtable_t *vtable);
 void prism_spine_clear_window_a11y_vtable(void);
+int32_t prism_spine_set_window_shell_vtable(
+    const prism_window_shell_vtable_t *vtable);
+void prism_spine_clear_window_shell_vtable(void);
 int32_t prism_spine_last_window_error(void);
 int32_t prism_spine_read_last_diagnostics(prism_session_diagnostics_t *out_diag);
 int32_t prism_spine_read_last_frame_stats(prism_frame_stats_t *out_stats);
@@ -443,6 +492,12 @@ int32_t prism_spine_read_last_ime_substring(
     uint16_t *out_utf16,
     int32_t out_cap);
 int32_t prism_spine_read_last_workspace_snapshot(prism_workspace_snapshot_t *out_snap);
+int32_t prism_spine_read_last_drag_feedback(prism_drag_feedback_t *out_feedback);
+int32_t prism_spine_read_last_dropped_path(
+    int32_t index,
+    uint16_t *out_utf16,
+    int32_t out_cap,
+    int32_t *out_len);
 
 #ifdef __cplusplus
 }

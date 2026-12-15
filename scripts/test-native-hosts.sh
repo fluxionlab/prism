@@ -168,6 +168,7 @@ if [[ "$RUN_C11" -eq 1 ]]; then
   C11_SRCS=(
     "$ROOT_DIR/platforms/shared/prism_wire.c"
     "$ROOT_DIR/platforms/shared/prism_a11y_tree.c"
+    "$ROOT_DIR/platforms/shared/prism_menu_tree.c"
     "$ROOT_DIR/platforms/shared/prism_text_pool.c"
     "$ROOT_DIR/platforms/shared/prism_spine_bridge.c"
     "$ROOT_DIR/platforms/shared/test_c11_roundtrip.c"
@@ -196,6 +197,7 @@ if [[ "$RUN_C11" -eq 1 ]]; then
 #include "spine_abi.h"
 #include "prism_wire.h"
 #include "prism_a11y_tree.h"
+#include "prism_menu_tree.h"
 #include "prism_text_pool.h"
 #include "prism_spine_bridge.h"
 int main() { return PRISM_OK; }
@@ -237,6 +239,7 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
   MACOS_SHARED_SRCS=(
     "$ROOT_DIR/platforms/shared/prism_wire.c"
     "$ROOT_DIR/platforms/shared/prism_a11y_tree.c"
+    "$ROOT_DIR/platforms/shared/prism_menu_tree.c"
     "$ROOT_DIR/platforms/shared/prism_text_pool.c"
     "$ROOT_DIR/platforms/shared/prism_spine_bridge.c"
   )
@@ -366,6 +369,7 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
   WIN_SHARED_SRCS=(
     "$ROOT_DIR/platforms/shared/prism_wire.c"
     "$ROOT_DIR/platforms/shared/prism_a11y_tree.c"
+    "$ROOT_DIR/platforms/shared/prism_menu_tree.c"
     "$ROOT_DIR/platforms/shared/prism_text_pool.c"
     "$ROOT_DIR/platforms/shared/prism_spine_bridge.c"
   )

@@ -31,6 +31,44 @@ pub const WORKSPACE_SPLIT_MIN_SECOND : Double = 320.0
 pub const WORKSPACE_TABLE_OVERSCAN : Int32 = 2
 
 ///|
+/// Fixed geometry constants for the left-pane rounded-clipped scrolling `DropDock`.
+pub const WORKSPACE_DROP_DOCK_HEIGHT : Double = 180.0
+
+///|
+pub const WORKSPACE_DROP_DOCK_RADIUS : Double = 24.0
+
+///|
+pub const WORKSPACE_DROP_DOCK_MAX_SCROLL : Double = 200.0
+
+///|
+pub const WORKSPACE_DROP_CARD_INSET_X : Double = 4.0
+
+///|
+/// Deterministic command IDs for `APP_KIND_WORKSPACE`'s declarative application menu bar.
+pub const WORKSPACE_CMD_NEW_ITEM : Int32 = 101
+
+///|
+pub const WORKSPACE_CMD_SAVE : Int32 = 102
+
+///|
+pub const WORKSPACE_CMD_EXPORT_CSV : Int32 = 103
+
+///|
+pub const WORKSPACE_CMD_TOGGLE_AUTO_SAVE : Int32 = 104
+
+///|
+pub const WORKSPACE_CMD_TOGGLE_SAVE_ENABLED : Int32 = 105
+
+///|
+pub const WORKSPACE_CMD_RESET_SPLIT : Int32 = 106
+
+///|
+pub const WORKSPACE_CMD_OPEN_MODAL : Int32 = 107
+
+///|
+pub const WORKSPACE_CMD_DISMISS_MODAL : Int32 = 108
+
+///|
 fn workspace_menu_items() -> Array[@widgets.ContextMenuItem] {
   [
     @widgets.ContextMenuItem::action("pin-row", "Pin Active Row"),
@@ -93,6 +131,69 @@ fn clamp_workspace_dim(v : Double, min_v : Double) -> Double {
 }
 
 ///|
+fn compute_left_pane_heights(pane_a_h : Double) -> (Double, Double) {
+  if pane_a_h >= WORKSPACE_DROP_DOCK_HEIGHT + 64.0 {
+    (pane_a_h - WORKSPACE_DROP_DOCK_HEIGHT, WORKSPACE_DROP_DOCK_HEIGHT)
+  } else {
+    let dock_h = clamp_workspace_dim(pane_a_h * 0.35, 40.0)
+    (clamp_workspace_dim(pane_a_h - dock_h, 40.0), dock_h)
+  }
+}
+
+///|
+fn clamp_drop_dock_scroll(y : Double) -> Double {
+  if y.is_nan() || y.is_inf() || y <= 0.0 {
+    0.0
+  } else if y > WORKSPACE_DROP_DOCK_MAX_SCROLL {
+    WORKSPACE_DROP_DOCK_MAX_SCROLL
+  } else {
+    y
+  }
+}
+
+///|
+fn make_drop_dock_visual(w : Double, h : Double) -> @locus.NodeVisual {
+  @locus.NodeVisual::from_box(
+    @locus.BoxVisual::solid(
+      @locus.Color::from_rgb8(226, 232, 240),
+      radii=@locus.CornerRadii::uniform(WORKSPACE_DROP_DOCK_RADIUS),
+    ),
+    clip=@locus.ClipShape::rounded_rect(
+      @locus.RoundedRect::uniform(
+        @locus.Rect::new(0.0, 0.0, w, h),
+        WORKSPACE_DROP_DOCK_RADIUS,
+      ),
+    ),
+  )
+}
+
+///|
+fn make_drop_card_visual(highlighted : Bool) -> @locus.NodeVisual {
+  if highlighted {
+    @locus.NodeVisual::from_box(
+      @locus.BoxVisual::new(
+        fill=@locus.Paint::solid(@locus.Color::from_rgb8(59, 130, 246)),
+        stroke=Some(
+          @locus.StrokeStyle::solid(2.0, @locus.Color::from_rgb8(29, 78, 216)),
+        ),
+      ),
+    )
+  } else {
+    @locus.NodeVisual::from_box(
+      @locus.BoxVisual::new(
+        fill=@locus.Paint::solid(@locus.Color::from_rgb8(238, 242, 247)),
+        stroke=Some(
+          @locus.StrokeStyle::solid(
+            1.0,
+            @locus.Color::from_rgb8(148, 163, 184),
+          ),
+        ),
+      ),
+    )
+  }
+}
+
+///|
 /// Business root #4 (`APP_KIND_WORKSPACE`):
 /// High-density desktop workbench aggregating `@focus`, `@editor`, `@virtual`,
 /// and `@widgets` inside `AppSession`:
@@ -118,6 +219,8 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
   let router = core.router
   let focus = core.focus
   let a11y = core.a11y
+  let menu_bar = core.menu_bar
+  let drop_router = core.drop_router
   let cursors = core.cursors
   let root_owner = ctx.owner
   let row_a11y_nodes : Map[Int32, (@a11y.A11yNodeId, @delta.Atom[Int32])] = Map([],
@@ -147,6 +250,17 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
   let modal_confirm_count = ctx.atom(0)
   let last_menu_action = ctx.atom("")
   let inspect_clicks = ctx.atom(0)
+  let app_menu_command_count = ctx.atom(0)
+  let last_app_menu_command_id = ctx.atom(0)
+  let menu_can_save = ctx.atom(true)
+  let menu_auto_save_checked = ctx.atom(false)
+  let menu_rebuild_count = ctx.atom(0)
+  let drop_dock_scroll_y = ctx.atom(0.0)
+  let drop_count = ctx.atom(0)
+  let last_drop_zone = ctx.atom("")
+  let drop_files_hot = ctx.atom(false)
+  let drop_text_hot = ctx.atom(false)
+  let drop_hidden_hot = ctx.atom(false)
   let active_row_key : Ref[Int32] = Ref(0)
   let pinned_row_key : Ref[Int32] = Ref(0)
   let row_mount_counts : Map[Int32, Int32] = Map([])
@@ -163,6 +277,11 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
   // References populated during construction for cross-widget coordination.
   let split_ref : Ref[@widgets.SplitPane?] = Ref(None)
   let tree_ref : Ref[@virtual.VirtualTree[String, String]?] = Ref(None)
+  let dock_layout_ref : Ref[@layout.LayoutNodeId?] = Ref(None)
+  let dock_scene_ref : Ref[@locus.SceneNodeId?] = Ref(None)
+  let drop_files_scene_ref : Ref[@locus.SceneNodeId?] = Ref(None)
+  let drop_text_scene_ref : Ref[@locus.SceneNodeId?] = Ref(None)
+  let drop_hidden_scene_ref : Ref[@locus.SceneNodeId?] = Ref(None)
   let table_scroll_ref : Ref[@widgets.ScrollView?] = Ref(None)
   let table_ref : Ref[@virtual.VirtualTable[Int32, Int32]?] = Ref(None)
   let menu_ref : Ref[@widgets.ContextMenu?] = Ref(None)
@@ -171,11 +290,63 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
   let sync_pane_sizes = (geom : @widgets.SplitPaneGeometry) => {
     let pa_w = clamp_workspace_dim(geom.first_rect.width(), 0.0)
     let pa_h = clamp_workspace_dim(geom.first_rect.height(), 0.0)
+    let (tree_h, dock_h) = compute_left_pane_heights(pa_h)
     let pb_w = clamp_workspace_dim(geom.second_rect.width(), 0.0)
     let pb_h = clamp_workspace_dim(geom.second_rect.height(), 0.0)
     let table_h = clamp_workspace_dim(pb_h - WORKSPACE_TOOLBAR_HEIGHT, 64.0)
     match tree_ref.val {
-      Some(t) if !t.is_disposed() => t.set_viewport_size(pa_w, pa_h)
+      Some(t) if !t.is_disposed() => t.set_viewport_size(pa_w, tree_h)
+      _ => ()
+    }
+    match dock_layout_ref.val {
+      Some(dl) if layout.is_alive(dl) =>
+        ignore(
+          layout.set_style(
+            dl,
+            @layout.block_style()
+            .with_size(@layout.px(pa_w), @layout.px(dock_h))
+            .with_flex_shrink(0.0),
+          ),
+        )
+      _ => ()
+    }
+    match dock_scene_ref.val {
+      Some(ds) if scene.contains(ds) =>
+        ignore(scene.set_visual(ds, make_drop_dock_visual(pa_w, dock_h)))
+      _ => ()
+    }
+    let card_w = clamp_workspace_dim(
+      pa_w - 2.0 * WORKSPACE_DROP_CARD_INSET_X,
+      20.0,
+    )
+    match drop_files_scene_ref.val {
+      Some(s) if scene.contains(s) =>
+        ignore(
+          scene.set_rect(
+            s,
+            @locus.Rect::new(WORKSPACE_DROP_CARD_INSET_X, 0.0, card_w, 80.0),
+          ),
+        )
+      _ => ()
+    }
+    match drop_text_scene_ref.val {
+      Some(s) if scene.contains(s) =>
+        ignore(
+          scene.set_rect(
+            s,
+            @locus.Rect::new(WORKSPACE_DROP_CARD_INSET_X, 92.0, card_w, 84.0),
+          ),
+        )
+      _ => ()
+    }
+    match drop_hidden_scene_ref.val {
+      Some(s) if scene.contains(s) =>
+        ignore(
+          scene.set_rect(
+            s,
+            @locus.Rect::new(WORKSPACE_DROP_CARD_INSET_X, 220.0, card_w, 84.0),
+          ),
+        )
       _ => ()
     }
     match table_scroll_ref.val {
@@ -378,9 +549,10 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
       )
     })
 
-    // 1a. Left pane: collapsible VirtualTree navigation tree.
+    // 1a. Left pane: collapsible VirtualTree navigation tree + bottom rounded-clipped DropDock.
     let pane_a_w = split.pane_a_width()
     let pane_a_h = split.pane_a_height()
+    let (init_tree_h, init_dock_h) = compute_left_pane_heights(pane_a_h)
     let tree = @virtual.VirtualTree::try_new(
       rt,
       layout,
@@ -389,7 +561,7 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
       owner=root_owner,
       config=@virtual.VirtualTreeConfig::new(
         viewport_width=pane_a_w,
-        viewport_height=pane_a_h,
+        viewport_height=init_tree_h,
         default_row_height=28.0,
         overscan=2,
         indent_width=14.0,
@@ -548,6 +720,156 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
     ).unwrap()
     tree_ref.val = Some(tree)
     ignore(focus.set_scene_node(tree_focus_id, Some(tree.viewport_scene())))
+
+    // 1a-ii. Bottom of left pane: rounded-clipped scrolling DropDock (not itself a DropTarget).
+    let dock_scene = scene.create_node(
+      visual=make_drop_dock_visual(pane_a_w, init_dock_h),
+      scope=root_owner,
+    )
+    ignore(scene.append_child(split.pane_a_scene(), dock_scene))
+    let dock_layout = layout.create_node(
+      style=@layout.block_style()
+        .with_size(@layout.px(pane_a_w), @layout.px(init_dock_h))
+        .with_flex_shrink(0.0),
+      user_tag=dock_scene.to_u64(),
+      owner=root_owner,
+    )
+    ignore(layout.append_child(split.pane_a_layout(), dock_layout))
+    dock_layout_ref.val = Some(dock_layout)
+    dock_scene_ref.val = Some(dock_scene)
+    let init_card_w = clamp_workspace_dim(
+      pane_a_w - 2.0 * WORKSPACE_DROP_CARD_INSET_X,
+      20.0,
+    )
+    let drop_files_scene = scene.create_node(
+      visual=make_drop_card_visual(false),
+      rect=@locus.Rect::new(WORKSPACE_DROP_CARD_INSET_X, 0.0, init_card_w, 80.0),
+      scope=root_owner,
+    )
+    ignore(scene.append_child(dock_scene, drop_files_scene))
+    drop_files_scene_ref.val = Some(drop_files_scene)
+    let drop_text_scene = scene.create_node(
+      visual=make_drop_card_visual(false),
+      rect=@locus.Rect::new(
+        WORKSPACE_DROP_CARD_INSET_X,
+        92.0,
+        init_card_w,
+        84.0,
+      ),
+      scope=root_owner,
+    )
+    ignore(scene.append_child(dock_scene, drop_text_scene))
+    drop_text_scene_ref.val = Some(drop_text_scene)
+    let drop_hidden_scene = scene.create_node(
+      visual=make_drop_card_visual(false),
+      rect=@locus.Rect::new(
+        WORKSPACE_DROP_CARD_INSET_X,
+        220.0,
+        init_card_w,
+        84.0,
+      ),
+      scope=root_owner,
+    )
+    ignore(scene.append_child(dock_scene, drop_hidden_scene))
+    drop_hidden_scene_ref.val = Some(drop_hidden_scene)
+    ignore(
+      root_owner.with_scope(() => {
+        @delta.autorun_with_options(rt, scheduler~, _actx => {
+          ignore(
+            scene.set_visual(
+              drop_files_scene,
+              make_drop_card_visual(drop_files_hot.get()),
+            ),
+          )
+        })
+      }),
+    )
+    ignore(
+      root_owner.with_scope(() => {
+        @delta.autorun_with_options(rt, scheduler~, _actx => {
+          ignore(
+            scene.set_visual(
+              drop_text_scene,
+              make_drop_card_visual(drop_text_hot.get()),
+            ),
+          )
+        })
+      }),
+    )
+    ignore(
+      root_owner.with_scope(() => {
+        @delta.autorun_with_options(rt, scheduler~, _actx => {
+          ignore(
+            scene.set_visual(
+              drop_hidden_scene,
+              make_drop_card_visual(drop_hidden_hot.get()),
+            ),
+          )
+        })
+      }),
+    )
+    ignore(
+      drop_router.register_target(
+        drop_files_scene,
+        accepts_data_mask=@wire.DRAG_DATA_FILES,
+        default_effect=@shell.DropEffect::Copy,
+        on_enter=_ev => drop_files_hot.set(true),
+        on_leave=_ev => drop_files_hot.set(false),
+        on_drop=_ev => {
+          drop_files_hot.set(false)
+          drop_count.update(n => n + 1)
+          last_drop_zone.set("drop-files")
+          @shell.DropEffect::Copy
+        },
+        scope=root_owner,
+      ),
+    )
+    ignore(
+      drop_router.register_target(
+        drop_text_scene,
+        accepts_data_mask=@wire.DRAG_DATA_TEXT,
+        default_effect=@shell.DropEffect::Move,
+        on_enter=_ev => drop_text_hot.set(true),
+        on_leave=_ev => drop_text_hot.set(false),
+        on_drop=_ev => {
+          drop_text_hot.set(false)
+          drop_count.update(n => n + 1)
+          last_drop_zone.set("drop-text")
+          @shell.DropEffect::Move
+        },
+        scope=root_owner,
+      ),
+    )
+    ignore(
+      drop_router.register_target(
+        drop_hidden_scene,
+        accepts_data_mask=@wire.DRAG_DATA_FILES | @wire.DRAG_DATA_TEXT,
+        default_effect=@shell.DropEffect::Copy,
+        on_enter=_ev => drop_hidden_hot.set(true),
+        on_leave=_ev => drop_hidden_hot.set(false),
+        on_drop=_ev => {
+          drop_hidden_hot.set(false)
+          drop_count.update(n => n + 1)
+          last_drop_zone.set("drop-hidden")
+          @shell.DropEffect::Copy
+        },
+        scope=root_owner,
+      ),
+    )
+    ignore(
+      router.on(
+        dock_scene,
+        @locus.PointerEventKind::Wheel,
+        ev => {
+          let next_y = clamp_drop_dock_scroll(
+            drop_dock_scroll_y.peek() + ev.event().delta_y(),
+          )
+          drop_dock_scroll_y.set(next_y)
+          ignore(scene.set_scroll_offset(dock_scene, @locus.Vec2::new(0.0, next_y)))
+        },
+        scope=root_owner,
+      ),
+    )
     ignore(a11y.set_scene_node(tree_list_a11y, Some(tree.viewport_scene())))
     ignore(
       a11y.set_table_metrics(tree_list_a11y, row_count=tree.visible_count()),
@@ -1643,6 +1965,190 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
     }),
   )
 
+  // 3b. Declarative reactive application menu bar (D-04, rebuildable on demand).
+  let app_menu_scope_ref : Ref[@delta.OwnerScope?] = Ref(None)
+  let dispose_app_menu = () => {
+    match app_menu_scope_ref.val {
+      Some(s) => {
+        app_menu_scope_ref.val = None
+        s.dispose()
+      }
+      None => ()
+    }
+  }
+  let record_app_menu_cmd = (cmd_raw : Int32, action_label : String) => {
+    app_menu_command_count.update(n => n + 1)
+    last_app_menu_command_id.set(cmd_raw)
+    last_menu_action.set(action_label)
+  }
+  let build_app_menu = () => {
+    dispose_app_menu()
+    match rt.try_create_child_scope(owner=root_owner) {
+      Some(mscope) => {
+        app_menu_scope_ref.val = Some(mscope)
+        mscope.on_cleanup(() => menu_bar.clear())
+        let file_sub = menu_bar.add_submenu("File", disable_in_modal=false)
+        ignore(
+          menu_bar.add_action(
+            "New Item",
+            @shell.MenuCommandId::from_raw(WORKSPACE_CMD_NEW_ITEM).unwrap(),
+            parent=file_sub,
+            shortcut=@focus.ShortcutCombo::new(
+              @focus.KeyCode::char("n"),
+              modifiers=@focus.ShortcutModifiers::primary(),
+            ),
+            disable_in_modal=true,
+            on_command=() =>
+              record_app_menu_cmd(WORKSPACE_CMD_NEW_ITEM, "app-new-item"),
+          ),
+        )
+        let save_item = menu_bar.add_action(
+          "Save Workspace",
+          @shell.MenuCommandId::from_raw(WORKSPACE_CMD_SAVE).unwrap(),
+          parent=file_sub,
+          shortcut=@focus.ShortcutCombo::new(
+            @focus.KeyCode::char("s"),
+            modifiers=@focus.ShortcutModifiers::primary(),
+          ),
+          enabled=menu_can_save.peek(),
+          disable_in_modal=true,
+          on_command=() => record_app_menu_cmd(WORKSPACE_CMD_SAVE, "app-save"),
+        )
+        ignore(
+          menu_bar.bind_enabled(
+            save_item,
+            () => menu_can_save.get(),
+            scope=mscope,
+            scheduler~,
+          ),
+        )
+        ignore(menu_bar.add_separator(parent=file_sub))
+        let export_sub = menu_bar.add_submenu(
+          "Export",
+          parent=file_sub,
+          disable_in_modal=true,
+        )
+        ignore(
+          menu_bar.add_action(
+            "Export CSV",
+            @shell.MenuCommandId::from_raw(WORKSPACE_CMD_EXPORT_CSV).unwrap(),
+            parent=export_sub,
+            shortcut=@focus.ShortcutCombo::new(
+              @focus.KeyCode::char("e"),
+              modifiers=@focus.ShortcutModifiers::primary(shift=true),
+            ),
+            disable_in_modal=true,
+            on_command=() =>
+              record_app_menu_cmd(WORKSPACE_CMD_EXPORT_CSV, "app-export-csv"),
+          ),
+        )
+        let view_sub = menu_bar.add_submenu("View", disable_in_modal=false)
+        let auto_save_item = menu_bar.add_checkbox(
+          "Toggle Auto-Save",
+          @shell.MenuCommandId::from_raw(WORKSPACE_CMD_TOGGLE_AUTO_SAVE).unwrap(),
+          parent=view_sub,
+          shortcut=@focus.ShortcutCombo::new(
+            @focus.KeyCode::char("t"),
+            modifiers=@focus.ShortcutModifiers::primary(shift=true),
+          ),
+          checked=menu_auto_save_checked.peek(),
+          disable_in_modal=true,
+          on_command=() => {
+            menu_auto_save_checked.update(v => !v)
+            record_app_menu_cmd(
+              WORKSPACE_CMD_TOGGLE_AUTO_SAVE,
+              "app-toggle-auto-save",
+            )
+          },
+        )
+        ignore(
+          menu_bar.bind_checked(
+            auto_save_item,
+            () => menu_auto_save_checked.get(),
+            scope=mscope,
+            scheduler~,
+          ),
+        )
+        ignore(
+          menu_bar.add_action(
+            "Toggle Save Enabled",
+            @shell.MenuCommandId::from_raw(WORKSPACE_CMD_TOGGLE_SAVE_ENABLED).unwrap(),
+            parent=view_sub,
+            shortcut=@focus.ShortcutCombo::new(
+              @focus.KeyCode::char("k"),
+              modifiers=@focus.ShortcutModifiers::primary(shift=true),
+            ),
+            disable_in_modal=true,
+            on_command=() => {
+              menu_can_save.update(v => !v)
+              record_app_menu_cmd(
+                WORKSPACE_CMD_TOGGLE_SAVE_ENABLED,
+                "app-toggle-save-enabled",
+              )
+            },
+          ),
+        )
+        ignore(
+          menu_bar.add_action(
+            "Reset Split Pane",
+            @shell.MenuCommandId::from_raw(WORKSPACE_CMD_RESET_SPLIT).unwrap(),
+            parent=view_sub,
+            shortcut=@focus.ShortcutCombo::new(
+              @focus.KeyCode::char("r"),
+              modifiers=@focus.ShortcutModifiers::primary(shift=true),
+            ),
+            disable_in_modal=true,
+            on_command=() => {
+              match split_ref.val {
+                Some(sp) if !sp.is_disposed() => ignore(sp.reset_to_default())
+                _ => ()
+              }
+              record_app_menu_cmd(WORKSPACE_CMD_RESET_SPLIT, "app-reset-split")
+            },
+          ),
+        )
+        let window_sub = menu_bar.add_submenu("Window", disable_in_modal=false)
+        ignore(
+          menu_bar.add_action(
+            "Open Confirm Dialog",
+            @shell.MenuCommandId::from_raw(WORKSPACE_CMD_OPEN_MODAL).unwrap(),
+            parent=window_sub,
+            shortcut=@focus.ShortcutCombo::new(
+              @focus.KeyCode::char("m"),
+              modifiers=@focus.ShortcutModifiers::primary(shift=true),
+            ),
+            disable_in_modal=true,
+            on_command=() => {
+              modal_open.set(true)
+              record_app_menu_cmd(WORKSPACE_CMD_OPEN_MODAL, "app-open-modal")
+            },
+          ),
+        )
+        ignore(
+          menu_bar.add_action(
+            "Dismiss Modal",
+            @shell.MenuCommandId::from_raw(WORKSPACE_CMD_DISMISS_MODAL).unwrap(),
+            parent=window_sub,
+            shortcut=@focus.ShortcutCombo::new(
+              @focus.KeyCode::char("d"),
+              modifiers=@focus.ShortcutModifiers::primary(shift=true),
+            ),
+            disable_in_modal=false,
+            on_command=() => {
+              modal_open.set(false)
+              record_app_menu_cmd(
+                WORKSPACE_CMD_DISMISS_MODAL,
+                "app-dismiss-modal",
+              )
+            },
+          ),
+        )
+      }
+      None => ()
+    }
+  }
+  build_app_menu()
+
   // 4. Register WorkspaceAction handlers for deterministic cross-host trajectories.
   ctx.on_workspace_action((action, arg0, arg1) => {
     match action {
@@ -1709,6 +2215,35 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
               ),
             )
           _ => ()
+        }
+      9 => {
+        // WORKSPACE_ACTION_SCROLL_DROP_DOCK
+        let clamped = clamp_drop_dock_scroll(arg0.to_double())
+        drop_dock_scroll_y.set(clamped)
+        match dock_scene_ref.val {
+          Some(ds) if scene.contains(ds) =>
+            ignore(scene.set_scroll_offset(ds, @locus.Vec2::new(0.0, clamped)))
+          _ => ()
+        }
+      }
+      10 => {
+        // WORKSPACE_ACTION_REBUILD_MENU
+        build_app_menu()
+        menu_rebuild_count.update(n => n + 1)
+      }
+      11 =>
+        // WORKSPACE_ACTION_TOGGLE_MENU_SAVE_ENABLED
+        if arg0 == 0 {
+          menu_can_save.update(v => !v)
+        } else {
+          menu_can_save.set(arg0 > 0)
+        }
+      12 =>
+        // WORKSPACE_ACTION_TOGGLE_MENU_AUTO_SAVE
+        if arg0 == 0 {
+          menu_auto_save_checked.update(v => !v)
+        } else {
+          menu_auto_save_checked.set(arg0 > 0)
         }
       _ => ()
     }
@@ -1792,10 +2327,19 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
       active_layout_nodes: layout.diagnostics().active_nodes,
       active_scene_nodes: scene.diagnostics().active_nodes,
       active_shaped_texts: scene.diagnostics().active_shaped_texts,
+      app_menu_command_count: app_menu_command_count.peek(),
+      last_app_menu_command_id: last_app_menu_command_id.peek(),
+      menu_can_save: menu_can_save.peek(),
+      menu_auto_save_checked: menu_auto_save_checked.peek(),
+      menu_rebuild_count: menu_rebuild_count.peek(),
+      drop_dock_scroll_y: drop_dock_scroll_y.peek(),
+      drop_count: drop_count.peek(),
+      last_drop_zone: last_drop_zone.peek(),
     }
   })
   root_owner.on_cleanup(() => {
     core.snapshot_provider.val = None
+    dispose_app_menu()
     dispose_menu_a11y()
     mounted_editors.clear()
     row_mount_counts.clear()

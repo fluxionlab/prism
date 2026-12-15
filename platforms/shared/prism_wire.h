@@ -17,7 +17,9 @@ extern "C" {
 #define PRISM_HOST_EVENT_MAGIC 0x454D5250U
 #define PRISM_HOST_EVENT_BYTES 56
 #define PRISM_HOST_EVENT_WHEEL_BYTES 64
+#define PRISM_HOST_EVENT_DRAG_MIN_BYTES 64
 #define PRISM_HOST_EVENT_MAX_UTF16_LEN 1048576
+#define PRISM_HOST_EVENT_MAX_DRAG_PATHS 4096
 
 #define PRISM_FRAME_COMMIT_MAGIC 0x464D5250U
 #define PRISM_FRAME_COMMIT_HEADER_BYTES 40
@@ -58,6 +60,53 @@ extern "C" {
 #define PRISM_EVENT_TAG_WORKSPACE_ACTION 21
 #define PRISM_EVENT_TAG_CLIPBOARD_PASTE 22
 #define PRISM_EVENT_TAG_A11Y_ACTION 23
+#define PRISM_EVENT_TAG_MENU_COMMAND 24
+#define PRISM_EVENT_TAG_DRAG_ENTER 25
+#define PRISM_EVENT_TAG_DRAG_OVER 26
+#define PRISM_EVENT_TAG_DRAG_LEAVE 27
+#define PRISM_EVENT_TAG_DRAG_DROP 28
+
+/* Native menu & drag-and-drop wire constants matching src/wire/types.mbt (D-02) */
+#define PRISM_MENU_UPDATE_MAGIC 0x4D4D5250U /* "PRMM" LE */
+#define PRISM_MENU_UPDATE_HEADER_BYTES 32
+#define PRISM_MENU_NODE_HEADER_BYTES 48
+#define PRISM_MENU_MAX_UTF16_LEN 1048576
+
+#define PRISM_MENU_UPDATE_FLAG_FULL_RESET 1
+#define PRISM_MENU_UPDATE_FLAG_MODAL_ACTIVE 2
+#define PRISM_MENU_UPDATE_FLAGS_VALID_MASK 3
+
+#define PRISM_MENU_ITEM_KIND_ACTION 1
+#define PRISM_MENU_ITEM_KIND_CHECKBOX 2
+#define PRISM_MENU_ITEM_KIND_SUBMENU 3
+#define PRISM_MENU_ITEM_KIND_SEPARATOR 4
+#define PRISM_MENU_ITEM_KIND_MIN 1
+#define PRISM_MENU_ITEM_KIND_MAX 4
+
+#define PRISM_MENU_STATE_ENABLED 1
+#define PRISM_MENU_STATE_CHECKED 2
+#define PRISM_MENU_STATE_DISABLE_IN_MODAL 4
+#define PRISM_MENU_STATE_EFFECTIVE_ENABLED 8
+#define PRISM_MENU_STATE_VALID_MASK 15
+
+#define PRISM_MENU_SHORTCUT_KEY_NONE (-1)
+
+#define PRISM_MENU_COMMAND_SOURCE_MENU 1
+#define PRISM_MENU_COMMAND_SOURCE_ACCELERATOR 2
+#define PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC 3
+#define PRISM_MENU_COMMAND_SOURCE_MIN 1
+#define PRISM_MENU_COMMAND_SOURCE_MAX 3
+
+#define PRISM_DROP_EFFECT_NONE 0
+#define PRISM_DROP_EFFECT_COPY 1
+#define PRISM_DROP_EFFECT_MOVE 2
+#define PRISM_DROP_EFFECT_LINK 4
+#define PRISM_DROP_EFFECT_VALID_MASK 7
+
+#define PRISM_DRAG_DATA_NONE 0
+#define PRISM_DRAG_DATA_TEXT 1
+#define PRISM_DRAG_DATA_FILES 2
+#define PRISM_DRAG_DATA_VALID_MASK 3
 
 /* Accessibility wire constants matching src/wire/types.mbt (D-03) */
 #define PRISM_A11Y_UPDATE_MAGIC 0x414D5250U /* "PRMA" LE */
@@ -145,8 +194,22 @@ extern "C" {
 #define PRISM_WORKSPACE_ACTION_FOCUS_EDITOR 6
 #define PRISM_WORKSPACE_ACTION_RESET_SPLIT 7
 #define PRISM_WORKSPACE_ACTION_OPEN_CONTEXT_MENU 8
+#define PRISM_WORKSPACE_ACTION_SCROLL_DROP_DOCK 9
+#define PRISM_WORKSPACE_ACTION_REBUILD_MENU 10
+#define PRISM_WORKSPACE_ACTION_TOGGLE_MENU_SAVE_ENABLED 11
+#define PRISM_WORKSPACE_ACTION_TOGGLE_MENU_AUTO_SAVE 12
 #define PRISM_WORKSPACE_ACTION_MIN 1
-#define PRISM_WORKSPACE_ACTION_MAX 8
+#define PRISM_WORKSPACE_ACTION_MAX 12
+
+/* Deterministic APP_KIND_WORKSPACE menu command IDs matching src/app/workspace.mbt */
+#define PRISM_WORKSPACE_CMD_NEW_ITEM 101
+#define PRISM_WORKSPACE_CMD_SAVE 102
+#define PRISM_WORKSPACE_CMD_EXPORT_CSV 103
+#define PRISM_WORKSPACE_CMD_TOGGLE_AUTO_SAVE 104
+#define PRISM_WORKSPACE_CMD_TOGGLE_SAVE_ENABLED 105
+#define PRISM_WORKSPACE_CMD_RESET_SPLIT 106
+#define PRISM_WORKSPACE_CMD_OPEN_MODAL 107
+#define PRISM_WORKSPACE_CMD_DISMISS_MODAL 108
 
 #define PRISM_MOUSE_BUTTON_NONE 0
 #define PRISM_MOUSE_BUTTON_LEFT 1
@@ -226,10 +289,15 @@ typedef struct prism_color {
   double a;
 } prism_color_t;
 
+typedef struct prism_utf16_slice {
+  const uint16_t *units;
+  int32_t len;
+} prism_utf16_slice_t;
+
 typedef struct prism_host_event {
   int32_t tag;
-  int32_t pointer_id;   /* also key_kind / sub_sel_start / cursor_pos / rep_start / action */
-  int32_t button;       /* also key_code_tag / sub_sel_len / rep_len / arg0 */
+  int32_t pointer_id;   /* also key_kind / sub_sel_start / cursor_pos / rep_start / action / command_id / allowed_effects */
+  int32_t button;       /* also key_code_tag / sub_sel_len / rep_len / arg0 / source / data_kind */
   int32_t click_count;  /* also key_arg / rep_start (marked) / arg1 */
   int32_t modifiers;    /* also rep_len (marked) */
   double f0;            /* x or width */
@@ -239,6 +307,10 @@ typedef struct prism_host_event {
   const uint16_t *text_utf16;         /* borrowed UTF-16 input for encode */
   const uint8_t *text_utf16_le_bytes; /* borrowed UTF-16 LE view from decode */
   int32_t text_utf16_len;
+  const prism_utf16_slice_t *paths_utf16; /* borrowed UTF-16 path slices for drag encode */
+  const uint8_t *paths_wire_bytes;        /* borrowed wire path array from drag decode */
+  int32_t paths_wire_len;
+  int32_t path_count;
 } prism_host_event_t;
 
 /* Convenience HostEvent constructors */
@@ -265,16 +337,21 @@ prism_host_event_t prism_event_ime_insert_text(const uint16_t *text_utf16, int32
 prism_host_event_t prism_event_workspace_action(int32_t action, int32_t arg0, int32_t arg1);
 prism_host_event_t prism_event_clipboard_paste(const uint16_t *text_utf16, int32_t text_utf16_len);
 prism_host_event_t prism_event_a11y_action(int32_t node_id, int32_t action, const uint16_t *text_utf16, int32_t text_utf16_len);
+prism_host_event_t prism_event_menu_command(int32_t command_id, int32_t source);
+prism_host_event_t prism_event_drag_enter(double x, double y, int32_t allowed_effects, int32_t data_kind, int32_t modifiers, const uint16_t *text_utf16, int32_t text_utf16_len, const prism_utf16_slice_t *paths, int32_t path_count);
+prism_host_event_t prism_event_drag_over(double x, double y, int32_t allowed_effects, int32_t data_kind, int32_t modifiers, const uint16_t *text_utf16, int32_t text_utf16_len, const prism_utf16_slice_t *paths, int32_t path_count);
+prism_host_event_t prism_event_drag_leave(void);
+prism_host_event_t prism_event_drag_drop(double x, double y, int32_t allowed_effects, int32_t data_kind, int32_t modifiers, const uint16_t *text_utf16, int32_t text_utf16_len, const prism_utf16_slice_t *paths, int32_t path_count);
 
 /* Computes aligned wire size for a variable-length UTF-16 HostEvent packet. */
 int32_t prism_host_event_aligned_bytes(int32_t utf16_len);
 
-/* Computes required encoded buffer size for any HostEvent (tags 1..22). */
+/* Computes required encoded buffer size for any HostEvent (tags 1..28). */
 int32_t prism_host_event_encoded_size(
     const prism_host_event_t *ev,
     size_t *out_size);
 
-/* Encodes any HostEvent (fixed 56B, 64B wheel, or variable UTF-16 LE). */
+/* Encodes any HostEvent (fixed 56B, 64B wheel, variable UTF-16 LE, or drag text+paths). */
 int32_t prism_encode_host_event_ex(
     const prism_host_event_t *ev,
     uint8_t *out_buf,
@@ -286,7 +363,7 @@ int32_t prism_encode_host_event(
     const prism_host_event_t *ev,
     uint8_t out_buf[PRISM_HOST_EVENT_BYTES]);
 
-/* Strictly validates and decodes any 8-byte aligned little-endian HostEvent (tags 1..22). */
+/* Strictly validates and decodes any 8-byte aligned little-endian HostEvent (tags 1..28). */
 int32_t prism_decode_host_event(
     const uint8_t *bytes,
     size_t len,
@@ -298,6 +375,14 @@ int32_t prism_host_event_read_utf16(
     const prism_host_event_t *ev,
     uint16_t *out_units,
     int32_t cap);
+
+/* Safely copies the `index`-th UTF-16 path from a decoded or constructed drag HostEvent. */
+int32_t prism_host_event_read_drag_path(
+    const prism_host_event_t *ev,
+    int32_t index,
+    uint16_t *out_units,
+    int32_t cap,
+    int32_t *out_len);
 
 /*
  * Validated zero-copy view over a borrowed FrameCommit wire buffer.
@@ -533,6 +618,101 @@ int32_t prism_a11y_read_utf16le(
     int32_t utf16_len,
     uint16_t *out_units,
     int32_t out_cap);
+
+/* ---- Downlink MenuUpdate ("PRMM" v1) wire decoder & zero-copy views (D-02) ---- */
+
+typedef struct prism_menu_update_view {
+  const uint8_t *raw_bytes;
+  size_t raw_len;
+  int32_t seq;
+  int32_t flags;
+  int32_t root_count;
+  int32_t remove_count;
+  int32_t upsert_count;
+  int32_t upserts_offset;
+} prism_menu_update_view_t;
+
+static inline int prism_menu_update_is_full_reset(const prism_menu_update_view_t *v) {
+  return (v != NULL) && ((v->flags & PRISM_MENU_UPDATE_FLAG_FULL_RESET) != 0);
+}
+
+static inline int prism_menu_update_is_modal_active(const prism_menu_update_view_t *v) {
+  return (v != NULL) && ((v->flags & PRISM_MENU_UPDATE_FLAG_MODAL_ACTIVE) != 0);
+}
+
+typedef struct prism_menu_node_record_view {
+  int32_t item_id;
+  int32_t parent_id;
+  int32_t kind;
+  int32_t command_id;
+  int32_t state_flags;
+  int32_t shortcut_key_code_tag;
+  int32_t shortcut_key_arg;
+  int32_t shortcut_modifiers;
+  int32_t child_count;
+  int32_t title_utf16_len;
+  int32_t shortcut_text_utf16_len;
+  const uint8_t *children_le_bytes;
+  const uint8_t *title_utf16_le_bytes;
+  const uint8_t *shortcut_text_utf16_le_bytes;
+} prism_menu_node_record_view_t;
+
+typedef struct prism_menu_upsert_cursor {
+  const uint8_t *raw_bytes;
+  int32_t total_bytes;
+  int32_t upsert_count;
+  int32_t index;
+  int32_t offset;
+} prism_menu_upsert_cursor_t;
+
+/* Computes 8-byte aligned offset where MenuNodeRecord upserts begin. */
+int32_t prism_menu_update_upserts_offset(int32_t root_count, int32_t remove_count);
+
+/* Computes 8-byte aligned byte length of one MenuNodeRecord. */
+int32_t prism_menu_node_record_aligned_bytes(
+    int32_t child_count,
+    int32_t title_utf16_len,
+    int32_t shortcut_text_utf16_len);
+
+/*
+ * Strictly validates and decodes an 8-byte aligned little-endian MenuUpdate
+ * ("PRMM" v1) wire buffer in one pass, verifying magic, version, alignment,
+ * header fields, unique root/removed/upsert/command IDs, N-01 shortcut rules,
+ * 48B-header records, UTF-16 lengths, and zero padding.
+ */
+int32_t prism_decode_menu_update(
+    const uint8_t *bytes,
+    size_t len,
+    prism_menu_update_view_t *out_view,
+    int32_t *out_err_offset);
+
+/* Returns the `index`-th root item_id from a validated view, or 0 if out of range. */
+int32_t prism_menu_update_root_id(
+    const prism_menu_update_view_t *view,
+    int32_t index);
+
+/* Returns the `index`-th removed item_id from a validated view, or 0 if out of range. */
+int32_t prism_menu_update_removed_id(
+    const prism_menu_update_view_t *view,
+    int32_t index);
+
+/* Initializes a cursor over upsert records in a validated MenuUpdate view. */
+void prism_menu_upsert_cursor_init(
+    prism_menu_upsert_cursor_t *cursor,
+    const prism_menu_update_view_t *view);
+
+/*
+ * Reads the next validated upsert record into `out_rec`.
+ * Returns 1 if a record was yielded, 0 at end of stream, or negative PRISM_ERR_*.
+ */
+int32_t prism_menu_upsert_next(
+    prism_menu_upsert_cursor_t *cursor,
+    prism_menu_node_record_view_t *out_rec);
+
+/* Returns the `index`-th child item_id from a validated menu node record view, or 0. */
+int32_t prism_menu_record_child_id(
+    const prism_menu_node_record_view_t *rec,
+    int32_t index);
 
 #ifdef __cplusplus
 }

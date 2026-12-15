@@ -806,6 +806,26 @@ test "Extended HostEvent tags 12..22 roundtrip with 8-byte alignment, CJK, and E
       arg0=400,
       arg1=120,
     ),
+    @wire.HostEvent::WorkspaceAction(
+      action=@wire.WORKSPACE_ACTION_SCROLL_DROP_DOCK,
+      arg0=160,
+      arg1=0,
+    ),
+    @wire.HostEvent::WorkspaceAction(
+      action=@wire.WORKSPACE_ACTION_REBUILD_MENU,
+      arg0=0,
+      arg1=0,
+    ),
+    @wire.HostEvent::WorkspaceAction(
+      action=@wire.WORKSPACE_ACTION_TOGGLE_MENU_SAVE_ENABLED,
+      arg0=0,
+      arg1=0,
+    ),
+    @wire.HostEvent::WorkspaceAction(
+      action=@wire.WORKSPACE_ACTION_TOGGLE_MENU_AUTO_SAVE,
+      arg0=1,
+      arg1=0,
+    ),
     @wire.HostEvent::ClipboardPaste(text="Copied 中文 🚀 text"),
     @wire.HostEvent::ClipboardPaste(text=""),
   ]
@@ -985,9 +1005,18 @@ test "Extended HostEvent tags 12..22 reject truncated, unaligned, out-of-range, 
   )
   assert_eq(
     @wire.encode_host_event(
-      @wire.HostEvent::WorkspaceAction(action=9, arg0=0, arg1=0),
+      @wire.HostEvent::WorkspaceAction(
+        action=@wire.WORKSPACE_ACTION_MAX + 1,
+        arg0=0,
+        arg1=0,
+      ),
     ),
-    Err(@wire.ProtocolError::InvalidEnumTag(offset=16, tag=9)),
+    Err(
+      @wire.ProtocolError::InvalidEnumTag(
+        offset=16,
+        tag=@wire.WORKSPACE_ACTION_MAX + 1,
+      ),
+    ),
   )
   // 5. CaretBlinkTick / ImeUnmarkText / ImeCancelComposition non-zero pad rejected
   let blink = @wire.encode_host_event(@wire.HostEvent::CaretBlinkTick).unwrap()

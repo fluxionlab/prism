@@ -68,6 +68,7 @@ pub(all) struct SessionDiagnostics {
   router_strictly_clean : Bool
   focus_clean : Bool
   a11y_clean : Bool
+  shell_clean : Bool
   tracked_scene_shaped_texts : Int32
   tracked_text_nodes : Int32
   registered_node_cursors : Int32
@@ -87,6 +88,7 @@ pub fn SessionDiagnostics::is_window_strictly_clean(
   self.router_strictly_clean &&
   self.focus_clean &&
   self.a11y_clean &&
+  self.shell_clean &&
   self.tracked_scene_shaped_texts == 0 &&
   self.tracked_text_nodes == 0 &&
   self.registered_node_cursors == 0 &&
@@ -149,6 +151,14 @@ pub(all) struct WorkspaceSnapshot {
   active_layout_nodes : Int32
   active_scene_nodes : Int32
   active_shaped_texts : Int32
+  app_menu_command_count : Int32
+  last_app_menu_command_id : Int32
+  menu_can_save : Bool
+  menu_auto_save_checked : Bool
+  menu_rebuild_count : Int32
+  drop_dock_scroll_y : Double
+  drop_count : Int32
+  last_drop_zone : String
 }
 
 ///|
@@ -313,6 +323,9 @@ pub struct AppSession {
   priv mut last_a11y_patch : @a11y.A11yPatch?
   priv mut last_a11y_update_wire : Bytes?
   priv mut pending_a11y_update_wire : Bytes?
+  priv mut last_menu_patch : @shell.MenuPatch?
+  priv mut last_menu_update_wire : Bytes?
+  priv mut pending_menu_update_wire : Bytes?
 }
 
 ///|
@@ -352,6 +365,8 @@ pub fn AppSession::new_with_runtime(
     name="Window",
     bounds=@locus.Rect::new(0.0, 0.0, safe_w, safe_h),
   )
+  let menu_bar = @shell.MenuBar::new(rt, scheduler~)
+  let drop_router = @shell.DropRouter::new(rt)
   let cursors = @widgets.CursorRegistry::new()
   let text_query = DelegatingTextLayoutQuery::new()
   let root_scope = rt.create_scope()
@@ -385,6 +400,8 @@ pub fn AppSession::new_with_runtime(
     router,
     focus,
     a11y,
+    menu_bar,
+    drop_router,
     cursors,
     text_query,
     viewport_w,
@@ -429,6 +446,9 @@ pub fn AppSession::new_with_runtime(
     last_a11y_patch: None,
     last_a11y_update_wire: None,
     pending_a11y_update_wire: None,
+    last_menu_patch: None,
+    last_menu_update_wire: None,
+    pending_menu_update_wire: None,
   }
 }
 
@@ -529,6 +549,11 @@ fn AppSession::apply_layout_patches(
 ///|
 fn AppSession::resolve_cursor(self : AppSession) -> @wire.CursorKind {
   self.core.resolve_cursor()
+}
+
+///|
+fn AppSession::is_modal_active(self : AppSession) -> Bool {
+  self.core.focus.trap_depth() > 0 || self.core.a11y.active_modal_root() is Some(_)
 }
 
 ///|
@@ -740,6 +765,18 @@ pub fn AppSession::render_frame_wire(
     self.pending_a11y_update_wire = Some(a11y_wire)
   } else {
     self.pending_a11y_update_wire = None
+  }
+  let menu_patch = self.core.menu_bar.sync(
+    platform=self.core.focus.platform(),
+    modal_active=self.is_modal_active(),
+  )
+  self.last_menu_patch = Some(menu_patch)
+  if !menu_patch.is_empty() {
+    let menu_wire = @wire.encode_menu_update(menu_patch.to_wire()).unwrap()
+    self.last_menu_update_wire = Some(menu_wire)
+    self.pending_menu_update_wire = Some(menu_wire)
+  } else {
+    self.pending_menu_update_wire = None
   }
   let display_wire = self.wire_encoder.encode(display_frame)
   let (acquired, retired) = self.collect_text_lifecycle_deltas()
@@ -955,7 +992,16 @@ pub fn AppSession::dispatch_event(
         let key_ev = decode_wire_key_event(
           key_kind, key_code_tag, key_arg, modifiers, text,
         )
-        ignore(self.core.focus.dispatch_key(key_ev))
+        let res = self.core.focus.dispatch_key(key_ev)
+        if !res.handled {
+          ignore(
+            self.core.menu_bar.dispatch_shortcut(
+              self.core.focus.platform(),
+              key_ev,
+              modal_active=self.is_modal_active(),
+            ),
+          )
+        }
       }
       ImeSetMarkedText(
         text~,
@@ -1052,14 +1098,90 @@ pub fn AppSession::dispatch_event(
             )
           _ => ()
         }
-      IdleTick
-      | Close
-      | SurfaceLost
-      | MenuCommand(..)
-      | DragEnter(..)
-      | DragOver(..)
-      | DragLeave
-      | DragDrop(..) => ()
+      MenuCommand(command_id~, source~) =>
+        match
+          (
+            @shell.MenuCommandId::from_raw(command_id),
+            @shell.MenuCommandSource::from_tag(source),
+          ) {
+          (Some(cid), Some(src)) =>
+            ignore(
+              self.core.menu_bar.dispatch_command(
+                cid,
+                modal_active=self.is_modal_active(),
+                source=src,
+              ),
+            )
+          _ => ()
+        }
+      DragEnter(
+        x~,
+        y~,
+        allowed_effects~,
+        data_kind~,
+        modifiers~,
+        text~,
+        paths~,
+      ) => {
+        let payload = @shell.DragPayload::new(data_kind~, text~, paths~)
+        ignore(
+          self.core.drop_router.handle_drag_enter_xy(
+            self.core.scene,
+            x,
+            y,
+            allowed_effects,
+            modifiers,
+            payload,
+            modal_active=self.is_modal_active(),
+          ),
+        )
+      }
+      DragOver(
+        x~,
+        y~,
+        allowed_effects~,
+        data_kind~,
+        modifiers~,
+        text~,
+        paths~,
+      ) => {
+        let payload = @shell.DragPayload::new(data_kind~, text~, paths~)
+        ignore(
+          self.core.drop_router.handle_drag_over_xy(
+            self.core.scene,
+            x,
+            y,
+            allowed_effects,
+            modifiers,
+            payload,
+            modal_active=self.is_modal_active(),
+          ),
+        )
+      }
+      DragLeave => self.core.drop_router.handle_drag_leave()
+      DragDrop(
+        x~,
+        y~,
+        allowed_effects~,
+        data_kind~,
+        modifiers~,
+        text~,
+        paths~,
+      ) => {
+        let payload = @shell.DragPayload::new(data_kind~, text~, paths~)
+        ignore(
+          self.core.drop_router.handle_drag_drop_xy(
+            self.core.scene,
+            x,
+            y,
+            allowed_effects,
+            modifiers,
+            payload,
+            modal_active=self.is_modal_active(),
+          ),
+        )
+      }
+      IdleTick | Close | SurfaceLost => ()
     }
   })
   self.render_frame_wire(measurer)
@@ -1093,6 +1215,7 @@ pub fn AppSession::destroy_wire(
     let had_focus = self.core.a11y.focused_id().is_valid()
     let had_modal = self.core.a11y.active_modal_root() is Some(_)
     let next_a11y_seq = self.core.a11y.seq() + 1
+    let next_menu_seq = self.core.menu_bar.seq() + 1
     self.disposed = true
     self.root_scope.dispose()
     if self.pending_commit is Some(_) {
@@ -1101,6 +1224,8 @@ pub fn AppSession::destroy_wire(
     }
     self.core.scheduler.flush()
     ignore(self.core.layout.release_retired_shaped_texts(measurer))
+    self.core.menu_bar.dispose()
+    self.core.drop_router.dispose()
     self.core.a11y.dispose()
     self.core.focus.dispose()
     self.core.router.dispose()
@@ -1109,6 +1234,7 @@ pub fn AppSession::destroy_wire(
     self.scene_active_ids.clear()
     self.pending_commit = None
     self.last_a11y_patch = None
+    self.last_menu_patch = None
     let reset_wire = @wire.encode_a11y_update(
       @wire.A11yUpdateWire::new(
         seq=next_a11y_seq,
@@ -1124,6 +1250,18 @@ pub fn AppSession::destroy_wire(
     ).unwrap()
     self.last_a11y_update_wire = Some(reset_wire)
     self.pending_a11y_update_wire = Some(reset_wire)
+    let menu_reset_wire = @wire.encode_menu_update(
+      @wire.MenuUpdateWire::new(
+        seq=next_menu_seq,
+        full_reset=true,
+        modal_active=false,
+        root_ids=[],
+        removed_ids=[],
+        upserts=[],
+      ),
+    ).unwrap()
+    self.last_menu_update_wire = Some(menu_reset_wire)
+    self.pending_menu_update_wire = Some(menu_reset_wire)
     let retired : Array[Int32] = []
     self.host_confirmed_ids.each((raw_id, _) => retired.push(raw_id))
     self.host_confirmed_ids.clear()
@@ -1256,6 +1394,7 @@ pub fn AppSession::diagnostics(self : AppSession) -> SessionDiagnostics {
     router_strictly_clean: self.core.router.diagnostics().is_strictly_clean(),
     focus_clean: self.core.focus.diagnostics().is_clean(),
     a11y_clean: self.core.a11y.diagnostics().is_clean(),
+    shell_clean: self.shell_diagnostics().is_clean(),
     tracked_scene_shaped_texts: tracked_scene_count,
     tracked_text_nodes: self.core.text_nodes.length(),
     registered_node_cursors: self.core.cursors.active_count(),
@@ -1518,6 +1657,71 @@ pub fn AppSession::request_a11y_full_reset(self : AppSession) -> Unit {
   if !self.disposed {
     self.core.a11y.request_full_reset()
   }
+}
+
+///|
+/// Exposes read/inspection access to the underlying declarative `@shell.MenuBar`.
+pub fn AppSession::menu_bar(self : AppSession) -> @shell.MenuBar {
+  self.core.menu_bar
+}
+
+///|
+/// Exposes read/inspection access to the underlying `@shell.DropRouter`.
+pub fn AppSession::drop_router(self : AppSession) -> @shell.DropRouter {
+  self.core.drop_router
+}
+
+///|
+/// Returns the most recent `@shell.MenuPatch` produced by `render_frame_wire`, if any.
+pub fn AppSession::last_menu_patch(self : AppSession) -> @shell.MenuPatch? {
+  self.last_menu_patch
+}
+
+///|
+/// Returns the most recently encoded non-empty `MenuUpdateWire` bytes, if any.
+pub fn AppSession::last_menu_update_wire(self : AppSession) -> Bytes? {
+  self.last_menu_update_wire
+}
+
+///|
+/// Takes and clears the pending encoded `MenuUpdateWire` emitted by the latest
+/// frame or teardown (returns `None` when the latest frame had no menu delta).
+pub fn AppSession::take_pending_menu_update_wire(self : AppSession) -> Bytes? {
+  let out = self.pending_menu_update_wire
+  self.pending_menu_update_wire = None
+  out
+}
+
+///|
+/// Forces the next rendered frame to emit a `full_reset` `MenuUpdateWire`.
+pub fn AppSession::request_menu_full_reset(self : AppSession) -> Unit {
+  if !self.disposed {
+    self.core.menu_bar.request_full_reset()
+  }
+}
+
+///|
+/// Queries non-reentrant drag-and-drop feedback (current effect, active target,
+/// and last accepted drop text/paths).
+pub fn AppSession::query_drag_feedback(
+  self : AppSession,
+) -> @shell.DragFeedback {
+  if self.disposed {
+    @shell.DragFeedback::idle()
+  } else {
+    self.core.drop_router.query_drag_feedback()
+  }
+}
+
+///|
+/// Returns combined shell diagnostics across `MenuBar` and `DropRouter`.
+pub fn AppSession::shell_diagnostics(
+  self : AppSession,
+) -> @shell.ShellDiagnostics {
+  @shell.ShellDiagnostics::from_parts(
+    self.core.menu_bar.diagnostics(),
+    self.core.drop_router.diagnostics(),
+  )
 }
 
 ///|

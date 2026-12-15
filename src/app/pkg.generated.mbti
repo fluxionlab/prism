@@ -14,6 +14,7 @@ import {
   "fluxionlab/prism/a11y",
   "fluxionlab/prism/editor",
   "fluxionlab/prism/focus",
+  "fluxionlab/prism/shell",
   "fluxionlab/prism/widgets",
   "fluxionlab/prism/wire",
   "moonbitlang/core/debug",
@@ -29,6 +30,30 @@ pub const APP_KIND_LIFECYCLE_PROBE : Int32 = 3
 pub const APP_KIND_TOGGLE_BANNER : Int32 = 1
 
 pub const APP_KIND_WORKSPACE : Int32 = 4
+
+pub const WORKSPACE_CMD_DISMISS_MODAL : Int32 = 108
+
+pub const WORKSPACE_CMD_EXPORT_CSV : Int32 = 103
+
+pub const WORKSPACE_CMD_NEW_ITEM : Int32 = 101
+
+pub const WORKSPACE_CMD_OPEN_MODAL : Int32 = 107
+
+pub const WORKSPACE_CMD_RESET_SPLIT : Int32 = 106
+
+pub const WORKSPACE_CMD_SAVE : Int32 = 102
+
+pub const WORKSPACE_CMD_TOGGLE_AUTO_SAVE : Int32 = 104
+
+pub const WORKSPACE_CMD_TOGGLE_SAVE_ENABLED : Int32 = 105
+
+pub const WORKSPACE_DROP_CARD_INSET_X : Double = 4.0
+
+pub const WORKSPACE_DROP_DOCK_HEIGHT : Double = 180.0
+
+pub const WORKSPACE_DROP_DOCK_MAX_SCROLL : Double = 200.0
+
+pub const WORKSPACE_DROP_DOCK_RADIUS : Double = 24.0
 
 pub const WORKSPACE_ROW_COUNT : Int32 = 100000
 
@@ -87,13 +112,17 @@ pub fn AppSession::destroy_wire(Self, &@text.TextMeasurer) -> Bytes
 pub fn AppSession::diagnostics(Self) -> SessionDiagnostics
 pub fn AppSession::dispatch_event(Self, @wire.HostEvent, &@text.TextMeasurer) -> Bytes
 pub fn AppSession::dispatch_event_wire(Self, Bytes, &@text.TextMeasurer) -> Result[Bytes, @wire.ProtocolError]
+pub fn AppSession::drop_router(Self) -> @shell.DropRouter
 pub fn AppSession::focus_manager(Self) -> @focus.FocusManager
 pub fn AppSession::has_pending_commit(Self) -> Bool
 pub fn AppSession::is_disposed(Self) -> Bool
 pub fn AppSession::last_a11y_patch(Self) -> @a11y.A11yPatch?
 pub fn AppSession::last_a11y_update_wire(Self) -> Bytes?
+pub fn AppSession::last_menu_patch(Self) -> @shell.MenuPatch?
+pub fn AppSession::last_menu_update_wire(Self) -> Bytes?
 pub fn AppSession::last_stats(Self) -> FrameStats
 pub fn AppSession::layout_engine(Self) -> @layout.LayoutEngine
+pub fn AppSession::menu_bar(Self) -> @shell.MenuBar
 pub fn AppSession::new((ViewCtx) -> Unit, width~ : Double, height~ : Double, scale_factor? : Double) -> Self
 pub fn AppSession::new_by_kind(Int32, width~ : Double, height~ : Double, scale_factor? : Double) -> Self?
 pub fn AppSession::new_with_runtime(@core.Runtime, @core.QueueScheduler, (ViewCtx) -> Unit, width~ : Double, height~ : Double, scale_factor? : Double) -> Self
@@ -101,6 +130,7 @@ pub fn AppSession::on_surface_lost(Self) -> Unit
 pub fn AppSession::pending_frame_seq(Self) -> Int32?
 pub fn AppSession::platform(Self) -> @focus.PlatformKind
 pub fn AppSession::pointer_router(Self) -> @input.PointerRouter
+pub fn AppSession::query_drag_feedback(Self) -> @shell.DragFeedback
 pub fn AppSession::query_ime_rect_for_range(Self, Int32, Int32) -> (@math.Rect, Int32, Int32)?
 pub fn AppSession::query_ime_substring(Self, Int32, Int32) -> (String, Int32, Int32)?
 pub fn AppSession::query_interaction_state(Self) -> InteractionState
@@ -108,13 +138,16 @@ pub fn AppSession::query_workspace_snapshot(Self) -> WorkspaceSnapshot?
 pub fn AppSession::reject_frame(Self, Int32) -> Result[Unit, FrameAckError]
 pub fn AppSession::render_frame_wire(Self, &@text.TextMeasurer) -> Bytes
 pub fn AppSession::request_a11y_full_reset(Self) -> Unit
+pub fn AppSession::request_menu_full_reset(Self) -> Unit
 pub fn AppSession::scale_factor(Self) -> Double
 pub fn AppSession::scene_graph(Self) -> @scene.SceneGraph
 pub fn AppSession::set_clipboard_handlers(Self, write~ : ((String) -> Bool)?, read~ : (() -> String?)?) -> Unit
 pub fn AppSession::set_clipboard_text(Self, String) -> Unit
 pub fn AppSession::set_platform(Self, @focus.PlatformKind) -> Unit
 pub fn AppSession::set_text_layout_query(Self, &@text.TextLayoutQuery?) -> Unit
+pub fn AppSession::shell_diagnostics(Self) -> @shell.ShellDiagnostics
 pub fn AppSession::take_pending_a11y_update_wire(Self) -> Bytes?
+pub fn AppSession::take_pending_menu_update_wire(Self) -> Bytes?
 pub fn AppSession::viewport_height(Self) -> Double
 pub fn AppSession::viewport_width(Self) -> Double
 
@@ -166,6 +199,7 @@ pub fn DesktopRuntime::is_window_alive(Self, @wire.WindowHandle) -> Bool
 pub fn DesktopRuntime::new() -> Self
 pub fn DesktopRuntime::on_surface_lost(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::query_diagnostics(Self, @wire.WindowHandle) -> Result[SessionDiagnostics, WindowError]
+pub fn DesktopRuntime::query_drag_feedback(Self, @wire.WindowHandle) -> Result[@shell.DragFeedback, WindowError]
 pub fn DesktopRuntime::query_ime_rect_for_range(Self, @wire.WindowHandle, Int32, Int32) -> Result[(@math.Rect, Int32, Int32)?, WindowError]
 pub fn DesktopRuntime::query_ime_substring(Self, @wire.WindowHandle, Int32, Int32) -> Result[(String, Int32, Int32)?, WindowError]
 pub fn DesktopRuntime::query_interaction_state(Self, @wire.WindowHandle) -> Result[InteractionState, WindowError]
@@ -174,11 +208,13 @@ pub fn DesktopRuntime::query_workspace_snapshot(Self, @wire.WindowHandle) -> Res
 pub fn DesktopRuntime::reject_frame(Self, @wire.WindowHandle, Int32) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::render_frame_wire(Self, @wire.WindowHandle, &@text.TextMeasurer) -> Result[Bytes, WindowError]
 pub fn DesktopRuntime::request_a11y_full_reset(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
+pub fn DesktopRuntime::request_menu_full_reset(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::runtime_diagnostics(Self) -> @core.RetainedDiagnostics
 pub fn DesktopRuntime::set_window_clipboard_handlers(Self, @wire.WindowHandle, write~ : ((String) -> Bool)?, read~ : (() -> String?)?) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::set_window_platform(Self, @wire.WindowHandle, @focus.PlatformKind) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::set_window_text_layout_query(Self, @wire.WindowHandle, &@text.TextLayoutQuery?) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::take_pending_a11y_update_wire(Self, @wire.WindowHandle) -> Result[Bytes?, WindowError]
+pub fn DesktopRuntime::take_pending_menu_update_wire(Self, @wire.WindowHandle) -> Result[Bytes?, WindowError]
 pub fn DesktopRuntime::window_diagnostics(Self, @wire.WindowHandle) -> Result[SessionDiagnostics, WindowError]
 pub fn DesktopRuntime::window_session(Self, @wire.WindowHandle) -> Result[AppSession, WindowError]
 
@@ -263,6 +299,7 @@ pub(all) struct SessionDiagnostics {
   router_strictly_clean : Bool
   focus_clean : Bool
   a11y_clean : Bool
+  shell_clean : Bool
   tracked_scene_shaped_texts : Int32
   tracked_text_nodes : Int32
   registered_node_cursors : Int32
@@ -337,8 +374,10 @@ pub fn ViewCtx::bind_a11y_value(Self, @a11y.A11yNodeId, () -> String, scope? : @
 pub fn ViewCtx::component(Self, (Self) -> Unit) -> Unit
 pub fn[T : Eq] ViewCtx::computed(Self, () -> T) -> @core.Computed[T]
 pub fn ViewCtx::cursor_registry(Self) -> @widgets.CursorRegistry
+pub fn ViewCtx::drop_router(Self) -> @shell.DropRouter
 pub fn ViewCtx::focus_manager(Self) -> @focus.FocusManager
 pub fn ViewCtx::layout_engine(Self) -> @layout.LayoutEngine
+pub fn ViewCtx::menu_bar(Self) -> @shell.MenuBar
 pub fn ViewCtx::mount_dynamic(Self, () -> Bool, (Self) -> Unit) -> Unit
 pub fn ViewCtx::on_clear_last_node(Self, () -> Unit) -> Unit
 pub fn ViewCtx::on_probe_step(Self, (Int32) -> Unit) -> Unit
@@ -370,20 +409,26 @@ pub fn VirtualHost::clipboard_text(Self) -> String
 pub fn VirtualHost::close(Self) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError]
 pub fn VirtualHost::current_cursor(Self) -> @wire.CursorKind
 pub fn VirtualHost::diagnostics(Self) -> VirtualHostDiagnostics
+pub fn VirtualHost::drop_router(Self) -> @shell.DropRouter
 pub fn VirtualHost::last_a11y_patch(Self) -> @a11y.A11yPatch?
 pub fn VirtualHost::last_a11y_update_wire(Self) -> Bytes?
 pub fn VirtualHost::last_drawn_texts(Self) -> Array[String]
 pub fn VirtualHost::last_frame(Self) -> @wire.DecodedFrameCommit?
+pub fn VirtualHost::last_menu_patch(Self) -> @shell.MenuPatch?
+pub fn VirtualHost::last_menu_update_wire(Self) -> Bytes?
 pub fn VirtualHost::last_stats(Self) -> FrameStats
+pub fn VirtualHost::menu_bar(Self) -> @shell.MenuBar
 pub fn VirtualHost::new((ViewCtx) -> Unit, width? : Double, height? : Double, scale_factor? : Double) -> Self
 pub fn VirtualHost::new_by_kind(Int32, width? : Double, height? : Double, scale_factor? : Double) -> Self?
 pub fn VirtualHost::platform(Self) -> @focus.PlatformKind
+pub fn VirtualHost::query_drag_feedback(Self) -> @shell.DragFeedback
 pub fn VirtualHost::query_ime_rect_for_range(Self, Int32, Int32) -> (@math.Rect, Int32, Int32)?
 pub fn VirtualHost::query_ime_substring(Self, Int32, Int32) -> (String, Int32, Int32)?
 pub fn VirtualHost::query_interaction_state(Self) -> InteractionState
 pub fn VirtualHost::query_workspace_snapshot(Self) -> WorkspaceSnapshot?
 pub fn VirtualHost::send_a11y_action(Self, @a11y.A11yNodeId, @a11y.A11yAction) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError]
 pub fn VirtualHost::send_event(Self, @wire.HostEvent) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError]
+pub fn VirtualHost::send_menu_command(Self, @shell.MenuCommandId, source? : @shell.MenuCommandSource) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError]
 pub fn VirtualHost::send_raw_event_wire(Self, Bytes) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError]
 pub fn VirtualHost::set_clipboard_text(Self, String) -> Unit
 pub fn VirtualHost::set_platform(Self, @focus.PlatformKind) -> Unit
@@ -437,6 +482,14 @@ pub(all) struct WorkspaceSnapshot {
   active_layout_nodes : Int32
   active_scene_nodes : Int32
   active_shaped_texts : Int32
+  app_menu_command_count : Int32
+  last_app_menu_command_id : Int32
+  menu_can_save : Bool
+  menu_auto_save_checked : Bool
+  menu_rebuild_count : Int32
+  drop_dock_scroll_y : Double
+  drop_count : Int32
+  last_drop_zone : String
 }
 
 // Type aliases

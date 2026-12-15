@@ -704,12 +704,28 @@ pub const WORKSPACE_ACTION_RESET_SPLIT : Int32 = 7
 pub const WORKSPACE_ACTION_OPEN_CONTEXT_MENU : Int32 = 8
 
 ///|
+/// Workspace action: scroll the rounded-clipped left-pane `DropDock` to vertical offset `arg0`.
+pub const WORKSPACE_ACTION_SCROLL_DROP_DOCK : Int32 = 9
+
+///|
+/// Workspace action: tear down and rebuild the declarative application menu bar.
+pub const WORKSPACE_ACTION_REBUILD_MENU : Int32 = 10
+
+///|
+/// Workspace action: toggle or set (`arg0 == 0` toggle, `> 0` true, `< 0` false) reactive `Save Workspace` enabled state.
+pub const WORKSPACE_ACTION_TOGGLE_MENU_SAVE_ENABLED : Int32 = 11
+
+///|
+/// Workspace action: toggle or set (`arg0 == 0` toggle, `> 0` true, `< 0` false) reactive `Auto-Save` checkbox state.
+pub const WORKSPACE_ACTION_TOGGLE_MENU_AUTO_SAVE : Int32 = 12
+
+///|
 /// Minimum valid workspace action tag.
 pub const WORKSPACE_ACTION_MIN : Int32 = 1
 
 ///|
 /// Maximum valid workspace action tag.
-pub const WORKSPACE_ACTION_MAX : Int32 = 8
+pub const WORKSPACE_ACTION_MAX : Int32 = 12
 
 ///|
 /// Computes the 8-byte aligned encoded byte length for a variable-length UTF-16
