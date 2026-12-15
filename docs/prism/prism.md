@@ -118,7 +118,7 @@ ${范围}，深度求证其中指出的所有问题，如果问题存在就进�
 |---|---|---|---|---|---|---|---|
 | Q-01 | P0 | 已修复 | 编排 | desktop-window-spine | 无 | main | 阅读本文 Q-01 正文 |
 | Q-02 | P0 | 已修复 | 编排 | window-dpi-and-recovery | Q-01 | worktree | 阅读本文 Q-02 正文 |
-| Q-03 | P0 | 未修复 | 编排 | focus-and-text-editor | Q-02 | worktree | 阅读本文 Q-03 正文 |
+| Q-03 | P0 | 修复中 | 编排 | focus-and-text-editor | Q-02 | worktree | 阅读本文 Q-03 正文 |
 | Q-04 | P1 | 未修复 | 编排 | split-and-virtual-table | Q-02 | worktree | 阅读本文 Q-04 正文 |
 | Q-05 | P1 | 未修复 | 编排 | native-ime-and-workspace-host | Q-03, Q-04 | worktree | 阅读本文 Q-05 正文 |
 | Q-06 | P1 | 未修复 | 编排 | native-accessibility | Q-05 | worktree | 阅读本文 Q-06 正文 |
