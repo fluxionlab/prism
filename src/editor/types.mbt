@@ -1,0 +1,188 @@
+///|
+/// Half-open UTF-16 code-unit range `[start, end)` with invariant
+/// `0 <= start <= end`.
+#valtype
+#derive(Eq, Hash, Debug)
+pub struct TextRange {
+  start : Int32
+  end : Int32
+}
+
+///|
+pub fn TextRange::new(start : Int32, end : Int32) -> TextRange {
+  let a = if start < 0 { 0 } else { start }
+  let b = if end < 0 { 0 } else { end }
+  if a <= b {
+    { start: a, end: b }
+  } else {
+    { start: b, end: a }
+  }
+}
+
+///|
+pub fn TextRange::empty(offset : Int32) -> TextRange {
+  let p = if offset < 0 { 0 } else { offset }
+  { start: p, end: p }
+}
+
+///|
+pub fn TextRange::len(self : TextRange) -> Int32 {
+  self.end - self.start
+}
+
+///|
+pub fn TextRange::is_empty(self : TextRange) -> Bool {
+  self.start == self.end
+}
+
+///|
+/// Directional UTF-16 selection defined by `anchor` (fixed origin) and `focus`
+/// (moving caret end). When `anchor == focus`, the selection is a collapsed caret.
+#valtype
+#derive(Eq, Hash, Debug)
+pub struct TextSelection {
+  anchor : Int32
+  focus : Int32
+}
+
+///|
+pub fn TextSelection::caret(offset : Int32) -> TextSelection {
+  let p = if offset < 0 { 0 } else { offset }
+  { anchor: p, focus: p }
+}
+
+///|
+pub fn TextSelection::new(anchor : Int32, focus : Int32) -> TextSelection {
+  let a = if anchor < 0 { 0 } else { anchor }
+  let f = if focus < 0 { 0 } else { focus }
+  { anchor: a, focus: f }
+}
+
+///|
+pub fn TextSelection::start(self : TextSelection) -> Int32 {
+  if self.anchor <= self.focus {
+    self.anchor
+  } else {
+    self.focus
+  }
+}
+
+///|
+pub fn TextSelection::end(self : TextSelection) -> Int32 {
+  if self.anchor >= self.focus {
+    self.anchor
+  } else {
+    self.focus
+  }
+}
+
+///|
+pub fn TextSelection::range(self : TextSelection) -> TextRange {
+  { start: self.start(), end: self.end() }
+}
+
+///|
+pub fn TextSelection::is_collapsed(self : TextSelection) -> Bool {
+  self.anchor == self.focus
+}
+
+///|
+pub fn TextSelection::is_backward(self : TextSelection) -> Bool {
+  self.focus < self.anchor
+}
+
+///|
+pub fn TextSelection::len(self : TextSelection) -> Int32 {
+  self.end() - self.start()
+}
+
+///|
+/// Snapshot of an active IME composition (marked text) session covering both
+/// macOS `NSTextInputClient` and Windows `TSF`/`IMM32` semantics.
+#derive(Eq, Debug)
+pub struct CompositionState {
+  replace_start : Int32
+  original_replaced_text : String
+  original_selection : TextSelection
+  marked_text : String
+  sub_selection_start : Int32
+  sub_selection_end : Int32
+}
+
+///|
+/// Returns the marked-text UTF-16 range in `display_text()` coordinates.
+pub fn CompositionState::marked_range(self : CompositionState) -> TextRange {
+  TextRange::new(
+    self.replace_start,
+    self.replace_start + self.marked_text.length(),
+  )
+}
+
+///|
+/// Returns the active IME sub-selection UTF-16 range in `display_text()`
+/// coordinates.
+pub fn CompositionState::selected_range(self : CompositionState) -> TextRange {
+  TextRange::new(
+    self.replace_start + self.sub_selection_start,
+    self.replace_start + self.sub_selection_end,
+  )
+}
+
+///|
+/// Returns the active IME caret UTF-16 offset in `display_text()` coordinates.
+pub fn CompositionState::caret_offset(self : CompositionState) -> Int32 {
+  self.replace_start + self.sub_selection_end
+}
+
+///|
+/// Outcome of `TextEditorState::apply_external_text(text, expected_version)`.
+#derive(Eq, Hash, Debug)
+pub(all) enum ExternalSyncResult {
+  Applied
+  NoChange
+  IgnoredStale
+  DeferredDuringComposition
+}
+
+///|
+/// Policy controlling how an active IME composition is finalized when the
+/// editor loses keyboard focus (`on_blur`).
+#derive(Eq, Hash, Debug)
+pub(all) enum BlurPolicy {
+  CommitComposition
+  CancelComposition
+}
+
+///|
+/// Configuration for `TextEditorState`.
+#derive(Eq, Debug)
+pub struct EditorConfig {
+  single_line : Bool
+  max_undo_history : Int32
+}
+
+///|
+pub fn EditorConfig::default() -> EditorConfig {
+  { single_line: false, max_undo_history: 256 }
+}
+
+///|
+pub fn EditorConfig::new(
+  single_line? : Bool = false,
+  max_undo_history? : Int32 = 256,
+) -> EditorConfig {
+  let limit = if max_undo_history < 0 { 0 } else { max_undo_history }
+  { single_line, max_undo_history: limit }
+}
+
+///|
+/// Pure-data diagnostic snapshot of `TextEditorState`.
+#derive(Eq, Debug)
+pub struct EditorDiagnostics {
+  utf16_len : Int32
+  undo_depth : Int32
+  redo_depth : Int32
+  has_marked_text : Bool
+  has_pending_external_sync : Bool
+  edit_version : Int64
+}
