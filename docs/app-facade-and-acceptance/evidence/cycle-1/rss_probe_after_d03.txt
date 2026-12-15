@@ -1,0 +1,7 @@
+round=  1 rss=14.50 MB text_live=0 alloc=67 phys_rel=67 viol=0
+round= 25 rss=16.80 MB text_live=0 alloc=1675 phys_rel=1675 viol=0
+round= 50 rss=16.80 MB text_live=0 alloc=3350 phys_rel=3350 viol=0
+round=100 rss=16.80 MB text_live=0 alloc=6700 phys_rel=6700 viol=0
+round=150 rss=16.80 MB text_live=0 alloc=10050 phys_rel=10050 viol=0
+round=200 rss=16.80 MB text_live=0 alloc=13400 phys_rel=13400 viol=0
+SUMMARY: APP_KIND_WORKSPACE(100k) rounds=200 r0=2.59 MB r25=16.80 MB r200=16.80 MB drift_25_200=0.00 MB slope=0.00 KB/round active_windows=0 runtime_clean=1 text_live=0 alloc=13400 phys_rel=13400 viol=0 bytes_rc=0/0

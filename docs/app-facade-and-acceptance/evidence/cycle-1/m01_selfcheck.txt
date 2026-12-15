@@ -1,0 +1,63 @@
+=== 1. Check leaked ViewCtx hooks in src/app/pkg.generated.mbti ===
+leaked_hooks_count=0
+=== 2. Check wire byte offset constants in src/app/pkg.generated.mbti ===
+wire_offset_leaks=0
+=== 3. Check root src/pkg.generated.mbti ===
+// Generated using `moon info`, DON'T EDIT IT
+package "fluxionlab/prism"
+
+// Values
+pub fn version() -> String
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits
+root_pub_count=1
+=== 4. Verify all #export_name symbols & moonbit_init == 1 in release spine_native.a ===
+moonbit_init_count=1
+  OK export: prism_runtime_is_clean
+  OK export: prism_spine_active_session_count
+  OK export: prism_spine_create
+  OK export: prism_spine_create_utf16_probe
+  OK export: prism_spine_destroy
+  OK export: prism_spine_dispatch_event_wire
+  OK export: prism_spine_query_diagnostics
+  OK export: prism_spine_query_last_stats
+  OK export: prism_spine_render_frame
+  OK export: prism_window_ack_frame
+  OK export: prism_window_active_count
+  OK export: prism_window_create
+  OK export: prism_window_create_app
+  OK export: prism_window_create_utf16_probe
+  OK export: prism_window_destroy
+  OK export: prism_window_dispatch_event_wire
+  OK export: prism_window_query_diagnostics
+  OK export: prism_window_query_drag_feedback
+  OK export: prism_window_query_ime_rect_for_range
+  OK export: prism_window_query_ime_substring
+  OK export: prism_window_query_interaction_state
+  OK export: prism_window_query_last_stats
+  OK export: prism_window_query_workspace_snapshot
+  OK export: prism_window_reject_frame
+  OK export: prism_window_render_frame
+  OK export: prism_window_request_a11y_full_reset
+  OK export: prism_window_request_menu_full_reset
+  OK export: prism_window_set_platform
+  OK export: prism_window_surface_lost
+verified_export_symbols=29
+=== 5. Verify readonly upstreams .deps/{delta,layout,locus} ===
+deps/delta dirty=0
+deps/layout dirty=0
+deps/locus dirty=0
+=== 6. Verify 200-round APP_KIND_WORKSPACE C11 RSS probe (final archive) ===
+round=  1 rss=14.50 MB text_live=0 alloc=67 phys_rel=67 viol=0
+round= 25 rss=16.80 MB text_live=0 alloc=1675 phys_rel=1675 viol=0
+round= 50 rss=16.80 MB text_live=0 alloc=3350 phys_rel=3350 viol=0
+round=100 rss=16.80 MB text_live=0 alloc=6700 phys_rel=6700 viol=0
+round=150 rss=16.80 MB text_live=0 alloc=10050 phys_rel=10050 viol=0
+round=200 rss=16.80 MB text_live=0 alloc=13400 phys_rel=13400 viol=0
+SUMMARY: APP_KIND_WORKSPACE(100k) rounds=200 r0=2.59 MB r25=16.80 MB r200=16.80 MB drift_25_200=0.00 MB slope=0.00 KB/round active_windows=0 runtime_clean=1 text_live=0 alloc=13400 phys_rel=13400 viol=0 bytes_rc=0/0

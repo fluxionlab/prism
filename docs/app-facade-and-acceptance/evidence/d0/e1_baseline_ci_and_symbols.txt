@@ -1,0 +1,178 @@
+=== E1: Baseline, SHAs, Toolchain, Symbol Table & Package Audit ===
+HEAD=78fdd568cc2e1236258a276490507f74779ddc18
+STATUS=1 dirty/untracked
+moon 0.1.20261207 (454d7df 2026-12-07) ~/.moon/bin/moon
+moonc v1.0.0-rc2+ca74ebe6d (2026-12-04) ~/.moon/bin/moonc
+moonrun 0.1.20261207 (454d7df 2026-12-07) ~/.moon/bin/moonrun
+v26.13.0
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+dep delta: 77b41bbb4c6d8ce8a9a72b0c7fe42b8c5525eb06 dirty=0
+dep layout: c36d709db611daa51ce74a2422cce39eb9185dd3 dirty=0
+dep locus: bb7d9189293deb9def8e8677265867bb1a46705d dirty=0
+--- Archive symbols (moonbit_init + prism_*) ---
+0000000000000000 T _prism_runtime_is_clean
+0000000000000000 T _prism_spine_set_host_vtable
+0000000000000074 T _prism_spine_clear_host_vtable
+0000000000000094 T _prism_spine_set_window_vtable
+00000000000000c4 T _prism_window_active_count
+00000000000000d8 T _prism_window_query_drag_feedback
+0000000000000108 T _prism_spine_clear_window_vtable
+0000000000000128 T _prism_spine_set_window_interaction_vtable
+000000000000018c T _prism_spine_clear_window_interaction_vtable
+00000000000001e0 T _prism_spine_set_window_a11y_vtable
+000000000000023c T _prism_spine_clear_window_a11y_vtable
+0000000000000258 T _prism_spine_set_window_shell_vtable
+00000000000002b4 T _prism_spine_clear_window_shell_vtable
+0000000000000348 T _prism_spine_last_window_error
+0000000000000354 T _prism_spine_read_last_diagnostics
+00000000000003a4 T _prism_spine_read_last_frame_stats
+00000000000003f4 T _prism_spine_read_last_interaction_state
+000000000000043c T _prism_spine_read_last_ime_rect
+0000000000000484 T _prism_spine_read_last_ime_substring
+0000000000000550 T _prism_spine_read_last_workspace_snapshot
+0000000000000598 T _prism_spine_read_last_drag_feedback
+00000000000005e0 T _prism_spine_read_last_dropped_path
+0000000000000638 T _prism_window_request_menu_full_reset
+00000000000006a8 T _prism_stub_has_host_vtable
+00000000000006b4 T _prism_stub_has_window_vtable
+00000000000006c0 T _prism_stub_store_last_window_error
+00000000000006cc T _prism_stub_measure_text
+000000000000090c T _prism_stub_release_layout_text
+0000000000000940 T _prism_stub_emit_frame_commit
+0000000000000964 T _prism_window_request_a11y_full_reset
+0000000000000984 T _prism_stub_window_measure_text
+0000000000000bc4 T _prism_stub_window_release_layout_text
+0000000000000bf8 T _prism_stub_window_emit_frame_commit
+0000000000000c3c T _prism_stub_window_emit_a11y_update
+0000000000000c80 T _prism_stub_window_emit_menu_update
+0000000000000c90 T _prism_window_query_workspace_snapshot
+0000000000000cc4 T _prism_stub_store_diagnostics
+0000000000000d04 T _prism_stub_window_caret_rect
+0000000000000e28 T _prism_stub_window_selection_rects
+0000000000001040 T _prism_stub_window_hit_test_point
+0000000000001138 T _prism_stub_window_clipboard_write_utf16
+0000000000001180 T _prism_stub_window_clipboard_read_utf16
+00000000000011b0 T _prism_window_query_ime_substring
+00000000000013f4 T _prism_stub_store_interaction_state
+00000000000014b8 T _prism_stub_store_ime_rect
+00000000000014e0 T _prism_stub_store_ime_substring
+00000000000015d8 T _prism_stub_store_workspace_snapshot
+0000000000001970 T _prism_stub_store_drag_feedback
+0000000000001a80 T _prism_window_query_ime_rect_for_range
+0000000000001ab4 T _prism_stub_append_dropped_path
+0000000000001b84 T _prism_stub_store_frame_stats
+0000000000001bc0 T _prism_stub_inspect_utf16
+0000000000002368 T _prism_window_query_interaction_state
+0000000000002b98 T _prism_window_set_platform
+0000000000002edc T _prism_window_query_last_stats
+00000000000033c0 T _prism_window_query_diagnostics
+0000000000003944 T _prism_window_destroy
+0000000000003c7c T _prism_window_surface_lost
+0000000000003fd4 T _prism_window_reject_frame
+0000000000004484 T _prism_window_ack_frame
+000000000000484c T _prism_window_dispatch_event_wire
+0000000000004ee8 T _prism_window_render_frame
+0000000000005348 T _prism_window_create_utf16_probe
+0000000000005824 T _prism_window_create
+0000000000005d80 T _prism_spine_active_session_count
+0000000000005d94 T _prism_spine_query_last_stats
+00000000000061e8 T _prism_spine_query_diagnostics
+0000000000006430 T _prism_spine_destroy
+0000000000006c74 T _prism_spine_dispatch_event_wire
+00000000000071b8 T _prism_spine_render_frame
+00000000000074e8 T _prism_spine_create_utf16_probe
+000000000000765c T _prism_spine_create
+00000000000077b8 T _moonbit_init
+--- Package dependency graph ---
+[src/moon.pkg]
+import {
+  "fluxionlab/delta",
+  "fluxionlab/layout",
+  "fluxionlab/locus",
+} for "test"
+[src/a11y/moon.pkg]
+import {
+  "fluxionlab/delta",
+  "fluxionlab/locus",
+  "fluxionlab/prism/focus",
+}
+[src/app/moon.pkg]
+import {
+  "fluxionlab/delta",
+  "fluxionlab/layout",
+  "fluxionlab/locus",
+  "fluxionlab/prism/a11y",
+  "fluxionlab/prism/editor",
+  "fluxionlab/prism/focus",
+  "fluxionlab/prism/shell",
+  "fluxionlab/prism/virtual",
+  "fluxionlab/prism/widgets",
+  "fluxionlab/prism/wire",
+}
+[src/editor/moon.pkg]
+import {
+  "fluxionlab/delta",
+  "fluxionlab/layout",
+  "fluxionlab/locus",
+  "fluxionlab/prism/focus",
+}
+[src/focus/moon.pkg]
+import {
+  "fluxionlab/delta",
+  "fluxionlab/locus",
+}
+[src/shell/moon.pkg]
+import {
+  "fluxionlab/delta",
+  "fluxionlab/locus",
+  "fluxionlab/prism/focus",
+  "fluxionlab/prism/wire",
+}
+[src/spine_native/moon.pkg]
+import {
+  "fluxionlab/layout",
+  "fluxionlab/prism/app",
+  "fluxionlab/prism/focus",
+  "fluxionlab/prism/shell",
+  "fluxionlab/prism/wire",
+}
+
+options(
+  "native-stub": ["spine_stub.c"],
+  "supported_targets": "native",
+)
+
+pkgtype(
+  kind: "foreign_library",
+)
+[src/virtual/moon.pkg]
+import {
+  "fluxionlab/delta",
+  "fluxionlab/layout",
+  "fluxionlab/locus",
+}
+[src/widgets/moon.pkg]
+import {
+  "fluxionlab/delta",
+  "fluxionlab/layout",
+  "fluxionlab/locus",
+  "fluxionlab/prism/wire",
+}
+
+import {
+  "fluxionlab/prism/virtual",
+} for "test"
+[src/wire/moon.pkg]
+import {
+  "fluxionlab/locus",
+}
+--- Private path scan (excluding docs/prism and docs/<task>) ---
+src/shell/shell_test.mbt:425:    @shell.normalize_local_path("file:///C:/Users/测试//报告_🚀.txt/"),
+src/shell/shell_test.mbt:426:    "C:/Users/测试/报告_🚀.txt",
+src/shell/shell_test.mbt:430:    "C:/Users/测试/目录/文档_😀.md",
+src/shell/shell_test.mbt:451:    ["/tmp/测试目录/报告_😀.txt", "C:/Users/测试/报告_🚀.txt"],
+src/shell/shell_test.mbt:657:    "C:/Users/测试/附件_🚀.pdf",
+--- Outdated skeleton markers in docs ---
+README.mbt.md:5:The root package currently exposes `version()`. The [upstream contract tests](src/upstream_contract_test.mbt) verify `@delta` ownership scopes, `@layout` incremental geometry and UTF-16 caret queries, and `@locus` shared shaped-text lifecycles, world-coordinate IME mapping, 4K disjoint partial damage, and stationary-cursor LCA hover routing. Native macOS and Windows hosts are planned in the [execution queue](docs/prism/prism.md).
+docs/agent-project-profile.md:7:**当前为工程骨架。** [根包公开接口](../src/pkg.generated.mbti)只有 `version()`。[包清单](../src/moon.pkg)仅在测试中导入 `@delta`、`@layout`、`@locus`。[烟测](../src/prism_test.mbt)覆盖三层绑定与严格清理。[跨仓回归](../src/upstream_contract_test.mbt)验证共享文本退役、代数换绑、滚动容器下 IME 光标世界坐标映射、4K 双角微脏区与静止指针滚轮悬停同步，以及父作用域销毁期拦截。尚无组件协调器、桌面宿主协议、原生导出包或 macOS / Windows 宿主工程。

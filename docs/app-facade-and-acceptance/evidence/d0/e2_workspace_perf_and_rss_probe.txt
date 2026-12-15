@@ -1,0 +1,21 @@
+=== E2: Workspace 100k Per-Round Timing & RSS Probe ===
+C11 50 rounds APP_KIND_WORKSPACE(100k): total=224.5 ms (4.49 ms/round, est 200 rounds=0.90 s), rss_start=2.59 MB, rss_r20=57.91 MB, rss_r50=123.97 MB, delta_20_50=66.06 MB, runtime_clean=1
+--- MoonBit src/app full test timing across native/js/wasm-gc ---
+[target=native]
+Total tests: 25, passed: 25, failed: 0.
+real 0.21
+user 0.21
+sys 0.08
+[target=js]
+Total tests: 25, passed: 25, failed: 0.
+real 0.43
+user 0.70
+sys 0.12
+[target=wasm-gc]
+Total tests: 25, passed: 25, failed: 0.
+real 0.23
+user 0.33
+sys 0.10
+APP_KIND_COUNTER (200 rounds): r0=2.61 MB, q1=3.56 MB, q2=3.59 MB, q3=3.59 MB, end=3.59 MB, delta(q1->end)=0.03 MB (0.2 KB/round)
+APP_KIND_DPI_SEAM_TEST (200 rounds): r0=3.62 MB, q1=3.70 MB, q2=3.70 MB, q3=3.70 MB, end=3.70 MB, delta(q1->end)=0.00 MB (0.0 KB/round)
+APP_KIND_WORKSPACE (100 rounds): r0=3.70 MB, q1=63.81 MB, q2=120.86 MB, q3=176.84 MB, end=233.53 MB, delta(q1->end)=169.72 MB (2317.2 KB/round)

@@ -1,0 +1,64 @@
+=== E3: Docs Link Audit, Leaked Public API Audit & RC Cycle Root-Cause Evidence ===
+OK README.mbt.md -> src/upstream_contract_test.mbt
+OK README.mbt.md -> docs/prism/prism.md
+OK README.mbt.md -> docs/agent-project-profile.md
+OK README.mbt.md -> docs/desktop-architecture-overview.md
+OK AGENTS.md -> docs/agent-project-profile.md
+OK AGENTS.md -> docs/desktop-architecture-overview.md
+OK docs/agent-project-profile.md -> ../src/pkg.generated.mbti
+OK docs/agent-project-profile.md -> ../src/moon.pkg
+OK docs/agent-project-profile.md -> ../src/prism_test.mbt
+OK docs/agent-project-profile.md -> ../src/upstream_contract_test.mbt
+OK docs/agent-project-profile.md -> desktop-architecture-overview.md
+OK docs/agent-project-profile.md -> ../scripts/ci.sh
+OK docs/agent-project-profile.md -> ../AGENTS.md
+OK docs/agent-project-profile.md -> desktop-architecture-overview.md
+OK docs/agent-project-profile.md -> ../scripts/check-native-hosts.sh
+OK docs/desktop-architecture-overview.md -> agent-project-profile.md
+OK docs/desktop-architecture-overview.md -> ../.github/workflows/ci.yml
+OK docs/desktop-architecture-overview.md -> ../src/upstream_contract_test.mbt
+Total broken links: 0
+--- Leaked internal ViewCtx hooks in src/app/pkg.generated.mbti ---
+382:pub fn ViewCtx::on_clear_last_node(Self, () -> Unit) -> Unit
+383:pub fn ViewCtx::on_probe_step(Self, (Int32) -> Unit) -> Unit
+384:pub fn ViewCtx::on_visual_only_trigger(Self, () -> Unit) -> Unit
+385:pub fn ViewCtx::on_workspace_action(Self, (Int32, Int32, Int32) -> Unit) -> Unit
+--- Ref fields in src/app/workspace.mbt missing cleanup in root_owner.on_cleanup ---
+278:  let split_ref : Ref[@widgets.SplitPane?] = Ref(None)
+279:  let tree_ref : Ref[@virtual.VirtualTree[String, String]?] = Ref(None)
+285:  let table_scroll_ref : Ref[@widgets.ScrollView?] = Ref(None)
+286:  let table_ref : Ref[@virtual.VirtualTable[Int32, Int32]?] = Ref(None)
+287:  let menu_ref : Ref[@widgets.ContextMenu?] = Ref(None)
+288:  let overlay_ref : Ref[@widgets.OverlayLayer?] = Ref(None)
+297:    match tree_ref.val {
+352:    match table_scroll_ref.val {
+356:    match table_ref.val {
+360:    match overlay_ref.val {
+476:    split_ref.val = Some(split)
+503:      match tree_ref.val {
+635:                  match tree_ref.val {
+673:                  match tree_ref.val {
+685:                match tree_ref.val {
+--- root_owner.on_cleanup tail (lines 2340-2351) ---
+  root_owner.on_cleanup(() => {
+    core.snapshot_provider.val = None
+    dispose_app_menu()
+    dispose_menu_a11y()
+    mounted_editors.clear()
+    row_mount_counts.clear()
+    row_saved_texts.clear()
+    row_a11y_nodes.clear()
+    row_a11y_cells.clear()
+    tree_item_a11y_entries.clear()
+  })
+}
+--- FenwickHeights::clear implementation ---
+392:pub fn FenwickHeights::clear(self : FenwickHeights) -> Unit {
+393-  self.heights = []
+394-  self.bit = [0.0]
+395-}
+396-
+397-///|
+398-/// Largest `pos` in `[0, n]` such that `prefix_sum(pos) <= target`.
+399-fn FenwickHeights::upper_bound_le(
+400-  self : FenwickHeights,
