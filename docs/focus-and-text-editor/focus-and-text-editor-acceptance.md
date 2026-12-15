@@ -2,60 +2,102 @@
 
 ## 未闭合缺陷
 
-当前未闭合阻塞缺陷：**`0` 项**（`M-02` 保持 `开放`，`M-02.1` 已在 `cycle 4` 验收通过并推进至 `M-02.2`）。
+当前未闭合阻塞缺陷：**`2` 项**（`DEF-09`、`DEF-10`；`M-02` 已由 `待审` 恢复为 `开放`，需续用同一步 `M-02.2` 工作者闭合两项阻塞缺陷并补齐先红后绿回归证据后再次交验）。
 
-### 当前里程碑（`M-02`）已闭合缺陷卡片汇总（均已于提交 `35d2e07` 闭合并在 `cycle 4` 独立复验通过）
+### 阻塞缺陷卡片（当前里程碑 `M-02`）
 
-- **`DEF-05`（已闭合 @ `35d2e07`，原阻塞）**：`apply_external_text(..., record_undo=true)` 经组合态延迟路径重验时丢失 `record_undo` 并清空 Undo 栈（`跨边界丢字段` · `src/editor/`，基线不可复现，逃逸类别 `B 用例不足`）。闭合证据：统一经 `apply_external_payload` 传递 `record_undo`，`DEF-05` 回归测试与独立对抗 `ADV4-1`（`on_blur`、`redo`、乱序版本、`NoChange`）三后端全绿。
-- **`DEF-06`（已闭合 @ `35d2e07`，原阻塞）**：`set_marked_text` / `update_composition` 在 `\r` 与 `\n` 接缝处产出劈裂 `\r\n` 簇的 `marked_range` / `selected_range` / `caret_offset`（`状态模型缺维度` · `src/editor/`，基线不可复现，逃逸类别 `B 用例不足`）。闭合证据：`CompositionState` 经单一入口 `make_composition_state` 在 `display_text()` 上对齐并保留原始提交边界，`DEF-06` 回归测试与独立对抗 `ADV4-2` 三后端全绿。
-- **`DEF-07`（已闭合 @ `35d2e07`，原阻塞，已完成结构性修改）**：`set_marked_text` 与 `insert_text` 将未对齐 `replacement_range` 直接与 `comp.marked_range()` 裸比较导致提前提交、双条 Undo 与取消失真（`多副本漂移` · `src/editor/`，基线不可复现，逃逸类别 `B 用例不足`）。闭合证据：3 处比较收束至单一 `is_replacement_matching_marked`，静态审计全文件仅 1 处比较点，负向变异稳定失败（`mut_def07_exit=2`），`DEF-07` 回归测试与 `ADV4-3` 三后端全绿。
-- **`DEF-08`（已闭合 @ `35d2e07`，原阻塞，已完成结构性修改）**：活跃组合期存在高版本 `pending_external_sync` 时，`cut`/`insert_text`/`set_marked_text` 等复合操作在 `unmark_text()` 触发缓冲替换后继续将旧坐标施用于新权威文本（`异步竞态` · `src/editor/`，基线不可复现，逃逸类别 `B 用例不足`）。闭合证据：全部组合态变更/范围复合入口收束至 `finalize_composition_for_edit()`，负向变异稳定失败（`mut_def08_exit=2`），`DEF-08` 回归测试与 `ADV4-4` 覆盖全部剩余入口三后端全绿。
+#### `DEF-09`（阻塞 · **`DEF-08` 复发** · 要求结构性修改）
+- **现象**：在活跃 IME 组合态期间存在高版本 `pending_external_sync`（`expected_version >= edit_version`）时，两类依赖外部布局/屏幕坐标的复合入口在组合退出触发权威缓冲替换后，继续把组合前的陈旧布局坐标施用于新权威文本：
+  1. **视图指针单击/拖拽路径（`src/editor/view.mbt#L1293-L1372`）**：用户在活跃组合态（如 `"Local"` + marked `"ime"`）且存在高版本延迟外部同步（如 `"ServerAuth"`, `99L` 或同文本 `"Localime"`, `99L`）时执行一次正常单击（`PointerInput::down` + 同点 `PointerInput::up`）。`Down` 中 `state.set_caret`/`set_selection` 已因权威同步接管而放弃定位（光标留在 `8`），但 `handle_pointer_down` 仍设置 `drag_anchor = 8` 并获取 `set_pointer_capture`（`dragging_pointer = Some(pid)`）；随后的 `PointerInput::up`（或 `Move`）继续对陈旧的 `"Localime"` 布局帧执行 `hit_test_world_point`，调用 `state.set_selection(8, 1)`，将单次点击篡改为反向选区 `{ anchor: 8, focus: 1 }`（`"erverAu"`）。同类边界还包括：在拖拽捕获进行中若外部调用 `set_text` 或 `apply_external_text` 替换了整个缓冲（`Applied`），旧 `drag_anchor` 与陈旧布局帧同样会污染新文本。
+  2. **视觉行上下移动路径（`src/editor/state.mbt#L1143-L1145,L1223-L1225` → `TextEditorView::move_up` / `move_down`）**：`move_up_with_layout` 与 `move_down_with_layout` 仍调用裸 `ignore(self.unmark_text())` 而非 `finalize_composition_for_edit()`。当 2 行组合态 `"Line1\nLine2"` + `"ime"` 被高版本 1 行权威文本 `"OneLineOnly_0123456789"` 接管后，`move_up_with_layout`（及 `move_down_with_layout`）仍拿组合前的旧 `shaped_id` 查询 `caret_rect` / `hit_test_point`，把单行文本的光标误跳至旧 2 行布局残留偏移（如 `5`）。
+- **证据**：`docs/focus-and-text-editor/evidence/cycle-5/verify_cycle5_adversarial.log`：
+  - `ADV5-1a` 失败：`{ anchor: 8, focus: 1 } != { anchor: 8, focus: 8 }`（单击 `Down+Up` 篡改权威选区）；
+  - `ADV5-1b` 失败：`true is not false`（高版本同文本 `"Localime"` `Down` 仍获取陈旧拖拽捕获）；
+  - `ADV5-3` 失败：`true is not false`（`v_up.move_up()` / `v_down.move_down()` 对陈旧 `shaped_id` 执行跳转）。
+- **根因机制 · 模块**：`异步竞态` · `src/editor/`（与 `DEF-08` 同一根因机制与模块，确认为复发）。
+- **任务基线复现**：否（基线无 `src/editor/`）。
+- **逃逸证明**：在提交 `c6e413c` 上运行工作者声称通过的全部门禁（`./src/editor` 三后端 `22/22`、`bash scripts/ci.sh` 全 7 步）均返回 0。具体漏检点：① `src/editor/view_test.mbt#L1100-L1122` 在 `Down` 后断言了 `caret_offset() == 8`，随后虽派发了 `PointerInput::up` 却**未在 `Up` 后断言 `selection()` 或 `caret_offset()`**，亦未检查 `Down` 后 `is_dragging() == false`；② `cycle 4` 对 `DEF-08` 的普查只覆盖了纯文本编辑/范围方法，遗漏了接受外部 `ShapedTextId` 的 `move_up_with_layout` / `move_down_with_layout`（它们在源码中仍调用裸 `unmark_text()`），且 `M-02.2` 新增 `TextEditorView` 指针层时未沿用 `finalize_composition_for_edit()` 门控。
+- **逃逸类别**：`B 用例不足`（跨层复发，需结构性收束并扩展静态检查口径）。
+- **同类普查**：全量扫描 `src/editor/*.mbt` 全部 `unmark_text` 与 `finalize_composition_for_edit` 调用点（见 `verify_cycle5_adversarial.log` 静态审计输出）：
+  - 纯文本导航方法（`select_all`、`move_left/right`、`move_word_*`、`move_line_*`、`move_doc_*`、`move_up`/`move_down`）均在 `unmark_text()` 后仅读取最新的 `self.committed_text`，不携带外部坐标或 `ShapedTextId`；
+  - 其余全部接受外部坐标、`TextRange` 或 `ShapedTextId` 的入口（`set_caret`、`set_selection`、`insert_text`、`set_marked_text`、`cut`、**`move_up_with_layout`**、**`move_down_with_layout`** 以及视图层 **`handle_pointer_down`/`move`/`up`**）必须 100% 受 `finalize_composition_for_edit()` 或等价权威接管判定保护，且拖拽期间若 `set_text`/`apply_external_text` 替换缓冲必须终止陈旧拖拽捕获。
+- **补救（结构性修改，列入 `M-02` 完成条件）**：
+  - 消除 `src/editor/` 内任何“接受外部坐标/`ShapedTextId`/跨事件拖拽状态却绕过权威同步接管判定继续施用陈旧坐标”的入口：覆盖 `move_up_with_layout`、`move_down_with_layout`、`TextEditorView` 指针按压/移动/抬起全路径（含不同文本与高版本同文本延迟同步，以及拖拽中途外部替换缓冲释放捕获）；
+  - 建立机器可核查的静态约束（全部携带外部坐标或 `ShapedTextId` 的入口 0 处裸调用 `unmark_text()`）并保留针对 `DEF-09` 的先红后绿回归单测与至少 1 处负向变异验证。
+- **阻塞判断与依据**：**阻塞（范围内）** — 直接违反核心目标 2、编号要求 R5/R6/R7、设计 `D-07`/`D-08` 及 Task 零残余价值判断（IME 组合退出版本锁与指针/视觉行坐标一致性），且位于本步新建/修改产品代码中（概念 8）。
+
+#### `DEF-10`（阻塞）
+- **现象**：`TextEditorView::handle_pointer_up`（`src/editor/view.mbt#L1348-L1372`）未校验 `ev.button() == @locus.MouseButton::Left`，与 `handle_pointer_down`（仅接受 `MouseButton::Left` 启动拖拽）不对称。当用户按住鼠标左键拖拽划选期间（`pointer_id = 1`），按下并释放右键或中键（同 `pointer_id = 1`）时，`handle_pointer_up` 会错误终止左键拖拽、释放指针捕获并将选区终点篡改至右键/中键释放位置。
+- **证据**：`docs/focus-and-text-editor/evidence/cycle-5/verify_cycle5_adversarial.log`：`ADV5-2` 失败（`Right` 键 `Up` 后 `view.is_dragging()` 变为 `false`，期望 `true`）。
+- **根因机制 · 模块**：`状态模型缺维度` · `src/editor/`。
+- **任务基线复现**：否（基线无 `src/editor/`）。
+- **逃逸证明**：在 `c6e413c` 上既有 `view_test.mbt#L452-L468` 仅在非拖拽状态下测试了右键按下不改选区，未覆盖左键拖拽期间收到非左键 `Up` 事件，故现有 22/22 测试全绿未能检出。
+- **逃逸类别**：`B 用例不足`。
+- **同类普查**：核查 `TextEditorView` 全部 4 个指针处理器（`Down`/`Move`/`Up`/`Cancel`）：`Down` 已限定 `MouseButton::Left`，`Move` 与 `Cancel` 与按键无关，`Up` 唯一缺少按键匹配判断。
+- **补救（`cycle 6` 运行期复评修订为方案 A，保留 `cycle 5` 旧口径与理由）**：
+  - **原 `cycle 5` 口径（已替换）**：要求左键拖拽期间同 `pointer_id` 收到非左键 `Up` 时保持 `is_dragging() == true` 且 `router.captured_node(pid) == Some(scene_root)`。
+  - **替换理由**：经 `cycle 6` 独立复评直接核验只读上游 `.deps/locus/src/input/router.mbt#L867-L883`，`PointerRouter::dispatch` 对同 `pointer_id` 任一 `PointerEventKind::Up`（不区分 `button`）在 `dispatch_bubbling` 返回后无条件将 `state.captured_node` 置为 `None`，且 `PointerInput` 无 `buttons` 位掩码、`.deps/locus` 严格只读，故原口径中同 `pointer_id` 非左键 `Up` 后维持 `captured_node == Some(scene_root)` 在数学上不可达；若保留 `dragging_pointer`（方案 B）将制造 `is_dragging() == true` 与 `captured_node == None` 裂脑态。单指针多键和弦保捕获已按范围外记入账本 `OOS-01`。
+  - **现行补救口径（方案 A，对齐只读上游捕获终态）**：① 左键拖拽期间（`pid`），**同 `pid` 非左键 `Down`** 及 **异 `pointer_id`（`pid2 != pid`）任意按键 `Down`/`Up`** 均不得干扰左键拖拽（`is_dragging() == true`、`router.captured_node(pid) == Some(scene_root)`、选区不变，后续左键 `Move`/`Up` 正常续拖）；② **同 `pid` 非左键 `Up`**（`Right`/`Middle`）绝不得执行命中测试或改写选区/光标（保持原左键拖出选区），同时同步清空 `dragging_pointer`（调用 `release_active_capture()`），使 `is_dragging() == false` 与上游 `router.captured_node(pid) == None` 终态严格一致，且后续普通 `Move` 不得改写选区；③ 补齐先红后绿回归测试覆盖上述全部三类分支（修复前 `c6e413c` 上同 `pid` 非左键 `Up` 篡改选区可稳定复现失败）。
+- **阻塞判断与依据**：**阻塞（范围内）** — 违反核心目标 2、编号要求 R6 与设计 `D-08` 对鼠标指针捕获拖拽状态机的正确性要求，且位于本步新建产品代码中（概念 8）。
+
+### 当前里程碑（`M-02`）已闭合缺陷卡片汇总（均已于 `35d2e07` 闭合并在 `cycle 4` 复验通过）
+
+- **`DEF-05`（已闭合 @ `35d2e07`）**：`apply_external_text(..., record_undo=true)` 延迟重验丢失 `record_undo`（`跨边界丢字段` · `src/editor/`）。
+- **`DEF-06`（已闭合 @ `35d2e07`）**：`set_marked_text` / `update_composition` 在 `\r`/`\n` 接缝劈裂 `\r\n` 簇（`状态模型缺维度` · `src/editor/`）。
+- **`DEF-07`（已闭合 @ `35d2e07`，结构性修改）**：`replacement_range` 未对齐裸比较收束至单一 `is_replacement_matching_marked`（`多副本漂移` · `src/editor/`）。
+- **`DEF-08`（已闭合 @ `35d2e07`，结构性修改；本圈 `DEF-09` 确认跨层复发）**：活跃组合期高版本 `pending_external_sync` 替换缓冲后旧坐标篡改新文本（`异步竞态` · `src/editor/`）。
 
 ## 根因与范围
 
-- **本圈（`cycle 4`）干净克隆独立复验摘要**（证据：`docs/focus-and-text-editor/evidence/cycle-4/verify_cycle4_independent.log`）：
-  - 在最后提交 `d2678bc`（代码 `35d2e07`）的干净克隆 `_build/verify-cycle-4` 上复跑 `C-2`（`./src/editor` 三后端 `--deny-warn` 0 警告、14/14 全绿）、`M-01` 非退化（`./src/focus` 三后端 `--deny-warn` 0 警告、16/16 全绿）、`C-3` 本地边界与依赖检查（`OUT_OF_BOUNDS=[]`、`FORBIDDEN=[]`）以及全仓 `bash scripts/ci.sh` 全 7 步零警告通过（`native 66/66`、`js 63/63`、`wasm-gc 63/63`、`C11_ROUNDTRIP_PASS tests=15`、`MACOS_HOST_PASS tests=16`、`WINDOWS_STATIC_OK`、`.deps/*` 零污染）。
-  - 独立深化对抗审查新增 4 组测试（`ADV4-1..ADV4-4`，覆盖 `on_blur`/`redo`/乱序版本/`NoChange`、`CR/LF` 接缝全子选区与回传 `marked_range`、`😀\r\n🚀` 多簇未对齐范围及非空原选区原子删除、`delete_forward`/`delete_word_*`/`insert_newline`/`set_caret`/`set_selection`/`paste` 与高版本同文本 `cut()`），在三后端 `18/18` 全绿。
-  - 独立复核先红后绿（`c5432ca` 实现 + `35d2e07` 测试：`10/14`，`DEF-05..DEF-08` 4/4 在目标断言失败，`neg_pre_fix_exit=2`）及两项结构性负向变异（破坏 `DEF-07` 单一规范化器与破坏 `DEF-08` 原子收口入口均精准报错 `exit=2`）。
-  - 复发核查：`DEF-05..DEF-08` 均已闭合且无新发现阻塞缺陷；所有临时克隆 `_build/verify-cycle-4*` 均已清理完毕。
+- **本圈（`cycle 5`）干净克隆独立复验摘要**（证据：`docs/focus-and-text-editor/evidence/cycle-5/verify_cycle5_adversarial.log`）：
+  - 在最后提交 `1110eed`（代码 `c6e413c`）的干净克隆 `_build/verify-cycle-5` 上复跑全部 `M-02` 门禁：`C-2`（`./src/editor` 三后端 `--deny-warn` 0 警告、`22/22` 全绿）、`M-01` 非退化（`./src/focus` 三后端 `--deny-warn` 0 警告、`16/16` 全绿）、`C-3` 本地边界与依赖检查（`OUT_OF_BOUNDS=[]`、`FORBIDDEN=[]`）、全仓 `bash scripts/ci.sh` 全 7 步零警告通过（`native 74/74`、`js 71/71`、`wasm-gc 71/71`、`C11_ROUNDTRIP_PASS tests=15`、`MACOS_HOST_PASS tests=16`、`WINDOWS_STATIC_OK`、`.deps/*` 零污染）。
+  - 核查工作者偏离记录（中途误跑裸 `moon fmt` 污染 `.deps/{layout,locus}` 后按对话边界由主 agent 复原至 `ALL_DEPS_CLEAN=1`）：干净克隆复验 `.deps/*` 零污染，目的已满足；核查 `evidence/cycle-5/negative_qualification.log`：2 组针对 4K 闪烁零重测量与中途 `dispose()` 释放捕获的负向对照有效（`NEG1_EXIT=2`、`NEG2_EXIT=2`、`RESTORED_EXIT=0`）。
+  - 独立对抗审查运行 6 组对抗用例（`ADV5-1a`、`ADV5-1b`、`ADV5-2`、`ADV5-3`、`ADV5-4`、`ADV5-5`）：
+    - **通过（2 组）**：`ADV5-4`（`@locus.render_frame` 实际输出选区高亮/IME 下划线/光标 `DrawOp` 且清空与销毁时正确发射 `has_damage() && !has_ops()` 擦除像素）、`ADV5-5`（空字符串编辑器 4K 单微脏区闪烁与 `apply_layout_wire`、无 `OwnerScope` 独立视图手动销毁清零、嵌套滚动+2x 缩放容器内点击与拖拽精准命中）。
+    - **失败（4 组，`ADVERSARIAL_EXIT=2`）**：`ADV5-1a`、`ADV5-1b`、`ADV5-3` 复现阻塞缺陷 `DEF-09`（`DEF-08` 复发）；`ADV5-2` 复现阻塞缺陷 `DEF-10`。
+  - 复发核查：`DEF-09` 与 `DEF-08` 同属 `异步竞态 · src/editor/`，已查明上次普查漏掉 `move_up_with_layout`/`move_down_with_layout` 与新建 `TextEditorView` 指针层的原因，并将全包坐标/布局入口零绕过作为结构性完成条件。临时克隆 `_build/verify-cycle-5` 已彻底清理。
 
 ## 下一步要达成的结果
 
-- **目标里程碑与步**：`M-02` / `M-02.2`（新起工作者执行；全部完成且自查与全量 `M-02` 门禁通过后将 `M-02` 标为 `待审`）。
+- **目标里程碑与步**：`M-02` / `M-02.2`（续用同一步工作者闭合 `DEF-09` 与 `DEF-10`，补齐先红后绿回归单测与结构性验证，全部通过后重新将 `M-02` 标为 `待审`）。
 - **必须成立的不变量、输入范围与判定标准**：
-  1. **不变量 1（`@layout` + `@locus` + `@delta` 保留场景图编辑视图控制器与像素对齐，R6 / D-08）**：
-     - **输入范围**：单行与多行、无 padding 与带非零 padding 编辑框容器，结合 `@layout.LayoutEngine`（配合 `VirtualTextMeasurer` / `&@layout.TextLayoutQuery`）、`@locus.SceneGraph`、`@locus.PointerRouter` 与 `@delta.OwnerScope`（含父作用域处于 `DISPOSING` 时的拒绝构造/绑定路径）。
-     - **判定标准**：布局容器、文本布局节点、场景图根/选区层/文本节点/组合下划线层/独立 `2px` 宽光标节点同步一致；带非零 padding 或内部偏移时，`scene_caret`、选区高亮矩形与组合下划线在 `scene_root` 坐标系中与 `scene_text` 几何精确对齐；不强持有 `@delta.OwnerScope`（遵循无环 `try_create_child_scope` + `ScopeId` 清理）。
-  2. **不变量 2（4K 光标闪烁单微脏区与零文本重测量，R6 / D-08）**：
-     - **输入范围**：`3840x2160`（4K）视口下已稳定排版并完成首帧 `flush_frame()` 的编辑视图，连续执行光标显示/隐藏闪烁切换（`set_caret_visible` / `toggle_caret_blink`）以及失焦隐藏光标。
-     - **判定标准**：每次光标闪烁仅输出 **`1` 个** 微小脏矩形（面积 `< 1000 px²`，不触发全框或文本重绘），且布局求解补丁数为 `0`、文本测量调用增量 `text_measure_calls == 0`。
-  3. **不变量 3（鼠标点击、`Shift+Click` 与跨界负坐标指针捕获拖拽及卸载自愈，R6 / D-08）**：
-     - **输入范围**：指针按下编辑框内任意位置（含 Emoji 代理对、`\r\n` 与多行位置）、`Shift+Click` 扩展选区、按下后拖拽跨出编辑框右/下边界及负坐标区域（`< 0`）、松开（`Up`）、系统取消（`Cancel`），以及捕获进行中途主动销毁编辑器作用域（`OwnerScope::dispose()`）。
-     - **判定标准**：点击与拖拽经 `world_to_local_point` + `hit_test_point` 精准对齐 UTF-16 簇边界并实时更新选区高亮节点与光标节点；按下获取 `set_pointer_capture`、跨出边界/负坐标持续划选；`Up`/`Cancel` 及捕获中途 `dispose()` 均可靠释放指针捕获，绝不残留悬空捕获或监听器。
-  4. **不变量 4（IME 组合下划线/子选区渲染、嵌套滚动候选窗世界坐标与风险 `R-02` 退休，R7 / D-07 / D-08 / R-02）**：
-     - **输入范围**：中文拼音组合态（含组合区间与内部子选区）处于外层嵌套滚动容器（动态修改 `set_scroll_offset` 与仿射变换）内，同时交错发生外层 `@delta.RxList` 同业务 key `Reorder`（联动 `src/focus/` 保焦）与外部迟到响应式文本回写；分别覆盖提前 `scene.flush_frame()` 与修改滚动偏移后未提前 `flush_frame()` 两种时序对照。
-     - **判定标准**：组合期间场景图正确渲染组合下划线与子选区高亮，不吞词不断词、焦点与组合态零丢失、外部陈旧回写被版本锁拦截不覆盖拼音串；提交/取消后组合下划线清除且暂存外部同步按规则重验；`ime_candidate_world_rect`（及 `ime_marked_world_rects`）经 `caret_rect` + `local_to_world_rect` 随嵌套滚动 `W_children` 与变换精确平移，并明确覆盖/验证未提前 `flush_frame()` 时序分支以退休风险 `R-02`。
-  5. **不变量 5（全层严格生命周期清零，R6 / D-08）**：
-     - **输入范围**：正常退出、活跃 IME 组合态中途销毁、活跃指针捕获拖拽中途销毁、以及父 `OwnerScope` 处于 `DISPOSING` 期间尝试创建编辑视图。
-     - **判定标准**：调用 `dispose()` 或外层 `OwnerScope::dispose()` 并排空退役文本后，编辑器自身诊断、`@delta.Runtime::diagnostics().is_clean()`、`@layout.LayoutEngine::is_clean()`、`VirtualTextMeasurer::assert_clean()`、`@locus.SceneGraph::is_strictly_clean()` 与 `@locus.PointerRouter::is_strictly_clean()` 全部为真。
-  6. **不变量 6（负向资格化、并行强隔离边界与三后端全仓门禁，C-2 / C-3）**：
-     - 在 `docs/focus-and-text-editor/evidence/cycle-5/` 留存至少 1 处针对 `M-02.2` 核心不变量（如光标闪烁零重测量或嵌套滚动世界坐标/指针捕获清理）的负向资格化证据（定向破坏稳定失败，还原通过）；
-     - `git diff --name-only origin/main...HEAD` 越界文件数为 `0`，`src/{focus,editor}/moon.pkg` 禁止导入数为 `0`，使用 `bash scripts/update-mbti.sh` 同步 `.mbti`，`./src/editor` 三后端 `--deny-warn` 与全量单测 0 警告 0 失败，`bash scripts/ci.sh` 全 7 步零警告通过且 `M-01` 零退化。
+  1. **不变量 1（`DEF-09` 结构性闭合：全包坐标/`ShapedTextId`/指针入口在组合态权威同步接管下零陈旧坐标污染，R5 / R6 / R7 / D-07 / D-08）**：
+     - **输入范围**：活跃 IME 组合态期间存在高版本 `pending_external_sync`（覆盖不同文本如 `"ServerAuth"`、单行替换多行如 `"OneLineOnly_0123456789"` / `"SingleLineReplacement"`、以及高版本同文本 `"Localime"`），触发：① 完整单击（`Down` + 同点 `Up`）、`Shift+Click`、`Down` + `Move` + `Up`；② `TextEditorView::move_up` / `move_down` 与直接调用 `TextEditorState::move_up_with_layout` / `move_down_with_layout`；③ 左键拖拽捕获进行中收到 `set_text` 或 `apply_external_text`（`Applied`）替换缓冲后再收到 `Move`/`Up`。
+     - **判定标准**：
+       - ① 单击与 `Shift+Click` 触发权威同步接管后，不得开始陈旧拖拽捕获（`is_dragging() == false`、`captured_node == None`），且后续同点 `Up` 或 `Move` 绝不篡改权威文本与选区；
+       - ② `move_up_with_layout` / `move_down_with_layout`（及视图层 `move_up` / `move_down`）在权威同步接管时返回 `false` 并保留权威文本与选区，绝不拿旧 `shaped_id` 计算跳转偏移；
+       - ③ 拖拽期间若缓冲被 `set_text` 或 `apply_external_text`（`Applied`）整体替换，活跃拖拽捕获立即安全释放，后续 `Move`/`Up` 不对新缓冲施用旧 `drag_anchor`/旧布局偏移；
+       - ④ `src/editor/` 内所有接受外部坐标、`TextRange` 或 `ShapedTextId` 的入口 0 处绕过权威同步接管判定调用裸 `unmark_text()`。
+  2. **不变量 2（`DEF-10` 闭合 · `cycle 6` 运行期复评修订为方案 A：对齐只读上游 `PointerRouter` 单指针捕获语义且非左键 `Up` 零选区污染、零裂脑，R6 / D-08）**：
+     - **口径变更说明**：替换原 `cycle 5` 中“同 `pointer_id` 非左键 `Up` 后仍保持 `is_dragging() == true` 且 `router.captured_node(pid) == Some(scene_root)`”的不可达条件（详见上方 `DEF-10` 卡片与 `focus-and-text-editor-review.md` `cycle 6` 结论及 `OOS-01`）。
+     - **输入范围**：左键按下（`pointer_id = pid`）并拖拽划选出非空选区 `S` 后，分别验证三类交错事件：
+       - (a) **同 `pid` 非左键 `Down`**（`MouseButton::Right`、`MouseButton::Middle`）穿插在左键 `Move` 与左键 `Up` 之间；
+       - (b) **异 `pointer_id`（`pid2 != pid`）的任意 `Up` 及非左键 `Down`** 穿插在 `pid` 左键拖拽期间；
+       - (c) **同 `pid` 非左键 `Up`**（`MouseButton::Right`、`MouseButton::Middle`）发生在与当前拖拽点不同的世界坐标，随后再派发普通 `Move` 与左键 `Up`。
+     - **判定标准**：
+       - 分支 (a) 与 (b)：`is_dragging()` 保持 `true`、`router.captured_node(pid)` 保持 `Some(scene_root)`、选区保持 `S` 不变，且后续 `pid` 的跨界左键 `Move` 与左键 `Up` 正常更新并结束选区；
+       - 分支 (c)：非左键 `Up` 绝不触发命中测试或篡改选区/光标（选区严格保持 `S`），同时 `is_dragging()` 同步变为 `false` 与上游 `router.captured_node(pid) == None` 终态严格一致（零裂脑），且随后的普通 `Move` 与左键 `Up`（无新左键 `Down`）绝不改写选区 `S`。
+  3. **不变量 3（先红后绿、结构性负向资格化与全套 `M-02` 门禁无退化，C-2 / C-3）**：
+     - 在 `docs/focus-and-text-editor/evidence/cycle-7/`（因 `cycle 6` 为运行期复评，下一验收圈为 `cycle 7`；同步清理复评前失效草稿 `docs/focus-and-text-editor/evidence/cycle-6/red_before_fix.log`）留存：
+       - 先红后绿证明（同一组 `DEF-09`、`DEF-10` 修订版回归单测在修复前代码 `c6e413c` 上全部在目标断言失败——其中 `DEF-10` 在 `c6e413c` 上因非左键 `Up` 篡改选区失败——修复后在三后端全绿）；
+       - 至少 1 处针对 `DEF-09` 结构性防线的定向负向变异证据；
+       - `C-2` 三后端（`native`/`js`/`wasm-gc`）`--deny-warn` 与全量单测日志、`C-3` 边界/依赖检查日志及全仓 `bash scripts/ci.sh` 日志。
+     - `git diff --name-only origin/main...HEAD` 越界文件数为 `0`，`src/{focus,editor}/moon.pkg` 禁止导入数为 `0`，严禁不带路径裸跑 `moon fmt`/`moon info`（统一 `moon fmt ./src README.mbt.md` 与 `bash scripts/update-mbti.sh`），`.deps/{delta,layout,locus}` 零污染。
 - **完成条件**：
-  - 在 `src/editor/` 完成保留场景图视图控制器 `TextEditorView` 及与 `src/focus/` + `RxList` 的复合集成回归单测，退休风险 `R-02`；
-  - 运行 `bash scripts/update-mbti.sh` 同步 `src/editor/pkg.generated.mbti`；
-  - 执行当前里程碑 `M-02` 全部验收命令（`C-2` 三后端 + `C-3` 边界/依赖 + 全仓 `bash scripts/ci.sh`）并留存日志与负向资格化日志于 `docs/focus-and-text-editor/evidence/cycle-5/`；
-  - 自查全部通过后在设计文档将里程碑 `M-02` 标为 `待审`，提交检查点并在本文件末尾更新「工作者提案」。
-- **下一圈可二元判定的预期（供 `cycle 5` 验收者逐条核对）**：
-  1. `./src/editor` 在 `native`、`js`、`wasm-gc` 三后端 `--deny-warn` 类型检查与全部单测 0 警告、0 失败通过，完整覆盖 R5–R7（含 4K 闪烁单微脏区 `< 1000 px²` 且 `text_measure_calls == 0`、跨界负坐标指针捕获拖拽与卸载自愈、组合下划线与嵌套滚动候选窗世界坐标、中文 IME 交错 `RxList` 同 key `Reorder` 与外部迟到信号回写、全层 `is_clean()`/`is_strictly_clean()`），且 `evidence/cycle-5/` 留存有效负向资格化证据。
+  - 在 `src/editor/` 闭合 `DEF-09`（结构性收束）与 `DEF-10`（方案 A）并固化回归单测；
+  - 留存先红后绿、负向变异与门禁证据于 `docs/focus-and-text-editor/evidence/cycle-7/`（并清理复评前失效的 `evidence/cycle-6/red_before_fix.log`）；
+  - 同步 `.mbti`（若有接口变化）并运行 `M-02` 全套验收命令（`C-2` 三后端 + `C-3` 边界/依赖 + 全仓 `bash scripts/ci.sh`）全绿；
+  - 在设计文档重新将 `M-02` 标为 `待审`，提交检查点并在本文件末尾更新「工作者提案」。
+- **下一圈可二元判定的预期（供 `cycle 7` 验收者逐条核对）**：
+  1. `DEF-09`（含 `ADV5-1a`/`ADV5-1b`/`ADV5-3` 与拖拽中途外部替换缓冲释放捕获）与 `DEF-10`（按 `cycle 6` 方案 A 口径覆盖同 `pid` 非左键 `Down`、异 `pid` `Down`/`Up` 及同 `pid` 非左键 `Up` 零选区污染且 `is_dragging()==false` 零裂脑）全部闭合，且 `evidence/cycle-7/` 留存修复前目标断言失败、修复后通过的先红后绿及负向变异证据；`./src/editor` 三后端 `--deny-warn` 与全量单测 0 警告 0 失败通过。
   2. `git diff --name-only origin/main...HEAD` 越界文件数为 `0`，`src/{focus,editor}/moon.pkg` 禁止导入数为 `0`，全仓 `bash scripts/ci.sh` 退出码 `0`（含 `.mbti` 零漂移、`.deps/*` 零污染及 `M-01` 零退化）。
   3. 进度量 `未达成的编号要求项(down)` 由 `3` 降至 `1`（R6 与 R7 全部达成），风险 `R-02` 退休（`risks: 2/3`），里程碑 `M-02` 验收通过转为 `已完成`（`milestones: 2/3`）。
-- **预计投入**：新起工作者 `M-02.2` 活动墙钟 `12–18m`，`cycle 5` 独立验收者 `4–6m`。
+- **预计投入**：续用同一步工作者剩余收尾 `4–6m`，`cycle 7` 独立验收者 `4–5m`。
 
 ## 门禁
 
 - **当前应红**：
-  - `src/editor/` 尚无保留场景图编辑视图控制器 `TextEditorView`、4K 光标闪烁单微脏区测试、跨界指针捕获拖拽测试、嵌套滚动候选窗世界坐标及 `RxList` 重排 + IME 集成回归测试（`R6`、视图层 `R7` 与风险 `R-02` 尚未落地）。
+  - `DEF-09`（`ADV5-1a`/`ADV5-1b` 视图单击/拖拽、`ADV5-3` `move_up_with_layout`/`move_down_with_layout` 在高版本延迟外部同步接管时施用陈旧坐标，以及拖拽中途外部替换缓冲）与 `DEF-10`（`cycle 6` 方案 A：在 `c6e413c` 上左键拖拽期间派发同 `pid` 非左键 `Up` 至另一坐标会篡改选区）在 `c6e413c` 上可稳定复现目标断言失败。
 - **完成应绿**：
   - `moon check --deny-warn --target native ./src/editor && moon check --deny-warn --target js ./src/editor && moon check --deny-warn --target wasm-gc ./src/editor`
   - `moon test --target native ./src/editor && moon test --target js ./src/editor && moon test --target wasm-gc ./src/editor`
@@ -63,31 +105,34 @@
   - `grep -E '"fluxionlab/prism/(app|[^"]*_native|ffi)|"fluxionlab/headless' src/focus/moon.pkg src/editor/moon.pkg`（空输出，0 条禁止导入）
   - `bash scripts/ci.sh`
 - **不得退化**：
-  - 已完成里程碑 `M-01`（`./src/focus` 三后端 `--deny-warn` 与 16/16 单测）、已通过 `M-02.1`（`./src/editor` 现有 14/14 单测含 `DEF-05..DEF-08` 回归）及全仓基线 `bash scripts/ci.sh` 全 7 步（含 `C11_ROUNDTRIP_PASS tests=15`、`MACOS_HOST_PASS tests=16`、`WINDOWS_STATIC_OK`、`.deps/{delta,layout,locus}` 零污染）。
+  - 已完成里程碑 `M-01`（`./src/focus` 三后端 `--deny-warn` 与 16/16 单测）、`./src/editor` 既有 22/22 单测（含 4K 光标闪烁单微脏区零重测量、`R-02` 嵌套滚动与 `RxList` 重排组合回归及 `DEF-05..DEF-08` 回归）以及全仓 `bash scripts/ci.sh` 全 7 步（含 `C11_ROUNDTRIP_PASS tests=15`、`MACOS_HOST_PASS tests=16`、`WINDOWS_STATIC_OK`、`.deps/{delta,layout,locus}` 零污染）。
 
 ## 工作者提案
 
-- **本步完成内容**（代码检查点提交：`c6e413c`）：
-  1. 更新 `src/editor/moon.pkg`（仅依赖 `fluxionlab/delta`、`fluxionlab/layout`、`fluxionlab/locus`、`fluxionlab/prism/focus`，零禁止导入）。
-  2. 新增 `src/editor/view.mbt`：
-     - 实现 `EditorViewStyle`（全部 `Double` 尺寸均经正有限值消毒，杜绝 `NaN`）、`EditorViewDiagnostics`（含 `is_clean()`）、`apply_layout_patches` / `apply_layout_wire` 与保留模式自绘编辑视图控制器 `TextEditorView`。
-     - **分层拓扑与像素对齐（不变量 1）**：`layout_box -> layout_text` 映射到 `scene_root -> [scene_selection_layer, scene_text, scene_ime_underline_layer, scene_caret]`；全部覆盖层与文本节点设 `PointerEvents::None` 保障命中直达 `scene_root`；`sync_visuals` 按 `scene_text` 在 `scene_root` 内的原点偏移对齐 `scene_caret`、选区高亮池与 IME 下划线/子选区加粗下划线池，完美支持非零不对称 padding。无环所有权模型仅持 `@delta.ScopeId?`，拒绝 `DISPOSING`/已销毁作用域并保证零状态分配。
-     - **4K 光标闪烁单微脏区与零重测量（不变量 2）**：`set_caret_visible` / `toggle_caret_blink` 与无组合态下的 `set_focused` 仅调用 `scene.set_visible(self.scene_caret, ...)`，零布局标脏、零 `layout.set_text`，4K（`3840x2160`）视口下每次闪烁仅输出 `1` 个微脏矩形（宽度 `2.0px`，面积 `< 1000 px²`）且 `text_measure_calls == 0`；失焦期间闪烁定时不会复活光标。
-     - **鼠标点击、跨界负坐标指针捕获拖拽与卸载自愈（不变量 3）**：通过 `PointerRouter::on(scene_root, Down/Move/Up/Cancel)` 与 `world_to_local_point(scene_text, ...)` + `hit_test_point` 精准对齐 Emoji 代理对与 `\r\n` 簇边界；支持 `Shift+Click`、`set_pointer_capture` 跨界/负坐标划选、多指针捕获交接、模态 `FocusTrap` 拒焦拦截、右键不扰动选区，以及 `Up`/`Cancel`/`set_focused(false)`/拖拽中途 `dispose()` 可靠释放指针捕获与监听器。
-     - **IME 下划线、嵌套滚动候选窗世界坐标与 `R-02` 复合验证（不变量 4）**：通过 `LayoutEngine::caret_rect` / `selection_rects` + `SceneGraph::local_to_world_rect` 提供 `ime_candidate_world_rect` 与 `ime_marked_world_rects`；经源码核验与实测证实 `SceneGraph::world_self_transform` 在未提前 `flush_frame()` 时自动实时沿祖先链计算 `W_children` 与仿射 `Transform2D`，修改嵌套滚动与变换后 **未 flush 与 flush 后坐标逐位一致**，满足 `R-02` 退休证据。
-     - **全层严格清零与编辑视图封装（不变量 5）**：补齐视图同步编辑/导航/IME/外部同步封装（含脏布局期 `move_up`/`move_down` 自动回退逻辑行防止读取过期塑形帧），在 `OwnerScope::dispose()` 或手动 `dispose()` 后全层诊断归零。
-  3. 新增 `src/editor/view_test.mbt`（8 组综合回归测试，包内累计 `22/22`），完整覆盖不变量 1–6、`R-02` 复合场景（中文 IME 组合态 + `RxList` 同 key `Reorder` + 迟到陈旧/并发外部回写 + 嵌套滚动前后时序对照 + 提交/取消双分支）与边缘场景；运行 `bash scripts/update-mbti.sh` 同步 `src/editor/pkg.generated.mbti`。
-- **实际投入**：约 `13` 分钟（在预计 `12–18m` 区间内）。
+- **本步续用完成内容**（代码检查点提交：`46d5d11`）：
+  1. **闭合 `DEF-09`（`DEF-08` 跨层复发 · 结构性收束）**：
+     - **`src/editor/state.mbt`（视觉行导航路径）**：将 `TextEditorState::move_up_with_layout` 与 `TextEditorState::move_down_with_layout` 全部由裸 `unmark_text()` 改为统一调用 `if self.finalize_composition_for_edit() { return false }`，当高版本延迟外部同步接管缓冲时立即中止而不拿旧 `shaped_id` 查询跳转偏移。
+     - **`src/editor/view.mbt`（视图指针点击/拖拽与外部缓冲替换路径）**：
+       - 在 `handle_pointer_down` 中于命中测试与 `set_pointer_capture` 之前统一经单一入口 `if self.state.finalize_composition_for_edit()` 门控：若高版本延迟同步接管（不同文本或高版本同文本），仅同步布局/视觉并直接返回，绝不建立陈旧 `drag_anchor` 或启动拖拽捕获（`is_dragging() == false`、`captured_node == None`），后续同点 `Up`/`Move` 零篡改。
+       - 新增 `drag_edit_version : Int64` 与 `is_drag_state_stale()` 防线：`set_text` 与 `apply_external_text`（`Applied`）在拖拽期间立即调用 `release_active_capture()` 释放捕获；即使调用方绕过 `TextEditorView` 直接调用 `view.state().set_text(...)` 替换缓冲，`handle_pointer_move` 与 `handle_pointer_up` 亦会立即检测 `is_drag_state_stale()` 并释放捕获、拒绝把陈旧坐标施用于新文本。
+     - **同类普查与静态约束**：全量审计 `src/editor/state.mbt` 与 `src/editor/view.mbt` 全部 `unmark_text` / `finalize_composition_for_edit` 调用点（`evidence/cycle-7/negative_mutation.log`）：全部接受外部坐标、`TextRange` 或 `ShapedTextId` 的入口（`set_caret`、`set_selection`、`insert_text`、`set_marked_text`、`cut`、`delete_*`、`insert_newline`、`paste`、`move_up_with_layout`、`move_down_with_layout`、`handle_pointer_down`）均 `100%` 受 `finalize_composition_for_edit()` 保护，0 处裸调用 `unmark_text()`；仅剩的纯文本相对导航方法（`select_all`、`move_left/right/word/line/doc/up/down`）不携带任何外部坐标或 `ShapedTextId`，只在 `unmark_text()` 后读取最新 `committed_text`。
+  2. **闭合 `DEF-10`（按 `cycle 6` 独立复评裁定方案 A）**：
+     - 在 `src/editor/view.mbt` 的 `handle_pointer_up` 中校验 `ev.button() == @locus.MouseButton::Left`：左键拖拽（`pid`）期间，同 `pid` 非左键 `Down` 与异 `pointer_id`（`pid2 != pid`）任意 `Down`/`Up` 均不干扰拖拽与捕获；同 `pid` 非左键 `Up`（`Right`/`Middle`）绝不执行命中测试或改写选区，同时调用 `release_active_capture()` 同步清零 `dragging_pointer`，使 `is_dragging() == false` 与只读上游 `@locus.PointerRouter`（`router.mbt#L880-L883`）`captured_node(pid) == None` 终态严格一致（零裂脑）。
+  3. **固化先红后绿回归单测与证据（`src/editor/view_test.mbt` 新增 4 组测试，包内共 `26/26`）**：
+     - 清理复评前失效草稿 `docs/focus-and-text-editor/evidence/cycle-6/`，全部新证据落盘至 `docs/focus-and-text-editor/evidence/cycle-7/`。
+     - 同一组 `DEF-09a`、`DEF-09b`、`DEF-09c`、`DEF-10 (Scheme A)` 回归测试在修复前代码 `c6e413c` 上 `4/4` 在目标断言稳定失败（`22/26`, `RED_BEFORE_FIX_EXIT=2`），在修复后代码 `46d5d11` 上三后端 `26/26` 全绿（`evidence/cycle-7/red_before_fix.log`、`c2_editor_tests.log`）。
+     - 2 组针对 `DEF-09` 结构性防线的定向负向变异（恢复 `move_up_with_layout` 裸 `unmark_text()` 与移除 `handle_pointer_down` 的 `finalize_composition_for_edit()` 门控）均稳定触发对应回归测试失败（`MUT1_DEF09_STATE_EXIT=2`、`MUT2_DEF09_VIEW_EXIT=2`），还原后 `26/26` 通过（`evidence/cycle-7/negative_mutation.log`）。
+- **实际投入**：本轮续用总计约 `8` 分钟（其中 `cycle 6` 复评答复后收尾约 `4` 分钟，在预计 `4–6m` 区间内）。
 - **对照预期的完成情况**：
-  1. **预期 1（`C-2` 三后端与负向资格化）**：自查全部通过 — `./src/editor` 在 `native`/`js`/`wasm-gc` 三后端 `--deny-warn` 0 警告、`22/22` 全绿（`evidence/cycle-5/c2_editor_tests.log`）；2 组针对 4K 闪烁零重测量与拖拽中途 `dispose()` 释放捕获的定向负向变异均在目标断言精准失败（`NEG1_EXIT=2`、`NEG2_EXIT=2`），还原后 `22/22` 通过（`evidence/cycle-5/negative_qualification.log`）。
-  2. **预期 2（`C-3` 隔离边界与全仓 CI）**：自查全部通过 — `OUT_OF_BOUNDS=[]`、`FORBIDDEN=[]`（`evidence/cycle-5/c3_boundary_and_deps.log`）；全仓 `bash scripts/ci.sh` 全 7 步零警告通过（`native 74/74`、`js 71/71`、`wasm-gc 71/71`、`C11_ROUNDTRIP_PASS tests=15`、`MACOS_HOST_PASS tests=16`、`WINDOWS_STATIC_OK`、`.deps/*` 零污染；`evidence/cycle-5/ci_full.log`）；`M-01`（`./src/focus` `16/16`）与 `M-02.1`（`14/14`）零退化。
-  3. **预期 3（进度量与里程碑状态）**：已在设计文档将里程碑 `M-02` 标为 `待审`，交由 `cycle 5` 独立验收者复验并决定是否退休 `R-02`、将 `M-02` 转为 `已完成` 及推进进度量至 `1`。
-- **进度量本步自测值及来源**：`1`（R1–R7 全部具备本地三后端可执行通过证据，仅剩 `M-03` 的 R8 远端三平台 PR+CI 合入 `origin/main`；来源：`evidence/cycle-5/{c2_editor_tests,negative_qualification,c3_boundary_and_deps,ci_full}.log`；正式值由 `cycle 5` 验收者独立判定）。
-- **下一步提案及理由**：建议 `cycle 5` 独立验收者验收 `M-02` 通过后，推进至 `M-03` / `M-03.1`（合并最新 `origin/main`、复跑 `bash scripts/ci.sh`、推送分支建 PR、按 `D-09` 轮询 `ubuntu-latest`/`macos-latest`/`windows-latest` 三平台矩阵全绿后合入 `origin/main`）。
-- **复评或换量提案**：无（进度量与 `C=5` 估算匹配，未发现决定被证伪）。
+  1. **预期 1（`DEF-09`/`DEF-10` 闭合、先红后绿、负向变异与 `C-2` 三后端）**：自查全部满足 — `DEF-09a/09b/09c` 与 `DEF-10 (Scheme A)` 修复前 `4/4` 目标断言失败、修复后 `./src/editor` 三后端 `--deny-warn` 0 警告且 `26/26` 全绿，2 组 `DEF-09` 负向变异均精准失败（`evidence/cycle-7/{red_before_fix,negative_mutation,c2_editor_tests}.log`）。
+  2. **预期 2（`C-3` 强隔离边界、零禁止导入与全仓 `bash scripts/ci.sh`）**：自查全部满足 — `OUT_OF_BOUNDS=[]`、`FORBIDDEN=[]`（`evidence/cycle-7/c3_boundary_and_deps.log`），`.mbti` 零漂移，`bash scripts/ci.sh` 全 7 步零警告通过（`native 78/78`、`js 75/75`、`wasm-gc 75/75`、`C11_ROUNDTRIP_PASS tests=15`、`MACOS_HOST_PASS tests=16`、`WINDOWS_STATIC_OK`、`.deps/*` 零污染，`M-01` `16/16` 零退化；`evidence/cycle-7/ci_full.log`）。
+  3. **预期 3（里程碑与进度量）**：已在设计文档重新将 `M-02` 标为 `待审`，交由 `cycle 7` 独立验收者复验并决定是否退休 `R-02`、将 `M-02` 标为 `已完成` 及推进进度量至 `1`。
+- **进度量本步自测值及来源**：`1`（R1–R7 本地三后端全绿，仅剩 `M-03` 远端 PR+CI 合入 `origin/main`；来源：`evidence/cycle-7/{red_before_fix,negative_mutation,c2_editor_tests,c3_boundary_and_deps,ci_full}.log`；正式值由 `cycle 7` 独立验收者独立判定）。
+- **下一步提案及理由**：建议 `cycle 7` 独立验收者验收 `M-02` 通过后，推进至 `M-03` / `M-03.1`（合入最新 `origin/main`、通过本地 `bash scripts/ci.sh`、建 PR 获 `ubuntu-latest`/`macos-latest`/`windows-latest` 三平台矩阵全绿后 `gh pr merge focus-and-text-editor --merge`）。
+- **复评或换量提案**：无（`cycle 6` 已完成上游契约边界裁定与 `C=9` 估算校准）。
 - **向主 agent 提过的问题及得到的回答**：
-  - **问题**：提交前误执行不带路径参数的裸 `moon fmt`，顺符号链接对只读上游 `.deps/layout`（19 文件）与 `.deps/locus`（23 文件）造成纯空白格式化污染，请示处理方式。
-  - **回答**：主 agent 核实后立即在宿主侧执行 `git -C .deps/layout checkout -- . && git -C .deps/locus checkout -- .` 无损复原两处上游至基线 `HEAD`（`ALL_DEPS_CLEAN=1`），重申严禁不带路径裸跑 `moon fmt`/`moon info`，指示重跑 `bash scripts/ci.sh` 落盘证据并结束本步。
+  - **问题**：落实 `DEF-10` 时核实只读上游 `.deps/locus/src/input/router.mbt#L867-L883` 在任意 `PointerEventKind::Up` 后无条件清空 `captured_node`，与原 `cycle 5` 不变量 2（要求同 `pid` 非左键 `Up` 后维持 `captured_node == Some(scene_root)`）冲突，请示口径。
+  - **回答**：主 agent 提请 `cycle 6` 独立评审（运行期复评），裁定采纳**方案 A**（同步修订设计 `D-08`、验收记录不变量 2、记入 `OOS-01` 并修正估算 `C=9`），指示按方案 A 闭合 `DEF-10` 并将证据落盘至 `docs/focus-and-text-editor/evidence/cycle-7/`。
 - **证据位置**：
-  - 代码检查点提交：`c6e413c`
-  - 证据目录：`docs/focus-and-text-editor/evidence/cycle-5/c2_editor_tests.log`、`negative_qualification.log`、`c3_boundary_and_deps.log`、`ci_full.log`
+  - 代码检查点提交：`46d5d11`
+  - 证据目录：`docs/focus-and-text-editor/evidence/cycle-7/red_before_fix.log`、`negative_mutation.log`、`c2_editor_tests.log`、`c3_boundary_and_deps.log`、`ci_full.log`

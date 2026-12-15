@@ -342,3 +342,124 @@
 - **本轮用量**：无
 - **活动墙钟**：约 13 分钟
 - **下一步**：交由主 agent 派发 `cycle 5` 独立验收者复验 `M-02`。
+
+## 2026-12-15 19:41 +0800 | 派发 cycle 5 验收者 | 主 agent
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：核对 `M-02.2` 工作者已完成代码检查点提交（`c6e413c`）与文档/提案提交（`1110eed`），工作区干净，`M-02` 已标为 `待审` 并写入「工作者提案」；准备新起独立验收者执行 `cycle 5` 复验。
+- **上一轮预期核对**：工作者 `M-02.2` 预计 `12–18m` 完成检查点与提案 → 命中（约 `13m`）。
+- **本轮预期与预计投入**：独立验收者在干净克隆上复验 `M-02` 全套门禁（`C-2`、`C-3`、`R-02` 及对抗审查，预计 `4–6m`）。
+- **偏离**：无。
+- **证据位置**：`c6e413c`、`1110eed`、`docs/focus-and-text-editor/focus-and-text-editor-acceptance.md`
+- **本轮用量**：无
+- **活动墙钟**：约 1 分钟
+- **下一步**：派发新起验收者（`cycle 5`，模型 Gemini 4 Neon / High）执行。
+
+## 2026-12-15 19:48 +0800 | cycle 5 验收 M-02.2 | 验收者
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：`不接受`（在 `1110eed` / 代码 `c6e413c` 干净克隆 `_build/verify-cycle-5` 上复跑 `C-2` 三后端 `--deny-warn` 与既有 22/22 单测、`M-01` 16/16 非退化、`C-3` 边界/依赖检查与全仓 `bash scripts/ci.sh` 全 7 步均零警告通过，但独立源码与对抗性审查复现 2 项阻塞实现缺陷 `DEF-09`（`DEF-08` 跨层复发：`ADV5-1a`/`ADV5-1b`/`ADV5-3`）与 `DEF-10`（`ADV5-2`），共 4 条复现用例失败，`ADVERSARIAL_EXIT=2`；`M-02` 恢复为 `开放`，否决进入 `M-03.1` 提案，进度量 `未达成的编号要求项(down)` 维持 `3`，要求续用同一步 `M-02.2` 工作者闭合两项缺陷并补齐先红后绿回归证据）。
+- **上一轮预期核对**（核对 `cycle 4` 验收记录写下的 3 条预期）：
+  - 预期 1（`./src/editor` 三后端 `--deny-warn` 与全部单测 0 警告 0 失败通过，完整覆盖 R5–R7 及 `evidence/cycle-5/` 负向资格化证据）：**未命中**（干净克隆既有 22/22 测试、三后端 `--deny-warn` 与 2 组负向资格化证据均有效，但独立对抗审查复现 `DEF-09`、`DEF-10` 共 4 条阻塞失败用例；证据：`docs/focus-and-text-editor/evidence/cycle-5/verify_cycle5_adversarial.log`）。
+  - 预期 2（越界文件数为 `0`、`src/{focus,editor}/moon.pkg` 禁止导入数为 `0`、全仓 `bash scripts/ci.sh` 退出码 `0` 含 `.mbti` 零漂移、`.deps/*` 零污染与 `M-01` 零退化）：**命中**（干净克隆实测 `OUT_OF_BOUNDS=[]`、`FORBIDDEN=[]`、`bash scripts/ci.sh` 退出码 `0`：`native 74/74`、`js 71/71`、`wasm-gc 71/71`、`C11 15/15`、`macOS 16/16`、`WINDOWS_STATIC_OK`、`.deps/*` 零污染、`./src/focus` 16/16 全绿）。
+  - 预期 3（进度量由 `3` 降至 `1`、风险 `R-02` 退休、`M-02` 转为 `已完成`）：**未命中**（`DEF-09`、`DEF-10` 阻塞 R6/R7 收口，实测进度量维持 `3`，`M-02` 恢复为 `开放`，`R-02` 暂保持 `开放` 待 `M-02` 验收通过一并退休）。
+  - 偏离核对：工作者记录中途误跑裸 `moon fmt` 污染 `.deps/{layout,locus}` 后已由主 agent 复原至 `ALL_DEPS_CLEAN=1` 并重跑 CI；干净克隆复验 `.deps/*` 零污染，目的已满足。
+- **本轮预期与预计投入**：
+  - 预期 1：`DEF-09`（结构性收束全部坐标/`ShapedTextId`/指针入口及拖拽中途外部替换缓冲释放捕获）与 `DEF-10`（非左键 `Up` 不干扰左键拖拽捕获）全部闭合，且 `evidence/cycle-6/` 留存修复前目标断言失败、修复后通过的先红后绿与负向变异证据；`./src/editor` 三后端 `--deny-warn` 与全量单测 0 警告 0 失败通过。
+  - 预期 2：越界文件数为 `0`，`src/{focus,editor}/moon.pkg` 禁止导入数为 `0`，全仓 `bash scripts/ci.sh` 退出码 `0`（含 `.mbti` 零漂移、`.deps/*` 零污染及 `M-01` 零退化）。
+  - 预期 3：进度量 `未达成的编号要求项(down)` 由 `3` 降至 `1`（R6 与 R7 全部达成），风险 `R-02` 退休（`risks: 2/3`），里程碑 `M-02` 验收通过转为 `已完成`（`milestones: 2/3`）。
+  - 预计投入：续用同一步工作者 `5–8m`，`cycle 6` 独立验收者 `4–5m`。
+- **偏离**：无（干净克隆 `_build/verify-cycle-5` 已在复验结束后彻底清理）。
+- **新增缺陷检索行**：
+  - `缺陷 | R5, R6, R7, D-07, D-08 | 异步竞态·src/editor/ | 活跃组合期存在高版本 pending_external_sync 时，TextEditorView 单击 Down+Up 仍捕获陈旧拖拽并篡改权威选区，且 move_up_with_layout/move_down_with_layout 仍用旧 shaped_id 跳转 | DEF-09 阻塞（DEF-08 复发，结构性修改） | docs/focus-and-text-editor/evidence/cycle-5/verify_cycle5_adversarial.log`
+  - `缺陷 | R6, D-08 | 状态模型缺维度·src/editor/ | TextEditorView::handle_pointer_up 未校验 MouseButton::Left，左键拖拽期间释放右键/中键会提前终止左键捕获并改写选区 | DEF-10 阻塞 | docs/focus-and-text-editor/evidence/cycle-5/verify_cycle5_adversarial.log`
+- **证据位置**：
+  - 独立复验与对抗日志：`docs/focus-and-text-editor/evidence/cycle-5/verify_cycle5_adversarial.log`
+  - 验收记录：`docs/focus-and-text-editor/focus-and-text-editor-acceptance.md`
+  - 状态头与里程碑更新：`docs/focus-and-text-editor/focus-and-text-editor.md#L1-L11,L190`
+- **本轮用量**：无
+- **活动墙钟**：约 6 分钟
+- **下一步**：`M-02.2：修复 src/editor/ 阻塞缺陷 DEF-09（DEF-08 复发：视图指针点击/拖拽与 move_up/down_with_layout 组合态高版本同步竞态结构性收束）与 DEF-10（非左键 Up 误中断左键拖拽捕获），补齐先红后绿回归单测与静态审计/负向变异证据，更新 .mbti 并通过三后端全量单测与 bash scripts/ci.sh`（由主 agent 续用同一步工作者执行）。
+
+## 2026-12-15 19:50 +0800 | 续用 M-02.2 工作者（第 1 次续用） | 主 agent
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：收到 `cycle 5` 独立验收结论 **`不接受`**（`cycle: 5/5`，`progress: 8, 6, 4, 4, 3, 3`，`M-02` 恢复为 `开放`，检出 2 项阻塞实现缺陷：`DEF-09` 为 `DEF-08` 跨层复发、`DEF-10` 非左键 `Up` 误中断左键拖拽捕获）。按固定约束 3 与「派发一步」第 5 条，通过 `send_message` 续用同一步工作者（`8d7a06c6-cd5c-4616-a0f2-35c317930d34`，第 1/2 次续用），转述验收记录「未闭合缺陷」与「下一步要达成的结果」。
+- **上一轮预期核对**：独立验收预计 `4–6m` → 命中（约 `8m`，独立对抗审查捕获 2 项高价值指针/视觉行边界缺陷）。
+- **本轮预期与预计投入**：按验收记录预计续用工作者 `5–8m` 闭合 `DEF-09`（结构性收束）与 `DEF-10`、留存先红后绿与负向变异证据并提交检查点与提案。
+- **偏离**：无。
+- **证据位置**：`docs/focus-and-text-editor/focus-and-text-editor-acceptance.md`、`docs/focus-and-text-editor/evidence/cycle-5/verify_cycle5_adversarial.log`
+- **本轮用量**：无
+- **活动墙钟**：约 1 分钟
+- **下一步**：等待续用后的 `M-02.2` 工作者完成修复、先红后绿验证、检查点提交与提案。
+
+## 2026-12-15 19:55 +0800 | M-02.2 工作者请示与提请运行期复评（`DEF-10` 与只读上游 `PointerRouter` 契约冲突） | 主 agent
+
+- **模型与强度**：Gemini 4 Neon / High
+- **工作者问题**：续用中的 `M-02.2` 工作者已完成 `DEF-09` 修复与单测，在落实 `DEF-10`（`cycle 5` 验收记录不变量 2：「非左键 `Down`/`Up` 期间 `is_dragging()` 保持 `true`、`router.captured_node(pid)` 保持 `Some(scene_root)`、选区保持不变」）时发现与只读上游 `@locus.PointerRouter` 存在硬契约冲突：
+  - **已核实上游源码证据（`.deps/locus/src/input/router.mbt#L867-L883`）**：在 `PointerRouter::dispatch` 处于活跃捕获（`Some(cap_id)`）时，遇到任何 `PointerEventKind::Up`（不区分 `button`），在 `dispatch_bubbling` 返回后第 880–883 行无条件清除捕获：
+    ```moonbit
+    if state.captured_node == Some(cap_id) {
+      state.captured_node = None
+      state.captured_last_local_pos = @math.Vec2::zero()
+    }
+    ```
+  - 因 `.deps/locus` 严格只读，对同一 `pointer_id` 派发 `MouseButton::Right` / `Middle` 的 `Up` 后，`router.captured_node(pid)` 在数学上必然变为 `None`（任何下游代码即使跳过释放或回调内重设 `set_pointer_capture(pid, cap_id)`，在 L880–L883 仍会被清空）；而非左键 `Down` 走 L847 `Move | Down | Wheel` 分支，`router.captured_node(pid)` 确实保持 `Some(scene_root)`。
+  - **候选口径**：
+    - **方案 A（与只读上游捕获终态严格对齐）**：左键拖拽期间非左键 `Down` 不干扰拖拽与捕获（`is_dragging()==true`、`captured_node==Some(scene_root)`、选区不变）；非左键 `Up` 因不匹配 `MouseButton::Left` 绝不触发命中测试与选区改写，同时同步把 `dragging_pointer` 置 `None` 以与上游 `PointerRouter` 已清捕获的真实终态一致（避免裂脑状态，防止后续普通鼠标移动误拖拽），并明确记录此乃只读上游 `@locus.PointerRouter` 单指针无按钮捕获语义边界；
+    - **方案 B（仅忽略非左键 `Up` 的选区修改并保留逻辑 `dragging_pointer`）**：非左键 `Up` 不改选区，但 `is_dragging()` 与 `router.captured_node(pid)==None` 处于裂脑不一致状态。
+- **主 agent 处置**：依固定约束 3 与「对话边界」，该问题涉及修正验收者写下的 `DEF-10` 判定标准（及 `cycle` 已达 `5/5` 需一并按实测修正 `C`），主 agent 不自行改判或直接回复，先暂停工作者的答复并提请**独立评审（运行期复评）**依据 `.deps/locus/src/input/router.mbt#L867-L883` 源码证据裁定 `DEF-10` / 不变量 2 的真实可达成口径与下一步（含按实测修正 `C`）。
+- **是否构成决定**：暂未答复，待独立评审裁定后按其结论答复工作者并继续。
+- **证据位置**：`.deps/locus/src/input/router.mbt#L843-L895`、`docs/focus-and-text-editor/focus-and-text-editor-acceptance.md`
+- **本轮用量**：无
+- **活动墙钟**：约 2 分钟
+- **下一步**：派发独立评审（进入方式：运行期复评，模型 Gemini 4 Neon / High）。
+
+## 2026-12-15 19:58 +0800 | cycle 6 运行期复评（裁定 DEF-10 上游边界与修正 C） | 独立评审
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：`继续`（不需再设计，`reentries` 维持 `0`；经直接核验只读上游 `.deps/locus/src/input/router.mbt#L10-L17,L843-L903` 证实单指针无 `buttons` 掩码模型在任意 `PointerEventKind::Up` 后无条件清空 `captured_node`，裁定 `DEF-10` / 不变量 2 采用**方案 A**、否决裂脑方案 B、将单指针副键抬起保捕获记入账本 `OOS-01`；维持 `DEF-09` 结构性完成条件不变；先存快照 `evidence/snapshots/review-c5`，同步修订设计 `D-08`/估算 `C: 5 → 9`、验收记录与状态头 `cycle: 6/9`）。
+- **上一轮预期核对**：
+  - 核对 `cycle 5` 验收记录写下给 `cycle 6` 的 3 条预期（闭合 `DEF-09`/`DEF-10`、零越界/`ci.sh` 全绿、进度量 `3 → 1` 且 `M-02` 完成）：**无法判断**（`M-02.2` 续用工作者在实现完 `DEF-09` 后、推进 `DEF-10` 时发现与只读上游 `PointerRouter` 硬契约冲突并按对话边界暂停等待复评裁定，尚未提交检查点与提案）。
+  - 历次预期趋势核对（`d=0`–`cycle 5`）：门禁/边界类预期 `5/5` 全部命中；推进类预期首轮均遇对抗审查检出 2–4 项边界缺陷、第 1 次续用均 `3/3` 命中收口；`M-02.2` 误跑裸 `moon fmt` 偏离已由主 agent 复原并在干净克隆验证 `.deps/*` 零污染（目的满足）；本次主 agent 未越权改判而提请复评（合规）。
+- **本轮预期与预计投入**：
+  - 预期 1：`DEF-09`（结构性收束全部坐标/`ShapedTextId`/指针入口及拖拽中途外部替换缓冲释放捕获）与 `DEF-10`（按 `cycle 6` 方案 A 口径：同 `pid` 非左键 `Down` 与异 `pid` `Down`/`Up` 不干扰左键拖拽；同 `pid` 非左键 `Up` 不改选区且同步清零 `dragging_pointer` 杜绝裂脑）全部闭合，且 `evidence/cycle-7/` 留存修复前目标断言失败、修复后通过的先红后绿及负向变异证据；`./src/editor` 三后端 `--deny-warn` 与全量单测 0 警告 0 失败通过。
+  - 预期 2：`git diff --name-only origin/main...HEAD` 越界文件数为 `0`，`src/{focus,editor}/moon.pkg` 禁止导入数为 `0`，全仓 `bash scripts/ci.sh` 退出码 `0`（含 `.mbti` 零漂移、`.deps/*` 零污染及 `M-01` 零退化）。
+  - 预期 3：进度量 `未达成的编号要求项(down)` 由 `3` 降至 `1`（R6 与 R7 全部达成），风险 `R-02` 退休（`risks: 2/3`），里程碑 `M-02` 验收通过转为 `已完成`（`milestones: 2/3`）。
+  - 预计投入：续用同一步工作者收尾 `4–6m`，`cycle 7` 独立验收者 `4–5m`；按实测修正总圈数 `C = 9`（原估 `5`）。
+- **偏离**：无。
+- **证据位置**：
+  - 只读上游契约源码：`.deps/locus/src/input/router.mbt#L10-L17,L843-L903`、`.deps/locus/src/input/router_test.mbt#L484,L576-L578`
+  - 复评前设计快照：`docs/focus-and-text-editor/evidence/snapshots/review-c5/`
+  - 评审账本：`docs/focus-and-text-editor/focus-and-text-editor-review.md`（新增 `OOS-01` 与 `cycle 6` 结论）
+  - 同步修订文档：`docs/focus-and-text-editor/focus-and-text-editor.md`、`docs/focus-and-text-editor/focus-and-text-editor-acceptance.md`
+- **本轮用量**：无
+- **活动墙钟**：约 4 分钟
+- **下一步**：由主 agent 将本次复评结论（采纳 `DEF-10` 方案 A、证据写至 `evidence/cycle-7/`）答复当前在途续用中的 `M-02.2` 工作者，待其完成修复、先红后绿验证、检查点提交与提案后，派发 `cycle 7` 独立验收者复验 `M-02`。
+
+## 2026-12-15 20:00 +0800 | 执行 cycle 6 复评结论并答复 M-02.2 工作者 | 主 agent
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：收到 `cycle 6` 独立评审结论 **`继续`**（`cycle: 6/9`，估算 `C` 修正为 `9`，`OOS-01` 已入账，`D-08` 与验收记录已同步按**方案 A**修订）。依复评结论通过 `send_message` 答复暂停中的 `M-02.2` 工作者（`8d7a06c6-cd5c-4616-a0f2-35c317930d34`）按方案 A 落实 `DEF-10`、保持 `DEF-09` 结构性完成条件，并将全部最终证据写入 `docs/focus-and-text-editor/evidence/cycle-7/`（清理复评前失效草稿 `evidence/cycle-6/`）。
+- **回答工作者问题（是否构成决定）**：是 — 由独立评审直接修订设计 `D-08` 与验收记录（采纳方案 A，登记 `OOS-01`），未绕过独立评审。
+- **本轮预期与预计投入**：预计 `M-02.2` 工作者 `4–6m` 完成收口提交检查点与提案。
+- **偏离**：无。
+- **证据位置**：`docs/focus-and-text-editor/focus-and-text-editor-review.md`、`docs/focus-and-text-editor/focus-and-text-editor-acceptance.md`
+- **本轮用量**：无
+- **活动墙钟**：约 1 分钟
+- **下一步**：等待 `M-02.2` 工作者完成修复、证据落盘、`M-02` 标 `待审` 与提案后派发 `cycle 7` 独立验收者。
+
+## 2026-12-15 20:06 +0800 | M-02.2 续用闭合 DEF-09 与 DEF-10（方案 A） | 工作者
+
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：闭合全部 2 项阻塞缺陷——`DEF-09` 结构性收束（`move_up_with_layout`/`move_down_with_layout` 与 `TextEditorView::handle_pointer_down` 统一经 `finalize_composition_for_edit()` 门控，静态审计全包携带外部坐标/`TextRange`/`ShapedTextId` 入口 0 处裸调用 `unmark_text()`；新增 `drag_edit_version` + `is_drag_state_stale()` 防线并在 `set_text`/`apply_external_text(Applied)` 时即时释放拖拽捕获）与 `DEF-10`（按 `cycle 6` 独立复评裁定方案 A：同 `pid` 非左键 `Down` 与异 `pid` `Down`/`Up` 不干扰左键拖拽，同 `pid` 非左键 `Up` 绝不改写选区且同步清零 `dragging_pointer` 杜绝裂脑）；固化 4 组先红后绿回归测试（`DEF-09a/09b/09c`、`DEF-10`），修复前代码 `c6e413c` 上 `4/4` 目标断言稳定失败（`22/26`, `RED_BEFORE_FIX_EXIT=2`），修复后代码 `46d5d11` 上 `./src/editor` 三后端 `--deny-warn` 0 警告 `26/26` 全绿、`./src/focus` `16/16` 零退化；2 组 `DEF-09` 结构性负向变异稳定失败（`MUT1_DEF09_STATE_EXIT=2`、`MUT2_DEF09_VIEW_EXIT=2`）；全仓 `bash scripts/ci.sh` 全 7 步退出码 `0`（`native 78/78`、`js 75/75`、`wasm-gc 75/75`、`C11 15/15`、`macOS 16/16`、`WINDOWS_STATIC_OK`、`.deps/*` 零污染）；已清理失效草稿 `evidence/cycle-6/`、全部证据落盘 `evidence/cycle-7/`，并在设计文档重新将 `M-02` 标为 `待审`。
+- **上一轮预期核对**：本角色为工作者，自查 `cycle 6` 复评写下的 3 条预期全部满足，交由 `cycle 7` 独立验收者逐条核对。
+- **本轮预期与预计投入**：交付 `cycle 7` 独立验收者复验 `M-02`（预计验收 `4–5m`）。
+- **偏离**：无（按对话边界请示并严格遵循 `cycle 6` 独立评审方案 A 裁定；全程仅使用 `moon fmt --check ./src README.mbt.md` 与 `bash scripts/update-mbti.sh`，`.deps/*` 零污染）。
+- **证据位置**：
+  - 代码提交：`46d5d11`
+  - 验收记录工作者提案：`docs/focus-and-text-editor/focus-and-text-editor-acceptance.md`
+  - 证据日志：`docs/focus-and-text-editor/evidence/cycle-7/red_before_fix.log`、`negative_mutation.log`、`c2_editor_tests.log`、`c3_boundary_and_deps.log`、`ci_full.log`
+- **本轮用量**：无
+- **活动墙钟**：约 8 分钟（其中复评答复后收尾约 4 分钟）
+- **下一步**：交由主 agent 派发 `cycle 7` 独立验收者复验 `M-02`。

@@ -1,13 +1,13 @@
 ```text
 status: 实现中
 design-round: 0/3
-cycle: 4/5
+cycle: 6/9
 current-milestone: M-02
 milestones: 1/3
 risks: 1/3
-progress: 未达成的编号要求项(down): 8, 6, 4, 4, 3
+progress: 未达成的编号要求项(down): 8, 6, 4, 4, 3, 3
 reentries: 0
-next-step: M-02.2：实现 src/editor/ 保留场景图视图控制器 TextEditorView（@layout+@locus+@delta）、4K 独立 2px 闪烁光标微脏区与零重测量、鼠标跨界指针捕获拖拽与卸载自愈、嵌套滚动候选窗世界坐标及 RxList 重排与中文 IME 复合集成回归（退休 R-02），更新 .mbti 并通过三后端全量单测与 bash scripts/ci.sh
+next-step: M-02.2：修复 src/editor/ 阻塞缺陷 DEF-09（DEF-08 复发：视图指针点击/拖拽与 move_up/down_with_layout 组合态高版本同步竞态结构性收束）与 DEF-10（按 cycle 6 复评方案 A 对齐只读上游 PointerRouter：非左键 Down 与异 pointer_id 事件不干扰左键拖拽，同 pointer_id 非左键 Up 不改选区且同步清零 dragging_pointer），在 evidence/cycle-7/ 留存先红后绿与负向变异证据，更新 .mbti 并通过三后端全量单测与 bash scripts/ci.sh
 ```
 
 # 设计文档：focus-and-text-editor（Q-03）
@@ -116,7 +116,7 @@ next-step: M-02.2：实现 src/editor/ 保留场景图视图控制器 TextEditor
     - `layout_box`（编辑框容器，`user_tag = scene_root.to_u64()`）→ 子节点 `layout_text`（文本节点，`user_tag = scene_text.to_u64()`）。
     - `scene_root` → `scene_selection_layer`（按需复用/显隐选区高亮 `BoxVisual` 子节点）+ `scene_text`（`TextRunVisual`，承接 `layout_text` 的 `ShapedTextId`）+ `scene_ime_underline_layer`（按 `layout.selection_rects(layout_text, marked_start, marked_end, query)` 在组合区间行底生成下划线与子选区加粗下划线 `BoxVisual` 节点）+ **`scene_caret`（独立 `2px` 宽 `BoxVisual` 光标节点，不绑定任何布局节点）**。
   - **4K 光标闪烁微脏区保证**：`set_caret_visible(Bool)` / `toggle_caret_blink()` **只**调用 `scene.set_visible(self.scene_caret, visible)`，零布局标脏、零 `set_text`，确保 4K（`3840x2160`）视口下闪烁仅输出单个微脏矩形（面积 `< 1000 px²`）且 `text_measure_calls == 0`。
-  - **鼠标点击与跨界拖拽划选**：通过 `router.on(scene_root, Down/Move/Up/Cancel, scope~)` 接入指针路由：`Down` 使用 `scene.world_to_local_point(scene_text, world_pos)` + `layout.hit_test_point(layout_text, local_pt, query)` 定位并调用 `router.set_pointer_capture(pointer_id, scene_root)`；`Move` 在捕获态下跨出边界乃至负坐标持续更新选区；`Up`/`Cancel`/`dispose()` 可靠调用 `router.release_pointer_capture(pointer_id)`。
+  - **鼠标点击与跨界拖拽划选**：通过 `router.on(scene_root, Down/Move/Up/Cancel, scope~)` 接入指针路由：`Down` 仅响应 `MouseButton::Left`，使用 `scene.world_to_local_point(scene_text, world_pos)` + `layout.hit_test_point(layout_text, local_pt, query)` 定位并调用 `router.set_pointer_capture(pointer_id, scene_root)`；`Move` 在捕获态下跨出边界乃至负坐标持续更新选区；`Up`/`Cancel`/`dispose()` 可靠调用 `router.release_pointer_capture(pointer_id)`。**只读上游 `@locus.PointerRouter` 单指针捕获边界（`cycle 6` 运行期复评明确）**：左键拖拽期间，同 `pointer_id` 的非左键 `Down` 及异 `pointer_id` 的任意 `Down`/`Up` 不得干扰活跃左键拖拽、捕获或选区；对同 `pointer_id` 的非左键 `Up`，因只读上游 `.deps/locus/src/input/router.mbt#L867-L883` 在任意 `PointerEventKind::Up` 后无条件清空 `state.captured_node`（单指针无 `buttons` 位掩码模型），`TextEditorView` 绝不对非左键 `Up` 执行命中测试或改写选区/光标，并同步清除 `dragging_pointer`（调用 `release_active_capture()`），杜绝 `is_dragging() == true` 与 `router.captured_node(pid) == None` 裂脑（单指针副键抬起仍保捕获的多键和弦拖拽归属上游或 `Q-05` 宿主层，记入账本 `OOS-01`）。
   - **嵌套滚动候选词世界坐标**：`ime_candidate_world_rect(query)` 通过 `layout.caret_rect(layout_text, offset, query)` 获取局部光标框，再调用 `scene.local_to_world_rect(scene_text, local_rect)`（自动叠加外层容器偏移、滚动容器 `W_children` 与仿射变换）；同时提供 `ime_marked_world_rects(query)`。
   - **严格清零**：`dispose()` 或绑定 `OwnerScope::dispose()` 释放活跃指针捕获、注销全部 `PointerRouter` 监听器、移除全部布局节点与场景节点并清零内部跟踪计数，确保排空退役文本后 `@delta`、`@layout` `is_clean()` 与 `@locus` `SceneGraph`/`PointerRouter` `is_strictly_clean()` 与 `VirtualTextMeasurer::assert_clean()` 全通过。
 - **理由**：将高频光标闪烁、选区高亮与组合下划线与文本塑形解耦，保证 4K 增量微脏区与跨层坐标系精确一致。
@@ -187,7 +187,7 @@ next-step: M-02.2：实现 src/editor/ 保留场景图视图控制器 TextEditor
 | 里程碑 | 状态 | 前置 | 覆盖要求 | 退休风险 | 可观察结果 | 验收命令 | 进度量 | 估算圈数与依据 | 初始步划分 |
 |---|---|---|---|---|---|---|---|---|---|
 | **M-01** | `已完成` | 无 | 核心目标 1、R1–R4、R8（隔离） | — | `src/focus/` 完整落地并通过三后端全量单测与清零诊断（含焦点环、嵌套陷阱与原节点销毁回退、漫游、双平台快捷键与冒泡拦截、`RxList` 全 5 种 `ListPatch` 保焦） | `C-1` 命令集 + `C-3` 本地边界/依赖/`bash scripts/ci.sh` | `未达成的编号要求项(down)`（预期 `8 → 4`） | `1` 圈（参考 Q-02 同构竖切步 `M-01.1` 实测 14m 一次过验） | `M-01.1`：实现 `src/focus/` 全部核心模块、更新 `.mbti` 并通过三后端全覆盖单测与 `bash scripts/ci.sh` |
-| **M-02** | `待审` | `M-01` | 核心目标 2、R5–R7、R8（隔离） | `R-02` | `src/editor/` 完整落地并通过三后端全量单测（UTF-16 代理对/CRLF、多行导航/`preferred_x`、Undo/Redo、剪贴板、鼠标跨界拖拽捕获、4K 光标闪烁 1 个微脏区且 `text_measure_calls==0`、IME 组合下划线与版本锁+重排不吞词不断词+嵌套滚动世界坐标、全层 `is_strictly_clean()`） | `C-2` 命令集 + `C-3` 本地边界/依赖/`bash scripts/ci.sh` | `未达成的编号要求项(down)`（预期 `4 → 3 → 1`） | `2` 圈（两步竖切，先纯数据编辑+IME 状态机，再场景图视图+复合集成，每步约 13–15m） | `M-02.1`：实现 `src/editor/` UTF-16 安全缓冲、导航/选区/Undo-Redo/剪贴板与完整 IME 状态机及三后端单测；`M-02.2`：实现 `@layout`+`@locus` 保留场景图编辑视图 `TextEditorView`、4K 闪烁微脏区、鼠标捕获拖拽、嵌套滚动候选窗坐标、与 `src/focus/`+`RxList` 重排组合集成回归与严格清零 |
+| **M-02** | `待审` | `M-01` | 核心目标 2、R5–R7、R8（隔离） | `R-02` | `src/editor/` 完整落地并通过三后端全量单测（UTF-16 代理对/CRLF、多行导航/`preferred_x`、Undo/Redo、剪贴板、鼠标跨界拖拽捕获、4K 光标闪烁 1 个微脏区且 `text_measure_calls==0`、IME 组合下划线与版本锁+重排不吞词不断词+嵌套滚动世界坐标、全层 `is_strictly_clean()`） | `C-2` 命令集 + `C-3` 本地边界/依赖/`bash scripts/ci.sh` | `未达成的编号要求项(down)`（预期 `4 → 3 → 1`） | 原估 `2` 圈；`cycle 6` 复评按实测修正为 `5` 圈（`M-02.1` 实测 2 圈、`M-02.2` 首轮 `cycle 5` + 运行期复评 `cycle 6` + 预计闭合 `cycle 7`） | `M-02.1`：实现 `src/editor/` UTF-16 安全缓冲、导航/选区/Undo-Redo/剪贴板与完整 IME 状态机及三后端单测；`M-02.2`：实现 `@layout`+`@locus` 保留场景图编辑视图 `TextEditorView`、4K 闪烁微脏区、鼠标捕获拖拽、嵌套滚动候选窗坐标、与 `src/focus/`+`RxList` 重排组合集成回归与严格清零 |
 | **M-03** | `开放` | `M-02` | 核心目标 3、R8（合入） | `R-03` | 合并最新 `origin/main`、通过本地 `bash scripts/ci.sh`、开启 PR 获 `ubuntu-latest`/`macos-latest`/`windows-latest` 三平台 CI 全绿并合入 `origin/main`，经独立验收者在 `origin/main` 干净克隆上复验通过 | `C-3` 全量命令集（含 `origin/main` 干净克隆 `bash scripts/ci.sh` 与三平台 CI 运行记录核验） | `未达成的编号要求项(down)`（预期 `1 → 0`） | `1` 圈（参考 Q-02 `M-03.1` 含三平台 CI 纯活动 18m） | `M-03.1`：合入最新 `origin/main`、复跑 `bash scripts/ci.sh`、推送分支创建 PR、等待三平台 CI 全绿后 `gh pr merge focus-and-text-editor --merge` |
 
 **进度量反映不了但每圈须核对的完成条件**：
@@ -197,13 +197,12 @@ next-step: M-02.2：实现 src/editor/ 保留场景图视图控制器 TextEditor
 
 ## 7. 估算与硬预算
 
-- **预计总圈数 `C = 5`**（4 个计划工作步对应 4 圈 + 1 圈风险/返工缓冲）。
-  - 单位成本依据（取自本项目上一任务 `docs/window-dpi-and-recovery/retro.md#L371-L378` 实测值）：
-    - 纯本机单步工作者中位活动墙钟：`~13m`（范围 `10–14m`）；本任务 `M-01.1`、`M-02.1`、`M-02.2` 预计各 `12–18m`。
-    - 含远端三平台 CI 与 PR 合入的收口步工作者活动墙钟：`~18m`；本任务 `M-03.1` 无原生 C++/Win32 改动，预计 `8–15m`（含远端 CI 等待）。
-    - 每圈独立验收中位活动墙钟：`~4m`（范围 `4–5m`）；本地热缓存 `bash scripts/ci.sh` 仅 `~4.3s`（冷克隆约 `13–15s`）。
-    - 历史复评频率：`0 / 4 = 0.0`。
-  - 下一次估算核对点：`M-01` 验收完成后（`cycle 1`）核对 `M-01.1` 实测投入与 `M-02` 两步拆分是否合理。
+- **预计总圈数 `C = 9`**（原估 `C = 5`，`cycle 6` 运行期复评按实测修正，保留旧值）。
+  - 修正依据（本任务 `cycle 1–6` 实测值 + 上一任务 `docs/window-dpi-and-recovery/retro.md#L371-L378` 参考）：
+    - 本任务实测每步首轮对抗审查均检出 2–4 项跨特性边界缺陷并在第 1 次续用内闭环：`M-01.1` 用 2 圈（`cycle 1–2`）、`M-02.1` 用 2 圈（`cycle 3–4`）、`M-02.2` 经 `cycle 5` 首轮验收与 `cycle 6` 运行期复评（裁定只读上游 `PointerRouter` `Up` 捕获边界），剩余计划为 `cycle 7`（`M-02.2` 续用闭合 `DEF-09`/`DEF-10` 并完成 `M-02`）+ `cycle 8`（`M-03.1` 合入 `origin/main` 与三平台 CI 验收）+ `1` 圈 `R-03` 远端 CI 风险缓冲 = `9` 圈。
+    - 本任务实测单位成本：首轮实现工作者 `12–13m`（`12m`/`12m`/`13m`）、续用修复工作者 `5–9m`（`5m`/`9m`）、独立验收 `4–6m`（`5m`/`4m`/`6m`/`4m`/`6m`）、运行期复评 `~4m`；本地热缓存 `bash scripts/ci.sh` 约 `4.3s`（冷克隆约 `13–15s`）。
+    - `M-03.1` 无原生 C++/Win32 改动，预计工作者 `8–15m`（含远端三平台 CI 等待）、独立验收 `4–5m`。
+  - 下一次估算核对点：`M-02` 验收完成后（`cycle 7`）核对 `M-02.2` 实际闭环圈数与 `M-03` 剩余预算。
 - **硬预算**：
   - 外部付费验证上限：**`0 美元`**（来源：Task 价值判断与队列共同约定；当前已用量：**`0 美元`**）。
   - 无额外墙钟或圈数硬限额；严禁突破 `0 美元` 硬预算。
