@@ -1,0 +1,53 @@
+=== cycle=3 Independent Acceptance Verification (M-01 Complete) ===
+Verified Commit: 3b257f98f0b9bf14b3436b66cb395d63774bd310 (code commit 852bd661ea2ff5f81be91b97a35bbf1773dceff0; diff 852bd66..3b257f9 is docs-only)
+Clean Clone: _build/verify-cycle-3
+Upstream Deps: delta=77b41bb (dirty=0), layout=c36d709 (dirty=0), locus=bb7d918 (dirty=0)
+
+1. Full 7-Step CI on Clean Clone (PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh):
+   - Duration: 17s, exit code: 0
+   - [1/7] moon fmt --check ./src README.mbt.md: PASS
+   - [2/7] update-mbti.sh (.mbti zero drift): PASS
+   - [3/7] moon check --deny-warn (native/js/wasm-gc): PASS
+   - [4/7] moon test --target native: Total tests: 137, passed: 137, failed: 0
+   - [5/7] moon test --target js: Total tests: 134, passed: 134, failed: 0
+   - [6/7] moon test --target wasm-gc: Total tests: 134, passed: 134, failed: 0
+   - [7/7] Native host gate self-tests: PASS
+           Archive moonbit_init defined symbol count: 1
+           C11 (-std=c11 -Wall -Wextra -Werror) & C++17 extern "C" compatibility: PASS
+           C11_ROUNDTRIP_PASS tests=19 moonbit_init=1 bytes_rc=135/135 active_sessions=0 active_windows=0 runtime_clean=1
+           MACOS_HOST_PASS tests=16 moonbit_init=1 bytes_rc=99/99 active_sessions=0 active_windows=0 runtime_clean=1
+           WINDOWS_STATIC_OK
+
+2. Negative Gate & Static Boundary Checks on Clean Clone:
+   - PRISM_WINDOWS=required bash scripts/test-native-hosts.sh on macOS: exit code 1 (PASS)
+   - bash scripts/test-native-host-gate.sh: Native host gate self-tests passed.
+   - Forbidden OS headers in src/spine_native & platforms/shared: 0 matches
+   - Block-scope extern (MSVC C4210) in src/spine_native & platforms/shared: 0 matches
+   - Strict clang (-std=c11 -Wall -Wextra -Werror -Wpedantic -Wshadow -Wstrict-prototypes -Wconversion -Wsign-conversion): 0 warnings across spine_stub.c, prism_wire.c, prism_text_pool.c, prism_spine_bridge.c, test_c11_roundtrip.c
+   - Package DAG & root isolation (src/*/moon.pkg): strictly acyclic; src/moon.pkg zero native deps; src/{focus,editor,virtual,widgets}/ unmodified
+   - Scope check (git diff --name-only 8832106..3b257f9): strictly within src/wire/, src/app/, src/spine_native/, platforms/shared/, docs/native-ime-and-workspace-host/
+
+3. Adversarial C11 & Sanitizer Probes on Clean Clone:
+   - test_c11_roundtrip.c compiled with -fsanitize=address,undefined -fno-sanitize-recover=all:
+     C11_ROUNDTRIP_PASS tests=19 moonbit_init=1 bytes_rc=135/135 active_sessions=0 active_windows=0 runtime_clean=1
+   - Standalone adv_probe.c compiled with -fsanitize=address,undefined -fno-sanitize-recover=all:
+     ADV_PROBE_PASS bytes_rc=15/15 runtime_clean=1
+     Covered:
+       * In-memory clipboard fallback when no interaction callbacks attached
+       * Large (>256 UTF-16) clipboard_read_utf16 heap retry with 1200 Emoji surrogate pairs
+       * Large (>1024 UTF-16) query_ime_substring g_last_ime_substr_heap alloc, BUFFER_TOO_SMALL retry, and safe post-clear_window_interaction_vtable read (returns PRISM_ERR_OUT_OF_MEMORY without UAF)
+       * Large (>512B stack buffer) variable HostEvent dispatch & RC balance
+       * Large (>64 rects) selection_rects heap retry (80 rects)
+       * Hostile callback returns (NaN/Inf/negative caret_rect, selection_rects overflow & huge needed, invalid hit_test_point offset/affinity/line, clipboard_read overflow & huge needed) rejected cleanly without UB/panic/OOM
+       * Concurrent dual APP_KIND_WORKSPACE windows (MacOS vs Windows platform) isolation & zero-leak teardown
+       * Mid-session interaction callback detachment
+
+4. Remote GitHub Actions 3-Platform CI Verification (Draft PR #4):
+   - PR #4: state=OPEN, isDraft=true, base=main, head=native-ime-and-workspace-host
+   - Run 49556564375 (headSha=852bd661ea2ff5f81be91b97a35bbf1773dceff0): conclusion=success
+     * check (ubuntu-latest) [152595621137]: success — native 137/137, js 134/134, wasm-gc 134/134, moonbit_init=1, C11_ROUNDTRIP_PASS tests=19 bytes_rc=135/135 runtime_clean=1, WINDOWS_STATIC_OK
+     * check (macos-latest)  [152595619018]: success — native 137/137, js 134/134, wasm-gc 134/134, moonbit_init=1, C11_ROUNDTRIP_PASS tests=19 bytes_rc=135/135 runtime_clean=1, MACOS_HOST_PASS tests=16 bytes_rc=99/99 runtime_clean=1, WINDOWS_STATIC_OK
+     * check (windows-latest)[152595622814]: success — native 137/137, js 134/134, wasm-gc 134/134, COFF moonbit_init=1, MSVC -std:c11 -W4 -WX zero warnings, C11_ROUNDTRIP_PASS tests=19 bytes_rc=135/135 runtime_clean=1, WINDOWS_HOST_PASS tests=16 bytes_rc=101/101 runtime_clean=1
+   - Run 49562319908 (headSha=3b257f98f0b9bf14b3436b66cb395d63774bd310): conclusion=success (ubuntu-latest, macos-latest, windows-latest all success)
+
+Conclusion: ACCEPT. M-01 -> 已完成, R-03 & R-04 -> 已退休, advance to M-02.1.

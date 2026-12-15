@@ -1808,6 +1808,588 @@ static void test_goal3_async_gpu_in_flight_early_close_deferred_cfrelease(void) 
          final_stats.ct_alloc_count, final_stats.ct_release_count, final_stats.ct_live_count);
 }
 
+/* ---- Test 17 (M-02.1): CoreText cached zero-reshape caret_rect / selection_rects / hit_test_point ---- */
+
+static void test_m02_1_coretext_zero_reshape_layout_queries(void) {
+  g_tests_run += 1;
+
+  prism_text_pool_t pool;
+  prism_macos_text_engine_t engine;
+  CHECK_EQ_I32(
+      prism_text_pool_init(&pool, 1, prism_macos_text_destroy_callback, &engine),
+      PRISM_OK,
+      "init standalone text pool");
+  prism_macos_text_engine_init(&engine, &pool);
+
+  prism_text_measure_params_t params;
+  memset(&params, 0, sizeof(params));
+  params.font_weight = 400;
+  params.font_style_tag = PRISM_FONT_STYLE_NORMAL;
+  params.wrap_mode_tag = PRISM_TEXT_WRAP_WRAP;
+  params.line_height_kind = PRISM_LINE_HEIGHT_NORMAL;
+  params.max_lines = 0;
+  params.avail_width_kind = PRISM_AVAIL_DEFINITE;
+  params.avail_width_value = 400.0;
+  params.avail_height_kind = PRISM_AVAIL_MAX_CONTENT;
+  params.font_size = 16.0;
+
+  /* 1. Empty string */
+  prism_text_measure_result_t res_empty;
+  memset(&res_empty, 0, sizeof(res_empty));
+  CHECK_EQ_I32(
+      prism_macos_text_measure(&engine, NULL, 0, NULL, 0, &params, &res_empty),
+      PRISM_OK,
+      "measure empty string");
+  CHECK(res_empty.shaped_text_id >= PRISM_SHAPED_TEXT_ID_MIN, "empty shaped id valid");
+
+  /* 2. CJK + 4-byte Emoji surrogate pair: "A你好😀B" (UTF-16 len = 6: A=0, 你=1, 好=2, 😀=3..4, B=5) */
+  const uint16_t u16_mix[6] = {0x0041U, 0x4F60U, 0x597DU, 0xD83DU, 0xDE00U, 0x0042U};
+  prism_text_measure_result_t res_mix;
+  memset(&res_mix, 0, sizeof(res_mix));
+  CHECK_EQ_I32(
+      prism_macos_text_measure(&engine, u16_mix, 6, NULL, 0, &params, &res_mix),
+      PRISM_OK,
+      "measure CJK+Emoji string");
+  CHECK(res_mix.shaped_text_id >= PRISM_SHAPED_TEXT_ID_MIN, "mix shaped id valid");
+  CHECK(res_mix.width > 20.0 && res_mix.height > 10.0, "mix measured positive bounds");
+
+  /* 3. Multi-line string with explicit newlines + CJK + Emoji: "Line0你\nLine1😀\nEnd" */
+  const uint16_t u16_ml[18] = {
+      'L', 'i', 'n', 'e', '0', 0x4F60U, '\n',
+      'L', 'i', 'n', 'e', '1', 0xD83DU, 0xDE00U, '\n',
+      'E', 'n', 'd',
+  };
+  prism_text_measure_result_t res_ml;
+  memset(&res_ml, 0, sizeof(res_ml));
+  CHECK_EQ_I32(
+      prism_macos_text_measure(&engine, u16_ml, 18, NULL, 0, &params, &res_ml),
+      PRISM_OK,
+      "measure multi-line string");
+  CHECK_EQ_I32(res_ml.line_count, 3, "multi-line has 3 lines");
+
+  /* 3b. Soft-wrapped multi-line text (narrow avail_width, no '\n') + embedded NUL ("A\0😀") */
+  prism_text_measure_params_t wrap_params = params;
+  wrap_params.avail_width_value = 55.0;
+  const uint16_t u16_wrap[17] = {
+      'H', 'e', 'l', 'l', 'o', ' ', 'w', 'o', 'r', 'l', 'd', ' ', 'p', 'r', 'i', 's', 'm',
+  };
+  prism_text_measure_result_t res_wrap;
+  memset(&res_wrap, 0, sizeof(res_wrap));
+  CHECK_EQ_I32(
+      prism_macos_text_measure(&engine, u16_wrap, 17, NULL, 0, &wrap_params, &res_wrap),
+      PRISM_OK,
+      "measure soft-wrapped string");
+  CHECK(res_wrap.line_count >= 2, "narrow width produced >= 2 soft-wrapped lines");
+
+  const uint16_t u16_nul[4] = {0x0041U, 0x0000U, 0xD83DU, 0xDE00U};
+  prism_text_measure_result_t res_nul;
+  memset(&res_nul, 0, sizeof(res_nul));
+  CHECK_EQ_I32(
+      prism_macos_text_measure(&engine, u16_nul, 4, NULL, 0, &params, &res_nul),
+      PRISM_OK,
+      "measure embedded NUL + Emoji string");
+
+  /* Snapshot measure & alloc counters: ALL subsequent queries MUST cause ZERO reshapes! */
+  int32_t measures_before = engine.stats.measure_calls;
+  int32_t allocs_before = engine.stats.ct_alloc_count;
+
+  /* Verify soft-wrap & embedded-NUL queries (0 reshapes) */
+  prism_rect_t wrap_c0, wrap_cend;
+  int32_t valid = 0;
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_wrap.shaped_text_id, 0, &valid, &wrap_c0), PRISM_OK, "wrap c0");
+  CHECK_EQ_I32(valid, 1, "wrap c0 valid");
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_wrap.shaped_text_id, 17, &valid, &wrap_cend), PRISM_OK, "wrap cend");
+  CHECK_EQ_I32(valid, 1, "wrap cend valid");
+  CHECK(wrap_cend.y > wrap_c0.y, "soft-wrapped end caret sits on lower line (top-down +Y)");
+
+  prism_rect_t nul_c0, nul_c2, nul_c3_mid, nul_c4;
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_nul.shaped_text_id, 0, &valid, &nul_c0), PRISM_OK, "nul c0");
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_nul.shaped_text_id, 2, &valid, &nul_c2), PRISM_OK, "nul c2");
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_nul.shaped_text_id, 3, &valid, &nul_c3_mid), PRISM_OK, "nul c3_mid");
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_nul.shaped_text_id, 4, &valid, &nul_c4), PRISM_OK, "nul c4");
+  CHECK(nul_c0.x < nul_c2.x && fabs(nul_c3_mid.x - nul_c2.x) < 1e-6 && nul_c2.x < nul_c4.x,
+        "embedded NUL preserved UTF-16 indexing and Emoji surrogate boundary");
+
+  /* 1a. Empty string queries */
+  prism_rect_t cr;
+  CHECK_EQ_I32(
+      prism_macos_text_caret_rect(&engine, res_empty.shaped_text_id, 0, &valid, &cr),
+      PRISM_OK,
+      "empty caret_rect ok");
+  CHECK_EQ_I32(valid, 1, "empty caret valid");
+  CHECK(fabs(cr.x) < 1e-6 && fabs(cr.y) < 1e-6 && cr.width > 0.0 && cr.height > 0.0,
+        "empty caret at origin with positive height");
+
+  prism_rect_t sel_buf[8];
+  int32_t sel_count = -1;
+  CHECK_EQ_I32(
+      prism_macos_text_selection_rects(&engine, res_empty.shaped_text_id, 0, 0, sel_buf, 8, &sel_count),
+      PRISM_OK,
+      "empty selection_rects ok");
+  CHECK_EQ_I32(sel_count, 0, "empty selection_rects count == 0");
+
+  prism_text_hit_result_t hit;
+  CHECK_EQ_I32(
+      prism_macos_text_hit_test_point(&engine, res_empty.shaped_text_id, 12.0, 4.0, &valid, &hit),
+      PRISM_OK,
+      "empty hit_test ok");
+  CHECK_EQ_I32(valid, 1, "empty hit valid");
+  CHECK_EQ_I32(hit.utf16_offset, 0, "empty hit offset == 0");
+  CHECK_EQ_I32(hit.line_index, 0, "empty hit line == 0");
+  CHECK_EQ_I32(hit.affinity, PRISM_TEXT_AFFINITY_LEADING, "empty hit leading");
+
+  /* 2a. CJK + Emoji caret monotonicity & surrogate boundary protection */
+  prism_rect_t c0, c1, c2, c3, c4_mid, c5, c6, c_neg, c_over;
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_mix.shaped_text_id, 0, &valid, &c0), PRISM_OK, "c0");
+  CHECK_EQ_I32(valid, 1, "c0 valid");
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_mix.shaped_text_id, 1, &valid, &c1), PRISM_OK, "c1");
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_mix.shaped_text_id, 2, &valid, &c2), PRISM_OK, "c2");
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_mix.shaped_text_id, 3, &valid, &c3), PRISM_OK, "c3");
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_mix.shaped_text_id, 4, &valid, &c4_mid), PRISM_OK, "c4_mid");
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_mix.shaped_text_id, 5, &valid, &c5), PRISM_OK, "c5");
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_mix.shaped_text_id, 6, &valid, &c6), PRISM_OK, "c6");
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_mix.shaped_text_id, -9, &valid, &c_neg), PRISM_OK, "c_neg");
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_mix.shaped_text_id, 999, &valid, &c_over), PRISM_OK, "c_over");
+
+  CHECK(c0.x < c1.x && c1.x < c2.x && c2.x < c3.x && c3.x < c5.x && c5.x < c6.x,
+        "UTF-16 caret x strictly increasing across ASCII, CJK & Emoji");
+  CHECK(fabs(c4_mid.x - c3.x) < 1e-6, "mid-surrogate offset 4 snapped down to 3 (no split)");
+  CHECK(fabs(c_neg.x - c0.x) < 1e-6 && fabs(c_over.x - c6.x) < 1e-6,
+        "out-of-range offsets clamped safely");
+
+  /* 2b. Selection rects: normal, reversed, mid-surrogate snap-up, collapsed */
+  CHECK_EQ_I32(
+      prism_macos_text_selection_rects(&engine, res_mix.shaped_text_id, 1, 5, sel_buf, 8, &sel_count),
+      PRISM_OK,
+      "selection [1,5] ok");
+  CHECK_EQ_I32(sel_count, 1, "single-line selection count == 1");
+  CHECK(fabs(sel_buf[0].x - c1.x) < 0.01 &&
+            fabs((sel_buf[0].x + sel_buf[0].width) - c5.x) < 0.01,
+        "selection [1,5] matches caret[1]..caret[5]");
+
+  prism_rect_t sel_rev[8];
+  int32_t sel_rev_count = 0;
+  CHECK_EQ_I32(
+      prism_macos_text_selection_rects(&engine, res_mix.shaped_text_id, 5, 1, sel_rev, 8, &sel_rev_count),
+      PRISM_OK,
+      "reversed selection [5,1] ok");
+  CHECK_EQ_I32(sel_rev_count, 1, "reversed selection count == 1");
+  CHECK(fabs(sel_rev[0].x - sel_buf[0].x) < 1e-6 &&
+            fabs(sel_rev[0].width - sel_buf[0].width) < 1e-6,
+        "reversed selection matches forward selection");
+
+  /* Partial surrogate range [3, 4] must expand to full Emoji [3, 5] */
+  CHECK_EQ_I32(
+      prism_macos_text_selection_rects(&engine, res_mix.shaped_text_id, 3, 4, sel_buf, 8, &sel_count),
+      PRISM_OK,
+      "surrogate partial selection [3,4] ok");
+  CHECK_EQ_I32(sel_count, 1, "surrogate partial selection count == 1");
+  CHECK(fabs(sel_buf[0].x - c3.x) < 0.01 &&
+            fabs((sel_buf[0].x + sel_buf[0].width) - c5.x) < 0.01,
+        "partial surrogate selection expanded to whole Emoji cluster [3,5]");
+
+  CHECK_EQ_I32(
+      prism_macos_text_selection_rects(&engine, res_mix.shaped_text_id, 2, 2, sel_buf, 8, &sel_count),
+      PRISM_OK,
+      "collapsed selection ok");
+  CHECK_EQ_I32(sel_count, 0, "collapsed selection count == 0");
+
+  /* 2c. Hit testing across ASCII, CJK, Emoji surrogate cluster & out-of-bounds */
+  double emoji_left_q = c3.x + (c5.x - c3.x) * 0.2;
+  double emoji_right_q = c3.x + (c5.x - c3.x) * 0.8;
+  CHECK_EQ_I32(
+      prism_macos_text_hit_test_point(&engine, res_mix.shaped_text_id, emoji_left_q, c3.y + 4.0, &valid, &hit),
+      PRISM_OK,
+      "hit emoji left quarter");
+  CHECK_EQ_I32(valid, 1, "hit emoji left valid");
+  CHECK_EQ_I32(hit.utf16_offset, 3, "emoji left quarter snaps to 3 (never 4)");
+
+  CHECK_EQ_I32(
+      prism_macos_text_hit_test_point(&engine, res_mix.shaped_text_id, emoji_right_q, c3.y + 4.0, &valid, &hit),
+      PRISM_OK,
+      "hit emoji right quarter");
+  CHECK_EQ_I32(valid, 1, "hit emoji right valid");
+  CHECK_EQ_I32(hit.utf16_offset, 5, "emoji right quarter snaps to 5 (never 4)");
+
+  CHECK_EQ_I32(
+      prism_macos_text_hit_test_point(&engine, res_mix.shaped_text_id, -20.0, 2.0, &valid, &hit),
+      PRISM_OK,
+      "hit far left");
+  CHECK_EQ_I32(hit.utf16_offset, 0, "far left clamps to 0");
+  CHECK_EQ_I32(
+      prism_macos_text_hit_test_point(&engine, res_mix.shaped_text_id, 500.0, 2.0, &valid, &hit),
+      PRISM_OK,
+      "hit far right");
+  CHECK_EQ_I32(hit.utf16_offset, 6, "far right clamps to len 6");
+  CHECK_EQ_I32(
+      prism_macos_text_hit_test_point(&engine, res_mix.shaped_text_id, NAN, 0.0, &valid, &hit),
+      PRISM_ERR_NON_FINITE_FLOAT,
+      "NaN hit_test rejected with PRISM_ERR_NON_FINITE_FLOAT");
+
+  /* 3a. Multi-line top-left Y-flip, selection retry buffer-too-small, and line hit testing */
+  prism_rect_t ml_c0, ml_c1, ml_c2;
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_ml.shaped_text_id, 0, &valid, &ml_c0), PRISM_OK, "ml_c0");
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_ml.shaped_text_id, 7, &valid, &ml_c1), PRISM_OK, "ml_c1");
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_ml.shaped_text_id, 15, &valid, &ml_c2), PRISM_OK, "ml_c2");
+  CHECK(ml_c0.y < ml_c1.y && ml_c1.y < ml_c2.y,
+        "multi-line top-down Y strictly increases across lines 0 < 1 < 2");
+
+  /* Buffer-too-small retry check on 3-line selection */
+  CHECK_EQ_I32(
+      prism_macos_text_selection_rects(&engine, res_ml.shaped_text_id, 2, 17, sel_buf, 1, &sel_count),
+      PRISM_ERR_BUFFER_TOO_SMALL,
+      "3-line selection with max_rects=1 returns PRISM_ERR_BUFFER_TOO_SMALL");
+  CHECK_EQ_I32(sel_count, 3, "reports exact needed rect count == 3");
+  CHECK_EQ_I32(
+      prism_macos_text_selection_rects(&engine, res_ml.shaped_text_id, 2, 17, sel_buf, 8, &sel_count),
+      PRISM_OK,
+      "3-line selection retry succeeds");
+  CHECK_EQ_I32(sel_count, 3, "3-line selection returns 3 rects");
+  CHECK(sel_buf[0].y < sel_buf[1].y && sel_buf[1].y < sel_buf[2].y,
+        "3-line selection rects strictly ordered top-to-bottom");
+
+  /* Clicking far right of line 0 must land before '\n' (offset 6, not line 1 offset 7) */
+  CHECK_EQ_I32(
+      prism_macos_text_hit_test_point(
+          &engine, res_ml.shaped_text_id, 300.0, ml_c0.y + ml_c0.height * 0.5, &valid, &hit),
+      PRISM_OK,
+      "hit line 0 right edge");
+  CHECK_EQ_I32(hit.line_index, 0, "hit line 0 index == 0");
+  CHECK_EQ_I32(hit.utf16_offset, 6, "line 0 right edge lands before newline (offset 6)");
+
+  CHECK_EQ_I32(
+      prism_macos_text_hit_test_point(
+          &engine, res_ml.shaped_text_id, 1.0, ml_c2.y + ml_c2.height * 0.5, &valid, &hit),
+      PRISM_OK,
+      "hit line 2 left edge");
+  CHECK_EQ_I32(hit.line_index, 2, "hit line 2 index == 2");
+  CHECK_EQ_I32(hit.utf16_offset, 15, "line 2 start offset == 15");
+
+  /* 4. Invalid ShapedTextId returns valid=0 / count=0 safely */
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, 999999, 0, &valid, &cr), PRISM_OK, "invalid id caret ok");
+  CHECK_EQ_I32(valid, 0, "invalid id caret valid == 0");
+  CHECK_EQ_I32(
+      prism_macos_text_selection_rects(&engine, 999999, 0, 5, sel_buf, 8, &sel_count),
+      PRISM_OK,
+      "invalid id selection ok");
+  CHECK_EQ_I32(sel_count, 0, "invalid id selection count == 0");
+  CHECK_EQ_I32(
+      prism_macos_text_hit_test_point(&engine, 999999, 10.0, 10.0, &valid, &hit),
+      PRISM_OK,
+      "invalid id hit ok");
+  CHECK_EQ_I32(valid, 0, "invalid id hit valid == 0");
+
+  /* 5. ZERO reshaping verified & clean CFRelease teardown */
+  CHECK_EQ_I32(engine.stats.measure_calls, measures_before, "ZERO CoreText reshapes during all queries");
+  CHECK_EQ_I32(engine.stats.ct_alloc_count, allocs_before, "ZERO new CoreText objects allocated during queries");
+  CHECK(engine.stats.caret_rect_calls >= 14, "caret_rect queries recorded");
+  CHECK(engine.stats.selection_rects_calls >= 7, "selection_rects queries recorded");
+  CHECK(engine.stats.hit_test_calls >= 8, "hit_test queries recorded");
+
+  CHECK_EQ_I32(prism_text_pool_release_layout(&pool, res_empty.shaped_text_id), PRISM_OK, "release empty");
+  CHECK_EQ_I32(prism_text_pool_release_layout(&pool, res_mix.shaped_text_id), PRISM_OK, "release mix");
+  CHECK_EQ_I32(prism_text_pool_release_layout(&pool, res_ml.shaped_text_id), PRISM_OK, "release ml");
+  CHECK_EQ_I32(prism_text_pool_release_layout(&pool, res_wrap.shaped_text_id), PRISM_OK, "release wrap");
+  CHECK_EQ_I32(prism_text_pool_release_layout(&pool, res_nul.shaped_text_id), PRISM_OK, "release nul");
+  size_t leaked = prism_text_pool_deinit(&pool);
+  CHECK_EQ_I32((int32_t)leaked, 0, "standalone pool leaked 0");
+  CHECK_EQ_I32(engine.stats.ct_live_count, 0, "ct_live_count == 0 after release");
+  CHECK_EQ_I32(engine.stats.ct_alloc_count, engine.stats.ct_release_count, "alloc == release");
+
+  printf("  [ok] m02_1_coretext_zero_reshape_layout_queries (measures=%d, caret=%d, sel=%d, hit=%d, ct_live=%d)\n",
+         engine.stats.measure_calls,
+         engine.stats.caret_rect_calls,
+         engine.stats.selection_rects_calls,
+         engine.stats.hit_test_calls,
+         engine.stats.ct_live_count);
+}
+
+/* ---- Test 18 (M-02.1): NSTextInputClient, screen Y-flip, NSPasteboard, keys, scroll, drag, 5 cursors & N-03 ---- */
+
+static void test_m02_1_nstextinputclient_pasteboard_keys_scroll_drag_cursors(void) {
+  g_tests_run += 1;
+
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 960.0;
+  cfg.logical_height = 960.0; /* Tall viewport so >64 text runs are drawn in frame 0 (N-03 check) */
+  cfg.scale_factor = 1.0;
+  cfg.use_isolated_pasteboard = 1;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "workspace macOS host created");
+
+  CHECK_EQ_I32(prism_macos_host_set_window_origin(host, 120.0, 240.0), PRISM_OK, "set window origin");
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "workspace frame 0 ok");
+
+  prism_macos_host_stats_t st = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st.nswindow_created, 1, "NSWindow created");
+  CHECK_EQ_I32(st.nswindow_released_when_closed, 0, "ARC safe releasedWhenClosed == NO");
+  CHECK_EQ_I32(st.nsview_is_flipped, 1, "PrismHostView isFlipped == YES");
+  CHECK_EQ_I32(st.nsview_conforms_text_input_client, 1, "PrismHostView conforms to <NSTextInputClient>");
+  int32_t drawn_f0 = prism_macos_host_get_last_drawn_count(host);
+  CHECK(drawn_f0 > 64,
+        "N-03: dynamic tracked drawn IDs exceed legacy 64-entry cap without truncation");
+
+  /* Focus row 0 editor ("Hello") */
+  CHECK_EQ_I32(
+      prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+      PRISM_OK,
+      "focus row 0 editor");
+
+  CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 0, "initially hasMarkedText == NO");
+  int32_t m_loc = 0;
+  int32_t m_len = 0;
+  CHECK_EQ_I32(prism_macos_host_ime_marked_range(host, &m_loc, &m_len), 0, "markedRange == NSNotFound");
+  int32_t s_loc = -1;
+  int32_t s_len = -1;
+  CHECK_EQ_I32(prism_macos_host_ime_selected_range(host, &s_loc, &s_len), 1, "selectedRange valid");
+  CHECK_EQ_I32(s_loc, 5, "initial caret at end of 'Hello' (5)");
+  CHECK_EQ_I32(s_len, 0, "initial selection collapsed");
+
+  /* attributedSubstringForProposedRange: normal & INT32_MAX overflow saturation */
+  uint16_t sub_buf[32];
+  int32_t a_start = -1;
+  int32_t a_len = -1;
+  int32_t u_len = -1;
+  CHECK_EQ_I32(
+      prism_macos_host_ime_attributed_substring(
+          host, 2, INT32_MAX, &a_start, &a_len, sub_buf, 32, &u_len),
+      PRISM_OK,
+      "attributedSubstring overflow saturates safely");
+  CHECK_EQ_I32(a_start, 2, "actual_start == 2");
+  CHECK_EQ_I32(a_len, 3, "actual_len == 3");
+  CHECK_EQ_I32(u_len, 3, "utf16_len == 3");
+  CHECK(sub_buf[0] == 'l' && sub_buf[1] == 'l' && sub_buf[2] == 'o', "substring == 'llo'");
+
+  /* setMarkedText("nihao") via real NSTextInputClient method */
+  const uint16_t u16_nihao[5] = {'n', 'i', 'h', 'a', 'o'};
+  CHECK_EQ_I32(
+      prism_macos_host_ime_set_marked_text(
+          host, u16_nihao, 5, 5, 0, PRISM_IME_NO_REPLACEMENT, 0),
+      PRISM_OK,
+      "NSTextInputClient setMarkedText ok");
+  CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 1, "hasMarkedText == YES");
+  CHECK_EQ_I32(prism_macos_host_ime_marked_range(host, &m_loc, &m_len), 1, "markedRange valid");
+  CHECK_EQ_I32(m_loc, 5, "markedRange.location == 5");
+  CHECK_EQ_I32(m_len, 5, "markedRange.length == 5");
+
+  /* Verify firstRectForCharacterRange: bottom-left screen coordinate Y-flip + scroll translation */
+  prism_rect_t win_content;
+  CHECK_EQ_I32(
+      prism_macos_host_get_window_content_screen_rect(host, &win_content),
+      PRISM_OK,
+      "read NSWindow content screen rect");
+
+  prism_ime_rect_result_t world_ime_0;
+  CHECK_EQ_I32(
+      prism_macos_host_query_ime_rect_for_range(host, 5, 5, &world_ime_0),
+      PRISM_OK,
+      "query world IME rect before scroll");
+  CHECK_EQ_I32(world_ime_0.valid, 1, "world IME rect valid");
+  CHECK(world_ime_0.world_rect.width > 0.0 && world_ime_0.world_rect.height > 0.0,
+        "world IME rect positive size");
+
+  prism_rect_t screen_ime_0;
+  CHECK_EQ_I32(
+      prism_macos_host_ime_first_rect_for_range(host, 5, 5, &a_start, &a_len, &screen_ime_0),
+      PRISM_OK,
+      "NSTextInputClient firstRectForCharacterRange before scroll");
+  CHECK_EQ_I32(a_start, 5, "firstRect actual_start == 5");
+  CHECK_EQ_I32(a_len, 5, "firstRect actual_len == 5");
+
+  double expected_sx0 = win_content.x + world_ime_0.world_rect.x;
+  double expected_sy0 =
+      win_content.y + win_content.height - (world_ime_0.world_rect.y + world_ime_0.world_rect.height);
+  CHECK(fabs(screen_ime_0.x - expected_sx0) < 0.05 && fabs(screen_ime_0.y - expected_sy0) < 0.05,
+        "firstRectForCharacterRange exactly flips top-left world rect to macOS bottom-left screen rect");
+
+  /* Scroll table down by 18px via genuine AppKit precise scrollWheel: -> screen Y increases by +18px */
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_scroll_wheel(host, 400.0, 200.0, 0.0, 18.0, 1, 0),
+      PRISM_OK,
+      "NS precise scrollWheel down 18px");
+
+  prism_ime_rect_result_t world_ime_1;
+  prism_rect_t screen_ime_1;
+  CHECK_EQ_I32(
+      prism_macos_host_query_ime_rect_for_range(host, 5, 5, &world_ime_1),
+      PRISM_OK,
+      "query world IME rect after scroll");
+  CHECK_EQ_I32(
+      prism_macos_host_ime_first_rect_for_range(host, 5, 5, &a_start, &a_len, &screen_ime_1),
+      PRISM_OK,
+      "firstRectForCharacterRange after scroll");
+  CHECK(fabs((world_ime_0.world_rect.y - world_ime_1.world_rect.y) - 18.0) < 0.05,
+        "world IME rect Y shifted up by -18px after scroll");
+  CHECK(fabs((screen_ime_1.y - screen_ime_0.y) - 18.0) < 0.05,
+        "macOS screen bottom-left IME rect Y shifted up by +18px after scroll");
+
+  /* Non-precise line wheel back up (-1 line = -20px, clamped to 0) */
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_scroll_wheel(host, 400.0, 200.0, 0.0, -1.0, 0, 0),
+      PRISM_OK,
+      "NS non-precise scrollWheel up 1 line");
+  prism_workspace_snapshot_t snap;
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "query snap after wheel up");
+  CHECK(fabs(snap.table_scroll_y) < 0.05, "table_scroll_y returned to 0.0 after line wheel up");
+
+  /* insertText("你好😀") commits CJK + Emoji surrogate pair via NSTextInputClient */
+  const uint16_t u16_commit[4] = {0x4F60U, 0x597DU, 0xD83DU, 0xDE00U};
+  CHECK_EQ_I32(
+      prism_macos_host_ime_insert_text(host, u16_commit, 4, PRISM_IME_NO_REPLACEMENT, 0),
+      PRISM_OK,
+      "NSTextInputClient insertText ok");
+  CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 0, "hasMarkedText == NO after commit");
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "query snap after commit");
+  CHECK_EQ_I32(snap.editor_text_utf16_len, 9, "committed text UTF-16 len == 9 ('Hello你好😀')");
+
+  /* characterIndexForPoint: inside view returns valid offset, outside returns NOT_AVAILABLE */
+  int32_t char_idx = -1;
+  CHECK_EQ_I32(
+      prism_macos_host_ime_character_index_for_screen_point(
+          host, win_content.x + 50.0, win_content.y + 50.0, &char_idx),
+      PRISM_OK,
+      "characterIndexForPoint inside view ok");
+  CHECK_EQ_I32(char_idx, 9, "characterIndexForPoint matches current offset 9");
+  CHECK_EQ_I32(
+      prism_macos_host_ime_character_index_for_screen_point(
+          host, win_content.x - 50.0, win_content.y - 50.0, &char_idx),
+      PRISM_ERR_NOT_AVAILABLE,
+      "characterIndexForPoint outside view returns NSNotFound");
+
+  /* Real NSPasteboard + Cmd+A / Cmd+C / Cmd+V / Cmd+Z via genuine AppKit NSEvent keyDown:/keyUp: */
+  const uint16_t k_a[1] = {'a'};
+  const uint16_t k_c[1] = {'c'};
+  const uint16_t k_v[1] = {'v'};
+  const uint16_t k_z[1] = {'z'};
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x00, k_a, 1, k_a, 1, PRISM_MODIFIER_META, 0),
+      PRISM_OK,
+      "Cmd+A keyDown");
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_up(host, 0x00, k_a, 1, k_a, 1, PRISM_MODIFIER_META),
+      PRISM_OK,
+      "Cmd+A keyUp");
+  CHECK_EQ_I32(prism_macos_host_ime_selected_range(host, &s_loc, &s_len), 1, "selectedRange after Cmd+A");
+  CHECK_EQ_I32(s_loc, 0, "Cmd+A selection start == 0");
+  CHECK_EQ_I32(s_len, 9, "Cmd+A selection len == 9");
+
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x08, k_c, 1, k_c, 1, PRISM_MODIFIER_META, 0),
+      PRISM_OK,
+      "Cmd+C keyDown");
+  uint16_t pb_buf[32];
+  int32_t pb_len = 0;
+  CHECK_EQ_I32(
+      prism_macos_host_pasteboard_read_utf16(host, pb_buf, 32, &pb_len),
+      PRISM_OK,
+      "read real NSPasteboard after Cmd+C");
+  CHECK_EQ_I32(pb_len, 9, "NSPasteboard holds 9 UTF-16 units ('Hello你好😀')");
+  CHECK(pb_buf[5] == 0x4F60U && pb_buf[7] == 0xD83DU && pb_buf[8] == 0xDE00U,
+        "NSPasteboard preserved CJK and Emoji surrogate pair");
+
+  const uint16_t u16_paste[4] = {0xD83DU, 0xDCCBU, 'O', 'K'}; /* "📋OK" */
+  CHECK_EQ_I32(
+      prism_macos_host_pasteboard_write_utf16(host, u16_paste, 4),
+      PRISM_OK,
+      "write '📋OK' to real NSPasteboard");
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x09, k_v, 1, k_v, 1, PRISM_MODIFIER_META, 0),
+      PRISM_OK,
+      "Cmd+V keyDown");
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after Cmd+V");
+  CHECK_EQ_I32(snap.editor_text_utf16_len, 4, "editor text len == 4 after Cmd+V");
+  CHECK(snap.editor_text_utf16[0] == 0xD83DU && snap.editor_text_utf16[1] == 0xDCCBU &&
+            snap.editor_text_utf16[2] == 'O' && snap.editor_text_utf16[3] == 'K',
+        "Cmd+V pasted '📋OK' from real NSPasteboard");
+
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x06, k_z, 1, k_z, 1, PRISM_MODIFIER_META, 0),
+      PRISM_OK,
+      "Cmd+Z keyDown");
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after Cmd+Z");
+  CHECK_EQ_I32(snap.editor_text_utf16_len, 9, "Cmd+Z restored 'Hello你好😀'");
+
+  /* Explicit replacementRange + unmarkText check */
+  const uint16_t u16_hi[2] = {'H', 'i'};
+  CHECK_EQ_I32(
+      prism_macos_host_ime_set_marked_text(host, u16_hi, 2, 2, 0, 0, 5),
+      PRISM_OK,
+      "setMarkedText with explicit replacementRange (0,5)");
+  CHECK_EQ_I32(prism_macos_host_ime_unmark_text(host), PRISM_OK, "unmarkText ok");
+  CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 0, "unmarkText cleared marked state");
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after unmark");
+  CHECK_EQ_I32(snap.editor_text_utf16_len, 6, "explicit replacement replaced 'Hello' with 'Hi' -> 'Hi你好😀'");
+
+  /* Cross-edge SplitPane drag with negative X coordinate + NSWindowDidResignKey capture cancel */
+  CHECK_EQ_I32(prism_macos_host_send_ns_mouse_move(host, 224.0, 200.0, 0), PRISM_OK, "hover divider");
+  st = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st.current_cursor_kind, PRISM_CURSOR_RESIZE_EW, "divider hover cursor ResizeEW");
+  CHECK_EQ_I32(st.nscursor_matches_kind, 1, "NSCursor matches resizeLeftRightCursor");
+
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_mouse_down(host, 224.0, 200.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+      PRISM_OK,
+      "mouseDown on divider");
+  st = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st.has_pointer_capture, 1, "pointer capture active on divider drag");
+
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_mouse_drag(host, -40.0, 200.0, PRISM_MOUSE_BUTTON_LEFT, 0),
+      PRISM_OK,
+      "mouseDragged to negative x=-40");
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after drag");
+  CHECK(fabs(snap.split_first_size - 120.0) < 0.05, "cross-edge drag clamped split_first_size to min 120.0");
+
+  CHECK_EQ_I32(prism_macos_host_trigger_resign_key(host), PRISM_OK, "resignKey cancels capture");
+  st = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st.has_pointer_capture, 0, "capture cleared after windowDidResignKey");
+
+  /* Verify all 5 NSCursor kinds map cleanly */
+  const int32_t all_cursors[5] = {
+      PRISM_CURSOR_ARROW,
+      PRISM_CURSOR_POINTING_HAND,
+      PRISM_CURSOR_IBEAM,
+      PRISM_CURSOR_RESIZE_EW,
+      PRISM_CURSOR_RESIZE_NS,
+  };
+  for (int i = 0; i < 5; i++) {
+    CHECK_EQ_I32(prism_macos_host_apply_cursor_for_test(host, all_cursors[i]), PRISM_OK, "apply cursor");
+    st = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st.current_cursor_kind, all_cursors[i], "cursor kind matches");
+    CHECK_EQ_I32(st.nscursor_matches_kind, 1, "NSCursor singleton matches kind");
+  }
+
+  st = prism_macos_host_get_stats(host);
+  CHECK(st.ct_caret_rect_calls > 0 && st.ct_selection_rects_calls > 0,
+        "CoreText synchronous caret & selection queries ran live");
+  CHECK(st.clipboard_write_calls >= 1 && st.clipboard_read_calls >= 1,
+        "real NSPasteboard write & read callbacks ran live");
+  CHECK(st.ns_key_events_handled >= 5 && st.ns_scroll_events_handled >= 2 &&
+            st.ns_ime_events_handled >= 4,
+        "keyDown/scrollWheel/NSTextInputClient handlers all exercised");
+
+  /* Strict zero-leak teardown */
+  prism_session_diagnostics_t final_diag;
+  prism_macos_host_stats_t final_stats;
+  memset(&final_diag, 0, sizeof(final_diag));
+  memset(&final_stats, 0, sizeof(final_stats));
+  size_t leaked = prism_macos_host_destroy(host, &final_diag, &final_stats);
+  CHECK_EQ_I32((int32_t)leaked, 0, "workspace host pool leaked 0");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "workspace session strictly clean");
+  CHECK_EQ_I32(final_diag.focus_clean, 1, "focus_clean == 1");
+  CHECK_EQ_I32(final_diag.registered_editors, 0, "registered_editors == 0");
+  CHECK_EQ_I32(final_stats.ct_live_count, 0, "ct_live_count == 0");
+  CHECK_EQ_I32(final_stats.ct_alloc_count, final_stats.ct_release_count, "ct_alloc == ct_release");
+
+  printf("  [ok] m02_1_nstextinputclient_pasteboard_keys_scroll_drag_cursors (drawn_f0=%d, ime=%d, keys=%d, scroll=%d, ct_live=%d)\n",
+         drawn_f0,
+         final_stats.ns_ime_events_handled,
+         final_stats.ns_key_events_handled,
+         final_stats.ns_scroll_events_handled,
+         final_stats.ct_live_count);
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -1828,6 +2410,9 @@ int main(void) {
     test_goal3_surface_loss_recovery_cold_render_byte_exact(PRISM_MACOS_BACKEND_AUTO, "AUTO/Metal");
     test_goal3_surface_loss_recovery_cold_render_byte_exact(PRISM_MACOS_BACKEND_CG, "CG-fallback");
     test_goal3_async_gpu_in_flight_early_close_deferred_cfrelease();
+    /* Q-05 M-02.1 CoreText zero-reshape queries & macOS NSTextInputClient/NSPasteboard/Input exoskeleton */
+    test_m02_1_coretext_zero_reshape_layout_queries();
+    test_m02_1_nstextinputclient_pasteboard_keys_scroll_drag_cursors();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     if (rc.moonbit_init_calls != 1) {
