@@ -1,13 +1,13 @@
 ```text
 status: 实现中
 design-round: 0/3
-cycle: 7/6
+cycle: 8/6
 current-milestone: M-02
 milestones: 1/3
 risks: 1/3
-progress: 未达成的编号要求项(down): 8, 7, 6, 6, 5, 5, 4, 3
+progress: 未达成的编号要求项(down): 8, 7, 6, 6, 5, 5, 4, 3, 3
 reentries: 0
-next-step: M-02.2: 在 src/widgets/ 实现高 z_index 浮层定位器（OverlayLayer、compute_overlay_rect）、右键 ContextMenu、Popover（DismissScrim 与 PassThroughBoxNone 双遮罩模式）及确定性时钟 Tooltip，补齐三后端确定性对抗测试、并行隔离边界核查、.mbti 同步与全量 bash scripts/ci.sh 零警告通过后将 M-02 标为 待审
+next-step: M-02.2: 在 src/widgets/ 结构性修复 DEF-06（compute_overlay_placement_coords 负原点/跨零视口 max_origin_x/y 钳制）与 DEF-07（Tooltip::is_trigger_live 单一权威含 reposition 隐藏触发器取消），补齐三后端先红后绿回归测试、同步 .mbti 与全量 bash scripts/ci.sh 零警告通过后重新将 M-02 标为 待审
 ```
 
 # 设计文档：十万行窗口化列表表格树与高密度分栏滚动浮层控件（`split-and-virtual-table`）
