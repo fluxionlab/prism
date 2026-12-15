@@ -1,0 +1,64 @@
+# Cycle 8 Final Independent Acceptance Verification (origin/main Clean Clone)
+
+- Date: 2026-12-16 01:36-01:40 +0800
+- Role: Independent Acceptor (cycle=8, Final Task Acceptance)
+- Branch Checkpoint Reviewed: 304c8ab020e639db6ece90ea2ea9527d5f88e208
+- Verified Clean Clone Target: origin/main @ d942662e5d9e319d9057a62d717454073129626f
+- Merge Commit Parents: 8832106cb6311541a29607d3e9b400a4a6bdebb0 (base main) + 76e5f2e283874fe9935200cfced7f7e0d482bac5 (PR #4 HEAD)
+- Diff Audit:
+  - `git diff --stat db04803..origin/main`: 7 files, docs/native-ime-and-workspace-host/ only (0 code diff)
+  - `git diff --stat origin/main..HEAD`: 8 files, docs/native-ime-and-workspace-host/ only (0 unmerged code diff)
+  - `git diff --stat 8832106..origin/main`: 67 files, strictly within allowed scope (`src/{wire,app,spine_native}/`, `platforms/{shared,macos,windows}/`, `scripts/test-native-hosts.sh`, `docs/native-ime-and-workspace-host/`); root `src/moon.pkg` and `src/{focus,editor,virtual,widgets}/` untouched.
+
+## 1. PR #4 & GitHub Actions Three-Platform CI Audit
+- `gh pr view 4`: state=MERGED, isDraft=false, baseRefName=main, headRefName=native-ime-and-workspace-host, headRefOid=76e5f2e283874fe9935200cfced7f7e0d482bac5, mergeCommit.oid=d942662e5d9e319d9057a62d717454073129626f, mergedAt=2026-12-15T17:34:44Z.
+- Pre-merge CI Run 49596902011 (attempt=3, headSha=76e5f2e283874fe9935200cfced7f7e0d482bac5, conclusion=success):
+  - `check (ubuntu-latest)` Job 152753236051 (success):
+    - native 137/137, js 134/134, wasm-gc 134/134
+    - moonbit_init=1, C11_ROUNDTRIP_PASS tests=19 bytes_rc=135/135 active_sessions=0 active_windows=0 runtime_clean=1
+    - WINDOWS_STATIC_OK, zero compiler warnings/errors
+  - `check (macos-latest)` Job 152753233921 (success):
+    - native 137/137, js 134/134, wasm-gc 134/134
+    - moonbit_init=1, C11_ROUNDTRIP_PASS tests=19
+    - MACOS_HOST_PASS tests=24 bytes_rc=260/260 active_sessions=0 active_windows=0 runtime_clean=1
+    - m02_2 parity (mounted=16, scopes=807, layout=306, scene=337, shaped=79), AUTO/Metal & CG-fallback IME underline pixels (sub_1x=84, base_1x=56, sub_scroll=84, sub_2x=336), 4K blink (area_off=28.0, area_on=28.0 < 1000, metal_px=45, 0 remeasures), ct_live=0
+    - WINDOWS_STATIC_OK, zero compiler warnings/errors
+  - `check (windows-latest)` Job 152753236550 (success):
+    - native 137/137, js 134/134, wasm-gc 134/134
+    - Windows COFF archive moonbit_init=1, C11_ROUNDTRIP_PASS tests=19
+    - WINDOWS_HOST_PASS tests=24 bytes_rc=249/249 active_sessions=0 active_windows=0 runtime_clean=1
+    - m03_1 DirectWrite zero-reshape (measures_delta=0), Win32 keys/surrogates (keys=30, chars=20), workspace parity (mounted=16, scopes=807, layout=306, scene=336, shaped=79, os_clip=3), AUTO & D3D11-WARP IME underline pixels (ul_1x=108, ul_scroll=108, ul_2x=432, cand_updates=11, os_clip=5), 4K WARP blink (area_off=37.2, area_on=37.2 < 1000, caret_dark=6->44), cross-edge split drag/capture/focustrap/wheel cursor/leave (cursor_changes=13, set_cap=4, rel_cap=3, cap_chg=5, tme=1), default IMM32 + 5 HCURSORs, dw_live=0, zero compiler warnings/errors
+- Post-merge main push Run 49604127568 (headSha=d942662): `ubuntu-latest` (152755230293) and `windows-latest` (152755230210) already `success`; `macos-latest` queued.
+
+## 2. Clean Clone Verification on origin/main (d942662)
+- Clone dir: `_build/verify-cycle-8-main` (deleted after verification)
+- `PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh`: exit=0, elapsed=18s
+  - [1/7] moon fmt --check ./src README.mbt.md: pass
+  - [2/7] update-mbti.sh drift check: pass
+  - [3/7] moon check --deny-warn (native/js/wasm-gc): pass
+  - [4/7] native tests: 137/137 pass; spine_native.a built
+  - [5/7] js tests: 134/134 pass
+  - [6/7] wasm-gc tests: 134/134 pass
+  - [7/7] native host gate self-tests + C11 (tests=19, bytes_rc=135/135, runtime_clean=1) + macOS (tests=24, bytes_rc=260/260, runtime_clean=1, ct_live=0) + WINDOWS_STATIC_OK: pass
+- `bash scripts/test-native-host-gate.sh`: exit=0
+- Negative qualification checks:
+  - `PRISM_WINDOWS=required bash scripts/test-native-hosts.sh` on Darwin: exit=1 (rejected as required)
+  - Injected `NSTextField` in `platforms/macos/prism_macos_host.m`: exit=1 (blocked by gate)
+  - Injected `L"EDIT"` in `platforms/windows/prism_windows_host.cpp`: exit=1 (blocked by gate)
+- Strict Sanitizer Verification on origin/main clean clone:
+  - C11 (`clang -std=c11 -Wall -Wextra -Werror -Wpedantic -fsanitize=address,undefined`): C11_ROUNDTRIP_PASS tests=19 bytes_rc=135/135 runtime_clean=1, exit=0
+  - macOS (`clang -fobjc-arc -Wall -Wextra -Werror -fsanitize=address,undefined`): MACOS_HOST_PASS tests=24 bytes_rc=260/260 runtime_clean=1, exit=0
+- Isolation & Upstream Integrity:
+  - Package DAG: strictly acyclic; `src/app` -> `wire/focus/editor/virtual/widgets`; root `src/moon.pkg` has zero native dependencies.
+  - OS Header Isolation: 0 OS headers in `src/spine_native` and `platforms/shared`.
+  - Forbidden OS Child Controls: 0 matches in `platforms/macos` and `platforms/windows`.
+  - Upstream `.deps/*`: delta (`77b41bb`) dirty=0, layout (`c36d709`) dirty=0, locus (`bb7d918`) dirty=0.
+
+## 3. Final Checklist Summary
+- Core Goals 1, 2, 3: ALL PASS (residual = 0)
+- Numbered Requirements 1..8 (all load-bearing, 0 trade-offs): ALL PASS
+- Contracts C-01, C-02, C-03: ALL PASS
+- Risks R-01..R-06: 6/6 RETIRED
+- Milestones M-01..M-03: 3/3 COMPLETED
+- Hard Budget: $0 / $0
+- Verdict: 已完成

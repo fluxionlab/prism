@@ -1,13 +1,13 @@
 ```text
-status: 实现中
+status: 已完成
 design-round: 0/3
-cycle: 7/9
+cycle: 8/9
 current-milestone: M-03
-milestones: 2/3
+milestones: 3/3
 risks: 6/6
-progress: 未达成的编号要求项(down): 8, 8, 8, 5, 5, 5, 3, 1
+progress: 未达成的编号要求项(down): 8, 8, 8, 5, 5, 5, 3, 1, 0
 reentries: 0
-next-step: M-03.2: 合并最新 origin/main（git fetch origin && git merge --no-edit origin/main，不用 rebase），本地全门禁通过后推送并转正 PR #4（gh pr ready），确认最终提交在 GitHub Actions ubuntu-latest / macos-latest / windows-latest 三平台矩阵全绿后执行 gh pr merge native-ime-and-workspace-host --merge 合入 main，标 M-03 为待审交最终验收者在 origin/main 干净克隆上复验
+next-step: 无（全部里程碑已完成且已通过三平台 CI 合入 origin/main，移交主 agent 补充终态总结、同步终态文档并执行队列接力）
 ```
 
 # Q-05 设计文档：原生输入法闭环与高密度桌面工作台宿主集成
@@ -146,7 +146,7 @@ next-step: M-03.2: 合并最新 origin/main（git fetch origin && git merge --no
 |---|---|---|---|---|---|---|
 | **M-01**（竖切：协议 + `AppSession` 工作台聚合 + C-ABI 交互桥接 + C11 往返与草稿 PR 早期 CI） | `已完成` | 无 | 1, 2, 3, 7(C11) | R-03, R-04 | `未达成的编号要求项(down)`（8→5） | 3 圈（2 主步 + 1 修复余量） |
 | **M-02**（macOS 原生外骨骼：CoreText 查询 + `NSTextInputClient` + `NSPasteboard` + 4K 微脏区/捕获得分实测） | `已完成` | M-01 | 1, 3(macOS), 4(macOS), 5, 7(macOS) | R-05 | `未达成的编号要求项(down)`（5→3） | 3 圈（2 主步 + 1 修复余量） |
-| **M-03**（Windows 原生外骨骼：DirectWrite 查询 + Win32 IMM32 薄层 + `CF_UNICODETEXT` + 三平台 CI 合入 `main`） | `待审` | M-02 | 1, 3(Win), 4(Win), 6, 7(Win), 8 | R-06 | `未达成的编号要求项(down)`（3→0） | 3 圈（2 主步 + 1 修复余量） |
+| **M-03**（Windows 原生外骨骼：DirectWrite 查询 + Win32 IMM32 薄层 + `CF_UNICODETEXT` + 三平台 CI 合入 `main`） | `已完成` | M-02 | 1, 3(Win), 4(Win), 6, 7(Win), 8 | R-06 | `未达成的编号要求项(down)`（3→0） | 3 圈（2 主步 + 1 修复余量） |
 
 ### 里程碑详情与初始步划分
 

@@ -509,3 +509,73 @@
 - **用量**：无
 - **活动墙钟**：28m（本地门禁与自查 `2m` + GitHub Actions `macos-latest` 排队与重跑等待 `24m` + 合并与文档落盘 `2m`）
 - **下一步**：提交分支检查点并移交主 agent 派发 `cycle=8` 最终独立验收（`origin/main` 干净克隆）。
+
+## 派发验收（cycle=8，最终验收）· 主 agent
+- **时间**：2026-12-16 01:37 +0800
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：核对工作者 `M-03.2` 留下干净检查点 `304c8ab`、PR `#4` 已转正并经三平台 CI（Run `49596902011`）全绿合入 `origin/main`（`d942662`）、`M-03` 已标 `待审` 且「工作者提案」齐全，派发新独立验收者执行 `cycle=8`（在 `origin/main` 干净克隆上进行 `M-03` 及全任务最终独立复验）。
+- **上一轮预期核对**：工作者完成 `M-03.2` 全部合入与三平台 CI 闭环（活动操作约 `4m` + GitHub `macos-latest` runner 容量排队重跑约 `24m`），是否满足 `M-03` 及整任务终验交由独立验收者判定。
+- **本轮预期与预计投入**：预期独立验收者在 `origin/main`（`d942662`）干净克隆上完成全部里程碑命令、契约、核心目标、编号要求与三平台 CI 独立核验并给出 `cycle=8` 结论；预计验收墙钟 `6–8m`。
+- **证据位置**：检查点 `304c8ab`、PR `#4`、`origin/main` `d942662`、Run `49596902011`。
+- **用量**：无
+- **活动墙钟**：1m
+- **下一步**：等待独立验收者完成 `cycle=8`。
+
+## 独立验收（cycle=8，最终验收）· 验收者
+- **时间**：2026-12-16 01:36–01:40 +0800
+- **模型与强度**：Gemini 4 Neon / High
+- **结论**：**已完成**（在 `origin/main` 合并提交 `d942662e5d9e319d9057a62d717454073129626f` 的干净克隆 `_build/verify-cycle-8-main` 上独立完成 `M-03` 与全任务最终验收：全部 7 步本地门禁、门禁自测、负向资格化验证、C11/macOS ASan+UBSan、包 DAG/头文件/禁用控件/范围/上游只读隔离检查，以及 PR `#4` 与 GitHub Actions Run `49596902011` 三平台原始日志审计全部通过，0 实现缺陷、0 验证缺口；`M-03` 标为 `已完成`，`milestones` 更新为 `3/3`，`risks` 为 `6/6`，进度量 `未达成的编号要求项(down)` 记 `0`（`8, 8, 8, 5, 5, 5, 3, 1, 0`），`cycle` 推进至 `8/9`，`status` 更新为 `已完成`）。
+- **上一轮预期核对**：
+  - 预期 1（PR `#4` 已转正并在最新合并前代码提交上取得 GitHub Actions `ubuntu-latest`、`macos-latest`、`windows-latest` 三平台矩阵全绿，`C11 tests=19`、`MACOS tests=24`、`WINDOWS tests=24`、零警告、零泄漏）→ **命中**（`gh pr view 4` 与 `gh run view 49596902011` 核实：`isDraft=false`，`headSha=76e5f2e`，Run `49596902011` `attempt=3` 三平台全 `success`：`ubuntu-latest` Job `152753236051`、`macos-latest` Job `152753233921`、`windows-latest` Job `152753236550` 全通过，零编译警告、`C11 tests=19 bytes_rc=135/135`、`MACOS tests=24 bytes_rc=260/260 ct_live=0 4K=28.0 px²`、`WINDOWS tests=24 bytes_rc=249/249 dw_live=0 os_clip=3/5 4K WARP=37.2 px²`、`runtime_clean=1`；附加核实 `main` push Run `49604127568` `ubuntu-latest` 与 `windows-latest` 亦已 `success`；证据：`docs/native-ime-and-workspace-host/evidence/cycle-8/acceptance_verify.txt`）。
+  - 预期 2（PR `#4` 已通过 `gh pr merge native-ime-and-workspace-host --merge` 成功合入 `main`，`state == "MERGED"`，`origin/main` 包含完整 `Q-05` 交付代码）→ **命中**（`gh pr view 4` 核实 `state=MERGED`、`mergedAt=2026-12-15T17:34:44Z`、`mergeCommit.oid=d942662e5d9e319d9057a62d717454073129626f`；`git log --parents` 核实两父非变基合并 `8832106 + 76e5f2e`；`git diff --stat origin/main..HEAD` 仅含 `docs/native-ime-and-workspace-host/` 文档与证据，0 未合入代码；`8832106..origin/main` 全部 67 个变更文件严格处于允许范围，根包 `src/moon.pkg` 与 `src/{focus,editor,virtual,widgets}` 零修改；证据：`docs/native-ime-and-workspace-host/evidence/cycle-8/acceptance_verify.txt`）。
+  - 预期 3（最终验收者在 `origin/main` 干净克隆上独立运行完整本地门禁及负向门禁全部零警告通过、`.deps/*` 零污染，满足全部 3 条核心目标与 8 条编号要求）→ **命中**（`_build/verify-cycle-8-main` 检出 `d942662` 运行 `PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh` `18s` 全 7 步零警告通过：`native 137/137`、`js 134/134`、`wasm-gc 134/134`、`moonbit_init=1`、`C11 tests=19`、`MACOS tests=24`、`WINDOWS_STATIC_OK`；`test-native-host-gate.sh` 退出码 `0`；负向 `PRISM_WINDOWS=required` 与注入 `NSTextField`/`L"EDIT"` 均返回退出码 `1`；C11 `-Wpedantic` + ASan/UBSan 19/19 与 macOS ASan/UBSan 24/24 全绿；`.deps/{delta,layout,locus}` 均 `dirty=0`；全任务 3 核心目标、8 编号要求（0 取舍）、3 份契约 `C-01..C-03`、6 风险与硬预算 `$0/$0` 全数达标；证据：`docs/native-ime-and-workspace-host/evidence/cycle-8/acceptance_verify.txt`）。
+  - 工作者方法偏离核查：无偏离（`macos-latest` runner 容量排队重跑遵循「资源等待不结束轮次」）。
+- **缺陷检索记录**：本圈无新增或复发缺陷。
+- **本轮预期与预计投入**：无（任务终态 `已完成`，交主 agent 补充终态总结、同步终态文档至 `main` 并执行队列接力；本次实际完成 `8/9` 圈，未超总估算 `C = 9`）。
+- **方法偏离**：无。
+- **证据位置**：
+  - `docs/native-ime-and-workspace-host/evidence/cycle-8/acceptance_verify.txt`
+  - `docs/native-ime-and-workspace-host/native-ime-and-workspace-host-acceptance.md`
+  - `docs/native-ime-and-workspace-host/native-ime-and-workspace-host.md`
+- **用量**：无
+- **活动墙钟**：4m
+- **下一步**：移交主 agent 补充 `retro.md` 终态总结、向用户报告、落盘并同步终态文档至 `main` 后执行队列接力。
+
+## 终态总结 · 主 agent
+- **时间**：2026-12-16 01:41 +0800
+- **模型与强度**：Gemini 4 Neon / High
+- **终止状态与原因**：**`已完成`**——全部 3 条核心目标、8 条编号要求（全部承重，0 取舍）、3 份 A 类验收契约（`C-01..C-03`，残余 `0`）、6 条风险（`R-01..R-06` 全部退休）、3 个里程碑（`M-01..M-03` 全部 `已完成`）均通过独立验收；PR `#4` 已在 GitHub Actions `ubuntu-latest` / `macos-latest` / `windows-latest` 三平台矩阵全绿（Run `49596902011`）后经 `gh pr merge native-ime-and-workspace-host --merge` 合入 `origin/main`（`d942662e5d9e319d9057a62d717454073129626f`），并由 `cycle=8` 独立验收者在 `origin/main` 干净克隆上完成最终全量复验（证据：`docs/native-ime-and-workspace-host/evidence/cycle-8/acceptance_verify.txt`）。
+- **立项轮数、圈数与各里程碑最终状态**：
+  - 立项轮数：`design-round: 0/3`（`d=0` 一次性通过独立评审）。
+  - 圈数：`cycle: 8/9`（初始估算 `C = 9`，实际 `8` 圈达成，无需修正 `C`）。
+  - 里程碑最终状态：`milestones: 3/3`——`M-01`（`已完成`，`cycle=3`）、`M-02`（`已完成`，`cycle=6`）、`M-03`（`已完成`，`cycle=8`）。
+  - 风险最终状态：`risks: 6/6`——`R-01`/`R-02`（立项期 `d=0` 退休）、`R-03`/`R-04`（`M-01` 退休）、`R-05`（`M-02` 退休）、`R-06`（`M-03.1` 退休）。
+- **预期核对的命中情况**：
+  - 全部 8 圈验收（`cycle=1..8`）共 24 条可二元判定预期，**22/24 命中**，2 圈因对抗审查发现真实实现缺陷而退回修复（`cycle=1` 检出 `DEF-01`/`DEF-02`，`cycle=4` 检出 `DEF-03`/`DEF-04`），续用同一工作者各 1 次（均 `~4m`）即先红后绿一次性闭合（`cycle=2`、`cycle=5` 全部命中）。
+- **账本统计**：阻塞问题 `0`、注意事项 `4`（`N-01..N-04`，均在实现中落实：`N-01` DPI 文本失效、`N-02` 可委托 `TextLayoutQuery` 包装、`N-03` 移除 macOS/Windows `64` 上限动态追踪、`N-04` `ScrollView` `delegate_scroll_offset`）、驳回 `0`、转换为风险 `0`、范围外 `0`。
+- **再入次数与原因**：`reentries: 0`（无运行期复评或再设计）。
+- **实现缺陷与验证缺口统计**：
+  - 实现缺陷 `4` 个（已全部闭合，残余 `0`），验证缺口 `0` 个。
+  - 逃逸类别分布：全部 4 个均为 **B 用例不足**（基础门禁全绿，均由独立验收者的高强度边界对抗探针检出）。
+  - 各「机制·模块」与完成的结构性修改：
+    - `跨边界丢字段 · src/app`（`DEF-01`，修复提交 `02451c3`）：在 `src/app/session.mbt` 收敛单一权威 `saturating_range_end`（`Int64` 饱和钳位，覆盖全部 4 处 IME `(start, len)` 入口）与 `is_valid_unicode_scalar` 标量防护。
+    - `多副本漂移 · src/app`（`DEF-02`，修复提交 `02451c3`）：将 `active_pointer_id` 与 `AppCore::resolve_cursor()` 收敛至 `AppCore` 单一权威，消除 `src/app/workspace.mbt` 硬编码 `pointer_id=0` 的第二光标推导副本。
+    - `状态模型缺维度 · platforms/macos`（`DEF-03`，修复提交 `0e420c2`）：在 `platforms/macos/prism_macos_text.m` 优先拦截全部折叠区间 `start_utf16 == end_utf16`（含低代理中点 `[4, 4)`）返回 `count == 0`，并在 `platforms/windows/prism_windows_text.cpp` 同步复用同一防御不变量。
+    - `跨边界丢字段 · platforms/macos`（`DEF-04`，修复提交 `0e420c2`）：在 `platforms/macos/prism_macos_host.m` 仅当 `charactersIgnoringModifiers` 为空时回退 `characters` 特殊键映射，一次消除全部 8 组 `Ctrl+<key>` 控制码劫持，并在 `platforms/windows/prism_windows_host.cpp` 同步执行控制码免疫。
+- **进度量完整序列**：`未达成的编号要求项(down): 8, 8, 8, 5, 5, 5, 3, 1, 0`（单调非增，无换量）。
+- **主干既有缺陷及登记**：`0`（基线 `8832106` 及只读上游 `.deps/{delta,layout,locus}` 零既有失败）。
+- **对编号要求的全部取舍、理由与证据位置**：无取舍——3 条核心目标与 8 条编号要求全部按原文 100% 达成，残余为 `0`（证据：`docs/native-ime-and-workspace-host/evidence/cycle-8/acceptance_verify.txt`）。
+- **各角色用量合计与实测单位成本（供 `Q-06..Q-08` 估算引用）**：
+  - Token / 费用用量：执行环境不向工具直接返回 token/费用数值，均记「无」；外部付费验证实际支出 **`0 美元`**（硬预算上限 `0 美元`）。
+  - **实测活动墙钟**：
+    - 主 agent：立项 `10m` + 16 次派发/续用/终态收口约 `16m`（总计约 `26m`）。
+    - 独立评审：1 次（`d=0`），约 `5m`。
+    - 工作者：8 次执行（6 个主步：`M-01.1` `18m`、`M-01.2` 纯开发 `12m` + CI 等待 `26m`、`M-02.1` `20m`、`M-02.2` `8m`、`M-03.1` 纯开发 `15m` + CI 等待 `70m`、`M-03.2` 纯操作 `4m` + CI 等待 `24m`；2 次缺陷修复续用：`DEF-01/02` `4m`、`DEF-03/04` `4m`）。**纯本机单步主开发工作者中位墙钟约 `15m`，单次缺陷修复续用中位墙钟 `4m`，含远端三平台 CI 等待（受 GitHub `macos-latest` arm64 runner 容量拥堵影响）每轮约 `24–70m`**。
+    - 验收者：8 圈（`cycle 1..8` 分别为 `6m`/`3m`/`5m`/`7m`/`5m`/`6m`/`5m`/`4m`），合计约 `41m`；**每圈独立验收（含干净克隆 + 全量 `ci.sh` + ASan/UBSan 对抗探针）中位墙钟 `5m`**。
+    - 复评次数与圈数之比：`0 / 8 = 0.0`。
+    - 全任务端到端总墙钟：约 `4 小时 46 分钟`（`2026-12-15 20:55` 至 `2026-12-16 01:41 +0800`，其中约 `2 小时` 为 GitHub Actions `macos-latest` runner 排队等待）。
+- **人工介入次数**：`0`（全程无人值守闭环）。
+- **对协议的改进建议（附证据）**：
+  1. **跨平台实现中将前序平台已检出的对抗缺陷模式直接纳入后序平台初始步验收清单**：`M-02` 对抗审查检出的 `DEF-03`（折叠中代理选区）与 `DEF-04`（`Ctrl+<key>` 控制码劫持）被 `M-03.1` 主动继承为 Windows 侧设计不变量，使 `M-03.1` 在 `windows-latest` 上一次零缺陷通过（证据：`evidence/cycle-7/acceptance_verify.txt`），大幅节省跨平台调试圈数。
+  2. **在远端 CI 拥堵场景下坚持「按需触发三平台 CI，避免纯文档推送反复排队」**：`M-01.2`/`M-03.1`/`M-03.2` 均因 GitHub `macos-latest` arm64 runner 容量拥堵出现 15m 排队取消（累计等待约 `120m`）；按「资源等待不结束轮次」使用 `gh run rerun --failed` 仅重跑失败作业可避免重复消耗 `ubuntu-latest`/`windows-latest` 并显著缩短收敛时间（证据：`evidence/cycle-7/ci_three_platform.txt`、`evidence/cycle-8/ci_three_platform.txt`）。
+  3. **将禁止原生子控件偷换扫描与 ASan+UBSan 对抗探针固化为 L3 桌面框架后续任务（`Q-06`/`Q-07`）的标准验收动作**：`scripts/test-native-hosts.sh` 现已对 macOS（`NSTextField`/`NSTextView`/`NSButton` 等）与 Windows（`EDIT`/`BUTTON`/`WC_TREEVIEW` 等）双端自动拦截且通过注入负向资格化验证，有效防回归（证据：`evidence/cycle-6/acceptance_verify.txt`、`evidence/cycle-7/acceptance_verify.txt`、`evidence/cycle-8/acceptance_verify.txt`）。
