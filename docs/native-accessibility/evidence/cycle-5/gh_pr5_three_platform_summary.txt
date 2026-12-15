@@ -1,0 +1,41 @@
+=== PR #5 checks before merge ===
+check (macos-latest)	pass	1m34s	https://github.com/fluxionlab/prism/actions/runs/49628740201/job/152843650609	
+check (ubuntu-latest)	pass	1m16s	https://github.com/fluxionlab/prism/actions/runs/49628740201/job/152843650725	
+check (windows-latest)	pass	2m17s	https://github.com/fluxionlab/prism/actions/runs/49628740201/job/152843650396	
+
+=== Run 49628740201 key lines (ubuntu-latest job 152843650725) ===
+check (ubuntu-latest)	Run CI gates	2026-12-15T19:34:09.8877730Z   PRISM_C11: required
+check (ubuntu-latest)	Run CI gates	2026-12-15T19:34:09.8878110Z   PRISM_MACOS: 
+check (ubuntu-latest)	Run CI gates	2026-12-15T19:34:09.8878436Z   PRISM_WINDOWS: 
+check (ubuntu-latest)	Run CI gates	2026-12-15T19:34:24.6259592Z Total tests: 150, passed: 150, failed: 0.
+check (ubuntu-latest)	Run CI gates	2026-12-15T19:34:31.8284977Z Total tests: 147, passed: 147, failed: 0.
+check (ubuntu-latest)	Run CI gates	2026-12-15T19:34:35.1254368Z Total tests: 147, passed: 147, failed: 0.
+check (ubuntu-latest)	Run CI gates	2026-12-15T19:35:08.0116577Z C11_ROUNDTRIP_PASS tests=23 moonbit_init=1 bytes_rc=158/158 active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0
+check (ubuntu-latest)	Run CI gates	2026-12-15T19:35:08.0912014Z ==> [native-hosts] Windows static & protocol boundary checks passed (WINDOWS_STATIC_OK).
+check (ubuntu-latest)	Run CI gates	2026-12-15T19:35:08.1298746Z ==> All prism CI gates passed.
+
+=== Run 49628740201 key lines (macos-latest job 152843650609) ===
+check (macos-latest)	Run CI gates	2026-12-15T19:39:15.6153830Z   PRISM_C11: required
+check (macos-latest)	Run CI gates	2026-12-15T19:39:15.6154010Z   PRISM_MACOS: required
+check (macos-latest)	Run CI gates	2026-12-15T19:39:15.6154170Z   PRISM_WINDOWS: 
+check (macos-latest)	Run CI gates	2026-12-15T19:39:36.5201470Z Total tests: 150, passed: 150, failed: 0.
+check (macos-latest)	Run CI gates	2026-12-15T19:39:46.0306900Z Total tests: 147, passed: 147, failed: 0.
+check (macos-latest)	Run CI gates	2026-12-15T19:39:50.6802350Z Total tests: 147, passed: 147, failed: 0.
+check (macos-latest)	Run CI gates	2026-12-15T19:40:18.4258120Z C11_ROUNDTRIP_PASS tests=23 moonbit_init=1 bytes_rc=158/158 active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0
+check (macos-latest)	Run CI gates	2026-12-15T19:40:23.0342630Z   [ok] m02_1_macos_a11y_counter_tree_coords_actions_pixels_and_focus_order (a11y_live=0, ct_live=0)
+check (macos-latest)	Run CI gates	2026-12-15T19:40:23.0343660Z   [ok] m02_1_macos_a11y_workspace_all_13_roles_5_actions_100k_bound_scroll_retina_and_modal (roles=13/13, peak_elems=118<=160, actions=11, rejected=2, a11y_live=0, ct_live=0)
+check (macos-latest)	Run CI gates	2026-12-15T19:40:23.0344590Z   [ok] m02_1_macos_a11y_multiwindow_isolation_and_full_reset (win_a=5, win_b=5, a11y_live=0)
+check (macos-latest)	Run CI gates	2026-12-15T19:40:23.0345590Z MACOS_HOST_PASS tests=27 moonbit_init=1 bytes_rc=290/290 active_sessions=0 active_windows=0 a11y_live=0 ct_live=0 runtime_clean=1
+check (macos-latest)	Run CI gates	2026-12-15T19:40:23.2697810Z ==> [native-hosts] Windows static & protocol boundary checks passed (WINDOWS_STATIC_OK).
+check (macos-latest)	Run CI gates	2026-12-15T19:40:24.2764050Z ==> All prism CI gates passed.
+
+=== Run 49628740201 key lines (windows-latest job 152843650396) ===
+check (windows-latest)	Run CI gates	2026-12-15T19:34:46.9587957Z   PRISM_C11: 
+check (windows-latest)	Run CI gates	2026-12-15T19:34:46.9588293Z   PRISM_MACOS: 
+check (windows-latest)	Run CI gates	2026-12-15T19:34:46.9588614Z   PRISM_WINDOWS: required
+check (windows-latest)	Run CI gates	2026-12-15T19:35:10.7637946Z Total tests: 150, passed: 150, failed: 0.
+check (windows-latest)	Run CI gates	2026-12-15T19:35:22.3863499Z Total tests: 147, passed: 147, failed: 0.
+check (windows-latest)	Run CI gates	2026-12-15T19:35:27.0806864Z Total tests: 147, passed: 147, failed: 0.
+check (windows-latest)	Run CI gates	2026-12-15T19:35:54.0993445Z C11_ROUNDTRIP_PASS tests=23 moonbit_init=1 bytes_rc=158/158 active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0
+check (windows-latest)	Run CI gates	2026-12-15T19:36:02.5024305Z WINDOWS_HOST_PASS tests=27 moonbit_init=1 bytes_rc=298/298 active_sessions=0 active_windows=0 uia_live=0 dw_live=0 runtime_clean=1
+check (windows-latest)	Run CI gates	2026-12-15T19:36:03.0222545Z ==> All prism CI gates passed.

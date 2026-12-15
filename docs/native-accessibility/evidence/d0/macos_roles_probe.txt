@@ -1,0 +1,14 @@
+roles_verified=13 dialog_sub=AXDialog outline_sub=AXOutlineRow
+  [0]=AXWindow
+  [1]=AXGroup
+  [2]=AXSplitGroup
+  [3]=AXButton
+  [4]=AXTextField
+  [5]=AXList
+  [6]=AXTable
+  [7]=AXRow
+  [8]=AXCell
+  [9]=AXOutline
+  [10]=AXMenu
+  [11]=AXMenuItem
+  [12]=AXSheet

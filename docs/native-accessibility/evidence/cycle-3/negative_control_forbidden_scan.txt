@@ -1,0 +1,3 @@
+/Users/draco/Work/fluxionlab/prism/native-accessibility/_build/tmp_neg_scan/prism_macos_a11y.m:1055:/* injected NSButton negative control */
+NEGATIVE_CONTROL_PASS: forbidden AppKit control scan detected injected NSButton as expected
+POSITIVE_SCAN_PASS: zero forbidden AppKit controls in platforms/macos

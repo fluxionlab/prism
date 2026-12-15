@@ -1,0 +1,66 @@
+=== git fetch & merge origin/main ===
+rev-list origin/main...HEAD: 0	8
+Already up to date.
+HEAD: 3bdc21a285172e8c4f86accc1e3706667330ba84
+origin/main: e1a9acd4385a219c985e3b88a832c37c93addd19
+
+=== Changed files vs origin/main ===
+platforms/macos/prism_macos_a11y.h
+platforms/macos/prism_macos_a11y.m
+platforms/macos/prism_macos_host.h
+platforms/macos/prism_macos_host.m
+platforms/macos/prism_macos_text.h
+platforms/macos/prism_macos_text.m
+platforms/macos/test_macos_host.m
+platforms/shared/prism_a11y_tree.c
+platforms/shared/prism_a11y_tree.h
+platforms/shared/prism_spine_bridge.c
+platforms/shared/prism_spine_bridge.h
+platforms/shared/prism_wire.c
+platforms/shared/prism_wire.h
+platforms/shared/test_c11_roundtrip.c
+platforms/windows/prism_windows_a11y.cpp
+platforms/windows/prism_windows_a11y.h
+platforms/windows/prism_windows_host.cpp
+platforms/windows/prism_windows_host.h
+platforms/windows/prism_windows_text.cpp
+platforms/windows/prism_windows_text.h
+platforms/windows/test_windows_host.cpp
+scripts/test-native-hosts.sh
+src/a11y/a11y_test.mbt
+src/a11y/moon.pkg
+src/a11y/pkg.generated.mbti
+src/a11y/tree.mbt
+src/a11y/types.mbt
+src/app/a11y_integration_test.mbt
+src/app/blueprint.mbt
+src/app/desktop_runtime.mbt
+src/app/moon.pkg
+src/app/pkg.generated.mbti
+src/app/roots.mbt
+src/app/session.mbt
+src/app/virtual_host.mbt
+src/app/workspace.mbt
+src/spine_native/pkg.generated.mbti
+src/spine_native/spine_abi.h
+src/spine_native/spine_native.mbt
+src/spine_native/spine_stub.c
+src/wire/codec.mbt
+src/wire/pkg.generated.mbti
+src/wire/types.mbt
+src/wire/wire_test.mbt
+
+=== Restricted path check (must be empty) ===
+(end restricted path check)
+
+=== src/a11y/moon.pkg ===
+import {
+  "fluxionlab/delta",
+  "fluxionlab/locus",
+  "fluxionlab/prism/focus",
+}
+
+=== Upstream .deps status ===
+.deps/delta HEAD: 77b41bbb4c6d8ce8a9a72b0c7fe42b8c5525eb06 dirty=0
+.deps/layout HEAD: c36d709db611daa51ce74a2422cce39eb9185dd3 dirty=0
+.deps/locus HEAD: bb7d9189293deb9def8e8677265867bb1a46705d dirty=0

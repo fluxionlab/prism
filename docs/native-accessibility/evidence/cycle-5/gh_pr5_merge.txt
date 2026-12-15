@@ -1,0 +1,14 @@
+=== Merging PR #5 into main ===
+
+=== Fetching origin ===
+
+=== PR #5 post-merge state ===
+{"baseRefName":"main","headRefName":"native-accessibility","headRefOid":"3bdc21a285172e8c4f86accc1e3706667330ba84","isDraft":false,"mergeCommit":{"oid":"07a5d0f635e903c0ec454de4c6f2f3fc9a9b6ad6"},"mergedAt":"2026-12-15T19:45:56Z","number":5,"state":"MERGED","url":"https://github.com/fluxionlab/prism/pull/5"}
+
+=== origin/main verification ===
+origin/main HEAD: 07a5d0f635e903c0ec454de4c6f2f3fc9a9b6ad6
+native-accessibility HEAD: 3bdc21a285172e8c4f86accc1e3706667330ba84
+ANCESTOR_CHECK=PASS
+07a5d0f Merge pull request #5 from fluxionlab/native-accessibility
+3bdc21a chore(windows): remove temporary UIA disconnect diagnostic logging (M-03.1)
+61b5e99 test(windows): exercise real IUIAutomation::ElementFromHandle over WM_GETOBJECT so LRESULT COM ref is properly consumed

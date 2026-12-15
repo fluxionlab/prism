@@ -1,0 +1,22 @@
+=== Verifier cycle=2 Independent Verification Summary (commit 4506d99) ===
+1. Clean clone (_build/verify-cycle-2 @ 4506d99) full scripts/ci.sh:
+   PASS in 18.8s (native 150/150, js 147/147, wasm-gc 147/147, C11 23/23 bytes_rc=158/158 a11y_live=0, macOS 24/24, WINDOWS_STATIC_OK, .deps/* 0 dirty).
+   Full log: docs/native-accessibility/evidence/cycle-2/verifier_cycle2_ci.txt
+2. Clean clone C11 ASan+UBSan (-fsanitize=address,undefined -fno-omit-frame-pointer):
+   PASS: C11_ROUNDTRIP_PASS tests=23 moonbit_init=1 bytes_rc=158/158 active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0.
+   Full log: docs/native-accessibility/evidence/cycle-2/verifier_cycle2_asan.txt
+3. Package boundary & scope audit (e1a9acd..4506d99):
+   - src/a11y/moon.pkg imports ONLY: fluxionlab/delta, fluxionlab/locus, fluxionlab/prism/focus.
+   - Restricted paths (src/moon.pkg, src/{focus,editor,virtual,widgets}/, .deps/{delta,layout,locus}): 0 changes / 0 dirty.
+4. Draft PR #5 (https://github.com/fluxionlab/prism/pull/5 @ 4506d99):
+   - check (ubuntu-latest): COMPLETED / SUCCESS
+   - check (macos-latest): COMPLETED / SUCCESS
+   - check (windows-latest): COMPLETED / SUCCESS
+5. Independent adversarial whitebox probes (executed on clean clone, then cleaned):
+   - MoonBit Probes A-D (native/js/wasm-gc 26/26 each):
+     * Probe A: ContextMenu + all 3 MenuItems non-zero world bounds + same-frame Menu -> Modal Dialog switch & FocusTrap isolation.
+     * Probe B: Reorder rows 0<->2 same-key A11yNodeId preservation + row_index/bounds swap + real PointerWheel scroll + Resize/2x DPI all-exposed bounds exactness.
+     * Probe C: IME SetMarkedText/UpdateComposition/CancelComposition/InsertText("X\0😀") UTF-16 & selection sync + unmounted/bogus A11yAction safety.
+     * Probe D: Immediate destroy_wire before frame 0 emits empty full_reset wire and leaves a11y_clean && is_strictly_clean.
+   - C11 ASan+UBSan Probe:
+     * VERIFIER_C11_PROBE_PASS churn=5000 mod8_pads=all overflow_guards=all transactional=1

@@ -1,0 +1,3 @@
+=== [3] Negative control: forbidden AppKit control scan ===
+_build/verifier-neg/platforms/macos/prism_macos_a11y.m:1055:// negative control: NSButton
+NEG_SCAN_DETECTED_NSBUTTON=1

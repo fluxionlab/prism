@@ -1,0 +1,4 @@
+  [probe-ok] p1_zero_frame_destroy
+  [probe-ok] p2_live_resize_1_25x_surface_recovery_and_chained_focus
+  [probe-ok] p3_long_setvalue_boundaries_clipped_hittest_and_100k_stops
+VERIFIER_MACOS_PROBES_PASS a11y_live=0 ct_live=0 runtime_clean=1

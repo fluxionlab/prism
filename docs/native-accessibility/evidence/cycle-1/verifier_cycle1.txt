@@ -1,0 +1,25 @@
+Verifier cycle=1 independent verification summary (commit 64125f6465ee50dbe1d15226605f7ac822244c62)
+Date: 2026-12-16
+Clean clone: _build/verify-cycle-1 (removed after verification)
+
+1. Package DAG & Scope Check:
+- src/a11y/moon.pkg imports ONLY: fluxionlab/delta, fluxionlab/locus, fluxionlab/prism/focus (zero reverse imports of src/app, src/wire, or src/*_native).
+- Forbidden paths diff (e1a9acd..64125f6): src/moon.pkg, src/{focus,editor,virtual,widgets}/, platforms/, scripts/ -> 0 changes.
+- .deps/{delta,layout,locus}: clean working trees.
+
+2. Clean Clone Full CI (bash scripts/ci.sh):
+- Exit code: 0 (18.305s wall clock)
+- moon fmt --check: PASS
+- .mbti verification: PASS
+- moon check --deny-warn (native, js, wasm-gc): PASS
+- native tests: 148/148 passed (+11 vs baseline 137)
+- js tests: 145/145 passed (+11 vs baseline 134)
+- wasm-gc tests: 145/145 passed (+11 vs baseline 134)
+- C11 roundtrip: C11_ROUNDTRIP_PASS tests=19 moonbit_init=1 bytes_rc=135/135 active_sessions=0 active_windows=0 runtime_clean=1
+- macOS host: MACOS_HOST_PASS tests=24 moonbit_init=1 bytes_rc=260/260 active_sessions=0 active_windows=0 runtime_clean=1
+- Windows static: WINDOWS_STATIC_OK
+
+3. Independent Adversarial Whitebox Probes (clean clone, native/js/wasm-gc):
+- A11yTree: initial HIDDEN node exclusion & O(1) incremental reveal, modal set_hidden(true) fallback & root children restore, request_full_reset(), SceneGraph::remove_node dangling scene link fallback to empty rect, cross-OwnerScope parent unregister disposing child scopes cleanly with active_child_scopes == 0 and rt/fm/sg/tree is_clean().
+- A11yUpdateWire: all 4 mod-8 padding remainders (0/2/4/6B) with per-byte non-zero pad tampering, reversed selection (selection_start > selection_end), and adversarial remove_count=0x7FFFFFFF O(1) TruncatedPayload rejection without OOM.
+- Result: 25/25 passed on native, 25/25 passed on js, 25/25 passed on wasm-gc.

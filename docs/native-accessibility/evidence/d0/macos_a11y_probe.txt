@@ -1,0 +1,3 @@
+probe_ok=1 kids=1 focused_eq=1 pressed=1 press_count=1 val=Count: 1
+local=(16.0,56.0,160.0,40.0) win=(16.0,204.0,160.0,40.0) screen=(116.0,404.0,160.0,40.0)
+elem_live_after_pool=0
