@@ -4855,10 +4855,6 @@ int main(void) {
   test_m03_1_4k_caret_blink_micro_damage_and_zero_remeasure();
   test_m03_1_cross_edge_split_drag_capture_focustrap_wheel_cursor_menu_and_leave();
   test_m03_1_default_imm32_path_and_all_five_hcursors();
-  if (prism_windows_a11y_live_provider_count() != 0) {
-    std::fprintf(stderr, "[diag] uia_live after pre-Q06 suite = %d\n",
-                 prism_windows_a11y_live_provider_count());
-  }
   /* Q-06 M-03.1 Windows UIAutomation Server-Side Provider, WM_GETOBJECT, DPI coords, 5 actions, 100k bound, modal & 0 COM leak */
   test_m03_1_windows_uia_counter_wm_getobject_coords_actions_focus_and_zero_com_leak();
   test_m03_1_windows_uia_workspace_all_13_roles_5_actions_100k_bound_dpi_scroll_modal_and_zero_com_leak();

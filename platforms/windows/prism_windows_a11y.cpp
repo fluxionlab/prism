@@ -3,7 +3,6 @@
 #ifdef _WIN32
 
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
@@ -1856,26 +1855,14 @@ static void win_a11y_hook_on_modal_changed(
   a11y->pending_modal_notification = 1;
 }
 
-static void disconnect_one_provider(prism_windows_a11y_t *a11y, PrismUiaNodeProvider *p) {
+static void disconnect_one_provider(PrismUiaNodeProvider *p) {
   if (p == nullptr) {
     return;
   }
-  int32_t nid = p->RawNodeId();
   p->BeginDisconnect();
-  HRESULT dhr = UiaDisconnectProvider(static_cast<IRawElementProviderSimple *>(p));
+  (void)UiaDisconnectProvider(static_cast<IRawElementProviderSimple *>(p));
   p->EndDisconnectAndInvalidate();
-  ULONG rem = p->Release();
-  if (rem > 0 && a11y != nullptr) {
-    std::fprintf(
-        stderr,
-        "[prism-win-a11y] post-disconnect ref=%lu node_id=%d dhr=0x%08lx listening=%d wm_getobj=%d focus_posted=%d\n",
-        static_cast<unsigned long>(rem),
-        nid,
-        static_cast<unsigned long>(dhr),
-        UiaClientsAreListening() ? 1 : 0,
-        a11y->wm_getobject_count,
-        a11y->focus_notifications_posted);
-  }
+  p->Release();
 }
 
 static void drain_pending_disconnect(prism_windows_a11y_t *a11y) {
@@ -1892,11 +1879,11 @@ static void drain_pending_disconnect(prism_windows_a11y_t *a11y) {
     if (p->IsRootFlag()) {
       roots.push_back(p);
     } else {
-      disconnect_one_provider(a11y, p);
+      disconnect_one_provider(p);
     }
   }
   for (PrismUiaNodeProvider *r : roots) {
-    disconnect_one_provider(a11y, r);
+    disconnect_one_provider(r);
   }
 }
 
