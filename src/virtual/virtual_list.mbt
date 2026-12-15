@@ -278,6 +278,8 @@ pub struct VirtualList[T, K] {
   priv heights : FenwickHeights
   priv mounted_rows : Map[K, MountedRow[T]]
   priv pinned_keys : Map[K, Unit]
+  priv pending_item_updates : Map[K, Unit]
+  priv mut pending_replace_all_items : Bool
   priv mut subscription : @delta.PatchSubscription?
   priv mut last_error : VirtualListError[K]?
   priv mut total_mounts : Int32
@@ -438,6 +440,8 @@ pub fn[T, K : Hash + Eq] VirtualList::try_new(
     heights,
     mounted_rows: Map([]),
     pinned_keys: Map([]),
+    pending_item_updates: Map([]),
+    pending_replace_all_items: false,
     subscription: None,
     last_error: None,
     total_mounts: 0,
@@ -465,6 +469,8 @@ pub fn[T, K : Hash + Eq] VirtualList::try_new(
     }
     list.mounted_rows.clear()
     list.pinned_keys.clear()
+    list.pending_item_updates.clear()
+    list.pending_replace_all_items = false
     list.key_to_index.clear()
     list.keys = []
     list.items_mirror = []
@@ -691,14 +697,8 @@ fn[T, K : Hash + Eq] VirtualList::apply_splice(
     next_keys.push(k)
     next_items.push(item)
     self.key_to_index.set(k, new_idx)
-    // If a reinserted key is still mounted, update its item/index reactively.
-    match self.mounted_rows.get(k) {
-      Some(row) => {
-        row.item_atom.set(item)
-        row.current_index = new_idx
-        row.index_atom.set(new_idx)
-      }
-      None => ()
+    if self.mounted_rows.contains(k) {
+      self.pending_item_updates.set(k, ())
     }
   }
   for i = del_end; i < n; i = i + 1 {
@@ -748,14 +748,14 @@ fn[T, K : Hash + Eq] VirtualList::apply_set_at(
     ignore(self.heights.update(index, h))
   } else {
     self.items_mirror[index] = new_value
-    match self.mounted_rows.get(old_key) {
-      Some(row) => row.item_atom.set(new_value)
-      None => ()
-    }
     match self.estimate_height {
-      Some(est) => ignore(self.heights.update(index, sanitize_height(est(new_value))))
+      Some(est) =>
+        ignore(self.heights.update(index, sanitize_height(est(new_value))))
       None => ()
     }
+  }
+  if self.mounted_rows.contains(new_key) {
+    self.pending_item_updates.set(new_key, ())
   }
   self.apply_anchor(anchor)
   Ok(())
@@ -849,18 +849,7 @@ fn[T, K : Hash + Eq] VirtualList::apply_replace_all(
   self.items_mirror = next_items
   self.key_to_index = next_map
   self.heights.replace_all(next_heights)
-
-  // Reactively update surviving mounted rows without tearing down their scopes.
-  for k, row in self.mounted_rows {
-    match self.key_to_index.get(k) {
-      Some(new_idx) => {
-        row.item_atom.set(self.items_mirror[new_idx])
-        row.current_index = new_idx
-        row.index_atom.set(new_idx)
-      }
-      None => ()
-    }
-  }
+  self.pending_replace_all_items = true
 
   self.apply_anchor(anchor)
   Ok(())
@@ -962,14 +951,36 @@ pub fn[T, K : Hash + Eq] VirtualList::reconcile(
     }
   }
 
-  // Step 5: Update surviving mounted rows and mount newly entering rows.
+  // Snapshot and clear pending item propagation markers before mounting/notifying
+  // so re-entrant updates see a clean queue.
+  let pending_replace_all = self.pending_replace_all_items
+  let mut pending_items : Map[K, Unit]? = None
+  if !pending_replace_all && !self.pending_item_updates.is_empty() {
+    let taken : Map[K, Unit] = Map([], capacity=self.pending_item_updates.length())
+    for pk, _ in self.pending_item_updates {
+      taken.set(pk, ())
+    }
+    pending_items = Some(taken)
+  }
+  self.pending_item_updates.clear()
+  self.pending_replace_all_items = false
+
+  // Step 5a: Commit surviving rows' metadata and layout geometry first, collecting
+  // post-commit reactive notifications for the single authoritative dispatch step.
+  let pending_notifications : Array[(MountedRow[T], Bool, T, Int32)] = []
+  let to_mount : Array[(K, Int32, Double)] = []
   for entry in desired_order {
     let (k, idx) = entry
     let row_top = self.heights.offset_of(idx)
     match self.mounted_rows.get(k) {
       Some(row) => {
+        let needs_item = pending_replace_all ||
+          (match pending_items {
+            Some(m) => m.contains(k)
+            None => false
+          })
+        let needs_index = row.current_index != idx
         row.current_index = idx
-        row.index_atom.set(idx)
         if row.current_top != row_top || row.current_width != cw {
           row.current_top = row_top
           row.current_width = cw
@@ -979,60 +990,86 @@ pub fn[T, K : Hash + Eq] VirtualList::reconcile(
             )
           }
         }
-      }
-      None => {
-        // Strictly guard row allocation against parent/list DISPOSING state.
-        let row_scope = match self.rt.try_create_child_scope(owner=self.list_scope) {
-          Some(s) => s
-          None => break
+        if needs_item || needs_index {
+          pending_notifications.push((row, needs_item, self.items_mirror[idx], idx))
         }
-        let item_val = self.items_mirror[idx]
-        let (item_atom, index_atom, row_scene, row_layout) = row_scope.with_scope(() => {
-            let ia = @delta.atom_with_eq(self.rt, item_val, (_, _) => false)
-            let idxa = @delta.atom(self.rt, idx)
-            let rs = self.scene.create_node(
-              visual=@locus.NodeVisual::container(),
-              scope=row_scope,
-            )
-            let rl = self.layout.create_node(
-              style=make_row_style(row_top, cw),
-              user_tag=rs.to_u64(),
-              owner=row_scope,
-            )
-            (ia, idxa, rs, rl)
-          },
+      }
+      None => to_mount.push((k, idx, row_top))
+    }
+  }
+
+  // Step 5b: Mount newly entering rows with committed item/index values.
+  for entry in to_mount {
+    let (k, idx, row_top) = entry
+    // Strictly guard row allocation against parent/list DISPOSING state.
+    let row_scope = match self.rt.try_create_child_scope(owner=self.list_scope) {
+      Some(s) => s
+      None => break
+    }
+    let item_val = self.items_mirror[idx]
+    let (item_atom, index_atom, row_scene, row_layout) = row_scope.with_scope(() => {
+        let ia = @delta.atom_with_eq(self.rt, item_val, (_, _) => false)
+        let idxa = @delta.atom(self.rt, idx)
+        let rs = self.scene.create_node(
+          visual=@locus.NodeVisual::container(),
+          scope=row_scope,
         )
-        if !row_scene.is_valid() || !row_layout.is_valid() {
-          row_scope.dispose()
+        let rl = self.layout.create_node(
+          style=make_row_style(row_top, cw),
+          user_tag=rs.to_u64(),
+          owner=row_scope,
+        )
+        (ia, idxa, rs, rl)
+      },
+    )
+    if !row_scene.is_valid() || !row_layout.is_valid() {
+      row_scope.dispose()
+      break
+    }
+    ignore(self.scene.append_child(self.content_scene, row_scene))
+    ignore(self.layout.append_child(self.content_layout, row_layout))
+    let ctx : VirtualRowCtx[T, K] = {
+      key: k,
+      scope: row_scope,
+      item: item_atom,
+      index: index_atom,
+      row_layout,
+      row_scene,
+      layout: self.layout,
+      scene: self.scene,
+      runtime: self.rt,
+    }
+    row_scope.with_scope(() => (self.render_row)(ctx))
+    self.mounted_rows.set(k, {
+      scope: row_scope,
+      item_atom,
+      index_atom,
+      row_layout,
+      row_scene,
+      current_index: idx,
+      current_top: row_top,
+      current_width: cw,
+    })
+    self.total_mounts += 1
+  }
+
+  // Step 6: Single authoritative post-commit reactive propagation for surviving rows.
+  if !pending_notifications.is_empty() {
+    self.rt.batch(() => {
+      for entry in pending_notifications {
+        let (row, needs_item, item_val, idx) = entry
+        if !self.is_live() {
           break
         }
-        ignore(self.scene.append_child(self.content_scene, row_scene))
-        ignore(self.layout.append_child(self.content_layout, row_layout))
-        let ctx : VirtualRowCtx[T, K] = {
-          key: k,
-          scope: row_scope,
-          item: item_atom,
-          index: index_atom,
-          row_layout,
-          row_scene,
-          layout: self.layout,
-          scene: self.scene,
-          runtime: self.rt,
+        if !self.rt.is_scope_alive(row.scope.id()) {
+          continue
         }
-        row_scope.with_scope(() => (self.render_row)(ctx))
-        self.mounted_rows.set(k, {
-          scope: row_scope,
-          item_atom,
-          index_atom,
-          row_layout,
-          row_scene,
-          current_index: idx,
-          current_top: row_top,
-          current_width: cw,
-        })
-        self.total_mounts += 1
+        if needs_item {
+          row.item_atom.set(item_val)
+        }
+        row.index_atom.set(idx)
       }
-    }
+    })
   }
 }
 

@@ -1324,3 +1324,321 @@ test "VirtualList handles reposition, sort_self, dynamic text growth anchoring, 
   owner.dispose()
   assert_all_clean(rt, layout, scene, router, measurer)
 }
+
+///|
+test "DEF-01 regression: QueueScheduler cross-patch reintroduction and delete-after-set maintain single-authority consistency" {
+  let rt = @delta.Runtime::new()
+  let scheduler = @delta.QueueScheduler::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let measurer = @layout.VirtualTextMeasurer::new()
+  let owner = rt.create_scope()
+  let text_style = @layout.TextStyle::default()
+
+  let items = owner.with_scope(() => {
+    @delta.rx_list(rt, [
+      make_row(0, "row-0-v1", 24.0),
+      make_row(1, "row-1-v1", 24.0),
+      make_row(2, "row-2-v1", 24.0),
+      make_row(3, "row-3-v1", 24.0),
+    ])
+  })
+  let mount_counts : Map[Int32, Int32] = Map([])
+  let observed_labels : Map[Int32, Array[String]] = Map([])
+  let row_text_nodes : Map[Int32, @layout.LayoutNodeId] = Map([])
+  let list = @virtual.VirtualList::try_new(
+    rt,
+    layout,
+    scene,
+    items,
+    owner~,
+    config=@virtual.VirtualListConfig::new(
+      viewport_width=240.0,
+      viewport_height=120.0,
+      default_row_height=24.0,
+      overscan=1,
+    ),
+    key_of=r => r.id,
+    estimate_height=Some(r => r.height),
+    render_row=ctx => {
+      let prev = mount_counts.get(ctx.key).unwrap_or(0)
+      mount_counts.set(ctx.key, prev + 1)
+      let log : Array[String] = []
+      observed_labels.set(ctx.key, log)
+      let box_scene = ctx.scene.create_node(
+        visual=@locus.NodeVisual::from_box(
+          @locus.BoxVisual::solid(@locus.Color::white()),
+        ),
+        scope=ctx.scope,
+      )
+      let text_scene = ctx.scene.create_node(
+        visual=@locus.NodeVisual::from_text_run(
+          @locus.TextRunVisual::new(@locus.Color::black()),
+        ),
+        scope=ctx.scope,
+      )
+      ignore(ctx.scene.append_child(ctx.row_scene, box_scene))
+      ignore(ctx.scene.append_child(box_scene, text_scene))
+      let box_layout = ctx.layout.create_node(
+        style=@layout.block_style()
+        .with_height(@layout.px(ctx.item.peek().height))
+        .with_flex_shrink(0.0),
+        user_tag=box_scene.to_u64(),
+        owner=ctx.scope,
+      )
+      let text_layout = ctx.layout.create_text_node(
+        ctx.item.peek().label,
+        text_style~,
+        style=@layout.block_style().with_flex_shrink(0.0),
+        user_tag=text_scene.to_u64(),
+        owner=ctx.scope,
+      )
+      ignore(ctx.layout.append_child(ctx.row_layout, box_layout))
+      ignore(ctx.layout.append_child(box_layout, text_layout))
+      row_text_nodes.set(ctx.key, text_layout)
+      ignore(
+        ctx.layout.bind_style(box_layout, scheduler~, () => {
+          @layout.block_style()
+          .with_height(@layout.px(ctx.item.get().height))
+          .with_flex_shrink(0.0)
+        }),
+      )
+      ignore(
+        ctx.layout.bind_text(text_layout, scheduler~, () => {
+          (ctx.item.get().label, text_style)
+        }),
+      )
+      ignore(
+        @delta.autorun_with_options(ctx.runtime, scheduler~, _ => {
+          log.push(ctx.item.get().label)
+        }),
+      )
+    },
+    scheduler~,
+  ).unwrap()
+  scheduler.flush()
+  ignore(list.sync_layout(measurer))
+
+  let r0_scope = list.mounted_row_info(0).unwrap().scope_id
+  let r1_scope = list.mounted_row_info(1).unwrap().scope_id
+  let r2_scope = list.mounted_row_info(2).unwrap().scope_id
+
+  // 1) Same batch: Splice removes key 0, then SetAt reintroduces key 0 with new label & height
+  ignore(items.splice(0, 1))
+  items.set(0, make_row(0, "row-0-v2-reintroduced", 52.0))
+  scheduler.flush()
+  ignore(list.sync_layout(measurer))
+  assert_eq(list.mounted_row_info(0).unwrap().scope_id, r0_scope)
+  assert_eq(mount_counts.get(0), Some(1))
+  assert_eq(layout.text(row_text_nodes.get(0).unwrap()), Some("row-0-v2-reintroduced"))
+  assert_eq(list.row_height(0), Some(52.0))
+  assert_eq(
+    layout.committed_frame(list.mounted_row_info(0).unwrap().row_layout).unwrap().rect().height(),
+    52.0,
+  )
+
+  // 2) Same batch: SetAt replaces key 2 with temp key 99, then SetAt reintroduces key 2
+  items.set(1, make_row(99, "temp-99", 24.0))
+  items.set(1, make_row(2, "row-2-v2-reintroduced", 44.0))
+  scheduler.flush()
+  ignore(list.sync_layout(measurer))
+  assert_eq(list.mounted_row_info(2).unwrap().scope_id, r2_scope)
+  assert_eq(mount_counts.get(2), Some(1))
+  assert_eq(layout.text(row_text_nodes.get(2).unwrap()), Some("row-2-v2-reintroduced"))
+  assert_eq(list.row_height(1), Some(44.0))
+
+  // 3) Same batch: Clear + Splice + SetAt reintroduces mounted key 0 and key 2
+  items.clear()
+  ignore(
+    items.splice(0, 0, inserted=[
+      make_row(0, "row-0-v3-after-clear", 36.0),
+      make_row(88, "temp-88", 24.0),
+    ]),
+  )
+  items.set(1, make_row(2, "row-2-v3-after-clear", 30.0))
+  scheduler.flush()
+  ignore(list.sync_layout(measurer))
+  assert_eq(list.mounted_row_info(0).unwrap().scope_id, r0_scope)
+  assert_eq(list.mounted_row_info(2).unwrap().scope_id, r2_scope)
+  assert_eq(mount_counts.get(0), Some(1))
+  assert_eq(mount_counts.get(2), Some(1))
+  assert_eq(layout.text(row_text_nodes.get(0).unwrap()), Some("row-0-v3-after-clear"))
+  assert_eq(layout.text(row_text_nodes.get(2).unwrap()), Some("row-2-v3-after-clear"))
+  assert_eq(list.row_height(0), Some(36.0))
+  assert_eq(list.row_height(1), Some(30.0))
+  assert_eq(list.mounted_row_info(1), None)
+  ignore(r1_scope)
+
+  // 4) Same batch: SetAt mutates mounted key 2, then Splice deletes key 2 -> zero spurious update on key 2!
+  let r2_updates_before_delete = observed_labels.get(2).unwrap().length()
+  items.set(1, make_row(2, "row-2-should-never-notify", 99.0))
+  ignore(items.splice(1, 1))
+  scheduler.flush()
+  ignore(list.sync_layout(measurer))
+  assert_eq(list.mounted_row_info(2), None)
+  assert_eq(observed_labels.get(2).unwrap().length(), r2_updates_before_delete)
+
+  list.dispose()
+  owner.dispose()
+  assert_all_clean(rt, layout, scene, router, measurer)
+}
+
+///|
+test "DEF-01 regression: direct apply_patch synchronous effects observe fully committed list state without tearing" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let measurer = @layout.VirtualTextMeasurer::new()
+  let owner = rt.create_scope()
+
+  let items = owner.with_scope(() => {
+    @delta.rx_list(rt, [
+      make_row(0, "r0", 24.0),
+      make_row(1, "r1", 24.0),
+      make_row(2, "r2", 24.0),
+      make_row(3, "r3", 24.0),
+      make_row(4, "r4", 24.0),
+      make_row(5, "r5", 24.0),
+    ])
+  })
+  let list_ref : Ref[@virtual.VirtualList[TestRow, Int32]?] = { val: None }
+  let seen_counts : Array[Int32] = []
+  let seen_tail_indices : Array[Int32?] = []
+  let seen_scrolls : Array[Double] = []
+  let seen_offsets : Array[Double] = []
+  let seen_key2_consistent : Array[Bool] = []
+  let effect_runs : Ref[Int32] = { val: 0 }
+
+  let list = @virtual.VirtualList::try_new(
+    rt,
+    layout,
+    scene,
+    items,
+    owner~,
+    config=@virtual.VirtualListConfig::new(
+      viewport_width=200.0,
+      viewport_height=72.0,
+      default_row_height=24.0,
+      overscan=1,
+    ),
+    key_of=r => r.id,
+    estimate_height=Some(r => r.height),
+    render_row=ctx => {
+      let box_scene = ctx.scene.create_node(
+        visual=@locus.NodeVisual::from_box(
+          @locus.BoxVisual::solid(@locus.Color::white()),
+        ),
+        scope=ctx.scope,
+      )
+      ignore(ctx.scene.append_child(ctx.row_scene, box_scene))
+      let box_layout = ctx.layout.create_node(
+        style=@layout.block_style()
+        .with_height(@layout.px(ctx.item.peek().height))
+        .with_flex_shrink(0.0),
+        user_tag=box_scene.to_u64(),
+        owner=ctx.scope,
+      )
+      ignore(ctx.layout.append_child(ctx.row_layout, box_layout))
+      ignore(
+        ctx.layout.bind_style(box_layout, () => {
+          @layout.block_style()
+          .with_height(@layout.px(ctx.item.get().height))
+          .with_flex_shrink(0.0)
+        }),
+      )
+      if ctx.key == 2 {
+        ignore(
+          @delta.autorun(ctx.runtime, () => {
+            let item = ctx.item.get()
+            let idx = ctx.index.get()
+            ignore(item)
+            match list_ref.val {
+              Some(l) => {
+                effect_runs.val += 1
+                seen_counts.push(l.item_count())
+                seen_tail_indices.push(l.index_of_key(5))
+                seen_scrolls.push(l.scroll_y())
+                seen_offsets.push(l.row_offset(idx))
+                let info_ok = match l.mounted_row_info(2) {
+                  Some(info) =>
+                    l.index_of_key(2) == Some(idx) &&
+                    info.index == idx &&
+                    info.top == l.row_offset(idx)
+                  None => false
+                }
+                seen_key2_consistent.push(info_ok)
+              }
+              None => ()
+            }
+          }),
+        )
+      }
+    },
+  ).unwrap()
+  list_ref.val = Some(list)
+  ignore(list.set_scroll_y(48.0)) // anchored at row 2 (offset 48.0)
+  ignore(list.sync_layout(measurer))
+
+  // 1) Direct apply_patch(Splice): replace key 2 with [key 100, key 2] -> count=7, tail key 5 at idx 6, scroll anchored
+  assert_eq(
+    list.apply_patch(
+      @delta.ListPatch::Splice(
+        start=2,
+        delete_count=1,
+        deleted=[make_row(2, "r2", 24.0)],
+        inserted=[make_row(100, "pre-2", 30.0), make_row(2, "r2-spliced", 24.0)],
+      ),
+    ),
+    Ok(()),
+  )
+  assert_eq(effect_runs.val, 1) // Batched: item + index change runs effect ONCE, not twice!
+  assert_eq(seen_counts, [7])
+  assert_eq(seen_tail_indices, [Some(6)])
+  assert_eq(seen_scrolls, [78.0]) // 48.0 + 30.0
+  assert_eq(seen_offsets, [78.0])
+  assert_eq(seen_key2_consistent, [true])
+
+  // 2) Direct apply_patch(SetAt): update key 2 height & label -> consistent post-commit scroll/offset
+  assert_eq(
+    list.apply_patch(
+      @delta.ListPatch::SetAt(
+        index=3,
+        old_value=make_row(2, "r2-spliced", 24.0),
+        new_value=make_row(2, "r2-set", 40.0),
+      ),
+    ),
+    Ok(()),
+  )
+  assert_eq(effect_runs.val, 2)
+  assert_eq(seen_counts, [7, 7])
+  assert_eq(seen_scrolls, [78.0, 78.0])
+  assert_eq(seen_offsets, [78.0, 78.0])
+  assert_eq(seen_key2_consistent, [true, true])
+
+  // 3) Direct apply_patch(ReplaceAll): prepend a 50px row above key 2 -> consistent post-anchor scroll_y & offset
+  assert_eq(
+    list.apply_patch(
+      @delta.ListPatch::ReplaceAll(
+        old_items=[],
+        new_items=[
+          make_row(200, "new-head", 50.0),
+          make_row(2, "r2-replaced", 40.0),
+          make_row(5, "r5-tail", 120.0),
+        ],
+      ),
+    ),
+    Ok(()),
+  )
+  assert_eq(effect_runs.val, 3)
+  assert_eq(seen_counts, [7, 7, 3])
+  assert_eq(seen_tail_indices, [Some(6), Some(6), Some(2)])
+  assert_eq(seen_scrolls, [78.0, 78.0, 50.0])
+  assert_eq(seen_offsets, [78.0, 78.0, 50.0])
+  assert_eq(seen_key2_consistent, [true, true, true])
+
+  list.dispose()
+  owner.dispose()
+  assert_all_clean(rt, layout, scene, router, measurer)
+}
