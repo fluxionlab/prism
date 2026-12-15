@@ -1,0 +1,244 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "fluxionlab/prism/a11y"
+
+import {
+  "fluxionlab/delta/core",
+  "fluxionlab/locus/math",
+  "fluxionlab/locus/scene",
+  "fluxionlab/prism/focus",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub const A11Y_ACTION_MASK_EXPAND_COLLAPSE : Int32 = 8
+
+pub const A11Y_ACTION_MASK_FOCUS : Int32 = 2
+
+pub const A11Y_ACTION_MASK_PRESS : Int32 = 1
+
+pub const A11Y_ACTION_MASK_SCROLL_INTO_VIEW : Int32 = 16
+
+pub const A11Y_ACTION_MASK_SET_VALUE : Int32 = 4
+
+pub const A11Y_ACTION_MASK_VALID : Int32 = 31
+
+pub const A11Y_ACTION_TAG_EXPAND_COLLAPSE : Int32 = 4
+
+pub const A11Y_ACTION_TAG_FOCUS : Int32 = 2
+
+pub const A11Y_ACTION_TAG_PRESS : Int32 = 1
+
+pub const A11Y_ACTION_TAG_SCROLL_INTO_VIEW : Int32 = 5
+
+pub const A11Y_ACTION_TAG_SET_VALUE : Int32 = 3
+
+pub const A11Y_ROLE_MAX : Int32 = 13
+
+pub const A11Y_ROLE_MIN : Int32 = 1
+
+pub const A11Y_STATE_CHECKED : Int32 = 2
+
+pub const A11Y_STATE_DISABLED : Int32 = 8
+
+pub const A11Y_STATE_EXPANDABLE : Int32 = 16
+
+pub const A11Y_STATE_EXPANDED : Int32 = 4
+
+pub const A11Y_STATE_FOCUSED : Int32 = 1
+
+pub const A11Y_STATE_HIDDEN : Int32 = 64
+
+pub const A11Y_STATE_MODAL : Int32 = 32
+
+pub const A11Y_STATE_VALID_MASK : Int32 = 127
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum A11yAction {
+  Press
+  Focus
+  SetValue(String)
+  ExpandCollapse
+  ScrollIntoView
+}
+pub fn A11yAction::from_wire_parts(Int32, String) -> Self?
+pub fn A11yAction::kind(Self) -> A11yActionKind
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum A11yActionKind {
+  Press
+  Focus
+  SetValue
+  ExpandCollapse
+  ScrollIntoView
+}
+pub fn A11yActionKind::all() -> Array[Self]
+pub fn A11yActionKind::from_tag(Int32) -> Self?
+pub fn A11yActionKind::to_mask_bit(Self) -> Int32
+pub fn A11yActionKind::to_tag(Self) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) struct A11yDiagnostics {
+  active_nodes : Int32
+  active_action_handlers : Int32
+  active_focus_links : Int32
+  active_scene_links : Int32
+  active_modals : Int32
+  active_child_scopes : Int32
+  published_nodes : Int32
+  dirty_nodes : Int32
+  pending_removed : Int32
+  disposed : Bool
+}
+pub fn A11yDiagnostics::is_clean(Self) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub(all) struct A11yFocusNotification {
+  seq : Int32
+  previous : A11yNodeId
+  current : A11yNodeId
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub struct A11yNodeId {
+  // private fields
+}
+pub fn A11yNodeId::from_raw(Int32) -> Self?
+pub fn A11yNodeId::is_none(Self) -> Bool
+pub fn A11yNodeId::is_valid(Self) -> Bool
+pub fn A11yNodeId::none() -> Self
+pub fn A11yNodeId::raw(Self) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) struct A11yNodeOptions {
+  role : A11yRole
+  name : String
+  value : String
+  state_flags : Int32
+  action_mask : Int32
+  selection_start : Int32
+  selection_end : Int32
+  row_count : Int32
+  row_index : Int32
+  col_count : Int32
+  col_index : Int32
+  tree_level : Int32
+  scene_node : @math.SceneNodeId?
+  focus_node : @focus.FocusId?
+  bounds : @math.Rect
+  is_modal : Bool
+}
+pub fn A11yNodeOptions::new(A11yRole, name? : String, value? : String, state_flags? : Int32, action_mask? : Int32, selection_start? : Int32, selection_end? : Int32, row_count? : Int32, row_index? : Int32, col_count? : Int32, col_index? : Int32, tree_level? : Int32, scene_node? : @math.SceneNodeId, focus_node? : @focus.FocusId, bounds? : @math.Rect, is_modal? : Bool) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct A11yNodeSnapshot {
+  id : A11yNodeId
+  parent_id : A11yNodeId
+  role : A11yRole
+  state_flags : Int32
+  action_mask : Int32
+  selection_start : Int32
+  selection_end : Int32
+  row_count : Int32
+  row_index : Int32
+  col_count : Int32
+  col_index : Int32
+  tree_level : Int32
+  children : Array[A11yNodeId]
+  name : String
+  value : String
+  bounds : @math.Rect
+}
+pub fn A11yNodeSnapshot::is_checked(Self) -> Bool
+pub fn A11yNodeSnapshot::is_disabled(Self) -> Bool
+pub fn A11yNodeSnapshot::is_expanded(Self) -> Bool
+pub fn A11yNodeSnapshot::is_focused(Self) -> Bool
+pub fn A11yNodeSnapshot::is_modal(Self) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub(all) struct A11yPatch {
+  seq : Int32
+  root_id : A11yNodeId
+  focused_id : A11yNodeId
+  active_modal_id : A11yNodeId
+  full_reset : Bool
+  focus_changed : Bool
+  modal_changed : Bool
+  upserts : Array[A11yNodeSnapshot]
+  removed : Array[A11yNodeId]
+}
+pub fn A11yPatch::is_empty(Self) -> Bool
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum A11yRole {
+  Window
+  Group
+  SplitGroup
+  Button
+  TextField
+  List
+  Table
+  Row
+  Cell
+  TreeItem
+  Menu
+  MenuItem
+  Dialog
+}
+pub fn A11yRole::all() -> Array[Self]
+pub fn A11yRole::from_tag(Int32) -> Self?
+pub fn A11yRole::to_tag(Self) -> Int32
+
+pub struct A11yTree {
+  // private fields
+}
+pub fn A11yTree::active_modal_root(Self) -> A11yNodeId?
+pub fn A11yTree::diagnostics(Self) -> A11yDiagnostics
+pub fn A11yTree::dispatch_action(Self, A11yNodeId, A11yAction, focus? : @focus.FocusManager) -> Bool
+pub fn A11yTree::dispose(Self) -> Unit
+pub fn A11yTree::drain_focus_notifications(Self) -> Array[A11yFocusNotification]
+pub fn A11yTree::effective_children(Self, A11yNodeId, focus? : @focus.FocusManager) -> Array[A11yNodeId]
+pub fn A11yTree::exposed_node_count(Self, focus? : @focus.FocusManager) -> Int32
+pub fn A11yTree::exposed_nodes(Self, focus? : @focus.FocusManager) -> Array[A11yNodeId]
+pub fn A11yTree::find_by_focus_node(Self, @focus.FocusId) -> A11yNodeId?
+pub fn A11yTree::focus_notifications(Self) -> Array[A11yFocusNotification]
+pub fn A11yTree::focused_id(Self) -> A11yNodeId
+pub fn A11yTree::is_alive(Self, A11yNodeId) -> Bool
+pub fn A11yTree::is_disposed(Self) -> Bool
+pub fn A11yTree::is_exposed(Self, A11yNodeId, focus? : @focus.FocusManager) -> Bool
+pub fn A11yTree::last_patch(Self) -> A11yPatch?
+pub fn A11yTree::new(@core.Runtime, name? : String, bounds? : @math.Rect) -> Self
+pub fn A11yTree::node_count(Self) -> Int32
+pub fn A11yTree::published_snapshot(Self, A11yNodeId) -> A11yNodeSnapshot?
+pub fn A11yTree::register_node(Self, A11yNodeOptions, parent? : A11yNodeId, index? : Int32, on_action? : (A11yAction) -> Bool, scope? : @core.OwnerScope) -> A11yNodeId
+pub fn A11yTree::reorder_children(Self, A11yNodeId, Array[A11yNodeId]) -> Bool
+pub fn A11yTree::reparent_node(Self, A11yNodeId, A11yNodeId, index? : Int32) -> Bool
+pub fn A11yTree::request_full_reset(Self) -> Unit
+pub fn A11yTree::root_id(Self) -> A11yNodeId
+pub fn A11yTree::seq(Self) -> Int32
+pub fn A11yTree::set_action_mask(Self, A11yNodeId, Int32) -> Bool
+pub fn A11yTree::set_bounds(Self, A11yNodeId, @math.Rect) -> Bool
+pub fn A11yTree::set_checked(Self, A11yNodeId, Bool) -> Bool
+pub fn A11yTree::set_disabled(Self, A11yNodeId, Bool) -> Bool
+pub fn A11yTree::set_expandable(Self, A11yNodeId, Bool) -> Bool
+pub fn A11yTree::set_expanded(Self, A11yNodeId, Bool) -> Bool
+pub fn A11yTree::set_focus_node(Self, A11yNodeId, @focus.FocusId?) -> Bool
+pub fn A11yTree::set_focused(Self, A11yNodeId?) -> Bool
+pub fn A11yTree::set_hidden(Self, A11yNodeId, Bool) -> Bool
+pub fn A11yTree::set_modal(Self, A11yNodeId, Bool) -> Bool
+pub fn A11yTree::set_name(Self, A11yNodeId, String) -> Bool
+pub fn A11yTree::set_on_action(Self, A11yNodeId, ((A11yAction) -> Bool)?) -> Bool
+pub fn A11yTree::set_scene_node(Self, A11yNodeId, @math.SceneNodeId?) -> Bool
+pub fn A11yTree::set_selection(Self, A11yNodeId, Int32, Int32) -> Bool
+pub fn A11yTree::set_state_flag(Self, A11yNodeId, Int32, Bool) -> Bool
+pub fn A11yTree::set_state_flags(Self, A11yNodeId, Int32) -> Bool
+pub fn A11yTree::set_table_metrics(Self, A11yNodeId, row_count? : Int32, row_index? : Int32, col_count? : Int32, col_index? : Int32, tree_level? : Int32) -> Bool
+pub fn A11yTree::set_value(Self, A11yNodeId, String) -> Bool
+pub fn A11yTree::sync(Self, scene? : @scene.SceneGraph, focus? : @focus.FocusManager, geometry_changed? : Bool) -> A11yPatch
+pub fn A11yTree::unregister_node(Self, A11yNodeId) -> Bool
+
+// Type aliases
+
+// Traits

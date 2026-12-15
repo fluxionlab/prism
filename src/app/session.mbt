@@ -934,7 +934,7 @@ pub fn AppSession::dispatch_event(
           }
           None => ()
         }
-      IdleTick | Close | SurfaceLost => ()
+      IdleTick | Close | SurfaceLost | A11yAction(..) => ()
     }
   })
   self.render_frame_wire(measurer)
