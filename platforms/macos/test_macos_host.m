@@ -5536,10 +5536,17 @@ static void test_m02_macos_endurance_200_rounds_and_rss_steady_state(void) {
     }
 
     [CATransaction flush];
-    for (int drain_i = 0; drain_i < 16; drain_i++) {
-      if (CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, true) != kCFRunLoopRunHandledSource) {
-        break;
+    @autoreleasepool {
+      NSEvent *drain_ev = nil;
+      while ((drain_ev = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                            untilDate:[NSDate distantPast]
+                                               inMode:NSDefaultRunLoopMode
+                                              dequeue:YES]) != nil) {
+        [NSApp sendEvent:drain_ev];
       }
+      [[NSRunLoop currentRunLoop]
+             runMode:NSDefaultRunLoopMode
+          beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.001]];
     }
 
     CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "0 active windows after round");

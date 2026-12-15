@@ -74,9 +74,9 @@ static uint64_t c11_sample_process_rss_bytes(void) {
   memset(&pmc, 0, sizeof(pmc));
   pmc.cb = (uint32_t)sizeof(pmc);
   if (K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, pmc.cb) != 0) {
-    return (pmc.private_usage > 0U)
-               ? (uint64_t)pmc.private_usage
-               : (uint64_t)pmc.working_set_size;
+    return (pmc.working_set_size > 0U)
+               ? (uint64_t)pmc.working_set_size
+               : (uint64_t)pmc.private_usage;
   }
   return 0ULL;
 #else
@@ -5113,6 +5113,18 @@ static void test_m02_c11_endurance_200_rounds_and_rss_steady_state(void) {
         "all OS RSS checkpoints non-zero");
   double drift_mb = ((double)rss_r200 - (double)rss_r25) / (1024.0 * 1024.0);
   double slope_kb_r = ((double)rss_r200 - (double)rss_r25) / 1024.0 / 175.0;
+  if (!(drift_mb < 32.0) || !(slope_kb_r < 64.0)) {
+    fprintf(stderr,
+            "  [rss-fail] c11_endurance rss_mb=[r0:%.2f,r25:%.2f,r50:%.2f,r100:%.2f,r150:%.2f,r200:%.2f] drift_mb=%.2f slope_kb_r=%.2f\n",
+            (double)rss_r0 / (1024.0 * 1024.0),
+            (double)rss_r25 / (1024.0 * 1024.0),
+            (double)rss_r50 / (1024.0 * 1024.0),
+            (double)rss_r100 / (1024.0 * 1024.0),
+            (double)rss_r150 / (1024.0 * 1024.0),
+            (double)rss_r200 / (1024.0 * 1024.0),
+            drift_mb,
+            slope_kb_r);
+  }
 
   CHECK(acc.layout_visited > 0 && acc.layout_cache_hits > 0, "layout cache hits > 0");
   CHECK(acc.scene_recomputed > 0 && acc.max_scene_recomputed < 1200, "scene recomputed bounded");

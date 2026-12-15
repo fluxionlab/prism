@@ -1510,6 +1510,9 @@ static int32_t allocate_backing_surface(
   host->backing_pixels = new_pixels;
   host->backing_bytes = bytes;
   host->backing_cg = new_cg;
+  if (host->mtl_texture != nil) {
+    [host->mtl_texture setPurgeableState:MTLPurgeableStateEmpty];
+  }
   host->mtl_texture = new_tex;
   host->active_backend = resolved_backend;
   host->surface_valid = 1;
@@ -2393,7 +2396,10 @@ static void teardown_appkit_and_backing(prism_macos_host_t *host) {
     host->owns_isolated_pasteboard = 0;
   }
   host->pasteboard = nil;
-  host->mtl_texture = nil;
+  if (host->mtl_texture != nil) {
+    [host->mtl_texture setPurgeableState:MTLPurgeableStateEmpty];
+    host->mtl_texture = nil;
+  }
   host->mtl_device = nil;
   host->surface_valid = 0;
 
@@ -2718,7 +2724,10 @@ int32_t prism_macos_host_inject_surface_loss(prism_macos_host_t *host) {
     return PRISM_ERR_INVALID_ARG;
   }
   @autoreleasepool {
+    if (host->mtl_texture != nil) {
+    [host->mtl_texture setPurgeableState:MTLPurgeableStateEmpty];
     host->mtl_texture = nil;
+  }
     if (host->backing_cg != NULL) {
       CGContextRelease(host->backing_cg);
       host->backing_cg = NULL;
