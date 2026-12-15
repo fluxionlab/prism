@@ -1,0 +1,160 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "fluxionlab/prism/virtual"
+
+import {
+  "fluxionlab/delta/core",
+  "fluxionlab/delta/list",
+  "fluxionlab/delta/patch",
+  "fluxionlab/layout",
+  "fluxionlab/layout/geom",
+  "fluxionlab/layout/text",
+  "fluxionlab/locus/math",
+  "fluxionlab/locus/scene",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn apply_layout_patches_to_scene(@layout.LayoutEngine, @scene.SceneGraph, Array[@geom.LayoutPatch]) -> Int32
+
+pub fn sanitize_height(Double) -> Double
+
+pub fn validate_reorder_info(@patch.ReorderInfo, Int32) -> Result[Unit, String]
+
+// Errors
+
+// Types and methods
+pub struct FenwickHeights {
+  // private fields
+}
+pub fn FenwickHeights::apply_reorder(Self, @patch.ReorderInfo) -> Bool
+pub fn FenwickHeights::clear(Self) -> Unit
+pub fn FenwickHeights::find_index_at_offset(Self, Double) -> Int32
+pub fn FenwickHeights::from_heights(Array[Double]) -> Self
+pub fn FenwickHeights::height_at(Self, Int32) -> Double?
+pub fn FenwickHeights::is_empty(Self) -> Bool
+pub fn FenwickHeights::length(Self) -> Int32
+pub fn FenwickHeights::new(Int32, Double) -> Self
+pub fn FenwickHeights::offset_of(Self, Int32) -> Double
+pub fn FenwickHeights::replace_all(Self, Array[Double]) -> Unit
+pub fn FenwickHeights::splice(Self, Int32, Int32, Array[Double]) -> Bool
+pub fn FenwickHeights::swap(Self, Int32, Int32) -> Bool
+pub fn FenwickHeights::total_height(Self) -> Double
+pub fn FenwickHeights::update(Self, Int32, Double) -> Bool
+pub fn FenwickHeights::visible_range(Self, Double, Double, overscan? : Int32) -> (Int32, Int32)
+
+#derive(Eq, @debug.Debug)
+pub(all) struct MountedRowInfo {
+  scope_id : @core.ScopeId
+  row_layout : @geom.LayoutNodeId
+  row_scene : @math.SceneNodeId
+  index : Int32
+  top : Double
+  height : Double
+}
+
+pub struct VirtualList[T, K] {
+  // private fields
+}
+pub fn[T, K : Hash + Eq] VirtualList::apply_patch(Self[T, K], @patch.ListPatch[T]) -> Result[Unit, VirtualListError[K]]
+pub fn[T, K] VirtualList::clear_error(Self[T, K]) -> Unit
+pub fn[T, K : Hash + Eq] VirtualList::clear_pins(Self[T, K]) -> Unit
+pub fn[T, K] VirtualList::content_layout(Self[T, K]) -> @geom.LayoutNodeId
+pub fn[T, K] VirtualList::content_scene(Self[T, K]) -> @math.SceneNodeId
+pub fn[T, K] VirtualList::content_width(Self[T, K]) -> Double
+pub fn[T, K] VirtualList::dispose(Self[T, K]) -> Unit
+pub fn[T, K : Hash + Eq] VirtualList::index_of_key(Self[T, K], K) -> Int32?
+pub fn[T, K] VirtualList::is_disposed(Self[T, K]) -> Bool
+pub fn[T, K : Hash + Eq] VirtualList::is_pinned(Self[T, K], K) -> Bool
+pub fn[T, K] VirtualList::item_count(Self[T, K]) -> Int32
+pub fn[T, K] VirtualList::key_at(Self[T, K], Int32) -> K?
+pub fn[T, K] VirtualList::last_error(Self[T, K]) -> VirtualListError[K]?
+pub fn[T, K] VirtualList::materialized_range(Self[T, K]) -> (Int32, Int32)
+pub fn[T, K] VirtualList::max_scroll_x(Self[T, K]) -> Double
+pub fn[T, K] VirtualList::max_scroll_y(Self[T, K]) -> Double
+pub fn[T, K] VirtualList::mounted_count(Self[T, K]) -> Int32
+pub fn[T, K : Hash + Eq] VirtualList::mounted_row_info(Self[T, K], K) -> MountedRowInfo?
+pub fn[T, K : Hash + Eq] VirtualList::pin_key(Self[T, K], K) -> Bool
+pub fn[T, K] VirtualList::pinned_count(Self[T, K]) -> Int32
+pub fn[T, K : Hash + Eq] VirtualList::reconcile(Self[T, K]) -> Unit
+pub fn[T, K] VirtualList::row_height(Self[T, K], Int32) -> Double?
+pub fn[T, K] VirtualList::row_offset(Self[T, K], Int32) -> Double
+pub fn[T, K : Hash + Eq] VirtualList::scroll_by(Self[T, K], Double) -> Double
+pub fn[T, K] VirtualList::scroll_x(Self[T, K]) -> Double
+pub fn[T, K] VirtualList::scroll_y(Self[T, K]) -> Double
+pub fn[T, K : Hash + Eq] VirtualList::set_content_width(Self[T, K], Double?) -> Unit
+pub fn[T, K] VirtualList::set_preserve_anchor_at_top(Self[T, K], Bool) -> Unit
+pub fn[T, K : Hash + Eq] VirtualList::set_scroll_offset(Self[T, K], Double, Double) -> (Double, Double)
+pub fn[T, K : Hash + Eq] VirtualList::set_scroll_x(Self[T, K], Double) -> Double
+pub fn[T, K : Hash + Eq] VirtualList::set_scroll_y(Self[T, K], Double) -> Double
+pub fn[T, K : Hash + Eq] VirtualList::set_viewport_size(Self[T, K], Double, Double) -> Unit
+pub fn[T, K] VirtualList::stats(Self[T, K]) -> VirtualListStats
+pub fn[T, K : Hash + Eq] VirtualList::sync_layout(Self[T, K], &@text.TextMeasurer, scale_factor? : Double) -> VirtualSyncStats
+pub fn[T, K : Hash + Eq] VirtualList::sync_layout_from_root(Self[T, K], @geom.LayoutNodeId, Double, Double, &@text.TextMeasurer, scale_factor? : Double) -> VirtualSyncStats
+pub fn[T, K : Hash + Eq] VirtualList::sync_measured_heights(Self[T, K]) -> Int32
+pub fn[T, K] VirtualList::total_height(Self[T, K]) -> Double
+pub fn[T, K : Hash + Eq] VirtualList::try_new(@core.Runtime, @layout.LayoutEngine, @scene.SceneGraph, @list.RxList[T], owner~ : @core.OwnerScope, config~ : VirtualListConfig, key_of~ : (T) -> K, render_row~ : (VirtualRowCtx[T, K]) -> Unit, estimate_height? : ((T) -> Double)?, parent_layout? : @geom.LayoutNodeId, parent_scene? : @math.SceneNodeId, scheduler? : &@core.Scheduler, on_error? : ((VirtualListError[K]) -> Unit)?) -> Result[Self[T, K], VirtualListError[K]]
+pub fn[T, K : Hash + Eq] VirtualList::unpin_key(Self[T, K], K) -> Bool
+pub fn[T, K : Hash + Eq] VirtualList::update_key_height(Self[T, K], K, Double) -> Bool
+pub fn[T, K : Hash + Eq] VirtualList::update_row_height(Self[T, K], Int32, Double) -> Bool
+pub fn[T, K] VirtualList::viewport_height(Self[T, K]) -> Double
+pub fn[T, K] VirtualList::viewport_layout(Self[T, K]) -> @geom.LayoutNodeId
+pub fn[T, K] VirtualList::viewport_scene(Self[T, K]) -> @math.SceneNodeId
+pub fn[T, K] VirtualList::viewport_width(Self[T, K]) -> Double
+pub fn[T, K] VirtualList::visible_range(Self[T, K]) -> (Int32, Int32)
+
+#derive(Eq, @debug.Debug)
+pub struct VirtualListConfig {
+  viewport_width : Double
+  viewport_height : Double
+  default_row_height : Double
+  overscan : Int32
+  content_width : Double?
+  preserve_anchor_at_top : Bool
+  max_height_convergence_passes : Int32
+}
+pub fn VirtualListConfig::new(viewport_width~ : Double, viewport_height~ : Double, default_row_height? : Double, overscan? : Int32, content_width? : Double?, preserve_anchor_at_top? : Bool, max_height_convergence_passes? : Int32) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum VirtualListError[K] {
+  ParentScopeDisposed
+  DuplicateKey(K)
+  InvalidPatch(String)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct VirtualListStats {
+  item_count : Int32
+  mounted_count : Int32
+  pinned_count : Int32
+  total_mounts : Int32
+  total_unmounts : Int32
+  anchor_adjustments : Int32
+  height_writebacks : Int32
+  rejected_patches : Int32
+}
+
+pub struct VirtualRowCtx[T, K] {
+  key : K
+  scope : @core.OwnerScope
+  item : @core.Atom[T]
+  index : @core.Atom[Int32]
+  row_layout : @geom.LayoutNodeId
+  row_scene : @math.SceneNodeId
+  layout : @layout.LayoutEngine
+  scene : @scene.SceneGraph
+  runtime : @core.Runtime
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct VirtualSyncStats {
+  passes : Int32
+  applied_patches : Int32
+  updated_row_heights : Int32
+  visited_nodes : Int32
+  layout_cache_hits : Int32
+  text_measure_calls : Int32
+}
+
+// Type aliases
+
+// Traits
