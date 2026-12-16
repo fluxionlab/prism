@@ -8321,11 +8321,14 @@ static void test_m03_def02_nested_blend_layers_and_unbalanced_clips(
     ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
     ops += 1;
 
-    /* Deliberately omit PopClip before PopOpacityLayer! */
+    /* Crossed stack: PopOpacityLayer BEFORE PopClip (wire-valid balanced counts, crossed nesting).
+     * Before DEF-02 fix, PopOpacityLayer destroyed entry.layer_dc while clip_stack still held
+     * a dangling owner_rt pointer to entry.layer_dc, causing PopClip (or EOF unwind) to UAF! */
     ww_i32(&df, PRISM_LOCUS_OP_POP_OPACITY_LAYER); ww_i32(&df, 8); ops += 1;
+    ww_i32(&df, PRISM_LOCUS_OP_POP_CLIP); ww_i32(&df, 8); ops += 1;
   }
 
-  CHECK_EQ_I32(ww_rasterize_df(host, &df, ops), PRISM_OK, "DEF-02 nested blend + unbalanced clip rasterize ok");
+  CHECK_EQ_I32(ww_rasterize_df(host, &df, ops), PRISM_OK, "DEF-02 nested blend + crossed clip rasterize ok");
   CHECK_EQ_I32(prism_windows_host_read_pixels(host, fb.data(), fb.size()), PRISM_OK, "read DEF-02 fb");
 
   uint8_t pa[4], pb_l[4], pb_r[4], pc_in[4], pc_out[4];
@@ -8341,7 +8344,9 @@ static void test_m03_def02_nested_blend_layers_and_unbalanced_clips(
   CHECK(color_near(pc_in, 0, 0, 255, 4), "DEF-02 Case C clipped interior: Multiply(Cyan, Magenta) == Blue");
   CHECK(color_near(pc_out, 0, 255, 255, 4), "DEF-02 Case C outside clip: backdrop Cyan untouched");
 
-  /* Frame 2 (Case D): Unbalanced PushOpacityLayer(Multiply) + PushClipRect left open at EOF */
+  /* Frame 2 (Case D): Unbalanced PushOpacityLayer(Multiply) + PushClipRect left open at EOF.
+   * First verify the strict wire decoder rejects unclosed stacks with PRISM_ERR_UNBALANCED_STACK,
+   * then feed the raw view directly into rasterize_commit_to_backing to exercise EOF defensive unwind. */
   win_wire_buf_t df_unbal;
   ww_begin_df(&df_unbal, 360.0, 140.0);
   int32_t ops2 = 0;
@@ -8372,7 +8377,19 @@ static void test_m03_def02_nested_blend_layers_and_unbalanced_clips(
     ops2 += 1;
     /* Intentionally omit BOTH PopClip and PopOpacityLayer! */
   }
-  CHECK_EQ_I32(ww_rasterize_df(host, &df_unbal, ops2), PRISM_OK, "DEF-02 Case D EOF unwind ok");
+  CHECK_EQ_I32(ww_rasterize_df(host, &df_unbal, ops2), PRISM_ERR_UNBALANCED_STACK,
+               "DEF-02 Case D wire decoder rejects unclosed stacks");
+  prism_frame_commit_view_t raw_unbal_view = {};
+  raw_unbal_view.raw_bytes = df_unbal.data;
+  raw_unbal_view.raw_len = df_unbal.len;
+  raw_unbal_view.frame_seq = 2;
+  raw_unbal_view.flags = PRISM_FRAME_FLAG_HAS_DAMAGE | PRISM_FRAME_FLAG_HAS_OPS;
+  raw_unbal_view.display_frame_bytes = df_unbal.data;
+  raw_unbal_view.display_frame_len = static_cast<int32_t>(df_unbal.len);
+  raw_unbal_view.damage_count = 1;
+  raw_unbal_view.command_count = ops2;
+  CHECK_EQ_I32(prism_windows_host_rasterize_commit_for_test(host, &raw_unbal_view), PRISM_OK,
+               "DEF-02 Case D direct EOF defensive unwind ok");
 
   prism_session_diagnostics_t diag = {};
   prism_windows_host_stats_t final_st = {};
