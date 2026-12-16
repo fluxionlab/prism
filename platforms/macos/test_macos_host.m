@@ -7636,6 +7636,7 @@ static void test_m01_macos_run_loop_vsync_and_caret_blink_nstimer(void) {
   CHECK_EQ_I32(rc, PRISM_OK, "prism_macos_host_run_loop completed cleanly");
 
   prism_macos_host_stats_t st_after = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st_after.run_loop_timed_out, 0, "run_loop did not time out");
   CHECK(st_after.caret_blink_ticks >= 1, "NSTimer fired >= 1 CaretBlinkTick");
   CHECK(st_after.vsync_ticks_fired >= 1, "VSync driver fired >= 1 tick");
   CHECK(st_after.vsync_frames_rendered >= 3, "VSync RunLoop rendered >= 3 coalesced frames");

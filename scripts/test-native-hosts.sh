@@ -267,14 +267,15 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
     "$ROOT_DIR/platforms/shared/prism_image_pool.c"
     "$ROOT_DIR/platforms/shared/prism_spine_bridge.c"
   )
-  MACOS_OBJC_SRCS=(
+  MACOS_HOST_OBJC_SRCS=(
     "$ROOT_DIR/platforms/macos/prism_macos_text.m"
     "$ROOT_DIR/platforms/macos/prism_macos_a11y.m"
     "$ROOT_DIR/platforms/macos/prism_macos_menu.m"
     "$ROOT_DIR/platforms/macos/prism_macos_host.m"
-    "$ROOT_DIR/platforms/macos/test_macos_host.m"
   )
-  for src in "${MACOS_SHARED_SRCS[@]}" "${MACOS_OBJC_SRCS[@]}"; do
+  MACOS_TEST_SRC="$ROOT_DIR/platforms/macos/test_macos_host.m"
+  MACOS_DEMO_SRC="$ROOT_DIR/platforms/macos/prism_demo_app.m"
+  for src in "${MACOS_SHARED_SRCS[@]}" "${MACOS_HOST_OBJC_SRCS[@]}" "$MACOS_TEST_SRC" "$MACOS_DEMO_SRC"; do
     if [[ ! -s "$src" ]]; then
       echo "error: PRISM_MACOS missing required host source file: $src" >&2
       exit 1
@@ -299,28 +300,34 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
     -I"$ROOT_DIR/platforms/macos"
     -I"$ROOT_DIR/src/spine_native"
   )
-  MACOS_OBJS=()
-  echo "==> [native-hosts] Compiling macOS native host suite (clang -fobjc-arc -Wall -Wextra -Werror)..."
+  MACOS_LINK_FRAMEWORKS=(
+    -framework Cocoa
+    -framework CoreText
+    -framework CoreGraphics
+    -framework CoreFoundation
+    -framework QuartzCore
+    -framework Metal
+    -lm
+  )
+  MACOS_HOST_OBJS=()
+  echo "==> [native-hosts] Compiling macOS native host & demo app (clang -fobjc-arc -Wall -Wextra -Werror)..."
   for src in "${MACOS_SHARED_SRCS[@]}"; do
     obj="$MACOS_OBJ_DIR/$(basename "${src%.c}.o")"
     clang -std=c11 "${MACOS_COMMON_FLAGS[@]}" -c "$src" -o "$obj"
-    MACOS_OBJS+=("$obj")
+    MACOS_HOST_OBJS+=("$obj")
   done
-  for src in "${MACOS_OBJC_SRCS[@]}"; do
+  for src in "${MACOS_HOST_OBJC_SRCS[@]}"; do
     obj="$MACOS_OBJ_DIR/$(basename "${src%.m}.o")"
     clang -fobjc-arc "${MACOS_COMMON_FLAGS[@]}" -c "$src" -o "$obj"
-    MACOS_OBJS+=("$obj")
+    MACOS_HOST_OBJS+=("$obj")
   done
 
+  MACOS_TEST_OBJ="$MACOS_OBJ_DIR/test_macos_host.o"
+  clang -fobjc-arc "${MACOS_COMMON_FLAGS[@]}" -c "$MACOS_TEST_SRC" -o "$MACOS_TEST_OBJ"
+
   MACOS_BIN="$OUT_DIR/test_macos_host"
-  clang -fobjc-arc "${MACOS_OBJS[@]}" "$ARCHIVE_PATH" \
-    -framework Cocoa \
-    -framework CoreText \
-    -framework CoreGraphics \
-    -framework CoreFoundation \
-    -framework QuartzCore \
-    -framework Metal \
-    -lm \
+  clang -fobjc-arc "${MACOS_HOST_OBJS[@]}" "$MACOS_TEST_OBJ" "$ARCHIVE_PATH" \
+    "${MACOS_LINK_FRAMEWORKS[@]}" \
     -o "$MACOS_BIN"
 
   echo "==> [native-hosts] Running macOS headless/offscreen native host pixel & lifecycle suite..."
@@ -337,6 +344,131 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
     echo "error: macOS native host suite did not report MACOS_HOST_PASS and ENDURANCE_200_MACOS_PASS with menu_live=0, a11y_live=0, ct_live=0, ct_retain_anomalies=0, image_live=0, runtime_clean=1" >&2
     exit 1
   fi
+
+  # 6b. Standalone macOS native desktop demo (prism_demo_app) link, single moonbit_init & smoke test.
+  MACOS_DEMO_OBJ="$MACOS_OBJ_DIR/prism_demo_app.o"
+  clang -fobjc-arc "${MACOS_COMMON_FLAGS[@]}" -c "$MACOS_DEMO_SRC" -o "$MACOS_DEMO_OBJ"
+  MACOS_DEMO_BIN="$OUT_DIR/prism_demo_app"
+  clang -fobjc-arc "${MACOS_HOST_OBJS[@]}" "$MACOS_DEMO_OBJ" "$ARCHIVE_PATH" \
+    "${MACOS_LINK_FRAMEWORKS[@]}" \
+    -o "$MACOS_DEMO_BIN"
+
+  MACOS_DEMO_NM="$OUT_DIR/prism_demo_app_nm.txt"
+  nm -g "$MACOS_DEMO_BIN" >"$MACOS_DEMO_NM"
+  DEMO_INIT_LINES="$(grep -E '^[0-9a-fA-F]+[[:space:]]+[Tt][[:space:]]+_?moonbit_init$' "$MACOS_DEMO_NM" || true)"
+  DEMO_INIT_COUNT="$(printf '%s\n' "$DEMO_INIT_LINES" | grep -c 'moonbit_init' || true)"
+  echo "==> [native-hosts] prism_demo_app moonbit_init defined symbol count: $DEMO_INIT_COUNT"
+  if [[ "$DEMO_INIT_COUNT" -ne 1 ]]; then
+    echo "error: expected exactly 1 defined moonbit_init symbol in $MACOS_DEMO_BIN, found $DEMO_INIT_COUNT" >&2
+    printf '%s\n' "$DEMO_INIT_LINES" >&2
+    exit 1
+  fi
+
+  echo "==> [native-hosts] Verifying prism_demo_app rejects invalid CLI arguments..."
+  node -e '
+    const { spawnSync } = require("child_process");
+    const bin = process.argv[1];
+    const invalidCases = [
+      ["--smoke-exit-after-frames", "0"],
+      ["--smoke-exit-after-frames", "-1"],
+      ["--smoke-exit-after-frames", "abc"],
+      ["--smoke-exit-after-frames", "3xyz"],
+      ["--smoke-exit-after-frames"],
+      ["--blink-ms", "-5"],
+      ["--width", "0"],
+      ["--height", "NaN"],
+      ["--backend", "bogus"],
+      ["--unknown-flag"],
+    ];
+    for (const args of invalidCases) {
+      const r = spawnSync(bin, args, { timeout: 10000, encoding: "utf8" });
+      if (r.error) {
+        console.error("error: spawn failed for invalid args", args, r.error);
+        process.exit(1);
+      }
+      if (r.status === 0) {
+        console.error("error: prism_demo_app accepted invalid CLI args:", args);
+        process.exit(1);
+      }
+    }
+    const helpRes = spawnSync(bin, ["--help"], { timeout: 10000, encoding: "utf8" });
+    if (helpRes.error || helpRes.status !== 0 || !helpRes.stdout.includes("--smoke-exit-after-frames")) {
+      console.error("error: prism_demo_app --help failed", helpRes.status, helpRes.stderr);
+      process.exit(1);
+    }
+  ' "$MACOS_DEMO_BIN"
+
+  run_macos_demo_smoke() {
+    local label="$1"
+    local log_path="$2"
+    shift 2
+    echo "==> [native-hosts] Running prism_demo_app smoke ($label): $*"
+    node -e '
+      const { spawnSync } = require("child_process");
+      const fs = require("fs");
+      const bin = process.argv[1];
+      const logPath = process.argv[2];
+      const args = process.argv.slice(3);
+      const r = spawnSync(bin, args, { timeout: 30000, encoding: "utf8" });
+      if (r.stdout) process.stdout.write(r.stdout);
+      if (r.stderr) process.stderr.write(r.stderr);
+      fs.writeFileSync(logPath, (r.stdout || "") + (r.stderr || ""), "utf8");
+      if (r.error) {
+        console.error("error: prism_demo_app smoke failed to run or timed out:", r.error.message);
+        process.exit(1);
+      }
+      if (r.status !== 0) {
+        console.error("error: prism_demo_app exited with non-zero status:", r.status);
+        process.exit(1);
+      }
+      const line = (r.stdout || "").split(/\r?\n/).find((l) => l.includes("MACOS_DEMO_SMOKE_PASS"));
+      if (!line) {
+        console.error("error: missing MACOS_DEMO_SMOKE_PASS in prism_demo_app output");
+        process.exit(1);
+      }
+      const kv = {};
+      for (const tok of line.trim().split(/\s+/)) {
+        const idx = tok.indexOf("=");
+        if (idx > 0) kv[tok.slice(0, idx)] = tok.slice(idx + 1);
+      }
+      const mustIntGte = (k, min) => {
+        const v = Number.parseInt(kv[k], 10);
+        if (!Number.isFinite(v) || v < min) {
+          console.error(`error: expected ${k} >= ${min}, got ${kv[k]}`);
+          process.exit(1);
+        }
+      };
+      const mustEq = (k, exp) => {
+        if (kv[k] !== String(exp)) {
+          console.error(`error: expected ${k}=${exp}, got ${kv[k]}`);
+          process.exit(1);
+        }
+      };
+      mustIntGte("frames", 3);
+      mustIntGte("backing_draws", 1);
+      mustIntGte("blink_ticks", 1);
+      mustEq("timed_out", 0);
+      mustEq("moonbit_init", 1);
+      mustEq("active_sessions", 0);
+      mustEq("active_windows", 0);
+      mustEq("menu_live", 0);
+      mustEq("a11y_live", 0);
+      mustEq("ct_live", 0);
+      mustEq("ct_retain_anomalies", 0);
+      mustEq("image_live", 0);
+      mustEq("runtime_clean", 1);
+      const rcParts = (kv["bytes_rc"] || "").split("/");
+      if (rcParts.length !== 2 || !rcParts[0] || rcParts[0] !== rcParts[1]) {
+        console.error(`error: unbalanced bytes_rc=${kv["bytes_rc"]}`);
+        process.exit(1);
+      }
+    ' "$MACOS_DEMO_BIN" "$log_path" "$@"
+  }
+
+  run_macos_demo_smoke "AUTO/Metal" "$OUT_DIR/macos_demo_smoke_auto.log" \
+    --smoke-exit-after-frames 3 --blink-ms 40
+  run_macos_demo_smoke "CG-fallback+dark" "$OUT_DIR/macos_demo_smoke_cg.log" \
+    --backend cg --dark --width 900 --height 600 --smoke-exit-after-frames 3 --blink-ms 40
 fi
 
 # 7. Windows headless/offscreen native host (MSVC + Win32 + DirectWrite + Direct2D/D3D WARP)

@@ -598,6 +598,7 @@ static void ensure_ns_app_initialized(void) {
   prism_macos_host_t *h = self.host;
   if (h == NULL) return;
   h->run_loop_timed_out = 1;
+  h->stats.run_loop_timed_out = 1;
   macos_stop_run_loop_and_wake(h);
 }
 
@@ -4031,10 +4032,12 @@ static void ensure_ns_app_regular_primed(void) {
   @autoreleasepool {
     NSMenu *saved_menu = [NSApp mainMenu];
     NSMenu *boot_menu = [[NSMenu alloc] initWithTitle:@"MainMenu"];
-    NSMenuItem *boot_view =
-        [[NSMenuItem alloc] initWithTitle:@"View" action:nil keyEquivalent:@""];
-    [boot_view setSubmenu:[[NSMenu alloc] initWithTitle:@"View"]];
-    [boot_menu addItem:boot_view];
+    NSArray<NSString *> *boot_titles = @[ @"File", @"Edit", @"View", @"Window", @"Help" ];
+    for (NSString *t in boot_titles) {
+      NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:t action:nil keyEquivalent:@""];
+      [item setSubmenu:[[NSMenu alloc] initWithTitle:t]];
+      [boot_menu addItem:item];
+    }
     [NSApp setMainMenu:boot_menu];
     dispatch_async(dispatch_get_main_queue(), ^{
       [NSApp stop:nil];
@@ -4897,6 +4900,7 @@ int32_t prism_macos_host_run_loop(
     }
     host->in_run_loop = 1;
     host->run_loop_timed_out = 0;
+    host->stats.run_loop_timed_out = 0;
     host->smoke_target_frames = smoke_exit_after_frames;
     host->run_loop_start_commit_calls = host->stats.commit_calls;
 

@@ -761,9 +761,12 @@ void prism_macos_menu_on_update(
 
 static NSMenu *prism_make_plain_release_menu(void) {
   NSMenu *m = [[NSMenu alloc] initWithTitle:@"MainMenu"];
-  NSMenuItem *viewItem = [[NSMenuItem alloc] initWithTitle:@"View" action:nil keyEquivalent:@""];
-  [viewItem setSubmenu:[[NSMenu alloc] initWithTitle:@"View"]];
-  [m addItem:viewItem];
+  NSArray<NSString *> *titles = @[ @"File", @"Edit", @"View", @"Window", @"Help" ];
+  for (NSString *t in titles) {
+    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:t action:nil keyEquivalent:@""];
+    [item setSubmenu:[[NSMenu alloc] initWithTitle:t]];
+    [m addItem:item];
+  }
   return m;
 }
 
@@ -771,9 +774,10 @@ static void detach_main_menu_from_nsapp_cleanly(NSMenu *menu_to_detach) {
   if (menu_to_detach != nil && [NSApp mainMenu] == menu_to_detach) {
     /*
      * On macOS AppKit, once NSApp has entered `-run` in Regular mode, AppKit's
-     * menu-bar manager caches the most recently installed "View" submenu until
-     * replaced by another menu bar. Briefly swapping a plain system NSMenu before
-     * setting `nil` guarantees immediate ARC deallocation of `PrismMacosMenu`.
+     * menu-bar manager caches special submenus ("View", "Window", "Help", etc.)
+     * until replaced by another menu bar. Swapping a plain system NSMenu before
+     * clearing items and setting `nil` guarantees immediate ARC deallocation of
+     * `PrismMacosMenu` without mutating a live `[NSApp mainMenu]`.
      */
     [NSApp setMainMenu:prism_make_plain_release_menu()];
     [NSApp setMainMenu:nil];
@@ -807,9 +811,9 @@ void prism_macos_menu_flush(prism_macos_menu_t *menu) {
     menu->needs_flush = 0;
 
     if (menu->tree.root_count <= 0 && prism_menu_tree_live_count(&menu->tree) == 0) {
-      /* Empty menu bar: clear children first, then detach if NSApp.mainMenu belongs to this window (N-04). */
-      detach_and_clear_appkit_items(menu);
+      /* Empty menu bar: detach NSApp.mainMenu first (if owned by this window, N-04), then clear items. */
       detach_main_menu_from_nsapp_cleanly(menu->main_menu);
+      detach_and_clear_appkit_items(menu);
       NSWindow *win = (menu->host != NULL) ? prism_macos_host_get_nswindow(menu->host) : nil;
       if (win != nil && menu->main_menu != nil && [win menu] == menu->main_menu) {
         [win setMenu:nil];
@@ -904,9 +908,9 @@ void prism_macos_menu_teardown(prism_macos_menu_t *menu) {
     menu->removed_item_count = 0;
     menu->has_attached_once = 0;
 
-    /* N-04 multi-window isolation: clear items first, then ONLY detach NSApp.mainMenu if it belongs to this window! */
-    detach_and_clear_appkit_items(menu);
+    /* N-04 multi-window isolation: ONLY detach NSApp.mainMenu if it belongs to this window, before mutating items! */
     detach_main_menu_from_nsapp_cleanly(menu->main_menu);
+    detach_and_clear_appkit_items(menu);
     NSWindow *win = (menu->host != NULL) ? prism_macos_host_get_nswindow(menu->host) : nil;
     if (win != nil && menu->main_menu != nil && [win menu] == menu->main_menu) {
       [win setMenu:nil];
@@ -919,6 +923,22 @@ void prism_macos_menu_teardown(prism_macos_menu_t *menu) {
     menu->items = nil;
     menu->submenus = nil;
     prism_menu_tree_clear(&menu->tree);
+  }
+  /*
+   * When the last window tears down, drain any non-blocking main RunLoop
+   * menu-bar sync callback queued asynchronously by AppKit during `[NSApp run]`.
+   */
+  if ([NSThread isMainThread] &&
+      prism_bridge_window_active_count() == 0 &&
+      prism_macos_menu_live_object_count() > 0) {
+    for (int pass = 0; pass < 8 && prism_macos_menu_live_object_count() > 0; pass++) {
+      @autoreleasepool {
+        CFRunLoopRunResult res = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, true);
+        if (res != kCFRunLoopRunHandledSource && res != kCFRunLoopRunTimedOut) {
+          break;
+        }
+      }
+    }
   }
 }
 

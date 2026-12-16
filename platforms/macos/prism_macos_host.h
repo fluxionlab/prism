@@ -174,6 +174,7 @@ typedef struct prism_macos_host_stats {
   int32_t caret_blink_ticks;
   int32_t live_resize_sync_frames;
   int32_t window_close_requested;
+  int32_t run_loop_timed_out;
 } prism_macos_host_stats_t;
 
 typedef struct prism_macos_host prism_macos_host_t;
