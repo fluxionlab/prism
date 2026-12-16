@@ -1,6 +1,6 @@
 # 任务
 
-status: 已完成
+status: 进行中
 
 会话后端：Antigravity（独立顶层会话，绑定 Antigravity `prism` 项目 ID `117c1de5-5b9e-4ebc-b62d-96cb05dcc34d`；编排任务内部子角色使用 Antigravity 原生 `invoke_subagent` 隔离执行）
 会话启动：`/Users/draco/Work/fluxionlab/prism/main/prompt/skill/new-antigravity-session.md`（派发多行模板时必须经 `--stdin <<'PROMPT_EOF'` 传入 `bash /Users/draco/Work/fluxionlab/prism/main/prompt/skill/new_antigravity_session.sh -w <执行目录> --model gemini-4-neon-high --stdin <<'PROMPT_EOF'`，严禁将含反引号的多行模板置于双引号参数内）
@@ -120,6 +120,7 @@ ${范围}，深度求证其中指出的所有问题，如果问题存在就进�
 | Q-02 | P0 | 已修复 | 编排 | lossless-locus-wire-and-rasterizer | 无 | worktree | 阅读本文 Q-02 正文 |
 | Q-03 | P0 | 已修复 | 编排 | onscreen-vsync-interactive-shell | Q-01, Q-02 | worktree | 阅读本文 Q-03 正文 |
 | Q-04 | P1 | 已修复 | 编排 | prism-v2-showcase-and-acceptance | Q-03 | main | 阅读本文 Q-04 正文 |
+| Q-05 | P0 | 修复中 | 编排 | prism-v2-hotfix | Q-04 | worktree | 阅读本文 Q-05 正文 |
 
 ### 各项共同约定
 
@@ -192,4 +193,29 @@ ${范围}，深度求证其中指出的所有问题，如果问题存在就进�
 1. 旗舰桌面工作台样例全面升级为 `.mount()` 零 `ignore(...)` 代码风格，同屏涵盖线性/径向渐变工具栏、贝塞尔矢量图标与 `PushClipPath` 图表卡片、柔和模糊阴影浮层、带真实文字标签的右键上下文菜单与悬停 `Tooltip`、可横向/纵向内部滚动的中文 IME 编辑器、`100,000` 行虚拟表格、原生菜单栏、文件拖放与无障碍树。
 2. 200/250 轮全栈长稳压力套件纳入渐变、贝塞尔路径、图像池与可见文字菜单开闭操作，验证同构三后端、Linux C11、macOS 与 Windows 宿主 RSS/PrivateUsage 稳态达标，销毁后 MoonBit 各层 `is_clean()` / `is_strictly_clean()` 及 CoreText/CGGradient/CGPath/Metal、DirectWrite/D2D/DXGI/COM/GDI 存活计数 100% 归零。
 3. 本机 `bash scripts/ci.sh`、`bash scripts/check-docs.sh`、`bash scripts/verify-clean-clone.sh` 全部零警告通过；推送最终代码检查点至 `origin main`，按 `HEAD_SHA` 轮询获取 `RUN_ID` 并执行 `gh run watch "$RUN_ID" --exit-status` 确认 `ubuntu-latest`、`macos-latest`、`windows-latest` 三平台 CI 100% 绿色通过，随后提交归档终态记录。
+**价值判断**：遵循「各项共同约定」。
+
+### Q-05 正文
+
+**目标**：一次性闭合 Phase 2 完工后独立对抗性代码审计检出的全部跨端交互与门禁缺陷（`P0-1`、`P1-1..4` 与 `P2-1`）——补齐 Windows 真机窗口鼠标双击/三击 `click_count` 连续点击追踪、Windows 屏幕可见模式首帧 HiDPI 自动探测、Windows 圆角胶囊盒 CSS 等比缩放统一、Perceus RC 静态清理脚本跨同包多文件聚合及 CI 门禁接入、C11 250 轮压测采样边界对称预热，以及 macOS 辅助鼠标侧键映射对称。
+
+**边界**：更新 `platforms/windows/`、`platforms/macos/`、`platforms/shared/test_c11_roundtrip.c`、`scripts/check-rc-cleanup.sh`、`scripts/ci.sh`、`scripts/verify-clean-clone.sh` 及 `docs/prism-v2-hotfix/`。
+- 具体实现：
+  1. **闭合 `[P0-1]` Windows 真机鼠标连续点击（双击选词 / 三击选行）追踪**：
+     - 在 `platforms/windows/prism_windows_host.cpp` 中为宿主 `WNDCLASSEXW` 开启 `CS_DBLCLKS`，并在 `PrismWindowsHost` 内实现基于消息时间戳（`GetMessageTime()`）、`GetDoubleClickTime()` 与 `GetSystemMetrics(SM_CXDOUBLECLK)` / `GetSystemMetrics(SM_CYDOUBLECLK)` 的标准 Win32 多击状态机，完整覆盖 `WM_LBUTTONDOWN`、`WM_LBUTTONDBLCLK`、`WM_RBUTTONDOWN`、`WM_RBUTTONDBLCLK`、`WM_MBUTTONDOWN`、`WM_MBUTTONDBLCLK`、`WM_XBUTTONDOWN`、`WM_XBUTTONDBLCLK` 及对应 `UP` 消息（在双击时间窗与双击容差矩形半宽/半高内同按钮连续按下时递增 `1 -> 2 -> 3 -> ...`；超时、换键、位移超界或 `WM_KILLFOCUS` 时重置为 `1`；若单测辅助函数显式设置了 `pending_win32_click_count > 0` 则保持覆盖兼容）。
+     - 在 `platforms/windows/test_windows_host.cpp` 新增**不依赖 `pending_win32_click_count` 注入桩**的真实 Win32 窗口消息多击回归测试（直接通过 `SendMessageW` 向 `HWND` 发送 `WM_LBUTTONDOWN` → `WM_LBUTTONDBLCLK` → `WM_LBUTTONDOWN` 以及位移/换键/失焦重置序列），实测验证真实 Win32 鼠标消息在旗舰工作台 `TextEditorView` 中触发双击选词与三击选行。
+  2. **闭合 `[P1-1]` Windows 屏幕可见窗口首帧 HiDPI 自动探测**：
+     - 将 `prism_windows_host_onscreen_config` 的默认 `scale_factor` 设为 `0.0`（与 macOS `0.0 -> mainScreen.backingScaleFactor` 自动探测语义对齐；`prism_windows_host_default_config` 无头模式仍保持 `1.0`，且任何显式传入 `scale_factor > 0.0` 的配置与 CLI `--scale` 参数均原样生效）。
+     - 在 `prism_windows_host_create` 中，当 `config->scale_factor <= 0.0` 时自动查询 `GetDpiForSystem()` / 创建 `HWND` 后的 `GetDpiForWindow(host->hwnd)`（除以 `96.0` 计算真实缩放倍率，若与建窗初值不同则同步调整窗口客户区物理像素尺寸与持久化背板表面），并将解析后的真实 `host->scale_factor` 传给全部 `prism_bridge_window_create*` 分支，确保高分屏首帧即按原生 HiDPI 渲染；在 `test_windows_host.cpp` 增加 `scale_factor <= 0.0` 自动 DPI 解析与显式 `scale_factor > 0.0` 覆盖单测。
+  3. **闭合 `[P1-2]` Windows 圆角矩形填充/裁剪/居中描边统一采用 CSS 等比圆角缩放**：
+     - 在 `platforms/windows/prism_windows_host.cpp` 的 `create_rounded_rect_geometry`、`draw_rounded_rect_fill_win` 及 `Center` 对齐 `draw_rounded_rect_stroke_aligned_win` 中统一调用已有的 `compute_effective_corner_radii(rr)`（并将单轴为零 `rx <= 0.0 || ry <= 0.0` 的角收敛为直角，与 macOS `prism_macos_host.m` 及 `@locus` 一致），消除胶囊盒（`r > min(w, h) / 2`，如 `120x36`、`r = 999`）在 Windows 上被压扁为椭圆且与阴影/外描边轮廓脱节的问题；在 `test_windows_host.cpp` 新增胶囊盒逐像素回读测试（验证上下水平直边与左右半圆端帽及阴影轮廓贴合）。
+  4. **闭合 `[P1-3]` Perceus RC 静态闭包槽位清理门禁跨文件聚合与接入 CI**：
+     - 升级 `scripts/check-rc-cleanup.sh` 为按每个 MoonBit 包目录聚合包内全部非测试 `.mbt` 文件联合解析结构体字段与 `dispose`/`on_cleanup`/`register_*_cleanup` 置 `None` 逻辑（消除单文件重置导致的同包跨文件漏检盲区），增加脚本负向自检（如 `--self-test` 构造临时未置空闭包字段夹具验证必失败退出非零），并在 `scripts/ci.sh` 与 `scripts/verify-clean-clone.sh` 中正式调用 `bash scripts/check-rc-cleanup.sh`。
+  5. **闭合 `[P1-4]` 与 `[P2-1]` 压测采样对称化及 macOS 鼠标侧键映射对称**：
+     - 在 `platforms/shared/test_c11_roundtrip.c` 的 250 轮长稳压测中，将周期性 4K（`3840x2160`）缩放闪烁探测扩展至全部 RSS 采样边界（含 `r == 24` 与 `r == 249`，同步更新 `blink_4k_samples` 预期计数），使 `r25..r250` 所有 RSS 采样点均处于相同峰值工作集热身态，消除 MSVC `r150 -> r200` 晚发页提交阶跃风险；
+     - 在 `platforms/macos/prism_macos_host.m` 的 `otherMouseDown:` / `otherMouseUp:` 中将 `[event buttonNumber] == 3` 映射为 `PRISM_MOUSE_BUTTON_BACK`、`4` 映射为 `PRISM_MOUSE_BUTTON_FORWARD`（其余保持 `PRISM_MOUSE_BUTTON_MIDDLE`），并在 `platforms/macos/test_macos_host.m` 新增侧键 `3`/`4` 事件投递测试。
+
+**验收约束**：
+1. 本机 `bash scripts/check-rc-cleanup.sh --self-test`、`bash scripts/ci.sh`、`bash scripts/check-docs.sh` 全部零警告通过，静态 RC 扫描自动作为 `scripts/ci.sh` 永久步骤执行。
+2. `ubuntu-latest`、`macos-latest`、`windows-latest` 三平台 GitHub Actions CI 100% 绿色通过（Windows CI 实测通过无注入桩真实 `WM_LBUTTONDOWN` -> `WM_LBUTTONDBLCLK` -> `WM_LBUTTONDOWN` 双击选词/三击选行、`scale_factor = 0.0` 自动 DPI 解析、胶囊盒 CSS 圆角像素回读及 250 轮 C11 / 200 轮原生压测零泄漏），通过 `PR+CI` 合入 `main`，验收者在 `origin/main` 干净克隆上完成终验。
 **价值判断**：遵循「各项共同约定」。
