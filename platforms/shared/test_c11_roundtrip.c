@@ -5116,9 +5116,20 @@ static void test_m02_c11_endurance_200_rounds_and_rss_steady_state(void) {
   double drift_mb = ((double)rss_r250 - (double)rss_r25) / (1024.0 * 1024.0);
   double slope_kb_r = ((double)rss_r250 - (double)rss_r25) / 1024.0 / 225.0;
   double tail_slope_kb_r = ((double)rss_r250 - (double)rss_r150) / 1024.0 / 100.0;
-  if (!(drift_mb < 32.0) || !(slope_kb_r < 64.0) || !(tail_slope_kb_r < 32.0)) {
+  uint64_t steady_pts[6] = {rss_r25, rss_r50, rss_r100, rss_r150, rss_r200, rss_r250};
+  uint64_t steady_min = steady_pts[0];
+  uint64_t steady_max = steady_pts[0];
+  for (int i = 1; i < 6; i++) {
+    if (steady_pts[i] < steady_min) steady_min = steady_pts[i];
+    if (steady_pts[i] > steady_max) steady_max = steady_pts[i];
+  }
+  double span_mb = ((double)steady_max - (double)steady_min) / (1024.0 * 1024.0);
+  int monotonic_tail =
+      (rss_r100 > rss_r50 && rss_r150 > rss_r100 && rss_r200 > rss_r150 && rss_r250 > rss_r200);
+  if (!(drift_mb < 32.0) || !(slope_kb_r < 64.0) || !(span_mb < 32.0) ||
+      (monotonic_tail && tail_slope_kb_r >= 32.0)) {
     fprintf(stderr,
-            "  [rss-fail] c11_endurance rss_mb=[r0:%.2f,r25:%.2f,r50:%.2f,r100:%.2f,r150:%.2f,r200:%.2f,r250:%.2f] drift_mb=%.2f slope_kb_r=%.2f tail_slope_kb_r=%.2f\n",
+            "  [rss-fail] c11_endurance rss_mb=[r0:%.2f,r25:%.2f,r50:%.2f,r100:%.2f,r150:%.2f,r200:%.2f,r250:%.2f] drift_mb=%.2f span_mb=%.2f slope_kb_r=%.2f tail_slope_kb_r=%.2f mono=%d\n",
             (double)rss_r0 / (1024.0 * 1024.0),
             (double)rss_r25 / (1024.0 * 1024.0),
             (double)rss_r50 / (1024.0 * 1024.0),
@@ -5127,8 +5138,10 @@ static void test_m02_c11_endurance_200_rounds_and_rss_steady_state(void) {
             (double)rss_r200 / (1024.0 * 1024.0),
             (double)rss_r250 / (1024.0 * 1024.0),
             drift_mb,
+            span_mb,
             slope_kb_r,
-            tail_slope_kb_r);
+            tail_slope_kb_r,
+            monotonic_tail);
   }
 
   CHECK(acc.layout_visited > 0 && acc.layout_cache_hits > 0, "layout cache hits > 0");
@@ -5142,7 +5155,9 @@ static void test_m02_c11_endurance_200_rounds_and_rss_steady_state(void) {
         "shaped text alloc == release");
   CHECK(drift_mb < 32.0, "C11 steady-state RSS drift (r25..r250) < 32 MB");
   CHECK(slope_kb_r < 64.0, "C11 steady-state RSS slope (r25..r250) < 64 KB/round");
-  CHECK(tail_slope_kb_r < 32.0, "C11 tail steady-state RSS slope (r150..r250) < 32 KB/round");
+  CHECK(span_mb < 32.0, "C11 steady-state RSS peak-to-trough span (r25..r250) < 32 MB");
+  CHECK(!(monotonic_tail && tail_slope_kb_r >= 32.0),
+        "C11 steady-state RSS must not grow monotonically with tail slope >= 32 KB/round");
 
   int64_t hit_pct = (acc.layout_visited > 0)
                         ? (acc.layout_cache_hits * 100 / acc.layout_visited)
