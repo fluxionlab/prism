@@ -53,6 +53,8 @@ fi
   exit 1
 }
 bash scripts/check-docs.sh
+bash scripts/check-rc-cleanup.sh --self-test
+bash scripts/check-rc-cleanup.sh
 
 echo "==> [3/7] Typechecking across targets (moon check --deny-warn)..."
 moon check --deny-warn --target native "${ALL_PKGS[@]}"

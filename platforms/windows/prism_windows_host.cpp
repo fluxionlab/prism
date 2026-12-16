@@ -102,6 +102,12 @@ struct prism_windows_host {
   HCURSOR current_hcursor;
   int32_t pending_win32_modifiers;
   int32_t pending_win32_click_count;
+  int32_t last_click_button;
+  int32_t last_click_count;
+  DWORD last_click_time_ms;
+  int32_t last_click_phys_x;
+  int32_t last_click_phys_y;
+  int32_t has_last_click;
   int32_t last_win32_event_rc;
   int32_t mouse_tracking_active;
   int32_t os_capture_active;
@@ -661,6 +667,76 @@ static void win_compute_track_limits_px(
   *out_max_h = max_ph;
 }
 
+static void win_reset_click_tracking(prism_windows_host_t *host) {
+  if (host == nullptr) {
+    return;
+  }
+  host->has_last_click = 0;
+  host->last_click_button = 0;
+  host->last_click_count = 0;
+  host->last_click_time_ms = 0;
+  host->last_click_phys_x = 0;
+  host->last_click_phys_y = 0;
+}
+
+static int32_t win_resolve_down_click_count(
+    prism_windows_host_t *host,
+    int32_t button,
+    int32_t phys_x,
+    int32_t phys_y,
+    int32_t is_dblclk) {
+  if (host == nullptr) {
+    return is_dblclk ? 2 : 1;
+  }
+  if (host->pending_win32_click_count > 0) {
+    /* Preserve legacy test helper override without polluting real multi-click state. */
+    win_reset_click_tracking(host);
+    return host->pending_win32_click_count;
+  }
+  DWORD now = static_cast<DWORD>(GetMessageTime());
+  UINT dbl_ms = GetDoubleClickTime();
+  int cx = GetSystemMetrics(SM_CXDOUBLECLK);
+  int cy = GetSystemMetrics(SM_CYDOUBLECLK);
+  int half_cx = (cx > 0) ? (cx / 2) : 2;
+  int half_cy = (cy > 0) ? (cy / 2) : 2;
+
+  int32_t clicks = 1;
+  if (host->has_last_click && host->last_click_button == button) {
+    DWORD dt = static_cast<DWORD>(now - host->last_click_time_ms);
+    int dx = std::abs(static_cast<int>(phys_x - host->last_click_phys_x));
+    int dy = std::abs(static_cast<int>(phys_y - host->last_click_phys_y));
+    if (dt <= static_cast<DWORD>(dbl_ms) && dx <= half_cx && dy <= half_cy) {
+      clicks = host->last_click_count + 1;
+    }
+  }
+  if (is_dblclk && clicks < 2) {
+    clicks = 2;
+  }
+  host->has_last_click = 1;
+  host->last_click_button = button;
+  host->last_click_count = clicks;
+  host->last_click_time_ms = now;
+  host->last_click_phys_x = phys_x;
+  host->last_click_phys_y = phys_y;
+  return clicks;
+}
+
+static int32_t win_resolve_up_click_count(
+    prism_windows_host_t *host,
+    int32_t button) {
+  if (host == nullptr) {
+    return 1;
+  }
+  if (host->pending_win32_click_count > 0) {
+    return host->pending_win32_click_count;
+  }
+  if (host->has_last_click && host->last_click_button == button &&
+      host->last_click_count > 0) {
+    return host->last_click_count;
+  }
+  return 1;
+}
+
 static LRESULT CALLBACK prism_win_wndproc(
     HWND hwnd,
     UINT msg,
@@ -932,20 +1008,28 @@ static LRESULT CALLBACK prism_win_wndproc(
     }
 
     case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
     case WM_RBUTTONDOWN:
-    case WM_MBUTTONDOWN: {
+    case WM_RBUTTONDBLCLK:
+    case WM_MBUTTONDOWN:
+    case WM_MBUTTONDBLCLK: {
       double scale = (host->scale_factor > 0.0) ? host->scale_factor : 1.0;
-      double lx = static_cast<double>(GET_X_LPARAM(lparam)) / scale;
-      double ly = static_cast<double>(GET_Y_LPARAM(lparam)) / scale;
+      int32_t px = static_cast<int32_t>(GET_X_LPARAM(lparam));
+      int32_t py = static_cast<int32_t>(GET_Y_LPARAM(lparam));
+      double lx = static_cast<double>(px) / scale;
+      double ly = static_cast<double>(py) / scale;
       int32_t mods = modifiers_from_win32_wparam(wparam, host->pending_win32_modifiers);
+      int32_t is_dblclk = (msg == WM_LBUTTONDBLCLK ||
+                           msg == WM_RBUTTONDBLCLK ||
+                           msg == WM_MBUTTONDBLCLK) ? 1 : 0;
       int32_t btn = PRISM_MOUSE_BUTTON_LEFT;
-      if (msg == WM_RBUTTONDOWN) {
+      if (msg == WM_RBUTTONDOWN || msg == WM_RBUTTONDBLCLK) {
         btn = PRISM_MOUSE_BUTTON_RIGHT;
-      } else if (msg == WM_MBUTTONDOWN) {
+      } else if (msg == WM_MBUTTONDOWN || msg == WM_MBUTTONDBLCLK) {
         btn = PRISM_MOUSE_BUTTON_MIDDLE;
         host->stats.wm_mbutton_events_handled += 1;
       }
-      int32_t clicks = (host->pending_win32_click_count > 0) ? host->pending_win32_click_count : 1;
+      int32_t clicks = win_resolve_down_click_count(host, btn, px, py, is_dblclk);
       prism_host_event_t ev = prism_event_pointer_down(0, lx, ly, btn, clicks, mods);
       host->stats.win32_mouse_events_handled += 1;
       host->last_win32_event_rc = win_dispatch_input_event(host, &ev);
@@ -966,7 +1050,7 @@ static LRESULT CALLBACK prism_win_wndproc(
         btn = PRISM_MOUSE_BUTTON_MIDDLE;
         host->stats.wm_mbutton_events_handled += 1;
       }
-      int32_t clicks = (host->pending_win32_click_count > 0) ? host->pending_win32_click_count : 1;
+      int32_t clicks = win_resolve_up_click_count(host, btn);
       prism_host_event_t ev = prism_event_pointer_up(0, lx, ly, btn, clicks, mods);
       host->stats.win32_mouse_events_handled += 1;
       host->last_win32_event_rc = win_dispatch_input_event(host, &ev);
@@ -974,21 +1058,34 @@ static LRESULT CALLBACK prism_win_wndproc(
     }
 
     case WM_XBUTTONDOWN:
+    case WM_XBUTTONDBLCLK:
     case WM_XBUTTONUP: {
       double scale = (host->scale_factor > 0.0) ? host->scale_factor : 1.0;
-      double lx = static_cast<double>(GET_X_LPARAM(lparam)) / scale;
-      double ly = static_cast<double>(GET_Y_LPARAM(lparam)) / scale;
+      int32_t px = static_cast<int32_t>(GET_X_LPARAM(lparam));
+      int32_t py = static_cast<int32_t>(GET_Y_LPARAM(lparam));
+      double lx = static_cast<double>(px) / scale;
+      double ly = static_cast<double>(py) / scale;
       int32_t mods = modifiers_from_win32_wparam(LOWORD(wparam), host->pending_win32_modifiers);
       WORD xb = GET_XBUTTON_WPARAM(wparam);
       int32_t btn = (xb == XBUTTON2) ? PRISM_MOUSE_BUTTON_FORWARD : PRISM_MOUSE_BUTTON_BACK;
-      int32_t clicks = (host->pending_win32_click_count > 0) ? host->pending_win32_click_count : 1;
-      prism_host_event_t ev = (msg == WM_XBUTTONDOWN)
+      int32_t is_down = (msg == WM_XBUTTONDOWN || msg == WM_XBUTTONDBLCLK) ? 1 : 0;
+      int32_t is_dblclk = (msg == WM_XBUTTONDBLCLK) ? 1 : 0;
+      int32_t clicks = is_down
+                           ? win_resolve_down_click_count(host, btn, px, py, is_dblclk)
+                           : win_resolve_up_click_count(host, btn);
+      prism_host_event_t ev = is_down
                                   ? prism_event_pointer_down(0, lx, ly, btn, clicks, mods)
                                   : prism_event_pointer_up(0, lx, ly, btn, clicks, mods);
       host->stats.win32_mouse_events_handled += 1;
       host->stats.wm_xbutton_events_handled += 1;
       host->last_win32_event_rc = win_dispatch_input_event(host, &ev);
       return TRUE;
+    }
+
+    case WM_KILLFOCUS:
+    case WM_CANCELMODE: {
+      win_reset_click_tracking(host);
+      break;
     }
 
     case WM_MOUSELEAVE: {
@@ -1003,6 +1100,7 @@ static LRESULT CALLBACK prism_win_wndproc(
     case WM_CAPTURECHANGED: {
       host->stats.wm_capturechanged_count += 1;
       if (reinterpret_cast<HWND>(lparam) != hwnd && !host->in_programmatic_release_capture) {
+        win_reset_click_tracking(host);
         int32_t ptr_id = (host->stats.captured_pointer_id >= 0)
                              ? host->stats.captured_pointer_id
                              : 0;
@@ -1231,7 +1329,7 @@ static int32_t ensure_win32_window_class(void) {
   }
   WNDCLASSEXW wc = {};
   wc.cbSize = sizeof(wc);
-  wc.style = CS_HREDRAW | CS_VREDRAW;
+  wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
   wc.lpfnWndProc = prism_win_wndproc;
   wc.hInstance = GetModuleHandleW(nullptr);
   wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
@@ -2244,12 +2342,86 @@ static int32_t allocate_backing_surface(
 
 /* ---- Direct2D geometry & style helpers ---- */
 
-static bool rounded_rect_is_uniform(const prism_rounded_rect_t *rr) {
-  const double rx = rr->radii.top_left.x;
-  const double ry = rr->radii.top_left.y;
-  return rr->radii.top_right.x == rx && rr->radii.top_right.y == ry &&
-         rr->radii.bottom_right.x == rx && rr->radii.bottom_right.y == ry &&
-         rr->radii.bottom_left.x == rx && rr->radii.bottom_left.y == ry;
+static double corner_edge_scale_ratio(double edge_len, double r1, double r2) {
+  double sum = r1 + r2;
+  if (!(sum > edge_len) || !(sum > 0.0)) {
+    return 1.0;
+  }
+  double ratio = edge_len / sum;
+  return (std::isfinite(ratio) && ratio > 0.0) ? ratio : 0.0;
+}
+
+static prism_corner_radii_t compute_effective_corner_radii(const prism_rounded_rect_t *rr) {
+  prism_corner_radii_t out = {};
+  if (rr == nullptr || !(rr->rect.width > 0.0) || !(rr->rect.height > 0.0) ||
+      !std::isfinite(rr->rect.width) || !std::isfinite(rr->rect.height)) {
+    return out;
+  }
+  double w = rr->rect.width;
+  double h = rr->rect.height;
+  double tlx = (std::isfinite(rr->radii.top_left.x) && rr->radii.top_left.x > 0.0)
+                   ? rr->radii.top_left.x
+                   : 0.0;
+  double tly = (std::isfinite(rr->radii.top_left.y) && rr->radii.top_left.y > 0.0)
+                   ? rr->radii.top_left.y
+                   : 0.0;
+  double trx = (std::isfinite(rr->radii.top_right.x) && rr->radii.top_right.x > 0.0)
+                   ? rr->radii.top_right.x
+                   : 0.0;
+  double try_ = (std::isfinite(rr->radii.top_right.y) && rr->radii.top_right.y > 0.0)
+                    ? rr->radii.top_right.y
+                    : 0.0;
+  double brx = (std::isfinite(rr->radii.bottom_right.x) && rr->radii.bottom_right.x > 0.0)
+                   ? rr->radii.bottom_right.x
+                   : 0.0;
+  double bry = (std::isfinite(rr->radii.bottom_right.y) && rr->radii.bottom_right.y > 0.0)
+                   ? rr->radii.bottom_right.y
+                   : 0.0;
+  double blx = (std::isfinite(rr->radii.bottom_left.x) && rr->radii.bottom_left.x > 0.0)
+                   ? rr->radii.bottom_left.x
+                   : 0.0;
+  double bly = (std::isfinite(rr->radii.bottom_left.y) && rr->radii.bottom_left.y > 0.0)
+                   ? rr->radii.bottom_left.y
+                   : 0.0;
+
+  if (tlx <= 0.0 || tly <= 0.0) { tlx = 0.0; tly = 0.0; }
+  if (trx <= 0.0 || try_ <= 0.0) { trx = 0.0; try_ = 0.0; }
+  if (brx <= 0.0 || bry <= 0.0) { brx = 0.0; bry = 0.0; }
+  if (blx <= 0.0 || bly <= 0.0) { blx = 0.0; bly = 0.0; }
+
+  double scale = 1.0;
+  double r_top = corner_edge_scale_ratio(w, tlx, trx);
+  if (r_top < scale) scale = r_top;
+  double r_bottom = corner_edge_scale_ratio(w, blx, brx);
+  if (r_bottom < scale) scale = r_bottom;
+  double r_left = corner_edge_scale_ratio(h, tly, bly);
+  if (r_left < scale) scale = r_left;
+  double r_right = corner_edge_scale_ratio(h, try_, bry);
+  if (r_right < scale) scale = r_right;
+  if (!(scale > 0.0) || !std::isfinite(scale)) {
+    return out;
+  }
+
+  out.top_left.x = std::fmin(tlx * scale, w);
+  out.top_left.y = std::fmin(tly * scale, h);
+  out.top_right.x = std::fmin(trx * scale, w);
+  out.top_right.y = std::fmin(try_ * scale, h);
+  out.bottom_right.x = std::fmin(brx * scale, w);
+  out.bottom_right.y = std::fmin(bry * scale, h);
+  out.bottom_left.x = std::fmin(blx * scale, w);
+  out.bottom_left.y = std::fmin(bly * scale, h);
+  return out;
+}
+
+static bool corner_radii_is_uniform(const prism_corner_radii_t *r) {
+  if (r == nullptr) {
+    return true;
+  }
+  const double rx = r->top_left.x;
+  const double ry = r->top_left.y;
+  return r->top_right.x == rx && r->top_right.y == ry &&
+         r->bottom_right.x == rx && r->bottom_right.y == ry &&
+         r->bottom_left.x == rx && r->bottom_left.y == ry;
 }
 
 static ID2D1Geometry *create_rounded_rect_geometry(
@@ -2262,12 +2434,9 @@ static ID2D1Geometry *create_rounded_rect_geometry(
   double y = rr->rect.y;
   double w = rr->rect.width;
   double h = rr->rect.height;
-  double half_w = w * 0.5;
-  double half_h = h * 0.5;
+  prism_corner_radii_t eff = compute_effective_corner_radii(rr);
 
-  if (rounded_rect_is_uniform(rr)) {
-    double rx = std::fmin(std::fmax(rr->radii.top_left.x, 0.0), half_w);
-    double ry = std::fmin(std::fmax(rr->radii.top_left.y, 0.0), half_h);
+  if (corner_radii_is_uniform(&eff)) {
     ID2D1RoundedRectangleGeometry *geom = nullptr;
     HRESULT hr = factory->CreateRoundedRectangleGeometry(
         D2D1::RoundedRect(
@@ -2276,20 +2445,20 @@ static ID2D1Geometry *create_rounded_rect_geometry(
                 static_cast<FLOAT>(y),
                 static_cast<FLOAT>(x + w),
                 static_cast<FLOAT>(y + h)),
-            static_cast<FLOAT>(rx),
-            static_cast<FLOAT>(ry)),
+            static_cast<FLOAT>(eff.top_left.x),
+            static_cast<FLOAT>(eff.top_left.y)),
         &geom);
     return SUCCEEDED(hr) ? geom : nullptr;
   }
 
-  double tlx = std::fmin(std::fmax(rr->radii.top_left.x, 0.0), half_w);
-  double tly = std::fmin(std::fmax(rr->radii.top_left.y, 0.0), half_h);
-  double trx = std::fmin(std::fmax(rr->radii.top_right.x, 0.0), half_w);
-  double try_ = std::fmin(std::fmax(rr->radii.top_right.y, 0.0), half_h);
-  double brx = std::fmin(std::fmax(rr->radii.bottom_right.x, 0.0), half_w);
-  double bry = std::fmin(std::fmax(rr->radii.bottom_right.y, 0.0), half_h);
-  double blx = std::fmin(std::fmax(rr->radii.bottom_left.x, 0.0), half_w);
-  double bly = std::fmin(std::fmax(rr->radii.bottom_left.y, 0.0), half_h);
+  double tlx = eff.top_left.x;
+  double tly = eff.top_left.y;
+  double trx = eff.top_right.x;
+  double try_ = eff.top_right.y;
+  double brx = eff.bottom_right.x;
+  double bry = eff.bottom_right.y;
+  double blx = eff.bottom_left.x;
+  double bly = eff.bottom_left.y;
 
   const double k = 0.5522847498307936;
   ID2D1PathGeometry *path = nullptr;
@@ -2306,28 +2475,28 @@ static ID2D1Geometry *create_rounded_rect_geometry(
       D2D1::Point2F(static_cast<FLOAT>(x + tlx), static_cast<FLOAT>(y)),
       D2D1_FIGURE_BEGIN_FILLED);
   sink->AddLine(D2D1::Point2F(static_cast<FLOAT>(x + w - trx), static_cast<FLOAT>(y)));
-  if (trx > 0.0 || try_ > 0.0) {
+  if (trx > 0.0 && try_ > 0.0) {
     sink->AddBezier(D2D1::BezierSegment(
         D2D1::Point2F(static_cast<FLOAT>(x + w - trx * (1.0 - k)), static_cast<FLOAT>(y)),
         D2D1::Point2F(static_cast<FLOAT>(x + w), static_cast<FLOAT>(y + try_ * (1.0 - k))),
         D2D1::Point2F(static_cast<FLOAT>(x + w), static_cast<FLOAT>(y + try_))));
   }
   sink->AddLine(D2D1::Point2F(static_cast<FLOAT>(x + w), static_cast<FLOAT>(y + h - bry)));
-  if (brx > 0.0 || bry > 0.0) {
+  if (brx > 0.0 && bry > 0.0) {
     sink->AddBezier(D2D1::BezierSegment(
         D2D1::Point2F(static_cast<FLOAT>(x + w), static_cast<FLOAT>(y + h - bry * (1.0 - k))),
         D2D1::Point2F(static_cast<FLOAT>(x + w - brx * (1.0 - k)), static_cast<FLOAT>(y + h)),
         D2D1::Point2F(static_cast<FLOAT>(x + w - brx), static_cast<FLOAT>(y + h))));
   }
   sink->AddLine(D2D1::Point2F(static_cast<FLOAT>(x + blx), static_cast<FLOAT>(y + h)));
-  if (blx > 0.0 || bly > 0.0) {
+  if (blx > 0.0 && bly > 0.0) {
     sink->AddBezier(D2D1::BezierSegment(
         D2D1::Point2F(static_cast<FLOAT>(x + blx * (1.0 - k)), static_cast<FLOAT>(y + h)),
         D2D1::Point2F(static_cast<FLOAT>(x), static_cast<FLOAT>(y + h - bly * (1.0 - k))),
         D2D1::Point2F(static_cast<FLOAT>(x), static_cast<FLOAT>(y + h - bly))));
   }
   sink->AddLine(D2D1::Point2F(static_cast<FLOAT>(x), static_cast<FLOAT>(y + tly)));
-  if (tlx > 0.0 || tly > 0.0) {
+  if (tlx > 0.0 && tly > 0.0) {
     sink->AddBezier(D2D1::BezierSegment(
         D2D1::Point2F(static_cast<FLOAT>(x), static_cast<FLOAT>(y + tly * (1.0 - k))),
         D2D1::Point2F(static_cast<FLOAT>(x + tlx * (1.0 - k)), static_cast<FLOAT>(y)),
@@ -2418,39 +2587,6 @@ static bool corner_radii_has_any_radius(const prism_corner_radii_t *r) {
          (r->top_right.x > 0.0 && r->top_right.y > 0.0) ||
          (r->bottom_right.x > 0.0 && r->bottom_right.y > 0.0) ||
          (r->bottom_left.x > 0.0 && r->bottom_left.y > 0.0);
-}
-
-static prism_corner_radii_t compute_effective_corner_radii(const prism_rounded_rect_t *rr) {
-  prism_corner_radii_t out = {};
-  double w = rr->rect.width;
-  double h = rr->rect.height;
-  if (w <= 0.0 || h <= 0.0) {
-    return out;
-  }
-  double tlx = std::fmax(0.0, rr->radii.top_left.x);
-  double tly = std::fmax(0.0, rr->radii.top_left.y);
-  double trx = std::fmax(0.0, rr->radii.top_right.x);
-  double try_ = std::fmax(0.0, rr->radii.top_right.y);
-  double brx = std::fmax(0.0, rr->radii.bottom_right.x);
-  double bry = std::fmax(0.0, rr->radii.bottom_right.y);
-  double blx = std::fmax(0.0, rr->radii.bottom_left.x);
-  double bly = std::fmax(0.0, rr->radii.bottom_left.y);
-
-  double scale = 1.0;
-  if (tlx + trx > w && (tlx + trx) > 0.0) scale = std::fmin(scale, w / (tlx + trx));
-  if (blx + brx > w && (blx + brx) > 0.0) scale = std::fmin(scale, w / (blx + brx));
-  if (tly + bly > h && (tly + bly) > 0.0) scale = std::fmin(scale, h / (tly + bly));
-  if (try_ + bry > h && (try_ + bry) > 0.0) scale = std::fmin(scale, h / (try_ + bry));
-
-  out.top_left.x = tlx * scale;
-  out.top_left.y = tly * scale;
-  out.top_right.x = trx * scale;
-  out.top_right.y = try_ * scale;
-  out.bottom_right.x = brx * scale;
-  out.bottom_right.y = bry * scale;
-  out.bottom_left.x = blx * scale;
-  out.bottom_left.y = bly * scale;
-  return out;
 }
 
 static prism_vec2_t adjust_corner_radius(prism_vec2_t c, double delta) {
@@ -2923,11 +3059,8 @@ static void draw_rounded_rect_fill_win(
   if (brush == nullptr) {
     return;
   }
-  if (rounded_rect_is_uniform(&op->rounded_rect)) {
-    double hw = op->rounded_rect.rect.width * 0.5;
-    double hh = op->rounded_rect.rect.height * 0.5;
-    double rx = std::fmin(std::fmax(op->rounded_rect.radii.top_left.x, 0.0), hw);
-    double ry = std::fmin(std::fmax(op->rounded_rect.radii.top_left.y, 0.0), hh);
+  prism_corner_radii_t eff = compute_effective_corner_radii(&op->rounded_rect);
+  if (corner_radii_is_uniform(&eff)) {
     rt->FillRoundedRectangle(
         D2D1::RoundedRect(
             D2D1::RectF(
@@ -2935,8 +3068,8 @@ static void draw_rounded_rect_fill_win(
                 static_cast<FLOAT>(op->rounded_rect.rect.y),
                 static_cast<FLOAT>(op->rounded_rect.rect.x + op->rounded_rect.rect.width),
                 static_cast<FLOAT>(op->rounded_rect.rect.y + op->rounded_rect.rect.height)),
-            static_cast<FLOAT>(rx),
-            static_cast<FLOAT>(ry)),
+            static_cast<FLOAT>(eff.top_left.x),
+            static_cast<FLOAT>(eff.top_left.y)),
         brush);
   } else {
     ID2D1Geometry *geom = create_rounded_rect_geometry(host->d2d_factory, &op->rounded_rect);
@@ -3003,11 +3136,8 @@ static void draw_rounded_rect_stroke_aligned_win(
       }
     }
   } else {
-    if (rounded_rect_is_uniform(&op->rounded_rect)) {
-      double hw = w * 0.5;
-      double hh = h * 0.5;
-      double rx = std::fmin(std::fmax(op->rounded_rect.radii.top_left.x, 0.0), hw);
-      double ry = std::fmin(std::fmax(op->rounded_rect.radii.top_left.y, 0.0), hh);
+    prism_corner_radii_t eff = compute_effective_corner_radii(&op->rounded_rect);
+    if (corner_radii_is_uniform(&eff)) {
       rt->DrawRoundedRectangle(
           D2D1::RoundedRect(
               D2D1::RectF(
@@ -3015,8 +3145,8 @@ static void draw_rounded_rect_stroke_aligned_win(
                   static_cast<FLOAT>(op->rounded_rect.rect.y),
                   static_cast<FLOAT>(op->rounded_rect.rect.x + w),
                   static_cast<FLOAT>(op->rounded_rect.rect.y + h)),
-              static_cast<FLOAT>(rx),
-              static_cast<FLOAT>(ry)),
+              static_cast<FLOAT>(eff.top_left.x),
+              static_cast<FLOAT>(eff.top_left.y)),
           brush,
           static_cast<FLOAT>(sw),
           style);
@@ -5270,6 +5400,7 @@ prism_windows_host_config_t prism_windows_host_onscreen_config(int32_t app_kind)
   prism_windows_host_config_t cfg = prism_windows_host_default_config(app_kind);
   cfg.logical_width = 1024.0;
   cfg.logical_height = 680.0;
+  cfg.scale_factor = 0.0; /* Auto-detect native monitor DPI in Onscreen mode (D-02) */
   cfg.window_mode = PRISM_WINDOWS_WINDOW_MODE_ONSCREEN;
   cfg.appearance = PRISM_WINDOWS_APPEARANCE_SYSTEM;
   cfg.vsync_coalescing = 1;
@@ -5359,8 +5490,15 @@ prism_windows_host_t *prism_windows_host_create(const prism_windows_host_config_
     prism_windows_host_destroy(host, nullptr, nullptr);
     return nullptr;
   }
+  const bool auto_scale =
+      std::isfinite(config->scale_factor) && config->scale_factor <= 0.0;
+  double initial_scale = config->scale_factor;
+  if (auto_scale) {
+    UINT sys_dpi = GetDpiForSystem();
+    initial_scale = (sys_dpi > 0U) ? (static_cast<double>(sys_dpi) / 96.0) : 1.0;
+  }
   if (allocate_backing_surface(
-          host, config->logical_width, config->logical_height, config->scale_factor) != PRISM_OK) {
+          host, config->logical_width, config->logical_height, initial_scale) != PRISM_OK) {
     prism_windows_host_destroy(host, nullptr, nullptr);
     return nullptr;
   }
@@ -5369,6 +5507,40 @@ prism_windows_host_t *prism_windows_host_create(const prism_windows_host_config_
   if (host->hwnd == nullptr) {
     prism_windows_host_destroy(host, nullptr, nullptr);
     return nullptr;
+  }
+  if (auto_scale) {
+    UINT win_dpi = GetDpiForWindow(host->hwnd);
+    double resolved_scale =
+        (win_dpi > 0U) ? (static_cast<double>(win_dpi) / 96.0) : initial_scale;
+    if (std::isfinite(resolved_scale) && resolved_scale > 0.0 &&
+        std::fabs(resolved_scale - host->scale_factor) > 1e-6) {
+      if (allocate_backing_surface(
+              host, config->logical_width, config->logical_height, resolved_scale) != PRISM_OK) {
+        prism_windows_host_destroy(host, nullptr, nullptr);
+        return nullptr;
+      }
+      DWORD style = static_cast<DWORD>(GetWindowLongPtrW(host->hwnd, GWL_STYLE));
+      DWORD ex_style = static_cast<DWORD>(GetWindowLongPtrW(host->hwnd, GWL_EXSTYLE));
+      BOOL has_menu = (GetMenu(host->hwnd) != nullptr) ? TRUE : FALSE;
+      RECT adj = {0, 0, host->phys_width, host->phys_height};
+      if (!AdjustWindowRectExForDpi(&adj, style, has_menu, ex_style, win_dpi)) {
+        (void)AdjustWindowRectEx(&adj, style, has_menu, ex_style);
+      }
+      int win_w = static_cast<int>(adj.right - adj.left);
+      int win_h = static_cast<int>(adj.bottom - adj.top);
+      if (win_w < 1) win_w = 1;
+      if (win_h < 1) win_h = 1;
+      host->in_programmatic_resize = 1;
+      (void)SetWindowPos(
+          host->hwnd,
+          nullptr,
+          0,
+          0,
+          win_w,
+          win_h,
+          SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+      host->in_programmatic_resize = 0;
+    }
   }
   host->stats.hwnd_created = 1;
   host->stats.hwnd_is_visible = IsWindowVisible(host->hwnd) ? 1 : 0;
@@ -5414,12 +5586,12 @@ prism_windows_host_t *prism_windows_host_create(const prism_windows_host_config_
   int32_t create_rc;
   if (config->use_utf16_probe) {
     create_rc = prism_bridge_window_create_utf16_probe(
-        config->logical_width, config->logical_height, config->scale_factor, &cbs, &handle);
+        config->logical_width, config->logical_height, host->scale_factor, &cbs, &handle);
   } else if (config->use_platform_probe) {
     create_rc = prism_bridge_window_create_platform_probe_with_platform(
         config->logical_width,
         config->logical_height,
-        config->scale_factor,
+        host->scale_factor,
         PRISM_PLATFORM_WINDOWS,
         &cbs,
         &handle);
@@ -5427,7 +5599,7 @@ prism_windows_host_t *prism_windows_host_create(const prism_windows_host_config_
     create_rc = prism_bridge_window_create_app_with_platform(
         config->logical_width,
         config->logical_height,
-        config->scale_factor,
+        host->scale_factor,
         PRISM_PLATFORM_WINDOWS,
         &cbs,
         &handle);
@@ -5436,7 +5608,7 @@ prism_windows_host_t *prism_windows_host_create(const prism_windows_host_config_
         config->app_kind,
         config->logical_width,
         config->logical_height,
-        config->scale_factor,
+        host->scale_factor,
         PRISM_PLATFORM_WINDOWS,
         &cbs,
         &handle);

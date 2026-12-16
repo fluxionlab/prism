@@ -180,6 +180,16 @@ typedef struct prism_macos_host_stats {
   int32_t live_resize_sync_frames;
   int32_t window_close_requested;
   int32_t run_loop_timed_out;
+  /* Auxiliary/side mouse button & pointer dispatch telemetry (P2-1) */
+  int32_t last_mouse_button;
+  int32_t last_mouse_click_count;
+  int32_t last_mouse_modifiers;
+  double last_mouse_logical_x;
+  double last_mouse_logical_y;
+  int32_t ns_middle_button_events_handled;
+  int32_t ns_back_button_events_handled;
+  int32_t ns_forward_button_events_handled;
+  int32_t ns_other_mouse_drag_events_handled;
 } prism_macos_host_stats_t;
 
 typedef struct prism_macos_host prism_macos_host_t;

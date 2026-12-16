@@ -8060,6 +8060,136 @@ static void test_m01_macos_workspace_phase2_showcase_pixels_and_interactions(
          label);
 }
 
+static void test_p2_1_macos_other_mouse_side_buttons_back_forward_middle(void) {
+  g_tests_run += 1;
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 640.0;
+  cfg.logical_height = 420.0;
+  cfg.scale_factor = 1.0;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "p2_1 side buttons host create");
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "p2_1 initial render");
+
+  /* 1. Side button BACK (buttonNumber == 3): down -> drag -> up */
+  int32_t back_mods = PRISM_MODIFIER_SHIFT | PRISM_MODIFIER_META;
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_mouse_down(host, 123.0, 77.0, PRISM_MOUSE_BUTTON_BACK, 2, back_mods),
+      PRISM_OK,
+      "send BACK down");
+  prism_macos_host_stats_t st = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st.last_mouse_button, PRISM_MOUSE_BUTTON_BACK, "BACK down mapped to BACK");
+  CHECK_EQ_I32(st.ns_back_button_events_handled, 1, "BACK events == 1 after down");
+  CHECK_EQ_I32(st.ns_forward_button_events_handled, 0, "FORWARD events still 0");
+  CHECK_EQ_I32(st.ns_middle_button_events_handled, 0, "MIDDLE events still 0");
+  CHECK_EQ_I32(st.last_mouse_click_count, 2, "BACK down clickCount == 2");
+  CHECK_EQ_I32(st.last_mouse_modifiers, back_mods, "BACK down modifiers preserved");
+  CHECK(fabs(st.last_mouse_logical_x - 123.0) < 1.0 && fabs(st.last_mouse_logical_y - 77.0) < 1.0,
+        "BACK down flipped view coords match (123, 77)");
+
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_mouse_drag(host, 145.0, 91.0, PRISM_MOUSE_BUTTON_BACK, back_mods),
+      PRISM_OK,
+      "send BACK drag");
+  st = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st.last_mouse_button, PRISM_MOUSE_BUTTON_BACK, "BACK drag button == BACK");
+  CHECK_EQ_I32(st.ns_other_mouse_drag_events_handled, 1, "otherMouseDragged count == 1");
+  CHECK(fabs(st.last_mouse_logical_x - 145.0) < 1.0 && fabs(st.last_mouse_logical_y - 91.0) < 1.0,
+        "BACK drag flipped view coords match (145, 91)");
+
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_mouse_up(host, 145.0, 91.0, PRISM_MOUSE_BUTTON_BACK, 2, back_mods),
+      PRISM_OK,
+      "send BACK up");
+  st = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st.last_mouse_button, PRISM_MOUSE_BUTTON_BACK, "BACK up mapped to BACK");
+  CHECK_EQ_I32(st.ns_back_button_events_handled, 2, "BACK events == 2 after up");
+  CHECK_EQ_I32(st.last_mouse_click_count, 2, "BACK up clickCount == 2");
+
+  /* 2. Side button FORWARD (buttonNumber == 4): down -> drag -> up */
+  int32_t fwd_mods = PRISM_MODIFIER_ALT;
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_mouse_down(
+          host, 260.0, 150.0, PRISM_MOUSE_BUTTON_FORWARD, 1, fwd_mods),
+      PRISM_OK,
+      "send FORWARD down");
+  st = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st.last_mouse_button, PRISM_MOUSE_BUTTON_FORWARD, "FORWARD down mapped to FORWARD");
+  CHECK_EQ_I32(st.ns_forward_button_events_handled, 1, "FORWARD events == 1 after down");
+  CHECK_EQ_I32(st.last_mouse_modifiers, fwd_mods, "FORWARD down modifiers preserved");
+  CHECK(fabs(st.last_mouse_logical_x - 260.0) < 1.0 && fabs(st.last_mouse_logical_y - 150.0) < 1.0,
+        "FORWARD down flipped view coords match (260, 150)");
+
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_mouse_drag(host, 275.0, 165.0, PRISM_MOUSE_BUTTON_FORWARD, fwd_mods),
+      PRISM_OK,
+      "send FORWARD drag");
+  st = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st.last_mouse_button, PRISM_MOUSE_BUTTON_FORWARD, "FORWARD drag button == FORWARD");
+  CHECK_EQ_I32(st.ns_other_mouse_drag_events_handled, 2, "otherMouseDragged count == 2");
+
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_mouse_up(
+          host, 275.0, 165.0, PRISM_MOUSE_BUTTON_FORWARD, 1, fwd_mods),
+      PRISM_OK,
+      "send FORWARD up");
+  st = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st.last_mouse_button, PRISM_MOUSE_BUTTON_FORWARD, "FORWARD up mapped to FORWARD");
+  CHECK_EQ_I32(st.ns_forward_button_events_handled, 2, "FORWARD events == 2 after up");
+
+  /* 3. Middle button (buttonNumber == 2): down -> up */
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_mouse_down(host, 310.0, 200.0, PRISM_MOUSE_BUTTON_MIDDLE, 1, 0),
+      PRISM_OK,
+      "send MIDDLE down");
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_mouse_up(host, 310.0, 200.0, PRISM_MOUSE_BUTTON_MIDDLE, 1, 0),
+      PRISM_OK,
+      "send MIDDLE up");
+  st = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st.last_mouse_button, PRISM_MOUSE_BUTTON_MIDDLE, "MIDDLE mapped to MIDDLE");
+  CHECK_EQ_I32(st.ns_middle_button_events_handled, 2, "MIDDLE events == 2");
+
+  /* 4. Unmapped auxiliary button (buttonNumber == 5) via genuine CGEvent -> fallback to MIDDLE */
+  @autoreleasepool {
+    NSView *view = prism_macos_host_get_nsview(host);
+    CHECK(view != nil, "p2_1 host NSView non-nil");
+    CGEventRef cg_down =
+        CGEventCreateMouseEvent(NULL, kCGEventOtherMouseDown, CGPointMake(100.0, 100.0), (CGMouseButton)5);
+    CHECK(cg_down != NULL, "create CGEvent buttonNumber=5 down");
+    CGEventSetIntegerValueField(cg_down, kCGMouseEventButtonNumber, 5);
+    NSEvent *ev_down = [NSEvent eventWithCGEvent:cg_down];
+    CFRelease(cg_down);
+    CHECK(ev_down != nil && [ev_down buttonNumber] == 5, "NSEvent buttonNumber == 5 down");
+    [view otherMouseDown:ev_down];
+
+    CGEventRef cg_up =
+        CGEventCreateMouseEvent(NULL, kCGEventOtherMouseUp, CGPointMake(100.0, 100.0), (CGMouseButton)5);
+    CHECK(cg_up != NULL, "create CGEvent buttonNumber=5 up");
+    CGEventSetIntegerValueField(cg_up, kCGMouseEventButtonNumber, 5);
+    NSEvent *ev_up = [NSEvent eventWithCGEvent:cg_up];
+    CFRelease(cg_up);
+    CHECK(ev_up != nil && [ev_up buttonNumber] == 5, "NSEvent buttonNumber == 5 up");
+    [view otherMouseUp:ev_up];
+  }
+  st = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st.last_mouse_button, PRISM_MOUSE_BUTTON_MIDDLE, "buttonNumber 5 falls back to MIDDLE");
+  CHECK_EQ_I32(st.ns_middle_button_events_handled, 4, "MIDDLE events == 4 after buttonNumber 5");
+  CHECK_EQ_I32(st.ns_back_button_events_handled, 2, "BACK events unchanged at 2");
+  CHECK_EQ_I32(st.ns_forward_button_events_handled, 2, "FORWARD events unchanged at 2");
+
+  prism_session_diagnostics_t diag;
+  prism_macos_host_stats_t final_stats;
+  size_t leaked = prism_macos_host_destroy(host, &diag, &final_stats);
+  CHECK_EQ_I32((int32_t)leaked, 0, "p2_1 pool leaked == 0");
+  CHECK_EQ_I32(diag.is_window_strictly_clean, 1, "p2_1 window strictly clean");
+  CHECK_EQ_I32(final_stats.ct_live_count, 0, "p2_1 ct_live == 0");
+  CHECK_EQ_I32(final_stats.a11y_global_element_live_count, 0, "p2_1 a11y_live == 0");
+  CHECK_EQ_I32(final_stats.menu_global_live_count, 0, "p2_1 menu_live == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "p2_1 runtime_clean == 1");
+  printf("  [ok] p2_1_macos_other_mouse_side_buttons_back_forward_middle (back=2 forward=2 middle=4 drags=2 clean=1)\n");
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -8133,6 +8263,8 @@ int main(void) {
     /* Phase 2 Q-04 M-01.1: Flagship workspace showcase full-primitive pixel readback & interactions */
     test_m01_macos_workspace_phase2_showcase_pixels_and_interactions(PRISM_MACOS_BACKEND_AUTO, "AUTO/Metal");
     test_m01_macos_workspace_phase2_showcase_pixels_and_interactions(PRISM_MACOS_BACKEND_CG, "CG-fallback");
+    /* Phase 2 Hotfix P2-1: macOS auxiliary/side mouse button symmetry (buttonNumber 3=BACK, 4=FORWARD, other=MIDDLE) */
+    test_p2_1_macos_other_mouse_side_buttons_back_forward_middle();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();

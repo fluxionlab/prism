@@ -5063,7 +5063,7 @@ static void test_m02_c11_endurance_200_rounds_and_rss_steady_state(void) {
     CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "resize 1.0x");
     c11_endurance_record_stats(ws, &acc);
 
-    if (r == 0 || r == 49 || r == 99 || r == 149 || r == 199) {
+    if (r == 0 || r == 24 || r == 49 || r == 99 || r == 149 || r == 199 || r == 249) {
       ev = prism_event_resize(3840.0, 2160.0, 1.0);
       CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "resize 4K");
       c11_endurance_record_stats(ws, &acc);
@@ -5325,7 +5325,7 @@ static void test_m02_c11_endurance_200_rounds_and_rss_steady_state(void) {
 
   CHECK(acc.layout_visited > 0 && acc.layout_cache_hits > 0, "layout cache hits > 0");
   CHECK(acc.scene_recomputed > 0 && acc.max_scene_recomputed < 1200, "scene recomputed bounded");
-  CHECK_EQ_I32(blink_4k_samples, 5, "5 periodic 4K caret blink samples");
+  CHECK_EQ_I32(blink_4k_samples, 7, "7 periodic 4K caret blink samples");
   CHECK(max_4k_blink_damage_area > 0.0 && max_4k_blink_damage_area < 1000.0,
         "4K blink max damage_area < 1000 px^2");
   CHECK_EQ_I32(blink_4k_measure_calls, 0, "4K blink 0 text_measure_calls");
@@ -5354,13 +5354,14 @@ static void test_m02_c11_endurance_200_rounds_and_rss_steady_state(void) {
   int64_t hit_pct = (acc.layout_visited > 0)
                         ? (acc.layout_cache_hits * 100 / acc.layout_visited)
                         : 0;
-  printf("ENDURANCE_200_C11_PASS rounds=%d layout_hits=%lld/%lld (%lld%%) scene_recomp=%lld max_scene=%d blink4k_max_area=%.1f commit_bytes=%lld shaped=%lld/%lld lin_grad=%lld rad_grad=%lld path_fill=%lld path_stroke=%lld clip_path=%lld box_shadow=%lld image_ops=%lld images=%lld/%lld overlay_text_checks=%d rss_mb=[r0:%.2f,r25:%.2f,r50:%.2f,r100:%.2f,r150:%.2f,r200:%.2f,r250:%.2f] drift_mb=%.2f slope_kb_r=%.2f tail_slope_kb_r=%.2f image_live=0 a11y_live=0 menu_live=0 text_live=0 runtime_clean=1\n",
+  printf("ENDURANCE_200_C11_PASS rounds=%d layout_hits=%lld/%lld (%lld%%) scene_recomp=%lld max_scene=%d blink4k_samples=%d blink4k_max_area=%.1f commit_bytes=%lld shaped=%lld/%lld lin_grad=%lld rad_grad=%lld path_fill=%lld path_stroke=%lld clip_path=%lld box_shadow=%lld image_ops=%lld images=%lld/%lld overlay_text_checks=%d rss_mb=[r0:%.2f,r25:%.2f,r50:%.2f,r100:%.2f,r150:%.2f,r200:%.2f,r250:%.2f] drift_mb=%.2f slope_kb_r=%.2f tail_slope_kb_r=%.2f image_live=0 a11y_live=0 menu_live=0 text_live=0 runtime_clean=1\n",
          rounds,
          (long long)acc.layout_cache_hits,
          (long long)acc.layout_visited,
          (long long)hit_pct,
          (long long)acc.scene_recomputed,
          acc.max_scene_recomputed,
+         blink_4k_samples,
          max_4k_blink_damage_area,
          (long long)acc.commit_bytes,
          (long long)total_shaped_alloc,

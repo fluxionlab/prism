@@ -739,6 +739,54 @@ static void ensure_ns_app_initialized(void) {
 @property(nonatomic, strong, nullable) CAMetalLayer *metalLayer;
 @end
 
+static int32_t macos_other_mouse_button_from_number(NSInteger button_number) {
+  switch (button_number) {
+    case 3:
+      return PRISM_MOUSE_BUTTON_BACK;
+    case 4:
+      return PRISM_MOUSE_BUTTON_FORWARD;
+    default:
+      return PRISM_MOUSE_BUTTON_MIDDLE;
+  }
+}
+
+static NSPoint view_point_from_ns_event(
+    NSView *view,
+    prism_macos_host_t *h,
+    NSEvent *event) {
+  if ([event window] != nil || [event windowNumber] != 0) {
+    return [view convertPoint:[event locationInWindow] fromView:nil];
+  }
+  if (h != NULL && h->window != nil) {
+    NSPoint screen_pt = [event locationInWindow];
+    NSRect win_r =
+        [h->window convertRectFromScreen:NSMakeRect(screen_pt.x, screen_pt.y, 0.0, 0.0)];
+    return [view convertPoint:win_r.origin fromView:nil];
+  }
+  return [view convertPoint:[event locationInWindow] fromView:nil];
+}
+
+static void record_mouse_button_telemetry(
+    prism_macos_host_t *h,
+    int32_t btn,
+    double logical_x,
+    double logical_y,
+    int32_t clicks,
+    int32_t mods) {
+  h->stats.last_mouse_button = btn;
+  h->stats.last_mouse_click_count = clicks;
+  h->stats.last_mouse_modifiers = mods;
+  h->stats.last_mouse_logical_x = logical_x;
+  h->stats.last_mouse_logical_y = logical_y;
+  if (btn == PRISM_MOUSE_BUTTON_BACK) {
+    h->stats.ns_back_button_events_handled += 1;
+  } else if (btn == PRISM_MOUSE_BUTTON_FORWARD) {
+    h->stats.ns_forward_button_events_handled += 1;
+  } else if (btn == PRISM_MOUSE_BUTTON_MIDDLE) {
+    h->stats.ns_middle_button_events_handled += 1;
+  }
+}
+
 @implementation PrismHostView
 
 - (instancetype)initWithFrame:(NSRect)frameRect {
@@ -890,9 +938,12 @@ static void ensure_ns_app_initialized(void) {
   prism_macos_host_t *h = self.host;
   if (h == NULL) return;
   /* Preserves out-of-bounds / negative logical coordinates during cross-edge dragging. */
-  NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+  NSPoint pt = view_point_from_ns_event(self, h, event);
   int32_t mods = modifiers_from_ns_flags([event modifierFlags]);
   prism_host_event_t ev = prism_event_pointer_move(0, (double)pt.x, (double)pt.y, mods);
+  h->stats.last_mouse_logical_x = (double)pt.x;
+  h->stats.last_mouse_logical_y = (double)pt.y;
+  h->stats.last_mouse_modifiers = mods;
   h->stats.ns_mouse_events_handled += 1;
   h->last_ns_event_rc = macos_dispatch_input_event(h, &ev);
 }
@@ -906,6 +957,7 @@ static void ensure_ns_app_initialized(void) {
   if (clicks < 1) clicks = 1;
   prism_host_event_t ev = prism_event_pointer_down(
       0, (double)pt.x, (double)pt.y, PRISM_MOUSE_BUTTON_LEFT, clicks, mods);
+  record_mouse_button_telemetry(h, PRISM_MOUSE_BUTTON_LEFT, (double)pt.x, (double)pt.y, clicks, mods);
   h->stats.ns_mouse_events_handled += 1;
   h->last_ns_event_rc = macos_dispatch_input_event(h, &ev);
 }
@@ -919,6 +971,7 @@ static void ensure_ns_app_initialized(void) {
   if (clicks < 1) clicks = 1;
   prism_host_event_t ev = prism_event_pointer_up(
       0, (double)pt.x, (double)pt.y, PRISM_MOUSE_BUTTON_LEFT, clicks, mods);
+  record_mouse_button_telemetry(h, PRISM_MOUSE_BUTTON_LEFT, (double)pt.x, (double)pt.y, clicks, mods);
   h->stats.ns_mouse_events_handled += 1;
   h->last_ns_event_rc = macos_dispatch_input_event(h, &ev);
 }
@@ -932,6 +985,7 @@ static void ensure_ns_app_initialized(void) {
   if (clicks < 1) clicks = 1;
   prism_host_event_t ev = prism_event_pointer_down(
       0, (double)pt.x, (double)pt.y, PRISM_MOUSE_BUTTON_RIGHT, clicks, mods);
+  record_mouse_button_telemetry(h, PRISM_MOUSE_BUTTON_RIGHT, (double)pt.x, (double)pt.y, clicks, mods);
   h->stats.ns_mouse_events_handled += 1;
   h->last_ns_event_rc = macos_dispatch_input_event(h, &ev);
 }
@@ -949,6 +1003,7 @@ static void ensure_ns_app_initialized(void) {
   if (clicks < 1) clicks = 1;
   prism_host_event_t ev = prism_event_pointer_up(
       0, (double)pt.x, (double)pt.y, PRISM_MOUSE_BUTTON_RIGHT, clicks, mods);
+  record_mouse_button_telemetry(h, PRISM_MOUSE_BUTTON_RIGHT, (double)pt.x, (double)pt.y, clicks, mods);
   h->stats.ns_mouse_events_handled += 1;
   h->last_ns_event_rc = macos_dispatch_input_event(h, &ev);
 }
@@ -956,29 +1011,38 @@ static void ensure_ns_app_initialized(void) {
 - (void)otherMouseDown:(NSEvent *)event {
   prism_macos_host_t *h = self.host;
   if (h == NULL) return;
-  NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+  NSPoint pt = view_point_from_ns_event(self, h, event);
+  int32_t btn = macos_other_mouse_button_from_number([event buttonNumber]);
   int32_t mods = modifiers_from_ns_flags([event modifierFlags]);
   int32_t clicks = (int32_t)[event clickCount];
   if (clicks < 1) clicks = 1;
   prism_host_event_t ev = prism_event_pointer_down(
-      0, (double)pt.x, (double)pt.y, PRISM_MOUSE_BUTTON_MIDDLE, clicks, mods);
+      0, (double)pt.x, (double)pt.y, btn, clicks, mods);
+  record_mouse_button_telemetry(h, btn, (double)pt.x, (double)pt.y, clicks, mods);
   h->stats.ns_mouse_events_handled += 1;
   h->last_ns_event_rc = macos_dispatch_input_event(h, &ev);
 }
 
 - (void)otherMouseDragged:(NSEvent *)event {
+  prism_macos_host_t *h = self.host;
+  if (h != NULL) {
+    h->stats.last_mouse_button = macos_other_mouse_button_from_number([event buttonNumber]);
+    h->stats.ns_other_mouse_drag_events_handled += 1;
+  }
   [self mouseDragged:event];
 }
 
 - (void)otherMouseUp:(NSEvent *)event {
   prism_macos_host_t *h = self.host;
   if (h == NULL) return;
-  NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+  NSPoint pt = view_point_from_ns_event(self, h, event);
+  int32_t btn = macos_other_mouse_button_from_number([event buttonNumber]);
   int32_t mods = modifiers_from_ns_flags([event modifierFlags]);
   int32_t clicks = (int32_t)[event clickCount];
   if (clicks < 1) clicks = 1;
   prism_host_event_t ev = prism_event_pointer_up(
-      0, (double)pt.x, (double)pt.y, PRISM_MOUSE_BUTTON_MIDDLE, clicks, mods);
+      0, (double)pt.x, (double)pt.y, btn, clicks, mods);
+  record_mouse_button_telemetry(h, btn, (double)pt.x, (double)pt.y, clicks, mods);
   h->stats.ns_mouse_events_handled += 1;
   h->last_ns_event_rc = macos_dispatch_input_event(h, &ev);
 }
@@ -995,16 +1059,7 @@ static void ensure_ns_app_initialized(void) {
 - (void)scrollWheel:(NSEvent *)event {
   prism_macos_host_t *h = self.host;
   if (h == NULL) return;
-  NSPoint pt;
-  if ([event window] != nil || [event windowNumber] != 0) {
-    pt = [self convertPoint:[event locationInWindow] fromView:nil];
-  } else if (h->window != nil) {
-    NSPoint screen_pt = [event locationInWindow];
-    NSRect win_r = [h->window convertRectFromScreen:NSMakeRect(screen_pt.x, screen_pt.y, 0.0, 0.0)];
-    pt = [self convertPoint:win_r.origin fromView:nil];
-  } else {
-    pt = [self convertPoint:[event locationInWindow] fromView:nil];
-  }
+  NSPoint pt = view_point_from_ns_event(self, h, event);
 
   double raw_dx = (double)[event scrollingDeltaX];
   double raw_dy = (double)[event scrollingDeltaY];
@@ -5091,6 +5146,65 @@ int32_t prism_macos_host_send_ns_mouse_move(
   }
 }
 
+static CGFloat discover_cg_screen_height(void) {
+  CGEventRef probe = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, 0, 0);
+  if (probe == NULL) {
+    return 0.0;
+  }
+  CGEventSetLocation(probe, CGPointMake(0.0, 0.0));
+  NSEvent *ev = [NSEvent eventWithCGEvent:probe];
+  CFRelease(probe);
+  return (ev != nil) ? [ev locationInWindow].y : 0.0;
+}
+
+static CGEventFlags cg_flags_from_modifiers(int32_t modifiers) {
+  CGEventFlags cg_flags = 0;
+  if ((modifiers & PRISM_MODIFIER_SHIFT) != 0) cg_flags |= kCGEventFlagMaskShift;
+  if ((modifiers & PRISM_MODIFIER_CTRL) != 0) cg_flags |= kCGEventFlagMaskControl;
+  if ((modifiers & PRISM_MODIFIER_ALT) != 0) cg_flags |= kCGEventFlagMaskAlternate;
+  if ((modifiers & PRISM_MODIFIER_META) != 0) cg_flags |= kCGEventFlagMaskCommand;
+  return cg_flags;
+}
+
+static int is_other_mouse_button(int32_t button) {
+  return (button == PRISM_MOUSE_BUTTON_MIDDLE ||
+          button == PRISM_MOUSE_BUTTON_BACK ||
+          button == PRISM_MOUSE_BUTTON_FORWARD);
+}
+
+static NSEvent *create_other_mouse_ns_event(
+    prism_macos_host_t *host,
+    CGEventType cg_type,
+    double logical_x,
+    double logical_y,
+    int32_t button,
+    int32_t click_count,
+    int32_t modifiers) {
+  int64_t btn_num = 2;
+  if (button == PRISM_MOUSE_BUTTON_BACK) {
+    btn_num = 3;
+  } else if (button == PRISM_MOUSE_BUTTON_FORWARD) {
+    btn_num = 4;
+  }
+  NSPoint win_pt = [host->view convertPoint:NSMakePoint((CGFloat)logical_x, (CGFloat)logical_y)
+                                     toView:nil];
+  NSRect screen_r =
+      [host->window convertRectToScreen:NSMakeRect(win_pt.x, win_pt.y, 0.0, 0.0)];
+  CGFloat cg_screen_h = discover_cg_screen_height();
+  CGPoint cg_pt = CGPointMake(screen_r.origin.x, cg_screen_h - screen_r.origin.y);
+
+  CGEventRef cg = CGEventCreateMouseEvent(NULL, cg_type, cg_pt, (CGMouseButton)btn_num);
+  if (cg == NULL) {
+    return nil;
+  }
+  CGEventSetIntegerValueField(cg, kCGMouseEventButtonNumber, btn_num);
+  CGEventSetIntegerValueField(cg, kCGMouseEventClickState, (int64_t)(click_count > 0 ? click_count : 1));
+  CGEventSetFlags(cg, cg_flags_from_modifiers(modifiers));
+  NSEvent *ev = [NSEvent eventWithCGEvent:cg];
+  CFRelease(cg);
+  return ev;
+}
+
 int32_t prism_macos_host_send_ns_mouse_down(
     prism_macos_host_t *host,
     double logical_x,
@@ -5098,10 +5212,21 @@ int32_t prism_macos_host_send_ns_mouse_down(
     int32_t button,
     int32_t click_count,
     int32_t modifiers) {
-  if (host == NULL || host->view == nil || host->window == nil) {
+  if (host == NULL || host->view == nil || host->window == nil ||
+      !isfinite(logical_x) || !isfinite(logical_y)) {
     return PRISM_ERR_INVALID_ARG;
   }
   @autoreleasepool {
+    if (is_other_mouse_button(button)) {
+      NSEvent *ev = create_other_mouse_ns_event(
+          host, kCGEventOtherMouseDown, logical_x, logical_y, button, click_count, modifiers);
+      if (ev == nil) {
+        return PRISM_ERR_OUT_OF_MEMORY;
+      }
+      host->last_ns_event_rc = PRISM_ERR_INVALID_ARG;
+      [host->view otherMouseDown:ev];
+      return host->last_ns_event_rc;
+    }
     NSEventType etype = (button == PRISM_MOUSE_BUTTON_RIGHT) ? NSEventTypeRightMouseDown
                                                              : NSEventTypeLeftMouseDown;
     NSEvent *ev = [NSEvent mouseEventWithType:etype
@@ -5130,10 +5255,21 @@ int32_t prism_macos_host_send_ns_mouse_up(
     int32_t button,
     int32_t click_count,
     int32_t modifiers) {
-  if (host == NULL || host->view == nil || host->window == nil) {
+  if (host == NULL || host->view == nil || host->window == nil ||
+      !isfinite(logical_x) || !isfinite(logical_y)) {
     return PRISM_ERR_INVALID_ARG;
   }
   @autoreleasepool {
+    if (is_other_mouse_button(button)) {
+      NSEvent *ev = create_other_mouse_ns_event(
+          host, kCGEventOtherMouseUp, logical_x, logical_y, button, click_count, modifiers);
+      if (ev == nil) {
+        return PRISM_ERR_OUT_OF_MEMORY;
+      }
+      host->last_ns_event_rc = PRISM_ERR_INVALID_ARG;
+      [host->view otherMouseUp:ev];
+      return host->last_ns_event_rc;
+    }
     NSEventType etype = (button == PRISM_MOUSE_BUTTON_RIGHT) ? NSEventTypeRightMouseUp
                                                              : NSEventTypeLeftMouseUp;
     NSEvent *ev = [NSEvent mouseEventWithType:etype
@@ -5181,16 +5317,23 @@ int32_t prism_macos_host_send_ns_mouse_drag(
     double logical_y,
     int32_t button,
     int32_t modifiers) {
-  if (host == NULL || host->view == nil || host->window == nil) {
+  if (host == NULL || host->view == nil || host->window == nil ||
+      !isfinite(logical_x) || !isfinite(logical_y)) {
     return PRISM_ERR_INVALID_ARG;
   }
   @autoreleasepool {
-    NSEventType etype = NSEventTypeLeftMouseDragged;
-    if (button == PRISM_MOUSE_BUTTON_RIGHT) {
-      etype = NSEventTypeRightMouseDragged;
-    } else if (button == PRISM_MOUSE_BUTTON_MIDDLE) {
-      etype = NSEventTypeOtherMouseDragged;
+    if (is_other_mouse_button(button)) {
+      NSEvent *ev = create_other_mouse_ns_event(
+          host, kCGEventOtherMouseDragged, logical_x, logical_y, button, 1, modifiers);
+      if (ev == nil) {
+        return PRISM_ERR_OUT_OF_MEMORY;
+      }
+      host->last_ns_event_rc = PRISM_ERR_INVALID_ARG;
+      [host->view otherMouseDragged:ev];
+      return host->last_ns_event_rc;
     }
+    NSEventType etype = (button == PRISM_MOUSE_BUTTON_RIGHT) ? NSEventTypeRightMouseDragged
+                                                             : NSEventTypeLeftMouseDragged;
     NSEvent *ev = [NSEvent mouseEventWithType:etype
                                      location:window_point_from_logical(host, logical_x, logical_y)
                                 modifierFlags:ns_flags_from_modifiers(modifiers)
@@ -5203,24 +5346,11 @@ int32_t prism_macos_host_send_ns_mouse_drag(
     host->last_ns_event_rc = PRISM_ERR_INVALID_ARG;
     if (button == PRISM_MOUSE_BUTTON_RIGHT) {
       [host->view rightMouseDragged:ev];
-    } else if (button == PRISM_MOUSE_BUTTON_MIDDLE) {
-      [host->view otherMouseDragged:ev];
     } else {
       [host->view mouseDragged:ev];
     }
     return host->last_ns_event_rc;
   }
-}
-
-static CGFloat discover_cg_screen_height(void) {
-  CGEventRef probe = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, 0, 0);
-  if (probe == NULL) {
-    return 0.0;
-  }
-  CGEventSetLocation(probe, CGPointMake(0.0, 0.0));
-  NSEvent *ev = [NSEvent eventWithCGEvent:probe];
-  CFRelease(probe);
-  return (ev != nil) ? [ev locationInWindow].y : 0.0;
 }
 
 int32_t prism_macos_host_send_ns_scroll_wheel(
@@ -5257,12 +5387,7 @@ int32_t prism_macos_host_send_ns_scroll_wheel(
     CGFloat cg_screen_h = discover_cg_screen_height();
     CGEventSetLocation(cg, CGPointMake(screen_r.origin.x, cg_screen_h - screen_r.origin.y));
 
-    CGEventFlags cg_flags = 0;
-    if ((modifiers & PRISM_MODIFIER_SHIFT) != 0) cg_flags |= kCGEventFlagMaskShift;
-    if ((modifiers & PRISM_MODIFIER_CTRL) != 0) cg_flags |= kCGEventFlagMaskControl;
-    if ((modifiers & PRISM_MODIFIER_ALT) != 0) cg_flags |= kCGEventFlagMaskAlternate;
-    if ((modifiers & PRISM_MODIFIER_META) != 0) cg_flags |= kCGEventFlagMaskCommand;
-    CGEventSetFlags(cg, cg_flags);
+    CGEventSetFlags(cg, cg_flags_from_modifiers(modifiers));
 
     NSEvent *ev = [NSEvent eventWithCGEvent:cg];
     CFRelease(cg);

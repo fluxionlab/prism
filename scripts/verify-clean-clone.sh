@@ -62,9 +62,11 @@ if [[ -n "$(git status --porcelain)" ]]; then
   exit 1
 fi
 
-echo "==> [clean-clone 2/6] Running README quick-start gates (ensure-deps.sh, check-docs.sh, ci.sh)..."
+echo "==> [clean-clone 2/6] Running README quick-start gates (ensure-deps.sh, check-docs.sh, check-rc-cleanup.sh, ci.sh)..."
 bash scripts/ensure-deps.sh
 bash scripts/check-docs.sh
+bash scripts/check-rc-cleanup.sh --self-test
+bash scripts/check-rc-cleanup.sh
 bash scripts/ci.sh
 
 echo "==> [clean-clone 3/6] Swapping src/spine_native/app_entry.mbt with standalone custom business root..."
