@@ -1701,8 +1701,7 @@ static int32_t lr_read_gradient_stops(locus_reader_t *r, int32_t count, int32_t 
 
 static int32_t lr_read_paint(
     locus_reader_t *r,
-    int32_t *out_kind,
-    prism_color_t *out_solid_color,
+    prism_locus_op_t *op,
     int32_t *err_off) {
   int32_t tag_off = r->pos;
   int32_t kind = 0;
@@ -1712,8 +1711,14 @@ static int32_t lr_read_paint(
   int32_t aux = 0;
   if ((rc = lr_read_i32(r, &aux, err_off)) != PRISM_OK) return rc;
 
-  memset(out_solid_color, 0, sizeof(*out_solid_color));
-  *out_kind = kind;
+  memset(&op->color, 0, sizeof(op->color));
+  memset(&op->gradient_start, 0, sizeof(op->gradient_start));
+  memset(&op->gradient_end, 0, sizeof(op->gradient_end));
+  memset(&op->gradient_center, 0, sizeof(op->gradient_center));
+  op->gradient_radius = 0.0;
+  op->gradient_stop_count = 0;
+  op->gradient_stops_le_bytes = NULL;
+  op->paint_kind = kind;
 
   switch (kind) {
     case PRISM_PAINT_NONE:
@@ -1727,32 +1732,37 @@ static int32_t lr_read_paint(
         set_err_off(err_off, aux_off);
         return PRISM_ERR_NON_ZERO_PADDING;
       }
-      return lr_read_color(r, out_solid_color, err_off);
+      return lr_read_color(r, &op->color, err_off);
     case PRISM_PAINT_LINEAR_GRADIENT: {
       if (aux < 0) {
         set_err_off(err_off, aux_off);
         return PRISM_ERR_NEGATIVE_COUNT;
       }
-      prism_vec2_t s, e;
-      if ((rc = lr_read_vec2(r, &s, err_off)) != PRISM_OK) return rc;
-      if ((rc = lr_read_vec2(r, &e, err_off)) != PRISM_OK) return rc;
-      return lr_read_gradient_stops(r, aux, err_off);
+      if ((rc = lr_read_vec2(r, &op->gradient_start, err_off)) != PRISM_OK) return rc;
+      if ((rc = lr_read_vec2(r, &op->gradient_end, err_off)) != PRISM_OK) return rc;
+      const uint8_t *stops_ptr = (aux > 0) ? (r->bytes + r->pos) : NULL;
+      if ((rc = lr_read_gradient_stops(r, aux, err_off)) != PRISM_OK) return rc;
+      op->gradient_stop_count = aux;
+      op->gradient_stops_le_bytes = stops_ptr;
+      return PRISM_OK;
     }
     case PRISM_PAINT_RADIAL_GRADIENT: {
       if (aux < 0) {
         set_err_off(err_off, aux_off);
         return PRISM_ERR_NEGATIVE_COUNT;
       }
-      prism_vec2_t c;
-      double radius = 0.0;
-      if ((rc = lr_read_vec2(r, &c, err_off)) != PRISM_OK) return rc;
+      if ((rc = lr_read_vec2(r, &op->gradient_center, err_off)) != PRISM_OK) return rc;
       int32_t rad_off = r->pos;
-      if ((rc = lr_read_f64(r, &radius, err_off)) != PRISM_OK) return rc;
-      if (radius < 0.0) {
+      if ((rc = lr_read_f64(r, &op->gradient_radius, err_off)) != PRISM_OK) return rc;
+      if (op->gradient_radius < 0.0) {
         set_err_off(err_off, rad_off);
         return PRISM_ERR_INVALID_VALUE;
       }
-      return lr_read_gradient_stops(r, aux, err_off);
+      const uint8_t *stops_ptr = (aux > 0) ? (r->bytes + r->pos) : NULL;
+      if ((rc = lr_read_gradient_stops(r, aux, err_off)) != PRISM_OK) return rc;
+      op->gradient_stop_count = aux;
+      op->gradient_stops_le_bytes = stops_ptr;
+      return PRISM_OK;
     }
     default:
       set_err_off(err_off, tag_off);
@@ -1779,32 +1789,36 @@ static int32_t lr_read_stroke(
   }
   int32_t cap_off = r->pos;
   if ((rc = lr_read_i32(r, &op->stroke_cap, err_off)) != PRISM_OK) return rc;
-  if (op->stroke_cap < 0 || op->stroke_cap > 2) {
+  if (op->stroke_cap < PRISM_STROKE_CAP_BUTT || op->stroke_cap > PRISM_STROKE_CAP_SQUARE) {
     set_err_off(err_off, cap_off);
     return PRISM_ERR_INVALID_ENUM_TAG;
   }
   int32_t join_off = r->pos;
   if ((rc = lr_read_i32(r, &op->stroke_join, err_off)) != PRISM_OK) return rc;
-  if (op->stroke_join < 0 || op->stroke_join > 2) {
+  if (op->stroke_join < PRISM_STROKE_JOIN_MITER || op->stroke_join > PRISM_STROKE_JOIN_BEVEL) {
     set_err_off(err_off, join_off);
     return PRISM_ERR_INVALID_ENUM_TAG;
   }
   int32_t align_off = r->pos;
   if ((rc = lr_read_i32(r, &op->stroke_alignment, err_off)) != PRISM_OK) return rc;
-  if (op->stroke_alignment < 0 || op->stroke_alignment > 2) {
+  if (op->stroke_alignment < PRISM_STROKE_ALIGN_CENTER ||
+      op->stroke_alignment > PRISM_STROKE_ALIGN_OUTSIDE) {
     set_err_off(err_off, align_off);
     return PRISM_ERR_INVALID_ENUM_TAG;
   }
   if ((rc = lr_read_zero_pad(r, err_off)) != PRISM_OK) return rc;
-  return lr_read_paint(r, &op->paint_kind, &op->color, err_off);
+  return lr_read_paint(r, op, err_off);
 }
 
-static int32_t lr_read_vector_path(locus_reader_t *r, int32_t *err_off) {
+static int32_t lr_read_vector_path(
+    locus_reader_t *r,
+    prism_locus_op_t *op,
+    int32_t *err_off) {
   int32_t rule_off = r->pos;
   int32_t fill_rule = 0;
   int32_t rc;
   if ((rc = lr_read_i32(r, &fill_rule, err_off)) != PRISM_OK) return rc;
-  if (fill_rule < 0 || fill_rule > 1) {
+  if (fill_rule < PRISM_FILL_RULE_NON_ZERO || fill_rule > PRISM_FILL_RULE_EVEN_ODD) {
     set_err_off(err_off, rule_off);
     return PRISM_ERR_INVALID_ENUM_TAG;
   }
@@ -1820,6 +1834,7 @@ static int32_t lr_read_vector_path(locus_reader_t *r, int32_t *err_off) {
     set_err_off(err_off, r->pos);
     return PRISM_ERR_TRUNCATED_PAYLOAD;
   }
+  int32_t cmds_start = r->pos;
   for (int32_t i = 0; i < cmd_count; i++) {
     int32_t tag_off = r->pos;
     int32_t cmd_tag = 0;
@@ -1827,26 +1842,30 @@ static int32_t lr_read_vector_path(locus_reader_t *r, int32_t *err_off) {
     if ((rc = lr_read_zero_pad(r, err_off)) != PRISM_OK) return rc;
     prism_vec2_t p;
     switch (cmd_tag) {
-      case 0: /* MoveTo */
-      case 1: /* LineTo */
+      case PRISM_PATH_CMD_MOVE_TO:
+      case PRISM_PATH_CMD_LINE_TO:
         if ((rc = lr_read_vec2(r, &p, err_off)) != PRISM_OK) return rc;
         break;
-      case 2: /* QuadTo */
-        if ((rc = lr_read_vec2(r, &p, err_off)) != PRISM_OK) return rc;
-        if ((rc = lr_read_vec2(r, &p, err_off)) != PRISM_OK) return rc;
-        break;
-      case 3: /* CubicTo */
-        if ((rc = lr_read_vec2(r, &p, err_off)) != PRISM_OK) return rc;
+      case PRISM_PATH_CMD_QUAD_TO:
         if ((rc = lr_read_vec2(r, &p, err_off)) != PRISM_OK) return rc;
         if ((rc = lr_read_vec2(r, &p, err_off)) != PRISM_OK) return rc;
         break;
-      case 4: /* Close */
+      case PRISM_PATH_CMD_CUBIC_TO:
+        if ((rc = lr_read_vec2(r, &p, err_off)) != PRISM_OK) return rc;
+        if ((rc = lr_read_vec2(r, &p, err_off)) != PRISM_OK) return rc;
+        if ((rc = lr_read_vec2(r, &p, err_off)) != PRISM_OK) return rc;
+        break;
+      case PRISM_PATH_CMD_CLOSE:
         break;
       default:
         set_err_off(err_off, tag_off);
         return PRISM_ERR_INVALID_ENUM_TAG;
     }
   }
+  op->path_fill_rule = fill_rule;
+  op->path_command_count = cmd_count;
+  op->path_commands_wire_bytes = r->pos - cmds_start;
+  op->path_commands_le_bytes = (cmd_count > 0) ? (r->bytes + cmds_start) : NULL;
   return PRISM_OK;
 }
 
@@ -1919,7 +1938,7 @@ static int32_t decode_single_op(
       if ((rc = lr_read_rounded_rect(r, &out_op->rounded_rect, err_off)) != PRISM_OK) return rc;
       break;
     case PRISM_LOCUS_OP_PUSH_CLIP_PATH:
-      if ((rc = lr_read_vector_path(r, err_off)) != PRISM_OK) return rc;
+      if ((rc = lr_read_vector_path(r, out_op, err_off)) != PRISM_OK) return rc;
       break;
     case PRISM_LOCUS_OP_PUSH_OPACITY_LAYER: {
       if ((rc = lr_check_fixed_len(rec_start, 56, record_bytes, err_off)) != PRISM_OK) return rc;
@@ -1932,7 +1951,8 @@ static int32_t decode_single_op(
       if ((rc = lr_read_rect(r, 0, &out_op->rect, err_off)) != PRISM_OK) return rc;
       int32_t bm_off = r->pos;
       if ((rc = lr_read_i32(r, &out_op->blend_mode, err_off)) != PRISM_OK) return rc;
-      if (out_op->blend_mode < 0 || out_op->blend_mode > 9) {
+      if (out_op->blend_mode < PRISM_BLEND_MODE_NORMAL ||
+          out_op->blend_mode > PRISM_BLEND_MODE_CLEAR) {
         set_err_off(err_off, bm_off);
         return PRISM_ERR_INVALID_ENUM_TAG;
       }
@@ -1941,7 +1961,7 @@ static int32_t decode_single_op(
     }
     case PRISM_LOCUS_OP_DRAW_RECT_FILL:
       if ((rc = lr_read_rect(r, 0, &out_op->rect, err_off)) != PRISM_OK) return rc;
-      if ((rc = lr_read_paint(r, &out_op->paint_kind, &out_op->color, err_off)) != PRISM_OK) return rc;
+      if ((rc = lr_read_paint(r, out_op, err_off)) != PRISM_OK) return rc;
       break;
     case PRISM_LOCUS_OP_DRAW_RECT_STROKE:
       if ((rc = lr_read_rect(r, 0, &out_op->rect, err_off)) != PRISM_OK) return rc;
@@ -1949,7 +1969,7 @@ static int32_t decode_single_op(
       break;
     case PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_FILL:
       if ((rc = lr_read_rounded_rect(r, &out_op->rounded_rect, err_off)) != PRISM_OK) return rc;
-      if ((rc = lr_read_paint(r, &out_op->paint_kind, &out_op->color, err_off)) != PRISM_OK) return rc;
+      if ((rc = lr_read_paint(r, out_op, err_off)) != PRISM_OK) return rc;
       break;
     case PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_STROKE:
       if ((rc = lr_read_rounded_rect(r, &out_op->rounded_rect, err_off)) != PRISM_OK) return rc;
@@ -1972,11 +1992,11 @@ static int32_t decode_single_op(
       break;
     }
     case PRISM_LOCUS_OP_DRAW_PATH_FILL:
-      if ((rc = lr_read_vector_path(r, err_off)) != PRISM_OK) return rc;
-      if ((rc = lr_read_paint(r, &out_op->paint_kind, &out_op->color, err_off)) != PRISM_OK) return rc;
+      if ((rc = lr_read_vector_path(r, out_op, err_off)) != PRISM_OK) return rc;
+      if ((rc = lr_read_paint(r, out_op, err_off)) != PRISM_OK) return rc;
       break;
     case PRISM_LOCUS_OP_DRAW_PATH_STROKE:
-      if ((rc = lr_read_vector_path(r, err_off)) != PRISM_OK) return rc;
+      if ((rc = lr_read_vector_path(r, out_op, err_off)) != PRISM_OK) return rc;
       if ((rc = lr_read_stroke(r, out_op, err_off)) != PRISM_OK) return rc;
       break;
     case PRISM_LOCUS_OP_DRAW_TEXT_RUN: {
@@ -2464,6 +2484,33 @@ void prism_locus_op_cursor_init(
   cursor->offset = PRISM_LOCUS_HEADER_BYTES + view->damage_count * PRISM_LOCUS_RECT_BYTES;
 }
 
+void prism_locus_op_cursor_init_raw(
+    prism_locus_op_cursor_t *cursor,
+    const uint8_t *display_bytes,
+    int32_t display_len,
+    int32_t damage_count,
+    int32_t command_count) {
+  if (cursor == NULL) {
+    return;
+  }
+  memset(cursor, 0, sizeof(*cursor));
+  if (display_bytes == NULL || display_len < PRISM_LOCUS_HEADER_BYTES ||
+      damage_count < 0 || command_count < 0) {
+    return;
+  }
+  int64_t start64 =
+      (int64_t)PRISM_LOCUS_HEADER_BYTES +
+      (int64_t)damage_count * (int64_t)PRISM_LOCUS_RECT_BYTES;
+  if (start64 > (int64_t)display_len) {
+    return;
+  }
+  cursor->display_bytes = display_bytes;
+  cursor->display_len = display_len;
+  cursor->command_count = command_count;
+  cursor->index = 0;
+  cursor->offset = (int32_t)start64;
+}
+
 int32_t prism_locus_next_op(
     prism_locus_op_cursor_t *cursor,
     prism_locus_op_t *out_op) {
@@ -2481,6 +2528,109 @@ int32_t prism_locus_next_op(
   int32_t rc = decode_single_op(&r, cursor->display_len, out_op, &err_off);
   if (rc != PRISM_OK) {
     return rc;
+  }
+  cursor->offset = r.pos;
+  cursor->index += 1;
+  return 1;
+}
+
+int32_t prism_locus_op_gradient_stop(
+    const prism_locus_op_t *op,
+    int32_t index,
+    double *out_offset,
+    prism_color_t *out_color) {
+  if (op == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (op->paint_kind != PRISM_PAINT_LINEAR_GRADIENT &&
+      op->paint_kind != PRISM_PAINT_RADIAL_GRADIENT) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (index < 0 || index >= op->gradient_stop_count ||
+      op->gradient_stops_le_bytes == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  const uint8_t *p =
+      op->gradient_stops_le_bytes +
+      (size_t)index * (size_t)PRISM_LOCUS_GRADIENT_STOP_BYTES;
+  if (out_offset != NULL) {
+    *out_offset = read_f64_le(p + 0);
+  }
+  if (out_color != NULL) {
+    out_color->r = read_f64_le(p + 8);
+    out_color->g = read_f64_le(p + 16);
+    out_color->b = read_f64_le(p + 24);
+    out_color->a = read_f64_le(p + 32);
+  }
+  return PRISM_OK;
+}
+
+void prism_locus_path_cursor_init(
+    prism_locus_path_cursor_t *cursor,
+    const prism_locus_op_t *op) {
+  if (cursor == NULL) {
+    return;
+  }
+  memset(cursor, 0, sizeof(*cursor));
+  if (op == NULL) {
+    return;
+  }
+  if (op->opcode != PRISM_LOCUS_OP_PUSH_CLIP_PATH &&
+      op->opcode != PRISM_LOCUS_OP_DRAW_PATH_FILL &&
+      op->opcode != PRISM_LOCUS_OP_DRAW_PATH_STROKE) {
+    return;
+  }
+  cursor->commands_le_bytes = op->path_commands_le_bytes;
+  cursor->wire_bytes = op->path_commands_wire_bytes;
+  cursor->command_count = op->path_command_count;
+  cursor->index = 0;
+  cursor->offset = 0;
+}
+
+int32_t prism_locus_path_next_cmd(
+    prism_locus_path_cursor_t *cursor,
+    prism_locus_path_cmd_t *out_cmd) {
+  if (cursor == NULL || out_cmd == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (cursor->index >= cursor->command_count) {
+    return 0;
+  }
+  if (cursor->commands_le_bytes == NULL ||
+      cursor->offset < 0 ||
+      cursor->wire_bytes < 0 ||
+      cursor->offset > cursor->wire_bytes) {
+    return PRISM_ERR_TRUNCATED_PAYLOAD;
+  }
+  memset(out_cmd, 0, sizeof(*out_cmd));
+  locus_reader_t r;
+  r.bytes = cursor->commands_le_bytes;
+  r.pos = cursor->offset;
+  r.limit = cursor->wire_bytes;
+  int32_t err_off = 0;
+  int32_t cmd_tag = 0;
+  int32_t rc = lr_read_i32(&r, &cmd_tag, &err_off);
+  if (rc != PRISM_OK) return rc;
+  if ((rc = lr_read_zero_pad(&r, &err_off)) != PRISM_OK) return rc;
+  out_cmd->tag = cmd_tag;
+  switch (cmd_tag) {
+    case PRISM_PATH_CMD_MOVE_TO:
+    case PRISM_PATH_CMD_LINE_TO:
+      if ((rc = lr_read_vec2(&r, &out_cmd->p0, &err_off)) != PRISM_OK) return rc;
+      break;
+    case PRISM_PATH_CMD_QUAD_TO:
+      if ((rc = lr_read_vec2(&r, &out_cmd->p0, &err_off)) != PRISM_OK) return rc;
+      if ((rc = lr_read_vec2(&r, &out_cmd->p1, &err_off)) != PRISM_OK) return rc;
+      break;
+    case PRISM_PATH_CMD_CUBIC_TO:
+      if ((rc = lr_read_vec2(&r, &out_cmd->p0, &err_off)) != PRISM_OK) return rc;
+      if ((rc = lr_read_vec2(&r, &out_cmd->p1, &err_off)) != PRISM_OK) return rc;
+      if ((rc = lr_read_vec2(&r, &out_cmd->p2, &err_off)) != PRISM_OK) return rc;
+      break;
+    case PRISM_PATH_CMD_CLOSE:
+      break;
+    default:
+      return PRISM_ERR_INVALID_ENUM_TAG;
   }
   cursor->offset = r.pos;
   cursor->index += 1;

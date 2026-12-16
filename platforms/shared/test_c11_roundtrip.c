@@ -29,10 +29,18 @@ __declspec(dllimport) int __stdcall K32GetProcessMemoryInfo(
 #endif
 
 #include "prism_a11y_tree.h"
+#include "prism_image_pool.h"
 #include "prism_menu_tree.h"
 #include "prism_spine_bridge.h"
 #include "prism_text_pool.h"
 #include "prism_wire.h"
+
+extern uint64_t prism_window_create_with_platform(
+    int32_t app_kind,
+    double width,
+    double height,
+    double scale_factor,
+    int32_t platform_tag);
 
 static uint64_t c11_sample_process_rss_bytes(void) {
 #if defined(__APPLE__)
@@ -5185,6 +5193,1113 @@ static void test_m02_c11_endurance_200_rounds_and_rss_steady_state(void) {
          tail_slope_kb_r);
 }
 
+/* ---- Test 30 (R-01 / C-01): Lossless 17-op @locus wire decode & adversarial checks ---- */
+
+typedef struct locus_buf {
+  uint8_t data[16384];
+  size_t len;
+} locus_buf_t;
+
+static void lb_u32(locus_buf_t *b, uint32_t v) {
+  b->data[b->len++] = (uint8_t)(v & 0xFFU);
+  b->data[b->len++] = (uint8_t)((v >> 8) & 0xFFU);
+  b->data[b->len++] = (uint8_t)((v >> 16) & 0xFFU);
+  b->data[b->len++] = (uint8_t)((v >> 24) & 0xFFU);
+}
+
+static void lb_i32(locus_buf_t *b, int32_t v) {
+  uint32_t u = 0;
+  memcpy(&u, &v, sizeof(u));
+  lb_u32(b, u);
+}
+
+static void lb_f64(locus_buf_t *b, double v) {
+  uint64_t u = 0;
+  memcpy(&u, &v, sizeof(u));
+  lb_u32(b, (uint32_t)(u & 0xFFFFFFFFULL));
+  lb_u32(b, (uint32_t)((u >> 32) & 0xFFFFFFFFULL));
+}
+
+static void lb_vec2(locus_buf_t *b, double x, double y) {
+  lb_f64(b, x);
+  lb_f64(b, y);
+}
+
+static void lb_rect(locus_buf_t *b, double x, double y, double w, double h) {
+  lb_f64(b, x);
+  lb_f64(b, y);
+  lb_f64(b, w);
+  lb_f64(b, h);
+}
+
+static void lb_radii(
+    locus_buf_t *b,
+    double tlx, double tly,
+    double trx, double try_,
+    double brx, double bry,
+    double blx, double bly) {
+  lb_vec2(b, tlx, tly);
+  lb_vec2(b, trx, try_);
+  lb_vec2(b, brx, bry);
+  lb_vec2(b, blx, bly);
+}
+
+static void lb_rrect(
+    locus_buf_t *b,
+    double x, double y, double w, double h,
+    double tlx, double tly,
+    double trx, double try_,
+    double brx, double bry,
+    double blx, double bly) {
+  lb_rect(b, x, y, w, h);
+  lb_radii(b, tlx, tly, trx, try_, brx, bry, blx, bly);
+}
+
+static void lb_color(locus_buf_t *b, double r, double g, double bl, double a) {
+  lb_f64(b, r);
+  lb_f64(b, g);
+  lb_f64(b, bl);
+  lb_f64(b, a);
+}
+
+static void lb_patch_i32(locus_buf_t *b, size_t off, int32_t v) {
+  uint32_t u = 0;
+  memcpy(&u, &v, sizeof(u));
+  b->data[off + 0] = (uint8_t)(u & 0xFFU);
+  b->data[off + 1] = (uint8_t)((u >> 8) & 0xFFU);
+  b->data[off + 2] = (uint8_t)((u >> 16) & 0xFFU);
+  b->data[off + 3] = (uint8_t)((u >> 24) & 0xFFU);
+}
+
+static void lb_patch_f64(locus_buf_t *b, size_t off, double v) {
+  uint64_t u = 0;
+  memcpy(&u, &v, sizeof(u));
+  for (size_t i = 0; i < 8; i++) {
+    b->data[off + i] = (uint8_t)((u >> (i * 8)) & 0xFFU);
+  }
+}
+
+static void lb_write_sample_path(locus_buf_t *b, int32_t fill_rule) {
+  /* 5 commands: MoveTo, LineTo, QuadTo, CubicTo, Close */
+  lb_i32(b, fill_rule);
+  lb_i32(b, 5);
+  /* MoveTo(10, 20) */
+  lb_i32(b, PRISM_PATH_CMD_MOVE_TO);
+  lb_i32(b, 0);
+  lb_vec2(b, 10.0, 20.0);
+  /* LineTo(110, 20) */
+  lb_i32(b, PRISM_PATH_CMD_LINE_TO);
+  lb_i32(b, 0);
+  lb_vec2(b, 110.0, 20.0);
+  /* QuadTo(ctrl=(130, 60), to=(110, 100)) */
+  lb_i32(b, PRISM_PATH_CMD_QUAD_TO);
+  lb_i32(b, 0);
+  lb_vec2(b, 130.0, 60.0);
+  lb_vec2(b, 110.0, 100.0);
+  /* CubicTo(c1=(80, 120), c2=(40, 120), to=(10, 100)) */
+  lb_i32(b, PRISM_PATH_CMD_CUBIC_TO);
+  lb_i32(b, 0);
+  lb_vec2(b, 80.0, 120.0);
+  lb_vec2(b, 40.0, 120.0);
+  lb_vec2(b, 10.0, 100.0);
+  /* Close */
+  lb_i32(b, PRISM_PATH_CMD_CLOSE);
+  lb_i32(b, 0);
+}
+
+static void lb_write_linear_gradient(locus_buf_t *b) {
+  lb_i32(b, PRISM_PAINT_LINEAR_GRADIENT);
+  lb_i32(b, 3); /* 3 stops */
+  lb_vec2(b, 0.0, 10.0);
+  lb_vec2(b, 200.0, 90.0);
+  lb_f64(b, 0.0);
+  lb_color(b, 1.0, 0.0, 0.0, 1.0);
+  lb_f64(b, 0.5);
+  lb_color(b, 0.0, 1.0, 0.0, 0.75);
+  lb_f64(b, 1.0);
+  lb_color(b, 0.0, 0.0, 1.0, 0.5);
+}
+
+static void lb_write_radial_gradient(locus_buf_t *b) {
+  lb_i32(b, PRISM_PAINT_RADIAL_GRADIENT);
+  lb_i32(b, 2); /* 2 stops */
+  lb_vec2(b, 64.0, 48.0);
+  lb_f64(b, 32.5);
+  lb_f64(b, 0.125);
+  lb_color(b, 0.9, 0.8, 0.1, 1.0);
+  lb_f64(b, 0.875);
+  lb_color(b, 0.2, 0.3, 0.4, 0.25);
+}
+
+static void test_locus_all_17_ops_lossless_wire_roundtrip(void) {
+  locus_buf_t df;
+  memset(&df, 0, sizeof(df));
+
+  /* 24-byte @locus DisplayFrame header (byte_length & command_count patched at end) */
+  lb_u32(&df, PRISM_LOCUS_WIRE_MAGIC);
+  lb_i32(&df, PRISM_LOCUS_WIRE_VERSION);
+  lb_i32(&df, 1); /* damage_count */
+  lb_i32(&df, 0); /* command_count placeholder at offset 12 */
+  lb_i32(&df, 0); /* byte_length placeholder at offset 16 */
+  lb_i32(&df, PRISM_LOCUS_FLAG_PIXEL_SNAPPED);
+
+  /* 1 damage rect */
+  lb_rect(&df, 0.0, 0.0, 640.0, 480.0);
+
+  int32_t op_count = 0;
+
+  /* 1. OP_PUSH_TRANSFORM */
+  {
+    size_t start = df.len;
+    lb_i32(&df, PRISM_LOCUS_OP_PUSH_TRANSFORM);
+    lb_i32(&df, 0);
+    lb_f64(&df, 1.0);
+    lb_f64(&df, 0.25);
+    lb_f64(&df, -0.25);
+    lb_f64(&df, 2.0);
+    lb_f64(&df, 12.5);
+    lb_f64(&df, 24.5);
+    lb_patch_i32(&df, start + 4, (int32_t)(df.len - start));
+    op_count += 1;
+  }
+  /* 2. OP_PUSH_CLIP_RECT */
+  {
+    size_t start = df.len;
+    lb_i32(&df, PRISM_LOCUS_OP_PUSH_CLIP_RECT);
+    lb_i32(&df, 0);
+    lb_rect(&df, 4.0, 8.0, 300.0, 200.0);
+    lb_patch_i32(&df, start + 4, (int32_t)(df.len - start));
+    op_count += 1;
+  }
+  /* 3. OP_PUSH_CLIP_ROUNDED_RECT */
+  {
+    size_t start = df.len;
+    lb_i32(&df, PRISM_LOCUS_OP_PUSH_CLIP_ROUNDED_RECT);
+    lb_i32(&df, 0);
+    lb_rrect(&df, 6.0, 10.0, 280.0, 180.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0);
+    lb_patch_i32(&df, start + 4, (int32_t)(df.len - start));
+    op_count += 1;
+  }
+  /* 4. OP_PUSH_CLIP_PATH (EvenOdd, all 5 path commands) */
+  size_t clip_path_rec_off = df.len;
+  {
+    size_t start = df.len;
+    lb_i32(&df, PRISM_LOCUS_OP_PUSH_CLIP_PATH);
+    lb_i32(&df, 0);
+    lb_write_sample_path(&df, PRISM_FILL_RULE_EVEN_ODD);
+    lb_patch_i32(&df, start + 4, (int32_t)(df.len - start));
+    op_count += 1;
+  }
+  /* 5. OP_PUSH_OPACITY_LAYER (Multiply blend mode) */
+  size_t opacity_rec_off = df.len;
+  {
+    size_t start = df.len;
+    lb_i32(&df, PRISM_LOCUS_OP_PUSH_OPACITY_LAYER);
+    lb_i32(&df, 0);
+    lb_f64(&df, 0.75);
+    lb_rect(&df, 10.0, 12.0, 220.0, 140.0);
+    lb_i32(&df, PRISM_BLEND_MODE_MULTIPLY);
+    lb_i32(&df, 0);
+    lb_patch_i32(&df, start + 4, (int32_t)(df.len - start));
+    op_count += 1;
+  }
+  /* 6. OP_DRAW_RECT_FILL (LinearGradient with 3 stops) */
+  size_t rect_fill_lin_off = df.len;
+  {
+    size_t start = df.len;
+    lb_i32(&df, PRISM_LOCUS_OP_DRAW_RECT_FILL);
+    lb_i32(&df, 0);
+    lb_rect(&df, 12.0, 14.0, 180.0, 60.0);
+    lb_write_linear_gradient(&df);
+    lb_patch_i32(&df, start + 4, (int32_t)(df.len - start));
+    op_count += 1;
+  }
+  /* 7. OP_DRAW_RECT_STROKE (Inside alignment + RadialGradient) */
+  size_t rect_stroke_rad_off = df.len;
+  {
+    size_t start = df.len;
+    lb_i32(&df, PRISM_LOCUS_OP_DRAW_RECT_STROKE);
+    lb_i32(&df, 0);
+    lb_rect(&df, 16.0, 18.0, 150.0, 50.0);
+    lb_f64(&df, 4.0); /* width */
+    lb_f64(&df, 6.0); /* miter_limit */
+    lb_i32(&df, PRISM_STROKE_CAP_ROUND);
+    lb_i32(&df, PRISM_STROKE_JOIN_BEVEL);
+    lb_i32(&df, PRISM_STROKE_ALIGN_INSIDE);
+    lb_i32(&df, 0);
+    lb_write_radial_gradient(&df);
+    lb_patch_i32(&df, start + 4, (int32_t)(df.len - start));
+    op_count += 1;
+  }
+  /* 8. OP_DRAW_ROUNDED_RECT_FILL (RadialGradient) */
+  {
+    size_t start = df.len;
+    lb_i32(&df, PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_FILL);
+    lb_i32(&df, 0);
+    lb_rrect(&df, 20.0, 22.0, 120.0, 44.0, 8.0, 8.0, 8.0, 8.0, 8.0, 8.0, 8.0, 8.0);
+    lb_write_radial_gradient(&df);
+    lb_patch_i32(&df, start + 4, (int32_t)(df.len - start));
+    op_count += 1;
+  }
+  /* 9. OP_DRAW_ROUNDED_RECT_STROKE (Outside alignment + LinearGradient) */
+  {
+    size_t start = df.len;
+    lb_i32(&df, PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_STROKE);
+    lb_i32(&df, 0);
+    lb_rrect(&df, 24.0, 26.0, 100.0, 40.0, 6.0, 6.0, 6.0, 6.0, 6.0, 6.0, 6.0, 6.0);
+    lb_f64(&df, 3.0);
+    lb_f64(&df, 4.0);
+    lb_i32(&df, PRISM_STROKE_CAP_SQUARE);
+    lb_i32(&df, PRISM_STROKE_JOIN_ROUND);
+    lb_i32(&df, PRISM_STROKE_ALIGN_OUTSIDE);
+    lb_i32(&df, 0);
+    lb_write_linear_gradient(&df);
+    lb_patch_i32(&df, start + 4, (int32_t)(df.len - start));
+    op_count += 1;
+  }
+  /* 10. OP_DRAW_BOX_SHADOW (outer shadow with spread) */
+  size_t box_shadow_off = df.len;
+  {
+    size_t start = df.len;
+    lb_i32(&df, PRISM_LOCUS_OP_DRAW_BOX_SHADOW);
+    lb_i32(&df, 0);
+    lb_rrect(&df, 30.0, 32.0, 90.0, 48.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0);
+    lb_vec2(&df, 2.5, 5.5); /* shadow_offset */
+    lb_f64(&df, 12.5);      /* blur_radius */
+    lb_f64(&df, 3.5);       /* spread_radius */
+    lb_color(&df, 0.1, 0.2, 0.3, 0.6);
+    lb_i32(&df, 0);         /* inset = false */
+    lb_i32(&df, 0);
+    lb_patch_i32(&df, start + 4, (int32_t)(df.len - start));
+    op_count += 1;
+  }
+  /* 11. OP_DRAW_BOX_SHADOW (inset shadow with negative spread) */
+  {
+    size_t start = df.len;
+    lb_i32(&df, PRISM_LOCUS_OP_DRAW_BOX_SHADOW);
+    lb_i32(&df, 0);
+    lb_rrect(&df, 30.0, 32.0, 90.0, 48.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0);
+    lb_vec2(&df, -1.5, 2.0);
+    lb_f64(&df, 8.0);
+    lb_f64(&df, -2.0);
+    lb_color(&df, 0.0, 0.0, 0.0, 0.45);
+    lb_i32(&df, 1); /* inset = true */
+    lb_i32(&df, 0);
+    lb_patch_i32(&df, start + 4, (int32_t)(df.len - start));
+    op_count += 1;
+  }
+  /* 12. OP_DRAW_PATH_FILL (NonZero + LinearGradient) */
+  {
+    size_t start = df.len;
+    lb_i32(&df, PRISM_LOCUS_OP_DRAW_PATH_FILL);
+    lb_i32(&df, 0);
+    lb_write_sample_path(&df, PRISM_FILL_RULE_NON_ZERO);
+    lb_write_linear_gradient(&df);
+    lb_patch_i32(&df, start + 4, (int32_t)(df.len - start));
+    op_count += 1;
+  }
+  /* 13. OP_DRAW_PATH_STROKE (EvenOdd + Center alignment + RadialGradient) */
+  {
+    size_t start = df.len;
+    lb_i32(&df, PRISM_LOCUS_OP_DRAW_PATH_STROKE);
+    lb_i32(&df, 0);
+    lb_write_sample_path(&df, PRISM_FILL_RULE_EVEN_ODD);
+    lb_f64(&df, 2.5);
+    lb_f64(&df, 8.0);
+    lb_i32(&df, PRISM_STROKE_CAP_BUTT);
+    lb_i32(&df, PRISM_STROKE_JOIN_MITER);
+    lb_i32(&df, PRISM_STROKE_ALIGN_CENTER);
+    lb_i32(&df, 0);
+    lb_write_radial_gradient(&df);
+    lb_patch_i32(&df, start + 4, (int32_t)(df.len - start));
+    op_count += 1;
+  }
+  /* 14. OP_DRAW_TEXT_RUN */
+  {
+    size_t start = df.len;
+    lb_i32(&df, PRISM_LOCUS_OP_DRAW_TEXT_RUN);
+    lb_i32(&df, 0);
+    lb_i32(&df, 7); /* shaped_text_id */
+    lb_i32(&df, 1); /* has_baseline */
+    lb_f64(&df, 14.5);
+    lb_rect(&df, 40.0, 44.0, 120.0, 20.0);
+    lb_color(&df, 0.05, 0.1, 0.15, 1.0);
+    lb_i32(&df, PRISM_TEXT_DECO_UNDERLINE);
+    lb_i32(&df, 1); /* has_decoration_color */
+    lb_color(&df, 0.8, 0.1, 0.2, 1.0);
+    lb_f64(&df, 1.5);
+    lb_patch_i32(&df, start + 4, (int32_t)(df.len - start));
+    op_count += 1;
+  }
+  /* 15. OP_DRAW_IMAGE */
+  size_t image_rec_off = df.len;
+  {
+    size_t start = df.len;
+    lb_i32(&df, PRISM_LOCUS_OP_DRAW_IMAGE);
+    lb_i32(&df, 0);
+    lb_i32(&df, 42); /* image_id */
+    lb_i32(&df, PRISM_IMAGE_FIT_COVER);
+    lb_i32(&df, 1); /* has_source_rect */
+    lb_i32(&df, 0); /* pad */
+    lb_rect(&df, 50.0, 60.0, 96.0, 64.0);
+    lb_rect(&df, 4.0, 8.0, 48.0, 32.0);
+    lb_radii(&df, 6.0, 6.0, 8.0, 8.0, 10.0, 10.0, 12.0, 12.0);
+    lb_patch_i32(&df, start + 4, (int32_t)(df.len - start));
+    op_count += 1;
+  }
+  /* 16..20. Balanced pops (PopOpacityLayer, 3x PopClip, PopTransform) */
+  {
+    const int32_t pops[5] = {
+        PRISM_LOCUS_OP_POP_OPACITY_LAYER,
+        PRISM_LOCUS_OP_POP_CLIP,
+        PRISM_LOCUS_OP_POP_CLIP,
+        PRISM_LOCUS_OP_POP_CLIP,
+        PRISM_LOCUS_OP_POP_TRANSFORM,
+    };
+    for (int i = 0; i < 5; i++) {
+      lb_i32(&df, pops[i]);
+      lb_i32(&df, 8);
+      op_count += 1;
+    }
+  }
+
+  lb_patch_i32(&df, 12, op_count);
+  lb_patch_i32(&df, 16, (int32_t)df.len);
+
+  /* Validate standalone @locus DisplayFrame */
+  int32_t v_dmg = 0, v_ops = 0, v_flags = 0, v_err = 0;
+  CHECK_EQ_I32(
+      prism_validate_locus_display_frame(df.data, df.len, &v_dmg, &v_ops, &v_flags, &v_err),
+      PRISM_OK,
+      "standalone 17-op @locus DisplayFrame validated");
+  CHECK_EQ_I32(v_dmg, 1, "damage_count == 1");
+  CHECK_EQ_I32(v_ops, op_count, "command_count matches");
+  CHECK_EQ_I32(v_flags, PRISM_LOCUS_FLAG_PIXEL_SNAPPED, "pixel snapped flag");
+
+  /* Wrap inside a full PRMF FrameCommit envelope and decode end-to-end */
+  locus_buf_t commit;
+  memset(&commit, 0, sizeof(commit));
+  lb_u32(&commit, PRISM_FRAME_COMMIT_MAGIC);
+  lb_i32(&commit, PRISM_PROTOCOL_VERSION);
+  lb_i32(&commit, 1); /* frame_seq */
+  lb_i32(&commit, PRISM_FRAME_FLAG_HAS_DAMAGE | PRISM_FRAME_FLAG_HAS_OPS);
+  lb_i32(&commit, PRISM_CURSOR_ARROW);
+  lb_i32(&commit, 0); /* acq_count */
+  lb_i32(&commit, 0); /* ret_count */
+  lb_i32(&commit, (int32_t)df.len);
+  lb_i32(&commit, (int32_t)(PRISM_FRAME_COMMIT_HEADER_BYTES + df.len));
+  lb_i32(&commit, 0); /* reserved */
+  memcpy(commit.data + commit.len, df.data, df.len);
+  commit.len += df.len;
+
+  prism_frame_commit_view_t view;
+  int32_t err_off = 0;
+  CHECK_EQ_I32(
+      prism_decode_frame_commit(commit.data, commit.len, &view, &err_off),
+      PRISM_OK,
+      "17-op FrameCommit decoded");
+
+  /* Iterate all ops via FrameCommit cursor AND assert every single field lossless */
+  prism_locus_op_cursor_t cur;
+  prism_locus_op_cursor_init(&cur, &view);
+  prism_locus_op_t op;
+  uint32_t seen_opcode_mask = 0U;
+  int32_t decoded_count = 0;
+  int32_t saw_outer_shadow = 0;
+  int32_t saw_inner_shadow = 0;
+  int32_t saw_path_clip = 0;
+  int32_t saw_path_fill = 0;
+  int32_t saw_path_stroke = 0;
+  int32_t saw_lin_grad = 0;
+  int32_t saw_rad_grad = 0;
+  int32_t saw_image = 0;
+  int32_t step = 0;
+  while ((step = prism_locus_next_op(&cur, &op)) == 1) {
+    decoded_count += 1;
+    CHECK(op.opcode >= 1 && op.opcode <= 17, "opcode in 1..17");
+    seen_opcode_mask |= (1U << (uint32_t)(op.opcode - 1));
+
+    if (op.opcode == PRISM_LOCUS_OP_PUSH_OPACITY_LAYER) {
+      CHECK(op.opacity == 0.75, "opacity 0.75");
+      CHECK_EQ_I32(op.blend_mode, PRISM_BLEND_MODE_MULTIPLY, "blend_mode Multiply");
+    } else if (op.opcode == PRISM_LOCUS_OP_DRAW_RECT_FILL) {
+      CHECK_EQ_I32(op.paint_kind, PRISM_PAINT_LINEAR_GRADIENT, "RectFill LinearGradient");
+      CHECK(op.gradient_start.x == 0.0 && op.gradient_start.y == 10.0, "lin start");
+      CHECK(op.gradient_end.x == 200.0 && op.gradient_end.y == 90.0, "lin end");
+      CHECK_EQ_I32(op.gradient_stop_count, 3, "lin 3 stops");
+      double off0 = -1.0, off1 = -1.0, off2 = -1.0;
+      prism_color_t c0, c1, c2;
+      CHECK_EQ_I32(prism_locus_op_gradient_stop(&op, 0, &off0, &c0), PRISM_OK, "stop 0");
+      CHECK_EQ_I32(prism_locus_op_gradient_stop(&op, 1, &off1, &c1), PRISM_OK, "stop 1");
+      CHECK_EQ_I32(prism_locus_op_gradient_stop(&op, 2, &off2, &c2), PRISM_OK, "stop 2");
+      CHECK(off0 == 0.0 && c0.r == 1.0 && c0.g == 0.0 && c0.b == 0.0 && c0.a == 1.0, "stop 0 exact");
+      CHECK(off1 == 0.5 && c1.r == 0.0 && c1.g == 1.0 && c1.b == 0.0 && c1.a == 0.75, "stop 1 exact");
+      CHECK(off2 == 1.0 && c2.r == 0.0 && c2.g == 0.0 && c2.b == 1.0 && c2.a == 0.5, "stop 2 exact");
+      /* Negative out-of-range stop queries */
+      CHECK_EQ_I32(prism_locus_op_gradient_stop(&op, -1, &off0, &c0), PRISM_ERR_INVALID_ARG, "stop -1");
+      CHECK_EQ_I32(prism_locus_op_gradient_stop(&op, 3, &off0, &c0), PRISM_ERR_INVALID_ARG, "stop 3");
+      saw_lin_grad += 1;
+    } else if (op.opcode == PRISM_LOCUS_OP_DRAW_RECT_STROKE) {
+      CHECK_EQ_I32(op.stroke_alignment, PRISM_STROKE_ALIGN_INSIDE, "RectStroke Inside");
+      CHECK_EQ_I32(op.stroke_cap, PRISM_STROKE_CAP_ROUND, "RectStroke Round cap");
+      CHECK_EQ_I32(op.stroke_join, PRISM_STROKE_JOIN_BEVEL, "RectStroke Bevel join");
+      CHECK(op.stroke_width == 4.0 && op.stroke_miter_limit == 6.0, "stroke width/miter");
+      CHECK_EQ_I32(op.paint_kind, PRISM_PAINT_RADIAL_GRADIENT, "RectStroke RadialGradient");
+      CHECK(op.gradient_center.x == 64.0 && op.gradient_center.y == 48.0, "rad center");
+      CHECK(op.gradient_radius == 32.5, "rad radius");
+      CHECK_EQ_I32(op.gradient_stop_count, 2, "rad 2 stops");
+      double off0 = -1.0, off1 = -1.0;
+      prism_color_t c0, c1;
+      CHECK_EQ_I32(prism_locus_op_gradient_stop(&op, 0, &off0, &c0), PRISM_OK, "rad stop 0");
+      CHECK_EQ_I32(prism_locus_op_gradient_stop(&op, 1, &off1, &c1), PRISM_OK, "rad stop 1");
+      CHECK(off0 == 0.125 && c0.r == 0.9 && c0.g == 0.8 && c0.b == 0.1 && c0.a == 1.0, "rad stop 0 exact");
+      CHECK(off1 == 0.875 && c1.r == 0.2 && c1.g == 0.3 && c1.b == 0.4 && c1.a == 0.25, "rad stop 1 exact");
+      saw_rad_grad += 1;
+    } else if (op.opcode == PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_STROKE) {
+      CHECK_EQ_I32(op.stroke_alignment, PRISM_STROKE_ALIGN_OUTSIDE, "RoundedRectStroke Outside");
+      CHECK_EQ_I32(op.paint_kind, PRISM_PAINT_LINEAR_GRADIENT, "RoundedRectStroke LinearGradient");
+      CHECK_EQ_I32(op.gradient_stop_count, 3, "RoundedRectStroke 3 stops");
+    } else if (op.opcode == PRISM_LOCUS_OP_DRAW_BOX_SHADOW) {
+      if (op.shadow_inset == 0) {
+        CHECK(op.shadow_offset.x == 2.5 && op.shadow_offset.y == 5.5, "outer shadow offset");
+        CHECK(op.shadow_blur_radius == 12.5 && op.shadow_spread_radius == 3.5, "outer blur/spread");
+        CHECK(op.color.r == 0.1 && op.color.g == 0.2 && op.color.b == 0.3 && op.color.a == 0.6, "outer color");
+        saw_outer_shadow += 1;
+      } else {
+        CHECK_EQ_I32(op.shadow_inset, 1, "inset shadow flag");
+        CHECK(op.shadow_offset.x == -1.5 && op.shadow_offset.y == 2.0, "inner shadow offset");
+        CHECK(op.shadow_blur_radius == 8.0 && op.shadow_spread_radius == -2.0, "inner blur/spread");
+        saw_inner_shadow += 1;
+      }
+      /* Non-gradient op must reject gradient stop query */
+      CHECK_EQ_I32(prism_locus_op_gradient_stop(&op, 0, NULL, NULL), PRISM_ERR_INVALID_ARG, "non-gradient stop rejected");
+    } else if (op.opcode == PRISM_LOCUS_OP_PUSH_CLIP_PATH ||
+               op.opcode == PRISM_LOCUS_OP_DRAW_PATH_FILL ||
+               op.opcode == PRISM_LOCUS_OP_DRAW_PATH_STROKE) {
+      int32_t expected_rule = (op.opcode == PRISM_LOCUS_OP_DRAW_PATH_FILL)
+                                  ? PRISM_FILL_RULE_NON_ZERO
+                                  : PRISM_FILL_RULE_EVEN_ODD;
+      CHECK_EQ_I32(op.path_fill_rule, expected_rule, "path fill_rule exact");
+      CHECK_EQ_I32(op.path_command_count, 5, "path command_count == 5");
+      CHECK(op.path_commands_le_bytes != NULL && op.path_commands_wire_bytes == 152, "path wire bytes == 152");
+
+      prism_locus_path_cursor_t pcur;
+      prism_locus_path_cursor_init(&pcur, &op);
+      prism_locus_path_cmd_t cmd;
+      CHECK_EQ_I32(prism_locus_path_next_cmd(&pcur, &cmd), 1, "cmd 0 MoveTo");
+      CHECK_EQ_I32(cmd.tag, PRISM_PATH_CMD_MOVE_TO, "tag MoveTo");
+      CHECK(cmd.p0.x == 10.0 && cmd.p0.y == 20.0, "MoveTo coords");
+
+      CHECK_EQ_I32(prism_locus_path_next_cmd(&pcur, &cmd), 1, "cmd 1 LineTo");
+      CHECK_EQ_I32(cmd.tag, PRISM_PATH_CMD_LINE_TO, "tag LineTo");
+      CHECK(cmd.p0.x == 110.0 && cmd.p0.y == 20.0, "LineTo coords");
+
+      CHECK_EQ_I32(prism_locus_path_next_cmd(&pcur, &cmd), 1, "cmd 2 QuadTo");
+      CHECK_EQ_I32(cmd.tag, PRISM_PATH_CMD_QUAD_TO, "tag QuadTo");
+      CHECK(cmd.p0.x == 130.0 && cmd.p0.y == 60.0 && cmd.p1.x == 110.0 && cmd.p1.y == 100.0, "QuadTo coords");
+
+      CHECK_EQ_I32(prism_locus_path_next_cmd(&pcur, &cmd), 1, "cmd 3 CubicTo");
+      CHECK_EQ_I32(cmd.tag, PRISM_PATH_CMD_CUBIC_TO, "tag CubicTo");
+      CHECK(cmd.p0.x == 80.0 && cmd.p0.y == 120.0 &&
+            cmd.p1.x == 40.0 && cmd.p1.y == 120.0 &&
+            cmd.p2.x == 10.0 && cmd.p2.y == 100.0, "CubicTo coords");
+
+      CHECK_EQ_I32(prism_locus_path_next_cmd(&pcur, &cmd), 1, "cmd 4 Close");
+      CHECK_EQ_I32(cmd.tag, PRISM_PATH_CMD_CLOSE, "tag Close");
+      CHECK_EQ_I32(prism_locus_path_next_cmd(&pcur, &cmd), 0, "path end");
+
+      if (op.opcode == PRISM_LOCUS_OP_PUSH_CLIP_PATH) {
+        saw_path_clip += 1;
+      } else if (op.opcode == PRISM_LOCUS_OP_DRAW_PATH_FILL) {
+        CHECK_EQ_I32(op.paint_kind, PRISM_PAINT_LINEAR_GRADIENT, "PathFill LinearGradient");
+        CHECK_EQ_I32(op.gradient_stop_count, 3, "PathFill 3 stops");
+        saw_path_fill += 1;
+      } else {
+        CHECK_EQ_I32(op.stroke_alignment, PRISM_STROKE_ALIGN_CENTER, "PathStroke Center");
+        CHECK_EQ_I32(op.paint_kind, PRISM_PAINT_RADIAL_GRADIENT, "PathStroke RadialGradient");
+        CHECK_EQ_I32(op.gradient_stop_count, 2, "PathStroke 2 stops");
+        saw_path_stroke += 1;
+      }
+    } else if (op.opcode == PRISM_LOCUS_OP_DRAW_IMAGE) {
+      CHECK_EQ_I32(op.image_id, 42, "image_id == 42");
+      CHECK_EQ_I32(op.image_fit, PRISM_IMAGE_FIT_COVER, "image_fit Cover");
+      CHECK_EQ_I32(op.has_source_rect, 1, "has_source_rect == 1");
+      CHECK(op.rect.x == 50.0 && op.rect.y == 60.0 && op.rect.width == 96.0 && op.rect.height == 64.0, "dest_rect");
+      CHECK(op.source_rect.x == 4.0 && op.source_rect.y == 8.0 && op.source_rect.width == 48.0 && op.source_rect.height == 32.0, "source_rect");
+      CHECK(op.image_radii.top_left.x == 6.0 && op.image_radii.bottom_left.y == 12.0, "image_radii");
+      /* Non-path op cursor must immediately yield 0 */
+      prism_locus_path_cursor_t pcur;
+      prism_locus_path_cmd_t cmd;
+      prism_locus_path_cursor_init(&pcur, &op);
+      CHECK_EQ_I32(prism_locus_path_next_cmd(&pcur, &cmd), 0, "non-path cursor yields 0");
+      saw_image += 1;
+    }
+  }
+  CHECK_EQ_I32(step, 0, "cursor reached clean end of stream");
+  CHECK_EQ_I32(decoded_count, op_count, "decoded all ops");
+  CHECK(seen_opcode_mask == ((1U << 17) - 1U), "all 17 @locus opcodes 1..17 covered");
+  CHECK_EQ_I32(saw_outer_shadow, 1, "outer shadow verified");
+  CHECK_EQ_I32(saw_inner_shadow, 1, "inner shadow verified");
+  CHECK_EQ_I32(saw_path_clip, 1, "clip path verified");
+  CHECK_EQ_I32(saw_path_fill, 1, "path fill verified");
+  CHECK_EQ_I32(saw_path_stroke, 1, "path stroke verified");
+  CHECK_EQ_I32(saw_lin_grad, 1, "linear gradient verified");
+  CHECK_EQ_I32(saw_rad_grad, 1, "radial gradient verified");
+  CHECK_EQ_I32(saw_image, 1, "image op verified");
+
+  /* Also verify standalone cursor helper prism_locus_op_cursor_init_raw */
+  {
+    prism_locus_op_cursor_t raw_cur;
+    prism_locus_op_cursor_init_raw(&raw_cur, df.data, (int32_t)df.len, v_dmg, v_ops);
+    int32_t raw_n = 0;
+    while (prism_locus_next_op(&raw_cur, &op) == 1) {
+      raw_n += 1;
+    }
+    CHECK_EQ_I32(raw_n, op_count, "raw cursor iterated all ops");
+  }
+
+  /* Exhaustive enum sweep: all 10 BlendModes (0..9) and all 5 ImageFit (0..4) + Paint::None/Solid */
+  for (int32_t bm = PRISM_BLEND_MODE_NORMAL; bm <= PRISM_BLEND_MODE_CLEAR; bm++) {
+    locus_buf_t b;
+    memset(&b, 0, sizeof(b));
+    lb_u32(&b, PRISM_LOCUS_WIRE_MAGIC);
+    lb_i32(&b, PRISM_LOCUS_WIRE_VERSION);
+    lb_i32(&b, 0);
+    lb_i32(&b, 2);
+    lb_i32(&b, 0);
+    lb_i32(&b, 0);
+    lb_i32(&b, PRISM_LOCUS_OP_PUSH_OPACITY_LAYER);
+    lb_i32(&b, 56);
+    lb_f64(&b, 0.5);
+    lb_rect(&b, 0.0, 0.0, 10.0, 10.0);
+    lb_i32(&b, bm);
+    lb_i32(&b, 0);
+    lb_i32(&b, PRISM_LOCUS_OP_POP_OPACITY_LAYER);
+    lb_i32(&b, 8);
+    lb_patch_i32(&b, 16, (int32_t)b.len);
+    CHECK_EQ_I32(
+        prism_validate_locus_display_frame(b.data, b.len, &v_dmg, &v_ops, &v_flags, &v_err),
+        PRISM_OK,
+        "valid BlendMode accepted");
+    prism_locus_op_cursor_t bc;
+    prism_locus_op_cursor_init_raw(&bc, b.data, (int32_t)b.len, v_dmg, v_ops);
+    CHECK_EQ_I32(prism_locus_next_op(&bc, &op), 1, "decode BlendMode op");
+    CHECK_EQ_I32(op.blend_mode, bm, "BlendMode lossless roundtrip");
+  }
+  for (int32_t fit = PRISM_IMAGE_FIT_FILL; fit <= PRISM_IMAGE_FIT_NONE; fit++) {
+    locus_buf_t b;
+    memset(&b, 0, sizeof(b));
+    lb_u32(&b, PRISM_LOCUS_WIRE_MAGIC);
+    lb_i32(&b, PRISM_LOCUS_WIRE_VERSION);
+    lb_i32(&b, 0);
+    lb_i32(&b, 1);
+    lb_i32(&b, 0);
+    lb_i32(&b, 0);
+    lb_i32(&b, PRISM_LOCUS_OP_DRAW_IMAGE);
+    lb_i32(&b, 152);
+    lb_i32(&b, 10 + fit);
+    lb_i32(&b, fit);
+    lb_i32(&b, 0); /* has_source_rect = 0 */
+    lb_i32(&b, 0);
+    lb_rect(&b, 1.0, 2.0, 30.0, 40.0);
+    lb_rect(&b, 0.0, 0.0, 0.0, 0.0);
+    lb_radii(&b, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    lb_patch_i32(&b, 16, (int32_t)b.len);
+    CHECK_EQ_I32(
+        prism_validate_locus_display_frame(b.data, b.len, &v_dmg, &v_ops, &v_flags, &v_err),
+        PRISM_OK,
+        "valid ImageFit accepted");
+    prism_locus_op_cursor_t ic;
+    prism_locus_op_cursor_init_raw(&ic, b.data, (int32_t)b.len, v_dmg, v_ops);
+    CHECK_EQ_I32(prism_locus_next_op(&ic, &op), 1, "decode ImageFit op");
+    CHECK_EQ_I32(op.image_fit, fit, "ImageFit lossless roundtrip");
+    CHECK_EQ_I32(op.has_source_rect, 0, "has_source_rect == 0");
+  }
+
+  /* Adversarial mutations on real 17-op @locus buffer must be strictly rejected */
+  locus_buf_t mut;
+  /* (a) Negative linear gradient stop count */
+  mut = df;
+  lb_patch_i32(&mut, rect_fill_lin_off + 8 + 32 + 4, -1);
+  CHECK_EQ_I32(
+      prism_validate_locus_display_frame(mut.data, mut.len, NULL, NULL, NULL, &v_err),
+      PRISM_ERR_NEGATIVE_COUNT,
+      "negative gradient stop count rejected");
+
+  /* (b) Truncated linear gradient stops (count bumped beyond record length) */
+  mut = df;
+  lb_patch_i32(&mut, rect_fill_lin_off + 8 + 32 + 4, 99);
+  CHECK_EQ_I32(
+      prism_validate_locus_display_frame(mut.data, mut.len, NULL, NULL, NULL, &v_err),
+      PRISM_ERR_TRUNCATED_PAYLOAD,
+      "oversized gradient stop count rejected");
+
+  /* (c) Out-of-range gradient stop offset (> 1.0) and NaN stop offset */
+  mut = df;
+  lb_patch_f64(&mut, rect_fill_lin_off + 8 + 32 + 8 + 32, 1.5);
+  CHECK_EQ_I32(
+      prism_validate_locus_display_frame(mut.data, mut.len, NULL, NULL, NULL, &v_err),
+      PRISM_ERR_INVALID_VALUE,
+      "gradient stop offset > 1.0 rejected");
+  mut = df;
+  lb_patch_f64(&mut, rect_fill_lin_off + 8 + 32 + 8 + 32, (double)NAN);
+  CHECK_EQ_I32(
+      prism_validate_locus_display_frame(mut.data, mut.len, NULL, NULL, NULL, &v_err),
+      PRISM_ERR_NON_FINITE_FLOAT,
+      "gradient stop NaN offset rejected");
+
+  /* (d) Negative radial gradient radius */
+  mut = df;
+  lb_patch_f64(&mut, rect_stroke_rad_off + 8 + 32 + 32 + 8 + 16, -0.5);
+  CHECK_EQ_I32(
+      prism_validate_locus_display_frame(mut.data, mut.len, NULL, NULL, NULL, &v_err),
+      PRISM_ERR_INVALID_VALUE,
+      "negative radial gradient radius rejected");
+
+  /* (e) Invalid StrokeAlignment (3) */
+  mut = df;
+  lb_patch_i32(&mut, rect_stroke_rad_off + 8 + 32 + 24, 3);
+  CHECK_EQ_I32(
+      prism_validate_locus_display_frame(mut.data, mut.len, NULL, NULL, NULL, &v_err),
+      PRISM_ERR_INVALID_ENUM_TAG,
+      "invalid StrokeAlignment rejected");
+
+  /* (f) Invalid VectorPath fill_rule (2) */
+  mut = df;
+  lb_patch_i32(&mut, clip_path_rec_off + 8, 2);
+  CHECK_EQ_I32(
+      prism_validate_locus_display_frame(mut.data, mut.len, NULL, NULL, NULL, &v_err),
+      PRISM_ERR_INVALID_ENUM_TAG,
+      "invalid path fill_rule rejected");
+
+  /* (g) Invalid VectorPath command tag (5) & non-zero path command padding */
+  mut = df;
+  lb_patch_i32(&mut, clip_path_rec_off + 16, 5);
+  CHECK_EQ_I32(
+      prism_validate_locus_display_frame(mut.data, mut.len, NULL, NULL, NULL, &v_err),
+      PRISM_ERR_INVALID_ENUM_TAG,
+      "invalid path command tag rejected");
+  mut = df;
+  lb_patch_i32(&mut, clip_path_rec_off + 20, 1);
+  CHECK_EQ_I32(
+      prism_validate_locus_display_frame(mut.data, mut.len, NULL, NULL, NULL, &v_err),
+      PRISM_ERR_NON_ZERO_PADDING,
+      "non-zero path command padding rejected");
+
+  /* (h) Invalid BlendMode (10) */
+  mut = df;
+  lb_patch_i32(&mut, opacity_rec_off + 8 + 8 + 32, 10);
+  CHECK_EQ_I32(
+      prism_validate_locus_display_frame(mut.data, mut.len, NULL, NULL, NULL, &v_err),
+      PRISM_ERR_INVALID_ENUM_TAG,
+      "invalid BlendMode rejected");
+
+  /* (i) Negative box shadow blur_radius & invalid shadow_inset (2) */
+  mut = df;
+  lb_patch_f64(&mut, box_shadow_off + 8 + 96 + 16, -1.0);
+  CHECK_EQ_I32(
+      prism_validate_locus_display_frame(mut.data, mut.len, NULL, NULL, NULL, &v_err),
+      PRISM_ERR_INVALID_VALUE,
+      "negative shadow blur_radius rejected");
+  mut = df;
+  lb_patch_i32(&mut, box_shadow_off + 8 + 96 + 16 + 16 + 32, 2);
+  CHECK_EQ_I32(
+      prism_validate_locus_display_frame(mut.data, mut.len, NULL, NULL, NULL, &v_err),
+      PRISM_ERR_INVALID_ENUM_TAG,
+      "invalid shadow_inset rejected");
+
+  /* (j) Invalid ImageFit (5) & negative image_id */
+  mut = df;
+  lb_patch_i32(&mut, image_rec_off + 8 + 4, 5);
+  CHECK_EQ_I32(
+      prism_validate_locus_display_frame(mut.data, mut.len, NULL, NULL, NULL, &v_err),
+      PRISM_ERR_INVALID_ENUM_TAG,
+      "invalid ImageFit rejected");
+  mut = df;
+  lb_patch_i32(&mut, image_rec_off + 8, -3);
+  CHECK_EQ_I32(
+      prism_validate_locus_display_frame(mut.data, mut.len, NULL, NULL, NULL, &v_err),
+      PRISM_ERR_INVALID_VALUE,
+      "negative image_id rejected");
+}
+
+/* ---- Test 31 (R-02 / D-02): Shared RGBA8 Image Pool lifecycle & zero-leak ---- */
+
+typedef struct test_img_native_tracker {
+  int32_t live_count;
+  int32_t destroy_calls;
+  int32_t last_destroyed_id;
+} test_img_native_tracker_t;
+
+static void test_img_native_destroy(void *ctx_ptr, int32_t image_id, void *native_obj) {
+  test_img_native_tracker_t *tr = (test_img_native_tracker_t *)ctx_ptr;
+  if (native_obj != NULL) {
+    free(native_obj);
+    tr->live_count -= 1;
+    tr->destroy_calls += 1;
+    tr->last_destroyed_id = image_id;
+  }
+}
+
+static void test_image_pool_rgba8_lifecycle_and_boundaries(void) {
+  CHECK(prism_image_pool_abi_version() == PRISM_IMAGE_POOL_ABI_VERSION,
+        "prism_image_pool_abi_version matches");
+
+  test_img_native_tracker_t tracker;
+  memset(&tracker, 0, sizeof(tracker));
+  prism_image_pool_t pool;
+  CHECK_EQ_I32(
+      prism_image_pool_init(&pool, PRISM_IMAGE_ID_MAX, test_img_native_destroy, &tracker),
+      PRISM_OK,
+      "image pool init near MAX");
+
+  /* Negative / invalid argument rejections */
+  uint8_t px2x2[16] = {
+      255, 0, 0, 255,   0, 255, 0, 255,
+      0, 0, 255, 255,   128, 64, 32, 200,
+  };
+  int32_t bad_id = 0;
+  CHECK_EQ_I32(
+      prism_image_pool_register_rgba8(&pool, 0, 2, px2x2, 0, &bad_id),
+      PRISM_ERR_INVALID_ARG,
+      "zero width rejected");
+  CHECK_EQ_I32(
+      prism_image_pool_register_rgba8(&pool, 2, -1, px2x2, 0, &bad_id),
+      PRISM_ERR_INVALID_ARG,
+      "negative height rejected");
+  CHECK_EQ_I32(
+      prism_image_pool_register_rgba8(&pool, 2, 2, NULL, 0, &bad_id),
+      PRISM_ERR_INVALID_ARG,
+      "null pixels rejected");
+  CHECK_EQ_I32(
+      prism_image_pool_register_rgba8(&pool, 2, 2, px2x2, 4, &bad_id),
+      PRISM_ERR_INVALID_ARG,
+      "stride < width*4 rejected");
+  CHECK_EQ_I32(
+      prism_image_pool_register_rgba8_with_id(&pool, 0, 2, 2, px2x2, 0),
+      PRISM_ERR_INVALID_ARG,
+      "image_id 0 rejected");
+  CHECK_EQ_I32(
+      prism_image_pool_register_rgba8_with_id(&pool, -5, 2, 2, px2x2, 0),
+      PRISM_ERR_INVALID_ARG,
+      "negative image_id rejected");
+
+  /* Auto-ID allocation with wraparound 2147483647 -> 1 and deep-copy verification */
+  int32_t id_max = 0, id_wrap = 0;
+  CHECK_EQ_I32(
+      prism_image_pool_register_rgba8(&pool, 2, 2, px2x2, 0, &id_max),
+      PRISM_OK,
+      "register at MAX");
+  CHECK_EQ_I32(id_max, PRISM_IMAGE_ID_MAX, "allocated PRISM_IMAGE_ID_MAX");
+  /* Mutate caller buffer to prove deep copy */
+  px2x2[0] = 0;
+  const prism_image_view_t *v_max = prism_image_pool_get(&pool, id_max);
+  CHECK(v_max != NULL && v_max->width == 2 && v_max->height == 2 && v_max->stride_bytes == 8,
+        "v_max dimensions & tight stride");
+  CHECK(v_max->rgba8_pixels[0] == 255 && v_max->rgba8_pixels[15] == 200, "deep copy preserved");
+
+  /* Padded source stride normalization (stride = 12 for 2px wide row = 8B) */
+  uint8_t padded[24] = {
+      10, 20, 30, 255,  40, 50, 60, 255,  0xAA, 0xBB, 0xCC, 0xDD,
+      70, 80, 90, 255,  100, 110, 120, 255, 0xEE, 0xFF, 0x11, 0x22,
+  };
+  CHECK_EQ_I32(
+      prism_image_pool_register_rgba8(&pool, 2, 2, padded, 12, &id_wrap),
+      PRISM_OK,
+      "register padded stride wraparound");
+  CHECK_EQ_I32(id_wrap, 1, "wrapped around to 1");
+  const prism_image_view_t *v_wrap = prism_image_pool_get(&pool, id_wrap);
+  CHECK(v_wrap != NULL && v_wrap->stride_bytes == 8, "tight packed stride");
+  CHECK(v_wrap->rgba8_pixels[0] == 10 && v_wrap->rgba8_pixels[8] == 70 && v_wrap->rgba8_pixels[12] == 100,
+        "padded row stripping exact");
+
+  /* Duplicate explicit ID rejected */
+  CHECK_EQ_I32(
+      prism_image_pool_register_rgba8_with_id(&pool, id_wrap, 2, 2, padded, 12),
+      PRISM_ERR_POOL_VIOLATION,
+      "duplicate explicit image_id rejected");
+
+  /* Explicit ID registration & native handle replacement + invalidation */
+  CHECK_EQ_I32(
+      prism_image_pool_register_rgba8_with_id(&pool, 777, 2, 2, padded, 12),
+      PRISM_OK,
+      "explicit id 777 registered");
+  void *nat1 = malloc(16);
+  void *nat2 = malloc(16);
+  void *nat3 = malloc(16);
+  CHECK(nat1 != NULL && nat2 != NULL && nat3 != NULL, "native dummy allocations");
+  tracker.live_count = 3;
+
+  CHECK_EQ_I32(prism_image_pool_set_native(&pool, 777, nat1, 1ULL), PRISM_OK, "attach nat1");
+  CHECK(prism_image_pool_get(&pool, 777)->native_handle == nat1 &&
+        prism_image_pool_get(&pool, 777)->native_generation == 1ULL,
+        "nat1 attached");
+  /* Replacing nat1 with nat2 must automatically destroy nat1 */
+  CHECK_EQ_I32(prism_image_pool_set_native(&pool, 777, nat2, 2ULL), PRISM_OK, "replace with nat2");
+  CHECK_EQ_I32(tracker.live_count, 2, "nat1 auto-destroyed on replace");
+  CHECK_EQ_I32(prism_image_pool_set_native(&pool, id_wrap, nat3, 2ULL), PRISM_OK, "attach nat3");
+
+  /* Device-lost native invalidation destroys all GPU handles while preserving RGBA8 pixels */
+  prism_image_pool_invalidate_all_native(&pool);
+  CHECK_EQ_I32(tracker.live_count, 0, "all native handles destroyed on invalidate");
+  CHECK_EQ_I32(prism_image_pool_is_live(&pool, 777), 1, "id 777 still live after invalidate");
+  CHECK(prism_image_pool_get(&pool, 777)->native_handle == NULL, "native cleared");
+  CHECK(prism_image_pool_get(&pool, 777)->rgba8_pixels[0] == 10, "RGBA8 pixels preserved");
+
+  /* Rehash stress: register 40 more images and verify lookups survive rehash */
+  int32_t bulk_ids[40];
+  for (int i = 0; i < 40; i++) {
+    CHECK_EQ_I32(
+        prism_image_pool_register_rgba8(&pool, 2, 2, padded, 12, &bulk_ids[i]),
+        PRISM_OK,
+        "bulk register");
+  }
+  CHECK_EQ_I32((int32_t)prism_image_pool_live_count(&pool), 43, "43 live entries");
+  for (int i = 0; i < 40; i++) {
+    CHECK_EQ_I32(prism_image_pool_is_live(&pool, bulk_ids[i]), 1, "bulk id live after rehash");
+    CHECK_EQ_I32(prism_image_pool_release(&pool, bulk_ids[i]), PRISM_OK, "release bulk id");
+  }
+  /* Double release rejected */
+  CHECK_EQ_I32(prism_image_pool_release(&pool, bulk_ids[0]), PRISM_ERR_POOL_VIOLATION, "double release rejected");
+  CHECK_EQ_I32(prism_image_pool_set_native(&pool, bulk_ids[0], NULL, 0ULL), PRISM_ERR_POOL_VIOLATION, "set_native on dead id rejected");
+
+  /* Release remaining 3 entries and confirm zero-leak deinit */
+  CHECK_EQ_I32(prism_image_pool_release(&pool, id_max), PRISM_OK, "release id_max");
+  CHECK_EQ_I32(prism_image_pool_release(&pool, id_wrap), PRISM_OK, "release id_wrap");
+  CHECK_EQ_I32(prism_image_pool_release(&pool, 777), PRISM_OK, "release 777");
+  CHECK_EQ_I32((int32_t)prism_image_pool_live_count(&pool), 0, "live_count == 0");
+  CHECK_EQ_I32((int32_t)prism_image_pool_deinit(&pool), 0, "clean deinit returns 0 leaked");
+
+  /* Dirty deinit leak-reporting + safe cleanup check */
+  CHECK_EQ_I32(prism_image_pool_init(&pool, 1, test_img_native_destroy, &tracker), PRISM_OK, "re-init pool");
+  int32_t d1 = 0, d2 = 0;
+  CHECK_EQ_I32(prism_image_pool_register_rgba8(&pool, 2, 2, padded, 12, &d1), PRISM_OK, "d1");
+  CHECK_EQ_I32(prism_image_pool_register_rgba8(&pool, 2, 2, padded, 12, &d2), PRISM_OK, "d2");
+  void *dn1 = malloc(8);
+  void *dn2 = malloc(8);
+  CHECK(dn1 != NULL && dn2 != NULL, "dirty native allocs");
+  tracker.live_count = 2;
+  CHECK_EQ_I32(prism_image_pool_set_native(&pool, d1, dn1, 1ULL), PRISM_OK, "attach dn1");
+  CHECK_EQ_I32(prism_image_pool_set_native(&pool, d2, dn2, 1ULL), PRISM_OK, "attach dn2");
+  CHECK_EQ_I32((int32_t)prism_image_pool_deinit(&pool), 2, "dirty deinit reports 2 leaked");
+  CHECK_EQ_I32(tracker.live_count, 0, "dirty deinit still frees all native handles");
+}
+
+/* ---- Test 32 (R-05 / D-03 / C-03): Incremental first-frame PlatformKind C-ABI & probe ---- */
+
+static int mw_drawn_contains_ascii(const mw_win_ctx_t *w, const char *ascii) {
+  size_t need_len = strlen(ascii);
+  for (int32_t i = 0; i < w->last_drawn_count; i++) {
+    const test_shaped_obj_t *obj =
+        (const test_shaped_obj_t *)prism_text_pool_get(&w->pool, w->last_drawn_ids[i]);
+    if (obj == NULL || (size_t)obj->utf16_len != need_len) {
+      continue;
+    }
+    int match = 1;
+    for (size_t j = 0; j < need_len; j++) {
+      if (obj->utf16[j] != (uint16_t)(unsigned char)ascii[j]) {
+        match = 0;
+        break;
+      }
+    }
+    if (match) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static void test_first_frame_platform_abi_and_probe(void) {
+  CHECK_EQ_I32(prism_bridge_window_router_init(), PRISM_OK, "platform probe router init");
+
+  /* Negative checks: invalid platform_tag rejected by bridge AND raw MoonBit ABI */
+  mw_win_ctx_t bad_ctx;
+  mw_win_ctx_init(&bad_ctx, 9000);
+  prism_window_callbacks_t bad_cb = mw_make_callbacks(&bad_ctx);
+  uint64_t bad_h = 12345ULL;
+  CHECK_EQ_I32(
+      prism_bridge_window_create_with_platform(
+          PRISM_APP_KIND_WORKSPACE, 800.0, 600.0, 1.0, -1, &bad_cb, &bad_h),
+      PRISM_ERR_INVALID_ARG,
+      "create_with_platform(-1) rejected");
+  CHECK(bad_h == PRISM_INVALID_WINDOW_HANDLE, "bad_h reset to 0");
+  CHECK_EQ_I32(
+      prism_bridge_window_create_app_with_platform(800.0, 600.0, 1.0, 2, &bad_cb, &bad_h),
+      PRISM_ERR_INVALID_ARG,
+      "create_app_with_platform(2) rejected");
+  CHECK_EQ_I32(
+      prism_bridge_window_create_platform_probe_with_platform(
+          800.0, 600.0, 1.0, 99, &bad_cb, &bad_h),
+      PRISM_ERR_INVALID_ARG,
+      "create_platform_probe_with_platform(99) rejected");
+  /* Direct MoonBit exported symbol validation */
+  CHECK(prism_window_create_with_platform(PRISM_APP_KIND_COUNTER, 800.0, 600.0, 1.0, 7) ==
+            PRISM_INVALID_WINDOW_HANDLE,
+        "raw prism_window_create_with_platform rejects invalid platform_tag");
+  CHECK_EQ_I32(prism_spine_last_window_error(), PRISM_ERR_INVALID_ARG, "raw last_window_error INVALID_ARG");
+  mw_win_ctx_deinit(&bad_ctx);
+
+  /* Case 1: First-frame platform probe with PRISM_PLATFORM_WINDOWS */
+  {
+    mw_win_ctx_t wctx;
+    mw_win_ctx_init(&wctx, 9100);
+    prism_window_callbacks_t cb = mw_make_callbacks(&wctx);
+    uint64_t wh = PRISM_INVALID_WINDOW_HANDLE;
+    CHECK_EQ_I32(
+        prism_bridge_window_create_platform_probe_with_platform(
+            640.0, 480.0, 1.0, PRISM_PLATFORM_WINDOWS, &cb, &wh),
+        PRISM_OK,
+        "create Windows platform probe");
+    wctx.expected_handle = wh;
+
+    test_menu_ctx_t mctx;
+    test_menu_ctx_init(&mctx, wh);
+    prism_window_shell_callbacks_t scb;
+    memset(&scb, 0, sizeof(scb));
+    scb.user_data = &mctx;
+    scb.on_menu_update = test_on_menu_update;
+    CHECK_EQ_I32(prism_bridge_window_set_shell_callbacks(wh, &scb), PRISM_OK, "attach shell cb");
+
+    /* Frame 1: Run-Once mounted text & MenuUpdate must ALREADY reflect Windows */
+    CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "render Windows probe frame 1");
+    CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack Windows probe frame 1");
+    CHECK_EQ_I32(mw_drawn_contains_ascii(&wctx, "MOUNT_PLATFORM=Windows"), 1, "first-frame mount read Windows");
+    CHECK_EQ_I32(mw_drawn_contains_ascii(&wctx, "MOUNT_PLATFORM=MacOS"), 0, "first-frame mount did NOT read MacOS");
+    CHECK_EQ_I32(mw_drawn_contains_ascii(&wctx, "PROBE_SHORTCUT_HITS=0"), 1, "initial shortcut hits 0");
+    const prism_menu_node_t *save_node = prism_menu_tree_find_by_command(&mctx.tree, 901);
+    CHECK(save_node != NULL && save_node->shortcut_modifiers == PRISM_MODIFIER_CTRL,
+          "first-frame menu shortcut resolved to Windows Ctrl+S");
+
+    /* Cmd+K must NOT fire on Windows; Ctrl+K MUST fire on Windows */
+    uint16_t k_u16[1] = {'k'};
+    prism_host_event_t ev_cmd_k = prism_event_key(
+        PRISM_KEY_KIND_DOWN, PRISM_KEY_CODE_CHAR, (int32_t)'k', PRISM_MODIFIER_META, k_u16, 1);
+    CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_cmd_k), PRISM_OK, "dispatch Cmd+K on Windows");
+    CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack Cmd+K");
+    CHECK_EQ_I32(mw_drawn_contains_ascii(&wctx, "PROBE_SHORTCUT_HITS=1"), 0, "Cmd+K ignored on Windows");
+
+    prism_host_event_t ev_ctrl_k = prism_event_key(
+        PRISM_KEY_KIND_DOWN, PRISM_KEY_CODE_CHAR, (int32_t)'k', PRISM_MODIFIER_CTRL, k_u16, 1);
+    CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_ctrl_k), PRISM_OK, "dispatch Ctrl+K on Windows");
+    CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack Ctrl+K");
+    CHECK_EQ_I32(mw_drawn_contains_ascii(&wctx, "PROBE_SHORTCUT_HITS=1"), 1, "Ctrl+K triggered on Windows");
+
+    CHECK_EQ_I32(prism_bridge_window_destroy(wh), PRISM_OK, "destroy Windows probe");
+    CHECK_EQ_I32(mw_apply_teardown_staged(&wctx), PRISM_OK, "teardown Windows probe");
+    CHECK_EQ_I32(prism_menu_tree_live_count(&mctx.tree), 0, "Windows probe menu drained");
+    CHECK_EQ_I32((int32_t)wctx.pool.active_count, 0, "Windows probe text pool drained");
+    prism_session_diagnostics_t diag;
+    CHECK_EQ_I32(prism_bridge_window_get_diagnostics(wh, &diag), PRISM_OK, "diag Windows probe");
+    CHECK_EQ_I32(diag.is_window_strictly_clean, 1, "Windows probe strictly clean");
+    test_menu_ctx_deinit(&mctx);
+    mw_win_ctx_deinit(&wctx);
+  }
+
+  /* Case 2: First-frame platform probe with PRISM_PLATFORM_MACOS */
+  {
+    mw_win_ctx_t wctx;
+    mw_win_ctx_init(&wctx, 9200);
+    prism_window_callbacks_t cb = mw_make_callbacks(&wctx);
+    uint64_t wh = PRISM_INVALID_WINDOW_HANDLE;
+    CHECK_EQ_I32(
+        prism_bridge_window_create_platform_probe_with_platform(
+            640.0, 480.0, 1.0, PRISM_PLATFORM_MACOS, &cb, &wh),
+        PRISM_OK,
+        "create MacOS platform probe");
+    wctx.expected_handle = wh;
+
+    test_menu_ctx_t mctx;
+    test_menu_ctx_init(&mctx, wh);
+    prism_window_shell_callbacks_t scb;
+    memset(&scb, 0, sizeof(scb));
+    scb.user_data = &mctx;
+    scb.on_menu_update = test_on_menu_update;
+    CHECK_EQ_I32(prism_bridge_window_set_shell_callbacks(wh, &scb), PRISM_OK, "attach macOS shell cb");
+
+    CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "render MacOS probe frame 1");
+    CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack MacOS probe frame 1");
+    CHECK_EQ_I32(mw_drawn_contains_ascii(&wctx, "MOUNT_PLATFORM=MacOS"), 1, "first-frame mount read MacOS");
+    CHECK_EQ_I32(mw_drawn_contains_ascii(&wctx, "MOUNT_PLATFORM=Windows"), 0, "first-frame mount did NOT read Windows");
+    const prism_menu_node_t *save_node = prism_menu_tree_find_by_command(&mctx.tree, 901);
+    CHECK(save_node != NULL && save_node->shortcut_modifiers == PRISM_MODIFIER_META,
+          "first-frame menu shortcut resolved to MacOS Cmd+S");
+
+    uint16_t k_u16[1] = {'k'};
+    prism_host_event_t ev_ctrl_k = prism_event_key(
+        PRISM_KEY_KIND_DOWN, PRISM_KEY_CODE_CHAR, (int32_t)'k', PRISM_MODIFIER_CTRL, k_u16, 1);
+    CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_ctrl_k), PRISM_OK, "dispatch Ctrl+K on MacOS");
+    CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack Ctrl+K on MacOS");
+    CHECK_EQ_I32(mw_drawn_contains_ascii(&wctx, "PROBE_SHORTCUT_HITS=1"), 0, "Ctrl+K ignored on MacOS");
+
+    prism_host_event_t ev_cmd_k = prism_event_key(
+        PRISM_KEY_KIND_DOWN, PRISM_KEY_CODE_CHAR, (int32_t)'k', PRISM_MODIFIER_META, k_u16, 1);
+    CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_cmd_k), PRISM_OK, "dispatch Cmd+K on MacOS");
+    CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack Cmd+K on MacOS");
+    CHECK_EQ_I32(mw_drawn_contains_ascii(&wctx, "PROBE_SHORTCUT_HITS=1"), 1, "Cmd+K triggered on MacOS");
+
+    CHECK_EQ_I32(prism_bridge_window_destroy(wh), PRISM_OK, "destroy MacOS probe");
+    CHECK_EQ_I32(mw_apply_teardown_staged(&wctx), PRISM_OK, "teardown MacOS probe");
+    CHECK_EQ_I32(prism_menu_tree_live_count(&mctx.tree), 0, "MacOS probe menu drained");
+    CHECK_EQ_I32((int32_t)wctx.pool.active_count, 0, "MacOS probe text pool drained");
+    test_menu_ctx_deinit(&mctx);
+    mw_win_ctx_deinit(&wctx);
+  }
+
+  /* Case 3: create_with_platform(WORKSPACE/CUSTOM) & create_app_with_platform on Windows */
+  {
+    mw_win_ctx_t w_ws, w_app;
+    mw_win_ctx_init(&w_ws, 9300);
+    mw_win_ctx_init(&w_app, 9400);
+    prism_window_callbacks_t cb_ws = mw_make_callbacks(&w_ws);
+    prism_window_callbacks_t cb_app = mw_make_callbacks(&w_app);
+    uint64_t wh_ws = PRISM_INVALID_WINDOW_HANDLE;
+    uint64_t wh_app = PRISM_INVALID_WINDOW_HANDLE;
+    CHECK_EQ_I32(
+        prism_bridge_window_create_with_platform(
+            PRISM_APP_KIND_WORKSPACE, 900.0, 600.0, 1.0, PRISM_PLATFORM_WINDOWS, &cb_ws, &wh_ws),
+        PRISM_OK,
+        "create_with_platform(WORKSPACE, Windows)");
+    CHECK_EQ_I32(
+        prism_bridge_window_create_app_with_platform(
+            900.0, 600.0, 1.0, PRISM_PLATFORM_WINDOWS, &cb_app, &wh_app),
+        PRISM_OK,
+        "create_app_with_platform(Windows)");
+    w_ws.expected_handle = wh_ws;
+    w_app.expected_handle = wh_app;
+
+    test_menu_ctx_t m_ws, m_app;
+    test_menu_ctx_init(&m_ws, wh_ws);
+    test_menu_ctx_init(&m_app, wh_app);
+    prism_window_shell_callbacks_t scb_ws = {&m_ws, test_on_menu_update};
+    prism_window_shell_callbacks_t scb_app = {&m_app, test_on_menu_update};
+    CHECK_EQ_I32(prism_bridge_window_set_shell_callbacks(wh_ws, &scb_ws), PRISM_OK, "ws shell cb");
+    CHECK_EQ_I32(prism_bridge_window_set_shell_callbacks(wh_app, &scb_app), PRISM_OK, "app shell cb");
+
+    CHECK_EQ_I32(prism_bridge_window_render_frame(wh_ws), PRISM_OK, "render ws frame 1");
+    CHECK_EQ_I32(mw_commit_and_ack(wh_ws, &w_ws, NULL), PRISM_OK, "ack ws frame 1");
+    CHECK_EQ_I32(prism_bridge_window_render_frame(wh_app), PRISM_OK, "render app frame 1");
+    CHECK_EQ_I32(mw_commit_and_ack(wh_app, &w_app, NULL), PRISM_OK, "ack app frame 1");
+
+    const prism_menu_node_t *ws_save = prism_menu_tree_find_by_command(&m_ws.tree, PRISM_WORKSPACE_CMD_SAVE);
+    const prism_menu_node_t *app_save = prism_menu_tree_find_by_command(&m_app.tree, PRISM_WORKSPACE_CMD_SAVE);
+    CHECK(ws_save != NULL && ws_save->shortcut_modifiers == PRISM_MODIFIER_CTRL,
+          "WORKSPACE first-frame Save shortcut is Windows Ctrl+S");
+    CHECK(app_save != NULL && app_save->shortcut_modifiers == PRISM_MODIFIER_CTRL,
+          "CUSTOM app first-frame Save shortcut is Windows Ctrl+S");
+
+    CHECK_EQ_I32(prism_bridge_window_destroy(wh_ws), PRISM_OK, "destroy ws");
+    CHECK_EQ_I32(mw_apply_teardown_staged(&w_ws), PRISM_OK, "teardown ws");
+    CHECK_EQ_I32(prism_bridge_window_destroy(wh_app), PRISM_OK, "destroy app");
+    CHECK_EQ_I32(mw_apply_teardown_staged(&w_app), PRISM_OK, "teardown app");
+    CHECK_EQ_I32(prism_menu_tree_live_count(&m_ws.tree), 0, "ws menu drained");
+    CHECK_EQ_I32(prism_menu_tree_live_count(&m_app.tree), 0, "app menu drained");
+    test_menu_ctx_deinit(&m_ws);
+    test_menu_ctx_deinit(&m_app);
+    mw_win_ctx_deinit(&w_ws);
+    mw_win_ctx_deinit(&w_app);
+  }
+}
+
 int main(void) {
   test_runtime_and_vtable_boundaries();
   test_utf16_embedded_nul_and_emoji_roundtrip();
@@ -5214,6 +6329,9 @@ int main(void) {
   test_shell_workspace_rounded_scroll_drop_dock_and_unicode_paths();
   test_shell_multiwindow_isolation_and_stale_handles();
   test_custom_app_root_entry_and_boundaries();
+  test_locus_all_17_ops_lossless_wire_roundtrip();
+  test_image_pool_rgba8_lifecycle_and_boundaries();
+  test_first_frame_platform_abi_and_probe();
   test_m02_c11_endurance_200_rounds_and_rss_steady_state();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
@@ -5250,7 +6368,7 @@ int main(void) {
     fprintf(stderr, "C11_ROUNDTRIP_FAILED failures=%d\n", g_failures);
     return 1;
   }
-  printf("C11_ROUNDTRIP_PASS tests=29 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0\n",
+  printf("C11_ROUNDTRIP_PASS tests=32 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 image_live=0\n",
          (long long)rc.moonbit_init_calls,
          (long long)rc.bytes_alloc_count,
          (long long)rc.bytes_decref_count);

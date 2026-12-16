@@ -592,3 +592,6 @@ int32_t prism_text_pool_apply_commit(
       pool, &staged, commit, rasterize_fn, rasterize_ctx);
   return (stage_rc != PRISM_OK) ? stage_rc : commit_rc;
 }
+
+/* D-02: compile core RGBA8 image pool symbols into prism_text_pool.o for dual-link compatibility. */
+#include "prism_image_pool_impl.h"

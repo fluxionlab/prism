@@ -28,6 +28,7 @@
 #include <objbase.h>
 #include <d2d1_1.h>
 #include <d2d1_1helper.h>
+#include <d2d1effects.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <wincodec.h>
@@ -43,6 +44,9 @@ static const wchar_t kPrismWinClassName[] = L"PrismWindowsSpineHostClass";
 static ATOM g_prism_wnd_class_atom = 0;
 static int32_t g_dpi_awareness_attempted = 0;
 static int32_t g_dpi_awareness_enabled = 0;
+static volatile LONG g_prism_win_image_live = 0;
+static volatile LONG g_prism_win_d2d_bitmap_live = 0;
+static volatile LONG g_prism_win_solid_brush_live = 0;
 
 template <typename T>
 static void win_safe_release(T *&ptr) {
@@ -109,6 +113,9 @@ struct prism_windows_host {
   ID3D11DeviceContext *d3d_context;
   ID2D1Device *d2d_device;
   ID2D1DeviceContext *d2d_dc;
+  ID2D1DeviceContext *scratch_dc;
+  ID2D1SolidColorBrush *solid_brush;
+  ID2D1SolidColorBrush *scratch_solid_brush;
   ID3D11Texture2D *backing_tex;
   ID3D11Texture2D *staging_tex;
   ID2D1Bitmap1 *backing_bitmap;
@@ -120,6 +127,11 @@ struct prism_windows_host {
   /* Four-party shared text pool + DirectWrite shaper */
   prism_text_pool_t text_pool;
   prism_windows_text_engine_t text_engine;
+
+  /* Shared RGBA8 image registry & lazy ID2D1Bitmap cache (M-03) */
+  prism_image_pool_t image_pool;
+  int32_t image_pool_initialized;
+  uint64_t image_device_generation;
 
   /* Q-06 Windows UIAutomation Server-Side Provider tree */
   prism_windows_a11y_t *a11y;
@@ -972,6 +984,101 @@ static HWND create_headless_hwnd(prism_windows_host_t *host, int32_t phys_w, int
 
 /* ---- Direct3D11 (HW / WARP) + Direct2D 1.1 + WIC backing surface ---- */
 
+static void win_image_native_destroy_callback(
+    void *ctx,
+    int32_t image_id,
+    void *native_obj) {
+  (void)image_id;
+  prism_windows_host_t *host = static_cast<prism_windows_host_t *>(ctx);
+  ID2D1Bitmap *bmp = static_cast<ID2D1Bitmap *>(native_obj);
+  if (bmp != nullptr) {
+    bmp->Release();
+    if (host != nullptr) {
+      host->stats.image_bitmap_release_count += 1;
+    }
+    InterlockedDecrement(&g_prism_win_d2d_bitmap_live);
+  }
+}
+
+static HRESULT win_create_tracked_solid_brush(
+    prism_windows_host_t *host,
+    ID2D1RenderTarget *rt,
+    const D2D1_COLOR_F &color,
+    ID2D1SolidColorBrush **out_brush) {
+  if (out_brush == nullptr || rt == nullptr) {
+    return E_INVALIDARG;
+  }
+  *out_brush = nullptr;
+  HRESULT hr = rt->CreateSolidColorBrush(color, out_brush);
+  if (SUCCEEDED(hr) && *out_brush != nullptr) {
+    if (host != nullptr) {
+      host->stats.solid_brush_create_count += 1;
+    }
+    InterlockedIncrement(&g_prism_win_solid_brush_live);
+  } else {
+    *out_brush = nullptr;
+  }
+  return hr;
+}
+
+static void win_release_tracked_solid_brush(
+    prism_windows_host_t *host,
+    ID2D1SolidColorBrush *&brush) {
+  if (brush != nullptr) {
+    brush->Release();
+    brush = nullptr;
+    if (host != nullptr) {
+      host->stats.solid_brush_release_count += 1;
+    }
+    InterlockedDecrement(&g_prism_win_solid_brush_live);
+  }
+}
+
+static void release_cached_solid_brushes(prism_windows_host_t *host) {
+  if (host == nullptr) {
+    return;
+  }
+  win_release_tracked_solid_brush(host, host->solid_brush);
+  win_release_tracked_solid_brush(host, host->scratch_solid_brush);
+}
+
+static ID2D1SolidColorBrush *acquire_cached_solid_brush(
+    prism_windows_host_t *host,
+    ID2D1RenderTarget *rt,
+    ID2D1SolidColorBrush **slot_override,
+    const D2D1_COLOR_F &color) {
+  if (host == nullptr || rt == nullptr) {
+    return nullptr;
+  }
+  ID2D1SolidColorBrush **slot = (slot_override != nullptr) ? slot_override : &host->solid_brush;
+  if (*slot == nullptr) {
+    if (FAILED(win_create_tracked_solid_brush(host, rt, color, slot)) || *slot == nullptr) {
+      return nullptr;
+    }
+  } else {
+    (*slot)->SetColor(color);
+  }
+  return *slot;
+}
+
+static ID2D1SolidColorBrush *acquire_scratch_solid_brush(
+    prism_windows_host_t *host,
+    const D2D1_COLOR_F &color) {
+  if (host == nullptr || host->scratch_dc == nullptr) {
+    return nullptr;
+  }
+  if (host->scratch_solid_brush == nullptr) {
+    if (FAILED(win_create_tracked_solid_brush(
+            host, host->scratch_dc, color, &host->scratch_solid_brush)) ||
+        host->scratch_solid_brush == nullptr) {
+      return nullptr;
+    }
+  } else {
+    host->scratch_solid_brush->SetColor(color);
+  }
+  return host->scratch_solid_brush;
+}
+
 static ID2D1RenderTarget *active_render_target(prism_windows_host_t *host) {
   if (host->d2d_dc != nullptr) {
     return host->d2d_dc;
@@ -983,12 +1090,21 @@ static void teardown_graphics_device_and_backing(prism_windows_host_t *host) {
   if (host == nullptr) {
     return;
   }
+  if (host->image_pool_initialized) {
+    prism_image_pool_invalidate_all_native(&host->image_pool);
+    host->image_device_generation += 1;
+  }
+  release_cached_solid_brushes(host);
+  if (host->scratch_dc != nullptr) {
+    host->scratch_dc->SetTarget(nullptr);
+  }
   if (host->d2d_dc != nullptr) {
     host->d2d_dc->SetTarget(nullptr);
   }
   win_safe_release(host->backing_bitmap);
   win_safe_release(host->staging_tex);
   win_safe_release(host->backing_tex);
+  win_safe_release(host->scratch_dc);
   win_safe_release(host->d2d_dc);
   win_safe_release(host->d2d_device);
   win_safe_release(host->d3d_context);
@@ -1094,11 +1210,21 @@ static int32_t init_graphics_device(prism_windows_host_t *host) {
         win_safe_release(dev);
         continue;
       }
+      ID2D1DeviceContext *scratch_dc = nullptr;
+      hr = d2d_dev->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &scratch_dc);
+      if (FAILED(hr) || scratch_dc == nullptr) {
+        win_safe_release(d2d_dc);
+        win_safe_release(d2d_dev);
+        win_safe_release(ctx);
+        win_safe_release(dev);
+        continue;
+      }
 
       host->d3d_device = dev;
       host->d3d_context = ctx;
       host->d2d_device = d2d_dev;
       host->d2d_dc = d2d_dc;
+      host->scratch_dc = scratch_dc;
       host->active_backend = (candidates[i] == D3D_DRIVER_TYPE_HARDWARE)
                                  ? PRISM_WINDOWS_BACKEND_D3D11_HW
                                  : PRISM_WINDOWS_BACKEND_D3D11_WARP;
@@ -1199,7 +1325,7 @@ static int32_t allocate_backing_surface(
     }
 
     D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(
-        D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+        D2D1_BITMAP_OPTIONS_TARGET,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
         dpi,
         dpi);
@@ -1223,6 +1349,10 @@ static int32_t allocate_backing_surface(
     host->d2d_dc->SetTarget(host->backing_bitmap);
     host->d2d_dc->SetDpi(dpi, dpi);
     host->d2d_dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    if (host->scratch_dc != nullptr) {
+      host->scratch_dc->SetDpi(dpi, dpi);
+      host->scratch_dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    }
   } else if (host->wic_factory != nullptr && host->d2d_factory != nullptr) {
     IWICBitmap *new_wic_bmp = nullptr;
     HRESULT hr = host->wic_factory->CreateBitmap(
@@ -1247,6 +1377,13 @@ static int32_t allocate_backing_surface(
       return PRISM_ERR_OUT_OF_MEMORY;
     }
     new_wic_rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+
+    /* Release render-target-bound cached solid brush & image bitmaps before swapping WIC RT. */
+    if (host->image_pool_initialized) {
+      prism_image_pool_invalidate_all_native(&host->image_pool);
+      host->image_device_generation += 1;
+    }
+    release_cached_solid_brushes(host);
 
     win_safe_release(host->wic_rt);
     win_safe_release(host->wic_bitmap);
@@ -1393,15 +1530,15 @@ static ID2D1StrokeStyle *create_stroke_style(
   return SUCCEEDED(hr) ? style : nullptr;
 }
 
-static void push_host_layer(
-    prism_windows_host_t *host,
+static void push_rt_layer(
+    ID2D1DeviceContext *dc,
     ID2D1RenderTarget *rt,
     const D2D1_RECT_F &bounds,
     ID2D1Geometry *mask_geom,
     D2D1_ANTIALIAS_MODE mask_aa,
     FLOAT opacity,
     D2D1_LAYER_OPTIONS1 opts1) {
-  if (host->d2d_dc != nullptr) {
+  if (dc != nullptr) {
     D2D1_LAYER_PARAMETERS1 lp = D2D1::LayerParameters1(
         bounds,
         mask_geom,
@@ -1410,7 +1547,7 @@ static void push_host_layer(
         opacity,
         nullptr,
         opts1);
-    host->d2d_dc->PushLayer(lp, nullptr);
+    dc->PushLayer(lp, nullptr);
   } else {
     D2D1_LAYER_PARAMETERS lp = D2D1::LayerParameters(
         bounds,
@@ -1422,6 +1559,1676 @@ static void push_host_layer(
         D2D1_LAYER_OPTIONS_NONE);
     rt->PushLayer(lp, nullptr);
   }
+}
+
+static void push_host_layer(
+    prism_windows_host_t *host,
+    ID2D1RenderTarget *rt,
+    const D2D1_RECT_F &bounds,
+    ID2D1Geometry *mask_geom,
+    D2D1_ANTIALIAS_MODE mask_aa,
+    FLOAT opacity,
+    D2D1_LAYER_OPTIONS1 opts1) {
+  ID2D1DeviceContext *dc = (rt == host->d2d_dc) ? host->d2d_dc : nullptr;
+  push_rt_layer(dc, rt, bounds, mask_geom, mask_aa, opacity, opts1);
+}
+
+static bool corner_radii_has_any_radius(const prism_corner_radii_t *r) {
+  if (r == nullptr) {
+    return false;
+  }
+  return (r->top_left.x > 0.0 && r->top_left.y > 0.0) ||
+         (r->top_right.x > 0.0 && r->top_right.y > 0.0) ||
+         (r->bottom_right.x > 0.0 && r->bottom_right.y > 0.0) ||
+         (r->bottom_left.x > 0.0 && r->bottom_left.y > 0.0);
+}
+
+static prism_corner_radii_t compute_effective_corner_radii(const prism_rounded_rect_t *rr) {
+  prism_corner_radii_t out = {};
+  double w = rr->rect.width;
+  double h = rr->rect.height;
+  if (w <= 0.0 || h <= 0.0) {
+    return out;
+  }
+  double tlx = std::fmax(0.0, rr->radii.top_left.x);
+  double tly = std::fmax(0.0, rr->radii.top_left.y);
+  double trx = std::fmax(0.0, rr->radii.top_right.x);
+  double try_ = std::fmax(0.0, rr->radii.top_right.y);
+  double brx = std::fmax(0.0, rr->radii.bottom_right.x);
+  double bry = std::fmax(0.0, rr->radii.bottom_right.y);
+  double blx = std::fmax(0.0, rr->radii.bottom_left.x);
+  double bly = std::fmax(0.0, rr->radii.bottom_left.y);
+
+  double scale = 1.0;
+  if (tlx + trx > w && (tlx + trx) > 0.0) scale = std::fmin(scale, w / (tlx + trx));
+  if (blx + brx > w && (blx + brx) > 0.0) scale = std::fmin(scale, w / (blx + brx));
+  if (tly + bly > h && (tly + bly) > 0.0) scale = std::fmin(scale, h / (tly + bly));
+  if (try_ + bry > h && (try_ + bry) > 0.0) scale = std::fmin(scale, h / (try_ + bry));
+
+  out.top_left.x = tlx * scale;
+  out.top_left.y = tly * scale;
+  out.top_right.x = trx * scale;
+  out.top_right.y = try_ * scale;
+  out.bottom_right.x = brx * scale;
+  out.bottom_right.y = bry * scale;
+  out.bottom_left.x = blx * scale;
+  out.bottom_left.y = bly * scale;
+  return out;
+}
+
+static prism_vec2_t adjust_corner_radius(prism_vec2_t c, double delta) {
+  prism_vec2_t out = {0.0, 0.0};
+  if (delta >= 0.0) {
+    if (c.x > 0.0 && c.y > 0.0) {
+      out.x = c.x + delta;
+      out.y = c.y + delta;
+    }
+  } else {
+    double nx = c.x + delta;
+    double ny = c.y + delta;
+    if (nx > 0.0 && ny > 0.0) {
+      out.x = nx;
+      out.y = ny;
+    }
+  }
+  return out;
+}
+
+static bool inflate_rounded_rect(
+    const prism_rounded_rect_t *rr,
+    double delta,
+    prism_rounded_rect_t *out) {
+  if (rr == nullptr || out == nullptr || rr->rect.width <= 0.0 || rr->rect.height <= 0.0) {
+    return false;
+  }
+  double nw = rr->rect.width + 2.0 * delta;
+  double nh = rr->rect.height + 2.0 * delta;
+  if (!(nw > 0.0) || !(nh > 0.0) || !std::isfinite(nw) || !std::isfinite(nh)) {
+    return false;
+  }
+  prism_corner_radii_t eff = compute_effective_corner_radii(rr);
+  out->rect.x = rr->rect.x - delta;
+  out->rect.y = rr->rect.y - delta;
+  out->rect.width = nw;
+  out->rect.height = nh;
+  out->radii.top_left = adjust_corner_radius(eff.top_left, delta);
+  out->radii.top_right = adjust_corner_radius(eff.top_right, delta);
+  out->radii.bottom_right = adjust_corner_radius(eff.bottom_right, delta);
+  out->radii.bottom_left = adjust_corner_radius(eff.bottom_left, delta);
+  return true;
+}
+
+static ID2D1PathGeometry *create_path_geometry_from_op(
+    ID2D1Factory1 *factory,
+    const prism_locus_op_t *op,
+    bool *out_has_closed_subpath,
+    bool *out_is_empty) {
+  if (out_has_closed_subpath != nullptr) *out_has_closed_subpath = false;
+  if (out_is_empty != nullptr) *out_is_empty = true;
+  if (factory == nullptr || op == nullptr || op->path_command_count <= 0 ||
+      op->path_commands_le_bytes == nullptr) {
+    return nullptr;
+  }
+  ID2D1PathGeometry *path = nullptr;
+  if (FAILED(factory->CreatePathGeometry(&path)) || path == nullptr) {
+    return nullptr;
+  }
+  ID2D1GeometrySink *sink = nullptr;
+  if (FAILED(path->Open(&sink)) || sink == nullptr) {
+    win_safe_release(path);
+    return nullptr;
+  }
+  sink->SetFillMode(
+      (op->path_fill_rule == PRISM_FILL_RULE_EVEN_ODD)
+          ? D2D1_FILL_MODE_ALTERNATE
+          : D2D1_FILL_MODE_WINDING);
+
+  prism_locus_path_cursor_t pcur;
+  prism_locus_path_cursor_init(&pcur, op);
+  prism_locus_path_cmd_t cmd;
+  bool in_figure = false;
+  bool has_cursor = false;
+  bool has_closed = false;
+  bool any_figure = false;
+  prism_vec2_t current = {0.0, 0.0};
+  prism_vec2_t fig_start = {0.0, 0.0};
+  int32_t step = 0;
+
+  while ((step = prism_locus_path_next_cmd(&pcur, &cmd)) == 1) {
+    switch (cmd.tag) {
+      case PRISM_PATH_CMD_MOVE_TO:
+        if (in_figure) {
+          sink->EndFigure(D2D1_FIGURE_END_OPEN);
+          in_figure = false;
+        }
+        sink->BeginFigure(
+            D2D1::Point2F(static_cast<FLOAT>(cmd.p0.x), static_cast<FLOAT>(cmd.p0.y)),
+            D2D1_FIGURE_BEGIN_FILLED);
+        in_figure = true;
+        any_figure = true;
+        current = cmd.p0;
+        fig_start = cmd.p0;
+        has_cursor = true;
+        break;
+
+      case PRISM_PATH_CMD_LINE_TO:
+        if (!in_figure) {
+          if (has_cursor) {
+            sink->BeginFigure(
+                D2D1::Point2F(static_cast<FLOAT>(current.x), static_cast<FLOAT>(current.y)),
+                D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddLine(
+                D2D1::Point2F(static_cast<FLOAT>(cmd.p0.x), static_cast<FLOAT>(cmd.p0.y)));
+            fig_start = current;
+            current = cmd.p0;
+            in_figure = true;
+            any_figure = true;
+          } else {
+            sink->BeginFigure(
+                D2D1::Point2F(static_cast<FLOAT>(cmd.p0.x), static_cast<FLOAT>(cmd.p0.y)),
+                D2D1_FIGURE_BEGIN_FILLED);
+            fig_start = cmd.p0;
+            current = cmd.p0;
+            in_figure = true;
+            any_figure = true;
+            has_cursor = true;
+          }
+        } else {
+          sink->AddLine(
+              D2D1::Point2F(static_cast<FLOAT>(cmd.p0.x), static_cast<FLOAT>(cmd.p0.y)));
+          current = cmd.p0;
+        }
+        break;
+
+      case PRISM_PATH_CMD_QUAD_TO:
+        if (!in_figure) {
+          prism_vec2_t st = has_cursor ? current : prism_vec2_t{0.0, 0.0};
+          sink->BeginFigure(
+              D2D1::Point2F(static_cast<FLOAT>(st.x), static_cast<FLOAT>(st.y)),
+              D2D1_FIGURE_BEGIN_FILLED);
+          fig_start = st;
+          current = st;
+          in_figure = true;
+          any_figure = true;
+          has_cursor = true;
+        }
+        sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(
+            D2D1::Point2F(static_cast<FLOAT>(cmd.p0.x), static_cast<FLOAT>(cmd.p0.y)),
+            D2D1::Point2F(static_cast<FLOAT>(cmd.p1.x), static_cast<FLOAT>(cmd.p1.y))));
+        current = cmd.p1;
+        break;
+
+      case PRISM_PATH_CMD_CUBIC_TO:
+        if (!in_figure) {
+          prism_vec2_t st = has_cursor ? current : prism_vec2_t{0.0, 0.0};
+          sink->BeginFigure(
+              D2D1::Point2F(static_cast<FLOAT>(st.x), static_cast<FLOAT>(st.y)),
+              D2D1_FIGURE_BEGIN_FILLED);
+          fig_start = st;
+          current = st;
+          in_figure = true;
+          any_figure = true;
+          has_cursor = true;
+        }
+        sink->AddBezier(D2D1::BezierSegment(
+            D2D1::Point2F(static_cast<FLOAT>(cmd.p0.x), static_cast<FLOAT>(cmd.p0.y)),
+            D2D1::Point2F(static_cast<FLOAT>(cmd.p1.x), static_cast<FLOAT>(cmd.p1.y)),
+            D2D1::Point2F(static_cast<FLOAT>(cmd.p2.x), static_cast<FLOAT>(cmd.p2.y))));
+        current = cmd.p2;
+        break;
+
+      case PRISM_PATH_CMD_CLOSE:
+        if (in_figure) {
+          sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+          in_figure = false;
+          current = fig_start;
+          has_closed = true;
+        }
+        break;
+
+      default:
+        break;
+    }
+  }
+  if (in_figure) {
+    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+  }
+  HRESULT close_hr = sink->Close();
+  win_safe_release(sink);
+  if (step < 0 || FAILED(close_hr)) {
+    win_safe_release(path);
+    return nullptr;
+  }
+  if (out_has_closed_subpath != nullptr) *out_has_closed_subpath = has_closed;
+  if (out_is_empty != nullptr) *out_is_empty = !any_figure;
+  return path;
+}
+
+static ID2D1PathGeometry *create_excluded_geometry(
+    ID2D1Factory1 *factory,
+    const D2D1_RECT_F &outer_rect,
+    ID2D1Geometry *inner_geom) {
+  if (factory == nullptr || inner_geom == nullptr) {
+    return nullptr;
+  }
+  ID2D1RectangleGeometry *outer_geom = nullptr;
+  if (FAILED(factory->CreateRectangleGeometry(outer_rect, &outer_geom)) || outer_geom == nullptr) {
+    return nullptr;
+  }
+  ID2D1PathGeometry *result = nullptr;
+  if (FAILED(factory->CreatePathGeometry(&result)) || result == nullptr) {
+    win_safe_release(outer_geom);
+    return nullptr;
+  }
+  ID2D1GeometrySink *sink = nullptr;
+  if (FAILED(result->Open(&sink)) || sink == nullptr) {
+    win_safe_release(result);
+    win_safe_release(outer_geom);
+    return nullptr;
+  }
+  HRESULT hr = outer_geom->CombineWithGeometry(
+      inner_geom, D2D1_COMBINE_MODE_EXCLUDE, nullptr, sink);
+  HRESULT close_hr = sink->Close();
+  win_safe_release(sink);
+  win_safe_release(outer_geom);
+  if (FAILED(hr) || FAILED(close_hr)) {
+    win_safe_release(result);
+    return nullptr;
+  }
+  return result;
+}
+
+static ID2D1Brush *acquire_paint_brush(
+    prism_windows_host_t *host,
+    ID2D1RenderTarget *rt,
+    ID2D1SolidColorBrush **solid_slot_override,
+    const prism_locus_op_t *op,
+    bool *out_should_release) {
+  if (out_should_release != nullptr) *out_should_release = false;
+  if (host == nullptr || rt == nullptr || op == nullptr || op->paint_kind == PRISM_PAINT_NONE) {
+    return nullptr;
+  }
+  if (op->paint_kind == PRISM_PAINT_SOLID) {
+    if (op->color.a <= 0.0) {
+      return nullptr;
+    }
+    return acquire_cached_solid_brush(
+        host,
+        rt,
+        solid_slot_override,
+        D2D1::ColorF(
+            static_cast<FLOAT>(op->color.r),
+            static_cast<FLOAT>(op->color.g),
+            static_cast<FLOAT>(op->color.b),
+            static_cast<FLOAT>(op->color.a)));
+  }
+
+  if (op->paint_kind == PRISM_PAINT_LINEAR_GRADIENT ||
+      op->paint_kind == PRISM_PAINT_RADIAL_GRADIENT) {
+    if (op->gradient_stop_count <= 0 || op->gradient_stops_le_bytes == nullptr) {
+      return nullptr;
+    }
+    if (op->paint_kind == PRISM_PAINT_RADIAL_GRADIENT && op->gradient_radius <= 0.0) {
+      return nullptr;
+    }
+
+    int32_t raw_n = op->gradient_stop_count;
+    std::vector<D2D1_GRADIENT_STOP> stops;
+    stops.reserve(static_cast<size_t>(raw_n == 1 ? 2 : raw_n));
+    bool has_visible = false;
+
+    if (raw_n == 1) {
+      double off0 = 0.0;
+      prism_color_t c0 = {};
+      if (prism_locus_op_gradient_stop(op, 0, &off0, &c0) != PRISM_OK) {
+        return nullptr;
+      }
+      if (c0.a > 0.0) has_visible = true;
+      D2D1_COLOR_F dc = D2D1::ColorF(
+          static_cast<FLOAT>(c0.r),
+          static_cast<FLOAT>(c0.g),
+          static_cast<FLOAT>(c0.b),
+          static_cast<FLOAT>(c0.a));
+      stops.push_back(D2D1::GradientStop(0.0f, dc));
+      stops.push_back(D2D1::GradientStop(1.0f, dc));
+    } else {
+      for (int32_t i = 0; i < raw_n; i++) {
+        double off = 0.0;
+        prism_color_t c = {};
+        if (prism_locus_op_gradient_stop(op, i, &off, &c) != PRISM_OK) {
+          return nullptr;
+        }
+        if (off < 0.0) off = 0.0;
+        else if (off > 1.0) off = 1.0;
+        if (c.a > 0.0) has_visible = true;
+        stops.push_back(D2D1::GradientStop(
+            static_cast<FLOAT>(off),
+            D2D1::ColorF(
+                static_cast<FLOAT>(c.r),
+                static_cast<FLOAT>(c.g),
+                static_cast<FLOAT>(c.b),
+                static_cast<FLOAT>(c.a))));
+      }
+    }
+    if (!has_visible || stops.empty()) {
+      return nullptr;
+    }
+
+    ID2D1GradientStopCollection *stop_coll = nullptr;
+    HRESULT hr = rt->CreateGradientStopCollection(
+        stops.data(),
+        static_cast<UINT32>(stops.size()),
+        D2D1_GAMMA_2_2,
+        D2D1_EXTEND_MODE_CLAMP,
+        &stop_coll);
+    if (FAILED(hr) || stop_coll == nullptr) {
+      return nullptr;
+    }
+
+    ID2D1Brush *grad_brush = nullptr;
+    if (op->paint_kind == PRISM_PAINT_LINEAR_GRADIENT) {
+      ID2D1LinearGradientBrush *lb = nullptr;
+      D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES props = D2D1::LinearGradientBrushProperties(
+          D2D1::Point2F(
+              static_cast<FLOAT>(op->gradient_start.x),
+              static_cast<FLOAT>(op->gradient_start.y)),
+          D2D1::Point2F(
+              static_cast<FLOAT>(op->gradient_end.x),
+              static_cast<FLOAT>(op->gradient_end.y)));
+      hr = rt->CreateLinearGradientBrush(props, stop_coll, &lb);
+      if (SUCCEEDED(hr) && lb != nullptr) {
+        grad_brush = lb;
+      }
+    } else {
+      ID2D1RadialGradientBrush *rb = nullptr;
+      FLOAT rad = static_cast<FLOAT>(op->gradient_radius);
+      D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES props = D2D1::RadialGradientBrushProperties(
+          D2D1::Point2F(
+              static_cast<FLOAT>(op->gradient_center.x),
+              static_cast<FLOAT>(op->gradient_center.y)),
+          D2D1::Point2F(0.0f, 0.0f),
+          rad,
+          rad);
+      hr = rt->CreateRadialGradientBrush(props, stop_coll, &rb);
+      if (SUCCEEDED(hr) && rb != nullptr) {
+        grad_brush = rb;
+      }
+    }
+    win_safe_release(stop_coll);
+    if (grad_brush != nullptr && out_should_release != nullptr) {
+      *out_should_release = true;
+    }
+    return grad_brush;
+  }
+  return nullptr;
+}
+
+static void draw_rect_fill_win(
+    prism_windows_host_t *host,
+    ID2D1RenderTarget *rt,
+    ID2D1SolidColorBrush **solid_slot,
+    const prism_locus_op_t *op) {
+  if (op->rect.width <= 0.0 || op->rect.height <= 0.0) {
+    return;
+  }
+  bool should_release = false;
+  ID2D1Brush *brush = acquire_paint_brush(host, rt, solid_slot, op, &should_release);
+  if (brush == nullptr) {
+    return;
+  }
+  /*
+   * D-06: Use D2D1_ANTIALIAS_MODE_ALIASED for pixel-snapped axis-aligned
+   * solid rectangles so adjacent fractional-DPI boxes (e.g. 50.5px @ 1.25x)
+   * never produce 1px antialiased subpixel background seams.
+   */
+  D2D1_MATRIX_3X2_F cur_xf;
+  rt->GetTransform(&cur_xf);
+  bool axis_aligned = (cur_xf._12 == 0.0f && cur_xf._21 == 0.0f);
+  D2D1_ANTIALIAS_MODE prev_aa = rt->GetAntialiasMode();
+  if (axis_aligned && op->paint_kind == PRISM_PAINT_SOLID) {
+    rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+  }
+  rt->FillRectangle(
+      D2D1::RectF(
+          static_cast<FLOAT>(op->rect.x),
+          static_cast<FLOAT>(op->rect.y),
+          static_cast<FLOAT>(op->rect.x + op->rect.width),
+          static_cast<FLOAT>(op->rect.y + op->rect.height)),
+      brush);
+  if (axis_aligned && op->paint_kind == PRISM_PAINT_SOLID) {
+    rt->SetAntialiasMode(prev_aa);
+  }
+  if (should_release) {
+    brush->Release();
+  }
+}
+
+static void draw_rect_stroke_aligned_win(
+    prism_windows_host_t *host,
+    ID2D1RenderTarget *rt,
+    ID2D1SolidColorBrush **solid_slot,
+    const prism_locus_op_t *op) {
+  double w = op->rect.width;
+  double h = op->rect.height;
+  double sw = op->stroke_width;
+  if (w <= 0.0 || h <= 0.0 || sw <= 0.0) {
+    return;
+  }
+  bool should_release = false;
+  ID2D1Brush *brush = acquire_paint_brush(host, rt, solid_slot, op, &should_release);
+  if (brush == nullptr) {
+    return;
+  }
+  if (op->stroke_alignment == PRISM_STROKE_ALIGN_INSIDE) {
+    if (sw * 2.0 >= w || sw * 2.0 >= h) {
+      rt->FillRectangle(
+          D2D1::RectF(
+              static_cast<FLOAT>(op->rect.x),
+              static_cast<FLOAT>(op->rect.y),
+              static_cast<FLOAT>(op->rect.x + w),
+              static_cast<FLOAT>(op->rect.y + h)),
+          brush);
+    } else {
+      double half = sw * 0.5;
+      ID2D1StrokeStyle *style = create_stroke_style(host->d2d_factory, op);
+      rt->DrawRectangle(
+          D2D1::RectF(
+              static_cast<FLOAT>(op->rect.x + half),
+              static_cast<FLOAT>(op->rect.y + half),
+              static_cast<FLOAT>(op->rect.x + w - half),
+              static_cast<FLOAT>(op->rect.y + h - half)),
+          brush,
+          static_cast<FLOAT>(sw),
+          style);
+      win_safe_release(style);
+    }
+  } else if (op->stroke_alignment == PRISM_STROKE_ALIGN_OUTSIDE) {
+    double half = sw * 0.5;
+    ID2D1StrokeStyle *style = create_stroke_style(host->d2d_factory, op);
+    rt->DrawRectangle(
+        D2D1::RectF(
+            static_cast<FLOAT>(op->rect.x - half),
+            static_cast<FLOAT>(op->rect.y - half),
+            static_cast<FLOAT>(op->rect.x + w + half),
+            static_cast<FLOAT>(op->rect.y + h + half)),
+        brush,
+        static_cast<FLOAT>(sw),
+        style);
+    win_safe_release(style);
+  } else {
+    ID2D1StrokeStyle *style = create_stroke_style(host->d2d_factory, op);
+    rt->DrawRectangle(
+        D2D1::RectF(
+            static_cast<FLOAT>(op->rect.x),
+            static_cast<FLOAT>(op->rect.y),
+            static_cast<FLOAT>(op->rect.x + w),
+            static_cast<FLOAT>(op->rect.y + h)),
+        brush,
+        static_cast<FLOAT>(sw),
+        style);
+    win_safe_release(style);
+  }
+  if (should_release) {
+    brush->Release();
+  }
+}
+
+static void draw_rounded_rect_fill_win(
+    prism_windows_host_t *host,
+    ID2D1RenderTarget *rt,
+    ID2D1SolidColorBrush **solid_slot,
+    const prism_locus_op_t *op) {
+  if (op->rounded_rect.rect.width <= 0.0 || op->rounded_rect.rect.height <= 0.0) {
+    return;
+  }
+  bool should_release = false;
+  ID2D1Brush *brush = acquire_paint_brush(host, rt, solid_slot, op, &should_release);
+  if (brush == nullptr) {
+    return;
+  }
+  if (rounded_rect_is_uniform(&op->rounded_rect)) {
+    double hw = op->rounded_rect.rect.width * 0.5;
+    double hh = op->rounded_rect.rect.height * 0.5;
+    double rx = std::fmin(std::fmax(op->rounded_rect.radii.top_left.x, 0.0), hw);
+    double ry = std::fmin(std::fmax(op->rounded_rect.radii.top_left.y, 0.0), hh);
+    rt->FillRoundedRectangle(
+        D2D1::RoundedRect(
+            D2D1::RectF(
+                static_cast<FLOAT>(op->rounded_rect.rect.x),
+                static_cast<FLOAT>(op->rounded_rect.rect.y),
+                static_cast<FLOAT>(op->rounded_rect.rect.x + op->rounded_rect.rect.width),
+                static_cast<FLOAT>(op->rounded_rect.rect.y + op->rounded_rect.rect.height)),
+            static_cast<FLOAT>(rx),
+            static_cast<FLOAT>(ry)),
+        brush);
+  } else {
+    ID2D1Geometry *geom = create_rounded_rect_geometry(host->d2d_factory, &op->rounded_rect);
+    if (geom != nullptr) {
+      rt->FillGeometry(geom, brush);
+      win_safe_release(geom);
+    }
+  }
+  if (should_release) {
+    brush->Release();
+  }
+}
+
+static void draw_rounded_rect_stroke_aligned_win(
+    prism_windows_host_t *host,
+    ID2D1DeviceContext *dc,
+    ID2D1RenderTarget *rt,
+    ID2D1SolidColorBrush **solid_slot,
+    const prism_locus_op_t *op) {
+  double w = op->rounded_rect.rect.width;
+  double h = op->rounded_rect.rect.height;
+  double sw = op->stroke_width;
+  if (w <= 0.0 || h <= 0.0 || sw <= 0.0) {
+    return;
+  }
+  bool should_release = false;
+  ID2D1Brush *brush = acquire_paint_brush(host, rt, solid_slot, op, &should_release);
+  if (brush == nullptr) {
+    return;
+  }
+  ID2D1StrokeStyle *style = create_stroke_style(host->d2d_factory, op);
+
+  if (op->stroke_alignment == PRISM_STROKE_ALIGN_INSIDE) {
+    ID2D1Geometry *orig = create_rounded_rect_geometry(host->d2d_factory, &op->rounded_rect);
+    if (orig != nullptr) {
+      if (sw * 2.0 >= w || sw * 2.0 >= h) {
+        rt->FillGeometry(orig, brush);
+      } else {
+        D2D1_RECT_F cb = D2D1::RectF(
+            static_cast<FLOAT>(op->rounded_rect.rect.x),
+            static_cast<FLOAT>(op->rounded_rect.rect.y),
+            static_cast<FLOAT>(op->rounded_rect.rect.x + w),
+            static_cast<FLOAT>(op->rounded_rect.rect.y + h));
+        push_rt_layer(
+            dc,
+            rt,
+            cb,
+            orig,
+            D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            1.0f,
+            D2D1_LAYER_OPTIONS1_NONE);
+        rt->DrawGeometry(orig, brush, static_cast<FLOAT>(sw * 2.0), style);
+        rt->PopLayer();
+      }
+      win_safe_release(orig);
+    }
+  } else if (op->stroke_alignment == PRISM_STROKE_ALIGN_OUTSIDE) {
+    prism_rounded_rect_t out_rr = {};
+    if (inflate_rounded_rect(&op->rounded_rect, sw * 0.5, &out_rr)) {
+      ID2D1Geometry *geom = create_rounded_rect_geometry(host->d2d_factory, &out_rr);
+      if (geom != nullptr) {
+        rt->DrawGeometry(geom, brush, static_cast<FLOAT>(sw), style);
+        win_safe_release(geom);
+      }
+    }
+  } else {
+    if (rounded_rect_is_uniform(&op->rounded_rect)) {
+      double hw = w * 0.5;
+      double hh = h * 0.5;
+      double rx = std::fmin(std::fmax(op->rounded_rect.radii.top_left.x, 0.0), hw);
+      double ry = std::fmin(std::fmax(op->rounded_rect.radii.top_left.y, 0.0), hh);
+      rt->DrawRoundedRectangle(
+          D2D1::RoundedRect(
+              D2D1::RectF(
+                  static_cast<FLOAT>(op->rounded_rect.rect.x),
+                  static_cast<FLOAT>(op->rounded_rect.rect.y),
+                  static_cast<FLOAT>(op->rounded_rect.rect.x + w),
+                  static_cast<FLOAT>(op->rounded_rect.rect.y + h)),
+              static_cast<FLOAT>(rx),
+              static_cast<FLOAT>(ry)),
+          brush,
+          static_cast<FLOAT>(sw),
+          style);
+    } else {
+      ID2D1Geometry *geom = create_rounded_rect_geometry(host->d2d_factory, &op->rounded_rect);
+      if (geom != nullptr) {
+        rt->DrawGeometry(geom, brush, static_cast<FLOAT>(sw), style);
+        win_safe_release(geom);
+      }
+    }
+  }
+
+  win_safe_release(style);
+  if (should_release) {
+    brush->Release();
+  }
+}
+
+static void draw_path_fill_win(
+    prism_windows_host_t *host,
+    ID2D1RenderTarget *rt,
+    ID2D1SolidColorBrush **solid_slot,
+    const prism_locus_op_t *op) {
+  bool has_closed = false;
+  bool is_empty = true;
+  ID2D1PathGeometry *path =
+      create_path_geometry_from_op(host->d2d_factory, op, &has_closed, &is_empty);
+  (void)has_closed;
+  if (path == nullptr || is_empty) {
+    win_safe_release(path);
+    return;
+  }
+  bool should_release = false;
+  ID2D1Brush *brush = acquire_paint_brush(host, rt, solid_slot, op, &should_release);
+  if (brush != nullptr) {
+    rt->FillGeometry(path, brush);
+    if (should_release) {
+      brush->Release();
+    }
+  }
+  win_safe_release(path);
+}
+
+static void draw_path_stroke_aligned_win(
+    prism_windows_host_t *host,
+    ID2D1DeviceContext *dc,
+    ID2D1RenderTarget *rt,
+    ID2D1SolidColorBrush **solid_slot,
+    const prism_locus_op_t *op) {
+  double sw = op->stroke_width;
+  if (sw <= 0.0) {
+    return;
+  }
+  bool has_closed = false;
+  bool is_empty = true;
+  ID2D1PathGeometry *path =
+      create_path_geometry_from_op(host->d2d_factory, op, &has_closed, &is_empty);
+  if (path == nullptr || is_empty) {
+    win_safe_release(path);
+    return;
+  }
+  bool should_release = false;
+  ID2D1Brush *brush = acquire_paint_brush(host, rt, solid_slot, op, &should_release);
+  if (brush == nullptr) {
+    win_safe_release(path);
+    return;
+  }
+  ID2D1StrokeStyle *style = create_stroke_style(host->d2d_factory, op);
+
+  /* Per @locus StrokeStyle::effective_path_outset, open paths fall back to Center alignment. */
+  int32_t eff_align = has_closed ? op->stroke_alignment : PRISM_STROKE_ALIGN_CENTER;
+  if (eff_align == PRISM_STROKE_ALIGN_INSIDE) {
+    D2D1_RECT_F pb = D2D1::InfiniteRect();
+    (void)path->GetBounds(nullptr, &pb);
+    push_rt_layer(
+        dc,
+        rt,
+        pb,
+        path,
+        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        1.0f,
+        D2D1_LAYER_OPTIONS1_NONE);
+    rt->DrawGeometry(path, brush, static_cast<FLOAT>(sw * 2.0), style);
+    rt->PopLayer();
+  } else if (eff_align == PRISM_STROKE_ALIGN_OUTSIDE) {
+    D2D1_RECT_F pb = {};
+    if (SUCCEEDED(path->GetBounds(nullptr, &pb))) {
+      double miter = (op->stroke_miter_limit > 1.0) ? op->stroke_miter_limit : 4.0;
+      FLOAT pad = static_cast<FLOAT>(sw * (miter + 2.0) + 16.0);
+      D2D1_RECT_F outer_r = D2D1::RectF(
+          pb.left - pad, pb.top - pad, pb.right + pad, pb.bottom + pad);
+      ID2D1PathGeometry *outside_mask =
+          create_excluded_geometry(host->d2d_factory, outer_r, path);
+      if (outside_mask != nullptr) {
+        push_rt_layer(
+            dc,
+            rt,
+            outer_r,
+            outside_mask,
+            D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            1.0f,
+            D2D1_LAYER_OPTIONS1_NONE);
+        rt->DrawGeometry(path, brush, static_cast<FLOAT>(sw * 2.0), style);
+        rt->PopLayer();
+        win_safe_release(outside_mask);
+      } else {
+        rt->DrawGeometry(path, brush, static_cast<FLOAT>(sw), style);
+      }
+    } else {
+      rt->DrawGeometry(path, brush, static_cast<FLOAT>(sw), style);
+    }
+  } else {
+    rt->DrawGeometry(path, brush, static_cast<FLOAT>(sw), style);
+  }
+
+  win_safe_release(style);
+  if (should_release) {
+    brush->Release();
+  }
+  win_safe_release(path);
+}
+
+/*
+ * Deterministic CPU separable Gaussian blur fallback (used on WIC software RT
+ * or if CLSID_D2D1GaussianBlur is unavailable under R-03 fallback branch).
+ */
+static void draw_blurred_geometry_cpu_fallback(
+    prism_windows_host_t *host,
+    ID2D1RenderTarget *rt,
+    ID2D1Geometry *geom,
+    const D2D1_RECT_F &ink_rect,
+    const prism_color_t &color,
+    double sigma_dip) {
+  if (host == nullptr || rt == nullptr || geom == nullptr || host->d2d_factory == nullptr) {
+    return;
+  }
+  double w_dip = static_cast<double>(ink_rect.right) - static_cast<double>(ink_rect.left);
+  double h_dip = static_cast<double>(ink_rect.bottom) - static_cast<double>(ink_rect.top);
+  if (!(w_dip > 0.0) || !(h_dip > 0.0) || !std::isfinite(w_dip) || !std::isfinite(h_dip)) {
+    return;
+  }
+  double scale = (host->scale_factor > 0.0) ? host->scale_factor : 1.0;
+  int32_t bw = static_cast<int32_t>(std::ceil(w_dip * scale));
+  int32_t bh = static_cast<int32_t>(std::ceil(h_dip * scale));
+  if (bw < 1 || bh < 1 || bw > 4096 || bh > 4096) {
+    return;
+  }
+
+  IWICImagingFactory *wic_fac = host->wic_factory;
+  IWICImagingFactory *temp_wic_fac = nullptr;
+  if (wic_fac == nullptr) {
+    if (FAILED(CoCreateInstance(
+            CLSID_WICImagingFactory,
+            nullptr,
+            CLSCTX_INPROC_SERVER,
+            __uuidof(IWICImagingFactory),
+            reinterpret_cast<void **>(&temp_wic_fac))) ||
+        temp_wic_fac == nullptr) {
+      return;
+    }
+    wic_fac = temp_wic_fac;
+  }
+
+  IWICBitmap *mask_bmp = nullptr;
+  HRESULT hr = wic_fac->CreateBitmap(
+      static_cast<UINT>(bw),
+      static_cast<UINT>(bh),
+      GUID_WICPixelFormat32bppPBGRA,
+      WICBitmapCacheOnLoad,
+      &mask_bmp);
+  if (FAILED(hr) || mask_bmp == nullptr) {
+    win_safe_release(temp_wic_fac);
+    return;
+  }
+
+  FLOAT dpi = static_cast<FLOAT>(96.0 * scale);
+  D2D1_RENDER_TARGET_PROPERTIES rt_props = D2D1::RenderTargetProperties(
+      D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+      D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+      dpi,
+      dpi);
+  ID2D1RenderTarget *mask_rt = nullptr;
+  hr = host->d2d_factory->CreateWicBitmapRenderTarget(mask_bmp, rt_props, &mask_rt);
+  if (FAILED(hr) || mask_rt == nullptr) {
+    win_safe_release(mask_bmp);
+    win_safe_release(temp_wic_fac);
+    return;
+  }
+
+  ID2D1SolidColorBrush *white_br = nullptr;
+  hr = win_create_tracked_solid_brush(
+      host, mask_rt, D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &white_br);
+  if (SUCCEEDED(hr) && white_br != nullptr) {
+    mask_rt->BeginDraw();
+    mask_rt->SetTransform(D2D1::Matrix3x2F::Identity());
+    mask_rt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+    mask_rt->SetTransform(D2D1::Matrix3x2F::Translation(-ink_rect.left, -ink_rect.top));
+    mask_rt->FillGeometry(geom, white_br);
+    hr = mask_rt->EndDraw();
+    win_release_tracked_solid_brush(host, white_br);
+  }
+  win_safe_release(mask_rt);
+  if (FAILED(hr)) {
+    win_safe_release(mask_bmp);
+    win_safe_release(temp_wic_fac);
+    return;
+  }
+
+  size_t npix = static_cast<size_t>(bw) * static_cast<size_t>(bh);
+  std::vector<float> alpha_in(npix, 0.0f);
+  WICRect lock_r = {0, 0, bw, bh};
+  IWICBitmapLock *lock = nullptr;
+  if (SUCCEEDED(mask_bmp->Lock(&lock_r, WICBitmapLockRead, &lock)) && lock != nullptr) {
+    UINT stride = 0;
+    UINT buf_sz = 0;
+    BYTE *data = nullptr;
+    if (SUCCEEDED(lock->GetStride(&stride)) &&
+        SUCCEEDED(lock->GetDataPointer(&buf_sz, &data)) &&
+        data != nullptr) {
+      for (int32_t y = 0; y < bh; y++) {
+        const uint8_t *row = data + static_cast<size_t>(y) * static_cast<size_t>(stride);
+        for (int32_t x = 0; x < bw; x++) {
+          alpha_in[static_cast<size_t>(y) * static_cast<size_t>(bw) + static_cast<size_t>(x)] =
+              static_cast<float>(row[static_cast<size_t>(x) * 4U + 3U]) / 255.0f;
+        }
+      }
+    }
+    win_safe_release(lock);
+  }
+  win_safe_release(mask_bmp);
+  win_safe_release(temp_wic_fac);
+
+  double sigma_px = sigma_dip * scale;
+  int32_t radius = static_cast<int32_t>(std::ceil(sigma_px * 3.0));
+  if (radius < 1) radius = 1;
+  if (radius > 96) radius = 96;
+  std::vector<float> kernel(static_cast<size_t>(2 * radius + 1), 0.0f);
+  double ksum = 0.0;
+  for (int32_t k = -radius; k <= radius; k++) {
+    double v = std::exp(-0.5 * (static_cast<double>(k) * static_cast<double>(k)) /
+                        (sigma_px * sigma_px));
+    kernel[static_cast<size_t>(k + radius)] = static_cast<float>(v);
+    ksum += v;
+  }
+  if (ksum > 0.0) {
+    for (float &kv : kernel) {
+      kv = static_cast<float>(static_cast<double>(kv) / ksum);
+    }
+  }
+
+  std::vector<float> temp(npix, 0.0f);
+  std::vector<float> blurred(npix, 0.0f);
+  for (int32_t y = 0; y < bh; y++) {
+    size_t row_off = static_cast<size_t>(y) * static_cast<size_t>(bw);
+    for (int32_t x = 0; x < bw; x++) {
+      float acc = 0.0f;
+      for (int32_t k = -radius; k <= radius; k++) {
+        int32_t sx = x + k;
+        if (sx >= 0 && sx < bw) {
+          acc += alpha_in[row_off + static_cast<size_t>(sx)] *
+                 kernel[static_cast<size_t>(k + radius)];
+        }
+      }
+      temp[row_off + static_cast<size_t>(x)] = acc;
+    }
+  }
+  for (int32_t y = 0; y < bh; y++) {
+    size_t row_off = static_cast<size_t>(y) * static_cast<size_t>(bw);
+    for (int32_t x = 0; x < bw; x++) {
+      float acc = 0.0f;
+      for (int32_t k = -radius; k <= radius; k++) {
+        int32_t sy = y + k;
+        if (sy >= 0 && sy < bh) {
+          acc += temp[static_cast<size_t>(sy) * static_cast<size_t>(bw) + static_cast<size_t>(x)] *
+                 kernel[static_cast<size_t>(k + radius)];
+        }
+      }
+      blurred[row_off + static_cast<size_t>(x)] = acc;
+    }
+  }
+
+  std::vector<uint8_t> bgra(npix * 4U, 0);
+  for (size_t i = 0; i < npix; i++) {
+    double a = static_cast<double>(blurred[i]) * color.a;
+    if (a < 0.0) a = 0.0;
+    if (a > 1.0) a = 1.0;
+    uint8_t pa = static_cast<uint8_t>(std::llround(a * 255.0));
+    uint8_t pr = static_cast<uint8_t>(std::llround(std::fmin(std::fmax(color.r, 0.0), 1.0) * a * 255.0));
+    uint8_t pg = static_cast<uint8_t>(std::llround(std::fmin(std::fmax(color.g, 0.0), 1.0) * a * 255.0));
+    uint8_t pb = static_cast<uint8_t>(std::llround(std::fmin(std::fmax(color.b, 0.0), 1.0) * a * 255.0));
+    bgra[i * 4U + 0U] = pb;
+    bgra[i * 4U + 1U] = pg;
+    bgra[i * 4U + 2U] = pr;
+    bgra[i * 4U + 3U] = pa;
+  }
+
+  ID2D1Bitmap *d2d_bmp = nullptr;
+  D2D1_BITMAP_PROPERTIES bp = D2D1::BitmapProperties(
+      D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+      dpi,
+      dpi);
+  if (SUCCEEDED(rt->CreateBitmap(
+          D2D1::SizeU(static_cast<UINT32>(bw), static_cast<UINT32>(bh)),
+          bgra.data(),
+          static_cast<UINT32>(bw * 4),
+          bp,
+          &d2d_bmp)) &&
+      d2d_bmp != nullptr) {
+    D2D1_RECT_F dst = D2D1::RectF(
+        ink_rect.left,
+        ink_rect.top,
+        ink_rect.left + static_cast<FLOAT>(static_cast<double>(bw) / scale),
+        ink_rect.top + static_cast<FLOAT>(static_cast<double>(bh) / scale));
+    rt->DrawBitmap(d2d_bmp, dst, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    win_safe_release(d2d_bmp);
+  }
+}
+
+static bool shadow_local_rect_intersects_world_bounds(
+    ID2D1RenderTarget *rt,
+    const D2D1_RECT_F &local_ink,
+    const D2D1_RECT_F &world_clip) {
+  D2D1_MATRIX_3X2_F xf_raw;
+  rt->GetTransform(&xf_raw);
+  D2D1::Matrix3x2F xf(
+      xf_raw._11, xf_raw._12, xf_raw._21, xf_raw._22, xf_raw._31, xf_raw._32);
+  D2D1_POINT_2F corners[4] = {
+      xf.TransformPoint(D2D1::Point2F(local_ink.left, local_ink.top)),
+      xf.TransformPoint(D2D1::Point2F(local_ink.right, local_ink.top)),
+      xf.TransformPoint(D2D1::Point2F(local_ink.right, local_ink.bottom)),
+      xf.TransformPoint(D2D1::Point2F(local_ink.left, local_ink.bottom)),
+  };
+  FLOAT wx0 = corners[0].x;
+  FLOAT wy0 = corners[0].y;
+  FLOAT wx1 = corners[0].x;
+  FLOAT wy1 = corners[0].y;
+  for (int i = 1; i < 4; i++) {
+    if (corners[i].x < wx0) wx0 = corners[i].x;
+    if (corners[i].y < wy0) wy0 = corners[i].y;
+    if (corners[i].x > wx1) wx1 = corners[i].x;
+    if (corners[i].y > wy1) wy1 = corners[i].y;
+  }
+  return !(wx1 <= world_clip.left || wx0 >= world_clip.right ||
+           wy1 <= world_clip.top || wy0 >= world_clip.bottom);
+}
+
+static void draw_blurred_geometry_d2d_or_fallback(
+    prism_windows_host_t *host,
+    ID2D1DeviceContext *dc,
+    ID2D1RenderTarget *rt,
+    ID2D1Geometry *geom,
+    const D2D1_RECT_F &ink_rect,
+    const prism_color_t &color,
+    double blur_radius) {
+  double sigma = blur_radius * 0.5;
+  if (dc != nullptr && host->scratch_dc != nullptr) {
+    D2D1_COLOR_F sc = D2D1::ColorF(
+        static_cast<FLOAT>(color.r),
+        static_cast<FLOAT>(color.g),
+        static_cast<FLOAT>(color.b),
+        static_cast<FLOAT>(color.a));
+    ID2D1SolidColorBrush *sbrush = acquire_scratch_solid_brush(host, sc);
+    ID2D1CommandList *cmd_list = nullptr;
+    if (sbrush != nullptr &&
+        SUCCEEDED(host->scratch_dc->CreateCommandList(&cmd_list)) &&
+        cmd_list != nullptr) {
+      FLOAT dpi = static_cast<FLOAT>(96.0 * ((host->scale_factor > 0.0) ? host->scale_factor : 1.0));
+      host->scratch_dc->SetDpi(dpi, dpi);
+      host->scratch_dc->SetTarget(cmd_list);
+      host->scratch_dc->BeginDraw();
+      host->scratch_dc->SetTransform(D2D1::Matrix3x2F::Identity());
+      host->scratch_dc->FillGeometry(geom, sbrush);
+      HRESULT end_hr = host->scratch_dc->EndDraw();
+      host->scratch_dc->SetTarget(nullptr);
+      HRESULT close_hr = cmd_list->Close();
+      if (SUCCEEDED(end_hr) && SUCCEEDED(close_hr)) {
+        ID2D1Effect *blur_eff = nullptr;
+        if (SUCCEEDED(dc->CreateEffect(CLSID_D2D1GaussianBlur, &blur_eff)) &&
+            blur_eff != nullptr) {
+          blur_eff->SetInput(0, cmd_list);
+          (void)blur_eff->SetValue(
+              D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, static_cast<FLOAT>(sigma));
+          (void)blur_eff->SetValue(
+              D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_SOFT);
+          (void)blur_eff->SetValue(
+              D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION,
+              D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED);
+          ID2D1Image *blur_out = nullptr;
+          blur_eff->GetOutput(&blur_out);
+          if (blur_out != nullptr) {
+            dc->DrawImage(
+                blur_out,
+                nullptr,
+                nullptr,
+                D2D1_INTERPOLATION_MODE_LINEAR,
+                D2D1_COMPOSITE_MODE_SOURCE_OVER);
+            win_safe_release(blur_out);
+          }
+          blur_eff->SetInput(0, nullptr);
+          win_safe_release(blur_eff);
+          win_safe_release(cmd_list);
+          return;
+        }
+      }
+      win_safe_release(cmd_list);
+    }
+  }
+  draw_blurred_geometry_cpu_fallback(host, rt, geom, ink_rect, color, sigma);
+}
+
+static void draw_box_shadow_win(
+    prism_windows_host_t *host,
+    ID2D1DeviceContext *dc,
+    ID2D1RenderTarget *rt,
+    ID2D1SolidColorBrush **solid_slot,
+    const prism_locus_op_t *op,
+    const D2D1_RECT_F &union_bounds) {
+  if (host == nullptr || rt == nullptr || op == nullptr || op->color.a <= 0.0 ||
+      op->rounded_rect.rect.width <= 0.0 || op->rounded_rect.rect.height <= 0.0) {
+    return;
+  }
+
+  double blur = (op->shadow_blur_radius > 0.0) ? op->shadow_blur_radius : 0.0;
+  D2D1_COLOR_F scolor = D2D1::ColorF(
+      static_cast<FLOAT>(op->color.r),
+      static_cast<FLOAT>(op->color.g),
+      static_cast<FLOAT>(op->color.b),
+      static_cast<FLOAT>(op->color.a));
+
+  if (!op->shadow_inset) {
+    prism_rounded_rect_t caster_rr = {};
+    if (!inflate_rounded_rect(&op->rounded_rect, op->shadow_spread_radius, &caster_rr)) {
+      return;
+    }
+    caster_rr.rect.x += op->shadow_offset.x;
+    caster_rr.rect.y += op->shadow_offset.y;
+
+    double blur_pad = std::ceil(blur * 3.0) + 4.0;
+    D2D1_RECT_F ink_rect = D2D1::RectF(
+        static_cast<FLOAT>(caster_rr.rect.x - blur_pad),
+        static_cast<FLOAT>(caster_rr.rect.y - blur_pad),
+        static_cast<FLOAT>(caster_rr.rect.x + caster_rr.rect.width + blur_pad),
+        static_cast<FLOAT>(caster_rr.rect.y + caster_rr.rect.height + blur_pad));
+    /* DEF-01 culling: skip shadows whose transformed ink bounds are completely disjoint from damage. */
+    if (!shadow_local_rect_intersects_world_bounds(rt, ink_rect, union_bounds)) {
+      return;
+    }
+
+    ID2D1Geometry *box_geom = create_rounded_rect_geometry(host->d2d_factory, &op->rounded_rect);
+    ID2D1Geometry *caster_geom = create_rounded_rect_geometry(host->d2d_factory, &caster_rr);
+    if (box_geom == nullptr || caster_geom == nullptr) {
+      win_safe_release(box_geom);
+      win_safe_release(caster_geom);
+      return;
+    }
+
+    D2D1_RECT_F mask_bounds = D2D1::RectF(
+        static_cast<FLOAT>(std::fmin(static_cast<double>(ink_rect.left), op->rounded_rect.rect.x) - 4.0),
+        static_cast<FLOAT>(std::fmin(static_cast<double>(ink_rect.top), op->rounded_rect.rect.y) - 4.0),
+        static_cast<FLOAT>(std::fmax(
+            static_cast<double>(ink_rect.right),
+            op->rounded_rect.rect.x + op->rounded_rect.rect.width) + 4.0),
+        static_cast<FLOAT>(std::fmax(
+            static_cast<double>(ink_rect.bottom),
+            op->rounded_rect.rect.y + op->rounded_rect.rect.height) + 4.0));
+    ID2D1PathGeometry *exclude_geom =
+        create_excluded_geometry(host->d2d_factory, mask_bounds, box_geom);
+    if (exclude_geom != nullptr) {
+      push_rt_layer(
+          dc,
+          rt,
+          mask_bounds,
+          exclude_geom,
+          D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+          1.0f,
+          D2D1_LAYER_OPTIONS1_NONE);
+      if (blur <= 0.0) {
+        ID2D1SolidColorBrush *br = acquire_cached_solid_brush(host, rt, solid_slot, scolor);
+        if (br != nullptr) {
+          rt->FillGeometry(caster_geom, br);
+        }
+      } else {
+        draw_blurred_geometry_d2d_or_fallback(host, dc, rt, caster_geom, ink_rect, op->color, blur);
+      }
+      rt->PopLayer();
+      win_safe_release(exclude_geom);
+    }
+
+    win_safe_release(caster_geom);
+    win_safe_release(box_geom);
+  } else {
+    /* Inset shadow: strictly clipped inside op->rounded_rect (zero exterior pollution). */
+    D2D1_RECT_F box_bounds = D2D1::RectF(
+        static_cast<FLOAT>(op->rounded_rect.rect.x),
+        static_cast<FLOAT>(op->rounded_rect.rect.y),
+        static_cast<FLOAT>(op->rounded_rect.rect.x + op->rounded_rect.rect.width),
+        static_cast<FLOAT>(op->rounded_rect.rect.y + op->rounded_rect.rect.height));
+    D2D1_RECT_F cull_rect = D2D1::RectF(
+        box_bounds.left - 2.0f, box_bounds.top - 2.0f,
+        box_bounds.right + 2.0f, box_bounds.bottom + 2.0f);
+    if (!shadow_local_rect_intersects_world_bounds(rt, cull_rect, union_bounds)) {
+      return;
+    }
+
+    ID2D1Geometry *box_geom = create_rounded_rect_geometry(host->d2d_factory, &op->rounded_rect);
+    if (box_geom == nullptr) {
+      return;
+    }
+
+    push_rt_layer(
+        dc,
+        rt,
+        box_bounds,
+        box_geom,
+        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        1.0f,
+        D2D1_LAYER_OPTIONS1_NONE);
+
+    prism_rounded_rect_t hole_rr = {};
+    if (!inflate_rounded_rect(&op->rounded_rect, -op->shadow_spread_radius, &hole_rr)) {
+      ID2D1SolidColorBrush *br = acquire_cached_solid_brush(host, rt, solid_slot, scolor);
+      if (br != nullptr) {
+        rt->FillGeometry(box_geom, br);
+      }
+      rt->PopLayer();
+      win_safe_release(box_geom);
+      return;
+    }
+    hole_rr.rect.x += op->shadow_offset.x;
+    hole_rr.rect.y += op->shadow_offset.y;
+
+    ID2D1Geometry *hole_geom = create_rounded_rect_geometry(host->d2d_factory, &hole_rr);
+    if (hole_geom != nullptr) {
+      double pad = std::ceil(blur * 3.0) + std::fabs(op->shadow_offset.x) +
+                   std::fabs(op->shadow_offset.y) + std::fabs(op->shadow_spread_radius) + 16.0;
+      D2D1_RECT_F outer_frame = D2D1::RectF(
+          static_cast<FLOAT>(op->rounded_rect.rect.x - pad),
+          static_cast<FLOAT>(op->rounded_rect.rect.y - pad),
+          static_cast<FLOAT>(op->rounded_rect.rect.x + op->rounded_rect.rect.width + pad),
+          static_cast<FLOAT>(op->rounded_rect.rect.y + op->rounded_rect.rect.height + pad));
+      ID2D1PathGeometry *ring_geom =
+          create_excluded_geometry(host->d2d_factory, outer_frame, hole_geom);
+      if (ring_geom != nullptr) {
+        if (blur <= 0.0) {
+          ID2D1SolidColorBrush *br = acquire_cached_solid_brush(host, rt, solid_slot, scolor);
+          if (br != nullptr) {
+            rt->FillGeometry(ring_geom, br);
+          }
+        } else {
+          draw_blurred_geometry_d2d_or_fallback(
+              host, dc, rt, ring_geom, outer_frame, op->color, blur);
+        }
+        win_safe_release(ring_geom);
+      }
+      win_safe_release(hole_geom);
+    }
+
+    rt->PopLayer();
+    win_safe_release(box_geom);
+  }
+}
+
+static int32_t draw_image_win(
+    prism_windows_host_t *host,
+    ID2D1DeviceContext *dc,
+    ID2D1RenderTarget *rt,
+    const prism_locus_op_t *op) {
+  if (host == nullptr || rt == nullptr || op == nullptr ||
+      op->rect.width <= 0.0 || op->rect.height <= 0.0 ||
+      op->image_id < PRISM_IMAGE_ID_MIN || !host->image_pool_initialized) {
+    return PRISM_OK;
+  }
+  const prism_image_view_t *iv = prism_image_pool_get(&host->image_pool, op->image_id);
+  if (iv == nullptr || iv->width <= 0 || iv->height <= 0 || iv->rgba8_pixels == nullptr) {
+    /* Unregistered image IDs skip safely without crashing or polluting pixels. */
+    return PRISM_OK;
+  }
+
+  int32_t img_w = iv->width;
+  int32_t img_h = iv->height;
+  ID2D1Bitmap *bmp = nullptr;
+  if (iv->native_handle != nullptr && iv->native_generation == host->image_device_generation) {
+    bmp = static_cast<ID2D1Bitmap *>(iv->native_handle);
+  } else {
+    ID2D1RenderTarget *upload_rt = (host->d2d_dc != nullptr) ? static_cast<ID2D1RenderTarget *>(host->d2d_dc) : rt;
+    size_t npix = static_cast<size_t>(img_w) * static_cast<size_t>(img_h);
+    std::vector<uint8_t> bgra(npix * 4U);
+    for (size_t i = 0; i < npix; i++) {
+      uint32_t r = iv->rgba8_pixels[i * 4U + 0U];
+      uint32_t g = iv->rgba8_pixels[i * 4U + 1U];
+      uint32_t b = iv->rgba8_pixels[i * 4U + 2U];
+      uint32_t a = iv->rgba8_pixels[i * 4U + 3U];
+      bgra[i * 4U + 0U] = static_cast<uint8_t>((b * a + 127U) / 255U);
+      bgra[i * 4U + 1U] = static_cast<uint8_t>((g * a + 127U) / 255U);
+      bgra[i * 4U + 2U] = static_cast<uint8_t>((r * a + 127U) / 255U);
+      bgra[i * 4U + 3U] = static_cast<uint8_t>(a);
+    }
+    D2D1_BITMAP_PROPERTIES bp = D2D1::BitmapProperties(
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f,
+        96.0f);
+    HRESULT hr = upload_rt->CreateBitmap(
+        D2D1::SizeU(static_cast<UINT32>(img_w), static_cast<UINT32>(img_h)),
+        bgra.data(),
+        static_cast<UINT32>(img_w * 4),
+        bp,
+        &bmp);
+    if (FAILED(hr) || bmp == nullptr) {
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
+    InterlockedIncrement(&g_prism_win_d2d_bitmap_live);
+    host->stats.image_bitmap_alloc_count += 1;
+    int32_t set_rc = prism_image_pool_set_native(
+        &host->image_pool, op->image_id, bmp, host->image_device_generation);
+    if (set_rc != PRISM_OK) {
+      bmp->Release();
+      InterlockedDecrement(&g_prism_win_d2d_bitmap_live);
+      host->stats.image_bitmap_release_count += 1;
+      return set_rc;
+    }
+  }
+
+  double sx = 0.0;
+  double sy = 0.0;
+  double sw = static_cast<double>(img_w);
+  double sh = static_cast<double>(img_h);
+  if (op->has_source_rect) {
+    double x0 = std::fmax(0.0, std::fmin(static_cast<double>(img_w), op->source_rect.x));
+    double y0 = std::fmax(0.0, std::fmin(static_cast<double>(img_h), op->source_rect.y));
+    double x1 = std::fmax(
+        x0, std::fmin(static_cast<double>(img_w), op->source_rect.x + op->source_rect.width));
+    double y1 = std::fmax(
+        y0, std::fmin(static_cast<double>(img_h), op->source_rect.y + op->source_rect.height));
+    sx = x0;
+    sy = y0;
+    sw = x1 - x0;
+    sh = y1 - y0;
+    if (sw <= 0.0 || sh <= 0.0) {
+      return PRISM_OK;
+    }
+  }
+
+  double rx = op->rect.x;
+  double ry = op->rect.y;
+  double rw = op->rect.width;
+  double rh = op->rect.height;
+  double dx = rx;
+  double dy = ry;
+  double dw = rw;
+  double dh = rh;
+
+  switch (op->image_fit) {
+    case PRISM_IMAGE_FIT_CONTAIN: {
+      double s = std::fmin(rw / sw, rh / sh);
+      dw = sw * s;
+      dh = sh * s;
+      dx = rx + (rw - dw) * 0.5;
+      dy = ry + (rh - dh) * 0.5;
+      break;
+    }
+    case PRISM_IMAGE_FIT_COVER: {
+      double s = std::fmax(rw / sw, rh / sh);
+      dw = sw * s;
+      dh = sh * s;
+      dx = rx + (rw - dw) * 0.5;
+      dy = ry + (rh - dh) * 0.5;
+      break;
+    }
+    case PRISM_IMAGE_FIT_SCALE_DOWN: {
+      double s = std::fmin(1.0, std::fmin(rw / sw, rh / sh));
+      dw = sw * s;
+      dh = sh * s;
+      dx = rx + (rw - dw) * 0.5;
+      dy = ry + (rh - dh) * 0.5;
+      break;
+    }
+    case PRISM_IMAGE_FIT_NONE:
+      dw = sw;
+      dh = sh;
+      dx = rx + (rw - dw) * 0.5;
+      dy = ry + (rh - dh) * 0.5;
+      break;
+    case PRISM_IMAGE_FIT_FILL:
+    default:
+      break;
+  }
+
+  D2D1_RECT_F src_rect = D2D1::RectF(
+      static_cast<FLOAT>(sx),
+      static_cast<FLOAT>(sy),
+      static_cast<FLOAT>(sx + sw),
+      static_cast<FLOAT>(sy + sh));
+  D2D1_RECT_F dst_rect = D2D1::RectF(
+      static_cast<FLOAT>(dx),
+      static_cast<FLOAT>(dy),
+      static_cast<FLOAT>(dx + dw),
+      static_cast<FLOAT>(dy + dh));
+
+  if (corner_radii_has_any_radius(&op->image_radii)) {
+    prism_rounded_rect_t rr = {};
+    rr.rect = op->rect;
+    rr.radii = op->image_radii;
+    ID2D1Geometry *clip_geom = create_rounded_rect_geometry(host->d2d_factory, &rr);
+    if (clip_geom != nullptr) {
+      D2D1_RECT_F cb = D2D1::RectF(
+          static_cast<FLOAT>(rx),
+          static_cast<FLOAT>(ry),
+          static_cast<FLOAT>(rx + rw),
+          static_cast<FLOAT>(ry + rh));
+      push_rt_layer(
+          dc,
+          rt,
+          cb,
+          clip_geom,
+          D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+          1.0f,
+          D2D1_LAYER_OPTIONS1_NONE);
+      rt->DrawBitmap(bmp, dst_rect, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &src_rect);
+      rt->PopLayer();
+      win_safe_release(clip_geom);
+    }
+  } else {
+    rt->PushAxisAlignedClip(
+        D2D1::RectF(
+            static_cast<FLOAT>(rx),
+            static_cast<FLOAT>(ry),
+            static_cast<FLOAT>(rx + rw),
+            static_cast<FLOAT>(ry + rh)),
+        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    rt->DrawBitmap(bmp, dst_rect, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &src_rect);
+    rt->PopAxisAlignedClip();
+  }
+
+  host->stats.image_draw_calls += 1;
+  return PRISM_OK;
+}
+
+/* ---- Offscreen BlendMode layer helpers (D-04, kept outside rasterize_commit_to_backing for N-03) ---- */
+
+struct prism_win_transform_entry {
+  D2D1_MATRIX_3X2_F mat;
+  ID2D1RenderTarget *owner_rt;
+};
+
+struct prism_win_clip_entry {
+  prism_win_clip_kind kind;
+  ID2D1RenderTarget *owner_rt;
+};
+
+struct prism_win_opacity_entry {
+  bool is_blend_offscreen;
+  int32_t blend_mode;
+  bool has_bounds_clip;
+  D2D1_RECT_F bounds_rect;
+  ID2D1RenderTarget *parent_rt;
+  ID2D1DeviceContext *parent_dc;
+  ID2D1Bitmap1 *parent_bmp;
+  int32_t parent_blend_idx;
+  size_t clip_depth_at_push;
+  ID2D1DeviceContext *layer_dc;
+  ID2D1Bitmap1 *layer_bmp;
+  ID2D1SolidColorBrush *layer_solid_brush;
+  bool pushed_opacity_layer;
+  D2D1_MATRIX_3X2_F saved_parent_xf;
+};
+
+static ID2D1SolidColorBrush **win_resolve_active_solid_slot(
+    std::vector<prism_win_opacity_entry> &opacity_stack,
+    int32_t active_blend_idx) {
+  if (active_blend_idx >= 0 &&
+      static_cast<size_t>(active_blend_idx) < opacity_stack.size()) {
+    return &opacity_stack[static_cast<size_t>(active_blend_idx)].layer_solid_brush;
+  }
+  return nullptr;
+}
+
+static void win_unwind_clips_for_rt(
+    std::vector<prism_win_clip_entry> &clip_stack,
+    ID2D1RenderTarget *target_rt) {
+  if (target_rt == nullptr) {
+    return;
+  }
+  for (size_t i = clip_stack.size(); i > 0; i--) {
+    if (clip_stack[i - 1].owner_rt == target_rt) {
+      prism_win_clip_kind k = clip_stack[i - 1].kind;
+      if (k == PRISM_WIN_CLIP_AXIS_ALIGNED) {
+        target_rt->PopAxisAlignedClip();
+      } else if (k == PRISM_WIN_CLIP_LAYER) {
+        target_rt->PopLayer();
+      }
+      clip_stack.erase(clip_stack.begin() + static_cast<ptrdiff_t>(i - 1));
+    }
+  }
+}
+
+static void win_unwind_clips_above_depth(
+    std::vector<prism_win_clip_entry> &clip_stack,
+    ID2D1RenderTarget *target_rt,
+    size_t min_depth) {
+  if (target_rt == nullptr) {
+    return;
+  }
+  while (clip_stack.size() > min_depth && clip_stack.back().owner_rt == target_rt) {
+    prism_win_clip_kind k = clip_stack.back().kind;
+    clip_stack.pop_back();
+    if (k == PRISM_WIN_CLIP_AXIS_ALIGNED) {
+      target_rt->PopAxisAlignedClip();
+    } else if (k == PRISM_WIN_CLIP_LAYER) {
+      target_rt->PopLayer();
+    }
+  }
+}
+
+static void win_discard_transforms_for_rt(
+    std::vector<prism_win_transform_entry> &transform_stack,
+    ID2D1RenderTarget *target_rt) {
+  if (target_rt == nullptr) {
+    return;
+  }
+  for (size_t i = transform_stack.size(); i > 0; i--) {
+    if (transform_stack[i - 1].owner_rt == target_rt) {
+      transform_stack.erase(transform_stack.begin() + static_cast<ptrdiff_t>(i - 1));
+    }
+  }
+}
+
+static bool win_commit_has_non_normal_blend(const prism_frame_commit_view_t *commit) {
+  if (commit == nullptr || !prism_frame_commit_has_ops(commit)) {
+    return false;
+  }
+  prism_locus_op_cursor_t cur;
+  prism_locus_op_cursor_init(&cur, commit);
+  prism_locus_op_t op;
+  while (prism_locus_next_op(&cur, &op) == 1) {
+    if (op.opcode == PRISM_LOCUS_OP_PUSH_OPACITY_LAYER &&
+        op.blend_mode != PRISM_BLEND_MODE_NORMAL) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool win_begin_blend_layer(
+    prism_windows_host_t *host,
+    ID2D1DeviceContext *parent_dc,
+    ID2D1Bitmap1 *parent_bmp,
+    int32_t parent_blend_idx,
+    size_t clip_depth_at_push,
+    const prism_locus_op_t *op,
+    prism_win_opacity_entry *out_entry) {
+  if (host == nullptr || host->d2d_device == nullptr || parent_dc == nullptr ||
+      parent_bmp == nullptr || op == nullptr || out_entry == nullptr) {
+    return false;
+  }
+  std::memset(out_entry, 0, sizeof(*out_entry));
+
+  ID2D1DeviceContext *layer_dc = nullptr;
+  if (FAILED(host->d2d_device->CreateDeviceContext(
+          D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &layer_dc)) ||
+      layer_dc == nullptr) {
+    return false;
+  }
+
+  FLOAT dpi = static_cast<FLOAT>(96.0 * ((host->scale_factor > 0.0) ? host->scale_factor : 1.0));
+  D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(
+      D2D1_BITMAP_OPTIONS_TARGET,
+      D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+      dpi,
+      dpi);
+  ID2D1Bitmap1 *layer_bmp = nullptr;
+  if (FAILED(layer_dc->CreateBitmap(
+          D2D1::SizeU(
+              static_cast<UINT32>(host->phys_width), static_cast<UINT32>(host->phys_height)),
+          nullptr,
+          0,
+          bp,
+          &layer_bmp)) ||
+      layer_bmp == nullptr) {
+    win_safe_release(layer_dc);
+    return false;
+  }
+
+  D2D1_MATRIX_3X2_F parent_xf;
+  parent_dc->GetTransform(&parent_xf);
+
+  layer_dc->SetTarget(layer_bmp);
+  layer_dc->SetDpi(dpi, dpi);
+  layer_dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+  layer_dc->BeginDraw();
+  layer_dc->SetTransform(D2D1::Matrix3x2F::Identity());
+  /* Clearing a freshly created offscreen blend layer (NOT the persistent backing surface). */
+  layer_dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+  layer_dc->SetTransform(parent_xf);
+
+  bool has_bounds = (op->rect.width > 0.0 && op->rect.height > 0.0);
+  D2D1_RECT_F bounds = has_bounds
+                           ? D2D1::RectF(
+                                 static_cast<FLOAT>(op->rect.x),
+                                 static_cast<FLOAT>(op->rect.y),
+                                 static_cast<FLOAT>(op->rect.x + op->rect.width),
+                                 static_cast<FLOAT>(op->rect.y + op->rect.height))
+                           : D2D1::InfiniteRect();
+  if (has_bounds) {
+    layer_dc->PushAxisAlignedClip(bounds, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+  }
+  bool pushed_op = false;
+  if (op->opacity < 1.0) {
+    push_rt_layer(
+        layer_dc,
+        layer_dc,
+        bounds,
+        nullptr,
+        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        static_cast<FLOAT>(op->opacity),
+        D2D1_LAYER_OPTIONS1_NONE);
+    pushed_op = true;
+  }
+
+  out_entry->is_blend_offscreen = true;
+  out_entry->blend_mode = op->blend_mode;
+  out_entry->has_bounds_clip = has_bounds;
+  out_entry->bounds_rect = bounds;
+  out_entry->parent_rt = parent_dc;
+  out_entry->parent_dc = parent_dc;
+  out_entry->parent_bmp = parent_bmp;
+  out_entry->parent_blend_idx = parent_blend_idx;
+  out_entry->clip_depth_at_push = clip_depth_at_push;
+  out_entry->layer_dc = layer_dc;
+  out_entry->layer_bmp = layer_bmp;
+  out_entry->layer_solid_brush = nullptr;
+  out_entry->pushed_opacity_layer = pushed_op;
+  out_entry->saved_parent_xf = parent_xf;
+  return true;
+}
+
+static void win_end_blend_layer(
+    prism_windows_host_t *host,
+    prism_win_opacity_entry *entry,
+    bool do_composite) {
+  if (entry == nullptr || !entry->is_blend_offscreen) {
+    return;
+  }
+  if (entry->layer_dc != nullptr) {
+    if (entry->pushed_opacity_layer) {
+      entry->layer_dc->PopLayer();
+    }
+    if (entry->has_bounds_clip) {
+      entry->layer_dc->PopAxisAlignedClip();
+    }
+    (void)entry->layer_dc->EndDraw();
+    entry->layer_dc->SetTarget(nullptr);
+  }
+  win_release_tracked_solid_brush(host, entry->layer_solid_brush);
+  win_safe_release(entry->layer_dc);
+
+  if (do_composite && host != nullptr && entry->parent_dc != nullptr &&
+      entry->parent_bmp != nullptr && entry->layer_bmp != nullptr) {
+    (void)entry->parent_dc->Flush();
+
+    FLOAT dpi = static_cast<FLOAT>(96.0 * ((host->scale_factor > 0.0) ? host->scale_factor : 1.0));
+    D2D1_BITMAP_PROPERTIES1 snap_bp = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_NONE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        dpi,
+        dpi);
+    ID2D1Bitmap1 *backdrop_bmp = nullptr;
+    if (SUCCEEDED(entry->parent_dc->CreateBitmap(
+            D2D1::SizeU(
+                static_cast<UINT32>(host->phys_width), static_cast<UINT32>(host->phys_height)),
+            nullptr,
+            0,
+            snap_bp,
+            &backdrop_bmp)) &&
+        backdrop_bmp != nullptr) {
+      if (SUCCEEDED(backdrop_bmp->CopyFromBitmap(nullptr, entry->parent_bmp, nullptr))) {
+        ID2D1Effect *eff = nullptr;
+        bool use_blend = false;
+        D2D1_BLEND_MODE d2d_bm = D2D1_BLEND_MODE_MULTIPLY;
+        D2D1_COMPOSITE_MODE d2d_cm = D2D1_COMPOSITE_MODE_SOURCE_OVER;
+
+        switch (entry->blend_mode) {
+          case PRISM_BLEND_MODE_MULTIPLY:
+            use_blend = true; d2d_bm = D2D1_BLEND_MODE_MULTIPLY; break;
+          case PRISM_BLEND_MODE_SCREEN:
+            use_blend = true; d2d_bm = D2D1_BLEND_MODE_SCREEN; break;
+          case PRISM_BLEND_MODE_OVERLAY:
+            use_blend = true; d2d_bm = D2D1_BLEND_MODE_OVERLAY; break;
+          case PRISM_BLEND_MODE_DARKEN:
+            use_blend = true; d2d_bm = D2D1_BLEND_MODE_DARKEN; break;
+          case PRISM_BLEND_MODE_LIGHTEN:
+            use_blend = true; d2d_bm = D2D1_BLEND_MODE_LIGHTEN; break;
+          case PRISM_BLEND_MODE_PLUS_LIGHTER:
+            use_blend = false; d2d_cm = D2D1_COMPOSITE_MODE_PLUS; break;
+          case PRISM_BLEND_MODE_SRC_IN:
+            use_blend = false; d2d_cm = D2D1_COMPOSITE_MODE_SOURCE_IN; break;
+          case PRISM_BLEND_MODE_DST_IN:
+            use_blend = false; d2d_cm = D2D1_COMPOSITE_MODE_DESTINATION_IN; break;
+          case PRISM_BLEND_MODE_CLEAR:
+            use_blend = false; d2d_cm = D2D1_COMPOSITE_MODE_DESTINATION_OUT; break;
+          default:
+            use_blend = false; d2d_cm = D2D1_COMPOSITE_MODE_SOURCE_OVER; break;
+        }
+
+        HRESULT ehr = use_blend
+                          ? entry->parent_dc->CreateEffect(CLSID_D2D1Blend, &eff)
+                          : entry->parent_dc->CreateEffect(CLSID_D2D1Composite, &eff);
+        if (SUCCEEDED(ehr) && eff != nullptr) {
+          /* Input 0 = Destination (backdrop), Input 1 = Source (layer). */
+          eff->SetInput(0, backdrop_bmp);
+          eff->SetInput(1, entry->layer_bmp);
+          if (use_blend) {
+            (void)eff->SetValue(D2D1_BLEND_PROP_MODE, d2d_bm);
+          } else {
+            (void)eff->SetValue(D2D1_COMPOSITE_PROP_MODE, d2d_cm);
+          }
+
+          D2D1_MATRIX_3X2_F cur_parent_xf;
+          entry->parent_dc->GetTransform(&cur_parent_xf);
+          entry->parent_dc->SetTransform(entry->saved_parent_xf);
+          if (entry->has_bounds_clip) {
+            entry->parent_dc->PushAxisAlignedClip(
+                entry->bounds_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+          }
+          entry->parent_dc->SetTransform(D2D1::Matrix3x2F::Identity());
+          ID2D1Image *eff_out = nullptr;
+          eff->GetOutput(&eff_out);
+          if (eff_out != nullptr) {
+            entry->parent_dc->DrawImage(
+                eff_out,
+                nullptr,
+                nullptr,
+                D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                D2D1_COMPOSITE_MODE_SOURCE_COPY);
+            win_safe_release(eff_out);
+          }
+          if (entry->has_bounds_clip) {
+            entry->parent_dc->PopAxisAlignedClip();
+          }
+          entry->parent_dc->SetTransform(cur_parent_xf);
+
+          eff->SetInput(0, nullptr);
+          eff->SetInput(1, nullptr);
+          win_safe_release(eff);
+        }
+      }
+      win_safe_release(backdrop_bmp);
+    }
+  }
+  win_safe_release(entry->layer_bmp);
 }
 
 /* ---- Single-pass non-overlapping union-clipped persistent backing rasterizer (D-06 / N-03) ---- */
@@ -1530,19 +3337,16 @@ static int32_t rasterize_commit_to_backing(
     return PRISM_ERR_OUT_OF_MEMORY;
   }
 
-  ID2D1SolidColorBrush *bg_brush = nullptr;
-  hr = rt->CreateSolidColorBrush(
-      D2D1::ColorF(
-          static_cast<FLOAT>(host->bg_r) / 255.0f,
-          static_cast<FLOAT>(host->bg_g) / 255.0f,
-          static_cast<FLOAT>(host->bg_b) / 255.0f,
-          static_cast<FLOAT>(host->bg_a) / 255.0f),
-      &bg_brush);
-  if (FAILED(hr) || bg_brush == nullptr) {
+  D2D1_COLOR_F bg_color = D2D1::ColorF(
+      static_cast<FLOAT>(host->bg_r) / 255.0f,
+      static_cast<FLOAT>(host->bg_g) / 255.0f,
+      static_cast<FLOAT>(host->bg_b) / 255.0f,
+      static_cast<FLOAT>(host->bg_a) / 255.0f);
+  ID2D1SolidColorBrush *bg_brush = acquire_cached_solid_brush(host, rt, nullptr, bg_color);
+  if (bg_brush == nullptr) {
     win_safe_release(union_geom);
-    if (hr == D2DERR_RECREATE_TARGET || hr == DXGI_ERROR_DEVICE_REMOVED ||
-        hr == DXGI_ERROR_DEVICE_RESET) {
-      host->last_device_hr = hr;
+    if (host->d3d_device != nullptr && host->d3d_device->GetDeviceRemovedReason() != S_OK) {
+      host->last_device_hr = DXGI_ERROR_DEVICE_REMOVED;
       teardown_graphics_device_and_backing(host);
       host->stats.device_loss_count += 1;
       return PRISM_ERR_WINDOWS_DEVICE_LOST;
@@ -1557,6 +3361,44 @@ static int32_t rasterize_commit_to_backing(
       static_cast<FLOAT>(bbox_max_x),
       static_cast<FLOAT>(bbox_max_y));
 
+  /*
+   * When the commit contains non-Normal BlendModes on D2D 1.1 DeviceContext,
+   * render onto a readable staging target (`work_bmp`) initialized from `backing_bitmap`
+   * so blend layers can snapshot the exact up-to-date backdrop without an outer
+   * `PushLayer` blocking `CopyFromBitmap`, then copy `work_bmp` back clipped strictly
+   * to `union_geom`.
+   */
+  bool use_blend_work_bmp =
+      (host->d2d_dc != nullptr && host->backing_bitmap != nullptr &&
+       win_commit_has_non_normal_blend(commit));
+  ID2D1Bitmap1 *work_bmp = nullptr;
+  if (use_blend_work_bmp) {
+    FLOAT dpi = static_cast<FLOAT>(96.0 * ((host->scale_factor > 0.0) ? host->scale_factor : 1.0));
+    D2D1_BITMAP_PROPERTIES1 wbp = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_TARGET,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        dpi,
+        dpi);
+    if (SUCCEEDED(host->d2d_dc->CreateBitmap(
+            D2D1::SizeU(
+                static_cast<UINT32>(host->phys_width), static_cast<UINT32>(host->phys_height)),
+            nullptr,
+            0,
+            wbp,
+            &work_bmp)) &&
+        work_bmp != nullptr) {
+      if (SUCCEEDED(work_bmp->CopyFromBitmap(nullptr, host->backing_bitmap, nullptr))) {
+        host->d2d_dc->SetTarget(work_bmp);
+      } else {
+        win_safe_release(work_bmp);
+        use_blend_work_bmp = false;
+      }
+    } else {
+      win_safe_release(work_bmp);
+      use_blend_work_bmp = false;
+    }
+  }
+
   rt->BeginDraw();
   rt->SetTransform(D2D1::Matrix3x2F::Identity());
   rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -1567,7 +3409,14 @@ static int32_t rasterize_commit_to_backing(
    * the non-overlapping WINDING union geometry group and fill ONLY union_geom
    * with bg_brush before replaying RenderOps ONCE in topological order.
    */
-  if (host->bg_a < 255 && host->d2d_dc != nullptr) {
+  bool pushed_union_layer = false;
+  if (use_blend_work_bmp) {
+    host->d2d_dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+    host->d2d_dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+    host->d2d_dc->FillGeometry(union_geom, bg_brush);
+    host->d2d_dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+    host->d2d_dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+  } else if (host->bg_a < 255 && host->d2d_dc != nullptr) {
     host->d2d_dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
     host->d2d_dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
     host->d2d_dc->FillGeometry(union_geom, bg_brush);
@@ -1581,6 +3430,7 @@ static int32_t rasterize_commit_to_backing(
         D2D1_ANTIALIAS_MODE_ALIASED,
         1.0f,
         D2D1_LAYER_OPTIONS1_INITIALIZE_FROM_BACKGROUND);
+    pushed_union_layer = true;
   } else {
     push_host_layer(
         host,
@@ -1590,15 +3440,21 @@ static int32_t rasterize_commit_to_backing(
         D2D1_ANTIALIAS_MODE_ALIASED,
         1.0f,
         D2D1_LAYER_OPTIONS1_NONE);
+    pushed_union_layer = true;
     rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
     rt->FillGeometry(union_geom, bg_brush);
     rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
   }
 
   int32_t raster_rc = PRISM_OK;
-  std::vector<D2D1_MATRIX_3X2_F> transform_stack;
-  std::vector<prism_win_clip_kind> clip_stack;
-  int32_t opacity_depth = 0;
+  ID2D1RenderTarget *cur_rt = rt;
+  ID2D1DeviceContext *cur_dc = host->d2d_dc;
+  ID2D1Bitmap1 *cur_target_bmp = use_blend_work_bmp ? work_bmp : host->backing_bitmap;
+  int32_t active_blend_idx = -1;
+
+  std::vector<prism_win_transform_entry> transform_stack;
+  std::vector<prism_win_clip_entry> clip_stack;
+  std::vector<prism_win_opacity_entry> opacity_stack;
 
   if (prism_frame_commit_has_ops(commit)) {
     prism_locus_op_cursor_t cur;
@@ -1616,8 +3472,8 @@ static int32_t rasterize_commit_to_backing(
       switch (op.opcode) {
         case PRISM_LOCUS_OP_PUSH_TRANSFORM: {
           D2D1_MATRIX_3X2_F prev;
-          rt->GetTransform(&prev);
-          transform_stack.push_back(prev);
+          cur_rt->GetTransform(&prev);
+          transform_stack.push_back(prism_win_transform_entry{prev, cur_rt});
           D2D1::Matrix3x2F local(
               static_cast<FLOAT>(op.transform.a),
               static_cast<FLOAT>(op.transform.b),
@@ -1629,27 +3485,27 @@ static int32_t rasterize_commit_to_backing(
               prev._11, prev._12, prev._21, prev._22, prev._31, prev._32);
           D2D1::Matrix3x2F combined;
           combined.SetProduct(local, prev_mat);
-          rt->SetTransform(combined);
+          cur_rt->SetTransform(combined);
           break;
         }
 
         case PRISM_LOCUS_OP_POP_TRANSFORM:
-          if (!transform_stack.empty()) {
-            D2D1_MATRIX_3X2_F prev = transform_stack.back();
+          if (!transform_stack.empty() && transform_stack.back().owner_rt == cur_rt) {
+            D2D1_MATRIX_3X2_F prev = transform_stack.back().mat;
             transform_stack.pop_back();
-            rt->SetTransform(prev);
+            cur_rt->SetTransform(prev);
           }
           break;
 
         case PRISM_LOCUS_OP_PUSH_CLIP_RECT:
-          rt->PushAxisAlignedClip(
+          cur_rt->PushAxisAlignedClip(
               D2D1::RectF(
                   static_cast<FLOAT>(op.rect.x),
                   static_cast<FLOAT>(op.rect.y),
                   static_cast<FLOAT>(op.rect.x + op.rect.width),
                   static_cast<FLOAT>(op.rect.y + op.rect.height)),
               D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-          clip_stack.push_back(PRISM_WIN_CLIP_AXIS_ALIGNED);
+          clip_stack.push_back(prism_win_clip_entry{PRISM_WIN_CLIP_AXIS_ALIGNED, cur_rt});
           break;
 
         case PRISM_LOCUS_OP_PUSH_CLIP_ROUNDED_RECT: {
@@ -1660,39 +3516,79 @@ static int32_t rasterize_commit_to_backing(
                 static_cast<FLOAT>(op.rounded_rect.rect.y),
                 static_cast<FLOAT>(op.rounded_rect.rect.x + op.rounded_rect.rect.width),
                 static_cast<FLOAT>(op.rounded_rect.rect.y + op.rounded_rect.rect.height));
-            push_host_layer(
-                host,
-                rt,
+            push_rt_layer(
+                cur_dc,
+                cur_rt,
                 cb,
                 rr_geom,
                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 1.0f,
                 D2D1_LAYER_OPTIONS1_NONE);
             win_safe_release(rr_geom);
-            clip_stack.push_back(PRISM_WIN_CLIP_LAYER);
+            clip_stack.push_back(prism_win_clip_entry{PRISM_WIN_CLIP_LAYER, cur_rt});
           } else {
-            clip_stack.push_back(PRISM_WIN_CLIP_NONE);
+            cur_rt->PushAxisAlignedClip(
+                D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f), D2D1_ANTIALIAS_MODE_ALIASED);
+            clip_stack.push_back(prism_win_clip_entry{PRISM_WIN_CLIP_AXIS_ALIGNED, cur_rt});
           }
           break;
         }
 
-        case PRISM_LOCUS_OP_PUSH_CLIP_PATH:
-          clip_stack.push_back(PRISM_WIN_CLIP_NONE);
+        case PRISM_LOCUS_OP_PUSH_CLIP_PATH: {
+          bool has_closed = false;
+          bool is_empty = true;
+          ID2D1PathGeometry *pgeom =
+              create_path_geometry_from_op(host->d2d_factory, &op, &has_closed, &is_empty);
+          (void)has_closed;
+          if (pgeom != nullptr && !is_empty) {
+            D2D1_RECT_F pb = D2D1::InfiniteRect();
+            (void)pgeom->GetBounds(nullptr, &pb);
+            push_rt_layer(
+                cur_dc,
+                cur_rt,
+                pb,
+                pgeom,
+                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                1.0f,
+                D2D1_LAYER_OPTIONS1_NONE);
+            win_safe_release(pgeom);
+            clip_stack.push_back(prism_win_clip_entry{PRISM_WIN_CLIP_LAYER, cur_rt});
+          } else {
+            win_safe_release(pgeom);
+            /* Empty clip path clips out 100% of enclosed draws. */
+            cur_rt->PushAxisAlignedClip(
+                D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f), D2D1_ANTIALIAS_MODE_ALIASED);
+            clip_stack.push_back(prism_win_clip_entry{PRISM_WIN_CLIP_AXIS_ALIGNED, cur_rt});
+          }
           break;
+        }
 
         case PRISM_LOCUS_OP_POP_CLIP:
-          if (!clip_stack.empty()) {
-            prism_win_clip_kind k = clip_stack.back();
+          if (!clip_stack.empty() && clip_stack.back().owner_rt == cur_rt) {
+            prism_win_clip_entry ce = clip_stack.back();
             clip_stack.pop_back();
-            if (k == PRISM_WIN_CLIP_AXIS_ALIGNED) {
-              rt->PopAxisAlignedClip();
-            } else if (k == PRISM_WIN_CLIP_LAYER) {
-              rt->PopLayer();
+            if (ce.kind == PRISM_WIN_CLIP_AXIS_ALIGNED) {
+              cur_rt->PopAxisAlignedClip();
+            } else if (ce.kind == PRISM_WIN_CLIP_LAYER) {
+              cur_rt->PopLayer();
             }
           }
           break;
 
         case PRISM_LOCUS_OP_PUSH_OPACITY_LAYER: {
+          if (op.blend_mode != PRISM_BLEND_MODE_NORMAL && cur_dc != nullptr &&
+              cur_target_bmp != nullptr && use_blend_work_bmp) {
+            prism_win_opacity_entry entry;
+            if (win_begin_blend_layer(
+                    host, cur_dc, cur_target_bmp, active_blend_idx, clip_stack.size(), &op, &entry)) {
+              opacity_stack.push_back(entry);
+              active_blend_idx = static_cast<int32_t>(opacity_stack.size() - 1);
+              cur_rt = opacity_stack.back().layer_dc;
+              cur_dc = opacity_stack.back().layer_dc;
+              cur_target_bmp = opacity_stack.back().layer_bmp;
+              break;
+            }
+          }
           D2D1_RECT_F ob = (op.rect.width > 0.0 && op.rect.height > 0.0)
                                ? D2D1::RectF(
                                      static_cast<FLOAT>(op.rect.x),
@@ -1700,200 +3596,103 @@ static int32_t rasterize_commit_to_backing(
                                      static_cast<FLOAT>(op.rect.x + op.rect.width),
                                      static_cast<FLOAT>(op.rect.y + op.rect.height))
                                : D2D1::InfiniteRect();
-          push_host_layer(
-              host,
-              rt,
+          push_rt_layer(
+              cur_dc,
+              cur_rt,
               ob,
               nullptr,
               D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
               static_cast<FLOAT>(op.opacity),
               D2D1_LAYER_OPTIONS1_NONE);
-          opacity_depth += 1;
+          prism_win_opacity_entry norm = {};
+          norm.is_blend_offscreen = false;
+          norm.parent_rt = cur_rt;
+          norm.parent_blend_idx = active_blend_idx;
+          norm.clip_depth_at_push = clip_stack.size();
+          opacity_stack.push_back(norm);
           break;
         }
 
         case PRISM_LOCUS_OP_POP_OPACITY_LAYER:
-          if (opacity_depth > 0) {
-            rt->PopLayer();
-            opacity_depth -= 1;
+          if (!opacity_stack.empty()) {
+            prism_win_opacity_entry entry = opacity_stack.back();
+            opacity_stack.pop_back();
+            if (entry.is_blend_offscreen) {
+              win_unwind_clips_for_rt(clip_stack, entry.layer_dc);
+              win_discard_transforms_for_rt(transform_stack, entry.layer_dc);
+              win_end_blend_layer(host, &entry, true);
+              cur_rt = entry.parent_rt;
+              cur_dc = entry.parent_dc;
+              cur_target_bmp = entry.parent_bmp;
+              active_blend_idx = entry.parent_blend_idx;
+            } else if (entry.parent_rt != nullptr) {
+              win_unwind_clips_above_depth(clip_stack, entry.parent_rt, entry.clip_depth_at_push);
+              entry.parent_rt->PopLayer();
+            }
           }
           break;
 
         case PRISM_LOCUS_OP_DRAW_RECT_FILL:
-          if (op.paint_kind == PRISM_PAINT_SOLID) {
-            ID2D1SolidColorBrush *brush = nullptr;
-            if (SUCCEEDED(rt->CreateSolidColorBrush(
-                    D2D1::ColorF(
-                        static_cast<FLOAT>(op.color.r),
-                        static_cast<FLOAT>(op.color.g),
-                        static_cast<FLOAT>(op.color.b),
-                        static_cast<FLOAT>(op.color.a)),
-                    &brush)) &&
-                brush != nullptr) {
-              /*
-               * D-06: Use D2D1_ANTIALIAS_MODE_ALIASED for pixel-snapped axis-aligned
-               * solid rectangles so adjacent fractional-DPI boxes (e.g. 50.5px @ 1.25x)
-               * never produce 1px antialiased subpixel background seams.
-               */
-              D2D1_MATRIX_3X2_F cur_xf;
-              rt->GetTransform(&cur_xf);
-              bool axis_aligned = (cur_xf._12 == 0.0f && cur_xf._21 == 0.0f);
-              D2D1_ANTIALIAS_MODE prev_aa = rt->GetAntialiasMode();
-              if (axis_aligned) {
-                rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
-              }
-              rt->FillRectangle(
-                  D2D1::RectF(
-                      static_cast<FLOAT>(op.rect.x),
-                      static_cast<FLOAT>(op.rect.y),
-                      static_cast<FLOAT>(op.rect.x + op.rect.width),
-                      static_cast<FLOAT>(op.rect.y + op.rect.height)),
-                  brush);
-              if (axis_aligned) {
-                rt->SetAntialiasMode(prev_aa);
-              }
-              win_safe_release(brush);
-            }
-          }
+          draw_rect_fill_win(
+              host, cur_rt, win_resolve_active_solid_slot(opacity_stack, active_blend_idx), &op);
           break;
 
         case PRISM_LOCUS_OP_DRAW_RECT_STROKE:
-          if (op.paint_kind == PRISM_PAINT_SOLID && op.stroke_width > 0.0) {
-            ID2D1SolidColorBrush *brush = nullptr;
-            if (SUCCEEDED(rt->CreateSolidColorBrush(
-                    D2D1::ColorF(
-                        static_cast<FLOAT>(op.color.r),
-                        static_cast<FLOAT>(op.color.g),
-                        static_cast<FLOAT>(op.color.b),
-                        static_cast<FLOAT>(op.color.a)),
-                    &brush)) &&
-                brush != nullptr) {
-              ID2D1StrokeStyle *style = create_stroke_style(host->d2d_factory, &op);
-              rt->DrawRectangle(
-                  D2D1::RectF(
-                      static_cast<FLOAT>(op.rect.x),
-                      static_cast<FLOAT>(op.rect.y),
-                      static_cast<FLOAT>(op.rect.x + op.rect.width),
-                      static_cast<FLOAT>(op.rect.y + op.rect.height)),
-                  brush,
-                  static_cast<FLOAT>(op.stroke_width),
-                  style);
-              win_safe_release(style);
-              win_safe_release(brush);
-            }
-          }
+          draw_rect_stroke_aligned_win(
+              host, cur_rt, win_resolve_active_solid_slot(opacity_stack, active_blend_idx), &op);
           break;
 
         case PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_FILL:
-          if (op.paint_kind == PRISM_PAINT_SOLID) {
-            ID2D1SolidColorBrush *brush = nullptr;
-            if (SUCCEEDED(rt->CreateSolidColorBrush(
-                    D2D1::ColorF(
-                        static_cast<FLOAT>(op.color.r),
-                        static_cast<FLOAT>(op.color.g),
-                        static_cast<FLOAT>(op.color.b),
-                        static_cast<FLOAT>(op.color.a)),
-                    &brush)) &&
-                brush != nullptr) {
-              if (rounded_rect_is_uniform(&op.rounded_rect)) {
-                double hw = op.rounded_rect.rect.width * 0.5;
-                double hh = op.rounded_rect.rect.height * 0.5;
-                double rx = std::fmin(std::fmax(op.rounded_rect.radii.top_left.x, 0.0), hw);
-                double ry = std::fmin(std::fmax(op.rounded_rect.radii.top_left.y, 0.0), hh);
-                rt->FillRoundedRectangle(
-                    D2D1::RoundedRect(
-                        D2D1::RectF(
-                            static_cast<FLOAT>(op.rounded_rect.rect.x),
-                            static_cast<FLOAT>(op.rounded_rect.rect.y),
-                            static_cast<FLOAT>(op.rounded_rect.rect.x + op.rounded_rect.rect.width),
-                            static_cast<FLOAT>(op.rounded_rect.rect.y + op.rounded_rect.rect.height)),
-                        static_cast<FLOAT>(rx),
-                        static_cast<FLOAT>(ry)),
-                    brush);
-              } else {
-                ID2D1Geometry *geom = create_rounded_rect_geometry(host->d2d_factory, &op.rounded_rect);
-                if (geom != nullptr) {
-                  rt->FillGeometry(geom, brush);
-                  win_safe_release(geom);
-                }
-              }
-              win_safe_release(brush);
-            }
-          }
+          draw_rounded_rect_fill_win(
+              host, cur_rt, win_resolve_active_solid_slot(opacity_stack, active_blend_idx), &op);
           break;
 
         case PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_STROKE:
-          if (op.paint_kind == PRISM_PAINT_SOLID && op.stroke_width > 0.0) {
-            ID2D1SolidColorBrush *brush = nullptr;
-            if (SUCCEEDED(rt->CreateSolidColorBrush(
-                    D2D1::ColorF(
-                        static_cast<FLOAT>(op.color.r),
-                        static_cast<FLOAT>(op.color.g),
-                        static_cast<FLOAT>(op.color.b),
-                        static_cast<FLOAT>(op.color.a)),
-                    &brush)) &&
-                brush != nullptr) {
-              ID2D1StrokeStyle *style = create_stroke_style(host->d2d_factory, &op);
-              if (rounded_rect_is_uniform(&op.rounded_rect)) {
-                double hw = op.rounded_rect.rect.width * 0.5;
-                double hh = op.rounded_rect.rect.height * 0.5;
-                double rx = std::fmin(std::fmax(op.rounded_rect.radii.top_left.x, 0.0), hw);
-                double ry = std::fmin(std::fmax(op.rounded_rect.radii.top_left.y, 0.0), hh);
-                rt->DrawRoundedRectangle(
-                    D2D1::RoundedRect(
-                        D2D1::RectF(
-                            static_cast<FLOAT>(op.rounded_rect.rect.x),
-                            static_cast<FLOAT>(op.rounded_rect.rect.y),
-                            static_cast<FLOAT>(op.rounded_rect.rect.x + op.rounded_rect.rect.width),
-                            static_cast<FLOAT>(op.rounded_rect.rect.y + op.rounded_rect.rect.height)),
-                        static_cast<FLOAT>(rx),
-                        static_cast<FLOAT>(ry)),
-                    brush,
-                    static_cast<FLOAT>(op.stroke_width),
-                    style);
-              } else {
-                ID2D1Geometry *geom = create_rounded_rect_geometry(host->d2d_factory, &op.rounded_rect);
-                if (geom != nullptr) {
-                  rt->DrawGeometry(geom, brush, static_cast<FLOAT>(op.stroke_width), style);
-                  win_safe_release(geom);
-                }
-              }
-              win_safe_release(style);
-              win_safe_release(brush);
-            }
-          }
+          draw_rounded_rect_stroke_aligned_win(
+              host, cur_dc, cur_rt, win_resolve_active_solid_slot(opacity_stack, active_blend_idx), &op);
           break;
 
         case PRISM_LOCUS_OP_DRAW_BOX_SHADOW:
-          if (!op.shadow_inset && op.color.a > 0.0) {
-            prism_rounded_rect_t shifted = op.rounded_rect;
-            shifted.rect.x += op.shadow_offset.x - op.shadow_spread_radius;
-            shifted.rect.y += op.shadow_offset.y - op.shadow_spread_radius;
-            shifted.rect.width += op.shadow_spread_radius * 2.0;
-            shifted.rect.height += op.shadow_spread_radius * 2.0;
-            ID2D1Geometry *geom = create_rounded_rect_geometry(host->d2d_factory, &shifted);
-            if (geom != nullptr) {
-              ID2D1SolidColorBrush *brush = nullptr;
-              if (SUCCEEDED(rt->CreateSolidColorBrush(
-                      D2D1::ColorF(
-                          static_cast<FLOAT>(op.color.r),
-                          static_cast<FLOAT>(op.color.g),
-                          static_cast<FLOAT>(op.color.b),
-                          static_cast<FLOAT>(op.color.a)),
-                      &brush)) &&
-                  brush != nullptr) {
-                rt->FillGeometry(geom, brush);
-                win_safe_release(brush);
-              }
-              win_safe_release(geom);
-            }
-          }
+          draw_box_shadow_win(
+              host,
+              cur_dc,
+              cur_rt,
+              win_resolve_active_solid_slot(opacity_stack, active_blend_idx),
+              &op,
+              union_bounds);
+          break;
+
+        case PRISM_LOCUS_OP_DRAW_PATH_FILL:
+          draw_path_fill_win(
+              host, cur_rt, win_resolve_active_solid_slot(opacity_stack, active_blend_idx), &op);
+          break;
+
+        case PRISM_LOCUS_OP_DRAW_PATH_STROKE:
+          draw_path_stroke_aligned_win(
+              host, cur_dc, cur_rt, win_resolve_active_solid_slot(opacity_stack, active_blend_idx), &op);
           break;
 
         case PRISM_LOCUS_OP_DRAW_TEXT_RUN: {
-          int32_t trc = prism_windows_text_draw(&host->text_engine, rt, &op);
+          ID2D1SolidColorBrush *txt_br = acquire_cached_solid_brush(
+              host,
+              cur_rt,
+              win_resolve_active_solid_slot(opacity_stack, active_blend_idx),
+              D2D1::ColorF(
+                  static_cast<FLOAT>(op.color.r),
+                  static_cast<FLOAT>(op.color.g),
+                  static_cast<FLOAT>(op.color.b),
+                  static_cast<FLOAT>(op.color.a)));
+          int32_t trc = prism_windows_text_draw_with_brush(&host->text_engine, cur_rt, txt_br, &op);
           if (trc != PRISM_OK && raster_rc == PRISM_OK) {
             raster_rc = trc;
+          }
+          break;
+        }
+
+        case PRISM_LOCUS_OP_DRAW_IMAGE: {
+          int32_t irc = draw_image_win(host, cur_dc, cur_rt, &op);
+          if (irc != PRISM_OK && raster_rc == PRISM_OK) {
+            raster_rc = irc;
           }
           break;
         }
@@ -1904,25 +3703,60 @@ static int32_t rasterize_commit_to_backing(
     }
   }
 
-  /* Unwind any unbalanced inner stacks defensively before closing the union layer. */
-  while (!clip_stack.empty()) {
-    prism_win_clip_kind k = clip_stack.back();
-    clip_stack.pop_back();
-    if (k == PRISM_WIN_CLIP_AXIS_ALIGNED) {
-      rt->PopAxisAlignedClip();
-    } else if (k == PRISM_WIN_CLIP_LAYER) {
-      rt->PopLayer();
+  /* Unwind any unbalanced inner stacks defensively in LIFO order before closing the frame. */
+  while (!opacity_stack.empty()) {
+    prism_win_opacity_entry entry = opacity_stack.back();
+    opacity_stack.pop_back();
+    if (entry.is_blend_offscreen) {
+      win_unwind_clips_for_rt(clip_stack, entry.layer_dc);
+      win_discard_transforms_for_rt(transform_stack, entry.layer_dc);
+      win_end_blend_layer(host, &entry, false);
+    } else if (entry.parent_rt != nullptr) {
+      win_unwind_clips_above_depth(clip_stack, entry.parent_rt, entry.clip_depth_at_push);
+      entry.parent_rt->PopLayer();
     }
   }
-  while (opacity_depth > 0) {
-    rt->PopLayer();
-    opacity_depth -= 1;
-  }
+  win_unwind_clips_for_rt(clip_stack, rt);
 
-  rt->PopLayer(); /* Pop the single non-overlapping union clip layer */
+  if (pushed_union_layer) {
+    rt->PopLayer(); /* Pop the single non-overlapping union clip layer */
+  }
   HRESULT end_hr = rt->EndDraw();
 
-  win_safe_release(bg_brush);
+  if (use_blend_work_bmp && work_bmp != nullptr) {
+    host->d2d_dc->SetTarget(host->backing_bitmap);
+    if (SUCCEEDED(end_hr)) {
+      ID2D1SolidColorBrush *zero_br = acquire_cached_solid_brush(
+          host, host->d2d_dc, nullptr, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+      host->d2d_dc->BeginDraw();
+      host->d2d_dc->SetTransform(D2D1::Matrix3x2F::Identity());
+      if (zero_br != nullptr) {
+        host->d2d_dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+        host->d2d_dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+        host->d2d_dc->FillGeometry(union_geom, zero_br);
+        host->d2d_dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        host->d2d_dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+      }
+      push_host_layer(
+          host,
+          host->d2d_dc,
+          union_bounds,
+          union_geom,
+          D2D1_ANTIALIAS_MODE_ALIASED,
+          1.0f,
+          D2D1_LAYER_OPTIONS1_NONE);
+      host->d2d_dc->DrawImage(
+          work_bmp,
+          nullptr,
+          nullptr,
+          D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+          D2D1_COMPOSITE_MODE_SOURCE_OVER);
+      host->d2d_dc->PopLayer();
+      end_hr = host->d2d_dc->EndDraw();
+    }
+    win_safe_release(work_bmp);
+  }
+
   win_safe_release(union_geom);
 
   if (end_hr == D2DERR_RECREATE_TARGET ||
@@ -2535,6 +4369,7 @@ prism_windows_host_config_t prism_windows_host_default_config(int32_t app_kind) 
   std::memset(&cfg, 0, sizeof(cfg));
   cfg.app_kind = app_kind;
   cfg.use_utf16_probe = 0;
+  cfg.use_platform_probe = 0;
   cfg.logical_width = 400.0;
   cfg.logical_height = 300.0;
   cfg.scale_factor = 1.0;
@@ -2584,6 +4419,13 @@ prism_windows_host_t *prism_windows_host_create(const prism_windows_host_config_
     prism_windows_host_destroy(host, nullptr, nullptr);
     return nullptr;
   }
+  if (prism_image_pool_init(
+          &host->image_pool, 1, win_image_native_destroy_callback, host) != PRISM_OK) {
+    prism_windows_host_destroy(host, nullptr, nullptr);
+    return nullptr;
+  }
+  host->image_pool_initialized = 1;
+  host->image_device_generation = 1;
   if (prism_windows_text_engine_init(&host->text_engine, &host->text_pool) != PRISM_OK) {
     prism_windows_host_destroy(host, nullptr, nullptr);
     return nullptr;
@@ -2639,15 +4481,29 @@ prism_windows_host_t *prism_windows_host_create(const prism_windows_host_config_
   if (config->use_utf16_probe) {
     create_rc = prism_bridge_window_create_utf16_probe(
         config->logical_width, config->logical_height, config->scale_factor, &cbs, &handle);
+  } else if (config->use_platform_probe) {
+    create_rc = prism_bridge_window_create_platform_probe_with_platform(
+        config->logical_width,
+        config->logical_height,
+        config->scale_factor,
+        PRISM_PLATFORM_WINDOWS,
+        &cbs,
+        &handle);
   } else if (config->app_kind == PRISM_APP_KIND_CUSTOM) {
-    create_rc = prism_bridge_window_create_app(
-        config->logical_width, config->logical_height, config->scale_factor, &cbs, &handle);
+    create_rc = prism_bridge_window_create_app_with_platform(
+        config->logical_width,
+        config->logical_height,
+        config->scale_factor,
+        PRISM_PLATFORM_WINDOWS,
+        &cbs,
+        &handle);
   } else {
-    create_rc = prism_bridge_window_create(
+    create_rc = prism_bridge_window_create_with_platform(
         config->app_kind,
         config->logical_width,
         config->logical_height,
         config->scale_factor,
+        PRISM_PLATFORM_WINDOWS,
         &cbs,
         &handle);
   }
@@ -3467,7 +5323,107 @@ prism_windows_host_stats_t prism_windows_host_get_stats(const prism_windows_host
   st.dnd_drag_leave_count = dst.drag_leave_count;
   st.dnd_drop_count = dst.drop_count;
   st.dnd_drop_target_live_count = prism_windows_dnd_live_drop_target_count();
+  st.image_live_count =
+      host->image_pool_initialized ? static_cast<int32_t>(prism_image_pool_live_count(&host->image_pool)) : 0;
   return st;
+}
+
+int32_t prism_windows_host_set_text_locale(
+    prism_windows_host_t *host,
+    const wchar_t *locale_utf16) {
+  if (host == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  return prism_windows_text_set_locale(&host->text_engine, locale_utf16);
+}
+
+int32_t prism_windows_host_get_text_locale(
+    const prism_windows_host_t *host,
+    wchar_t *out_buf,
+    int32_t out_cap) {
+  if (host == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  return prism_windows_text_get_locale(&host->text_engine, out_buf, out_cap);
+}
+
+int32_t prism_windows_host_get_last_used_text_locale(
+    const prism_windows_host_t *host,
+    wchar_t *out_buf,
+    int32_t out_cap) {
+  if (host == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  return prism_windows_text_get_last_used_locale(&host->text_engine, out_buf, out_cap);
+}
+
+int32_t prism_windows_host_register_image_rgba8(
+    prism_windows_host_t *host,
+    int32_t width,
+    int32_t height,
+    const uint8_t *rgba8_pixels,
+    int32_t stride_bytes,
+    int32_t *out_image_id) {
+  if (host == nullptr || !host->image_pool_initialized) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  int32_t rc = prism_image_pool_register_rgba8(
+      &host->image_pool, width, height, rgba8_pixels, stride_bytes, out_image_id);
+  if (rc == PRISM_OK) {
+    InterlockedIncrement(&g_prism_win_image_live);
+  }
+  return rc;
+}
+
+int32_t prism_windows_host_register_image_rgba8_with_id(
+    prism_windows_host_t *host,
+    int32_t image_id,
+    int32_t width,
+    int32_t height,
+    const uint8_t *rgba8_pixels,
+    int32_t stride_bytes) {
+  if (host == nullptr || !host->image_pool_initialized) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  int32_t rc = prism_image_pool_register_rgba8_with_id(
+      &host->image_pool, image_id, width, height, rgba8_pixels, stride_bytes);
+  if (rc == PRISM_OK) {
+    InterlockedIncrement(&g_prism_win_image_live);
+  }
+  return rc;
+}
+
+int32_t prism_windows_host_release_image(
+    prism_windows_host_t *host,
+    int32_t image_id) {
+  if (host == nullptr || !host->image_pool_initialized) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  int was_live = prism_image_pool_is_live(&host->image_pool, image_id);
+  int32_t rc = prism_image_pool_release(&host->image_pool, image_id);
+  if (rc == PRISM_OK && was_live) {
+    InterlockedDecrement(&g_prism_win_image_live);
+  }
+  return rc;
+}
+
+size_t prism_windows_host_image_live_count(const prism_windows_host_t *host) {
+  if (host == nullptr || !host->image_pool_initialized) {
+    return 0;
+  }
+  return prism_image_pool_live_count(&host->image_pool);
+}
+
+int32_t prism_windows_host_global_image_live_count(void) {
+  return static_cast<int32_t>(InterlockedCompareExchange(&g_prism_win_image_live, 0, 0));
+}
+
+int32_t prism_windows_host_global_d2d_bitmap_live_count(void) {
+  return static_cast<int32_t>(InterlockedCompareExchange(&g_prism_win_d2d_bitmap_live, 0, 0));
+}
+
+int32_t prism_windows_host_global_solid_brush_live_count(void) {
+  return static_cast<int32_t>(InterlockedCompareExchange(&g_prism_win_solid_brush_live, 0, 0));
 }
 
 HWND prism_windows_host_get_hwnd(const prism_windows_host_t *host) {
@@ -3962,6 +5918,14 @@ size_t prism_windows_host_destroy(
   }
   win_clear_staged_buffer(host);
 
+  if (host->image_pool_initialized) {
+    size_t rem_images = prism_image_pool_live_count(&host->image_pool);
+    prism_image_pool_clear(&host->image_pool);
+    for (size_t i = 0; i < rem_images; i++) {
+      InterlockedDecrement(&g_prism_win_image_live);
+    }
+  }
+
   if (out_final_stats != nullptr) {
     *out_final_stats = prism_windows_host_get_stats(host);
   }
@@ -3977,6 +5941,11 @@ size_t prism_windows_host_destroy(
   if (host->dnd != nullptr) {
     prism_windows_dnd_destroy(host->dnd);
     host->dnd = nullptr;
+  }
+
+  if (host->image_pool_initialized) {
+    (void)prism_image_pool_deinit(&host->image_pool);
+    host->image_pool_initialized = 0;
   }
 
   size_t leaked = prism_text_pool_deinit(&host->text_pool);

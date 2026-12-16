@@ -118,6 +118,11 @@ if [[ "$HOST_OS" == "Darwin" || "$HOST_OS" == "Linux" ]]; then
     echo "error: expected exported symbol prism_window_create_app in $ARCHIVE_PATH" >&2
     exit 1
   fi
+  if ! grep -Eq '^[0-9a-fA-F]+[[:space:]]+[Tt][[:space:]]+_?prism_window_create_with_platform$' "$NM_OUT" ||
+     ! grep -Eq '^[0-9a-fA-F]+[[:space:]]+[Tt][[:space:]]+_?prism_window_create_app_with_platform$' "$NM_OUT"; then
+    echo "error: expected exported symbols prism_window_create_with_platform and prism_window_create_app_with_platform in $ARCHIVE_PATH" >&2
+    exit 1
+  fi
 elif [[ "$IS_WINDOWS" -eq 1 ]]; then
   if ! command -v dumpbin.exe >/dev/null 2>&1; then
     echo "error: dumpbin.exe not found in PATH (MSVC developer environment required)" >&2
@@ -136,6 +141,11 @@ elif [[ "$IS_WINDOWS" -eq 1 ]]; then
   fi
   if ! grep -Eq 'SECT[0-9a-fA-F]+[[:space:]].*External[[:space:]]+\|[[:space:]]+_?prism_window_create_app([[:space:]]|$)' "$DUMPBIN_OUT"; then
     echo "error: expected exported symbol prism_window_create_app in $ARCHIVE_PATH" >&2
+    exit 1
+  fi
+  if ! grep -Eq 'SECT[0-9a-fA-F]+[[:space:]].*External[[:space:]]+\|[[:space:]]+_?prism_window_create_with_platform([[:space:]]|$)' "$DUMPBIN_OUT" ||
+     ! grep -Eq 'SECT[0-9a-fA-F]+[[:space:]].*External[[:space:]]+\|[[:space:]]+_?prism_window_create_app_with_platform([[:space:]]|$)' "$DUMPBIN_OUT"; then
+    echo "error: expected exported symbols prism_window_create_with_platform and prism_window_create_app_with_platform in $ARCHIVE_PATH" >&2
     exit 1
   fi
 fi
@@ -178,6 +188,7 @@ if [[ "$RUN_C11" -eq 1 ]]; then
     "$ROOT_DIR/platforms/shared/prism_a11y_tree.c"
     "$ROOT_DIR/platforms/shared/prism_menu_tree.c"
     "$ROOT_DIR/platforms/shared/prism_text_pool.c"
+    "$ROOT_DIR/platforms/shared/prism_image_pool.c"
     "$ROOT_DIR/platforms/shared/prism_spine_bridge.c"
     "$ROOT_DIR/platforms/shared/test_c11_roundtrip.c"
   )
@@ -207,6 +218,7 @@ if [[ "$RUN_C11" -eq 1 ]]; then
 #include "prism_a11y_tree.h"
 #include "prism_menu_tree.h"
 #include "prism_text_pool.h"
+#include "prism_image_pool.h"
 #include "prism_spine_bridge.h"
 int main() { return PRISM_OK; }
 EOF
@@ -250,6 +262,7 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
     "$ROOT_DIR/platforms/shared/prism_a11y_tree.c"
     "$ROOT_DIR/platforms/shared/prism_menu_tree.c"
     "$ROOT_DIR/platforms/shared/prism_text_pool.c"
+    "$ROOT_DIR/platforms/shared/prism_image_pool.c"
     "$ROOT_DIR/platforms/shared/prism_spine_bridge.c"
   )
   MACOS_OBJC_SRCS=(
@@ -317,8 +330,9 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
      ! grep -Fq "a11y_live=0" "$MACOS_OUT" ||
      ! grep -Fq "ct_live=0" "$MACOS_OUT" ||
      ! grep -Fq "ct_retain_anomalies=0" "$MACOS_OUT" ||
+     ! grep -Fq "image_live=0" "$MACOS_OUT" ||
      ! grep -Fq "runtime_clean=1" "$MACOS_OUT"; then
-    echo "error: macOS native host suite did not report MACOS_HOST_PASS and ENDURANCE_200_MACOS_PASS with menu_live=0, a11y_live=0, ct_live=0, ct_retain_anomalies=0, runtime_clean=1" >&2
+    echo "error: macOS native host suite did not report MACOS_HOST_PASS and ENDURANCE_200_MACOS_PASS with menu_live=0, a11y_live=0, ct_live=0, ct_retain_anomalies=0, image_live=0, runtime_clean=1" >&2
     exit 1
   fi
 fi
@@ -392,6 +406,7 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
     "$ROOT_DIR/platforms/shared/prism_a11y_tree.c"
     "$ROOT_DIR/platforms/shared/prism_menu_tree.c"
     "$ROOT_DIR/platforms/shared/prism_text_pool.c"
+    "$ROOT_DIR/platforms/shared/prism_image_pool.c"
     "$ROOT_DIR/platforms/shared/prism_spine_bridge.c"
   )
   WIN_CPP_SRCS=(
@@ -419,7 +434,7 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
   done
 
   WIN_SYS_LIBS=(
-    user32.lib gdi32.lib imm32.lib ole32.lib oleaut32.lib shell32.lib uiautomationcore.lib d2d1.lib dwrite.lib d3d11.lib dxgi.lib windowscodecs.lib psapi.lib
+    user32.lib gdi32.lib imm32.lib ole32.lib oleaut32.lib shell32.lib uiautomationcore.lib d2d1.lib dwrite.lib d3d11.lib dxgi.lib dxguid.lib windowscodecs.lib psapi.lib
     advapi32.lib secur32.lib crypt32.lib bcrypt.lib pathcch.lib ntdll.lib ws2_32.lib dbghelp.lib
   )
 
@@ -477,8 +492,10 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
      ! grep -Fq "drop_target_live=0" "$WIN_OUT" ||
      ! grep -Fq "uia_live=0" "$WIN_OUT" ||
      ! grep -Fq "dw_live=0" "$WIN_OUT" ||
+     ! grep -Fq "image_live=0" "$WIN_OUT" ||
+     ! grep -Fq "solid_brush_live=0" "$WIN_OUT" ||
      ! grep -Fq "runtime_clean=1" "$WIN_OUT"; then
-    echo "error: Windows native host suite did not report WINDOWS_HOST_PASS and ENDURANCE_200_WINDOWS_PASS with hmenu_live=0, haccel_live=0, drop_target_live=0, uia_live=0, dw_live=0, runtime_clean=1" >&2
+    echo "error: Windows native host suite did not report WINDOWS_HOST_PASS and ENDURANCE_200_WINDOWS_PASS with hmenu_live=0, haccel_live=0, drop_target_live=0, uia_live=0, dw_live=0, image_live=0, solid_brush_live=0, runtime_clean=1" >&2
     exit 1
   fi
 else
@@ -631,12 +648,40 @@ EOF
       "prism_windows_dnd_create",
       "prism_windows_dnd_revoke",
       "prism_windows_dnd_destroy",
+      /* Lossless @locus M-03 full 17-op D2D1 rasterizer, image pool, brush cache & first-frame platform */
+      "d2d1effects.h",
+      "CreateGradientStopCollection",
+      "CreateLinearGradientBrush",
+      "CreateRadialGradientBrush",
+      "CreatePathGeometry",
+      "D2D1_FILL_MODE_ALTERNATE",
+      "CombineWithGeometry",
+      "D2D1_COMBINE_MODE_EXCLUDE",
+      "CLSID_D2D1GaussianBlur",
+      "CLSID_D2D1Blend",
+      "CLSID_D2D1Composite",
+      "prism_image_pool_init",
+      "prism_image_pool_invalidate_all_native",
+      "prism_image_pool_deinit",
+      "prism_bridge_window_create_with_platform",
+      "prism_bridge_window_create_app_with_platform",
+      "prism_bridge_window_create_platform_probe_with_platform",
+      "prism_windows_text_draw_with_brush",
+      "prism_windows_host_set_text_locale",
+      "win_create_tracked_solid_brush",
+      "win_release_tracked_solid_brush",
+      "win_resolve_active_solid_slot",
+      "win_unwind_clips_for_rt",
     ];
     for (const sym of requiredHost) {
       if (!hostSrc.includes(sym)) {
         console.error("error: platforms/windows/prism_windows_host.cpp missing required symbol: " + sym);
         process.exit(1);
       }
+    }
+    if (hostSrc.includes("parent_solid_slot") || hostSrc.includes("cur_solid_slot") || hostSrc.includes("&opacity_stack.back()")) {
+      console.error("error: DEF-02 violation — raw pointer into reallocatable std::vector opacity_stack forbidden");
+      process.exit(1);
     }
     if (hostSrc.includes("prism_bridge_set_host_vtable")) {
       console.error("error: platforms/windows/prism_windows_host.cpp must not use single-global prism_bridge_set_host_vtable");
@@ -659,6 +704,11 @@ EOF
       "prism_windows_text_selection_rects",
       "prism_windows_text_hit_test_point",
       "prism_windows_text_global_live_count",
+      "GetUserDefaultLocaleName",
+      "prism_windows_text_set_locale",
+      "prism_windows_text_get_locale",
+      "prism_windows_text_get_last_used_locale",
+      "prism_windows_text_draw_with_brush",
     ];
     for (const sym of requiredText) {
       if (!textSrc.includes(sym)) {
@@ -793,6 +843,20 @@ EOF
       "GetProcessMemoryInfo",
       "ENDURANCE_200_WINDOWS_PASS",
       "test_m02_windows_endurance_200_rounds_and_memory_steady_state",
+      "test_custom_app_root_entry_windows",
+      "test_m03_first_frame_platform_windows_probe",
+      "test_m03_gradients_linear_and_radial_fill_and_stroke",
+      "test_m03_vector_path_fill_rules_curves_and_clip_path",
+      "test_m03_box_shadow_outer_and_inset",
+      "test_m03_def01_partial_damage_distant_and_transformed_shadows",
+      "test_m03_stroke_alignment_center_inside_outside",
+      "test_m03_draw_image_fits_crop_radii_device_loss_and_pool_lifecycle",
+      "test_m03_blend_modes_opacity_layer",
+      "test_m03_solid_brush_cache_and_directwrite_locales",
+      "test_m03_def02_nested_blend_layers_and_unbalanced_clips",
+      "solid_brushes=",
+      "image_live=",
+      "solid_brush_live=",
     ];
     for (const sym of requiredTests) {
       if (!testSrc.includes(sym)) {

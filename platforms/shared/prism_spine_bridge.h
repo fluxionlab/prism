@@ -163,6 +163,46 @@ int32_t prism_bridge_window_create_utf16_probe(
     uint64_t *out_handle);
 
 /*
+ * Creates a generational window with explicit initial `platform_tag`
+ * (`PRISM_PLATFORM_MACOS` or `PRISM_PLATFORM_WINDOWS`) applied BEFORE Run-Once
+ * first-frame mount (D-03 / R-05). Preserves existing `prism_bridge_window_create`
+ * untouched for 100% ABI compatibility.
+ */
+int32_t prism_bridge_window_create_with_platform(
+    int32_t app_kind,
+    double width,
+    double height,
+    double scale_factor,
+    int32_t platform_tag,
+    const prism_window_callbacks_t *callbacks,
+    uint64_t *out_handle);
+
+/*
+ * Creates a generational window mounting `custom_app_root` with explicit initial
+ * `platform_tag` (`PRISM_PLATFORM_MACOS` or `PRISM_PLATFORM_WINDOWS`) applied
+ * BEFORE Run-Once first-frame mount.
+ */
+int32_t prism_bridge_window_create_app_with_platform(
+    double width,
+    double height,
+    double scale_factor,
+    int32_t platform_tag,
+    const prism_window_callbacks_t *callbacks,
+    uint64_t *out_handle);
+
+/*
+ * Creates a generational first-frame platform probe window with explicit initial
+ * `platform_tag` (`PRISM_PLATFORM_MACOS` or `PRISM_PLATFORM_WINDOWS`).
+ */
+int32_t prism_bridge_window_create_platform_probe_with_platform(
+    double width,
+    double height,
+    double scale_factor,
+    int32_t platform_tag,
+    const prism_window_callbacks_t *callbacks,
+    uint64_t *out_handle);
+
+/*
  * Renders one candidate `FrameCommit` for `window_handle`. Does NOT advance
  * `host_confirmed_ids`; caller must invoke `prism_bridge_window_ack_frame` or
  * `prism_bridge_window_reject_frame` after `on_frame_commit` returns.

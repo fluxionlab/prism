@@ -862,6 +862,17 @@ fn alloc_session_id() -> Int32 {
 }
 
 ///|
+fn decode_platform_tag(platform_tag : Int32) -> @focus.PlatformKind? {
+  if platform_tag == PLATFORM_TAG_MACOS {
+    Some(@focus.PlatformKind::MacOS)
+  } else if platform_tag == PLATFORM_TAG_WINDOWS {
+    Some(@focus.PlatformKind::Windows)
+  } else {
+    None
+  }
+}
+
+///|
 fn utf16_probe_root(ctx : @app.ViewCtx) -> Unit {
   ignore(
     @app.box(ctx)
@@ -874,6 +885,60 @@ fn utf16_probe_root(ctx : @app.ViewCtx) -> Unit {
       .with_padding(@layout.edges_uniform(8.0)),
     )
     ..children(body => ignore(@app.static_text(body, "A\u{0000}😀"))),
+  )
+}
+
+///|
+fn platform_probe_root(ctx : @app.ViewCtx) -> Unit {
+  let mount_label = match ctx.focus_manager().platform() {
+    @focus.PlatformKind::MacOS => "MOUNT_PLATFORM=MacOS"
+    @focus.PlatformKind::Windows => "MOUNT_PLATFORM=Windows"
+  }
+  let shortcut_hits = ctx.atom(0)
+  ignore(
+    ctx.register_shortcut(
+      @focus.ShortcutCombo::primary(@focus.KeyCode::char("k")),
+      sc => {
+        sc.consume()
+        shortcut_hits.set(shortcut_hits.peek() + 1)
+      },
+    ),
+  )
+  ctx.set_menu_bar((bar, scope) => {
+    let probe_menu = bar.add_submenu("Probe", scope~)
+    let cmd_id = match @shell.MenuCommandId::from_raw(901) {
+      Some(id) => id
+      None => bar.allocate_command_id()
+    }
+    ignore(
+      bar.add_action(
+        "ProbeSave",
+        cmd_id,
+        parent=probe_menu,
+        shortcut=@focus.ShortcutCombo::primary(@focus.KeyCode::char("s")),
+        on_command=() => shortcut_hits.set(shortcut_hits.peek() + 1),
+        scope~,
+      ),
+    )
+  })
+  ignore(
+    @app.box(ctx)
+    ..style(
+      @layout.flex_column()
+      .with_size(
+        @layout.px(ctx.viewport_width()),
+        @layout.px(ctx.viewport_height()),
+      )
+      .with_padding(@layout.edges_uniform(8.0)),
+    )
+    ..children(body => {
+      ignore(@app.static_text(body, mount_label))
+      ignore(
+        @app.text(body, () => {
+          "PROBE_SHORTCUT_HITS=" + shortcut_hits.get().to_string()
+        }),
+      )
+    }),
   )
 }
 
@@ -1375,6 +1440,158 @@ pub fn window_create_utf16_probe(
       stub_store_last_window_error(STATUS_OK)
       raw
     }
+    Err(err) => {
+      stub_store_last_window_error(window_error_to_code(err))
+      0UL
+    }
+  }
+}
+
+///|
+/// Creates a multi-window generational desktop window mounting `custom_app_root`
+/// with explicit initial `platform_tag` (`0 = MacOS`, `1 = Windows`) applied
+/// before Run-Once first-frame mount. Returns packed 64-bit `WindowHandle` or `0UL`.
+#export_name("prism_window_create_app_with_platform")
+pub fn window_create_app_with_platform(
+  width : Double,
+  height : Double,
+  scale_factor : Double,
+  platform_tag : Int32,
+) -> UInt64 {
+  if registry.in_host_callback {
+    stub_store_last_window_error(ERR_REENTRANCY)
+    return 0UL
+  }
+  if !is_valid_positive_double(width) ||
+    !is_valid_positive_double(height) ||
+    !is_valid_positive_double(scale_factor) {
+    stub_store_last_window_error(ERR_INVALID_ARG)
+    return 0UL
+  }
+  let platform = match decode_platform_tag(platform_tag) {
+    Some(p) => p
+    None => {
+      stub_store_last_window_error(ERR_INVALID_ARG)
+      return 0UL
+    }
+  }
+  if stub_has_window_vtable() == 0 {
+    stub_store_last_window_error(ERR_NO_VTABLE)
+    return 0UL
+  }
+  match
+    registry.desktop.create_window(
+      custom_app_root,
+      width~,
+      height~,
+      scale_factor~,
+      platform~,
+    ) {
+    Ok(handle) => attach_window_handle(handle)
+    Err(err) => {
+      stub_store_last_window_error(window_error_to_code(err))
+      0UL
+    }
+  }
+}
+
+///|
+/// Creates a multi-window generational desktop window for built-in business
+/// root `app_kind` (`0..4`) or `PRISM_APP_KIND_CUSTOM` (`100`) with explicit
+/// initial `platform_tag` (`0 = MacOS`, `1 = Windows`) applied before Run-Once
+/// first-frame mount. Returns packed 64-bit `WindowHandle` or `0UL`.
+#export_name("prism_window_create_with_platform")
+pub fn window_create_with_platform(
+  app_kind : Int32,
+  width : Double,
+  height : Double,
+  scale_factor : Double,
+  platform_tag : Int32,
+) -> UInt64 {
+  if app_kind == @app.APP_KIND_CUSTOM {
+    return window_create_app_with_platform(
+      width, height, scale_factor, platform_tag,
+    )
+  }
+  if registry.in_host_callback {
+    stub_store_last_window_error(ERR_REENTRANCY)
+    return 0UL
+  }
+  if !is_valid_positive_double(width) ||
+    !is_valid_positive_double(height) ||
+    !is_valid_positive_double(scale_factor) {
+    stub_store_last_window_error(ERR_INVALID_ARG)
+    return 0UL
+  }
+  let platform = match decode_platform_tag(platform_tag) {
+    Some(p) => p
+    None => {
+      stub_store_last_window_error(ERR_INVALID_ARG)
+      return 0UL
+    }
+  }
+  if stub_has_window_vtable() == 0 {
+    stub_store_last_window_error(ERR_NO_VTABLE)
+    return 0UL
+  }
+  match
+    registry.desktop.create_window_by_kind(
+      app_kind,
+      width~,
+      height~,
+      scale_factor~,
+      platform~,
+    ) {
+    Ok(handle) => attach_window_handle(handle)
+    Err(err) => {
+      stub_store_last_window_error(window_error_to_code(err))
+      0UL
+    }
+  }
+}
+
+///|
+/// Creates a multi-window first-frame platform probe window mounting
+/// `platform_probe_root` with explicit initial `platform_tag` (`0 = MacOS`,
+/// `1 = Windows`) applied before Run-Once mount. Returns packed 64-bit
+/// `WindowHandle` or `0UL`.
+#export_name("prism_window_create_platform_probe_with_platform")
+pub fn window_create_platform_probe_with_platform(
+  width : Double,
+  height : Double,
+  scale_factor : Double,
+  platform_tag : Int32,
+) -> UInt64 {
+  if registry.in_host_callback {
+    stub_store_last_window_error(ERR_REENTRANCY)
+    return 0UL
+  }
+  if !is_valid_positive_double(width) ||
+    !is_valid_positive_double(height) ||
+    !is_valid_positive_double(scale_factor) {
+    stub_store_last_window_error(ERR_INVALID_ARG)
+    return 0UL
+  }
+  let platform = match decode_platform_tag(platform_tag) {
+    Some(p) => p
+    None => {
+      stub_store_last_window_error(ERR_INVALID_ARG)
+      return 0UL
+    }
+  }
+  if stub_has_window_vtable() == 0 {
+    stub_store_last_window_error(ERR_NO_VTABLE)
+    return 0UL
+  }
+  match
+    registry.desktop.create_window(
+      platform_probe_root,
+      width~,
+      height~,
+      scale_factor~,
+      platform~,
+    ) {
+    Ok(handle) => attach_window_handle(handle)
     Err(err) => {
       stub_store_last_window_error(window_error_to_code(err))
       0UL
