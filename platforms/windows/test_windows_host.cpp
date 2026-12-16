@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -9356,6 +9357,437 @@ static void test_m01_windows_workspace_phase2_showcase_pixels_and_interactions(
       label);
 }
 
+/* ---- Prism v2 Hotfix M-01.1: P0-1 Real Win32 Multi-Click, P1-1 HiDPI Auto-Detect, P1-2 CSS Capsule Radii ---- */
+
+static void pump_hwnd_posted_messages(HWND hwnd) {
+  MSG m;
+  while (PeekMessageW(&m, hwnd, 0, 0, PM_REMOVE)) {
+    (void)TranslateMessage(&m);
+    (void)DispatchMessageW(&m);
+  }
+}
+
+static void test_hotfix_p0_1_win32_real_multiclick_word_line_and_resets(void) {
+  g_tests_run += 1;
+
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 1000.0;
+  cfg.logical_height = 600.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = PRISM_WINDOWS_BACKEND_AUTO;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "P0-1 workspace host created");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "P0-1 render frame 0");
+
+  HWND hwnd = prism_windows_host_get_hwnd(host);
+  CHECK(hwnd != nullptr, "P0-1 HWND created");
+  ULONG_PTR cls_style = static_cast<ULONG_PTR>(GetClassLongPtrW(hwnd, GCL_STYLE));
+  CHECK((cls_style & CS_DBLCLKS) != 0, "P0-1 WNDCLASSEXW enables CS_DBLCLKS");
+
+  /* Focus row 0 ("Hello") and append " world prism" -> "Hello world prism" (len 17). */
+  CHECK_EQ_I32(
+      prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+      PRISM_OK,
+      "P0-1 focus editor row 0");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_END, 0, 0), PRISM_OK, "P0-1 VK_END");
+  const uint16_t u16_tail[12] = {' ', 'w', 'o', 'r', 'l', 'd', ' ', 'p', 'r', 'i', 's', 'm'};
+  prism_host_event_t ev_ins =
+      prism_event_ime_insert_text(u16_tail, 12, PRISM_IME_NO_REPLACEMENT, 0);
+  CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &ev_ins), PRISM_OK, "P0-1 insert words");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_HOME, 0, 0), PRISM_OK, "P0-1 VK_HOME");
+
+  prism_workspace_snapshot_t snap = {};
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "P0-1 snap init");
+  CHECK_EQ_I32(snap.editor_text_utf16_len, 17, "P0-1 row 0 text len == 17");
+
+  prism_ime_rect_result_t ime_h = {};
+  prism_ime_rect_result_t ime_far = {};
+  CHECK_EQ_I32(prism_windows_host_query_ime_rect_for_range(host, 2, 0, &ime_h), PRISM_OK, "P0-1 ime Hello");
+  CHECK_EQ_I32(prism_windows_host_query_ime_rect_for_range(host, 14, 0, &ime_far), PRISM_OK, "P0-1 ime prism");
+  CHECK_EQ_I32(ime_h.valid, 1, "P0-1 ime_h valid");
+  CHECK_EQ_I32(ime_far.valid, 1, "P0-1 ime_far valid");
+
+  int16_t hx = static_cast<int16_t>(std::llround(ime_h.world_rect.x + 2.0));
+  int16_t hy = static_cast<int16_t>(std::llround(ime_h.world_rect.y + 6.0));
+  int16_t fx = static_cast<int16_t>(std::llround(ime_far.world_rect.x + 2.0));
+  int16_t fy = static_cast<int16_t>(std::llround(ime_far.world_rect.y + 6.0));
+  int cx_dbl = GetSystemMetrics(SM_CXDOUBLECLK);
+  int half_cx = (cx_dbl > 0) ? (cx_dbl / 2) : 2;
+  CHECK(std::abs(static_cast<int>(fx) - static_cast<int>(hx)) > half_cx,
+        "P0-1 far point exceeds SM_CXDOUBLECLK/2");
+
+  LPARAM lp_h = MAKELPARAM(static_cast<WORD>(hx), static_cast<WORD>(hy));
+  LPARAM lp_far = MAKELPARAM(static_cast<WORD>(fx), static_cast<WORD>(fy));
+
+  /* 1. Real SendMessageW sequence (no pending_win32_click_count stub): DOWN -> DBLCLK -> DOWN (1 -> 2 -> 3). */
+  (void)SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lp_h);
+  (void)SendMessageW(hwnd, WM_LBUTTONUP, 0, lp_h);
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "P0-1 snap click 1");
+  CHECK_EQ_I32(snap.editor_sel_start, snap.editor_sel_end, "P0-1 single click collapses caret");
+
+  (void)SendMessageW(hwnd, WM_LBUTTONDBLCLK, MK_LBUTTON, lp_h);
+  (void)SendMessageW(hwnd, WM_LBUTTONUP, 0, lp_h);
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "P0-1 snap click 2");
+  CHECK_EQ_I32(snap.editor_sel_start, 0, "P0-1 real WM_LBUTTONDBLCLK word sel_start == 0");
+  CHECK_EQ_I32(snap.editor_sel_end, 5, "P0-1 real WM_LBUTTONDBLCLK word sel_end == 5 (Hello)");
+
+  (void)SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lp_h);
+  (void)SendMessageW(hwnd, WM_LBUTTONUP, 0, lp_h);
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "P0-1 snap click 3");
+  CHECK_EQ_I32(snap.editor_sel_start, 0, "P0-1 real triple-click line sel_start == 0");
+  CHECK_EQ_I32(snap.editor_sel_end, 17, "P0-1 real triple-click line sel_end == 17 (full line)");
+
+  /* 2. Displacement beyond SM_CXDOUBLECLK/2 resets click count back to 1. */
+  (void)SendMessageW(hwnd, WM_KILLFOCUS, 0, 0);
+  (void)SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lp_h);
+  (void)SendMessageW(hwnd, WM_LBUTTONUP, 0, lp_h);
+  (void)SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lp_far);
+  (void)SendMessageW(hwnd, WM_LBUTTONUP, 0, lp_far);
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "P0-1 snap displacement");
+  CHECK_EQ_I32(snap.editor_sel_start, snap.editor_sel_end,
+               "P0-1 displacement > SM_CXDOUBLECLK/2 resets click_count to 1");
+
+  /* 3. Button switch (L -> M -> L) resets click count back to 1. */
+  (void)SendMessageW(hwnd, WM_KILLFOCUS, 0, 0);
+  (void)SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lp_h);
+  (void)SendMessageW(hwnd, WM_LBUTTONUP, 0, lp_h);
+  (void)SendMessageW(hwnd, WM_MBUTTONDOWN, MK_MBUTTON, lp_h);
+  (void)SendMessageW(hwnd, WM_MBUTTONUP, 0, lp_h);
+  (void)SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lp_h);
+  (void)SendMessageW(hwnd, WM_LBUTTONUP, 0, lp_h);
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "P0-1 snap button switch");
+  CHECK_EQ_I32(snap.editor_sel_start, snap.editor_sel_end,
+               "P0-1 button switch resets click_count to 1");
+
+  /* 4. WM_KILLFOCUS resets click count back to 1 (negative & positive control at same coordinate). */
+  (void)SendMessageW(hwnd, WM_KILLFOCUS, 0, 0);
+  (void)SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lp_h);
+  (void)SendMessageW(hwnd, WM_LBUTTONUP, 0, lp_h);
+  (void)SendMessageW(hwnd, WM_KILLFOCUS, 0, 0);
+  (void)SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lp_h);
+  (void)SendMessageW(hwnd, WM_LBUTTONUP, 0, lp_h);
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "P0-1 snap killfocus");
+  CHECK_EQ_I32(snap.editor_sel_start, snap.editor_sel_end,
+               "P0-1 WM_KILLFOCUS resets click_count to 1");
+  /* Positive control immediately following without WM_KILLFOCUS increments to 2 and selects word. */
+  (void)SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lp_h);
+  (void)SendMessageW(hwnd, WM_LBUTTONUP, 0, lp_h);
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "P0-1 snap post-kf positive");
+  CHECK_EQ_I32(snap.editor_sel_start, 0, "P0-1 consecutive DOWN without killfocus selects word start");
+  CHECK_EQ_I32(snap.editor_sel_end, 5, "P0-1 consecutive DOWN without killfocus selects word end");
+
+  /* 5. Timeout (> GetDoubleClickTime()) via queued PostMessageW resets click count to 1. */
+  UINT dbl_ms = GetDoubleClickTime();
+  if (dbl_ms > 0U && dbl_ms <= 2000U) {
+    pump_hwnd_posted_messages(hwnd);
+    (void)SendMessageW(hwnd, WM_KILLFOCUS, 0, 0);
+    CHECK(PostMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lp_h) != FALSE, "P0-1 post down 1");
+    CHECK(PostMessageW(hwnd, WM_LBUTTONUP, 0, lp_h) != FALSE, "P0-1 post up 1");
+    pump_hwnd_posted_messages(hwnd);
+    Sleep(dbl_ms + 60U);
+    CHECK(PostMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lp_h) != FALSE, "P0-1 post down after timeout");
+    CHECK(PostMessageW(hwnd, WM_LBUTTONUP, 0, lp_h) != FALSE, "P0-1 post up after timeout");
+    pump_hwnd_posted_messages(hwnd);
+    CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "P0-1 snap timeout");
+    CHECK_EQ_I32(snap.editor_sel_start, snap.editor_sel_end,
+                 "P0-1 timeout > GetDoubleClickTime() resets click_count to 1");
+    /* Immediate second posted click within double-click window selects word. */
+    CHECK(PostMessageW(hwnd, WM_LBUTTONDBLCLK, MK_LBUTTON, lp_h) != FALSE, "P0-1 post dblclk");
+    CHECK(PostMessageW(hwnd, WM_LBUTTONUP, 0, lp_h) != FALSE, "P0-1 post dblclk up");
+    pump_hwnd_posted_messages(hwnd);
+    CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "P0-1 snap post dblclk");
+    CHECK_EQ_I32(snap.editor_sel_start, 0, "P0-1 queued dblclk selects word start");
+    CHECK_EQ_I32(snap.editor_sel_end, 5, "P0-1 queued dblclk selects word end");
+  }
+
+  /* 6. Multi-line row 2 ("Item 2\nLine 2 notes\nLine 3 notes"): dblclk selects "Item" [0,4], triple selects line 0 "Item 2" [0,6]. */
+  CHECK_EQ_I32(
+      prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 2, 0),
+      PRISM_OK,
+      "P0-1 focus multi-line row 2");
+  prism_ime_rect_result_t ime_r2 = {};
+  CHECK_EQ_I32(prism_windows_host_query_ime_rect_for_range(host, 1, 0, &ime_r2), PRISM_OK, "P0-1 ime row 2");
+  CHECK_EQ_I32(ime_r2.valid, 1, "P0-1 ime_r2 valid");
+  int16_t r2x = static_cast<int16_t>(std::llround(ime_r2.world_rect.x + 2.0));
+  int16_t r2y = static_cast<int16_t>(std::llround(ime_r2.world_rect.y + 6.0));
+  LPARAM lp_r2 = MAKELPARAM(static_cast<WORD>(r2x), static_cast<WORD>(r2y));
+  (void)SendMessageW(hwnd, WM_KILLFOCUS, 0, 0);
+  (void)SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lp_r2);
+  (void)SendMessageW(hwnd, WM_LBUTTONUP, 0, lp_r2);
+  (void)SendMessageW(hwnd, WM_LBUTTONDBLCLK, MK_LBUTTON, lp_r2);
+  (void)SendMessageW(hwnd, WM_LBUTTONUP, 0, lp_r2);
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "P0-1 snap row 2 dblclk");
+  CHECK_EQ_I32(snap.editor_sel_start, 0, "P0-1 row 2 dblclk sel_start == 0");
+  CHECK_EQ_I32(snap.editor_sel_end, 4, "P0-1 row 2 dblclk sel_end == 4 (Item)");
+  (void)SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lp_r2);
+  (void)SendMessageW(hwnd, WM_LBUTTONUP, 0, lp_r2);
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "P0-1 snap row 2 triple");
+  CHECK_EQ_I32(snap.editor_sel_start, 0, "P0-1 row 2 triple sel_start == 0");
+  CHECK_EQ_I32(snap.editor_sel_end, 6, "P0-1 row 2 triple sel_end == 6 (Item 2 line only)");
+
+  /* 7. Right/Middle/XButton DBLCLK routing & Win32 return codes. */
+  prism_windows_host_stats_t st_before_aux = prism_windows_host_get_stats(host);
+  LPARAM lp_neutral = MAKELPARAM(12, 12);
+  CHECK_EQ_I32(static_cast<int32_t>(SendMessageW(hwnd, WM_RBUTTONDBLCLK, MK_RBUTTON, lp_neutral)), 0, "WM_RBUTTONDBLCLK returns 0");
+  CHECK_EQ_I32(static_cast<int32_t>(SendMessageW(hwnd, WM_RBUTTONUP, 0, lp_neutral)), 0, "WM_RBUTTONUP returns 0");
+  CHECK_EQ_I32(static_cast<int32_t>(SendMessageW(hwnd, WM_MBUTTONDBLCLK, MK_MBUTTON, lp_neutral)), 0, "WM_MBUTTONDBLCLK returns 0");
+  CHECK_EQ_I32(static_cast<int32_t>(SendMessageW(hwnd, WM_MBUTTONUP, 0, lp_neutral)), 0, "WM_MBUTTONUP returns 0");
+  CHECK_EQ_I32(static_cast<int32_t>(SendMessageW(hwnd, WM_XBUTTONDBLCLK, MAKEWPARAM(MK_XBUTTON1, XBUTTON1), lp_neutral)), TRUE, "WM_XBUTTONDBLCLK(X1) returns TRUE");
+  CHECK_EQ_I32(static_cast<int32_t>(SendMessageW(hwnd, WM_XBUTTONUP, MAKEWPARAM(0, XBUTTON1), lp_neutral)), TRUE, "WM_XBUTTONUP(X1) returns TRUE");
+  CHECK_EQ_I32(static_cast<int32_t>(SendMessageW(hwnd, WM_XBUTTONDBLCLK, MAKEWPARAM(MK_XBUTTON2, XBUTTON2), lp_neutral)), TRUE, "WM_XBUTTONDBLCLK(X2) returns TRUE");
+  CHECK_EQ_I32(static_cast<int32_t>(SendMessageW(hwnd, WM_XBUTTONUP, MAKEWPARAM(0, XBUTTON2), lp_neutral)), TRUE, "WM_XBUTTONUP(X2) returns TRUE");
+
+  prism_windows_host_stats_t st_after_aux = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st_after_aux.wm_mbutton_events_handled - st_before_aux.wm_mbutton_events_handled, 2,
+               "P0-1 WM_MBUTTONDBLCLK + UP counted");
+  CHECK_EQ_I32(st_after_aux.wm_xbutton_events_handled - st_before_aux.wm_xbutton_events_handled, 4,
+               "P0-1 WM_XBUTTONDBLCLK(X1/X2) + UP counted");
+  CHECK_EQ_I32(st_after_aux.decode_errors + st_after_aux.raster_errors, 0, "P0-1 zero decode/raster errors");
+
+  prism_session_diagnostics_t final_diag = {};
+  prism_windows_host_stats_t final_stats = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &final_diag, &final_stats)), 0, "P0-1 leaked == 0");
+  CHECK_EQ_I32(final_diag.is_window_strictly_clean, 1, "P0-1 strictly clean");
+  CHECK_EQ_I32(final_stats.dw_live_count, 0, "P0-1 dw_live == 0");
+  std::printf("  [ok] hotfix_p0_1_win32_real_multiclick (CS_DBLCLKS=1, word+line+multiline+displacement+switch+killfocus+timeout+aux_dblclk=1)\n");
+}
+
+static void test_hotfix_p1_1_win32_onscreen_hidpi_auto_detect_and_override(void) {
+  g_tests_run += 1;
+
+  prism_windows_host_config_t def_cfg = prism_windows_host_default_config(PRISM_APP_KIND_COUNTER);
+  prism_windows_host_config_t on_cfg = prism_windows_host_onscreen_config(PRISM_APP_KIND_COUNTER);
+  CHECK(std::fabs(def_cfg.scale_factor - 1.0) < 1e-6, "P1-1 headless default scale_factor == 1.0");
+  CHECK(std::fabs(on_cfg.scale_factor - 0.0) < 1e-6, "P1-1 onscreen default scale_factor == 0.0 (auto-detect)");
+
+  /* 1. Auto-detect with scale_factor == 0.0 */
+  on_cfg.logical_width = 400.0;
+  on_cfg.logical_height = 300.0;
+  on_cfg.vsync_coalescing = 0;
+  on_cfg.caret_blink_interval_ms = 0;
+  prism_windows_host_t *host_auto = prism_windows_host_create(&on_cfg);
+  CHECK(host_auto != nullptr, "P1-1 onscreen auto-DPI host created");
+  HWND hwnd_auto = prism_windows_host_get_hwnd(host_auto);
+  CHECK(hwnd_auto != nullptr, "P1-1 auto-DPI HWND created");
+  UINT win_dpi = GetDpiForWindow(hwnd_auto);
+  double expected_scale = (win_dpi > 0U) ? (static_cast<double>(win_dpi) / 96.0) : 1.0;
+  double actual_scale = prism_windows_host_get_scale_factor(host_auto);
+  CHECK(actual_scale > 0.0 && std::fabs(actual_scale - expected_scale) < 1e-6,
+        "P1-1 auto-detected scale_factor matches GetDpiForWindow/96.0");
+  int32_t pw = 0, ph = 0;
+  prism_windows_host_get_physical_size(host_auto, &pw, &ph);
+  CHECK_EQ_I32(pw, static_cast<int32_t>(std::ceil(400.0 * expected_scale)), "P1-1 auto-DPI phys_width matches");
+  CHECK_EQ_I32(ph, static_cast<int32_t>(std::ceil(300.0 * expected_scale)), "P1-1 auto-DPI phys_height matches");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host_auto), PRISM_OK, "P1-1 auto-DPI render frame 0 ok");
+  prism_session_diagnostics_t diag1 = {};
+  prism_windows_host_stats_t st1 = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host_auto, &diag1, &st1)), 0, "P1-1 auto-DPI leaked == 0");
+  CHECK_EQ_I32(diag1.is_window_strictly_clean, 1, "P1-1 auto-DPI strictly clean");
+
+  /* 2. Negative finite scale_factor (<= 0.0) also auto-detects */
+  prism_windows_host_config_t neg_cfg = prism_windows_host_default_config(PRISM_APP_KIND_COUNTER);
+  neg_cfg.scale_factor = -1.0;
+  prism_windows_host_t *host_neg = prism_windows_host_create(&neg_cfg);
+  CHECK(host_neg != nullptr, "P1-1 scale_factor=-1.0 auto-detect host created");
+  UINT neg_dpi = GetDpiForWindow(prism_windows_host_get_hwnd(host_neg));
+  double neg_expected = (neg_dpi > 0U) ? (static_cast<double>(neg_dpi) / 96.0) : 1.0;
+  CHECK(std::fabs(prism_windows_host_get_scale_factor(host_neg) - neg_expected) < 1e-6,
+        "P1-1 scale_factor=-1.0 resolved to GetDpiForWindow/96.0");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host_neg), PRISM_OK, "P1-1 neg auto-DPI render ok");
+  prism_session_diagnostics_t diag2 = {};
+  prism_windows_host_stats_t st2 = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host_neg, &diag2, &st2)), 0, "P1-1 neg leaked == 0");
+  CHECK_EQ_I32(diag2.is_window_strictly_clean, 1, "P1-1 neg strictly clean");
+
+  /* 3. Explicit scale_factor > 0.0 override is honored verbatim */
+  prism_windows_host_config_t ov_cfg = prism_windows_host_onscreen_config(PRISM_APP_KIND_COUNTER);
+  ov_cfg.logical_width = 320.0;
+  ov_cfg.logical_height = 200.0;
+  ov_cfg.scale_factor = 1.75;
+  ov_cfg.vsync_coalescing = 0;
+  ov_cfg.caret_blink_interval_ms = 0;
+  prism_windows_host_t *host_ov = prism_windows_host_create(&ov_cfg);
+  CHECK(host_ov != nullptr, "P1-1 explicit scale=1.75 host created");
+  CHECK(std::fabs(prism_windows_host_get_scale_factor(host_ov) - 1.75) < 1e-6,
+        "P1-1 explicit scale_factor=1.75 preserved without DPI clobber");
+  prism_windows_host_get_physical_size(host_ov, &pw, &ph);
+  CHECK_EQ_I32(pw, 560, "P1-1 explicit 1.75x phys_width == 560");
+  CHECK_EQ_I32(ph, 350, "P1-1 explicit 1.75x phys_height == 350");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host_ov), PRISM_OK, "P1-1 explicit 1.75x render ok");
+  prism_session_diagnostics_t diag3 = {};
+  prism_windows_host_stats_t st3 = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host_ov, &diag3, &st3)), 0, "P1-1 override leaked == 0");
+  CHECK_EQ_I32(diag3.is_window_strictly_clean, 1, "P1-1 override strictly clean");
+
+  /* 4. Non-finite scale_factor (NaN / +Inf) is strictly rejected (N-01) */
+  prism_windows_host_config_t bad_nan = prism_windows_host_onscreen_config(PRISM_APP_KIND_COUNTER);
+  bad_nan.scale_factor = std::numeric_limits<double>::quiet_NaN();
+  CHECK(prism_windows_host_create(&bad_nan) == nullptr, "P1-1 NaN scale_factor rejected");
+  prism_windows_host_config_t bad_inf = prism_windows_host_onscreen_config(PRISM_APP_KIND_COUNTER);
+  bad_inf.scale_factor = std::numeric_limits<double>::infinity();
+  CHECK(prism_windows_host_create(&bad_inf) == nullptr, "P1-1 +Inf scale_factor rejected");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "P1-1 rejected creates leak 0 windows");
+  CHECK_EQ_I32(prism_windows_host_global_swapchain_live_count(), 0, "P1-1 swapchain_live == 0");
+
+  std::printf("  [ok] hotfix_p1_1_win32_onscreen_hidpi_auto_detect (auto=%.2fx override=1.75x nan_inf_rejected=1)\n",
+              expected_scale);
+}
+
+static void test_hotfix_p1_2_win32_capsule_css_radii_and_zero_axis_pixels(
+    prism_windows_backend_t backend,
+    const char *label) {
+  g_tests_run += 1;
+
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg.logical_width = 400.0;
+  cfg.logical_height = 260.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = backend;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "P1-2 capsule host created");
+
+  win_wire_buf_t df;
+  ww_begin_df(&df, 400.0, 260.0);
+  int32_t ops = 0;
+
+  /* 1. Capsule Fill (20, 20, 120, 36, r=999): CSS proportional scaling -> eff=(18,18), NOT (60,18) ellipse. */
+  {
+    size_t s = df.len;
+    ww_i32(&df, PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_FILL);
+    ww_i32(&df, 0);
+    ww_rrect(&df, 20.0, 20.0, 120.0, 36.0, 999.0);
+    ww_paint_solid(&df, 0.1, 0.3, 0.9, 1.0);
+    ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
+    ops += 1;
+  }
+
+  /* 2. Capsule Clip (200, 20, 120, 36, r=999) clipping full green rect (190, 10, 140, 56). */
+  {
+    size_t s = df.len;
+    ww_i32(&df, PRISM_LOCUS_OP_PUSH_CLIP_ROUNDED_RECT);
+    ww_i32(&df, 0);
+    ww_rrect(&df, 200.0, 20.0, 120.0, 36.0, 999.0);
+    ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
+    ops += 1;
+  }
+  {
+    size_t s = df.len;
+    ww_i32(&df, PRISM_LOCUS_OP_DRAW_RECT_FILL);
+    ww_i32(&df, 0);
+    ww_rect(&df, 190.0, 10.0, 140.0, 56.0);
+    ww_paint_solid(&df, 0.1, 0.7, 0.2, 1.0);
+    ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
+    ops += 1;
+  }
+  {
+    ww_i32(&df, PRISM_LOCUS_OP_POP_CLIP);
+    ww_i32(&df, 8);
+    ops += 1;
+  }
+
+  /* 3. Single-axis zero corner convergence (20, 90, 120, 40): tl=(20,0), tr=(0,20) -> sharp right angles; br=bl=(14,14). */
+  {
+    size_t s = df.len;
+    ww_i32(&df, PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_FILL);
+    ww_i32(&df, 0);
+    ww_rect(&df, 20.0, 90.0, 120.0, 40.0);
+    ww_radii(&df, 20.0, 0.0, 0.0, 20.0, 14.0, 14.0, 14.0, 14.0);
+    ww_paint_solid(&df, 0.6, 0.1, 0.7, 1.0);
+    ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
+    ops += 1;
+  }
+
+  /* 4. Capsule Fill + Center Stroke (20, 170, 120, 36, r=999, sw=4): stroke hugs straight edges & semicircular caps. */
+  {
+    size_t s = df.len;
+    ww_i32(&df, PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_FILL);
+    ww_i32(&df, 0);
+    ww_rrect(&df, 20.0, 170.0, 120.0, 36.0, 999.0);
+    ww_paint_solid(&df, 0.1, 0.3, 0.9, 1.0);
+    ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
+    ops += 1;
+  }
+  {
+    size_t s = df.len;
+    ww_i32(&df, PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_STROKE);
+    ww_i32(&df, 0);
+    ww_rrect(&df, 20.0, 170.0, 120.0, 36.0, 999.0);
+    ww_stroke_hdr(&df, 4.0, 4.0, PRISM_STROKE_CAP_BUTT, PRISM_STROKE_JOIN_MITER, PRISM_STROKE_ALIGN_CENTER);
+    ww_paint_solid(&df, 0.9, 0.1, 0.1, 1.0);
+    ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
+    ops += 1;
+  }
+
+  /* 5. Capsule Outer BoxShadow (200, 170, 120, 36, r=999, blur=0, spread=6): exclusion mask matches CSS capsule contour. */
+  {
+    size_t s = df.len;
+    ww_i32(&df, PRISM_LOCUS_OP_DRAW_BOX_SHADOW);
+    ww_i32(&df, 0);
+    ww_rrect(&df, 200.0, 170.0, 120.0, 36.0, 999.0);
+    ww_f64(&df, 0.0); /* offset.x */
+    ww_f64(&df, 0.0); /* offset.y */
+    ww_f64(&df, 0.0); /* blur_radius */
+    ww_f64(&df, 6.0); /* spread_radius */
+    ww_color(&df, 0.2, 0.2, 0.2, 1.0);
+    ww_i32(&df, 0);   /* inset = 0 */
+    ww_i32(&df, 0);
+    ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
+    ops += 1;
+  }
+
+  CHECK_EQ_I32(ww_rasterize_df(host, &df, ops), PRISM_OK, "P1-2 capsule rasterize ok");
+
+  int32_t pw = 0, ph = 0;
+  prism_windows_host_get_physical_size(host, &pw, &ph);
+  std::vector<uint8_t> fb(static_cast<size_t>(pw) * static_cast<size_t>(ph) * 4U);
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, fb.data(), fb.size()), PRISM_OK, "P1-2 read fb");
+
+  uint8_t px[4];
+  /* Shape 1: Capsule fill (20..140, 20..56), straight segment x in [38, 122], endcap radius 18 */
+  sample_pixel(fb.data(), pw, ph, 45, 22, px); CHECK(color_near(px, 26, 77, 230, 4), "P1-2 capsule fill top-left straight edge inside");
+  sample_pixel(fb.data(), pw, ph, 45, 54, px); CHECK(color_near(px, 26, 77, 230, 4), "P1-2 capsule fill bottom-left straight edge inside");
+  sample_pixel(fb.data(), pw, ph, 115, 22, px); CHECK(color_near(px, 26, 77, 230, 4), "P1-2 capsule fill top-right straight edge inside");
+  sample_pixel(fb.data(), pw, ph, 115, 54, px); CHECK(color_near(px, 26, 77, 230, 4), "P1-2 capsule fill bottom-right straight edge inside");
+  sample_pixel(fb.data(), pw, ph, 25, 38, px); CHECK(color_near(px, 26, 77, 230, 4), "P1-2 capsule fill left semicircle cap inside");
+  sample_pixel(fb.data(), pw, ph, 22, 22, px); CHECK(color_near(px, 255, 255, 255, 0), "P1-2 capsule fill top-left corner outside semicircle");
+  sample_pixel(fb.data(), pw, ph, 137, 53, px); CHECK(color_near(px, 255, 255, 255, 0), "P1-2 capsule fill bottom-right corner outside semicircle");
+
+  /* Shape 2: Capsule clip (200..320, 20..56) */
+  sample_pixel(fb.data(), pw, ph, 225, 22, px); CHECK(color_near(px, 26, 179, 51, 4), "P1-2 capsule clip top straight edge inside");
+  sample_pixel(fb.data(), pw, ph, 225, 54, px); CHECK(color_near(px, 26, 179, 51, 4), "P1-2 capsule clip bottom straight edge inside");
+  sample_pixel(fb.data(), pw, ph, 205, 38, px); CHECK(color_near(px, 26, 179, 51, 4), "P1-2 capsule clip left semicircle inside");
+  sample_pixel(fb.data(), pw, ph, 202, 22, px); CHECK(color_near(px, 255, 255, 255, 0), "P1-2 capsule clip corner outside semicircle");
+
+  /* Shape 3: Single-axis zero corners -> sharp right angles at top, rounded at bottom */
+  sample_pixel(fb.data(), pw, ph, 22, 92, px); CHECK(color_near(px, 153, 26, 179, 4), "P1-2 zero-axis top-left converged to sharp right angle");
+  sample_pixel(fb.data(), pw, ph, 137, 92, px); CHECK(color_near(px, 153, 26, 179, 4), "P1-2 zero-axis top-right converged to sharp right angle");
+  sample_pixel(fb.data(), pw, ph, 21, 128, px); CHECK(color_near(px, 255, 255, 255, 0), "P1-2 bottom-left stays rounded outside");
+  sample_pixel(fb.data(), pw, ph, 138, 128, px); CHECK(color_near(px, 255, 255, 255, 0), "P1-2 bottom-right stays rounded outside");
+
+  /* Shape 4: Capsule fill + Center stroke (20..140, 170..206, sw=4) */
+  sample_pixel(fb.data(), pw, ph, 45, 170, px); CHECK(color_near(px, 230, 26, 26, 4), "P1-2 capsule center stroke sits on top straight edge");
+  sample_pixel(fb.data(), pw, ph, 45, 206, px); CHECK(color_near(px, 230, 26, 26, 4), "P1-2 capsule center stroke sits on bottom straight edge");
+  sample_pixel(fb.data(), pw, ph, 45, 176, px); CHECK(color_near(px, 26, 77, 230, 4), "P1-2 capsule fill directly beneath top straight stroke");
+  sample_pixel(fb.data(), pw, ph, 20, 188, px); CHECK(color_near(px, 230, 26, 26, 4), "P1-2 capsule center stroke sits on left semicircle apex");
+  sample_pixel(fb.data(), pw, ph, 21, 171, px); CHECK(color_near(px, 255, 255, 255, 0), "P1-2 capsule stroke+fill corner outside semicircle white");
+
+  /* Shape 5: Capsule outer BoxShadow (200..320, 170..206, spread=6) */
+  sample_pixel(fb.data(), pw, ph, 225, 167, px); CHECK(color_near(px, 51, 51, 51, 4), "P1-2 capsule shadow fills spread band above straight top edge");
+  sample_pixel(fb.data(), pw, ph, 225, 173, px); CHECK(color_near(px, 255, 255, 255, 0), "P1-2 capsule shadow strictly excluded inside straight top edge (no ellipse bleed)");
+  sample_pixel(fb.data(), pw, ph, 203, 173, px); CHECK(color_near(px, 51, 51, 51, 4), "P1-2 capsule shadow fills corner between r=18 box and r=24 spread");
+  sample_pixel(fb.data(), pw, ph, 195, 165, px); CHECK(color_near(px, 255, 255, 255, 0), "P1-2 outside spread shadow stays white");
+
+  prism_session_diagnostics_t diag = {};
+  prism_windows_host_stats_t st = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &diag, &st)), 0, "P1-2 host leaked == 0");
+  CHECK_EQ_I32(diag.is_window_strictly_clean, 1, "P1-2 host strictly clean");
+  CHECK_EQ_I32(prism_windows_host_global_solid_brush_live_count(), 0, "P1-2 solid_brush_live == 0");
+  std::printf("  [ok] hotfix_p1_2_win32_capsule_css_radii (%s, fill+clip+zero_axis+center_stroke+shadow_contour=1)\n",
+              label);
+}
+
 int main(void) {
   std::printf("==> Running Windows headless/offscreen native host pixel & lifecycle tests...\n");
   test_counter_app_full_pixel_sequence(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
@@ -9430,6 +9862,11 @@ int main(void) {
   /* Phase 2 Q-04 M-01.1: Flagship workspace showcase full-primitive pixel readback & interactions */
   test_m01_windows_workspace_phase2_showcase_pixels_and_interactions(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
   test_m01_windows_workspace_phase2_showcase_pixels_and_interactions(PRISM_WINDOWS_BACKEND_D3D11_WARP, "D3D11-WARP");
+  /* Prism v2 Hotfix M-01.1: P0-1 real Win32 multi-click, P1-1 HiDPI auto-detect, P1-2 CSS capsule radii */
+  test_hotfix_p0_1_win32_real_multiclick_word_line_and_resets();
+  test_hotfix_p1_1_win32_onscreen_hidpi_auto_detect_and_override();
+  test_hotfix_p1_2_win32_capsule_css_radii_and_zero_axis_pixels(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
+  test_hotfix_p1_2_win32_capsule_css_radii_and_zero_axis_pixels(PRISM_WINDOWS_BACKEND_D3D11_WARP, "D3D11-WARP");
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
   if (rc.moonbit_init_calls != 1) {
