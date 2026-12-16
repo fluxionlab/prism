@@ -5357,7 +5357,9 @@ static void test_m02_macos_endurance_200_rounds_and_rss_steady_state(void) {
       CHECK_EQ_I32(prism_macos_host_trigger_backing_scale_change(ws, 1.0), PRISM_OK, "DPI 1.0x");
       macos_endurance_record_stats(ws, &acc);
 
-      if (r == 0 || r == 49 || r == 99 || r == 149 || r == 199) {
+      /* Align 4K sampling with all steady-state memory checkpoints (r=0,24,49,99,149,199 -> rounds 1,25,50,100,150,200)
+       * so r25 and r200 measure RSS in identical post-4K phase. */
+      if (r == 0 || r == 24 || r == 49 || r == 99 || r == 149 || r == 199) {
         prism_host_event_t ev_4k = prism_event_resize(3840.0, 2160.0, 1.0);
         CHECK_EQ_I32(prism_macos_host_dispatch_event(ws, &ev_4k), PRISM_OK, "resize 4K");
         macos_endurance_record_stats(ws, &acc);
@@ -5581,7 +5583,7 @@ static void test_m02_macos_endurance_200_rounds_and_rss_steady_state(void) {
 
   CHECK(acc.layout_visited > 0 && acc.layout_cache_hits > 0, "layout cache hits > 0");
   CHECK(acc.scene_recomputed > 0 && acc.max_scene_recomputed < 1200, "scene recomputed bounded");
-  CHECK_EQ_I32(blink_4k_samples, 5, "5 periodic 4K blink samples");
+  CHECK_EQ_I32(blink_4k_samples, 6, "6 periodic 4K blink samples (phase-aligned with r25..r200)");
   CHECK(max_4k_blink_damage_area > 0.0 && max_4k_blink_damage_area < 1000.0,
         "4K blink max damage_area < 1000 px^2");
   CHECK_EQ_I32(blink_4k_measure_calls, 0, "4K blink 0 text_measure_calls");
