@@ -29,11 +29,11 @@ fn normalize_selection_for(text : String, sel : TextSelection) -> TextSelection 
   let f = clamp_utf16(text, sel.focus)
   if a == f {
     let p = snap_utf16_down(text, a)
-    { anchor: p, focus: p }
+    { anchor: p, focus: p, }
   } else if a < f {
-    { anchor: snap_utf16_down(text, a), focus: snap_utf16_up(text, f) }
+    { anchor: snap_utf16_down(text, a), focus: snap_utf16_up(text, f), }
   } else {
-    { anchor: snap_utf16_up(text, a), focus: snap_utf16_down(text, f) }
+    { anchor: snap_utf16_up(text, a), focus: snap_utf16_down(text, f), }
   }
 }
 
@@ -67,7 +67,9 @@ fn make_composition_state(
   sub_sel_start : Int32,
   sub_sel_end : Int32,
 ) -> (CompositionState, String) {
-  let (ss, se) = normalize_sub_selection(marked_text, sub_sel_start, sub_sel_end)
+  let (ss, se) = normalize_sub_selection(
+    marked_text, sub_sel_start, sub_sel_end,
+  )
   let replace_end = replace_start + original_replaced_text.length()
   let display = replace_utf16_range(
     committed, replace_start, replace_end, marked_text,
@@ -106,8 +108,8 @@ fn sanitize_finite(v : Double) -> Double? {
 /// Creates a new `TextEditorState` initialized with `initial_text` and caret
 /// placed at the end of the text.
 pub fn TextEditorState::new(
-  initial_text? : String = "",
-  config? : EditorConfig = EditorConfig::default(),
+  initial_text~ : String = "",
+  config~ : EditorConfig = EditorConfig::default(),
 ) -> TextEditorState {
   let text = sanitize_for_config(config, initial_text)
   let end = text.length()
@@ -223,7 +225,9 @@ pub fn TextEditorState::has_marked_text(self : TextEditorState) -> Bool {
 
 ///|
 /// Returns the active IME composition state snapshot, if composing.
-pub fn TextEditorState::composition(self : TextEditorState) -> CompositionState? {
+pub fn TextEditorState::composition(
+  self : TextEditorState,
+) -> CompositionState? {
   self.composition
 }
 
@@ -303,7 +307,9 @@ pub fn TextEditorState::pending_external_sync_version(
 }
 
 ///|
-pub fn TextEditorState::diagnostics(self : TextEditorState) -> EditorDiagnostics {
+pub fn TextEditorState::diagnostics(
+  self : TextEditorState,
+) -> EditorDiagnostics {
   {
     utf16_len: self.utf16_len(),
     undo_depth: self.undo.undo_len(),
@@ -452,7 +458,10 @@ fn TextEditorState::apply_committed_edit(
     let p = snap_utf16_down(self.committed_text, a)
     (p, p)
   } else {
-    (snap_utf16_down(self.committed_text, a), snap_utf16_up(self.committed_text, b))
+    (
+      snap_utf16_down(self.committed_text, a),
+      snap_utf16_up(self.committed_text, b),
+    )
   }
   if replacement.is_empty() && s == e {
     return false
@@ -466,11 +475,7 @@ fn TextEditorState::apply_committed_edit(
   self.committed_text = after_text
   self.selection = after_selection
   self.undo.record(
-    before_text,
-    before_selection,
-    after_text,
-    after_selection,
-    kind,
+    before_text, before_selection, after_text, after_selection, kind,
   )
   self.edit_version = self.edit_version + 1L
   self.clear_preferred_vertical()
@@ -482,10 +487,7 @@ fn TextEditorState::apply_committed_edit(
 /// Replaces the entire buffer directly (e.g. initial load / programmatic reset),
 /// cancelling any active IME composition, clearing Undo/Redo history, advancing
 /// `edit_version`, and placing the caret at the end of the new text.
-pub fn TextEditorState::set_text(
-  self : TextEditorState,
-  text : String,
-) -> Unit {
+pub fn TextEditorState::set_text(self : TextEditorState, text : String) -> Unit {
   let sanitized = sanitize_for_config(self.config, text)
   self.composition = None
   self.cached_display_text = None
@@ -518,7 +520,7 @@ pub fn TextEditorState::apply_external_text(
   self : TextEditorState,
   text : String,
   expected_version : Int64,
-  record_undo? : Bool = false,
+  record_undo~ : Bool = false,
 ) -> ExternalSyncResult {
   if expected_version < self.edit_version {
     return ExternalSyncResult::IgnoredStale
@@ -594,6 +596,49 @@ pub fn TextEditorState::select_all(self : TextEditorState) -> Unit {
     self.undo.break_group()
   }
   self.clear_preferred_vertical()
+}
+
+///|
+/// Selects the word run enclosing `offset` (snapped to Extended Grapheme
+/// Cluster boundaries), finalizing any active IME composition first.
+/// Returns the selected UTF-16 `TextRange`.
+pub fn TextEditorState::select_word_at(
+  self : TextEditorState,
+  offset : Int32,
+) -> TextRange {
+  if self.finalize_composition_for_edit() {
+    return self.selected_range()
+  }
+  let range = word_range_at(self.committed_text, offset)
+  let next = TextSelection::new(range.start, range.end)
+  if next != self.selection {
+    self.selection = next
+    self.undo.break_group()
+  }
+  self.clear_preferred_vertical()
+  range
+}
+
+///|
+/// Selects the logical line containing `offset` (snapped to Extended Grapheme
+/// Cluster boundaries), finalizing any active IME composition first.
+/// Returns the selected UTF-16 `TextRange`.
+pub fn TextEditorState::select_line_at(
+  self : TextEditorState,
+  offset : Int32,
+  include_newline~ : Bool = false,
+) -> TextRange {
+  if self.finalize_composition_for_edit() {
+    return self.selected_range()
+  }
+  let range = line_range_at(self.committed_text, offset, include_newline~)
+  let next = TextSelection::new(range.start, range.end)
+  if next != self.selection {
+    self.selection = next
+    self.undo.break_group()
+  }
+  self.clear_preferred_vertical()
+  range
 }
 
 ///|
@@ -929,7 +974,7 @@ fn TextEditorState::apply_horizontal_move(
 /// to its start when `extend_selection=false`).
 pub fn TextEditorState::move_left(
   self : TextEditorState,
-  extend_selection? : Bool = false,
+  extend_selection~ : Bool = false,
 ) -> Bool {
   if self.composition is Some(_) {
     ignore(self.unmark_text())
@@ -946,7 +991,7 @@ pub fn TextEditorState::move_left(
 /// to its end when `extend_selection=false`).
 pub fn TextEditorState::move_right(
   self : TextEditorState,
-  extend_selection? : Bool = false,
+  extend_selection~ : Bool = false,
 ) -> Bool {
   if self.composition is Some(_) {
     ignore(self.unmark_text())
@@ -962,7 +1007,7 @@ pub fn TextEditorState::move_right(
 /// Moves the caret left to the previous word boundary.
 pub fn TextEditorState::move_word_left(
   self : TextEditorState,
-  extend_selection? : Bool = false,
+  extend_selection~ : Bool = false,
 ) -> Bool {
   if self.composition is Some(_) {
     ignore(self.unmark_text())
@@ -975,7 +1020,7 @@ pub fn TextEditorState::move_word_left(
 /// Moves the caret right to the next word boundary.
 pub fn TextEditorState::move_word_right(
   self : TextEditorState,
-  extend_selection? : Bool = false,
+  extend_selection~ : Bool = false,
 ) -> Bool {
   if self.composition is Some(_) {
     ignore(self.unmark_text())
@@ -988,7 +1033,7 @@ pub fn TextEditorState::move_word_right(
 /// Moves the caret to the start of the current logical line.
 pub fn TextEditorState::move_line_start(
   self : TextEditorState,
-  extend_selection? : Bool = false,
+  extend_selection~ : Bool = false,
 ) -> Bool {
   if self.composition is Some(_) {
     ignore(self.unmark_text())
@@ -1001,7 +1046,7 @@ pub fn TextEditorState::move_line_start(
 /// Moves the caret to the end of the current logical line.
 pub fn TextEditorState::move_line_end(
   self : TextEditorState,
-  extend_selection? : Bool = false,
+  extend_selection~ : Bool = false,
 ) -> Bool {
   if self.composition is Some(_) {
     ignore(self.unmark_text())
@@ -1014,7 +1059,7 @@ pub fn TextEditorState::move_line_end(
 /// Moves the caret to the start of the document (`0`).
 pub fn TextEditorState::move_doc_start(
   self : TextEditorState,
-  extend_selection? : Bool = false,
+  extend_selection~ : Bool = false,
 ) -> Bool {
   if self.composition is Some(_) {
     ignore(self.unmark_text())
@@ -1026,7 +1071,7 @@ pub fn TextEditorState::move_doc_start(
 /// Moves the caret to the end of the document (`utf16_len`).
 pub fn TextEditorState::move_doc_end(
   self : TextEditorState,
-  extend_selection? : Bool = false,
+  extend_selection~ : Bool = false,
 ) -> Bool {
   if self.composition is Some(_) {
     ignore(self.unmark_text())
@@ -1039,7 +1084,7 @@ pub fn TextEditorState::move_doc_end(
 /// across shorter intermediate lines (pure-data mode without layout query).
 pub fn TextEditorState::move_up(
   self : TextEditorState,
-  extend_selection? : Bool = false,
+  extend_selection~ : Bool = false,
 ) -> Bool {
   if self.composition is Some(_) {
     ignore(self.unmark_text())
@@ -1086,7 +1131,7 @@ pub fn TextEditorState::move_up(
 /// across shorter intermediate lines (pure-data mode without layout query).
 pub fn TextEditorState::move_down(
   self : TextEditorState,
-  extend_selection? : Bool = false,
+  extend_selection~ : Bool = false,
 ) -> Bool {
   if self.composition is Some(_) {
     ignore(self.unmark_text())
@@ -1138,7 +1183,7 @@ pub fn TextEditorState::move_up_with_layout(
   self : TextEditorState,
   shaped_id : @layout.ShapedTextId,
   query : &@layout.TextLayoutQuery,
-  extend_selection? : Bool = false,
+  extend_selection~ : Bool = false,
 ) -> Bool {
   if self.finalize_composition_for_edit() {
     return false
@@ -1172,7 +1217,8 @@ pub fn TextEditorState::move_up_with_layout(
     0
   } else {
     let probe_y = cur_rect.y() - line_h * 0.5
-    match query.hit_test_point(shaped_id, @layout.Point::new(target_x, probe_y)) {
+    match
+      query.hit_test_point(shaped_id, @layout.Point::new(target_x, probe_y)) {
       None => 0
       Some(hit) => {
         let mut cand = snap_utf16_down(text, hit.utf16_offset())
@@ -1218,7 +1264,7 @@ pub fn TextEditorState::move_down_with_layout(
   self : TextEditorState,
   shaped_id : @layout.ShapedTextId,
   query : &@layout.TextLayoutQuery,
-  extend_selection? : Bool = false,
+  extend_selection~ : Bool = false,
 ) -> Bool {
   if self.finalize_composition_for_edit() {
     return false
@@ -1257,7 +1303,8 @@ pub fn TextEditorState::move_down_with_layout(
     len
   } else {
     let probe_y = cur_rect.y() + line_h * 1.5
-    match query.hit_test_point(shaped_id, @layout.Point::new(target_x, probe_y)) {
+    match
+      query.hit_test_point(shaped_id, @layout.Point::new(target_x, probe_y)) {
       None => len
       Some(hit) => {
         let mut cand = snap_utf16_down(text, hit.utf16_offset())
@@ -1553,7 +1600,7 @@ pub fn TextEditorState::cancel_composition(self : TextEditorState) -> Bool {
 /// to `policy` (defaults to `CommitComposition`).
 pub fn TextEditorState::on_blur(
   self : TextEditorState,
-  policy? : BlurPolicy = BlurPolicy::CommitComposition,
+  policy~ : BlurPolicy = BlurPolicy::CommitComposition,
 ) -> Bool {
   self.undo.break_group()
   self.clear_preferred_vertical()

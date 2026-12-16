@@ -162,6 +162,43 @@ priv enum ViewScopeAcquire {
 }
 
 ///|
+priv enum DragGranularity {
+  Character
+  Word
+  Line
+}
+
+///|
+fn effective_text_style(
+  state : TextEditorState,
+  style : EditorViewStyle,
+) -> @layout.TextStyle {
+  if state.is_single_line() &&
+    style.text_style.wrap() != @layout.TextWrap::NoWrap {
+    style.text_style.with_wrap(@layout.TextWrap::NoWrap)
+  } else {
+    style.text_style
+  }
+}
+
+///|
+fn effective_text_layout_style(
+  state : TextEditorState,
+  style : EditorViewStyle,
+) -> @layout.BoxStyle {
+  let eff_ts = effective_text_style(state, style)
+  let mut box = style.text_layout_style
+  if box.flex_shrink() != 0.0 {
+    box = box.with_flex_shrink(0.0)
+  }
+  if eff_ts.wrap() == @layout.TextWrap::NoWrap &&
+    box.align_self() == @layout.AlignSelf::Auto {
+    box = box.with_align_self(@layout.AlignSelf::FlexStart)
+  }
+  box
+}
+
+///|
 fn acquire_view_scope(
   rt : @delta.Runtime,
   scope : @delta.OwnerScope?,
@@ -213,6 +250,8 @@ pub struct TextEditorView {
   priv pointer_listeners : Array[@locus.ListenerHandle]
   priv mut dragging_pointer : Int32?
   priv mut drag_anchor : Int32
+  priv mut drag_granularity : DragGranularity
+  priv mut drag_anchor_range : TextRange
   priv mut drag_edit_version : Int64
   priv mut last_synced_text : String
   priv mut focused : Bool
@@ -256,6 +295,8 @@ fn make_rejected_view(
     pointer_listeners: [],
     dragging_pointer: None,
     drag_anchor: 0,
+    drag_granularity: DragGranularity::Character,
+    drag_anchor_range: TextRange::empty(0),
     drag_edit_version: state.edit_version(),
     last_synced_text: state.display_text(),
     focused: false,
@@ -370,14 +411,16 @@ pub fn TextEditorView::new(
         }
       None => ()
     }
+    let eff_text_style = effective_text_style(state, style)
+    let eff_text_layout_style = effective_text_layout_style(state, style)
     layout_box = layout.create_node(
       style=style.box_style,
       user_tag=scene_root.to_u64(),
     )
     layout_text = layout.create_text_node(
       initial_text,
-      text_style=style.text_style,
-      style=style.text_layout_style,
+      text_style=eff_text_style,
+      style=eff_text_layout_style,
       user_tag=scene_text.to_u64(),
     )
     ignore(layout.append_child(layout_box, layout_text))
@@ -417,6 +460,8 @@ pub fn TextEditorView::new(
     pointer_listeners: [],
     dragging_pointer: None,
     drag_anchor: state.selection().anchor,
+    drag_granularity: DragGranularity::Character,
+    drag_anchor_range: TextRange::empty(state.selection().anchor),
     drag_edit_version: state.edit_version(),
     last_synced_text: initial_text,
     focused: initial_focused,
@@ -609,6 +654,28 @@ pub fn TextEditorView::dragging_pointer_id(self : TextEditorView) -> Int32? {
 }
 
 ///|
+/// Returns the internal `W_children` scroll offset currently applied to
+/// `scene_root` (`(0.0, 0.0)` when unlaid out or disposed).
+pub fn TextEditorView::scroll_offset(self : TextEditorView) -> @locus.Vec2 {
+  if !self.alive {
+    return @locus.Vec2::zero()
+  }
+  self.scene.scroll_offset(self.scene_root).unwrap_or(@locus.Vec2::zero())
+}
+
+///|
+/// Returns the current horizontal internal scroll offset (`>= 0.0`).
+pub fn TextEditorView::scroll_x(self : TextEditorView) -> Double {
+  self.scroll_offset().x()
+}
+
+///|
+/// Returns the current vertical internal scroll offset (`>= 0.0`).
+pub fn TextEditorView::scroll_y(self : TextEditorView) -> Double {
+  self.scroll_offset().y()
+}
+
+///|
 pub fn TextEditorView::diagnostics(
   self : TextEditorView,
 ) -> EditorViewDiagnostics {
@@ -633,6 +700,8 @@ pub fn TextEditorView::diagnostics(
 ///|
 /// Releases any active pointer capture currently held by this view.
 pub fn TextEditorView::release_active_capture(self : TextEditorView) -> Unit {
+  self.drag_granularity = DragGranularity::Character
+  self.drag_anchor_range = TextRange::empty(0)
   match self.dragging_pointer {
     Some(pid) => {
       self.dragging_pointer = None
@@ -828,26 +897,20 @@ pub fn TextEditorView::set_style(
   if prev.box_style != style.box_style {
     ignore(self.layout.set_style(self.layout_box, style.box_style))
   }
-  if prev.text_layout_style != style.text_layout_style {
-    ignore(self.layout.set_style(self.layout_text, style.text_layout_style))
+  let prev_eff_text_layout = effective_text_layout_style(self.state, prev)
+  let next_eff_text_layout = effective_text_layout_style(self.state, style)
+  if prev_eff_text_layout != next_eff_text_layout {
+    ignore(self.layout.set_style(self.layout_text, next_eff_text_layout))
   }
-  if prev.text_style != style.text_style {
+  let prev_eff_ts = effective_text_style(self.state, prev)
+  let next_eff_ts = effective_text_style(self.state, style)
+  if prev_eff_ts != next_eff_ts {
     let text = self.state.display_text()
     self.last_synced_text = text
-    ignore(
-      self.layout.set_text(self.layout_text, text, text_style=style.text_style),
-    )
+    ignore(self.layout.set_text(self.layout_text, text, text_style=next_eff_ts))
   }
   if prev.background_color != style.background_color {
-    ignore(
-      self.scene.set_visual(
-        self.scene_root,
-        @locus.NodeVisual::from_box(
-          @locus.BoxVisual::solid(style.background_color),
-          pointer_events=@locus.PointerEvents::Auto,
-        ),
-      ),
-    )
+    self.sync_root_clip()
   }
   if prev.text_color != style.text_color {
     ignore(
@@ -891,10 +954,154 @@ pub fn TextEditorView::sync_text_to_layout(self : TextEditorView) -> Bool {
     self.layout.set_text(
       self.layout_text,
       display,
-      text_style=self.style.text_style,
+      text_style=effective_text_style(self.state, self.style),
     ),
   )
   true
+}
+
+///|
+fn TextEditorView::desired_root_clip(self : TextEditorView) -> @locus.ClipShape {
+  match self.scene.rect(self.scene_root) {
+    Some(r) if r.width() > 0.0 && r.height() > 0.0 =>
+      @locus.ClipShape::rect(@locus.Rect::new(0.0, 0.0, r.width(), r.height()))
+    _ => @locus.ClipShape::none()
+  }
+}
+
+///|
+fn TextEditorView::sync_root_clip(self : TextEditorView) -> Unit {
+  let clip = self.desired_root_clip()
+  let target = @locus.NodeVisual::from_box(
+    @locus.BoxVisual::solid(self.style.background_color),
+    clip~,
+    pointer_events=@locus.PointerEvents::Auto,
+  )
+  if self.scene.visual(self.scene_root) != Some(target) {
+    ignore(self.scene.set_visual(self.scene_root, target))
+  }
+}
+
+///|
+fn TextEditorView::sync_scroll_to_caret(
+  self : TextEditorView,
+  caret_rect : @locus.Rect,
+) -> Unit {
+  if self.layout.is_dirty(self.layout_text) ||
+    self.layout.is_dirty(self.layout_box) {
+    return
+  }
+  let root_rect = match self.scene.rect(self.scene_root) {
+    Some(r) if r.width() > 0.0 && r.height() > 0.0 => r
+    _ => return
+  }
+  let root_w = root_rect.width()
+  let root_h = root_rect.height()
+  let (ox, oy) = self.text_origin_in_root()
+  let (inset_l, inset_r, inset_t, inset_b) = match
+    self.layout.committed_frame(self.layout_box) {
+    Some(box_frame) => {
+      let pad = box_frame.padding()
+      let brd = box_frame.border()
+      (
+        brd.left() + pad.left(),
+        brd.right() + pad.right(),
+        brd.top() + pad.top(),
+        brd.bottom() + pad.bottom(),
+      )
+    }
+    None => (ox, ox, oy, oy)
+  }
+  let cw = caret_rect.width()
+  let ch = caret_rect.height()
+  let cx = caret_rect.min_x()
+  let cy = caret_rect.min_y()
+  let (view_left, view_right) = if root_w - inset_l - inset_r >= cw {
+    (inset_l, root_w - inset_r)
+  } else {
+    (0.0, root_w)
+  }
+  let (view_top, view_bottom) = if root_h - inset_t - inset_b >= 1.0 {
+    (inset_t, root_h - inset_b)
+  } else {
+    (0.0, root_h)
+  }
+  let cur = self.scene
+    .scroll_offset(self.scene_root)
+    .unwrap_or(@locus.Vec2::zero())
+  let mut sx = cur.x()
+  let mut sy = cur.y()
+  let (text_w, text_h) = match self.layout.committed_frame(self.layout_text) {
+    Some(tf) => {
+      let w = if tf.content_size().width() > tf.rect().width() {
+        tf.content_size().width()
+      } else {
+        tf.rect().width()
+      }
+      let h = if tf.content_size().height() > tf.rect().height() {
+        tf.content_size().height()
+      } else {
+        tf.rect().height()
+      }
+      (w, h)
+    }
+    None =>
+      match self.scene.rect(self.scene_text) {
+        Some(tr) => (tr.width(), tr.height())
+        None => (0.0, 0.0)
+      }
+  }
+  let max_right = if ox + text_w + cw > cx + cw {
+    ox + text_w + cw
+  } else {
+    cx + cw
+  }
+  let max_sx = if max_right > view_right { max_right - view_right } else { 0.0 }
+  if sx > max_sx {
+    sx = max_sx
+  }
+  if sx < 0.0 {
+    sx = 0.0
+  }
+  if cx + cw - sx > view_right {
+    sx = cx + cw - view_right
+  }
+  if cx - sx < view_left {
+    sx = cx - view_left
+  }
+  if sx < 0.0 {
+    sx = 0.0
+  }
+  if self.state.is_single_line() {
+    sy = 0.0
+  } else {
+    let max_bottom = if oy + text_h > cy + ch { oy + text_h } else { cy + ch }
+    let max_sy = if max_bottom > view_bottom {
+      max_bottom - view_bottom
+    } else {
+      0.0
+    }
+    if sy > max_sy {
+      sy = max_sy
+    }
+    if sy < 0.0 {
+      sy = 0.0
+    }
+    if cy + ch - sy > view_bottom {
+      sy = cy + ch - view_bottom
+    }
+    if cy - sy < view_top {
+      sy = cy - view_top
+    }
+    if sy < 0.0 {
+      sy = 0.0
+    }
+  }
+  if (sx - cur.x()).abs() > 1.0e-6 || (sy - cur.y()).abs() > 1.0e-6 {
+    ignore(
+      self.scene.set_scroll_offset(self.scene_root, @locus.Vec2::new(sx, sy)),
+    )
+  }
 }
 
 ///|
@@ -1003,6 +1210,8 @@ pub fn TextEditorView::sync_visuals(
   if self.scene.rect(self.scene_caret) != Some(caret_rect) {
     ignore(self.scene.set_rect(self.scene_caret, caret_rect))
   }
+  self.sync_root_clip()
+  self.sync_scroll_to_caret(caret_rect)
   ignore(self.apply_caret_scene_visibility())
   // 2. Sync selection highlight rectangles.
   let sel_specs : Array[(@locus.Rect, @locus.Color)] = []
@@ -1224,6 +1433,57 @@ fn TextEditorView::is_drag_state_stale(self : TextEditorView) -> Bool {
 }
 
 ///|
+fn resolve_hit_cluster_offset(
+  text : String,
+  hit : @layout.TextHitResult,
+) -> Int32 {
+  let off = snap_utf16_down(text, hit.utf16_offset())
+  if hit.affinity() == @layout.TextAffinity::Trailing && off > 0 {
+    let prev = prev_cluster_boundary(text, off)
+    if !is_hard_newline_at(text, prev) {
+      return prev
+    }
+  }
+  off
+}
+
+///|
+fn TextEditorView::apply_drag_hit(
+  self : TextEditorView,
+  hit : @layout.TextHitResult,
+) -> Unit {
+  match self.drag_granularity {
+    DragGranularity::Character =>
+      self.state.set_selection(self.drag_anchor, hit.utf16_offset())
+    DragGranularity::Word => {
+      let text = self.state.committed_text()
+      let word_off = resolve_hit_cluster_offset(text, hit)
+      let cur = word_range_at(text, word_off)
+      let anchor_r = self.drag_anchor_range
+      if cur.start < anchor_r.start {
+        self.state.set_selection(anchor_r.end, cur.start)
+      } else if cur.end > anchor_r.end {
+        self.state.set_selection(anchor_r.start, cur.end)
+      } else {
+        self.state.set_selection(anchor_r.start, anchor_r.end)
+      }
+    }
+    DragGranularity::Line => {
+      let text = self.state.committed_text()
+      let cur = line_range_at(text, hit.utf16_offset())
+      let anchor_r = self.drag_anchor_range
+      if cur.start < anchor_r.start {
+        self.state.set_selection(anchor_r.end, cur.start)
+      } else if cur.end > anchor_r.end {
+        self.state.set_selection(anchor_r.start, cur.end)
+      } else {
+        self.state.set_selection(anchor_r.start, anchor_r.end)
+      }
+    }
+  }
+}
+
+///|
 fn TextEditorView::handle_pointer_down(
   self : TextEditorView,
   ctx : @locus.PointerEventContext,
@@ -1264,14 +1524,56 @@ fn TextEditorView::handle_pointer_down(
     self.sync_visuals()
     return
   }
+  self.drag_granularity = DragGranularity::Character
+  self.drag_anchor_range = TextRange::empty(self.state.selection().anchor)
   match self.hit_test_world_point(ev.world_pos()) {
     Some(hit) => {
       let offset = hit.utf16_offset()
-      if ev.modifiers().shift() {
+      let clicks = ev.click_count()
+      if clicks >= 3 {
+        self.drag_granularity = DragGranularity::Line
+        if ev.modifiers().shift() {
+          let text = self.state.committed_text()
+          let anchor_r = line_range_at(text, self.state.selection().anchor)
+          let target = line_range_at(text, offset)
+          self.drag_anchor_range = anchor_r
+          if target.start < anchor_r.start {
+            self.state.set_selection(anchor_r.end, target.start)
+          } else if target.end > anchor_r.end {
+            self.state.set_selection(anchor_r.start, target.end)
+          } else {
+            self.state.set_selection(anchor_r.start, anchor_r.end)
+          }
+        } else {
+          let range = self.state.select_line_at(offset)
+          self.drag_anchor_range = range
+        }
+      } else if clicks == 2 {
+        self.drag_granularity = DragGranularity::Word
+        let text = self.state.committed_text()
+        let word_off = resolve_hit_cluster_offset(text, hit)
+        if ev.modifiers().shift() {
+          let anchor_r = word_range_at(text, self.state.selection().anchor)
+          let target = word_range_at(text, word_off)
+          self.drag_anchor_range = anchor_r
+          if target.start < anchor_r.start {
+            self.state.set_selection(anchor_r.end, target.start)
+          } else if target.end > anchor_r.end {
+            self.state.set_selection(anchor_r.start, target.end)
+          } else {
+            self.state.set_selection(anchor_r.start, anchor_r.end)
+          }
+        } else {
+          let range = self.state.select_word_at(word_off)
+          self.drag_anchor_range = range
+        }
+      } else if ev.modifiers().shift() {
         let anchor = self.state.selection().anchor
         self.state.set_selection(anchor, offset)
+        self.drag_anchor_range = TextRange::empty(self.state.selection().anchor)
       } else {
         self.state.set_caret(offset)
+        self.drag_anchor_range = TextRange::empty(self.state.selection().anchor)
       }
     }
     None => ()
@@ -1316,7 +1618,7 @@ fn TextEditorView::handle_pointer_move(
   }
   match self.hit_test_world_point(ev.world_pos()) {
     Some(hit) => {
-      self.state.set_selection(self.drag_anchor, hit.utf16_offset())
+      self.apply_drag_hit(hit)
       ignore(self.sync_text_to_layout())
       self.caret_blink_on = true
       self.sync_visuals()
@@ -1354,7 +1656,7 @@ fn TextEditorView::handle_pointer_up(
       if self.router.captured_node(pid) == Some(self.scene_root) {
         match self.hit_test_world_point(ev.world_pos()) {
           Some(hit) => {
-            self.state.set_selection(self.drag_anchor, hit.utf16_offset())
+            self.apply_drag_hit(hit)
             ignore(self.sync_text_to_layout())
           }
           None => ()
@@ -1598,6 +1900,33 @@ pub fn TextEditorView::select_all(self : TextEditorView) -> Unit {
   }
   self.state.select_all()
   self.after_state_mutation()
+}
+
+///|
+pub fn TextEditorView::select_word_at(
+  self : TextEditorView,
+  offset : Int32,
+) -> TextRange {
+  if !self.alive {
+    return TextRange::empty(0)
+  }
+  let range = self.state.select_word_at(offset)
+  self.after_state_mutation()
+  range
+}
+
+///|
+pub fn TextEditorView::select_line_at(
+  self : TextEditorView,
+  offset : Int32,
+  include_newline~ : Bool = false,
+) -> TextRange {
+  if !self.alive {
+    return TextRange::empty(0)
+  }
+  let range = self.state.select_line_at(offset, include_newline~)
+  self.after_state_mutation()
+  range
 }
 
 ///|
