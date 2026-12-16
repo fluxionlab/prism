@@ -5255,6 +5255,21 @@ static void test_m02_macos_endurance_200_rounds_and_rss_steady_state(void) {
   memset(&acc, 0, sizeof(acc));
   int64_t total_ct_alloc = 0;
   int64_t total_ct_release = 0;
+  int64_t total_grad_draws = 0;
+  int64_t total_path_draws = 0;
+  int64_t total_clip_paths = 0;
+  int64_t total_shadow_draws = 0;
+  int64_t total_image_draws = 0;
+  int64_t total_cg_img_alloc = 0;
+  int64_t total_cg_img_release = 0;
+  int32_t total_overlay_text_checks = 0;
+  uint8_t showcase_rgba[16 * 16 * 4];
+  for (int i = 0; i < 16 * 16; i++) {
+    showcase_rgba[i * 4 + 0] = 236;
+    showcase_rgba[i * 4 + 1] = 36;
+    showcase_rgba[i * 4 + 2] = 164;
+    showcase_rgba[i * 4 + 3] = 255;
+  }
   int32_t blink_4k_samples = 0;
   double max_4k_blink_damage_area = 0.0;
   int32_t blink_4k_measure_calls = 0;
@@ -5315,8 +5330,19 @@ static void test_m02_macos_endurance_200_rounds_and_rss_steady_state(void) {
       prism_macos_host_t *aux = prism_macos_host_create(&aux_cfg);
       CHECK(ws != NULL && aux != NULL, "macOS endurance created 2 concurrent windows");
       CHECK_EQ_I32(prism_bridge_window_active_count(), 2, "2 active windows");
+      CHECK_EQ_I32(
+          prism_macos_host_register_image_rgba8_with_id(ws, 1001, 16, 16, showcase_rgba, 16 * 4),
+          PRISM_OK,
+          "register WORKSPACE_SHOWCASE_IMAGE_ID=1001");
+      CHECK_EQ_I32((int32_t)prism_macos_host_image_live_count(ws), 1, "ws image_live == 1 after register");
       CHECK_EQ_I32(prism_macos_host_render_frame(ws), PRISM_OK, "render ws frame 0");
       macos_endurance_record_stats(ws, &acc);
+      prism_macos_host_stats_t st_f0 = prism_macos_host_get_stats(ws);
+      CHECK(st_f0.gradient_draw_calls >= 2, "macOS frame 0 rasterized linear & radial gradients");
+      CHECK(st_f0.path_draw_calls >= 2, "macOS frame 0 rasterized Bezier path fill & stroke");
+      CHECK(st_f0.clip_path_calls >= 1, "macOS frame 0 executed PushClipPath");
+      CHECK(st_f0.image_draw_calls >= 1 && st_f0.image_cg_alloc_count >= 1,
+            "macOS frame 0 uploaded & rasterized CGImageRef for WORKSPACE_SHOWCASE_IMAGE_ID");
       CHECK_EQ_I32(prism_macos_host_render_frame(aux), PRISM_OK, "render aux frame 0");
       macos_endurance_record_stats(aux, &acc);
 
@@ -5423,19 +5449,46 @@ static void test_m02_macos_endurance_200_rounds_and_rss_steady_state(void) {
       CHECK(u16_equals_units(snap.editor_text_utf16, snap.editor_text_utf16_len, u16_expected, 7),
             "editor_text == Hello中文");
 
-      /* Stage 5: ContextMenu overlay + Modal FocusTrap open/Tab/close. */
+      /* Stage 5: Hover Tooltip + ContextMenu (blurred BoxShadow & visible text) + Modal FocusTrap. */
+      int32_t shadows_before_tip = prism_macos_host_get_stats(ws).box_shadow_draw_calls;
+      CHECK_EQ_I32(prism_macos_host_send_ns_mouse_move(ws, 276.0, 18.0, 0), PRISM_OK, "hover Modal tooltip");
+      CHECK(prism_macos_host_get_stats(ws).box_shadow_draw_calls > shadows_before_tip,
+            "Tooltip rasterized blurred BoxShadow");
+      CHECK(prism_macos_host_find_drawn_text_id_ascii(ws, "Open confirm dialog (Cmd+Shift+M)") > 0,
+            "Tooltip rasterized visible CoreText label");
+      CHECK_EQ_I32(prism_macos_host_send_ns_mouse_move(ws, 10.0, 10.0, 0), PRISM_OK, "leave Modal tooltip");
+      CHECK(prism_macos_host_find_drawn_text_id_ascii(ws, "Open confirm dialog (Cmd+Shift+M)") <= 0,
+            "Tooltip label retired on hover leave");
+      total_overlay_text_checks += 1;
+
+      int32_t shadows_before_menu = prism_macos_host_get_stats(ws).box_shadow_draw_calls;
       CHECK_EQ_I32(
           prism_macos_host_send_workspace_action(ws, PRISM_WORKSPACE_ACTION_OPEN_CONTEXT_MENU, 420, 160),
           PRISM_OK,
           "open context menu");
       CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(ws, &snap), PRISM_OK, "snap ctx open");
       CHECK_EQ_I32(snap.context_menu_open, 1, "context_menu_open == 1");
+      CHECK(prism_macos_host_get_stats(ws).box_shadow_draw_calls > shadows_before_menu,
+            "ContextMenu rasterized blurred BoxShadow");
+      CHECK(prism_macos_host_find_drawn_text_id_ascii(ws, "Pin Active Row") > 0,
+            "ContextMenu rasterized Pin Active Row");
+      CHECK(prism_macos_host_find_drawn_text_id_ascii(ws, "Open Confirm Dialog") > 0,
+            "ContextMenu rasterized Open Confirm Dialog");
       CHECK_EQ_I32(prism_macos_host_send_ns_mouse_down(ws, 436.0, 176.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "ctx down");
       CHECK_EQ_I32(prism_macos_host_send_ns_mouse_up(ws, 436.0, 176.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "ctx up");
       CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(ws, &snap), PRISM_OK, "snap ctx close");
       CHECK_EQ_I32(snap.context_menu_open, 0, "context_menu_open == 0");
+      CHECK(prism_macos_host_find_drawn_text_id_ascii(ws, "Pin Active Row") <= 0,
+            "ContextMenu text retired on close");
+      total_overlay_text_checks += 1;
 
+      int32_t shadows_before_modal = prism_macos_host_get_stats(ws).box_shadow_draw_calls;
       CHECK_EQ_I32(prism_macos_host_send_workspace_action(ws, PRISM_WORKSPACE_ACTION_OPEN_MODAL, 0, 0), PRISM_OK, "open modal");
+      CHECK(prism_macos_host_get_stats(ws).box_shadow_draw_calls > shadows_before_modal,
+            "Modal rasterized blurred BoxShadow");
+      CHECK(prism_macos_host_find_drawn_text_id_ascii(ws, "Confirm Dialog") > 0,
+            "Modal rasterized Confirm Dialog title");
+      total_overlay_text_checks += 1;
       prism_interaction_state_t ist;
       CHECK_EQ_I32(prism_macos_host_query_interaction_state(ws, &ist), PRISM_OK, "ist modal");
       CHECK_EQ_I32(ist.trap_depth, 1, "trap_depth == 1");
@@ -5520,6 +5573,11 @@ static void test_m02_macos_endurance_200_rounds_and_rss_steady_state(void) {
       macos_endurance_record_stats(aux, &acc);
 
       /* Stage 8: No-next-frame direct window destroy & per-round strict zero-leak verification. */
+      /* Alternate explicit image release (odd rounds) vs automatic teardown drain (even rounds). */
+      if ((r % 2) == 1) {
+        CHECK_EQ_I32(prism_macos_host_release_image(ws, 1001), PRISM_OK, "explicit release showcase image");
+        CHECK_EQ_I32((int32_t)prism_macos_host_image_live_count(ws), 0, "ws image_live == 0 after explicit release");
+      }
       prism_session_diagnostics_t d_ws, d_aux;
       prism_macos_host_stats_t s_ws, s_aux;
       memset(&d_ws, 0, sizeof(d_ws));
@@ -5537,12 +5595,23 @@ static void test_m02_macos_endurance_200_rounds_and_rss_steady_state(void) {
       CHECK_EQ_I32(s_aux.ct_alloc_count, s_aux.ct_release_count, "aux ct_alloc == ct_release");
       CHECK_EQ_I32(s_ws.ct_retain_anomalies, 0, "ws CFGetRetainCount anomalies == 0");
       CHECK_EQ_I32(s_aux.ct_retain_anomalies, 0, "aux CFGetRetainCount anomalies == 0");
+      CHECK_EQ_I32(s_ws.image_live_count, 0, "ws image_live == 0");
+      CHECK(s_ws.image_cg_alloc_count >= 1 &&
+                s_ws.image_cg_alloc_count == s_ws.image_cg_release_count,
+            "ws CGImageRef alloc == release");
       CHECK_EQ_I32(s_ws.decode_errors + s_aux.decode_errors, 0, "0 decode errors");
       CHECK_EQ_I32(s_ws.raster_errors + s_aux.raster_errors, 0, "0 raster errors");
       CHECK_EQ_I32(s_ws.pool_violation_count + s_aux.pool_violation_count, 0, "0 pool violations");
 
       total_ct_alloc += (int64_t)s_ws.ct_alloc_count + (int64_t)s_aux.ct_alloc_count;
       total_ct_release += (int64_t)s_ws.ct_release_count + (int64_t)s_aux.ct_release_count;
+      total_grad_draws += (int64_t)s_ws.gradient_draw_calls;
+      total_path_draws += (int64_t)s_ws.path_draw_calls;
+      total_clip_paths += (int64_t)s_ws.clip_path_calls;
+      total_shadow_draws += (int64_t)s_ws.box_shadow_draw_calls;
+      total_image_draws += (int64_t)s_ws.image_draw_calls;
+      total_cg_img_alloc += (int64_t)s_ws.image_cg_alloc_count;
+      total_cg_img_release += (int64_t)s_ws.image_cg_release_count;
     }
 
     [CATransaction flush];
@@ -5562,6 +5631,8 @@ static void test_m02_macos_endurance_200_rounds_and_rss_steady_state(void) {
     CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "0 active windows after round");
     CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "runtime clean after round");
     CHECK_EQ_I32(prism_macos_text_global_live_count(), 0, "global ct_live == 0 after round");
+    CHECK_EQ_I32(prism_macos_host_global_image_live_count(), 0, "global image_live == 0 after round");
+    CHECK_EQ_I32(prism_macos_host_global_cg_image_live_count(), 0, "global cg_image_live == 0 after round");
     CHECK_EQ_I32(prism_macos_a11y_live_element_count(), 0, "global a11y_live == 0 after round");
     CHECK_EQ_I32(prism_macos_menu_live_object_count(), 0, "global menu_live == 0 after round");
 
@@ -5598,13 +5669,23 @@ static void test_m02_macos_endurance_200_rounds_and_rss_steady_state(void) {
   CHECK(acc.commit_bytes > 0, "commit bytes recorded");
   CHECK(total_ct_alloc > 0 && total_ct_alloc == total_ct_release, "CoreText alloc == release");
   CHECK_EQ_I32(prism_macos_text_global_retain_anomalies(), 0, "global CFGetRetainCount anomalies == 0");
+  CHECK(total_grad_draws >= (int64_t)(rounds * 2), "macOS gradients rasterized every round");
+  CHECK(total_path_draws >= (int64_t)(rounds * 2), "macOS Bezier paths rasterized every round");
+  CHECK(total_clip_paths >= (int64_t)rounds, "macOS PushClipPath executed every round");
+  CHECK(total_shadow_draws >= (int64_t)(rounds * 3), "macOS blurred BoxShadows rasterized across overlays");
+  CHECK(total_image_draws >= (int64_t)rounds, "macOS DrawImage rasterized every round");
+  CHECK(total_cg_img_alloc >= (int64_t)rounds && total_cg_img_alloc == total_cg_img_release,
+        "macOS CGImageRef alloc == release");
+  CHECK_EQ_I32(total_overlay_text_checks, rounds * 3, "macOS overlay text checks == 3*rounds");
+  CHECK_EQ_I32(prism_macos_host_global_image_live_count(), 0, "final global image_live == 0");
+  CHECK_EQ_I32(prism_macos_host_global_cg_image_live_count(), 0, "final global cg_image_live == 0");
   CHECK(drift_mb < 48.0, "macOS steady-state RSS drift (r25..r200) < 48 MB");
   CHECK(slope_kb_r < 128.0, "macOS steady-state RSS slope (r25..r200) < 128 KB/round");
 
   int64_t hit_pct = (acc.layout_visited > 0)
                         ? (acc.layout_cache_hits * 100 / acc.layout_visited)
                         : 0;
-  printf("ENDURANCE_200_MACOS_PASS rounds=%d layout_hits=%lld/%lld (%lld%%) scene_recomp=%lld max_scene=%d blink4k_max_area=%.1f commit_bytes=%lld ct_shaped=%lld/%lld ct_retain_anomalies=%d rss_mb=[r0:%.2f,r25:%.2f,r50:%.2f,r100:%.2f,r150:%.2f,r200:%.2f] drift_mb=%.2f slope_kb_r=%.2f ct_live=0 a11y_live=0 menu_live=0 runtime_clean=1\n",
+  printf("ENDURANCE_200_MACOS_PASS rounds=%d layout_hits=%lld/%lld (%lld%%) scene_recomp=%lld max_scene=%d blink4k_max_area=%.1f commit_bytes=%lld ct_shaped=%lld/%lld ct_retain_anomalies=%d grad_draws=%lld path_draws=%lld clip_paths=%lld shadow_draws=%lld image_draws=%lld cg_images=%lld/%lld overlay_text_checks=%d rss_mb=[r0:%.2f,r25:%.2f,r50:%.2f,r100:%.2f,r150:%.2f,r200:%.2f] drift_mb=%.2f slope_kb_r=%.2f ct_live=0 image_live=0 cg_image_live=0 a11y_live=0 menu_live=0 runtime_clean=1\n",
          rounds,
          (long long)acc.layout_cache_hits,
          (long long)acc.layout_visited,
@@ -5616,6 +5697,14 @@ static void test_m02_macos_endurance_200_rounds_and_rss_steady_state(void) {
          (long long)total_ct_alloc,
          (long long)total_ct_release,
          prism_macos_text_global_retain_anomalies(),
+         (long long)total_grad_draws,
+         (long long)total_path_draws,
+         (long long)total_clip_paths,
+         (long long)total_shadow_draws,
+         (long long)total_image_draws,
+         (long long)total_cg_img_alloc,
+         (long long)total_cg_img_release,
+         total_overlay_text_checks,
          (double)rss_r0 / (1024.0 * 1024.0),
          (double)rss_r25 / (1024.0 * 1024.0),
          (double)rss_r50 / (1024.0 * 1024.0),

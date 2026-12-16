@@ -3100,6 +3100,7 @@ static int32_t rasterize_commit_to_backing(
         }
 
         case PRISM_LOCUS_OP_PUSH_CLIP_PATH: {
+          host->stats.clip_path_calls += 1;
           CGContextSaveGState(cg);
           CGPathRef p = create_cg_path_from_op(&op, NULL);
           if (p == NULL || CGPathIsEmpty(p)) {
@@ -3147,15 +3148,27 @@ static int32_t rasterize_commit_to_backing(
           break;
 
         case PRISM_LOCUS_OP_DRAW_RECT_FILL:
+          if (op.paint_kind == PRISM_PAINT_LINEAR_GRADIENT ||
+              op.paint_kind == PRISM_PAINT_RADIAL_GRADIENT) {
+            host->stats.gradient_draw_calls += 1;
+          }
           draw_rect_fill_with_paint(cg, host->color_space, &op);
           break;
 
         case PRISM_LOCUS_OP_DRAW_RECT_STROKE:
+          if (op.paint_kind == PRISM_PAINT_LINEAR_GRADIENT ||
+              op.paint_kind == PRISM_PAINT_RADIAL_GRADIENT) {
+            host->stats.gradient_draw_calls += 1;
+          }
           draw_rect_stroke_aligned(cg, host->color_space, &op);
           break;
 
         case PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_FILL:
           if (op.paint_kind != PRISM_PAINT_NONE) {
+            if (op.paint_kind == PRISM_PAINT_LINEAR_GRADIENT ||
+                op.paint_kind == PRISM_PAINT_RADIAL_GRADIENT) {
+              host->stats.gradient_draw_calls += 1;
+            }
             CGPathRef p = create_rounded_rect_path(&op.rounded_rect);
             if (p != NULL) {
               fill_path_with_paint(cg, host->color_space, p, PRISM_FILL_RULE_NON_ZERO, &op);
@@ -3165,15 +3178,25 @@ static int32_t rasterize_commit_to_backing(
           break;
 
         case PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_STROKE:
+          if (op.paint_kind == PRISM_PAINT_LINEAR_GRADIENT ||
+              op.paint_kind == PRISM_PAINT_RADIAL_GRADIENT) {
+            host->stats.gradient_draw_calls += 1;
+          }
           draw_rounded_rect_stroke_aligned(cg, host->color_space, &op);
           break;
 
         case PRISM_LOCUS_OP_DRAW_BOX_SHADOW:
+          host->stats.box_shadow_draw_calls += 1;
           draw_box_shadow_macos(cg, host->color_space, &op);
           break;
 
         case PRISM_LOCUS_OP_DRAW_PATH_FILL: {
+          host->stats.path_draw_calls += 1;
           if (op.paint_kind != PRISM_PAINT_NONE) {
+            if (op.paint_kind == PRISM_PAINT_LINEAR_GRADIENT ||
+                op.paint_kind == PRISM_PAINT_RADIAL_GRADIENT) {
+              host->stats.gradient_draw_calls += 1;
+            }
             CGPathRef p = create_cg_path_from_op(&op, NULL);
             if (p != NULL) {
               if (!CGPathIsEmpty(p)) {
@@ -3186,6 +3209,11 @@ static int32_t rasterize_commit_to_backing(
         }
 
         case PRISM_LOCUS_OP_DRAW_PATH_STROKE:
+          host->stats.path_draw_calls += 1;
+          if (op.paint_kind == PRISM_PAINT_LINEAR_GRADIENT ||
+              op.paint_kind == PRISM_PAINT_RADIAL_GRADIENT) {
+            host->stats.gradient_draw_calls += 1;
+          }
           draw_path_stroke_aligned(cg, host->color_space, &op);
           break;
 

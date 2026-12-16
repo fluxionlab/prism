@@ -5883,6 +5883,21 @@ static void test_m02_windows_endurance_200_rounds_and_memory_steady_state(void) 
   int64_t total_dw_nonzero_final = 0;
   int64_t total_brush_create = 0;
   int64_t total_brush_release = 0;
+  int64_t total_grad_draws = 0;
+  int64_t total_path_draws = 0;
+  int64_t total_clip_paths = 0;
+  int64_t total_shadow_draws = 0;
+  int64_t total_image_draws = 0;
+  int64_t total_d2d_bmp_alloc = 0;
+  int64_t total_d2d_bmp_release = 0;
+  int32_t total_overlay_text_checks = 0;
+  uint8_t showcase_rgba[16 * 16 * 4];
+  for (int i = 0; i < 16 * 16; i++) {
+    showcase_rgba[i * 4 + 0] = 236;
+    showcase_rgba[i * 4 + 1] = 36;
+    showcase_rgba[i * 4 + 2] = 164;
+    showcase_rgba[i * 4 + 3] = 255;
+  }
   int32_t max_brush_per_host = 0;
   int32_t blink_4k_samples = 0;
   double max_4k_blink_damage_area = 0.0;
@@ -5934,8 +5949,20 @@ static void test_m02_windows_endurance_200_rounds_and_memory_steady_state(void) 
     test_imm_harness imm = {};
     prism_win_imm_ops_t imm_ops = make_test_imm_ops(&imm);
     CHECK_EQ_I32(prism_windows_host_set_imm_ops(ws, &imm_ops), PRISM_OK, "install IMM32 ops");
+    CHECK_EQ_I32(
+        prism_windows_host_register_image_rgba8_with_id(ws, 1001, 16, 16, showcase_rgba, 16 * 4),
+        PRISM_OK,
+        "register WORKSPACE_SHOWCASE_IMAGE_ID=1001");
+    CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_image_live_count(ws)), 1,
+                 "ws image_live == 1 after register");
     CHECK_EQ_I32(prism_windows_host_render_frame(ws), PRISM_OK, "render ws frame 0");
     win_endurance_record_stats(ws, &acc);
+    prism_windows_host_stats_t st_f0 = prism_windows_host_get_stats(ws);
+    CHECK(st_f0.gradient_draw_calls >= 2, "Windows frame 0 rasterized linear & radial gradients");
+    CHECK(st_f0.path_draw_calls >= 2, "Windows frame 0 rasterized Bezier path fill & stroke");
+    CHECK(st_f0.clip_path_calls >= 1, "Windows frame 0 executed PushClipPath");
+    CHECK(st_f0.image_draw_calls >= 1 && st_f0.image_bitmap_alloc_count >= 1,
+          "Windows frame 0 uploaded & rasterized ID2D1Bitmap for WORKSPACE_SHOWCASE_IMAGE_ID");
     CHECK_EQ_I32(prism_windows_host_render_frame(aux), PRISM_OK, "render aux frame 0");
     win_endurance_record_stats(aux, &acc);
 
@@ -6045,19 +6072,46 @@ static void test_m02_windows_endurance_200_rounds_and_memory_steady_state(void) 
     CHECK(u16_equals_units(snap.editor_text_utf16, snap.editor_text_utf16_len, u16_expected, 7),
           "editor_text == Hello中文");
 
-    /* Stage 5: ContextMenu overlay + Modal FocusTrap open/Tab/close. */
+    /* Stage 5: Hover Tooltip + ContextMenu (blurred BoxShadow & visible text) + Modal FocusTrap. */
+    int32_t shadows_before_tip = prism_windows_host_get_stats(ws).box_shadow_draw_calls;
+    CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(ws, 276.0, 18.0, 0), PRISM_OK, "hover Modal tooltip");
+    CHECK(prism_windows_host_get_stats(ws).box_shadow_draw_calls > shadows_before_tip,
+          "Tooltip rasterized blurred BoxShadow");
+    CHECK(prism_windows_host_find_drawn_text_id_ascii(ws, "Open confirm dialog (Cmd+Shift+M)") > 0,
+          "Tooltip rasterized visible DirectWrite label");
+    CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(ws, 10.0, 10.0, 0), PRISM_OK, "leave Modal tooltip");
+    CHECK(prism_windows_host_find_drawn_text_id_ascii(ws, "Open confirm dialog (Cmd+Shift+M)") <= 0,
+          "Tooltip label retired on hover leave");
+    total_overlay_text_checks += 1;
+
+    int32_t shadows_before_menu = prism_windows_host_get_stats(ws).box_shadow_draw_calls;
     CHECK_EQ_I32(
         prism_windows_host_send_workspace_action(ws, PRISM_WORKSPACE_ACTION_OPEN_CONTEXT_MENU, 420, 160),
         PRISM_OK,
         "open context menu");
     CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(ws, &snap), PRISM_OK, "snap ctx open");
     CHECK_EQ_I32(snap.context_menu_open, 1, "context_menu_open == 1");
+    CHECK(prism_windows_host_get_stats(ws).box_shadow_draw_calls > shadows_before_menu,
+          "ContextMenu rasterized blurred BoxShadow");
+    CHECK(prism_windows_host_find_drawn_text_id_ascii(ws, "Pin Active Row") > 0,
+          "ContextMenu rasterized Pin Active Row");
+    CHECK(prism_windows_host_find_drawn_text_id_ascii(ws, "Open Confirm Dialog") > 0,
+          "ContextMenu rasterized Open Confirm Dialog");
     CHECK_EQ_I32(prism_windows_host_send_win32_mouse_down(ws, 436.0, 176.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "ctx down");
     CHECK_EQ_I32(prism_windows_host_send_win32_mouse_up(ws, 436.0, 176.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "ctx up");
     CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(ws, &snap), PRISM_OK, "snap ctx close");
     CHECK_EQ_I32(snap.context_menu_open, 0, "context_menu_open == 0");
+    CHECK(prism_windows_host_find_drawn_text_id_ascii(ws, "Pin Active Row") <= 0,
+          "ContextMenu text retired on close");
+    total_overlay_text_checks += 1;
 
+    int32_t shadows_before_modal = prism_windows_host_get_stats(ws).box_shadow_draw_calls;
     CHECK_EQ_I32(prism_windows_host_send_workspace_action(ws, PRISM_WORKSPACE_ACTION_OPEN_MODAL, 0, 0), PRISM_OK, "open modal");
+    CHECK(prism_windows_host_get_stats(ws).box_shadow_draw_calls > shadows_before_modal,
+          "Modal rasterized blurred BoxShadow");
+    CHECK(prism_windows_host_find_drawn_text_id_ascii(ws, "Confirm Dialog") > 0,
+          "Modal rasterized Confirm Dialog title");
+    total_overlay_text_checks += 1;
     prism_interaction_state_t ist = {};
     CHECK_EQ_I32(prism_windows_host_query_interaction_state(ws, &ist), PRISM_OK, "ist modal");
     CHECK_EQ_I32(ist.trap_depth, 1, "trap_depth == 1");
@@ -6145,6 +6199,12 @@ static void test_m02_windows_endurance_200_rounds_and_memory_steady_state(void) 
     win_endurance_record_stats(aux, &acc);
 
     /* Stage 8: No-next-frame direct window destroy & per-round strict zero-leak verification. */
+    /* Alternate explicit image release (odd rounds) vs automatic teardown drain (even rounds). */
+    if ((r % 2) == 1) {
+      CHECK_EQ_I32(prism_windows_host_release_image(ws, 1001), PRISM_OK, "explicit release showcase image");
+      CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_image_live_count(ws)), 0,
+                   "ws image_live == 0 after explicit release");
+    }
     prism_session_diagnostics_t d_ws = {}, d_aux = {};
     prism_windows_host_stats_t s_ws = {}, s_aux = {};
     CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(ws, &d_ws, &s_ws)), 0, "ws pool leaked 0");
@@ -6164,6 +6224,10 @@ static void test_m02_windows_endurance_200_rounds_and_memory_steady_state(void) 
     CHECK_EQ_I32(s_aux.dw_alloc_count, s_aux.dw_release_count, "aux dw_alloc == dw_release");
     CHECK_EQ_I32(s_ws.dw_nonzero_final_release_count, 0, "ws final IUnknown::Release == 0");
     CHECK_EQ_I32(s_aux.dw_nonzero_final_release_count, 0, "aux final IUnknown::Release == 0");
+    CHECK_EQ_I32(s_ws.image_live_count, 0, "ws image_live == 0");
+    CHECK(s_ws.image_bitmap_alloc_count >= 1 &&
+              s_ws.image_bitmap_alloc_count == s_ws.image_bitmap_release_count,
+          "ws ID2D1Bitmap alloc == release");
     CHECK_EQ_I32(s_ws.decode_errors + s_aux.decode_errors, 0, "0 decode errors");
     CHECK_EQ_I32(s_ws.raster_errors + s_aux.raster_errors, 0, "0 raster errors");
     CHECK_EQ_I32(s_ws.pool_violation_count + s_aux.pool_violation_count, 0, "0 pool violations");
@@ -6178,6 +6242,7 @@ static void test_m02_windows_endurance_200_rounds_and_memory_steady_state(void) 
     CHECK_EQ_I32(prism_windows_host_global_image_live_count(), 0, "global image_live == 0 after round");
     CHECK_EQ_I32(prism_windows_host_global_d2d_bitmap_live_count(), 0, "global d2d_bitmap_live == 0 after round");
     CHECK_EQ_I32(prism_windows_host_global_solid_brush_live_count(), 0, "global solid_brush_live == 0 after round");
+    CHECK_EQ_I32(prism_windows_host_global_swapchain_live_count(), 0, "global swapchain_live == 0 after round");
     int32_t ws_brush_cap = (s_ws.active_backend == PRISM_WINDOWS_BACKEND_WIC) ? 16 : 2;
     int32_t aux_brush_cap = (s_aux.active_backend == PRISM_WINDOWS_BACKEND_WIC) ? 16 : 2;
     CHECK(s_ws.solid_brush_create_count >= 1 && s_ws.solid_brush_create_count <= ws_brush_cap,
@@ -6205,6 +6270,13 @@ static void test_m02_windows_endurance_200_rounds_and_memory_steady_state(void) 
     total_dw_release += static_cast<int64_t>(s_ws.dw_release_count) + static_cast<int64_t>(s_aux.dw_release_count);
     total_dw_nonzero_final += static_cast<int64_t>(s_ws.dw_nonzero_final_release_count) +
                               static_cast<int64_t>(s_aux.dw_nonzero_final_release_count);
+    total_grad_draws += static_cast<int64_t>(s_ws.gradient_draw_calls);
+    total_path_draws += static_cast<int64_t>(s_ws.path_draw_calls);
+    total_clip_paths += static_cast<int64_t>(s_ws.clip_path_calls);
+    total_shadow_draws += static_cast<int64_t>(s_ws.box_shadow_draw_calls);
+    total_image_draws += static_cast<int64_t>(s_ws.image_draw_calls);
+    total_d2d_bmp_alloc += static_cast<int64_t>(s_ws.image_bitmap_alloc_count);
+    total_d2d_bmp_release += static_cast<int64_t>(s_ws.image_bitmap_release_count);
 
     int32_t done = r + 1;
     uint64_t cur_priv = 0ULL, cur_ws = 0ULL;
@@ -6221,12 +6293,19 @@ static void test_m02_windows_endurance_200_rounds_and_memory_steady_state(void) 
 
   CHECK(priv_r25 > 0ULL && priv_r50 > 0ULL && priv_r100 > 0ULL && priv_r150 > 0ULL && priv_r200 > 0ULL,
         "all Windows PrivateUsage checkpoints non-zero");
+  /* D-05 / OOS-01: Keep total drift < 48 MB from r25 and tighten steady-state plateau
+   * detection on r50..r200 (< 24 MB, < 64 KB/r, monotonic tail < 32 KB/r aligned with C11). */
   double drift_mb = (static_cast<double>(priv_r200) - static_cast<double>(priv_r25)) / (1024.0 * 1024.0);
-  double slope_kb_r = (static_cast<double>(priv_r200) - static_cast<double>(priv_r25)) / 1024.0 / 175.0;
-  if (!(drift_mb < 48.0) || !(slope_kb_r < 128.0)) {
+  double steady_drift_mb = (static_cast<double>(priv_r200) - static_cast<double>(priv_r50)) / (1024.0 * 1024.0);
+  double steady_slope_kb_r = (static_cast<double>(priv_r200) - static_cast<double>(priv_r50)) / 1024.0 / 150.0;
+  double tail_slope_kb_r = (static_cast<double>(priv_r200) - static_cast<double>(priv_r100)) / 1024.0 / 100.0;
+  int monotonic_tail =
+      (priv_r100 > priv_r50 && priv_r150 > priv_r100 && priv_r200 > priv_r150) ? 1 : 0;
+  if (!(drift_mb < 48.0) || !(steady_drift_mb < 24.0) || !(steady_slope_kb_r < 64.0) ||
+      (monotonic_tail && tail_slope_kb_r >= 32.0)) {
     std::fprintf(
         stderr,
-        "  [mem-fail] windows_endurance private_mb=[r0:%.2f,r25:%.2f,r50:%.2f,r100:%.2f,r150:%.2f,r200:%.2f] ws_mb=[r25:%.2f,r200:%.2f] drift_mb=%.2f slope_kb_r=%.2f\n",
+        "  [mem-fail] windows_endurance private_mb=[r0:%.2f,r25:%.2f,r50:%.2f,r100:%.2f,r150:%.2f,r200:%.2f] ws_mb=[r25:%.2f,r200:%.2f] drift_mb=%.2f steady_drift_mb=%.2f steady_slope_kb_r=%.2f tail_slope_kb_r=%.2f mono=%d\n",
         static_cast<double>(priv_r0) / (1024.0 * 1024.0),
         static_cast<double>(priv_r25) / (1024.0 * 1024.0),
         static_cast<double>(priv_r50) / (1024.0 * 1024.0),
@@ -6236,7 +6315,10 @@ static void test_m02_windows_endurance_200_rounds_and_memory_steady_state(void) 
         static_cast<double>(ws_r25) / (1024.0 * 1024.0),
         static_cast<double>(ws_r200) / (1024.0 * 1024.0),
         drift_mb,
-        slope_kb_r);
+        steady_drift_mb,
+        steady_slope_kb_r,
+        tail_slope_kb_r,
+        monotonic_tail);
   }
 
   CHECK(acc.layout_visited > 0 && acc.layout_cache_hits > 0, "layout cache hits > 0");
@@ -6252,14 +6334,28 @@ static void test_m02_windows_endurance_200_rounds_and_memory_steady_state(void) 
         "endurance solid_brush create == release");
   CHECK(max_brush_per_host >= 1 && max_brush_per_host <= 2,
         "endurance per-host solid_brush_create_count stays O(1) <= 2");
-  CHECK(drift_mb < 48.0, "Windows steady-state PrivateUsage drift (r25..r200) < 48 MB");
-  CHECK(slope_kb_r < 128.0, "Windows steady-state PrivateUsage slope (r25..r200) < 128 KB/round");
+  CHECK(total_grad_draws >= static_cast<int64_t>(rounds * 2), "Windows gradients rasterized every round");
+  CHECK(total_path_draws >= static_cast<int64_t>(rounds * 2), "Windows Bezier paths rasterized every round");
+  CHECK(total_clip_paths >= static_cast<int64_t>(rounds), "Windows PushClipPath executed every round");
+  CHECK(total_shadow_draws >= static_cast<int64_t>(rounds * 3), "Windows blurred BoxShadows rasterized across overlays");
+  CHECK(total_image_draws >= static_cast<int64_t>(rounds), "Windows DrawImage rasterized every round");
+  CHECK(total_d2d_bmp_alloc >= static_cast<int64_t>(rounds) && total_d2d_bmp_alloc == total_d2d_bmp_release,
+        "Windows ID2D1Bitmap alloc == release");
+  CHECK_EQ_I32(total_overlay_text_checks, rounds * 3, "Windows overlay text checks == 3*rounds");
+  CHECK_EQ_I32(prism_windows_host_global_image_live_count(), 0, "final global image_live == 0");
+  CHECK_EQ_I32(prism_windows_host_global_d2d_bitmap_live_count(), 0, "final global d2d_bitmap_live == 0");
+  CHECK_EQ_I32(prism_windows_host_global_swapchain_live_count(), 0, "final global swapchain_live == 0");
+  CHECK(drift_mb < 48.0, "Windows total PrivateUsage drift (r25..r200) < 48 MB");
+  CHECK(steady_drift_mb < 24.0, "Windows steady-state PrivateUsage drift (r50..r200) < 24 MB");
+  CHECK(steady_slope_kb_r < 64.0, "Windows steady-state PrivateUsage slope (r50..r200) < 64 KB/round");
+  CHECK(!(monotonic_tail && tail_slope_kb_r >= 32.0),
+        "Windows steady-state PrivateUsage must not grow monotonically with tail slope >= 32 KB/round");
 
   int64_t hit_pct = (acc.layout_visited > 0)
                         ? (acc.layout_cache_hits * 100 / acc.layout_visited)
                         : 0;
   std::printf(
-      "ENDURANCE_200_WINDOWS_PASS rounds=%d layout_hits=%lld/%lld (%lld%%) scene_recomp=%lld max_scene=%d blink4k_max_area=%.1f commit_bytes=%lld dw_shaped=%lld/%lld dw_nonzero_final_release=%lld solid_brushes=%lld/%lld max_brush_per_host=%d private_mb=[r0:%.2f,r25:%.2f,r50:%.2f,r100:%.2f,r150:%.2f,r200:%.2f] ws_mb=[r25:%.2f,r200:%.2f] drift_mb=%.2f slope_kb_r=%.2f dw_live=0 uia_live=0 hmenu_live=0 haccel_live=0 drop_target_live=0 solid_brush_live=0 runtime_clean=1\n",
+      "ENDURANCE_200_WINDOWS_PASS rounds=%d layout_hits=%lld/%lld (%lld%%) scene_recomp=%lld max_scene=%d blink4k_max_area=%.1f commit_bytes=%lld dw_shaped=%lld/%lld dw_nonzero_final_release=%lld solid_brushes=%lld/%lld max_brush_per_host=%d grad_draws=%lld path_draws=%lld clip_paths=%lld shadow_draws=%lld image_draws=%lld d2d_bitmaps=%lld/%lld overlay_text_checks=%d private_mb=[r0:%.2f,r25:%.2f,r50:%.2f,r100:%.2f,r150:%.2f,r200:%.2f] ws_mb=[r25:%.2f,r200:%.2f] drift_mb=%.2f steady_drift_mb=%.2f steady_slope_kb_r=%.2f tail_slope_kb_r=%.2f dw_live=0 image_live=0 d2d_bitmap_live=0 uia_live=0 hmenu_live=0 haccel_live=0 drop_target_live=0 solid_brush_live=0 swapchain_live=0 runtime_clean=1\n",
       rounds,
       static_cast<long long>(acc.layout_cache_hits),
       static_cast<long long>(acc.layout_visited),
@@ -6274,6 +6370,14 @@ static void test_m02_windows_endurance_200_rounds_and_memory_steady_state(void) 
       static_cast<long long>(total_brush_create),
       static_cast<long long>(total_brush_release),
       max_brush_per_host,
+      static_cast<long long>(total_grad_draws),
+      static_cast<long long>(total_path_draws),
+      static_cast<long long>(total_clip_paths),
+      static_cast<long long>(total_shadow_draws),
+      static_cast<long long>(total_image_draws),
+      static_cast<long long>(total_d2d_bmp_alloc),
+      static_cast<long long>(total_d2d_bmp_release),
+      total_overlay_text_checks,
       static_cast<double>(priv_r0) / (1024.0 * 1024.0),
       static_cast<double>(priv_r25) / (1024.0 * 1024.0),
       static_cast<double>(priv_r50) / (1024.0 * 1024.0),
@@ -6283,7 +6387,9 @@ static void test_m02_windows_endurance_200_rounds_and_memory_steady_state(void) 
       static_cast<double>(ws_r25) / (1024.0 * 1024.0),
       static_cast<double>(ws_r200) / (1024.0 * 1024.0),
       drift_mb,
-      slope_kb_r);
+      steady_drift_mb,
+      steady_slope_kb_r,
+      tail_slope_kb_r);
 }
 
 /* ---- Lossless @locus M-03 Windows Full 17-op Rasterizer, Image Pool, Brush Cache, Locale & First-Frame Platform ---- */

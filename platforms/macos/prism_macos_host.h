@@ -151,6 +151,11 @@ typedef struct prism_macos_host_stats {
   int32_t image_cg_alloc_count;
   int32_t image_cg_release_count;
   int32_t image_draw_calls;
+  /* Phase 2 @locus primitive rasterization telemetry */
+  int32_t gradient_draw_calls;
+  int32_t path_draw_calls;
+  int32_t clip_path_calls;
+  int32_t box_shadow_draw_calls;
   /* Dual-mode onscreen shell, swapchain, VSync coalescing & blink timer telemetry (D-03) */
   prism_macos_window_mode_t window_mode;
   prism_macos_appearance_t active_appearance;

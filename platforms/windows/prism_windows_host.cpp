@@ -1932,6 +1932,11 @@ static void teardown_graphics_device_and_backing(prism_windows_host_t *host) {
   win_safe_release(host->scratch_dc);
   win_safe_release(host->d2d_dc);
   win_safe_release(host->d2d_device);
+  if (host->d3d_context != nullptr) {
+    /* Force D3D11/WARP deferred destruction queue to drain immediately on teardown (OOS-01). */
+    host->d3d_context->ClearState();
+    host->d3d_context->Flush();
+  }
   win_safe_release(host->d3d_context);
   win_safe_release(host->d3d_device);
 
@@ -2167,6 +2172,10 @@ static int32_t allocate_backing_surface(
     win_safe_release(host->backing_bitmap);
     win_safe_release(host->staging_tex);
     win_safe_release(host->backing_tex);
+    if (host->d3d_context != nullptr) {
+      /* Drain deferred destruction of replaced backing/staging textures (e.g., 4K -> 1000x600). */
+      host->d3d_context->Flush();
+    }
 
     host->backing_tex = new_tex;
     host->staging_tex = new_staging;
@@ -4363,6 +4372,7 @@ static int32_t rasterize_commit_to_backing(
         }
 
         case PRISM_LOCUS_OP_PUSH_CLIP_PATH: {
+          host->stats.clip_path_calls += 1;
           bool has_closed = false;
           bool is_empty = true;
           ID2D1PathGeometry *pgeom =
@@ -4461,26 +4471,43 @@ static int32_t rasterize_commit_to_backing(
           break;
 
         case PRISM_LOCUS_OP_DRAW_RECT_FILL:
+          if (op.paint_kind == PRISM_PAINT_LINEAR_GRADIENT ||
+              op.paint_kind == PRISM_PAINT_RADIAL_GRADIENT) {
+            host->stats.gradient_draw_calls += 1;
+          }
           draw_rect_fill_win(
               host, cur_rt, win_resolve_active_solid_slot(opacity_stack, active_blend_idx), &op);
           break;
 
         case PRISM_LOCUS_OP_DRAW_RECT_STROKE:
+          if (op.paint_kind == PRISM_PAINT_LINEAR_GRADIENT ||
+              op.paint_kind == PRISM_PAINT_RADIAL_GRADIENT) {
+            host->stats.gradient_draw_calls += 1;
+          }
           draw_rect_stroke_aligned_win(
               host, cur_rt, win_resolve_active_solid_slot(opacity_stack, active_blend_idx), &op);
           break;
 
         case PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_FILL:
+          if (op.paint_kind == PRISM_PAINT_LINEAR_GRADIENT ||
+              op.paint_kind == PRISM_PAINT_RADIAL_GRADIENT) {
+            host->stats.gradient_draw_calls += 1;
+          }
           draw_rounded_rect_fill_win(
               host, cur_rt, win_resolve_active_solid_slot(opacity_stack, active_blend_idx), &op);
           break;
 
         case PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_STROKE:
+          if (op.paint_kind == PRISM_PAINT_LINEAR_GRADIENT ||
+              op.paint_kind == PRISM_PAINT_RADIAL_GRADIENT) {
+            host->stats.gradient_draw_calls += 1;
+          }
           draw_rounded_rect_stroke_aligned_win(
               host, cur_dc, cur_rt, win_resolve_active_solid_slot(opacity_stack, active_blend_idx), &op);
           break;
 
         case PRISM_LOCUS_OP_DRAW_BOX_SHADOW:
+          host->stats.box_shadow_draw_calls += 1;
           draw_box_shadow_win(
               host,
               cur_dc,
@@ -4491,11 +4518,21 @@ static int32_t rasterize_commit_to_backing(
           break;
 
         case PRISM_LOCUS_OP_DRAW_PATH_FILL:
+          host->stats.path_draw_calls += 1;
+          if (op.paint_kind == PRISM_PAINT_LINEAR_GRADIENT ||
+              op.paint_kind == PRISM_PAINT_RADIAL_GRADIENT) {
+            host->stats.gradient_draw_calls += 1;
+          }
           draw_path_fill_win(
               host, cur_rt, win_resolve_active_solid_slot(opacity_stack, active_blend_idx), &op);
           break;
 
         case PRISM_LOCUS_OP_DRAW_PATH_STROKE:
+          host->stats.path_draw_calls += 1;
+          if (op.paint_kind == PRISM_PAINT_LINEAR_GRADIENT ||
+              op.paint_kind == PRISM_PAINT_RADIAL_GRADIENT) {
+            host->stats.gradient_draw_calls += 1;
+          }
           draw_path_stroke_aligned_win(
               host, cur_dc, cur_rt, win_resolve_active_solid_slot(opacity_stack, active_blend_idx), &op);
           break;

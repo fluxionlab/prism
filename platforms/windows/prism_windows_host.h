@@ -216,6 +216,11 @@ typedef struct prism_windows_host_stats {
   int32_t image_bitmap_alloc_count;
   int32_t image_bitmap_release_count;
   int32_t image_draw_calls;
+  /* Phase 2 @locus primitive rasterization telemetry */
+  int32_t gradient_draw_calls;
+  int32_t path_draw_calls;
+  int32_t clip_path_calls;
+  int32_t box_shadow_draw_calls;
   /* Dual-mode onscreen shell, DXGI Flip-Model / GDI present, VSync coalescing & timers (D-04) */
   prism_windows_window_mode_t window_mode;
   prism_windows_appearance_t active_appearance;

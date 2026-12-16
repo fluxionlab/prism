@@ -1173,6 +1173,19 @@ typedef struct mw_win_ctx {
   int32_t last_drawn_ids[256];
   int32_t last_drawn_count;
 
+  /* Optional image pool & per-frame @locus op decode telemetry (Q-04 M-02.1) */
+  prism_image_pool_t *image_pool;
+  int32_t last_linear_grad_ops;
+  int32_t last_radial_grad_ops;
+  int32_t last_path_fill_ops;
+  int32_t last_path_stroke_ops;
+  int32_t last_clip_path_ops;
+  int32_t last_box_shadow_ops;
+  int32_t last_image_ops;
+  int32_t last_showcase_image_ops;
+  int32_t image_pool_verify_hits;
+  int32_t image_pool_verify_errors;
+
   /* Interaction callback telemetry & host clipboard storage (Q-05) */
   int32_t caret_rect_calls;
   int32_t selection_rects_calls;
@@ -1790,6 +1803,14 @@ static int32_t mw_raster_verify_live(
     void *rasterize_ctx,
     const prism_frame_commit_view_t *commit) {
   mw_win_ctx_t *ctx = (mw_win_ctx_t *)rasterize_ctx;
+  ctx->last_linear_grad_ops = 0;
+  ctx->last_radial_grad_ops = 0;
+  ctx->last_path_fill_ops = 0;
+  ctx->last_path_stroke_ops = 0;
+  ctx->last_clip_path_ops = 0;
+  ctx->last_box_shadow_ops = 0;
+  ctx->last_image_ops = 0;
+  ctx->last_showcase_image_ops = 0;
   if (!prism_frame_commit_is_noop(commit) && prism_frame_commit_has_ops(commit)) {
     prism_locus_op_cursor_t cur;
     prism_locus_op_cursor_init(&cur, commit);
@@ -1800,6 +1821,47 @@ static int32_t mw_raster_verify_live(
         if (!prism_text_pool_get_holders(&ctx->pool, op.shaped_text_id, &hc) ||
             hc.gpu_in_flight < 1) {
           return PRISM_ERR_POOL_VIOLATION;
+        }
+      } else if (op.opcode == PRISM_LOCUS_OP_DRAW_RECT_FILL ||
+                 op.opcode == PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_FILL ||
+                 op.opcode == PRISM_LOCUS_OP_DRAW_RECT_STROKE ||
+                 op.opcode == PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_STROKE) {
+        if (op.paint_kind == PRISM_PAINT_LINEAR_GRADIENT) {
+          ctx->last_linear_grad_ops += 1;
+        } else if (op.paint_kind == PRISM_PAINT_RADIAL_GRADIENT) {
+          ctx->last_radial_grad_ops += 1;
+        }
+      } else if (op.opcode == PRISM_LOCUS_OP_DRAW_PATH_FILL) {
+        ctx->last_path_fill_ops += 1;
+        if (op.paint_kind == PRISM_PAINT_LINEAR_GRADIENT) {
+          ctx->last_linear_grad_ops += 1;
+        } else if (op.paint_kind == PRISM_PAINT_RADIAL_GRADIENT) {
+          ctx->last_radial_grad_ops += 1;
+        }
+      } else if (op.opcode == PRISM_LOCUS_OP_DRAW_PATH_STROKE) {
+        ctx->last_path_stroke_ops += 1;
+        if (op.paint_kind == PRISM_PAINT_LINEAR_GRADIENT) {
+          ctx->last_linear_grad_ops += 1;
+        } else if (op.paint_kind == PRISM_PAINT_RADIAL_GRADIENT) {
+          ctx->last_radial_grad_ops += 1;
+        }
+      } else if (op.opcode == PRISM_LOCUS_OP_PUSH_CLIP_PATH) {
+        ctx->last_clip_path_ops += 1;
+      } else if (op.opcode == PRISM_LOCUS_OP_DRAW_BOX_SHADOW) {
+        ctx->last_box_shadow_ops += 1;
+      } else if (op.opcode == PRISM_LOCUS_OP_DRAW_IMAGE) {
+        ctx->last_image_ops += 1;
+        if (op.image_id == 1001) {
+          ctx->last_showcase_image_ops += 1;
+          if (ctx->image_pool != NULL) {
+            const prism_image_view_t *iv = prism_image_pool_get(ctx->image_pool, op.image_id);
+            if (iv != NULL && iv->width == 16 && iv->height == 16 &&
+                iv->rgba8_pixels != NULL && iv->native_handle != NULL) {
+              ctx->image_pool_verify_hits += 1;
+            } else {
+              ctx->image_pool_verify_errors += 1;
+            }
+          }
         }
       }
     }
@@ -4801,6 +4863,27 @@ static void c11_endurance_record_stats(uint64_t wh, c11_endurance_acc_t *acc) {
   }
 }
 
+typedef struct c11_endurance_img_tracker {
+  int32_t live_count;
+  int64_t alloc_count;
+  int64_t release_count;
+} c11_endurance_img_tracker_t;
+
+static void c11_endurance_img_native_destroy(
+    void *ctx_ptr,
+    int32_t image_id,
+    void *native_handle) {
+  (void)image_id;
+  c11_endurance_img_tracker_t *tr = (c11_endurance_img_tracker_t *)ctx_ptr;
+  if (native_handle != NULL) {
+    free(native_handle);
+    if (tr != NULL) {
+      tr->live_count -= 1;
+      tr->release_count += 1;
+    }
+  }
+}
+
 static void test_m02_c11_endurance_200_rounds_and_rss_steady_state(void) {
   CHECK_EQ_I32(prism_bridge_window_router_init(), PRISM_OK, "endurance router init");
 
@@ -4809,6 +4892,24 @@ static void test_m02_c11_endurance_200_rounds_and_rss_steady_state(void) {
   memset(&acc, 0, sizeof(acc));
   int64_t total_shaped_alloc = 0;
   int64_t total_shaped_release = 0;
+  int64_t total_linear_grad_ops = 0;
+  int64_t total_radial_grad_ops = 0;
+  int64_t total_path_fill_ops = 0;
+  int64_t total_path_stroke_ops = 0;
+  int64_t total_clip_path_ops = 0;
+  int64_t total_box_shadow_ops = 0;
+  int64_t total_image_ops = 0;
+  int64_t total_image_pool_hits = 0;
+  int32_t total_overlay_text_checks = 0;
+  c11_endurance_img_tracker_t img_tracker;
+  memset(&img_tracker, 0, sizeof(img_tracker));
+  uint8_t showcase_rgba[16 * 16 * 4];
+  for (int i = 0; i < 16 * 16; i++) {
+    showcase_rgba[i * 4 + 0] = 236;
+    showcase_rgba[i * 4 + 1] = 36;
+    showcase_rgba[i * 4 + 2] = 164;
+    showcase_rgba[i * 4 + 3] = 255;
+  }
   int32_t blink_4k_samples = 0;
   double max_4k_blink_damage_area = 0.0;
   int32_t blink_4k_measure_calls = 0;
@@ -4887,9 +4988,43 @@ static void test_m02_c11_endurance_200_rounds_and_rss_steady_state(void) {
     prism_window_shell_callbacks_t scbs = {&mctx, test_on_menu_update};
     CHECK_EQ_I32(prism_bridge_window_set_shell_callbacks(ws, &scbs), PRISM_OK, "attach shell cbs");
 
+    /* Register WORKSPACE_SHOWCASE_IMAGE_ID (1001) in per-round prism_image_pool_t with native GPU mock. */
+    prism_image_pool_t img_pool;
+    CHECK_EQ_I32(
+        prism_image_pool_init(&img_pool, 1, c11_endurance_img_native_destroy, &img_tracker),
+        PRISM_OK,
+        "endurance image pool init");
+    CHECK_EQ_I32(
+        prism_image_pool_register_rgba8_with_id(&img_pool, 1001, 16, 16, showcase_rgba, 16 * 4),
+        PRISM_OK,
+        "endurance register showcase image 1001");
+    void *fake_tex = malloc(16);
+    CHECK(fake_tex != NULL, "endurance mock native image alloc");
+    img_tracker.live_count += 1;
+    img_tracker.alloc_count += 1;
+    CHECK_EQ_I32(
+        prism_image_pool_set_native(&img_pool, 1001, fake_tex, (uint64_t)(r + 1)),
+        PRISM_OK,
+        "endurance attach mock native image");
+    ws_ctx.image_pool = &img_pool;
+
     CHECK_EQ_I32(prism_bridge_window_render_frame(ws), PRISM_OK, "render ws frame 0");
     CHECK_EQ_I32(mw_commit_and_ack(ws, &ws_ctx, NULL), PRISM_OK, "ack ws frame 0");
     c11_endurance_record_stats(ws, &acc);
+    CHECK(ws_ctx.last_linear_grad_ops >= 1, "frame 0 decoded linear gradient");
+    CHECK(ws_ctx.last_radial_grad_ops >= 1, "frame 0 decoded radial gradient");
+    CHECK(ws_ctx.last_path_fill_ops >= 1, "frame 0 decoded Bezier path fill");
+    CHECK(ws_ctx.last_path_stroke_ops >= 1, "frame 0 decoded Bezier path stroke");
+    CHECK(ws_ctx.last_clip_path_ops >= 1, "frame 0 decoded PushClipPath");
+    CHECK(ws_ctx.last_showcase_image_ops >= 1, "frame 0 decoded DrawImage 1001");
+    CHECK(ws_ctx.image_pool_verify_hits >= 1 && ws_ctx.image_pool_verify_errors == 0,
+          "frame 0 image pool lookup verified RGBA8 + native handle");
+    total_linear_grad_ops += (int64_t)ws_ctx.last_linear_grad_ops;
+    total_radial_grad_ops += (int64_t)ws_ctx.last_radial_grad_ops;
+    total_path_fill_ops += (int64_t)ws_ctx.last_path_fill_ops;
+    total_path_stroke_ops += (int64_t)ws_ctx.last_path_stroke_ops;
+    total_clip_path_ops += (int64_t)ws_ctx.last_clip_path_ops;
+    total_image_ops += (int64_t)ws_ctx.last_showcase_image_ops;
     CHECK_EQ_I32(prism_bridge_window_render_frame(aux), PRISM_OK, "render aux frame 0");
     CHECK_EQ_I32(mw_commit_and_ack(aux, &aux_ctx, NULL), PRISM_OK, "ack aux frame 0");
     c11_endurance_record_stats(aux, &acc);
@@ -4989,20 +5124,42 @@ static void test_m02_c11_endurance_200_rounds_and_rss_steady_state(void) {
     CHECK(u16_arrays_equal(snap.editor_text_utf16, snap.editor_text_utf16_len, u16_expected_text, 7),
           "editor_text == Hello中文 after paste+undo");
 
-    /* Stage 5: Right-click ContextMenu overlay + Modal FocusTrap open/Tab/close. */
+    /* Stage 5: Hover Tooltip + ContextMenu (blurred BoxShadow & visible DrawTextRun) + Modal FocusTrap. */
+    ev = prism_event_pointer_move(0, 276.0, 18.0, 0);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "hover Modal tooltip");
+    CHECK(ws_ctx.last_box_shadow_ops >= 1, "tooltip emitted BoxShadow");
+    CHECK(mw_find_drawn_id_by_ascii(&ws_ctx, "Open confirm dialog (Cmd+Shift+M)") > 0,
+          "tooltip emitted visible DrawTextRun");
+    total_box_shadow_ops += (int64_t)ws_ctx.last_box_shadow_ops;
+    ev = prism_event_pointer_move(0, 10.0, 10.0, 0);
+    CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "leave Modal tooltip");
+    CHECK_EQ_I32(mw_find_drawn_id_by_ascii(&ws_ctx, "Open confirm dialog (Cmd+Shift+M)"), 0,
+                 "tooltip DrawTextRun retired on leave");
+    total_overlay_text_checks += 1;
+
     ev = prism_event_workspace_action(PRISM_WORKSPACE_ACTION_OPEN_CONTEXT_MENU, 420, 160);
     CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "open context menu");
     CHECK_EQ_I32(prism_bridge_window_query_workspace_snapshot(ws, &snap), PRISM_OK, "snap ctx open");
     CHECK_EQ_I32(snap.context_menu_open, 1, "context_menu_open == 1");
+    CHECK(ws_ctx.last_box_shadow_ops >= 1, "context menu emitted BoxShadow");
+    CHECK(mw_find_drawn_id_by_ascii(&ws_ctx, "Pin Active Row") > 0, "menu emitted Pin Active Row");
+    CHECK(mw_find_drawn_id_by_ascii(&ws_ctx, "Open Confirm Dialog") > 0, "menu emitted Open Confirm Dialog");
+    total_box_shadow_ops += (int64_t)ws_ctx.last_box_shadow_ops;
     ev = prism_event_pointer_down(0, 436.0, 176.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
     CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "ctx menu click down");
     ev = prism_event_pointer_up(0, 436.0, 176.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
     CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "ctx menu click up");
     CHECK_EQ_I32(prism_bridge_window_query_workspace_snapshot(ws, &snap), PRISM_OK, "snap ctx close");
     CHECK_EQ_I32(snap.context_menu_open, 0, "context_menu_open == 0");
+    CHECK_EQ_I32(mw_find_drawn_id_by_ascii(&ws_ctx, "Pin Active Row"), 0, "menu text retired on close");
+    total_overlay_text_checks += 1;
 
     ev = prism_event_workspace_action(PRISM_WORKSPACE_ACTION_OPEN_MODAL, 0, 0);
     CHECK_EQ_I32(mw_send_and_ack(ws, &ws_ctx, &ev), PRISM_OK, "open modal");
+    CHECK(ws_ctx.last_box_shadow_ops >= 1, "modal emitted BoxShadow");
+    CHECK(mw_find_drawn_id_by_ascii(&ws_ctx, "Confirm Dialog") > 0, "modal emitted Confirm Dialog");
+    total_box_shadow_ops += (int64_t)ws_ctx.last_box_shadow_ops;
+    total_overlay_text_checks += 1;
     prism_interaction_state_t ist;
     CHECK_EQ_I32(prism_bridge_window_query_interaction_state(ws, &ist), PRISM_OK, "ist in modal");
     CHECK_EQ_I32(ist.trap_depth, 1, "trap_depth == 1");
@@ -5104,6 +5261,20 @@ static void test_m02_c11_endurance_200_rounds_and_rss_steady_state(void) {
     total_shaped_alloc += (int64_t)ws_ctx.pool.alloc_count + (int64_t)aux_ctx.pool.alloc_count;
     total_shaped_release +=
         (int64_t)ws_ctx.pool.physical_release_count + (int64_t)aux_ctx.pool.physical_release_count;
+    total_image_pool_hits += (int64_t)ws_ctx.image_pool_verify_hits;
+    CHECK_EQ_I32(ws_ctx.image_pool_verify_errors, 0, "0 image pool verify errors");
+
+    /* Release & verify per-round image pool (alternate invalidate+release vs direct release). */
+    ws_ctx.image_pool = NULL;
+    if ((r % 2) == 1) {
+      prism_image_pool_invalidate_all_native(&img_pool);
+      CHECK_EQ_I32(img_tracker.live_count, 0, "invalidate_all_native destroyed mock GPU handle");
+      CHECK_EQ_I32(prism_image_pool_is_live(&img_pool, 1001), 1, "RGBA8 pixels preserved after invalidate");
+    }
+    CHECK_EQ_I32(prism_image_pool_release(&img_pool, 1001), PRISM_OK, "release showcase image 1001");
+    CHECK_EQ_I32((int32_t)prism_image_pool_live_count(&img_pool), 0, "image_live == 0 after release");
+    CHECK_EQ_I32(img_tracker.live_count, 0, "mock native image handles == 0");
+    CHECK_EQ_I32((int32_t)prism_image_pool_deinit(&img_pool), 0, "image pool clean deinit (0 leaked)");
 
     test_menu_ctx_deinit(&mctx);
     test_a11y_ctx_deinit(&actx);
@@ -5161,6 +5332,19 @@ static void test_m02_c11_endurance_200_rounds_and_rss_steady_state(void) {
   CHECK(acc.commit_bytes > 0, "protocol commit bytes recorded");
   CHECK(total_shaped_alloc > 0 && total_shaped_alloc == total_shaped_release,
         "shaped text alloc == release");
+  CHECK(total_linear_grad_ops >= (int64_t)rounds, "C11 linear gradients decoded every round");
+  CHECK(total_radial_grad_ops >= (int64_t)rounds, "C11 radial gradients decoded every round");
+  CHECK(total_path_fill_ops >= (int64_t)rounds, "C11 Bezier path fills decoded every round");
+  CHECK(total_path_stroke_ops >= (int64_t)rounds, "C11 Bezier path strokes decoded every round");
+  CHECK(total_clip_path_ops >= (int64_t)rounds, "C11 PushClipPath decoded every round");
+  CHECK(total_box_shadow_ops >= (int64_t)(rounds * 3), "C11 BoxShadow decoded across overlays");
+  CHECK(total_image_ops >= (int64_t)rounds && total_image_pool_hits >= (int64_t)rounds,
+        "C11 DrawImage & prism_image_pool_t verified every round");
+  CHECK_EQ_I32(img_tracker.live_count, 0, "C11 mock native image live == 0");
+  CHECK(img_tracker.alloc_count == (int64_t)rounds &&
+            img_tracker.alloc_count == img_tracker.release_count,
+        "C11 image native alloc == release == 250");
+  CHECK_EQ_I32(total_overlay_text_checks, rounds * 3, "C11 overlay text checks == 3*rounds");
   CHECK(drift_mb < 32.0, "C11 steady-state RSS drift (r25..r250) < 32 MB");
   CHECK(slope_kb_r < 64.0, "C11 steady-state RSS slope (r25..r250) < 64 KB/round");
   CHECK(span_mb < 32.0, "C11 steady-state RSS peak-to-trough span (r25..r250) < 32 MB");
@@ -5170,7 +5354,7 @@ static void test_m02_c11_endurance_200_rounds_and_rss_steady_state(void) {
   int64_t hit_pct = (acc.layout_visited > 0)
                         ? (acc.layout_cache_hits * 100 / acc.layout_visited)
                         : 0;
-  printf("ENDURANCE_200_C11_PASS rounds=%d layout_hits=%lld/%lld (%lld%%) scene_recomp=%lld max_scene=%d blink4k_max_area=%.1f commit_bytes=%lld shaped=%lld/%lld rss_mb=[r0:%.2f,r25:%.2f,r50:%.2f,r100:%.2f,r150:%.2f,r200:%.2f,r250:%.2f] drift_mb=%.2f slope_kb_r=%.2f tail_slope_kb_r=%.2f a11y_live=0 menu_live=0 text_live=0 runtime_clean=1\n",
+  printf("ENDURANCE_200_C11_PASS rounds=%d layout_hits=%lld/%lld (%lld%%) scene_recomp=%lld max_scene=%d blink4k_max_area=%.1f commit_bytes=%lld shaped=%lld/%lld lin_grad=%lld rad_grad=%lld path_fill=%lld path_stroke=%lld clip_path=%lld box_shadow=%lld image_ops=%lld images=%lld/%lld overlay_text_checks=%d rss_mb=[r0:%.2f,r25:%.2f,r50:%.2f,r100:%.2f,r150:%.2f,r200:%.2f,r250:%.2f] drift_mb=%.2f slope_kb_r=%.2f tail_slope_kb_r=%.2f image_live=0 a11y_live=0 menu_live=0 text_live=0 runtime_clean=1\n",
          rounds,
          (long long)acc.layout_cache_hits,
          (long long)acc.layout_visited,
@@ -5181,6 +5365,16 @@ static void test_m02_c11_endurance_200_rounds_and_rss_steady_state(void) {
          (long long)acc.commit_bytes,
          (long long)total_shaped_alloc,
          (long long)total_shaped_release,
+         (long long)total_linear_grad_ops,
+         (long long)total_radial_grad_ops,
+         (long long)total_path_fill_ops,
+         (long long)total_path_stroke_ops,
+         (long long)total_clip_path_ops,
+         (long long)total_box_shadow_ops,
+         (long long)total_image_ops,
+         (long long)img_tracker.alloc_count,
+         (long long)img_tracker.release_count,
+         total_overlay_text_checks,
          (double)rss_r0 / (1024.0 * 1024.0),
          (double)rss_r25 / (1024.0 * 1024.0),
          (double)rss_r50 / (1024.0 * 1024.0),

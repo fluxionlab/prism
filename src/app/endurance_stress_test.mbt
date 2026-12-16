@@ -32,6 +32,14 @@ test "M-02: 200-round full-stack 8-stage endurance stress, layered metrics, and 
   let mut total_menu_commands : Int32 = 0
   let mut total_drops_accepted : Int32 = 0
   let mut total_reject_recoveries : Int32 = 0
+  let mut total_linear_grad_ops : Int64 = 0L
+  let mut total_radial_grad_ops : Int64 = 0L
+  let mut total_path_fill_ops : Int64 = 0L
+  let mut total_path_stroke_ops : Int64 = 0L
+  let mut total_clip_path_ops : Int64 = 0L
+  let mut total_box_shadow_ops : Int64 = 0L
+  let mut total_image_ops : Int64 = 0L
+  let mut total_overlay_text_checks : Int32 = 0
 
   let record_stats = (st : @app.FrameStats) => {
     total_layout_visited = total_layout_visited +
@@ -47,8 +55,7 @@ test "M-02: 200-round full-stack 8-stage endurance stress, layered metrics, and 
   }
 
   let sample_paths = [
-    "file:///tmp/测试目录/报告_😀.txt",
-    "C:\\用户\\文档\\汇总_🎉.xlsx/",
+    "file:///tmp/测试目录/报告_😀.txt", "C:\\用户\\文档\\汇总_🎉.xlsx/",
   ]
   let sample_emoji_text = "你好🚀Prism😀中文"
 
@@ -95,6 +102,45 @@ test "M-02: 200-round full-stack 8-stage endurance stress, layered metrics, and 
 
     let ws_pool = host.pool_of(ws).unwrap()
     let aux_pool = host.pool_of(aux).unwrap()
+
+    // Verify Frame 0 of flagship workspace produces all Phase 2 primitives every round.
+    let f0 = host.last_frame_of(ws).unwrap()
+    assert_true(f0.display_frame.is_stack_balanced())
+    let mut r_lin_grad : Int32 = 0
+    let mut r_rad_grad : Int32 = 0
+    let mut r_path_fill : Int32 = 0
+    let mut r_path_stroke : Int32 = 0
+    let mut r_clip_path : Int32 = 0
+    let mut r_showcase_img : Int32 = 0
+    for op in f0.display_frame.ops() {
+      match op {
+        @locus.RenderOp::DrawRectFill(_, @locus.Paint::LinearGradient(_)) =>
+          r_lin_grad = r_lin_grad + 1
+        @locus.RenderOp::DrawRoundedRectFill(_, @locus.Paint::RadialGradient(_)) =>
+          r_rad_grad = r_rad_grad + 1
+        @locus.RenderOp::DrawPathFill(_, _) => r_path_fill = r_path_fill + 1
+        @locus.RenderOp::DrawPathStroke(_, _) =>
+          r_path_stroke = r_path_stroke + 1
+        @locus.RenderOp::PushClipPath(_) => r_clip_path = r_clip_path + 1
+        @locus.RenderOp::DrawImage(image~, ..) =>
+          if image.to_raw() == @app.WORKSPACE_SHOWCASE_IMAGE_ID {
+            r_showcase_img = r_showcase_img + 1
+          }
+        _ => ()
+      }
+    }
+    assert_true(r_lin_grad >= 1)
+    assert_true(r_rad_grad >= 1)
+    assert_true(r_path_fill >= 1)
+    assert_true(r_path_stroke >= 1)
+    assert_true(r_clip_path >= 1)
+    assert_true(r_showcase_img >= 1)
+    total_linear_grad_ops = total_linear_grad_ops + r_lin_grad.to_int64()
+    total_radial_grad_ops = total_radial_grad_ops + r_rad_grad.to_int64()
+    total_path_fill_ops = total_path_fill_ops + r_path_fill.to_int64()
+    total_path_stroke_ops = total_path_stroke_ops + r_path_stroke.to_int64()
+    total_clip_path_ops = total_clip_path_ops + r_clip_path.to_int64()
+    total_image_ops = total_image_ops + r_showcase_img.to_int64()
 
     let send_ws = (ev : @wire.HostEvent) => {
       ignore(host.send_event(ws, ev).unwrap())
@@ -143,11 +189,15 @@ test "M-02: 200-round full-stack 8-stage endurance stress, layered metrics, and 
     )
 
     // Stage 3: Live Resize & DPI scale switching + periodic 4K (3840x2160) caret blink micro-damage.
-    send_ws(@wire.HostEvent::Resize(width=1120.0, height=660.0, scale_factor=2.0))
+    send_ws(
+      @wire.HostEvent::Resize(width=1120.0, height=660.0, scale_factor=2.0),
+    )
     send_ws(
       @wire.HostEvent::Resize(width=1000.0, height=600.0, scale_factor=1.25),
     )
-    send_ws(@wire.HostEvent::Resize(width=1000.0, height=600.0, scale_factor=1.0))
+    send_ws(
+      @wire.HostEvent::Resize(width=1000.0, height=600.0, scale_factor=1.0),
+    )
 
     if round == 0 || round == 49 || round == 99 || round == 149 || round == 199 {
       send_ws(
@@ -206,7 +256,9 @@ test "M-02: 200-round full-stack 8-stage endurance stress, layered metrics, and 
         rep_len=0,
       ),
     )
-    assert_true(rt.query_workspace_snapshot(ws).unwrap().unwrap().editor_has_marked)
+    assert_true(
+      rt.query_workspace_snapshot(ws).unwrap().unwrap().editor_has_marked,
+    )
     send_ws(
       @wire.HostEvent::ImeInsertText(
         text="中文",
@@ -263,7 +315,45 @@ test "M-02: 200-round full-stack 8-stage endurance stress, layered metrics, and 
     assert_false(snap_ime.editor_has_marked)
     assert_eq(snap_ime.editor_text, "Hello中文")
 
-    // Stage 5: Right-click ContextMenu overlay + Modal FocusTrap open/Tab/close.
+    // Stage 5: Hover Tooltip + Right-click ContextMenu (blurred BoxShadow & visible DrawTextRun) + Modal FocusTrap open/Tab/close.
+    let tip_base_active = ws_pool.active_count()
+    send_ws(
+      @wire.HostEvent::PointerMove(pointer_id=0, x=276.0, y=18.0, modifiers=0),
+    )
+    let f_tip = host.last_frame_of(ws).unwrap()
+    assert_true(f_tip.display_frame.is_stack_balanced())
+    let mut saw_tip_shadow = false
+    let mut saw_tip_text = false
+    let mut tip_text_id : Int32 = 0
+    for op in f_tip.display_frame.ops() {
+      match op {
+        @locus.RenderOp::DrawBoxShadow(_, sh) =>
+          if !sh.inset() && sh.blur_radius() >= 10.0 {
+            saw_tip_shadow = true
+            total_box_shadow_ops = total_box_shadow_ops + 1L
+          }
+        @locus.RenderOp::DrawTextRun(shaped_text~, ..) =>
+          if shaped_text.is_valid() {
+            match ws_pool.text_of(shaped_text.to_raw()) {
+              Some("Open confirm dialog (Cmd+Shift+M)") => {
+                saw_tip_text = true
+                tip_text_id = shaped_text.to_raw()
+              }
+              _ => ()
+            }
+          }
+        _ => ()
+      }
+    }
+    assert_true(saw_tip_shadow)
+    assert_true(saw_tip_text && tip_text_id > 0)
+    send_ws(
+      @wire.HostEvent::PointerMove(pointer_id=0, x=10.0, y=10.0, modifiers=0),
+    )
+    assert_false(ws_pool.is_live(tip_text_id))
+    assert_eq(ws_pool.active_count(), tip_base_active)
+    total_overlay_text_checks = total_overlay_text_checks + 1
+
     send_ws(
       @wire.HostEvent::WorkspaceAction(
         action=@wire.WORKSPACE_ACTION_OPEN_CONTEXT_MENU,
@@ -274,6 +364,35 @@ test "M-02: 200-round full-stack 8-stage endurance stress, layered metrics, and 
     assert_true(
       rt.query_workspace_snapshot(ws).unwrap().unwrap().context_menu_open,
     )
+    let f_menu = host.last_frame_of(ws).unwrap()
+    assert_true(f_menu.display_frame.is_stack_balanced())
+    let mut saw_menu_shadow = false
+    let mut saw_menu_pin = false
+    let mut saw_menu_modal = false
+    let mut menu_pin_id : Int32 = 0
+    for op in f_menu.display_frame.ops() {
+      match op {
+        @locus.RenderOp::DrawBoxShadow(_, sh) =>
+          if !sh.inset() && sh.blur_radius() >= 14.0 {
+            saw_menu_shadow = true
+            total_box_shadow_ops = total_box_shadow_ops + 1L
+          }
+        @locus.RenderOp::DrawTextRun(shaped_text~, ..) =>
+          if shaped_text.is_valid() {
+            match ws_pool.text_of(shaped_text.to_raw()) {
+              Some("Pin Active Row") => {
+                saw_menu_pin = true
+                menu_pin_id = shaped_text.to_raw()
+              }
+              Some("Open Confirm Dialog") => saw_menu_modal = true
+              _ => ()
+            }
+          }
+        _ => ()
+      }
+    }
+    assert_true(saw_menu_shadow)
+    assert_true(saw_menu_pin && saw_menu_modal && menu_pin_id > 0)
     send_ws(
       @wire.HostEvent::PointerDown(
         pointer_id=0,
@@ -297,6 +416,8 @@ test "M-02: 200-round full-stack 8-stage endurance stress, layered metrics, and 
     assert_false(
       rt.query_workspace_snapshot(ws).unwrap().unwrap().context_menu_open,
     )
+    assert_false(ws_pool.is_live(menu_pin_id))
+    total_overlay_text_checks = total_overlay_text_checks + 1
 
     send_ws(
       @wire.HostEvent::WorkspaceAction(
@@ -307,6 +428,29 @@ test "M-02: 200-round full-stack 8-stage endurance stress, layered metrics, and 
     )
     assert_true(rt.query_workspace_snapshot(ws).unwrap().unwrap().modal_open)
     assert_eq(rt.query_interaction_state(ws).unwrap().trap_depth, 1)
+    let f_modal = host.last_frame_of(ws).unwrap()
+    assert_true(f_modal.display_frame.is_stack_balanced())
+    let mut saw_modal_shadow = false
+    let mut saw_modal_title = false
+    for op in f_modal.display_frame.ops() {
+      match op {
+        @locus.RenderOp::DrawBoxShadow(_, sh) =>
+          if !sh.inset() && sh.blur_radius() >= 16.0 {
+            saw_modal_shadow = true
+            total_box_shadow_ops = total_box_shadow_ops + 1L
+          }
+        @locus.RenderOp::DrawTextRun(shaped_text~, ..) =>
+          if shaped_text.is_valid() {
+            match ws_pool.text_of(shaped_text.to_raw()) {
+              Some("Confirm Dialog") => saw_modal_title = true
+              _ => ()
+            }
+          }
+        _ => ()
+      }
+    }
+    assert_true(saw_modal_shadow && saw_modal_title)
+    total_overlay_text_checks = total_overlay_text_checks + 1
     send_ws(
       @wire.HostEvent::KeyEvent(
         key_kind=@wire.KEY_KIND_DOWN,
@@ -351,7 +495,10 @@ test "M-02: 200-round full-stack 8-stage endurance stress, layered metrics, and 
         text="",
       ),
     )
-    assert_eq(rt.query_workspace_snapshot(ws).unwrap().unwrap().tree_visible_count, 24)
+    assert_eq(
+      rt.query_workspace_snapshot(ws).unwrap().unwrap().tree_visible_count,
+      24,
+    )
     total_a11y_actions = total_a11y_actions + 1
 
     // Native Menu command execution + reactive disabled gate.
@@ -421,8 +568,14 @@ test "M-02: 200-round full-stack 8-stage endurance stress, layered metrics, and 
     let fb_files = rt.query_drag_feedback(ws).unwrap()
     assert_true(fb_files.last_drop_accepted)
     assert_eq(fb_files.last_dropped_paths.length(), 2)
-    assert_eq(fb_files.last_dropped_paths[0], "/tmp/测试目录/报告_😀.txt")
-    assert_eq(fb_files.last_dropped_paths[1], "C:/用户/文档/汇总_🎉.xlsx")
+    assert_eq(
+      fb_files.last_dropped_paths[0],
+      "/tmp/测试目录/报告_😀.txt",
+    )
+    assert_eq(
+      fb_files.last_dropped_paths[1],
+      "C:/用户/文档/汇总_🎉.xlsx",
+    )
 
     send_ws(
       @wire.HostEvent::DragDrop(
@@ -459,12 +612,7 @@ test "M-02: 200-round full-stack 8-stage endurance stress, layered metrics, and 
     host.reject_staged(ws).unwrap()
     assert_false(ws_session.has_pending_commit())
     send_ws(
-      @wire.HostEvent::PointerMove(
-        pointer_id=0,
-        x=400.0,
-        y=82.0,
-        modifiers=0,
-      ),
+      @wire.HostEvent::PointerMove(pointer_id=0, x=400.0, y=82.0, modifiers=0),
     )
     assert_false(ws_session.has_pending_commit())
     total_reject_recoveries = total_reject_recoveries + 1
@@ -513,6 +661,14 @@ test "M-02: 200-round full-stack 8-stage endurance stress, layered metrics, and 
   assert_eq(total_menu_commands, rounds)
   assert_eq(total_drops_accepted, rounds * 2)
   assert_eq(total_reject_recoveries, rounds)
+  assert_true(total_linear_grad_ops >= rounds.to_int64())
+  assert_true(total_radial_grad_ops >= rounds.to_int64())
+  assert_true(total_path_fill_ops >= rounds.to_int64())
+  assert_true(total_path_stroke_ops >= rounds.to_int64())
+  assert_true(total_clip_path_ops >= rounds.to_int64())
+  assert_true(total_box_shadow_ops >= (rounds * 3).to_int64())
+  assert_true(total_image_ops >= rounds.to_int64())
+  assert_eq(total_overlay_text_checks, rounds * 3)
   assert_eq(rt.active_window_count(), 0)
   assert_true(rt.is_runtime_clean())
   let hit_rate_pct = total_layout_cache_hits * 100L / total_layout_visited
@@ -537,6 +693,22 @@ test "M-02: 200-round full-stack 8-stage endurance stress, layered metrics, and 
     total_shaped_alloc.to_string() +
     "/" +
     total_shaped_release.to_string() +
+    " lin_grad=" +
+    total_linear_grad_ops.to_string() +
+    " rad_grad=" +
+    total_radial_grad_ops.to_string() +
+    " path_fill=" +
+    total_path_fill_ops.to_string() +
+    " path_stroke=" +
+    total_path_stroke_ops.to_string() +
+    " clip_path=" +
+    total_clip_path_ops.to_string() +
+    " box_shadow=" +
+    total_box_shadow_ops.to_string() +
+    " image_ops=" +
+    total_image_ops.to_string() +
+    " overlay_text_checks=" +
+    total_overlay_text_checks.to_string() +
     " runtime_clean=true",
   )
 }
