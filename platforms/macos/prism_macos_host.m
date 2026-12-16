@@ -2286,6 +2286,11 @@ static void draw_box_shadow_macos(
       op->rounded_rect.rect.width <= 0.0 || op->rounded_rect.rect.height <= 0.0) {
     return;
   }
+  CGRect clip_bb = CGContextGetClipBoundingBox(cg);
+  if (CGRectIsEmpty(clip_bb) || CGRectIsNull(clip_bb)) {
+    return;
+  }
+
   CGPathRef box_path = create_rounded_rect_path(&op->rounded_rect);
   if (box_path == NULL) {
     return;
@@ -2297,14 +2302,20 @@ static void draw_box_shadow_macos(
   double ctm_scale = (det > 0.0 && isfinite(det)) ? sqrt(det) : 1.0;
 
   if (!op->shadow_inset) {
-    /* Outer box shadow: apply spread_radius, exclude box interior so semi-transparent boxes have ZERO black artifact. */
+    /* Outer box shadow: apply spread_radius, cull if ink bounds do not intersect active clip,
+     * and exclude box interior so semi-transparent boxes have ZERO black artifact. */
     prism_rounded_rect_t spread_rr;
     if (!inflate_rounded_rect(&op->rounded_rect, op->shadow_spread_radius, &spread_rr)) {
       CGPathRelease(box_path);
       return;
     }
-    CGRect clip_bb = CGContextGetClipBoundingBox(cg);
-    if (CGRectIsEmpty(clip_bb) || CGRectIsNull(clip_bb)) {
+    double blur_ext = 3.0 * blur + 4.0;
+    CGRect shadow_ink = CGRectMake(
+        (CGFloat)(spread_rr.rect.x + op->shadow_offset.x - blur_ext),
+        (CGFloat)(spread_rr.rect.y + op->shadow_offset.y - blur_ext),
+        (CGFloat)(spread_rr.rect.width + 2.0 * blur_ext),
+        (CGFloat)(spread_rr.rect.height + 2.0 * blur_ext));
+    if (!CGRectIntersectsRect(shadow_ink, clip_bb)) {
       CGPathRelease(box_path);
       return;
     }
@@ -2332,8 +2343,11 @@ static void draw_box_shadow_macos(
         CGPathRelease(sp);
       }
     } else {
-      double far_x = (double)clip_bb.size.width + spread_rr.rect.width + 6.0 * blur +
-                     fabs(op->shadow_offset.x) + 1024.0;
+      /* Place caster strictly left of clip_bb.min_x in current user space so it can NEVER
+       * land inside any active partial damage rect or transformed coordinate space (DEF-01). */
+      double clip_min_x = (double)CGRectGetMinX(clip_bb);
+      double caster_max_x = spread_rr.rect.x + spread_rr.rect.width;
+      double far_x = fmax(0.0, caster_max_x - clip_min_x) + 6.0 * blur + 1024.0;
       spread_rr.rect.x -= far_x;
       CGPathRef caster = create_rounded_rect_path(&spread_rr);
       if (caster != NULL) {
@@ -2369,7 +2383,17 @@ static void draw_box_shadow_macos(
     return;
   }
 
-  /* Inset box shadow: strictly clipped inside box_path, ZERO exterior pixel pollution. */
+  /* Inset box shadow: cull if box does not intersect active clip; strictly clipped inside box_path. */
+  CGRect box_r = CGRectMake(
+      (CGFloat)op->rounded_rect.rect.x,
+      (CGFloat)op->rounded_rect.rect.y,
+      (CGFloat)op->rounded_rect.rect.width,
+      (CGFloat)op->rounded_rect.rect.height);
+  if (!CGRectIntersectsRect(box_r, clip_bb)) {
+    CGPathRelease(box_path);
+    return;
+  }
+
   CGContextSaveGState(cg);
   CGContextAddPath(cg, box_path);
   CGContextClip(cg);
@@ -2406,8 +2430,9 @@ static void draw_box_shadow_macos(
         CGPathRelease(hole_path);
       }
     } else {
-      double far_x = (double)frame_rect.size.width + 6.0 * blur +
-                     fabs(op->shadow_offset.x) + 1024.0;
+      double safe_min_x = fmin((double)CGRectGetMinX(clip_bb), op->rounded_rect.rect.x);
+      double frame_max_x = (double)CGRectGetMaxX(frame_rect);
+      double far_x = fmax(0.0, frame_max_x - safe_min_x) + 6.0 * blur + 1024.0;
       CGRect shifted_frame = CGRectOffset(frame_rect, (CGFloat)(-far_x), 0.0);
       hole_rr.rect.x -= far_x;
       CGPathRef hole_path = create_rounded_rect_path(&hole_rr);

@@ -5742,7 +5742,12 @@ static void mw_path_close(mac_wire_buf_t *b) {
   mw_i32(b, 0);
 }
 
-static void mw_begin_df(mac_wire_buf_t *df, double dmg_w, double dmg_h) {
+static void mw_begin_df_rect(
+    mac_wire_buf_t *df,
+    double dmg_x,
+    double dmg_y,
+    double dmg_w,
+    double dmg_h) {
   memset(df, 0, sizeof(*df));
   mw_u32(df, PRISM_LOCUS_WIRE_MAGIC);
   mw_i32(df, PRISM_LOCUS_WIRE_VERSION);
@@ -5750,7 +5755,26 @@ static void mw_begin_df(mac_wire_buf_t *df, double dmg_w, double dmg_h) {
   mw_i32(df, 0); /* command_count placeholder */
   mw_i32(df, 0); /* byte_len placeholder */
   mw_i32(df, 0); /* flags */
-  mw_rect(df, 0.0, 0.0, dmg_w, dmg_h);
+  mw_rect(df, dmg_x, dmg_y, dmg_w, dmg_h);
+}
+
+static void mw_begin_df(mac_wire_buf_t *df, double dmg_w, double dmg_h) {
+  mw_begin_df_rect(df, 0.0, 0.0, dmg_w, dmg_h);
+}
+
+static void mw_push_transform(
+    mac_wire_buf_t *df,
+    double a, double b, double c, double d, double e, double f) {
+  mw_i32(df, PRISM_LOCUS_OP_PUSH_TRANSFORM);
+  mw_i32(df, 56);
+  mw_f64(df, a); mw_f64(df, b);
+  mw_f64(df, c); mw_f64(df, d);
+  mw_f64(df, e); mw_f64(df, f);
+}
+
+static void mw_pop_transform(mac_wire_buf_t *df) {
+  mw_i32(df, PRISM_LOCUS_OP_POP_TRANSFORM);
+  mw_i32(df, 8);
 }
 
 static int32_t mw_rasterize_df(
@@ -7013,6 +7037,249 @@ static void test_m02_character_index_for_point_coretext_hit_and_surrogates(void)
          hit_indices[4], hit_indices[5], end_idx, scrolled_idx);
 }
 
+/* ---- Test 49-52 (DEF-01 Regression): Partial Damage, Wide/4K Distant & Transformed Shadows ---- */
+
+static void test_m02_def01_partial_damage_distant_and_transformed_shadows(
+    prism_macos_backend_t backend,
+    double scale_factor,
+    const char *label) {
+  g_tests_run += 1;
+
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg.logical_width = 1600.0;
+  cfg.logical_height = 220.0;
+  cfg.scale_factor = scale_factor;
+  cfg.requested_backend = backend;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "DEF-01 wide host created");
+
+  int32_t pw = 0, ph = 0;
+  prism_macos_host_get_physical_size(host, &pw, &ph);
+  size_t fb_bytes = (size_t)pw * (size_t)ph * 4U;
+  uint8_t *fb = (uint8_t *)malloc(fb_bytes);
+  CHECK(fb != NULL, "alloc DEF-01 fb");
+  int32_t sc = (int32_t)llround(scale_factor);
+
+  /* Case 1: Exact DEF-01 reproducer — partial left damage (0,0,120,120) with distant world-space outer shadow
+   * at (1280,20,120,80), blur=8, spread=4, offset=(0,4) + negative offset + inset shadow -> MUST leave 0 non-white pixels. */
+  {
+    mac_wire_buf_t df;
+    mw_begin_df_rect(&df, 0.0, 0.0, 120.0, 120.0);
+    int32_t ops = 0;
+    /* Distant outer shadow (+offset) */
+    {
+      size_t s = df.len;
+      mw_i32(&df, PRISM_LOCUS_OP_DRAW_BOX_SHADOW);
+      mw_i32(&df, 0);
+      mw_rrect(&df, 1280.0, 20.0, 120.0, 80.0, 8.0);
+      mw_f64(&df, 0.0); mw_f64(&df, 4.0);
+      mw_f64(&df, 8.0); mw_f64(&df, 4.0);
+      mw_color(&df, 0.0, 0.0, 0.0, 0.85);
+      mw_i32(&df, 0); mw_i32(&df, 0);
+      mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+      ops += 1;
+    }
+    /* Distant outer shadow (-offset.x) */
+    {
+      size_t s = df.len;
+      mw_i32(&df, PRISM_LOCUS_OP_DRAW_BOX_SHADOW);
+      mw_i32(&df, 0);
+      mw_rrect(&df, 1340.0, 20.0, 120.0, 80.0, 8.0);
+      mw_f64(&df, -12.0); mw_f64(&df, 4.0);
+      mw_f64(&df, 10.0); mw_f64(&df, 2.0);
+      mw_color(&df, 0.0, 0.0, 0.0, 0.85);
+      mw_i32(&df, 0); mw_i32(&df, 0);
+      mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+      ops += 1;
+    }
+    /* Distant inset shadow */
+    {
+      size_t s = df.len;
+      mw_i32(&df, PRISM_LOCUS_OP_DRAW_BOX_SHADOW);
+      mw_i32(&df, 0);
+      mw_rrect(&df, 1280.0, 110.0, 120.0, 80.0, 8.0);
+      mw_f64(&df, 4.0); mw_f64(&df, 6.0);
+      mw_f64(&df, 8.0); mw_f64(&df, 2.0);
+      mw_color(&df, 0.0, 0.0, 0.0, 0.85);
+      mw_i32(&df, 1); mw_i32(&df, 0);
+      mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+      ops += 1;
+    }
+    CHECK_EQ_I32(mw_rasterize_df(host, &df, ops), PRISM_OK, "DEF-01 case1 rasterize ok");
+    CHECK_EQ_I32(prism_macos_host_read_pixels(host, fb, fb_bytes), PRISM_OK, "DEF-01 case1 read");
+    int32_t polluted = count_non_bg_pixels(fb, pw, ph, 0, 0, 120 * sc, 120 * sc, 255, 255, 255);
+    CHECK_EQ_I32(polluted, 0, "DEF-01 distant world-space shadows leave 0 non-white pixels in unrelated left damage");
+  }
+
+  /* Case 2: PushTransform(translate(1280, 0)) local-origin outer shadow + unrelated left partial damage */
+  {
+    mac_wire_buf_t df;
+    mw_begin_df_rect(&df, 0.0, 0.0, 120.0, 120.0);
+    int32_t ops = 0;
+    mw_push_transform(&df, 1.0, 0.0, 0.0, 1.0, 1280.0, 0.0);
+    ops += 1;
+    {
+      size_t s = df.len;
+      mw_i32(&df, PRISM_LOCUS_OP_DRAW_BOX_SHADOW);
+      mw_i32(&df, 0);
+      mw_rrect(&df, 0.0, 20.0, 120.0, 80.0, 8.0);
+      mw_f64(&df, 0.0); mw_f64(&df, 4.0);
+      mw_f64(&df, 8.0); mw_f64(&df, 4.0);
+      mw_color(&df, 0.0, 0.0, 0.0, 0.85);
+      mw_i32(&df, 0); mw_i32(&df, 0);
+      mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+      ops += 1;
+    }
+    mw_pop_transform(&df);
+    ops += 1;
+    CHECK_EQ_I32(mw_rasterize_df(host, &df, ops), PRISM_OK, "DEF-01 case2 transform rasterize ok");
+    CHECK_EQ_I32(prism_macos_host_read_pixels(host, fb, fb_bytes), PRISM_OK, "DEF-01 case2 read");
+    int32_t polluted = count_non_bg_pixels(fb, pw, ph, 0, 0, 120 * sc, 120 * sc, 255, 255, 255);
+    CHECK_EQ_I32(polluted, 0, "DEF-01 PushTransform(translate) distant shadow leaves 0 non-white pixels in left damage");
+  }
+
+  /* Case 3: Partial damage intersects ONLY the shadow's bottom blur trail (not the box itself!):
+   * Box at (1280, 40, 120, 80), offset=(0, 10), blur=8, spread=4 -> bottom box edge is y=120;
+   * damage_rect = (1280, 122, 120, 45) hits ONLY the blurred shadow trail below the box. */
+  {
+    mac_wire_buf_t df;
+    mw_begin_df_rect(&df, 1280.0, 122.0, 120.0, 45.0);
+    int32_t ops = 0;
+    {
+      size_t s = df.len;
+      mw_i32(&df, PRISM_LOCUS_OP_DRAW_BOX_SHADOW);
+      mw_i32(&df, 0);
+      mw_rrect(&df, 1280.0, 40.0, 120.0, 80.0, 8.0);
+      mw_f64(&df, 0.0); mw_f64(&df, 10.0);
+      mw_f64(&df, 8.0); mw_f64(&df, 4.0);
+      mw_color(&df, 0.0, 0.0, 0.0, 0.85);
+      mw_i32(&df, 0); mw_i32(&df, 0);
+      mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+      ops += 1;
+    }
+    CHECK_EQ_I32(mw_rasterize_df(host, &df, ops), PRISM_OK, "DEF-01 case3 trail-only damage rasterize ok");
+    CHECK_EQ_I32(prism_macos_host_read_pixels(host, fb, fb_bytes), PRISM_OK, "DEF-01 case3 read");
+    /* Verify smooth blurred shadow pixels in trail AND zero opaque black (0,0,0,255) caster artifact */
+    uint8_t trail_near[4], trail_mid[4];
+    sample_pixel(fb, pw, ph, 1340 * sc, 125 * sc, trail_near);
+    sample_pixel(fb, pw, ph, 1340 * sc, 136 * sc, trail_mid);
+    CHECK(trail_near[0] > 20 && trail_near[0] < 160, "trail-only damage has real semi-transparent shadow peak (not solid black caster)");
+    CHECK(trail_mid[0] > trail_near[0] + 15 && trail_mid[0] < 248, "trail-only damage attenuates smoothly with distance");
+    int32_t pure_black = count_color_near_pixels(fb, pw, ph, 1280 * sc, 122 * sc, 1400 * sc, 167 * sc, 0, 0, 0, 2);
+    CHECK_EQ_I32(pure_black, 0, "trail-only damage contains 0 opaque solid-black caster pixels");
+    /* Left unrelated area & box interior above damage_rect stay pure white */
+    CHECK_EQ_I32(count_non_bg_pixels(fb, pw, ph, 0, 0, 200 * sc, 200 * sc, 255, 255, 255), 0,
+                 "trail-only damage leaves left region untouched white");
+    CHECK_EQ_I32(count_non_bg_pixels(fb, pw, ph, 1280 * sc, 40 * sc, 1400 * sc, 120 * sc, 255, 255, 255), 0,
+                 "trail-only damage leaves box interior untouched white");
+  }
+
+  /* Case 4: Partial damage COMPLETELY INSIDE a semi-transparent shadowed box + PushTransform(translate+scale) */
+  {
+    mac_wire_buf_t df;
+    mw_begin_df_rect(&df, 1300.0, 60.0, 60.0, 40.0);
+    int32_t ops = 0;
+    mw_push_transform(&df, 1.0, 0.0, 0.0, 1.0, 1280.0, 40.0);
+    ops += 1;
+    {
+      size_t s = df.len;
+      mw_i32(&df, PRISM_LOCUS_OP_DRAW_BOX_SHADOW);
+      mw_i32(&df, 0);
+      mw_rrect(&df, 0.0, 0.0, 120.0, 80.0, 8.0);
+      mw_f64(&df, 6.0); mw_f64(&df, 8.0);
+      mw_f64(&df, 8.0); mw_f64(&df, 4.0);
+      mw_color(&df, 0.0, 0.0, 0.0, 0.85);
+      mw_i32(&df, 0); mw_i32(&df, 0);
+      mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+      ops += 1;
+    }
+    {
+      size_t s = df.len;
+      mw_i32(&df, PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_FILL);
+      mw_i32(&df, 0);
+      mw_rrect(&df, 0.0, 0.0, 120.0, 80.0, 8.0);
+      mw_paint_solid(&df, 0.0, 0.0, 1.0, 0.5);
+      mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+      ops += 1;
+    }
+    mw_pop_transform(&df);
+    ops += 1;
+    CHECK_EQ_I32(mw_rasterize_df(host, &df, ops), PRISM_OK, "DEF-01 case4 inside-box damage ok");
+    CHECK_EQ_I32(prism_macos_host_read_pixels(host, fb, fb_bytes), PRISM_OK, "DEF-01 case4 read");
+    uint8_t in_px[4];
+    sample_pixel(fb, pw, ph, 1330 * sc, 80 * sc, in_px);
+    CHECK(color_near(in_px, 128, 128, 255, 3),
+          "partial damage inside semi-transparent transformed box has ZERO black shadow artifact");
+  }
+
+  free(fb);
+  prism_session_diagnostics_t diag;
+  prism_macos_host_stats_t st;
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &diag, &st), 0, "DEF-01 wide host clean");
+
+  /* Case 5: 4K width (3840x240) @ 1x — distant outer & inset shadows at x=2800 with left damage (0,0,120,120) */
+  if (scale_factor < 1.5) {
+    prism_macos_host_config_t cfg4k = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg4k.logical_width = 3840.0;
+    cfg4k.logical_height = 240.0;
+    cfg4k.scale_factor = 1.0;
+    cfg4k.requested_backend = backend;
+    prism_macos_host_t *h4k = prism_macos_host_create(&cfg4k);
+    CHECK(h4k != NULL, "DEF-01 4K host created");
+    int32_t pw4 = 0, ph4 = 0;
+    prism_macos_host_get_physical_size(h4k, &pw4, &ph4);
+    size_t fb4_bytes = (size_t)pw4 * (size_t)ph4 * 4U;
+    uint8_t *fb4 = (uint8_t *)malloc(fb4_bytes);
+    CHECK(fb4 != NULL, "alloc 4K fb");
+
+    mac_wire_buf_t df4;
+    mw_begin_df_rect(&df4, 0.0, 0.0, 120.0, 120.0);
+    int32_t ops4 = 0;
+    /* Distant outer shadow at x=2800 & scaled transform at x=2400 */
+    {
+      size_t s = df4.len;
+      mw_i32(&df4, PRISM_LOCUS_OP_DRAW_BOX_SHADOW);
+      mw_i32(&df4, 0);
+      mw_rrect(&df4, 2800.0, 30.0, 200.0, 100.0, 10.0);
+      mw_f64(&df4, -8.0); mw_f64(&df4, 6.0);
+      mw_f64(&df4, 12.0); mw_f64(&df4, 4.0);
+      mw_color(&df4, 0.0, 0.0, 0.0, 0.85);
+      mw_i32(&df4, 0); mw_i32(&df4, 0);
+      mw_patch_i32(&df4, s + 4, (int32_t)(df4.len - s));
+      ops4 += 1;
+    }
+    mw_push_transform(&df4, 1.5, 0.0, 0.0, 1.5, 2000.0, 10.0);
+    ops4 += 1;
+    {
+      size_t s = df4.len;
+      mw_i32(&df4, PRISM_LOCUS_OP_DRAW_BOX_SHADOW);
+      mw_i32(&df4, 0);
+      mw_rrect(&df4, 20.0, 20.0, 120.0, 80.0, 8.0);
+      mw_f64(&df4, 4.0); mw_f64(&df4, 4.0);
+      mw_f64(&df4, 10.0); mw_f64(&df4, 2.0);
+      mw_color(&df4, 0.0, 0.0, 0.0, 0.85);
+      mw_i32(&df4, 0); mw_i32(&df4, 0);
+      mw_patch_i32(&df4, s + 4, (int32_t)(df4.len - s));
+      ops4 += 1;
+    }
+    mw_pop_transform(&df4);
+    ops4 += 1;
+    CHECK_EQ_I32(mw_rasterize_df(h4k, &df4, ops4), PRISM_OK, "DEF-01 4K rasterize ok");
+    CHECK_EQ_I32(prism_macos_host_read_pixels(h4k, fb4, fb4_bytes), PRISM_OK, "DEF-01 4K read");
+    CHECK_EQ_I32(count_non_bg_pixels(fb4, pw4, ph4, 0, 0, 120, 120, 255, 255, 255), 0,
+                 "DEF-01 4K distant/scaled shadows leave 0 non-white pixels in unrelated left damage");
+
+    free(fb4);
+    prism_session_diagnostics_t d4;
+    prism_macos_host_stats_t s4;
+    CHECK_EQ_I32((int32_t)prism_macos_host_destroy(h4k, &d4, &s4), 0, "DEF-01 4K host clean");
+  }
+
+  printf("  [ok] m02_def01_partial_damage_shadows (%s, distant+transform+trail_only+inside_box+4K zero_artifact=1)\n",
+         label);
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -7072,6 +7339,11 @@ int main(void) {
     test_m02_blend_modes_opacity_layer(PRISM_MACOS_BACKEND_AUTO, "AUTO/Metal");
     test_m02_blend_modes_opacity_layer(PRISM_MACOS_BACKEND_CG, "CG-fallback");
     test_m02_character_index_for_point_coretext_hit_and_surrogates();
+    /* DEF-01 regression: wide/4K partial damage with distant, transformed, trail-only & inside-box shadows */
+    test_m02_def01_partial_damage_distant_and_transformed_shadows(PRISM_MACOS_BACKEND_AUTO, 1.0, "AUTO/Metal@1x");
+    test_m02_def01_partial_damage_distant_and_transformed_shadows(PRISM_MACOS_BACKEND_AUTO, 2.0, "AUTO/Metal@2x");
+    test_m02_def01_partial_damage_distant_and_transformed_shadows(PRISM_MACOS_BACKEND_CG, 1.0, "CG-fallback@1x");
+    test_m02_def01_partial_damage_distant_and_transformed_shadows(PRISM_MACOS_BACKEND_CG, 2.0, "CG-fallback@2x");
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();
