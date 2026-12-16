@@ -234,6 +234,7 @@ static void win_run_loop_vsync_step(prism_windows_host_t *host);
 static void win_apply_appearance(
     prism_windows_host_t *host,
     prism_windows_appearance_t appearance);
+static void teardown_graphics_device_and_backing(prism_windows_host_t *host);
 
 static void sanitize_win_constraints(
     double min_w,
