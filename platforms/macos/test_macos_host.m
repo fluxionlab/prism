@@ -7280,6 +7280,414 @@ static void test_m02_def01_partial_damage_distant_and_transformed_shadows(
          label);
 }
 
+/* ---- M-01.1 Dual-mode Onscreen Shell, CAMetalLayer/CG Fallback, VSync 100-Move Coalescing & NSTimer ---- */
+
+static void test_m01_macos_onscreen_window_shell_constraints_and_appearance(void) {
+  g_tests_run += 1;
+  prism_macos_host_config_t cfg = prism_macos_host_onscreen_config(PRISM_APP_KIND_COUNTER);
+  cfg.logical_width = 420.0;
+  cfg.logical_height = 320.0;
+  cfg.scale_factor = 1.0;
+  cfg.title_utf8 = "Prism Onscreen Shell";
+  cfg.min_logical_width = 260.0;
+  cfg.min_logical_height = 180.0;
+  cfg.max_logical_width = 640.0;
+  cfg.max_logical_height = 480.0;
+  cfg.appearance = PRISM_MACOS_APPEARANCE_DARK;
+  cfg.caret_blink_interval_ms = 0;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "onscreen host created");
+  if (host == NULL) return;
+
+  prism_macos_host_stats_t st = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32((int32_t)st.window_mode, (int32_t)PRISM_MACOS_WINDOW_MODE_ONSCREEN, "window_mode == ONSCREEN");
+  CHECK_EQ_I32(st.nsapp_activation_policy, (int32_t)NSApplicationActivationPolicyRegular, "NSApp Regular policy");
+  CHECK_EQ_I32(st.nswindow_created, 1, "NSWindow created");
+  CHECK_EQ_I32(st.nswindow_released_when_closed, 0, "releasedWhenClosed == NO");
+  CHECK_EQ_I32(st.nswindow_style_has_miniaturizable, 1, "styleMask has Miniaturizable");
+  CHECK_EQ_I32(st.nswindow_allows_fullscreen, 1, "collectionBehavior has FullScreenPrimary");
+  CHECK_EQ_I32(st.nswindow_is_visible, 1, "onscreen NSWindow is visible");
+  CHECK_EQ_I32((int32_t)st.active_appearance, (int32_t)PRISM_MACOS_APPEARANCE_DARK, "initial appearance DARK");
+
+  NSWindow *win = prism_macos_host_get_nswindow(host);
+  NSView *view = prism_macos_host_get_nsview(host);
+  CHECK(win != nil && view != nil, "NSWindow and NSView non-nil");
+  if (win != nil) {
+    NSWindowStyleMask sm = [win styleMask];
+    CHECK((sm & NSWindowStyleMaskTitled) != 0 &&
+              (sm & NSWindowStyleMaskClosable) != 0 &&
+              (sm & NSWindowStyleMaskMiniaturizable) != 0 &&
+              (sm & NSWindowStyleMaskResizable) != 0,
+          "NSWindow styleMask has Titled|Closable|Miniaturizable|Resizable");
+    CHECK(([win collectionBehavior] & NSWindowCollectionBehaviorFullScreenPrimary) != 0,
+          "NSWindow supports fullscreen primary");
+    CHECK([[win appearance].name isEqualToString:NSAppearanceNameDarkAqua],
+          "NSWindow dark appearance applied");
+  }
+
+  /* Title get/set */
+  char title_buf[128];
+  CHECK_EQ_I32(prism_macos_host_get_title(host, title_buf, sizeof(title_buf)), PRISM_OK, "get initial title");
+  CHECK(strcmp(title_buf, "Prism Onscreen Shell") == 0, "initial title matches");
+  CHECK_EQ_I32(prism_macos_host_set_title(host, "Prism Updated Title"), PRISM_OK, "set updated title");
+  CHECK_EQ_I32(prism_macos_host_get_title(host, title_buf, sizeof(title_buf)), PRISM_OK, "get updated title");
+  CHECK(strcmp(title_buf, "Prism Updated Title") == 0, "updated title matches");
+
+  /* Appearance switching (LIGHT -> SYSTEM -> invalid rejected) */
+  CHECK_EQ_I32(prism_macos_host_set_appearance(host, PRISM_MACOS_APPEARANCE_LIGHT), PRISM_OK, "set LIGHT");
+  CHECK(win != nil && [[win appearance].name isEqualToString:NSAppearanceNameAqua], "NSWindow Aqua applied");
+  CHECK_EQ_I32(prism_macos_host_set_appearance(host, PRISM_MACOS_APPEARANCE_SYSTEM), PRISM_OK, "set SYSTEM");
+  CHECK(win != nil && [win appearance] == nil, "NSWindow system appearance nil");
+  CHECK_EQ_I32(
+      prism_macos_host_set_appearance(host, (prism_macos_appearance_t)99),
+      PRISM_ERR_INVALID_ARG,
+      "invalid appearance rejected");
+
+  /* Initial render & CAMetalLayer check */
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "onscreen initial render");
+  st = prism_macos_host_get_stats(host);
+  if (st.active_backend == PRISM_MACOS_BACKEND_METAL) {
+    CHECK_EQ_I32(st.metal_layer_attached, 1, "CAMetalLayer attached in Onscreen+Metal mode");
+    CHECK(view != nil && [[view layer] isKindOfClass:[CAMetalLayer class]],
+          "PrismHostView backing layer is CAMetalLayer");
+    CHECK(st.metal_present_frames >= 1, "at least 1 Metal drawable frame presented");
+  }
+
+  /* Size constraints: query, negative invalid rejection, and clamping via Live Resize + delegate */
+  double min_w = 0.0, min_h = 0.0, max_w = 0.0, max_h = 0.0;
+  CHECK_EQ_I32(
+      prism_macos_host_get_size_constraints(host, &min_w, &min_h, &max_w, &max_h),
+      PRISM_OK,
+      "get size constraints");
+  CHECK(fabs(min_w - 260.0) < 1e-6 && fabs(min_h - 180.0) < 1e-6 &&
+            fabs(max_w - 640.0) < 1e-6 && fabs(max_h - 480.0) < 1e-6,
+        "size constraints match configured values");
+  CHECK_EQ_I32(
+      prism_macos_host_set_size_constraints(host, -10.0, 100.0, 500.0, 500.0),
+      PRISM_ERR_INVALID_ARG,
+      "negative size constraint rejected");
+
+  /* Clamp below minimum -> (260, 180), and verify Live Resize sync presentation */
+  CHECK_EQ_I32(prism_macos_host_begin_live_resize(host), PRISM_OK, "begin live resize");
+  CHECK_EQ_I32(prism_macos_host_live_resize_to(host, 100.0, 80.0), PRISM_OK, "resize below min");
+  int32_t pw = 0, ph = 0;
+  prism_macos_host_get_physical_size(host, &pw, &ph);
+  CHECK_EQ_I32(pw, 260, "below-min width clamped to 260");
+  CHECK_EQ_I32(ph, 180, "below-min height clamped to 180");
+
+  /* Clamp above maximum -> (640, 480) */
+  CHECK_EQ_I32(prism_macos_host_live_resize_to(host, 1200.0, 900.0), PRISM_OK, "resize above max");
+  prism_macos_host_get_physical_size(host, &pw, &ph);
+  CHECK_EQ_I32(pw, 640, "above-max width clamped to 640");
+  CHECK_EQ_I32(ph, 480, "above-max height clamped to 480");
+  CHECK_EQ_I32(prism_macos_host_end_live_resize(host), PRISM_OK, "end live resize");
+
+  /* Verify NSWindowDelegate windowWillResize:toSize: clamps out-of-range proposed frames */
+  if (win != nil && [win delegate] != nil &&
+      [[win delegate] respondsToSelector:@selector(windowWillResize:toSize:)]) {
+    NSSize tiny_frame = [[win delegate] windowWillResize:win toSize:NSMakeSize(50.0, 50.0)];
+    NSRect tiny_content = [win contentRectForFrameRect:NSMakeRect(0.0, 0.0, tiny_frame.width, tiny_frame.height)];
+    CHECK(fabs((double)tiny_content.size.width - 260.0) < 1.5 &&
+              fabs((double)tiny_content.size.height - 180.0) < 1.5,
+          "windowWillResize clamps tiny size to min");
+    NSSize huge_frame = [[win delegate] windowWillResize:win toSize:NSMakeSize(2000.0, 2000.0)];
+    NSRect huge_content = [win contentRectForFrameRect:NSMakeRect(0.0, 0.0, huge_frame.width, huge_frame.height)];
+    CHECK(fabs((double)huge_content.size.width - 640.0) < 1.5 &&
+              fabs((double)huge_content.size.height - 480.0) < 1.5,
+          "windowWillResize clamps huge size to max");
+  }
+
+  st = prism_macos_host_get_stats(host);
+  CHECK(st.live_resize_sync_frames >= 2, "live resize synchronously rendered >= 2 frames");
+  if (st.active_backend == PRISM_MACOS_BACKEND_METAL) {
+    CHECK(st.metal_present_sync_tx_frames >= 2,
+          "live resize presented with presentsWithTransaction = YES");
+  }
+
+  prism_session_diagnostics_t final_diag;
+  prism_macos_host_stats_t final_stats;
+  size_t leaked = prism_macos_host_destroy(host, &final_diag, &final_stats);
+  CHECK_EQ_I32((int32_t)leaked, 0, "onscreen shell test leaked 0");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "onscreen shell strictly clean");
+  CHECK_EQ_I32(final_stats.ct_live_count, 0, "ct_live == 0");
+  CHECK_EQ_I32(final_stats.ct_retain_anomalies, 0, "ct_retain_anomalies == 0");
+  printf("  [ok] m01_macos_onscreen_window_shell (backend=%d metal_layer=%d presents=%d sync_tx=%d)\n",
+         (int)final_stats.active_backend,
+         final_stats.metal_layer_attached,
+         final_stats.metal_present_frames,
+         final_stats.metal_present_sync_tx_frames);
+}
+
+static void test_m01_macos_onscreen_cg_fallback_draw_rect_orientation(void) {
+  g_tests_run += 1;
+  prism_macos_host_config_t cfg = prism_macos_host_onscreen_config(PRISM_APP_KIND_COUNTER);
+  cfg.logical_width = 400.0;
+  cfg.logical_height = 300.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = PRISM_MACOS_BACKEND_CG;
+  cfg.title_utf8 = "Prism CG Fallback";
+  cfg.caret_blink_interval_ms = 0;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "onscreen CG fallback host created");
+  if (host == NULL) return;
+
+  prism_macos_host_stats_t st = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32((int32_t)st.active_backend, (int32_t)PRISM_MACOS_BACKEND_CG, "active backend is CG");
+  CHECK_EQ_I32(st.metal_layer_attached, 0, "no CAMetalLayer in CG fallback mode");
+
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "CG fallback render frame 0");
+
+  int32_t pw = 0, ph = 0;
+  prism_macos_host_get_physical_size(host, &pw, &ph);
+  CHECK_EQ_I32(pw, 400, "CG fallback width == 400");
+  CHECK_EQ_I32(ph, 300, "CG fallback height == 300");
+
+  size_t bytes = (size_t)pw * (size_t)ph * 4U;
+  uint8_t *backing = (uint8_t *)malloc(bytes);
+  uint8_t *drawn = (uint8_t *)malloc(bytes);
+  CHECK(backing != NULL && drawn != NULL, "allocated readback buffers");
+  if (backing != NULL && drawn != NULL) {
+    CHECK_EQ_I32(prism_macos_host_read_pixels(host, backing, bytes), PRISM_OK, "read backing pixels");
+    CHECK_EQ_I32(
+        prism_macos_host_capture_cg_fallback_draw_rect(host, drawn, bytes),
+        PRISM_OK,
+        "capture CG fallback drawRect:");
+
+    st = prism_macos_host_get_stats(host);
+    CHECK(st.cg_draw_rect_frames >= 1, "drawRect: executed at least once");
+
+    /* Counter UI lives in top rows (y < 100); bottom rows (y >= 220) are pure white.
+     * Verify exact top-down orientation parity (not vertically flipped!). */
+    int32_t top_non_white = 0;
+    int32_t bottom_non_white = 0;
+    int32_t mismatched_pixels = 0;
+    for (int32_t y = 0; y < ph; y++) {
+      for (int32_t x = 0; x < pw; x++) {
+        size_t off = ((size_t)y * (size_t)pw + (size_t)x) * 4U;
+        int is_white = (drawn[off] == 255 && drawn[off + 1] == 255 &&
+                        drawn[off + 2] == 255 && drawn[off + 3] == 255);
+        if (y < 100 && !is_white) top_non_white += 1;
+        if (y >= 220 && !is_white) bottom_non_white += 1;
+        if (abs((int)drawn[off] - (int)backing[off]) > 1 ||
+            abs((int)drawn[off + 1] - (int)backing[off + 1]) > 1 ||
+            abs((int)drawn[off + 2] - (int)backing[off + 2]) > 1 ||
+            abs((int)drawn[off + 3] - (int)backing[off + 3]) > 1) {
+          mismatched_pixels += 1;
+        }
+      }
+    }
+    CHECK(top_non_white > 100, "top band contains non-white UI pixels (right-side up)");
+    CHECK_EQ_I32(bottom_non_white, 0, "bottom band is pure white (not inverted)");
+    CHECK_EQ_I32(mismatched_pixels, 0, "drawRect: CG fallback matches backing pixels 1:1");
+  }
+  free(backing);
+  free(drawn);
+
+  /* Live Resize under CG fallback triggers synchronous redraw */
+  int32_t draw_rect_before = prism_macos_host_get_stats(host).cg_draw_rect_frames;
+  CHECK_EQ_I32(prism_macos_host_begin_live_resize(host), PRISM_OK, "CG begin live resize");
+  CHECK_EQ_I32(prism_macos_host_live_resize_to(host, 460.0, 340.0), PRISM_OK, "CG live resize");
+  CHECK_EQ_I32(prism_macos_host_end_live_resize(host), PRISM_OK, "CG end live resize");
+  st = prism_macos_host_get_stats(host);
+  CHECK(st.live_resize_sync_frames >= 1, "CG live resize rendered synchronously");
+  CHECK(st.cg_draw_rect_frames >= draw_rect_before, "CG drawRect counter valid after live resize");
+
+  prism_session_diagnostics_t final_diag;
+  prism_macos_host_stats_t final_stats;
+  size_t leaked = prism_macos_host_destroy(host, &final_diag, &final_stats);
+  CHECK_EQ_I32((int32_t)leaked, 0, "CG fallback test leaked 0");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "CG fallback strictly clean");
+  CHECK_EQ_I32(final_stats.ct_live_count, 0, "CG fallback ct_live == 0");
+  printf("  [ok] m01_macos_onscreen_cg_fallback (draw_rect_frames=%d upright_parity=1)\n",
+         final_stats.cg_draw_rect_frames);
+}
+
+static void test_m01_macos_vsync_100_mouse_move_coalescing_and_live_resize(void) {
+  g_tests_run += 1;
+  prism_macos_host_config_t cfg = prism_macos_host_onscreen_config(PRISM_APP_KIND_COUNTER);
+  cfg.logical_width = 400.0;
+  cfg.logical_height = 300.0;
+  cfg.scale_factor = 1.0;
+  cfg.vsync_coalescing = 1;
+  cfg.caret_blink_interval_ms = 0;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "vsync coalescing host created");
+  if (host == NULL) return;
+
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "render initial frame 0");
+  prism_macos_host_stats_t st0 = prism_macos_host_get_stats(host);
+  prism_frame_stats_t fst0;
+  CHECK_EQ_I32(prism_macos_host_get_frame_stats(host, &fst0), PRISM_OK, "frame stats 0");
+  CHECK_EQ_I32(st0.vsync_coalescing_enabled, 1, "vsync_coalescing enabled");
+  CHECK_EQ_I32(st0.commit_calls, 1, "initial commit_calls == 1");
+  CHECK_EQ_I32(st0.backing_draw_count, 1, "initial backing_draw_count == 1");
+  int32_t metal_presents0 = st0.metal_present_frames;
+
+  /* Inject 100 consecutive high-frequency NSEvent MouseMoves ending INSIDE Increment button (16..176, 56..96). */
+  for (int32_t i = 0; i < 100; i++) {
+    double x = ((i % 2) == 0) ? 350.0 : (80.0 + (double)(i % 10));
+    double y = ((i % 2) == 0) ? 250.0 : 76.0;
+    CHECK_EQ_I32(
+        prism_macos_host_send_ns_mouse_move(host, x, y, 0),
+        PRISM_OK,
+        "coalesced NS mouseMoved ok");
+  }
+
+  prism_macos_host_stats_t st_mid = prism_macos_host_get_stats(host);
+  prism_frame_stats_t fst_mid;
+  CHECK_EQ_I32(prism_macos_host_get_frame_stats(host, &fst_mid), PRISM_OK, "frame stats mid");
+  CHECK_EQ_I32(st_mid.ns_mouse_events_handled, 100, "100 NS mouse events handled");
+  CHECK_EQ_I32(st_mid.coalesced_input_events, 100, "100 coalesced input events");
+  CHECK_EQ_I32(st_mid.commit_calls, st0.commit_calls, "0 frame commits during 100 coalesced moves");
+  CHECK_EQ_I32(st_mid.backing_draw_count, st0.backing_draw_count, "0 backing renders during 100 moves");
+  CHECK_EQ_I32(fst_mid.frame_seq, fst0.frame_seq, "frame_seq unchanged during 100 moves");
+  if (st_mid.active_backend == PRISM_MACOS_BACKEND_METAL) {
+    CHECK_EQ_I32(st_mid.metal_present_frames, metal_presents0, "0 Metal presents during 100 moves");
+  }
+
+  /* Single VSync tick commits & presents ALL 100 moves in exactly 1 frame. */
+  int32_t rendered = 0;
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "tick_vsync ok");
+  CHECK_EQ_I32(rendered, 1, "tick_vsync rendered 1 frame");
+
+  prism_macos_host_stats_t st1 = prism_macos_host_get_stats(host);
+  prism_frame_stats_t fst1;
+  CHECK_EQ_I32(prism_macos_host_get_frame_stats(host, &fst1), PRISM_OK, "frame stats 1");
+  CHECK_EQ_I32(st1.commit_calls, st0.commit_calls + 1, "exactly 1 commit for 100 coalesced MouseMoves");
+  CHECK_EQ_I32(st1.backing_draw_count, st0.backing_draw_count + 1, "exactly 1 backing draw for 100 moves");
+  CHECK_EQ_I32(st1.vsync_frames_rendered, 1, "vsync_frames_rendered == 1");
+  CHECK_EQ_I32(fst1.frame_seq, fst0.frame_seq + 1, "frame_seq incremented by 1");
+  CHECK_EQ_I32(st1.current_cursor_kind, PRISM_CURSOR_POINTING_HAND, "final hover cursor is PointingHand");
+  if (st1.active_backend == PRISM_MACOS_BACKEND_METAL) {
+    CHECK_EQ_I32(st1.metal_present_frames, metal_presents0 + 1, "exactly 1 Metal present for 100 moves");
+  }
+
+  /* Second idle VSync tick does not re-render. */
+  rendered = 1;
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "idle tick_vsync ok");
+  CHECK_EQ_I32(rendered, 0, "idle tick_vsync skipped rendering");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).commit_calls, st1.commit_calls, "idle tick 0 commits");
+
+  /* Live Resize while vsync_coalescing == 1 MUST still redraw & present synchronously. */
+  int32_t commits_before_lr = prism_macos_host_get_stats(host).commit_calls;
+  int32_t sync_tx_before = prism_macos_host_get_stats(host).metal_present_sync_tx_frames;
+  CHECK_EQ_I32(prism_macos_host_begin_live_resize(host), PRISM_OK, "begin live resize under vsync");
+  CHECK_EQ_I32(prism_macos_host_live_resize_to(host, 520.0, 360.0), PRISM_OK, "live resize under vsync");
+  CHECK_EQ_I32(prism_macos_host_end_live_resize(host), PRISM_OK, "end live resize under vsync");
+  prism_macos_host_stats_t st_lr = prism_macos_host_get_stats(host);
+  CHECK(st_lr.live_resize_sync_frames >= 1, "live resize synchronously rendered despite vsync_coalescing=1");
+  CHECK(st_lr.commit_calls > commits_before_lr, "live resize committed immediately");
+  if (st_lr.active_backend == PRISM_MACOS_BACKEND_METAL) {
+    CHECK(st_lr.metal_present_sync_tx_frames > sync_tx_before,
+          "live resize used presentsWithTransaction = YES");
+  }
+
+  /* Negative control: disabling vsync_coalescing restores per-event immediate commits. */
+  CHECK_EQ_I32(prism_macos_host_set_vsync_coalescing(host, 0), PRISM_OK, "disable vsync coalescing");
+  int32_t sync_commits_before = prism_macos_host_get_stats(host).commit_calls;
+  for (int32_t i = 0; i < 10; i++) {
+    double x = ((i % 2) == 0) ? 350.0 : 40.0;
+    CHECK_EQ_I32(prism_macos_host_send_ns_mouse_move(host, x, 20.0, 0), PRISM_OK, "sync mouseMoved ok");
+  }
+  CHECK_EQ_I32(
+      prism_macos_host_get_stats(host).commit_calls,
+      sync_commits_before + 10,
+      "negative control: vsync_coalescing=0 commits every event (10/10)");
+
+  prism_session_diagnostics_t final_diag;
+  prism_macos_host_stats_t final_stats;
+  size_t leaked = prism_macos_host_destroy(host, &final_diag, &final_stats);
+  CHECK_EQ_I32((int32_t)leaked, 0, "vsync coalescing test leaked 0");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "vsync coalescing strictly clean");
+  CHECK_EQ_I32(final_stats.ct_live_count, 0, "vsync ct_live == 0");
+  printf("  [ok] m01_macos_vsync_100_mouse_move_coalescing (100 moves -> 1 commit, live_resize_sync=%d)\n",
+         final_stats.live_resize_sync_frames);
+}
+
+static void test_m01_macos_run_loop_vsync_and_caret_blink_nstimer(void) {
+  g_tests_run += 1;
+  prism_macos_host_config_t cfg = prism_macos_host_onscreen_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 900.0;
+  cfg.logical_height = 600.0;
+  cfg.scale_factor = 1.0;
+  cfg.vsync_coalescing = 1;
+  cfg.caret_blink_interval_ms = 50;
+  cfg.use_isolated_pasteboard = 1;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "run_loop workspace host created");
+  if (host == NULL) return;
+
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "workspace initial render");
+  /* Focus editor so CaretBlinkTick produces real non-noop micro-damage frames (N-04). */
+  CHECK_EQ_I32(
+      prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+      PRISM_OK,
+      "focus workspace editor");
+
+  prism_macos_host_stats_t st_before = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st_before.caret_blink_timer_active, 1, "caret blink NSTimer active");
+  CHECK_EQ_I32(st_before.caret_blink_interval_ms, 50, "caret blink interval == 50ms");
+
+  int32_t rc = prism_macos_host_run_loop(host, 3, 5000);
+  prism_macos_host_stats_t st_after = prism_macos_host_get_stats(host);
+
+  prism_session_diagnostics_t final_diag;
+  prism_macos_host_stats_t final_stats;
+  size_t leaked = prism_macos_host_destroy(host, &final_diag, &final_stats);
+
+  CHECK_EQ_I32(rc, PRISM_OK, "prism_macos_host_run_loop completed cleanly");
+  CHECK_EQ_I32(st_after.run_loop_timed_out, 0, "run_loop did not time out");
+  CHECK(st_after.caret_blink_ticks >= 1, "NSTimer fired >= 1 CaretBlinkTick");
+  CHECK(st_after.vsync_ticks_fired >= 1, "VSync driver fired >= 1 tick");
+  CHECK(st_after.vsync_frames_rendered >= 3, "VSync RunLoop rendered >= 3 coalesced frames");
+  CHECK(st_after.commit_calls - st_before.commit_calls >= 3, "at least 3 commits during run_loop");
+  CHECK(st_after.backing_draw_count - st_before.backing_draw_count >= 1,
+        "focused editor blink produced >= 1 real non-noop micro-damage redraw");
+  CHECK_EQ_I32((int32_t)leaked, 0, "run_loop test leaked 0");
+  CHECK_EQ_I32(final_stats.caret_blink_timer_active, 0, "caret blink timer invalidated on destroy");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "run_loop workspace strictly clean");
+  CHECK_EQ_I32(final_stats.ct_live_count, 0, "run_loop ct_live == 0");
+  CHECK_EQ_I32(final_stats.a11y_element_live_count, 0, "run_loop a11y_live == 0");
+  CHECK_EQ_I32(final_stats.menu_live_node_count, 0, "run_loop menu_live == 0");
+  printf("  [ok] m01_macos_run_loop_vsync_and_blink (dl_api=%d dl_ticks=%d fb_ticks=%d blink_ticks=%d frames=%d draws=%d)\n",
+         final_stats.display_link_available,
+         final_stats.display_link_ticks,
+         final_stats.fallback_timer_ticks,
+         final_stats.caret_blink_ticks,
+         final_stats.vsync_frames_rendered,
+         st_after.backing_draw_count - st_before.backing_draw_count);
+}
+
+static void test_m01_macos_post_onscreen_headless_compatibility(void) {
+  g_tests_run += 1;
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "headless host after onscreen tests created");
+  if (host == NULL) return;
+
+  prism_macos_host_stats_t st = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32((int32_t)st.window_mode, (int32_t)PRISM_MACOS_WINDOW_MODE_HEADLESS, "default config HEADLESS");
+  CHECK_EQ_I32(st.nswindow_is_visible, 0, "headless NSWindow stays invisible");
+  CHECK_EQ_I32(st.metal_layer_attached, 0, "headless has no CAMetalLayer");
+  CHECK_EQ_I32(st.vsync_coalescing_enabled, 0, "headless vsync_coalescing == 0");
+  CHECK_EQ_I32(st.caret_blink_timer_active, 0, "headless blink timer inactive");
+
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "headless render 0");
+  CHECK_EQ_I32(prism_macos_host_send_ns_mouse_move(host, 40.0, 20.0, 0), PRISM_OK, "headless sync move");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).commit_calls, 2, "headless commits immediately");
+
+  prism_session_diagnostics_t final_diag;
+  prism_macos_host_stats_t final_stats;
+  size_t leaked = prism_macos_host_destroy(host, &final_diag, &final_stats);
+  CHECK_EQ_I32((int32_t)leaked, 0, "post-onscreen headless leaked 0");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "post-onscreen headless strictly clean");
+  printf("  [ok] m01_macos_post_onscreen_headless_compatibility (visible=0 sync=1 clean=1)\n");
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -7344,6 +7752,12 @@ int main(void) {
     test_m02_def01_partial_damage_distant_and_transformed_shadows(PRISM_MACOS_BACKEND_AUTO, 2.0, "AUTO/Metal@2x");
     test_m02_def01_partial_damage_distant_and_transformed_shadows(PRISM_MACOS_BACKEND_CG, 1.0, "CG-fallback@1x");
     test_m02_def01_partial_damage_distant_and_transformed_shadows(PRISM_MACOS_BACKEND_CG, 2.0, "CG-fallback@2x");
+    /* M-01.1 Dual-mode Onscreen interactive shell, CAMetalLayer/CG fallback, VSync 100-Move coalescing & NSTimer */
+    test_m01_macos_onscreen_window_shell_constraints_and_appearance();
+    test_m01_macos_onscreen_cg_fallback_draw_rect_orientation();
+    test_m01_macos_vsync_100_mouse_move_coalescing_and_live_resize();
+    test_m01_macos_run_loop_vsync_and_caret_blink_nstimer();
+    test_m01_macos_post_onscreen_headless_compatibility();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();

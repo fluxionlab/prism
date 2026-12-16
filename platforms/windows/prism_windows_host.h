@@ -34,8 +34,19 @@ typedef enum prism_windows_backend {
   PRISM_WINDOWS_BACKEND_WIC = 3         /* IWICBitmap + Direct2D software render target */
 } prism_windows_backend_t;
 
+typedef enum prism_windows_window_mode {
+  PRISM_WINDOWS_WINDOW_MODE_HEADLESS = 0, /* Offscreen/headless CI mode (default) */
+  PRISM_WINDOWS_WINDOW_MODE_ONSCREEN = 1  /* Visible interactive HWND + DXGI Flip-Model / GDI present */
+} prism_windows_window_mode_t;
+
+typedef enum prism_windows_appearance {
+  PRISM_WINDOWS_APPEARANCE_SYSTEM = 0, /* Follow Windows system appearance */
+  PRISM_WINDOWS_APPEARANCE_LIGHT = 1,  /* Light titlebar (DWMWA_USE_IMMERSIVE_DARK_MODE = FALSE) */
+  PRISM_WINDOWS_APPEARANCE_DARK = 2    /* Dark titlebar (DWMWA_USE_IMMERSIVE_DARK_MODE = TRUE) */
+} prism_windows_appearance_t;
+
 typedef struct prism_windows_host_config {
-  int32_t app_kind;           /* PRISM_APP_KIND_COUNTER (0) .. PRISM_APP_KIND_CUSTOM (5) */
+  int32_t app_kind;           /* PRISM_APP_KIND_COUNTER (0) .. PRISM_APP_KIND_WORKSPACE (4), or PRISM_APP_KIND_CUSTOM (100) */
   int32_t use_utf16_probe;    /* 1 to mount `"A\0😀"` probe session instead of app_kind */
   int32_t use_platform_probe; /* 1 to mount first-frame PlatformKind probe with PRISM_PLATFORM_WINDOWS */
   double logical_width;
@@ -46,6 +57,16 @@ typedef struct prism_windows_host_config {
   uint8_t bg_g;
   uint8_t bg_b;
   uint8_t bg_a;
+  /* Dual-mode onscreen shell, VSync coalescing & caret blink options (D-02, D-04) */
+  prism_windows_window_mode_t window_mode; /* HEADLESS (0) default, ONSCREEN (1) visible window */
+  prism_windows_appearance_t appearance;   /* SYSTEM (0) default, LIGHT (1), DARK (2) */
+  int32_t vsync_coalescing;                /* 0 = sync per-event render (default), 1 = VSync coalesce */
+  const char *title_utf8;                  /* Optional UTF-8 window title (NULL -> "Prism") */
+  double min_logical_width;                /* <= 0 -> 1.0 */
+  double min_logical_height;               /* <= 0 -> 1.0 */
+  double max_logical_width;                /* <= 0 -> 16384.0 */
+  double max_logical_height;               /* <= 0 -> 16384.0 */
+  int32_t caret_blink_interval_ms;         /* <= 0 -> disabled (default in headless); e.g. 530 onscreen */
 } prism_windows_host_config_t;
 
 typedef struct prism_win_imm_candidate_record {
@@ -195,12 +216,45 @@ typedef struct prism_windows_host_stats {
   int32_t image_bitmap_alloc_count;
   int32_t image_bitmap_release_count;
   int32_t image_draw_calls;
+  /* Dual-mode onscreen shell, DXGI Flip-Model / GDI present, VSync coalescing & timers (D-04) */
+  prism_windows_window_mode_t window_mode;
+  prism_windows_appearance_t active_appearance;
+  int32_t hwnd_is_visible;
+  int32_t dwm_dark_mode_applied;
+  int32_t dwm_dark_mode_value;
+  int32_t dwm_dark_mode_hr;
+  int32_t wm_getminmaxinfo_count;
+  int32_t wm_mbutton_events_handled;
+  int32_t wm_xbutton_events_handled;
+  int32_t wm_paint_count;
+  int32_t dxgi_swapchain_active;
+  int32_t dxgi_swapchain_live_count;
+  int32_t dxgi_present_frames;
+  int32_t dxgi_present_full_frames;
+  int32_t dxgi_present_dirty_rect_frames;
+  int32_t dxgi_last_present_dirty_rects;
+  int32_t dxgi_resize_buffers_count;
+  int32_t gdi_present_frames;
+  int32_t vsync_coalescing_enabled;
+  int32_t coalesced_input_events;
+  int32_t vsync_ticks_fired;
+  int32_t vsync_frames_rendered;
+  int32_t vsync_timer_ticks;
+  int32_t caret_blink_interval_ms;
+  int32_t caret_blink_timer_active;
+  int32_t caret_blink_ticks;
+  int32_t live_resize_sync_frames;
+  int32_t window_close_requested;
+  int32_t run_loop_timed_out;
 } prism_windows_host_stats_t;
 
 typedef struct prism_windows_host prism_windows_host_t;
 
-/* Returns sensible defaults: 400x300 @ 1x, AUTO backend, opaque white background. */
+/* Returns sensible headless defaults: 400x300 @ 1x, AUTO backend, opaque white background. */
 prism_windows_host_config_t prism_windows_host_default_config(int32_t app_kind);
+
+/* Returns onscreen interactive defaults: 1024x680, ONSCREEN, VSync coalescing, 530ms blink. */
+prism_windows_host_config_t prism_windows_host_onscreen_config(int32_t app_kind);
 
 /*
  * Creates a headless/offscreen Windows host window (Per-Monitor DPI v2 +
@@ -238,6 +292,77 @@ int32_t prism_windows_host_render_frame(prism_windows_host_t *host);
 int32_t prism_windows_host_dispatch_event(
     prism_windows_host_t *host,
     const prism_host_event_t *event);
+
+/*
+ * Dispatches an encoded HostEvent via `dispatch_event_only` WITHOUT rendering or
+ * committing a frame, marking `needs_frame` for the next VSync tick. Keeps Win32
+ * pointer capture (`SetCapture`/`ReleaseCapture`) and IME candidate coords synced
+ * immediately (N-03). `HostEvent::Close` still tears down immediately.
+ */
+int32_t prism_windows_host_dispatch_event_only(
+    prism_windows_host_t *host,
+    const prism_host_event_t *event);
+
+/* Runtime window shell controls (title, size constraints, appearance, VSync, blink timer, Win32 loop). */
+int32_t prism_windows_host_set_title(prism_windows_host_t *host, const char *title_utf8);
+int32_t prism_windows_host_get_title(
+    const prism_windows_host_t *host,
+    char *out_utf8,
+    size_t out_cap);
+int32_t prism_windows_host_set_size_constraints(
+    prism_windows_host_t *host,
+    double min_logical_width,
+    double min_logical_height,
+    double max_logical_width,
+    double max_logical_height);
+int32_t prism_windows_host_get_size_constraints(
+    const prism_windows_host_t *host,
+    double *out_min_w,
+    double *out_min_h,
+    double *out_max_w,
+    double *out_max_h);
+int32_t prism_windows_host_set_appearance(
+    prism_windows_host_t *host,
+    prism_windows_appearance_t appearance);
+int32_t prism_windows_host_set_vsync_coalescing(
+    prism_windows_host_t *host,
+    int32_t enabled);
+int32_t prism_windows_host_set_caret_blink_interval_ms(
+    prism_windows_host_t *host,
+    int32_t interval_ms);
+
+/*
+ * Consumes `needs_frame` (if set) and renders+presents at most ONE frame.
+ * Sets `*out_rendered = 1` if a frame was rendered, else `0`.
+ */
+int32_t prism_windows_host_tick_vsync(
+    prism_windows_host_t *host,
+    int32_t *out_rendered);
+
+/* Requests the active `prism_windows_host_run_loop` to stop and wakes `GetMessageW`. */
+int32_t prism_windows_host_request_close(prism_windows_host_t *host);
+
+/*
+ * Runs the standard Win32 `GetMessageW`/`TranslateAcceleratorW`/`TranslateMessage`/`DispatchMessageW`
+ * interactive message pump with a 16ms VSync coalescing `SetTimer` and `SetTimer` caret blink driver.
+ * - `smoke_exit_after_frames > 0`: exits automatically once at least N frames have been
+ *   rendered/presented during the loop (and >= 1 blink tick if blink timer is active).
+ * - `timeout_ms > 0`: safety upper bound stopping the loop gracefully on headless CI VMs.
+ */
+int32_t prism_windows_host_run_loop(
+    prism_windows_host_t *host,
+    int32_t smoke_exit_after_frames,
+    int32_t timeout_ms);
+
+/*
+ * Presents the current backing surface via the GDI `SetDIBitsToDevice` fallback path
+ * into an offscreen top-down 32bpp DIB section and reads back RGBA8 pixels to verify
+ * non-inverted top-down orientation parity without leaking GDI handles.
+ */
+int32_t prism_windows_host_capture_gdi_fallback_dib(
+    prism_windows_host_t *host,
+    uint8_t *out_rgba,
+    size_t out_bytes);
 
 /*
  * Rasterizes the currently staged candidate commit onto the persistent backing,
@@ -405,6 +530,7 @@ size_t prism_windows_host_image_live_count(const prism_windows_host_t *host);
 int32_t prism_windows_host_global_image_live_count(void);
 int32_t prism_windows_host_global_d2d_bitmap_live_count(void);
 int32_t prism_windows_host_global_solid_brush_live_count(void);
+int32_t prism_windows_host_global_swapchain_live_count(void);
 
 /* Returns the most recent physical-DPI `CANDIDATEFORM` sent to `ImmSetCandidateWindow`. */
 int32_t prism_windows_host_get_last_ime_candidate(

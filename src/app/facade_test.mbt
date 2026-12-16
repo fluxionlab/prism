@@ -686,3 +686,165 @@ test "facade DEF-01: VirtualHost and DesktopRuntime direct platform parameter pr
   ignore(mw.close_window(h).unwrap())
   assert_true(mw.runtime().is_runtime_clean())
 }
+
+///|
+test "facade R-02: WindowConfig dual-mode metadata sanitization and onscreen preset" {
+  let def = @app.WindowConfig::default()
+  assert_eq(def.window_mode, @app.WindowMode::Headless)
+  assert_eq(def.title, "")
+  assert_eq(def.min_width, 1.0)
+  assert_eq(def.min_height, 1.0)
+  assert_eq(def.max_width, 16384.0)
+  assert_eq(def.max_height, 16384.0)
+  assert_eq(def.appearance, @app.WindowAppearance::System)
+  assert_eq(def.vsync_coalescing, false)
+  assert_eq(def.caret_blink_ms, 0)
+
+  let sanitized = @app.WindowConfig::new(
+    width=0.0 / 0.0,
+    height=-10.0,
+    scale_factor=1.0 / 0.0,
+    window_mode=@app.WindowMode::Onscreen,
+    title="Prism Demo",
+    min_width=500.0,
+    min_height=0.0 / 0.0,
+    max_width=300.0,
+    max_height=-20.0,
+    appearance=@app.WindowAppearance::Dark,
+    vsync_coalescing=true,
+    caret_blink_ms=-100,
+  )
+  assert_eq(sanitized.width, 800.0)
+  assert_eq(sanitized.height, 600.0)
+  assert_eq(sanitized.scale_factor, 1.0)
+  assert_eq(sanitized.window_mode, @app.WindowMode::Onscreen)
+  assert_eq(sanitized.title, "Prism Demo")
+  assert_eq(sanitized.min_width, 500.0)
+  assert_eq(sanitized.min_height, 1.0)
+  // min_width > max_width must clamp max_width up to min_width.
+  assert_eq(sanitized.max_width, 500.0)
+  assert_eq(sanitized.max_height, 16384.0)
+  assert_eq(sanitized.appearance, @app.WindowAppearance::Dark)
+  assert_eq(sanitized.vsync_coalescing, true)
+  assert_eq(sanitized.caret_blink_ms, 0)
+  // Eq must remain reflexive (no NaN stored).
+  assert_eq(sanitized, sanitized)
+
+  let on = @app.WindowConfig::onscreen(
+    title="Interactive",
+    appearance=@app.WindowAppearance::Light,
+  )
+  assert_eq(on.window_mode, @app.WindowMode::Onscreen)
+  assert_eq(on.vsync_coalescing, true)
+  assert_eq(on.caret_blink_ms, 530)
+  assert_eq(on.min_width, 320.0)
+  assert_eq(on.min_height, 240.0)
+  assert_eq(on.appearance, @app.WindowAppearance::Light)
+}
+
+///|
+test "facade R-01: dispatch_event_only coalesces 100 PointerMove events into 1 frame commit with sync negative control" {
+  let app = @app.DesktopApp::new(platform=@focus.PlatformKind::MacOS)
+  let hover_count : Ref[Int32] = Ref(0)
+  let hovered : Ref[Bool] = Ref(false)
+  let handle = app
+    .open_window(
+      ctx => {
+        let is_hot = ctx.atom(false)
+        @app.box(ctx)
+        ..style(
+          @layout.flex_column().with_size(@layout.px(400.0), @layout.px(300.0)),
+        )
+        ..background(@locus.Color::from_rgb8(242, 242, 242))
+        ..children(c => {
+          @app.box(c)
+          ..style(
+            @layout.block_style().with_size(
+              @layout.px(200.0),
+              @layout.px(120.0),
+            ),
+          )
+          ..cursor(@wire.CursorKind::PointingHand)
+          ..bind_background(() => {
+            if is_hot.get() {
+              @locus.Color::from_rgb8(51, 128, 230)
+            } else {
+              @locus.Color::from_rgb8(178, 178, 178)
+            }
+          })
+          ..on_pointer(@locus.PointerEventKind::Enter, _ => {
+            hover_count.val = hover_count.val + 1
+            hovered.val = true
+            is_hot.set(true)
+          })
+          ..on_pointer(@locus.PointerEventKind::Leave, _ => {
+            hovered.val = false
+            is_hot.set(false)
+          })
+          .mount()
+        })
+        .mount()
+      },
+      config=@app.WindowConfig::new(width=400.0, height=300.0),
+    )
+    .unwrap()
+
+  let stats0 = app.last_stats(handle).unwrap()
+  let seq0 = stats0.frame_seq
+  let pool = app.host().pool_of(handle).unwrap()
+  let measures0 = pool.measure_calls()
+
+  // Inject 100 consecutive high-frequency PointerMove events via dispatch_event_only:
+  // alternating outside (350, 250) and inside (50, 50), ending INSIDE at i=99.
+  for i = 0; i < 100; i = i + 1 {
+    let x = if i % 2 == 0 { 350.0 } else { 50.0 + (i % 10).to_double() }
+    let y = if i % 2 == 0 { 250.0 } else { 50.0 }
+    let res = app
+      .dispatch_event_only(
+        handle,
+        @wire.HostEvent::PointerMove(pointer_id=0, x~, y~, modifiers=0),
+      )
+      .unwrap()
+    assert_true(res is None)
+  }
+
+  // Zero layout solves and zero FrameCommits during all 100 coalesced PointerMoves.
+  assert_eq(app.last_stats(handle).unwrap().frame_seq, seq0)
+  assert_eq(pool.measure_calls(), measures0)
+  // Pointer router & reactive state already updated accurately to final hovered state.
+  assert_true(hovered.val)
+  assert_eq(hover_count.val, 50)
+
+  // Single render_frame commits all coalesced updates in exactly 1 FrameCommit.
+  let coalesced_commit = app.render_frame(handle).unwrap()
+  assert_eq(coalesced_commit.frame_seq, seq0 + 1)
+  assert_eq(app.last_stats(handle).unwrap().frame_seq, seq0 + 1)
+  assert_true(!coalesced_commit.is_noop())
+  assert_eq(coalesced_commit.cursor, @wire.CursorKind::PointingHand)
+
+  // Negative control: legacy synchronous dispatch_event commits on every single event.
+  let sync_seq_before = app.last_stats(handle).unwrap().frame_seq
+  for i = 0; i < 10; i = i + 1 {
+    let x = if i % 2 == 0 { 350.0 } else { 60.0 }
+    let c = app
+      .dispatch_event(
+        handle,
+        @wire.HostEvent::PointerMove(pointer_id=0, x~, y=50.0, modifiers=0),
+      )
+      .unwrap()
+    assert_eq(c.frame_seq, sync_seq_before + i + 1)
+  }
+  assert_eq(app.last_stats(handle).unwrap().frame_seq, sync_seq_before + 10)
+
+  // HostEvent::Close via dispatch_event_only still tears down immediately without leak.
+  let close_res = app
+    .dispatch_event_only(handle, @wire.HostEvent::Close)
+    .unwrap()
+  assert_true(close_res is Some(_))
+  assert_eq(app.active_window_count(), 0)
+  assert_true(app.is_runtime_clean())
+  match app.dispatch_event_only(handle, @wire.HostEvent::IdleTick) {
+    Err(@app.WindowError::StaleWindowHandle) => ()
+    _ => fail("expected StaleWindowHandle after Close via dispatch_event_only")
+  }
+}

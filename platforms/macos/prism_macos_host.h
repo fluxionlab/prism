@@ -17,13 +17,24 @@ extern "C" {
 #define PRISM_ERR_MACOS_SURFACE_LOST (-100)
 
 typedef enum prism_macos_backend {
-  PRISM_MACOS_BACKEND_AUTO = 0,  /* Offscreen MTLTexture when GPU available, else CGBitmapContext */
-  PRISM_MACOS_BACKEND_METAL = 1, /* Offscreen MTLTexture active */
-  PRISM_MACOS_BACKEND_CG = 2     /* Pure CGBitmapContext persistent backing (headless fallback) */
+  PRISM_MACOS_BACKEND_AUTO = 0,  /* Offscreen/Onscreen Metal when GPU available, else CGBitmapContext */
+  PRISM_MACOS_BACKEND_METAL = 1, /* Metal backing (and CAMetalLayer in Onscreen mode) active */
+  PRISM_MACOS_BACKEND_CG = 2     /* Pure CGBitmapContext backing (and CALayer/drawRect: fallback) */
 } prism_macos_backend_t;
 
+typedef enum prism_macos_window_mode {
+  PRISM_MACOS_WINDOW_MODE_HEADLESS = 0, /* Offscreen/headless CI mode (default) */
+  PRISM_MACOS_WINDOW_MODE_ONSCREEN = 1  /* Visible interactive NSWindow + swapchain */
+} prism_macos_window_mode_t;
+
+typedef enum prism_macos_appearance {
+  PRISM_MACOS_APPEARANCE_SYSTEM = 0, /* Follow macOS system appearance (nil) */
+  PRISM_MACOS_APPEARANCE_LIGHT = 1,  /* NSAppearanceNameAqua */
+  PRISM_MACOS_APPEARANCE_DARK = 2    /* NSAppearanceNameDarkAqua */
+} prism_macos_appearance_t;
+
 typedef struct prism_macos_host_config {
-  int32_t app_kind;        /* PRISM_APP_KIND_COUNTER (0) .. PRISM_APP_KIND_WORKSPACE (4) */
+  int32_t app_kind;        /* PRISM_APP_KIND_COUNTER (0) .. PRISM_APP_KIND_WORKSPACE (4), or PRISM_APP_KIND_CUSTOM (100) */
   int32_t use_utf16_probe; /* 1 to mount `"A\0😀"` probe session instead of app_kind */
   double logical_width;
   double logical_height;
@@ -34,6 +45,16 @@ typedef struct prism_macos_host_config {
   uint8_t bg_b;
   uint8_t bg_a;
   int32_t use_isolated_pasteboard; /* 1 to use unique real NSPasteboard released on teardown */
+  /* Dual-mode onscreen shell, VSync coalescing & caret blink options (D-02, D-03) */
+  prism_macos_window_mode_t window_mode; /* HEADLESS (0) default, ONSCREEN (1) visible window */
+  prism_macos_appearance_t appearance;   /* SYSTEM (0) default, LIGHT (1), DARK (2) */
+  int32_t vsync_coalescing;              /* 0 = sync per-event render (default), 1 = VSync coalesce */
+  const char *title_utf8;                /* Optional UTF-8 window title (NULL -> "Prism") */
+  double min_logical_width;              /* <= 0 -> 1.0 */
+  double min_logical_height;             /* <= 0 -> 1.0 */
+  double max_logical_width;              /* <= 0 -> 16384.0 */
+  double max_logical_height;             /* <= 0 -> 16384.0 */
+  int32_t caret_blink_interval_ms;       /* <= 0 -> disabled (default in headless); e.g. 530 onscreen */
 } prism_macos_host_config_t;
 
 typedef struct prism_macos_host_stats {
@@ -130,12 +151,39 @@ typedef struct prism_macos_host_stats {
   int32_t image_cg_alloc_count;
   int32_t image_cg_release_count;
   int32_t image_draw_calls;
+  /* Dual-mode onscreen shell, swapchain, VSync coalescing & blink timer telemetry (D-03) */
+  prism_macos_window_mode_t window_mode;
+  prism_macos_appearance_t active_appearance;
+  int32_t nsapp_activation_policy; /* NSApplicationActivationPolicy (0=Regular, 2=Prohibited) */
+  int32_t nswindow_style_has_miniaturizable;
+  int32_t nswindow_allows_fullscreen;
+  int32_t nswindow_is_visible;
+  int32_t metal_layer_attached;
+  int32_t metal_present_frames;
+  int32_t metal_present_sync_tx_frames; /* Frames presented with presentsWithTransaction = YES */
+  int32_t cg_draw_rect_frames;          /* Frames drawn via CALayer/drawRect: CG fallback */
+  int32_t vsync_coalescing_enabled;
+  int32_t coalesced_input_events;       /* Input events routed via dispatch_event_only */
+  int32_t vsync_ticks_fired;
+  int32_t vsync_frames_rendered;
+  int32_t display_link_available;
+  int32_t display_link_ticks;
+  int32_t fallback_timer_ticks;
+  int32_t caret_blink_interval_ms;
+  int32_t caret_blink_timer_active;
+  int32_t caret_blink_ticks;
+  int32_t live_resize_sync_frames;
+  int32_t window_close_requested;
+  int32_t run_loop_timed_out;
 } prism_macos_host_stats_t;
 
 typedef struct prism_macos_host prism_macos_host_t;
 
-/* Returns sensible defaults: 400x300 @ 1x, AUTO backend, opaque white background. */
+/* Returns sensible headless defaults: 400x300 @ 1x, AUTO backend, opaque white background. */
 prism_macos_host_config_t prism_macos_host_default_config(int32_t app_kind);
+
+/* Returns onscreen interactive defaults: 1024x680, ONSCREEN, VSync coalescing, 530ms blink. */
+prism_macos_host_config_t prism_macos_host_onscreen_config(int32_t app_kind);
 
 /*
  * Creates a headless/offscreen macOS host window (`PrismHostWindow` +
@@ -173,6 +221,75 @@ int32_t prism_macos_host_render_frame(prism_macos_host_t *host);
 int32_t prism_macos_host_dispatch_event(
     prism_macos_host_t *host,
     const prism_host_event_t *event);
+
+/*
+ * Dispatches an encoded HostEvent via `dispatch_event_only` WITHOUT rendering or
+ * committing a frame, marking `needs_frame` for the next VSync tick. `HostEvent::Close`
+ * still tears down immediately.
+ */
+int32_t prism_macos_host_dispatch_event_only(
+    prism_macos_host_t *host,
+    const prism_host_event_t *event);
+
+/* Runtime window shell controls (title, size constraints, appearance, VSync, blink timer, RunLoop). */
+int32_t prism_macos_host_set_title(prism_macos_host_t *host, const char *title_utf8);
+int32_t prism_macos_host_get_title(
+    const prism_macos_host_t *host,
+    char *out_utf8,
+    size_t out_cap);
+int32_t prism_macos_host_set_size_constraints(
+    prism_macos_host_t *host,
+    double min_logical_width,
+    double min_logical_height,
+    double max_logical_width,
+    double max_logical_height);
+int32_t prism_macos_host_get_size_constraints(
+    const prism_macos_host_t *host,
+    double *out_min_w,
+    double *out_min_h,
+    double *out_max_w,
+    double *out_max_h);
+int32_t prism_macos_host_set_appearance(
+    prism_macos_host_t *host,
+    prism_macos_appearance_t appearance);
+int32_t prism_macos_host_set_vsync_coalescing(
+    prism_macos_host_t *host,
+    int32_t enabled);
+int32_t prism_macos_host_set_caret_blink_interval_ms(
+    prism_macos_host_t *host,
+    int32_t interval_ms);
+
+/*
+ * Consumes `needs_frame` (if set) and renders+presents at most ONE frame.
+ * Sets `*out_rendered = 1` if a frame was rendered, else `0`.
+ */
+int32_t prism_macos_host_tick_vsync(
+    prism_macos_host_t *host,
+    int32_t *out_rendered);
+
+/* Requests the active `prism_macos_host_run_loop` to stop and wakes AppKit RunLoop. */
+int32_t prism_macos_host_request_close(prism_macos_host_t *host);
+
+/*
+ * Runs the native AppKit interactive RunLoop with `CADisplayLink` (@available macOS 14+)
+ * + main RunLoop 16ms VSync fallback timer + `NSTimer` caret blink driver.
+ * - `smoke_exit_after_frames > 0`: stops automatically once at least N frames have been
+ *   rendered/presented during the loop (and >= 1 blink tick if blink timer is active).
+ * - `timeout_ms > 0`: safety upper bound stopping the loop gracefully on headless VMs.
+ */
+int32_t prism_macos_host_run_loop(
+    prism_macos_host_t *host,
+    int32_t smoke_exit_after_frames,
+    int32_t timeout_ms);
+
+/*
+ * Renders `PrismHostView::drawRect:` CG fallback into an RGBA8 snapshot buffer using
+ * a flipped AppKit-matching `NSGraphicsContext` to verify non-inverted top-down orientation.
+ */
+int32_t prism_macos_host_capture_cg_fallback_draw_rect(
+    prism_macos_host_t *host,
+    uint8_t *out_rgba,
+    size_t out_bytes);
 
 /*
  * Rasterizes the currently staged candidate commit onto the persistent backing,

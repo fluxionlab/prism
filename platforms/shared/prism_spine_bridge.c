@@ -58,6 +58,9 @@ extern int32_t prism_window_render_frame(uint64_t window_handle);
 extern int32_t prism_window_dispatch_event_wire(
     uint64_t window_handle,
     moonbit_bytes_t event_bytes);
+extern int32_t prism_window_dispatch_event_only_wire(
+    uint64_t window_handle,
+    moonbit_bytes_t event_bytes);
 extern int32_t prism_window_ack_frame(uint64_t window_handle, int32_t frame_seq);
 extern int32_t prism_window_reject_frame(uint64_t window_handle, int32_t frame_seq);
 extern int32_t prism_window_surface_lost(uint64_t window_handle);
@@ -828,10 +831,11 @@ int32_t prism_bridge_window_render_frame(uint64_t window_handle) {
   return rc;
 }
 
-int32_t prism_bridge_window_dispatch_raw_event_bytes(
+static int32_t dispatch_window_raw_event_bytes_internal(
     uint64_t window_handle,
     const uint8_t *raw_bytes,
-    size_t raw_len) {
+    size_t raw_len,
+    int32_t render_frame) {
   int32_t init_rc = ensure_window_router_init();
   if (init_rc != PRISM_OK) {
     return init_rc;
@@ -849,7 +853,9 @@ int32_t prism_bridge_window_dispatch_raw_event_bytes(
     memcpy(mb, raw_bytes, raw_len);
   }
   /* `#borrow(event_bytes)`: caller always retains ownership and must decref. */
-  int32_t rc = prism_window_dispatch_event_wire(window_handle, mb);
+  int32_t rc = render_frame
+      ? prism_window_dispatch_event_wire(window_handle, mb)
+      : prism_window_dispatch_event_only_wire(window_handle, mb);
   moonbit_decref(mb);
   g_rc_stats.bytes_decref_count += 1;
   g_rc_stats.live_bytes_count -= 1;
@@ -864,9 +870,10 @@ int32_t prism_bridge_window_dispatch_raw_event_bytes(
   return rc;
 }
 
-int32_t prism_bridge_window_dispatch_event(
+static int32_t dispatch_window_event_internal(
     uint64_t window_handle,
-    const prism_host_event_t *event) {
+    const prism_host_event_t *event,
+    int32_t render_frame) {
   size_t need = 0;
   int32_t sz_rc = prism_host_event_encoded_size(event, &need);
   if (sz_rc != PRISM_OK) {
@@ -883,12 +890,38 @@ int32_t prism_bridge_window_dispatch_event(
   size_t written = 0;
   int32_t enc_rc = prism_encode_host_event_ex(event, buf, need, &written);
   int32_t rc = (enc_rc == PRISM_OK)
-      ? prism_bridge_window_dispatch_raw_event_bytes(window_handle, buf, written)
+      ? dispatch_window_raw_event_bytes_internal(window_handle, buf, written, render_frame)
       : enc_rc;
   if (buf != stack_buf) {
     free(buf);
   }
   return rc;
+}
+
+int32_t prism_bridge_window_dispatch_raw_event_bytes(
+    uint64_t window_handle,
+    const uint8_t *raw_bytes,
+    size_t raw_len) {
+  return dispatch_window_raw_event_bytes_internal(window_handle, raw_bytes, raw_len, 1);
+}
+
+int32_t prism_bridge_window_dispatch_event(
+    uint64_t window_handle,
+    const prism_host_event_t *event) {
+  return dispatch_window_event_internal(window_handle, event, 1);
+}
+
+int32_t prism_bridge_window_dispatch_raw_event_bytes_only(
+    uint64_t window_handle,
+    const uint8_t *raw_bytes,
+    size_t raw_len) {
+  return dispatch_window_raw_event_bytes_internal(window_handle, raw_bytes, raw_len, 0);
+}
+
+int32_t prism_bridge_window_dispatch_event_only(
+    uint64_t window_handle,
+    const prism_host_event_t *event) {
+  return dispatch_window_event_internal(window_handle, event, 0);
 }
 
 int32_t prism_bridge_window_ack_frame(uint64_t window_handle, int32_t frame_seq) {

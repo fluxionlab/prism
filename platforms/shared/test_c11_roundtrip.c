@@ -6300,6 +6300,100 @@ static void test_first_frame_platform_abi_and_probe(void) {
   }
 }
 
+/* ---- Test 33: R-01 Input-render decoupling (dispatch_event_only) & 100-MouseMove coalescing ---- */
+
+static void test_dispatch_event_only_100_mouse_move_coalescing_and_close(void) {
+  mw_win_ctx_t w;
+  mw_win_ctx_init(&w, 9500);
+  prism_window_callbacks_t cb = mw_make_callbacks(&w);
+  uint64_t wh = PRISM_INVALID_WINDOW_HANDLE;
+  CHECK_EQ_I32(
+      prism_bridge_window_create_with_platform(
+          PRISM_APP_KIND_COUNTER, 400.0, 300.0, 1.0, PRISM_PLATFORM_MACOS, &cb, &wh),
+      PRISM_OK,
+      "create counter window for dispatch_event_only test");
+  w.expected_handle = wh;
+
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "initial frame 0");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &w, NULL), PRISM_OK, "ack frame 0");
+
+  int32_t commits_before = w.commit_calls;
+  int32_t measures_before = w.measure_calls;
+  prism_frame_stats_t st_before;
+  CHECK_EQ_I32(prism_bridge_window_get_last_stats(wh, &st_before), PRISM_OK, "stats before");
+
+  /* Inject 100 consecutive high-frequency PointerMove events via dispatch_event_only:
+   * alternating outside (350, 250) and over the Increment button (16..176, 56..96), ending OVER button at i=99. */
+  for (int32_t i = 0; i < 100; i++) {
+    double x = ((i % 2) == 0) ? 350.0 : (80.0 + (double)(i % 10));
+    double y = ((i % 2) == 0) ? 250.0 : 76.0;
+    prism_host_event_t ev = prism_event_pointer_move(0, x, y, 0);
+    CHECK_EQ_I32(
+        prism_bridge_window_dispatch_event_only(wh, &ev),
+        PRISM_OK,
+        "dispatch_event_only PointerMove ok");
+  }
+
+  /* Zero FrameCommit callbacks and zero text layout remeasures during all 100 coalesced events. */
+  CHECK_EQ_I32(w.commit_calls, commits_before, "0 commits during 100 dispatch_event_only moves");
+  CHECK_EQ_I32(w.measure_calls, measures_before, "0 measures during 100 dispatch_event_only moves");
+  CHECK_EQ_I32(w.has_staged, 0, "no staged candidate after dispatch_event_only");
+  prism_frame_stats_t st_mid;
+  CHECK_EQ_I32(prism_bridge_window_get_last_stats(wh, &st_mid), PRISM_OK, "stats mid");
+  CHECK_EQ_I32(st_mid.frame_seq, st_before.frame_seq, "frame_seq unchanged during 100 moves");
+
+  /* Single render_frame emits exactly 1 FrameCommit reflecting the final hovered state. */
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "single coalesced render_frame");
+  CHECK_EQ_I32(w.commit_calls, commits_before + 1, "exactly 1 commit after 100 coalesced moves");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &w, NULL), PRISM_OK, "ack coalesced frame");
+  prism_frame_stats_t st_after;
+  CHECK_EQ_I32(prism_bridge_window_get_last_stats(wh, &st_after), PRISM_OK, "stats after");
+  CHECK_EQ_I32(st_after.frame_seq, st_before.frame_seq + 1, "frame_seq advanced by exactly 1");
+  CHECK_EQ_I32(st_after.cursor_kind, PRISM_CURSOR_POINTING_HAND, "final hover cursor is PointingHand");
+
+  /* Negative control: legacy synchronous dispatch_event commits on every single event. */
+  int32_t sync_commits_before = w.commit_calls;
+  for (int32_t i = 0; i < 10; i++) {
+    double x = ((i % 2) == 0) ? 350.0 : 40.0;
+    prism_host_event_t ev = prism_event_pointer_move(0, x, 20.0, 0);
+    CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev), PRISM_OK, "sync dispatch_event ok");
+    CHECK_EQ_I32(mw_commit_and_ack(wh, &w, NULL), PRISM_OK, "sync ack ok");
+  }
+  CHECK_EQ_I32(w.commit_calls, sync_commits_before + 10, "sync negative control commits 10 times");
+
+  /* Malformed raw bytes over dispatch_raw_event_bytes_only: rejected cleanly with balanced RC. */
+  prism_bridge_rc_stats_t rc_before = prism_bridge_get_rc_stats();
+  uint8_t truncated[12] = {0};
+  CHECK_EQ_I32(
+      prism_bridge_window_dispatch_raw_event_bytes_only(wh, truncated, sizeof(truncated)),
+      PRISM_ERR_TRUNCATED_HEADER,
+      "malformed raw bytes_only rejected");
+  prism_bridge_rc_stats_t rc_after = prism_bridge_get_rc_stats();
+  CHECK(rc_after.live_bytes_count == 0, "balanced RC after malformed dispatch_raw_event_bytes_only");
+  CHECK(rc_after.bytes_alloc_count - rc_before.bytes_alloc_count == 1, "1 raw alloc");
+  CHECK(rc_after.bytes_decref_count - rc_before.bytes_decref_count == 1, "1 paired decref");
+
+  /* HostEvent::Close via dispatch_event_only must still immediately tear down without leak. */
+  prism_host_event_t ev_close = prism_event_close();
+  CHECK_EQ_I32(
+      prism_bridge_window_dispatch_event_only(wh, &ev_close),
+      PRISM_OK,
+      "Close via dispatch_event_only ok");
+  CHECK_EQ_I32(mw_apply_teardown_staged(&w), PRISM_OK, "teardown staged applied");
+  CHECK_EQ_I32(
+      prism_bridge_window_dispatch_event_only(wh, &ev_close),
+      PRISM_ERR_STALE_WINDOW,
+      "stale handle rejected after Close via dispatch_event_only");
+  prism_session_diagnostics_t diag;
+  CHECK_EQ_I32(prism_bridge_window_get_diagnostics(wh, &diag), PRISM_OK, "post-close diag ok");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "strictly clean after Close via dispatch_event_only");
+  CHECK_EQ_I32((int32_t)w.pool.active_count, 0, "text pool drained");
+  CHECK_EQ_I32(w.native_objects_live, 0, "native text drained");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "0 active windows");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "runtime clean");
+  mw_win_ctx_deinit(&w);
+}
+
 int main(void) {
   test_runtime_and_vtable_boundaries();
   test_utf16_embedded_nul_and_emoji_roundtrip();
@@ -6332,6 +6426,7 @@ int main(void) {
   test_locus_all_17_ops_lossless_wire_roundtrip();
   test_image_pool_rgba8_lifecycle_and_boundaries();
   test_first_frame_platform_abi_and_probe();
+  test_dispatch_event_only_100_mouse_move_coalescing_and_close();
   test_m02_c11_endurance_200_rounds_and_rss_steady_state();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
@@ -6368,7 +6463,7 @@ int main(void) {
     fprintf(stderr, "C11_ROUNDTRIP_FAILED failures=%d\n", g_failures);
     return 1;
   }
-  printf("C11_ROUNDTRIP_PASS tests=32 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 image_live=0\n",
+  printf("C11_ROUNDTRIP_PASS tests=33 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 image_live=0\n",
          (long long)rc.moonbit_init_calls,
          (long long)rc.bytes_alloc_count,
          (long long)rc.bytes_decref_count);

@@ -133,7 +133,9 @@ pub fn AppSession::cursor_registry(Self) -> @widgets.CursorRegistry
 pub fn AppSession::destroy_wire(Self, &@text.TextMeasurer) -> Bytes
 pub fn AppSession::diagnostics(Self) -> SessionDiagnostics
 pub fn AppSession::dispatch_event(Self, @wire.HostEvent, &@text.TextMeasurer) -> Bytes
+pub fn AppSession::dispatch_event_only(Self, @wire.HostEvent, &@text.TextMeasurer) -> Bytes?
 pub fn AppSession::dispatch_event_wire(Self, Bytes, &@text.TextMeasurer) -> Result[Bytes, @wire.ProtocolError]
+pub fn AppSession::dispatch_event_wire_only(Self, Bytes, &@text.TextMeasurer) -> Result[Bytes?, @wire.ProtocolError]
 pub fn AppSession::drop_router(Self) -> @shell.DropRouter
 pub fn AppSession::focus_manager(Self) -> @focus.FocusManager
 pub fn AppSession::has_pending_commit(Self) -> Bool
@@ -217,6 +219,7 @@ pub fn DesktopApp::active_window_count(Self) -> Int32
 pub fn DesktopApp::clear_roots(Self) -> Unit
 pub fn DesktopApp::close_window(Self, @wire.WindowHandle) -> Result[@wire.DecodedFrameCommit, WindowError]
 pub fn DesktopApp::dispatch_event(Self, @wire.WindowHandle, @wire.HostEvent) -> Result[@wire.DecodedFrameCommit, WindowError]
+pub fn DesktopApp::dispatch_event_only(Self, @wire.WindowHandle, @wire.HostEvent) -> Result[@wire.DecodedFrameCommit?, WindowError]
 pub fn DesktopApp::host(Self) -> MultiWindowVirtualHost
 pub fn DesktopApp::is_runtime_clean(Self) -> Bool
 pub fn DesktopApp::last_drawn_texts(Self, @wire.WindowHandle) -> Array[String]
@@ -229,6 +232,7 @@ pub fn DesktopApp::query_drag_feedback(Self, @wire.WindowHandle) -> Result[@shel
 pub fn DesktopApp::query_interaction_state(Self, @wire.WindowHandle) -> Result[InteractionState, WindowError]
 pub fn DesktopApp::register_custom_root(Self, (ViewCtx) -> Unit) -> Unit
 pub fn DesktopApp::register_root(Self, Int32, (ViewCtx) -> Unit) -> Unit
+pub fn DesktopApp::render_frame(Self, @wire.WindowHandle) -> Result[@wire.DecodedFrameCommit, WindowError]
 pub fn DesktopApp::runtime(Self) -> DesktopRuntime
 pub fn DesktopApp::send_a11y_action(Self, @wire.WindowHandle, @a11y.A11yNodeId, @a11y.A11yAction) -> Result[@wire.DecodedFrameCommit, WindowError]
 pub fn DesktopApp::send_menu_command(Self, @wire.WindowHandle, @shell.MenuCommandId, source? : @shell.MenuCommandSource) -> Result[@wire.DecodedFrameCommit, WindowError]
@@ -246,7 +250,9 @@ pub fn DesktopRuntime::create_window(Self, (ViewCtx) -> Unit, width~ : Double, h
 pub fn DesktopRuntime::create_window_by_kind(Self, Int32, width~ : Double, height~ : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Result[@wire.WindowHandle, WindowError]
 pub fn DesktopRuntime::destroy_window_wire(Self, @wire.WindowHandle, &@text.TextMeasurer) -> Result[Bytes, WindowError]
 pub fn DesktopRuntime::dispatch_event(Self, @wire.WindowHandle, @wire.HostEvent, &@text.TextMeasurer) -> Result[Bytes, WindowError]
+pub fn DesktopRuntime::dispatch_event_only(Self, @wire.WindowHandle, @wire.HostEvent, &@text.TextMeasurer) -> Result[Bytes?, WindowError]
 pub fn DesktopRuntime::dispatch_event_wire(Self, @wire.WindowHandle, Bytes, &@text.TextMeasurer) -> Result[Bytes, WindowError]
+pub fn DesktopRuntime::dispatch_event_wire_only(Self, @wire.WindowHandle, Bytes, &@text.TextMeasurer) -> Result[Bytes?, WindowError]
 pub fn DesktopRuntime::has_root(Self, Int32) -> Bool
 pub fn DesktopRuntime::is_runtime_clean(Self) -> Bool
 pub fn DesktopRuntime::is_window_alive(Self, @wire.WindowHandle) -> Bool
@@ -357,9 +363,11 @@ pub fn MultiWindowVirtualHost::open_window_by_kind(Self, Int32, width? : Double,
 pub fn MultiWindowVirtualHost::pool_of(Self, @wire.WindowHandle) -> ShapedTextPool?
 pub fn MultiWindowVirtualHost::register_root(Self, Int32, (ViewCtx) -> Unit) -> Unit
 pub fn MultiWindowVirtualHost::reject_staged(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
+pub fn MultiWindowVirtualHost::render_frame(Self, @wire.WindowHandle) -> Result[@wire.DecodedFrameCommit, WindowError]
 pub fn MultiWindowVirtualHost::render_frame_staged(Self, @wire.WindowHandle) -> Result[@wire.DecodedFrameCommit, WindowError]
 pub fn MultiWindowVirtualHost::runtime(Self) -> DesktopRuntime
 pub fn MultiWindowVirtualHost::send_event(Self, @wire.WindowHandle, @wire.HostEvent) -> Result[@wire.DecodedFrameCommit, WindowError]
+pub fn MultiWindowVirtualHost::send_event_only(Self, @wire.WindowHandle, @wire.HostEvent) -> Result[@wire.DecodedFrameCommit?, WindowError]
 pub fn MultiWindowVirtualHost::send_event_staged(Self, @wire.WindowHandle, @wire.HostEvent) -> Result[@wire.DecodedFrameCommit, WindowError]
 pub fn MultiWindowVirtualHost::trigger_surface_lost(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
 pub fn MultiWindowVirtualHost::unregister_root(Self, Int32) -> Bool
@@ -520,14 +528,31 @@ pub(all) struct VirtualHostDiagnostics {
 pub fn VirtualHostDiagnostics::is_all_strictly_clean(Self) -> Bool
 
 #derive(Eq, @debug.Debug)
+pub(all) enum WindowAppearance {
+  System
+  Light
+  Dark
+}
+
+#derive(Eq, @debug.Debug)
 pub struct WindowConfig {
   width : Double
   height : Double
   scale_factor : Double
   platform : @focus.PlatformKind
+  window_mode : WindowMode
+  title : String
+  min_width : Double
+  min_height : Double
+  max_width : Double
+  max_height : Double
+  appearance : WindowAppearance
+  vsync_coalescing : Bool
+  caret_blink_ms : Int32
 }
 pub fn WindowConfig::default() -> Self
-pub fn WindowConfig::new(width? : Double, height? : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Self
+pub fn WindowConfig::new(width? : Double, height? : Double, scale_factor? : Double, platform? : @focus.PlatformKind, window_mode? : WindowMode, title? : String, min_width? : Double, min_height? : Double, max_width? : Double, max_height? : Double, appearance? : WindowAppearance, vsync_coalescing? : Bool, caret_blink_ms? : Int32) -> Self
+pub fn WindowConfig::onscreen(width? : Double, height? : Double, scale_factor? : Double, platform? : @focus.PlatformKind, title? : String, min_width? : Double, min_height? : Double, max_width? : Double, max_height? : Double, appearance? : WindowAppearance, vsync_coalescing? : Bool, caret_blink_ms? : Int32) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) enum WindowError {
@@ -536,6 +561,12 @@ pub(all) enum WindowError {
   InvalidDimensions
   Protocol(@wire.ProtocolError)
   FrameAck(FrameAckError)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum WindowMode {
+  Headless
+  Onscreen
 }
 
 #derive(Eq, @debug.Debug)

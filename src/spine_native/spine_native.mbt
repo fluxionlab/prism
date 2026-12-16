@@ -1632,6 +1632,48 @@ pub fn window_render_frame(window_handle : UInt64) -> Int32 {
 }
 
 ///|
+/// Strictly decodes and dispatches an uplink `HostEvent` wire buffer to
+/// `window_handle` (`#borrow(event_bytes)`) WITHOUT triggering layout solve,
+/// `SceneGraph::flush_frame`, or `on_frame_commit` delivery (enabling VSync
+/// high-frequency input coalescing). `HostEvent::Close` still immediately tears
+/// down the window and emits its teardown callbacks.
+#export_name("prism_window_dispatch_event_only_wire")
+#borrow(event_bytes)
+pub fn window_dispatch_event_only_wire(
+  window_handle : UInt64,
+  event_bytes : Bytes,
+) -> Int32 {
+  if registry.in_host_callback {
+    return ERR_REENTRANCY
+  }
+  if stub_has_window_vtable() == 0 {
+    return ERR_NO_VTABLE
+  }
+  let handle = match @wire.WindowHandle::from_u64(window_handle) {
+    Some(h) => h
+    None => return ERR_STALE_WINDOW
+  }
+  let measurer = match registry.window_measurers.get(window_handle) {
+    Some(m) => m
+    None => return ERR_STALE_WINDOW
+  }
+  match
+    registry.desktop.dispatch_event_wire_only(handle, event_bytes, measurer) {
+    Ok(None) => STATUS_OK
+    Ok(Some(teardown_bytes)) => {
+      if !registry.desktop.is_window_alive(handle) {
+        registry.window_measurers.remove(window_handle)
+      }
+      emit_window_commit_guarded(window_handle, teardown_bytes)
+      emit_window_a11y_guarded(window_handle, handle)
+      emit_window_menu_guarded(window_handle, handle)
+      STATUS_OK
+    }
+    Err(err) => window_error_to_code(err)
+  }
+}
+
+///|
 /// Strictly decodes and dispatches a 56-byte uplink `HostEvent` wire buffer to
 /// `window_handle` (`#borrow(event_bytes)`). Never implicitly acknowledges the
 /// emitted candidate commit. `HostEvent::Close` tears down the window immediately.
