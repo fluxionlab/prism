@@ -1,13 +1,13 @@
 ```text
 status: 实现中
 design-round: 0/3
-cycle: 2/5
-current-milestone: M-02
-milestones: 1/3
-risks: 4/6
-progress: 未达成的编号要求项(down): 6, 6, 5
+cycle: 3/5
+current-milestone: M-03
+milestones: 2/3
+risks: 5/6
+progress: 未达成的编号要求项(down): 6, 6, 5, 4
 reentries: 0
-next-step: M-02.1: 实现四层（同构三后端 + C11 + macOS 含 CFGetRetainCount + Windows 含 GetProcessMemoryInfo/psapi.lib）>=200 轮全栈 8 阶段长稳压力与 OS 级 RSS 稳态回归套件，更新 scripts/test-native-hosts.sh，本地 bash scripts/ci.sh 全绿后推送 origin main 并经 gh run watch 确认三平台 CI 100% 全绿、归档日志后标 M-02 为待审
+next-step: M-03.1: 同步更新 README.mbt.md、docs/agent-project-profile.md 与 docs/desktop-architecture-overview.md，新增 scripts/check-docs.sh 与 scripts/verify-clean-clone.sh 并在独立临时克隆完成零手工修补端到端与自定义业务根替换实测，推送最终代码检查点至 origin main 并经 gh run watch 确认三平台 CI 100% 全绿、归档完整证据矩阵后标 M-03 为待审
 ```
 
 # 设计文档：`app-facade-and-acceptance`（Prism 公开应用门面、可替换业务根规范、跨平台文档与全栈长稳验收）
@@ -132,7 +132,7 @@ next-step: M-02.1: 实现四层（同构三后端 + C11 + macOS 含 CFGetRetainC
 | **R-02** | `100,000` 行 `APP_KIND_WORKSPACE` 单轮耗时与原生内存稳态行为 | `D-03`、`D-04` | `d=0` 运行 E2 探针：测得 C11 `4.49 ms/round`（200 轮 `< 1s`）、MoonBit `src/app` 25 测在 `native/js/wasm-gc` 仅 `0.21s–0.43s`，同时暴露 `+2,317.2 KB/round` 强引用环泄漏，已转化为结构性修复 `D-03` | `已退休`（`d=0`，`evidence/d0/e2`、`e3`） |
 | **R-03** | 实施 `D-03` 后，200 轮 `APP_KIND_WORKSPACE` 稳态 RSS 漂移是否确实归零（是否存在隐藏在 `@delta`/`@layout`/`@locus` 消费方式或 `src/app/` 其它处的第二条 RC 环） | `D-03`、`D-04` | 在 `M-01.1` 先修复 `workspace.mbt` + `src/virtual/` + `src/widgets/` 后即刻用 C11 200 轮 RSS 探针实测；若仍存在 `> 64 KB/round` 漂移，按模块二分（`VirtualTable` / `VirtualTree` / `SplitPane` / `TextEditorView` / `MenuBar` / `A11yTree`）定位并当步消除 | `已退休`（`cycle 2`，干净克隆 200 轮基础+交互 C11 RSS `drift=0.00MB` / `slope=0.00KB/r`，`alloc==rel`，`runtime_clean=1`） |
 | **R-04** | `src/moon.pkg` 在 `for "test"` 段导入 `"fluxionlab/prism/app"` 供 `README.mbt.md` `mbt check` 使用时，`moon info` 是否保持 `src/pkg.generated.mbti` 仅含 `version()` 且三后端均通过 | `D-01`、`D-05` | 在 `M-01.1`（或 `M-03.1` 前置验证）实测 `bash scripts/update-mbti.sh` 与 `bash scripts/ci.sh`；若 `moon info` 受影响，分支改为在 `src/app/facade_test.mbt` 承载 `@app` 示例、`README.mbt.md` 的 `mbt check` 仅测 `@prism.version()` 并引用经测试验证的示例源码 | `已退休`（`cycle 2`，干净克隆 `update-mbti.sh` 零漂移，`src/pkg.generated.mbti` 仅保留 `pub fn version() -> String`，三后端与 `ci.sh` 全绿） |
-| **R-05** | 四层 200 轮全栈压力（特别是同构 `js`/`wasm-gc` 与 `windows-latest` WARP + `GetProcessMemoryInfo` + `psapi.lib`）的耗时、MSVC `-W4 -WX` 编译与 RSS 稳态门槛 | `D-04`、`D-06` | 在 `M-02.1` 实测三后端耗时（若 `js`/`wasm-gc` 超 `45s` 则优化 100k 行初始化分配但不减轮次与行数）并推送 `origin main` 跑完 `ubuntu-latest`/`macos-latest`/`windows-latest` 全绿；若 `windows-latest` 报编译或 RSS 阈值误差，按 `gh run view --log-failed` 当步修正 | `开放`（`M-02` 退休） |
+| **R-05** | 四层 200 轮全栈压力（特别是同构 `js`/`wasm-gc` 与 `windows-latest` WARP + `GetProcessMemoryInfo` + `psapi.lib`）的耗时、MSVC `-W4 -WX` 编译与 RSS 稳态门槛 | `D-04`、`D-06` | 在 `M-02.1` 实测三后端耗时（若 `js`/`wasm-gc` 超 `45s` 则优化 100k 行初始化分配但不减轮次与行数）并推送 `origin main` 跑完 `ubuntu-latest`/`macos-latest`/`windows-latest` 全绿；若 `windows-latest` 报编译或 RSS 阈值误差，按 `gh run view --log-failed` 当步修正 | `已退休`（`cycle 3`，三后端 200 轮 `6.3s`/`6.7s`/`2.9s` 远低于 `45s`，三平台 CI `RUN_ID=49674383166` 全绿，C11/macOS/Windows 均满足全资源归零与 OS 级 RSS/PrivateUsage 稳态门槛） |
 | **R-06** | 独立干净克隆上按 `README.mbt.md` 零手工修补完成自定义业务根替换、`moon build --target native --release` 符号表核对、C11/macOS 实测以及最终 `HEAD_SHA` 三平台 CI 全绿归档 | `D-02`、`D-05`、`D-06` | 在 `M-03.1` 实际执行 `bash scripts/check-docs.sh`、`bash scripts/verify-clean-clone.sh`（于 `_build/` 临时克隆）及最终 `HEAD_SHA` 的 `gh run watch "$RUN_ID" --exit-status`，全部退出码 `0` 后退休 | `开放`（`M-03` 退休） |
 
 ## 5. 验收契约
@@ -178,8 +178,8 @@ next-step: M-02.1: 实现四层（同构三后端 + C11 + macOS 含 CFGetRetainC
 | 里程碑 | 状态 | 前置 | 覆盖 Task 要求 | 退休风险 | 进度量与预计结束圈 |
 |---|---|---|---|---|---|
 | **M-01**：门面收口、结构性 RC 环消漏与可替换业务根竖切 | `已完成` | 无 | `R1`、`R2`（消漏基座）、`R5` | `R-03`、`R-04` | `未达成的编号要求项(down)`：`6 -> 5`（实测 `cycle 2` 完成） |
-| **M-02**：四层 200+ 轮全栈长稳压力回归与三平台 CI 实测 | `待审` | `M-01` | `R2`、`R5`、`R6`（预验） | `R-05` | `未达成的编号要求项(down)`：`5 -> 3`（预计 `cycle 2–4`） |
-| **M-03**：跨平台工程文档、干净克隆端到端核验与最终三平台 CI 归档 | `开放` | `M-02` | `R3`、`R4`、`R5`、`R6` | `R-06` | `未达成的编号要求项(down)`：`3 -> 0`（预计 `cycle 4–5`） |
+| **M-02**：四层 200+ 轮全栈长稳压力回归与三平台 CI 实测 | `已完成` | `M-01` | `R2`、`R5`、`R6`（预验） | `R-05` | `未达成的编号要求项(down)`：`5 -> 4`（实测 `cycle 3` 完成） |
+| **M-03**：跨平台工程文档、干净克隆端到端核验与最终三平台 CI 归档 | `待审` | `M-02` | `R3`、`R4`、`R5`、`R6` | `R-06` | `未达成的编号要求项(down)`：`4 -> 0`（预计 `cycle 4–5`） |
 
 ### 里程碑详情与初始步划分
 

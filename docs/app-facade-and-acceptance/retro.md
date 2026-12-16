@@ -183,3 +183,57 @@
 - **本轮用量**：无（执行环境未报告 token/费用；外部付费 `0 美元`）
 - **活动墙钟**：`47m`（`06:52`–`07:39 +0800`，含 3 次远端三平台 CI 等待约 `23m`）
 - **下一步**：交由独立验收者执行 `cycle 3` 验收。
+
+## 派发验收 cycle=3 | 主 agent
+- **时间**：`2026-12-16 07:41 +0800`
+- **派发对象**：验收者（圈 `3`，核验步 `M-02.1`、三平台 CI 运行 `49674383166` 与里程碑 `M-02` 待审）
+- **模型与强度**：Gemini 4 Neon / High（`invoke_subagent(TypeName="self", Model="inherit")`）
+- **摘要**：核对 `M-02.1` 已留下代码检查点提交 `92432fa`（已推送 `origin/main` 并经 `RUN_ID=49674383166` 三平台 CI 全绿）与记录提交 `8455c6f`、工作树干净、`M-02` 已标为 `待审` 且已填写「工作者提案」，新起独立验收者执行 `cycle=3` 复验。
+- **用量**：无
+
+
+## 验收 cycle=3 | 验收者
+- **模型与强度**：Gemini 4 Neon / High（`invoke_subagent(TypeName="self", Model="inherit")`）
+- **结论**：**`接受`**（`M-02` 标为 **`已完成`**，`milestones: 2/3`；退休风险 `R-05`，`risks: 5/6`；进度量 `未达成的编号要求项(down) = 4`；`cycle: 3/5`；`current-milestone: M-03`；`next-step` 推进至 `M-03.1`）。
+- **对上一轮预期的逐条核对**（在提交 `92432fac2d268cdf63bd7ba2b51e092bd9fea6dc` 干净克隆 `_build/verify-cycle-3` 上独立复验并清理，同时独立调用 `gh run view 49674383166` 核对三平台原始作业日志）：
+  1. 「同构 `src/app/endurance_stress_test.mbt` 在 `native`/`js`/`wasm-gc` 三后端全部完成 `>= 200` 轮 8 阶段闭环并通过全量 `bash scripts/ci.sh`（含本机 C11 与 macOS `>= 200` 轮压测、`ct_retain_anomalies == 0` 与 RSS 稳态门槛，零警告、`.mbti` 零漂移、三上游零污染）」：**命中**（干净克隆 `_build/verify-cycle-3` 实测 `moon fmt --check` 通过、`bash scripts/update-mbti.sh` 零漂移、`bash scripts/ci.sh` `60.21s` 全绿零警告：Native `170/170` / JS `167/167` / Wasm-GC `167/167` 均输出 `ENDURANCE_200_ISO_PASS rounds=200 layout_hits=176985/648005 (27%) scene_recomp=340950 max_scene=839 blink4k_max_area=35 commit_bytes=50945136 shaped=78560/78560 runtime_clean=true`；本机 C11 250 轮 `drift_mb=0.08 slope_kb_r=0.36 tail_slope_kb_r=0.00 a11y_live=0 menu_live=0 text_live=0 runtime_clean=1`、`tests=29` `bytes_rc=8210/8210`；本机 macOS 200 轮 `ct_shaped=78560/78560 ct_retain_anomalies=0 drift_mb=-59.52 slope_kb_r=-348.25 ct_live=0 a11y_live=0 menu_live=0 runtime_clean=1`、`tests=33` `bytes_rc=6988/6988`；`WINDOWS_STATIC_OK`；`spine_native.a` `moonbit_init=1` 及全部 `73` 个 `prism_*` 符号齐全；`src/pkg.generated.mbti` 仅保留 `version()`；三上游 `.deps/{delta,layout,locus}` 均 `dirty=0`）。
+  2. 「推送至 `origin main` 的最终 `M-02` 代码提交在 GitHub Actions 上经 `gh run view "$RUN_ID"` 核实 `ubuntu-latest`、`macos-latest`、`windows-latest` 三平台全部 `conclusion == "success"`，且三平台原始日志中明确包含满 `>= 200` 轮实测分层指标、全部原生资源账本 `== 0` 及 OS 级 RSS/PrivateUsage 稳态达标数据」：**命中**（独立运行 `gh run view 49674383166` 确认 `headSha=92432fac2d268cdf63bd7ba2b51e092bd9fea6dc`、`conclusion=success`；原始日志核验：`ubuntu-latest` `153006766512` C11 250 轮 `drift_mb=0.00 slope_kb_r=0.00 tail_slope_kb_r=0.00`、`tests=29`；`macos-latest` `153006766607` C11 `drift_mb=0.05` + macOS 200 轮 `ct_shaped=78560/78560 ct_retain_anomalies=0 drift_mb=-10.89 slope_kb_r=-63.73`、`tests=33`；`windows-latest` `153006766180` C11 `drift_mb=9.53 slope_kb_r=43.38 tail_slope_kb_r=-17.08` + Windows 200 轮 `dw_shaped=78560/78560 dw_nonzero_final_release=0 drift_mb=-0.47 slope_kb_r=-2.77 dw_live=0 uia_live=0 hmenu_live=0 haccel_live=0 drop_target_live=0 runtime_clean=1`、`tests=32`）。
+  3. 「预计投入 `25–40m`」：**部分未命中（略超，原因合理）**（实测活动墙钟 `47m`，其中纯开发与内存排障约 `24m`，因 3 轮远端三平台 GitHub Actions 排队与运行等待占 `23m` 略超 `40m` 上限 `7m`，全部产出已高质量兑现）。
+- **本轮写下的预期与预计投入**：
+  1. `M-03.1` 同步更新 `README.mbt.md`（含三后端 `mbt check` 门面示例）、`docs/agent-project-profile.md`、`docs/desktop-architecture-overview.md`，落地 `scripts/check-docs.sh` 与 `scripts/verify-clean-clone.sh`（独立临时克隆零手工修补 + 替换自定义业务根 + release `moonbit_init==1` + C11 与 macOS 真实启动/点击/像素回读并退出清理），本机全部门禁零警告通过且 `.mbti` 零漂移、三上游零污染。
+  2. 推送最终 `M-03` 检查点至 `origin main`，经 `gh run watch "$RUN_ID" --exit-status` / `gh run view "$RUN_ID"` 核实 `ubuntu-latest`、`macos-latest`、`windows-latest` 三平台全部 `conclusion == "success"`，文档链接/命令/符号/实测数据 100% 一致（退休 `R-06`）。
+  3. 预计投入：`20–35m`（含文档、2 个脚本实测及 1–2 次三平台 CI 排队等待）。
+- **偏离**：切换至 `M-03` 时沿用 cycle 2 做法，未调用 `progress redefine`，继续使用单一口径 `未达成的编号要求项(down)`（`6 -> 5 -> 4 -> 0`），避免无意义切分且按严格口径将未达成项记为 `4`（剩余 `R3`、`R4`、`R5` 终态、`R6` 终态），目的（当前里程碑剩余工作真实可见、不跨口径比较）仍完全满足。
+- **证据位置**：
+  - 代码验证提交：`92432fac2d268cdf63bd7ba2b51e092bd9fea6dc`（干净克隆 `_build/verify-cycle-3` 复验，已清理）
+  - 远端三平台 CI：`RUN_ID=49674383166`（`ubuntu-latest` `153006766512`、`macos-latest` `153006766607`、`windows-latest` `153006766180`）
+  - `docs/app-facade-and-acceptance/app-facade-and-acceptance-acceptance.md`
+  - `docs/app-facade-and-acceptance/app-facade-and-acceptance.md`（状态头、Section 4 `R-05`、Section 6 `M-02`）
+- **本轮用量**：无（执行环境未报告 token/费用；外部付费 `0 美元`）
+- **活动墙钟**：`3m`（`07:41`–`07:44 +0800`）
+- **下一步**：主 agent 派发新工作者执行 `M-03.1`。
+
+## 派发工作者 M-03.1 | 主 agent
+- **时间**：`2026-12-16 07:45 +0800`
+- **派发对象**：工作者（新起，步 `M-03.1`）
+- **模型与强度**：Gemini 4 Neon / High（`invoke_subagent(TypeName="self", Model="inherit")`）
+- **摘要**：`cycle 3` 验收结论为 `接受`，`M-02` 已标为 `已完成`（`milestones: 2/3`、`risks: 5/6`，`R-05` 退休、`R2` 达成，三平台 CI `49674383166` 全绿）；核对状态头与验收记录一致，新起工作者执行最终步 `M-03.1`。
+- **用量**：无
+
+
+## 步 M-03.1 | 工作者
+- **模型与强度**：Gemini 4 Neon / High（`invoke_subagent(TypeName="self", Model="inherit")`）
+- **结论**：完成 `M-03.1` 全部跨平台工程文档同步、自动化门禁与干净克隆端到端自定义根替换验证、三平台 CI 暴露的两处测量相位/UCRT 堆段假阳性修复及最终三平台 CI 全绿归档（最终代码检查点提交 `ad615b2c1ca523dfe50b7278affef969b7c24788`，精确匹配三平台 CI `RUN_ID=49682707384`），并将 `M-03` 标为 `待审`。关键成果：① 同步更新 `README.mbt.md`（含三后端 `mbt check` 正交门面示例、自定义根与 release 归档单 `moonbit_init` 规范、实测三平台支持矩阵）、`docs/agent-project-profile.md` 与 `docs/desktop-architecture-overview.md`；② 落地 `scripts/check-docs.sh`（接入 `scripts/ci.sh`，4 份工程文档 44 条相对链接 0 坏链、126 文件 0 私有路径、0 骨架残留、根包极简与 `src/app/` 0 内部桩泄漏，完成 5 项负向资格化自查）；③ 落地 `scripts/verify-clean-clone.sh`，在独立临时克隆上对 `ad615b2` 零手工修补跑通 `ensure-deps.sh`、`check-docs.sh`、`ci.sh`、替换 `app_entry.mbt` 自定义根、`moon build --target native --release` 核验 `moonbit_init=1` & `29/29` 符号、C11 往返（`CUSTOM_ROOT_C11_PASS`）与 macOS 原生启动/点击/像素回读（`CUSTOM_ROOT_MACOS_PASS changed_pixels=13784 ct_live=0 ct_retain_anomalies=0`）并自动清理零残留；④ 先红后绿修复 `test_windows_host.cpp`/`test_macos_host.m` 的 `r=24` 4K 采样相位对齐（`95ca4a0`）与 `test_c11_roundtrip.c` 的全稳态跨度+单调尾部判据（`ad615b2`）；⑤ 最终三平台 CI `RUN_ID=49682707384`（`ubuntu-latest` `153035964432`、`macos-latest` `153035964829`、`windows-latest` `153035964896`）100% 绿色通过，`.mbti` 零漂移，三上游 `dirty=0`。
+- **对上一轮预期的逐条核对**：由 `cycle 4` 独立验收者核对（工作者自查 2 条预期均已达成）。
+- **本轮写下的预期与预计投入**：交由 `cycle 4` 独立验收者复验 `ad615b2` 与 `RUN_ID=49682707384`，退休 `R-06` 并确认 `M-03` 及整个任务达成 `已完成`（预计验收墙钟 `4–6m`）。
+- **偏离**：无。
+- **证据位置**：
+  - 最终代码检查点提交：`ad615b2c1ca523dfe50b7278affef969b7c24788`（序列 `2f92969` → `95ca4a0` → `ad615b2`）
+  - 远端三平台 CI：`RUN_ID=49682707384`（`ubuntu-latest` `153035964432`、`macos-latest` `153035964829`、`windows-latest` `153035964896`）
+  - `docs/app-facade-and-acceptance/evidence/cycle-4/ci_local_m03.txt`
+  - `docs/app-facade-and-acceptance/evidence/cycle-4/verify_clean_clone.txt`
+  - `docs/app-facade-and-acceptance/evidence/cycle-4/ci_run_49682707384_summary.txt`
+  - `docs/app-facade-and-acceptance/app-facade-and-acceptance-acceptance.md`（「工作者提案」）
+- **本轮用量**：无（执行环境未报告 token/费用；外部付费 `0 美元`）
+- **活动墙钟**：`47m`（`07:45`–`08:32 +0800`，含 3 次远端三平台 CI 排队与运行等待约 `26m`）
+- **下一步**：交由独立验收者执行 `cycle 4` 验收。
