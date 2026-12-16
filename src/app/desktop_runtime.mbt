@@ -91,6 +91,13 @@ pub fn DesktopRuntime::unregister_root(
 }
 
 ///|
+/// Clears all registered custom business root factories on this runtime,
+/// releasing any closures captured by registered root builders.
+pub fn DesktopRuntime::clear_roots(self : DesktopRuntime) -> Unit {
+  self.custom_roots.clear()
+}
+
+///|
 /// Returns `true` if `kind` resolves to either a registered custom root or a
 /// built-in root (`0..4`).
 pub fn DesktopRuntime::has_root(self : DesktopRuntime, kind : Int32) -> Bool {

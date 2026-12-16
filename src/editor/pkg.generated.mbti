@@ -35,6 +35,8 @@ pub fn is_low_surrogate(Int32) -> Bool
 
 pub fn line_end_offset(String, Int32) -> Int32
 
+pub fn line_range_at(String, Int32, include_newline? : Bool) -> TextRange
+
 pub fn line_start_offset(String, Int32) -> Int32
 
 pub fn next_cluster_boundary(String, Int32) -> Int32
@@ -58,6 +60,8 @@ pub fn snap_utf16_down(String, Int32) -> Int32
 pub fn snap_utf16_up(String, Int32) -> Int32
 
 pub fn utf16_len(String) -> Int32
+
+pub fn word_range_at(String, Int32) -> TextRange
 
 // Errors
 
@@ -192,6 +196,8 @@ pub fn TextEditorState::preferred_x(Self) -> Double?
 pub fn TextEditorState::redo(Self) -> Bool
 pub fn TextEditorState::redo_depth(Self) -> Int32
 pub fn TextEditorState::select_all(Self) -> Unit
+pub fn TextEditorState::select_line_at(Self, Int32, include_newline? : Bool) -> TextRange
+pub fn TextEditorState::select_word_at(Self, Int32) -> TextRange
 pub fn TextEditorState::selected_range(Self) -> TextRange
 pub fn TextEditorState::selected_text(Self) -> String
 pub fn TextEditorState::selection(Self) -> TextSelection
@@ -256,7 +262,12 @@ pub fn TextEditorView::scene_ime_underline_layer(Self) -> @math.SceneNodeId
 pub fn TextEditorView::scene_root(Self) -> @math.SceneNodeId
 pub fn TextEditorView::scene_selection_layer(Self) -> @math.SceneNodeId
 pub fn TextEditorView::scene_text(Self) -> @math.SceneNodeId
+pub fn TextEditorView::scroll_offset(Self) -> @math.Vec2
+pub fn TextEditorView::scroll_x(Self) -> Double
+pub fn TextEditorView::scroll_y(Self) -> Double
 pub fn TextEditorView::select_all(Self) -> Unit
+pub fn TextEditorView::select_line_at(Self, Int32, include_newline? : Bool) -> TextRange
+pub fn TextEditorView::select_word_at(Self, Int32) -> TextRange
 pub fn TextEditorView::selection_world_rects(Self, query? : &@text.TextLayoutQuery) -> Array[@math.Rect]
 pub fn TextEditorView::set_caret(Self, Int32) -> Unit
 pub fn TextEditorView::set_caret_visible(Self, Bool) -> Bool

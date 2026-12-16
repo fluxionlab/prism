@@ -1133,6 +1133,18 @@ pub fn BoxBuilder::scene_node(self : BoxBuilder) -> @locus.SceneNodeId {
 }
 
 ///|
+/// Terminates a cascade (`..`) builder chain as `Unit` without `ignore(...)` warnings.
+pub fn BoxBuilder::mount(self : BoxBuilder) -> Unit {
+  ignore(self)
+}
+
+///|
+/// Explicitly returns this `BoxBuilder` handle at the end of a cascade (`..`) chain.
+pub fn BoxBuilder::handle(self : BoxBuilder) -> BoxBuilder {
+  self
+}
+
+///|
 priv enum TextColorSource {
   Static(@locus.Color)
   Reactive(() -> @locus.Color)
@@ -1147,7 +1159,7 @@ pub struct TextBuilder {
   priv scene_node : @locus.SceneNodeId
   priv parent_a11y : @a11y.A11yNodeId
   priv a11y_node_ref : Ref[@a11y.A11yNodeId]
-  priv content_fn : () -> String
+  priv content_fn : Ref[(() -> String)?]
   priv text_style_ref : Ref[@layout.TextStyle]
   priv color_source : Ref[TextColorSource]
   priv pointer_events_ref : Ref[@locus.PointerEvents]
@@ -1172,15 +1184,20 @@ fn TextBuilder::sync_visual(self : TextBuilder) -> Unit {
         ),
       )
     }
-    Reactive(getter) =>
+    Reactive(_) =>
       match self.scope {
-        Some(scope) =>
+        Some(scope) if scope.is_alive() => {
+          let cs_ref = self.color_source
           ignore(
             self.core.scene.bind_visual(
               self.scene_node,
               () => {
+                let c = match cs_ref.val {
+                  Static(col) => col
+                  Reactive(getter) => getter()
+                }
                 @locus.NodeVisual::from_text_run(
-                  @locus.TextRunVisual::new(getter()),
+                  @locus.TextRunVisual::new(c),
                   pointer_events=pe_ref.val,
                 )
               },
@@ -1188,7 +1205,8 @@ fn TextBuilder::sync_visual(self : TextBuilder) -> Unit {
               scope~,
             ),
           )
-        None => ()
+        }
+        _ => ()
       }
   }
 }
@@ -1216,6 +1234,11 @@ pub fn text(
   let pointer_events_ref = Ref(@locus.PointerEvents::Auto)
   match ctx.core.rt.try_create_child_scope(owner=ctx.owner) {
     Some(scope) => {
+      let content_fn : Ref[(() -> String)?] = Ref(Some(content))
+      scope.on_cleanup(() => {
+        content_fn.val = None
+        color_source.val = TextColorSource::Static(resolved_color)
+      })
       let scene_node = ctx.core.scene.create_node(
         visual=@locus.NodeVisual::from_text_run(
           @locus.TextRunVisual::new(resolved_color),
@@ -1233,7 +1256,10 @@ pub fn text(
       ignore(ctx.core.layout.append_child(ctx.parent_layout, layout_node))
       ignore(
         ctx.core.layout.bind_text(layout_node, scheduler=ctx.core.scheduler, () => {
-          (content(), text_style_ref.val)
+          match content_fn.val {
+            Some(f) => (f(), text_style_ref.val)
+            None => ("", text_style_ref.val)
+          }
         }),
       )
       {
@@ -1243,7 +1269,7 @@ pub fn text(
         scene_node,
         parent_a11y: ctx.parent_a11y,
         a11y_node_ref: Ref(@a11y.A11yNodeId::none()),
-        content_fn: content,
+        content_fn,
         text_style_ref,
         color_source,
         pointer_events_ref,
@@ -1257,7 +1283,7 @@ pub fn text(
         scene_node: @locus.SceneNodeId::none(),
         parent_a11y: ctx.parent_a11y,
         a11y_node_ref: Ref(@a11y.A11yNodeId::none()),
-        content_fn: content,
+        content_fn: Ref(None),
         text_style_ref,
         color_source,
         pointer_events_ref,
@@ -1309,16 +1335,24 @@ pub fn TextBuilder::text_style(
   ts : @layout.TextStyle,
 ) -> Unit {
   self.text_style_ref.val = ts
-  if self.layout_node.is_valid() {
-    let content = self.content_fn
-    let ts_ref = self.text_style_ref
-    ignore(
-      self.core.layout.bind_text(
-        self.layout_node,
-        scheduler=self.core.scheduler,
-        () => (content(), ts_ref.val),
-      ),
-    )
+  match self.scope {
+    Some(scope) if scope.is_alive() && self.layout_node.is_valid() => {
+      let content_ref = self.content_fn
+      let ts_ref = self.text_style_ref
+      ignore(
+        self.core.layout.bind_text(
+          self.layout_node,
+          scheduler=self.core.scheduler,
+          () => {
+            match content_ref.val {
+              Some(f) => (f(), ts_ref.val)
+              None => ("", ts_ref.val)
+            }
+          },
+        ),
+      )
+    }
+    _ => ()
   }
 }
 
@@ -1336,8 +1370,13 @@ pub fn TextBuilder::bind_color(
   self : TextBuilder,
   getter : () -> @locus.Color,
 ) -> Unit {
-  self.color_source.val = TextColorSource::Reactive(getter)
-  self.sync_visual()
+  match self.scope {
+    Some(scope) if scope.is_alive() => {
+      self.color_source.val = TextColorSource::Reactive(getter)
+      self.sync_visual()
+    }
+    _ => ()
+  }
 }
 
 ///|
@@ -1361,7 +1400,7 @@ pub fn TextBuilder::a11y(
   bind_value~ : Bool = true,
 ) -> Unit {
   match self.scope {
-    Some(scope) if self.scene_node.is_valid() => {
+    Some(scope) if scope.is_alive() && self.scene_node.is_valid() => {
       if self.a11y_node_ref.val.is_valid() {
         ignore(self.core.a11y.unregister_node(self.a11y_node_ref.val))
       }
@@ -1374,13 +1413,18 @@ pub fn TextBuilder::a11y(
         let a11y = self.core.a11y
         scope.on_cleanup(() => ignore(a11y.unregister_node(aid)))
         if bind_value {
-          let content_fn = self.content_fn
+          let content_ref = self.content_fn
           ignore(
             scope.with_scope(() => {
               @delta.autorun_with_options(
                 self.core.rt,
                 scheduler=self.core.scheduler,
-                _ctx => ignore(a11y.set_value(aid, content_fn())),
+                _ctx => {
+                  match content_ref.val {
+                    Some(f) => ignore(a11y.set_value(aid, f()))
+                    None => ()
+                  }
+                },
               )
             }),
           )
@@ -1410,6 +1454,18 @@ pub fn TextBuilder::scene_node(self : TextBuilder) -> @locus.SceneNodeId {
 }
 
 ///|
+/// Terminates a cascade (`..`) builder chain as `Unit` without `ignore(...)` warnings.
+pub fn TextBuilder::mount(self : TextBuilder) -> Unit {
+  ignore(self)
+}
+
+///|
+/// Explicitly returns this `TextBuilder` handle at the end of a cascade (`..`) chain.
+pub fn TextBuilder::handle(self : TextBuilder) -> TextBuilder {
+  self
+}
+
+///|
 /// Cascade (`..`) builder for an interactive desktop button with hover/pressed
 /// visual states, `PointingHand` cursor declaration, and zero-relayout visual updates.
 pub struct ButtonBuilder {
@@ -1419,11 +1475,12 @@ pub struct ButtonBuilder {
   priv scene_node : @locus.SceneNodeId
   priv parent_a11y : @a11y.A11yNodeId
   priv a11y_node_ref : Ref[@a11y.A11yNodeId]
-  priv label_fn : () -> String
+  priv label_fn : Ref[(() -> String)?]
   priv label_builder : TextBuilder
   priv hovered : @delta.Atom[Bool]
   priv pressed : @delta.Atom[Bool]
-  priv normal_color_fn : Ref[() -> @locus.Color]
+  priv normal_color : Ref[@locus.Color]
+  priv normal_color_fn : Ref[(() -> @locus.Color)?]
   priv hover_color : Ref[@locus.Color]
   priv pressed_color : Ref[@locus.Color]
   priv radii_ref : Ref[@locus.CornerRadii]
@@ -1434,9 +1491,10 @@ pub struct ButtonBuilder {
 ///|
 fn ButtonBuilder::install_visual_binding(self : ButtonBuilder) -> Unit {
   match self.scope {
-    Some(scope) if self.scene_node.is_valid() => {
+    Some(scope) if scope.is_alive() && self.scene_node.is_valid() => {
       let hovered = self.hovered
       let pressed = self.pressed
+      let normal_c = self.normal_color
       let normal_fn = self.normal_color_fn
       let hover_c = self.hover_color
       let pressed_c = self.pressed_color
@@ -1448,7 +1506,10 @@ fn ButtonBuilder::install_visual_binding(self : ButtonBuilder) -> Unit {
           () => {
             let is_pressed = pressed.get()
             let is_hovered = hovered.get()
-            let base = (normal_fn.val)()
+            let base = match normal_fn.val {
+              Some(f) => f()
+              None => normal_c.val
+            }
             let fill_color = if is_pressed {
               pressed_c.val
             } else if is_hovered {
@@ -1484,7 +1545,8 @@ pub fn button(
   let default_normal = @locus.Color::from_rgb8(37, 99, 235)
   let default_hover = @locus.Color::from_rgb8(59, 130, 246)
   let default_pressed = @locus.Color::from_rgb8(29, 78, 216)
-  let normal_color_fn : Ref[() -> @locus.Color] = Ref(() => default_normal)
+  let normal_color = Ref(default_normal)
+  let normal_color_fn : Ref[(() -> @locus.Color)?] = Ref(None)
   let hover_color = Ref(default_hover)
   let pressed_color = Ref(default_pressed)
   let radii_ref = Ref(@locus.CornerRadii::uniform(6.0))
@@ -1492,6 +1554,12 @@ pub fn button(
   let click_handler : Ref[(() -> Unit)?] = Ref(None)
   match ctx.core.rt.try_create_child_scope(owner=ctx.owner) {
     Some(scope) => {
+      let label_fn : Ref[(() -> String)?] = Ref(Some(label))
+      scope.on_cleanup(() => {
+        label_fn.val = None
+        normal_color_fn.val = None
+        click_handler.val = None
+      })
       let hovered = scope.with_scope(() => @delta.atom(ctx.core.rt, false))
       let pressed = scope.with_scope(() => @delta.atom(ctx.core.rt, false))
       let scene_node = ctx.core.scene.create_node(
@@ -1594,10 +1662,11 @@ pub fn button(
         scene_node,
         parent_a11y: ctx.parent_a11y,
         a11y_node_ref: Ref(@a11y.A11yNodeId::none()),
-        label_fn: label,
+        label_fn,
         label_builder,
         hovered,
         pressed,
+        normal_color,
         normal_color_fn,
         hover_color,
         pressed_color,
@@ -1619,10 +1688,11 @@ pub fn button(
         scene_node: @locus.SceneNodeId::none(),
         parent_a11y: ctx.parent_a11y,
         a11y_node_ref: Ref(@a11y.A11yNodeId::none()),
-        label_fn: label,
+        label_fn: Ref(None),
         label_builder: dummy_label,
         hovered: dummy_hovered,
         pressed: dummy_pressed,
+        normal_color,
         normal_color_fn,
         hover_color,
         pressed_color,
@@ -1668,7 +1738,8 @@ pub fn ButtonBuilder::colors(
   hover~ : @locus.Color,
   pressed~ : @locus.Color,
 ) -> Unit {
-  self.normal_color_fn.val = () => normal
+  self.normal_color.val = normal
+  self.normal_color_fn.val = None
   self.hover_color.val = hover
   self.pressed_color.val = pressed
   self.install_visual_binding()
@@ -1681,8 +1752,13 @@ pub fn ButtonBuilder::bind_normal_color(
   self : ButtonBuilder,
   getter : () -> @locus.Color,
 ) -> Unit {
-  self.normal_color_fn.val = getter
-  self.install_visual_binding()
+  match self.scope {
+    Some(scope) if scope.is_alive() => {
+      self.normal_color_fn.val = Some(getter)
+      self.install_visual_binding()
+    }
+    _ => ()
+  }
 }
 
 ///|
@@ -1711,7 +1787,7 @@ pub fn ButtonBuilder::cursor(
   c : @wire.CursorKind,
 ) -> Unit {
   match self.scope {
-    Some(scope) if self.scene_node.is_valid() =>
+    Some(scope) if scope.is_alive() && self.scene_node.is_valid() =>
       self.core.set_node_cursor(self.scene_node, c, scope)
     _ => ()
   }
@@ -1723,7 +1799,10 @@ pub fn ButtonBuilder::on_click(
   self : ButtonBuilder,
   handler : () -> Unit,
 ) -> Unit {
-  self.click_handler.val = Some(handler)
+  match self.scope {
+    Some(scope) if scope.is_alive() => self.click_handler.val = Some(handler)
+    _ => ()
+  }
 }
 
 ///|
@@ -1739,7 +1818,7 @@ pub fn ButtonBuilder::a11y(
   on_action? : (@a11y.A11yAction) -> Bool,
 ) -> Unit {
   match self.scope {
-    Some(scope) if self.scene_node.is_valid() => {
+    Some(scope) if scope.is_alive() && self.scene_node.is_valid() => {
       if self.a11y_node_ref.val.is_valid() {
         ignore(self.core.a11y.unregister_node(self.a11y_node_ref.val))
       }
@@ -1795,13 +1874,18 @@ pub fn ButtonBuilder::a11y(
         let a11y = self.core.a11y
         scope.on_cleanup(() => ignore(a11y.unregister_node(aid)))
         if name is None {
-          let lbl_fn = self.label_fn
+          let lbl_ref = self.label_fn
           ignore(
             scope.with_scope(() => {
               @delta.autorun_with_options(
                 self.core.rt,
                 scheduler=self.core.scheduler,
-                _ctx => ignore(a11y.set_name(aid, lbl_fn())),
+                _ctx => {
+                  match lbl_ref.val {
+                    Some(f) => ignore(a11y.set_name(aid, f()))
+                    None => ()
+                  }
+                },
               )
             }),
           )
@@ -1828,4 +1912,16 @@ pub fn ButtonBuilder::layout_node(self : ButtonBuilder) -> @layout.LayoutNodeId 
 /// Returns this button's underlying `@locus.SceneNodeId`.
 pub fn ButtonBuilder::scene_node(self : ButtonBuilder) -> @locus.SceneNodeId {
   self.scene_node
+}
+
+///|
+/// Terminates a cascade (`..`) builder chain as `Unit` without `ignore(...)` warnings.
+pub fn ButtonBuilder::mount(self : ButtonBuilder) -> Unit {
+  ignore(self)
+}
+
+///|
+/// Explicitly returns this `ButtonBuilder` handle at the end of a cascade (`..`) chain.
+pub fn ButtonBuilder::handle(self : ButtonBuilder) -> ButtonBuilder {
+  self
 }

@@ -1592,3 +1592,365 @@ test "DEF-07 regression: Tooltip::reposition cancels with TriggerDisposed when t
   scene.dispose()
   assert_all_widgets_clean(rt, layout, scene, router, cursors)
 }
+
+///|
+priv struct OverlayTestMeasurer {
+  entries : Map[Int32, String]
+  mut next_id : Int32
+  mut measure_calls : Int32
+  mut release_calls : Int32
+}
+
+///|
+fn OverlayTestMeasurer::new() -> OverlayTestMeasurer {
+  { entries: Map([]), next_id: 1, measure_calls: 0, release_calls: 0, }
+}
+
+///|
+impl @layout.TextMeasurer for OverlayTestMeasurer with fn measure(
+  self,
+  text,
+  style,
+  _available_width,
+  _available_height,
+) {
+  self.measure_calls = self.measure_calls + 1
+  let fs = style.font_size()
+  let lh = style.line_height().resolve(fs)
+  let w = text.length().to_double() * fs * 0.6
+  let id = self.next_id
+  self.next_id = id + 1
+  self.entries.set(id, text)
+  @layout.TextMeasureResult::new(
+    size=@layout.Size::new(w, lh),
+    first_baseline=fs * 0.8,
+    last_baseline=fs * 0.8,
+    line_count=1,
+    shaped_text_id=@layout.ShapedTextId::from_u64(id.to_uint64()),
+  )
+}
+
+///|
+impl @layout.TextMeasurer for OverlayTestMeasurer with fn release(self, id) {
+  self.release_calls = self.release_calls + 1
+  let raw = id.to_u64().to_int()
+  self.entries.remove(raw)
+}
+
+///|
+fn collect_drawn_overlay_texts(
+  frame : @locus.DisplayFrame,
+  measurer : OverlayTestMeasurer,
+) -> Array[String] raise {
+  let out : Array[String] = []
+  for op in frame.ops() {
+    match op {
+      @locus.RenderOp::DrawTextRun(shaped_text~, ..) => {
+        assert_true(shaped_text.is_valid())
+        let raw = shaped_text.to_raw()
+        assert_true(raw > 0)
+        match measurer.entries.get(raw) {
+          Some(s) => out.push(s)
+          None => assert_true(false)
+        }
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+///|
+test "M-02.1 ContextMenu with @layout: visible labels, shortcuts, checkmarks, separator, auto-width (ASCII + CJK), 4-edge flip, DPI reshape, and zero-leak teardown" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let cursors = @widgets.CursorRegistry::new()
+  let measurer = OverlayTestMeasurer::new()
+
+  let root_scope = rt.create_scope()
+  let vp = @locus.Rect::new(0.0, 0.0, 800.0, 600.0)
+  let tracked_nodes : Array[@layout.LayoutNodeId] = []
+  let layer = @widgets.OverlayLayer::try_new(
+    rt,
+    scene,
+    router,
+    owner=root_scope,
+    viewport=vp,
+    cursors~,
+    layout~,
+    on_track_text_node=(node, _scope) => tracked_nodes.push(node),
+  ).unwrap()
+  assert_true(layer.layout() is Some(_))
+  assert_true(layer.root_layout() is Some(_))
+
+  let selected : Array[String] = []
+  let menu = @widgets.ContextMenu::try_new(
+    layer,
+    owner=root_scope,
+    config=@widgets.ContextMenuConfig::new(
+      width=180.0,
+      max_width=420.0,
+      auto_width=true,
+      item_height=28.0,
+      separator_height=9.0,
+    ),
+    on_select=Some(id => selected.push(id)),
+  ).unwrap()
+
+  let rich_items = [
+    @widgets.ContextMenuItem::action(
+      "auto-save",
+      "Auto Save Workspace",
+      shortcut=Some("Cmd+S"),
+      checked=true,
+    ),
+    @widgets.ContextMenuItem::action(
+      "export-cjk",
+      "导出当前选中的所有工作台数据行",
+      shortcut=Some("⌘⇧E"),
+    ),
+    @widgets.ContextMenuItem::separator(),
+    @widgets.ContextMenuItem::action(
+      "disabled-item",
+      "Disabled Action",
+      shortcut=Some("Cmd+D"),
+      disabled=true,
+    ),
+  ]
+
+  // 1. Open near all four corners and verify auto-width > 180 and 4-edge flipping.
+  let br = menu
+    .open_at_point(
+      @locus.Vec2::new(785.0, 585.0),
+      rich_items,
+      placement=@widgets.OverlayPlacement::BottomStart,
+    )
+    .unwrap()
+  assert_eq(br.resolved_placement, @widgets.OverlayPlacement::TopEnd)
+  assert_true(br.flipped_main && br.flipped_cross)
+  assert_true(br.rect.width() > 180.0)
+  assert_true(br.rect.width() <= 420.0)
+  assert_overlay_rect_inside_viewport(br.rect, vp)
+
+  let tr = menu
+    .open_at_point(
+      @locus.Vec2::new(785.0, 10.0),
+      rich_items,
+      placement=@widgets.OverlayPlacement::TopStart,
+    )
+    .unwrap()
+  assert_eq(tr.resolved_placement, @widgets.OverlayPlacement::BottomEnd)
+  assert_true(tr.flipped_main && tr.flipped_cross)
+  assert_overlay_rect_inside_viewport(tr.rect, vp)
+
+  let bl = menu
+    .open_at_point(
+      @locus.Vec2::new(10.0, 585.0),
+      rich_items,
+      placement=@widgets.OverlayPlacement::BottomEnd,
+    )
+    .unwrap()
+  assert_eq(bl.resolved_placement, @widgets.OverlayPlacement::TopStart)
+  assert_true(bl.flipped_main && bl.flipped_cross)
+  assert_overlay_rect_inside_viewport(bl.rect, vp)
+
+  let tl = menu
+    .open_at_point(
+      @locus.Vec2::new(10.0, 10.0),
+      rich_items,
+      placement=@widgets.OverlayPlacement::TopEnd,
+    )
+    .unwrap()
+  assert_eq(tl.resolved_placement, @widgets.OverlayPlacement::BottomStart)
+  assert_true(tl.flipped_main && tl.flipped_cross)
+  assert_overlay_rect_inside_viewport(tl.rect, vp)
+
+  // Verify label / shortcut / checkmark text scenes are mounted with PointerEvents::None.
+  let lbl_scene = menu.item_label_scene("auto-save").unwrap()
+  let sc_scene = menu.item_shortcut_scene("auto-save").unwrap()
+  let chk_scene = menu.item_check_scene("auto-save").unwrap()
+  assert_eq(
+    scene.visual(lbl_scene).map(v => v.pointer_events()),
+    Some(@locus.PointerEvents::None),
+  )
+  assert_eq(
+    scene.visual(sc_scene).map(v => v.pointer_events()),
+    Some(@locus.PointerEvents::None),
+  )
+  assert_eq(
+    scene.visual(chk_scene).map(v => v.pointer_events()),
+    Some(@locus.PointerEvents::None),
+  )
+  assert_eq(menu.item_check_scene("export-cjk"), None)
+
+  // 2. Sync layout -> flush frame -> verify DisplayFrame::ops() has valid DrawTextRun for all visible texts!
+  assert_true(layer.sync_layout(measurer, scale_factor=1.0) > 0)
+  let damage = scene.flush_frame(viewport=vp)
+  assert_true(!damage.is_empty())
+  let frame = @locus.build_display_list(scene, damage)
+  assert_true(frame.is_stack_balanced())
+  let drawn = collect_drawn_overlay_texts(frame, measurer)
+  assert_true(drawn.contains("✓"))
+  assert_true(drawn.contains("Auto Save Workspace"))
+  assert_true(drawn.contains("Cmd+S"))
+  assert_true(drawn.contains("导出当前选中的所有工作台数据行"))
+  assert_true(drawn.contains("⌘⇧E"))
+  assert_true(drawn.contains("Disabled Action"))
+  assert_true(drawn.contains("Cmd+D"))
+  assert_true(tracked_nodes.length() >= 7)
+
+  // 3. DPI scale_factor change invalidates & re-shapes tracked menu text nodes.
+  let measures_before_dpi = measurer.measure_calls
+  assert_true(layer.sync_layout(measurer, scale_factor=2.0) > 0)
+  assert_true(measurer.measure_calls > measures_before_dpi)
+
+  // 4. Viewport resize updates root_layout cleanly.
+  layer.set_viewport(@locus.Rect::new(0.0, 0.0, 1024.0, 768.0))
+  assert_eq(layer.viewport(), @locus.Rect::new(0.0, 0.0, 1024.0, 768.0))
+
+  // 5. Clicking directly over the label text selects the item (text has PointerEvents::None).
+  let lbl_world = @widgets.anchor_world_rect(scene, lbl_scene).unwrap()
+  ignore(router.dispatch(scene, @locus.PointerInput::down(lbl_world.center())))
+  assert_false(menu.is_open())
+  assert_eq(selected, ["auto-save"])
+
+  // 6. After close, syncing layout & releasing retired shaped texts reclaims all menu entries to 0!
+  ignore(layer.sync_layout(measurer, scale_factor=2.0))
+  ignore(layout.release_retired_shaped_texts(measurer))
+  ignore(scene.drain_retired_shaped_texts())
+  assert_eq(measurer.entries.length(), 0)
+  assert_eq(scene.diagnostics().active_shaped_texts, 0)
+
+  // 7. Verify auto_width=false respects fixed cfg.width even for long labels,
+  //    and ContextMenuConfig::with_text customizes typography & sanitizes check_mark.
+  let custom_text_cfg = @widgets.ContextMenuConfig::new(
+    width=160.0,
+    auto_width=false,
+  ).with_text(text_color=@locus.Color::from_rgb8(10, 20, 30), check_mark="")
+  assert_eq(custom_text_cfg.text_color, @locus.Color::from_rgb8(10, 20, 30))
+  assert_eq(custom_text_cfg.check_mark, "✓")
+  let fixed_menu = @widgets.ContextMenu::try_new(
+    layer,
+    owner=root_scope,
+    config=custom_text_cfg,
+  ).unwrap()
+  let fixed_placed = fixed_menu
+    .open_at_point(@locus.Vec2::new(50.0, 50.0), rich_items)
+    .unwrap()
+  assert_eq(fixed_placed.rect.width(), 160.0)
+  assert_true(fixed_menu.close())
+
+  root_scope.dispose()
+  ignore(layout.release_retired_shaped_texts(measurer))
+  router.dispose()
+  scene.dispose()
+  ignore(scene.drain_retired_shaped_texts())
+  assert_eq(measurer.entries.length(), 0)
+  assert_all_widgets_clean(rt, layout, scene, router, cursors)
+}
+
+///|
+test "M-02.1 Tooltip with @layout: visible DrawTextRun text, PointerEvents::None, reposition, DPI reshape, and zero-leak teardown" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let cursors = @widgets.CursorRegistry::new()
+  let measurer = OverlayTestMeasurer::new()
+
+  let root_scope = rt.create_scope()
+  let vp = @locus.Rect::new(0.0, 0.0, 800.0, 600.0)
+  let layer = @widgets.OverlayLayer::try_new(
+    rt,
+    scene,
+    router,
+    owner=root_scope,
+    viewport=vp,
+    cursors~,
+    layout~,
+  ).unwrap()
+
+  let trigger = scene.create_node(
+    visual=@locus.NodeVisual::from_box(
+      @locus.BoxVisual::solid(@locus.Color::from_rgb8(90, 140, 210)),
+    ),
+    rect=@locus.Rect::new(220.0, 200.0, 120.0, 32.0),
+    scope=root_scope,
+  )
+  ignore(scene.append_child(scene.root(), trigger))
+
+  let tip = @widgets.Tooltip::try_new(
+    layer,
+    owner=root_scope,
+    config=@widgets.TooltipConfig::new(
+      delay_ms=0L,
+      width=180.0,
+      height=28.0,
+      placement=@widgets.OverlayPlacement::TopCenter,
+    ),
+  ).unwrap()
+  assert_true(tip.bind_trigger(trigger, text="Inspect Selected Row"))
+
+  // Hover trigger -> tooltip opens immediately with real @layout text node.
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(@locus.Vec2::new(280.0, 216.0)),
+    ),
+  )
+  assert_true(tip.is_open())
+  let popup_id = tip.popup_scene().unwrap()
+  let text_id = tip.text_scene().unwrap()
+  assert_eq(
+    scene.visual(popup_id).map(v => v.pointer_events()),
+    Some(@locus.PointerEvents::None),
+  )
+  assert_eq(
+    scene.visual(text_id).map(v => v.pointer_events()),
+    Some(@locus.PointerEvents::None),
+  )
+
+  // Layout sync -> flush -> DisplayFrame::ops() emits DrawTextRun with exact tooltip text!
+  assert_true(layer.sync_layout(measurer, scale_factor=1.0) > 0)
+  let damage = scene.flush_frame(viewport=vp)
+  assert_true(!damage.is_empty())
+  let frame = @locus.build_display_list(scene, damage)
+  assert_true(frame.is_stack_balanced())
+  let drawn = collect_drawn_overlay_texts(frame, measurer)
+  assert_eq(drawn, ["Inspect Selected Row"])
+
+  // Tooltip and its text node never intercept pointer hits.
+  let trect = tip.current_rect().unwrap()
+  assert_eq(@locus.hit_test(scene, trect.center()), None)
+
+  // Reposition after trigger moves updates popup & keeps text world rect aligned.
+  ignore(scene.set_rect(trigger, @locus.Rect::new(360.0, 260.0, 120.0, 32.0)))
+  let moved = tip.reposition().unwrap()
+  let text_world = @widgets.anchor_world_rect(scene, text_id).unwrap()
+  assert_true(text_world.min_x() >= moved.rect.min_x())
+  assert_true(text_world.min_y() >= moved.rect.min_y())
+
+  // DPI scale_factor change invalidates & re-shapes tooltip text.
+  let before_dpi = measurer.measure_calls
+  assert_true(layer.sync_layout(measurer, scale_factor=2.0) > 0)
+  assert_true(measurer.measure_calls > before_dpi)
+
+  // Cancel tooltip -> all text/layout/scene resources released to 0.
+  assert_true(tip.cancel())
+  assert_eq(tip.text_scene(), None)
+  ignore(layer.sync_layout(measurer, scale_factor=2.0))
+  ignore(layout.release_retired_shaped_texts(measurer))
+  ignore(scene.drain_retired_shaped_texts())
+  assert_eq(measurer.entries.length(), 0)
+  assert_eq(scene.diagnostics().active_shaped_texts, 0)
+
+  root_scope.dispose()
+  ignore(layout.release_retired_shaped_texts(measurer))
+  router.dispose()
+  scene.dispose()
+  ignore(scene.drain_retired_shaped_texts())
+  assert_eq(measurer.entries.length(), 0)
+  assert_all_widgets_clean(rt, layout, scene, router, cursors)
+}

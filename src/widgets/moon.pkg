@@ -2,6 +2,7 @@ import {
   "fluxionlab/delta",
   "fluxionlab/layout",
   "fluxionlab/locus",
+  "fluxionlab/prism/seam",
   "fluxionlab/prism/wire",
 }
 

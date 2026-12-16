@@ -1853,10 +1853,7 @@ test "DEF-10 regression (Scheme A): non-Left Down & foreign pointer do not inter
   ignore(
     router.dispatch(
       scene,
-      @locus.PointerInput::move_to(
-        @locus.Vec2::new(200.0, 10.0),
-        pointer_id=1,
-      ),
+      @locus.PointerInput::move_to(@locus.Vec2::new(200.0, 10.0), pointer_id=1),
     ),
   )
   ignore(
@@ -1910,5 +1907,503 @@ test "DEF-10 regression (Scheme A): non-Left Down & foreign pointer do not inter
 
   scope.dispose()
   assert_true(view.diagnostics().is_clean())
+  cleanup_full_stack(rt, layout, scene, router, measurer)
+}
+
+///|
+test "M-03: double-click word selection, triple-click line selection, and anchor-preserving multi-click drag" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let measurer = @layout.VirtualTextMeasurer::new()
+  let scope = rt.create_scope()
+
+  // Lines:
+  // 0: "hello, 世界! foo_123" [0..18), \n at 18
+  // 1: "second line here"    [19..35), \n at 35
+  // 2: ""                    [36..36), \n at 36
+  // 3: "last"                [37..41)
+  let text = "hello, 世界! foo_123\nsecond line here\n\nlast"
+  let view = @editor.TextEditorView::new(
+    rt,
+    layout,
+    scene,
+    router,
+    measurer,
+    state=@editor.TextEditorState::new(initial_text=text),
+    style=@editor.EditorViewStyle::new(
+      box_style=@layout.flex_column()
+        .with_size(@layout.px(400.0), @layout.px(160.0))
+        .with_padding(@layout.edges_uniform(10.0)),
+    ),
+    scene_parent=scene.root(),
+    scope~,
+  )
+  ignore(
+    view.compute_and_sync(
+      @layout.AvailableSpace::definite(400.0),
+      @layout.AvailableSpace::definite(160.0),
+      measurer,
+    ),
+  )
+  ignore(scene.flush_frame(viewport=@locus.Rect::new(0.0, 0.0, 800.0, 600.0)))
+
+  // Helper to click the right-half (trailing affinity) of character at `offset`.
+  let char_right_half = (off : Int32) => {
+    let r0 = view.ime_candidate_world_rect(offset=off).unwrap()
+    let next = @editor.next_cluster_boundary(text, off)
+    let r1 = view.ime_candidate_world_rect(offset=next).unwrap()
+    @locus.Vec2::new(
+      r0.min_x() + (r1.min_x() - r0.min_x()) * 0.75,
+      r0.min_y() + r0.height() * 0.5,
+    )
+  }
+
+  // 1. Double-click right half of 'o' in "hello" (offset 4, trailing affinity -> must still select "hello", NOT ","!).
+  let pos_o = char_right_half(4)
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::down(
+        pos_o,
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+        click_count=2,
+      ),
+    ),
+  )
+  assert_eq(view.state().selected_text(), "hello")
+  // Releasing mouse at the same point must NOT collapse word selection!
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::up(
+        pos_o,
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+        click_count=2,
+      ),
+    ),
+  )
+  assert_eq(view.state().selected_text(), "hello")
+  assert_false(view.is_dragging())
+
+  // 2. Double-click on CJK word "世界" (offset 7) selects entire "世界".
+  let pos_cjk = char_right_half(7)
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::down(
+        pos_cjk,
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+        click_count=2,
+      ),
+    ),
+  )
+  assert_eq(view.state().selected_text(), "世界")
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::up(
+        pos_cjk,
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+        click_count=2,
+      ),
+    ),
+  )
+  assert_eq(view.state().selected_text(), "世界")
+
+  // 3. Double-click on punctuation "," (offset 5) selects ",".
+  let pos_comma = char_right_half(5)
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::down(
+        pos_comma,
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+        click_count=2,
+      ),
+    ),
+  )
+  assert_eq(view.state().selected_text(), ",")
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::up(
+        pos_comma,
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+        click_count=2,
+      ),
+    ),
+  )
+  assert_eq(view.state().selected_text(), ",")
+
+  // 4. Double-click on "foo_123" (offset 13) then drag backward to "世界" and forward to "second".
+  let pos_foo = char_right_half(13)
+  let pos_second = char_right_half(21)
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::down(
+        pos_foo,
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+        click_count=2,
+      ),
+    ),
+  )
+  assert_eq(view.state().selected_text(), "foo_123")
+  // Drag backward onto "世界" -> anchor word "foo_123" stays intact!
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(
+        pos_cjk,
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  assert_eq(view.state().selected_text(), "世界! foo_123")
+  assert_true(view.state().selection().is_backward())
+  // Drag forward past anchor word onto "second" -> anchor word "foo_123" stays intact!
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(
+        pos_second,
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  assert_eq(view.state().selected_text(), "foo_123\nsecond")
+  assert_false(view.state().selection().is_backward())
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::up(
+        pos_second,
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+        click_count=2,
+      ),
+    ),
+  )
+  assert_eq(view.state().selected_text(), "foo_123\nsecond")
+
+  // 5. Triple-click (click_count == 3) on line 1 selects full line "second line here",
+  //    and dragging up to line 0 / down to line 3 expands by whole lines without collapsing line 1.
+  let pos_line1 = char_right_half(25)
+  let pos_line0 = char_right_half(1)
+  let pos_line3 = char_right_half(38)
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::down(
+        pos_line1,
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+        click_count=3,
+      ),
+    ),
+  )
+  assert_eq(view.state().selected_text(), "second line here")
+  // Drag up to line 0.
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(
+        pos_line0,
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  assert_eq(
+    view.state().selected_text(),
+    "hello, 世界! foo_123\nsecond line here",
+  )
+  // Drag down to line 3 ("last").
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(
+        pos_line3,
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  assert_eq(view.state().selected_text(), "second line here\n\nlast")
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::up(
+        pos_line3,
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+        click_count=3,
+      ),
+    ),
+  )
+  assert_eq(view.state().selected_text(), "second line here\n\nlast")
+
+  // 6. Double-click on empty line 2 selects empty range at line 2 start (offset 36).
+  let empty_line_rect = view.ime_candidate_world_rect(offset=36).unwrap()
+  let pos_empty_line = @locus.Vec2::new(
+    empty_line_rect.min_x() + 2.0,
+    empty_line_rect.min_y() + empty_line_rect.height() * 0.5,
+  )
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::down(
+        pos_empty_line,
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+        click_count=2,
+      ),
+    ),
+  )
+  assert_eq(view.state().selection(), @editor.TextSelection::caret(36))
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::up(
+        pos_empty_line,
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+        click_count=2,
+      ),
+    ),
+  )
+
+  scope.dispose()
+  assert_true(view.diagnostics().is_clean())
+  cleanup_full_stack(rt, layout, scene, router, measurer)
+}
+
+///|
+test "M-03: single-line horizontal and multi-line vertical internal scrolling follow caret inside clip box without breaking 4K blink or hit/IME alignment" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let measurer = @layout.VirtualTextMeasurer::new()
+  let scope = rt.create_scope()
+  let viewport_4k = @locus.Rect::new(0.0, 0.0, 3840.0, 2160.0)
+
+  // 1. Pre-layout zero-area guard (R-03): clip remains None before first layout.
+  let container = scene.create_node(
+    rect=@locus.Rect::new(30.0, 20.0, 600.0, 300.0),
+  )
+  assert_true(scene.append_child(scene.root(), container))
+
+  let single = @editor.TextEditorView::new(
+    rt,
+    layout,
+    scene,
+    router,
+    measurer,
+    state=@editor.TextEditorState::new(
+      initial_text="0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+      config=@editor.EditorConfig::new(single_line=true),
+    ),
+    style=@editor.EditorViewStyle::new(
+      box_style=@layout.flex_column()
+        .with_size(@layout.px(140.0), @layout.px(32.0))
+        .with_padding(@layout.edges_xy(6.0, 4.0)),
+      text_style=@layout.TextStyle::new(font_size=16.0),
+      caret_width=2.0,
+    ),
+    scene_parent=container,
+    scope~,
+  )
+  single.sync_visuals()
+  assert_eq(
+    scene.visual(single.scene_root()).unwrap().clip(),
+    @locus.ClipShape::none(),
+  )
+  assert_eq(single.scroll_offset(), @locus.Vec2::zero())
+
+  // After layout: single-line must stay NoWrap (1 line), enable clip (0,0,140,32),
+  // and scroll horizontally so caret at EOF sits inside [30+6, 30+134].
+  ignore(
+    single.compute_and_sync(
+      @layout.AvailableSpace::definite(140.0),
+      @layout.AvailableSpace::definite(32.0),
+      measurer,
+    ),
+  )
+  assert_eq(
+    scene.visual(single.scene_root()).unwrap().clip(),
+    @locus.ClipShape::rect(@locus.Rect::new(0.0, 0.0, 140.0, 32.0)),
+  )
+  assert_true(single.scroll_x() > 250.0)
+  assert_near(single.scroll_y(), 0.0)
+  let end_local_caret = layout
+    .caret_rect(single.layout_text(), single.state().caret_offset(), measurer)
+    .unwrap()
+  assert_near(end_local_caret.y(), 0.0) // NoWrap: never wrapped to a 2nd line!
+  let caret_w = single.caret_world_rect().unwrap()
+  let ime_w = single.ime_candidate_world_rect().unwrap()
+  assert_eq(caret_w, ime_w)
+  assert_true(caret_w.min_x() >= 36.0 - 0.001)
+  assert_true(caret_w.min_x() + 2.0 <= 164.0 + 0.001)
+
+  // Render frame must emit PushClipRect + DrawTextRun (text not falsely culled when scrolled!).
+  let frame_h = @locus.render_frame(scene, viewport=viewport_4k)
+  let mut saw_clip = false
+  let mut saw_text = false
+  for op in frame_h.ops() {
+    match op {
+      @locus.RenderOp::PushClipRect(r) =>
+        if (r.width() - 140.0).abs() < 0.5 && (r.height() - 32.0).abs() < 0.5 {
+          saw_clip = true
+        }
+      @locus.RenderOp::DrawTextRun(shaped_text~, ..) =>
+        if shaped_text.is_valid() {
+          saw_text = true
+        }
+      _ => ()
+    }
+  }
+  assert_true(saw_clip)
+  assert_true(saw_text)
+
+  // Hit-testing at the scrolled caret world position must resolve back to EOF (62).
+  let hit_end = single
+    .hit_test_world_point(
+      @locus.Vec2::new(
+        caret_w.min_x() - 1.0,
+        caret_w.min_y() + caret_w.height() * 0.5,
+      ),
+    )
+    .unwrap()
+  assert_eq(hit_end.utf16_offset(), 62)
+
+  // 4K caret blink while scrolled must emit 0 layout patches, 0 text measures,
+  // unchanged scroll_x, and single micro-damage rect < 1000 px^2!
+  let scrolled_sx = single.scroll_x()
+  for cycle = 0; cycle < 4; cycle = cycle + 1 {
+    let expected = cycle % 2 == 1
+    assert_eq(single.toggle_caret_blink(), expected)
+    let step_l = layout.compute_incremental(
+      single.layout_box(),
+      @layout.AvailableSpace::definite(140.0),
+      @layout.AvailableSpace::definite(32.0),
+      measurer,
+    )
+    assert_eq(step_l.patches.length(), 0)
+    assert_eq(step_l.stats.text_measure_calls, 0)
+    assert_near(single.scroll_x(), scrolled_sx)
+    let blink_frame = @locus.render_frame(scene, viewport=viewport_4k)
+    assert_eq(blink_frame.damage_rects().length(), 1)
+    let r = blink_frame.damage_rects()[0]
+    assert_true(r.width() * r.height() > 0.0 && r.width() * r.height() < 1000.0)
+  }
+
+  // Moving to doc start scrolls back to x=0; moving to doc end scrolls back right;
+  // clearing text re-clamps scroll_x back to 0.
+  assert_true(single.move_doc_start())
+  assert_near(single.scroll_x(), 0.0)
+  assert_near(single.caret_world_rect().unwrap().min_x(), 36.0)
+  assert_true(single.move_doc_end())
+  assert_near(single.scroll_x(), scrolled_sx)
+  single.select_all()
+  assert_true(single.delete_backward())
+  ignore(
+    single.compute_and_sync(
+      @layout.AvailableSpace::definite(140.0),
+      @layout.AvailableSpace::definite(32.0),
+      measurer,
+    ),
+  )
+  assert_near(single.scroll_x(), 0.0)
+
+  // 2. Multi-line vertical internal scrolling following caret.
+  let multi_lines = "Line 00\nLine 01\nLine 02\nLine 03\nLine 04\nLine 05\nLine 06\nLine 07\nLine 08\nLine 09\nLine 10\nLine 11"
+  let multi = @editor.TextEditorView::new(
+    rt,
+    layout,
+    scene,
+    router,
+    measurer,
+    state=@editor.TextEditorState::new(initial_text=multi_lines),
+    style=@editor.EditorViewStyle::new(
+      box_style=@layout.flex_column()
+        .with_size(@layout.px(200.0), @layout.px(64.0))
+        .with_padding(@layout.edges_xy(8.0, 6.0)),
+      text_style=@layout.TextStyle::new(font_size=16.0),
+      caret_width=2.0,
+    ),
+    scene_parent=container,
+    scope~,
+  )
+  ignore(
+    multi.compute_and_sync(
+      @layout.AvailableSpace::definite(200.0),
+      @layout.AvailableSpace::definite(64.0),
+      measurer,
+    ),
+  )
+  assert_eq(
+    scene.visual(multi.scene_root()).unwrap().clip(),
+    @locus.ClipShape::rect(@locus.Rect::new(0.0, 0.0, 200.0, 64.0)),
+  )
+  assert_true(multi.scroll_y() > 100.0)
+  assert_near(multi.scroll_x(), 0.0)
+  let m_caret_w = multi.caret_world_rect().unwrap()
+  // Visible vertical content window in world coords: [20 + 6, 20 + 58] = [26, 78].
+  assert_true(m_caret_w.min_y() >= 26.0 - 0.001)
+  assert_true(m_caret_w.max_y() <= 78.0 + 0.001)
+
+  // Render frame emits DrawTextRun even when vertically scrolled to bottom line.
+  let frame_v = @locus.render_frame(scene, viewport=viewport_4k)
+  let mut saw_v_text = false
+  for op in frame_v.ops() {
+    match op {
+      @locus.RenderOp::DrawTextRun(shaped_text~, ..) =>
+        if shaped_text.is_valid() {
+          saw_v_text = true
+        }
+      _ => ()
+    }
+  }
+  assert_true(saw_v_text)
+
+  // Hit-test at visible bottom line world coordinates hits line 11.
+  let hit_last = multi
+    .hit_test_world_point(
+      @locus.Vec2::new(
+        m_caret_w.min_x() - 2.0,
+        m_caret_w.min_y() + m_caret_w.height() * 0.5,
+      ),
+    )
+    .unwrap()
+  assert_true(hit_last.utf16_offset() >= multi_lines.length() - 7)
+
+  // Move to doc start -> scroll_y returns to 0.0; stepping down keeps caret in view.
+  assert_true(multi.move_doc_start())
+  assert_near(multi.scroll_y(), 0.0)
+  assert_near(multi.caret_world_rect().unwrap().min_y(), 26.0)
+  for _step = 0; _step < 6; _step = _step + 1 {
+    assert_true(multi.move_down())
+    let cw = multi.caret_world_rect().unwrap()
+    assert_true(cw.min_y() >= 26.0 - 0.001)
+    assert_true(cw.max_y() <= 78.0 + 0.001)
+  }
+  assert_true(multi.scroll_y() > 0.0)
+
+  scope.dispose()
+  assert_true(scene.remove_node(container))
+  assert_true(single.diagnostics().is_clean())
+  assert_true(multi.diagnostics().is_clean())
   cleanup_full_stack(rt, layout, scene, router, measurer)
 }
