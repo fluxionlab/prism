@@ -841,6 +841,7 @@ fn build_panel_visual(
   border_color : @locus.Color?,
   corner_radius : Double,
   pointer_events : @locus.PointerEvents,
+  shadows~ : Array[@locus.BoxShadow] = [],
 ) -> @locus.NodeVisual {
   let stroke : @locus.StrokeStyle? = match border_color {
     Some(c) => Some(@locus.StrokeStyle::solid(1.0, c))
@@ -851,7 +852,12 @@ fn build_panel_visual(
   } else {
     @locus.CornerRadii::zero()
   }
-  let box_vis = @locus.BoxVisual::solid(background_color, radii~, stroke~)
+  let box_vis = @locus.BoxVisual::solid(
+    background_color,
+    radii~,
+    stroke~,
+    shadows~,
+  )
   @locus.NodeVisual::from_box(box_vis, pointer_events~)
 }
 

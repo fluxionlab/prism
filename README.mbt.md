@@ -52,29 +52,25 @@ test "readme: orthogonal DesktopApp facade and custom business root" {
   let app = @app.DesktopApp::new()
   let custom_root : (@app.ViewCtx) -> Unit = ctx => {
     let clicks = ctx.atom(0)
-    ignore(
-      @app.box(ctx)
-      ..style(
-        @layout.flex_column()
-        .with_size(@layout.px(360.0), @layout.px(180.0))
-        .with_padding(@layout.edges_uniform(12.0))
-        .with_gap(@layout.lp_px(8.0), @layout.lp_px(8.0)),
-      )
-      ..children(c => {
-        ignore(
-          @app.text(c, () => "Count: " + clicks.get().to_string())..style(
-            @layout.block_style().with_height(@layout.px(24.0)),
-          ),
-        )
-        ignore(
-          @app.button(c, () => "Increment")
-          ..style(
-            @layout.block_style().with_size(@layout.px(140.0), @layout.px(36.0)),
-          )
-          ..on_click(() => clicks.set(clicks.peek() + 1)),
-        )
-      }),
+    @app.box(ctx)
+    ..style(
+      @layout.flex_column()
+      .with_size(@layout.px(360.0), @layout.px(180.0))
+      .with_padding(@layout.edges_uniform(12.0))
+      .with_gap(@layout.lp_px(8.0), @layout.lp_px(8.0)),
     )
+    ..children(c => {
+      @app.text(c, () => "Count: " + clicks.get().to_string())
+      ..style(@layout.block_style().with_height(@layout.px(24.0)))
+      .mount()
+      @app.button(c, () => "Increment")
+      ..style(
+        @layout.block_style().with_size(@layout.px(140.0), @layout.px(36.0)),
+      )
+      ..on_click(() => clicks.set(clicks.peek() + 1))
+      .mount()
+    })
+    .mount()
   }
 
   app.register_custom_root(custom_root)
@@ -100,12 +96,15 @@ test "readme: orthogonal DesktopApp facade and custom business root" {
     click_count=1,
     modifiers=0,
   )
-  ignore(app.dispatch_event(win, down).unwrap())
-  ignore(app.dispatch_event(win, up).unwrap())
+  let down_commit = app.dispatch_event(win, down).unwrap()
+  assert_true(down_commit.frame_seq >= 0)
+  let up_commit = app.dispatch_event(win, up).unwrap()
+  assert_true(up_commit.frame_seq >= down_commit.frame_seq)
   assert_true(app.last_drawn_texts(win).contains("Count: 1"))
 
   // Strict no-next-frame teardown leaves zero leaked scopes, nodes, or shaped texts.
-  ignore(app.close_window(win).unwrap())
+  let close_commit = app.close_window(win).unwrap()
+  assert_true(close_commit.frame_seq >= up_commit.frame_seq)
   assert_eq(app.active_window_count(), 0)
   assert_true(app.window_diagnostics(win).unwrap().is_window_strictly_clean())
   assert_true(app.is_runtime_clean())

@@ -69,12 +69,31 @@ pub const WORKSPACE_CMD_OPEN_MODAL : Int32 = 107
 pub const WORKSPACE_CMD_DISMISS_MODAL : Int32 = 108
 
 ///|
+/// Public showcase `ImageId` rendered in `APP_KIND_WORKSPACE`'s toolbar image slot.
+/// Unregistered IDs are safely no-op on native hosts; registering an RGBA8 texture
+/// with this ID triggers real GPU/CG/Direct2D bitmap upload and rasterization.
+pub const WORKSPACE_SHOWCASE_IMAGE_ID : Int32 = 1001
+
+///|
 fn workspace_menu_items() -> Array[@widgets.ContextMenuItem] {
   [
-    @widgets.ContextMenuItem::action("pin-row", "Pin Active Row"),
-    @widgets.ContextMenuItem::action("open-modal", "Open Confirm Dialog"),
+    @widgets.ContextMenuItem::action(
+      "pin-row",
+      "Pin Active Row",
+      shortcut=Some("Cmd+P"),
+      checked=true,
+    ),
+    @widgets.ContextMenuItem::action(
+      "open-modal",
+      "Open Confirm Dialog",
+      shortcut=Some("Cmd+Shift+M"),
+    ),
     @widgets.ContextMenuItem::separator(),
-    @widgets.ContextMenuItem::action("reset-split", "Reset Split Pane"),
+    @widgets.ContextMenuItem::action(
+      "reset-split",
+      "Reset Split Pane",
+      shortcut=Some("Cmd+Shift+R"),
+    ),
   ]
 }
 
@@ -183,14 +202,159 @@ fn make_drop_card_visual(highlighted : Bool) -> @locus.NodeVisual {
       @locus.BoxVisual::new(
         fill=@locus.Paint::solid(@locus.Color::from_rgb8(238, 242, 247)),
         stroke=Some(
-          @locus.StrokeStyle::solid(
-            1.0,
-            @locus.Color::from_rgb8(148, 163, 184),
-          ),
+          @locus.StrokeStyle::solid(1.0, @locus.Color::from_rgb8(148, 163, 184)),
         ),
       ),
     )
   }
+}
+
+///|
+fn make_toolbar_gradient_visual() -> @locus.NodeVisual {
+  let grad = @locus.Paint::linear_gradient(
+    @locus.Vec2::new(0.0, 0.0),
+    @locus.Vec2::new(720.0, 0.0),
+    [
+      @locus.GradientStop::new(0.0, @locus.Color::from_rgb8(219, 234, 254)),
+      @locus.GradientStop::new(0.5, @locus.Color::from_rgb8(238, 242, 255)),
+      @locus.GradientStop::new(1.0, @locus.Color::from_rgb8(252, 231, 214)),
+    ],
+  )
+  @locus.NodeVisual::from_box(@locus.BoxVisual::new(fill=grad))
+}
+
+///|
+fn make_radial_badge_visual() -> @locus.NodeVisual {
+  let grad = @locus.Paint::radial_gradient(@locus.Vec2::new(14.0, 14.0), 14.0, [
+    @locus.GradientStop::new(0.0, @locus.Color::from_rgb8(254, 240, 138)),
+    @locus.GradientStop::new(0.55, @locus.Color::from_rgb8(249, 115, 22)),
+    @locus.GradientStop::new(1.0, @locus.Color::from_rgb8(154, 52, 18)),
+  ])
+  @locus.NodeVisual::from_box(
+    @locus.BoxVisual::new(fill=grad, radii=@locus.CornerRadii::uniform(14.0)),
+    pointer_events=@locus.PointerEvents::None,
+  )
+}
+
+///|
+fn make_bezier_icon_visual() -> @locus.NodeVisual {
+  let pb = @locus.VectorPathBuilder::new()
+  pb.move_to(@locus.Vec2::new(14.0, 2.0))
+  pb.cubic_to(
+    @locus.Vec2::new(21.0, 4.0),
+    @locus.Vec2::new(25.0, 9.0),
+    @locus.Vec2::new(26.0, 14.0),
+  )
+  pb.quad_to(@locus.Vec2::new(23.0, 23.0), @locus.Vec2::new(14.0, 26.0))
+  pb.cubic_to(
+    @locus.Vec2::new(7.0, 24.0),
+    @locus.Vec2::new(3.0, 19.0),
+    @locus.Vec2::new(2.0, 14.0),
+  )
+  pb.quad_to(@locus.Vec2::new(5.0, 5.0), @locus.Vec2::new(14.0, 2.0))
+  pb.close()
+  @locus.NodeVisual::from_path(
+    @locus.PathVisual::new(
+      pb.build(),
+      fill=@locus.Paint::solid(@locus.Color::from_rgb8(37, 99, 235)),
+      stroke=Some(
+        @locus.StrokeStyle::solid(1.5, @locus.Color::from_rgb8(15, 23, 42)),
+      ),
+    ),
+    pointer_events=@locus.PointerEvents::None,
+  )
+}
+
+///|
+fn make_chart_clip_path() -> @locus.VectorPath {
+  let pb = @locus.VectorPathBuilder::new()
+  pb.move_to(@locus.Vec2::new(0.0, 28.0))
+  pb.line_to(@locus.Vec2::new(16.0, 4.0))
+  pb.quad_to(@locus.Vec2::new(44.0, 0.0), @locus.Vec2::new(72.0, 4.0))
+  pb.line_to(@locus.Vec2::new(88.0, 28.0))
+  pb.close()
+  pb.build()
+}
+
+///|
+fn make_chart_card_visual() -> @locus.NodeVisual {
+  @locus.NodeVisual::from_box(
+    @locus.BoxVisual::solid(
+      @locus.Color::from_rgb8(248, 250, 252),
+      stroke=Some(
+        @locus.StrokeStyle::solid(1.0, @locus.Color::from_rgb8(148, 163, 184)),
+      ),
+    ),
+    clip=@locus.ClipShape::path(make_chart_clip_path()),
+    pointer_events=@locus.PointerEvents::None,
+  )
+}
+
+///|
+fn make_chart_area_path_visual() -> @locus.NodeVisual {
+  let full_rect_path = @locus.VectorPath::from_rect(
+    @locus.Rect::new(0.0, 0.0, 88.0, 28.0),
+  )
+  @locus.NodeVisual::from_path(
+    @locus.PathVisual::filled(
+      full_rect_path,
+      @locus.Paint::solid(@locus.Color::from_rgb8(16, 185, 129)),
+    ),
+    pointer_events=@locus.PointerEvents::None,
+  )
+}
+
+///|
+fn make_chart_sparkline_path_visual() -> @locus.NodeVisual {
+  let pb = @locus.VectorPathBuilder::new()
+  pb.move_to(@locus.Vec2::new(6.0, 23.0))
+  pb.cubic_to(
+    @locus.Vec2::new(22.0, 10.0),
+    @locus.Vec2::new(36.0, 24.0),
+    @locus.Vec2::new(50.0, 13.0),
+  )
+  pb.quad_to(@locus.Vec2::new(66.0, 5.0), @locus.Vec2::new(82.0, 18.0))
+  @locus.NodeVisual::from_path(
+    @locus.PathVisual::stroked(
+      pb.build(),
+      @locus.StrokeStyle::solid(
+        2.0,
+        @locus.Color::from_rgb8(30, 58, 138),
+        cap=@locus.StrokeCap::Round,
+        join=@locus.StrokeJoin::Round,
+      ),
+    ),
+    pointer_events=@locus.PointerEvents::None,
+  )
+}
+
+///|
+fn make_showcase_image_visual() -> @locus.NodeVisual {
+  @locus.NodeVisual::from_image(
+    @locus.ImageVisual::new(
+      @locus.ImageId::from_raw(WORKSPACE_SHOWCASE_IMAGE_ID),
+      fit=@locus.ImageFit::Cover,
+      radii=@locus.CornerRadii::uniform(6.0),
+    ),
+    pointer_events=@locus.PointerEvents::None,
+  )
+}
+
+///|
+fn make_overlay_shadows(
+  dy : Double,
+  blur : Double,
+  spread : Double,
+  alpha : Double,
+) -> Array[@locus.BoxShadow] {
+  [
+    @locus.BoxShadow::new(
+      @locus.Vec2::new(0.0, dy),
+      blur,
+      spread,
+      @locus.Color::from_rgba(0.06, 0.09, 0.16, alpha),
+    ),
+  ]
 }
 
 ///|
@@ -285,7 +449,11 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
   let table_scroll_ref : Ref[@widgets.ScrollView?] = Ref(None)
   let table_ref : Ref[@virtual.VirtualTable[Int32, Int32]?] = Ref(None)
   let menu_ref : Ref[@widgets.ContextMenu?] = Ref(None)
+  let tooltip_ref : Ref[@widgets.Tooltip?] = Ref(None)
   let overlay_ref : Ref[@widgets.OverlayLayer?] = Ref(None)
+  let btn_modal_scene_ref : Ref[@locus.SceneNodeId?] = Ref(None)
+  let btn_reorder_scene_ref : Ref[@locus.SceneNodeId?] = Ref(None)
+  let btn_menu_scene_ref : Ref[@locus.SceneNodeId?] = Ref(None)
 
   let sync_pane_sizes = (geom : @widgets.SplitPaneGeometry) => {
     let pa_w = clamp_workspace_dim(geom.first_rect.width(), 0.0)
@@ -383,7 +551,6 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
   let text_dark = @locus.Color::from_rgb8(15, 23, 42)
   let text_muted = @locus.Color::from_rgb8(71, 85, 105)
   let surface_bg = @locus.Color::from_rgb8(248, 250, 252)
-  let toolbar_bg = @locus.Color::from_rgb8(241, 245, 249)
   let status_bg = @locus.Color::from_rgb8(226, 232, 240)
   let row_even_bg = @locus.Color::white()
   let row_odd_bg = @locus.Color::from_rgb8(248, 250, 252)
@@ -865,7 +1032,9 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
             drop_dock_scroll_y.peek() + ev.event().delta_y(),
           )
           drop_dock_scroll_y.set(next_y)
-          ignore(scene.set_scroll_offset(dock_scene, @locus.Vec2::new(0.0, next_y)))
+          ignore(
+            scene.set_scroll_offset(dock_scene, @locus.Vec2::new(0.0, next_y)),
+          )
         },
         scope=root_owner,
       ),
@@ -904,93 +1073,158 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
     }
 
     right_col.children(rc => {
-      // Toolbar (height 36px)
-      ignore(
-        box(rc)
-        ..a11y(role=@a11y.A11yRole::Group, name="Toolbar")
-        ..bind_style(() => {
-          @layout.flex_row()
-          .with_size(
-            @layout.px(split.pane_b_width()),
-            @layout.px(WORKSPACE_TOOLBAR_HEIGHT),
+      // Toolbar (height 36px): linear gradient fill, action buttons (with Tooltip bindings),
+      // radial gradient badge, Bezier vector icon, PushClipPath chart card, and ImageVisual slot.
+      box(rc)
+      ..a11y(role=@a11y.A11yRole::Group, name="Toolbar")
+      ..bind_style(() => {
+        @layout.flex_row()
+        .with_size(
+          @layout.px(split.pane_b_width()),
+          @layout.px(WORKSPACE_TOOLBAR_HEIGHT),
+        )
+        .with_align_items(@layout.AlignItems::Center)
+        .with_padding(@layout.edges_xy(4.0, 4.0))
+        .with_gap(@layout.lp_px(8.0), @layout.lp_px(8.0))
+      })
+      ..visual(make_toolbar_gradient_visual())
+      ..children(tb => {
+        let b_modal = button(tb, () => "Modal", text_style=btn_style)
+          ..style(
+            @layout.flex_row()
+            .with_size(@layout.px(88.0), @layout.px(28.0))
+            .with_flex_shrink(0.0)
+            .with_align_items(@layout.AlignItems::Center)
+            .with_justify_content(@layout.JustifyContent::Center),
           )
-          .with_align_items(@layout.AlignItems::Center)
-          .with_padding(@layout.edges_xy(4.0, 4.0))
-          .with_gap(@layout.lp_px(8.0), @layout.lp_px(8.0))
-        })
-        ..background(toolbar_bg)
-        ..children(tb => {
-          let b_modal = button(tb, () => "Modal", text_style=btn_style)
-            ..style(
-              @layout.flex_row()
-              .with_size(@layout.px(88.0), @layout.px(28.0))
-              .with_align_items(@layout.AlignItems::Center)
-              .with_justify_content(@layout.JustifyContent::Center),
-            )
-            ..on_click(() => modal_open.set(true))
-            ..a11y(focus_node=btn_modal_focus)
-          ignore(
-            focus.set_scene_node(btn_modal_focus, Some(b_modal.scene_node())),
-          )
-          ignore(
-            focus.on_key(
-              btn_modal_focus,
-              kctx => {
-                let ev = kctx.event()
-                if ev.is_down_or_repeat() &&
-                  (
-                    ev.key() == @focus.KeyCode::Enter ||
-                    ev.key() == @focus.KeyCode::Space
-                  ) {
-                  modal_open.set(true)
-                  kctx.consume()
-                }
-              },
-              scope=root_owner,
-            ),
-          )
-
-          let b_reorder = button(tb, () => "Reorder", text_style=btn_style)
-            ..style(
-              @layout.flex_row()
-              .with_size(@layout.px(88.0), @layout.px(28.0))
-              .with_align_items(@layout.AlignItems::Center)
-              .with_justify_content(@layout.JustifyContent::Center),
-            )
-            ..on_click(() => do_reorder_rows(0, 2))
-            ..a11y(focus_node=btn_reorder_focus)
-          ignore(
-            focus.set_scene_node(
-              btn_reorder_focus,
-              Some(b_reorder.scene_node()),
-            ),
-          )
-
-          let b_menu = button(tb, () => "Menu", text_style=btn_style)
-            ..style(
-              @layout.flex_row()
-              .with_size(@layout.px(88.0), @layout.px(28.0))
-              .with_align_items(@layout.AlignItems::Center)
-              .with_justify_content(@layout.JustifyContent::Center),
-            )
-            ..on_click(() => {
-              match menu_ref.val {
-                Some(m) if !m.is_disposed() =>
-                  ignore(
-                    m.open_at_point(
-                      @locus.Vec2::new(424.0, 40.0),
-                      workspace_menu_items(),
-                    ),
-                  )
-                _ => ()
+          ..on_click(() => modal_open.set(true))
+          ..a11y(focus_node=btn_modal_focus)
+          .handle()
+        btn_modal_scene_ref.val = Some(b_modal.scene_node())
+        ignore(
+          focus.set_scene_node(btn_modal_focus, Some(b_modal.scene_node())),
+        )
+        ignore(
+          focus.on_key(
+            btn_modal_focus,
+            kctx => {
+              let ev = kctx.event()
+              if ev.is_down_or_repeat() &&
+                (
+                  ev.key() == @focus.KeyCode::Enter ||
+                  ev.key() == @focus.KeyCode::Space
+                ) {
+                modal_open.set(true)
+                kctx.consume()
               }
-            })
-            ..a11y(focus_node=btn_menu_focus)
-          ignore(
-            focus.set_scene_node(btn_menu_focus, Some(b_menu.scene_node())),
+            },
+            scope=root_owner,
+          ),
+        )
+
+        let b_reorder = button(tb, () => "Reorder", text_style=btn_style)
+          ..style(
+            @layout.flex_row()
+            .with_size(@layout.px(88.0), @layout.px(28.0))
+            .with_flex_shrink(0.0)
+            .with_align_items(@layout.AlignItems::Center)
+            .with_justify_content(@layout.JustifyContent::Center),
           )
-        }),
-      )
+          ..on_click(() => do_reorder_rows(0, 2))
+          ..a11y(focus_node=btn_reorder_focus)
+          .handle()
+        btn_reorder_scene_ref.val = Some(b_reorder.scene_node())
+        ignore(
+          focus.set_scene_node(btn_reorder_focus, Some(b_reorder.scene_node())),
+        )
+
+        let b_menu = button(tb, () => "Menu", text_style=btn_style)
+          ..style(
+            @layout.flex_row()
+            .with_size(@layout.px(88.0), @layout.px(28.0))
+            .with_flex_shrink(0.0)
+            .with_align_items(@layout.AlignItems::Center)
+            .with_justify_content(@layout.JustifyContent::Center),
+          )
+          ..on_click(() => {
+            match menu_ref.val {
+              Some(m) if !m.is_disposed() =>
+                ignore(
+                  m.open_at_point(
+                    @locus.Vec2::new(424.0, 40.0),
+                    workspace_menu_items(),
+                  ),
+                )
+              _ => ()
+            }
+          })
+          ..a11y(focus_node=btn_menu_focus)
+          .handle()
+        btn_menu_scene_ref.val = Some(b_menu.scene_node())
+        ignore(focus.set_scene_node(btn_menu_focus, Some(b_menu.scene_node())))
+
+        // Phase 2 Showcase 1: Radial gradient badge (28x28, local x=292..320, world x=520..548)
+        box(tb)
+        ..style(
+          @layout.block_style()
+          .with_size(@layout.px(28.0), @layout.px(28.0))
+          .with_flex_shrink(0.0),
+        )
+        ..visual(make_radial_badge_visual())
+        .mount()
+
+        // Phase 2 Showcase 2: Bezier vector prism icon (28x28, local x=328..356, world x=556..584)
+        box(tb)
+        ..style(
+          @layout.block_style()
+          .with_size(@layout.px(28.0), @layout.px(28.0))
+          .with_flex_shrink(0.0),
+        )
+        ..visual(make_bezier_icon_visual())
+        .mount()
+
+        // Phase 2 Showcase 3: PushClipPath clipped chart card (88x28, local x=364..452, world x=592..680)
+        box(tb)
+        ..style(
+          @layout.flex_row()
+          .with_size(@layout.px(88.0), @layout.px(28.0))
+          .with_flex_shrink(0.0),
+        )
+        ..visual(make_chart_card_visual())
+        ..children(chart => {
+          let overlay_pos = @layout.block_style()
+            .with_position(@layout.Position::Absolute)
+            .with_inset(
+              @layout.DimensionEdges::new(
+                @layout.px(0.0),
+                @layout.auto_dim(),
+                @layout.auto_dim(),
+                @layout.px(0.0),
+              ),
+            )
+            .with_size(@layout.px(88.0), @layout.px(28.0))
+          box(chart)
+          ..style(overlay_pos)
+          ..visual(make_chart_area_path_visual())
+          .mount()
+          box(chart)
+          ..style(overlay_pos)
+          ..visual(make_chart_sparkline_path_visual())
+          .mount()
+        })
+        .mount()
+
+        // Phase 2 Showcase 4: ImageVisual slot (28x28, local x=460..488, world x=688..716)
+        box(tb)
+        ..style(
+          @layout.block_style()
+          .with_size(@layout.px(28.0), @layout.px(28.0))
+          .with_flex_shrink(0.0),
+        )
+        ..visual(make_showcase_image_visual())
+        .mount()
+      })
+      .mount()
 
       // Table area: ScrollView(delegate_scroll_offset=true) wrapping 100k VirtualTable (N-04).
       let init_pb_w = split.pane_b_width()
@@ -1250,11 +1484,14 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
                 key="editor-row-" + key.to_string(),
                 scope=cctx.scope,
               )
+              let is_multiline = key % 4 == 2
               let initial_txt = match row_saved_texts.get(key) {
                 Some(s) => s
                 None =>
                   if key == 0 {
                     "Hello"
+                  } else if is_multiline {
+                    "Item " + key.to_string() + "\nLine 2 notes\nLine 3 notes"
                   } else {
                     "Item " + key.to_string()
                   }
@@ -1284,7 +1521,7 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
                 core.text_query,
                 state=@editor.TextEditorState::new(
                   initial_text=initial_txt,
-                  config=@editor.EditorConfig::new(single_line=true),
+                  config=@editor.EditorConfig::new(single_line=!is_multiline),
                 ),
                 style=ed_style,
                 layout_parent=cctx.cell_layout,
@@ -1533,61 +1770,60 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
     })
 
     // 2. Bottom status bar (height 32px)
-    ignore(
-      box(root_body)
-      ..a11y(role=@a11y.A11yRole::Group, name="Status Bar")
-      ..bind_style(() => {
-        @layout.flex_row()
-        .with_size(
-          @layout.px(ctx.viewport_width()),
-          @layout.px(WORKSPACE_STATUS_BAR_HEIGHT),
+    box(root_body)
+    ..a11y(role=@a11y.A11yRole::Group, name="Status Bar")
+    ..bind_style(() => {
+      @layout.flex_row()
+      .with_size(
+        @layout.px(ctx.viewport_width()),
+        @layout.px(WORKSPACE_STATUS_BAR_HEIGHT),
+      )
+      .with_align_items(@layout.AlignItems::Center)
+      .with_padding(@layout.edges_xy(12.0, 4.0))
+      .with_gap(@layout.lp_px(12.0), @layout.lp_px(12.0))
+    })
+    ..background(status_bg)
+    ..children(sb => {
+      text(
+        sb,
+        () => {
+          let m_str = if modal_open.get() { "Open" } else { "Closed" }
+          let act = last_menu_action.get()
+          let act_str = if act.is_empty() { "None" } else { act }
+          "Rows: 100000 | Modal: " +
+          m_str +
+          " (" +
+          modal_confirm_count.get().to_string() +
+          ") | Menu: " +
+          act_str +
+          " | Inspect: " +
+          inspect_clicks.get().to_string()
+        },
+        text_style=label_style,
+        color=text_dark,
+      )
+      ..style(@layout.block_style().with_height(@layout.px(20.0)))
+      ..a11y(
+        role=@a11y.A11yRole::Group,
+        name="Workspace Status",
+        bind_value=true,
+      )
+      .mount()
+      let b_status = button(sb, () => "Status", text_style=btn_style)
+        ..style(
+          @layout.flex_row()
+          .with_size(@layout.px(76.0), @layout.px(24.0))
+          .with_align_items(@layout.AlignItems::Center)
+          .with_justify_content(@layout.JustifyContent::Center),
         )
-        .with_align_items(@layout.AlignItems::Center)
-        .with_padding(@layout.edges_xy(12.0, 4.0))
-        .with_gap(@layout.lp_px(12.0), @layout.lp_px(12.0))
-      })
-      ..background(status_bg)
-      ..children(sb => {
-        ignore(
-          text(
-            sb,
-            () => {
-              let m_str = if modal_open.get() { "Open" } else { "Closed" }
-              let act = last_menu_action.get()
-              let act_str = if act.is_empty() { "None" } else { act }
-              "Rows: 100000 | Modal: " +
-              m_str +
-              " (" +
-              modal_confirm_count.get().to_string() +
-              ") | Menu: " +
-              act_str +
-              " | Inspect: " +
-              inspect_clicks.get().to_string()
-            },
-            text_style=label_style,
-            color=text_dark,
-          )
-          ..style(@layout.block_style().with_height(@layout.px(20.0)))
-          ..a11y(
-            role=@a11y.A11yRole::Group,
-            name="Workspace Status",
-            bind_value=true,
-          ),
-        )
-        let b_status = button(sb, () => "Status", text_style=btn_style)
-          ..style(
-            @layout.flex_row()
-            .with_size(@layout.px(76.0), @layout.px(24.0))
-            .with_align_items(@layout.AlignItems::Center)
-            .with_justify_content(@layout.JustifyContent::Center),
-          )
-          ..on_click(() => ignore(focus.focus(btn_status_focus)))
-          ..a11y(focus_node=btn_status_focus)
-        ignore(
-          focus.set_scene_node(btn_status_focus, Some(b_status.scene_node())),
-        )
-      }),
-    )
+        ..on_click(() => ignore(focus.focus(btn_status_focus)))
+        ..a11y(focus_node=btn_status_focus)
+        .handle()
+      ignore(
+        focus.set_scene_node(btn_status_focus, Some(b_status.scene_node())),
+      )
+    })
+    .mount()
   })
 
   // 3. OverlayLayer: right-click ContextMenu & modal FocusTrap dialog.
@@ -1634,7 +1870,11 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
   let context_menu = @widgets.ContextMenu::try_new(
     overlay_layer,
     owner=root_owner,
-    config=@widgets.ContextMenuConfig::new(width=180.0, item_height=28.0),
+    config=@widgets.ContextMenuConfig::new(
+      width=180.0,
+      item_height=28.0,
+      shadows=make_overlay_shadows(8.0, 16.0, 1.0, 0.24),
+    ),
     on_select=Some(handle_menu_select),
     on_open=Some((_rect, _placement) => {
       dispose_menu_a11y()
@@ -1710,6 +1950,53 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
     None => ()
   }
 
+  // Hover Tooltip bound to toolbar action buttons with soft blurred BoxShadow.
+  let tip = @widgets.Tooltip::try_new(
+    overlay_layer,
+    owner=root_owner,
+    config=@widgets.TooltipConfig::new(
+      delay_ms=0L,
+      width=236.0,
+      height=28.0,
+      placement=@widgets.OverlayPlacement::BottomStart,
+      shadows=make_overlay_shadows(6.0, 14.0, 1.0, 0.24),
+    ),
+  ).unwrap()
+  tooltip_ref.val = Some(tip)
+  match btn_modal_scene_ref.val {
+    Some(s) =>
+      ignore(
+        tip.bind_trigger(
+          s,
+          text="Open confirm dialog (Cmd+Shift+M)",
+          scope=root_owner,
+        ),
+      )
+    None => ()
+  }
+  match btn_reorder_scene_ref.val {
+    Some(s) =>
+      ignore(
+        tip.bind_trigger(
+          s,
+          text="Swap top table rows (0 <-> 2)",
+          scope=root_owner,
+        ),
+      )
+    None => ()
+  }
+  match btn_menu_scene_ref.val {
+    Some(s) =>
+      ignore(
+        tip.bind_trigger(
+          s,
+          text="Open workspace context menu",
+          scope=root_owner,
+        ),
+      )
+    None => ()
+  }
+
   // Modal confirm dialog with active FocusTrap (mounted on modal_open == true).
   let modal_scope_ref : Ref[@delta.OwnerScope?] = Ref(None)
   root_owner.on_cleanup(() => {
@@ -1751,6 +2038,7 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
                   @locus.BoxVisual::solid(
                     @locus.Color::white(),
                     radii=@locus.CornerRadii::uniform(8.0),
+                    shadows=make_overlay_shadows(10.0, 18.0, 2.0, 0.30),
                   ),
                 ),
                 rect=@locus.Rect::new(dlg_x, dlg_y, dlg_w, dlg_h),
@@ -1889,9 +2177,7 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
                     owner=mscope,
                   )
                   ignore(
-                    layout.append_child(
-                      confirm_btn_layout, confirm_text_layout,
-                    ),
+                    layout.append_child(confirm_btn_layout, confirm_text_layout),
                   )
                   core.track_text_node(confirm_text_layout, mscope)
 
@@ -2144,8 +2430,9 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
               modifiers=@focus.ShortcutModifiers::primary(),
             ),
             disable_in_modal=true,
-            on_command=() =>
-              record_app_menu_cmd(WORKSPACE_CMD_NEW_ITEM, "app-new-item"),
+            on_command=() => {
+              record_app_menu_cmd(WORKSPACE_CMD_NEW_ITEM, "app-new-item")
+            },
           ),
         )
         let save_item = menu_bar.add_action(
@@ -2184,8 +2471,9 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
               modifiers=@focus.ShortcutModifiers::primary(shift=true),
             ),
             disable_in_modal=true,
-            on_command=() =>
-              record_app_menu_cmd(WORKSPACE_CMD_EXPORT_CSV, "app-export-csv"),
+            on_command=() => {
+              record_app_menu_cmd(WORKSPACE_CMD_EXPORT_CSV, "app-export-csv")
+            },
           ),
         )
         let view_sub = menu_bar.add_submenu("View", disable_in_modal=false)
@@ -2497,7 +2785,11 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
     table_scroll_ref.val = None
     table_ref.val = None
     menu_ref.val = None
+    tooltip_ref.val = None
     overlay_ref.val = None
+    btn_modal_scene_ref.val = None
+    btn_reorder_scene_ref.val = None
+    btn_menu_scene_ref.val = None
     modal_scope_ref.val = None
     app_menu_scope_ref.val = None
     menu_a11y_scope_ref.val = None

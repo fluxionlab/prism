@@ -90,6 +90,7 @@ pub struct ContextMenuConfig {
   separator_color : @locus.Color
   border_color : @locus.Color?
   corner_radius : Double
+  shadows : Array[@locus.BoxShadow]
   text_style : @layout.TextStyle
   shortcut_text_style : @layout.TextStyle
   text_color : @locus.Color
@@ -128,6 +129,7 @@ pub fn ContextMenuConfig::new(
   separator_color~ : @locus.Color = @locus.Color::from_rgb8(216, 220, 228),
   border_color~ : @locus.Color? = Some(@locus.Color::from_rgb8(198, 204, 214)),
   corner_radius~ : Double = 6.0,
+  shadows~ : Array[@locus.BoxShadow] = [],
   panel_cursor~ : @wire.CursorKind = @wire.CursorKind::Arrow,
   item_cursor~ : @wire.CursorKind = @wire.CursorKind::PointingHand,
   disabled_cursor~ : @wire.CursorKind = @wire.CursorKind::Arrow,
@@ -157,6 +159,7 @@ pub fn ContextMenuConfig::new(
     separator_color,
     border_color,
     corner_radius: sanitize_non_negative(corner_radius),
+    shadows,
     text_style: @layout.TextStyle::new(
       font_size=13.0,
       wrap=@layout.TextWrap::NoWrap,
@@ -490,6 +493,7 @@ fn ContextMenu::open_at_coords(
     cfg.border_color,
     cfg.corner_radius,
     @locus.PointerEvents::Auto,
+    shadows=cfg.shadows,
   ).with_clip(clip)
   let panel_scene = self.layer.scene.create_node(
     visual=panel_visual,

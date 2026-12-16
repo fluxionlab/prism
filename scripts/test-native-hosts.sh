@@ -1182,6 +1182,7 @@ EOF
       "test_m03_windows_vsync_100_mouse_move_coalescing_capture_and_live_resize",
       "test_m03_windows_run_loop_getmessage_vsync_and_caret_blink_settimer",
       "test_m03_windows_post_onscreen_headless_compatibility",
+      "test_m01_windows_workspace_phase2_showcase_pixels_and_interactions",
     ];
     for (const sym of requiredTests) {
       if (!testSrc.includes(sym)) {

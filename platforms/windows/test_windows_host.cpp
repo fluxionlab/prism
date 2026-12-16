@@ -8960,6 +8960,296 @@ static void test_m03_windows_post_onscreen_headless_compatibility(void) {
   std::printf("  [ok] m03_windows_post_onscreen_headless_compatibility (visible=0 sync=1 clean=1)\n");
 }
 
+static double avg_region_luminance(
+    const uint8_t *rgba,
+    int32_t width,
+    int32_t height,
+    int32_t x0,
+    int32_t y0,
+    int32_t x1,
+    int32_t y1) {
+  if (x0 < 0) x0 = 0;
+  if (y0 < 0) y0 = 0;
+  if (x1 > width) x1 = width;
+  if (y1 > height) y1 = height;
+  double sum = 0.0;
+  int64_t count = 0;
+  for (int32_t y = y0; y < y1; y++) {
+    for (int32_t x = x0; x < x1; x++) {
+      uint8_t px[4];
+      sample_pixel(rgba, width, height, x, y, px);
+      sum += static_cast<double>(px[0]) * 0.299 +
+             static_cast<double>(px[1]) * 0.587 +
+             static_cast<double>(px[2]) * 0.114;
+      count++;
+    }
+  }
+  return count > 0 ? (sum / static_cast<double>(count)) : 0.0;
+}
+
+static void test_m01_windows_workspace_phase2_showcase_pixels_and_interactions(
+    prism_windows_backend_t backend,
+    const char *label) {
+  g_tests_run += 1;
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 1000.0;
+  cfg.logical_height = 600.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = backend;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "workspace showcase host create");
+
+  /* Register WORKSPACE_SHOWCASE_IMAGE_ID (1001) with vivid magenta 16x16 RGBA8 texture. */
+  uint8_t img_rgba[16 * 16 * 4];
+  for (int i = 0; i < 16 * 16; i++) {
+    img_rgba[i * 4 + 0] = 236;
+    img_rgba[i * 4 + 1] = 36;
+    img_rgba[i * 4 + 2] = 164;
+    img_rgba[i * 4 + 3] = 255;
+  }
+  CHECK_EQ_I32(
+      prism_windows_host_register_image_rgba8_with_id(host, 1001, 16, 16, img_rgba, 16 * 4),
+      PRISM_OK,
+      "register WORKSPACE_SHOWCASE_IMAGE_ID=1001");
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_image_live_count(host)), 1, "image_live == 1 after register");
+
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "workspace showcase frame 0");
+  int32_t pw = 0, ph = 0;
+  prism_windows_host_get_physical_size(host, &pw, &ph);
+  CHECK_EQ_I32(pw, 1000, "workspace physical width 1000");
+  CHECK_EQ_I32(ph, 600, "workspace physical height 600");
+  size_t fb_bytes = static_cast<size_t>(pw) * static_cast<size_t>(ph) * 4U;
+  uint8_t *fb_base = static_cast<uint8_t *>(std::malloc(fb_bytes));
+  uint8_t *fb_overlay = static_cast<uint8_t *>(std::malloc(fb_bytes));
+  CHECK(fb_base != nullptr && fb_overlay != nullptr, "alloc showcase pixel buffers");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, fb_base, fb_bytes), PRISM_OK, "read frame 0 pixels");
+
+  /* 1. Linear gradient toolbar: left gap (324, 18) cool sky-blue vs right open (940, 18) warm peach. */
+  uint8_t grad_l[4], grad_r[4];
+  sample_pixel(fb_base, pw, ph, 324, 18, grad_l);
+  sample_pixel(fb_base, pw, ph, 940, 18, grad_r);
+  CHECK(static_cast<int>(grad_l[2]) - static_cast<int>(grad_l[0]) >= 12,
+        "toolbar linear gradient left is cool blue");
+  CHECK(static_cast<int>(grad_r[0]) - static_cast<int>(grad_r[2]) >= 18,
+        "toolbar linear gradient right is warm peach");
+
+  /* 2. Radial gradient badge (520..548, 4..32): bright gold center (534, 18) vs amber rim (545, 18). */
+  uint8_t rad_c[4], rad_o[4];
+  sample_pixel(fb_base, pw, ph, 534, 18, rad_c);
+  sample_pixel(fb_base, pw, ph, 545, 18, rad_o);
+  CHECK(rad_c[0] >= 225 && rad_c[1] >= 200 && rad_c[2] >= 90, "radial badge center is bright gold");
+  CHECK(static_cast<int>(rad_o[0]) - static_cast<int>(rad_o[2]) >= 70 &&
+            static_cast<int>(rad_c[1]) - static_cast<int>(rad_o[1]) >= 55,
+        "radial badge outer ring transitions to darker amber");
+
+  /* 3. Bezier vector icon (556..584, 4..32): Prism blue center (570, 18), outside corner (557, 5) uncolored. */
+  uint8_t icon_c[4], icon_out[4];
+  sample_pixel(fb_base, pw, ph, 570, 18, icon_c);
+  sample_pixel(fb_base, pw, ph, 557, 5, icon_out);
+  CHECK(icon_c[2] >= 180 && static_cast<int>(icon_c[2]) - static_cast<int>(icon_c[0]) >= 100,
+        "bezier icon center is Prism blue");
+  CHECK(icon_out[0] >= 200 && icon_out[1] >= 200, "bezier icon outer corner preserves toolbar gradient");
+
+  /* 4. PushClipPath chart card (592..680, 4..32): emerald inside arch, zero bleed at corners outside arch. */
+  uint8_t chart_in[4], chart_tl[4], chart_tr[4];
+  sample_pixel(fb_base, pw, ph, 636, 29, chart_in);
+  sample_pixel(fb_base, pw, ph, 595, 7, chart_tl);
+  sample_pixel(fb_base, pw, ph, 677, 7, chart_tr);
+  CHECK(chart_in[1] >= 140 && static_cast<int>(chart_in[1]) - static_cast<int>(chart_in[0]) >= 80,
+        "PushClipPath chart interior draws emerald area fill");
+  CHECK(chart_tl[0] >= 225 && chart_tl[1] >= 225 && chart_tl[2] >= 225,
+        "PushClipPath top-left outside arch has zero emerald bleed");
+  CHECK(chart_tr[0] >= 225 && chart_tr[1] >= 225 && chart_tr[2] >= 225,
+        "PushClipPath top-right outside arch has zero emerald bleed");
+  int32_t sparkline_px = 0;
+  for (int32_t y = 8; y < 30; y++) {
+    for (int32_t x = 602; x < 672; x++) {
+      uint8_t p[4];
+      sample_pixel(fb_base, pw, ph, x, y, p);
+      if (p[2] >= 100 && p[1] <= 110 && p[0] <= 80) {
+        sparkline_px++;
+      }
+    }
+  }
+  CHECK(sparkline_px >= 12, "PushClipPath chart renders indigo Bezier sparkline stroke");
+
+  /* 5. Registered ImageVisual slot (688..716, 4..32): vivid magenta center (702, 18). */
+  uint8_t img_px[4];
+  sample_pixel(fb_base, pw, ph, 702, 18, img_px);
+  CHECK(img_px[0] >= 200 && img_px[1] <= 70 && img_px[2] >= 130,
+        "registered WORKSPACE_SHOWCASE_IMAGE_ID rendered into toolbar image slot");
+  prism_windows_host_stats_t st0 = prism_windows_host_get_stats(host);
+  CHECK(st0.image_draw_calls >= 1, "image_draw_calls >= 1");
+
+  /* 6. Hover Tooltip on Modal button (276, 18): visible @layout text + blurred drop shadow + close cleanup. */
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(host, 276.0, 18.0, 0), PRISM_OK, "hover Modal button");
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(host, "Open confirm dialog (Cmd+Shift+M)") > 0,
+        "Tooltip visible text drawn on hover");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, fb_overlay, fb_bytes), PRISM_OK, "read tooltip pixels");
+  uint8_t tip_body[4];
+  sample_pixel(fb_overlay, pw, ph, 450, 52, tip_body);
+  CHECK(tip_body[0] <= 75 && tip_body[1] <= 80 && tip_body[2] <= 90,
+        "Tooltip dark panel rasterized below Modal button");
+  double tip_sh_before = avg_region_luminance(fb_base, pw, ph, 244, 68, 456, 75);
+  double tip_sh_after = avg_region_luminance(fb_overlay, pw, ph, 244, 68, 456, 75);
+  CHECK(tip_sh_after < tip_sh_before - 3.0, "Tooltip soft blurred BoxShadow darkens pixels below panel");
+
+  /* Move away -> Tooltip closes and shaped text is retired. */
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(host, 10.0, 10.0, 0), PRISM_OK, "leave Modal button");
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(host, "Open confirm dialog (Cmd+Shift+M)") <= 0,
+        "Tooltip text retired after hover leave");
+
+  /* 7. Visible-text ContextMenu with soft blurred BoxShadow & close cleanup. */
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_mouse_down(host, 400.0, 140.0, PRISM_MOUSE_BUTTON_RIGHT, 1, 0),
+      PRISM_OK,
+      "right-click open ContextMenu");
+  prism_workspace_snapshot_t snap = {};
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap ctx open");
+  CHECK_EQ_I32(snap.context_menu_open, 1, "context_menu_open == 1");
+  int32_t pin_text_id = prism_windows_host_find_drawn_text_id_ascii(host, "Pin Active Row");
+  CHECK(pin_text_id > 0, "menu drew Pin Active Row");
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(host, "Cmd+P") > 0, "menu drew Cmd+P");
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(host, "Open Confirm Dialog") > 0, "menu drew Open Confirm Dialog");
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(host, "Reset Split Pane") > 0, "menu drew Reset Split Pane");
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_mouse_up(host, 400.0, 140.0, PRISM_MOUSE_BUTTON_RIGHT, 1, 0),
+      PRISM_OK,
+      "right-click up ContextMenu");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, fb_overlay, fb_bytes), PRISM_OK, "read menu pixels");
+  double menu_sh_before = avg_region_luminance(fb_base, pw, ph, 412, 244, 570, 253);
+  double menu_sh_after = avg_region_luminance(fb_overlay, pw, ph, 412, 244, 570, 253);
+  CHECK(menu_sh_after < menu_sh_before - 3.0, "ContextMenu soft blurred BoxShadow darkens pixels below panel");
+
+  /* Click first item to close ContextMenu and verify text retirement. */
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_mouse_down(host, 420.0, 156.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+      PRISM_OK,
+      "click Pin Active Row down");
+  CHECK(prism_windows_host_last_retired_contains(host, pin_text_id),
+        "ContextMenu Pin Active Row shaped text retired on close");
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_mouse_up(host, 420.0, 156.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+      PRISM_OK,
+      "click Pin Active Row up");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap ctx closed");
+  CHECK_EQ_I32(snap.context_menu_open, 0, "context_menu_open == 0");
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(host, "Pin Active Row") <= 0,
+        "ContextMenu text retired after close");
+
+  /* 8. Modal Confirm Dialog blurred shadow & visible text. */
+  CHECK_EQ_I32(
+      prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_OPEN_MODAL, 0, 0),
+      PRISM_OK,
+      "open modal dialog");
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(host, "Confirm Dialog") > 0, "modal drew Confirm Dialog");
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(host, "Confirm") > 0, "modal drew Confirm");
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(host, "Cancel") > 0, "modal drew Cancel");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, fb_overlay, fb_bytes), PRISM_OK, "read modal pixels");
+  double modal_scrim_lum = avg_region_luminance(fb_overlay, pw, ph, 70, 378, 170, 386);
+  double modal_sh_lum = avg_region_luminance(fb_overlay, pw, ph, 360, 378, 640, 386);
+  CHECK(modal_sh_lum < modal_scrim_lum - 3.0, "Modal soft blurred BoxShadow darkens scrim below dialog");
+  CHECK_EQ_I32(
+      prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_CLOSE_MODAL, 0, 0),
+      PRISM_OK,
+      "close modal dialog");
+
+  /* 9. Editor horizontal internal scroll, double-click word selection, and multi-line vertical scroll. */
+  CHECK_EQ_I32(
+      prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+      PRISM_OK,
+      "focus editor row 0");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_END, 0, 0), PRISM_OK, "VK_END row 0");
+  const char *long_tail = " alpha_word 0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  uint16_t u16_tail[96];
+  int32_t tail_len = static_cast<int32_t>(std::strlen(long_tail));
+  for (int32_t i = 0; i < tail_len; i++) {
+    u16_tail[i] = static_cast<uint16_t>(static_cast<unsigned char>(long_tail[i]));
+  }
+  prism_host_event_t ev_ins =
+      prism_event_ime_insert_text(u16_tail, tail_len, PRISM_IME_NO_REPLACEMENT, 0);
+  CHECK_EQ_I32(
+      prism_windows_host_dispatch_event(host, &ev_ins),
+      PRISM_OK,
+      "insert long text for horizontal internal scroll");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap row 0 hscroll");
+  prism_ime_rect_result_t ime_r = {};
+  CHECK_EQ_I32(
+      prism_windows_host_query_ime_rect_for_range(host, snap.editor_sel_end, 0, &ime_r),
+      PRISM_OK,
+      "query ime rect hscroll");
+  CHECK(ime_r.valid == 1 && ime_r.world_rect.x >= 318.0 &&
+            ime_r.world_rect.x + ime_r.world_rect.width <= 670.0,
+        "row 0 horizontal internal scroll keeps caret inside editor box [318, 670]");
+
+  /* Home + double-click "Hello" selects [0, 5]. */
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_HOME, 0, 0), PRISM_OK, "VK_HOME row 0");
+  CHECK_EQ_I32(prism_windows_host_query_ime_rect_for_range(host, 2, 0, &ime_r), PRISM_OK, "query Hello offset 2");
+  double dbl_x = ime_r.world_rect.x + 2.0;
+  double dbl_y = ime_r.world_rect.y + 6.0;
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_mouse_down(host, dbl_x, dbl_y, PRISM_MOUSE_BUTTON_LEFT, 2, 0),
+      PRISM_OK,
+      "double-click down Hello");
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_mouse_up(host, dbl_x, dbl_y, PRISM_MOUSE_BUTTON_LEFT, 2, 0),
+      PRISM_OK,
+      "double-click up Hello");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap post dbl-click");
+  CHECK_EQ_I32(snap.editor_sel_start, 0, "double-click sel_start == 0");
+  CHECK_EQ_I32(snap.editor_sel_end, 5, "double-click sel_end == 5");
+
+  /* Multi-line editor row 2: Return inserts newline + vertical internal scroll keeps caret inside [136, 172]. */
+  CHECK_EQ_I32(
+      prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 2, 0),
+      PRISM_OK,
+      "focus multi-line editor row 2");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap row 2");
+  CHECK_EQ_I32(snap.active_row_key, 2, "active_row_key == 2");
+  int32_t row2_len_before = snap.editor_text_utf16_len;
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_RETURN, 0, 0), PRISM_OK, "VK_RETURN row 2");
+  const uint16_t u16_line4[5] = {'L', 'i', 'n', 'e', '4'};
+  prism_host_event_t ev_line4 =
+      prism_event_ime_insert_text(u16_line4, 5, PRISM_IME_NO_REPLACEMENT, 0);
+  CHECK_EQ_I32(
+      prism_windows_host_dispatch_event(host, &ev_line4),
+      PRISM_OK,
+      "insert Line4 in multi-line row 2");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap row 2 after newline");
+  CHECK(snap.editor_text_utf16_len >= row2_len_before + 6, "multi-line row 2 inserted newline + Line4");
+  CHECK_EQ_I32(
+      prism_windows_host_query_ime_rect_for_range(host, snap.editor_sel_end, 0, &ime_r),
+      PRISM_OK,
+      "query ime rect vscroll");
+  CHECK(ime_r.valid == 1 && ime_r.world_rect.y >= 136.0 &&
+            ime_r.world_rect.y + ime_r.world_rect.height <= 172.0,
+        "row 2 vertical internal scroll keeps caret inside editor box [136, 172]");
+
+  /* 10. Destroy and verify 100% resource zeroing. */
+  std::free(fb_base);
+  std::free(fb_overlay);
+  prism_session_diagnostics_t final_diag = {};
+  prism_windows_host_stats_t final_stats = {};
+  size_t leaked = prism_windows_host_destroy(host, &final_diag, &final_stats);
+  CHECK_EQ_I32(static_cast<int32_t>(leaked), 0, "workspace showcase leaked == 0");
+  CHECK_EQ_I32(final_diag.is_window_strictly_clean, 1, "workspace showcase window strictly clean");
+  CHECK_EQ_I32(final_stats.dw_live_count, 0, "workspace showcase dw_live == 0");
+  CHECK_EQ_I32(final_stats.dw_nonzero_final_release_count, 0, "workspace showcase dw_nonzero_final_release == 0");
+  CHECK_EQ_I32(final_stats.image_live_count, 0, "workspace showcase image_live == 0");
+  CHECK_EQ_I32(prism_windows_host_global_image_live_count(), 0, "global image_live == 0");
+  CHECK_EQ_I32(prism_windows_host_global_d2d_bitmap_live_count(), 0, "global d2d_bitmap_live == 0");
+  CHECK_EQ_I32(prism_windows_host_global_solid_brush_live_count(), 0, "global solid_brush_live == 0");
+  CHECK_EQ_I32(final_stats.a11y_global_provider_live_count, 0, "a11y_live == 0");
+  CHECK_EQ_I32(final_stats.menu_global_hmenu_live_count, 0, "hmenu_live == 0");
+  CHECK_EQ_I32(final_stats.menu_global_haccel_live_count, 0, "haccel_live == 0");
+  CHECK_EQ_I32(final_stats.dnd_drop_target_live_count, 0, "drop_target_live == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "runtime_clean == 1");
+  std::printf(
+      "  [ok] m01_windows_workspace_phase2_showcase_pixels_and_interactions[%s] (grad+radial+bezier+clippath+image+shadows+tooltip+menu+editor_hv_dblclick clean=1)\n",
+      label);
+}
+
 int main(void) {
   std::printf("==> Running Windows headless/offscreen native host pixel & lifecycle tests...\n");
   test_counter_app_full_pixel_sequence(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
@@ -9031,6 +9321,9 @@ int main(void) {
   test_m03_windows_vsync_100_mouse_move_coalescing_capture_and_live_resize();
   test_m03_windows_run_loop_getmessage_vsync_and_caret_blink_settimer();
   test_m03_windows_post_onscreen_headless_compatibility();
+  /* Phase 2 Q-04 M-01.1: Flagship workspace showcase full-primitive pixel readback & interactions */
+  test_m01_windows_workspace_phase2_showcase_pixels_and_interactions(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
+  test_m01_windows_workspace_phase2_showcase_pixels_and_interactions(PRISM_WINDOWS_BACKEND_D3D11_WARP, "D3D11-WARP");
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
   if (rc.moonbit_init_calls != 1) {

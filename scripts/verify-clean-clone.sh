@@ -73,44 +73,35 @@ cat >src/spine_native/app_entry.mbt <<'MBT_EOF'
 /// Replaced custom business root for clean-clone verification (R4 / N-04).
 fn custom_app_root(ctx : @app.ViewCtx) -> Unit {
   let clicks = ctx.atom(0)
-  ignore(
-    @app.box(ctx)
-    ..style(
-      @layout.flex_column()
-      .with_size(@layout.px(400.0), @layout.px(240.0))
-      .with_padding(@layout.edges_uniform(16.0))
-      .with_gap(@layout.lp_px(12.0), @layout.lp_px(12.0)),
-    )
-    ..children(c => {
-      ignore(
-        @app.static_text(c, "PRISM_CUSTOM_ROOT_CLEAN_CLONE_MARKER")..style(
-          @layout.block_style().with_height(@layout.px(24.0)),
-        ),
-      )
-      ignore(
-        @app.text(c, () => "CustomClicks=" + clicks.get().to_string())..style(
-          @layout.block_style().with_height(@layout.px(24.0)),
-        ),
-      )
-      ignore(
-        @app.button(c, () => "Run Custom Action")
-        ..style(
-          @layout.block_style().with_size(@layout.px(180.0), @layout.px(40.0)),
-        )
-        ..on_click(() => clicks.set(clicks.peek() + 1)),
-      )
-      c.mount_dynamic(() => clicks.get() > 0, badge => {
-        ignore(
-          @app.button(badge, () => "ACTIVATED_BADGE")..style(
-            @layout.block_style().with_size(
-              @layout.px(180.0),
-              @layout.px(40.0),
-            ),
-          ),
-        )
-      })
-    }),
+  @app.box(ctx)
+  ..style(
+    @layout.flex_column()
+    .with_size(@layout.px(400.0), @layout.px(240.0))
+    .with_padding(@layout.edges_uniform(16.0))
+    .with_gap(@layout.lp_px(12.0), @layout.lp_px(12.0)),
   )
+  ..children(c => {
+    @app.static_text(c, "PRISM_CUSTOM_ROOT_CLEAN_CLONE_MARKER")
+    ..style(@layout.block_style().with_height(@layout.px(24.0)))
+    .mount()
+    @app.text(c, () => "CustomClicks=" + clicks.get().to_string())
+    ..style(@layout.block_style().with_height(@layout.px(24.0)))
+    .mount()
+    @app.button(c, () => "Run Custom Action")
+    ..style(
+      @layout.block_style().with_size(@layout.px(180.0), @layout.px(40.0)),
+    )
+    ..on_click(() => clicks.set(clicks.peek() + 1))
+    .mount()
+    c.mount_dynamic(() => clicks.get() > 0, badge => {
+      @app.button(badge, () => "ACTIVATED_BADGE")
+      ..style(
+        @layout.block_style().with_size(@layout.px(180.0), @layout.px(40.0)),
+      )
+      .mount()
+    })
+  })
+  .mount()
 }
 MBT_EOF
 
@@ -426,6 +417,7 @@ fi
   "$CLONE_DIR/platforms/shared/prism_a11y_tree.c" \
   "$CLONE_DIR/platforms/shared/prism_menu_tree.c" \
   "$CLONE_DIR/platforms/shared/prism_text_pool.c" \
+  "$CLONE_DIR/platforms/shared/prism_image_pool.c" \
   "$CLONE_DIR/platforms/shared/prism_spine_bridge.c" \
   "$C11_DRIVER" \
   "$ARCHIVE_PATH" \
@@ -563,6 +555,7 @@ OBJC_EOF
     "$CLONE_DIR/platforms/shared/prism_a11y_tree.c" \
     "$CLONE_DIR/platforms/shared/prism_menu_tree.c" \
     "$CLONE_DIR/platforms/shared/prism_text_pool.c" \
+    "$CLONE_DIR/platforms/shared/prism_image_pool.c" \
     "$CLONE_DIR/platforms/shared/prism_spine_bridge.c"; do
     obj="$MACOS_OBJ_DIR/$(basename "${src%.c}.o")"
     clang -std=c11 "${MACOS_COMMON_FLAGS[@]}" -c "$src" -o "$obj"

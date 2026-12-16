@@ -99,16 +99,16 @@ fn workspace_core_trajectory() -> Array[@wire.HostEvent] {
     @wire.HostEvent::KeyEvent(
       key_kind=@wire.KEY_KIND_DOWN,
       key_code_tag=@wire.KEY_CODE_CHAR,
-      key_arg=97, // 'a'
+      key_arg=97,
       modifiers=@wire.MODIFIER_META,
-      text="a",
+      text="a", // 'a'
     ),
     @wire.HostEvent::KeyEvent(
       key_kind=@wire.KEY_KIND_DOWN,
       key_code_tag=@wire.KEY_CODE_CHAR,
-      key_arg=99, // 'c'
+      key_arg=99,
       modifiers=@wire.MODIFIER_META,
-      text="c",
+      text="c", // 'c'
     ),
     @wire.HostEvent::KeyEvent(
       key_kind=@wire.KEY_KIND_DOWN,
@@ -120,16 +120,16 @@ fn workspace_core_trajectory() -> Array[@wire.HostEvent] {
     @wire.HostEvent::KeyEvent(
       key_kind=@wire.KEY_KIND_DOWN,
       key_code_tag=@wire.KEY_CODE_CHAR,
-      key_arg=118, // 'v'
+      key_arg=118,
       modifiers=@wire.MODIFIER_META,
-      text="v",
+      text="v", // 'v'
     ),
     @wire.HostEvent::KeyEvent(
       key_kind=@wire.KEY_KIND_DOWN,
       key_code_tag=@wire.KEY_CODE_CHAR,
-      key_arg=122, // 'z'
+      key_arg=122,
       modifiers=@wire.MODIFIER_META,
-      text="z",
+      text="z", // 'z'
     ),
     // 8. Open modal FocusTrap, Tab twice (must remain trapped), Enter confirms.
     @wire.HostEvent::WorkspaceAction(
@@ -190,12 +190,7 @@ test "APP_KIND_WORKSPACE 100k windowing bounds, split drag, wheel cursor switch,
   ignore(
     host
     .send_event(
-      @wire.HostEvent::PointerMove(
-        pointer_id=0,
-        x=224.0,
-        y=200.0,
-        modifiers=0,
-      ),
+      @wire.HostEvent::PointerMove(pointer_id=0, x=224.0, y=200.0, modifiers=0),
     )
     .unwrap(),
   )
@@ -218,29 +213,25 @@ test "APP_KIND_WORKSPACE 100k windowing bounds, split drag, wheel cursor switch,
   ignore(
     host
     .send_event(
-      @wire.HostEvent::PointerMove(
-        pointer_id=0,
-        x=-50.0,
-        y=200.0,
-        modifiers=0,
-      ),
+      @wire.HostEvent::PointerMove(pointer_id=0, x=-50.0, y=200.0, modifiers=0),
     )
     .unwrap(),
   )
-  assert_near_ws(host.query_workspace_snapshot().unwrap().split_first_size, 120.0)
+  assert_near_ws(
+    host.query_workspace_snapshot().unwrap().split_first_size,
+    120.0,
+  )
   ignore(
     host
     .send_event(
-      @wire.HostEvent::PointerMove(
-        pointer_id=0,
-        x=310.0,
-        y=200.0,
-        modifiers=0,
-      ),
+      @wire.HostEvent::PointerMove(pointer_id=0, x=310.0, y=200.0, modifiers=0),
     )
     .unwrap(),
   )
-  assert_near_ws(host.query_workspace_snapshot().unwrap().split_first_size, 306.0)
+  assert_near_ws(
+    host.query_workspace_snapshot().unwrap().split_first_size,
+    306.0,
+  )
   ignore(
     host
     .send_event(
@@ -287,18 +278,16 @@ test "APP_KIND_WORKSPACE 100k windowing bounds, split drag, wheel cursor switch,
     )
     .unwrap(),
   )
-  assert_near_ws(host.query_workspace_snapshot().unwrap().split_first_size, 220.0)
+  assert_near_ws(
+    host.query_workspace_snapshot().unwrap().split_first_size,
+    220.0,
+  )
 
   // 2. Stationary pointer wheel scroll switches cursor IBeam <-> PointingHand.
   ignore(
     host
     .send_event(
-      @wire.HostEvent::PointerMove(
-        pointer_id=0,
-        x=400.0,
-        y=82.0,
-        modifiers=0,
-      ),
+      @wire.HostEvent::PointerMove(pointer_id=0, x=400.0, y=82.0, modifiers=0),
     )
     .unwrap(),
   )
@@ -370,7 +359,10 @@ test "APP_KIND_WORKSPACE 100k windowing bounds, split drag, wheel cursor switch,
     )
     .unwrap(),
   )
-  assert_eq(host.query_workspace_snapshot().unwrap().focused_key, "editor-row-0")
+  assert_eq(
+    host.query_workspace_snapshot().unwrap().focused_key,
+    "editor-row-0",
+  )
   ignore(
     host
     .send_event(
@@ -384,7 +376,10 @@ test "APP_KIND_WORKSPACE 100k windowing bounds, split drag, wheel cursor switch,
   )
   assert_true(host.query_workspace_snapshot().unwrap().modal_open)
   assert_eq(host.query_interaction_state().trap_depth, 1)
-  assert_eq(host.query_workspace_snapshot().unwrap().focused_key, "modal-confirm")
+  assert_eq(
+    host.query_workspace_snapshot().unwrap().focused_key,
+    "modal-confirm",
+  )
   ignore(
     host
     .send_event(
@@ -398,7 +393,10 @@ test "APP_KIND_WORKSPACE 100k windowing bounds, split drag, wheel cursor switch,
     )
     .unwrap(),
   )
-  assert_eq(host.query_workspace_snapshot().unwrap().focused_key, "modal-cancel")
+  assert_eq(
+    host.query_workspace_snapshot().unwrap().focused_key,
+    "modal-cancel",
+  )
   ignore(
     host
     .send_event(
@@ -412,7 +410,10 @@ test "APP_KIND_WORKSPACE 100k windowing bounds, split drag, wheel cursor switch,
     )
     .unwrap(),
   )
-  assert_eq(host.query_workspace_snapshot().unwrap().focused_key, "modal-confirm")
+  assert_eq(
+    host.query_workspace_snapshot().unwrap().focused_key,
+    "modal-confirm",
+  )
   ignore(
     host
     .send_event(
@@ -428,7 +429,10 @@ test "APP_KIND_WORKSPACE 100k windowing bounds, split drag, wheel cursor switch,
   )
   assert_false(host.query_workspace_snapshot().unwrap().modal_open)
   assert_eq(host.query_interaction_state().trap_depth, 0)
-  assert_eq(host.query_workspace_snapshot().unwrap().focused_key, "editor-row-0")
+  assert_eq(
+    host.query_workspace_snapshot().unwrap().focused_key,
+    "editor-row-0",
+  )
 
   // 4. Right-click ContextMenu open & select item.
   ignore(
@@ -569,10 +573,7 @@ test "APP_KIND_WORKSPACE 100k windowing bounds, split drag, wheel cursor switch,
     ist_after_scroll.ime_candidate_rect.min_y(),
     20.0,
   )
-  assert_near_ws(
-    range_rect_before.min_y() - range_rect_after.min_y(),
-    20.0,
-  )
+  assert_near_ws(range_rect_before.min_y() - range_rect_after.min_y(), 20.0)
   // Scroll back to 0.
   ignore(
     host
@@ -757,7 +758,10 @@ test "APP_KIND_WORKSPACE 100k windowing bounds, split drag, wheel cursor switch,
     )
     .unwrap(),
   )
-  assert_eq(host.query_workspace_snapshot().unwrap().editor_text, "Hello世界🚀")
+  assert_eq(
+    host.query_workspace_snapshot().unwrap().editor_text,
+    "Hello世界🚀",
+  )
 
   // Switch platform to Windows -> Ctrl+Z undoes, Meta+Z does not undo.
   host.set_platform(@focus.PlatformKind::Windows)
@@ -774,7 +778,10 @@ test "APP_KIND_WORKSPACE 100k windowing bounds, split drag, wheel cursor switch,
     )
     .unwrap(),
   )
-  assert_eq(host.query_workspace_snapshot().unwrap().editor_text, "Hello世界🚀")
+  assert_eq(
+    host.query_workspace_snapshot().unwrap().editor_text,
+    "Hello世界🚀",
+  )
   ignore(
     host
     .send_event(
@@ -963,10 +970,11 @@ test "APP_KIND_WORKSPACE IMM32 update_composition, cancel, unmarkText, and Clipb
   assert_eq(s3.editor_committed_text, "Hello提交")
 
   // Direct ClipboardPaste wire event.
-  ignore(
-    host.send_event(@wire.HostEvent::ClipboardPaste(text="🎉")).unwrap(),
+  ignore(host.send_event(@wire.HostEvent::ClipboardPaste(text="🎉")).unwrap())
+  assert_eq(
+    host.query_workspace_snapshot().unwrap().editor_text,
+    "Hello提交🎉",
   )
-  assert_eq(host.query_workspace_snapshot().unwrap().editor_text, "Hello提交🎉")
 
   ignore(host.close().unwrap())
   assert_true(host.diagnostics().is_all_strictly_clean())
@@ -1094,12 +1102,7 @@ test "DEF-02 regression: FrameCommit, InteractionState, and WorkspaceSnapshot sh
   // Hover SplitPane divider with pointer_id=1 -> all three cursor views must be ResizeEW.
   let f1 = host
     .send_event(
-      @wire.HostEvent::PointerMove(
-        pointer_id=1,
-        x=224.0,
-        y=200.0,
-        modifiers=0,
-      ),
+      @wire.HostEvent::PointerMove(pointer_id=1, x=224.0, y=200.0, modifiers=0),
     )
     .unwrap()
   let ist1 = host.query_interaction_state()
@@ -1111,12 +1114,7 @@ test "DEF-02 regression: FrameCommit, InteractionState, and WorkspaceSnapshot sh
   // Move pointer_id=1 over Row 0 editor -> all three IBeam.
   let f2 = host
     .send_event(
-      @wire.HostEvent::PointerMove(
-        pointer_id=1,
-        x=400.0,
-        y=82.0,
-        modifiers=0,
-      ),
+      @wire.HostEvent::PointerMove(pointer_id=1, x=400.0, y=82.0, modifiers=0),
     )
     .unwrap()
   let ist2 = host.query_interaction_state()
@@ -1156,4 +1154,429 @@ test "DEF-02 regression: FrameCommit, InteractionState, and WorkspaceSnapshot sh
 
   ignore(host.close().unwrap())
   assert_true(host.diagnostics().is_all_strictly_clean())
+}
+
+///|
+test "M-01.1 APP_KIND_WORKSPACE Phase 2 showcase: gradients, Bezier icon, PushClipPath chart, ImageVisual, blurred shadow overlays, Tooltip/ContextMenu DrawTextRun, and editor h/v scroll + double-click + Chinese IME" {
+  let host = @app.VirtualHost::new_by_kind(
+    @app.APP_KIND_WORKSPACE,
+    width=1000.0,
+    height=600.0,
+    scale_factor=1.0,
+  ).unwrap()
+
+  // 1. Inspect Frame 0 DisplayFrame ops for all Phase 2 showcase primitives.
+  let f0 = host.last_frame().unwrap()
+  assert_true(f0.display_frame.is_stack_balanced())
+  let mut has_linear_grad = false
+  let mut has_radial_grad = false
+  let mut has_path_fill = false
+  let mut has_path_stroke = false
+  let mut has_clip_path = false
+  let mut has_showcase_image = false
+  let mut drawn_text_count = 0
+  for op in f0.display_frame.ops() {
+    match op {
+      @locus.RenderOp::DrawRectFill(_, @locus.Paint::LinearGradient(_)) =>
+        has_linear_grad = true
+      @locus.RenderOp::DrawRoundedRectFill(_, @locus.Paint::RadialGradient(_)) =>
+        has_radial_grad = true
+      @locus.RenderOp::DrawPathFill(_, _) => has_path_fill = true
+      @locus.RenderOp::DrawPathStroke(_, _) => has_path_stroke = true
+      @locus.RenderOp::PushClipPath(_) => has_clip_path = true
+      @locus.RenderOp::DrawImage(image~, ..) =>
+        if image.to_raw() == @app.WORKSPACE_SHOWCASE_IMAGE_ID {
+          has_showcase_image = true
+        }
+      @locus.RenderOp::DrawTextRun(shaped_text~, ..) => {
+        assert_true(shaped_text.is_valid())
+        drawn_text_count = drawn_text_count + 1
+      }
+      _ => ()
+    }
+  }
+  assert_true(has_linear_grad)
+  assert_true(has_radial_grad)
+  assert_true(has_path_fill)
+  assert_true(has_path_stroke)
+  assert_true(has_clip_path)
+  assert_true(has_showcase_image)
+  assert_true(drawn_text_count > 10)
+  let base_shaped = host.text_pool().active_count()
+
+  // 2. Hover toolbar "Modal" button (world x=232..320, y=4..32) -> Tooltip with BoxShadow + valid DrawTextRun!
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::PointerMove(pointer_id=0, x=276.0, y=18.0, modifiers=0),
+    )
+    .unwrap(),
+  )
+  let f_tip = host.last_frame().unwrap()
+  assert_true(f_tip.display_frame.is_stack_balanced())
+  let mut saw_tip_shadow = false
+  let mut saw_tip_text = false
+  let mut tip_text_id = 0
+  for op in f_tip.display_frame.ops() {
+    match op {
+      @locus.RenderOp::DrawBoxShadow(_, sh) =>
+        if !sh.inset() && sh.blur_radius() >= 10.0 {
+          saw_tip_shadow = true
+        }
+      @locus.RenderOp::DrawTextRun(shaped_text~, ..) =>
+        if shaped_text.is_valid() {
+          match host.text_pool().text_of(shaped_text.to_raw()) {
+            Some("Open confirm dialog (Cmd+Shift+M)") => {
+              saw_tip_text = true
+              tip_text_id = shaped_text.to_raw()
+            }
+            _ => ()
+          }
+        }
+      _ => ()
+    }
+  }
+  assert_true(saw_tip_shadow)
+  assert_true(saw_tip_text)
+  assert_true(tip_text_id > 0)
+
+  // Move pointer away -> Tooltip closes and its shaped text ID is retired back to baseline.
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::PointerMove(pointer_id=0, x=10.0, y=10.0, modifiers=0),
+    )
+    .unwrap(),
+  )
+  assert_false(host.text_pool().is_live(tip_text_id))
+  assert_eq(host.text_pool().active_count(), base_shaped)
+
+  // 3. Right-click workspace table -> ContextMenu with BoxShadow + checkmark/label/shortcut DrawTextRun!
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::PointerDown(
+        pointer_id=0,
+        x=400.0,
+        y=140.0,
+        button=@locus.MouseButton::Right,
+        click_count=1,
+        modifiers=0,
+      ),
+    )
+    .unwrap(),
+  )
+  assert_true(host.query_workspace_snapshot().unwrap().context_menu_open)
+  let f_menu = host.last_frame().unwrap()
+  assert_true(f_menu.display_frame.is_stack_balanced())
+  let mut saw_menu_shadow = false
+  let menu_texts : Array[String] = []
+  let mut menu_pin_id = 0
+  for op in f_menu.display_frame.ops() {
+    match op {
+      @locus.RenderOp::DrawBoxShadow(_, sh) =>
+        if !sh.inset() && sh.blur_radius() >= 14.0 {
+          saw_menu_shadow = true
+        }
+      @locus.RenderOp::DrawTextRun(shaped_text~, ..) =>
+        if shaped_text.is_valid() {
+          match host.text_pool().text_of(shaped_text.to_raw()) {
+            Some(s) => {
+              menu_texts.push(s)
+              if s == "Pin Active Row" {
+                menu_pin_id = shaped_text.to_raw()
+              }
+            }
+            None => ()
+          }
+        }
+      _ => ()
+    }
+  }
+  assert_true(saw_menu_shadow)
+  assert_true(menu_texts.contains("✓"))
+  assert_true(menu_texts.contains("Pin Active Row"))
+  assert_true(menu_texts.contains("Cmd+P"))
+  assert_true(menu_texts.contains("Open Confirm Dialog"))
+  assert_true(menu_texts.contains("Cmd+Shift+M"))
+  assert_true(menu_texts.contains("Reset Split Pane"))
+  assert_true(menu_texts.contains("Cmd+Shift+R"))
+  assert_true(menu_pin_id > 0)
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::PointerUp(
+        pointer_id=0,
+        x=400.0,
+        y=140.0,
+        button=@locus.MouseButton::Right,
+        click_count=1,
+        modifiers=0,
+      ),
+    )
+    .unwrap(),
+  )
+
+  // Click first item ("Pin Active Row") to close menu and retire all menu shaped texts.
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::PointerDown(
+        pointer_id=0,
+        x=420.0,
+        y=156.0,
+        button=@locus.MouseButton::Left,
+        click_count=1,
+        modifiers=0,
+      ),
+    )
+    .unwrap(),
+  )
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::PointerUp(
+        pointer_id=0,
+        x=420.0,
+        y=156.0,
+        button=@locus.MouseButton::Left,
+        click_count=1,
+        modifiers=0,
+      ),
+    )
+    .unwrap(),
+  )
+  assert_false(host.query_workspace_snapshot().unwrap().context_menu_open)
+  assert_eq(
+    host.query_workspace_snapshot().unwrap().last_menu_action,
+    "pin-row",
+  )
+  assert_false(host.text_pool().is_live(menu_pin_id))
+
+  // 4. Open Modal Confirm Dialog -> verify blurred BoxShadow + visible text DrawTextRun, then Escape close.
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::WorkspaceAction(
+        action=@wire.WORKSPACE_ACTION_OPEN_MODAL,
+        arg0=0,
+        arg1=0,
+      ),
+    )
+    .unwrap(),
+  )
+  let f_modal = host.last_frame().unwrap()
+  let mut saw_modal_shadow = false
+  let modal_texts : Array[String] = []
+  for op in f_modal.display_frame.ops() {
+    match op {
+      @locus.RenderOp::DrawBoxShadow(_, sh) =>
+        if !sh.inset() && sh.blur_radius() >= 16.0 {
+          saw_modal_shadow = true
+        }
+      @locus.RenderOp::DrawTextRun(shaped_text~, ..) =>
+        if shaped_text.is_valid() {
+          match host.text_pool().text_of(shaped_text.to_raw()) {
+            Some(s) => modal_texts.push(s)
+            None => ()
+          }
+        }
+      _ => ()
+    }
+  }
+  assert_true(saw_modal_shadow)
+  assert_true(modal_texts.contains("Confirm Dialog"))
+  assert_true(modal_texts.contains("Confirm"))
+  assert_true(modal_texts.contains("Cancel"))
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_ESCAPE,
+        key_arg=0,
+        modifiers=0,
+        text="",
+      ),
+    )
+    .unwrap(),
+  )
+  assert_false(host.query_workspace_snapshot().unwrap().modal_open)
+
+  // 5. Single-line editor row 0: horizontal internal scroll + double-click word select + Chinese IME.
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::WorkspaceAction(
+        action=@wire.WORKSPACE_ACTION_FOCUS_EDITOR,
+        arg0=0,
+        arg1=0,
+      ),
+    )
+    .unwrap(),
+  )
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_END,
+        key_arg=0,
+        modifiers=0,
+        text="",
+      ),
+    )
+    .unwrap(),
+  )
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::ImeInsertText(
+        text=" alpha_word 0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        rep_start=@wire.IME_NO_REPLACEMENT,
+        rep_len=0,
+      ),
+    )
+    .unwrap(),
+  )
+  let s_hscroll = host.query_workspace_snapshot().unwrap()
+  let (ime_h, _, _) = host
+    .query_ime_rect_for_range(s_hscroll.editor_sel_end, 0)
+    .unwrap()
+  // Editor row 0 sits in Content column (world x = 228 + 90 = 318 .. 318 + 352 = 670).
+  assert_true(ime_h.min_x() >= 318.0 && ime_h.max_x() <= 670.0)
+
+  // Home scrolls back to x=0; double-click "Hello" selects range [0, 5].
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_HOME,
+        key_arg=0,
+        modifiers=0,
+        text="",
+      ),
+    )
+    .unwrap(),
+  )
+  let (ime_start, _, _) = host.query_ime_rect_for_range(2, 0).unwrap()
+  let dbl_x = ime_start.min_x() + 2.0
+  let dbl_y = ime_start.min_y() + 6.0
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::PointerDown(
+        pointer_id=0,
+        x=dbl_x,
+        y=dbl_y,
+        button=@locus.MouseButton::Left,
+        click_count=2,
+        modifiers=0,
+      ),
+    )
+    .unwrap(),
+  )
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::PointerUp(
+        pointer_id=0,
+        x=dbl_x,
+        y=dbl_y,
+        button=@locus.MouseButton::Left,
+        click_count=2,
+        modifiers=0,
+      ),
+    )
+    .unwrap(),
+  )
+  let s_dbl = host.query_workspace_snapshot().unwrap()
+  assert_eq(s_dbl.editor_sel_start, 0)
+  assert_eq(s_dbl.editor_sel_end, 5)
+
+  // Replace selected word via Chinese IME composition + commit.
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::ImeSetMarkedText(
+        text="nihao",
+        sub_sel_start=0,
+        sub_sel_len=5,
+        rep_start=@wire.IME_NO_REPLACEMENT,
+        rep_len=0,
+      ),
+    )
+    .unwrap(),
+  )
+  assert_true(host.query_workspace_snapshot().unwrap().editor_has_marked)
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::ImeInsertText(
+        text="你好",
+        rep_start=@wire.IME_NO_REPLACEMENT,
+        rep_len=0,
+      ),
+    )
+    .unwrap(),
+  )
+  let s_ime = host.query_workspace_snapshot().unwrap()
+  assert_false(s_ime.editor_has_marked)
+  assert_true(s_ime.editor_committed_text.has_prefix("你好 alpha_word"))
+
+  // 6. Multi-line editor row 2 (key % 4 == 2): vertical internal scroll + Enter newline + triple-click.
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::WorkspaceAction(
+        action=@wire.WORKSPACE_ACTION_FOCUS_EDITOR,
+        arg0=2,
+        arg1=0,
+      ),
+    )
+    .unwrap(),
+  )
+  let s_row2 = host.query_workspace_snapshot().unwrap()
+  assert_eq(s_row2.active_row_key, 2)
+  assert_true(s_row2.editor_text.contains("\n"))
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_ENTER,
+        key_arg=0,
+        modifiers=0,
+        text="",
+      ),
+    )
+    .unwrap(),
+  )
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::ImeInsertText(
+        text="Line 4 vertical scroll",
+        rep_start=@wire.IME_NO_REPLACEMENT,
+        rep_len=0,
+      ),
+    )
+    .unwrap(),
+  )
+  let s_row2_after = host.query_workspace_snapshot().unwrap()
+  assert_true(s_row2_after.editor_text.contains("Line 4 vertical scroll"))
+  let (ime_v, _, _) = host
+    .query_ime_rect_for_range(s_row2_after.editor_sel_end, 0)
+    .unwrap()
+  // Row 2 is at y = 36 (toolbar) + 28 (header) + 2 * 36 = 136 .. 168 (editor height 32).
+  assert_true(ime_v.min_y() >= 136.0 && ime_v.max_y() <= 172.0)
+
+  // 7. Strict zero-leak teardown.
+  ignore(host.close().unwrap())
+  let diag = host.diagnostics()
+  assert_true(diag.is_all_strictly_clean())
+  assert_eq(diag.pool_active_count, 0)
+  assert_eq(diag.pool_violations, 0)
+  assert_eq(host.text_pool().active_count(), 0)
 }

@@ -36,6 +36,7 @@ pub struct TooltipConfig {
   background_color : @locus.Color
   border_color : @locus.Color?
   corner_radius : Double
+  shadows : Array[@locus.BoxShadow]
   text_style : @layout.TextStyle
   text_color : @locus.Color
 }
@@ -54,6 +55,7 @@ pub fn TooltipConfig::new(
   background_color~ : @locus.Color = @locus.Color::from_rgb8(34, 38, 46),
   border_color~ : @locus.Color? = Some(@locus.Color::from_rgb8(64, 70, 82)),
   corner_radius~ : Double = 4.0,
+  shadows~ : Array[@locus.BoxShadow] = [],
   text_style~ : @layout.TextStyle = @layout.TextStyle::new(
     font_size=12.0,
     wrap=@layout.TextWrap::NoWrap,
@@ -76,6 +78,7 @@ pub fn TooltipConfig::new(
     background_color,
     border_color,
     corner_radius: sanitize_non_negative(corner_radius),
+    shadows,
     text_style,
     text_color,
   }
@@ -314,6 +317,7 @@ fn Tooltip::mount_open_popup(self : Tooltip, sess : TooltipSession) -> Bool {
       cfg.border_color,
       cfg.corner_radius,
       @locus.PointerEvents::None,
+      shadows=cfg.shadows,
     ).with_clip(clip),
     rect=popup_local_rect,
     z_index=z,
@@ -675,6 +679,7 @@ pub fn Tooltip::reposition(self : Tooltip) -> OverlayPlacementResult? {
           self.config.border_color,
           self.config.corner_radius,
           @locus.PointerEvents::None,
+          shadows=self.config.shadows,
         ).with_clip(clip),
       ),
     )
