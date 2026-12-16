@@ -1,0 +1,1 @@
+{"conclusion":"success","jobs":[{"conclusion":"success","databaseId":153305434381,"name":"check (ubuntu-latest)","status":"completed"},{"conclusion":"success","databaseId":153305435105,"name":"check (windows-latest)","status":"completed"},{"conclusion":"success","databaseId":153305435349,"name":"check (macos-latest)","status":"completed"}],"status":"completed"}
