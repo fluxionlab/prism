@@ -1000,17 +1000,46 @@ static void win_image_native_destroy_callback(
   }
 }
 
+static HRESULT win_create_tracked_solid_brush(
+    prism_windows_host_t *host,
+    ID2D1RenderTarget *rt,
+    const D2D1_COLOR_F &color,
+    ID2D1SolidColorBrush **out_brush) {
+  if (out_brush == nullptr || rt == nullptr) {
+    return E_INVALIDARG;
+  }
+  *out_brush = nullptr;
+  HRESULT hr = rt->CreateSolidColorBrush(color, out_brush);
+  if (SUCCEEDED(hr) && *out_brush != nullptr) {
+    if (host != nullptr) {
+      host->stats.solid_brush_create_count += 1;
+    }
+    InterlockedIncrement(&g_prism_win_solid_brush_live);
+  } else {
+    *out_brush = nullptr;
+  }
+  return hr;
+}
+
+static void win_release_tracked_solid_brush(
+    prism_windows_host_t *host,
+    ID2D1SolidColorBrush *&brush) {
+  if (brush != nullptr) {
+    brush->Release();
+    brush = nullptr;
+    if (host != nullptr) {
+      host->stats.solid_brush_release_count += 1;
+    }
+    InterlockedDecrement(&g_prism_win_solid_brush_live);
+  }
+}
+
 static void release_cached_solid_brushes(prism_windows_host_t *host) {
   if (host == nullptr) {
     return;
   }
-  if (host->solid_brush != nullptr) {
-    host->solid_brush->Release();
-    host->solid_brush = nullptr;
-    host->stats.solid_brush_release_count += 1;
-    InterlockedDecrement(&g_prism_win_solid_brush_live);
-  }
-  win_safe_release(host->scratch_solid_brush);
+  win_release_tracked_solid_brush(host, host->solid_brush);
+  win_release_tracked_solid_brush(host, host->scratch_solid_brush);
 }
 
 static ID2D1SolidColorBrush *acquire_cached_solid_brush(
@@ -1021,30 +1050,15 @@ static ID2D1SolidColorBrush *acquire_cached_solid_brush(
   if (host == nullptr || rt == nullptr) {
     return nullptr;
   }
-  if (slot_override != nullptr) {
-    if (*slot_override == nullptr) {
-      HRESULT hr = rt->CreateSolidColorBrush(color, slot_override);
-      if (FAILED(hr) || *slot_override == nullptr) {
-        *slot_override = nullptr;
-        return nullptr;
-      }
-    } else {
-      (*slot_override)->SetColor(color);
-    }
-    return *slot_override;
-  }
-  if (host->solid_brush == nullptr) {
-    HRESULT hr = rt->CreateSolidColorBrush(color, &host->solid_brush);
-    if (FAILED(hr) || host->solid_brush == nullptr) {
-      host->solid_brush = nullptr;
+  ID2D1SolidColorBrush **slot = (slot_override != nullptr) ? slot_override : &host->solid_brush;
+  if (*slot == nullptr) {
+    if (FAILED(win_create_tracked_solid_brush(host, rt, color, slot)) || *slot == nullptr) {
       return nullptr;
     }
-    host->stats.solid_brush_create_count += 1;
-    InterlockedIncrement(&g_prism_win_solid_brush_live);
   } else {
-    host->solid_brush->SetColor(color);
+    (*slot)->SetColor(color);
   }
-  return host->solid_brush;
+  return *slot;
 }
 
 static ID2D1SolidColorBrush *acquire_scratch_solid_brush(
@@ -1054,9 +1068,9 @@ static ID2D1SolidColorBrush *acquire_scratch_solid_brush(
     return nullptr;
   }
   if (host->scratch_solid_brush == nullptr) {
-    HRESULT hr = host->scratch_dc->CreateSolidColorBrush(color, &host->scratch_solid_brush);
-    if (FAILED(hr) || host->scratch_solid_brush == nullptr) {
-      host->scratch_solid_brush = nullptr;
+    if (FAILED(win_create_tracked_solid_brush(
+            host, host->scratch_dc, color, &host->scratch_solid_brush)) ||
+        host->scratch_solid_brush == nullptr) {
       return nullptr;
     }
   } else {
@@ -2356,7 +2370,8 @@ static void draw_blurred_geometry_cpu_fallback(
   }
 
   ID2D1SolidColorBrush *white_br = nullptr;
-  hr = mask_rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &white_br);
+  hr = win_create_tracked_solid_brush(
+      host, mask_rt, D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &white_br);
   if (SUCCEEDED(hr) && white_br != nullptr) {
     mask_rt->BeginDraw();
     mask_rt->SetTransform(D2D1::Matrix3x2F::Identity());
@@ -2364,7 +2379,7 @@ static void draw_blurred_geometry_cpu_fallback(
     mask_rt->SetTransform(D2D1::Matrix3x2F::Translation(-ink_rect.left, -ink_rect.top));
     mask_rt->FillGeometry(geom, white_br);
     hr = mask_rt->EndDraw();
-    win_safe_release(white_br);
+    win_release_tracked_solid_brush(host, white_br);
   }
   win_safe_release(mask_rt);
   if (FAILED(hr)) {
@@ -2904,6 +2919,11 @@ static int32_t draw_image_win(
 
 /* ---- Offscreen BlendMode layer helpers (D-04, kept outside rasterize_commit_to_backing for N-03) ---- */
 
+struct prism_win_transform_entry {
+  D2D1_MATRIX_3X2_F mat;
+  ID2D1RenderTarget *owner_rt;
+};
+
 struct prism_win_clip_entry {
   prism_win_clip_kind kind;
   ID2D1RenderTarget *owner_rt;
@@ -2917,13 +2937,74 @@ struct prism_win_opacity_entry {
   ID2D1RenderTarget *parent_rt;
   ID2D1DeviceContext *parent_dc;
   ID2D1Bitmap1 *parent_bmp;
-  ID2D1SolidColorBrush **parent_solid_slot;
+  int32_t parent_blend_idx;
+  size_t clip_depth_at_push;
   ID2D1DeviceContext *layer_dc;
   ID2D1Bitmap1 *layer_bmp;
   ID2D1SolidColorBrush *layer_solid_brush;
   bool pushed_opacity_layer;
   D2D1_MATRIX_3X2_F saved_parent_xf;
 };
+
+static ID2D1SolidColorBrush **win_resolve_active_solid_slot(
+    std::vector<prism_win_opacity_entry> &opacity_stack,
+    int32_t active_blend_idx) {
+  if (active_blend_idx >= 0 &&
+      static_cast<size_t>(active_blend_idx) < opacity_stack.size()) {
+    return &opacity_stack[static_cast<size_t>(active_blend_idx)].layer_solid_brush;
+  }
+  return nullptr;
+}
+
+static void win_unwind_clips_for_rt(
+    std::vector<prism_win_clip_entry> &clip_stack,
+    ID2D1RenderTarget *target_rt) {
+  if (target_rt == nullptr) {
+    return;
+  }
+  for (size_t i = clip_stack.size(); i > 0; i--) {
+    if (clip_stack[i - 1].owner_rt == target_rt) {
+      prism_win_clip_kind k = clip_stack[i - 1].kind;
+      if (k == PRISM_WIN_CLIP_AXIS_ALIGNED) {
+        target_rt->PopAxisAlignedClip();
+      } else if (k == PRISM_WIN_CLIP_LAYER) {
+        target_rt->PopLayer();
+      }
+      clip_stack.erase(clip_stack.begin() + static_cast<ptrdiff_t>(i - 1));
+    }
+  }
+}
+
+static void win_unwind_clips_above_depth(
+    std::vector<prism_win_clip_entry> &clip_stack,
+    ID2D1RenderTarget *target_rt,
+    size_t min_depth) {
+  if (target_rt == nullptr) {
+    return;
+  }
+  while (clip_stack.size() > min_depth && clip_stack.back().owner_rt == target_rt) {
+    prism_win_clip_kind k = clip_stack.back().kind;
+    clip_stack.pop_back();
+    if (k == PRISM_WIN_CLIP_AXIS_ALIGNED) {
+      target_rt->PopAxisAlignedClip();
+    } else if (k == PRISM_WIN_CLIP_LAYER) {
+      target_rt->PopLayer();
+    }
+  }
+}
+
+static void win_discard_transforms_for_rt(
+    std::vector<prism_win_transform_entry> &transform_stack,
+    ID2D1RenderTarget *target_rt) {
+  if (target_rt == nullptr) {
+    return;
+  }
+  for (size_t i = transform_stack.size(); i > 0; i--) {
+    if (transform_stack[i - 1].owner_rt == target_rt) {
+      transform_stack.erase(transform_stack.begin() + static_cast<ptrdiff_t>(i - 1));
+    }
+  }
+}
 
 static bool win_commit_has_non_normal_blend(const prism_frame_commit_view_t *commit) {
   if (commit == nullptr || !prism_frame_commit_has_ops(commit)) {
@@ -2945,7 +3026,8 @@ static bool win_begin_blend_layer(
     prism_windows_host_t *host,
     ID2D1DeviceContext *parent_dc,
     ID2D1Bitmap1 *parent_bmp,
-    ID2D1SolidColorBrush **parent_solid_slot,
+    int32_t parent_blend_idx,
+    size_t clip_depth_at_push,
     const prism_locus_op_t *op,
     prism_win_opacity_entry *out_entry) {
   if (host == nullptr || host->d2d_device == nullptr || parent_dc == nullptr ||
@@ -3023,7 +3105,8 @@ static bool win_begin_blend_layer(
   out_entry->parent_rt = parent_dc;
   out_entry->parent_dc = parent_dc;
   out_entry->parent_bmp = parent_bmp;
-  out_entry->parent_solid_slot = parent_solid_slot;
+  out_entry->parent_blend_idx = parent_blend_idx;
+  out_entry->clip_depth_at_push = clip_depth_at_push;
   out_entry->layer_dc = layer_dc;
   out_entry->layer_bmp = layer_bmp;
   out_entry->layer_solid_brush = nullptr;
@@ -3049,7 +3132,7 @@ static void win_end_blend_layer(
     (void)entry->layer_dc->EndDraw();
     entry->layer_dc->SetTarget(nullptr);
   }
-  win_safe_release(entry->layer_solid_brush);
+  win_release_tracked_solid_brush(host, entry->layer_solid_brush);
   win_safe_release(entry->layer_dc);
 
   if (do_composite && host != nullptr && entry->parent_dc != nullptr &&
@@ -3367,9 +3450,9 @@ static int32_t rasterize_commit_to_backing(
   ID2D1RenderTarget *cur_rt = rt;
   ID2D1DeviceContext *cur_dc = host->d2d_dc;
   ID2D1Bitmap1 *cur_target_bmp = use_blend_work_bmp ? work_bmp : host->backing_bitmap;
-  ID2D1SolidColorBrush **cur_solid_slot = nullptr;
+  int32_t active_blend_idx = -1;
 
-  std::vector<D2D1_MATRIX_3X2_F> transform_stack;
+  std::vector<prism_win_transform_entry> transform_stack;
   std::vector<prism_win_clip_entry> clip_stack;
   std::vector<prism_win_opacity_entry> opacity_stack;
 
@@ -3390,7 +3473,7 @@ static int32_t rasterize_commit_to_backing(
         case PRISM_LOCUS_OP_PUSH_TRANSFORM: {
           D2D1_MATRIX_3X2_F prev;
           cur_rt->GetTransform(&prev);
-          transform_stack.push_back(prev);
+          transform_stack.push_back(prism_win_transform_entry{prev, cur_rt});
           D2D1::Matrix3x2F local(
               static_cast<FLOAT>(op.transform.a),
               static_cast<FLOAT>(op.transform.b),
@@ -3407,8 +3490,8 @@ static int32_t rasterize_commit_to_backing(
         }
 
         case PRISM_LOCUS_OP_POP_TRANSFORM:
-          if (!transform_stack.empty()) {
-            D2D1_MATRIX_3X2_F prev = transform_stack.back();
+          if (!transform_stack.empty() && transform_stack.back().owner_rt == cur_rt) {
+            D2D1_MATRIX_3X2_F prev = transform_stack.back().mat;
             transform_stack.pop_back();
             cur_rt->SetTransform(prev);
           }
@@ -3481,15 +3564,13 @@ static int32_t rasterize_commit_to_backing(
         }
 
         case PRISM_LOCUS_OP_POP_CLIP:
-          if (!clip_stack.empty()) {
+          if (!clip_stack.empty() && clip_stack.back().owner_rt == cur_rt) {
             prism_win_clip_entry ce = clip_stack.back();
             clip_stack.pop_back();
-            if (ce.owner_rt != nullptr) {
-              if (ce.kind == PRISM_WIN_CLIP_AXIS_ALIGNED) {
-                ce.owner_rt->PopAxisAlignedClip();
-              } else if (ce.kind == PRISM_WIN_CLIP_LAYER) {
-                ce.owner_rt->PopLayer();
-              }
+            if (ce.kind == PRISM_WIN_CLIP_AXIS_ALIGNED) {
+              cur_rt->PopAxisAlignedClip();
+            } else if (ce.kind == PRISM_WIN_CLIP_LAYER) {
+              cur_rt->PopLayer();
             }
           }
           break;
@@ -3499,12 +3580,12 @@ static int32_t rasterize_commit_to_backing(
               cur_target_bmp != nullptr && use_blend_work_bmp) {
             prism_win_opacity_entry entry;
             if (win_begin_blend_layer(
-                    host, cur_dc, cur_target_bmp, cur_solid_slot, &op, &entry)) {
+                    host, cur_dc, cur_target_bmp, active_blend_idx, clip_stack.size(), &op, &entry)) {
               opacity_stack.push_back(entry);
+              active_blend_idx = static_cast<int32_t>(opacity_stack.size() - 1);
               cur_rt = opacity_stack.back().layer_dc;
               cur_dc = opacity_stack.back().layer_dc;
               cur_target_bmp = opacity_stack.back().layer_bmp;
-              cur_solid_slot = &opacity_stack.back().layer_solid_brush;
               break;
             }
           }
@@ -3526,6 +3607,8 @@ static int32_t rasterize_commit_to_backing(
           prism_win_opacity_entry norm = {};
           norm.is_blend_offscreen = false;
           norm.parent_rt = cur_rt;
+          norm.parent_blend_idx = active_blend_idx;
+          norm.clip_depth_at_push = clip_stack.size();
           opacity_stack.push_back(norm);
           break;
         }
@@ -3535,50 +3618,65 @@ static int32_t rasterize_commit_to_backing(
             prism_win_opacity_entry entry = opacity_stack.back();
             opacity_stack.pop_back();
             if (entry.is_blend_offscreen) {
+              win_unwind_clips_for_rt(clip_stack, entry.layer_dc);
+              win_discard_transforms_for_rt(transform_stack, entry.layer_dc);
               win_end_blend_layer(host, &entry, true);
               cur_rt = entry.parent_rt;
               cur_dc = entry.parent_dc;
               cur_target_bmp = entry.parent_bmp;
-              cur_solid_slot = entry.parent_solid_slot;
+              active_blend_idx = entry.parent_blend_idx;
             } else if (entry.parent_rt != nullptr) {
+              win_unwind_clips_above_depth(clip_stack, entry.parent_rt, entry.clip_depth_at_push);
               entry.parent_rt->PopLayer();
             }
           }
           break;
 
         case PRISM_LOCUS_OP_DRAW_RECT_FILL:
-          draw_rect_fill_win(host, cur_rt, cur_solid_slot, &op);
+          draw_rect_fill_win(
+              host, cur_rt, win_resolve_active_solid_slot(opacity_stack, active_blend_idx), &op);
           break;
 
         case PRISM_LOCUS_OP_DRAW_RECT_STROKE:
-          draw_rect_stroke_aligned_win(host, cur_rt, cur_solid_slot, &op);
+          draw_rect_stroke_aligned_win(
+              host, cur_rt, win_resolve_active_solid_slot(opacity_stack, active_blend_idx), &op);
           break;
 
         case PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_FILL:
-          draw_rounded_rect_fill_win(host, cur_rt, cur_solid_slot, &op);
+          draw_rounded_rect_fill_win(
+              host, cur_rt, win_resolve_active_solid_slot(opacity_stack, active_blend_idx), &op);
           break;
 
         case PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_STROKE:
-          draw_rounded_rect_stroke_aligned_win(host, cur_dc, cur_rt, cur_solid_slot, &op);
+          draw_rounded_rect_stroke_aligned_win(
+              host, cur_dc, cur_rt, win_resolve_active_solid_slot(opacity_stack, active_blend_idx), &op);
           break;
 
         case PRISM_LOCUS_OP_DRAW_BOX_SHADOW:
-          draw_box_shadow_win(host, cur_dc, cur_rt, cur_solid_slot, &op, union_bounds);
+          draw_box_shadow_win(
+              host,
+              cur_dc,
+              cur_rt,
+              win_resolve_active_solid_slot(opacity_stack, active_blend_idx),
+              &op,
+              union_bounds);
           break;
 
         case PRISM_LOCUS_OP_DRAW_PATH_FILL:
-          draw_path_fill_win(host, cur_rt, cur_solid_slot, &op);
+          draw_path_fill_win(
+              host, cur_rt, win_resolve_active_solid_slot(opacity_stack, active_blend_idx), &op);
           break;
 
         case PRISM_LOCUS_OP_DRAW_PATH_STROKE:
-          draw_path_stroke_aligned_win(host, cur_dc, cur_rt, cur_solid_slot, &op);
+          draw_path_stroke_aligned_win(
+              host, cur_dc, cur_rt, win_resolve_active_solid_slot(opacity_stack, active_blend_idx), &op);
           break;
 
         case PRISM_LOCUS_OP_DRAW_TEXT_RUN: {
           ID2D1SolidColorBrush *txt_br = acquire_cached_solid_brush(
               host,
               cur_rt,
-              cur_solid_slot,
+              win_resolve_active_solid_slot(opacity_stack, active_blend_idx),
               D2D1::ColorF(
                   static_cast<FLOAT>(op.color.r),
                   static_cast<FLOAT>(op.color.g),
@@ -3605,27 +3703,20 @@ static int32_t rasterize_commit_to_backing(
     }
   }
 
-  /* Unwind any unbalanced inner stacks defensively before closing the frame. */
-  while (!clip_stack.empty()) {
-    prism_win_clip_entry ce = clip_stack.back();
-    clip_stack.pop_back();
-    if (ce.owner_rt != nullptr) {
-      if (ce.kind == PRISM_WIN_CLIP_AXIS_ALIGNED) {
-        ce.owner_rt->PopAxisAlignedClip();
-      } else if (ce.kind == PRISM_WIN_CLIP_LAYER) {
-        ce.owner_rt->PopLayer();
-      }
-    }
-  }
+  /* Unwind any unbalanced inner stacks defensively in LIFO order before closing the frame. */
   while (!opacity_stack.empty()) {
     prism_win_opacity_entry entry = opacity_stack.back();
     opacity_stack.pop_back();
     if (entry.is_blend_offscreen) {
+      win_unwind_clips_for_rt(clip_stack, entry.layer_dc);
+      win_discard_transforms_for_rt(transform_stack, entry.layer_dc);
       win_end_blend_layer(host, &entry, false);
     } else if (entry.parent_rt != nullptr) {
+      win_unwind_clips_above_depth(clip_stack, entry.parent_rt, entry.clip_depth_at_push);
       entry.parent_rt->PopLayer();
     }
   }
+  win_unwind_clips_for_rt(clip_stack, rt);
 
   if (pushed_union_layer) {
     rt->PopLayer(); /* Pop the single non-overlapping union clip layer */

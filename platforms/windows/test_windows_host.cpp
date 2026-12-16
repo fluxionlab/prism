@@ -5881,6 +5881,9 @@ static void test_m02_windows_endurance_200_rounds_and_memory_steady_state(void) 
   int64_t total_dw_alloc = 0;
   int64_t total_dw_release = 0;
   int64_t total_dw_nonzero_final = 0;
+  int64_t total_brush_create = 0;
+  int64_t total_brush_release = 0;
+  int32_t max_brush_per_host = 0;
   int32_t blink_4k_samples = 0;
   double max_4k_blink_damage_area = 0.0;
   int32_t blink_4k_measure_calls = 0;
@@ -6175,8 +6178,26 @@ static void test_m02_windows_endurance_200_rounds_and_memory_steady_state(void) 
     CHECK_EQ_I32(prism_windows_host_global_image_live_count(), 0, "global image_live == 0 after round");
     CHECK_EQ_I32(prism_windows_host_global_d2d_bitmap_live_count(), 0, "global d2d_bitmap_live == 0 after round");
     CHECK_EQ_I32(prism_windows_host_global_solid_brush_live_count(), 0, "global solid_brush_live == 0 after round");
-    CHECK(s_ws.solid_brush_create_count <= 4 && s_aux.solid_brush_create_count <= 4,
-          "cached solid brush count stays O(1) across entire endurance round");
+    int32_t ws_brush_cap = (s_ws.active_backend == PRISM_WINDOWS_BACKEND_WIC) ? 16 : 2;
+    int32_t aux_brush_cap = (s_aux.active_backend == PRISM_WINDOWS_BACKEND_WIC) ? 16 : 2;
+    CHECK(s_ws.solid_brush_create_count >= 1 && s_ws.solid_brush_create_count <= ws_brush_cap,
+          "ws cached solid brush count stays O(1) <= 2 across entire endurance round");
+    CHECK(s_aux.solid_brush_create_count >= 1 && s_aux.solid_brush_create_count <= aux_brush_cap,
+          "aux cached solid brush count stays O(1) <= 2 across entire endurance round");
+    CHECK_EQ_I32(s_ws.solid_brush_create_count, s_ws.solid_brush_release_count,
+                 "ws solid_brush create == release");
+    CHECK_EQ_I32(s_aux.solid_brush_create_count, s_aux.solid_brush_release_count,
+                 "aux solid_brush create == release");
+    total_brush_create += static_cast<int64_t>(s_ws.solid_brush_create_count) +
+                          static_cast<int64_t>(s_aux.solid_brush_create_count);
+    total_brush_release += static_cast<int64_t>(s_ws.solid_brush_release_count) +
+                           static_cast<int64_t>(s_aux.solid_brush_release_count);
+    if (s_ws.solid_brush_create_count > max_brush_per_host) {
+      max_brush_per_host = s_ws.solid_brush_create_count;
+    }
+    if (s_aux.solid_brush_create_count > max_brush_per_host) {
+      max_brush_per_host = s_aux.solid_brush_create_count;
+    }
     CHECK_EQ_I32(static_cast<int32_t>(InterlockedCompareExchange(&g_test_data_obj_live, 0, 0)),
                  0, "0 leaked TestWinDataObject after round");
 
@@ -6227,6 +6248,10 @@ static void test_m02_windows_endurance_200_rounds_and_memory_steady_state(void) 
   CHECK(acc.commit_bytes > 0, "commit bytes recorded");
   CHECK(total_dw_alloc > 0 && total_dw_alloc == total_dw_release, "DirectWrite alloc == release");
   CHECK_EQ_I32(static_cast<int32_t>(total_dw_nonzero_final), 0, "DirectWrite final Release == 0");
+  CHECK(total_brush_create > 0 && total_brush_create == total_brush_release,
+        "endurance solid_brush create == release");
+  CHECK(max_brush_per_host >= 1 && max_brush_per_host <= 2,
+        "endurance per-host solid_brush_create_count stays O(1) <= 2");
   CHECK(drift_mb < 48.0, "Windows steady-state PrivateUsage drift (r25..r200) < 48 MB");
   CHECK(slope_kb_r < 128.0, "Windows steady-state PrivateUsage slope (r25..r200) < 128 KB/round");
 
@@ -6234,7 +6259,7 @@ static void test_m02_windows_endurance_200_rounds_and_memory_steady_state(void) 
                         ? (acc.layout_cache_hits * 100 / acc.layout_visited)
                         : 0;
   std::printf(
-      "ENDURANCE_200_WINDOWS_PASS rounds=%d layout_hits=%lld/%lld (%lld%%) scene_recomp=%lld max_scene=%d blink4k_max_area=%.1f commit_bytes=%lld dw_shaped=%lld/%lld dw_nonzero_final_release=%lld private_mb=[r0:%.2f,r25:%.2f,r50:%.2f,r100:%.2f,r150:%.2f,r200:%.2f] ws_mb=[r25:%.2f,r200:%.2f] drift_mb=%.2f slope_kb_r=%.2f dw_live=0 uia_live=0 hmenu_live=0 haccel_live=0 drop_target_live=0 runtime_clean=1\n",
+      "ENDURANCE_200_WINDOWS_PASS rounds=%d layout_hits=%lld/%lld (%lld%%) scene_recomp=%lld max_scene=%d blink4k_max_area=%.1f commit_bytes=%lld dw_shaped=%lld/%lld dw_nonzero_final_release=%lld solid_brushes=%lld/%lld max_brush_per_host=%d private_mb=[r0:%.2f,r25:%.2f,r50:%.2f,r100:%.2f,r150:%.2f,r200:%.2f] ws_mb=[r25:%.2f,r200:%.2f] drift_mb=%.2f slope_kb_r=%.2f dw_live=0 uia_live=0 hmenu_live=0 haccel_live=0 drop_target_live=0 solid_brush_live=0 runtime_clean=1\n",
       rounds,
       static_cast<long long>(acc.layout_cache_hits),
       static_cast<long long>(acc.layout_visited),
@@ -6246,6 +6271,9 @@ static void test_m02_windows_endurance_200_rounds_and_memory_steady_state(void) 
       static_cast<long long>(total_dw_alloc),
       static_cast<long long>(total_dw_release),
       static_cast<long long>(total_dw_nonzero_final),
+      static_cast<long long>(total_brush_create),
+      static_cast<long long>(total_brush_release),
+      max_brush_per_host,
       static_cast<double>(priv_r0) / (1024.0 * 1024.0),
       static_cast<double>(priv_r25) / (1024.0 * 1024.0),
       static_cast<double>(priv_r50) / (1024.0 * 1024.0),
@@ -7999,7 +8027,7 @@ static void test_m03_solid_brush_cache_and_directwrite_locales(void) {
   CHECK(prism_windows_text_get_locale(&local_eng, restored_loc, LOCALE_NAME_MAX_LENGTH) > 0, "get restored locale");
   CHECK(std::wcscmp(restored_loc, def_loc) == 0, "restored locale matches OS default");
 
-  /* Also verify host-level locale switch + CJK editor pixel rendering on workspace */
+  /* Also verify host-level locale switch + real Direct2D CJK pixel rendering on workspace */
   CHECK_EQ_I32(prism_windows_host_set_text_locale(host, L"zh-CN"), PRISM_OK, "host set zh-CN");
   CHECK_EQ_I32(prism_windows_host_get_text_locale(host, restored_loc, LOCALE_NAME_MAX_LENGTH), 5, "host locale len == 5");
   CHECK(std::wcscmp(restored_loc, L"zh-CN") == 0, "host locale == zh-CN");
@@ -8007,6 +8035,77 @@ static void test_m03_solid_brush_cache_and_directwrite_locales(void) {
   CHECK(prism_windows_host_get_text_locale(host, restored_loc, LOCALE_NAME_MAX_LENGTH) > 0 &&
             std::wcscmp(restored_loc, def_loc) == 0,
         "host empty string restored OS default locale");
+
+  /* Real Direct2D offscreen pixel rasterization & readback under L"zh-CN" and L"ja-JP" */
+  int32_t zh_dark_px = 0;
+  int32_t ja_dark_px = 0;
+  {
+    prism_windows_host_config_t ws_cfg = prism_windows_host_default_config(PRISM_APP_KIND_WORKSPACE);
+    ws_cfg.logical_width = 960.0;
+    ws_cfg.logical_height = 640.0;
+    ws_cfg.scale_factor = 1.0;
+    ws_cfg.requested_backend = PRISM_WINDOWS_BACKEND_D3D11_WARP;
+    prism_windows_host_t *ws = prism_windows_host_create(&ws_cfg);
+    CHECK(ws != nullptr, "CJK pixel workspace host created");
+    CHECK_EQ_I32(prism_windows_host_render_frame(ws), PRISM_OK, "CJK ws frame 0 ok");
+    CHECK_EQ_I32(
+        prism_windows_host_send_workspace_action(ws, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+        PRISM_OK,
+        "focus editor for CJK locale pixel draw");
+
+    int32_t wpw = 0, wph = 0;
+    prism_windows_host_get_physical_size(ws, &wpw, &wph);
+    std::vector<uint8_t> wfb(static_cast<size_t>(wpw) * static_cast<size_t>(wph) * 4U);
+
+    const uint16_t u16_zh[4] = {0x4E2DU, 0x6587U, 0x6D4BU, 0x8BD5U};                   /* 中文测试 */
+    const uint16_t u16_ja[6] = {0x65E5U, 0x672CU, 0x8A9EU, 0x30C6U, 0x30B9U, 0x30C8U}; /* 日本語テスト */
+    const struct {
+      const wchar_t *loc;
+      const uint16_t *text;
+      int32_t len;
+    } cjk_draw_cases[2] = {
+        {L"zh-CN", u16_zh, 4},
+        {L"ja-JP", u16_ja, 6},
+    };
+
+    for (int ci = 0; ci < 2; ci++) {
+      CHECK_EQ_I32(prism_windows_host_set_text_locale(ws, cjk_draw_cases[ci].loc), PRISM_OK, "ws set CJK locale");
+      CHECK_EQ_I32(prism_windows_host_send_win32_key_down(ws, 'A', PRISM_MODIFIER_CTRL, 0), PRISM_OK, "Ctrl+A");
+      CHECK_EQ_I32(prism_windows_host_send_win32_key_down(ws, VK_BACK, 0, 0), PRISM_OK, "VK_BACK");
+      for (int32_t k = 0; k < cjk_draw_cases[ci].len; k++) {
+        CHECK_EQ_I32(prism_windows_host_send_win32_char(ws, cjk_draw_cases[ci].text[k], 0), PRISM_OK, "WM_CHAR CJK");
+      }
+      wchar_t ws_used[LOCALE_NAME_MAX_LENGTH] = {};
+      CHECK(prism_windows_host_get_last_used_text_locale(ws, ws_used, LOCALE_NAME_MAX_LENGTH) > 0,
+            "ws recorded last used CJK locale");
+      CHECK(std::wcscmp(ws_used, cjk_draw_cases[ci].loc) == 0,
+            "ws CreateTextFormat used active CJK locale for rendered editor text");
+
+      prism_ime_rect_result_t r_cjk = {};
+      CHECK_EQ_I32(
+          prism_windows_host_query_ime_rect_for_range(ws, 0, cjk_draw_cases[ci].len, &r_cjk),
+          PRISM_OK,
+          "query CJK text world rect");
+      CHECK(r_cjk.valid && r_cjk.world_rect.width > 16.0 && r_cjk.world_rect.height > 8.0,
+            "CJK rendered text world rect positive");
+      CHECK_EQ_I32(prism_windows_host_read_pixels(ws, wfb.data(), wfb.size()), PRISM_OK, "read CJK pixels");
+      int32_t rx0 = static_cast<int32_t>(std::floor(r_cjk.world_rect.x)) - 2;
+      int32_t ry0 = static_cast<int32_t>(std::floor(r_cjk.world_rect.y)) - 2;
+      int32_t rx1 = static_cast<int32_t>(std::ceil(r_cjk.world_rect.x + r_cjk.world_rect.width)) + 2;
+      int32_t ry1 = static_cast<int32_t>(std::ceil(r_cjk.world_rect.y + r_cjk.world_rect.height)) + 2;
+      int32_t dark_px = count_dark_pixels(wfb.data(), wpw, wph, rx0, ry0, rx1, ry1);
+      CHECK(dark_px > 20, "Direct2D rasterized visible non-background CJK glyph pixels under configured locale");
+      if (ci == 0) zh_dark_px = dark_px;
+      else ja_dark_px = dark_px;
+    }
+
+    prism_session_diagnostics_t ws_diag = {};
+    prism_windows_host_stats_t ws_st = {};
+    CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(ws, &ws_diag, &ws_st)), 0, "CJK ws clean");
+    CHECK_EQ_I32(ws_st.dw_live_count, 0, "CJK ws dw_live == 0");
+    CHECK_EQ_I32(ws_st.dw_nonzero_final_release_count, 0, "CJK ws dw_nonzero_final_release == 0");
+    CHECK_EQ_I32(ws_st.solid_brush_create_count, ws_st.solid_brush_release_count, "CJK ws brush balanced");
+  }
 
   CHECK_EQ_I32(static_cast<int32_t>(prism_text_pool_deinit(&local_pool)), 0, "local text pool leaked 0");
   CHECK_EQ_I32(local_eng.stats.dw_live_count, 0, "local engine dw_live == 0");
@@ -8021,10 +8120,270 @@ static void test_m03_solid_brush_cache_and_directwrite_locales(void) {
   CHECK_EQ_I32(prism_windows_host_global_solid_brush_live_count(), 0, "global solid_brush_live == 0");
   CHECK_EQ_I32(final_st.dw_live_count, 0, "host dw_live == 0");
   CHECK_EQ_I32(final_st.dw_nonzero_final_release_count, 0, "host dw_nonzero_final_release == 0");
-  std::printf("  [ok] m03_solid_brush_cache_and_directwrite_locales (creates=%d releases=%d default_loc=%ls cjk=[zh-CN,ja-JP] dw_live=0)\n",
+  std::printf("  [ok] m03_solid_brush_cache_and_directwrite_locales (creates=%d releases=%d default_loc=%ls zh_px=%d ja_px=%d dw_live=0)\n",
               final_st.solid_brush_create_count,
               final_st.solid_brush_release_count,
-              def_loc);
+              def_loc,
+              zh_dark_px,
+              ja_dark_px);
+}
+
+/* ---- Test 55-56 (DEF-02 Regression): Nested BlendMode/Opacity Realloc & Unbalanced Clip Unwind ---- */
+
+static void test_m03_def02_nested_blend_layers_and_unbalanced_clips(
+    prism_windows_backend_t backend,
+    const char *label) {
+  g_tests_run += 1;
+
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg.logical_width = 360.0;
+  cfg.logical_height = 140.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = backend;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "DEF-02 nested blend host created");
+
+  int32_t pw = 0, ph = 0;
+  prism_windows_host_get_physical_size(host, &pw, &ph);
+  std::vector<uint8_t> fb(static_cast<size_t>(pw) * static_cast<size_t>(ph) * 4U);
+
+  /*
+   * Frame 1:
+   * - Case A (x=20..80, y=20..80): Cyan backdrop + PushOpacityLayer(Multiply) -> PushOpacityLayer(Normal, a=0.5)
+   *   -> DrawRectFill(Magenta) -> Pop -> Pop.
+   *   Outer Multiply draws ZERO solid ops before inner Normal push, forcing opacity_stack reallocation while
+   *   outer layer_solid_brush == nullptr (exact 5772aab DEF-02 UAF + COM leak trigger).
+   *   Expected: 0.5*(0,1,1) + 0.5*(0,0,1) = (0, 128, 255).
+   * - Case B (x=100..160, y=20..80): DarkRed(0.6,0,0) backdrop + PushOpacityLayer(Screen) -> DrawRectFill(Cyan on left)
+   *   -> PushOpacityLayer(Multiply) -> 3x PushOpacityLayer(Normal, a=1.0) [depth=5, multiple reallocs]
+   *   -> DrawRectFill(Magenta on left) -> 3x Pop -> Pop(Multiply)
+   *   -> DrawRectFill(Green on right, outer continuation restoring parent_blend_idx) -> Pop(Screen).
+   *   Expected left=(153, 0, 204), right=(153, 153, 0).
+   * - Case C (x=180..240, y=20..80): Cyan backdrop + PushOpacityLayer(Multiply) -> PushClipRect(190,30,40,40)
+   *   -> DrawRectFill(180,20,60,60, Magenta) -> PopOpacityLayer (INTENTIONALLY missing PopClip!).
+   *   Expected clipped interior (210,50)=(0, 0, 255), unclipped exterior (183,23)=(0, 255, 255).
+   */
+  win_wire_buf_t df;
+  ww_begin_df(&df, 360.0, 140.0);
+  int32_t ops = 0;
+
+  /* Case A */
+  {
+    size_t s = df.len;
+    ww_i32(&df, PRISM_LOCUS_OP_DRAW_RECT_FILL);
+    ww_i32(&df, 0);
+    ww_rect(&df, 20.0, 20.0, 60.0, 60.0);
+    ww_paint_solid(&df, 0.0, 1.0, 1.0, 1.0);
+    ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
+    ops += 1;
+
+    s = df.len;
+    ww_i32(&df, PRISM_LOCUS_OP_PUSH_OPACITY_LAYER);
+    ww_i32(&df, 0);
+    ww_f64(&df, 1.0);
+    ww_rect(&df, 20.0, 20.0, 60.0, 60.0);
+    ww_i32(&df, PRISM_BLEND_MODE_MULTIPLY);
+    ww_i32(&df, 0);
+    ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
+    ops += 1;
+
+    s = df.len;
+    ww_i32(&df, PRISM_LOCUS_OP_PUSH_OPACITY_LAYER);
+    ww_i32(&df, 0);
+    ww_f64(&df, 0.5);
+    ww_rect(&df, 20.0, 20.0, 60.0, 60.0);
+    ww_i32(&df, PRISM_BLEND_MODE_NORMAL);
+    ww_i32(&df, 0);
+    ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
+    ops += 1;
+
+    s = df.len;
+    ww_i32(&df, PRISM_LOCUS_OP_DRAW_RECT_FILL);
+    ww_i32(&df, 0);
+    ww_rect(&df, 20.0, 20.0, 60.0, 60.0);
+    ww_paint_solid(&df, 1.0, 0.0, 1.0, 1.0);
+    ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
+    ops += 1;
+
+    ww_i32(&df, PRISM_LOCUS_OP_POP_OPACITY_LAYER); ww_i32(&df, 8); ops += 1;
+    ww_i32(&df, PRISM_LOCUS_OP_POP_OPACITY_LAYER); ww_i32(&df, 8); ops += 1;
+  }
+
+  /* Case B */
+  {
+    size_t s = df.len;
+    ww_i32(&df, PRISM_LOCUS_OP_DRAW_RECT_FILL);
+    ww_i32(&df, 0);
+    ww_rect(&df, 100.0, 20.0, 60.0, 60.0);
+    ww_paint_solid(&df, 0.6, 0.0, 0.0, 1.0);
+    ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
+    ops += 1;
+
+    s = df.len;
+    ww_i32(&df, PRISM_LOCUS_OP_PUSH_OPACITY_LAYER);
+    ww_i32(&df, 0);
+    ww_f64(&df, 1.0);
+    ww_rect(&df, 100.0, 20.0, 60.0, 60.0);
+    ww_i32(&df, PRISM_BLEND_MODE_SCREEN);
+    ww_i32(&df, 0);
+    ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
+    ops += 1;
+
+    s = df.len;
+    ww_i32(&df, PRISM_LOCUS_OP_DRAW_RECT_FILL);
+    ww_i32(&df, 0);
+    ww_rect(&df, 100.0, 20.0, 30.0, 60.0);
+    ww_paint_solid(&df, 0.0, 0.8, 0.8, 1.0);
+    ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
+    ops += 1;
+
+    s = df.len;
+    ww_i32(&df, PRISM_LOCUS_OP_PUSH_OPACITY_LAYER);
+    ww_i32(&df, 0);
+    ww_f64(&df, 1.0);
+    ww_rect(&df, 100.0, 20.0, 30.0, 60.0);
+    ww_i32(&df, PRISM_BLEND_MODE_MULTIPLY);
+    ww_i32(&df, 0);
+    ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
+    ops += 1;
+
+    /* Push 3 extra Normal layers (total opacity_stack depth = 5) to force multiple reallocations */
+    for (int d = 0; d < 3; d++) {
+      s = df.len;
+      ww_i32(&df, PRISM_LOCUS_OP_PUSH_OPACITY_LAYER);
+      ww_i32(&df, 0);
+      ww_f64(&df, 1.0);
+      ww_rect(&df, 100.0, 20.0, 30.0, 60.0);
+      ww_i32(&df, PRISM_BLEND_MODE_NORMAL);
+      ww_i32(&df, 0);
+      ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
+      ops += 1;
+    }
+
+    s = df.len;
+    ww_i32(&df, PRISM_LOCUS_OP_DRAW_RECT_FILL);
+    ww_i32(&df, 0);
+    ww_rect(&df, 100.0, 20.0, 30.0, 60.0);
+    ww_paint_solid(&df, 1.0, 0.0, 1.0, 1.0);
+    ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
+    ops += 1;
+
+    for (int d = 0; d < 3; d++) {
+      ww_i32(&df, PRISM_LOCUS_OP_POP_OPACITY_LAYER); ww_i32(&df, 8); ops += 1;
+    }
+    ww_i32(&df, PRISM_LOCUS_OP_POP_OPACITY_LAYER); ww_i32(&df, 8); ops += 1; /* Pop Multiply */
+
+    /* Outer continuation draw on right half after inner blend pop */
+    s = df.len;
+    ww_i32(&df, PRISM_LOCUS_OP_DRAW_RECT_FILL);
+    ww_i32(&df, 0);
+    ww_rect(&df, 130.0, 20.0, 30.0, 60.0);
+    ww_paint_solid(&df, 0.0, 0.6, 0.0, 1.0);
+    ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
+    ops += 1;
+
+    ww_i32(&df, PRISM_LOCUS_OP_POP_OPACITY_LAYER); ww_i32(&df, 8); ops += 1; /* Pop Screen */
+  }
+
+  /* Case C: Unbalanced PushClipRect inside offscreen Multiply layer (missing PopClip) */
+  {
+    size_t s = df.len;
+    ww_i32(&df, PRISM_LOCUS_OP_DRAW_RECT_FILL);
+    ww_i32(&df, 0);
+    ww_rect(&df, 180.0, 20.0, 60.0, 60.0);
+    ww_paint_solid(&df, 0.0, 1.0, 1.0, 1.0);
+    ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
+    ops += 1;
+
+    s = df.len;
+    ww_i32(&df, PRISM_LOCUS_OP_PUSH_OPACITY_LAYER);
+    ww_i32(&df, 0);
+    ww_f64(&df, 1.0);
+    ww_rect(&df, 180.0, 20.0, 60.0, 60.0);
+    ww_i32(&df, PRISM_BLEND_MODE_MULTIPLY);
+    ww_i32(&df, 0);
+    ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
+    ops += 1;
+
+    s = df.len;
+    ww_i32(&df, PRISM_LOCUS_OP_PUSH_CLIP_RECT);
+    ww_i32(&df, 0);
+    ww_rect(&df, 190.0, 30.0, 40.0, 40.0);
+    ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
+    ops += 1;
+
+    s = df.len;
+    ww_i32(&df, PRISM_LOCUS_OP_DRAW_RECT_FILL);
+    ww_i32(&df, 0);
+    ww_rect(&df, 180.0, 20.0, 60.0, 60.0);
+    ww_paint_solid(&df, 1.0, 0.0, 1.0, 1.0);
+    ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
+    ops += 1;
+
+    /* Deliberately omit PopClip before PopOpacityLayer! */
+    ww_i32(&df, PRISM_LOCUS_OP_POP_OPACITY_LAYER); ww_i32(&df, 8); ops += 1;
+  }
+
+  CHECK_EQ_I32(ww_rasterize_df(host, &df, ops), PRISM_OK, "DEF-02 nested blend + unbalanced clip rasterize ok");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, fb.data(), fb.size()), PRISM_OK, "read DEF-02 fb");
+
+  uint8_t pa[4], pb_l[4], pb_r[4], pc_in[4], pc_out[4];
+  sample_pixel(fb.data(), pw, ph, 50, 50, pa);
+  sample_pixel(fb.data(), pw, ph, 115, 50, pb_l);
+  sample_pixel(fb.data(), pw, ph, 145, 50, pb_r);
+  sample_pixel(fb.data(), pw, ph, 210, 50, pc_in);
+  sample_pixel(fb.data(), pw, ph, 183, 23, pc_out);
+
+  CHECK(color_near(pa, 0, 128, 255, 6), "DEF-02 Case A: Multiply(Cyan, Normal(0.5, Magenta)) == (0,128,255)");
+  CHECK(color_near(pb_l, 153, 0, 204, 6), "DEF-02 Case B left: Screen(0.6R, Multiply(0.8C, M)) == (153,0,204)");
+  CHECK(color_near(pb_r, 153, 153, 0, 6), "DEF-02 Case B right: outer continuation Screen(0.6R, 0.6G) == (153,153,0)");
+  CHECK(color_near(pc_in, 0, 0, 255, 4), "DEF-02 Case C clipped interior: Multiply(Cyan, Magenta) == Blue");
+  CHECK(color_near(pc_out, 0, 255, 255, 4), "DEF-02 Case C outside clip: backdrop Cyan untouched");
+
+  /* Frame 2 (Case D): Unbalanced PushOpacityLayer(Multiply) + PushClipRect left open at EOF */
+  win_wire_buf_t df_unbal;
+  ww_begin_df(&df_unbal, 360.0, 140.0);
+  int32_t ops2 = 0;
+  {
+    size_t s = df_unbal.len;
+    ww_i32(&df_unbal, PRISM_LOCUS_OP_PUSH_OPACITY_LAYER);
+    ww_i32(&df_unbal, 0);
+    ww_f64(&df_unbal, 1.0);
+    ww_rect(&df_unbal, 260.0, 20.0, 60.0, 60.0);
+    ww_i32(&df_unbal, PRISM_BLEND_MODE_MULTIPLY);
+    ww_i32(&df_unbal, 0);
+    ww_patch_i32(&df_unbal, s + 4, static_cast<int32_t>(df_unbal.len - s));
+    ops2 += 1;
+
+    s = df_unbal.len;
+    ww_i32(&df_unbal, PRISM_LOCUS_OP_PUSH_CLIP_RECT);
+    ww_i32(&df_unbal, 0);
+    ww_rect(&df_unbal, 270.0, 30.0, 40.0, 40.0);
+    ww_patch_i32(&df_unbal, s + 4, static_cast<int32_t>(df_unbal.len - s));
+    ops2 += 1;
+
+    s = df_unbal.len;
+    ww_i32(&df_unbal, PRISM_LOCUS_OP_DRAW_RECT_FILL);
+    ww_i32(&df_unbal, 0);
+    ww_rect(&df_unbal, 260.0, 20.0, 60.0, 60.0);
+    ww_paint_solid(&df_unbal, 0.5, 0.5, 0.5, 1.0);
+    ww_patch_i32(&df_unbal, s + 4, static_cast<int32_t>(df_unbal.len - s));
+    ops2 += 1;
+    /* Intentionally omit BOTH PopClip and PopOpacityLayer! */
+  }
+  CHECK_EQ_I32(ww_rasterize_df(host, &df_unbal, ops2), PRISM_OK, "DEF-02 Case D EOF unwind ok");
+
+  prism_session_diagnostics_t diag = {};
+  prism_windows_host_stats_t final_st = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &diag, &final_st)), 0, "DEF-02 host clean");
+  CHECK_EQ_I32(final_st.solid_brush_create_count, final_st.solid_brush_release_count,
+               "DEF-02 all solid brushes (main + nested offscreen layers) balanced");
+  CHECK_EQ_I32(prism_windows_host_global_solid_brush_live_count(), 0,
+               "DEF-02 global solid_brush_live == 0 (zero leaked offscreen brushes)");
+  std::printf("  [ok] m03_def02_nested_blend_unbalanced_clips (%s, a=(%u,%u,%u) b_l=(%u,%u,%u) b_r=(%u,%u,%u) brushes=%d/%d live=0)\n",
+              label, pa[0], pa[1], pa[2], pb_l[0], pb_l[1], pb_l[2], pb_r[0], pb_r[1], pb_r[2],
+              final_st.solid_brush_create_count, final_st.solid_brush_release_count);
 }
 
 int main(void) {
@@ -8089,6 +8448,8 @@ int main(void) {
   test_m03_blend_modes_opacity_layer(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
   test_m03_blend_modes_opacity_layer(PRISM_WINDOWS_BACKEND_D3D11_WARP, "D3D11-WARP");
   test_m03_solid_brush_cache_and_directwrite_locales();
+  test_m03_def02_nested_blend_layers_and_unbalanced_clips(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
+  test_m03_def02_nested_blend_layers_and_unbalanced_clips(PRISM_WINDOWS_BACKEND_D3D11_WARP, "D3D11-WARP");
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
   if (rc.moonbit_init_calls != 1) {

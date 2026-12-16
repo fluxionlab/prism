@@ -668,12 +668,20 @@ EOF
       "prism_bridge_window_create_platform_probe_with_platform",
       "prism_windows_text_draw_with_brush",
       "prism_windows_host_set_text_locale",
+      "win_create_tracked_solid_brush",
+      "win_release_tracked_solid_brush",
+      "win_resolve_active_solid_slot",
+      "win_unwind_clips_for_rt",
     ];
     for (const sym of requiredHost) {
       if (!hostSrc.includes(sym)) {
         console.error("error: platforms/windows/prism_windows_host.cpp missing required symbol: " + sym);
         process.exit(1);
       }
+    }
+    if (hostSrc.includes("parent_solid_slot") || hostSrc.includes("cur_solid_slot") || hostSrc.includes("&opacity_stack.back()")) {
+      console.error("error: DEF-02 violation — raw pointer into reallocatable std::vector opacity_stack forbidden");
+      process.exit(1);
     }
     if (hostSrc.includes("prism_bridge_set_host_vtable")) {
       console.error("error: platforms/windows/prism_windows_host.cpp must not use single-global prism_bridge_set_host_vtable");
@@ -845,6 +853,8 @@ EOF
       "test_m03_draw_image_fits_crop_radii_device_loss_and_pool_lifecycle",
       "test_m03_blend_modes_opacity_layer",
       "test_m03_solid_brush_cache_and_directwrite_locales",
+      "test_m03_def02_nested_blend_layers_and_unbalanced_clips",
+      "solid_brushes=",
       "image_live=",
       "solid_brush_live=",
     ];
