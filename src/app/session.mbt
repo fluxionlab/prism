@@ -497,58 +497,14 @@ fn AppSession::apply_layout_patches(
   self : AppSession,
   patches : Array[@layout.LayoutPatch],
 ) -> Unit {
-  for patch in patches {
-    let tag = patch.user_tag()
-    if tag == 0UL {
-      continue
-    }
-    match patch {
-      Upsert(user_tag~, frame~, ..) => {
-        let target = @locus.SceneNodeId::from_u64(user_tag)
-        if !self.core.scene.contains(target) {
-          continue
-        }
-        let rect = frame.rect()
-        let content = frame.content_size()
-        let raw_u64 = frame.shaped_text_id().to_u64()
-        let shaped = if raw_u64 == 0UL {
-          @locus.ShapedTextId::none()
-        } else if raw_u64 <= 2147483647UL {
-          @locus.ShapedTextId::from_raw(raw_u64.to_int())
-        } else {
-          @locus.ShapedTextId::none()
-        }
-        ignore(self.core.scene.set_visible(target, true))
-        let applied = self.core.scene.apply_layout_by_user_tag(
-          user_tag,
-          @locus.Rect::new(rect.x(), rect.y(), rect.width(), rect.height()),
-          content_size=@locus.Size::new(content.width(), content.height()),
-          first_baseline=frame.first_baseline(),
-          shaped_text=shaped,
-        )
-        if applied && shaped.is_valid() {
-          let raw_id = shaped.to_raw()
-          self.scene_active_ids.set(raw_id, ())
-        }
-      }
-      Remove(node_id~, user_tag~) => {
-        let target = @locus.SceneNodeId::from_u64(user_tag)
-        if self.core.layout.is_alive(node_id) {
-          if self.core.scene.contains(target) {
-            ignore(self.core.scene.set_visible(target, false))
-            ignore(
-              self.core.scene.set_shaped_text(
-                target,
-                @locus.ShapedTextId::none(),
-              ),
-            )
-          }
-        } else if self.core.scene.contains(target) {
-          ignore(self.core.scene.remove_node(target))
-        }
-      }
-    }
-  }
+  ignore(
+    @seam.apply_layout_patches(
+      self.core.layout,
+      self.core.scene,
+      patches,
+      on_shaped_text_applied=raw_id => self.scene_active_ids.set(raw_id, ()),
+    ),
+  )
 }
 
 ///|

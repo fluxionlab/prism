@@ -64,48 +64,7 @@ pub fn apply_layout_patches_to_scene(
   scene : @locus.SceneGraph,
   patches : Array[@layout.LayoutPatch],
 ) -> Int32 {
-  let mut applied : Int32 = 0
-  for patch in patches {
-    let tag = patch.user_tag()
-    if tag == 0UL {
-      continue
-    }
-    let target = @locus.SceneNodeId::from_u64(tag)
-    match patch {
-      Upsert(frame~, ..) =>
-        if scene.contains(target) {
-          ignore(scene.set_visible(target, true))
-          let rect = frame.rect()
-          let content = frame.content_size()
-          let raw = frame.shaped_text_id().to_u64()
-          let shaped = if raw == 0UL || raw > 2147483647UL {
-            @locus.ShapedTextId::none()
-          } else {
-            @locus.ShapedTextId::from_raw(raw.to_int())
-          }
-          if scene.apply_layout_by_user_tag(
-              tag,
-              @locus.Rect::new(rect.x(), rect.y(), rect.width(), rect.height()),
-              content_size=@locus.Size::new(content.width(), content.height()),
-              first_baseline=frame.first_baseline(),
-              shaped_text=shaped,
-            ) {
-            applied = applied + 1
-          }
-        }
-      Remove(node_id~, ..) =>
-        if scene.contains(target) {
-          if layout.is_alive(node_id) {
-            ignore(scene.set_visible(target, false))
-            ignore(scene.set_shaped_text(target, @locus.ShapedTextId::none()))
-          } else {
-            ignore(scene.remove_node(target))
-          }
-          applied = applied + 1
-        }
-    }
-  }
-  applied
+  @seam.apply_layout_patches(layout, scene, patches)
 }
 
 ///|

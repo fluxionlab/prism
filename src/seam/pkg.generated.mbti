@@ -1,0 +1,25 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "fluxionlab/prism/seam"
+
+import {
+  "fluxionlab/layout",
+  "fluxionlab/layout/geom",
+  "fluxionlab/locus/math",
+  "fluxionlab/locus/primitive",
+  "fluxionlab/locus/scene",
+}
+
+// Values
+pub fn apply_layout_patches(@layout.LayoutEngine, @scene.SceneGraph, Array[@geom.LayoutPatch], on_shaped_text_applied? : (Int32) -> Unit) -> Int32
+
+pub fn hide_scene_node_and_clear_text(@scene.SceneGraph, @math.SceneNodeId) -> Bool
+
+pub fn layout_shaped_text_to_locus(@geom.ShapedTextId) -> @primitive.ShapedTextId
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

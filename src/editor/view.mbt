@@ -140,53 +140,7 @@ pub fn apply_layout_patches(
   scene : @locus.SceneGraph,
   patches : Array[@layout.LayoutPatch],
 ) -> Int32 {
-  let mut applied : Int32 = 0
-  for patch in patches {
-    let tag = patch.user_tag()
-    if tag == 0UL {
-      continue
-    }
-    match patch {
-      Upsert(user_tag~, frame~, ..) => {
-        let target = @locus.SceneNodeId::from_u64(user_tag)
-        if !scene.contains(target) {
-          continue
-        }
-        let rect = frame.rect()
-        let content = frame.content_size()
-        let raw = frame.shaped_text_id().to_u64()
-        let shaped = if raw == 0UL || raw > 2147483647UL {
-          @locus.ShapedTextId::none()
-        } else {
-          @locus.ShapedTextId::from_raw(raw.to_int())
-        }
-        ignore(scene.set_visible(target, true))
-        if scene.apply_layout_by_user_tag(
-            user_tag,
-            @locus.Rect::new(rect.x(), rect.y(), rect.width(), rect.height()),
-            content_size=@locus.Size::new(content.width(), content.height()),
-            first_baseline=frame.first_baseline(),
-            shaped_text=shaped,
-          ) {
-          applied = applied + 1
-        }
-      }
-      Remove(node_id~, user_tag~) => {
-        let target = @locus.SceneNodeId::from_u64(user_tag)
-        if !scene.contains(target) {
-          continue
-        }
-        if layout.is_alive(node_id) {
-          ignore(scene.set_visible(target, false))
-          ignore(scene.set_shaped_text(target, @locus.ShapedTextId::none()))
-          applied = applied + 1
-        } else if scene.remove_node(target) {
-          applied = applied + 1
-        }
-      }
-    }
-  }
-  applied
+  @seam.apply_layout_patches(layout, scene, patches)
 }
 
 ///|
