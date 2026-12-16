@@ -9501,13 +9501,13 @@ static void test_hotfix_p0_1_win32_real_multiclick_word_line_and_resets(void) {
     CHECK_EQ_I32(snap.editor_sel_end, 5, "P0-1 queued dblclk selects word end");
   }
 
-  /* 6. Multi-line row 2 ("Item 2\nLine 2 notes\nLine 3 notes"): dblclk selects "Item" [0,4], triple selects line 0 "Item 2" [0,6]. */
+  /* 6. Multi-line row 2 ("Item 2\nLine 2 notes\nLine 3 notes"): caret starts on visible line 3 ("Line 3 notes", [20, 32]). */
   CHECK_EQ_I32(
       prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 2, 0),
       PRISM_OK,
       "P0-1 focus multi-line row 2");
   prism_ime_rect_result_t ime_r2 = {};
-  CHECK_EQ_I32(prism_windows_host_query_ime_rect_for_range(host, 1, 0, &ime_r2), PRISM_OK, "P0-1 ime row 2");
+  CHECK_EQ_I32(prism_windows_host_query_ime_rect_for_range(host, 22, 0, &ime_r2), PRISM_OK, "P0-1 ime row 2 line 3");
   CHECK_EQ_I32(ime_r2.valid, 1, "P0-1 ime_r2 valid");
   int16_t r2x = static_cast<int16_t>(std::llround(ime_r2.world_rect.x + 2.0));
   int16_t r2y = static_cast<int16_t>(std::llround(ime_r2.world_rect.y + 6.0));
@@ -9518,13 +9518,13 @@ static void test_hotfix_p0_1_win32_real_multiclick_word_line_and_resets(void) {
   (void)SendMessageW(hwnd, WM_LBUTTONDBLCLK, MK_LBUTTON, lp_r2);
   (void)SendMessageW(hwnd, WM_LBUTTONUP, 0, lp_r2);
   CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "P0-1 snap row 2 dblclk");
-  CHECK_EQ_I32(snap.editor_sel_start, 0, "P0-1 row 2 dblclk sel_start == 0");
-  CHECK_EQ_I32(snap.editor_sel_end, 4, "P0-1 row 2 dblclk sel_end == 4 (Item)");
+  CHECK_EQ_I32(snap.editor_sel_start, 20, "P0-1 row 2 dblclk sel_start == 20 (Line)");
+  CHECK_EQ_I32(snap.editor_sel_end, 24, "P0-1 row 2 dblclk sel_end == 24 (Line)");
   (void)SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lp_r2);
   (void)SendMessageW(hwnd, WM_LBUTTONUP, 0, lp_r2);
   CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "P0-1 snap row 2 triple");
-  CHECK_EQ_I32(snap.editor_sel_start, 0, "P0-1 row 2 triple sel_start == 0");
-  CHECK_EQ_I32(snap.editor_sel_end, 6, "P0-1 row 2 triple sel_end == 6 (Item 2 line only)");
+  CHECK_EQ_I32(snap.editor_sel_start, 20, "P0-1 row 2 triple sel_start == 20 (Line 3 only)");
+  CHECK_EQ_I32(snap.editor_sel_end, 32, "P0-1 row 2 triple sel_end == 32 (Line 3 notes)");
 
   /* 7. Right/Middle/XButton DBLCLK routing & Win32 return codes. */
   prism_windows_host_stats_t st_before_aux = prism_windows_host_get_stats(host);
@@ -9687,13 +9687,25 @@ static void test_hotfix_p1_2_win32_capsule_css_radii_and_zero_axis_pixels(
     ops += 1;
   }
 
-  /* 3. Single-axis zero corner convergence (20, 90, 120, 40): tl=(20,0), tr=(0,20) -> sharp right angles; br=bl=(14,14). */
+  /* 3a. Asymmetric sharp top / rounded bottom corners (20, 90, 120, 40): tl=tr=(0,0), br=bl=(14,14). */
   {
     size_t s = df.len;
     ww_i32(&df, PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_FILL);
     ww_i32(&df, 0);
     ww_rect(&df, 20.0, 90.0, 120.0, 40.0);
-    ww_radii(&df, 20.0, 0.0, 0.0, 20.0, 14.0, 14.0, 14.0, 14.0);
+    ww_radii(&df, 0.0, 0.0, 0.0, 0.0, 14.0, 14.0, 14.0, 14.0);
+    ww_paint_solid(&df, 0.6, 0.1, 0.7, 1.0);
+    ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
+    ops += 1;
+  }
+
+  /* 3b. Asymmetric CSS proportional scaling (200, 90, 120, 36): tl=tr=(80,40), br=bl=(20,20) -> scale=0.6 -> tl=tr=(48,24), br=bl=(12,12). */
+  {
+    size_t s = df.len;
+    ww_i32(&df, PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_FILL);
+    ww_i32(&df, 0);
+    ww_rect(&df, 200.0, 90.0, 120.0, 36.0);
+    ww_radii(&df, 80.0, 40.0, 80.0, 40.0, 20.0, 20.0, 20.0, 20.0);
     ww_paint_solid(&df, 0.6, 0.1, 0.7, 1.0);
     ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
     ops += 1;
@@ -9760,11 +9772,30 @@ static void test_hotfix_p1_2_win32_capsule_css_radii_and_zero_axis_pixels(
   sample_pixel(fb.data(), pw, ph, 205, 38, px); CHECK(color_near(px, 26, 179, 51, 4), "P1-2 capsule clip left semicircle inside");
   sample_pixel(fb.data(), pw, ph, 202, 22, px); CHECK(color_near(px, 255, 255, 255, 0), "P1-2 capsule clip corner outside semicircle");
 
-  /* Shape 3: Single-axis zero corners -> sharp right angles at top, rounded at bottom */
-  sample_pixel(fb.data(), pw, ph, 22, 92, px); CHECK(color_near(px, 153, 26, 179, 4), "P1-2 zero-axis top-left converged to sharp right angle");
-  sample_pixel(fb.data(), pw, ph, 137, 92, px); CHECK(color_near(px, 153, 26, 179, 4), "P1-2 zero-axis top-right converged to sharp right angle");
+  /* Shape 3a & 3b: Asymmetric sharp top / rounded bottom + asymmetric CSS proportional scaling */
+  sample_pixel(fb.data(), pw, ph, 22, 92, px); CHECK(color_near(px, 153, 26, 179, 4), "P1-2 sharp top-left right angle filled");
+  sample_pixel(fb.data(), pw, ph, 137, 92, px); CHECK(color_near(px, 153, 26, 179, 4), "P1-2 sharp top-right right angle filled");
   sample_pixel(fb.data(), pw, ph, 21, 128, px); CHECK(color_near(px, 255, 255, 255, 0), "P1-2 bottom-left stays rounded outside");
   sample_pixel(fb.data(), pw, ph, 138, 128, px); CHECK(color_near(px, 255, 255, 255, 0), "P1-2 bottom-right stays rounded outside");
+  sample_pixel(fb.data(), pw, ph, 260, 92, px); CHECK(color_near(px, 153, 26, 179, 4), "P1-2 asymmetric CSS top straight segment [248,272] inside");
+  sample_pixel(fb.data(), pw, ph, 260, 108, px); CHECK(color_near(px, 153, 26, 179, 4), "P1-2 asymmetric CSS center inside");
+  sample_pixel(fb.data(), pw, ph, 212, 95, px); CHECK(color_near(px, 255, 255, 255, 0), "P1-2 asymmetric CSS tl=(48,24) outer corner white");
+  sample_pixel(fb.data(), pw, ph, 203, 123, px); CHECK(color_near(px, 255, 255, 255, 0), "P1-2 asymmetric CSS bl=(12,12) outer corner white");
+
+  /* Wire protocol parity: single-axis zero corner (20, 0) is rejected at wire decode boundary (while host compute_effective_corner_radii also converges rx<=0||ry<=0 defensively). */
+  win_wire_buf_t df_zero;
+  ww_begin_df(&df_zero, 400.0, 260.0);
+  {
+    size_t s = df_zero.len;
+    ww_i32(&df_zero, PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_FILL);
+    ww_i32(&df_zero, 0);
+    ww_rect(&df_zero, 20.0, 90.0, 120.0, 40.0);
+    ww_radii(&df_zero, 20.0, 0.0, 0.0, 20.0, 14.0, 14.0, 14.0, 14.0);
+    ww_paint_solid(&df_zero, 0.6, 0.1, 0.7, 1.0);
+    ww_patch_i32(&df_zero, s + 4, static_cast<int32_t>(df_zero.len - s));
+  }
+  CHECK_EQ_I32(ww_rasterize_df(host, &df_zero, 1), PRISM_ERR_INVALID_VALUE,
+               "P1-2 wire decoder rejects single-axis-zero corner cleanly");
 
   /* Shape 4: Capsule fill + Center stroke (20..140, 170..206, sw=4) */
   sample_pixel(fb.data(), pw, ph, 45, 170, px); CHECK(color_near(px, 230, 26, 26, 4), "P1-2 capsule center stroke sits on top straight edge");
