@@ -1,0 +1,199 @@
+///|
+test "wb rc-cleanup: TextBuilder and ButtonBuilder clear all closure slots on OwnerScope::dispose and reject post-dispose resurrection" {
+  let show_ref : Ref[@delta.Atom[Bool]?] = Ref(None)
+  let tb_ref : Ref[TextBuilder?] = Ref(None)
+  let bb_ref : Ref[ButtonBuilder?] = Ref(None)
+  let click_count : Ref[Int32] = Ref(0)
+
+  let root : (ViewCtx) -> Unit = ctx => {
+    let show = ctx.atom(true)
+    let active = ctx.atom(false)
+    show_ref.val = Some(show)
+    box(ctx)
+    ..style(
+      @layout.flex_column()
+      .with_size(@layout.px(400.0), @layout.px(240.0))
+      .with_gap(@layout.lp_px(8.0), @layout.lp_px(8.0)),
+    )
+    ..children(parent => {
+      parent.mount_dynamic(() => show.get(), dyn_ctx => {
+        let tb = text(dyn_ctx, () => {
+          if active.get() {
+            "Live-1"
+          } else {
+            "Live-0"
+          }
+        })
+        ..bind_color(() => {
+          if active.get() {
+            @locus.Color::from_rgb8(255, 0, 0)
+          } else {
+            @locus.Color::from_rgb8(0, 0, 255)
+          }
+        })
+        ..a11y(name="Dynamic Text")
+        .handle()
+        tb_ref.val = Some(tb)
+
+        let bb = button(dyn_ctx, () => {
+          if active.get() {
+            "Btn-1"
+          } else {
+            "Btn-0"
+          }
+        })
+        ..bind_normal_color(() => {
+          if active.get() {
+            @locus.Color::from_rgb8(16, 185, 129)
+          } else {
+            @locus.Color::from_rgb8(37, 99, 235)
+          }
+        })
+        ..on_click(() => click_count.val = click_count.val + 1)
+        ..a11y()
+        .handle()
+        bb_ref.val = Some(bb)
+      })
+    })
+    .mount()
+  }
+
+  let host = VirtualHost::new(root, width=400.0, height=240.0)
+  let tb = tb_ref.val.unwrap()
+  let bb = bb_ref.val.unwrap()
+
+  // Before scope disposal: all user closure slots are populated.
+  assert_true(tb.content_fn.val is Some(_))
+  assert_true(tb.color_source.val is TextColorSource::Reactive(_))
+  assert_true(bb.label_fn.val is Some(_))
+  assert_true(bb.normal_color_fn.val is Some(_))
+  assert_true(bb.click_handler.val is Some(_))
+  assert_true(bb.label_builder.content_fn.val is Some(_))
+
+  // Unmount dynamic subtree -> child OwnerScope::dispose() runs on_cleanup callbacks.
+  show_ref.val.unwrap().set(false)
+  ignore(host.send_event(@wire.HostEvent::IdleTick).unwrap())
+
+  // After OwnerScope::dispose(): EVERY closure slot on TextBuilder, ButtonBuilder,
+  // and ButtonBuilder's inner label_builder must be cleared to None / Static(_).
+  assert_true(tb.content_fn.val is None)
+  assert_true(tb.color_source.val is TextColorSource::Static(_))
+  assert_true(bb.label_fn.val is None)
+  assert_true(bb.normal_color_fn.val is None)
+  assert_true(bb.click_handler.val is None)
+  assert_true(bb.label_builder.content_fn.val is None)
+  assert_true(bb.label_builder.color_source.val is TextColorSource::Static(_))
+
+  // Post-dispose mutations must NOT resurrect user closures into dead builders.
+  tb.bind_color(() => @locus.Color::white())
+  tb.text_style(@layout.TextStyle::default())
+  bb.bind_normal_color(() => @locus.Color::white())
+  bb.on_click(() => click_count.val = 999)
+  assert_true(tb.color_source.val is TextColorSource::Static(_))
+  assert_true(bb.normal_color_fn.val is None)
+  assert_true(bb.click_handler.val is None)
+
+  // Window teardown must be strictly clean with zero active shaped texts.
+  ignore(host.close().unwrap())
+  let diag = host.diagnostics()
+  assert_true(diag.is_all_strictly_clean())
+  assert_eq(diag.pool_active_count, 0)
+}
+
+///|
+test "wb rc-cleanup: dead-scope builders never retain closures and AppCore/DesktopRuntime teardown clears all slots" {
+  let rt = DesktopRuntime::new()
+  rt.register_root(APP_KIND_CUSTOM, ctx => {
+    static_text(ctx, "Custom").mount()
+  })
+  assert_false(rt.custom_roots.is_empty())
+  rt.clear_roots()
+  assert_true(rt.custom_roots.is_empty())
+  assert_false(rt.has_root(APP_KIND_CUSTOM))
+
+  // Verify AppCore closure slots & hook arrays clear on AppSession::destroy_wire,
+  // and verify text()/button() invoked under a disposed scope retain zero closures.
+  let captured_core : Ref[AppCore?] = Ref(None)
+  let captured_layout : Ref[@layout.LayoutNodeId] = Ref(
+    @layout.LayoutNodeId::invalid(),
+  )
+  let captured_scene : Ref[@locus.SceneNodeId] = Ref(@locus.SceneNodeId::none())
+  let captured_a11y : Ref[@a11y.A11yNodeId] = Ref(@a11y.A11yNodeId::none())
+  let dead_scope_ref : Ref[@delta.OwnerScope?] = Ref(None)
+
+  let dead_tb_ref : Ref[TextBuilder?] = Ref(None)
+  let dead_bb_ref : Ref[ButtonBuilder?] = Ref(None)
+
+  let host = VirtualHost::new(
+    ctx => {
+      captured_core.val = Some(ctx.core)
+      captured_layout.val = ctx.parent_layout
+      captured_scene.val = ctx.parent_scene
+      captured_a11y.val = ctx.parent_a11y
+      ctx.on_clear_last_node(() => ())
+      ctx.on_visual_only_trigger(() => ())
+      ctx.on_probe_step(_step => ())
+      ctx.on_workspace_action((_a, _b, _c) => ())
+      ctx.core.register_pre_a11y_hook(ctx.scope(), () => ())
+      let child_scope = ctx
+        .runtime()
+        .try_create_child_scope(owner=ctx.scope())
+        .unwrap()
+      dead_scope_ref.val = Some(child_scope)
+      child_scope.dispose()
+      let dead_ctx : ViewCtx = {
+        core: ctx.core,
+        owner: child_scope,
+        parent_layout: ctx.parent_layout,
+        parent_scene: ctx.parent_scene,
+        parent_a11y: ctx.parent_a11y,
+      }
+      dead_tb_ref.val = Some(text(dead_ctx, () => "never"))
+      dead_bb_ref.val = Some(button(dead_ctx, () => "never"))
+    },
+    width=320.0,
+    height=200.0,
+  )
+
+  let dead_tb = dead_tb_ref.val.unwrap()
+  let dead_bb = dead_bb_ref.val.unwrap()
+  assert_true(dead_tb.content_fn.val is None)
+  assert_true(dead_tb.color_source.val is TextColorSource::Static(_))
+  assert_true(dead_bb.label_fn.val is None)
+  assert_true(dead_bb.normal_color_fn.val is None)
+  assert_true(dead_bb.click_handler.val is None)
+
+  host
+  .app_session()
+  .set_clipboard_handlers(
+    write=Some((_s : String) => true),
+    read=Some(() => Some("clip")),
+  )
+  let core = captured_core.val.unwrap()
+  assert_true(core.clipboard_write.val is Some(_))
+  assert_true(core.clipboard_read.val is Some(_))
+  assert_true(core.clear_hooks.length() == 1)
+  assert_true(core.visual_hooks.length() == 1)
+  assert_true(core.probe_hooks.length() == 1)
+  assert_true(core.workspace_hooks.length() == 1)
+  assert_true(core.pre_a11y_hooks.length() == 1)
+
+  ignore(host.close().unwrap())
+
+  // All AppCore closure refs & hook entry arrays must be cleared after destroy_wire.
+  assert_true(core.clipboard_write.val is None)
+  assert_true(core.clipboard_read.val is None)
+  assert_true(core.snapshot_provider.val is None)
+  assert_eq(core.clear_hooks.length(), 0)
+  assert_eq(core.visual_hooks.length(), 0)
+  assert_eq(core.probe_hooks.length(), 0)
+  assert_eq(core.workspace_hooks.length(), 0)
+  assert_eq(core.pre_a11y_hooks.length(), 0)
+  let diag = host.diagnostics()
+  assert_true(diag.is_all_strictly_clean())
+  assert_eq(diag.pool_active_count, 0)
+  ignore(captured_layout.val)
+  ignore(captured_scene.val)
+  ignore(captured_a11y.val)
+  ignore(dead_scope_ref.val)
+}

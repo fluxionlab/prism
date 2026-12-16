@@ -3,4 +3,5 @@ import {
   "fluxionlab/layout",
   "fluxionlab/locus",
   "fluxionlab/prism/focus",
+  "fluxionlab/prism/seam",
 }

@@ -1,0 +1,43 @@
+=== [Contract 1] Production apply_layout_by_user_tag sites ===
+count=4
+  - src/app/session.mbt
+  - src/editor/view.mbt
+  - src/virtual/virtual_list.mbt
+  - src/widgets/common.mbt
+
+=== [Contract 2] Overlay text & Editor baseline ===
+ContextMenu drops label (`label=_`): true
+ContextMenu has create_text_node: false
+Tooltip has create_text_node: false
+Workspace modal has Confirm text node: false
+EditorView uses set_scroll_offset: false
+EditorView handles click_count: false
+Editor utf16 handles ZWJ (0x200D): false
+
+=== [Contract 3] Builders & RC cleanup baseline ===
+BoxBuilder::mount exists: false
+TextBuilder::mount exists: false
+ButtonBuilder::mount exists: false
+Total structs with closure fields in src/: 22
+  - src/a11y/tree.mbt:160 A11yTree (on_cleanup=true) cleared=[action_handlers] uncleared=[]
+  - src/app/blueprint.mbt:2 HookEntry (on_cleanup=true) cleared=[] uncleared=[cb: () -> Unit]
+  - src/app/blueprint.mbt:8 ProbeHookEntry (on_cleanup=true) cleared=[] uncleared=[cb: (Int32) -> Unit]
+  - src/app/blueprint.mbt:14 WorkspaceHookEntry (on_cleanup=true) cleared=[] uncleared=[cb: (Int32, Int32, Int32) -> Unit]
+  - src/app/blueprint.mbt:80 AppCore (on_cleanup=true) cleared=[] uncleared=[clipboard_write: Ref[((String) -> Bool)?]; clipboard_read: Ref[(() -> String?)?]; snapshot_provider: Ref[(() -> WorkspaceSnapshot)?]]
+  - src/app/blueprint.mbt:1143 TextBuilder (on_cleanup=true) cleared=[] uncleared=[content_fn: () -> String]
+  - src/app/blueprint.mbt:1415 ButtonBuilder (on_cleanup=true) cleared=[] uncleared=[label_fn: () -> String; normal_color_fn: Ref[() -> @locus.Color]; click_handler: Ref[(() -> Unit)?]]
+  - src/app/desktop_runtime.mbt:44 DesktopRuntime (on_cleanup=false) cleared=[custom_roots] uncleared=[]
+  - src/focus/manager.mbt:63 KeyListenerEntry (on_cleanup=true) cleared=[] uncleared=[callback: (KeyEventContext) -> Unit]
+  - src/focus/manager.mbt:71 ShortcutEntry (on_cleanup=true) cleared=[] uncleared=[callback: (ShortcutContext) -> Unit]
+  - src/focus/manager.mbt:81 ListBindingEntry (on_cleanup=true) cleared=[] uncleared=[cleanup_fn: () -> Unit]
+  - src/focus/manager.mbt:2616 MatchedShortcut (on_cleanup=true) cleared=[] uncleared=[callback: (ShortcutContext) -> Unit]
+  - src/shell/dnd.mbt:283 DropTargetEntry (on_cleanup=true) cleared=[] uncleared=[on_enter: ((DragEvent) -> Unit)?; on_over: ((DragEvent) -> DropEffect)?; on_leave: ((DragEvent) -> Unit)?; on_drop: ((DragEvent) -> DropEffect)?]
+  - src/shell/menu.mbt:193 MenuBar (on_cleanup=true) cleared=[handlers] uncleared=[]
+  - src/virtual/virtual_list.mbt:251 VirtualList (on_cleanup=true) cleared=[key_of,estimate_height,render_row,on_error] uncleared=[]
+  - src/virtual/virtual_tree.mbt:299 VirtualTree (on_cleanup=true) cleared=[estimate_height,on_error] uncleared=[]
+  - src/widgets/context_menu.mbt:157 ContextMenu (on_cleanup=true) cleared=[on_select,on_open,on_close,binding_disposers] uncleared=[]
+  - src/widgets/overlay.mbt:440 OverlayLayer (on_cleanup=true) cleared=[child_disposers,viewport_listeners] uncleared=[]
+  - src/widgets/popover.mbt:78 Popover (on_cleanup=true) cleared=[on_open,on_close,binding_disposers] uncleared=[]
+  - src/widgets/scroll_view.mbt:221 ScrollView (on_cleanup=true) cleared=[on_scroll,on_cursor_change] uncleared=[]
+  - src/widgets/split_pane.mbt:192 SplitPane (on_cleanup=true) cleared=[on_change] uncleared=[]
+  - src/widgets/tooltip.mbt:101 Tooltip (on_cleanup=true) cleared=[clock,on_open,on_close,binding_disposers] uncleared=[]

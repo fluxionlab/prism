@@ -31,9 +31,13 @@ pub struct TooltipConfig {
   placement : OverlayPlacement
   offset : Double
   padding : Double
+  content_padding_x : Double
+  content_padding_y : Double
   background_color : @locus.Color
   border_color : @locus.Color?
   corner_radius : Double
+  text_style : @layout.TextStyle
+  text_color : @locus.Color
 }
 
 ///|
@@ -45,9 +49,16 @@ pub fn TooltipConfig::new(
   placement~ : OverlayPlacement = TopCenter,
   offset~ : Double = 6.0,
   padding~ : Double = 4.0,
+  content_padding_x~ : Double = 8.0,
+  content_padding_y~ : Double = 4.0,
   background_color~ : @locus.Color = @locus.Color::from_rgb8(34, 38, 46),
   border_color~ : @locus.Color? = Some(@locus.Color::from_rgb8(64, 70, 82)),
   corner_radius~ : Double = 4.0,
+  text_style~ : @layout.TextStyle = @layout.TextStyle::new(
+    font_size=12.0,
+    wrap=@layout.TextWrap::NoWrap,
+  ),
+  text_color~ : @locus.Color = @locus.Color::from_rgb8(248, 250, 252),
 ) -> TooltipConfig {
   {
     delay_ms: if delay_ms < 0L {
@@ -60,9 +71,13 @@ pub fn TooltipConfig::new(
     placement,
     offset: sanitize_non_negative(offset),
     padding: sanitize_non_negative(padding),
+    content_padding_x: sanitize_non_negative(content_padding_x),
+    content_padding_y: sanitize_non_negative(content_padding_y),
     background_color,
     border_color,
     corner_radius: sanitize_non_negative(corner_radius),
+    text_style,
+    text_color,
   }
 }
 
@@ -85,6 +100,8 @@ priv struct TooltipSession {
   placement : OverlayPlacement
   mut open_scope : @delta.OwnerScope?
   mut popup_scene : @locus.SceneNodeId?
+  mut text_scene : @locus.SceneNodeId?
+  mut popup_layout : @layout.LayoutNodeId?
   mut rect : @locus.Rect?
   mut resolved_placement : OverlayPlacement?
 }
@@ -239,6 +256,28 @@ fn Tooltip::is_trigger_live_and_visible(
 }
 
 ///|
+fn build_tooltip_popup_layout_style(
+  size : @locus.Size,
+  cfg : TooltipConfig,
+) -> @layout.BoxStyle {
+  @layout.flex_row()
+  .with_position(@layout.Position::Absolute)
+  .with_inset(
+    @layout.DimensionEdges::new(
+      @layout.px(0.0),
+      @layout.auto_dim(),
+      @layout.auto_dim(),
+      @layout.px(0.0),
+    ),
+  )
+  .with_size(@layout.px(size.width()), @layout.px(size.height()))
+  .with_align_items(@layout.AlignItems::Center)
+  .with_padding(
+    @layout.edges_xy(cfg.content_padding_x, cfg.content_padding_y),
+  )
+}
+
+///|
 fn Tooltip::mount_open_popup(self : Tooltip, sess : TooltipSession) -> Bool {
   if self.is_disposed() || self.layer.is_disposed() {
     return false
@@ -266,21 +305,64 @@ fn Tooltip::mount_open_popup(self : Tooltip, sess : TooltipSession) -> Bool {
   )
   let z = self.layer.alloc_z_single()
   let popup_local_rect = self.layer.world_rect_to_layer_local(placed.rect)
+  let clip = @locus.ClipShape::rect(
+    @locus.Rect::from_origin_size(@locus.Vec2::zero(), popup_local_rect.size()),
+  )
   let popup_scene = self.layer.scene.create_node(
     visual=build_panel_visual(
       cfg.background_color,
       cfg.border_color,
       cfg.corner_radius,
       @locus.PointerEvents::None,
-    ),
+    ).with_clip(clip),
     rect=popup_local_rect,
     z_index=z,
     scope=open_scope,
   )
   ignore(self.layer.scene.append_child(self.layer.root_scene, popup_scene))
 
+  let mut text_scene_opt : @locus.SceneNodeId? = None
+  let mut popup_layout_opt : @layout.LayoutNodeId? = None
+  match (self.layer.layout, self.layer.root_layout) {
+    (Some(eng), Some(rl)) if eng.is_alive(rl) => {
+      let popup_layout = eng.create_node(
+        style=build_tooltip_popup_layout_style(popup_local_rect.size(), cfg),
+        user_tag=0UL,
+        owner=open_scope,
+      )
+      ignore(eng.append_child(rl, popup_layout))
+      popup_layout_opt = Some(popup_layout)
+      if !sess.text.is_empty() {
+        let text_scene = self.layer.scene.create_node(
+          visual=@locus.NodeVisual::from_text_run(
+            @locus.TextRunVisual::new(cfg.text_color),
+            pointer_events=@locus.PointerEvents::None,
+          ),
+          scope=open_scope,
+        )
+        ignore(self.layer.scene.append_child(popup_scene, text_scene))
+        let text_layout = eng.create_text_node(
+          sess.text,
+          text_style=cfg.text_style,
+          style=@layout.block_style()
+            .with_flex_grow(1.0)
+            .with_flex_shrink(1.0)
+            .with_min_width(@layout.px(0.0)),
+          user_tag=text_scene.to_u64(),
+          owner=open_scope,
+        )
+        ignore(eng.append_child(popup_layout, text_layout))
+        self.layer.track_text_node(text_layout, open_scope)
+        text_scene_opt = Some(text_scene)
+      }
+    }
+    _ => ()
+  }
+
   sess.open_scope = Some(open_scope)
   sess.popup_scene = Some(popup_scene)
+  sess.text_scene = text_scene_opt
+  sess.popup_layout = popup_layout_opt
   sess.rect = Some(placed.rect)
   sess.resolved_placement = Some(placed.resolved_placement)
   self.phase = Open
@@ -333,6 +415,8 @@ fn Tooltip::begin_hover(
     placement,
     open_scope: None,
     popup_scene: None,
+    text_scene: None,
+    popup_layout: None,
     rect: None,
     resolved_placement: None,
   }
@@ -577,13 +661,33 @@ pub fn Tooltip::reposition(self : Tooltip) -> OverlayPlacementResult? {
   )
   sess.rect = Some(placed.rect)
   sess.resolved_placement = Some(placed.resolved_placement)
+  let local_rect = self.layer.world_rect_to_layer_local(placed.rect)
   if self.layer.scene.contains(popup_scene) {
+    ignore(self.layer.scene.set_rect(popup_scene, local_rect))
+    let clip = @locus.ClipShape::rect(
+      @locus.Rect::from_origin_size(@locus.Vec2::zero(), local_rect.size()),
+    )
     ignore(
-      self.layer.scene.set_rect(
+      self.layer.scene.set_visual(
         popup_scene,
-        self.layer.world_rect_to_layer_local(placed.rect),
+        build_panel_visual(
+          self.config.background_color,
+          self.config.border_color,
+          self.config.corner_radius,
+          @locus.PointerEvents::None,
+        ).with_clip(clip),
       ),
     )
+  }
+  match (self.layer.layout, sess.popup_layout) {
+    (Some(eng), Some(pl)) if eng.is_alive(pl) =>
+      ignore(
+        eng.set_style(
+          pl,
+          build_tooltip_popup_layout_style(local_rect.size(), self.config),
+        ),
+      )
+    _ => ()
   }
   Some(placed)
 }
@@ -627,6 +731,14 @@ pub fn Tooltip::active_trigger(self : Tooltip) -> @locus.SceneNodeId? {
 pub fn Tooltip::popup_scene(self : Tooltip) -> @locus.SceneNodeId? {
   match self.session {
     Some(s) => s.popup_scene
+    None => None
+  }
+}
+
+///|
+pub fn Tooltip::text_scene(self : Tooltip) -> @locus.SceneNodeId? {
+  match self.session {
+    Some(s) => s.text_scene
     None => None
   }
 }

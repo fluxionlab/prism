@@ -577,7 +577,12 @@ test "R7: macOS NSTextInputClient marked text, sub-selection, replacement_range,
   assert_eq(ed.edit_version(), v1 + 1L)
 
   // Explicit replacement_range (unaligned inside Emoji at 1..2 snaps to 1..3).
-  ed.set_marked_text("测", 1, 1, replacement_range=@editor.TextRange::new(1, 2))
+  ed.set_marked_text(
+    "测",
+    1,
+    1,
+    replacement_range=@editor.TextRange::new(1, 2),
+  )
   assert_eq(ed.display_text(), "A测pinyinB")
   assert_eq(ed.committed_text(), "A😀pinyinB")
   assert_true(ed.cancel_composition())
@@ -794,7 +799,10 @@ test "R5/R7: adversarial cross-feature edge cases (empty buffer, delete coalesci
   assert_false(empty.commit_composition())
   assert_eq(empty.copy(), None)
   assert_eq(empty.cut(), None)
-  assert_eq(empty.attributed_substring(-5, 10), ("", @editor.TextRange::empty(0)))
+  assert_eq(
+    empty.attributed_substring(-5, 10),
+    ("", @editor.TextRange::empty(0)),
+  )
 
   // 2. DeleteForward & Backspace coalescing breaks symmetrically on whitespace/newline & direction switch.
   let ed = @editor.TextEditorState::new(initial_text="ab cd\nef")
@@ -866,7 +874,9 @@ test "R5/R7: adversarial cross-feature edge cases (empty buffer, delete coalesci
   let ed4 = @editor.TextEditorState::new(initial_text="hello")
   ed4.set_marked_text("!", 1, 1)
   assert_eq(ed4.display_text(), "hello!")
-  assert_true(ed4.insert_text("H", replacement_range=@editor.TextRange::new(0, 1)))
+  assert_true(
+    ed4.insert_text("H", replacement_range=@editor.TextRange::new(0, 1)),
+  )
   assert_false(ed4.has_marked_text())
   assert_eq(ed4.committed_text(), "Hello!")
 
@@ -983,13 +993,17 @@ test "DEF-06: composition at CR/LF seams preserves display_text cluster boundari
       let disp = ed1.display_text()
       assert_true(@editor.is_cluster_boundary(disp, comp.marked_range().start))
       assert_true(@editor.is_cluster_boundary(disp, comp.marked_range().end))
-      assert_true(@editor.is_cluster_boundary(disp, comp.selected_range().start))
+      assert_true(
+        @editor.is_cluster_boundary(disp, comp.selected_range().start),
+      )
       assert_true(@editor.is_cluster_boundary(disp, comp.selected_range().end))
       assert_true(@editor.is_cluster_boundary(disp, comp.caret_offset()))
     }
     None => fail("expected active composition")
   }
-  assert_true(@editor.is_cluster_boundary(ed1.display_text(), ed1.caret_offset()))
+  assert_true(
+    @editor.is_cluster_boundary(ed1.display_text(), ed1.caret_offset()),
+  )
   // Updating marked text does NOT lose the committed "\n".
   ed1.set_marked_text("X", 1, 1)
   assert_eq(ed1.display_text(), "X\n")
@@ -1010,17 +1024,23 @@ test "DEF-06: composition at CR/LF seams preserves display_text cluster boundari
       let disp = ed2.display_text()
       assert_true(@editor.is_cluster_boundary(disp, comp.marked_range().start))
       assert_true(@editor.is_cluster_boundary(disp, comp.marked_range().end))
-      assert_true(@editor.is_cluster_boundary(disp, comp.selected_range().start))
+      assert_true(
+        @editor.is_cluster_boundary(disp, comp.selected_range().start),
+      )
       assert_true(@editor.is_cluster_boundary(disp, comp.selected_range().end))
       assert_true(@editor.is_cluster_boundary(disp, comp.caret_offset()))
     }
     None => fail("expected active composition")
   }
-  assert_true(@editor.is_cluster_boundary(ed2.display_text(), ed2.caret_offset()))
+  assert_true(
+    @editor.is_cluster_boundary(ed2.display_text(), ed2.caret_offset()),
+  )
   // Collapsed cursor update at left seam also stays on cluster boundary.
   ed2.update_composition("\n", 0)
   assert_state_boundaries(ed2)
-  assert_true(@editor.is_cluster_boundary(ed2.display_text(), ed2.caret_offset()))
+  assert_true(
+    @editor.is_cluster_boundary(ed2.display_text(), ed2.caret_offset()),
+  )
   // Updating marked text does NOT lose committed "\r".
   ed2.set_marked_text("Y", 1, 1)
   assert_eq(ed2.display_text(), "a\rYb")
@@ -1036,7 +1056,12 @@ test "DEF-07: unaligned replacement_range inside Emoji or CRLF marked_range matc
   // 1. set_marked_text (non-empty) with unaligned replacement_range inside Emoji marked_range updates in-place.
   let ed1 = @editor.TextEditorState::new(initial_text="A")
   ed1.set_marked_text("😀", 2, 2)
-  ed1.set_marked_text("好", 1, 1, replacement_range=@editor.TextRange::new(1, 2))
+  ed1.set_marked_text(
+    "好",
+    1,
+    1,
+    replacement_range=@editor.TextRange::new(1, 2),
+  )
   assert_true(ed1.has_marked_text())
   assert_eq(ed1.committed_text(), "A")
   assert_eq(ed1.display_text(), "A好")
@@ -1048,7 +1073,9 @@ test "DEF-07: unaligned replacement_range inside Emoji or CRLF marked_range matc
   let ed2 = @editor.TextEditorState::new(initial_text="A")
   let v0 = ed2.edit_version()
   ed2.set_marked_text("😀", 2, 2)
-  assert_true(ed2.insert_text("好", replacement_range=@editor.TextRange::new(1, 2)))
+  assert_true(
+    ed2.insert_text("好", replacement_range=@editor.TextRange::new(1, 2)),
+  )
   assert_false(ed2.has_marked_text())
   assert_eq(ed2.committed_text(), "A好")
   assert_eq(ed2.undo_depth(), 1)
@@ -1157,4 +1184,230 @@ test "DEF-08: composite ops during composition never apply stale coordinates ont
   assert_eq(ed6.committed_text(), "hellohao")
   assert_false(ed6.has_marked_text())
   assert_eq(ed6.pending_external_sync_version(), None)
+}
+
+///|
+test "M-03: Extended Grapheme Clusters (ZWJ emoji, variation selectors, skin tones, flag pairs, combining marks) never split on navigation or deletion" {
+  // Build a composite string containing every required Extended Grapheme Cluster category:
+  // 0: "e\u{0301}" (combining acute accent, UTF-16 len 2)
+  // 1: "a\u{0301}\u{0327}" (stacked combining marks, UTF-16 len 3)
+  // 2: "\u{2764}\u{FE0F}" (heart + variation selector FE0F, UTF-16 len 2)
+  // 3: "\u{2600}\u{FE0E}" (sun + text variation selector FE0E, UTF-16 len 2)
+  // 4: "1\u{FE0F}\u{20E3}" (keycap 1, UTF-16 len 3)
+  // 5: "\u{1F44B}\u{1F3FD}" (waving hand + medium skin tone, UTF-16 len 4)
+  // 6: "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}" (ZWJ family, UTF-16 len 11)
+  // 7: "\u{1F469}\u{1F3FD}\u{200D}\u{1F4BB}" (skin tone + ZWJ profession, UTF-16 len 7)
+  // 8: "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}" (FE0F + ZWJ rainbow flag, UTF-16 len 6)
+  // 9: "\u{1F469}\u{200D}\u{2695}\u{FE0F}" (ZWJ + BMP symbol + FE0F doctor, UTF-16 len 5)
+  // 10: "\u{1F1FA}\u{1F1F8}" (US flag pair, UTF-16 len 4)
+  // 11: "\u{1F1E8}\u{1F1F3}" (CN flag pair immediately adjacent, UTF-16 len 4)
+  // 12: "\r\n" (CRLF, UTF-16 len 2)
+  // 13: "x" (plain ASCII, UTF-16 len 1)
+  let c0 = "e\u{0301}"
+  let c1 = "a\u{0301}\u{0327}"
+  let c2 = "\u{2764}\u{FE0F}"
+  let c3 = "\u{2600}\u{FE0E}"
+  let c4 = "1\u{FE0F}\u{20E3}"
+  let c5 = "\u{1F44B}\u{1F3FD}"
+  let c6 = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}"
+  let c7 = "\u{1F469}\u{1F3FD}\u{200D}\u{1F4BB}"
+  let c8 = "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}"
+  let c9 = "\u{1F469}\u{200D}\u{2695}\u{FE0F}"
+  let c10 = "\u{1F1FA}\u{1F1F8}"
+  let c11 = "\u{1F1E8}\u{1F1F3}"
+  let c12 = "\r\n"
+  let c13 = "x"
+  let clusters = [c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13]
+  let buf = StringBuilder()
+  let expected_starts : Array[Int32] = [0]
+  let mut acc : Int32 = 0
+  for c in clusters {
+    buf.write_string(c)
+    acc = acc + c.length()
+    expected_starts.push(acc)
+  }
+  let text = buf.to_string()
+  assert_eq(@editor.utf16_len(text), acc)
+  assert_eq(@editor.cluster_count(text), clusters.length())
+
+  // Exhaustively check every UTF-16 offset [0..=len]: boundary predicate, snap_down, snap_up.
+  for k = 0; k < clusters.length(); k = k + 1 {
+    let s = expected_starts[k]
+    let e = expected_starts[k + 1]
+    assert_true(@editor.is_cluster_boundary(text, s))
+    assert_eq(@editor.snap_utf16_down(text, s), s)
+    assert_eq(@editor.snap_utf16_up(text, s), s)
+    assert_eq(@editor.next_cluster_boundary(text, s), e)
+    assert_eq(@editor.prev_cluster_boundary(text, e), s)
+    for inner = s + 1; inner < e; inner = inner + 1 {
+      assert_false(@editor.is_cluster_boundary(text, inner))
+      assert_eq(@editor.snap_utf16_down(text, inner), s)
+      assert_eq(@editor.snap_utf16_up(text, inner), e)
+      assert_eq(@editor.next_cluster_boundary(text, inner), e)
+      assert_eq(
+        @editor.prev_cluster_boundary(text, inner),
+        if k == 0 {
+          0
+        } else {
+          expected_starts[k - 1]
+        },
+      )
+    }
+  }
+  assert_true(@editor.is_cluster_boundary(text, acc))
+
+  // Non-pictograph + ZWJ + Emoji must break after ZWJ per UAX #29 GB11 ("a\u{200D}" | "😀").
+  let non_pict = "a\u{200D}\u{1F600}"
+  assert_eq(@editor.cluster_count(non_pict), 2)
+  assert_eq(@editor.next_cluster_boundary(non_pict, 0), 2)
+  assert_eq(@editor.next_cluster_boundary(non_pict, 2), 4)
+  assert_eq(@editor.prev_cluster_boundary(non_pict, 4), 2)
+
+  // Three consecutive Regional Indicators pair first two, leaving third separate.
+  let three_ri = "\u{1F1FA}\u{1F1F8}\u{1F1E8}"
+  assert_eq(@editor.cluster_count(three_ri), 2)
+  assert_eq(@editor.next_cluster_boundary(three_ri, 0), 4)
+  assert_eq(@editor.next_cluster_boundary(three_ri, 4), 6)
+  assert_eq(@editor.prev_cluster_boundary(three_ri, 6), 4)
+  assert_eq(@editor.prev_cluster_boundary(three_ri, 4), 0)
+
+  // TextEditorState: move_right / move_left visit exact cluster boundaries, never interior offsets.
+  let ed = @editor.TextEditorState::new(initial_text=text)
+  assert_true(ed.move_doc_start())
+  let visited_right : Array[Int32] = [0]
+  while ed.move_right() {
+    visited_right.push(ed.caret_offset())
+    assert_state_boundaries(ed)
+  }
+  assert_eq(visited_right, expected_starts)
+
+  let visited_left : Array[Int32] = [ed.caret_offset()]
+  while ed.move_left() {
+    visited_left.push(ed.caret_offset())
+    assert_state_boundaries(ed)
+  }
+  assert_eq(visited_left.length(), expected_starts.length())
+  for i = 0; i < expected_starts.length(); i = i + 1 {
+    assert_eq(
+      visited_left[i],
+      expected_starts[expected_starts.length() - 1 - i],
+    )
+  }
+
+  // Interior set_caret / set_selection snap cleanly onto enclosing clusters (e.g. inside ZWJ family).
+  let fam_start = expected_starts[6]
+  let fam_end = expected_starts[7]
+  ed.set_caret(fam_start + 5)
+  assert_eq(ed.caret_offset(), fam_start)
+  ed.set_selection(fam_start + 3, fam_start + 6)
+  assert_eq(ed.selection(), @editor.TextSelection::new(fam_start, fam_end))
+  assert_eq(ed.selected_text(), c6)
+
+  // Backspace deletes exactly one Extended Grapheme Cluster per press from end to start.
+  ed.set_caret(acc)
+  let mut remaining = clusters.length()
+  while remaining > 0 {
+    assert_true(ed.delete_backward())
+    remaining = remaining - 1
+    assert_eq(@editor.cluster_count(ed.committed_text()), remaining)
+    assert_state_boundaries(ed)
+  }
+  assert_eq(ed.committed_text(), "")
+
+  // Delete forward deletes exactly one Extended Grapheme Cluster per press from start to end.
+  let ed2 = @editor.TextEditorState::new(initial_text=text)
+  ed2.set_caret(0)
+  let mut rem2 = clusters.length()
+  while rem2 > 0 {
+    assert_true(ed2.delete_forward())
+    rem2 = rem2 - 1
+    assert_eq(@editor.cluster_count(ed2.committed_text()), rem2)
+    assert_state_boundaries(ed2)
+  }
+  assert_eq(ed2.committed_text(), "")
+}
+
+///|
+test "M-03: word_range_at, line_range_at, select_word_at, and select_line_at cover ASCII, CJK, punctuation, whitespace, and line/EOF edges" {
+  let text = "hello, 世界! foo_123  cafe\u{0301}\r\nsecond line\n\nlast"
+
+  // ASCII word
+  assert_eq(
+    @editor.slice_utf16(
+      text,
+      @editor.word_range_at(text, 0).start,
+      @editor.word_range_at(text, 0).end,
+    ),
+    "hello",
+  )
+  assert_eq(@editor.word_range_at(text, 4), @editor.TextRange::new(0, 5))
+
+  // Punctuation
+  assert_eq(@editor.word_range_at(text, 5), @editor.TextRange::new(5, 6))
+  assert_eq(@editor.slice_utf16(text, 5, 6), ",")
+
+  // Whitespace
+  assert_eq(@editor.word_range_at(text, 6), @editor.TextRange::new(6, 7))
+  assert_eq(@editor.slice_utf16(text, 6, 7), " ")
+
+  // CJK contiguous run
+  let cjk_r = @editor.word_range_at(text, 7)
+  assert_eq(cjk_r, @editor.TextRange::new(7, 9))
+  assert_eq(@editor.slice_utf16(text, cjk_r.start, cjk_r.end), "世界")
+  assert_eq(@editor.word_range_at(text, 8), cjk_r)
+
+  // Underscore ASCII identifier & multi-space whitespace run
+  let id_r = @editor.word_range_at(text, 14)
+  assert_eq(@editor.slice_utf16(text, id_r.start, id_r.end), "foo_123")
+  let ws_r = @editor.word_range_at(text, 18)
+  assert_eq(@editor.slice_utf16(text, ws_r.start, ws_r.end), "  ")
+
+  // Decomposed combining accent inside ASCII word ("cafe\u{0301}")
+  let cafe_r = @editor.word_range_at(text, 24) // interior between 'e' and U+0301
+  assert_eq(@editor.slice_utf16(text, cafe_r.start, cafe_r.end), "cafe\u{0301}")
+
+  // Right before \r\n falls back to preceding word on the same line ("cafe\u{0301}").
+  assert_eq(@editor.word_range_at(text, 25), cafe_r)
+
+  // Empty line returns empty range; EOF returns last word ("last").
+  let empty_line_off : Int32 = 39 // between first \n and second \n
+  assert_eq(
+    @editor.word_range_at(text, empty_line_off),
+    @editor.TextRange::empty(empty_line_off),
+  )
+  let eof_r = @editor.word_range_at(text, text.length())
+  assert_eq(@editor.slice_utf16(text, eof_r.start, eof_r.end), "last")
+
+  // Empty text and trailing newline edge cases.
+  assert_eq(@editor.word_range_at("", 0), @editor.TextRange::empty(0))
+  assert_eq(@editor.word_range_at("\nhello", 0), @editor.TextRange::empty(0))
+  assert_eq(@editor.word_range_at("abc\n", 4), @editor.TextRange::empty(4))
+
+  // line_range_at (default exclude newline vs include_newline=true).
+  let l0 = @editor.line_range_at(text, 7)
+  assert_eq(
+    @editor.slice_utf16(text, l0.start, l0.end),
+    "hello, 世界! foo_123  cafe\u{0301}",
+  )
+  let l0_nl = @editor.line_range_at(text, 7, include_newline=true)
+  assert_eq(
+    @editor.slice_utf16(text, l0_nl.start, l0_nl.end),
+    "hello, 世界! foo_123  cafe\u{0301}\r\n",
+  )
+  let l1 = @editor.line_range_at(text, 30)
+  assert_eq(@editor.slice_utf16(text, l1.start, l1.end), "second line")
+  let l2 = @editor.line_range_at(text, empty_line_off)
+  assert_eq(l2, @editor.TextRange::empty(empty_line_off))
+  let l3 = @editor.line_range_at(text, text.length())
+  assert_eq(@editor.slice_utf16(text, l3.start, l3.end), "last")
+
+  // TextEditorState::select_word_at / select_line_at finalize composition & update selection.
+  let ed = @editor.TextEditorState::new(initial_text="alpha beta\ngamma delta")
+  let wr = ed.select_word_at(2)
+  assert_eq(wr, @editor.TextRange::new(0, 5))
+  assert_eq(ed.selected_text(), "alpha")
+  let lr = ed.select_line_at(14)
+  assert_eq(lr, @editor.TextRange::new(11, 22))
+  assert_eq(ed.selected_text(), "gamma delta")
+  assert_state_boundaries(ed)
 }

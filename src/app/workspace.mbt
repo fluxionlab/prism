@@ -1600,6 +1600,9 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
     parent_scene=scene.root(),
     base_z_index=100,
     cursors~,
+    layout~,
+    parent_layout=ctx.parent_layout,
+    on_track_text_node=(node, scope) => core.track_text_node(node, scope),
   ).unwrap()
   overlay_ref.val = Some(overlay_layer)
 
@@ -1791,6 +1794,149 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
                   scope=mscope,
                 ),
               )
+
+              // Real @layout + @locus visible text for dialog title and Confirm / Cancel buttons.
+              match overlay_layer.root_layout() {
+                Some(overlay_rl) if layout.is_alive(overlay_rl) => {
+                  let modal_title_style = @layout.TextStyle::new(
+                    font_size=15.0,
+                    font_weight=@layout.FontWeight::bold(),
+                    wrap=@layout.TextWrap::NoWrap,
+                  )
+                  let modal_btn_text_style = @layout.TextStyle::new(
+                    font_size=13.0,
+                    font_weight=@layout.FontWeight::bold(),
+                    wrap=@layout.TextWrap::NoWrap,
+                  )
+                  let modal_panel_layout = layout.create_node(
+                    style=@layout.flex_column()
+                      .with_position(@layout.Position::Absolute)
+                      .with_inset(
+                        @layout.DimensionEdges::new(
+                          @layout.px(0.0),
+                          @layout.auto_dim(),
+                          @layout.auto_dim(),
+                          @layout.px(0.0),
+                        ),
+                      )
+                      .with_size(@layout.px(dlg_w), @layout.px(dlg_h)),
+                    user_tag=0UL,
+                    owner=mscope,
+                  )
+                  ignore(layout.append_child(overlay_rl, modal_panel_layout))
+
+                  let title_scene = scene.create_node(
+                    visual=@locus.NodeVisual::from_text_run(
+                      @locus.TextRunVisual::new(text_dark),
+                      pointer_events=@locus.PointerEvents::None,
+                    ),
+                    scope=mscope,
+                  )
+                  ignore(scene.append_child(panel, title_scene))
+                  let title_layout = layout.create_text_node(
+                    "Confirm Dialog",
+                    text_style=modal_title_style,
+                    style=@layout.block_style()
+                      .with_position(@layout.Position::Absolute)
+                      .with_inset(
+                        @layout.DimensionEdges::new(
+                          @layout.px(24.0),
+                          @layout.auto_dim(),
+                          @layout.auto_dim(),
+                          @layout.px(24.0),
+                        ),
+                      )
+                      .with_size(@layout.px(dlg_w - 48.0), @layout.px(24.0)),
+                    user_tag=title_scene.to_u64(),
+                    owner=mscope,
+                  )
+                  ignore(layout.append_child(modal_panel_layout, title_layout))
+                  core.track_text_node(title_layout, mscope)
+
+                  let confirm_btn_layout = layout.create_node(
+                    style=@layout.flex_row()
+                      .with_position(@layout.Position::Absolute)
+                      .with_inset(
+                        @layout.DimensionEdges::new(
+                          @layout.px(96.0),
+                          @layout.auto_dim(),
+                          @layout.auto_dim(),
+                          @layout.px(40.0),
+                        ),
+                      )
+                      .with_size(@layout.px(108.0), @layout.px(34.0))
+                      .with_align_items(@layout.AlignItems::Center)
+                      .with_justify_content(@layout.JustifyContent::Center),
+                    user_tag=confirm_btn.to_u64(),
+                    owner=mscope,
+                  )
+                  ignore(
+                    layout.append_child(modal_panel_layout, confirm_btn_layout),
+                  )
+                  let confirm_text_scene = scene.create_node(
+                    visual=@locus.NodeVisual::from_text_run(
+                      @locus.TextRunVisual::new(@locus.Color::white()),
+                      pointer_events=@locus.PointerEvents::None,
+                    ),
+                    scope=mscope,
+                  )
+                  ignore(scene.append_child(confirm_btn, confirm_text_scene))
+                  let confirm_text_layout = layout.create_text_node(
+                    "Confirm",
+                    text_style=modal_btn_text_style,
+                    style=@layout.block_style(),
+                    user_tag=confirm_text_scene.to_u64(),
+                    owner=mscope,
+                  )
+                  ignore(
+                    layout.append_child(
+                      confirm_btn_layout, confirm_text_layout,
+                    ),
+                  )
+                  core.track_text_node(confirm_text_layout, mscope)
+
+                  let cancel_btn_layout = layout.create_node(
+                    style=@layout.flex_row()
+                      .with_position(@layout.Position::Absolute)
+                      .with_inset(
+                        @layout.DimensionEdges::new(
+                          @layout.px(96.0),
+                          @layout.auto_dim(),
+                          @layout.auto_dim(),
+                          @layout.px(172.0),
+                        ),
+                      )
+                      .with_size(@layout.px(108.0), @layout.px(34.0))
+                      .with_align_items(@layout.AlignItems::Center)
+                      .with_justify_content(@layout.JustifyContent::Center),
+                    user_tag=cancel_btn.to_u64(),
+                    owner=mscope,
+                  )
+                  ignore(
+                    layout.append_child(modal_panel_layout, cancel_btn_layout),
+                  )
+                  let cancel_text_scene = scene.create_node(
+                    visual=@locus.NodeVisual::from_text_run(
+                      @locus.TextRunVisual::new(@locus.Color::white()),
+                      pointer_events=@locus.PointerEvents::None,
+                    ),
+                    scope=mscope,
+                  )
+                  ignore(scene.append_child(cancel_btn, cancel_text_scene))
+                  let cancel_text_layout = layout.create_text_node(
+                    "Cancel",
+                    text_style=modal_btn_text_style,
+                    style=@layout.block_style(),
+                    user_tag=cancel_text_scene.to_u64(),
+                    owner=mscope,
+                  )
+                  ignore(
+                    layout.append_child(cancel_btn_layout, cancel_text_layout),
+                  )
+                  core.track_text_node(cancel_text_layout, mscope)
+                }
+                _ => ()
+              }
 
               let modal_root_fid = focus.register_node(
                 focusable=false,

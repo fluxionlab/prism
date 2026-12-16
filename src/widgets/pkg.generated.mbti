@@ -51,8 +51,11 @@ pub fn ContextMenu::dispose(Self) -> Unit
 pub fn ContextMenu::hovered_item_id(Self) -> String?
 pub fn ContextMenu::is_disposed(Self) -> Bool
 pub fn ContextMenu::is_open(Self) -> Bool
+pub fn ContextMenu::item_check_scene(Self, String) -> @math.SceneNodeId?
+pub fn ContextMenu::item_label_scene(Self, String) -> @math.SceneNodeId?
 pub fn ContextMenu::item_scene(Self, String) -> @math.SceneNodeId?
 pub fn ContextMenu::item_scenes(Self) -> Array[@math.SceneNodeId]
+pub fn ContextMenu::item_shortcut_scene(Self, String) -> @math.SceneNodeId?
 pub fn ContextMenu::last_selected_id(Self) -> String?
 pub fn ContextMenu::open_at_anchor(Self, @math.Rect, Array[ContextMenuItem], placement? : OverlayPlacement, opening_event? : @input.PointerEvent) -> OverlayPlacementResult?
 pub fn ContextMenu::open_at_point(Self, @math.Vec2, Array[ContextMenuItem], placement? : OverlayPlacement, opening_event? : @input.PointerEvent) -> OverlayPlacementResult?
@@ -66,10 +69,13 @@ pub fn ContextMenu::try_new(OverlayLayer, owner~ : @core.OwnerScope, config? : C
 #derive(Eq, @debug.Debug)
 pub struct ContextMenuConfig {
   width : Double
+  max_width : Double
+  auto_width : Bool
   item_height : Double
   separator_height : Double
   padding_x : Double
   padding_y : Double
+  item_padding_x : Double
   viewport_padding : Double
   offset : Double
   placement : OverlayPlacement
@@ -82,19 +88,27 @@ pub struct ContextMenuConfig {
   separator_color : @math.Color
   border_color : @math.Color?
   corner_radius : Double
+  text_style : @text.TextStyle
+  shortcut_text_style : @text.TextStyle
+  text_color : @math.Color
+  disabled_text_color : @math.Color
+  shortcut_color : @math.Color
+  check_color : @math.Color
+  check_mark : String
   panel_cursor : @wire.CursorKind
   item_cursor : @wire.CursorKind
   disabled_cursor : @wire.CursorKind
   scrim_cursor : @wire.CursorKind
 }
-pub fn ContextMenuConfig::new(width? : Double, item_height? : Double, separator_height? : Double, padding_x? : Double, padding_y? : Double, viewport_padding? : Double, offset? : Double, placement? : OverlayPlacement, backdrop? : BackdropPolicy, close_on_select? : Bool, background_color? : @math.Color, item_color? : @math.Color, hover_color? : @math.Color, disabled_color? : @math.Color, separator_color? : @math.Color, border_color? : @math.Color?, corner_radius? : Double, panel_cursor? : @wire.CursorKind, item_cursor? : @wire.CursorKind, disabled_cursor? : @wire.CursorKind, scrim_cursor? : @wire.CursorKind) -> Self
+pub fn ContextMenuConfig::new(width? : Double, max_width? : Double, auto_width? : Bool, item_height? : Double, separator_height? : Double, padding_x? : Double, padding_y? : Double, item_padding_x? : Double, viewport_padding? : Double, offset? : Double, placement? : OverlayPlacement, backdrop? : BackdropPolicy, close_on_select? : Bool, background_color? : @math.Color, item_color? : @math.Color, hover_color? : @math.Color, disabled_color? : @math.Color, separator_color? : @math.Color, border_color? : @math.Color?, corner_radius? : Double, panel_cursor? : @wire.CursorKind, item_cursor? : @wire.CursorKind, disabled_cursor? : @wire.CursorKind, scrim_cursor? : @wire.CursorKind) -> Self
+pub fn ContextMenuConfig::with_text(Self, text_style? : @text.TextStyle, shortcut_text_style? : @text.TextStyle, text_color? : @math.Color, disabled_text_color? : @math.Color, shortcut_color? : @math.Color, check_color? : @math.Color, check_mark? : String) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) enum ContextMenuItem {
-  Action(id~ : String, label~ : String, disabled~ : Bool, height~ : Double?)
+  Action(id~ : String, label~ : String, shortcut~ : String?, checked~ : Bool, disabled~ : Bool, height~ : Double?)
   Separator(height~ : Double?)
 }
-pub fn ContextMenuItem::action(String, String, disabled? : Bool, height? : Double?) -> Self
+pub fn ContextMenuItem::action(String, String, shortcut? : String?, checked? : Bool, disabled? : Bool, height? : Double?) -> Self
 pub fn ContextMenuItem::separator(height? : Double?) -> Self
 
 #derive(Eq, @debug.Debug)
@@ -134,11 +148,16 @@ pub struct OverlayLayer {
 pub fn OverlayLayer::anchor_world_rect(Self, @math.SceneNodeId, local_rect? : @math.Rect) -> @math.Rect?
 pub fn OverlayLayer::base_z_index(Self) -> Int32
 pub fn OverlayLayer::dispose(Self) -> Unit
+pub fn OverlayLayer::invalidate_text_measurements(Self) -> Unit
 pub fn OverlayLayer::is_disposed(Self) -> Bool
+pub fn OverlayLayer::layout(Self) -> @layout.LayoutEngine?
+pub fn OverlayLayer::root_layout(Self) -> @geom.LayoutNodeId?
 pub fn OverlayLayer::root_scene(Self) -> @math.SceneNodeId
 pub fn OverlayLayer::scope(Self) -> @core.OwnerScope
 pub fn OverlayLayer::set_viewport(Self, @math.Rect) -> Unit
-pub fn OverlayLayer::try_new(@core.Runtime, @scene.SceneGraph, @input.PointerRouter, owner~ : @core.OwnerScope, viewport~ : @math.Rect, parent_scene? : @math.SceneNodeId, base_z_index? : Int32, cursors? : CursorRegistry) -> Result[Self, WidgetError]
+pub fn OverlayLayer::sync_layout(Self, &@text.TextMeasurer, scale_factor? : Double) -> Int32
+pub fn OverlayLayer::track_text_node(Self, @geom.LayoutNodeId, @core.OwnerScope) -> Unit
+pub fn OverlayLayer::try_new(@core.Runtime, @scene.SceneGraph, @input.PointerRouter, owner~ : @core.OwnerScope, viewport~ : @math.Rect, parent_scene? : @math.SceneNodeId, base_z_index? : Int32, cursors? : CursorRegistry, layout? : @layout.LayoutEngine, parent_layout? : @geom.LayoutNodeId, on_track_text_node? : (@geom.LayoutNodeId, @core.OwnerScope) -> Unit) -> Result[Self, WidgetError]
 pub fn OverlayLayer::viewport(Self) -> @math.Rect
 pub fn OverlayLayer::world_rect_to_layer_local(Self, @math.Rect) -> @math.Rect
 
@@ -411,6 +430,7 @@ pub fn Tooltip::reposition(Self) -> OverlayPlacementResult?
 pub fn Tooltip::scope(Self) -> @core.OwnerScope
 pub fn Tooltip::set_time_ms(Self, Int64) -> Unit
 pub fn Tooltip::stats(Self) -> TooltipStats
+pub fn Tooltip::text_scene(Self) -> @math.SceneNodeId?
 pub fn Tooltip::tick(Self, Int64) -> TooltipPhase
 pub fn Tooltip::try_new(OverlayLayer, owner~ : @core.OwnerScope, config? : TooltipConfig, initial_time_ms? : Int64, clock? : (() -> Int64)?, on_open? : ((String, @math.Rect, OverlayPlacement) -> Unit)?, on_close? : ((TooltipCancelReason) -> Unit)?) -> Result[Self, WidgetError]
 
@@ -433,11 +453,15 @@ pub struct TooltipConfig {
   placement : OverlayPlacement
   offset : Double
   padding : Double
+  content_padding_x : Double
+  content_padding_y : Double
   background_color : @math.Color
   border_color : @math.Color?
   corner_radius : Double
+  text_style : @text.TextStyle
+  text_color : @math.Color
 }
-pub fn TooltipConfig::new(delay_ms? : Int64, width? : Double, height? : Double, placement? : OverlayPlacement, offset? : Double, padding? : Double, background_color? : @math.Color, border_color? : @math.Color?, corner_radius? : Double) -> Self
+pub fn TooltipConfig::new(delay_ms? : Int64, width? : Double, height? : Double, placement? : OverlayPlacement, offset? : Double, padding? : Double, content_padding_x? : Double, content_padding_y? : Double, background_color? : @math.Color, border_color? : @math.Color?, corner_radius? : Double, text_style? : @text.TextStyle, text_color? : @math.Color) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) enum TooltipPhase {

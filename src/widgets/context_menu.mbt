@@ -2,7 +2,14 @@
 /// Entry inside a `ContextMenu`.
 #derive(Eq, Debug)
 pub(all) enum ContextMenuItem {
-  Action(id~ : String, label~ : String, disabled~ : Bool, height~ : Double?)
+  Action(
+    id~ : String,
+    label~ : String,
+    shortcut~ : String?,
+    checked~ : Bool,
+    disabled~ : Bool,
+    height~ : Double?,
+  )
   Separator(height~ : Double?)
 }
 
@@ -11,6 +18,8 @@ pub(all) enum ContextMenuItem {
 pub fn ContextMenuItem::action(
   id : String,
   label : String,
+  shortcut~ : String? = None,
+  checked~ : Bool = false,
   disabled~ : Bool = false,
   height~ : Double? = None,
 ) -> ContextMenuItem {
@@ -25,7 +34,18 @@ pub fn ContextMenuItem::action(
     }
     None => None
   }
-  Action(id~, label~, disabled~, height=clean_h)
+  let clean_shortcut = match shortcut {
+    Some(s) if !s.is_empty() => Some(s)
+    _ => None
+  }
+  Action(
+    id~,
+    label~,
+    shortcut=clean_shortcut,
+    checked~,
+    disabled~,
+    height=clean_h,
+  )
 }
 
 ///|
@@ -51,10 +71,13 @@ pub fn ContextMenuItem::separator(height~ : Double? = None) -> ContextMenuItem {
 #derive(Eq, Debug)
 pub struct ContextMenuConfig {
   width : Double
+  max_width : Double
+  auto_width : Bool
   item_height : Double
   separator_height : Double
   padding_x : Double
   padding_y : Double
+  item_padding_x : Double
   viewport_padding : Double
   offset : Double
   placement : OverlayPlacement
@@ -67,6 +90,13 @@ pub struct ContextMenuConfig {
   separator_color : @locus.Color
   border_color : @locus.Color?
   corner_radius : Double
+  text_style : @layout.TextStyle
+  shortcut_text_style : @layout.TextStyle
+  text_color : @locus.Color
+  disabled_text_color : @locus.Color
+  shortcut_color : @locus.Color
+  check_color : @locus.Color
+  check_mark : String
   panel_cursor : @wire.CursorKind
   item_cursor : @wire.CursorKind
   disabled_cursor : @wire.CursorKind
@@ -75,12 +105,17 @@ pub struct ContextMenuConfig {
 
 ///|
 /// Constructs a sanitized `ContextMenuConfig`.
+/// Use `ContextMenuConfig::with_text` to customize item typography, colors, or
+/// check mark glyph.
 pub fn ContextMenuConfig::new(
   width~ : Double = 180.0,
+  max_width~ : Double = 420.0,
+  auto_width~ : Bool = true,
   item_height~ : Double = 28.0,
   separator_height~ : Double = 9.0,
   padding_x~ : Double = 4.0,
   padding_y~ : Double = 4.0,
+  item_padding_x~ : Double = 10.0,
   viewport_padding~ : Double = 4.0,
   offset~ : Double = 0.0,
   placement~ : OverlayPlacement = BottomStart,
@@ -98,12 +133,18 @@ pub fn ContextMenuConfig::new(
   disabled_cursor~ : @wire.CursorKind = @wire.CursorKind::Arrow,
   scrim_cursor~ : @wire.CursorKind = @wire.CursorKind::Arrow,
 ) -> ContextMenuConfig {
+  let clean_w = sanitize_positive(width, 180.0)
+  let raw_max_w = sanitize_positive(max_width, 420.0)
+  let clean_max_w = if raw_max_w < clean_w { clean_w } else { raw_max_w }
   {
-    width: sanitize_positive(width, 180.0),
+    width: clean_w,
+    max_width: clean_max_w,
+    auto_width,
     item_height: sanitize_positive(item_height, 28.0),
     separator_height: sanitize_positive(separator_height, 9.0),
     padding_x: sanitize_non_negative(padding_x),
     padding_y: sanitize_non_negative(padding_y),
+    item_padding_x: sanitize_non_negative(item_padding_x),
     viewport_padding: sanitize_non_negative(viewport_padding),
     offset: sanitize_non_negative(offset),
     placement,
@@ -116,10 +157,49 @@ pub fn ContextMenuConfig::new(
     separator_color,
     border_color,
     corner_radius: sanitize_non_negative(corner_radius),
+    text_style: @layout.TextStyle::new(
+      font_size=13.0,
+      wrap=@layout.TextWrap::NoWrap,
+    ),
+    shortcut_text_style: @layout.TextStyle::new(
+      font_size=11.5,
+      wrap=@layout.TextWrap::NoWrap,
+    ),
+    text_color: @locus.Color::from_rgb8(24, 30, 42),
+    disabled_text_color: @locus.Color::from_rgb8(148, 158, 174),
+    shortcut_color: @locus.Color::from_rgb8(100, 116, 139),
+    check_color: @locus.Color::from_rgb8(37, 99, 235),
+    check_mark: "✓",
     panel_cursor,
     item_cursor,
     disabled_cursor,
     scrim_cursor,
+  }
+}
+
+///|
+/// Returns a copy of `self` with customized text styles, text colors, or check
+/// mark glyph.
+pub fn ContextMenuConfig::with_text(
+  self : ContextMenuConfig,
+  text_style~ : @layout.TextStyle = self.text_style,
+  shortcut_text_style~ : @layout.TextStyle = self.shortcut_text_style,
+  text_color~ : @locus.Color = self.text_color,
+  disabled_text_color~ : @locus.Color = self.disabled_text_color,
+  shortcut_color~ : @locus.Color = self.shortcut_color,
+  check_color~ : @locus.Color = self.check_color,
+  check_mark~ : String = self.check_mark,
+) -> ContextMenuConfig {
+  let clean_check = if check_mark.is_empty() { "✓" } else { check_mark }
+  {
+    ..self,
+    text_style,
+    shortcut_text_style,
+    text_color,
+    disabled_text_color,
+    shortcut_color,
+    check_color,
+    check_mark: clean_check,
   }
 }
 
@@ -141,6 +221,9 @@ priv struct ActiveContextMenu {
   panel_scene : @locus.SceneNodeId
   item_scenes : Array[@locus.SceneNodeId]
   item_by_id : Map[String, @locus.SceneNodeId]
+  item_label_scenes : Map[String, @locus.SceneNodeId]
+  item_shortcut_scenes : Map[String, @locus.SceneNodeId]
+  item_check_scenes : Map[String, @locus.SceneNodeId]
   mut hovered_item_id : String?
   rect : @locus.Rect
   placement : OverlayPlacement
@@ -259,6 +342,79 @@ fn ContextMenu::close_internal(
 }
 
 ///|
+fn is_wide_menu_char(code : Int32) -> Bool {
+  (code >= 0x1100 && code <= 0x115F) ||
+  (code >= 0x2318 && code <= 0x23FF) ||
+  (code >= 0x2E80 && code <= 0xA4CF) ||
+  (code >= 0xAC00 && code <= 0xD7A3) ||
+  (code >= 0xF900 && code <= 0xFAFF) ||
+  (code >= 0xFE10 && code <= 0xFE6F) ||
+  (code >= 0xFF00 && code <= 0xFF60) ||
+  (code >= 0xFFE0 && code <= 0xFFE6) ||
+  code >= 0x1F000
+}
+
+///|
+fn estimate_menu_text_width(text : String, font_size : Double) -> Double {
+  let fs = sanitize_positive(font_size, 13.0)
+  let mut w = 0.0
+  for ch in text {
+    if is_wide_menu_char(ch.to_int()) {
+      w = w + fs * 1.05
+    } else {
+      w = w + fs * 0.6
+    }
+  }
+  w
+}
+
+///|
+fn menu_has_checked_item(items : Array[ContextMenuItem]) -> Bool {
+  for i = 0; i < items.length(); i = i + 1 {
+    match items[i] {
+      Action(checked=true, ..) => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+///|
+fn ContextMenu::measure_menu_width(
+  self : ContextMenu,
+  items : Array[ContextMenuItem],
+  has_checked : Bool,
+) -> Double {
+  let cfg = self.config
+  if !cfg.auto_width {
+    return cfg.width
+  }
+  let check_extra = if has_checked { 22.0 } else { 0.0 }
+  let chrome_x = cfg.padding_x * 2.0 + cfg.item_padding_x * 2.0 + check_extra
+  let label_fs = cfg.text_style.font_size()
+  let sc_fs = cfg.shortcut_text_style.font_size()
+  let mut max_w = cfg.width
+  for i = 0; i < items.length(); i = i + 1 {
+    match items[i] {
+      Action(label~, shortcut~, ..) => {
+        let label_w = estimate_menu_text_width(label, label_fs)
+        let sc_w = match shortcut {
+          Some(sc) if !sc.is_empty() =>
+            16.0 + estimate_menu_text_width(sc, sc_fs)
+          _ => 0.0
+        }
+        let needed = (chrome_x + label_w + sc_w + 2.0).ceil()
+        if needed > max_w {
+          max_w = needed
+        }
+      }
+      Separator(..) => ()
+    }
+  }
+  clamp_double(max_w, cfg.width, cfg.max_width)
+}
+
+///|
 fn ContextMenu::measure_menu_height(
   self : ContextMenu,
   items : Array[ContextMenuItem],
@@ -309,6 +465,8 @@ fn ContextMenu::open_at_coords(
     None => return None
   }
   let cfg = self.config
+  let has_checked = menu_has_checked_item(items)
+  let menu_w = self.measure_menu_width(items, has_checked)
   let total_h = self.measure_menu_height(items)
   let pref = placement.unwrap_or(cfg.placement)
   let placed = compute_overlay_placement_coords(
@@ -316,7 +474,7 @@ fn ContextMenu::open_at_coords(
     ay,
     aw,
     ah,
-    @locus.Size::new(cfg.width, total_h),
+    @locus.Size::new(menu_w, total_h),
     self.layer.viewport,
     pref,
     cfg.offset,
@@ -346,6 +504,34 @@ fn ContextMenu::open_at_coords(
     None => ()
   }
 
+  let layout_pair : (@layout.LayoutEngine, @layout.LayoutNodeId)? = match
+    (self.layer.layout, self.layer.root_layout) {
+    (Some(eng), Some(rl)) if eng.is_alive(rl) => {
+      let panel_layout = eng.create_node(
+        style=@layout.flex_column()
+          .with_position(@layout.Position::Absolute)
+          .with_inset(
+            @layout.DimensionEdges::new(
+              @layout.px(0.0),
+              @layout.auto_dim(),
+              @layout.auto_dim(),
+              @layout.px(0.0),
+            ),
+          )
+          .with_size(
+            @layout.px(panel_local_rect.width()),
+            @layout.px(panel_local_rect.height()),
+          )
+          .with_padding(@layout.edges_xy(cfg.padding_x, cfg.padding_y)),
+        user_tag=0UL,
+        owner=open_scope,
+      )
+      ignore(eng.append_child(rl, panel_layout))
+      Some((eng, panel_layout))
+    }
+    _ => None
+  }
+
   let scrim_scene = mount_overlay_backdrop(
     self.layer,
     open_scope,
@@ -360,12 +546,18 @@ fn ContextMenu::open_at_coords(
 
   let item_scenes : Array[@locus.SceneNodeId] = []
   let item_by_id : Map[String, @locus.SceneNodeId] = Map([])
+  let item_label_scenes : Map[String, @locus.SceneNodeId] = Map([])
+  let item_shortcut_scenes : Map[String, @locus.SceneNodeId] = Map([])
+  let item_check_scenes : Map[String, @locus.SceneNodeId] = Map([])
   let active : ActiveContextMenu = {
     open_scope,
     scrim_scene,
     panel_scene,
     item_scenes,
     item_by_id,
+    item_label_scenes,
+    item_shortcut_scenes,
+    item_check_scenes,
     hovered_item_id: None,
     rect: placed.rect,
     placement: placed.resolved_placement,
@@ -380,7 +572,7 @@ fn ContextMenu::open_at_coords(
   let mut cur_y = cfg.padding_y
   for i = 0; i < items.length(); i = i + 1 {
     match items[i] {
-      Action(id~, label=_, disabled~, height~) => {
+      Action(id~, label~, shortcut~, checked~, disabled~, height~) => {
         let h = match height {
           Some(custom) => sanitize_positive(custom, cfg.item_height)
           None => cfg.item_height
@@ -407,6 +599,130 @@ fn ContextMenu::open_at_coords(
         ignore(self.layer.scene.append_child(panel_scene, item_node))
         item_scenes.push(item_node)
         item_by_id.set(id, item_node)
+
+        match layout_pair {
+          Some((eng, panel_layout)) => {
+            let item_layout = eng.create_node(
+              style=@layout.flex_row()
+                .with_size(@layout.px(inner_w), @layout.px(h))
+                .with_flex_shrink(0.0)
+                .with_align_items(@layout.AlignItems::Center)
+                .with_padding(@layout.edges_xy(cfg.item_padding_x, 0.0))
+                .with_gap(@layout.lp_px(6.0), @layout.lp_px(0.0)),
+              user_tag=item_node.to_u64(),
+              owner=open_scope,
+            )
+            ignore(eng.append_child(panel_layout, item_layout))
+
+            if has_checked {
+              if checked {
+                let check_col = if disabled {
+                  cfg.disabled_text_color
+                } else {
+                  cfg.check_color
+                }
+                let check_scene = self.layer.scene.create_node(
+                  visual=@locus.NodeVisual::from_text_run(
+                    @locus.TextRunVisual::new(check_col),
+                    pointer_events=@locus.PointerEvents::None,
+                  ),
+                  scope=open_scope,
+                )
+                ignore(self.layer.scene.append_child(item_node, check_scene))
+                let check_layout = eng.create_text_node(
+                  cfg.check_mark,
+                  text_style=cfg.text_style,
+                  style=@layout.block_style()
+                    .with_width(@layout.px(16.0))
+                    .with_flex_shrink(0.0),
+                  user_tag=check_scene.to_u64(),
+                  owner=open_scope,
+                )
+                ignore(eng.append_child(item_layout, check_layout))
+                self.layer.track_text_node(check_layout, open_scope)
+                item_check_scenes.set(id, check_scene)
+              } else {
+                let spacer = eng.create_node(
+                  style=@layout.block_style()
+                    .with_size(@layout.px(16.0), @layout.px(1.0))
+                    .with_flex_shrink(0.0),
+                  user_tag=0UL,
+                  owner=open_scope,
+                )
+                ignore(eng.append_child(item_layout, spacer))
+              }
+            }
+
+            if !label.is_empty() {
+              let label_col = if disabled {
+                cfg.disabled_text_color
+              } else {
+                cfg.text_color
+              }
+              let label_scene = self.layer.scene.create_node(
+                visual=@locus.NodeVisual::from_text_run(
+                  @locus.TextRunVisual::new(label_col),
+                  pointer_events=@locus.PointerEvents::None,
+                ),
+                scope=open_scope,
+              )
+              ignore(self.layer.scene.append_child(item_node, label_scene))
+              let label_layout = eng.create_text_node(
+                label,
+                text_style=cfg.text_style,
+                style=@layout.block_style()
+                  .with_flex_grow(1.0)
+                  .with_flex_shrink(1.0)
+                  .with_min_width(@layout.px(0.0)),
+                user_tag=label_scene.to_u64(),
+                owner=open_scope,
+              )
+              ignore(eng.append_child(item_layout, label_layout))
+              self.layer.track_text_node(label_layout, open_scope)
+              item_label_scenes.set(id, label_scene)
+            } else {
+              let spacer = eng.create_node(
+                style=@layout.block_style()
+                  .with_flex_grow(1.0)
+                  .with_flex_shrink(1.0)
+                  .with_min_width(@layout.px(0.0)),
+                user_tag=0UL,
+                owner=open_scope,
+              )
+              ignore(eng.append_child(item_layout, spacer))
+            }
+
+            match shortcut {
+              Some(sc) if !sc.is_empty() => {
+                let sc_col = if disabled {
+                  cfg.disabled_text_color
+                } else {
+                  cfg.shortcut_color
+                }
+                let sc_scene = self.layer.scene.create_node(
+                  visual=@locus.NodeVisual::from_text_run(
+                    @locus.TextRunVisual::new(sc_col),
+                    pointer_events=@locus.PointerEvents::None,
+                  ),
+                  scope=open_scope,
+                )
+                ignore(self.layer.scene.append_child(item_node, sc_scene))
+                let sc_layout = eng.create_text_node(
+                  sc,
+                  text_style=cfg.shortcut_text_style,
+                  style=@layout.block_style().with_flex_shrink(0.0),
+                  user_tag=sc_scene.to_u64(),
+                  owner=open_scope,
+                )
+                ignore(eng.append_child(item_layout, sc_layout))
+                self.layer.track_text_node(sc_layout, open_scope)
+                item_shortcut_scenes.set(id, sc_scene)
+              }
+              _ => ()
+            }
+          }
+          None => ()
+        }
 
         match self.layer.cursors {
           Some(reg) => {
@@ -503,6 +819,19 @@ fn ContextMenu::open_at_coords(
         )
         ignore(self.layer.scene.append_child(panel_scene, sep_node))
         item_scenes.push(sep_node)
+        match layout_pair {
+          Some((eng, panel_layout)) => {
+            let sep_layout = eng.create_node(
+              style=@layout.block_style()
+                .with_size(@layout.px(inner_w), @layout.px(h))
+                .with_flex_shrink(0.0),
+              user_tag=0UL,
+              owner=open_scope,
+            )
+            ignore(eng.append_child(panel_layout, sep_layout))
+          }
+          None => ()
+        }
         cur_y = cur_y + h
       }
     }
@@ -649,6 +978,39 @@ pub fn ContextMenu::item_scene(
 ) -> @locus.SceneNodeId? {
   match self.active {
     Some(a) => a.item_by_id.get(id)
+    None => None
+  }
+}
+
+///|
+pub fn ContextMenu::item_label_scene(
+  self : ContextMenu,
+  id : String,
+) -> @locus.SceneNodeId? {
+  match self.active {
+    Some(a) => a.item_label_scenes.get(id)
+    None => None
+  }
+}
+
+///|
+pub fn ContextMenu::item_shortcut_scene(
+  self : ContextMenu,
+  id : String,
+) -> @locus.SceneNodeId? {
+  match self.active {
+    Some(a) => a.item_shortcut_scenes.get(id)
+    None => None
+  }
+}
+
+///|
+pub fn ContextMenu::item_check_scene(
+  self : ContextMenu,
+  id : String,
+) -> @locus.SceneNodeId? {
+  match self.active {
+    Some(a) => a.item_check_scenes.get(id)
     None => None
   }
 }

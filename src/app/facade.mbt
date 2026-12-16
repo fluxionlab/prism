@@ -95,6 +95,12 @@ pub fn DesktopApp::unregister_root(self : DesktopApp, kind : Int32) -> Bool {
 }
 
 ///|
+/// Clears all registered custom business root factories on this application.
+pub fn DesktopApp::clear_roots(self : DesktopApp) -> Unit {
+  self.host.runtime().clear_roots()
+}
+
+///|
 fn DesktopApp::resolve_config(
   self : DesktopApp,
   config : WindowConfig?,
@@ -525,6 +531,18 @@ pub struct MountedTextEditor {
 }
 
 ///|
+/// Terminates a `text_editor(...)` chain as `Unit` without `ignore(...)` warnings.
+pub fn MountedTextEditor::mount(self : MountedTextEditor) -> Unit {
+  ignore(self)
+}
+
+///|
+/// Explicitly returns this `MountedTextEditor` handle.
+pub fn MountedTextEditor::handle(self : MountedTextEditor) -> MountedTextEditor {
+  self
+}
+
+///|
 /// Mounts a self-drawn `@editor.TextEditorView` under `ctx`, automatically
 /// wiring `FocusManager` registration, `IBeam` cursor & IME/keyboard/clipboard
 /// routing via `ViewCtx::register_editor`, and an accessibility `TextField` node
@@ -702,6 +720,18 @@ pub struct MountedDropZone {
 }
 
 ///|
+/// Terminates a `drop_zone(...)` chain as `Unit` without `ignore(...)` warnings.
+pub fn MountedDropZone::mount(self : MountedDropZone) -> Unit {
+  ignore(self)
+}
+
+///|
+/// Explicitly returns this `MountedDropZone` handle.
+pub fn MountedDropZone::handle(self : MountedDropZone) -> MountedDropZone {
+  self
+}
+
+///|
 /// Mounts a `BoxBuilder` container under `ctx` and registers its scene node as
 /// a clip- and scroll-aware `@shell.DropRouter` drop zone owned by `ctx.scope()`.
 pub fn drop_zone(
@@ -726,4 +756,49 @@ pub fn drop_zone(
     scope=ctx.owner,
   )
   { container, target_id }
+}
+
+///|
+/// Mounts a layout- and DPI-aware `@widgets.OverlayLayer` attached to `ctx`
+/// (automatically synchronized with window viewport size and `ShapedTextId`
+/// DPI invalidation) so `ContextMenu`, `Tooltip`, and floating popovers render
+/// real `@layout` + `@locus` visible text.
+pub fn overlay_layer(
+  ctx : ViewCtx,
+  base_z_index? : Int32 = 10_000,
+) -> Result[@widgets.OverlayLayer, @widgets.WidgetError] {
+  let core = ctx.core
+  let vw = core.viewport_w.peek()
+  let vh = core.viewport_h.peek()
+  let layer = match
+    @widgets.OverlayLayer::try_new(
+      core.rt,
+      core.scene,
+      core.router,
+      owner=ctx.owner,
+      viewport=@locus.Rect::new(0.0, 0.0, vw, vh),
+      parent_scene=core.scene.root(),
+      base_z_index~,
+      cursors=core.cursors,
+      layout=core.layout,
+      parent_layout=ctx.parent_layout,
+      on_track_text_node=(node, scope) => core.track_text_node(node, scope),
+    ) {
+    Ok(ol) => ol
+    Err(e) => return Err(e)
+  }
+  ignore(
+    layer
+    .scope()
+    .with_scope(() => {
+      @delta.autorun_with_options(core.rt, scheduler=core.scheduler, _actx => {
+        let w = core.viewport_w.get()
+        let h = core.viewport_h.get()
+        if !layer.is_disposed() {
+          layer.set_viewport(@locus.Rect::new(0.0, 0.0, w, h))
+        }
+      })
+    }),
+  )
+  Ok(layer)
 }
