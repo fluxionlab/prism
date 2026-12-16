@@ -134,6 +134,7 @@ struct prism_macos_host {
   int32_t run_loop_timed_out;
   int32_t smoke_target_frames;
   int32_t run_loop_start_commit_calls;
+  int32_t run_loop_start_backing_draws;
 
   /* Telemetry */
   prism_macos_host_stats_t stats;
@@ -3770,7 +3771,9 @@ static void macos_check_smoke_exit(prism_macos_host_t *host) {
   }
   if (host->smoke_target_frames > 0) {
     int32_t frames_done = host->stats.commit_calls - host->run_loop_start_commit_calls;
-    int blink_ok = (host->caret_blink_interval_ms <= 0 || host->stats.caret_blink_ticks >= 1);
+    int32_t draws_done = host->stats.backing_draw_count - host->run_loop_start_backing_draws;
+    int blink_ok = (host->caret_blink_interval_ms <= 0 ||
+                    (host->stats.caret_blink_ticks >= 1 && draws_done >= 1));
     if (frames_done >= host->smoke_target_frames && blink_ok) {
       macos_stop_run_loop_and_wake(host);
     }
@@ -4903,6 +4906,7 @@ int32_t prism_macos_host_run_loop(
     host->stats.run_loop_timed_out = 0;
     host->smoke_target_frames = smoke_exit_after_frames;
     host->run_loop_start_commit_calls = host->stats.commit_calls;
+    host->run_loop_start_backing_draws = host->stats.backing_draw_count;
 
     /* Ensure initial Frame 0 is rendered & presented upon entering RunLoop if none rendered yet. */
     if (host->stats.commit_calls == 0 || host->needs_frame) {
@@ -4967,7 +4971,9 @@ int32_t prism_macos_host_run_loop(
       already_done = 1;
     } else if (smoke_exit_after_frames > 0) {
       int32_t frames_done = host->stats.commit_calls - host->run_loop_start_commit_calls;
-      int blink_ok = (host->caret_blink_interval_ms <= 0 || host->stats.caret_blink_ticks >= 1);
+      int32_t draws_done = host->stats.backing_draw_count - host->run_loop_start_backing_draws;
+      int blink_ok = (host->caret_blink_interval_ms <= 0 ||
+                      (host->stats.caret_blink_ticks >= 1 && draws_done >= 1));
       if (frames_done >= smoke_exit_after_frames && blink_ok) {
         already_done = 1;
       }

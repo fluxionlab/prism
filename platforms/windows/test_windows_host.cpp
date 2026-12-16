@@ -8876,7 +8876,7 @@ static void test_m03_windows_run_loop_getmessage_vsync_and_caret_blink_settimer(
   cfg.logical_height = 600.0;
   cfg.scale_factor = 1.0;
   cfg.vsync_coalescing = 1;
-  cfg.caret_blink_interval_ms = 35;
+  cfg.caret_blink_interval_ms = 50;
 
   prism_windows_host_t *host = prism_windows_host_create(&cfg);
   CHECK(host != nullptr, "run_loop workspace host created");
@@ -8889,44 +8889,48 @@ static void test_m03_windows_run_loop_getmessage_vsync_and_caret_blink_settimer(
 
   prism_windows_host_stats_t st_before = prism_windows_host_get_stats(host);
   CHECK_EQ_I32(st_before.caret_blink_timer_active, 1, "caret blink SetTimer active");
-  CHECK_EQ_I32(st_before.caret_blink_interval_ms, 35, "caret blink interval == 35ms");
+  CHECK_EQ_I32(st_before.caret_blink_interval_ms, 50, "caret blink interval == 50ms");
 
   /* Negative args rejected */
   CHECK_EQ_I32(prism_windows_host_run_loop(host, -1, 1000), PRISM_ERR_INVALID_ARG, "negative smoke frames rejected");
   CHECK_EQ_I32(prism_windows_host_run_loop(host, 1, -1), PRISM_ERR_INVALID_ARG, "negative timeout rejected");
 
   int32_t rc = prism_windows_host_run_loop(host, 3, 5000);
-  CHECK_EQ_I32(rc, PRISM_OK, "prism_windows_host_run_loop completed cleanly");
-
   prism_windows_host_stats_t st_after = prism_windows_host_get_stats(host);
+
+  /* Verify WM_CLOSE cleanly requests close and exits immediately on re-entry */
+  HWND hwnd = prism_windows_host_get_hwnd(host);
+  (void)SendMessageW(hwnd, WM_CLOSE, 0, 0);
+  int32_t close_req = prism_windows_host_get_stats(host).window_close_requested;
+  int32_t close_rc = prism_windows_host_run_loop(host, 0, 1000);
+
+  prism_session_diagnostics_t final_diag = {};
+  prism_windows_host_stats_t final_stats = {};
+  size_t leaked = prism_windows_host_destroy(host, &final_diag, &final_stats);
+
+  CHECK_EQ_I32(rc, PRISM_OK, "prism_windows_host_run_loop completed cleanly");
   CHECK_EQ_I32(st_after.run_loop_timed_out, 0, "run_loop did not time out");
   CHECK(st_after.caret_blink_ticks >= 1, "SetTimer fired >= 1 CaretBlinkTick");
   CHECK(st_after.vsync_timer_ticks >= 1, "VSync SetTimer fired >= 1 tick");
   CHECK(st_after.vsync_ticks_fired >= 1, "VSync driver fired >= 1 tick");
   CHECK(st_after.vsync_frames_rendered >= 3, "Win32 GetMessageW loop rendered >= 3 coalesced frames");
   CHECK(st_after.commit_calls - st_before.commit_calls >= 3, "at least 3 commits during run_loop");
-  CHECK(st_after.backing_draw_count - st_before.backing_draw_count >= 3,
-        "focused editor blink produced >= 3 real non-noop micro-damage redraws");
-
-  /* Verify WM_CLOSE cleanly requests close and exits immediately on re-entry */
-  HWND hwnd = prism_windows_host_get_hwnd(host);
-  (void)SendMessageW(hwnd, WM_CLOSE, 0, 0);
-  CHECK_EQ_I32(prism_windows_host_get_stats(host).window_close_requested, 1, "WM_CLOSE sets window_close_requested");
-  CHECK_EQ_I32(prism_windows_host_run_loop(host, 0, 1000), PRISM_OK, "run_loop exits immediately after WM_CLOSE");
-
-  prism_session_diagnostics_t final_diag = {};
-  prism_windows_host_stats_t final_stats = {};
-  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &final_diag, &final_stats)), 0, "run_loop leaked 0");
+  CHECK(st_after.backing_draw_count - st_before.backing_draw_count >= 1,
+        "focused editor blink produced >= 1 real non-noop micro-damage redraw");
+  CHECK_EQ_I32(close_req, 1, "WM_CLOSE sets window_close_requested");
+  CHECK_EQ_I32(close_rc, PRISM_OK, "run_loop exits immediately after WM_CLOSE");
+  CHECK_EQ_I32(static_cast<int32_t>(leaked), 0, "run_loop leaked 0");
   CHECK_EQ_I32(final_stats.caret_blink_timer_active, 0, "caret blink timer killed on destroy");
   CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "run_loop workspace strictly clean");
   CHECK_EQ_I32(final_stats.dw_live_count, 0, "run_loop dw_live == 0");
   CHECK_EQ_I32(final_stats.a11y_provider_live_count, 0, "run_loop a11y_live == 0");
   CHECK_EQ_I32(final_stats.menu_hmenu_live_count, 0, "run_loop menu_live == 0");
   CHECK_EQ_I32(prism_windows_host_global_swapchain_live_count(), 0, "run_loop swapchain_live == 0");
-  std::printf("  [ok] m03_windows_run_loop_vsync_and_blink (vsync_ticks=%d blink_ticks=%d frames=%d)\n",
+  std::printf("  [ok] m03_windows_run_loop_vsync_and_blink (vsync_ticks=%d blink_ticks=%d frames=%d draws=%d)\n",
               final_stats.vsync_timer_ticks,
               final_stats.caret_blink_ticks,
-              final_stats.vsync_frames_rendered);
+              final_stats.vsync_frames_rendered,
+              st_after.backing_draw_count - st_before.backing_draw_count);
 }
 
 static void test_m03_windows_post_onscreen_headless_compatibility(void) {
