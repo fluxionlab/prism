@@ -93,6 +93,8 @@ pub fn lifecycle_probe_root(ViewCtx) -> Unit
 
 pub fn menu_bar(ViewCtx) -> @shell.MenuBar
 
+pub fn overlay_layer(ViewCtx, base_z_index? : Int32) -> Result[@widgets.OverlayLayer, @widgets.WidgetError]
+
 pub fn root_by_kind(Int32) -> ((ViewCtx) -> Unit)?
 
 pub fn scroll_view(ViewCtx, config~ : @widgets.ScrollViewConfig, on_scroll? : ((Double, Double) -> Unit)?, on_cursor_change? : ((@wire.CursorKind) -> Unit)?, content? : (ViewCtx) -> Unit) -> Result[@widgets.ScrollView, @widgets.WidgetError]

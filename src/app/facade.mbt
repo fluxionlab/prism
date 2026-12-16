@@ -727,3 +727,48 @@ pub fn drop_zone(
   )
   { container, target_id }
 }
+
+///|
+/// Mounts a layout- and DPI-aware `@widgets.OverlayLayer` attached to `ctx`
+/// (automatically synchronized with window viewport size and `ShapedTextId`
+/// DPI invalidation) so `ContextMenu`, `Tooltip`, and floating popovers render
+/// real `@layout` + `@locus` visible text.
+pub fn overlay_layer(
+  ctx : ViewCtx,
+  base_z_index? : Int32 = 10_000,
+) -> Result[@widgets.OverlayLayer, @widgets.WidgetError] {
+  let core = ctx.core
+  let vw = core.viewport_w.peek()
+  let vh = core.viewport_h.peek()
+  let layer = match
+    @widgets.OverlayLayer::try_new(
+      core.rt,
+      core.scene,
+      core.router,
+      owner=ctx.owner,
+      viewport=@locus.Rect::new(0.0, 0.0, vw, vh),
+      parent_scene=core.scene.root(),
+      base_z_index~,
+      cursors=core.cursors,
+      layout=core.layout,
+      parent_layout=ctx.parent_layout,
+      on_track_text_node=(node, scope) => core.track_text_node(node, scope),
+    ) {
+    Ok(ol) => ol
+    Err(e) => return Err(e)
+  }
+  ignore(
+    layer
+    .scope()
+    .with_scope(() => {
+      @delta.autorun_with_options(core.rt, scheduler=core.scheduler, _actx => {
+        let w = core.viewport_w.get()
+        let h = core.viewport_h.get()
+        if !layer.is_disposed() {
+          layer.set_viewport(@locus.Rect::new(0.0, 0.0, w, h))
+        }
+      })
+    }),
+  )
+  Ok(layer)
+}

@@ -445,6 +445,13 @@ pub struct OverlayLayer {
   priv root_scene : @locus.SceneNodeId
   priv dismiss_root_scene : @locus.SceneNodeId
   priv cursors : CursorRegistry?
+  priv layout : @layout.LayoutEngine?
+  priv root_layout : @layout.LayoutNodeId?
+  priv mut on_track_text_node : (
+    (@layout.LayoutNodeId, @delta.OwnerScope) -> Unit
+  )?
+  priv tracked_text_nodes : Map[@layout.LayoutNodeId, Unit]
+  priv mut last_scale_factor : Double
   priv mut viewport : @locus.Rect
   priv base_z_index : Int32
   priv mut next_z_offset : Int32
@@ -455,7 +462,27 @@ pub struct OverlayLayer {
 }
 
 ///|
+fn build_overlay_root_layout_style(viewport : @locus.Rect) -> @layout.BoxStyle {
+  @layout.flex_column()
+  .with_position(@layout.Position::Absolute)
+  .with_inset(
+    @layout.DimensionEdges::new(
+      @layout.px(0.0),
+      @layout.auto_dim(),
+      @layout.auto_dim(),
+      @layout.px(0.0),
+    ),
+  )
+  .with_size(@layout.px(viewport.width()), @layout.px(viewport.height()))
+}
+
+///|
 /// Creates an `OverlayLayer` in a child `@delta.OwnerScope` of `owner`.
+///
+/// When `layout` is supplied, also mounts a `Position::Absolute` layout root
+/// (attached to `parent_layout` when live, with `user_tag = 0UL`) so floating
+/// overlays (`ContextMenu`, `Tooltip`, and modal dialogs) can lay out real
+/// `@layout` text nodes and synchronize `TextRun` visuals via `@seam`.
 ///
 /// Returns `Err(WidgetError::ParentScopeDisposed)` with zero allocations if
 /// `owner` is already disposed or currently disposing.
@@ -468,6 +495,9 @@ pub fn OverlayLayer::try_new(
   parent_scene? : @locus.SceneNodeId,
   base_z_index~ : Int32 = 10_000,
   cursors? : CursorRegistry,
+  layout? : @layout.LayoutEngine,
+  parent_layout? : @layout.LayoutNodeId,
+  on_track_text_node? : (@layout.LayoutNodeId, @delta.OwnerScope) -> Unit,
 ) -> Result[OverlayLayer, WidgetError] {
   let layer_scope = match rt.try_create_child_scope(owner~) {
     Some(s) => s
@@ -488,6 +518,22 @@ pub fn OverlayLayer::try_new(
   )
   ignore(scene.append_child(parent, root_scene))
 
+  let root_layout : @layout.LayoutNodeId? = match layout {
+    Some(eng) => {
+      let rl = eng.create_node(
+        style=build_overlay_root_layout_style(clean_vp),
+        user_tag=0UL,
+        owner=layer_scope,
+      )
+      match parent_layout {
+        Some(pl) if eng.is_alive(pl) => ignore(eng.append_child(pl, rl))
+        _ => ()
+      }
+      Some(rl)
+    }
+    None => None
+  }
+
   let layer : OverlayLayer = {
     rt,
     scene,
@@ -496,6 +542,11 @@ pub fn OverlayLayer::try_new(
     root_scene,
     dismiss_root_scene: scene.root(),
     cursors,
+    layout,
+    root_layout,
+    on_track_text_node,
+    tracked_text_nodes: Map([]),
+    last_scale_factor: 1.0,
     viewport: clean_vp,
     base_z_index,
     next_z_offset: 0,
@@ -507,6 +558,8 @@ pub fn OverlayLayer::try_new(
 
   layer_scope.on_cleanup(() => {
     layer.disposed = true
+    layer.on_track_text_node = None
+    layer.tracked_text_nodes.clear()
     let disposers : Array[() -> Unit] = []
     layer.child_disposers.each((_, f) => disposers.push(f))
     layer.child_disposers.clear()
@@ -527,6 +580,94 @@ pub fn OverlayLayer::scope(self : OverlayLayer) -> @delta.OwnerScope {
 ///|
 pub fn OverlayLayer::root_scene(self : OverlayLayer) -> @locus.SceneNodeId {
   self.root_scene
+}
+
+///|
+pub fn OverlayLayer::layout(self : OverlayLayer) -> @layout.LayoutEngine? {
+  self.layout
+}
+
+///|
+pub fn OverlayLayer::root_layout(
+  self : OverlayLayer,
+) -> @layout.LayoutNodeId? {
+  self.root_layout
+}
+
+///|
+/// Registers an overlay text layout node for DPI `scale_factor` measurement
+/// invalidation, automatically unregistering when `scope` disposes.
+pub fn OverlayLayer::track_text_node(
+  self : OverlayLayer,
+  node : @layout.LayoutNodeId,
+  scope : @delta.OwnerScope,
+) -> Unit {
+  if self.is_disposed() || !node.is_valid() || !scope.is_alive() {
+    return
+  }
+  let already = self.tracked_text_nodes.contains(node)
+  self.tracked_text_nodes.set(node, ())
+  if !already {
+    scope.on_cleanup(() => self.tracked_text_nodes.remove(node))
+  }
+  match self.on_track_text_node {
+    Some(cb) => cb(node, scope)
+    None => ()
+  }
+}
+
+///|
+/// Invalidates cached text measurements for all currently tracked overlay text
+/// layout nodes (used on DPI `scale_factor` changes).
+pub fn OverlayLayer::invalidate_text_measurements(self : OverlayLayer) -> Unit {
+  match self.layout {
+    Some(eng) =>
+      self.tracked_text_nodes.each((node_id, _) => {
+        if eng.is_alive(node_id) {
+          ignore(eng.invalidate_text_measurement(node_id))
+        }
+      })
+    None => ()
+  }
+}
+
+///|
+/// Incrementally computes the overlay layout subtree and applies resulting
+/// patches to `SceneGraph` via `@seam.apply_layout_patches`.
+///
+/// Useful for standalone `OverlayLayer` hosts/tests outside `AppSession`;
+/// automatically invalidates tracked overlay text nodes when `scale_factor`
+/// changes.
+pub fn OverlayLayer::sync_layout(
+  self : OverlayLayer,
+  measurer : &@layout.TextMeasurer,
+  scale_factor~ : Double = 1.0,
+) -> Int32 {
+  if self.is_disposed() {
+    return 0
+  }
+  let clean_scale = sanitize_positive(scale_factor, 1.0)
+  match (self.layout, self.root_layout) {
+    (Some(eng), Some(rl)) if eng.is_alive(rl) => {
+      if clean_scale != self.last_scale_factor {
+        self.last_scale_factor = clean_scale
+        self.invalidate_text_measurements()
+      }
+      let res = eng.compute_incremental(
+        rl,
+        @layout.AvailableSpace::definite(self.viewport.width()),
+        @layout.AvailableSpace::definite(self.viewport.height()),
+        measurer,
+        scale_factor=clean_scale,
+      )
+      if res.patches.length() > 0 {
+        @seam.apply_layout_patches(eng, self.scene, res.patches)
+      } else {
+        0
+      }
+    }
+    _ => 0
+  }
 }
 
 ///|
@@ -563,6 +704,11 @@ pub fn OverlayLayer::set_viewport(
   }
   let clean_vp = sanitize_rect(viewport, 0.0, 0.0)
   self.viewport = clean_vp
+  match (self.layout, self.root_layout) {
+    (Some(eng), Some(rl)) if eng.is_alive(rl) =>
+      ignore(eng.set_style(rl, build_overlay_root_layout_style(clean_vp)))
+    _ => ()
+  }
   let listeners : Array[(@locus.Rect) -> Unit] = []
   self.viewport_listeners.each((_, cb) => listeners.push(cb))
   for i = 0; i < listeners.length(); i = i + 1 {
