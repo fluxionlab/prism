@@ -8,7 +8,7 @@ pub(all) enum ContextMenuItem {
     shortcut~ : String?,
     checked~ : Bool,
     disabled~ : Bool,
-    height~ : Double?
+    height~ : Double?,
   )
   Separator(height~ : Double?)
 }
@@ -38,7 +38,14 @@ pub fn ContextMenuItem::action(
     Some(s) if !s.is_empty() => Some(s)
     _ => None
   }
-  Action(id~, label~, shortcut=clean_shortcut, checked~, disabled~, height=clean_h)
+  Action(
+    id~,
+    label~,
+    shortcut=clean_shortcut,
+    checked~,
+    disabled~,
+    height=clean_h,
+  )
 }
 
 ///|
@@ -98,6 +105,8 @@ pub struct ContextMenuConfig {
 
 ///|
 /// Constructs a sanitized `ContextMenuConfig`.
+/// Use `ContextMenuConfig::with_text` to customize item typography, colors, or
+/// check mark glyph.
 pub fn ContextMenuConfig::new(
   width~ : Double = 180.0,
   max_width~ : Double = 420.0,
@@ -119,19 +128,6 @@ pub fn ContextMenuConfig::new(
   separator_color~ : @locus.Color = @locus.Color::from_rgb8(216, 220, 228),
   border_color~ : @locus.Color? = Some(@locus.Color::from_rgb8(198, 204, 214)),
   corner_radius~ : Double = 6.0,
-  text_style~ : @layout.TextStyle = @layout.TextStyle::new(
-    font_size=13.0,
-    wrap=@layout.TextWrap::NoWrap,
-  ),
-  shortcut_text_style~ : @layout.TextStyle = @layout.TextStyle::new(
-    font_size=11.5,
-    wrap=@layout.TextWrap::NoWrap,
-  ),
-  text_color~ : @locus.Color = @locus.Color::from_rgb8(24, 30, 42),
-  disabled_text_color~ : @locus.Color = @locus.Color::from_rgb8(148, 158, 174),
-  shortcut_color~ : @locus.Color = @locus.Color::from_rgb8(100, 116, 139),
-  check_color~ : @locus.Color = @locus.Color::from_rgb8(37, 99, 235),
-  check_mark~ : String = "✓",
   panel_cursor~ : @wire.CursorKind = @wire.CursorKind::Arrow,
   item_cursor~ : @wire.CursorKind = @wire.CursorKind::PointingHand,
   disabled_cursor~ : @wire.CursorKind = @wire.CursorKind::Arrow,
@@ -140,7 +136,6 @@ pub fn ContextMenuConfig::new(
   let clean_w = sanitize_positive(width, 180.0)
   let raw_max_w = sanitize_positive(max_width, 420.0)
   let clean_max_w = if raw_max_w < clean_w { clean_w } else { raw_max_w }
-  let clean_check = if check_mark.is_empty() { "✓" } else { check_mark }
   {
     width: clean_w,
     max_width: clean_max_w,
@@ -162,6 +157,42 @@ pub fn ContextMenuConfig::new(
     separator_color,
     border_color,
     corner_radius: sanitize_non_negative(corner_radius),
+    text_style: @layout.TextStyle::new(
+      font_size=13.0,
+      wrap=@layout.TextWrap::NoWrap,
+    ),
+    shortcut_text_style: @layout.TextStyle::new(
+      font_size=11.5,
+      wrap=@layout.TextWrap::NoWrap,
+    ),
+    text_color: @locus.Color::from_rgb8(24, 30, 42),
+    disabled_text_color: @locus.Color::from_rgb8(148, 158, 174),
+    shortcut_color: @locus.Color::from_rgb8(100, 116, 139),
+    check_color: @locus.Color::from_rgb8(37, 99, 235),
+    check_mark: "✓",
+    panel_cursor,
+    item_cursor,
+    disabled_cursor,
+    scrim_cursor,
+  }
+}
+
+///|
+/// Returns a copy of `self` with customized text styles, text colors, or check
+/// mark glyph.
+pub fn ContextMenuConfig::with_text(
+  self : ContextMenuConfig,
+  text_style~ : @layout.TextStyle = self.text_style,
+  shortcut_text_style~ : @layout.TextStyle = self.shortcut_text_style,
+  text_color~ : @locus.Color = self.text_color,
+  disabled_text_color~ : @locus.Color = self.disabled_text_color,
+  shortcut_color~ : @locus.Color = self.shortcut_color,
+  check_color~ : @locus.Color = self.check_color,
+  check_mark~ : String = self.check_mark,
+) -> ContextMenuConfig {
+  let clean_check = if check_mark.is_empty() { "✓" } else { check_mark }
+  {
+    ..self,
     text_style,
     shortcut_text_style,
     text_color,
@@ -169,10 +200,6 @@ pub fn ContextMenuConfig::new(
     shortcut_color,
     check_color,
     check_mark: clean_check,
-    panel_cursor,
-    item_cursor,
-    disabled_cursor,
-    scrim_cursor,
   }
 }
 
@@ -315,7 +342,7 @@ fn ContextMenu::close_internal(
 }
 
 ///|
-fn is_wide_menu_char(code : Int) -> Bool {
+fn is_wide_menu_char(code : Int32) -> Bool {
   (code >= 0x1100 && code <= 0x115F) ||
   (code >= 0x2318 && code <= 0x23FF) ||
   (code >= 0x2E80 && code <= 0xA4CF) ||

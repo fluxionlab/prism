@@ -1603,7 +1603,7 @@ priv struct OverlayTestMeasurer {
 
 ///|
 fn OverlayTestMeasurer::new() -> OverlayTestMeasurer {
-  { entries: Map([]), next_id: 1, measure_calls: 0, release_calls: 0 }
+  { entries: Map([]), next_id: 1, measure_calls: 0, release_calls: 0, }
 }
 
 ///|
@@ -1823,11 +1823,18 @@ test "M-02.1 ContextMenu with @layout: visible labels, shortcuts, checkmarks, se
   assert_eq(measurer.entries.length(), 0)
   assert_eq(scene.diagnostics().active_shaped_texts, 0)
 
-  // 7. Verify auto_width=false respects fixed cfg.width even for long labels.
+  // 7. Verify auto_width=false respects fixed cfg.width even for long labels,
+  //    and ContextMenuConfig::with_text customizes typography & sanitizes check_mark.
+  let custom_text_cfg = @widgets.ContextMenuConfig::new(
+    width=160.0,
+    auto_width=false,
+  ).with_text(text_color=@locus.Color::from_rgb8(10, 20, 30), check_mark="")
+  assert_eq(custom_text_cfg.text_color, @locus.Color::from_rgb8(10, 20, 30))
+  assert_eq(custom_text_cfg.check_mark, "✓")
   let fixed_menu = @widgets.ContextMenu::try_new(
     layer,
     owner=root_scope,
-    config=@widgets.ContextMenuConfig::new(width=160.0, auto_width=false),
+    config=custom_text_cfg,
   ).unwrap()
   let fixed_placed = fixed_menu
     .open_at_point(@locus.Vec2::new(50.0, 50.0), rich_items)
