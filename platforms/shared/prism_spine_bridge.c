@@ -38,6 +38,22 @@ extern uint64_t prism_window_create_utf16_probe(
     double width,
     double height,
     double scale_factor);
+extern uint64_t prism_window_create_with_platform(
+    int32_t app_kind,
+    double width,
+    double height,
+    double scale_factor,
+    int32_t platform_tag);
+extern uint64_t prism_window_create_app_with_platform(
+    double width,
+    double height,
+    double scale_factor,
+    int32_t platform_tag);
+extern uint64_t prism_window_create_platform_probe_with_platform(
+    double width,
+    double height,
+    double scale_factor,
+    int32_t platform_tag);
 extern int32_t prism_window_render_frame(uint64_t window_handle);
 extern int32_t prism_window_dispatch_event_wire(
     uint64_t window_handle,
@@ -673,6 +689,120 @@ int32_t prism_bridge_window_create_utf16_probe(
     return init_rc;
   }
   uint64_t handle = prism_window_create_utf16_probe(width, height, scale_factor);
+  if (handle == PRISM_INVALID_WINDOW_HANDLE) {
+    int32_t err = prism_spine_last_window_error();
+    return (err != PRISM_OK) ? err : PRISM_ERR_INVALID_ARG;
+  }
+  int32_t reg_rc = prism_bridge_window_register(handle, callbacks);
+  if (reg_rc != PRISM_OK) {
+    (void)prism_window_destroy(handle);
+    return reg_rc;
+  }
+  *out_handle = handle;
+  return PRISM_OK;
+}
+
+static int is_valid_platform_tag(int32_t platform_tag) {
+  return platform_tag == PRISM_PLATFORM_MACOS ||
+         platform_tag == PRISM_PLATFORM_WINDOWS;
+}
+
+int32_t prism_bridge_window_create_with_platform(
+    int32_t app_kind,
+    double width,
+    double height,
+    double scale_factor,
+    int32_t platform_tag,
+    const prism_window_callbacks_t *callbacks,
+    uint64_t *out_handle) {
+  if (out_handle != NULL) {
+    *out_handle = PRISM_INVALID_WINDOW_HANDLE;
+  }
+  if (out_handle == NULL || callbacks == NULL ||
+      callbacks->measure_text == NULL ||
+      callbacks->release_layout_text == NULL ||
+      callbacks->on_frame_commit == NULL ||
+      !is_valid_platform_tag(platform_tag)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  int32_t init_rc = ensure_window_router_init();
+  if (init_rc != PRISM_OK) {
+    return init_rc;
+  }
+  uint64_t handle = prism_window_create_with_platform(
+      app_kind, width, height, scale_factor, platform_tag);
+  if (handle == PRISM_INVALID_WINDOW_HANDLE) {
+    int32_t err = prism_spine_last_window_error();
+    return (err != PRISM_OK) ? err : PRISM_ERR_INVALID_ARG;
+  }
+  int32_t reg_rc = prism_bridge_window_register(handle, callbacks);
+  if (reg_rc != PRISM_OK) {
+    (void)prism_window_destroy(handle);
+    return reg_rc;
+  }
+  *out_handle = handle;
+  return PRISM_OK;
+}
+
+int32_t prism_bridge_window_create_app_with_platform(
+    double width,
+    double height,
+    double scale_factor,
+    int32_t platform_tag,
+    const prism_window_callbacks_t *callbacks,
+    uint64_t *out_handle) {
+  if (out_handle != NULL) {
+    *out_handle = PRISM_INVALID_WINDOW_HANDLE;
+  }
+  if (out_handle == NULL || callbacks == NULL ||
+      callbacks->measure_text == NULL ||
+      callbacks->release_layout_text == NULL ||
+      callbacks->on_frame_commit == NULL ||
+      !is_valid_platform_tag(platform_tag)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  int32_t init_rc = ensure_window_router_init();
+  if (init_rc != PRISM_OK) {
+    return init_rc;
+  }
+  uint64_t handle = prism_window_create_app_with_platform(
+      width, height, scale_factor, platform_tag);
+  if (handle == PRISM_INVALID_WINDOW_HANDLE) {
+    int32_t err = prism_spine_last_window_error();
+    return (err != PRISM_OK) ? err : PRISM_ERR_INVALID_ARG;
+  }
+  int32_t reg_rc = prism_bridge_window_register(handle, callbacks);
+  if (reg_rc != PRISM_OK) {
+    (void)prism_window_destroy(handle);
+    return reg_rc;
+  }
+  *out_handle = handle;
+  return PRISM_OK;
+}
+
+int32_t prism_bridge_window_create_platform_probe_with_platform(
+    double width,
+    double height,
+    double scale_factor,
+    int32_t platform_tag,
+    const prism_window_callbacks_t *callbacks,
+    uint64_t *out_handle) {
+  if (out_handle != NULL) {
+    *out_handle = PRISM_INVALID_WINDOW_HANDLE;
+  }
+  if (out_handle == NULL || callbacks == NULL ||
+      callbacks->measure_text == NULL ||
+      callbacks->release_layout_text == NULL ||
+      callbacks->on_frame_commit == NULL ||
+      !is_valid_platform_tag(platform_tag)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  int32_t init_rc = ensure_window_router_init();
+  if (init_rc != PRISM_OK) {
+    return init_rc;
+  }
+  uint64_t handle = prism_window_create_platform_probe_with_platform(
+      width, height, scale_factor, platform_tag);
   if (handle == PRISM_INVALID_WINDOW_HANDLE) {
     int32_t err = prism_spine_last_window_error();
     return (err != PRISM_OK) ? err : PRISM_ERR_INVALID_ARG;

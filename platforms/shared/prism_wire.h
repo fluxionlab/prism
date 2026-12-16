@@ -254,6 +254,51 @@ extern "C" {
 #define PRISM_PAINT_LINEAR_GRADIENT 2
 #define PRISM_PAINT_RADIAL_GRADIENT 3
 
+#define PRISM_LOCUS_GRADIENT_STOP_BYTES 40
+
+#define PRISM_FILL_RULE_NON_ZERO 0
+#define PRISM_FILL_RULE_EVEN_ODD 1
+
+#define PRISM_PATH_CMD_MOVE_TO 0
+#define PRISM_PATH_CMD_LINE_TO 1
+#define PRISM_PATH_CMD_QUAD_TO 2
+#define PRISM_PATH_CMD_CUBIC_TO 3
+#define PRISM_PATH_CMD_CLOSE 4
+
+#define PRISM_STROKE_CAP_BUTT 0
+#define PRISM_STROKE_CAP_ROUND 1
+#define PRISM_STROKE_CAP_SQUARE 2
+
+#define PRISM_STROKE_JOIN_MITER 0
+#define PRISM_STROKE_JOIN_ROUND 1
+#define PRISM_STROKE_JOIN_BEVEL 2
+
+#define PRISM_STROKE_ALIGN_CENTER 0
+#define PRISM_STROKE_ALIGN_INSIDE 1
+#define PRISM_STROKE_ALIGN_OUTSIDE 2
+
+#define PRISM_BLEND_MODE_NORMAL 0
+#define PRISM_BLEND_MODE_MULTIPLY 1
+#define PRISM_BLEND_MODE_SCREEN 2
+#define PRISM_BLEND_MODE_OVERLAY 3
+#define PRISM_BLEND_MODE_DARKEN 4
+#define PRISM_BLEND_MODE_LIGHTEN 5
+#define PRISM_BLEND_MODE_PLUS_LIGHTER 6
+#define PRISM_BLEND_MODE_SRC_IN 7
+#define PRISM_BLEND_MODE_DST_IN 8
+#define PRISM_BLEND_MODE_CLEAR 9
+
+#define PRISM_TEXT_DECO_NONE 0
+#define PRISM_TEXT_DECO_UNDERLINE 1
+#define PRISM_TEXT_DECO_LINE_THROUGH 2
+#define PRISM_TEXT_DECO_OVERLINE 3
+
+#define PRISM_IMAGE_FIT_FILL 0
+#define PRISM_IMAGE_FIT_CONTAIN 1
+#define PRISM_IMAGE_FIT_COVER 2
+#define PRISM_IMAGE_FIT_SCALE_DOWN 3
+#define PRISM_IMAGE_FIT_NONE 4
+
 typedef struct prism_vec2 {
   double x;
   double y;
@@ -465,6 +510,18 @@ typedef struct prism_locus_op {
   /* Paint / stroke summary */
   int32_t paint_kind;
   prism_color_t color;
+  /* Zero-copy gradient paint view (LinearGradient / RadialGradient) */
+  prism_vec2_t gradient_start;
+  prism_vec2_t gradient_end;
+  prism_vec2_t gradient_center;
+  double gradient_radius;
+  int32_t gradient_stop_count;
+  const uint8_t *gradient_stops_le_bytes;
+  /* Zero-copy vector path view (PushClipPath / DrawPathFill / DrawPathStroke) */
+  int32_t path_fill_rule;
+  int32_t path_command_count;
+  const uint8_t *path_commands_le_bytes;
+  int32_t path_commands_wire_bytes;
   double stroke_width;
   double stroke_miter_limit;
   int32_t stroke_cap;
@@ -499,9 +556,33 @@ typedef struct prism_locus_op_cursor {
   int32_t offset;
 } prism_locus_op_cursor_t;
 
+typedef struct prism_locus_path_cmd {
+  int32_t tag;     /* PRISM_PATH_CMD_MOVE_TO .. PRISM_PATH_CMD_CLOSE */
+  int32_t reserved;
+  prism_vec2_t p0; /* MoveTo/LineTo point, QuadTo ctrl, CubicTo c1 */
+  prism_vec2_t p1; /* QuadTo to, CubicTo c2 */
+  prism_vec2_t p2; /* CubicTo to */
+} prism_locus_path_cmd_t;
+
+typedef struct prism_locus_path_cursor {
+  const uint8_t *commands_le_bytes;
+  int32_t wire_bytes;
+  int32_t command_count;
+  int32_t index;
+  int32_t offset;
+} prism_locus_path_cursor_t;
+
 void prism_locus_op_cursor_init(
     prism_locus_op_cursor_t *cursor,
     const prism_frame_commit_view_t *view);
+
+/* Initializes an op cursor over a standalone validated @locus DisplayFrame buffer. */
+void prism_locus_op_cursor_init_raw(
+    prism_locus_op_cursor_t *cursor,
+    const uint8_t *display_bytes,
+    int32_t display_len,
+    int32_t damage_count,
+    int32_t command_count);
 
 /*
  * Advances cursor and populates `out_op`.
@@ -510,6 +591,30 @@ void prism_locus_op_cursor_init(
 int32_t prism_locus_next_op(
     prism_locus_op_cursor_t *cursor,
     prism_locus_op_t *out_op);
+
+/*
+ * Safe little-endian accessor for the `index`-th gradient stop of a decoded
+ * LinearGradient or RadialGradient op (each stop is 40 bytes: f64 offset + 4*f64 rgba).
+ * Returns PRISM_OK on success, or PRISM_ERR_INVALID_ARG if out of range / non-gradient.
+ */
+int32_t prism_locus_op_gradient_stop(
+    const prism_locus_op_t *op,
+    int32_t index,
+    double *out_offset,
+    prism_color_t *out_color);
+
+/* Initializes a zero-copy path command cursor over a decoded path op. */
+void prism_locus_path_cursor_init(
+    prism_locus_path_cursor_t *cursor,
+    const prism_locus_op_t *op);
+
+/*
+ * Advances path cursor and populates `out_cmd`.
+ * Returns 1 if a command was decoded, 0 at end of path, or negative PRISM_ERR_* on error.
+ */
+int32_t prism_locus_path_next_cmd(
+    prism_locus_path_cursor_t *cursor,
+    prism_locus_path_cmd_t *out_cmd);
 
 /* ---- Downlink A11yUpdate ("PRMA" v1) wire decoder & zero-copy views (D-03) ---- */
 

@@ -118,6 +118,11 @@ if [[ "$HOST_OS" == "Darwin" || "$HOST_OS" == "Linux" ]]; then
     echo "error: expected exported symbol prism_window_create_app in $ARCHIVE_PATH" >&2
     exit 1
   fi
+  if ! grep -Eq '^[0-9a-fA-F]+[[:space:]]+[Tt][[:space:]]+_?prism_window_create_with_platform$' "$NM_OUT" ||
+     ! grep -Eq '^[0-9a-fA-F]+[[:space:]]+[Tt][[:space:]]+_?prism_window_create_app_with_platform$' "$NM_OUT"; then
+    echo "error: expected exported symbols prism_window_create_with_platform and prism_window_create_app_with_platform in $ARCHIVE_PATH" >&2
+    exit 1
+  fi
 elif [[ "$IS_WINDOWS" -eq 1 ]]; then
   if ! command -v dumpbin.exe >/dev/null 2>&1; then
     echo "error: dumpbin.exe not found in PATH (MSVC developer environment required)" >&2
@@ -136,6 +141,11 @@ elif [[ "$IS_WINDOWS" -eq 1 ]]; then
   fi
   if ! grep -Eq 'SECT[0-9a-fA-F]+[[:space:]].*External[[:space:]]+\|[[:space:]]+_?prism_window_create_app([[:space:]]|$)' "$DUMPBIN_OUT"; then
     echo "error: expected exported symbol prism_window_create_app in $ARCHIVE_PATH" >&2
+    exit 1
+  fi
+  if ! grep -Eq 'SECT[0-9a-fA-F]+[[:space:]].*External[[:space:]]+\|[[:space:]]+_?prism_window_create_with_platform([[:space:]]|$)' "$DUMPBIN_OUT" ||
+     ! grep -Eq 'SECT[0-9a-fA-F]+[[:space:]].*External[[:space:]]+\|[[:space:]]+_?prism_window_create_app_with_platform([[:space:]]|$)' "$DUMPBIN_OUT"; then
+    echo "error: expected exported symbols prism_window_create_with_platform and prism_window_create_app_with_platform in $ARCHIVE_PATH" >&2
     exit 1
   fi
 fi
@@ -178,6 +188,7 @@ if [[ "$RUN_C11" -eq 1 ]]; then
     "$ROOT_DIR/platforms/shared/prism_a11y_tree.c"
     "$ROOT_DIR/platforms/shared/prism_menu_tree.c"
     "$ROOT_DIR/platforms/shared/prism_text_pool.c"
+    "$ROOT_DIR/platforms/shared/prism_image_pool.c"
     "$ROOT_DIR/platforms/shared/prism_spine_bridge.c"
     "$ROOT_DIR/platforms/shared/test_c11_roundtrip.c"
   )
@@ -207,6 +218,7 @@ if [[ "$RUN_C11" -eq 1 ]]; then
 #include "prism_a11y_tree.h"
 #include "prism_menu_tree.h"
 #include "prism_text_pool.h"
+#include "prism_image_pool.h"
 #include "prism_spine_bridge.h"
 int main() { return PRISM_OK; }
 EOF
@@ -250,6 +262,7 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
     "$ROOT_DIR/platforms/shared/prism_a11y_tree.c"
     "$ROOT_DIR/platforms/shared/prism_menu_tree.c"
     "$ROOT_DIR/platforms/shared/prism_text_pool.c"
+    "$ROOT_DIR/platforms/shared/prism_image_pool.c"
     "$ROOT_DIR/platforms/shared/prism_spine_bridge.c"
   )
   MACOS_OBJC_SRCS=(
@@ -392,6 +405,7 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
     "$ROOT_DIR/platforms/shared/prism_a11y_tree.c"
     "$ROOT_DIR/platforms/shared/prism_menu_tree.c"
     "$ROOT_DIR/platforms/shared/prism_text_pool.c"
+    "$ROOT_DIR/platforms/shared/prism_image_pool.c"
     "$ROOT_DIR/platforms/shared/prism_spine_bridge.c"
   )
   WIN_CPP_SRCS=(
