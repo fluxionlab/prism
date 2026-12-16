@@ -770,6 +770,30 @@ static NSMenu *prism_make_plain_release_menu(void) {
   return m;
 }
 
+static void detach_menu_from_all_nswindows(NSMenu *menu_to_detach, NSWindow *host_win) {
+  if (menu_to_detach == nil) {
+    return;
+  }
+  if (host_win != nil && [host_win menu] == menu_to_detach) {
+    [host_win setMenu:nil];
+  }
+  /*
+   * On modern macOS (e.g., macOS 27 / Sequoia+ TextInputUIMacHelper), system
+   * auxiliary NSWindows such as `TUINSWindow` lazily awaken while a host menu
+   * is `[NSApp mainMenu]`, causing `-[NSWindow _commonAwake]` to retain it via
+   * `-[NSWindow setMenu:]`. Detach only windows pointing at `menu_to_detach`
+   * to preserve strict multi-window isolation while ensuring zero ARC leaks.
+   */
+  if (NSApp != nil) {
+    NSArray<NSWindow *> *windows = [[NSApp windows] copy];
+    for (NSWindow *w in windows) {
+      if ([w menu] == menu_to_detach) {
+        [w setMenu:nil];
+      }
+    }
+  }
+}
+
 static void detach_main_menu_from_nsapp_cleanly(NSMenu *menu_to_detach) {
   if (menu_to_detach != nil && [NSApp mainMenu] == menu_to_detach) {
     /*
@@ -815,9 +839,7 @@ void prism_macos_menu_flush(prism_macos_menu_t *menu) {
       detach_main_menu_from_nsapp_cleanly(menu->main_menu);
       detach_and_clear_appkit_items(menu);
       NSWindow *win = (menu->host != NULL) ? prism_macos_host_get_nswindow(menu->host) : nil;
-      if (win != nil && menu->main_menu != nil && [win menu] == menu->main_menu) {
-        [win setMenu:nil];
-      }
+      detach_menu_from_all_nswindows(menu->main_menu, win);
       menu->main_menu = nil;
       if (menu->action_target != nil) {
         [menu->action_target invalidate];
@@ -912,9 +934,7 @@ void prism_macos_menu_teardown(prism_macos_menu_t *menu) {
     detach_main_menu_from_nsapp_cleanly(menu->main_menu);
     detach_and_clear_appkit_items(menu);
     NSWindow *win = (menu->host != NULL) ? prism_macos_host_get_nswindow(menu->host) : nil;
-    if (win != nil && menu->main_menu != nil && [win menu] == menu->main_menu) {
-      [win setMenu:nil];
-    }
+    detach_menu_from_all_nswindows(menu->main_menu, win);
     if (menu->action_target != nil) {
       [menu->action_target invalidate];
       menu->action_target = nil;
