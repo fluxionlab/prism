@@ -8286,69 +8286,87 @@ static void test_m03_def02_nested_blend_layers_and_unbalanced_clips(
     ww_i32(&df, PRISM_LOCUS_OP_POP_OPACITY_LAYER); ww_i32(&df, 8); ops += 1; /* Pop Screen */
   }
 
-  /* Case C: Unbalanced PushClipRect inside offscreen Multiply layer (missing PopClip) */
-  {
-    size_t s = df.len;
-    ww_i32(&df, PRISM_LOCUS_OP_DRAW_RECT_FILL);
-    ww_i32(&df, 0);
-    ww_rect(&df, 180.0, 20.0, 60.0, 60.0);
-    ww_paint_solid(&df, 0.0, 1.0, 1.0, 1.0);
-    ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
-    ops += 1;
-
-    s = df.len;
-    ww_i32(&df, PRISM_LOCUS_OP_PUSH_OPACITY_LAYER);
-    ww_i32(&df, 0);
-    ww_f64(&df, 1.0);
-    ww_rect(&df, 180.0, 20.0, 60.0, 60.0);
-    ww_i32(&df, PRISM_BLEND_MODE_MULTIPLY);
-    ww_i32(&df, 0);
-    ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
-    ops += 1;
-
-    s = df.len;
-    ww_i32(&df, PRISM_LOCUS_OP_PUSH_CLIP_RECT);
-    ww_i32(&df, 0);
-    ww_rect(&df, 190.0, 30.0, 40.0, 40.0);
-    ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
-    ops += 1;
-
-    s = df.len;
-    ww_i32(&df, PRISM_LOCUS_OP_DRAW_RECT_FILL);
-    ww_i32(&df, 0);
-    ww_rect(&df, 180.0, 20.0, 60.0, 60.0);
-    ww_paint_solid(&df, 1.0, 0.0, 1.0, 1.0);
-    ww_patch_i32(&df, s + 4, static_cast<int32_t>(df.len - s));
-    ops += 1;
-
-    /* Crossed stack: PopOpacityLayer BEFORE PopClip (wire-valid balanced counts, crossed nesting).
-     * Before DEF-02 fix, PopOpacityLayer destroyed entry.layer_dc while clip_stack still held
-     * a dangling owner_rt pointer to entry.layer_dc, causing PopClip (or EOF unwind) to UAF! */
-    ww_i32(&df, PRISM_LOCUS_OP_POP_OPACITY_LAYER); ww_i32(&df, 8); ops += 1;
-    ww_i32(&df, PRISM_LOCUS_OP_POP_CLIP); ww_i32(&df, 8); ops += 1;
-  }
-
-  CHECK_EQ_I32(ww_rasterize_df(host, &df, ops), PRISM_OK, "DEF-02 nested blend + crossed clip rasterize ok");
-  CHECK_EQ_I32(prism_windows_host_read_pixels(host, fb.data(), fb.size()), PRISM_OK, "read DEF-02 fb");
+  /* Frame 1 (Cases A + B): strictly wire-valid nested BlendMode+Normal and BlendMode+BlendMode */
+  CHECK_EQ_I32(ww_rasterize_df(host, &df, ops), PRISM_OK, "DEF-02 nested blend Frame 1 rasterize ok");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, fb.data(), fb.size()), PRISM_OK, "read DEF-02 Frame 1 fb");
 
   uint8_t pa[4], pb_l[4], pb_r[4], pc_in[4], pc_out[4];
   sample_pixel(fb.data(), pw, ph, 50, 50, pa);
   sample_pixel(fb.data(), pw, ph, 115, 50, pb_l);
   sample_pixel(fb.data(), pw, ph, 145, 50, pb_r);
-  sample_pixel(fb.data(), pw, ph, 210, 50, pc_in);
-  sample_pixel(fb.data(), pw, ph, 183, 23, pc_out);
 
   CHECK(color_near(pa, 0, 128, 255, 6), "DEF-02 Case A: Multiply(Cyan, Normal(0.5, Magenta)) == (0,128,255)");
   CHECK(color_near(pb_l, 153, 0, 204, 6), "DEF-02 Case B left: Screen(0.6R, Multiply(0.8C, M)) == (153,0,204)");
   CHECK(color_near(pb_r, 153, 153, 0, 6), "DEF-02 Case B right: outer continuation Screen(0.6R, 0.6G) == (153,153,0)");
+
+  /* Frame 2 (Case C): Unbalanced PushClipRect inside offscreen Multiply layer (missing PopClip before PopOpacityLayer).
+   * First verify the strict wire decoder rejects it with PRISM_ERR_UNBALANCED_STACK, then invoke
+   * rasterize_commit_to_backing directly to verify PopOpacityLayer unwinds layer_dc clips BEFORE
+   * destroying layer_dc (preventing UAF on layer_dc) while preserving exact clipped Multiply output. */
+  win_wire_buf_t df_c;
+  ww_begin_df_rect(&df_c, 180.0, 20.0, 60.0, 60.0);
+  int32_t ops_c = 0;
+  {
+    size_t s = df_c.len;
+    ww_i32(&df_c, PRISM_LOCUS_OP_DRAW_RECT_FILL);
+    ww_i32(&df_c, 0);
+    ww_rect(&df_c, 180.0, 20.0, 60.0, 60.0);
+    ww_paint_solid(&df_c, 0.0, 1.0, 1.0, 1.0);
+    ww_patch_i32(&df_c, s + 4, static_cast<int32_t>(df_c.len - s));
+    ops_c += 1;
+
+    s = df_c.len;
+    ww_i32(&df_c, PRISM_LOCUS_OP_PUSH_OPACITY_LAYER);
+    ww_i32(&df_c, 0);
+    ww_f64(&df_c, 1.0);
+    ww_rect(&df_c, 180.0, 20.0, 60.0, 60.0);
+    ww_i32(&df_c, PRISM_BLEND_MODE_MULTIPLY);
+    ww_i32(&df_c, 0);
+    ww_patch_i32(&df_c, s + 4, static_cast<int32_t>(df_c.len - s));
+    ops_c += 1;
+
+    s = df_c.len;
+    ww_i32(&df_c, PRISM_LOCUS_OP_PUSH_CLIP_RECT);
+    ww_i32(&df_c, 0);
+    ww_rect(&df_c, 190.0, 30.0, 40.0, 40.0);
+    ww_patch_i32(&df_c, s + 4, static_cast<int32_t>(df_c.len - s));
+    ops_c += 1;
+
+    s = df_c.len;
+    ww_i32(&df_c, PRISM_LOCUS_OP_DRAW_RECT_FILL);
+    ww_i32(&df_c, 0);
+    ww_rect(&df_c, 180.0, 20.0, 60.0, 60.0);
+    ww_paint_solid(&df_c, 1.0, 0.0, 1.0, 1.0);
+    ww_patch_i32(&df_c, s + 4, static_cast<int32_t>(df_c.len - s));
+    ops_c += 1;
+
+    /* Deliberately omit PopClip before PopOpacityLayer! */
+    ww_i32(&df_c, PRISM_LOCUS_OP_POP_OPACITY_LAYER); ww_i32(&df_c, 8); ops_c += 1;
+  }
+  CHECK_EQ_I32(ww_rasterize_df(host, &df_c, ops_c), PRISM_ERR_UNBALANCED_STACK,
+               "DEF-02 Case C wire decoder rejects unbalanced clip inside blend layer");
+  prism_frame_commit_view_t raw_c_view = {};
+  raw_c_view.raw_bytes = df_c.data;
+  raw_c_view.raw_len = df_c.len;
+  raw_c_view.frame_seq = 2;
+  raw_c_view.flags = PRISM_FRAME_FLAG_HAS_DAMAGE | PRISM_FRAME_FLAG_HAS_OPS;
+  raw_c_view.display_frame_bytes = df_c.data;
+  raw_c_view.display_frame_len = static_cast<int32_t>(df_c.len);
+  raw_c_view.damage_count = 1;
+  raw_c_view.command_count = ops_c;
+  CHECK_EQ_I32(prism_windows_host_rasterize_commit_for_test(host, &raw_c_view), PRISM_OK,
+               "DEF-02 Case C direct rasterize unwinds layer_dc clips before PopOpacityLayer");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, fb.data(), fb.size()), PRISM_OK, "read DEF-02 Frame 2 fb");
+  sample_pixel(fb.data(), pw, ph, 210, 50, pc_in);
+  sample_pixel(fb.data(), pw, ph, 183, 23, pc_out);
   CHECK(color_near(pc_in, 0, 0, 255, 4), "DEF-02 Case C clipped interior: Multiply(Cyan, Magenta) == Blue");
   CHECK(color_near(pc_out, 0, 255, 255, 4), "DEF-02 Case C outside clip: backdrop Cyan untouched");
 
-  /* Frame 2 (Case D): Unbalanced PushOpacityLayer(Multiply) + PushClipRect left open at EOF.
+  /* Frame 3 (Case D): Unbalanced PushOpacityLayer(Multiply) + PushClipRect left open at EOF.
    * First verify the strict wire decoder rejects unclosed stacks with PRISM_ERR_UNBALANCED_STACK,
    * then feed the raw view directly into rasterize_commit_to_backing to exercise EOF defensive unwind. */
   win_wire_buf_t df_unbal;
-  ww_begin_df(&df_unbal, 360.0, 140.0);
+  ww_begin_df_rect(&df_unbal, 260.0, 20.0, 60.0, 60.0);
   int32_t ops2 = 0;
   {
     size_t s = df_unbal.len;
@@ -8382,7 +8400,7 @@ static void test_m03_def02_nested_blend_layers_and_unbalanced_clips(
   prism_frame_commit_view_t raw_unbal_view = {};
   raw_unbal_view.raw_bytes = df_unbal.data;
   raw_unbal_view.raw_len = df_unbal.len;
-  raw_unbal_view.frame_seq = 2;
+  raw_unbal_view.frame_seq = 3;
   raw_unbal_view.flags = PRISM_FRAME_FLAG_HAS_DAMAGE | PRISM_FRAME_FLAG_HAS_OPS;
   raw_unbal_view.display_frame_bytes = df_unbal.data;
   raw_unbal_view.display_frame_len = static_cast<int32_t>(df_unbal.len);
