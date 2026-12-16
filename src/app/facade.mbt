@@ -14,35 +14,131 @@ fn sanitize_window_dim(value : Double, fallback : Double) -> Double {
 }
 
 ///|
+/// Window presentation mode for native desktop shells (`Headless` offscreen CI
+/// vs `Onscreen` visible interactive window).
+#derive(Eq, Debug)
+pub(all) enum WindowMode {
+  Headless
+  Onscreen
+}
+
+///|
+/// Preferred window chrome appearance (`System`, `Light`, `Dark`).
+#derive(Eq, Debug)
+pub(all) enum WindowAppearance {
+  System
+  Light
+  Dark
+}
+
+///|
 /// Declarative window creation parameters for `DesktopApp`.
 /// All floating-point fields are sanitized on construction so `WindowConfig`
-/// never stores `NaN`, infinite, or non-positive values.
+/// never stores `NaN`, infinite, or non-positive values and always maintains
+/// `min_width <= max_width` and `min_height <= max_height`.
 #derive(Eq, Debug)
 pub struct WindowConfig {
   width : Double
   height : Double
   scale_factor : Double
   platform : @focus.PlatformKind
+  window_mode : WindowMode
+  title : String
+  min_width : Double
+  min_height : Double
+  max_width : Double
+  max_height : Double
+  appearance : WindowAppearance
+  vsync_coalescing : Bool
+  caret_blink_ms : Int32
 }
 
 ///|
-/// Constructs a sanitized `WindowConfig`.
+/// Constructs a sanitized `WindowConfig`. Default values preserve headless
+/// offscreen semantics for full backward compatibility.
 pub fn WindowConfig::new(
   width? : Double = 800.0,
   height? : Double = 600.0,
   scale_factor? : Double = 1.0,
   platform? : @focus.PlatformKind = @focus.PlatformKind::MacOS,
+  window_mode? : WindowMode = WindowMode::Headless,
+  title? : String = "",
+  min_width? : Double = 1.0,
+  min_height? : Double = 1.0,
+  max_width? : Double = 16384.0,
+  max_height? : Double = 16384.0,
+  appearance? : WindowAppearance = WindowAppearance::System,
+  vsync_coalescing? : Bool = false,
+  caret_blink_ms? : Int32 = 0,
 ) -> WindowConfig {
+  let clean_min_w = sanitize_window_dim(min_width, 1.0)
+  let clean_min_h = sanitize_window_dim(min_height, 1.0)
+  let raw_max_w = sanitize_window_dim(max_width, 16384.0)
+  let raw_max_h = sanitize_window_dim(max_height, 16384.0)
+  let clean_max_w = if raw_max_w < clean_min_w {
+    clean_min_w
+  } else {
+    raw_max_w
+  }
+  let clean_max_h = if raw_max_h < clean_min_h {
+    clean_min_h
+  } else {
+    raw_max_h
+  }
+  let clean_blink = if caret_blink_ms < 0 { 0 } else { caret_blink_ms }
   {
     width: sanitize_window_dim(width, 800.0),
     height: sanitize_window_dim(height, 600.0),
     scale_factor: sanitize_window_dim(scale_factor, 1.0),
     platform,
+    window_mode,
+    title,
+    min_width: clean_min_w,
+    min_height: clean_min_h,
+    max_width: clean_max_w,
+    max_height: clean_max_h,
+    appearance,
+    vsync_coalescing,
+    caret_blink_ms: clean_blink,
   }
 }
 
 ///|
-/// Returns the default `WindowConfig` (`800x600`, `1.0x`, `MacOS`).
+/// Returns an onscreen interactive `WindowConfig` preset with VSync frame
+/// coalescing and standard caret blink timing enabled.
+pub fn WindowConfig::onscreen(
+  width? : Double = 1024.0,
+  height? : Double = 680.0,
+  scale_factor? : Double = 1.0,
+  platform? : @focus.PlatformKind = @focus.PlatformKind::MacOS,
+  title? : String = "Prism",
+  min_width? : Double = 320.0,
+  min_height? : Double = 240.0,
+  max_width? : Double = 16384.0,
+  max_height? : Double = 16384.0,
+  appearance? : WindowAppearance = WindowAppearance::System,
+  vsync_coalescing? : Bool = true,
+  caret_blink_ms? : Int32 = 530,
+) -> WindowConfig {
+  WindowConfig::new(
+    width~,
+    height~,
+    scale_factor~,
+    platform~,
+    window_mode=WindowMode::Onscreen,
+    title~,
+    min_width~,
+    min_height~,
+    max_width~,
+    max_height~,
+    appearance~,
+    vsync_coalescing~,
+    caret_blink_ms~,
+  )
+}
+
+///|
+/// Returns the default `WindowConfig` (`800x600`, `1.0x`, `MacOS`, `Headless`).
 pub fn WindowConfig::default() -> WindowConfig {
   WindowConfig::new()
 }
@@ -158,6 +254,29 @@ pub fn DesktopApp::dispatch_event(
   event : @wire.HostEvent,
 ) -> Result[@wire.DecodedFrameCommit, WindowError] {
   self.host.send_event(handle, event)
+}
+
+///|
+/// Dispatches a typed `@wire.HostEvent` to `handle` WITHOUT rendering a frame,
+/// allowing multiple high-frequency inputs to coalesce into a single subsequent
+/// `DesktopApp::render_frame` call. `HostEvent::Close` still tears down
+/// immediately and returns `Ok(Some(teardown_commit))`.
+pub fn DesktopApp::dispatch_event_only(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+  event : @wire.HostEvent,
+) -> Result[@wire.DecodedFrameCommit?, WindowError] {
+  self.host.send_event_only(handle, event)
+}
+
+///|
+/// Renders and commits one incremental frame for `handle` (typically following
+/// one or more coalesced `DesktopApp::dispatch_event_only` inputs).
+pub fn DesktopApp::render_frame(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+) -> Result[@wire.DecodedFrameCommit, WindowError] {
+  self.host.render_frame(handle)
 }
 
 ///|

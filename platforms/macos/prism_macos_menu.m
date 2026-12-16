@@ -759,6 +759,27 @@ void prism_macos_menu_on_update(
   }
 }
 
+static NSMenu *prism_make_plain_release_menu(void) {
+  NSMenu *m = [[NSMenu alloc] initWithTitle:@"MainMenu"];
+  NSMenuItem *viewItem = [[NSMenuItem alloc] initWithTitle:@"View" action:nil keyEquivalent:@""];
+  [viewItem setSubmenu:[[NSMenu alloc] initWithTitle:@"View"]];
+  [m addItem:viewItem];
+  return m;
+}
+
+static void detach_main_menu_from_nsapp_cleanly(NSMenu *menu_to_detach) {
+  if (menu_to_detach != nil && [NSApp mainMenu] == menu_to_detach) {
+    /*
+     * On macOS AppKit, once NSApp has entered `-run` in Regular mode, AppKit's
+     * menu-bar manager caches the most recently installed "View" submenu until
+     * replaced by another menu bar. Briefly swapping a plain system NSMenu before
+     * setting `nil` guarantees immediate ARC deallocation of `PrismMacosMenu`.
+     */
+    [NSApp setMainMenu:prism_make_plain_release_menu()];
+    [NSApp setMainMenu:nil];
+  }
+}
+
 void prism_macos_menu_flush(prism_macos_menu_t *menu) {
   if (menu == NULL || !menu->needs_flush || menu->in_flush) {
     return;
@@ -786,15 +807,13 @@ void prism_macos_menu_flush(prism_macos_menu_t *menu) {
     menu->needs_flush = 0;
 
     if (menu->tree.root_count <= 0 && prism_menu_tree_live_count(&menu->tree) == 0) {
-      /* Empty menu bar: detach only if NSApp.mainMenu belongs to this window (N-04). */
-      if (menu->main_menu != nil && [NSApp mainMenu] == menu->main_menu) {
-        [NSApp setMainMenu:nil];
-      }
+      /* Empty menu bar: clear children first, then detach if NSApp.mainMenu belongs to this window (N-04). */
+      detach_and_clear_appkit_items(menu);
+      detach_main_menu_from_nsapp_cleanly(menu->main_menu);
       NSWindow *win = (menu->host != NULL) ? prism_macos_host_get_nswindow(menu->host) : nil;
       if (win != nil && menu->main_menu != nil && [win menu] == menu->main_menu) {
         [win setMenu:nil];
       }
-      detach_and_clear_appkit_items(menu);
       menu->main_menu = nil;
       if (menu->action_target != nil) {
         [menu->action_target invalidate];
@@ -885,15 +904,13 @@ void prism_macos_menu_teardown(prism_macos_menu_t *menu) {
     menu->removed_item_count = 0;
     menu->has_attached_once = 0;
 
-    /* N-04 multi-window isolation: ONLY clear NSApp.mainMenu if it belongs to this window! */
-    if (menu->main_menu != nil && [NSApp mainMenu] == menu->main_menu) {
-      [NSApp setMainMenu:nil];
-    }
+    /* N-04 multi-window isolation: clear items first, then ONLY detach NSApp.mainMenu if it belongs to this window! */
+    detach_and_clear_appkit_items(menu);
+    detach_main_menu_from_nsapp_cleanly(menu->main_menu);
     NSWindow *win = (menu->host != NULL) ? prism_macos_host_get_nswindow(menu->host) : nil;
     if (win != nil && menu->main_menu != nil && [win menu] == menu->main_menu) {
       [win setMenu:nil];
     }
-    detach_and_clear_appkit_items(menu);
     if (menu->action_target != nil) {
       [menu->action_target invalidate];
       menu->action_target = nil;

@@ -790,22 +790,24 @@ pub fn AppSession::render_frame_wire(
 }
 
 ///|
-/// Dispatches a decoded `HostEvent` inside `@delta.Runtime::batch` and produces
-/// the resulting downlink `FrameCommit` wire buffer (or performs immediate
-/// no-next-frame teardown on `HostEvent::Close`).
-pub fn AppSession::dispatch_event(
+/// Dispatches a decoded `HostEvent` inside `@delta.Runtime::batch` WITHOUT
+/// triggering layout solve, `SceneGraph::flush_frame`, or `FrameCommit` wire
+/// encoding (enabling high-frequency input coalescing onto VSync ticks).
+/// Returns `None` for regular events; `HostEvent::Close` immediately performs
+/// no-next-frame teardown and returns `Some(teardown_commit_bytes)`.
+pub fn AppSession::dispatch_event_only(
   self : AppSession,
   event : @wire.HostEvent,
   measurer : &@layout.TextMeasurer,
-) -> Bytes {
+) -> Bytes? {
   if self.disposed {
-    return self.render_frame_wire(measurer)
+    return None
   }
   match event {
-    Close => return self.destroy_wire(measurer)
+    Close => return Some(self.destroy_wire(measurer))
     SurfaceLost => {
       self.on_surface_lost()
-      return self.render_frame_wire(measurer)
+      return None
     }
     _ => ()
   }
@@ -1145,7 +1147,37 @@ pub fn AppSession::dispatch_event(
       IdleTick | Close | SurfaceLost => ()
     }
   })
-  self.render_frame_wire(measurer)
+  None
+}
+
+///|
+/// Dispatches a decoded `HostEvent` inside `@delta.Runtime::batch` and produces
+/// the resulting downlink `FrameCommit` wire buffer (or performs immediate
+/// no-next-frame teardown on `HostEvent::Close`).
+pub fn AppSession::dispatch_event(
+  self : AppSession,
+  event : @wire.HostEvent,
+  measurer : &@layout.TextMeasurer,
+) -> Bytes {
+  match self.dispatch_event_only(event, measurer) {
+    Some(teardown_bytes) => teardown_bytes
+    None => self.render_frame_wire(measurer)
+  }
+}
+
+///|
+/// Decodes raw uplink `HostEvent` wire bytes strictly before dispatching WITHOUT
+/// triggering layout solve or `FrameCommit` encoding (except `HostEvent::Close`,
+/// which immediately tears down and returns `Ok(Some(teardown_bytes))`).
+pub fn AppSession::dispatch_event_wire_only(
+  self : AppSession,
+  event_bytes : Bytes,
+  measurer : &@layout.TextMeasurer,
+) -> Result[Bytes?, @wire.ProtocolError] {
+  match @wire.decode_host_event(event_bytes) {
+    Ok(ev) => Ok(self.dispatch_event_only(ev, measurer))
+    Err(e) => Err(e)
+  }
 }
 
 ///|

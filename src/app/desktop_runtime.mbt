@@ -219,6 +219,53 @@ pub fn DesktopRuntime::render_frame_wire(
 }
 
 ///|
+/// Dispatches a decoded `HostEvent` to `handle` WITHOUT triggering layout solve,
+/// `SceneGraph::flush_frame`, or `FrameCommit` encoding (enabling high-frequency
+/// input coalescing onto VSync ticks). Returns `Ok(None)` for regular events.
+/// `HostEvent::Close` immediately tears down and retires `handle`, returning
+/// `Ok(Some(teardown_commit_bytes))`.
+pub fn DesktopRuntime::dispatch_event_only(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  event : @wire.HostEvent,
+  measurer : &@layout.TextMeasurer,
+) -> Result[Bytes?, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) =>
+      match event {
+        Close =>
+          match self.destroy_window_wire(handle, measurer) {
+            Ok(b) => Ok(Some(b))
+            Err(e) => Err(e)
+          }
+        _ => Ok(session.dispatch_event_only(event, measurer))
+      }
+  }
+}
+
+///|
+/// Strictly decodes and dispatches an uplink `HostEvent` wire buffer to `handle`
+/// WITHOUT triggering layout or `FrameCommit` emission (except `HostEvent::Close`,
+/// which immediately tears down and returns `Ok(Some(teardown_commit_bytes))`).
+/// Stale handles are rejected before decoding/mutation.
+pub fn DesktopRuntime::dispatch_event_wire_only(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  event_bytes : Bytes,
+  measurer : &@layout.TextMeasurer,
+) -> Result[Bytes?, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok(_) =>
+      match @wire.decode_host_event(event_bytes) {
+        Err(e) => Err(WindowError::Protocol(e))
+        Ok(ev) => self.dispatch_event_only(handle, ev, measurer)
+      }
+  }
+}
+
+///|
 /// Dispatches a decoded `HostEvent` to `handle`. `HostEvent::Close` immediately
 /// tears down and retires the handle so any subsequent call returns `StaleWindowHandle`.
 pub fn DesktopRuntime::dispatch_event(
@@ -918,6 +965,58 @@ pub fn MultiWindowVirtualHost::reject_staged(
           self.runtime.reject_frame(handle, decoded.frame_seq)
         }
       }
+  }
+}
+
+///|
+/// Encodes and dispatches `event` to `handle` WITHOUT rendering or committing a
+/// frame (`dispatch_event_wire_only`). Returns `Ok(None)` for regular events.
+/// `HostEvent::Close` tears down immediately via `close_window` and returns
+/// `Ok(Some(teardown_commit))`.
+pub fn MultiWindowVirtualHost::send_event_only(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+  event : @wire.HostEvent,
+) -> Result[@wire.DecodedFrameCommit?, WindowError] {
+  match event {
+    Close =>
+      match self.close_window(handle) {
+        Ok(d) => Ok(Some(d))
+        Err(e) => Err(e)
+      }
+    _ => {
+      let encoded = match @wire.encode_host_event(event) {
+        Ok(b) => b
+        Err(e) => return Err(WindowError::Protocol(e))
+      }
+      let pool = self.pool_for(handle)
+      match self.runtime.dispatch_event_wire_only(handle, encoded, pool) {
+        Err(e) => Err(e)
+        Ok(None) => Ok(None)
+        Ok(Some(commit_bytes)) =>
+          match @wire.decode_frame_commit(commit_bytes) {
+            Ok(d) => Ok(Some(d))
+            Err(e) => Err(WindowError::Protocol(e))
+          }
+      }
+    }
+  }
+}
+
+///|
+/// Renders, synchronously commits, and acknowledges a single frame for `handle`
+/// (typically after one or more coalesced `send_event_only` inputs).
+pub fn MultiWindowVirtualHost::render_frame(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+) -> Result[@wire.DecodedFrameCommit, WindowError] {
+  let decoded = match self.render_frame_staged(handle) {
+    Ok(d) => d
+    Err(e) => return Err(e)
+  }
+  match self.ack_staged(handle, async_gpu=false) {
+    Ok(_) => Ok(decoded)
+    Err(e) => Err(e)
   }
 }
 

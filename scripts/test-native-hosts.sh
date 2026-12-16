@@ -119,8 +119,9 @@ if [[ "$HOST_OS" == "Darwin" || "$HOST_OS" == "Linux" ]]; then
     exit 1
   fi
   if ! grep -Eq '^[0-9a-fA-F]+[[:space:]]+[Tt][[:space:]]+_?prism_window_create_with_platform$' "$NM_OUT" ||
-     ! grep -Eq '^[0-9a-fA-F]+[[:space:]]+[Tt][[:space:]]+_?prism_window_create_app_with_platform$' "$NM_OUT"; then
-    echo "error: expected exported symbols prism_window_create_with_platform and prism_window_create_app_with_platform in $ARCHIVE_PATH" >&2
+     ! grep -Eq '^[0-9a-fA-F]+[[:space:]]+[Tt][[:space:]]+_?prism_window_create_app_with_platform$' "$NM_OUT" ||
+     ! grep -Eq '^[0-9a-fA-F]+[[:space:]]+[Tt][[:space:]]+_?prism_window_dispatch_event_only_wire$' "$NM_OUT"; then
+    echo "error: expected exported symbols prism_window_create_with_platform, prism_window_create_app_with_platform, and prism_window_dispatch_event_only_wire in $ARCHIVE_PATH" >&2
     exit 1
   fi
 elif [[ "$IS_WINDOWS" -eq 1 ]]; then
@@ -144,8 +145,9 @@ elif [[ "$IS_WINDOWS" -eq 1 ]]; then
     exit 1
   fi
   if ! grep -Eq 'SECT[0-9a-fA-F]+[[:space:]].*External[[:space:]]+\|[[:space:]]+_?prism_window_create_with_platform([[:space:]]|$)' "$DUMPBIN_OUT" ||
-     ! grep -Eq 'SECT[0-9a-fA-F]+[[:space:]].*External[[:space:]]+\|[[:space:]]+_?prism_window_create_app_with_platform([[:space:]]|$)' "$DUMPBIN_OUT"; then
-    echo "error: expected exported symbols prism_window_create_with_platform and prism_window_create_app_with_platform in $ARCHIVE_PATH" >&2
+     ! grep -Eq 'SECT[0-9a-fA-F]+[[:space:]].*External[[:space:]]+\|[[:space:]]+_?prism_window_create_app_with_platform([[:space:]]|$)' "$DUMPBIN_OUT" ||
+     ! grep -Eq 'SECT[0-9a-fA-F]+[[:space:]].*External[[:space:]]+\|[[:space:]]+_?prism_window_dispatch_event_only_wire([[:space:]]|$)' "$DUMPBIN_OUT"; then
+    echo "error: expected exported symbols prism_window_create_with_platform, prism_window_create_app_with_platform, and prism_window_dispatch_event_only_wire in $ARCHIVE_PATH" >&2
     exit 1
   fi
 fi

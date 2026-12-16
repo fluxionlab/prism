@@ -228,6 +228,24 @@ int32_t prism_bridge_window_dispatch_raw_event_bytes(
     const uint8_t *raw_bytes,
     size_t raw_len);
 
+/*
+ * Encodes `event` and dispatches it via `prism_window_dispatch_event_only_wire`
+ * WITHOUT rendering or emitting a `FrameCommit` (for VSync input coalescing).
+ * `HostEvent::Close` still tears down immediately and unregisters `window_handle`.
+ */
+int32_t prism_bridge_window_dispatch_event_only(
+    uint64_t window_handle,
+    const prism_host_event_t *event);
+
+/*
+ * Wraps arbitrary raw bytes in `moonbit_make_bytes_raw`, dispatches across `#borrow`
+ * to `prism_window_dispatch_event_only_wire`, and unconditionally calls `moonbit_decref`.
+ */
+int32_t prism_bridge_window_dispatch_raw_event_bytes_only(
+    uint64_t window_handle,
+    const uint8_t *raw_bytes,
+    size_t raw_len);
+
 /* Explicitly confirms candidate `frame_seq` for `window_handle`. */
 int32_t prism_bridge_window_ack_frame(uint64_t window_handle, int32_t frame_seq);
 
