@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "prism_image_pool.h"
 #include "prism_spine_bridge.h"
 #include "prism_text_pool.h"
 #include "prism_wire.h"
@@ -34,8 +35,9 @@ typedef enum prism_windows_backend {
 } prism_windows_backend_t;
 
 typedef struct prism_windows_host_config {
-  int32_t app_kind;        /* PRISM_APP_KIND_COUNTER (0) .. PRISM_APP_KIND_WORKSPACE (4) */
-  int32_t use_utf16_probe; /* 1 to mount `"A\0😀"` probe session instead of app_kind */
+  int32_t app_kind;           /* PRISM_APP_KIND_COUNTER (0) .. PRISM_APP_KIND_CUSTOM (5) */
+  int32_t use_utf16_probe;    /* 1 to mount `"A\0😀"` probe session instead of app_kind */
+  int32_t use_platform_probe; /* 1 to mount first-frame PlatformKind probe with PRISM_PLATFORM_WINDOWS */
   double logical_width;
   double logical_height;
   double scale_factor;
@@ -186,6 +188,13 @@ typedef struct prism_windows_host_stats {
   int32_t dnd_drag_leave_count;
   int32_t dnd_drop_count;
   int32_t dnd_drop_target_live_count;
+  /* Lossless @locus M-03 COM solid brush cache & shared RGBA8 image pool telemetry */
+  int32_t solid_brush_create_count;
+  int32_t solid_brush_release_count;
+  int32_t image_live_count;
+  int32_t image_bitmap_alloc_count;
+  int32_t image_bitmap_release_count;
+  int32_t image_draw_calls;
 } prism_windows_host_stats_t;
 
 typedef struct prism_windows_host prism_windows_host_t;
@@ -356,7 +365,46 @@ int32_t prism_windows_host_send_workspace_action(
 int32_t prism_windows_host_set_imm_ops(
     prism_windows_host_t *host,
     const prism_win_imm_ops_t *ops);
+
+/*
+ * Configures the DirectWrite BCP-47 locale for `host` (e.g. `L"zh-CN"`, `L"ja-JP"`).
+ * Passing `NULL` or `L""` restores the OS default resolved via `GetUserDefaultLocaleName`.
+ */
+int32_t prism_windows_host_set_text_locale(
+    prism_windows_host_t *host,
+    const wchar_t *locale_utf16);
+int32_t prism_windows_host_get_text_locale(
+    const prism_windows_host_t *host,
+    wchar_t *out_buf,
+    int32_t out_cap);
+int32_t prism_windows_host_get_last_used_text_locale(
+    const prism_windows_host_t *host,
+    wchar_t *out_buf,
+    int32_t out_cap);
 #endif
+
+/* Shared RGBA8 image pool registration & global COM/image live counters (M-03). */
+int32_t prism_windows_host_register_image_rgba8(
+    prism_windows_host_t *host,
+    int32_t width,
+    int32_t height,
+    const uint8_t *rgba8_pixels,
+    int32_t stride_bytes,
+    int32_t *out_image_id);
+int32_t prism_windows_host_register_image_rgba8_with_id(
+    prism_windows_host_t *host,
+    int32_t image_id,
+    int32_t width,
+    int32_t height,
+    const uint8_t *rgba8_pixels,
+    int32_t stride_bytes);
+int32_t prism_windows_host_release_image(
+    prism_windows_host_t *host,
+    int32_t image_id);
+size_t prism_windows_host_image_live_count(const prism_windows_host_t *host);
+int32_t prism_windows_host_global_image_live_count(void);
+int32_t prism_windows_host_global_d2d_bitmap_live_count(void);
+int32_t prism_windows_host_global_solid_brush_live_count(void);
 
 /* Returns the most recent physical-DPI `CANDIDATEFORM` sent to `ImmSetCandidateWindow`. */
 int32_t prism_windows_host_get_last_ime_candidate(

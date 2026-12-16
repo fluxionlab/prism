@@ -65,6 +65,9 @@ typedef struct prism_windows_text_engine {
   IDWriteFactory *dw_factory;
   prism_text_pool_t *pool;
   prism_windows_text_stats_t stats;
+  wchar_t locale_name[LOCALE_NAME_MAX_LENGTH];
+  wchar_t last_used_locale[LOCALE_NAME_MAX_LENGTH];
+  int32_t using_custom_locale;
 } prism_windows_text_engine_t;
 
 /* Initializes DirectWrite factory and binds engine to shared `prism_text_pool_t`. */
@@ -74,6 +77,27 @@ int32_t prism_windows_text_engine_init(
 
 /* Releases the DirectWrite factory (call only after pool has been drained). */
 void prism_windows_text_engine_deinit(prism_windows_text_engine_t *engine);
+
+/*
+ * Configures the BCP-47 locale name passed to `IDWriteFactory::CreateTextFormat`
+ * (e.g. `L"zh-CN"`, `L"ja-JP"`). Passing `NULL` or `L""` restores the OS default
+ * resolved via `GetUserDefaultLocaleName` (fallback `L"en-US"`).
+ */
+int32_t prism_windows_text_set_locale(
+    prism_windows_text_engine_t *engine,
+    const wchar_t *locale_utf16);
+
+/* Copies the active locale name into `out_buf` (NUL-terminated). Returns char count or < 0. */
+int32_t prism_windows_text_get_locale(
+    const prism_windows_text_engine_t *engine,
+    wchar_t *out_buf,
+    int32_t out_cap);
+
+/* Copies the locale name actually passed to the most recent `CreateTextFormat` call. */
+int32_t prism_windows_text_get_last_used_locale(
+    const prism_windows_text_engine_t *engine,
+    wchar_t *out_buf,
+    int32_t out_cap);
 
 /*
  * Physical destruction callback to register with `prism_text_pool_init`.
@@ -109,8 +133,15 @@ int32_t prism_windows_text_measure(
 /*
  * Draws a cached DirectWrite `IDWriteTextLayout` into a Direct2D render target
  * using the exact foreground color, baseline alignment, and optional decoration
- * from `op` without re-measuring or re-shaping.
+ * from `op` without re-measuring or re-shaping. When `reusable_brush != NULL`,
+ * updates its color in place via `SetColor` instead of creating transient COM brushes.
  */
+int32_t prism_windows_text_draw_with_brush(
+    prism_windows_text_engine_t *engine,
+    ID2D1RenderTarget *rt,
+    ID2D1SolidColorBrush *reusable_brush,
+    const prism_locus_op_t *op);
+
 int32_t prism_windows_text_draw(
     prism_windows_text_engine_t *engine,
     ID2D1RenderTarget *rt,

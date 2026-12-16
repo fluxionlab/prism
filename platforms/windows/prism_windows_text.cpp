@@ -21,6 +21,32 @@ static void dw_safe_release(T *&ptr) {
   }
 }
 
+static void dw_copy_wstr(wchar_t *dst, size_t dst_cap, const wchar_t *src) {
+  if (dst == nullptr || dst_cap == 0) {
+    return;
+  }
+  if (src == nullptr) {
+    dst[0] = L'\0';
+    return;
+  }
+  size_t i = 0;
+  while (i + 1 < dst_cap && src[i] != L'\0') {
+    dst[i] = src[i];
+    i += 1;
+  }
+  dst[i] = L'\0';
+}
+
+static void dw_resolve_default_locale(wchar_t out[LOCALE_NAME_MAX_LENGTH]) {
+  std::memset(out, 0, sizeof(wchar_t) * LOCALE_NAME_MAX_LENGTH);
+  int len = GetUserDefaultLocaleName(out, LOCALE_NAME_MAX_LENGTH);
+  if (len <= 1 || out[0] == L'\0') {
+    dw_copy_wstr(out, LOCALE_NAME_MAX_LENGTH, L"en-US");
+  } else {
+    out[LOCALE_NAME_MAX_LENGTH - 1] = L'\0';
+  }
+}
+
 int32_t prism_windows_text_engine_init(
     prism_windows_text_engine_t *engine,
     prism_text_pool_t *pool) {
@@ -29,6 +55,8 @@ int32_t prism_windows_text_engine_init(
   }
   std::memset(engine, 0, sizeof(*engine));
   engine->pool = pool;
+  dw_resolve_default_locale(engine->locale_name);
+  engine->using_custom_locale = 0;
 
   HRESULT hr = DWriteCreateFactory(
       DWRITE_FACTORY_TYPE_SHARED,
@@ -46,6 +74,67 @@ void prism_windows_text_engine_deinit(prism_windows_text_engine_t *engine) {
     return;
   }
   dw_safe_release(engine->dw_factory);
+}
+
+int32_t prism_windows_text_set_locale(
+    prism_windows_text_engine_t *engine,
+    const wchar_t *locale_utf16) {
+  if (engine == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (locale_utf16 == nullptr || locale_utf16[0] == L'\0') {
+    dw_resolve_default_locale(engine->locale_name);
+    engine->using_custom_locale = 0;
+    return PRISM_OK;
+  }
+  size_t len = 0;
+  while (locale_utf16[len] != L'\0') {
+    if (len + 1 >= static_cast<size_t>(LOCALE_NAME_MAX_LENGTH)) {
+      return PRISM_ERR_INVALID_ARG;
+    }
+    len += 1;
+  }
+  dw_copy_wstr(engine->locale_name, LOCALE_NAME_MAX_LENGTH, locale_utf16);
+  engine->using_custom_locale = 1;
+  return PRISM_OK;
+}
+
+int32_t prism_windows_text_get_locale(
+    const prism_windows_text_engine_t *engine,
+    wchar_t *out_buf,
+    int32_t out_cap) {
+  if (engine == nullptr || out_buf == nullptr || out_cap <= 0) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  size_t len = 0;
+  while (len + 1 < static_cast<size_t>(LOCALE_NAME_MAX_LENGTH) &&
+         engine->locale_name[len] != L'\0') {
+    len += 1;
+  }
+  if (static_cast<size_t>(out_cap) <= len) {
+    return PRISM_ERR_BUFFER_TOO_SMALL;
+  }
+  dw_copy_wstr(out_buf, static_cast<size_t>(out_cap), engine->locale_name);
+  return static_cast<int32_t>(len);
+}
+
+int32_t prism_windows_text_get_last_used_locale(
+    const prism_windows_text_engine_t *engine,
+    wchar_t *out_buf,
+    int32_t out_cap) {
+  if (engine == nullptr || out_buf == nullptr || out_cap <= 0) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  size_t len = 0;
+  while (len + 1 < static_cast<size_t>(LOCALE_NAME_MAX_LENGTH) &&
+         engine->last_used_locale[len] != L'\0') {
+    len += 1;
+  }
+  if (static_cast<size_t>(out_cap) <= len) {
+    return PRISM_ERR_BUFFER_TOO_SMALL;
+  }
+  dw_copy_wstr(out_buf, static_cast<size_t>(out_cap), engine->last_used_locale);
+  return static_cast<int32_t>(len);
 }
 
 void prism_windows_text_destroy_callback(
@@ -191,6 +280,9 @@ int32_t prism_windows_text_measure(
                                 ? DWRITE_FONT_STYLE_ITALIC
                                 : DWRITE_FONT_STYLE_NORMAL;
 
+  const wchar_t *active_locale =
+      (engine->locale_name[0] != L'\0') ? engine->locale_name : L"en-US";
+  const wchar_t *used_locale = active_locale;
   IDWriteTextFormat *format = nullptr;
   HRESULT hr = engine->dw_factory->CreateTextFormat(
       family.c_str(),
@@ -199,7 +291,7 @@ int32_t prism_windows_text_measure(
       style,
       DWRITE_FONT_STRETCH_NORMAL,
       static_cast<FLOAT>(font_size),
-      L"en-US",
+      active_locale,
       &format);
   if (FAILED(hr) || format == nullptr) {
     hr = engine->dw_factory->CreateTextFormat(
@@ -209,12 +301,25 @@ int32_t prism_windows_text_measure(
         style,
         DWRITE_FONT_STRETCH_NORMAL,
         static_cast<FLOAT>(font_size),
-        L"en-US",
+        active_locale,
         &format);
     if (FAILED(hr) || format == nullptr) {
-      return PRISM_ERR_OUT_OF_MEMORY;
+      used_locale = L"en-US";
+      hr = engine->dw_factory->CreateTextFormat(
+          L"Segoe UI",
+          nullptr,
+          weight,
+          style,
+          DWRITE_FONT_STRETCH_NORMAL,
+          static_cast<FLOAT>(font_size),
+          used_locale,
+          &format);
+      if (FAILED(hr) || format == nullptr) {
+        return PRISM_ERR_OUT_OF_MEMORY;
+      }
     }
   }
+  dw_copy_wstr(engine->last_used_locale, LOCALE_NAME_MAX_LENGTH, used_locale);
 
   DWRITE_WORD_WRAPPING wrapping = DWRITE_WORD_WRAPPING_WRAP;
   if (params->wrap_mode_tag == PRISM_TEXT_WRAP_NO_WRAP) {
@@ -444,9 +549,10 @@ int32_t prism_windows_text_measure(
   return PRISM_OK;
 }
 
-int32_t prism_windows_text_draw(
+int32_t prism_windows_text_draw_with_brush(
     prism_windows_text_engine_t *engine,
     ID2D1RenderTarget *rt,
+    ID2D1SolidColorBrush *reusable_brush,
     const prism_locus_op_t *op) {
   if (engine == nullptr || engine->pool == nullptr || rt == nullptr || op == nullptr) {
     return PRISM_ERR_INVALID_ARG;
@@ -467,16 +573,22 @@ int32_t prism_windows_text_draw(
     return PRISM_OK;
   }
 
-  ID2D1SolidColorBrush *brush = nullptr;
-  HRESULT hr = rt->CreateSolidColorBrush(
-      D2D1::ColorF(
-          static_cast<FLOAT>(op->color.r),
-          static_cast<FLOAT>(op->color.g),
-          static_cast<FLOAT>(op->color.b),
-          static_cast<FLOAT>(op->color.a)),
-      &brush);
-  if (FAILED(hr) || brush == nullptr) {
-    return PRISM_ERR_OUT_OF_MEMORY;
+  D2D1_COLOR_F fg = D2D1::ColorF(
+      static_cast<FLOAT>(op->color.r),
+      static_cast<FLOAT>(op->color.g),
+      static_cast<FLOAT>(op->color.b),
+      static_cast<FLOAT>(op->color.a));
+
+  ID2D1SolidColorBrush *brush = reusable_brush;
+  ID2D1SolidColorBrush *owned_brush = nullptr;
+  if (brush != nullptr) {
+    brush->SetColor(fg);
+  } else {
+    HRESULT hr = rt->CreateSolidColorBrush(fg, &owned_brush);
+    if (FAILED(hr) || owned_brush == nullptr) {
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
+    brush = owned_brush;
   }
 
   double baseline_delta = 0.0;
@@ -509,7 +621,6 @@ int32_t prism_windows_text_draw(
   if (pushed_clip) {
     rt->PopAxisAlignedClip();
   }
-  dw_safe_release(brush);
 
   /* Optional text decoration (1 = Underline, 2 = LineThrough, 3 = Overline). */
   if (op->text_decoration >= 1 && op->text_decoration <= 3 && shaped->line_count > 0) {
@@ -517,36 +628,38 @@ int32_t prism_windows_text_draw(
     FLOAT thickness = (op->decoration_thickness > 0.0)
                           ? static_cast<FLOAT>(op->decoration_thickness)
                           : 1.0f;
-    ID2D1SolidColorBrush *dec_brush = nullptr;
-    hr = rt->CreateSolidColorBrush(
-        D2D1::ColorF(
-            static_cast<FLOAT>(dc.r),
-            static_cast<FLOAT>(dc.g),
-            static_cast<FLOAT>(dc.b),
-            static_cast<FLOAT>(dc.a)),
-        &dec_brush);
-    if (SUCCEEDED(hr) && dec_brush != nullptr) {
-      for (int32_t i = 0; i < shaped->line_count; i++) {
-        double lw = shaped->line_widths[i];
-        if (lw <= 0.0) continue;
-        double by = op->rect.y + shaped->line_baselines[i] + baseline_delta;
-        double ly = by + 2.0;
-        if (op->text_decoration == 2) {
-          ly = by - shaped->line_ascents[i] * 0.35;
-        } else if (op->text_decoration == 3) {
-          ly = by - shaped->line_ascents[i];
-        }
-        rt->DrawLine(
-            D2D1::Point2F(origin_x, static_cast<FLOAT>(ly)),
-            D2D1::Point2F(origin_x + static_cast<FLOAT>(lw), static_cast<FLOAT>(ly)),
-            dec_brush,
-            thickness);
+    brush->SetColor(D2D1::ColorF(
+        static_cast<FLOAT>(dc.r),
+        static_cast<FLOAT>(dc.g),
+        static_cast<FLOAT>(dc.b),
+        static_cast<FLOAT>(dc.a)));
+    for (int32_t i = 0; i < shaped->line_count; i++) {
+      double lw = shaped->line_widths[i];
+      if (lw <= 0.0) continue;
+      double by = op->rect.y + shaped->line_baselines[i] + baseline_delta;
+      double ly = by + 2.0;
+      if (op->text_decoration == 2) {
+        ly = by - shaped->line_ascents[i] * 0.35;
+      } else if (op->text_decoration == 3) {
+        ly = by - shaped->line_ascents[i];
       }
-      dw_safe_release(dec_brush);
+      rt->DrawLine(
+          D2D1::Point2F(origin_x, static_cast<FLOAT>(ly)),
+          D2D1::Point2F(origin_x + static_cast<FLOAT>(lw), static_cast<FLOAT>(ly)),
+          brush,
+          thickness);
     }
   }
 
+  dw_safe_release(owned_brush);
   return PRISM_OK;
+}
+
+int32_t prism_windows_text_draw(
+    prism_windows_text_engine_t *engine,
+    ID2D1RenderTarget *rt,
+    const prism_locus_op_t *op) {
+  return prism_windows_text_draw_with_brush(engine, rt, nullptr, op);
 }
 
 /* ---- Zero-reshape cached DirectWrite TextLayoutQuery helpers ---- */
