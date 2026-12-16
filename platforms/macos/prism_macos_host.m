@@ -7,6 +7,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <Metal/Metal.h>
 #import <math.h>
+#import <stdatomic.h>
 #import <stdlib.h>
 #import <string.h>
 
@@ -15,6 +16,8 @@
 @class PrismWindowDelegate;
 
 static const double kPrismMacosNonPreciseWheelStep = 20.0;
+static _Atomic int32_t g_prism_macos_image_entry_live = 0;
+static _Atomic int32_t g_prism_macos_image_cg_live = 0;
 
 struct prism_macos_host {
   uint64_t window_handle;
@@ -55,6 +58,15 @@ struct prism_macos_host {
   /* Shared four-party text pool + CoreText shaper */
   prism_text_pool_t text_pool;
   prism_macos_text_engine_t text_engine;
+
+  /* Shared RGBA8 image registry + cached CGImageRef objects (D-02, D-04) */
+  prism_image_pool_t image_pool;
+  uint64_t image_generation;
+
+  /* Captured focused-editor caret query metadata for characterIndexForPoint: (D-05) */
+  int32_t last_caret_query_shaped_text_id;
+  int32_t last_caret_query_valid;
+  prism_rect_t last_caret_query_local_rect;
 
   /* Q-06 macOS NSAccessibility incremental mirror tree & element table (D-05, D-06) */
   prism_macos_a11y_t *a11y;
@@ -1083,10 +1095,47 @@ static void ensure_ns_app_initialized(void) {
   }
   prism_interaction_state_t istate;
   if (prism_bridge_window_query_interaction_state(h->window_handle, &istate) != PRISM_OK ||
-      !istate.has_focused_editor || istate.selected_start < 0) {
+      !istate.has_focused_editor) {
     return NSNotFound;
   }
-  return (NSUInteger)istate.selected_start;
+  h->last_caret_query_shaped_text_id = 0;
+  h->last_caret_query_valid = 0;
+  memset(&h->last_caret_query_local_rect, 0, sizeof(h->last_caret_query_local_rect));
+  prism_ime_rect_result_t r0;
+  memset(&r0, 0, sizeof(r0));
+  if (prism_bridge_window_query_ime_rect_for_range(h->window_handle, 0, 0, &r0) != PRISM_OK ||
+      !r0.valid) {
+    return NSNotFound;
+  }
+  if (h->last_caret_query_valid &&
+      h->last_caret_query_shaped_text_id >= PRISM_SHAPED_TEXT_ID_MIN) {
+    double sx = (h->last_caret_query_local_rect.width > 1e-6 && r0.world_rect.width > 1e-6)
+                    ? (r0.world_rect.width / h->last_caret_query_local_rect.width)
+                    : 1.0;
+    double sy = (h->last_caret_query_local_rect.height > 1e-6 && r0.world_rect.height > 1e-6)
+                    ? (r0.world_rect.height / h->last_caret_query_local_rect.height)
+                    : 1.0;
+    if (!isfinite(sx) || sx <= 1e-6) sx = 1.0;
+    if (!isfinite(sy) || sy <= 1e-6) sy = 1.0;
+    double local_x =
+        h->last_caret_query_local_rect.x + ((double)view_pt.x - r0.world_rect.x) / sx;
+    double local_y =
+        h->last_caret_query_local_rect.y + ((double)view_pt.y - r0.world_rect.y) / sy;
+    int32_t hit_valid = 0;
+    prism_text_hit_result_t hit;
+    memset(&hit, 0, sizeof(hit));
+    if (prism_macos_text_hit_test_point(
+            &h->text_engine,
+            h->last_caret_query_shaped_text_id,
+            local_x,
+            local_y,
+            &hit_valid,
+            &hit) == PRISM_OK &&
+        hit_valid && hit.utf16_offset >= 0) {
+      return (NSUInteger)hit.utf16_offset;
+    }
+  }
+  return NSNotFound;
 }
 
 - (NSArray<NSAttributedStringKey> *)validAttributesForMarkedText {
@@ -1522,7 +1571,131 @@ static int32_t allocate_backing_surface(
   return PRISM_OK;
 }
 
+/* ---- Shared RGBA8 image pool native destruction callback ---- */
+
+static void macos_image_native_destroy(
+    void *ctx,
+    int32_t image_id,
+    void *native_obj) {
+  (void)image_id;
+  prism_macos_host_t *host = (prism_macos_host_t *)ctx;
+  if (native_obj == NULL) {
+    return;
+  }
+  CGImageRef img = (CGImageRef)native_obj;
+  CGImageRelease(img);
+  atomic_fetch_sub(&g_prism_macos_image_cg_live, 1);
+  if (host != NULL) {
+    host->stats.image_cg_release_count += 1;
+  }
+}
+
 /* ---- CoreGraphics geometry & style helpers ---- */
+
+static double corner_edge_scale_ratio(double edge_len, double r0, double r1) {
+  double sum = r0 + r1;
+  if (!(sum > 0.0) || sum <= edge_len) {
+    return 1.0;
+  }
+  double ratio = edge_len / sum;
+  return (isfinite(ratio) && ratio > 0.0) ? ratio : 0.0;
+}
+
+static prism_corner_radii_t compute_effective_corner_radii(const prism_rounded_rect_t *rr) {
+  prism_corner_radii_t out;
+  memset(&out, 0, sizeof(out));
+  if (rr == NULL || rr->rect.width <= 0.0 || rr->rect.height <= 0.0) {
+    return out;
+  }
+  double w = rr->rect.width;
+  double h = rr->rect.height;
+  double tlx = (rr->radii.top_left.x > 0.0) ? rr->radii.top_left.x : 0.0;
+  double tly = (rr->radii.top_left.y > 0.0) ? rr->radii.top_left.y : 0.0;
+  double trx = (rr->radii.top_right.x > 0.0) ? rr->radii.top_right.x : 0.0;
+  double try_ = (rr->radii.top_right.y > 0.0) ? rr->radii.top_right.y : 0.0;
+  double brx = (rr->radii.bottom_right.x > 0.0) ? rr->radii.bottom_right.x : 0.0;
+  double bry = (rr->radii.bottom_right.y > 0.0) ? rr->radii.bottom_right.y : 0.0;
+  double blx = (rr->radii.bottom_left.x > 0.0) ? rr->radii.bottom_left.x : 0.0;
+  double bly = (rr->radii.bottom_left.y > 0.0) ? rr->radii.bottom_left.y : 0.0;
+  if (tlx == 0.0 || tly == 0.0) { tlx = 0.0; tly = 0.0; }
+  if (trx == 0.0 || try_ == 0.0) { trx = 0.0; try_ = 0.0; }
+  if (brx == 0.0 || bry == 0.0) { brx = 0.0; bry = 0.0; }
+  if (blx == 0.0 || bly == 0.0) { blx = 0.0; bly = 0.0; }
+
+  double f = 1.0;
+  double r_top = corner_edge_scale_ratio(w, tlx, trx);
+  if (r_top < f) f = r_top;
+  double r_bottom = corner_edge_scale_ratio(w, blx, brx);
+  if (r_bottom < f) f = r_bottom;
+  double r_left = corner_edge_scale_ratio(h, tly, bly);
+  if (r_left < f) f = r_left;
+  double r_right = corner_edge_scale_ratio(h, try_, bry);
+  if (r_right < f) f = r_right;
+  if (!(f > 0.0) || !isfinite(f)) {
+    return out;
+  }
+  out.top_left.x = fmin(tlx * f, w);
+  out.top_left.y = fmin(tly * f, h);
+  out.top_right.x = fmin(trx * f, w);
+  out.top_right.y = fmin(try_ * f, h);
+  out.bottom_right.x = fmin(brx * f, w);
+  out.bottom_right.y = fmin(bry * f, h);
+  out.bottom_left.x = fmin(blx * f, w);
+  out.bottom_left.y = fmin(bly * f, h);
+  return out;
+}
+
+static int corner_radii_has_any_radius(const prism_corner_radii_t *r) {
+  if (r == NULL) {
+    return 0;
+  }
+  return (r->top_left.x > 0.0 && r->top_left.y > 0.0) ||
+         (r->top_right.x > 0.0 && r->top_right.y > 0.0) ||
+         (r->bottom_right.x > 0.0 && r->bottom_right.y > 0.0) ||
+         (r->bottom_left.x > 0.0 && r->bottom_left.y > 0.0);
+}
+
+static prism_vec2_t adjust_corner_radius(prism_vec2_t c, double delta) {
+  prism_vec2_t out = {0.0, 0.0};
+  if (delta >= 0.0) {
+    if (c.x > 0.0 && c.y > 0.0) {
+      out.x = c.x + delta;
+      out.y = c.y + delta;
+    }
+  } else {
+    double nx = c.x + delta;
+    double ny = c.y + delta;
+    if (nx > 0.0 && ny > 0.0) {
+      out.x = nx;
+      out.y = ny;
+    }
+  }
+  return out;
+}
+
+static int inflate_rounded_rect(
+    const prism_rounded_rect_t *rr,
+    double delta,
+    prism_rounded_rect_t *out) {
+  if (rr == NULL || out == NULL || rr->rect.width <= 0.0 || rr->rect.height <= 0.0) {
+    return 0;
+  }
+  double nw = rr->rect.width + 2.0 * delta;
+  double nh = rr->rect.height + 2.0 * delta;
+  if (!(nw > 0.0) || !(nh > 0.0) || !isfinite(nw) || !isfinite(nh)) {
+    return 0;
+  }
+  prism_corner_radii_t eff = compute_effective_corner_radii(rr);
+  out->rect.x = rr->rect.x - delta;
+  out->rect.y = rr->rect.y - delta;
+  out->rect.width = nw;
+  out->rect.height = nh;
+  out->radii.top_left = adjust_corner_radius(eff.top_left, delta);
+  out->radii.top_right = adjust_corner_radius(eff.top_right, delta);
+  out->radii.bottom_right = adjust_corner_radius(eff.bottom_right, delta);
+  out->radii.bottom_left = adjust_corner_radius(eff.bottom_left, delta);
+  return 1;
+}
 
 static CGPathRef create_rounded_rect_path(const prism_rounded_rect_t *rr) {
   double x = rr->rect.x;
@@ -1532,17 +1705,15 @@ static CGPathRef create_rounded_rect_path(const prism_rounded_rect_t *rr) {
   if (w <= 0.0 || h <= 0.0) {
     return NULL;
   }
-  double half_w = w * 0.5;
-  double half_h = h * 0.5;
-
-  double tlx = fmin(fmax(rr->radii.top_left.x, 0.0), half_w);
-  double tly = fmin(fmax(rr->radii.top_left.y, 0.0), half_h);
-  double trx = fmin(fmax(rr->radii.top_right.x, 0.0), half_w);
-  double try_ = fmin(fmax(rr->radii.top_right.y, 0.0), half_h);
-  double brx = fmin(fmax(rr->radii.bottom_right.x, 0.0), half_w);
-  double bry = fmin(fmax(rr->radii.bottom_right.y, 0.0), half_h);
-  double blx = fmin(fmax(rr->radii.bottom_left.x, 0.0), half_w);
-  double bly = fmin(fmax(rr->radii.bottom_left.y, 0.0), half_h);
+  prism_corner_radii_t eff = compute_effective_corner_radii(rr);
+  double tlx = eff.top_left.x;
+  double tly = eff.top_left.y;
+  double trx = eff.top_right.x;
+  double try_ = eff.top_right.y;
+  double brx = eff.bottom_right.x;
+  double bry = eff.bottom_right.y;
+  double blx = eff.bottom_left.x;
+  double bly = eff.bottom_left.y;
 
   /* Cubic Bezier kappa for 90-degree elliptical arcs (works identically in flipped CTM). */
   const double k = 0.5522847498307936;
@@ -1554,7 +1725,7 @@ static CGPathRef create_rounded_rect_path(const prism_rounded_rect_t *rr) {
   CGPathMoveToPoint(path, NULL, (CGFloat)(x + tlx), (CGFloat)y);
   /* Top edge -> Top-right corner */
   CGPathAddLineToPoint(path, NULL, (CGFloat)(x + w - trx), (CGFloat)y);
-  if (trx > 0.0 || try_ > 0.0) {
+  if (trx > 0.0 && try_ > 0.0) {
     CGPathAddCurveToPoint(
         path, NULL,
         (CGFloat)(x + w - trx * (1.0 - k)), (CGFloat)y,
@@ -1563,7 +1734,7 @@ static CGPathRef create_rounded_rect_path(const prism_rounded_rect_t *rr) {
   }
   /* Right edge -> Bottom-right corner */
   CGPathAddLineToPoint(path, NULL, (CGFloat)(x + w), (CGFloat)(y + h - bry));
-  if (brx > 0.0 || bry > 0.0) {
+  if (brx > 0.0 && bry > 0.0) {
     CGPathAddCurveToPoint(
         path, NULL,
         (CGFloat)(x + w), (CGFloat)(y + h - bry * (1.0 - k)),
@@ -1572,7 +1743,7 @@ static CGPathRef create_rounded_rect_path(const prism_rounded_rect_t *rr) {
   }
   /* Bottom edge -> Bottom-left corner */
   CGPathAddLineToPoint(path, NULL, (CGFloat)(x + blx), (CGFloat)(y + h));
-  if (blx > 0.0 || bly > 0.0) {
+  if (blx > 0.0 && bly > 0.0) {
     CGPathAddCurveToPoint(
         path, NULL,
         (CGFloat)(x + blx * (1.0 - k)), (CGFloat)(y + h),
@@ -1581,7 +1752,7 @@ static CGPathRef create_rounded_rect_path(const prism_rounded_rect_t *rr) {
   }
   /* Left edge -> Top-left corner */
   CGPathAddLineToPoint(path, NULL, (CGFloat)x, (CGFloat)(y + tly));
-  if (tlx > 0.0 || tly > 0.0) {
+  if (tlx > 0.0 && tly > 0.0) {
     CGPathAddCurveToPoint(
         path, NULL,
         (CGFloat)x, (CGFloat)(y + tly * (1.0 - k)),
@@ -1592,18 +1763,131 @@ static CGPathRef create_rounded_rect_path(const prism_rounded_rect_t *rr) {
   return path;
 }
 
+static CGPathRef create_cg_path_from_op(
+    const prism_locus_op_t *op,
+    int *out_has_closed_subpath) {
+  if (out_has_closed_subpath != NULL) {
+    *out_has_closed_subpath = 0;
+  }
+  if (op == NULL || op->path_command_count <= 0 || op->path_commands_le_bytes == NULL) {
+    return NULL;
+  }
+  CGMutablePathRef path = CGPathCreateMutable();
+  if (path == NULL) {
+    return NULL;
+  }
+
+  prism_locus_path_cursor_t pcur;
+  prism_locus_path_cursor_init(&pcur, op);
+  prism_locus_path_cmd_t cmd;
+  int has_subpath = 0;
+  int has_cursor = 0;
+  int has_closed = 0;
+  prism_vec2_t current = {0.0, 0.0};
+  prism_vec2_t subpath_start = {0.0, 0.0};
+  int32_t step;
+
+  while ((step = prism_locus_path_next_cmd(&pcur, &cmd)) == 1) {
+    switch (cmd.tag) {
+      case PRISM_PATH_CMD_MOVE_TO:
+        CGPathMoveToPoint(path, NULL, (CGFloat)cmd.p0.x, (CGFloat)cmd.p0.y);
+        current = cmd.p0;
+        subpath_start = cmd.p0;
+        has_subpath = 1;
+        has_cursor = 1;
+        break;
+      case PRISM_PATH_CMD_LINE_TO:
+        if (!has_subpath) {
+          if (has_cursor) {
+            CGPathMoveToPoint(path, NULL, (CGFloat)current.x, (CGFloat)current.y);
+            CGPathAddLineToPoint(path, NULL, (CGFloat)cmd.p0.x, (CGFloat)cmd.p0.y);
+            subpath_start = current;
+            current = cmd.p0;
+            has_subpath = 1;
+          } else {
+            CGPathMoveToPoint(path, NULL, (CGFloat)cmd.p0.x, (CGFloat)cmd.p0.y);
+            subpath_start = cmd.p0;
+            current = cmd.p0;
+            has_subpath = 1;
+            has_cursor = 1;
+          }
+        } else {
+          CGPathAddLineToPoint(path, NULL, (CGFloat)cmd.p0.x, (CGFloat)cmd.p0.y);
+          current = cmd.p0;
+        }
+        break;
+      case PRISM_PATH_CMD_QUAD_TO:
+        if (!has_subpath) {
+          prism_vec2_t st = has_cursor ? current : (prism_vec2_t){0.0, 0.0};
+          CGPathMoveToPoint(path, NULL, (CGFloat)st.x, (CGFloat)st.y);
+          subpath_start = st;
+          current = st;
+          has_subpath = 1;
+          has_cursor = 1;
+        }
+        CGPathAddQuadCurveToPoint(
+            path,
+            NULL,
+            (CGFloat)cmd.p0.x,
+            (CGFloat)cmd.p0.y,
+            (CGFloat)cmd.p1.x,
+            (CGFloat)cmd.p1.y);
+        current = cmd.p1;
+        break;
+      case PRISM_PATH_CMD_CUBIC_TO:
+        if (!has_subpath) {
+          prism_vec2_t st = has_cursor ? current : (prism_vec2_t){0.0, 0.0};
+          CGPathMoveToPoint(path, NULL, (CGFloat)st.x, (CGFloat)st.y);
+          subpath_start = st;
+          current = st;
+          has_subpath = 1;
+          has_cursor = 1;
+        }
+        CGPathAddCurveToPoint(
+            path,
+            NULL,
+            (CGFloat)cmd.p0.x,
+            (CGFloat)cmd.p0.y,
+            (CGFloat)cmd.p1.x,
+            (CGFloat)cmd.p1.y,
+            (CGFloat)cmd.p2.x,
+            (CGFloat)cmd.p2.y);
+        current = cmd.p2;
+        break;
+      case PRISM_PATH_CMD_CLOSE:
+        if (has_subpath) {
+          CGPathCloseSubpath(path);
+          current = subpath_start;
+          has_subpath = 0;
+          has_closed = 1;
+        }
+        break;
+      default:
+        break;
+    }
+  }
+  if (step < 0) {
+    CGPathRelease(path);
+    return NULL;
+  }
+  if (out_has_closed_subpath != NULL) {
+    *out_has_closed_subpath = has_closed;
+  }
+  return path;
+}
+
 static CGBlendMode cg_blend_mode_from_locus(int32_t bm) {
   switch (bm) {
-    case 1: return kCGBlendModeMultiply;
-    case 2: return kCGBlendModeScreen;
-    case 3: return kCGBlendModeOverlay;
-    case 4: return kCGBlendModeDarken;
-    case 5: return kCGBlendModeLighten;
-    case 6: return kCGBlendModePlusLighter;
-    case 7: return kCGBlendModeSourceIn;
-    case 8: return kCGBlendModeDestinationIn;
-    case 9: return kCGBlendModeClear;
-    case 0:
+    case PRISM_BLEND_MODE_MULTIPLY: return kCGBlendModeMultiply;
+    case PRISM_BLEND_MODE_SCREEN: return kCGBlendModeScreen;
+    case PRISM_BLEND_MODE_OVERLAY: return kCGBlendModeOverlay;
+    case PRISM_BLEND_MODE_DARKEN: return kCGBlendModeDarken;
+    case PRISM_BLEND_MODE_LIGHTEN: return kCGBlendModeLighten;
+    case PRISM_BLEND_MODE_PLUS_LIGHTER: return kCGBlendModePlusLighter;
+    case PRISM_BLEND_MODE_SRC_IN: return kCGBlendModeSourceIn;
+    case PRISM_BLEND_MODE_DST_IN: return kCGBlendModeDestinationIn;
+    case PRISM_BLEND_MODE_CLEAR: return kCGBlendModeClear;
+    case PRISM_BLEND_MODE_NORMAL:
     default:
       return kCGBlendModeNormal;
   }
@@ -1621,28 +1905,714 @@ static void set_fill_rgba(
   CGContextSetFillColor(cg, comps);
 }
 
-static void apply_stroke_style(
+static void apply_stroke_geometry(
+    CGContextRef cg,
+    const prism_locus_op_t *op,
+    double line_width) {
+  CGContextSetLineWidth(cg, (CGFloat)line_width);
+  CGContextSetMiterLimit(cg, (CGFloat)op->stroke_miter_limit);
+  CGLineCap cap = kCGLineCapButt;
+  if (op->stroke_cap == PRISM_STROKE_CAP_ROUND) cap = kCGLineCapRound;
+  else if (op->stroke_cap == PRISM_STROKE_CAP_SQUARE) cap = kCGLineCapSquare;
+  CGContextSetLineCap(cg, cap);
+  CGLineJoin join = kCGLineJoinMiter;
+  if (op->stroke_join == PRISM_STROKE_JOIN_ROUND) join = kCGLineJoinRound;
+  else if (op->stroke_join == PRISM_STROKE_JOIN_BEVEL) join = kCGLineJoinBevel;
+  CGContextSetLineJoin(cg, join);
+}
+
+static CGGradientRef create_cg_gradient(
+    CGColorSpaceRef cs,
+    const prism_locus_op_t *op) {
+  if (cs == NULL || op == NULL || op->gradient_stop_count <= 0 ||
+      op->gradient_stops_le_bytes == NULL) {
+    return NULL;
+  }
+  if (op->paint_kind == PRISM_PAINT_RADIAL_GRADIENT && op->gradient_radius <= 0.0) {
+    return NULL;
+  }
+
+  int32_t raw_n = op->gradient_stop_count;
+  int32_t eff_n = (raw_n == 1) ? 2 : raw_n;
+
+  CGFloat inline_locs[16];
+  CGFloat inline_comps[64];
+  CGFloat *locs = inline_locs;
+  CGFloat *comps = inline_comps;
+  if (eff_n > 16) {
+    locs = (CGFloat *)malloc((size_t)eff_n * sizeof(CGFloat));
+    comps = (CGFloat *)malloc((size_t)eff_n * 4U * sizeof(CGFloat));
+    if (locs == NULL || comps == NULL) {
+      free(locs);
+      free(comps);
+      return NULL;
+    }
+  }
+
+  int has_visible = 0;
+  if (raw_n == 1) {
+    double off0 = 0.0;
+    prism_color_t c0;
+    if (prism_locus_op_gradient_stop(op, 0, &off0, &c0) != PRISM_OK) {
+      if (locs != inline_locs) { free(locs); free(comps); }
+      return NULL;
+    }
+    if (c0.a > 0.0) has_visible = 1;
+    locs[0] = 0.0;
+    locs[1] = 1.0;
+    for (int j = 0; j < 2; j++) {
+      comps[j * 4 + 0] = (CGFloat)c0.r;
+      comps[j * 4 + 1] = (CGFloat)c0.g;
+      comps[j * 4 + 2] = (CGFloat)c0.b;
+      comps[j * 4 + 3] = (CGFloat)c0.a;
+    }
+  } else {
+    for (int32_t i = 0; i < raw_n; i++) {
+      double off = 0.0;
+      prism_color_t c;
+      if (prism_locus_op_gradient_stop(op, i, &off, &c) != PRISM_OK) {
+        if (locs != inline_locs) { free(locs); free(comps); }
+        return NULL;
+      }
+      if (off < 0.0) off = 0.0;
+      else if (off > 1.0) off = 1.0;
+      if (c.a > 0.0) has_visible = 1;
+      locs[i] = (CGFloat)off;
+      comps[i * 4 + 0] = (CGFloat)c.r;
+      comps[i * 4 + 1] = (CGFloat)c.g;
+      comps[i * 4 + 2] = (CGFloat)c.b;
+      comps[i * 4 + 3] = (CGFloat)c.a;
+    }
+  }
+
+  CGGradientRef grad = NULL;
+  if (has_visible) {
+    grad = CGGradientCreateWithColorComponents(cs, comps, locs, (size_t)eff_n);
+  }
+  if (locs != inline_locs) {
+    free(locs);
+    free(comps);
+  }
+  return grad;
+}
+
+static void draw_gradient_in_current_clip(
     CGContextRef cg,
     CGColorSpaceRef cs,
     const prism_locus_op_t *op) {
-  CGFloat comps[4] = {
-      (CGFloat)op->color.r,
-      (CGFloat)op->color.g,
-      (CGFloat)op->color.b,
-      (CGFloat)op->color.a,
-  };
-  CGContextSetStrokeColorSpace(cg, cs);
-  CGContextSetStrokeColor(cg, comps);
-  CGContextSetLineWidth(cg, (CGFloat)op->stroke_width);
-  CGContextSetMiterLimit(cg, (CGFloat)op->stroke_miter_limit);
-  CGLineCap cap = kCGLineCapButt;
-  if (op->stroke_cap == 1) cap = kCGLineCapRound;
-  else if (op->stroke_cap == 2) cap = kCGLineCapSquare;
-  CGContextSetLineCap(cg, cap);
-  CGLineJoin join = kCGLineJoinMiter;
-  if (op->stroke_join == 1) join = kCGLineJoinRound;
-  else if (op->stroke_join == 2) join = kCGLineJoinBevel;
-  CGContextSetLineJoin(cg, join);
+  CGGradientRef grad = create_cg_gradient(cs, op);
+  if (grad == NULL) {
+    return;
+  }
+  CGGradientDrawingOptions opts =
+      kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation;
+  if (op->paint_kind == PRISM_PAINT_LINEAR_GRADIENT) {
+    CGContextDrawLinearGradient(
+        cg,
+        grad,
+        CGPointMake((CGFloat)op->gradient_start.x, (CGFloat)op->gradient_start.y),
+        CGPointMake((CGFloat)op->gradient_end.x, (CGFloat)op->gradient_end.y),
+        opts);
+  } else if (op->paint_kind == PRISM_PAINT_RADIAL_GRADIENT) {
+    CGPoint center = CGPointMake((CGFloat)op->gradient_center.x, (CGFloat)op->gradient_center.y);
+    CGContextDrawRadialGradient(
+        cg,
+        grad,
+        center,
+        0.0,
+        center,
+        (CGFloat)op->gradient_radius,
+        opts);
+  }
+  CGGradientRelease(grad);
+}
+
+static void fill_path_with_paint(
+    CGContextRef cg,
+    CGColorSpaceRef cs,
+    CGPathRef path,
+    int32_t fill_rule,
+    const prism_locus_op_t *op) {
+  if (path == NULL || op == NULL || op->paint_kind == PRISM_PAINT_NONE) {
+    return;
+  }
+  if (op->paint_kind == PRISM_PAINT_SOLID) {
+    if (op->color.a <= 0.0) {
+      return;
+    }
+    set_fill_rgba(cg, cs, op->color.r, op->color.g, op->color.b, op->color.a);
+    CGContextAddPath(cg, path);
+    if (fill_rule == PRISM_FILL_RULE_EVEN_ODD) {
+      CGContextEOFillPath(cg);
+    } else {
+      CGContextFillPath(cg);
+    }
+  } else if (op->paint_kind == PRISM_PAINT_LINEAR_GRADIENT ||
+             op->paint_kind == PRISM_PAINT_RADIAL_GRADIENT) {
+    CGContextSaveGState(cg);
+    CGContextAddPath(cg, path);
+    if (fill_rule == PRISM_FILL_RULE_EVEN_ODD) {
+      CGContextEOClip(cg);
+    } else {
+      CGContextClip(cg);
+    }
+    draw_gradient_in_current_clip(cg, cs, op);
+    CGContextRestoreGState(cg);
+  }
+}
+
+static void stroke_path_with_paint(
+    CGContextRef cg,
+    CGColorSpaceRef cs,
+    CGPathRef path,
+    double line_width,
+    const prism_locus_op_t *op) {
+  if (path == NULL || op == NULL || op->paint_kind == PRISM_PAINT_NONE || line_width <= 0.0) {
+    return;
+  }
+  if (op->paint_kind == PRISM_PAINT_SOLID) {
+    if (op->color.a <= 0.0) {
+      return;
+    }
+    CGFloat comps[4] = {
+        (CGFloat)op->color.r,
+        (CGFloat)op->color.g,
+        (CGFloat)op->color.b,
+        (CGFloat)op->color.a,
+    };
+    CGContextSetStrokeColorSpace(cg, cs);
+    CGContextSetStrokeColor(cg, comps);
+    apply_stroke_geometry(cg, op, line_width);
+    CGContextAddPath(cg, path);
+    CGContextStrokePath(cg);
+  } else if (op->paint_kind == PRISM_PAINT_LINEAR_GRADIENT ||
+             op->paint_kind == PRISM_PAINT_RADIAL_GRADIENT) {
+    CGContextSaveGState(cg);
+    apply_stroke_geometry(cg, op, line_width);
+    CGContextAddPath(cg, path);
+    CGContextReplacePathWithStrokedPath(cg);
+    CGContextClip(cg);
+    draw_gradient_in_current_clip(cg, cs, op);
+    CGContextRestoreGState(cg);
+  }
+}
+
+static void draw_rect_fill_with_paint(
+    CGContextRef cg,
+    CGColorSpaceRef cs,
+    const prism_locus_op_t *op) {
+  if (op->paint_kind == PRISM_PAINT_NONE || op->rect.width <= 0.0 || op->rect.height <= 0.0) {
+    return;
+  }
+  CGRect cr = CGRectMake(
+      (CGFloat)op->rect.x,
+      (CGFloat)op->rect.y,
+      (CGFloat)op->rect.width,
+      (CGFloat)op->rect.height);
+  if (op->paint_kind == PRISM_PAINT_SOLID) {
+    if (op->color.a <= 0.0) {
+      return;
+    }
+    /* Disable AA on axis-aligned snapped solid rects to guarantee zero fractional-DPI seams. */
+    CGAffineTransform ctm = CGContextGetCTM(cg);
+    int axis_aligned = (fabs((double)ctm.b) <= 1e-9 && fabs((double)ctm.c) <= 1e-9);
+    if (axis_aligned) {
+      CGContextSetShouldAntialias(cg, false);
+    }
+    set_fill_rgba(cg, cs, op->color.r, op->color.g, op->color.b, op->color.a);
+    CGContextFillRect(cg, cr);
+    if (axis_aligned) {
+      CGContextSetShouldAntialias(cg, true);
+    }
+  } else if (op->paint_kind == PRISM_PAINT_LINEAR_GRADIENT ||
+             op->paint_kind == PRISM_PAINT_RADIAL_GRADIENT) {
+    CGContextSaveGState(cg);
+    CGContextClipToRect(cg, cr);
+    draw_gradient_in_current_clip(cg, cs, op);
+    CGContextRestoreGState(cg);
+  }
+}
+
+static void draw_rect_stroke_aligned(
+    CGContextRef cg,
+    CGColorSpaceRef cs,
+    const prism_locus_op_t *op) {
+  double w = op->rect.width;
+  double h = op->rect.height;
+  double sw = op->stroke_width;
+  if (op->paint_kind == PRISM_PAINT_NONE || w <= 0.0 || h <= 0.0 || sw <= 0.0) {
+    return;
+  }
+  if (op->stroke_alignment == PRISM_STROKE_ALIGN_INSIDE) {
+    if (sw * 2.0 >= w || sw * 2.0 >= h) {
+      draw_rect_fill_with_paint(cg, cs, op);
+      return;
+    }
+    double half = sw * 0.5;
+    CGRect inset_r = CGRectMake(
+        (CGFloat)(op->rect.x + half),
+        (CGFloat)(op->rect.y + half),
+        (CGFloat)(w - sw),
+        (CGFloat)(h - sw));
+    CGPathRef p = CGPathCreateWithRect(inset_r, NULL);
+    if (p != NULL) {
+      stroke_path_with_paint(cg, cs, p, sw, op);
+      CGPathRelease(p);
+    }
+    return;
+  }
+  if (op->stroke_alignment == PRISM_STROKE_ALIGN_OUTSIDE) {
+    double half = sw * 0.5;
+    CGRect outset_r = CGRectMake(
+        (CGFloat)(op->rect.x - half),
+        (CGFloat)(op->rect.y - half),
+        (CGFloat)(w + sw),
+        (CGFloat)(h + sw));
+    CGPathRef p = CGPathCreateWithRect(outset_r, NULL);
+    if (p != NULL) {
+      stroke_path_with_paint(cg, cs, p, sw, op);
+      CGPathRelease(p);
+    }
+    return;
+  }
+  CGRect cr = CGRectMake((CGFloat)op->rect.x, (CGFloat)op->rect.y, (CGFloat)w, (CGFloat)h);
+  CGPathRef p = CGPathCreateWithRect(cr, NULL);
+  if (p != NULL) {
+    stroke_path_with_paint(cg, cs, p, sw, op);
+    CGPathRelease(p);
+  }
+}
+
+static void draw_rounded_rect_stroke_aligned(
+    CGContextRef cg,
+    CGColorSpaceRef cs,
+    const prism_locus_op_t *op) {
+  double w = op->rounded_rect.rect.width;
+  double h = op->rounded_rect.rect.height;
+  double sw = op->stroke_width;
+  if (op->paint_kind == PRISM_PAINT_NONE || w <= 0.0 || h <= 0.0 || sw <= 0.0) {
+    return;
+  }
+  if (op->stroke_alignment == PRISM_STROKE_ALIGN_INSIDE) {
+    CGPathRef orig = create_rounded_rect_path(&op->rounded_rect);
+    if (orig == NULL) {
+      return;
+    }
+    if (sw * 2.0 >= w || sw * 2.0 >= h) {
+      fill_path_with_paint(cg, cs, orig, PRISM_FILL_RULE_NON_ZERO, op);
+    } else {
+      CGContextSaveGState(cg);
+      CGContextAddPath(cg, orig);
+      CGContextClip(cg);
+      stroke_path_with_paint(cg, cs, orig, sw * 2.0, op);
+      CGContextRestoreGState(cg);
+    }
+    CGPathRelease(orig);
+    return;
+  }
+  if (op->stroke_alignment == PRISM_STROKE_ALIGN_OUTSIDE) {
+    prism_rounded_rect_t out_rr;
+    if (inflate_rounded_rect(&op->rounded_rect, sw * 0.5, &out_rr)) {
+      CGPathRef p = create_rounded_rect_path(&out_rr);
+      if (p != NULL) {
+        stroke_path_with_paint(cg, cs, p, sw, op);
+        CGPathRelease(p);
+      }
+    }
+    return;
+  }
+  CGPathRef p = create_rounded_rect_path(&op->rounded_rect);
+  if (p != NULL) {
+    stroke_path_with_paint(cg, cs, p, sw, op);
+    CGPathRelease(p);
+  }
+}
+
+static void draw_path_stroke_aligned(
+    CGContextRef cg,
+    CGColorSpaceRef cs,
+    const prism_locus_op_t *op) {
+  double sw = op->stroke_width;
+  if (op->paint_kind == PRISM_PAINT_NONE || sw <= 0.0) {
+    return;
+  }
+  int has_closed = 0;
+  CGPathRef p = create_cg_path_from_op(op, &has_closed);
+  if (p == NULL) {
+    return;
+  }
+  if (CGPathIsEmpty(p)) {
+    CGPathRelease(p);
+    return;
+  }
+  /* Per @locus StrokeStyle::effective_path_outset, open paths fall back to Center alignment. */
+  int32_t eff_align = has_closed ? op->stroke_alignment : PRISM_STROKE_ALIGN_CENTER;
+  if (eff_align == PRISM_STROKE_ALIGN_INSIDE) {
+    CGContextSaveGState(cg);
+    CGContextAddPath(cg, p);
+    if (op->path_fill_rule == PRISM_FILL_RULE_EVEN_ODD) {
+      CGContextEOClip(cg);
+    } else {
+      CGContextClip(cg);
+    }
+    stroke_path_with_paint(cg, cs, p, sw * 2.0, op);
+    CGContextRestoreGState(cg);
+  } else if (eff_align == PRISM_STROKE_ALIGN_OUTSIDE) {
+    CGContextSaveGState(cg);
+    CGContextBeginTransparencyLayer(cg, NULL);
+    CGContextSetBlendMode(cg, kCGBlendModeNormal);
+    stroke_path_with_paint(cg, cs, p, sw * 2.0, op);
+    CGContextSetBlendMode(cg, kCGBlendModeDestinationOut);
+    set_fill_rgba(cg, cs, 0.0, 0.0, 0.0, 1.0);
+    CGContextAddPath(cg, p);
+    if (op->path_fill_rule == PRISM_FILL_RULE_EVEN_ODD) {
+      CGContextEOFillPath(cg);
+    } else {
+      CGContextFillPath(cg);
+    }
+    CGContextEndTransparencyLayer(cg);
+    CGContextRestoreGState(cg);
+  } else {
+    stroke_path_with_paint(cg, cs, p, sw, op);
+  }
+  CGPathRelease(p);
+}
+
+static void draw_box_shadow_macos(
+    CGContextRef cg,
+    CGColorSpaceRef cs,
+    const prism_locus_op_t *op) {
+  if (op == NULL || op->color.a <= 0.0 ||
+      op->rounded_rect.rect.width <= 0.0 || op->rounded_rect.rect.height <= 0.0) {
+    return;
+  }
+  CGPathRef box_path = create_rounded_rect_path(&op->rounded_rect);
+  if (box_path == NULL) {
+    return;
+  }
+
+  double blur = (op->shadow_blur_radius > 0.0) ? op->shadow_blur_radius : 0.0;
+  CGAffineTransform ctm = CGContextGetCTM(cg);
+  double det = fabs((double)ctm.a * (double)ctm.d - (double)ctm.b * (double)ctm.c);
+  double ctm_scale = (det > 0.0 && isfinite(det)) ? sqrt(det) : 1.0;
+
+  if (!op->shadow_inset) {
+    /* Outer box shadow: apply spread_radius, exclude box interior so semi-transparent boxes have ZERO black artifact. */
+    prism_rounded_rect_t spread_rr;
+    if (!inflate_rounded_rect(&op->rounded_rect, op->shadow_spread_radius, &spread_rr)) {
+      CGPathRelease(box_path);
+      return;
+    }
+    CGRect clip_bb = CGContextGetClipBoundingBox(cg);
+    if (CGRectIsEmpty(clip_bb) || CGRectIsNull(clip_bb)) {
+      CGPathRelease(box_path);
+      return;
+    }
+    CGRect outer_clip = CGRectInset(clip_bb, -8.0, -8.0);
+    CGMutablePathRef excl_path = CGPathCreateMutable();
+    if (excl_path == NULL) {
+      CGPathRelease(box_path);
+      return;
+    }
+    CGPathAddRect(excl_path, NULL, outer_clip);
+    CGPathAddPath(excl_path, NULL, box_path);
+
+    CGContextSaveGState(cg);
+    CGContextAddPath(cg, excl_path);
+    CGContextEOClip(cg);
+
+    if (blur <= 0.0) {
+      spread_rr.rect.x += op->shadow_offset.x;
+      spread_rr.rect.y += op->shadow_offset.y;
+      CGPathRef sp = create_rounded_rect_path(&spread_rr);
+      if (sp != NULL) {
+        set_fill_rgba(cg, cs, op->color.r, op->color.g, op->color.b, op->color.a);
+        CGContextAddPath(cg, sp);
+        CGContextFillPath(cg);
+        CGPathRelease(sp);
+      }
+    } else {
+      double far_x = (double)clip_bb.size.width + spread_rr.rect.width + 6.0 * blur +
+                     fabs(op->shadow_offset.x) + 1024.0;
+      spread_rr.rect.x -= far_x;
+      CGPathRef caster = create_rounded_rect_path(&spread_rr);
+      if (caster != NULL) {
+        CGFloat comps[4] = {
+            (CGFloat)op->color.r,
+            (CGFloat)op->color.g,
+            (CGFloat)op->color.b,
+            (CGFloat)op->color.a,
+        };
+        CGColorRef shadow_col = CGColorCreate(cs, comps);
+        if (shadow_col != NULL) {
+          double ldx = far_x + op->shadow_offset.x;
+          double ldy = op->shadow_offset.y;
+          double dev_dx = (double)ctm.a * ldx + (double)ctm.c * ldy;
+          double dev_dy = (double)ctm.b * ldx + (double)ctm.d * ldy;
+          double dev_blur = blur * ctm_scale;
+          CGContextSetShadowWithColor(
+              cg,
+              CGSizeMake((CGFloat)dev_dx, (CGFloat)dev_dy),
+              (CGFloat)dev_blur,
+              shadow_col);
+          set_fill_rgba(cg, cs, 0.0, 0.0, 0.0, 1.0);
+          CGContextAddPath(cg, caster);
+          CGContextFillPath(cg);
+          CGColorRelease(shadow_col);
+        }
+        CGPathRelease(caster);
+      }
+    }
+    CGContextRestoreGState(cg);
+    CGPathRelease(excl_path);
+    CGPathRelease(box_path);
+    return;
+  }
+
+  /* Inset box shadow: strictly clipped inside box_path, ZERO exterior pixel pollution. */
+  CGContextSaveGState(cg);
+  CGContextAddPath(cg, box_path);
+  CGContextClip(cg);
+
+  prism_rounded_rect_t hole_rr;
+  int has_hole = inflate_rounded_rect(&op->rounded_rect, -op->shadow_spread_radius, &hole_rr);
+  if (!has_hole) {
+    /* Inner cutout collapsed completely -> entire interior receives shadow color. */
+    set_fill_rgba(cg, cs, op->color.r, op->color.g, op->color.b, op->color.a);
+    CGContextAddPath(cg, box_path);
+    CGContextFillPath(cg);
+  } else {
+    double pad = 3.0 * blur + fabs(op->shadow_offset.x) + fabs(op->shadow_offset.y) +
+                 fabs(op->shadow_spread_radius) + 64.0;
+    CGRect frame_rect = CGRectMake(
+        (CGFloat)(op->rounded_rect.rect.x - pad),
+        (CGFloat)(op->rounded_rect.rect.y - pad),
+        (CGFloat)(op->rounded_rect.rect.width + 2.0 * pad),
+        (CGFloat)(op->rounded_rect.rect.height + 2.0 * pad));
+    if (blur <= 0.0) {
+      hole_rr.rect.x += op->shadow_offset.x;
+      hole_rr.rect.y += op->shadow_offset.y;
+      CGPathRef hole_path = create_rounded_rect_path(&hole_rr);
+      if (hole_path != NULL) {
+        CGMutablePathRef ring = CGPathCreateMutable();
+        if (ring != NULL) {
+          CGPathAddRect(ring, NULL, frame_rect);
+          CGPathAddPath(ring, NULL, hole_path);
+          set_fill_rgba(cg, cs, op->color.r, op->color.g, op->color.b, op->color.a);
+          CGContextAddPath(cg, ring);
+          CGContextEOFillPath(cg);
+          CGPathRelease(ring);
+        }
+        CGPathRelease(hole_path);
+      }
+    } else {
+      double far_x = (double)frame_rect.size.width + 6.0 * blur +
+                     fabs(op->shadow_offset.x) + 1024.0;
+      CGRect shifted_frame = CGRectOffset(frame_rect, (CGFloat)(-far_x), 0.0);
+      hole_rr.rect.x -= far_x;
+      CGPathRef hole_path = create_rounded_rect_path(&hole_rr);
+      if (hole_path != NULL) {
+        CGMutablePathRef ring = CGPathCreateMutable();
+        if (ring != NULL) {
+          CGPathAddRect(ring, NULL, shifted_frame);
+          CGPathAddPath(ring, NULL, hole_path);
+          CGFloat comps[4] = {
+              (CGFloat)op->color.r,
+              (CGFloat)op->color.g,
+              (CGFloat)op->color.b,
+              (CGFloat)op->color.a,
+          };
+          CGColorRef shadow_col = CGColorCreate(cs, comps);
+          if (shadow_col != NULL) {
+            double ldx = far_x + op->shadow_offset.x;
+            double ldy = op->shadow_offset.y;
+            double dev_dx = (double)ctm.a * ldx + (double)ctm.c * ldy;
+            double dev_dy = (double)ctm.b * ldx + (double)ctm.d * ldy;
+            double dev_blur = blur * ctm_scale;
+            CGContextSetShadowWithColor(
+                cg,
+                CGSizeMake((CGFloat)dev_dx, (CGFloat)dev_dy),
+                (CGFloat)dev_blur,
+                shadow_col);
+            set_fill_rgba(cg, cs, 0.0, 0.0, 0.0, 1.0);
+            CGContextAddPath(cg, ring);
+            CGContextEOFillPath(cg);
+            CGColorRelease(shadow_col);
+          }
+          CGPathRelease(ring);
+        }
+        CGPathRelease(hole_path);
+      }
+    }
+  }
+
+  CGContextRestoreGState(cg);
+  CGPathRelease(box_path);
+}
+
+static int32_t draw_image_macos(
+    prism_macos_host_t *host,
+    CGContextRef cg,
+    const prism_locus_op_t *op) {
+  if (host == NULL || cg == NULL || op == NULL ||
+      op->rect.width <= 0.0 || op->rect.height <= 0.0 ||
+      op->image_id < PRISM_IMAGE_ID_MIN) {
+    return PRISM_OK;
+  }
+  const prism_image_view_t *iv = prism_image_pool_get(&host->image_pool, op->image_id);
+  if (iv == NULL || iv->width <= 0 || iv->height <= 0 || iv->rgba8_pixels == NULL) {
+    /* Unregistered image IDs skip safely without crashing or polluting pixels. */
+    return PRISM_OK;
+  }
+
+  int32_t img_w = iv->width;
+  int32_t img_h = iv->height;
+  CGImageRef cg_img = (CGImageRef)iv->native_handle;
+  if (cg_img == NULL) {
+    size_t byte_len = (size_t)img_w * (size_t)img_h * 4U;
+    CFDataRef cf_data = CFDataCreate(kCFAllocatorDefault, iv->rgba8_pixels, (CFIndex)byte_len);
+    if (cf_data == NULL) {
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
+    CGDataProviderRef provider = CGDataProviderCreateWithCFData(cf_data);
+    CFRelease(cf_data);
+    if (provider == NULL) {
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
+    cg_img = CGImageCreate(
+        (size_t)img_w,
+        (size_t)img_h,
+        8,
+        32,
+        (size_t)img_w * 4U,
+        host->color_space,
+        (CGBitmapInfo)(kCGImageAlphaLast | kCGBitmapByteOrder32Big),
+        provider,
+        NULL,
+        true,
+        kCGRenderingIntentDefault);
+    CGDataProviderRelease(provider);
+    if (cg_img == NULL) {
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
+    atomic_fetch_add(&g_prism_macos_image_cg_live, 1);
+    host->stats.image_cg_alloc_count += 1;
+    int32_t set_rc = prism_image_pool_set_native(
+        &host->image_pool, op->image_id, (void *)cg_img, host->image_generation);
+    if (set_rc != PRISM_OK) {
+      CGImageRelease(cg_img);
+      atomic_fetch_sub(&g_prism_macos_image_cg_live, 1);
+      host->stats.image_cg_release_count += 1;
+      return set_rc;
+    }
+  }
+
+  double sx = 0.0;
+  double sy = 0.0;
+  double sw = (double)img_w;
+  double sh = (double)img_h;
+  CGImageRef cropped = NULL;
+  CGImageRef draw_img = cg_img;
+
+  if (op->has_source_rect) {
+    double x0 = fmax(0.0, fmin((double)img_w, op->source_rect.x));
+    double y0 = fmax(0.0, fmin((double)img_h, op->source_rect.y));
+    double x1 = fmax(x0, fmin((double)img_w, op->source_rect.x + op->source_rect.width));
+    double y1 = fmax(y0, fmin((double)img_h, op->source_rect.y + op->source_rect.height));
+    sx = x0;
+    sy = y0;
+    sw = x1 - x0;
+    sh = y1 - y0;
+    if (sw <= 0.0 || sh <= 0.0) {
+      return PRISM_OK;
+    }
+    if (sx > 0.0 || sy > 0.0 || sw < (double)img_w || sh < (double)img_h) {
+      cropped = CGImageCreateWithImageInRect(
+          cg_img, CGRectMake((CGFloat)sx, (CGFloat)sy, (CGFloat)sw, (CGFloat)sh));
+      if (cropped == NULL) {
+        return PRISM_OK;
+      }
+      draw_img = cropped;
+      sw = (double)CGImageGetWidth(cropped);
+      sh = (double)CGImageGetHeight(cropped);
+      if (sw <= 0.0 || sh <= 0.0) {
+        CGImageRelease(cropped);
+        return PRISM_OK;
+      }
+    }
+  }
+
+  double rx = op->rect.x;
+  double ry = op->rect.y;
+  double rw = op->rect.width;
+  double rh = op->rect.height;
+  double dx = rx;
+  double dy = ry;
+  double dw = rw;
+  double dh = rh;
+
+  switch (op->image_fit) {
+    case PRISM_IMAGE_FIT_CONTAIN: {
+      double s = fmin(rw / sw, rh / sh);
+      dw = sw * s;
+      dh = sh * s;
+      dx = rx + (rw - dw) * 0.5;
+      dy = ry + (rh - dh) * 0.5;
+      break;
+    }
+    case PRISM_IMAGE_FIT_COVER: {
+      double s = fmax(rw / sw, rh / sh);
+      dw = sw * s;
+      dh = sh * s;
+      dx = rx + (rw - dw) * 0.5;
+      dy = ry + (rh - dh) * 0.5;
+      break;
+    }
+    case PRISM_IMAGE_FIT_SCALE_DOWN: {
+      double s = fmin(1.0, fmin(rw / sw, rh / sh));
+      dw = sw * s;
+      dh = sh * s;
+      dx = rx + (rw - dw) * 0.5;
+      dy = ry + (rh - dh) * 0.5;
+      break;
+    }
+    case PRISM_IMAGE_FIT_NONE:
+      dw = sw;
+      dh = sh;
+      dx = rx + (rw - dw) * 0.5;
+      dy = ry + (rh - dh) * 0.5;
+      break;
+    case PRISM_IMAGE_FIT_FILL:
+    default:
+      break;
+  }
+
+  CGContextSaveGState(cg);
+  if (corner_radii_has_any_radius(&op->image_radii)) {
+    prism_rounded_rect_t rr;
+    rr.rect = op->rect;
+    rr.radii = op->image_radii;
+    CGPathRef clip_p = create_rounded_rect_path(&rr);
+    if (clip_p != NULL) {
+      CGContextAddPath(cg, clip_p);
+      CGContextClip(cg);
+      CGPathRelease(clip_p);
+    }
+  } else {
+    CGContextClipToRect(cg, CGRectMake((CGFloat)rx, (CGFloat)ry, (CGFloat)rw, (CGFloat)rh));
+  }
+
+  /* Locally unflip Y around the destination box so row 0 renders at the top edge. */
+  CGContextTranslateCTM(cg, (CGFloat)dx, (CGFloat)(dy + dh));
+  CGContextScaleCTM(cg, 1.0, -1.0);
+  CGContextDrawImage(cg, CGRectMake(0.0, 0.0, (CGFloat)dw, (CGFloat)dh), draw_img);
+  CGContextRestoreGState(cg);
+
+  if (cropped != NULL) {
+    CGImageRelease(cropped);
+  }
+  host->stats.image_draw_calls += 1;
+  return PRISM_OK;
 }
 
 /* ---- Single-pass union-clipped persistent backing rasterizer ---- */
@@ -1770,9 +2740,24 @@ static int32_t rasterize_commit_to_backing(
           break;
         }
 
-        case PRISM_LOCUS_OP_PUSH_CLIP_PATH:
+        case PRISM_LOCUS_OP_PUSH_CLIP_PATH: {
           CGContextSaveGState(cg);
+          CGPathRef p = create_cg_path_from_op(&op, NULL);
+          if (p == NULL || CGPathIsEmpty(p)) {
+            CGContextClipToRect(cg, CGRectZero);
+          } else {
+            CGContextAddPath(cg, p);
+            if (op.path_fill_rule == PRISM_FILL_RULE_EVEN_ODD) {
+              CGContextEOClip(cg);
+            } else {
+              CGContextClip(cg);
+            }
+          }
+          if (p != NULL) {
+            CGPathRelease(p);
+          }
           break;
+        }
 
         case PRISM_LOCUS_OP_POP_CLIP:
           CGContextRestoreGState(cg);
@@ -1794,6 +2779,7 @@ static int32_t rasterize_commit_to_backing(
           } else {
             CGContextBeginTransparencyLayer(cg, NULL);
           }
+          CGContextSetBlendMode(cg, kCGBlendModeNormal);
           break;
 
         case PRISM_LOCUS_OP_POP_OPACITY_LAYER:
@@ -1802,99 +2788,60 @@ static int32_t rasterize_commit_to_backing(
           break;
 
         case PRISM_LOCUS_OP_DRAW_RECT_FILL:
-          if (op.paint_kind == PRISM_PAINT_SOLID) {
-            /* Disable AA on axis-aligned snapped solid rects to guarantee zero fractional-DPI seams. */
-            CGAffineTransform ctm = CGContextGetCTM(cg);
-            int axis_aligned = (fabs((double)ctm.b) <= 1e-9 && fabs((double)ctm.c) <= 1e-9);
-            if (axis_aligned) {
-              CGContextSetShouldAntialias(cg, false);
-            }
-            set_fill_rgba(cg, host->color_space, op.color.r, op.color.g, op.color.b, op.color.a);
-            CGContextFillRect(
-                cg,
-                CGRectMake(
-                    (CGFloat)op.rect.x,
-                    (CGFloat)op.rect.y,
-                    (CGFloat)op.rect.width,
-                    (CGFloat)op.rect.height));
-            if (axis_aligned) {
-              CGContextSetShouldAntialias(cg, true);
-            }
-          }
+          draw_rect_fill_with_paint(cg, host->color_space, &op);
           break;
 
         case PRISM_LOCUS_OP_DRAW_RECT_STROKE:
-          if (op.paint_kind == PRISM_PAINT_SOLID && op.stroke_width > 0.0) {
-            apply_stroke_style(cg, host->color_space, &op);
-            CGContextStrokeRect(
-                cg,
-                CGRectMake(
-                    (CGFloat)op.rect.x,
-                    (CGFloat)op.rect.y,
-                    (CGFloat)op.rect.width,
-                    (CGFloat)op.rect.height));
-          }
+          draw_rect_stroke_aligned(cg, host->color_space, &op);
           break;
 
         case PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_FILL:
-          if (op.paint_kind == PRISM_PAINT_SOLID) {
+          if (op.paint_kind != PRISM_PAINT_NONE) {
             CGPathRef p = create_rounded_rect_path(&op.rounded_rect);
             if (p != NULL) {
-              set_fill_rgba(cg, host->color_space, op.color.r, op.color.g, op.color.b, op.color.a);
-              CGContextAddPath(cg, p);
-              CGContextFillPath(cg);
+              fill_path_with_paint(cg, host->color_space, p, PRISM_FILL_RULE_NON_ZERO, &op);
               CGPathRelease(p);
             }
           }
           break;
 
         case PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_STROKE:
-          if (op.paint_kind == PRISM_PAINT_SOLID && op.stroke_width > 0.0) {
-            CGPathRef p = create_rounded_rect_path(&op.rounded_rect);
-            if (p != NULL) {
-              apply_stroke_style(cg, host->color_space, &op);
-              CGContextAddPath(cg, p);
-              CGContextStrokePath(cg);
-              CGPathRelease(p);
-            }
-          }
+          draw_rounded_rect_stroke_aligned(cg, host->color_space, &op);
           break;
 
-        case PRISM_LOCUS_OP_DRAW_BOX_SHADOW: {
-          if (!op.shadow_inset && op.color.a > 0.0) {
-            CGPathRef p = create_rounded_rect_path(&op.rounded_rect);
+        case PRISM_LOCUS_OP_DRAW_BOX_SHADOW:
+          draw_box_shadow_macos(cg, host->color_space, &op);
+          break;
+
+        case PRISM_LOCUS_OP_DRAW_PATH_FILL: {
+          if (op.paint_kind != PRISM_PAINT_NONE) {
+            CGPathRef p = create_cg_path_from_op(&op, NULL);
             if (p != NULL) {
-              CGContextSaveGState(cg);
-              CGFloat comps[4] = {
-                  (CGFloat)op.color.r,
-                  (CGFloat)op.color.g,
-                  (CGFloat)op.color.b,
-                  (CGFloat)op.color.a,
-              };
-              CGColorRef shadow_col = CGColorCreate(host->color_space, comps);
-              if (shadow_col != NULL) {
-                /* Offset Y is inverted in shadow space relative to flipped CTM. */
-                CGContextSetShadowWithColor(
-                    cg,
-                    CGSizeMake((CGFloat)op.shadow_offset.x, -(CGFloat)op.shadow_offset.y),
-                    (CGFloat)op.shadow_blur_radius,
-                    shadow_col);
-                CGContextSetRGBFillColor(cg, 0.0, 0.0, 0.0, 1.0);
-                CGContextAddPath(cg, p);
-                CGContextFillPath(cg);
-                CGColorRelease(shadow_col);
+              if (!CGPathIsEmpty(p)) {
+                fill_path_with_paint(cg, host->color_space, p, op.path_fill_rule, &op);
               }
-              CGContextRestoreGState(cg);
               CGPathRelease(p);
             }
           }
           break;
         }
 
+        case PRISM_LOCUS_OP_DRAW_PATH_STROKE:
+          draw_path_stroke_aligned(cg, host->color_space, &op);
+          break;
+
         case PRISM_LOCUS_OP_DRAW_TEXT_RUN: {
           int32_t trc = prism_macos_text_draw(&host->text_engine, cg, &op);
           if (trc != PRISM_OK && raster_rc == PRISM_OK) {
             raster_rc = trc;
+          }
+          break;
+        }
+
+        case PRISM_LOCUS_OP_DRAW_IMAGE: {
+          int32_t irc = draw_image_macos(host, cg, &op);
+          if (irc != PRISM_OK && raster_rc == PRISM_OK) {
+            raster_rc = irc;
           }
           break;
         }
@@ -2019,8 +2966,14 @@ static int32_t macos_window_caret_rect(
     return PRISM_ERR_STALE_WINDOW;
   }
   @autoreleasepool {
-    return prism_macos_text_caret_rect(
+    int32_t rc = prism_macos_text_caret_rect(
         &host->text_engine, shaped_text_id, utf16_offset, out_valid, out_rect);
+    if (rc == PRISM_OK && out_valid != NULL && *out_valid != 0 && out_rect != NULL) {
+      host->last_caret_query_shaped_text_id = shaped_text_id;
+      host->last_caret_query_local_rect = *out_rect;
+      host->last_caret_query_valid = 1;
+    }
+    return rc;
   }
 }
 
@@ -2461,8 +3414,17 @@ prism_macos_host_t *prism_macos_host_create(const prism_macos_host_config_t *con
     }
     prism_macos_text_engine_init(&host->text_engine, &host->text_pool);
 
+    if (prism_image_pool_init(
+            &host->image_pool, 1, macos_image_native_destroy, host) != PRISM_OK) {
+      prism_text_pool_deinit(&host->text_pool);
+      free(host);
+      return NULL;
+    }
+    host->image_generation = 1;
+
     host->a11y = prism_macos_a11y_create(host);
     if (host->a11y == NULL) {
+      prism_image_pool_deinit(&host->image_pool);
       prism_text_pool_deinit(&host->text_pool);
       free(host);
       return NULL;
@@ -2472,6 +3434,7 @@ prism_macos_host_t *prism_macos_host_create(const prism_macos_host_config_t *con
     if (host->menu == NULL) {
       prism_macos_a11y_destroy(host->a11y);
       host->a11y = NULL;
+      prism_image_pool_deinit(&host->image_pool);
       prism_text_pool_deinit(&host->text_pool);
       free(host);
       return NULL;
@@ -2483,6 +3446,7 @@ prism_macos_host_t *prism_macos_host_create(const prism_macos_host_config_t *con
       host->menu = NULL;
       prism_macos_a11y_destroy(host->a11y);
       host->a11y = NULL;
+      prism_image_pool_deinit(&host->image_pool);
       prism_text_pool_deinit(&host->text_pool);
       free(host);
       return NULL;
@@ -2555,14 +3519,20 @@ prism_macos_host_t *prism_macos_host_create(const prism_macos_host_config_t *con
       create_rc = prism_bridge_window_create_utf16_probe(
           config->logical_width, config->logical_height, config->scale_factor, &cbs, &handle);
     } else if (config->app_kind == PRISM_APP_KIND_CUSTOM) {
-      create_rc = prism_bridge_window_create_app(
-          config->logical_width, config->logical_height, config->scale_factor, &cbs, &handle);
+      create_rc = prism_bridge_window_create_app_with_platform(
+          config->logical_width,
+          config->logical_height,
+          config->scale_factor,
+          PRISM_PLATFORM_MACOS,
+          &cbs,
+          &handle);
     } else {
-      create_rc = prism_bridge_window_create(
+      create_rc = prism_bridge_window_create_with_platform(
           config->app_kind,
           config->logical_width,
           config->logical_height,
           config->scale_factor,
+          PRISM_PLATFORM_MACOS,
           &cbs,
           &handle);
     }
@@ -3954,6 +4924,8 @@ prism_macos_host_stats_t prism_macos_host_get_stats(const prism_macos_host_t *ho
   st.menu_reentrancy_errors = mst.reentrancy_errors;
   st.menu_is_attached_to_nsapp = mst.is_attached_to_nsapp;
   st.menu_global_live_count = prism_macos_menu_live_object_count();
+  st.image_live_count = (int32_t)prism_image_pool_live_count(&host->image_pool);
+  st.image_global_live_count = prism_macos_host_global_image_live_count();
   return st;
 }
 
@@ -4142,6 +5114,67 @@ int32_t prism_macos_host_rasterize_commit_for_test(
   }
 }
 
+int32_t prism_macos_host_register_image_rgba8(
+    prism_macos_host_t *host,
+    int32_t width,
+    int32_t height,
+    const uint8_t *rgba8_pixels,
+    int32_t stride_bytes,
+    int32_t *out_image_id) {
+  if (host == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  int32_t rc = prism_image_pool_register_rgba8(
+      &host->image_pool, width, height, rgba8_pixels, stride_bytes, out_image_id);
+  if (rc == PRISM_OK) {
+    atomic_fetch_add(&g_prism_macos_image_entry_live, 1);
+  }
+  return rc;
+}
+
+int32_t prism_macos_host_register_image_rgba8_with_id(
+    prism_macos_host_t *host,
+    int32_t image_id,
+    int32_t width,
+    int32_t height,
+    const uint8_t *rgba8_pixels,
+    int32_t stride_bytes) {
+  if (host == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  int32_t rc = prism_image_pool_register_rgba8_with_id(
+      &host->image_pool, image_id, width, height, rgba8_pixels, stride_bytes);
+  if (rc == PRISM_OK) {
+    atomic_fetch_add(&g_prism_macos_image_entry_live, 1);
+  }
+  return rc;
+}
+
+int32_t prism_macos_host_release_image(
+    prism_macos_host_t *host,
+    int32_t image_id) {
+  if (host == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  int32_t rc = prism_image_pool_release(&host->image_pool, image_id);
+  if (rc == PRISM_OK) {
+    atomic_fetch_sub(&g_prism_macos_image_entry_live, 1);
+  }
+  return rc;
+}
+
+size_t prism_macos_host_image_live_count(const prism_macos_host_t *host) {
+  return (host != NULL) ? prism_image_pool_live_count(&host->image_pool) : 0;
+}
+
+int32_t prism_macos_host_global_image_live_count(void) {
+  return atomic_load(&g_prism_macos_image_entry_live);
+}
+
+int32_t prism_macos_host_global_cg_image_live_count(void) {
+  return atomic_load(&g_prism_macos_image_cg_live);
+}
+
 int32_t prism_macos_host_find_drawn_text_id_ascii(
     const prism_macos_host_t *host,
     const char *ascii) {
@@ -4245,10 +5278,17 @@ size_t prism_macos_host_destroy(
       macos_clear_staged_buffer(host);
     }
 
+    size_t remaining_images = prism_image_pool_live_count(&host->image_pool);
+    prism_image_pool_clear(&host->image_pool);
+    if (remaining_images > 0) {
+      atomic_fetch_sub(&g_prism_macos_image_entry_live, (int32_t)remaining_images);
+    }
+
     if (out_final_stats != NULL) {
       *out_final_stats = prism_macos_host_get_stats(host);
     }
 
+    (void)prism_image_pool_deinit(&host->image_pool);
     prism_macos_a11y_destroy(host->a11y);
     host->a11y = NULL;
     prism_macos_menu_destroy(host->menu);

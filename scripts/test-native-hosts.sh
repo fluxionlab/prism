@@ -330,8 +330,9 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
      ! grep -Fq "a11y_live=0" "$MACOS_OUT" ||
      ! grep -Fq "ct_live=0" "$MACOS_OUT" ||
      ! grep -Fq "ct_retain_anomalies=0" "$MACOS_OUT" ||
+     ! grep -Fq "image_live=0" "$MACOS_OUT" ||
      ! grep -Fq "runtime_clean=1" "$MACOS_OUT"; then
-    echo "error: macOS native host suite did not report MACOS_HOST_PASS and ENDURANCE_200_MACOS_PASS with menu_live=0, a11y_live=0, ct_live=0, ct_retain_anomalies=0, runtime_clean=1" >&2
+    echo "error: macOS native host suite did not report MACOS_HOST_PASS and ENDURANCE_200_MACOS_PASS with menu_live=0, a11y_live=0, ct_live=0, ct_retain_anomalies=0, image_live=0, runtime_clean=1" >&2
     exit 1
   fi
 fi

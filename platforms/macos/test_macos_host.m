@@ -2275,14 +2275,22 @@ static void test_m02_1_nstextinputclient_pasteboard_keys_scroll_drag_cursors(voi
   CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "query snap after commit");
   CHECK_EQ_I32(snap.editor_text_utf16_len, 9, "committed text UTF-16 len == 9 ('Hello你好😀')");
 
-  /* characterIndexForPoint: inside view returns valid offset, outside returns NOT_AVAILABLE */
+  /* characterIndexForPoint: real CoreText glyph hit inside editor & NSNotFound outside view */
+  prism_rect_t screen_end_rect;
+  CHECK_EQ_I32(
+      prism_macos_host_ime_first_rect_for_range(host, 9, 0, &a_start, &a_len, &screen_end_rect),
+      PRISM_OK,
+      "firstRectForCharacterRange at offset 9 ok");
   int32_t char_idx = -1;
   CHECK_EQ_I32(
       prism_macos_host_ime_character_index_for_screen_point(
-          host, win_content.x + 50.0, win_content.y + 50.0, &char_idx),
+          host,
+          screen_end_rect.x + 2.0,
+          screen_end_rect.y + screen_end_rect.height * 0.5,
+          &char_idx),
       PRISM_OK,
       "characterIndexForPoint inside view ok");
-  CHECK_EQ_I32(char_idx, 9, "characterIndexForPoint matches current offset 9");
+  CHECK_EQ_I32(char_idx, 9, "characterIndexForPoint at trailing edge matches offset 9");
   CHECK_EQ_I32(
       prism_macos_host_ime_character_index_for_screen_point(
           host, win_content.x - 50.0, win_content.y - 50.0, &char_idx),
@@ -5618,6 +5626,1393 @@ static void test_m02_macos_endurance_200_rounds_and_rss_steady_state(void) {
          slope_kb_r);
 }
 
+/* ---- M-02 Full 17-op @locus macOS Rasterizer, Image Pool & characterIndexForPoint: Suite ---- */
+
+typedef struct mac_wire_buf {
+  uint8_t data[16384];
+  size_t len;
+} mac_wire_buf_t;
+
+static void mw_u32(mac_wire_buf_t *b, uint32_t v) {
+  write_u32_le(b->data + b->len, v);
+  b->len += 4;
+}
+
+static void mw_i32(mac_wire_buf_t *b, int32_t v) {
+  write_i32_le(b->data + b->len, v);
+  b->len += 4;
+}
+
+static void mw_f64(mac_wire_buf_t *b, double v) {
+  write_f64_le(b->data + b->len, v);
+  b->len += 8;
+}
+
+static void mw_patch_i32(mac_wire_buf_t *b, size_t off, int32_t v) {
+  write_i32_le(b->data + off, v);
+}
+
+static void mw_rect(mac_wire_buf_t *b, double x, double y, double w, double h) {
+  mw_f64(b, x);
+  mw_f64(b, y);
+  mw_f64(b, w);
+  mw_f64(b, h);
+}
+
+static void mw_radii(
+    mac_wire_buf_t *b,
+    double tlx, double tly,
+    double trx, double try_,
+    double brx, double bry,
+    double blx, double bly) {
+  mw_f64(b, tlx); mw_f64(b, tly);
+  mw_f64(b, trx); mw_f64(b, try_);
+  mw_f64(b, brx); mw_f64(b, bry);
+  mw_f64(b, blx); mw_f64(b, bly);
+}
+
+static void mw_rrect(mac_wire_buf_t *b, double x, double y, double w, double h, double r) {
+  mw_rect(b, x, y, w, h);
+  mw_radii(b, r, r, r, r, r, r, r, r);
+}
+
+static void mw_color(mac_wire_buf_t *b, double r, double g, double bl, double a) {
+  mw_f64(b, r);
+  mw_f64(b, g);
+  mw_f64(b, bl);
+  mw_f64(b, a);
+}
+
+static void mw_paint_solid(mac_wire_buf_t *b, double r, double g, double bl, double a) {
+  mw_i32(b, PRISM_PAINT_SOLID);
+  mw_i32(b, 0);
+  mw_color(b, r, g, bl, a);
+}
+
+static void mw_stroke_hdr(
+    mac_wire_buf_t *b,
+    double width,
+    double miter_limit,
+    int32_t cap,
+    int32_t join,
+    int32_t align) {
+  mw_f64(b, width);
+  mw_f64(b, miter_limit);
+  mw_i32(b, cap);
+  mw_i32(b, join);
+  mw_i32(b, align);
+  mw_i32(b, 0);
+}
+
+static void mw_path_move(mac_wire_buf_t *b, double x, double y) {
+  mw_i32(b, PRISM_PATH_CMD_MOVE_TO);
+  mw_i32(b, 0);
+  mw_f64(b, x);
+  mw_f64(b, y);
+}
+
+static void mw_path_line(mac_wire_buf_t *b, double x, double y) {
+  mw_i32(b, PRISM_PATH_CMD_LINE_TO);
+  mw_i32(b, 0);
+  mw_f64(b, x);
+  mw_f64(b, y);
+}
+
+static void mw_path_quad(mac_wire_buf_t *b, double cx, double cy, double x, double y) {
+  mw_i32(b, PRISM_PATH_CMD_QUAD_TO);
+  mw_i32(b, 0);
+  mw_f64(b, cx); mw_f64(b, cy);
+  mw_f64(b, x); mw_f64(b, y);
+}
+
+static void mw_path_cubic(
+    mac_wire_buf_t *b,
+    double c1x, double c1y,
+    double c2x, double c2y,
+    double x, double y) {
+  mw_i32(b, PRISM_PATH_CMD_CUBIC_TO);
+  mw_i32(b, 0);
+  mw_f64(b, c1x); mw_f64(b, c1y);
+  mw_f64(b, c2x); mw_f64(b, c2y);
+  mw_f64(b, x); mw_f64(b, y);
+}
+
+static void mw_path_close(mac_wire_buf_t *b) {
+  mw_i32(b, PRISM_PATH_CMD_CLOSE);
+  mw_i32(b, 0);
+}
+
+static void mw_begin_df(mac_wire_buf_t *df, double dmg_w, double dmg_h) {
+  memset(df, 0, sizeof(*df));
+  mw_u32(df, PRISM_LOCUS_WIRE_MAGIC);
+  mw_i32(df, PRISM_LOCUS_WIRE_VERSION);
+  mw_i32(df, 1); /* damage_count = 1 */
+  mw_i32(df, 0); /* command_count placeholder */
+  mw_i32(df, 0); /* byte_len placeholder */
+  mw_i32(df, 0); /* flags */
+  mw_rect(df, 0.0, 0.0, dmg_w, dmg_h);
+}
+
+static int32_t mw_rasterize_df(
+    prism_macos_host_t *host,
+    mac_wire_buf_t *df,
+    int32_t op_count) {
+  mw_patch_i32(df, 12, op_count);
+  mw_patch_i32(df, 16, (int32_t)df->len);
+
+  mac_wire_buf_t commit;
+  memset(&commit, 0, sizeof(commit));
+  mw_u32(&commit, PRISM_FRAME_COMMIT_MAGIC);
+  mw_i32(&commit, PRISM_PROTOCOL_VERSION);
+  mw_i32(&commit, 1);
+  mw_i32(&commit, PRISM_FRAME_FLAG_HAS_DAMAGE | (op_count > 0 ? PRISM_FRAME_FLAG_HAS_OPS : 0));
+  mw_i32(&commit, PRISM_CURSOR_ARROW);
+  mw_i32(&commit, 0); /* acq */
+  mw_i32(&commit, 0); /* ret */
+  mw_i32(&commit, (int32_t)df->len);
+  mw_i32(&commit, (int32_t)(PRISM_FRAME_COMMIT_HEADER_BYTES + df->len));
+  mw_i32(&commit, 0);
+  if (commit.len + df->len > sizeof(commit.data)) {
+    return PRISM_ERR_BUFFER_TOO_SMALL;
+  }
+  memcpy(commit.data + commit.len, df->data, df->len);
+  commit.len += df->len;
+
+  prism_frame_commit_view_t view;
+  int32_t err_off = 0;
+  int32_t rc = prism_decode_frame_commit(commit.data, commit.len, &view, &err_off);
+  if (rc != PRISM_OK) {
+    return rc;
+  }
+  return prism_macos_host_rasterize_commit_for_test(host, &view);
+}
+
+/* ---- Test 34-35: Linear & Radial Gradients (Rect/RoundedRect/Path Fill & Stroke) ---- */
+
+static void test_m02_gradients_linear_and_radial_fill_and_stroke(
+    prism_macos_backend_t backend,
+    const char *label) {
+  g_tests_run += 1;
+
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg.logical_width = 400.0;
+  cfg.logical_height = 240.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = backend;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "gradient host created");
+
+  mac_wire_buf_t df;
+  mw_begin_df(&df, 400.0, 240.0);
+  int32_t ops = 0;
+
+  /* Op 1: LinearGradient RectFill (20..180, 20..80): Red (0.0) -> Green (0.5) -> Blue (1.0) */
+  {
+    size_t s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_DRAW_RECT_FILL);
+    mw_i32(&df, 0);
+    mw_rect(&df, 20.0, 20.0, 160.0, 60.0);
+    mw_i32(&df, PRISM_PAINT_LINEAR_GRADIENT);
+    mw_i32(&df, 3);
+    mw_f64(&df, 20.0); mw_f64(&df, 50.0);
+    mw_f64(&df, 180.0); mw_f64(&df, 50.0);
+    mw_f64(&df, 0.0); mw_color(&df, 1.0, 0.0, 0.0, 1.0);
+    mw_f64(&df, 0.5); mw_color(&df, 0.0, 1.0, 0.0, 1.0);
+    mw_f64(&df, 1.0); mw_color(&df, 0.0, 0.0, 1.0, 1.0);
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+  }
+
+  /* Op 2: RadialGradient RoundedRectFill (220..360, 20..120, r=20): center Red -> outer Blue */
+  {
+    size_t s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_FILL);
+    mw_i32(&df, 0);
+    mw_rrect(&df, 220.0, 20.0, 140.0, 100.0, 20.0);
+    mw_i32(&df, PRISM_PAINT_RADIAL_GRADIENT);
+    mw_i32(&df, 2);
+    mw_f64(&df, 290.0); mw_f64(&df, 70.0);
+    mw_f64(&df, 60.0);
+    mw_f64(&df, 0.0); mw_color(&df, 1.0, 0.0, 0.0, 1.0);
+    mw_f64(&df, 1.0); mw_color(&df, 0.0, 0.0, 1.0, 1.0);
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+  }
+
+  /* Op 3: LinearGradient RectStroke (20..180, 110..170, sw=10): Red -> Blue */
+  {
+    size_t s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_DRAW_RECT_STROKE);
+    mw_i32(&df, 0);
+    mw_rect(&df, 20.0, 110.0, 160.0, 60.0);
+    mw_stroke_hdr(&df, 10.0, 4.0, PRISM_STROKE_CAP_BUTT, PRISM_STROKE_JOIN_MITER, PRISM_STROKE_ALIGN_CENTER);
+    mw_i32(&df, PRISM_PAINT_LINEAR_GRADIENT);
+    mw_i32(&df, 2);
+    mw_f64(&df, 20.0); mw_f64(&df, 110.0);
+    mw_f64(&df, 180.0); mw_f64(&df, 110.0);
+    mw_f64(&df, 0.0); mw_color(&df, 1.0, 0.0, 0.0, 1.0);
+    mw_f64(&df, 1.0); mw_color(&df, 0.0, 0.0, 1.0, 1.0);
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+  }
+
+  /* Op 4: RadialGradient PathFill (triangle 220..360, 140..220) */
+  {
+    size_t s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_DRAW_PATH_FILL);
+    mw_i32(&df, 0);
+    mw_i32(&df, PRISM_FILL_RULE_NON_ZERO);
+    mw_i32(&df, 4);
+    mw_path_move(&df, 290.0, 140.0);
+    mw_path_line(&df, 360.0, 220.0);
+    mw_path_line(&df, 220.0, 220.0);
+    mw_path_close(&df);
+    mw_i32(&df, PRISM_PAINT_RADIAL_GRADIENT);
+    mw_i32(&df, 2);
+    mw_f64(&df, 290.0); mw_f64(&df, 195.0);
+    mw_f64(&df, 50.0);
+    mw_f64(&df, 0.0); mw_color(&df, 0.0, 1.0, 0.0, 1.0);
+    mw_f64(&df, 1.0); mw_color(&df, 1.0, 0.0, 1.0, 1.0);
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+  }
+
+  /* Op 5: LinearGradient PathStroke (horizontal line 20..180 at y=205, sw=12): Green -> Red */
+  {
+    size_t s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_DRAW_PATH_STROKE);
+    mw_i32(&df, 0);
+    mw_i32(&df, PRISM_FILL_RULE_NON_ZERO);
+    mw_i32(&df, 2);
+    mw_path_move(&df, 20.0, 205.0);
+    mw_path_line(&df, 180.0, 205.0);
+    mw_stroke_hdr(&df, 12.0, 4.0, PRISM_STROKE_CAP_BUTT, PRISM_STROKE_JOIN_MITER, PRISM_STROKE_ALIGN_CENTER);
+    mw_i32(&df, PRISM_PAINT_LINEAR_GRADIENT);
+    mw_i32(&df, 2);
+    mw_f64(&df, 20.0); mw_f64(&df, 205.0);
+    mw_f64(&df, 180.0); mw_f64(&df, 205.0);
+    mw_f64(&df, 0.0); mw_color(&df, 0.0, 1.0, 0.0, 1.0);
+    mw_f64(&df, 1.0); mw_color(&df, 1.0, 0.0, 0.0, 1.0);
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+  }
+
+  /* Op 6: LinearGradient RoundedRectStroke (20..180, 222..234 -> top edge at y=222, sw=6): Blue -> Yellow */
+  {
+    size_t s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_STROKE);
+    mw_i32(&df, 0);
+    mw_rrect(&df, 20.0, 222.0, 160.0, 14.0, 4.0);
+    mw_stroke_hdr(&df, 6.0, 4.0, PRISM_STROKE_CAP_BUTT, PRISM_STROKE_JOIN_MITER, PRISM_STROKE_ALIGN_CENTER);
+    mw_i32(&df, PRISM_PAINT_LINEAR_GRADIENT);
+    mw_i32(&df, 2);
+    mw_f64(&df, 20.0); mw_f64(&df, 222.0);
+    mw_f64(&df, 180.0); mw_f64(&df, 222.0);
+    mw_f64(&df, 0.0); mw_color(&df, 0.0, 0.0, 1.0, 1.0);
+    mw_f64(&df, 1.0); mw_color(&df, 1.0, 1.0, 0.0, 1.0);
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+  }
+
+  CHECK_EQ_I32(mw_rasterize_df(host, &df, ops), PRISM_OK, "gradient rasterize ok");
+
+  int32_t pw = 0, ph = 0;
+  prism_macos_host_get_physical_size(host, &pw, &ph);
+  size_t fb_bytes = (size_t)pw * (size_t)ph * 4U;
+  uint8_t *fb = (uint8_t *)malloc(fb_bytes);
+  CHECK(fb != NULL, "alloc gradient fb");
+  CHECK_EQ_I32(prism_macos_host_read_pixels(host, fb, fb_bytes), PRISM_OK, "read gradient fb");
+
+  /* Verify Op 1 linear gradient monotonic progression: left red -> mid green -> right blue */
+  uint8_t p_l[4], p_q1[4], p_m[4], p_q3[4], p_r[4];
+  sample_pixel(fb, pw, ph, 22, 50, p_l);
+  sample_pixel(fb, pw, ph, 60, 50, p_q1);
+  sample_pixel(fb, pw, ph, 100, 50, p_m);
+  sample_pixel(fb, pw, ph, 140, 50, p_q3);
+  sample_pixel(fb, pw, ph, 178, 50, p_r);
+  CHECK(p_l[0] > 235 && p_l[1] < 25 && p_l[2] < 20, "lin grad left is red");
+  CHECK(p_q1[0] > 90 && p_q1[0] < 170 && p_q1[1] > 90 && p_q1[1] < 170, "lin grad 25% transitions R->G");
+  CHECK(p_m[1] > 230 && p_m[0] < 25 && p_m[2] < 25, "lin grad center is green");
+  CHECK(p_q3[1] > 90 && p_q3[1] < 170 && p_q3[2] > 90 && p_q3[2] < 170, "lin grad 75% transitions G->B");
+  CHECK(p_r[2] > 235 && p_r[0] < 20 && p_r[1] < 25, "lin grad right is blue");
+  CHECK(p_l[0] > p_q1[0] && p_q1[0] > p_m[0] && p_m[2] < p_q3[2] && p_q3[2] < p_r[2],
+        "lin grad strictly monotonic across stops");
+
+  /* Verify Op 2 radial gradient RoundedRectFill: center red -> mid purple -> edge blue, rounded corner white */
+  uint8_t rc0[4], rcm[4], rce[4], rcorner[4];
+  sample_pixel(fb, pw, ph, 290, 70, rc0);
+  sample_pixel(fb, pw, ph, 320, 70, rcm);
+  sample_pixel(fb, pw, ph, 355, 70, rce);
+  sample_pixel(fb, pw, ph, 222, 22, rcorner);
+  CHECK(rc0[0] > 235 && rc0[2] < 20, "radial center is red");
+  CHECK(rcm[0] > 90 && rcm[0] < 175 && rcm[2] > 90 && rcm[2] < 175, "radial mid is purple blend");
+  CHECK(rce[2] > 235 && rce[0] < 20, "radial outer is blue");
+  CHECK(color_near(rcorner, 255, 255, 255, 2), "radial rounded rect corner clipped cleanly to white");
+
+  /* Verify Op 3 linear gradient RectStroke: top stroke transitions red -> purple -> blue, interior white */
+  uint8_t sl[4], sm[4], sr[4], sin_px[4];
+  sample_pixel(fb, pw, ph, 25, 110, sl);
+  sample_pixel(fb, pw, ph, 100, 110, sm);
+  sample_pixel(fb, pw, ph, 175, 110, sr);
+  sample_pixel(fb, pw, ph, 100, 140, sin_px);
+  CHECK(sl[0] > 220 && sl[2] < 35, "rect stroke grad left red");
+  CHECK(sm[0] > 90 && sm[0] < 175 && sm[2] > 90 && sm[2] < 175, "rect stroke grad mid purple");
+  CHECK(sr[2] > 220 && sr[0] < 35, "rect stroke grad right blue");
+  CHECK(color_near(sin_px, 255, 255, 255, 0), "rect stroke interior stays pure white");
+
+  /* Verify Op 4 radial gradient PathFill, Op 5 linear gradient PathStroke & Op 6 RoundedRectStroke */
+  uint8_t pf_c[4], pf_e[4], ps_l[4], ps_r[4], rrs_l[4], rrs_r[4];
+  sample_pixel(fb, pw, ph, 290, 195, pf_c);
+  sample_pixel(fb, pw, ph, 345, 215, pf_e);
+  sample_pixel(fb, pw, ph, 25, 205, ps_l);
+  sample_pixel(fb, pw, ph, 175, 205, ps_r);
+  sample_pixel(fb, pw, ph, 30, 222, rrs_l);
+  sample_pixel(fb, pw, ph, 170, 222, rrs_r);
+  CHECK(pf_c[1] > 230 && pf_c[0] < 25, "path fill radial center green");
+  CHECK(pf_e[0] > 220 && pf_e[2] > 220 && pf_e[1] < 35, "path fill radial edge magenta");
+  CHECK(ps_l[1] > 220 && ps_l[0] < 35, "path stroke linear left green");
+  CHECK(ps_r[0] > 220 && ps_r[1] < 35, "path stroke linear right red");
+  CHECK(rrs_l[2] > 210 && rrs_l[0] < 45, "rrect stroke linear left blue");
+  CHECK(rrs_r[0] > 210 && rrs_r[1] > 210 && rrs_r[2] < 45, "rrect stroke linear right yellow");
+
+  free(fb);
+  prism_session_diagnostics_t diag;
+  prism_macos_host_stats_t st;
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &diag, &st), 0, "gradient host clean");
+  CHECK_EQ_I32(st.raster_errors, 0, "gradient 0 raster errors");
+  printf("  [ok] m02_gradients (%s, lin=(%u,%u,%u)->(%u,%u,%u)->(%u,%u,%u), rad=(%u,%u,%u)->(%u,%u,%u))\n",
+         label, p_l[0], p_l[1], p_l[2], p_m[0], p_m[1], p_m[2], p_r[0], p_r[1], p_r[2],
+         rc0[0], rc0[1], rc0[2], rce[0], rce[1], rce[2]);
+}
+
+/* ---- Test 36-37: VectorPath NonZero vs EvenOdd, Quad/Cubic Bezier & PushClipPath ---- */
+
+static void test_m02_vector_path_fill_rules_curves_and_clip_path(
+    prism_macos_backend_t backend,
+    const char *label) {
+  g_tests_run += 1;
+
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg.logical_width = 420.0;
+  cfg.logical_height = 260.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = backend;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "vector path host created");
+
+  mac_wire_buf_t df;
+  mw_begin_df(&df, 420.0, 260.0);
+  int32_t ops = 0;
+
+  /* Op 1: Two concentric CW squares with NonZero -> center (60, 60) MUST be filled red */
+  {
+    size_t s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_DRAW_PATH_FILL);
+    mw_i32(&df, 0);
+    mw_i32(&df, PRISM_FILL_RULE_NON_ZERO);
+    mw_i32(&df, 10);
+    mw_path_move(&df, 20.0, 20.0);
+    mw_path_line(&df, 100.0, 20.0);
+    mw_path_line(&df, 100.0, 100.0);
+    mw_path_line(&df, 20.0, 100.0);
+    mw_path_close(&df);
+    mw_path_move(&df, 40.0, 40.0);
+    mw_path_line(&df, 80.0, 40.0);
+    mw_path_line(&df, 80.0, 80.0);
+    mw_path_line(&df, 40.0, 80.0);
+    mw_path_close(&df);
+    mw_paint_solid(&df, 0.9, 0.1, 0.1, 1.0);
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+  }
+
+  /* Op 2: Same two concentric CW squares at x=120..200 with EvenOdd -> center (160, 60) MUST be white hole */
+  {
+    size_t s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_DRAW_PATH_FILL);
+    mw_i32(&df, 0);
+    mw_i32(&df, PRISM_FILL_RULE_EVEN_ODD);
+    mw_i32(&df, 10);
+    mw_path_move(&df, 120.0, 20.0);
+    mw_path_line(&df, 200.0, 20.0);
+    mw_path_line(&df, 200.0, 100.0);
+    mw_path_line(&df, 120.0, 100.0);
+    mw_path_close(&df);
+    mw_path_move(&df, 140.0, 40.0);
+    mw_path_line(&df, 180.0, 40.0);
+    mw_path_line(&df, 180.0, 80.0);
+    mw_path_line(&df, 140.0, 80.0);
+    mw_path_close(&df);
+    mw_paint_solid(&df, 0.1, 0.7, 0.2, 1.0);
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+  }
+
+  /* Op 3: Quadratic + Cubic Bezier closed lens shape at x=220..380, y=20..100 */
+  {
+    size_t s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_DRAW_PATH_FILL);
+    mw_i32(&df, 0);
+    mw_i32(&df, PRISM_FILL_RULE_NON_ZERO);
+    mw_i32(&df, 4);
+    mw_path_move(&df, 230.0, 60.0);
+    mw_path_quad(&df, 300.0, 10.0, 370.0, 60.0);
+    mw_path_cubic(&df, 340.0, 110.0, 260.0, 110.0, 230.0, 60.0);
+    mw_path_close(&df);
+    mw_paint_solid(&df, 0.1, 0.2, 0.9, 1.0);
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+  }
+
+  /* Op 4..6: PushClipPath (EvenOdd concentric diamond/square at 20..180, 130..240) + full red fill + PopClip */
+  {
+    size_t s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_PUSH_CLIP_PATH);
+    mw_i32(&df, 0);
+    mw_i32(&df, PRISM_FILL_RULE_EVEN_ODD);
+    mw_i32(&df, 10);
+    /* Outer diamond: (100,130)-(170,185)-(100,240)-(30,185) */
+    mw_path_move(&df, 100.0, 130.0);
+    mw_path_line(&df, 170.0, 185.0);
+    mw_path_line(&df, 100.0, 240.0);
+    mw_path_line(&df, 30.0, 185.0);
+    mw_path_close(&df);
+    /* Inner square hole: (85..115, 170..200) */
+    mw_path_move(&df, 85.0, 170.0);
+    mw_path_line(&df, 115.0, 170.0);
+    mw_path_line(&df, 115.0, 200.0);
+    mw_path_line(&df, 85.0, 200.0);
+    mw_path_close(&df);
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+
+    s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_DRAW_RECT_FILL);
+    mw_i32(&df, 0);
+    mw_rect(&df, 0.0, 120.0, 200.0, 130.0);
+    mw_paint_solid(&df, 1.0, 0.5, 0.0, 1.0);
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+
+    mw_i32(&df, PRISM_LOCUS_OP_POP_CLIP);
+    mw_i32(&df, 8);
+    ops += 1;
+  }
+
+  /* Op 7..9: Empty PushClipPath must clip out 100% of enclosed rect at (220..380, 130..240) */
+  {
+    size_t s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_PUSH_CLIP_PATH);
+    mw_i32(&df, 0);
+    mw_i32(&df, PRISM_FILL_RULE_NON_ZERO);
+    mw_i32(&df, 0);
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+
+    s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_DRAW_RECT_FILL);
+    mw_i32(&df, 0);
+    mw_rect(&df, 220.0, 130.0, 160.0, 110.0);
+    mw_paint_solid(&df, 0.0, 0.0, 0.0, 1.0);
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+
+    mw_i32(&df, PRISM_LOCUS_OP_POP_CLIP);
+    mw_i32(&df, 8);
+    ops += 1;
+  }
+
+  CHECK_EQ_I32(mw_rasterize_df(host, &df, ops), PRISM_OK, "vector path rasterize ok");
+
+  int32_t pw = 0, ph = 0;
+  prism_macos_host_get_physical_size(host, &pw, &ph);
+  size_t fb_bytes = (size_t)pw * (size_t)ph * 4U;
+  uint8_t *fb = (uint8_t *)malloc(fb_bytes);
+  CHECK(fb != NULL, "alloc path fb");
+  CHECK_EQ_I32(prism_macos_host_read_pixels(host, fb, fb_bytes), PRISM_OK, "read path fb");
+
+  uint8_t nz_ring[4], nz_center[4], eo_ring[4], eo_center[4];
+  sample_pixel(fb, pw, ph, 30, 60, nz_ring);
+  sample_pixel(fb, pw, ph, 60, 60, nz_center);
+  sample_pixel(fb, pw, ph, 130, 60, eo_ring);
+  sample_pixel(fb, pw, ph, 160, 60, eo_center);
+  CHECK(color_near(nz_ring, 230, 26, 26, 3), "NonZero ring filled red");
+  CHECK(color_near(nz_center, 230, 26, 26, 3), "NonZero center filled solid red");
+  CHECK(color_near(eo_ring, 26, 179, 51, 3), "EvenOdd ring filled green");
+  CHECK(color_near(eo_center, 255, 255, 255, 0), "EvenOdd center is pure white hole");
+
+  /* Quad + Cubic Bezier lens interior vs exterior corners */
+  uint8_t bz_in[4], bz_out[4];
+  sample_pixel(fb, pw, ph, 300, 60, bz_in);
+  sample_pixel(fb, pw, ph, 235, 25, bz_out);
+  CHECK(color_near(bz_in, 26, 51, 230, 3), "Quad/Cubic Bezier interior filled blue");
+  CHECK(color_near(bz_out, 255, 255, 255, 0), "Quad/Cubic Bezier exterior untouched white");
+
+  /* PushClipPath (EvenOdd diamond with center hole) */
+  uint8_t cl_in[4], cl_hole[4], cl_out_tl[4], cl_out_br[4];
+  sample_pixel(fb, pw, ph, 60, 185, cl_in);
+  sample_pixel(fb, pw, ph, 100, 185, cl_hole);
+  sample_pixel(fb, pw, ph, 35, 135, cl_out_tl);
+  sample_pixel(fb, pw, ph, 165, 235, cl_out_br);
+  CHECK(color_near(cl_in, 255, 128, 0, 3), "PushClipPath interior painted orange");
+  CHECK(color_near(cl_hole, 255, 255, 255, 0), "PushClipPath EvenOdd center hole zero pollution");
+  CHECK(color_near(cl_out_tl, 255, 255, 255, 0), "PushClipPath exterior top-left zero pollution");
+  CHECK(color_near(cl_out_br, 255, 255, 255, 0), "PushClipPath exterior bottom-right zero pollution");
+
+  /* Empty PushClipPath clipped out 100% of enclosed rect */
+  CHECK_EQ_I32(count_non_bg_pixels(fb, pw, ph, 220, 130, 380, 240, 255, 255, 255), 0,
+               "empty PushClipPath leaves 0 non-white pixels");
+
+  free(fb);
+  prism_session_diagnostics_t diag;
+  prism_macos_host_stats_t st;
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &diag, &st), 0, "path host clean");
+  printf("  [ok] m02_vector_path_and_clip (%s, nz_ctr=(%u,%u,%u) eo_ctr=(%u,%u,%u) clip_out=(%u,%u,%u))\n",
+         label, nz_center[0], nz_center[1], nz_center[2],
+         eo_center[0], eo_center[1], eo_center[2],
+         cl_out_tl[0], cl_out_tl[1], cl_out_tl[2]);
+}
+
+/* ---- Test 38-41: BoxShadow Outer (zero semi-transparent black artifact) + Inset @ 1x & Retina 2x (Retires R-04) ---- */
+
+static void test_m02_box_shadow_outer_and_inset_1x_and_2x(
+    prism_macos_backend_t backend,
+    double scale_factor,
+    const char *label) {
+  g_tests_run += 1;
+
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg.logical_width = 440.0;
+  cfg.logical_height = 220.0;
+  cfg.scale_factor = scale_factor;
+  cfg.requested_backend = backend;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "shadow host created");
+
+  /* Frame A: Outer blurred shadow (spread=4, offset=(8,10), blur=8) + semi-transparent blue box (a=0.5),
+   *          plus Inset blurred shadow (offset=(6,8), blur=8, spread=2) on right box. */
+  mac_wire_buf_t df;
+  mw_begin_df(&df, 440.0, 220.0);
+  int32_t ops = 0;
+
+  /* Op 1: Outer BoxShadow on (60, 50, 120, 80, r=10) */
+  {
+    size_t s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_DRAW_BOX_SHADOW);
+    mw_i32(&df, 0);
+    mw_rrect(&df, 60.0, 50.0, 120.0, 80.0, 10.0);
+    mw_f64(&df, 8.0);  /* offset.x */
+    mw_f64(&df, 10.0); /* offset.y */
+    mw_f64(&df, 8.0);  /* blur_radius */
+    mw_f64(&df, 4.0);  /* spread_radius */
+    mw_color(&df, 0.0, 0.0, 0.0, 0.85);
+    mw_i32(&df, 0);    /* inset = 0 */
+    mw_i32(&df, 0);    /* pad */
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+  }
+
+  /* Op 2: Semi-transparent blue RoundedRectFill on top of outer shadow (rgba = 0,0,1,0.5) */
+  {
+    size_t s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_FILL);
+    mw_i32(&df, 0);
+    mw_rrect(&df, 60.0, 50.0, 120.0, 80.0, 10.0);
+    mw_paint_solid(&df, 0.0, 0.0, 1.0, 0.5);
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+  }
+
+  /* Op 3: Inset BoxShadow on (250, 50, 130, 90, r=10) */
+  {
+    size_t s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_DRAW_BOX_SHADOW);
+    mw_i32(&df, 0);
+    mw_rrect(&df, 250.0, 50.0, 130.0, 90.0, 10.0);
+    mw_f64(&df, 6.0);  /* offset.x */
+    mw_f64(&df, 8.0);  /* offset.y */
+    mw_f64(&df, 8.0);  /* blur_radius */
+    mw_f64(&df, 2.0);  /* spread_radius */
+    mw_color(&df, 0.0, 0.0, 0.0, 0.85);
+    mw_i32(&df, 1);    /* inset = 1 */
+    mw_i32(&df, 0);    /* pad */
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+  }
+
+  CHECK_EQ_I32(mw_rasterize_df(host, &df, ops), PRISM_OK, "shadow rasterize ok");
+
+  int32_t pw = 0, ph = 0;
+  prism_macos_host_get_physical_size(host, &pw, &ph);
+  size_t fb_bytes = (size_t)pw * (size_t)ph * 4U;
+  uint8_t *fb = (uint8_t *)malloc(fb_bytes);
+  CHECK(fb != NULL, "alloc shadow fb");
+  CHECK_EQ_I32(prism_macos_host_read_pixels(host, fb, fb_bytes), PRISM_OK, "read shadow fb");
+
+  int32_t sc = (int32_t)llround(scale_factor);
+  /* 1. R-04 core invariant: semi-transparent box interior MUST have ZERO black solid artifact!
+   *    Pure 50% blue (0,0,1,0.5) over white (255,255,255) == (128, 128, 255). */
+  uint8_t box_c[4], box_tl[4], box_br[4];
+  sample_pixel(fb, pw, ph, 120 * sc, 90 * sc, box_c);
+  sample_pixel(fb, pw, ph, 80 * sc, 70 * sc, box_tl);
+  sample_pixel(fb, pw, ph, 160 * sc, 115 * sc, box_br);
+  CHECK(color_near(box_c, 128, 128, 255, 3), "semi-transparent box center has ZERO black shadow artifact");
+  CHECK(color_near(box_tl, 128, 128, 255, 3), "semi-transparent box top-left has ZERO black shadow artifact");
+  CHECK(color_near(box_br, 128, 128, 255, 3), "semi-transparent box bottom-right has ZERO black shadow artifact");
+
+  /* 2. Outer shadow along +Y bottom side (x=120, y=132..165): peak dark near box + smooth Gaussian falloff */
+  uint8_t sh_near[4], sh_mid[4], sh_far[4];
+  sample_pixel(fb, pw, ph, 120 * sc, 134 * sc, sh_near);
+  sample_pixel(fb, pw, ph, 120 * sc, 145 * sc, sh_mid);
+  sample_pixel(fb, pw, ph, 120 * sc, 185 * sc, sh_far);
+  CHECK(sh_near[0] < 160 && sh_near[1] < 160 && sh_near[2] < 160,
+        "outer shadow peak near bottom edge is visibly dark");
+  /* Smooth attenuation: find intermediate semi-transparent blurred pixels along y=131..165 */
+  int32_t smooth_steps = 0;
+  for (int32_t ly = 131; ly <= 165; ly++) {
+    uint8_t p[4];
+    sample_pixel(fb, pw, ph, 120 * sc, ly * sc, p);
+    if (p[0] > (uint8_t)(sh_near[0] + 15) && p[0] < 245) {
+      smooth_steps += 1;
+    }
+  }
+  CHECK(smooth_steps >= 3, "outer shadow exhibits smooth Gaussian blur attenuation");
+  CHECK(sh_mid[0] > sh_near[0], "outer shadow lightens smoothly with distance");
+  CHECK(color_near(sh_far, 255, 255, 255, 1), "far outside outer shadow stays pure white");
+
+  /* Also check right edge (+offset.x = +8, spread = 4 -> dark near x=184, lightens outward) */
+  uint8_t sh_r_near[4], sh_r_far[4];
+  sample_pixel(fb, pw, ph, 184 * sc, 95 * sc, sh_r_near);
+  sample_pixel(fb, pw, ph, 225 * sc, 95 * sc, sh_r_far);
+  CHECK(sh_r_near[0] < 180, "outer shadow casts to the right (+offset.x)");
+  CHECK(color_near(sh_r_far, 255, 255, 255, 1), "space between outer & inset boxes stays clean white");
+
+  /* 3. Inset shadow on (250, 50, 130, 90): ZERO non-white pixels outside box, darkened inside top-left */
+  CHECK_EQ_I32(count_non_bg_pixels(fb, pw, ph, 240 * sc, 35 * sc, 395 * sc, 48 * sc, 255, 255, 255), 0,
+               "inset shadow 0 exterior pollution above box");
+  CHECK_EQ_I32(count_non_bg_pixels(fb, pw, ph, 240 * sc, 142 * sc, 395 * sc, 160 * sc, 255, 255, 255), 0,
+               "inset shadow 0 exterior pollution below box");
+  CHECK_EQ_I32(count_non_bg_pixels(fb, pw, ph, 232 * sc, 45 * sc, 248 * sc, 145 * sc, 255, 255, 255), 0,
+               "inset shadow 0 exterior pollution left of box");
+  CHECK_EQ_I32(count_non_bg_pixels(fb, pw, ph, 382 * sc, 45 * sc, 405 * sc, 145 * sc, 255, 255, 255), 0,
+               "inset shadow 0 exterior pollution right of box");
+
+  uint8_t in_top[4], in_left[4], in_center[4];
+  sample_pixel(fb, pw, ph, 315 * sc, 54 * sc, in_top);
+  sample_pixel(fb, pw, ph, 254 * sc, 95 * sc, in_left);
+  sample_pixel(fb, pw, ph, 325 * sc, 108 * sc, in_center);
+  CHECK(in_top[0] < 170, "inset shadow visibly darkens inside top edge");
+  CHECK(in_left[0] < 185, "inset shadow visibly darkens inside left edge");
+  CHECK(in_center[0] > 235, "inset shadow fades cleanly toward interior center");
+  int32_t inset_smooth = 0;
+  for (int32_t ly = 51; ly <= 85; ly++) {
+    uint8_t p[4];
+    sample_pixel(fb, pw, ph, 315 * sc, ly * sc, p);
+    if (p[0] > (uint8_t)(in_top[0] + 15) && p[0] < 245) {
+      inset_smooth += 1;
+    }
+  }
+  CHECK(inset_smooth >= 3, "inset shadow exhibits smooth Gaussian blur attenuation");
+
+  /* 4. Prove spread_radius expands outer shadow footprint: spread=0 vs spread=8 with blur=0 */
+  mac_wire_buf_t df_s0, df_s8;
+  mw_begin_df(&df_s0, 440.0, 220.0);
+  {
+    size_t s = df_s0.len;
+    mw_i32(&df_s0, PRISM_LOCUS_OP_DRAW_BOX_SHADOW);
+    mw_i32(&df_s0, 0);
+    mw_rrect(&df_s0, 60.0, 50.0, 100.0, 60.0, 0.0);
+    mw_f64(&df_s0, 0.0); mw_f64(&df_s0, 0.0);
+    mw_f64(&df_s0, 0.0); mw_f64(&df_s0, 0.0); /* spread = 0 */
+    mw_color(&df_s0, 0.0, 0.0, 0.0, 1.0);
+    mw_i32(&df_s0, 0); mw_i32(&df_s0, 0);
+    mw_patch_i32(&df_s0, s + 4, (int32_t)(df_s0.len - s));
+  }
+  CHECK_EQ_I32(mw_rasterize_df(host, &df_s0, 1), PRISM_OK, "spread=0 rasterize ok");
+  CHECK_EQ_I32(prism_macos_host_read_pixels(host, fb, fb_bytes), PRISM_OK, "read spread=0");
+  uint8_t sp0_px[4];
+  sample_pixel(fb, pw, ph, 165 * sc, 80 * sc, sp0_px);
+  CHECK(color_near(sp0_px, 255, 255, 255, 0), "spread=0 does not reach +5px outside box");
+
+  mw_begin_df(&df_s8, 440.0, 220.0);
+  {
+    size_t s = df_s8.len;
+    mw_i32(&df_s8, PRISM_LOCUS_OP_DRAW_BOX_SHADOW);
+    mw_i32(&df_s8, 0);
+    mw_rrect(&df_s8, 60.0, 50.0, 100.0, 60.0, 0.0);
+    mw_f64(&df_s8, 0.0); mw_f64(&df_s8, 0.0);
+    mw_f64(&df_s8, 0.0); mw_f64(&df_s8, 8.0); /* spread = 8 */
+    mw_color(&df_s8, 0.0, 0.0, 0.0, 1.0);
+    mw_i32(&df_s8, 0); mw_i32(&df_s8, 0);
+    mw_patch_i32(&df_s8, s + 4, (int32_t)(df_s8.len - s));
+  }
+  CHECK_EQ_I32(mw_rasterize_df(host, &df_s8, 1), PRISM_OK, "spread=8 rasterize ok");
+  CHECK_EQ_I32(prism_macos_host_read_pixels(host, fb, fb_bytes), PRISM_OK, "read spread=8");
+  uint8_t sp8_px[4], sp8_in[4];
+  sample_pixel(fb, pw, ph, 165 * sc, 80 * sc, sp8_px);
+  sample_pixel(fb, pw, ph, 110 * sc, 80 * sc, sp8_in);
+  CHECK(color_near(sp8_px, 0, 0, 0, 2), "spread=8 reaches +5px outside box");
+  CHECK(color_near(sp8_in, 255, 255, 255, 0), "spread=8 leaves box interior 100% excluded");
+
+  /* 5. Negative spread collapsing shadow rect completely must draw 0 pixels cleanly */
+  mac_wire_buf_t df_neg;
+  mw_begin_df(&df_neg, 440.0, 220.0);
+  {
+    size_t s = df_neg.len;
+    mw_i32(&df_neg, PRISM_LOCUS_OP_DRAW_BOX_SHADOW);
+    mw_i32(&df_neg, 0);
+    mw_rrect(&df_neg, 60.0, 50.0, 60.0, 60.0, 4.0);
+    mw_f64(&df_neg, 4.0); mw_f64(&df_neg, 4.0);
+    mw_f64(&df_neg, 6.0); mw_f64(&df_neg, -40.0); /* collapses width/height <= 0 */
+    mw_color(&df_neg, 0.0, 0.0, 0.0, 1.0);
+    mw_i32(&df_neg, 0); mw_i32(&df_neg, 0);
+    mw_patch_i32(&df_neg, s + 4, (int32_t)(df_neg.len - s));
+  }
+  CHECK_EQ_I32(mw_rasterize_df(host, &df_neg, 1), PRISM_OK, "collapsed negative spread ok");
+  CHECK_EQ_I32(prism_macos_host_read_pixels(host, fb, fb_bytes), PRISM_OK, "read negative spread");
+  CHECK_EQ_I32(count_non_bg_pixels(fb, pw, ph, 0, 0, pw, ph, 255, 255, 255), 0,
+               "collapsed negative spread produces 0 non-white pixels");
+
+  free(fb);
+  prism_session_diagnostics_t diag;
+  prism_macos_host_stats_t st;
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &diag, &st), 0, "shadow host clean");
+  printf("  [ok] m02_box_shadow (%s, box_in=(%u,%u,%u) sh_near=%u sh_mid=%u smooth=%d in_top=%u in_ctr=%u)\n",
+         label, box_c[0], box_c[1], box_c[2], sh_near[0], sh_mid[0], smooth_steps, in_top[0], in_center[0]);
+}
+
+/* ---- Test 42-43: StrokeAlignment (Center / Inside / Outside) on Rect, RoundedRect & Path ---- */
+
+static void test_m02_stroke_alignment_center_inside_outside(
+    prism_macos_backend_t backend,
+    const char *label) {
+  g_tests_run += 1;
+
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg.logical_width = 420.0;
+  cfg.logical_height = 280.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = backend;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "stroke align host created");
+
+  mac_wire_buf_t df;
+  mw_begin_df(&df, 420.0, 280.0);
+  int32_t ops = 0;
+
+  /* Row 1: DrawRectStroke (sw=10) for Center (30..90), Inside (140..200), Outside (250..310) at y=20..80 */
+  const int32_t aligns[3] = {
+      PRISM_STROKE_ALIGN_CENTER,
+      PRISM_STROKE_ALIGN_INSIDE,
+      PRISM_STROKE_ALIGN_OUTSIDE,
+  };
+  const double xs[3] = {30.0, 140.0, 250.0};
+  for (int i = 0; i < 3; i++) {
+    size_t s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_DRAW_RECT_STROKE);
+    mw_i32(&df, 0);
+    mw_rect(&df, xs[i], 20.0, 60.0, 60.0);
+    mw_stroke_hdr(&df, 10.0, 4.0, PRISM_STROKE_CAP_BUTT, PRISM_STROKE_JOIN_MITER, aligns[i]);
+    mw_paint_solid(&df, 0.85, 0.1, 0.1, 1.0);
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+  }
+
+  /* Row 2: DrawRoundedRectStroke (r=10, sw=10) for Center, Inside, Outside at y=110..170;
+   *        plus oversized Inside stroke (sw=40 on 50x50 at x=340..390) verifying zero exterior bleed. */
+  for (int i = 0; i < 3; i++) {
+    size_t s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_STROKE);
+    mw_i32(&df, 0);
+    mw_rrect(&df, xs[i], 110.0, 60.0, 60.0, 10.0);
+    mw_stroke_hdr(&df, 10.0, 4.0, PRISM_STROKE_CAP_BUTT, PRISM_STROKE_JOIN_MITER, aligns[i]);
+    mw_paint_solid(&df, 0.1, 0.2, 0.85, 1.0);
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+  }
+  {
+    size_t s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_DRAW_ROUNDED_RECT_STROKE);
+    mw_i32(&df, 0);
+    mw_rrect(&df, 345.0, 115.0, 50.0, 50.0, 8.0);
+    mw_stroke_hdr(&df, 40.0, 4.0, PRISM_STROKE_CAP_BUTT, PRISM_STROKE_JOIN_MITER, PRISM_STROKE_ALIGN_INSIDE);
+    mw_paint_solid(&df, 0.1, 0.6, 0.1, 1.0);
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+  }
+
+  /* Row 3: DrawPathStroke closed square (sw=10) for Inside (140..200) and Outside (250..310) at y=200..260,
+   *        plus open horizontal line (30..90 at y=230, sw=10) with Inside alignment falling back to Center. */
+  for (int i = 1; i < 3; i++) {
+    size_t s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_DRAW_PATH_STROKE);
+    mw_i32(&df, 0);
+    mw_i32(&df, PRISM_FILL_RULE_NON_ZERO);
+    mw_i32(&df, 5);
+    mw_path_move(&df, xs[i], 200.0);
+    mw_path_line(&df, xs[i] + 60.0, 200.0);
+    mw_path_line(&df, xs[i] + 60.0, 260.0);
+    mw_path_line(&df, xs[i], 260.0);
+    mw_path_close(&df);
+    mw_stroke_hdr(&df, 10.0, 4.0, PRISM_STROKE_CAP_BUTT, PRISM_STROKE_JOIN_MITER, aligns[i]);
+    mw_paint_solid(&df, 0.6, 0.1, 0.7, 1.0);
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+  }
+  {
+    size_t s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_DRAW_PATH_STROKE);
+    mw_i32(&df, 0);
+    mw_i32(&df, PRISM_FILL_RULE_NON_ZERO);
+    mw_i32(&df, 2);
+    mw_path_move(&df, 30.0, 230.0);
+    mw_path_line(&df, 90.0, 230.0);
+    mw_stroke_hdr(&df, 10.0, 4.0, PRISM_STROKE_CAP_BUTT, PRISM_STROKE_JOIN_MITER, PRISM_STROKE_ALIGN_INSIDE);
+    mw_paint_solid(&df, 0.6, 0.1, 0.7, 1.0);
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+  }
+
+  CHECK_EQ_I32(mw_rasterize_df(host, &df, ops), PRISM_OK, "stroke align rasterize ok");
+
+  int32_t pw = 0, ph = 0;
+  prism_macos_host_get_physical_size(host, &pw, &ph);
+  size_t fb_bytes = (size_t)pw * (size_t)ph * 4U;
+  uint8_t *fb = (uint8_t *)malloc(fb_bytes);
+  CHECK(fb != NULL, "alloc stroke fb");
+  CHECK_EQ_I32(prism_macos_host_read_pixels(host, fb, fb_bytes), PRISM_OK, "read stroke fb");
+
+  uint8_t px[4];
+  /* Row 1 RectStroke: Center straddles x=30 (x=27 out AND x=33 in painted); Inside x=138 white, x=145 painted; Outside x=245 painted, x=253 white */
+  sample_pixel(fb, pw, ph, 27, 50, px); CHECK(color_near(px, 217, 26, 26, 3), "Rect Center paints 3px outside");
+  sample_pixel(fb, pw, ph, 33, 50, px); CHECK(color_near(px, 217, 26, 26, 3), "Rect Center paints 3px inside");
+  sample_pixel(fb, pw, ph, 138, 50, px); CHECK(color_near(px, 255, 255, 255, 0), "Rect Inside zero exterior bleed");
+  sample_pixel(fb, pw, ph, 145, 50, px); CHECK(color_near(px, 217, 26, 26, 3), "Rect Inside paints 5px inside");
+  sample_pixel(fb, pw, ph, 170, 50, px); CHECK(color_near(px, 255, 255, 255, 0), "Rect Inside center white");
+  sample_pixel(fb, pw, ph, 245, 50, px); CHECK(color_near(px, 217, 26, 26, 3), "Rect Outside paints 5px outside");
+  sample_pixel(fb, pw, ph, 253, 50, px); CHECK(color_near(px, 255, 255, 255, 0), "Rect Outside zero interior bleed");
+
+  /* Row 2 RoundedRectStroke */
+  sample_pixel(fb, pw, ph, 27, 140, px); CHECK(color_near(px, 26, 51, 217, 3), "RRect Center paints outside");
+  sample_pixel(fb, pw, ph, 33, 140, px); CHECK(color_near(px, 26, 51, 217, 3), "RRect Center paints inside");
+  sample_pixel(fb, pw, ph, 138, 140, px); CHECK(color_near(px, 255, 255, 255, 0), "RRect Inside zero exterior bleed");
+  sample_pixel(fb, pw, ph, 145, 140, px); CHECK(color_near(px, 26, 51, 217, 3), "RRect Inside paints inside");
+  sample_pixel(fb, pw, ph, 245, 140, px); CHECK(color_near(px, 26, 51, 217, 3), "RRect Outside paints outside");
+  sample_pixel(fb, pw, ph, 253, 140, px); CHECK(color_near(px, 255, 255, 255, 0), "RRect Outside zero interior bleed");
+  /* Oversized Inside stroke fills center and never leaks outside x=343 or x=397 */
+  sample_pixel(fb, pw, ph, 370, 140, px); CHECK(color_near(px, 26, 153, 26, 3), "Oversized Inside fills center");
+  sample_pixel(fb, pw, ph, 343, 140, px); CHECK(color_near(px, 255, 255, 255, 0), "Oversized Inside zero left leak");
+  sample_pixel(fb, pw, ph, 397, 140, px); CHECK(color_near(px, 255, 255, 255, 0), "Oversized Inside zero right leak");
+
+  /* Row 3 PathStroke closed square + open path Inside->Center fallback */
+  sample_pixel(fb, pw, ph, 138, 230, px); CHECK(color_near(px, 255, 255, 255, 0), "Path Inside zero exterior bleed");
+  sample_pixel(fb, pw, ph, 145, 230, px); CHECK(color_near(px, 153, 26, 179, 3), "Path Inside paints inside");
+  sample_pixel(fb, pw, ph, 245, 230, px); CHECK(color_near(px, 153, 26, 179, 3), "Path Outside paints outside");
+  sample_pixel(fb, pw, ph, 253, 230, px); CHECK(color_near(px, 255, 255, 255, 0), "Path Outside zero interior bleed");
+  sample_pixel(fb, pw, ph, 60, 227, px); CHECK(color_near(px, 153, 26, 179, 3), "Open path Inside falls back to Center (above)");
+  sample_pixel(fb, pw, ph, 60, 233, px); CHECK(color_near(px, 153, 26, 179, 3), "Open path Inside falls back to Center (below)");
+
+  free(fb);
+  prism_session_diagnostics_t diag;
+  prism_macos_host_stats_t st;
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &diag, &st), 0, "stroke align host clean");
+  printf("  [ok] m02_stroke_alignment (%s, Center/Inside/Outside Rect+RRect+Path verified)\n", label);
+}
+
+/* ---- Test 44-45: DrawImage (Orientation, ImageFit, source_rect, CornerRadii & Pool Lifecycle) ---- */
+
+static void test_m02_draw_image_fits_crop_radii_and_pool_lifecycle(
+    prism_macos_backend_t backend,
+    const char *label) {
+  g_tests_run += 1;
+
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg.logical_width = 440.0;
+  cfg.logical_height = 240.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = backend;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "image host created");
+
+  /* 8x8 RGBA8 asymmetric 4-quadrant test image:
+   * Top-Left (x<4, y<4): Red (255,0,0,255)
+   * Top-Right (x>=4, y<4): Green (0,255,0,255)
+   * Bottom-Left (x<4, y>=4): Blue (0,0,255,255)
+   * Bottom-Right (x>=4, y>=4): Yellow (255,255,0,255)
+   */
+  uint8_t img_rgba[8 * 8 * 4];
+  for (int y = 0; y < 8; y++) {
+    for (int x = 0; x < 8; x++) {
+      uint8_t *p = img_rgba + (size_t)(y * 8 + x) * 4U;
+      if (y < 4 && x < 4) { p[0] = 255; p[1] = 0; p[2] = 0; p[3] = 255; }
+      else if (y < 4 && x >= 4) { p[0] = 0; p[1] = 255; p[2] = 0; p[3] = 255; }
+      else if (y >= 4 && x < 4) { p[0] = 0; p[1] = 0; p[2] = 255; p[3] = 255; }
+      else { p[0] = 255; p[1] = 255; p[2] = 0; p[3] = 255; }
+    }
+  }
+  int32_t img_id = 0;
+  CHECK_EQ_I32(
+      prism_macos_host_register_image_rgba8(host, 8, 8, img_rgba, 0, &img_id),
+      PRISM_OK,
+      "register 8x8 RGBA8 image");
+  CHECK(img_id >= PRISM_IMAGE_ID_MIN, "valid positive ImageId");
+  CHECK_EQ_I32((int32_t)prism_macos_host_image_live_count(host), 1, "image_live == 1");
+
+  mac_wire_buf_t df;
+  mw_begin_df(&df, 440.0, 240.0);
+  int32_t ops = 0;
+
+  /* Op 1: Fill (20..100, 20..100) -> verifies upright 4-quadrant orientation */
+  {
+    size_t s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_DRAW_IMAGE);
+    mw_i32(&df, 0);
+    mw_i32(&df, img_id);
+    mw_i32(&df, PRISM_IMAGE_FIT_FILL);
+    mw_i32(&df, 0); /* has_source_rect = 0 */
+    mw_i32(&df, 0);
+    mw_rect(&df, 20.0, 20.0, 80.0, 80.0);
+    mw_rect(&df, 0.0, 0.0, 0.0, 0.0);
+    mw_radii(&df, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+  }
+
+  /* Op 2: source_rect crop (4, 0, 4, 4) -> pure Green top-right quadrant into (120..200, 20..100) */
+  {
+    size_t s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_DRAW_IMAGE);
+    mw_i32(&df, 0);
+    mw_i32(&df, img_id);
+    mw_i32(&df, PRISM_IMAGE_FIT_FILL);
+    mw_i32(&df, 1); /* has_source_rect = 1 */
+    mw_i32(&df, 0);
+    mw_rect(&df, 120.0, 20.0, 80.0, 80.0);
+    mw_rect(&df, 4.0, 0.0, 4.0, 4.0);
+    mw_radii(&df, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+  }
+
+  /* Op 3: Contain in wide box (220..380, 20..80 -> 160x60) -> square 60x60 centered at x=270..330, white letterbox bars on sides */
+  {
+    size_t s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_DRAW_IMAGE);
+    mw_i32(&df, 0);
+    mw_i32(&df, img_id);
+    mw_i32(&df, PRISM_IMAGE_FIT_CONTAIN);
+    mw_i32(&df, 0);
+    mw_i32(&df, 0);
+    mw_rect(&df, 220.0, 20.0, 160.0, 60.0);
+    mw_rect(&df, 0.0, 0.0, 0.0, 0.0);
+    mw_radii(&df, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+  }
+
+  /* Op 4: Rounded corners (r=24) on (20..100, 120..200) -> corner (22, 122) stays white, interior painted */
+  {
+    size_t s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_DRAW_IMAGE);
+    mw_i32(&df, 0);
+    mw_i32(&df, img_id);
+    mw_i32(&df, PRISM_IMAGE_FIT_COVER);
+    mw_i32(&df, 0);
+    mw_i32(&df, 0);
+    mw_rect(&df, 20.0, 120.0, 80.0, 80.0);
+    mw_rect(&df, 0.0, 0.0, 0.0, 0.0);
+    mw_radii(&df, 24.0, 24.0, 24.0, 24.0, 24.0, 24.0, 24.0, 24.0);
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+  }
+
+  /* Op 5: ScaleDown/None in (140..220, 120..200 -> 80x80) -> native 8x8 centered at (176..184, 156..164), margins white */
+  {
+    size_t s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_DRAW_IMAGE);
+    mw_i32(&df, 0);
+    mw_i32(&df, img_id);
+    mw_i32(&df, PRISM_IMAGE_FIT_SCALE_DOWN);
+    mw_i32(&df, 0);
+    mw_i32(&df, 0);
+    mw_rect(&df, 140.0, 120.0, 80.0, 80.0);
+    mw_rect(&df, 0.0, 0.0, 0.0, 0.0);
+    mw_radii(&df, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+  }
+
+  /* Op 6: Unregistered ImageId (99999) in (260..340, 120..200) -> safe skip, 0 pixel pollution */
+  {
+    size_t s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_DRAW_IMAGE);
+    mw_i32(&df, 0);
+    mw_i32(&df, 99999);
+    mw_i32(&df, PRISM_IMAGE_FIT_FILL);
+    mw_i32(&df, 0);
+    mw_i32(&df, 0);
+    mw_rect(&df, 260.0, 120.0, 80.0, 80.0);
+    mw_rect(&df, 0.0, 0.0, 0.0, 0.0);
+    mw_radii(&df, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+  }
+
+  CHECK_EQ_I32(mw_rasterize_df(host, &df, ops), PRISM_OK, "draw image rasterize ok");
+
+  int32_t pw = 0, ph = 0;
+  prism_macos_host_get_physical_size(host, &pw, &ph);
+  size_t fb_bytes = (size_t)pw * (size_t)ph * 4U;
+  uint8_t *fb = (uint8_t *)malloc(fb_bytes);
+  CHECK(fb != NULL, "alloc image fb");
+  CHECK_EQ_I32(prism_macos_host_read_pixels(host, fb, fb_bytes), PRISM_OK, "read image fb");
+
+  uint8_t q_tl[4], q_tr[4], q_bl[4], q_br[4];
+  sample_pixel(fb, pw, ph, 35, 35, q_tl);
+  sample_pixel(fb, pw, ph, 85, 35, q_tr);
+  sample_pixel(fb, pw, ph, 35, 85, q_bl);
+  sample_pixel(fb, pw, ph, 85, 85, q_br);
+  CHECK(color_near(q_tl, 255, 0, 0, 3), "DrawImage upright TL red");
+  CHECK(color_near(q_tr, 0, 255, 0, 3), "DrawImage upright TR green");
+  CHECK(color_near(q_bl, 0, 0, 255, 3), "DrawImage upright BL blue");
+  CHECK(color_near(q_br, 255, 255, 0, 3), "DrawImage upright BR yellow");
+
+  /* Source rect crop -> entire (120..200, 20..100) is pure Green */
+  uint8_t crop_px[4];
+  sample_pixel(fb, pw, ph, 140, 40, crop_px);
+  CHECK(color_near(crop_px, 0, 255, 0, 3), "source_rect crop top-left is green");
+  sample_pixel(fb, pw, ph, 180, 80, crop_px);
+  CHECK(color_near(crop_px, 0, 255, 0, 3), "source_rect crop bottom-right is green");
+
+  /* Contain -> letterbox bars on left/right pure white, center painted */
+  uint8_t c_bar[4], c_mid[4];
+  sample_pixel(fb, pw, ph, 235, 50, c_bar);
+  CHECK(color_near(c_bar, 255, 255, 255, 0), "Contain left letterbox bar is white");
+  sample_pixel(fb, pw, ph, 365, 50, c_bar);
+  CHECK(color_near(c_bar, 255, 255, 255, 0), "Contain right letterbox bar is white");
+  sample_pixel(fb, pw, ph, 285, 35, c_mid);
+  CHECK(color_near(c_mid, 255, 0, 0, 3), "Contain centered TL quadrant is red");
+
+  /* Rounded corners clip */
+  uint8_t r_corner[4], r_in[4];
+  sample_pixel(fb, pw, ph, 22, 122, r_corner);
+  sample_pixel(fb, pw, ph, 45, 145, r_in);
+  CHECK(color_near(r_corner, 255, 255, 255, 0), "DrawImage CornerRadii clips sharp corner to white");
+  CHECK(color_near(r_in, 255, 0, 0, 3), "DrawImage CornerRadii interior drawn");
+
+  /* ScaleDown -> margins white, center 8x8 painted */
+  uint8_t sd_out[4], sd_in[4];
+  sample_pixel(fb, pw, ph, 150, 130, sd_out);
+  sample_pixel(fb, pw, ph, 178, 158, sd_in);
+  CHECK(color_near(sd_out, 255, 255, 255, 0), "ScaleDown outer margin white");
+  CHECK(color_near(sd_in, 255, 0, 0, 3), "ScaleDown native centered pixel red");
+
+  /* Unregistered ImageId -> 0 pixel pollution */
+  CHECK_EQ_I32(count_non_bg_pixels(fb, pw, ph, 260, 120, 340, 200, 255, 255, 255), 0,
+               "unregistered ImageId skipped with 0 pixel pollution");
+
+  /* Verify cached CGImageRef created once and released on explicit release + auto-teardown on destroy */
+  prism_macos_host_stats_t mid_st = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(mid_st.image_cg_alloc_count, 1, "CGImageRef lazily cached once across 5 draws");
+  CHECK_EQ_I32(mid_st.image_draw_calls, 5, "5 valid image draws counted");
+  CHECK_EQ_I32(prism_macos_host_release_image(host, img_id), PRISM_OK, "explicit image release ok");
+  CHECK_EQ_I32((int32_t)prism_macos_host_image_live_count(host), 0, "image_live == 0 after release");
+  CHECK_EQ_I32(prism_macos_host_global_cg_image_live_count(), 0, "global CGImageRef live == 0 after release");
+
+  /* Register second image and test non-square Cover overflow clipping + destroy teardown to 0 */
+  CHECK_EQ_I32(
+      prism_macos_host_register_image_rgba8_with_id(host, 77, 8, 8, img_rgba, 0),
+      PRISM_OK,
+      "register explicit id 77");
+  mac_wire_buf_t df2;
+  mw_begin_df(&df2, 440.0, 240.0);
+  {
+    size_t s = df2.len;
+    mw_i32(&df2, PRISM_LOCUS_OP_DRAW_IMAGE);
+    mw_i32(&df2, 0);
+    mw_i32(&df2, 77);
+    mw_i32(&df2, PRISM_IMAGE_FIT_COVER);
+    mw_i32(&df2, 0);
+    mw_i32(&df2, 0);
+    mw_rect(&df2, 60.0, 20.0, 40.0, 80.0); /* square 8x8 -> scaled 80x80 overflows x=40..120; must clip to 60..100 */
+    mw_rect(&df2, 0.0, 0.0, 0.0, 0.0);
+    mw_radii(&df2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    mw_patch_i32(&df2, s + 4, (int32_t)(df2.len - s));
+  }
+  CHECK_EQ_I32(mw_rasterize_df(host, &df2, 1), PRISM_OK, "draw Cover overflow clip id 77 ok");
+  CHECK_EQ_I32(prism_macos_host_read_pixels(host, fb, fb_bytes), PRISM_OK, "read Cover clip fb");
+  CHECK_EQ_I32(count_non_bg_pixels(fb, pw, ph, 30, 15, 59, 105, 255, 255, 255), 0,
+               "Cover fit clips overflow cleanly on left exterior");
+  CHECK_EQ_I32(count_non_bg_pixels(fb, pw, ph, 101, 15, 130, 105, 255, 255, 255), 0,
+               "Cover fit clips overflow cleanly on right exterior");
+
+  free(fb);
+  prism_session_diagnostics_t diag;
+  prism_macos_host_stats_t final_st;
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &diag, &final_st), 0, "image host clean");
+  CHECK_EQ_I32(final_st.image_live_count, 0, "final image_live_count == 0");
+  CHECK_EQ_I32(final_st.image_cg_alloc_count, final_st.image_cg_release_count, "CGImageRef alloc == release");
+  CHECK_EQ_I32(prism_macos_host_global_image_live_count(), 0, "global image_live == 0");
+  CHECK_EQ_I32(prism_macos_host_global_cg_image_live_count(), 0, "global cg_image_live == 0");
+  printf("  [ok] m02_draw_image_and_pool (%s, cg_alloc=%d cg_rel=%d image_live=0)\n",
+         label, final_st.image_cg_alloc_count, final_st.image_cg_release_count);
+}
+
+/* ---- Test 46-47: BlendMode Compositing via PushOpacityLayer ---- */
+
+static void test_m02_blend_modes_opacity_layer(
+    prism_macos_backend_t backend,
+    const char *label) {
+  g_tests_run += 1;
+
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg.logical_width = 360.0;
+  cfg.logical_height = 120.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = backend;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "blend host created");
+
+  mac_wire_buf_t df;
+  mw_begin_df(&df, 360.0, 120.0);
+  int32_t ops = 0;
+
+  /* 4 tiles at x=20, 100, 180, 260 (size 60x60 at y=30):
+   * Tile 0: Cyan backdrop + Normal(a=1.0) Magenta -> Magenta (255, 0, 255)
+   * Tile 1: Cyan backdrop + Multiply(a=1.0) Magenta -> Blue (0, 0, 255)
+   * Tile 2: Red(0.6,0,0) backdrop + Screen(a=1.0) Blue(0,0,0.6) -> (153, 0, 153)
+   * Tile 3: DarkGreen(0,0.4,0) backdrop + PlusLighter(a=1.0) DarkRed(0.4,0,0) -> (102, 102, 0)
+   */
+  const struct {
+    double x;
+    double bg_r, bg_g, bg_b;
+    int32_t blend_mode;
+    double fg_r, fg_g, fg_b;
+  } cases[4] = {
+      {20.0, 0.0, 1.0, 1.0, PRISM_BLEND_MODE_NORMAL, 1.0, 0.0, 1.0},
+      {100.0, 0.0, 1.0, 1.0, PRISM_BLEND_MODE_MULTIPLY, 1.0, 0.0, 1.0},
+      {180.0, 0.6, 0.0, 0.0, PRISM_BLEND_MODE_SCREEN, 0.0, 0.0, 0.6},
+      {260.0, 0.0, 0.4, 0.0, PRISM_BLEND_MODE_PLUS_LIGHTER, 0.4, 0.0, 0.0},
+  };
+
+  for (int i = 0; i < 4; i++) {
+    size_t s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_DRAW_RECT_FILL);
+    mw_i32(&df, 0);
+    mw_rect(&df, cases[i].x, 30.0, 60.0, 60.0);
+    mw_paint_solid(&df, cases[i].bg_r, cases[i].bg_g, cases[i].bg_b, 1.0);
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+
+    s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_PUSH_OPACITY_LAYER);
+    mw_i32(&df, 0);
+    mw_f64(&df, 1.0);
+    mw_rect(&df, cases[i].x, 30.0, 60.0, 60.0);
+    mw_i32(&df, cases[i].blend_mode);
+    mw_i32(&df, 0);
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+
+    s = df.len;
+    mw_i32(&df, PRISM_LOCUS_OP_DRAW_RECT_FILL);
+    mw_i32(&df, 0);
+    mw_rect(&df, cases[i].x, 30.0, 60.0, 60.0);
+    mw_paint_solid(&df, cases[i].fg_r, cases[i].fg_g, cases[i].fg_b, 1.0);
+    mw_patch_i32(&df, s + 4, (int32_t)(df.len - s));
+    ops += 1;
+
+    mw_i32(&df, PRISM_LOCUS_OP_POP_OPACITY_LAYER);
+    mw_i32(&df, 8);
+    ops += 1;
+  }
+
+  CHECK_EQ_I32(mw_rasterize_df(host, &df, ops), PRISM_OK, "blend rasterize ok");
+
+  int32_t pw = 0, ph = 0;
+  prism_macos_host_get_physical_size(host, &pw, &ph);
+  size_t fb_bytes = (size_t)pw * (size_t)ph * 4U;
+  uint8_t *fb = (uint8_t *)malloc(fb_bytes);
+  CHECK(fb != NULL, "alloc blend fb");
+  CHECK_EQ_I32(prism_macos_host_read_pixels(host, fb, fb_bytes), PRISM_OK, "read blend fb");
+
+  uint8_t p_norm[4], p_mult[4], p_scr[4], p_add[4];
+  sample_pixel(fb, pw, ph, 50, 60, p_norm);
+  sample_pixel(fb, pw, ph, 130, 60, p_mult);
+  sample_pixel(fb, pw, ph, 210, 60, p_scr);
+  sample_pixel(fb, pw, ph, 290, 60, p_add);
+
+  CHECK(color_near(p_norm, 255, 0, 255, 3), "Normal layer magenta");
+  CHECK(color_near(p_mult, 0, 0, 255, 3), "Multiply(cyan, magenta) == pure blue (distinct from Normal)");
+  CHECK(color_near(p_scr, 153, 0, 153, 4), "Screen(red 0.6, blue 0.6) == (153, 0, 153)");
+  CHECK(color_near(p_add, 102, 102, 0, 4), "PlusLighter(green 0.4, red 0.4) == (102, 102, 0)");
+
+  free(fb);
+  prism_session_diagnostics_t diag;
+  prism_macos_host_stats_t st;
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &diag, &st), 0, "blend host clean");
+  printf("  [ok] m02_blend_modes (%s, norm=(%u,%u,%u) mult=(%u,%u,%u) scr=(%u,%u,%u) add=(%u,%u,%u))\n",
+         label, p_norm[0], p_norm[1], p_norm[2],
+         p_mult[0], p_mult[1], p_mult[2],
+         p_scr[0], p_scr[1], p_scr[2],
+         p_add[0], p_add[1], p_add[2]);
+}
+
+/* ---- Test 48: characterIndexForPoint: Real CoreText Glyph Hit, Surrogate Protection & Scroll ---- */
+
+static void test_m02_character_index_for_point_coretext_hit_and_surrogates(void) {
+  g_tests_run += 1;
+
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 960.0;
+  cfg.logical_height = 700.0;
+  cfg.scale_factor = 1.0;
+  cfg.use_isolated_pasteboard = 1;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "charIndex host created");
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "frame 0 ok");
+  CHECK_EQ_I32(prism_macos_host_set_window_origin(host, 120.0, 90.0), PRISM_OK, "set origin");
+
+  /* 1. Unfocused editor -> characterIndexForPoint: MUST return NSNotFound */
+  prism_rect_t win_content;
+  CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(host, &win_content), PRISM_OK, "win rect");
+  int32_t idx = -1;
+  CHECK_EQ_I32(
+      prism_macos_host_ime_character_index_for_screen_point(
+          host, win_content.x + 300.0, win_content.y + 300.0, &idx),
+      PRISM_ERR_NOT_AVAILABLE,
+      "unfocused editor returns NSNotFound");
+
+  /* 2. Focus editor-row-0 and replace text with "Hi你好😀Z" (UTF-16 offsets: 0:H, 1:i, 2:你, 3:好, 4..5:😀, 6:Z, 7:end) */
+  CHECK_EQ_I32(
+      prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+      PRISM_OK,
+      "focus editor-row-0");
+  const uint16_t u16_mixed[7] = {'H', 'i', 0x4F60U, 0x597DU, 0xD83DU, 0xDE00U, 'Z'};
+  CHECK_EQ_I32(
+      prism_macos_host_ime_insert_text(host, u16_mixed, 7, 0, 5),
+      PRISM_OK,
+      "replace 'Hello' with 'Hi你好😀Z'");
+
+  prism_workspace_snapshot_t snap;
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap mixed");
+  CHECK_EQ_I32(snap.editor_text_utf16_len, 7, "mixed text UTF-16 len == 7");
+
+  /* Query exact screen rects of each cluster via firstRectForCharacterRange: */
+  const int32_t starts[6] = {0, 1, 2, 3, 4, 6};
+  const int32_t lens[6] = {1, 1, 1, 1, 2, 1};
+  prism_rect_t char_rects[6];
+  int32_t hit_indices[6];
+  for (int i = 0; i < 6; i++) {
+    int32_t as = -1, al = -1;
+    CHECK_EQ_I32(
+        prism_macos_host_ime_first_rect_for_range(host, starts[i], lens[i], &as, &al, &char_rects[i]),
+        PRISM_OK,
+        "firstRect for cluster");
+    CHECK_EQ_I32(as, starts[i], "cluster actual_start matches");
+    CHECK(char_rects[i].width > 1.0 && char_rects[i].height > 1.0, "cluster rect positive");
+
+    /* Click near leading edge (x + 0.15 * w, mid_y) -> hits cluster start index */
+    double sx = char_rects[i].x + char_rects[i].width * 0.15;
+    double sy = char_rects[i].y + char_rects[i].height * 0.5;
+    CHECK_EQ_I32(
+        prism_macos_host_ime_character_index_for_screen_point(host, sx, sy, &hit_indices[i]),
+        PRISM_OK,
+        "characterIndexForPoint cluster hit ok");
+    CHECK_EQ_I32(hit_indices[i], starts[i], "leading edge hit matches exact UTF-16 cluster start");
+  }
+  /* Click past trailing edge of 'Z' -> returns end offset 7 */
+  int32_t end_idx = -1;
+  CHECK_EQ_I32(
+      prism_macos_host_ime_character_index_for_screen_point(
+          host,
+          char_rects[5].x + char_rects[5].width + 4.0,
+          char_rects[5].y + char_rects[5].height * 0.5,
+          &end_idx),
+      PRISM_OK,
+      "trailing edge hit ok");
+  CHECK_EQ_I32(end_idx, 7, "trailing edge hits end offset 7");
+
+  /* 3. Sweep 9 points across Emoji '😀' (UTF-16 units 4..5): MUST NEVER return 5 (no surrogate split!) */
+  int saw_4 = 0, saw_6 = 0;
+  for (int k = 0; k <= 8; k++) {
+    double t = (double)k / 8.0;
+    double sx = char_rects[4].x + char_rects[4].width * t;
+    double sy = char_rects[4].y + char_rects[4].height * 0.5;
+    int32_t eidx = -1;
+    CHECK_EQ_I32(
+        prism_macos_host_ime_character_index_for_screen_point(host, sx, sy, &eidx),
+        PRISM_OK,
+        "emoji sweep hit ok");
+    CHECK(eidx != 5, "characterIndexForPoint NEVER splits UTF-16 surrogate pair (offset != 5)");
+    CHECK(eidx == 4 || eidx == 6, "emoji sweep snaps strictly to 4 or 6");
+    if (eidx == 4) saw_4 = 1;
+    if (eidx == 6) saw_6 = 1;
+  }
+  CHECK(saw_4 && saw_6, "emoji sweep covers both leading (4) and trailing (6) boundaries");
+
+  /* 4. After vertical scroll by 18px, shifted screen rect for '你' (offset 2) still hits offset 2 */
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_scroll_wheel(host, 400.0, 200.0, 0.0, 18.0, 1, 0),
+      PRISM_OK,
+      "scroll down 18px");
+  int32_t as = -1, al = -1;
+  prism_rect_t cjk_scrolled;
+  CHECK_EQ_I32(
+      prism_macos_host_ime_first_rect_for_range(host, 2, 1, &as, &al, &cjk_scrolled),
+      PRISM_OK,
+      "firstRect after scroll");
+  CHECK(fabs((cjk_scrolled.y - char_rects[2].y) - 18.0) < 0.05, "screen Y shifted +18px");
+  int32_t scrolled_idx = -1;
+  CHECK_EQ_I32(
+      prism_macos_host_ime_character_index_for_screen_point(
+          host,
+          cjk_scrolled.x + cjk_scrolled.width * 0.15,
+          cjk_scrolled.y + cjk_scrolled.height * 0.5,
+          &scrolled_idx),
+      PRISM_OK,
+      "characterIndexForPoint after scroll ok");
+  CHECK_EQ_I32(scrolled_idx, 2, "scrolled CJK glyph hit still returns exact offset 2");
+
+  /* 5. Empty focused editor ("") returns index 0 safely */
+  CHECK_EQ_I32(
+      prism_macos_host_ime_insert_text(host, NULL, 0, 0, 7),
+      PRISM_OK,
+      "clear focused editor to empty");
+  int32_t empty_idx = -1;
+  CHECK_EQ_I32(
+      prism_macos_host_ime_character_index_for_screen_point(
+          host,
+          cjk_scrolled.x + 4.0,
+          cjk_scrolled.y + cjk_scrolled.height * 0.5,
+          &empty_idx),
+      PRISM_OK,
+      "empty focused editor hit ok");
+  CHECK_EQ_I32(empty_idx, 0, "empty focused editor returns offset 0");
+
+  /* 6. Point outside view returns NSNotFound */
+  CHECK_EQ_I32(
+      prism_macos_host_ime_character_index_for_screen_point(
+          host, win_content.x - 10.0, win_content.y + 100.0, &idx),
+      PRISM_ERR_NOT_AVAILABLE,
+      "point outside view returns NSNotFound");
+
+  prism_session_diagnostics_t diag;
+  prism_macos_host_stats_t st;
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &diag, &st), 0, "charIndex host clean");
+  CHECK_EQ_I32(st.ct_live_count, 0, "charIndex ct_live == 0");
+  printf("  [ok] m02_character_index_for_point (hits=[%d,%d,%d,%d,%d,%d,end=%d], emoji_surrogate_safe=1, scrolled=%d)\n",
+         hit_indices[0], hit_indices[1], hit_indices[2], hit_indices[3],
+         hit_indices[4], hit_indices[5], end_idx, scrolled_idx);
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -5661,12 +7056,30 @@ int main(void) {
     test_custom_app_root_entry_macos();
     /* Q-08 M-02.1 200-round full-stack 8-stage endurance, CFGetRetainCount & RSS steady-state */
     test_m02_macos_endurance_200_rounds_and_rss_steady_state();
+    /* Lossless @locus M-02 Full 17-op macOS rasterizer, image pool, R-04 shadow 1x/2x & CoreText characterIndexForPoint: */
+    test_m02_gradients_linear_and_radial_fill_and_stroke(PRISM_MACOS_BACKEND_AUTO, "AUTO/Metal");
+    test_m02_gradients_linear_and_radial_fill_and_stroke(PRISM_MACOS_BACKEND_CG, "CG-fallback");
+    test_m02_vector_path_fill_rules_curves_and_clip_path(PRISM_MACOS_BACKEND_AUTO, "AUTO/Metal");
+    test_m02_vector_path_fill_rules_curves_and_clip_path(PRISM_MACOS_BACKEND_CG, "CG-fallback");
+    test_m02_box_shadow_outer_and_inset_1x_and_2x(PRISM_MACOS_BACKEND_AUTO, 1.0, "AUTO/Metal@1x");
+    test_m02_box_shadow_outer_and_inset_1x_and_2x(PRISM_MACOS_BACKEND_AUTO, 2.0, "AUTO/Metal@2x");
+    test_m02_box_shadow_outer_and_inset_1x_and_2x(PRISM_MACOS_BACKEND_CG, 1.0, "CG-fallback@1x");
+    test_m02_box_shadow_outer_and_inset_1x_and_2x(PRISM_MACOS_BACKEND_CG, 2.0, "CG-fallback@2x");
+    test_m02_stroke_alignment_center_inside_outside(PRISM_MACOS_BACKEND_AUTO, "AUTO/Metal");
+    test_m02_stroke_alignment_center_inside_outside(PRISM_MACOS_BACKEND_CG, "CG-fallback");
+    test_m02_draw_image_fits_crop_radii_and_pool_lifecycle(PRISM_MACOS_BACKEND_AUTO, "AUTO/Metal");
+    test_m02_draw_image_fits_crop_radii_and_pool_lifecycle(PRISM_MACOS_BACKEND_CG, "CG-fallback");
+    test_m02_blend_modes_opacity_layer(PRISM_MACOS_BACKEND_AUTO, "AUTO/Metal");
+    test_m02_blend_modes_opacity_layer(PRISM_MACOS_BACKEND_CG, "CG-fallback");
+    test_m02_character_index_for_point_coretext_hit_and_surrogates();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();
     int32_t a11y_live = prism_macos_a11y_live_element_count();
     int32_t ct_live = prism_macos_text_global_live_count();
     int32_t ct_retain_anomalies = prism_macos_text_global_retain_anomalies();
+    int32_t image_live =
+        prism_macos_host_global_image_live_count() + prism_macos_host_global_cg_image_live_count();
     if (rc.moonbit_init_calls != 1) {
       fprintf(stderr, "FAIL: expected moonbit_init_calls == 1, got %lld\n", (long long)rc.moonbit_init_calls);
       g_failures += 1;
@@ -5702,6 +7115,10 @@ int main(void) {
       fprintf(stderr, "FAIL: CoreText CFGetRetainCount anomalies = %d\n", ct_retain_anomalies);
       g_failures += 1;
     }
+    if (image_live != 0) {
+      fprintf(stderr, "FAIL: leaked macOS image pool/CGImageRef objects = %d\n", image_live);
+      g_failures += 1;
+    }
     if (prism_bridge_runtime_is_clean() != 1) {
       fprintf(stderr, "FAIL: shared DesktopRuntime not clean at exit\n");
       g_failures += 1;
@@ -5714,11 +7131,11 @@ int main(void) {
     }
 
     if (g_failures != 0) {
-      fprintf(stderr, "MACOS_HOST_FAIL failures=%d tests=%d menu_live=%d a11y_live=%d ct_live=%d\n",
-              g_failures, g_tests_run, menu_live, a11y_live, ct_live);
+      fprintf(stderr, "MACOS_HOST_FAIL failures=%d tests=%d menu_live=%d a11y_live=%d ct_live=%d image_live=%d\n",
+              g_failures, g_tests_run, menu_live, a11y_live, ct_live, image_live);
       return 1;
     }
-    printf("MACOS_HOST_PASS tests=%d moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=%d active_windows=%d menu_live=%d a11y_live=%d ct_live=%d ct_retain_anomalies=%d runtime_clean=%d\n",
+    printf("MACOS_HOST_PASS tests=%d moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=%d active_windows=%d menu_live=%d a11y_live=%d ct_live=%d ct_retain_anomalies=%d image_live=%d runtime_clean=%d\n",
            g_tests_run,
            (long long)rc.moonbit_init_calls,
            (long long)rc.bytes_alloc_count,
@@ -5729,6 +7146,7 @@ int main(void) {
            a11y_live,
            ct_live,
            ct_retain_anomalies,
+           image_live,
            prism_bridge_runtime_is_clean());
     return 0;
   }

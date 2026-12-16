@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "prism_image_pool.h"
 #include "prism_spine_bridge.h"
 #include "prism_text_pool.h"
 #include "prism_wire.h"
@@ -123,6 +124,12 @@ typedef struct prism_macos_host_stats {
   int32_t menu_reentrancy_errors;
   int32_t menu_is_attached_to_nsapp;
   int32_t menu_global_live_count;
+  /* Shared RGBA8 image pool & CoreGraphics CGImageRef cache telemetry */
+  int32_t image_live_count;
+  int32_t image_global_live_count;
+  int32_t image_cg_alloc_count;
+  int32_t image_cg_release_count;
+  int32_t image_draw_calls;
 } prism_macos_host_stats_t;
 
 typedef struct prism_macos_host prism_macos_host_t;
@@ -452,6 +459,28 @@ int32_t prism_macos_host_read_pixels(
 int32_t prism_macos_host_rasterize_commit_for_test(
     prism_macos_host_t *host,
     const prism_frame_commit_view_t *commit);
+
+/* Shared RGBA8 image registry APIs backing @locus.ImageId / DrawImage. */
+int32_t prism_macos_host_register_image_rgba8(
+    prism_macos_host_t *host,
+    int32_t width,
+    int32_t height,
+    const uint8_t *rgba8_pixels,
+    int32_t stride_bytes,
+    int32_t *out_image_id);
+int32_t prism_macos_host_register_image_rgba8_with_id(
+    prism_macos_host_t *host,
+    int32_t image_id,
+    int32_t width,
+    int32_t height,
+    const uint8_t *rgba8_pixels,
+    int32_t stride_bytes);
+int32_t prism_macos_host_release_image(
+    prism_macos_host_t *host,
+    int32_t image_id);
+size_t prism_macos_host_image_live_count(const prism_macos_host_t *host);
+int32_t prism_macos_host_global_image_live_count(void);
+int32_t prism_macos_host_global_cg_image_live_count(void);
 
 /* Inspection helpers for verifying four-party text pool & CoreText lifecycle in tests. */
 int32_t prism_macos_host_find_drawn_text_id_ascii(
