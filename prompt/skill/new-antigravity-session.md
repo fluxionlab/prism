@@ -9,7 +9,7 @@
 > **职责边界与跨仓隔离**：
 > - 跨队列项派发（启动某一行 `Q-xx` 的独立主会话）以及任务终态接力回队列文档（`Please execute ...`），**必须**通过本脚本创建新的顶层独立会话，严禁用当前会话内的 `invoke_subagent` 冒充跨任务独立主会话。
 > - 单个 `编排`（`orchestrated-task`）任务内部的主 agent 派发子角色（`独立评审`、`工作者`、`验收者`）时，直接使用 Antigravity 原生 `invoke_subagent`（`TypeName: "self"`, `Model: "inherit"`）与 `send_message` 工具即可继承当前主会话的 `Gemini 4 Neon (High)` 模型执行，不要调用本脚本起顶层会话。
-> - 脚本默认不隐式继承调用方 shell 的 `$ANTIGRAVITY_PROJECT_ID`（仅读取显式传入的 `--project <id>` 或专用环境变量 `$PRISM_ANTIGRAVITY_PROJECT_ID`），即使调用方先 `cd` 到 `prism` 目录也不会把其它仓库（如 `delta`）的 `projectId` 污染进新会话的 `<user_rules>` 与默认工作目录。
+> - 脚本默认绑定 `prism` 专属 Antigravity 项目 ID（`$PRISM_ANTIGRAVITY_PROJECT_ID`，默认 `117c1de5-5b9e-4ebc-b62d-96cb05dcc34d`），绝不隐式继承外仓 shell 的 `$ANTIGRAVITY_PROJECT_ID`，确保所有新建与接力会话均准确归入 `prism` 项目侧栏。
 
 ## 用法
 
@@ -43,7 +43,7 @@ bash /Users/draco/Work/fluxionlab/prism/main/prompt/skill/new_antigravity_sessio
 | `--stdin` | 从标准输入原样读取完整 prompt（搭配 `<<'PROMPT_EOF'` 杜绝反引号与 `$` 被外层 shell 展开）。 |
 | `--prompt-file <f>` | 从文件 `<f>` 原样读取完整 prompt。 |
 | `--model <id>` | 模型标识，默认 `gemini-4-neon-high`（对应 Antigravity 中的 **Gemini 4 Neon (High)**）。 |
-| `--project <id>` | 显式指定 Antigravity `projectId`（传 `none` 或 `""` 强制清空）；省略时默认使用 `$PRISM_ANTIGRAVITY_PROJECT_ID`（默认为空，绝不隐式继承跨仓 `$ANTIGRAVITY_PROJECT_ID`）。 |
+| `--project <id>` | 显式指定 Antigravity `projectId`（传 `none` 或 `""` 强制清空）；省略时默认使用 `prism` 项目 ID `117c1de5-5b9e-4ebc-b62d-96cb05dcc34d`。 |
 | `--title <title>` | 可选的会话显示标题；省略时自动根据目录名与 prompt 首行生成。 |
 | `--self-test` | 零 Token 连通性自检：创建空空闲会话并立即调用 `DeleteConversation` 删除，验证服务与模型标识合法。 |
 

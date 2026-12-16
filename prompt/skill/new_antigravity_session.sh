@@ -26,7 +26,7 @@ EOF
 
 WORKSPACE=""
 MODEL="gemini-4-neon-high"
-PROJECT_ID="${PRISM_ANTIGRAVITY_PROJECT_ID:-}"
+PROJECT_ID="${PRISM_ANTIGRAVITY_PROJECT_ID:-117c1de5-5b9e-4ebc-b62d-96cb05dcc34d}"
 TITLE=""
 READ_STDIN=0
 PROMPT_FILE=""
@@ -166,7 +166,7 @@ title, model, proj, prompt = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 body = {
     "title": title,
     "model": model,
-    "tags": ["loop-supervisor", "prism"],
+    "tags": ["loop-supervisor", "prism-v2"],
     "prompt": [{"text": prompt}],
 }
 if proj:
