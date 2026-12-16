@@ -8421,6 +8421,541 @@ static void test_m03_def02_nested_blend_layers_and_unbalanced_clips(
               final_st.solid_brush_create_count, final_st.solid_brush_release_count);
 }
 
+/* ---- M-03.1 Dual-mode Onscreen Win32 Shell, DXGI Flip-Model / GDI Fallback, Middle/X-Buttons, VSync 100->1 & SetTimer ---- */
+
+static void test_m03_windows_onscreen_shell_minmax_dark_mode_and_dxgi_present(void) {
+  g_tests_run += 1;
+
+  prism_windows_host_config_t cfg = prism_windows_host_onscreen_config(PRISM_APP_KIND_COUNTER);
+  cfg.logical_width = 400.0;
+  cfg.logical_height = 300.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = PRISM_WINDOWS_BACKEND_AUTO;
+  cfg.appearance = PRISM_WINDOWS_APPEARANCE_DARK;
+  cfg.vsync_coalescing = 0;
+  cfg.title_utf8 = "Prism Win32 Shell";
+  cfg.min_logical_width = 260.0;
+  cfg.min_logical_height = 180.0;
+  cfg.max_logical_width = 640.0;
+  cfg.max_logical_height = 480.0;
+  cfg.caret_blink_interval_ms = 0;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "onscreen Windows host created");
+
+  HWND hwnd = prism_windows_host_get_hwnd(host);
+  CHECK(hwnd != nullptr, "onscreen HWND created");
+  DWORD style = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE));
+  CHECK((style & WS_VISIBLE) != 0, "onscreen HWND has WS_VISIBLE style");
+  CHECK((style & WS_OVERLAPPEDWINDOW) == WS_OVERLAPPEDWINDOW, "onscreen HWND has WS_OVERLAPPEDWINDOW style");
+  CHECK(IsWindowVisible(hwnd) != FALSE, "IsWindowVisible(hwnd) == TRUE");
+
+  prism_windows_host_stats_t st = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(static_cast<int32_t>(st.window_mode),
+               static_cast<int32_t>(PRISM_WINDOWS_WINDOW_MODE_ONSCREEN),
+               "window_mode == ONSCREEN");
+  CHECK_EQ_I32(st.hwnd_is_visible, 1, "stats.hwnd_is_visible == 1");
+  CHECK_EQ_I32(static_cast<int32_t>(st.active_appearance),
+               static_cast<int32_t>(PRISM_WINDOWS_APPEARANCE_DARK),
+               "initial appearance is DARK");
+  if (st.dwm_dark_mode_applied == 1) {
+    CHECK_EQ_I32(st.dwm_dark_mode_value, 1, "DWMWA_USE_IMMERSIVE_DARK_MODE value == 1");
+  }
+
+  /* Title get/set UTF-8 roundtrip */
+  char title_buf[128];
+  std::memset(title_buf, 0, sizeof(title_buf));
+  CHECK_EQ_I32(prism_windows_host_get_title(host, title_buf, sizeof(title_buf)), PRISM_OK, "get initial title");
+  CHECK(std::strcmp(title_buf, "Prism Win32 Shell") == 0, "initial title matches");
+  CHECK_EQ_I32(prism_windows_host_set_title(host, "Prism Updated — Win32"), PRISM_OK, "set UTF-8 title");
+  CHECK_EQ_I32(prism_windows_host_get_title(host, title_buf, sizeof(title_buf)), PRISM_OK, "get updated title");
+  CHECK(std::strcmp(title_buf, "Prism Updated — Win32") == 0, "updated UTF-8 title matches");
+  CHECK_EQ_I32(prism_windows_host_get_title(host, title_buf, 4), PRISM_ERR_BUFFER_TOO_SMALL, "small title buffer rejected");
+
+  /* Appearance transitions & invalid value rejection */
+  CHECK_EQ_I32(prism_windows_host_set_appearance(host, PRISM_WINDOWS_APPEARANCE_LIGHT), PRISM_OK, "set LIGHT appearance");
+  st = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(static_cast<int32_t>(st.active_appearance),
+               static_cast<int32_t>(PRISM_WINDOWS_APPEARANCE_LIGHT),
+               "appearance switched to LIGHT");
+  if (st.dwm_dark_mode_applied == 1) {
+    CHECK_EQ_I32(st.dwm_dark_mode_value, 0, "DWMWA_USE_IMMERSIVE_DARK_MODE value == 0 for LIGHT");
+  }
+  CHECK_EQ_I32(prism_windows_host_set_appearance(host, PRISM_WINDOWS_APPEARANCE_SYSTEM), PRISM_OK, "set SYSTEM appearance");
+  CHECK_EQ_I32(prism_windows_host_set_appearance(host, PRISM_WINDOWS_APPEARANCE_DARK), PRISM_OK, "restore DARK appearance");
+  CHECK_EQ_I32(
+      prism_windows_host_set_appearance(host, static_cast<prism_windows_appearance_t>(99)),
+      PRISM_ERR_INVALID_ARG,
+      "invalid appearance rejected");
+
+  /* Size constraints & WM_GETMINMAXINFO DPI scaling verification */
+  double min_w = 0.0, min_h = 0.0, max_w = 0.0, max_h = 0.0;
+  CHECK_EQ_I32(prism_windows_host_get_size_constraints(host, &min_w, &min_h, &max_w, &max_h), PRISM_OK, "get size constraints");
+  CHECK(std::fabs(min_w - 260.0) < 1e-6 && std::fabs(min_h - 180.0) < 1e-6 &&
+            std::fabs(max_w - 640.0) < 1e-6 && std::fabs(max_h - 480.0) < 1e-6,
+        "size constraints match configured values");
+  CHECK_EQ_I32(
+      prism_windows_host_set_size_constraints(host, -5.0, 100.0, 500.0, 500.0),
+      PRISM_ERR_INVALID_ARG,
+      "negative size constraint rejected");
+  CHECK_EQ_I32(
+      prism_windows_host_set_size_constraints(host, 500.0, 400.0, 300.0, 200.0),
+      PRISM_OK,
+      "min>max sanitized cleanly");
+  CHECK_EQ_I32(prism_windows_host_get_size_constraints(host, &min_w, &min_h, &max_w, &max_h), PRISM_OK, "get sanitized constraints");
+  CHECK(std::fabs(max_w - 500.0) < 1e-6 && std::fabs(max_h - 400.0) < 1e-6, "min>max clamped max to min");
+  CHECK_EQ_I32(
+      prism_windows_host_set_size_constraints(host, 260.0, 180.0, 640.0, 480.0),
+      PRISM_OK,
+      "restore test size constraints");
+
+  RECT win_rc = {}, cli_rc = {};
+  CHECK(GetWindowRect(hwnd, &win_rc) && GetClientRect(hwnd, &cli_rc), "query window & client rects");
+  int nc_w = static_cast<int>((win_rc.right - win_rc.left) - (cli_rc.right - cli_rc.left));
+  int nc_h = static_cast<int>((win_rc.bottom - win_rc.top) - (cli_rc.bottom - cli_rc.top));
+  MINMAXINFO mmi = {};
+  (void)SendMessageW(hwnd, WM_GETMINMAXINFO, 0, reinterpret_cast<LPARAM>(&mmi));
+  CHECK_EQ_I32(static_cast<int32_t>(mmi.ptMinTrackSize.x), 260 + nc_w, "WM_GETMINMAXINFO min.x @1x");
+  CHECK_EQ_I32(static_cast<int32_t>(mmi.ptMinTrackSize.y), 180 + nc_h, "WM_GETMINMAXINFO min.y @1x");
+  CHECK_EQ_I32(static_cast<int32_t>(mmi.ptMaxTrackSize.x), 640 + nc_w, "WM_GETMINMAXINFO max.x @1x");
+  CHECK_EQ_I32(static_cast<int32_t>(mmi.ptMaxTrackSize.y), 480 + nc_h, "WM_GETMINMAXINFO max.y @1x");
+
+  /* Frame 0 (full present) & Frame 1 (incremental dirty-rect Present1) */
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "onscreen render frame 0");
+  st = prism_windows_host_get_stats(host);
+  if (st.dxgi_swapchain_active == 1) {
+    CHECK_EQ_I32(st.dxgi_swapchain_live_count, 1, "dxgi swapchain live == 1");
+    CHECK_EQ_I32(st.dxgi_present_frames, 1, "frame 0 DXGI Present1 count == 1");
+    CHECK_EQ_I32(st.dxgi_present_full_frames, 1, "frame 0 used full Present1 (DirtyRectsCount == 0)");
+    CHECK_EQ_I32(st.dxgi_present_dirty_rect_frames, 0, "frame 0 dirty-rect presents == 0");
+  } else {
+    CHECK(st.gdi_present_frames >= 1, "GDI fallback presented frame 0");
+  }
+
+  /* Hover inside Increment button (16..176, 56..96) -> incremental dirty-rect Present1 */
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(host, 80.0, 76.0, 0), PRISM_OK, "hover button for incremental frame");
+  st = prism_windows_host_get_stats(host);
+  if (st.dxgi_swapchain_active == 1) {
+    CHECK_EQ_I32(st.dxgi_present_frames, 2, "frame 1 DXGI Present1 count == 2");
+    CHECK_EQ_I32(st.dxgi_present_dirty_rect_frames, 1, "frame 1 used dirty-rect Present1");
+    CHECK(st.dxgi_last_present_dirty_rects >= 1, "frame 1 passed >= 1 dirty RECT");
+  }
+
+  /* Live Resize clamps below min (100,80 -> 260,180) and above max (1200,900 -> 640,480) */
+  CHECK_EQ_I32(prism_windows_host_begin_live_resize(host), PRISM_OK, "begin live resize");
+  CHECK_EQ_I32(prism_windows_host_live_resize_to(host, 100.0, 80.0), PRISM_OK, "live resize below min");
+  int32_t pw = 0, ph = 0;
+  prism_windows_host_get_physical_size(host, &pw, &ph);
+  CHECK_EQ_I32(pw, 260, "below-min width clamped to 260");
+  CHECK_EQ_I32(ph, 180, "below-min height clamped to 180");
+
+  CHECK_EQ_I32(prism_windows_host_live_resize_to(host, 1200.0, 900.0), PRISM_OK, "live resize above max");
+  prism_windows_host_get_physical_size(host, &pw, &ph);
+  CHECK_EQ_I32(pw, 640, "above-max width clamped to 640");
+  CHECK_EQ_I32(ph, 480, "above-max height clamped to 480");
+  CHECK_EQ_I32(prism_windows_host_end_live_resize(host), PRISM_OK, "end live resize");
+
+  st = prism_windows_host_get_stats(host);
+  CHECK(st.live_resize_sync_frames >= 2, "live resize synchronously rendered >= 2 frames");
+  if (st.dxgi_swapchain_active == 1) {
+    CHECK(st.dxgi_resize_buffers_count >= 2, "DXGI ResizeBuffers called on live resizes");
+    CHECK(st.dxgi_present_full_frames >= 3, "first Present1 after each ResizeBuffers used full present");
+  }
+
+  /* Verify WM_GETMINMAXINFO rescales accurately after DPI change to 1.5x */
+  CHECK_EQ_I32(prism_windows_host_trigger_dpi_changed(host, 1.5), PRISM_OK, "DPI change to 1.5x");
+  RECT win_rc2 = {}, cli_rc2 = {};
+  CHECK(GetWindowRect(hwnd, &win_rc2) && GetClientRect(hwnd, &cli_rc2), "query rects @1.5x");
+  int nc_w2 = static_cast<int>((win_rc2.right - win_rc2.left) - (cli_rc2.right - cli_rc2.left));
+  int nc_h2 = static_cast<int>((win_rc2.bottom - win_rc2.top) - (cli_rc2.bottom - cli_rc2.top));
+  MINMAXINFO mmi2 = {};
+  (void)SendMessageW(hwnd, WM_GETMINMAXINFO, 0, reinterpret_cast<LPARAM>(&mmi2));
+  CHECK_EQ_I32(static_cast<int32_t>(mmi2.ptMinTrackSize.x), 390 + nc_w2, "WM_GETMINMAXINFO min.x @1.5x");
+  CHECK_EQ_I32(static_cast<int32_t>(mmi2.ptMinTrackSize.y), 270 + nc_h2, "WM_GETMINMAXINFO min.y @1.5x");
+  CHECK_EQ_I32(static_cast<int32_t>(mmi2.ptMaxTrackSize.x), 960 + nc_w2, "WM_GETMINMAXINFO max.x @1.5x");
+  CHECK_EQ_I32(static_cast<int32_t>(mmi2.ptMaxTrackSize.y), 720 + nc_h2, "WM_GETMINMAXINFO max.y @1.5x");
+
+  /* Onscreen device loss & recovery cleanly tears down & recreates DXGI swapchain */
+  CHECK_EQ_I32(prism_windows_host_inject_device_removed(host), PRISM_OK, "onscreen inject device loss");
+  CHECK_EQ_I32(prism_windows_host_global_swapchain_live_count(), 0, "swapchain released on device loss");
+  CHECK_EQ_I32(prism_windows_host_recover_device(host), PRISM_OK, "onscreen device recovery");
+  st = prism_windows_host_get_stats(host);
+  if (st.active_backend != PRISM_WINDOWS_BACKEND_WIC && st.dxgi_swapchain_active == 1) {
+    CHECK_EQ_I32(prism_windows_host_global_swapchain_live_count(), 1, "swapchain recreated after recovery");
+  }
+
+  prism_session_diagnostics_t final_diag = {};
+  prism_windows_host_stats_t final_stats = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &final_diag, &final_stats)), 0, "onscreen shell leaked 0");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "onscreen shell strictly clean");
+  CHECK_EQ_I32(final_stats.dw_live_count, 0, "onscreen shell dw_live == 0");
+  CHECK_EQ_I32(prism_windows_host_global_swapchain_live_count(), 0, "swapchain_live == 0 after destroy");
+  CHECK_EQ_I32(prism_windows_host_global_solid_brush_live_count(), 0, "solid_brush_live == 0 after destroy");
+  std::printf(
+      "  [ok] m03_windows_onscreen_shell (backend=%d dxgi=%d presents=%d full=%d dirty=%d resize_bufs=%d dwm_dark=%d)\n",
+      static_cast<int>(final_stats.active_backend),
+      st.dxgi_swapchain_active,
+      final_stats.dxgi_present_frames,
+      final_stats.dxgi_present_full_frames,
+      final_stats.dxgi_present_dirty_rect_frames,
+      final_stats.dxgi_resize_buffers_count,
+      final_stats.dwm_dark_mode_applied);
+}
+
+static void test_m03_windows_onscreen_gdi_fallback_wic_orientation_and_wm_paint(void) {
+  g_tests_run += 1;
+
+  prism_windows_host_config_t cfg = prism_windows_host_onscreen_config(PRISM_APP_KIND_COUNTER);
+  cfg.logical_width = 400.0;
+  cfg.logical_height = 300.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = PRISM_WINDOWS_BACKEND_WIC;
+  cfg.vsync_coalescing = 0;
+  cfg.title_utf8 = "Prism GDI Fallback";
+  cfg.caret_blink_interval_ms = 0;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "onscreen WIC/GDI fallback host created");
+
+  prism_windows_host_stats_t st = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(static_cast<int32_t>(st.active_backend),
+               static_cast<int32_t>(PRISM_WINDOWS_BACKEND_WIC),
+               "active backend is WIC");
+  CHECK_EQ_I32(st.dxgi_swapchain_active, 0, "no DXGI swapchain in WIC/GDI fallback mode");
+
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "WIC/GDI fallback render frame 0");
+  st = prism_windows_host_get_stats(host);
+  CHECK(st.gdi_present_frames >= 1, "GDI fallback presented frame 0");
+
+  HWND hwnd = prism_windows_host_get_hwnd(host);
+  int32_t gdi_before_paint = st.gdi_present_frames;
+  (void)InvalidateRect(hwnd, nullptr, FALSE);
+  (void)SendMessageW(hwnd, WM_PAINT, 0, 0);
+  st = prism_windows_host_get_stats(host);
+  CHECK(st.wm_paint_count >= 1, "WM_PAINT handled in GDI fallback mode");
+  CHECK(st.gdi_present_frames > gdi_before_paint, "WM_PAINT blitted backing via SetDIBitsToDevice");
+
+  int32_t pw = 0, ph = 0;
+  prism_windows_host_get_physical_size(host, &pw, &ph);
+  CHECK_EQ_I32(pw, 400, "GDI fallback width == 400");
+  CHECK_EQ_I32(ph, 300, "GDI fallback height == 300");
+
+  size_t bytes = static_cast<size_t>(pw) * static_cast<size_t>(ph) * 4U;
+  std::vector<uint8_t> backing(bytes, 0);
+  std::vector<uint8_t> drawn(bytes, 0);
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, backing.data(), backing.size()), PRISM_OK, "read backing pixels");
+  CHECK_EQ_I32(prism_windows_host_capture_gdi_fallback_dib(host, drawn.data(), drawn.size()), PRISM_OK, "capture GDI DIB fallback");
+
+  int32_t top_non_white = 0;
+  int32_t bottom_non_white = 0;
+  int32_t mismatched_rgb = 0;
+  for (int32_t y = 0; y < ph; y++) {
+    for (int32_t x = 0; x < pw; x++) {
+      size_t off = (static_cast<size_t>(y) * static_cast<size_t>(pw) + static_cast<size_t>(x)) * 4U;
+      int is_white = (drawn[off] == 255 && drawn[off + 1] == 255 && drawn[off + 2] == 255);
+      if (y < 100 && !is_white) top_non_white += 1;
+      if (y >= 220 && !is_white) bottom_non_white += 1;
+      if (std::abs(static_cast<int>(drawn[off]) - static_cast<int>(backing[off])) > 1 ||
+          std::abs(static_cast<int>(drawn[off + 1]) - static_cast<int>(backing[off + 1])) > 1 ||
+          std::abs(static_cast<int>(drawn[off + 2]) - static_cast<int>(backing[off + 2])) > 1) {
+        mismatched_rgb += 1;
+      }
+    }
+  }
+  CHECK(top_non_white > 100, "GDI top band has non-white UI pixels (upright top-down)");
+  CHECK_EQ_I32(bottom_non_white, 0, "GDI bottom band is pure white (not inverted)");
+  CHECK_EQ_I32(mismatched_rgb, 0, "GDI fallback DIB matches backing RGB pixels 1:1");
+
+  /* Live Resize under WIC/GDI fallback synchronously redraws */
+  CHECK_EQ_I32(prism_windows_host_begin_live_resize(host), PRISM_OK, "GDI begin live resize");
+  CHECK_EQ_I32(prism_windows_host_live_resize_to(host, 460.0, 340.0), PRISM_OK, "GDI live resize");
+  CHECK_EQ_I32(prism_windows_host_end_live_resize(host), PRISM_OK, "GDI end live resize");
+  st = prism_windows_host_get_stats(host);
+  CHECK(st.live_resize_sync_frames >= 1, "GDI live resize rendered synchronously");
+
+  prism_session_diagnostics_t final_diag = {};
+  prism_windows_host_stats_t final_stats = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &final_diag, &final_stats)), 0, "GDI fallback leaked 0");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "GDI fallback strictly clean");
+  CHECK_EQ_I32(final_stats.dw_live_count, 0, "GDI fallback dw_live == 0");
+  std::printf("  [ok] m03_windows_onscreen_gdi_fallback (gdi_presents=%d wm_paint=%d upright_parity=1)\n",
+              final_stats.gdi_present_frames,
+              final_stats.wm_paint_count);
+}
+
+static void test_m03_windows_middle_and_xbuttons_wndproc_mapping(void) {
+  g_tests_run += 1;
+
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_COUNTER);
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "middle/xbutton host created");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "middle/xbutton render frame 0");
+
+  HWND hwnd = prism_windows_host_get_hwnd(host);
+  CHECK(hwnd != nullptr, "middle/xbutton HWND created");
+
+  /* Direct SendMessageW checks verifying WM_XBUTTON* return TRUE per Win32 spec */
+  LPARAM lp = MAKELPARAM(80, 76);
+  LRESULT lr_m_down = SendMessageW(hwnd, WM_MBUTTONDOWN, MK_MBUTTON, lp);
+  LRESULT lr_m_up = SendMessageW(hwnd, WM_MBUTTONUP, 0, lp);
+  CHECK_EQ_I32(static_cast<int32_t>(lr_m_down), 0, "WM_MBUTTONDOWN returns 0");
+  CHECK_EQ_I32(static_cast<int32_t>(lr_m_up), 0, "WM_MBUTTONUP returns 0");
+
+  LRESULT lr_x1_down = SendMessageW(hwnd, WM_XBUTTONDOWN, MAKEWPARAM(MK_XBUTTON1, XBUTTON1), lp);
+  LRESULT lr_x1_up = SendMessageW(hwnd, WM_XBUTTONUP, MAKEWPARAM(0, XBUTTON1), lp);
+  LRESULT lr_x2_down = SendMessageW(hwnd, WM_XBUTTONDOWN, MAKEWPARAM(MK_XBUTTON2 | MK_SHIFT, XBUTTON2), lp);
+  LRESULT lr_x2_up = SendMessageW(hwnd, WM_XBUTTONUP, MAKEWPARAM(MK_SHIFT, XBUTTON2), lp);
+  CHECK_EQ_I32(static_cast<int32_t>(lr_x1_down), TRUE, "WM_XBUTTONDOWN(XBUTTON1) returns TRUE");
+  CHECK_EQ_I32(static_cast<int32_t>(lr_x1_up), TRUE, "WM_XBUTTONUP(XBUTTON1) returns TRUE");
+  CHECK_EQ_I32(static_cast<int32_t>(lr_x2_down), TRUE, "WM_XBUTTONDOWN(XBUTTON2) returns TRUE");
+  CHECK_EQ_I32(static_cast<int32_t>(lr_x2_up), TRUE, "WM_XBUTTONUP(XBUTTON2) returns TRUE");
+
+  /* Also verify public send_win32_mouse_down/up helper mappings for MIDDLE/BACK/FORWARD */
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_down(host, 80.0, 76.0, PRISM_MOUSE_BUTTON_MIDDLE, 1, 0), PRISM_OK, "helper MIDDLE down");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_up(host, 80.0, 76.0, PRISM_MOUSE_BUTTON_MIDDLE, 1, 0), PRISM_OK, "helper MIDDLE up");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_down(host, 80.0, 76.0, PRISM_MOUSE_BUTTON_BACK, 1, 0), PRISM_OK, "helper BACK down");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_up(host, 80.0, 76.0, PRISM_MOUSE_BUTTON_BACK, 1, 0), PRISM_OK, "helper BACK up");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_down(host, 80.0, 76.0, PRISM_MOUSE_BUTTON_FORWARD, 1, PRISM_MODIFIER_CTRL), PRISM_OK, "helper FORWARD down");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_up(host, 80.0, 76.0, PRISM_MOUSE_BUTTON_FORWARD, 1, PRISM_MODIFIER_CTRL), PRISM_OK, "helper FORWARD up");
+
+  prism_windows_host_stats_t st = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st.wm_mbutton_events_handled, 4, "4 WM_MBUTTON* events handled");
+  CHECK_EQ_I32(st.wm_xbutton_events_handled, 8, "8 WM_XBUTTON* events handled");
+  CHECK_EQ_I32(st.win32_mouse_events_handled, 12, "12 total middle/xbutton mouse events handled");
+  CHECK_EQ_I32(st.decode_errors + st.raster_errors, 0, "0 decode/raster errors on middle/xbuttons");
+
+  prism_session_diagnostics_t final_diag = {};
+  prism_windows_host_stats_t final_stats = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &final_diag, &final_stats)), 0, "middle/xbutton leaked 0");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "middle/xbutton strictly clean");
+  std::printf("  [ok] m03_windows_middle_and_xbuttons (mbutton=%d xbutton=%d)\n",
+              final_stats.wm_mbutton_events_handled,
+              final_stats.wm_xbutton_events_handled);
+}
+
+static void test_m03_windows_vsync_100_mouse_move_coalescing_capture_and_live_resize(void) {
+  g_tests_run += 1;
+
+  prism_windows_host_config_t cfg = prism_windows_host_onscreen_config(PRISM_APP_KIND_COUNTER);
+  cfg.logical_width = 400.0;
+  cfg.logical_height = 300.0;
+  cfg.scale_factor = 1.0;
+  cfg.vsync_coalescing = 1;
+  cfg.caret_blink_interval_ms = 0;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "vsync coalescing host created");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "render initial frame 0");
+
+  prism_windows_host_stats_t st0 = prism_windows_host_get_stats(host);
+  prism_frame_stats_t fst0 = {};
+  CHECK_EQ_I32(prism_windows_host_get_frame_stats(host, &fst0), PRISM_OK, "frame stats 0");
+  CHECK_EQ_I32(st0.vsync_coalescing_enabled, 1, "vsync_coalescing enabled");
+  CHECK_EQ_I32(st0.commit_calls, 1, "initial commit_calls == 1");
+  CHECK_EQ_I32(st0.backing_draw_count, 1, "initial backing_draw_count == 1");
+  int32_t dxgi_presents0 = st0.dxgi_present_frames;
+
+  /* Inject 100 consecutive high-frequency WM_MOUSEMOVE events ending INSIDE Increment button (16..176, 56..96). */
+  for (int32_t i = 0; i < 100; i++) {
+    double x = ((i % 2) == 0) ? 350.0 : (80.0 + static_cast<double>(i % 10));
+    double y = ((i % 2) == 0) ? 250.0 : 76.0;
+    CHECK_EQ_I32(
+        prism_windows_host_send_win32_mouse_move(host, x, y, 0),
+        PRISM_OK,
+        "coalesced WM_MOUSEMOVE ok");
+  }
+
+  prism_windows_host_stats_t st_mid = prism_windows_host_get_stats(host);
+  prism_frame_stats_t fst_mid = {};
+  CHECK_EQ_I32(prism_windows_host_get_frame_stats(host, &fst_mid), PRISM_OK, "frame stats mid");
+  CHECK_EQ_I32(st_mid.win32_mouse_events_handled, 100, "100 WM_MOUSEMOVE events handled");
+  CHECK_EQ_I32(st_mid.coalesced_input_events, 100, "100 coalesced input events");
+  CHECK_EQ_I32(st_mid.commit_calls, st0.commit_calls, "0 frame commits during 100 coalesced moves");
+  CHECK_EQ_I32(st_mid.backing_draw_count, st0.backing_draw_count, "0 backing renders during 100 moves");
+  CHECK_EQ_I32(fst_mid.frame_seq, fst0.frame_seq, "frame_seq unchanged during 100 moves");
+  if (st_mid.dxgi_swapchain_active == 1) {
+    CHECK_EQ_I32(st_mid.dxgi_present_frames, dxgi_presents0, "0 DXGI presents during 100 moves");
+  }
+
+  /* Single VSync tick commits & presents ALL 100 moves in exactly 1 frame. */
+  int32_t rendered = 0;
+  CHECK_EQ_I32(prism_windows_host_tick_vsync(host, &rendered), PRISM_OK, "tick_vsync ok");
+  CHECK_EQ_I32(rendered, 1, "tick_vsync rendered 1 frame");
+
+  prism_windows_host_stats_t st1 = prism_windows_host_get_stats(host);
+  prism_frame_stats_t fst1 = {};
+  CHECK_EQ_I32(prism_windows_host_get_frame_stats(host, &fst1), PRISM_OK, "frame stats 1");
+  CHECK_EQ_I32(st1.commit_calls, st0.commit_calls + 1, "exactly 1 commit for 100 coalesced WM_MOUSEMOVE");
+  CHECK_EQ_I32(st1.backing_draw_count, st0.backing_draw_count + 1, "exactly 1 backing draw for 100 moves");
+  CHECK_EQ_I32(st1.vsync_frames_rendered, 1, "vsync_frames_rendered == 1");
+  CHECK_EQ_I32(fst1.frame_seq, fst0.frame_seq + 1, "frame_seq incremented by 1");
+  CHECK_EQ_I32(st1.current_cursor_kind, PRISM_CURSOR_POINTING_HAND, "final hover cursor is PointingHand");
+  if (st1.dxgi_swapchain_active == 1) {
+    CHECK_EQ_I32(st1.dxgi_present_frames, dxgi_presents0 + 1, "exactly 1 DXGI present for 100 moves");
+  }
+
+  /* Second idle VSync tick does not re-render. */
+  rendered = 1;
+  CHECK_EQ_I32(prism_windows_host_tick_vsync(host, &rendered), PRISM_OK, "idle tick_vsync ok");
+  CHECK_EQ_I32(rendered, 0, "idle tick_vsync skipped rendering");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).commit_calls, st1.commit_calls, "idle tick 0 commits");
+
+  /* Live Resize while vsync_coalescing == 1 MUST still redraw & present synchronously and absorb needs_frame. */
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(host, 20.0, 20.0, 0), PRISM_OK, "queue pending move before live resize");
+  int32_t commits_before_lr = prism_windows_host_get_stats(host).commit_calls;
+  CHECK_EQ_I32(prism_windows_host_begin_live_resize(host), PRISM_OK, "begin live resize under vsync");
+  CHECK_EQ_I32(prism_windows_host_live_resize_to(host, 520.0, 360.0), PRISM_OK, "live resize under vsync");
+  CHECK_EQ_I32(prism_windows_host_end_live_resize(host), PRISM_OK, "end live resize under vsync");
+  prism_windows_host_stats_t st_lr = prism_windows_host_get_stats(host);
+  CHECK(st_lr.live_resize_sync_frames >= 1, "live resize synchronously rendered despite vsync_coalescing=1");
+  CHECK(st_lr.commit_calls > commits_before_lr, "live resize committed immediately");
+  rendered = 1;
+  CHECK_EQ_I32(prism_windows_host_tick_vsync(host, &rendered), PRISM_OK, "post-live-resize tick_vsync");
+  CHECK_EQ_I32(rendered, 0, "live resize absorbed pending needs_frame");
+
+  /* Negative control: disabling vsync_coalescing restores per-event immediate commits (10/10). */
+  CHECK_EQ_I32(prism_windows_host_set_vsync_coalescing(host, 0), PRISM_OK, "disable vsync coalescing");
+  int32_t sync_commits_before = prism_windows_host_get_stats(host).commit_calls;
+  for (int32_t i = 0; i < 10; i++) {
+    double x = ((i % 2) == 0) ? 350.0 : 40.0;
+    CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(host, x, 20.0, 0), PRISM_OK, "sync WM_MOUSEMOVE ok");
+  }
+  CHECK_EQ_I32(
+      prism_windows_host_get_stats(host).commit_calls,
+      sync_commits_before + 10,
+      "negative control: vsync_coalescing=0 commits every event (10/10)");
+
+  prism_session_diagnostics_t final_diag = {};
+  prism_windows_host_stats_t final_stats = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &final_diag, &final_stats)), 0, "vsync coalescing leaked 0");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "vsync coalescing strictly clean");
+
+  /* N-03: verify SetCapture/ReleaseCapture remain immediately synced during vsync_coalescing=1 drag */
+  prism_windows_host_config_t ws_cfg = prism_windows_host_onscreen_config(PRISM_APP_KIND_WORKSPACE);
+  ws_cfg.logical_width = 960.0;
+  ws_cfg.logical_height = 600.0;
+  ws_cfg.vsync_coalescing = 1;
+  ws_cfg.caret_blink_interval_ms = 0;
+  prism_windows_host_t *ws = prism_windows_host_create(&ws_cfg);
+  CHECK(ws != nullptr, "workspace capture-under-vsync host created");
+  CHECK_EQ_I32(prism_windows_host_render_frame(ws), PRISM_OK, "ws frame 0");
+  int32_t ws_commits0 = prism_windows_host_get_stats(ws).commit_calls;
+
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_down(ws, 224.0, 200.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "coalesced split down");
+  prism_windows_host_stats_t wst = prism_windows_host_get_stats(ws);
+  CHECK_EQ_I32(wst.commit_calls, ws_commits0, "coalesced split down deferred render");
+  CHECK_EQ_I32(wst.has_pointer_capture, 1, "N-03: pointer capture synced immediately before VSync tick");
+  CHECK(wst.set_capture_calls >= 1, "N-03: SetCapture invoked immediately on coalesced mouseDown");
+
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(ws, 300.0, 200.0, 0), PRISM_OK, "coalesced split drag");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_up(ws, 300.0, 200.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "coalesced split up");
+  wst = prism_windows_host_get_stats(ws);
+  CHECK_EQ_I32(wst.commit_calls, ws_commits0, "entire coalesced drag deferred until VSync tick");
+  CHECK_EQ_I32(wst.has_pointer_capture, 0, "N-03: pointer capture cleared immediately on coalesced mouseUp");
+  CHECK(wst.release_capture_calls >= 1, "N-03: ReleaseCapture invoked immediately on coalesced mouseUp");
+
+  rendered = 0;
+  CHECK_EQ_I32(prism_windows_host_tick_vsync(ws, &rendered), PRISM_OK, "ws drag VSync commit");
+  CHECK_EQ_I32(rendered, 1, "ws drag rendered in 1 frame");
+  CHECK_EQ_I32(prism_windows_host_get_stats(ws).commit_calls, ws_commits0 + 1, "ws drag committed exactly 1 frame");
+
+  prism_session_diagnostics_t ws_diag = {};
+  prism_windows_host_stats_t ws_final = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(ws, &ws_diag, &ws_final)), 0, "ws capture test leaked 0");
+  CHECK_EQ_I32(ws_diag.is_strictly_clean, 1, "ws capture test strictly clean");
+  CHECK_EQ_I32(prism_windows_host_global_swapchain_live_count(), 0, "vsync test swapchain_live == 0");
+  std::printf("  [ok] m03_windows_vsync_100_mouse_move_coalescing (100 moves -> 1 commit, capture_sync=1, live_resize_sync=%d)\n",
+              final_stats.live_resize_sync_frames);
+}
+
+static void test_m03_windows_run_loop_getmessage_vsync_and_caret_blink_settimer(void) {
+  g_tests_run += 1;
+
+  prism_windows_host_config_t cfg = prism_windows_host_onscreen_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 900.0;
+  cfg.logical_height = 600.0;
+  cfg.scale_factor = 1.0;
+  cfg.vsync_coalescing = 1;
+  cfg.caret_blink_interval_ms = 35;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "run_loop workspace host created");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "workspace initial render");
+  /* Focus editor so CaretBlinkTick produces real non-noop micro-damage frames (N-04). */
+  CHECK_EQ_I32(
+      prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+      PRISM_OK,
+      "focus workspace editor");
+
+  prism_windows_host_stats_t st_before = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st_before.caret_blink_timer_active, 1, "caret blink SetTimer active");
+  CHECK_EQ_I32(st_before.caret_blink_interval_ms, 35, "caret blink interval == 35ms");
+
+  /* Negative args rejected */
+  CHECK_EQ_I32(prism_windows_host_run_loop(host, -1, 1000), PRISM_ERR_INVALID_ARG, "negative smoke frames rejected");
+  CHECK_EQ_I32(prism_windows_host_run_loop(host, 1, -1), PRISM_ERR_INVALID_ARG, "negative timeout rejected");
+
+  int32_t rc = prism_windows_host_run_loop(host, 3, 5000);
+  CHECK_EQ_I32(rc, PRISM_OK, "prism_windows_host_run_loop completed cleanly");
+
+  prism_windows_host_stats_t st_after = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st_after.run_loop_timed_out, 0, "run_loop did not time out");
+  CHECK(st_after.caret_blink_ticks >= 1, "SetTimer fired >= 1 CaretBlinkTick");
+  CHECK(st_after.vsync_timer_ticks >= 1, "VSync SetTimer fired >= 1 tick");
+  CHECK(st_after.vsync_ticks_fired >= 1, "VSync driver fired >= 1 tick");
+  CHECK(st_after.vsync_frames_rendered >= 3, "Win32 GetMessageW loop rendered >= 3 coalesced frames");
+  CHECK(st_after.commit_calls - st_before.commit_calls >= 3, "at least 3 commits during run_loop");
+  CHECK(st_after.backing_draw_count - st_before.backing_draw_count >= 3,
+        "focused editor blink produced >= 3 real non-noop micro-damage redraws");
+
+  /* Verify WM_CLOSE cleanly requests close and exits immediately on re-entry */
+  HWND hwnd = prism_windows_host_get_hwnd(host);
+  (void)SendMessageW(hwnd, WM_CLOSE, 0, 0);
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).window_close_requested, 1, "WM_CLOSE sets window_close_requested");
+  CHECK_EQ_I32(prism_windows_host_run_loop(host, 0, 1000), PRISM_OK, "run_loop exits immediately after WM_CLOSE");
+
+  prism_session_diagnostics_t final_diag = {};
+  prism_windows_host_stats_t final_stats = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &final_diag, &final_stats)), 0, "run_loop leaked 0");
+  CHECK_EQ_I32(final_stats.caret_blink_timer_active, 0, "caret blink timer killed on destroy");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "run_loop workspace strictly clean");
+  CHECK_EQ_I32(final_stats.dw_live_count, 0, "run_loop dw_live == 0");
+  CHECK_EQ_I32(final_stats.a11y_provider_live_count, 0, "run_loop a11y_live == 0");
+  CHECK_EQ_I32(final_stats.menu_hmenu_live_count, 0, "run_loop menu_live == 0");
+  CHECK_EQ_I32(prism_windows_host_global_swapchain_live_count(), 0, "run_loop swapchain_live == 0");
+  std::printf("  [ok] m03_windows_run_loop_vsync_and_blink (vsync_ticks=%d blink_ticks=%d frames=%d)\n",
+              final_stats.vsync_timer_ticks,
+              final_stats.caret_blink_ticks,
+              final_stats.vsync_frames_rendered);
+}
+
+static void test_m03_windows_post_onscreen_headless_compatibility(void) {
+  g_tests_run += 1;
+
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_COUNTER);
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "headless host after onscreen tests created");
+
+  prism_windows_host_stats_t st = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(static_cast<int32_t>(st.window_mode),
+               static_cast<int32_t>(PRISM_WINDOWS_WINDOW_MODE_HEADLESS),
+               "default config HEADLESS");
+  CHECK_EQ_I32(st.hwnd_is_visible, 0, "headless HWND stays invisible");
+  CHECK_EQ_I32(st.dxgi_swapchain_active, 0, "headless has no DXGI swapchain");
+  CHECK_EQ_I32(st.vsync_coalescing_enabled, 0, "headless vsync_coalescing == 0");
+  CHECK_EQ_I32(st.caret_blink_timer_active, 0, "headless blink timer inactive");
+
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "headless render 0");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(host, 40.0, 20.0, 0), PRISM_OK, "headless sync move");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).commit_calls, 2, "headless commits immediately");
+
+  prism_session_diagnostics_t final_diag = {};
+  prism_windows_host_stats_t final_stats = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &final_diag, &final_stats)), 0, "post-onscreen headless leaked 0");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "post-onscreen headless strictly clean");
+  std::printf("  [ok] m03_windows_post_onscreen_headless_compatibility (visible=0 sync=1 clean=1)\n");
+}
+
 int main(void) {
   std::printf("==> Running Windows headless/offscreen native host pixel & lifecycle tests...\n");
   test_counter_app_full_pixel_sequence(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
@@ -8485,6 +9020,13 @@ int main(void) {
   test_m03_solid_brush_cache_and_directwrite_locales();
   test_m03_def02_nested_blend_layers_and_unbalanced_clips(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
   test_m03_def02_nested_blend_layers_and_unbalanced_clips(PRISM_WINDOWS_BACKEND_D3D11_WARP, "D3D11-WARP");
+  /* Onscreen VSync M-03.1 Dual-mode Win32 shell, DXGI Flip-Model / GDI fallback, Middle/X-buttons, 100->1 VSync & SetTimer */
+  test_m03_windows_onscreen_shell_minmax_dark_mode_and_dxgi_present();
+  test_m03_windows_onscreen_gdi_fallback_wic_orientation_and_wm_paint();
+  test_m03_windows_middle_and_xbuttons_wndproc_mapping();
+  test_m03_windows_vsync_100_mouse_move_coalescing_capture_and_live_resize();
+  test_m03_windows_run_loop_getmessage_vsync_and_caret_blink_settimer();
+  test_m03_windows_post_onscreen_headless_compatibility();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
   if (rc.moonbit_init_calls != 1) {
@@ -8553,11 +9095,16 @@ int main(void) {
     std::fprintf(stderr, "FAIL: leaked cached ID2D1SolidColorBrush objects = %d\n", final_solid_brush_live);
     g_failures += 1;
   }
+  int32_t final_swapchain_live = prism_windows_host_global_swapchain_live_count();
+  if (final_swapchain_live != 0) {
+    std::fprintf(stderr, "FAIL: leaked DXGI IDXGISwapChain1 objects = %d\n", final_swapchain_live);
+    g_failures += 1;
+  }
 
   if (g_failures != 0) {
     std::fprintf(
         stderr,
-        "WINDOWS_HOST_FAIL failures=%d tests=%d hmenu_live=%d haccel_live=%d drop_target_live=%d uia_live=%d dw_live=%d image_live=%d solid_brush_live=%d\n",
+        "WINDOWS_HOST_FAIL failures=%d tests=%d hmenu_live=%d haccel_live=%d drop_target_live=%d uia_live=%d dw_live=%d image_live=%d solid_brush_live=%d swapchain_live=%d\n",
         g_failures,
         g_tests_run,
         final_hmenu_live,
@@ -8566,11 +9113,12 @@ int main(void) {
         final_uia_live,
         final_dw_live,
         final_image_live,
-        final_solid_brush_live);
+        final_solid_brush_live,
+        final_swapchain_live);
     return 1;
   }
   std::printf(
-      "WINDOWS_HOST_PASS tests=%d moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=%d active_windows=%d hmenu_live=%d haccel_live=%d drop_target_live=%d uia_live=%d dw_live=%d image_live=%d solid_brush_live=%d runtime_clean=%d\n",
+      "WINDOWS_HOST_PASS tests=%d moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=%d active_windows=%d hmenu_live=%d haccel_live=%d drop_target_live=%d uia_live=%d dw_live=%d image_live=%d solid_brush_live=%d swapchain_live=%d runtime_clean=%d\n",
       g_tests_run,
       static_cast<long long>(rc.moonbit_init_calls),
       static_cast<long long>(rc.bytes_alloc_count),
@@ -8584,6 +9132,7 @@ int main(void) {
       final_dw_live,
       final_image_live,
       final_solid_brush_live,
+      final_swapchain_live,
       prism_bridge_runtime_is_clean());
   return 0;
 }

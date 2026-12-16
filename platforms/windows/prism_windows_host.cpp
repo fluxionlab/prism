@@ -24,6 +24,7 @@
 #endif
 #include <windows.h>
 #include <windowsx.h>
+#include <dwmapi.h>
 #include <imm.h>
 #include <objbase.h>
 #include <d2d1_1.h>
@@ -36,9 +37,20 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
+#ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
+#define DWMWA_USE_IMMERSIVE_DARK_MODE 20
+#endif
+#ifndef DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1
+#define DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 19
+#endif
+
 static const double kPrismWinWheelPixelsPerNotch = 60.0;
+static const UINT_PTR kPrismWinTimerVsync = 1;
+static const UINT_PTR kPrismWinTimerCaretBlink = 2;
+static const UINT_PTR kPrismWinTimerSmokeTimeout = 3;
 
 static const wchar_t kPrismWinClassName[] = L"PrismWindowsSpineHostClass";
 static ATOM g_prism_wnd_class_atom = 0;
@@ -47,6 +59,7 @@ static int32_t g_dpi_awareness_enabled = 0;
 static volatile LONG g_prism_win_image_live = 0;
 static volatile LONG g_prism_win_d2d_bitmap_live = 0;
 static volatile LONG g_prism_win_solid_brush_live = 0;
+static volatile LONG g_prism_win_swapchain_live = 0;
 
 template <typename T>
 static void win_safe_release(T *&ptr) {
@@ -107,7 +120,7 @@ struct prism_windows_host {
   int32_t fallback_clip_len;
   int32_t fallback_clip_cap;
 
-  /* Direct2D / D3D11 (HW or WARP) / WIC persistent backing surface */
+  /* Direct2D / D3D11 (HW or WARP) / WIC persistent backing surface & DXGI Flip-Model swapchain */
   ID2D1Factory1 *d2d_factory;
   ID3D11Device *d3d_device;
   ID3D11DeviceContext *d3d_context;
@@ -119,10 +132,35 @@ struct prism_windows_host {
   ID3D11Texture2D *backing_tex;
   ID3D11Texture2D *staging_tex;
   ID2D1Bitmap1 *backing_bitmap;
+  IDXGISwapChain1 *dxgi_swapchain;
+  int32_t dxgi_swapchain_w;
+  int32_t dxgi_swapchain_h;
+  int32_t dxgi_needs_full_present;
 
   IWICImagingFactory *wic_factory;
   IWICBitmap *wic_bitmap;
   ID2D1RenderTarget *wic_rt;
+
+  /* Dual-mode onscreen shell, size constraints, VSync coalescing & Win32 message loop state (D-04) */
+  prism_windows_window_mode_t window_mode;
+  prism_windows_appearance_t appearance;
+  int32_t vsync_coalescing;
+  double min_logical_width;
+  double min_logical_height;
+  double max_logical_width;
+  double max_logical_height;
+  int32_t caret_blink_interval_ms;
+  int32_t caret_blink_timer_active;
+  int32_t vsync_timer_active;
+  int32_t smoke_timeout_timer_active;
+  int32_t needs_frame;
+  int32_t in_live_resize;
+  int32_t in_run_loop;
+  int32_t run_loop_exit_requested;
+  int32_t window_close_requested;
+  int32_t run_loop_timed_out;
+  int32_t smoke_target_frames;
+  int32_t run_loop_start_commit_calls;
 
   /* Four-party shared text pool + DirectWrite shaper */
   prism_text_pool_t text_pool;
@@ -178,6 +216,100 @@ static int32_t win_handle_live_size_or_scale_change(
 
 static void win_sync_post_dispatch_state(prism_windows_host_t *host);
 static void win_update_ime_candidate_window(prism_windows_host_t *host);
+static int32_t win_dispatch_input_event(
+    prism_windows_host_t *host,
+    const prism_host_event_t *event);
+static int32_t win_blit_backing_to_hdc(prism_windows_host_t *host, HDC hdc);
+static int32_t win_present_onscreen(
+    prism_windows_host_t *host,
+    const prism_frame_commit_view_t *commit);
+static void win_release_dxgi_swapchain(prism_windows_host_t *host);
+static void win_create_dxgi_swapchain(prism_windows_host_t *host);
+static void win_resize_dxgi_swapchain(prism_windows_host_t *host, int32_t pw, int32_t ph);
+static void win_sync_caret_blink_timer(prism_windows_host_t *host);
+static void win_kill_run_loop_timers(prism_windows_host_t *host, int32_t include_blink);
+static void win_stop_run_loop(prism_windows_host_t *host);
+static void win_check_smoke_exit(prism_windows_host_t *host);
+static void win_run_loop_vsync_step(prism_windows_host_t *host);
+static void win_apply_appearance(
+    prism_windows_host_t *host,
+    prism_windows_appearance_t appearance);
+
+static void sanitize_win_constraints(
+    double min_w,
+    double min_h,
+    double max_w,
+    double max_h,
+    double *out_min_w,
+    double *out_min_h,
+    double *out_max_w,
+    double *out_max_h) {
+  double mnw = (std::isfinite(min_w) && min_w > 0.0) ? min_w : 1.0;
+  double mnh = (std::isfinite(min_h) && min_h > 0.0) ? min_h : 1.0;
+  double mxw = (std::isfinite(max_w) && max_w > 0.0) ? max_w : 16384.0;
+  double mxh = (std::isfinite(max_h) && max_h > 0.0) ? max_h : 16384.0;
+  if (mnw < 1.0) mnw = 1.0;
+  if (mnw > 16384.0) mnw = 16384.0;
+  if (mnh < 1.0) mnh = 1.0;
+  if (mnh > 16384.0) mnh = 16384.0;
+  if (mxw < 1.0) mxw = 1.0;
+  if (mxw > 16384.0) mxw = 16384.0;
+  if (mxh < 1.0) mxh = 1.0;
+  if (mxh > 16384.0) mxh = 16384.0;
+  if (mxw < mnw) mxw = mnw;
+  if (mxh < mnh) mxh = mnh;
+  *out_min_w = mnw;
+  *out_min_h = mnh;
+  *out_max_w = mxw;
+  *out_max_h = mxh;
+}
+
+static bool win_utf8_to_wide(const char *utf8, std::wstring *out_wide) {
+  if (out_wide == nullptr || utf8 == nullptr) {
+    return false;
+  }
+  out_wide->clear();
+  if (utf8[0] == '\0') {
+    return true;
+  }
+  int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, nullptr, 0);
+  if (needed <= 0) {
+    return false;
+  }
+  std::wstring buf(static_cast<size_t>(needed), L'\0');
+  int written = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, &buf[0], needed);
+  if (written <= 0) {
+    return false;
+  }
+  if (!buf.empty() && buf.back() == L'\0') {
+    buf.pop_back();
+  }
+  *out_wide = std::move(buf);
+  return true;
+}
+
+static bool win_wide_to_utf8(const wchar_t *wide, int wide_len, std::string *out_utf8) {
+  if (out_utf8 == nullptr) {
+    return false;
+  }
+  out_utf8->clear();
+  if (wide == nullptr || wide_len <= 0) {
+    return true;
+  }
+  int needed = WideCharToMultiByte(
+      CP_UTF8, 0, wide, wide_len, nullptr, 0, nullptr, nullptr);
+  if (needed <= 0) {
+    return false;
+  }
+  std::string buf(static_cast<size_t>(needed), '\0');
+  int written = WideCharToMultiByte(
+      CP_UTF8, 0, wide, wide_len, &buf[0], needed, nullptr, nullptr);
+  if (written <= 0) {
+    return false;
+  }
+  *out_utf8 = std::move(buf);
+  return true;
+}
 
 static int win_ensure_i32_cap(int32_t **buf, int32_t *cap, int32_t needed) {
   if (needed <= *cap) {
@@ -496,6 +628,37 @@ static void get_hwnd_nonclient_delta(HWND hwnd, int *out_nc_w, int *out_nc_h) {
   *out_nc_h = static_cast<int>((r.bottom - r.top) - 100);
 }
 
+static void win_compute_track_limits_px(
+    const prism_windows_host_t *host,
+    HWND hwnd,
+    int *out_min_w,
+    int *out_min_h,
+    int *out_max_w,
+    int *out_max_h) {
+  double scale = (host != nullptr && host->scale_factor > 0.0) ? host->scale_factor : 1.0;
+  int nc_w = 0;
+  int nc_h = 0;
+  get_hwnd_nonclient_delta(hwnd, &nc_w, &nc_h);
+  double min_lw = (host != nullptr && host->min_logical_width > 0.0) ? host->min_logical_width : 1.0;
+  double min_lh = (host != nullptr && host->min_logical_height > 0.0) ? host->min_logical_height : 1.0;
+  double max_lw = (host != nullptr && host->max_logical_width > 0.0) ? host->max_logical_width : 16384.0;
+  double max_lh = (host != nullptr && host->max_logical_height > 0.0) ? host->max_logical_height : 16384.0;
+  if (max_lw < min_lw) max_lw = min_lw;
+  if (max_lh < min_lh) max_lh = min_lh;
+  int min_pw = static_cast<int>(std::ceil(min_lw * scale)) + nc_w;
+  int min_ph = static_cast<int>(std::ceil(min_lh * scale)) + nc_h;
+  int max_pw = static_cast<int>(std::ceil(max_lw * scale)) + nc_w;
+  int max_ph = static_cast<int>(std::ceil(max_lh * scale)) + nc_h;
+  if (min_pw < 1) min_pw = 1;
+  if (min_ph < 1) min_ph = 1;
+  if (max_pw < min_pw) max_pw = min_pw;
+  if (max_ph < min_ph) max_ph = min_ph;
+  *out_min_w = min_pw;
+  *out_min_h = min_ph;
+  *out_max_w = max_pw;
+  *out_max_h = max_ph;
+}
+
 static LRESULT CALLBACK prism_win_wndproc(
     HWND hwnd,
     UINT msg,
@@ -514,11 +677,27 @@ static LRESULT CALLBACK prism_win_wndproc(
 
   if (msg == WM_GETMINMAXINFO) {
     MINMAXINFO *mmi = reinterpret_cast<MINMAXINFO *>(lparam);
+    /* N-03: WM_GETMINMAXINFO fires before WM_NCCREATE while GWLP_USERDATA is still NULL. */
+    prism_windows_host_t *mmi_host =
+        reinterpret_cast<prism_windows_host_t *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (mmi != nullptr) {
-      mmi->ptMinTrackSize.x = 1;
-      mmi->ptMinTrackSize.y = 1;
-      mmi->ptMaxTrackSize.x = 16384;
-      mmi->ptMaxTrackSize.y = 16384;
+      if (mmi_host != nullptr) {
+        mmi_host->stats.wm_getminmaxinfo_count += 1;
+        int min_pw = 1;
+        int min_ph = 1;
+        int max_pw = 16384;
+        int max_ph = 16384;
+        win_compute_track_limits_px(mmi_host, hwnd, &min_pw, &min_ph, &max_pw, &max_ph);
+        mmi->ptMinTrackSize.x = min_pw;
+        mmi->ptMinTrackSize.y = min_ph;
+        mmi->ptMaxTrackSize.x = max_pw;
+        mmi->ptMaxTrackSize.y = max_ph;
+      } else {
+        mmi->ptMinTrackSize.x = 1;
+        mmi->ptMinTrackSize.y = 1;
+        mmi->ptMaxTrackSize.x = 16384;
+        mmi->ptMaxTrackSize.y = 16384;
+      }
     }
     return 0;
   }
@@ -530,6 +709,57 @@ static LRESULT CALLBACK prism_win_wndproc(
   }
 
   switch (msg) {
+    case WM_CLOSE:
+      host->window_close_requested = 1;
+      host->stats.window_close_requested = 1;
+      win_kill_run_loop_timers(host, 1);
+      if (host->in_run_loop) {
+        win_stop_run_loop(host);
+      }
+      return 0;
+
+    case WM_ERASEBKGND:
+      if (host->window_mode == PRISM_WINDOWS_WINDOW_MODE_ONSCREEN) {
+        return 1;
+      }
+      break;
+
+    case WM_PAINT: {
+      host->stats.wm_paint_count += 1;
+      PAINTSTRUCT ps = {};
+      HDC hdc = BeginPaint(hwnd, &ps);
+      if (hdc != nullptr && host->window_mode == PRISM_WINDOWS_WINDOW_MODE_ONSCREEN &&
+          host->dxgi_swapchain == nullptr && host->device_valid) {
+        (void)win_blit_backing_to_hdc(host, hdc);
+      }
+      EndPaint(hwnd, &ps);
+      return 0;
+    }
+
+    case WM_TIMER:
+      if (wparam == kPrismWinTimerVsync) {
+        host->stats.vsync_timer_ticks += 1;
+        win_run_loop_vsync_step(host);
+        return 0;
+      }
+      if (wparam == kPrismWinTimerCaretBlink) {
+        if (!host->session_closed && !host->session_destroyed &&
+            host->window_handle != PRISM_INVALID_WINDOW_HANDLE) {
+          host->stats.caret_blink_ticks += 1;
+          prism_host_event_t ev = prism_event_caret_blink_tick();
+          host->last_win32_event_rc = win_dispatch_input_event(host, &ev);
+          win_check_smoke_exit(host);
+        }
+        return 0;
+      }
+      if (wparam == kPrismWinTimerSmokeTimeout) {
+        host->run_loop_timed_out = 1;
+        host->stats.run_loop_timed_out = 1;
+        win_stop_run_loop(host);
+        return 0;
+      }
+      break;
+
     case WM_GETOBJECT:
       if (static_cast<long>(lparam) == static_cast<long>(UiaRootObjectId) &&
           host->a11y != nullptr && !host->session_closed && !host->session_destroyed) {
@@ -565,16 +795,49 @@ static LRESULT CALLBACK prism_win_wndproc(
       break;
 
     case WM_ENTERSIZEMOVE:
+      host->in_live_resize = 1;
       host->stats.wm_entersizemove_count += 1;
       return 0;
 
     case WM_EXITSIZEMOVE:
+      host->in_live_resize = 0;
       host->stats.wm_exitsizemove_count += 1;
       return 0;
 
-    case WM_SIZING:
+    case WM_SIZING: {
       host->stats.wm_sizing_count += 1;
+      RECT *r = reinterpret_cast<RECT *>(lparam);
+      if (r != nullptr) {
+        int min_pw = 1;
+        int min_ph = 1;
+        int max_pw = 16384;
+        int max_ph = 16384;
+        win_compute_track_limits_px(host, hwnd, &min_pw, &min_ph, &max_pw, &max_ph);
+        int cur_w = static_cast<int>(r->right - r->left);
+        int cur_h = static_cast<int>(r->bottom - r->top);
+        int clamped_w = cur_w;
+        int clamped_h = cur_h;
+        if (clamped_w < min_pw) clamped_w = min_pw;
+        if (clamped_w > max_pw) clamped_w = max_pw;
+        if (clamped_h < min_ph) clamped_h = min_ph;
+        if (clamped_h > max_ph) clamped_h = max_ph;
+        if (clamped_w != cur_w) {
+          if (wparam == WMSZ_LEFT || wparam == WMSZ_TOPLEFT || wparam == WMSZ_BOTTOMLEFT) {
+            r->left = r->right - clamped_w;
+          } else {
+            r->right = r->left + clamped_w;
+          }
+        }
+        if (clamped_h != cur_h) {
+          if (wparam == WMSZ_TOP || wparam == WMSZ_TOPLEFT || wparam == WMSZ_TOPRIGHT) {
+            r->top = r->bottom - clamped_h;
+          } else {
+            r->bottom = r->top + clamped_h;
+          }
+        }
+      }
       return TRUE;
+    }
 
     case WM_SIZE: {
       if (wparam == SIZE_MINIMIZED) {
@@ -662,36 +925,68 @@ static LRESULT CALLBACK prism_win_wndproc(
       int32_t mods = modifiers_from_win32_wparam(wparam, host->pending_win32_modifiers);
       prism_host_event_t ev = prism_event_pointer_move(0, lx, ly, mods);
       host->stats.win32_mouse_events_handled += 1;
-      host->last_win32_event_rc = prism_windows_host_dispatch_event(host, &ev);
+      host->last_win32_event_rc = win_dispatch_input_event(host, &ev);
       return 0;
     }
 
     case WM_LBUTTONDOWN:
-    case WM_RBUTTONDOWN: {
+    case WM_RBUTTONDOWN:
+    case WM_MBUTTONDOWN: {
       double scale = (host->scale_factor > 0.0) ? host->scale_factor : 1.0;
       double lx = static_cast<double>(GET_X_LPARAM(lparam)) / scale;
       double ly = static_cast<double>(GET_Y_LPARAM(lparam)) / scale;
       int32_t mods = modifiers_from_win32_wparam(wparam, host->pending_win32_modifiers);
-      int32_t btn = (msg == WM_RBUTTONDOWN) ? PRISM_MOUSE_BUTTON_RIGHT : PRISM_MOUSE_BUTTON_LEFT;
+      int32_t btn = PRISM_MOUSE_BUTTON_LEFT;
+      if (msg == WM_RBUTTONDOWN) {
+        btn = PRISM_MOUSE_BUTTON_RIGHT;
+      } else if (msg == WM_MBUTTONDOWN) {
+        btn = PRISM_MOUSE_BUTTON_MIDDLE;
+        host->stats.wm_mbutton_events_handled += 1;
+      }
       int32_t clicks = (host->pending_win32_click_count > 0) ? host->pending_win32_click_count : 1;
       prism_host_event_t ev = prism_event_pointer_down(0, lx, ly, btn, clicks, mods);
       host->stats.win32_mouse_events_handled += 1;
-      host->last_win32_event_rc = prism_windows_host_dispatch_event(host, &ev);
+      host->last_win32_event_rc = win_dispatch_input_event(host, &ev);
       return 0;
     }
 
     case WM_LBUTTONUP:
-    case WM_RBUTTONUP: {
+    case WM_RBUTTONUP:
+    case WM_MBUTTONUP: {
       double scale = (host->scale_factor > 0.0) ? host->scale_factor : 1.0;
       double lx = static_cast<double>(GET_X_LPARAM(lparam)) / scale;
       double ly = static_cast<double>(GET_Y_LPARAM(lparam)) / scale;
       int32_t mods = modifiers_from_win32_wparam(wparam, host->pending_win32_modifiers);
-      int32_t btn = (msg == WM_RBUTTONUP) ? PRISM_MOUSE_BUTTON_RIGHT : PRISM_MOUSE_BUTTON_LEFT;
+      int32_t btn = PRISM_MOUSE_BUTTON_LEFT;
+      if (msg == WM_RBUTTONUP) {
+        btn = PRISM_MOUSE_BUTTON_RIGHT;
+      } else if (msg == WM_MBUTTONUP) {
+        btn = PRISM_MOUSE_BUTTON_MIDDLE;
+        host->stats.wm_mbutton_events_handled += 1;
+      }
       int32_t clicks = (host->pending_win32_click_count > 0) ? host->pending_win32_click_count : 1;
       prism_host_event_t ev = prism_event_pointer_up(0, lx, ly, btn, clicks, mods);
       host->stats.win32_mouse_events_handled += 1;
-      host->last_win32_event_rc = prism_windows_host_dispatch_event(host, &ev);
+      host->last_win32_event_rc = win_dispatch_input_event(host, &ev);
       return 0;
+    }
+
+    case WM_XBUTTONDOWN:
+    case WM_XBUTTONUP: {
+      double scale = (host->scale_factor > 0.0) ? host->scale_factor : 1.0;
+      double lx = static_cast<double>(GET_X_LPARAM(lparam)) / scale;
+      double ly = static_cast<double>(GET_Y_LPARAM(lparam)) / scale;
+      int32_t mods = modifiers_from_win32_wparam(LOWORD(wparam), host->pending_win32_modifiers);
+      WORD xb = GET_XBUTTON_WPARAM(wparam);
+      int32_t btn = (xb == XBUTTON2) ? PRISM_MOUSE_BUTTON_FORWARD : PRISM_MOUSE_BUTTON_BACK;
+      int32_t clicks = (host->pending_win32_click_count > 0) ? host->pending_win32_click_count : 1;
+      prism_host_event_t ev = (msg == WM_XBUTTONDOWN)
+                                  ? prism_event_pointer_down(0, lx, ly, btn, clicks, mods)
+                                  : prism_event_pointer_up(0, lx, ly, btn, clicks, mods);
+      host->stats.win32_mouse_events_handled += 1;
+      host->stats.wm_xbutton_events_handled += 1;
+      host->last_win32_event_rc = win_dispatch_input_event(host, &ev);
+      return TRUE;
     }
 
     case WM_MOUSELEAVE: {
@@ -699,7 +994,7 @@ static LRESULT CALLBACK prism_win_wndproc(
       host->stats.wm_mouseleave_count += 1;
       prism_host_event_t ev = prism_event_pointer_leave_viewport(0);
       host->stats.win32_mouse_events_handled += 1;
-      host->last_win32_event_rc = prism_windows_host_dispatch_event(host, &ev);
+      host->last_win32_event_rc = win_dispatch_input_event(host, &ev);
       return 0;
     }
 
@@ -715,7 +1010,7 @@ static LRESULT CALLBACK prism_win_wndproc(
             host->window_handle != PRISM_INVALID_WINDOW_HANDLE) {
           host->in_capture_changed = 1;
           prism_host_event_t ev = prism_event_pointer_cancel(ptr_id);
-          host->last_win32_event_rc = prism_windows_host_dispatch_event(host, &ev);
+          host->last_win32_event_rc = win_dispatch_input_event(host, &ev);
           host->in_capture_changed = 0;
         } else {
           host->last_win32_event_rc = PRISM_OK;
@@ -739,7 +1034,7 @@ static LRESULT CALLBACK prism_win_wndproc(
       int32_t mods = modifiers_from_win32_wparam(LOWORD(wparam), host->pending_win32_modifiers);
       prism_host_event_t ev = prism_event_pointer_wheel(0, lx, ly, dx, dy, mods);
       host->stats.wm_wheel_events_handled += 1;
-      host->last_win32_event_rc = prism_windows_host_dispatch_event(host, &ev);
+      host->last_win32_event_rc = win_dispatch_input_event(host, &ev);
       return 0;
     }
 
@@ -769,7 +1064,7 @@ static LRESULT CALLBACK prism_win_wndproc(
       }
       prism_host_event_t ev = prism_event_key(key_kind, tag, arg, mods, nullptr, 0);
       host->stats.wm_key_events_handled += 1;
-      host->last_win32_event_rc = prism_windows_host_dispatch_event(host, &ev);
+      host->last_win32_event_rc = win_dispatch_input_event(host, &ev);
       return 0;
     }
 
@@ -798,7 +1093,7 @@ static LRESULT CALLBACK prism_win_wndproc(
           host->pending_high_surrogate = 0;
           prism_host_event_t ev = prism_event_key(
               PRISM_KEY_KIND_DOWN, PRISM_KEY_CODE_CHAR, cp, mods, pair, 2);
-          host->last_win32_event_rc = prism_windows_host_dispatch_event(host, &ev);
+          host->last_win32_event_rc = win_dispatch_input_event(host, &ev);
         } else {
           host->last_win32_event_rc = PRISM_OK;
         }
@@ -817,7 +1112,7 @@ static LRESULT CALLBACK prism_win_wndproc(
           mods,
           &u16,
           1);
-      host->last_win32_event_rc = prism_windows_host_dispatch_event(host, &ev);
+      host->last_win32_event_rc = win_dispatch_input_event(host, &ev);
       return 0;
     }
 
@@ -875,7 +1170,7 @@ static LRESULT CALLBACK prism_win_wndproc(
             static_cast<int32_t>(result_units.size()),
             PRISM_IME_NO_REPLACEMENT,
             0);
-        rc = prism_windows_host_dispatch_event(host, &ev);
+        rc = win_dispatch_input_event(host, &ev);
       }
 
       if (rc == PRISM_OK && ((lparam & GCS_COMPSTR) != 0)) {
@@ -887,16 +1182,16 @@ static LRESULT CALLBACK prism_win_wndproc(
           if (cpos > clen) cpos = clen;
           prism_host_event_t ev = prism_event_ime_update_composition(
               comp_units.data(), clen, cpos);
-          rc = prism_windows_host_dispatch_event(host, &ev);
+          rc = win_dispatch_input_event(host, &ev);
         } else {
           host->ime_composing = 0;
           prism_host_event_t ev = prism_event_ime_cancel_composition();
-          rc = prism_windows_host_dispatch_event(host, &ev);
+          rc = win_dispatch_input_event(host, &ev);
         }
       } else if (rc == PRISM_OK && lparam == 0) {
         host->ime_composing = 0;
         prism_host_event_t ev = prism_event_ime_cancel_composition();
-        rc = prism_windows_host_dispatch_event(host, &ev);
+        rc = win_dispatch_input_event(host, &ev);
       }
 
       host->last_win32_event_rc = rc;
@@ -914,7 +1209,7 @@ static LRESULT CALLBACK prism_win_wndproc(
         if (prism_bridge_window_query_interaction_state(host->window_handle, &ist) == PRISM_OK &&
             ist.has_marked_text) {
           prism_host_event_t ev = prism_event_ime_cancel_composition();
-          rc = prism_windows_host_dispatch_event(host, &ev);
+          rc = win_dispatch_input_event(host, &ev);
         }
       }
       host->last_win32_event_rc = rc;
@@ -951,24 +1246,40 @@ static int32_t ensure_win32_window_class(void) {
   return PRISM_OK;
 }
 
-static HWND create_headless_hwnd(prism_windows_host_t *host, int32_t phys_w, int32_t phys_h) {
+static HWND create_host_hwnd(
+    prism_windows_host_t *host,
+    int32_t phys_w,
+    int32_t phys_h,
+    const char *title_utf8) {
   if (ensure_win32_window_class() != PRISM_OK) {
     return nullptr;
   }
+  const bool is_onscreen = (host->window_mode == PRISM_WINDOWS_WINDOW_MODE_ONSCREEN);
+  DWORD style = is_onscreen ? (WS_OVERLAPPEDWINDOW | WS_VISIBLE) : WS_OVERLAPPEDWINDOW;
   RECT r = {0, 0, phys_w, phys_h};
-  DWORD style = WS_OVERLAPPEDWINDOW;
-  (void)AdjustWindowRectEx(&r, style, FALSE, 0);
+  UINT dpi = static_cast<UINT>(std::llround(
+      ((host->scale_factor > 0.0) ? host->scale_factor : 1.0) * 96.0));
+  if (dpi == 0) dpi = 96;
+  if (!AdjustWindowRectExForDpi(&r, style, FALSE, 0, dpi)) {
+    (void)AdjustWindowRectEx(&r, style, FALSE, 0);
+  }
   int win_w = static_cast<int>(r.right - r.left);
   int win_h = static_cast<int>(r.bottom - r.top);
   if (win_w < 1) win_w = 1;
   if (win_h < 1) win_h = 1;
 
-  /* Created hidden/offscreen (no WS_VISIBLE, no ShowWindow, no blocking message loop). */
+  std::wstring title_w;
+  if (title_utf8 != nullptr && title_utf8[0] != '\0' && win_utf8_to_wide(title_utf8, &title_w)) {
+    /* Converted user title */
+  } else {
+    title_w = is_onscreen ? L"Prism" : L"Prism Headless Host";
+  }
+
   host->in_programmatic_resize = 1;
   HWND hwnd = CreateWindowExW(
       0,
       kPrismWinClassName,
-      L"Prism Headless Host",
+      title_w.c_str(),
       style,
       CW_USEDEFAULT,
       CW_USEDEFAULT,
@@ -979,6 +1290,9 @@ static HWND create_headless_hwnd(prism_windows_host_t *host, int32_t phys_w, int
       GetModuleHandleW(nullptr),
       host);
   host->in_programmatic_resize = 0;
+  if (hwnd != nullptr && is_onscreen) {
+    (void)ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+  }
   return hwnd;
 }
 
@@ -1086,10 +1400,517 @@ static ID2D1RenderTarget *active_render_target(prism_windows_host_t *host) {
   return host->wic_rt;
 }
 
+static void win_release_dxgi_swapchain(prism_windows_host_t *host) {
+  if (host == nullptr) {
+    return;
+  }
+  if (host->dxgi_swapchain != nullptr) {
+    host->dxgi_swapchain->Release();
+    host->dxgi_swapchain = nullptr;
+    InterlockedDecrement(&g_prism_win_swapchain_live);
+  }
+  host->dxgi_swapchain_w = 0;
+  host->dxgi_swapchain_h = 0;
+  host->dxgi_needs_full_present = 1;
+  host->stats.dxgi_swapchain_active = 0;
+}
+
+static void win_create_dxgi_swapchain(prism_windows_host_t *host) {
+  if (host == nullptr || host->window_mode != PRISM_WINDOWS_WINDOW_MODE_ONSCREEN ||
+      host->hwnd == nullptr || host->d3d_device == nullptr || host->d3d_context == nullptr ||
+      host->phys_width <= 0 || host->phys_height <= 0) {
+    return;
+  }
+  win_release_dxgi_swapchain(host);
+
+  IDXGIDevice *dxgi_dev = nullptr;
+  HRESULT hr = host->d3d_device->QueryInterface(
+      __uuidof(IDXGIDevice), reinterpret_cast<void **>(&dxgi_dev));
+  if (FAILED(hr) || dxgi_dev == nullptr) {
+    return;
+  }
+  IDXGIAdapter *adapter = nullptr;
+  hr = dxgi_dev->GetAdapter(&adapter);
+  win_safe_release(dxgi_dev);
+  if (FAILED(hr) || adapter == nullptr) {
+    return;
+  }
+  IDXGIFactory2 *factory2 = nullptr;
+  hr = adapter->GetParent(__uuidof(IDXGIFactory2), reinterpret_cast<void **>(&factory2));
+  win_safe_release(adapter);
+  if (FAILED(hr) || factory2 == nullptr) {
+    return;
+  }
+
+  DXGI_SWAP_CHAIN_DESC1 sc_desc = {};
+  sc_desc.Width = static_cast<UINT>(host->phys_width);
+  sc_desc.Height = static_cast<UINT>(host->phys_height);
+  sc_desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  sc_desc.Stereo = FALSE;
+  sc_desc.SampleDesc.Count = 1;
+  sc_desc.SampleDesc.Quality = 0;
+  sc_desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+  sc_desc.BufferCount = 2;
+  sc_desc.Scaling = DXGI_SCALING_STRETCH;
+  sc_desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+  sc_desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+  sc_desc.Flags = 0;
+
+  IDXGISwapChain1 *swapchain = nullptr;
+  hr = factory2->CreateSwapChainForHwnd(
+      host->d3d_device,
+      host->hwnd,
+      &sc_desc,
+      nullptr,
+      nullptr,
+      &swapchain);
+  if (SUCCEEDED(hr) && swapchain != nullptr) {
+    (void)factory2->MakeWindowAssociation(host->hwnd, DXGI_MWA_NO_ALT_ENTER);
+    host->dxgi_swapchain = swapchain;
+    host->dxgi_swapchain_w = host->phys_width;
+    host->dxgi_swapchain_h = host->phys_height;
+    host->dxgi_needs_full_present = 1;
+    host->stats.dxgi_swapchain_active = 1;
+    InterlockedIncrement(&g_prism_win_swapchain_live);
+  }
+  win_safe_release(factory2);
+}
+
+static void win_resize_dxgi_swapchain(prism_windows_host_t *host, int32_t pw, int32_t ph) {
+  if (host == nullptr || host->dxgi_swapchain == nullptr || pw <= 0 || ph <= 0) {
+    return;
+  }
+  if (host->dxgi_swapchain_w == pw && host->dxgi_swapchain_h == ph) {
+    return;
+  }
+  if (host->d3d_context != nullptr) {
+    host->d3d_context->Flush();
+  }
+  HRESULT hr = host->dxgi_swapchain->ResizeBuffers(
+      2,
+      static_cast<UINT>(pw),
+      static_cast<UINT>(ph),
+      DXGI_FORMAT_B8G8R8A8_UNORM,
+      0);
+  if (SUCCEEDED(hr)) {
+    host->dxgi_swapchain_w = pw;
+    host->dxgi_swapchain_h = ph;
+    host->dxgi_needs_full_present = 1;
+    host->stats.dxgi_resize_buffers_count += 1;
+  } else {
+    win_release_dxgi_swapchain(host);
+    if (hr != DXGI_ERROR_DEVICE_REMOVED && hr != DXGI_ERROR_DEVICE_RESET) {
+      host->phys_width = pw;
+      host->phys_height = ph;
+      win_create_dxgi_swapchain(host);
+    }
+  }
+}
+
+static int32_t win_blit_backing_to_hdc(prism_windows_host_t *host, HDC hdc) {
+  if (host == nullptr || hdc == nullptr || !host->device_valid ||
+      host->phys_width <= 0 || host->phys_height <= 0) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  const int32_t pw = host->phys_width;
+  const int32_t ph = host->phys_height;
+  const size_t row_bytes = static_cast<size_t>(pw) * 4U;
+
+  BITMAPINFO bmi = {};
+  bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bmi.bmiHeader.biWidth = pw;
+  bmi.bmiHeader.biHeight = -ph; /* Negative height = top-down DIB matching backing origin */
+  bmi.bmiHeader.biPlanes = 1;
+  bmi.bmiHeader.biBitCount = 32;
+  bmi.bmiHeader.biCompression = BI_RGB;
+
+  if (host->wic_bitmap != nullptr) {
+    WICRect lock_rect = {0, 0, pw, ph};
+    IWICBitmapLock *lock = nullptr;
+    HRESULT hr = host->wic_bitmap->Lock(&lock_rect, WICBitmapLockRead, &lock);
+    if (FAILED(hr) || lock == nullptr) {
+      return PRISM_ERR_INVALID_VALUE;
+    }
+    UINT stride = 0;
+    UINT buf_size = 0;
+    BYTE *data = nullptr;
+    hr = lock->GetStride(&stride);
+    if (SUCCEEDED(hr)) {
+      hr = lock->GetDataPointer(&buf_size, &data);
+    }
+    int32_t rc = PRISM_ERR_INVALID_VALUE;
+    if (SUCCEEDED(hr) && data != nullptr) {
+      if (static_cast<size_t>(stride) == row_bytes) {
+        int lines = SetDIBitsToDevice(
+            hdc,
+            0,
+            0,
+            static_cast<DWORD>(pw),
+            static_cast<DWORD>(ph),
+            0,
+            0,
+            0,
+            static_cast<UINT>(ph),
+            data,
+            &bmi,
+            DIB_RGB_COLORS);
+        rc = (lines > 0) ? PRISM_OK : PRISM_ERR_INVALID_VALUE;
+      } else {
+        std::vector<uint8_t> packed(row_bytes * static_cast<size_t>(ph));
+        for (int32_t y = 0; y < ph; y++) {
+          std::memcpy(
+              packed.data() + static_cast<size_t>(y) * row_bytes,
+              data + static_cast<size_t>(y) * static_cast<size_t>(stride),
+              row_bytes);
+        }
+        int lines = SetDIBitsToDevice(
+            hdc,
+            0,
+            0,
+            static_cast<DWORD>(pw),
+            static_cast<DWORD>(ph),
+            0,
+            0,
+            0,
+            static_cast<UINT>(ph),
+            packed.data(),
+            &bmi,
+            DIB_RGB_COLORS);
+        rc = (lines > 0) ? PRISM_OK : PRISM_ERR_INVALID_VALUE;
+      }
+    }
+    win_safe_release(lock);
+    if (rc == PRISM_OK) {
+      host->stats.gdi_present_frames += 1;
+    }
+    return rc;
+  }
+
+  if (host->d3d_context != nullptr && host->backing_tex != nullptr && host->staging_tex != nullptr) {
+    host->d3d_context->CopyResource(host->staging_tex, host->backing_tex);
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    HRESULT hr = host->d3d_context->Map(host->staging_tex, 0, D3D11_MAP_READ, 0, &mapped);
+    if (FAILED(hr) || mapped.pData == nullptr) {
+      return PRISM_ERR_INVALID_VALUE;
+    }
+    int lines = 0;
+    if (static_cast<size_t>(mapped.RowPitch) == row_bytes) {
+      lines = SetDIBitsToDevice(
+          hdc,
+          0,
+          0,
+          static_cast<DWORD>(pw),
+          static_cast<DWORD>(ph),
+          0,
+          0,
+          0,
+          static_cast<UINT>(ph),
+          mapped.pData,
+          &bmi,
+          DIB_RGB_COLORS);
+    } else {
+      std::vector<uint8_t> packed(row_bytes * static_cast<size_t>(ph));
+      const uint8_t *src = static_cast<const uint8_t *>(mapped.pData);
+      for (int32_t y = 0; y < ph; y++) {
+        std::memcpy(
+            packed.data() + static_cast<size_t>(y) * row_bytes,
+            src + static_cast<size_t>(y) * static_cast<size_t>(mapped.RowPitch),
+            row_bytes);
+      }
+      lines = SetDIBitsToDevice(
+          hdc,
+          0,
+          0,
+          static_cast<DWORD>(pw),
+          static_cast<DWORD>(ph),
+          0,
+          0,
+          0,
+          static_cast<UINT>(ph),
+          packed.data(),
+          &bmi,
+          DIB_RGB_COLORS);
+    }
+    host->d3d_context->Unmap(host->staging_tex, 0);
+    if (lines > 0) {
+      host->stats.gdi_present_frames += 1;
+      return PRISM_OK;
+    }
+    return PRISM_ERR_INVALID_VALUE;
+  }
+
+  return PRISM_ERR_NOT_AVAILABLE;
+}
+
+static int32_t win_present_onscreen(
+    prism_windows_host_t *host,
+    const prism_frame_commit_view_t *commit) {
+  if (host == nullptr || host->window_mode != PRISM_WINDOWS_WINDOW_MODE_ONSCREEN ||
+      host->hwnd == nullptr || !host->device_valid) {
+    return PRISM_OK;
+  }
+
+  if (host->dxgi_swapchain != nullptr && host->d3d_context != nullptr &&
+      host->backing_tex != nullptr) {
+    if (host->dxgi_swapchain_w != host->phys_width ||
+        host->dxgi_swapchain_h != host->phys_height) {
+      win_resize_dxgi_swapchain(host, host->phys_width, host->phys_height);
+    }
+    if (host->dxgi_swapchain != nullptr) {
+      ID3D11Texture2D *back_buf = nullptr;
+      HRESULT hr = host->dxgi_swapchain->GetBuffer(
+          0, __uuidof(ID3D11Texture2D), reinterpret_cast<void **>(&back_buf));
+      if (SUCCEEDED(hr) && back_buf != nullptr) {
+        host->d3d_context->CopyResource(back_buf, host->backing_tex);
+        win_safe_release(back_buf);
+
+        std::vector<RECT> dirty_rects;
+        if (!host->dxgi_needs_full_present && commit != nullptr && commit->damage_count > 0) {
+          double scale = (host->scale_factor > 0.0) ? host->scale_factor : 1.0;
+          dirty_rects.reserve(static_cast<size_t>(commit->damage_count));
+          for (int32_t i = 0; i < commit->damage_count; i++) {
+            prism_rect_t dr;
+            if (prism_locus_damage_rect(commit, i, &dr) != PRISM_OK) {
+              continue;
+            }
+            if (dr.width <= 0.0 || dr.height <= 0.0) {
+              continue;
+            }
+            LONG x0 = static_cast<LONG>(std::floor(dr.x * scale));
+            LONG y0 = static_cast<LONG>(std::floor(dr.y * scale));
+            LONG x1 = static_cast<LONG>(std::ceil((dr.x + dr.width) * scale));
+            LONG y1 = static_cast<LONG>(std::ceil((dr.y + dr.height) * scale));
+            if (x0 < 0) x0 = 0;
+            if (y0 < 0) y0 = 0;
+            if (x1 > static_cast<LONG>(host->dxgi_swapchain_w)) {
+              x1 = static_cast<LONG>(host->dxgi_swapchain_w);
+            }
+            if (y1 > static_cast<LONG>(host->dxgi_swapchain_h)) {
+              y1 = static_cast<LONG>(host->dxgi_swapchain_h);
+            }
+            if (x1 > x0 && y1 > y0) {
+              RECT rc = {x0, y0, x1, y1};
+              dirty_rects.push_back(rc);
+            }
+          }
+        }
+
+        DXGI_PRESENT_PARAMETERS params = {};
+        if (!host->dxgi_needs_full_present && !dirty_rects.empty()) {
+          params.DirtyRectsCount = static_cast<UINT>(dirty_rects.size());
+          params.pDirtyRects = dirty_rects.data();
+        } else {
+          params.DirtyRectsCount = 0;
+          params.pDirtyRects = nullptr;
+        }
+        params.pScrollRect = nullptr;
+        params.pScrollOffset = nullptr;
+
+        UINT sync_interval =
+            (host->in_live_resize || !host->in_run_loop || host->smoke_target_frames > 0) ? 0U : 1U;
+        hr = host->dxgi_swapchain->Present1(sync_interval, 0, &params);
+        if (hr == DXGI_ERROR_INVALID_CALL && params.DirtyRectsCount > 0) {
+          /* Defensive fallback: retry full-frame Present1 if dirty-rect hint rejected. */
+          params.DirtyRectsCount = 0;
+          params.pDirtyRects = nullptr;
+          hr = host->dxgi_swapchain->Present1(sync_interval, 0, &params);
+        }
+        if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+          host->last_device_hr = hr;
+          teardown_graphics_device_and_backing(host);
+          host->stats.device_loss_count += 1;
+          return PRISM_ERR_WINDOWS_DEVICE_LOST;
+        }
+        if (SUCCEEDED(hr)) {
+          host->stats.dxgi_present_frames += 1;
+          if (params.DirtyRectsCount == 0) {
+            host->stats.dxgi_present_full_frames += 1;
+            host->stats.dxgi_last_present_dirty_rects = 0;
+            host->dxgi_needs_full_present = 0;
+          } else {
+            host->stats.dxgi_present_dirty_rect_frames += 1;
+            host->stats.dxgi_last_present_dirty_rects = static_cast<int32_t>(params.DirtyRectsCount);
+          }
+          (void)ValidateRect(host->hwnd, nullptr);
+          return PRISM_OK;
+        }
+      } else if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+        host->last_device_hr = hr;
+        teardown_graphics_device_and_backing(host);
+        host->stats.device_loss_count += 1;
+        return PRISM_ERR_WINDOWS_DEVICE_LOST;
+      }
+    }
+  }
+
+  /* GDI fallback presentation (WIC software backend or unavailable DXGI swapchain). */
+  HDC hdc = GetDC(host->hwnd);
+  if (hdc != nullptr) {
+    (void)win_blit_backing_to_hdc(host, hdc);
+    (void)ReleaseDC(host->hwnd, hdc);
+    (void)ValidateRect(host->hwnd, nullptr);
+  }
+  return PRISM_OK;
+}
+
+static void win_apply_appearance(
+    prism_windows_host_t *host,
+    prism_windows_appearance_t appearance) {
+  if (host == nullptr) {
+    return;
+  }
+  host->appearance = appearance;
+  host->stats.active_appearance = appearance;
+  if (host->hwnd == nullptr) {
+    return;
+  }
+  BOOL use_dark = FALSE;
+  if (appearance == PRISM_WINDOWS_APPEARANCE_DARK) {
+    use_dark = TRUE;
+  } else if (appearance == PRISM_WINDOWS_APPEARANCE_SYSTEM) {
+    DWORD apps_use_light = 1;
+    DWORD cb = sizeof(apps_use_light);
+    LSTATUS st = RegGetValueW(
+        HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        L"AppsUseLightTheme",
+        RRF_RT_REG_DWORD,
+        nullptr,
+        &apps_use_light,
+        &cb);
+    if (st == ERROR_SUCCESS && apps_use_light == 0) {
+      use_dark = TRUE;
+    }
+  }
+  HRESULT hr = DwmSetWindowAttribute(
+      host->hwnd,
+      DWMWA_USE_IMMERSIVE_DARK_MODE,
+      &use_dark,
+      sizeof(use_dark));
+  if (FAILED(hr)) {
+    hr = DwmSetWindowAttribute(
+        host->hwnd,
+        DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1,
+        &use_dark,
+        sizeof(use_dark));
+  }
+  host->stats.dwm_dark_mode_hr = static_cast<int32_t>(hr);
+  host->stats.dwm_dark_mode_applied = SUCCEEDED(hr) ? 1 : 0;
+  host->stats.dwm_dark_mode_value = use_dark ? 1 : 0;
+}
+
+static void win_sync_caret_blink_timer(prism_windows_host_t *host) {
+  if (host == nullptr) {
+    return;
+  }
+  if (host->caret_blink_timer_active && host->hwnd != nullptr) {
+    (void)KillTimer(host->hwnd, kPrismWinTimerCaretBlink);
+  }
+  host->caret_blink_timer_active = 0;
+  host->stats.caret_blink_timer_active = 0;
+  host->stats.caret_blink_interval_ms = host->caret_blink_interval_ms;
+  if (host->caret_blink_interval_ms > 0 && host->hwnd != nullptr &&
+      !host->session_closed && !host->session_destroyed && !host->window_close_requested) {
+    UINT elapse = static_cast<UINT>(host->caret_blink_interval_ms);
+    if (elapse < 10U) elapse = 10U;
+    if (SetTimer(host->hwnd, kPrismWinTimerCaretBlink, elapse, nullptr) != 0) {
+      host->caret_blink_timer_active = 1;
+      host->stats.caret_blink_timer_active = 1;
+    }
+  }
+}
+
+static void win_kill_run_loop_timers(prism_windows_host_t *host, int32_t include_blink) {
+  if (host == nullptr) {
+    return;
+  }
+  if (host->vsync_timer_active) {
+    if (host->hwnd != nullptr) {
+      (void)KillTimer(host->hwnd, kPrismWinTimerVsync);
+    }
+    host->vsync_timer_active = 0;
+  }
+  if (host->smoke_timeout_timer_active) {
+    if (host->hwnd != nullptr) {
+      (void)KillTimer(host->hwnd, kPrismWinTimerSmokeTimeout);
+    }
+    host->smoke_timeout_timer_active = 0;
+  }
+  if (include_blink) {
+    if (host->caret_blink_timer_active && host->hwnd != nullptr) {
+      (void)KillTimer(host->hwnd, kPrismWinTimerCaretBlink);
+    }
+    host->caret_blink_timer_active = 0;
+    host->stats.caret_blink_timer_active = 0;
+  }
+}
+
+static void win_stop_run_loop(prism_windows_host_t *host) {
+  if (host == nullptr) {
+    return;
+  }
+  host->run_loop_exit_requested = 1;
+  if (host->hwnd != nullptr) {
+    (void)PostMessageW(host->hwnd, WM_NULL, 0, 0);
+  }
+}
+
+static void win_check_smoke_exit(prism_windows_host_t *host) {
+  if (host == nullptr || !host->in_run_loop) {
+    return;
+  }
+  if (host->window_close_requested || host->session_closed || host->session_destroyed) {
+    win_stop_run_loop(host);
+    return;
+  }
+  if (host->smoke_target_frames > 0) {
+    int32_t frames_done = host->stats.commit_calls - host->run_loop_start_commit_calls;
+    int blink_ok = (host->caret_blink_interval_ms <= 0 || host->stats.caret_blink_ticks >= 1);
+    if (frames_done >= host->smoke_target_frames && blink_ok) {
+      win_stop_run_loop(host);
+    }
+  }
+}
+
+static void win_run_loop_vsync_step(prism_windows_host_t *host) {
+  if (host == nullptr || host->session_closed || host->session_destroyed) {
+    if (host != nullptr && host->in_run_loop) {
+      win_stop_run_loop(host);
+    }
+    return;
+  }
+  if (host->window_close_requested) {
+    win_stop_run_loop(host);
+    return;
+  }
+  if (host->smoke_target_frames > 0 && host->caret_blink_interval_ms <= 0) {
+    int32_t frames_done = host->stats.commit_calls - host->run_loop_start_commit_calls;
+    if (frames_done < host->smoke_target_frames && !host->needs_frame) {
+      host->needs_frame = 1;
+    }
+  }
+  int32_t rendered = 0;
+  (void)prism_windows_host_tick_vsync(host, &rendered);
+  win_check_smoke_exit(host);
+}
+
+static int32_t win_dispatch_input_event(
+    prism_windows_host_t *host,
+    const prism_host_event_t *event) {
+  if (host == nullptr || event == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (host->vsync_coalescing && event->tag != PRISM_EVENT_TAG_CLOSE) {
+    return prism_windows_host_dispatch_event_only(host, event);
+  }
+  return prism_windows_host_dispatch_event(host, event);
+}
+
 static void teardown_graphics_device_and_backing(prism_windows_host_t *host) {
   if (host == nullptr) {
     return;
   }
+  win_release_dxgi_swapchain(host);
   if (host->image_pool_initialized) {
     prism_image_pool_invalidate_all_native(&host->image_pool);
     host->image_device_generation += 1;
@@ -1352,6 +2173,9 @@ static int32_t allocate_backing_surface(
     if (host->scratch_dc != nullptr) {
       host->scratch_dc->SetDpi(dpi, dpi);
       host->scratch_dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    }
+    if (host->dxgi_swapchain != nullptr) {
+      win_resize_dxgi_swapchain(host, pw, ph);
     }
   } else if (host->wic_factory != nullptr && host->d2d_factory != nullptr) {
     IWICBitmap *new_wic_bmp = nullptr;
@@ -3772,6 +4596,15 @@ static int32_t rasterize_commit_to_backing(
   if (FAILED(end_hr) && raster_rc == PRISM_OK) {
     raster_rc = PRISM_ERR_INVALID_VALUE;
   }
+  if (raster_rc == PRISM_OK && host->window_mode == PRISM_WINDOWS_WINDOW_MODE_ONSCREEN) {
+    int32_t present_rc = win_present_onscreen(host, commit);
+    if (present_rc == PRISM_ERR_WINDOWS_DEVICE_LOST) {
+      return present_rc;
+    }
+    if (present_rc != PRISM_OK) {
+      raster_rc = present_rc;
+    }
+  }
   if (raster_rc != PRISM_OK) {
     host->stats.raster_errors += 1;
   }
@@ -4342,6 +5175,7 @@ static int32_t win_handle_live_size_or_scale_change(
   }
 
   host->in_programmatic_resize = 1;
+  host->needs_frame = 0;
   int32_t brc = allocate_backing_surface(host, new_w, new_h, new_scale);
   if (brc != PRISM_OK) {
     host->in_programmatic_resize = 0;
@@ -4355,6 +5189,7 @@ static int32_t win_handle_live_size_or_scale_change(
   }
   host->in_programmatic_resize = 0;
   if (rc == PRISM_OK) {
+    host->stats.live_resize_sync_frames += 1;
     win_sync_post_dispatch_state(host);
     prism_windows_a11y_flush_notifications(host->a11y);
     prism_windows_menu_flush(host->menu);
@@ -4378,6 +5213,31 @@ prism_windows_host_config_t prism_windows_host_default_config(int32_t app_kind) 
   cfg.bg_g = 255;
   cfg.bg_b = 255;
   cfg.bg_a = 255;
+  cfg.window_mode = PRISM_WINDOWS_WINDOW_MODE_HEADLESS;
+  cfg.appearance = PRISM_WINDOWS_APPEARANCE_SYSTEM;
+  cfg.vsync_coalescing = 0;
+  cfg.title_utf8 = nullptr;
+  cfg.min_logical_width = 1.0;
+  cfg.min_logical_height = 1.0;
+  cfg.max_logical_width = 16384.0;
+  cfg.max_logical_height = 16384.0;
+  cfg.caret_blink_interval_ms = 0;
+  return cfg;
+}
+
+prism_windows_host_config_t prism_windows_host_onscreen_config(int32_t app_kind) {
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(app_kind);
+  cfg.logical_width = 1024.0;
+  cfg.logical_height = 680.0;
+  cfg.window_mode = PRISM_WINDOWS_WINDOW_MODE_ONSCREEN;
+  cfg.appearance = PRISM_WINDOWS_APPEARANCE_SYSTEM;
+  cfg.vsync_coalescing = 1;
+  cfg.title_utf8 = "Prism";
+  cfg.min_logical_width = 320.0;
+  cfg.min_logical_height = 240.0;
+  cfg.max_logical_width = 16384.0;
+  cfg.max_logical_height = 16384.0;
+  cfg.caret_blink_interval_ms = 530;
   return cfg;
 }
 
@@ -4395,6 +5255,7 @@ prism_windows_host_t *prism_windows_host_create(const prism_windows_host_config_
   }
   host->window_handle = PRISM_INVALID_WINDOW_HANDLE;
   host->last_device_hr = S_OK;
+  host->dxgi_needs_full_present = 1;
   host->stats.captured_pointer_id = -1;
   host->stats.dpi_awareness_v2_attempted = g_dpi_awareness_attempted;
   host->stats.dpi_awareness_v2_enabled = g_dpi_awareness_enabled;
@@ -4413,6 +5274,29 @@ prism_windows_host_t *prism_windows_host_create(const prism_windows_host_config_
   host->bg_b = config->bg_b;
   host->bg_a = config->bg_a;
   host->requested_backend = config->requested_backend;
+  host->window_mode = (config->window_mode == PRISM_WINDOWS_WINDOW_MODE_ONSCREEN)
+                          ? PRISM_WINDOWS_WINDOW_MODE_ONSCREEN
+                          : PRISM_WINDOWS_WINDOW_MODE_HEADLESS;
+  host->appearance = (config->appearance == PRISM_WINDOWS_APPEARANCE_LIGHT ||
+                      config->appearance == PRISM_WINDOWS_APPEARANCE_DARK)
+                         ? config->appearance
+                         : PRISM_WINDOWS_APPEARANCE_SYSTEM;
+  host->vsync_coalescing = (config->vsync_coalescing != 0) ? 1 : 0;
+  host->caret_blink_interval_ms =
+      (config->caret_blink_interval_ms > 0) ? config->caret_blink_interval_ms : 0;
+  sanitize_win_constraints(
+      config->min_logical_width,
+      config->min_logical_height,
+      config->max_logical_width,
+      config->max_logical_height,
+      &host->min_logical_width,
+      &host->min_logical_height,
+      &host->max_logical_width,
+      &host->max_logical_height);
+  host->stats.window_mode = host->window_mode;
+  host->stats.active_appearance = host->appearance;
+  host->stats.vsync_coalescing_enabled = host->vsync_coalescing;
+  host->stats.caret_blink_interval_ms = host->caret_blink_interval_ms;
 
   if (prism_text_pool_init(
           &host->text_pool, 1, prism_windows_text_destroy_callback, &host->text_engine) != PRISM_OK) {
@@ -4440,12 +5324,21 @@ prism_windows_host_t *prism_windows_host_create(const prism_windows_host_config_
     return nullptr;
   }
 
-  host->hwnd = create_headless_hwnd(host, host->phys_width, host->phys_height);
+  host->hwnd = create_host_hwnd(host, host->phys_width, host->phys_height, config->title_utf8);
   if (host->hwnd == nullptr) {
     prism_windows_host_destroy(host, nullptr, nullptr);
     return nullptr;
   }
   host->stats.hwnd_created = 1;
+  host->stats.hwnd_is_visible = IsWindowVisible(host->hwnd) ? 1 : 0;
+
+  if (host->window_mode == PRISM_WINDOWS_WINDOW_MODE_ONSCREEN) {
+    win_apply_appearance(host, host->appearance);
+    win_create_dxgi_swapchain(host);
+  }
+  if (host->caret_blink_interval_ms > 0) {
+    win_sync_caret_blink_timer(host);
+  }
 
   host->a11y = prism_windows_a11y_create(host);
   if (host->a11y == nullptr) {
@@ -4702,6 +5595,9 @@ int32_t prism_windows_host_recover_device(prism_windows_host_t *host) {
   if (alloc_rc != PRISM_OK) {
     return alloc_rc;
   }
+  if (host->window_mode == PRISM_WINDOWS_WINDOW_MODE_ONSCREEN && host->hwnd != nullptr) {
+    win_create_dxgi_swapchain(host);
+  }
 
   int32_t render_rc = prism_bridge_window_render_frame(host->window_handle);
   if (render_rc != PRISM_OK) {
@@ -4825,6 +5721,7 @@ int32_t prism_windows_host_render_frame(prism_windows_host_t *host) {
   if (host == nullptr || host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
     return PRISM_ERR_INVALID_ARG;
   }
+  host->needs_frame = 0;
   int32_t rc = prism_bridge_window_render_frame(host->window_handle);
   if (rc == PRISM_OK && !host->defer_frame_commit) {
     rc = prism_windows_host_commit_pending_frame(host);
@@ -4879,6 +5776,9 @@ int32_t prism_windows_host_dispatch_event(
     if (brc != PRISM_OK) {
       return brc;
     }
+    if (host->window_mode == PRISM_WINDOWS_WINDOW_MODE_ONSCREEN && host->hwnd != nullptr) {
+      win_create_dxgi_swapchain(host);
+    }
     host->stats.device_recovery_count += 1;
   }
 
@@ -4905,6 +5805,269 @@ int32_t prism_windows_host_dispatch_event(
     prism_windows_menu_flush(host->menu);
   }
   return rc;
+}
+
+int32_t prism_windows_host_dispatch_event_only(
+    prism_windows_host_t *host,
+    const prism_host_event_t *event) {
+  if (host == nullptr || event == nullptr || host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (event->tag == PRISM_EVENT_TAG_CLOSE) {
+    return prism_windows_host_dispatch_event(host, event);
+  }
+  int32_t rc = prism_bridge_window_dispatch_event_only(host->window_handle, event);
+  if (rc == PRISM_OK && !host->session_closed && !host->session_destroyed) {
+    host->needs_frame = 1;
+    host->stats.coalesced_input_events += 1;
+    /* N-03: keep SetCapture/ReleaseCapture & IMM32 candidate synced immediately on coalesced input. */
+    if (event->tag != PRISM_EVENT_TAG_POINTER_MOVE || host->ime_composing) {
+      win_sync_post_dispatch_state(host);
+    }
+  }
+  return rc;
+}
+
+int32_t prism_windows_host_set_title(prism_windows_host_t *host, const char *title_utf8) {
+  if (host == nullptr || title_utf8 == nullptr || host->hwnd == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  std::wstring title_w;
+  if (!win_utf8_to_wide(title_utf8, &title_w)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  return SetWindowTextW(host->hwnd, title_w.c_str()) ? PRISM_OK : PRISM_ERR_NOT_AVAILABLE;
+}
+
+int32_t prism_windows_host_get_title(
+    const prism_windows_host_t *host,
+    char *out_utf8,
+    size_t out_cap) {
+  if (host == nullptr || host->hwnd == nullptr || out_utf8 == nullptr || out_cap == 0) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  int wlen = GetWindowTextLengthW(host->hwnd);
+  if (wlen <= 0) {
+    out_utf8[0] = '\0';
+    return PRISM_OK;
+  }
+  std::wstring wbuf(static_cast<size_t>(wlen) + 1U, L'\0');
+  int copied = GetWindowTextW(host->hwnd, &wbuf[0], wlen + 1);
+  if (copied < 0) {
+    copied = 0;
+  }
+  std::string utf8;
+  if (!win_wide_to_utf8(wbuf.data(), copied, &utf8)) {
+    return PRISM_ERR_INVALID_VALUE;
+  }
+  if (utf8.size() + 1U > out_cap) {
+    return PRISM_ERR_BUFFER_TOO_SMALL;
+  }
+  std::memcpy(out_utf8, utf8.c_str(), utf8.size() + 1U);
+  return PRISM_OK;
+}
+
+int32_t prism_windows_host_set_size_constraints(
+    prism_windows_host_t *host,
+    double min_logical_width,
+    double min_logical_height,
+    double max_logical_width,
+    double max_logical_height) {
+  if (host == nullptr || host->hwnd == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (!std::isfinite(min_logical_width) || !std::isfinite(min_logical_height) ||
+      !std::isfinite(max_logical_width) || !std::isfinite(max_logical_height) ||
+      min_logical_width <= 0.0 || min_logical_height <= 0.0 ||
+      max_logical_width <= 0.0 || max_logical_height <= 0.0) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  sanitize_win_constraints(
+      min_logical_width,
+      min_logical_height,
+      max_logical_width,
+      max_logical_height,
+      &host->min_logical_width,
+      &host->min_logical_height,
+      &host->max_logical_width,
+      &host->max_logical_height);
+  return PRISM_OK;
+}
+
+int32_t prism_windows_host_get_size_constraints(
+    const prism_windows_host_t *host,
+    double *out_min_w,
+    double *out_min_h,
+    double *out_max_w,
+    double *out_max_h) {
+  if (host == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (out_min_w != nullptr) *out_min_w = host->min_logical_width;
+  if (out_min_h != nullptr) *out_min_h = host->min_logical_height;
+  if (out_max_w != nullptr) *out_max_w = host->max_logical_width;
+  if (out_max_h != nullptr) *out_max_h = host->max_logical_height;
+  return PRISM_OK;
+}
+
+int32_t prism_windows_host_set_appearance(
+    prism_windows_host_t *host,
+    prism_windows_appearance_t appearance) {
+  if (host == nullptr || host->hwnd == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (appearance != PRISM_WINDOWS_APPEARANCE_SYSTEM &&
+      appearance != PRISM_WINDOWS_APPEARANCE_LIGHT &&
+      appearance != PRISM_WINDOWS_APPEARANCE_DARK) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  win_apply_appearance(host, appearance);
+  return PRISM_OK;
+}
+
+int32_t prism_windows_host_set_vsync_coalescing(
+    prism_windows_host_t *host,
+    int32_t enabled) {
+  if (host == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  host->vsync_coalescing = (enabled != 0) ? 1 : 0;
+  host->stats.vsync_coalescing_enabled = host->vsync_coalescing;
+  return PRISM_OK;
+}
+
+int32_t prism_windows_host_set_caret_blink_interval_ms(
+    prism_windows_host_t *host,
+    int32_t interval_ms) {
+  if (host == nullptr || interval_ms < 0) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  host->caret_blink_interval_ms = interval_ms;
+  win_sync_caret_blink_timer(host);
+  return PRISM_OK;
+}
+
+int32_t prism_windows_host_tick_vsync(
+    prism_windows_host_t *host,
+    int32_t *out_rendered) {
+  if (out_rendered != nullptr) {
+    *out_rendered = 0;
+  }
+  if (host == nullptr || host->session_closed || host->session_destroyed ||
+      host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  host->stats.vsync_ticks_fired += 1;
+  if (!host->needs_frame) {
+    return PRISM_OK;
+  }
+  host->needs_frame = 0;
+  int32_t rc = prism_windows_host_render_frame(host);
+  if (rc == PRISM_OK) {
+    host->stats.vsync_frames_rendered += 1;
+    if (out_rendered != nullptr) {
+      *out_rendered = 1;
+    }
+  }
+  return rc;
+}
+
+int32_t prism_windows_host_request_close(prism_windows_host_t *host) {
+  if (host == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  host->window_close_requested = 1;
+  host->stats.window_close_requested = 1;
+  win_kill_run_loop_timers(host, 1);
+  if (host->in_run_loop) {
+    win_stop_run_loop(host);
+  }
+  return PRISM_OK;
+}
+
+int32_t prism_windows_host_run_loop(
+    prism_windows_host_t *host,
+    int32_t smoke_exit_after_frames,
+    int32_t timeout_ms) {
+  if (host == nullptr || host->session_closed || host->session_destroyed ||
+      host->hwnd == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (smoke_exit_after_frames < 0 || timeout_ms < 0) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (host->in_run_loop) {
+    return PRISM_ERR_REENTRANCY;
+  }
+
+  host->in_run_loop = 1;
+  host->run_loop_exit_requested = 0;
+  host->run_loop_timed_out = 0;
+  host->stats.run_loop_timed_out = 0;
+  host->smoke_target_frames = smoke_exit_after_frames;
+  host->run_loop_start_commit_calls = host->stats.commit_calls;
+
+  if (host->stats.commit_calls == 0 || host->needs_frame) {
+    host->needs_frame = 1;
+    int32_t rendered = 0;
+    int32_t rc = prism_windows_host_tick_vsync(host, &rendered);
+    if (rc != PRISM_OK) {
+      host->in_run_loop = 0;
+      host->smoke_target_frames = 0;
+      return rc;
+    }
+  }
+
+  if (host->window_mode == PRISM_WINDOWS_WINDOW_MODE_ONSCREEN && smoke_exit_after_frames == 0) {
+    (void)ShowWindow(host->hwnd, SW_SHOW);
+    (void)UpdateWindow(host->hwnd);
+  }
+
+  if (SetTimer(host->hwnd, kPrismWinTimerVsync, 16U, nullptr) != 0) {
+    host->vsync_timer_active = 1;
+  }
+  win_sync_caret_blink_timer(host);
+
+  if (timeout_ms > 0) {
+    UINT to_ms = static_cast<UINT>(timeout_ms);
+    if (to_ms < 10U) to_ms = 10U;
+    if (SetTimer(host->hwnd, kPrismWinTimerSmokeTimeout, to_ms, nullptr) != 0) {
+      host->smoke_timeout_timer_active = 1;
+    }
+  }
+
+  int already_done = 0;
+  if (host->window_close_requested) {
+    already_done = 1;
+  } else if (smoke_exit_after_frames > 0) {
+    int32_t frames_done = host->stats.commit_calls - host->run_loop_start_commit_calls;
+    int blink_ok = (host->caret_blink_interval_ms <= 0 || host->stats.caret_blink_ticks >= 1);
+    if (frames_done >= smoke_exit_after_frames && blink_ok) {
+      already_done = 1;
+    }
+  }
+
+  if (!already_done) {
+    MSG msg;
+    while (!host->run_loop_exit_requested) {
+      BOOL gm = GetMessageW(&msg, nullptr, 0, 0);
+      if (gm <= 0) {
+        break;
+      }
+      HACCEL haccel = (host->menu != nullptr) ? prism_windows_menu_get_haccel(host->menu) : nullptr;
+      if (haccel != nullptr && host->hwnd != nullptr &&
+          TranslateAcceleratorW(host->hwnd, haccel, &msg)) {
+        continue;
+      }
+      (void)TranslateMessage(&msg);
+      (void)DispatchMessageW(&msg);
+    }
+  }
+
+  win_kill_run_loop_timers(host, 0);
+  host->in_run_loop = 0;
+  host->smoke_target_frames = 0;
+  return PRISM_OK;
 }
 
 int32_t prism_windows_host_send_win32_mouse_move(
@@ -4940,9 +6103,22 @@ int32_t prism_windows_host_send_win32_mouse_down(
   }
   int16_t px = static_cast<int16_t>(std::llround(logical_x * host->scale_factor));
   int16_t py = static_cast<int16_t>(std::llround(logical_y * host->scale_factor));
-  UINT msg = (button == PRISM_MOUSE_BUTTON_RIGHT) ? WM_RBUTTONDOWN : WM_LBUTTONDOWN;
-  WPARAM wp = win32_wparam_from_modifiers(modifiers) |
-              ((button == PRISM_MOUSE_BUTTON_RIGHT) ? MK_RBUTTON : MK_LBUTTON);
+  WORD ks = static_cast<WORD>(win32_wparam_from_modifiers(modifiers));
+  UINT msg = WM_LBUTTONDOWN;
+  WPARAM wp = static_cast<WPARAM>(ks | MK_LBUTTON);
+  if (button == PRISM_MOUSE_BUTTON_RIGHT) {
+    msg = WM_RBUTTONDOWN;
+    wp = static_cast<WPARAM>(ks | MK_RBUTTON);
+  } else if (button == PRISM_MOUSE_BUTTON_MIDDLE) {
+    msg = WM_MBUTTONDOWN;
+    wp = static_cast<WPARAM>(ks | MK_MBUTTON);
+  } else if (button == PRISM_MOUSE_BUTTON_BACK) {
+    msg = WM_XBUTTONDOWN;
+    wp = MAKEWPARAM(static_cast<WORD>(ks | MK_XBUTTON1), XBUTTON1);
+  } else if (button == PRISM_MOUSE_BUTTON_FORWARD) {
+    msg = WM_XBUTTONDOWN;
+    wp = MAKEWPARAM(static_cast<WORD>(ks | MK_XBUTTON2), XBUTTON2);
+  }
   host->pending_win32_modifiers = modifiers;
   host->pending_win32_click_count = (click_count > 0) ? click_count : 1;
   host->last_win32_event_rc = PRISM_ERR_INVALID_ARG;
@@ -4968,8 +6144,20 @@ int32_t prism_windows_host_send_win32_mouse_up(
   }
   int16_t px = static_cast<int16_t>(std::llround(logical_x * host->scale_factor));
   int16_t py = static_cast<int16_t>(std::llround(logical_y * host->scale_factor));
-  UINT msg = (button == PRISM_MOUSE_BUTTON_RIGHT) ? WM_RBUTTONUP : WM_LBUTTONUP;
-  WPARAM wp = win32_wparam_from_modifiers(modifiers);
+  WORD ks = static_cast<WORD>(win32_wparam_from_modifiers(modifiers));
+  UINT msg = WM_LBUTTONUP;
+  WPARAM wp = static_cast<WPARAM>(ks);
+  if (button == PRISM_MOUSE_BUTTON_RIGHT) {
+    msg = WM_RBUTTONUP;
+  } else if (button == PRISM_MOUSE_BUTTON_MIDDLE) {
+    msg = WM_MBUTTONUP;
+  } else if (button == PRISM_MOUSE_BUTTON_BACK) {
+    msg = WM_XBUTTONUP;
+    wp = MAKEWPARAM(ks, XBUTTON1);
+  } else if (button == PRISM_MOUSE_BUTTON_FORWARD) {
+    msg = WM_XBUTTONUP;
+    wp = MAKEWPARAM(ks, XBUTTON2);
+  }
   host->pending_win32_modifiers = modifiers;
   host->pending_win32_click_count = (click_count > 0) ? click_count : 1;
   host->last_win32_event_rc = PRISM_ERR_INVALID_ARG;
@@ -5325,6 +6513,16 @@ prism_windows_host_stats_t prism_windows_host_get_stats(const prism_windows_host
   st.dnd_drop_target_live_count = prism_windows_dnd_live_drop_target_count();
   st.image_live_count =
       host->image_pool_initialized ? static_cast<int32_t>(prism_image_pool_live_count(&host->image_pool)) : 0;
+  st.window_mode = host->window_mode;
+  st.active_appearance = host->appearance;
+  st.hwnd_is_visible = (host->hwnd != nullptr && IsWindowVisible(host->hwnd)) ? 1 : 0;
+  st.dxgi_swapchain_active = (host->dxgi_swapchain != nullptr) ? 1 : 0;
+  st.dxgi_swapchain_live_count = prism_windows_host_global_swapchain_live_count();
+  st.vsync_coalescing_enabled = host->vsync_coalescing;
+  st.caret_blink_interval_ms = host->caret_blink_interval_ms;
+  st.caret_blink_timer_active = host->caret_blink_timer_active;
+  st.window_close_requested = host->window_close_requested;
+  st.run_loop_timed_out = host->run_loop_timed_out;
   return st;
 }
 
@@ -5424,6 +6622,10 @@ int32_t prism_windows_host_global_d2d_bitmap_live_count(void) {
 
 int32_t prism_windows_host_global_solid_brush_live_count(void) {
   return static_cast<int32_t>(InterlockedCompareExchange(&g_prism_win_solid_brush_live, 0, 0));
+}
+
+int32_t prism_windows_host_global_swapchain_live_count(void) {
+  return static_cast<int32_t>(InterlockedCompareExchange(&g_prism_win_swapchain_live, 0, 0));
 }
 
 HWND prism_windows_host_get_hwnd(const prism_windows_host_t *host) {
@@ -5765,6 +6967,62 @@ int32_t prism_windows_host_read_pixels(
   return PRISM_ERR_INVALID_VALUE;
 }
 
+int32_t prism_windows_host_capture_gdi_fallback_dib(
+    prism_windows_host_t *host,
+    uint8_t *out_rgba,
+    size_t out_bytes) {
+  if (host == nullptr || out_rgba == nullptr || host->phys_width <= 0 || host->phys_height <= 0) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (!host->device_valid) {
+    return PRISM_ERR_WINDOWS_DEVICE_LOST;
+  }
+  const int32_t pw = host->phys_width;
+  const int32_t ph = host->phys_height;
+  const size_t needed = static_cast<size_t>(pw) * static_cast<size_t>(ph) * 4U;
+  if (out_bytes < needed) {
+    return PRISM_ERR_BUFFER_TOO_SMALL;
+  }
+
+  HDC mem_dc = CreateCompatibleDC(nullptr);
+  if (mem_dc == nullptr) {
+    return PRISM_ERR_OUT_OF_MEMORY;
+  }
+  BITMAPINFO bmi = {};
+  bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bmi.bmiHeader.biWidth = pw;
+  bmi.bmiHeader.biHeight = -ph; /* top-down 32bpp DIB section */
+  bmi.bmiHeader.biPlanes = 1;
+  bmi.bmiHeader.biBitCount = 32;
+  bmi.bmiHeader.biCompression = BI_RGB;
+
+  void *dib_bits = nullptr;
+  HBITMAP hbmp = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &dib_bits, nullptr, 0);
+  if (hbmp == nullptr || dib_bits == nullptr) {
+    if (hbmp != nullptr) {
+      (void)DeleteObject(hbmp);
+    }
+    (void)DeleteDC(mem_dc);
+    return PRISM_ERR_OUT_OF_MEMORY;
+  }
+
+  HGDIOBJ old_obj = SelectObject(mem_dc, hbmp);
+  int32_t rc = win_blit_backing_to_hdc(host, mem_dc);
+  (void)GdiFlush();
+  if (rc == PRISM_OK) {
+    swizzle_bgra_to_rgba_rows(
+        static_cast<const uint8_t *>(dib_bits),
+        static_cast<size_t>(pw) * 4U,
+        out_rgba,
+        pw,
+        ph);
+  }
+  (void)SelectObject(mem_dc, old_obj);
+  (void)DeleteObject(hbmp);
+  (void)DeleteDC(mem_dc);
+  return rc;
+}
+
 int32_t prism_windows_host_rasterize_commit_for_test(
     prism_windows_host_t *host,
     const prism_frame_commit_view_t *commit) {
@@ -5864,6 +7122,7 @@ int32_t prism_windows_host_close_window(
     prism_windows_dnd_revoke(host->dnd);
   }
   if (host->hwnd != nullptr) {
+    win_kill_run_loop_timers(host, 1);
     if (host->os_capture_active) {
       host->in_programmatic_release_capture = 1;
       if (GetCapture() == host->hwnd) {
@@ -5876,6 +7135,9 @@ int32_t prism_windows_host_close_window(
     (void)DestroyWindow(host->hwnd);
     host->hwnd = nullptr;
     host->mouse_tracking_active = 0;
+    host->stats.hwnd_is_visible = 0;
+  } else {
+    win_kill_run_loop_timers(host, 1);
   }
   teardown_graphics_device_and_backing(host);
   return rc;

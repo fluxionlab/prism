@@ -485,6 +485,7 @@ WIN_REQUIRED_FILES=(
   "$ROOT_DIR/platforms/windows/prism_windows_dnd.cpp"
   "$ROOT_DIR/platforms/windows/prism_windows_host.cpp"
   "$ROOT_DIR/platforms/windows/test_windows_host.cpp"
+  "$ROOT_DIR/platforms/windows/prism_demo_app.cpp"
 )
 for wf in "${WIN_REQUIRED_FILES[@]}"; do
   if [[ ! -s "$wf" ]]; then
@@ -503,7 +504,8 @@ if grep -rnE '(L?"(EDIT|BUTTON|LISTBOX|COMBOBOX|RICHEDIT|RICHEDIT20W|RICHEDIT50W
     "$ROOT_DIR/platforms/windows/prism_windows_menu.h" \
     "$ROOT_DIR/platforms/windows/prism_windows_menu.cpp" \
     "$ROOT_DIR/platforms/windows/prism_windows_dnd.h" \
-    "$ROOT_DIR/platforms/windows/prism_windows_dnd.cpp"; then
+    "$ROOT_DIR/platforms/windows/prism_windows_dnd.cpp" \
+    "$ROOT_DIR/platforms/windows/prism_demo_app.cpp"; then
   echo "error: platforms/windows must not substitute native Win32 controls (EDIT/BUTTON/LISTBOX/COMBOBOX/RICHEDIT/WC_LISTVIEW/WC_TREEVIEW)" >&2
   exit 1
 fi
@@ -543,14 +545,15 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
     "$ROOT_DIR/platforms/shared/prism_image_pool.c"
     "$ROOT_DIR/platforms/shared/prism_spine_bridge.c"
   )
-  WIN_CPP_SRCS=(
+  WIN_HOST_CPP_SRCS=(
     "$ROOT_DIR/platforms/windows/prism_windows_text.cpp"
     "$ROOT_DIR/platforms/windows/prism_windows_a11y.cpp"
     "$ROOT_DIR/platforms/windows/prism_windows_menu.cpp"
     "$ROOT_DIR/platforms/windows/prism_windows_dnd.cpp"
     "$ROOT_DIR/platforms/windows/prism_windows_host.cpp"
-    "$ROOT_DIR/platforms/windows/test_windows_host.cpp"
   )
+  WIN_TEST_SRC="$ROOT_DIR/platforms/windows/test_windows_host.cpp"
+  WIN_DEMO_SRC="$ROOT_DIR/platforms/windows/prism_demo_app.cpp"
 
   WIN_SHARED_OBJS=()
   echo "==> [native-hosts] Compiling shared C11 bridge with MSVC cl.exe (-std:c11 $CRT_FLAG -W4 -WX)..."
@@ -568,7 +571,7 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
   done
 
   WIN_SYS_LIBS=(
-    user32.lib gdi32.lib imm32.lib ole32.lib oleaut32.lib shell32.lib uiautomationcore.lib d2d1.lib dwrite.lib d3d11.lib dxgi.lib dxguid.lib windowscodecs.lib psapi.lib
+    user32.lib gdi32.lib dwmapi.lib imm32.lib ole32.lib oleaut32.lib shell32.lib uiautomationcore.lib d2d1.lib dwrite.lib d3d11.lib dxgi.lib dxguid.lib windowscodecs.lib psapi.lib
     advapi32.lib secur32.lib crypt32.lib bcrypt.lib pathcch.lib ntdll.lib ws2_32.lib dbghelp.lib
   )
 
@@ -593,9 +596,9 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
     exit 1
   fi
 
-  WIN_OBJS=("${WIN_SHARED_OBJS[@]}")
-  echo "==> [native-hosts] Compiling Windows native host & tests with MSVC cl.exe (-std:c++17 $CRT_FLAG -W4 -WX)..."
-  for src in "${WIN_CPP_SRCS[@]}"; do
+  WIN_HOST_OBJS=("${WIN_SHARED_OBJS[@]}")
+  echo "==> [native-hosts] Compiling Windows native host, tests & demo app with MSVC cl.exe (-std:c++17 $CRT_FLAG -W4 -WX)..."
+  for src in "${WIN_HOST_CPP_SRCS[@]}"; do
     obj="$WIN_OBJ_DIR/$(basename "${src%.cpp}.obj")"
     win_src="$(to_win_path "$src")"
     win_obj="$(to_win_path "$obj")"
@@ -606,17 +609,26 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
       -I"$WIN_ROOT/platforms/windows" \
       -I"$WIN_ROOT/src/spine_native" \
       -c "$win_src" "-Fo$win_obj"
-    WIN_OBJS+=("$win_obj")
+    WIN_HOST_OBJS+=("$win_obj")
   done
+
+  WIN_TEST_OBJ="$(to_win_path "$WIN_OBJ_DIR/test_windows_host.obj")"
+  MSYS_NO_PATHCONV=1 cl.exe -nologo -std:c++17 -EHsc "$CRT_FLAG" -W4 -WX \
+    -DUNICODE -D_UNICODE -fp:precise \
+    -external:anglebrackets -external:I"$WIN_MOON_INCLUDE" -external:W0 \
+    -I"$WIN_ROOT/platforms/shared" \
+    -I"$WIN_ROOT/platforms/windows" \
+    -I"$WIN_ROOT/src/spine_native" \
+    -c "$(to_win_path "$WIN_TEST_SRC")" "-Fo$WIN_TEST_OBJ"
 
   WIN_EXE_POSIX="$OUT_DIR/test_windows_host.exe"
   WIN_EXE="$(to_win_path "$WIN_EXE_POSIX")"
   echo "==> [native-hosts] Linking Windows host executable against $WIN_ARCHIVE..."
-  MSYS_NO_PATHCONV=1 cl.exe -nologo "$CRT_FLAG" "${WIN_OBJS[@]}" "$WIN_ARCHIVE" \
+  MSYS_NO_PATHCONV=1 cl.exe -nologo "$CRT_FLAG" "${WIN_HOST_OBJS[@]}" "$WIN_TEST_OBJ" "$WIN_ARCHIVE" \
     "-Fe$WIN_EXE" \
     -link "${WIN_SYS_LIBS[@]}"
 
-  echo "==> [native-hosts] Running Windows headless/offscreen native host pixel & lifecycle suite..."
+  echo "==> [native-hosts] Running Windows headless/offscreen & onscreen native host suite..."
   WIN_OUT="$OUT_DIR/windows_host.log"
   "$WIN_EXE_POSIX" | tee "$WIN_OUT"
   if ! grep -Fq "WINDOWS_HOST_PASS" "$WIN_OUT" ||
@@ -628,10 +640,149 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
      ! grep -Fq "dw_live=0" "$WIN_OUT" ||
      ! grep -Fq "image_live=0" "$WIN_OUT" ||
      ! grep -Fq "solid_brush_live=0" "$WIN_OUT" ||
+     ! grep -Fq "swapchain_live=0" "$WIN_OUT" ||
      ! grep -Fq "runtime_clean=1" "$WIN_OUT"; then
-    echo "error: Windows native host suite did not report WINDOWS_HOST_PASS and ENDURANCE_200_WINDOWS_PASS with hmenu_live=0, haccel_live=0, drop_target_live=0, uia_live=0, dw_live=0, image_live=0, solid_brush_live=0, runtime_clean=1" >&2
+    echo "error: Windows native host suite did not report WINDOWS_HOST_PASS and ENDURANCE_200_WINDOWS_PASS with hmenu_live=0, haccel_live=0, drop_target_live=0, uia_live=0, dw_live=0, image_live=0, solid_brush_live=0, swapchain_live=0, runtime_clean=1" >&2
     exit 1
   fi
+
+  # 7b. Standalone Windows native desktop demo (prism_demo_app.exe) link, single moonbit_init & smoke test.
+  WIN_DEMO_OBJ="$(to_win_path "$WIN_OBJ_DIR/prism_demo_app.obj")"
+  MSYS_NO_PATHCONV=1 cl.exe -nologo -std:c++17 -EHsc "$CRT_FLAG" -W4 -WX \
+    -DUNICODE -D_UNICODE -fp:precise \
+    -external:anglebrackets -external:I"$WIN_MOON_INCLUDE" -external:W0 \
+    -I"$WIN_ROOT/platforms/shared" \
+    -I"$WIN_ROOT/platforms/windows" \
+    -I"$WIN_ROOT/src/spine_native" \
+    -c "$(to_win_path "$WIN_DEMO_SRC")" "-Fo$WIN_DEMO_OBJ"
+
+  # Verify total defined moonbit_init across all linked inputs (host objs + demo obj + single spine_native archive) == 1.
+  WIN_DEMO_OBJ_SYMS="$OUT_DIR/windows_demo_objs_dumpbin.txt"
+  MSYS_NO_PATHCONV=1 dumpbin.exe -nologo -symbols "${WIN_HOST_OBJS[@]}" "$WIN_DEMO_OBJ" >"$WIN_DEMO_OBJ_SYMS"
+  EXTRA_INIT_COUNT="$(grep -E 'SECT[0-9a-fA-F]+[[:space:]].*External[[:space:]]+\|[[:space:]]+_?moonbit_init([[:space:]]|$)' "$WIN_DEMO_OBJ_SYMS" | grep -c 'moonbit_init' || true)"
+  TOTAL_WIN_DEMO_INIT="$((INIT_COUNT + EXTRA_INIT_COUNT))"
+  echo "==> [native-hosts] prism_demo_app.exe linked inputs moonbit_init defined symbol count: $TOTAL_WIN_DEMO_INIT"
+  if [[ "$TOTAL_WIN_DEMO_INIT" -ne 1 ]]; then
+    echo "error: expected exactly 1 defined moonbit_init symbol across prism_demo_app.exe inputs, found $TOTAL_WIN_DEMO_INIT" >&2
+    exit 1
+  fi
+
+  WIN_DEMO_EXE_POSIX="$OUT_DIR/prism_demo_app.exe"
+  WIN_DEMO_EXE="$(to_win_path "$WIN_DEMO_EXE_POSIX")"
+  echo "==> [native-hosts] Linking standalone Windows desktop demo prism_demo_app.exe..."
+  MSYS_NO_PATHCONV=1 cl.exe -nologo "$CRT_FLAG" "${WIN_HOST_OBJS[@]}" "$WIN_DEMO_OBJ" "$WIN_ARCHIVE" \
+    "-Fe$WIN_DEMO_EXE" \
+    -link "${WIN_SYS_LIBS[@]}"
+
+  echo "==> [native-hosts] Verifying prism_demo_app.exe rejects invalid CLI arguments..."
+  node -e '
+    const { spawnSync } = require("child_process");
+    const bin = process.argv[1];
+    const invalidCases = [
+      ["--smoke-exit-after-frames", "0"],
+      ["--smoke-exit-after-frames", "-1"],
+      ["--smoke-exit-after-frames", "abc"],
+      ["--smoke-exit-after-frames", "3xyz"],
+      ["--smoke-exit-after-frames"],
+      ["--blink-ms", "-5"],
+      ["--width", "0"],
+      ["--height", "NaN"],
+      ["--backend", "bogus"],
+      ["--title", ""],
+      ["--unknown-flag"],
+    ];
+    for (const args of invalidCases) {
+      const r = spawnSync(bin, args, { timeout: 10000, encoding: "utf8" });
+      if (r.error) {
+        console.error("error: spawn failed for invalid args", args, r.error);
+        process.exit(1);
+      }
+      if (r.status === 0) {
+        console.error("error: prism_demo_app.exe accepted invalid CLI args:", args);
+        process.exit(1);
+      }
+    }
+    const helpRes = spawnSync(bin, ["--help"], { timeout: 10000, encoding: "utf8" });
+    if (helpRes.error || helpRes.status !== 0 || !helpRes.stdout.includes("--smoke-exit-after-frames")) {
+      console.error("error: prism_demo_app.exe --help failed", helpRes.status, helpRes.stderr);
+      process.exit(1);
+    }
+  ' "$WIN_DEMO_EXE_POSIX"
+
+  run_windows_demo_smoke() {
+    local label="$1"
+    local log_path="$2"
+    shift 2
+    echo "==> [native-hosts] Running prism_demo_app.exe smoke ($label): $*"
+    node -e '
+      const { spawnSync } = require("child_process");
+      const fs = require("fs");
+      const bin = process.argv[1];
+      const logPath = process.argv[2];
+      const args = process.argv.slice(3);
+      const r = spawnSync(bin, args, { timeout: 30000, encoding: "utf8" });
+      if (r.stdout) process.stdout.write(r.stdout);
+      if (r.stderr) process.stderr.write(r.stderr);
+      fs.writeFileSync(logPath, (r.stdout || "") + (r.stderr || ""), "utf8");
+      if (r.error) {
+        console.error("error: prism_demo_app.exe smoke failed to run or timed out:", r.error.message);
+        process.exit(1);
+      }
+      if (r.status !== 0) {
+        console.error("error: prism_demo_app.exe exited with non-zero status:", r.status);
+        process.exit(1);
+      }
+      const line = (r.stdout || "").split(/\r?\n/).find((l) => l.includes("WINDOWS_DEMO_SMOKE_PASS"));
+      if (!line) {
+        console.error("error: missing WINDOWS_DEMO_SMOKE_PASS in prism_demo_app.exe output");
+        process.exit(1);
+      }
+      const kv = {};
+      for (const tok of line.trim().split(/\s+/)) {
+        const idx = tok.indexOf("=");
+        if (idx > 0) kv[tok.slice(0, idx)] = tok.slice(idx + 1);
+      }
+      const mustIntGte = (k, min) => {
+        const v = Number.parseInt(kv[k], 10);
+        if (!Number.isFinite(v) || v < min) {
+          console.error(`error: expected ${k} >= ${min}, got ${kv[k]}`);
+          process.exit(1);
+        }
+      };
+      const mustEq = (k, exp) => {
+        if (kv[k] !== String(exp)) {
+          console.error(`error: expected ${k}=${exp}, got ${kv[k]}`);
+          process.exit(1);
+        }
+      };
+      mustIntGte("frames", 3);
+      mustIntGte("backing_draws", 1);
+      mustIntGte("blink_ticks", 1);
+      mustEq("timed_out", 0);
+      mustEq("moonbit_init", 1);
+      mustEq("active_sessions", 0);
+      mustEq("active_windows", 0);
+      mustEq("hmenu_live", 0);
+      mustEq("haccel_live", 0);
+      mustEq("drop_target_live", 0);
+      mustEq("uia_live", 0);
+      mustEq("dw_live", 0);
+      mustEq("image_live", 0);
+      mustEq("solid_brush_live", 0);
+      mustEq("swapchain_live", 0);
+      mustEq("runtime_clean", 1);
+      const rcParts = (kv["bytes_rc"] || "").split("/");
+      if (rcParts.length !== 2 || !rcParts[0] || rcParts[0] !== rcParts[1]) {
+        console.error(`error: unbalanced bytes_rc=${kv["bytes_rc"]}`);
+        process.exit(1);
+      }
+    ' "$WIN_DEMO_EXE_POSIX" "$log_path" "$@"
+  }
+
+  run_windows_demo_smoke "AUTO/DXGI" "$OUT_DIR/windows_demo_smoke_auto.log" \
+    --smoke-exit-after-frames 3 --blink-ms 40
+  run_windows_demo_smoke "WIC/GDI-fallback+dark" "$OUT_DIR/windows_demo_smoke_wic.log" \
+    --backend wic --dark --width 900 --height 600 --smoke-exit-after-frames 3 --blink-ms 40
 else
   # Non-Windows development/CI host: run Windows header syntax & static protocol/N-03 boundary checks.
   echo "==> [native-hosts] Running non-Windows static & protocol checks for platforms/windows/..."
@@ -693,6 +844,7 @@ EOF
     const menuSrc = fs.readFileSync(process.argv[4], "utf8");
     const dndSrc = fs.readFileSync(process.argv[5], "utf8");
     const testSrc = fs.readFileSync(process.argv[6], "utf8");
+    const demoSrc = fs.readFileSync(process.argv[7], "utf8");
     const start = hostSrc.indexOf("static int32_t rasterize_commit_to_backing(");
     const end = hostSrc.indexOf("/* ---- C11 vtable callbacks", start);
     if (start < 0 || end <= start) {
@@ -806,6 +958,38 @@ EOF
       "win_release_tracked_solid_brush",
       "win_resolve_active_solid_slot",
       "win_unwind_clips_for_rt",
+      /* Onscreen VSync M-03.1 Dual-mode Win32 shell, DXGI Flip-Model, Middle/X-buttons, VSync & Timers */
+      "dwmapi.h",
+      "DWMWA_USE_IMMERSIVE_DARK_MODE",
+      "DwmSetWindowAttribute",
+      "WS_VISIBLE",
+      "WM_GETMINMAXINFO",
+      "WM_MBUTTONDOWN",
+      "WM_MBUTTONUP",
+      "WM_XBUTTONDOWN",
+      "WM_XBUTTONUP",
+      "PRISM_MOUSE_BUTTON_MIDDLE",
+      "PRISM_MOUSE_BUTTON_BACK",
+      "PRISM_MOUSE_BUTTON_FORWARD",
+      "IDXGISwapChain1",
+      "IDXGIFactory2",
+      "CreateSwapChainForHwnd",
+      "DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL",
+      "DXGI_PRESENT_PARAMETERS",
+      "Present1",
+      "ResizeBuffers",
+      "SetDIBitsToDevice",
+      "GetMessageW",
+      "TranslateAcceleratorW",
+      "DispatchMessageW",
+      "SetTimer",
+      "KillTimer",
+      "WM_TIMER",
+      "prism_bridge_window_dispatch_event_only",
+      "prism_windows_host_onscreen_config",
+      "prism_windows_host_run_loop",
+      "prism_windows_host_tick_vsync",
+      "prism_windows_host_global_swapchain_live_count",
     ];
     for (const sym of requiredHost) {
       if (!hostSrc.includes(sym)) {
@@ -991,10 +1175,32 @@ EOF
       "solid_brushes=",
       "image_live=",
       "solid_brush_live=",
+      "swapchain_live=",
+      "test_m03_windows_onscreen_shell_minmax_dark_mode_and_dxgi_present",
+      "test_m03_windows_onscreen_gdi_fallback_wic_orientation_and_wm_paint",
+      "test_m03_windows_middle_and_xbuttons_wndproc_mapping",
+      "test_m03_windows_vsync_100_mouse_move_coalescing_capture_and_live_resize",
+      "test_m03_windows_run_loop_getmessage_vsync_and_caret_blink_settimer",
+      "test_m03_windows_post_onscreen_headless_compatibility",
     ];
     for (const sym of requiredTests) {
       if (!testSrc.includes(sym)) {
         console.error("error: platforms/windows/test_windows_host.cpp missing required symbol: " + sym);
+        process.exit(1);
+      }
+    }
+    const requiredDemo = [
+      "PRISM_APP_KIND_CUSTOM",
+      "--smoke-exit-after-frames",
+      "PRISM_WORKSPACE_ACTION_FOCUS_EDITOR",
+      "prism_windows_host_onscreen_config",
+      "prism_windows_host_run_loop",
+      "prism_windows_host_global_swapchain_live_count",
+      "WINDOWS_DEMO_SMOKE_PASS",
+    ];
+    for (const sym of requiredDemo) {
+      if (!demoSrc.includes(sym)) {
+        console.error("error: platforms/windows/prism_demo_app.cpp missing required symbol: " + sym);
         process.exit(1);
       }
     }
@@ -1003,7 +1209,8 @@ EOF
     "$ROOT_DIR/platforms/windows/prism_windows_a11y.cpp" \
     "$ROOT_DIR/platforms/windows/prism_windows_menu.cpp" \
     "$ROOT_DIR/platforms/windows/prism_windows_dnd.cpp" \
-    "$ROOT_DIR/platforms/windows/test_windows_host.cpp"
+    "$ROOT_DIR/platforms/windows/test_windows_host.cpp" \
+    "$ROOT_DIR/platforms/windows/prism_demo_app.cpp"
   echo "==> [native-hosts] Windows static & protocol boundary checks passed (WINDOWS_STATIC_OK)."
 fi
 
