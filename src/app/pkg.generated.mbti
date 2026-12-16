@@ -184,7 +184,9 @@ pub fn BoxBuilder::bind_style(Self, () -> @style.BoxStyle) -> Unit
 pub fn BoxBuilder::bind_visual(Self, () -> @primitive.NodeVisual) -> Unit
 pub fn BoxBuilder::children(Self, (ViewCtx) -> Unit) -> Unit
 pub fn BoxBuilder::cursor(Self, @wire.CursorKind) -> Unit
+pub fn BoxBuilder::handle(Self) -> Self
 pub fn BoxBuilder::layout_node(Self) -> @geom.LayoutNodeId
+pub fn BoxBuilder::mount(Self) -> Unit
 pub fn BoxBuilder::on_pointer(Self, @input.PointerEventKind, (@input.PointerEventContext) -> Unit) -> Unit
 pub fn BoxBuilder::scene_node(Self) -> @math.SceneNodeId
 pub fn BoxBuilder::style(Self, @style.BoxStyle) -> Unit
@@ -199,7 +201,9 @@ pub fn ButtonBuilder::bind_normal_color(Self, () -> @math.Color) -> Unit
 pub fn ButtonBuilder::bind_style(Self, () -> @style.BoxStyle) -> Unit
 pub fn ButtonBuilder::colors(Self, normal~ : @math.Color, hover~ : @math.Color, pressed~ : @math.Color) -> Unit
 pub fn ButtonBuilder::cursor(Self, @wire.CursorKind) -> Unit
+pub fn ButtonBuilder::handle(Self) -> Self
 pub fn ButtonBuilder::layout_node(Self) -> @geom.LayoutNodeId
+pub fn ButtonBuilder::mount(Self) -> Unit
 pub fn ButtonBuilder::on_click(Self, () -> Unit) -> Unit
 pub fn ButtonBuilder::radii(Self, @math.CornerRadii) -> Unit
 pub fn ButtonBuilder::scene_node(Self) -> @math.SceneNodeId
@@ -210,6 +214,7 @@ pub struct DesktopApp {
   // private fields
 }
 pub fn DesktopApp::active_window_count(Self) -> Int32
+pub fn DesktopApp::clear_roots(Self) -> Unit
 pub fn DesktopApp::close_window(Self, @wire.WindowHandle) -> Result[@wire.DecodedFrameCommit, WindowError]
 pub fn DesktopApp::dispatch_event(Self, @wire.WindowHandle, @wire.HostEvent) -> Result[@wire.DecodedFrameCommit, WindowError]
 pub fn DesktopApp::host(Self) -> MultiWindowVirtualHost
@@ -236,6 +241,7 @@ pub struct DesktopRuntime {
 }
 pub fn DesktopRuntime::ack_frame(Self, @wire.WindowHandle, Int32) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::active_window_count(Self) -> Int32
+pub fn DesktopRuntime::clear_roots(Self) -> Unit
 pub fn DesktopRuntime::create_window(Self, (ViewCtx) -> Unit, width~ : Double, height~ : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Result[@wire.WindowHandle, WindowError]
 pub fn DesktopRuntime::create_window_by_kind(Self, Int32, width~ : Double, height~ : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Result[@wire.WindowHandle, WindowError]
 pub fn DesktopRuntime::destroy_window_wire(Self, @wire.WindowHandle, &@text.TextMeasurer) -> Result[Bytes, WindowError]
@@ -325,12 +331,16 @@ pub struct MountedDropZone {
   container : BoxBuilder
   target_id : @shell.DropTargetId
 }
+pub fn MountedDropZone::handle(Self) -> Self
+pub fn MountedDropZone::mount(Self) -> Unit
 
 pub struct MountedTextEditor {
   view : @editor.TextEditorView
   focus_id : @focus.FocusId
   a11y_id : @a11y.A11yNodeId
 }
+pub fn MountedTextEditor::handle(Self) -> Self
+pub fn MountedTextEditor::mount(Self) -> Unit
 
 pub struct MultiWindowVirtualHost {
   // private fields
@@ -421,7 +431,9 @@ pub fn TextBuilder::a11y_node(Self) -> @a11y.A11yNodeId
 pub fn TextBuilder::bind_color(Self, () -> @math.Color) -> Unit
 pub fn TextBuilder::bind_style(Self, () -> @style.BoxStyle) -> Unit
 pub fn TextBuilder::color(Self, @math.Color) -> Unit
+pub fn TextBuilder::handle(Self) -> Self
 pub fn TextBuilder::layout_node(Self) -> @geom.LayoutNodeId
+pub fn TextBuilder::mount(Self) -> Unit
 pub fn TextBuilder::pointer_events(Self, @primitive.PointerEvents) -> Unit
 pub fn TextBuilder::scene_node(Self) -> @math.SceneNodeId
 pub fn TextBuilder::style(Self, @style.BoxStyle) -> Unit

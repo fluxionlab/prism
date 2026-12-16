@@ -95,6 +95,12 @@ pub fn DesktopApp::unregister_root(self : DesktopApp, kind : Int32) -> Bool {
 }
 
 ///|
+/// Clears all registered custom business root factories on this application.
+pub fn DesktopApp::clear_roots(self : DesktopApp) -> Unit {
+  self.host.runtime().clear_roots()
+}
+
+///|
 fn DesktopApp::resolve_config(
   self : DesktopApp,
   config : WindowConfig?,
@@ -525,6 +531,18 @@ pub struct MountedTextEditor {
 }
 
 ///|
+/// Terminates a `text_editor(...)` chain as `Unit` without `ignore(...)` warnings.
+pub fn MountedTextEditor::mount(self : MountedTextEditor) -> Unit {
+  ignore(self)
+}
+
+///|
+/// Explicitly returns this `MountedTextEditor` handle.
+pub fn MountedTextEditor::handle(self : MountedTextEditor) -> MountedTextEditor {
+  self
+}
+
+///|
 /// Mounts a self-drawn `@editor.TextEditorView` under `ctx`, automatically
 /// wiring `FocusManager` registration, `IBeam` cursor & IME/keyboard/clipboard
 /// routing via `ViewCtx::register_editor`, and an accessibility `TextField` node
@@ -699,6 +717,18 @@ pub fn[T, K : Hash + Eq] virtual_tree(
 pub struct MountedDropZone {
   container : BoxBuilder
   target_id : @shell.DropTargetId
+}
+
+///|
+/// Terminates a `drop_zone(...)` chain as `Unit` without `ignore(...)` warnings.
+pub fn MountedDropZone::mount(self : MountedDropZone) -> Unit {
+  ignore(self)
+}
+
+///|
+/// Explicitly returns this `MountedDropZone` handle.
+pub fn MountedDropZone::handle(self : MountedDropZone) -> MountedDropZone {
+  self
 }
 
 ///|
