@@ -1259,4 +1259,18 @@ EOF
   echo "==> [native-hosts] Windows static & protocol boundary checks passed (WINDOWS_STATIC_OK)."
 fi
 
+# 8. Out-of-repo ($TMPDIR) multi-package moon.mod external consumer end-to-end integration test (REQ-06).
+echo "==> [native-hosts] Running out-of-repo multi-package moon.mod external consumer integration test..."
+EXT_APP_SCRIPT="$ROOT_DIR/scripts/test-external-app.sh"
+if [[ ! -s "$EXT_APP_SCRIPT" ]]; then
+  echo "error: missing required external consumer integration script: $EXT_APP_SCRIPT" >&2
+  exit 1
+fi
+EXT_APP_LOG="$OUT_DIR/external_app_integration.log"
+bash "$EXT_APP_SCRIPT" | tee "$EXT_APP_LOG"
+if ! grep -Fq "EXTERNAL_APP_INTEGRATION_PASS" "$EXT_APP_LOG"; then
+  echo "error: external consumer integration test did not report EXTERNAL_APP_INTEGRATION_PASS" >&2
+  exit 1
+fi
+
 echo "==> [native-hosts] All requested native host checks passed."
