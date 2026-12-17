@@ -37,7 +37,11 @@ test "wb rc-cleanup: VirtualList and VirtualTree clear all closure slots on Owne
     on_error=Some(_err => ()),
   ).unwrap()
 
-  // Before disposal: closure slots are populated.
+  // Before disposal: closure slots are populated, and VirtualTree pins share
+  // single-authority external_pinned_keys without leaving dead keys in inner_list.
+  assert_true(vtree.pin_key(2))
+  assert_eq(vtree.inner_list.pinned_keys.length(), 0)
+  assert_true(vtree.inner_list.external_pinned_keys is Some(_))
   assert_true(vlist.key_of is Some(_))
   assert_true(vlist.estimate_height is Some(_))
   assert_true(vlist.render_row is Some(_))
@@ -45,7 +49,7 @@ test "wb rc-cleanup: VirtualList and VirtualTree clear all closure slots on Owne
   assert_true(vtree.estimate_height is Some(_))
   assert_true(vtree.on_error is Some(_))
 
-  // Disposing owner scope clears every closure slot on both VirtualList and VirtualTree.
+  // Disposing owner scope clears every closure slot and external pin reference on both VirtualList and VirtualTree.
   root_scope.dispose()
 
   assert_true(vlist.key_of is None)
@@ -54,6 +58,9 @@ test "wb rc-cleanup: VirtualList and VirtualTree clear all closure slots on Owne
   assert_true(vlist.on_error is None)
   assert_true(vtree.estimate_height is None)
   assert_true(vtree.on_error is None)
+  assert_true(vtree.inner_list.external_pinned_keys is None)
+  assert_eq(vtree.inner_list.pinned_keys.length(), 0)
+  assert_eq(vtree.tree_pinned_keys.length(), 0)
 
   scene.dispose()
   assert_true(layout.diagnostics().is_clean())

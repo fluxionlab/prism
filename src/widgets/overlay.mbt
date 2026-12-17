@@ -457,6 +457,10 @@ pub struct OverlayLayer {
   priv mut next_z_offset : Int32
   priv child_disposers : Map[Int32, () -> Unit]
   priv viewport_listeners : Map[Int32, (@locus.Rect) -> Unit]
+  priv mut clock_ms : Int64
+  priv mut clock_driven : Bool
+  priv tooltip_tickers : Map[Int32, (Int64) -> Bool]
+  priv tooltip_pending_checks : Map[Int32, () -> Bool]
   priv mut next_reg_id : Int32
   priv mut disposed : Bool
 }
@@ -552,6 +556,10 @@ pub fn OverlayLayer::try_new(
     next_z_offset: 0,
     child_disposers: Map([]),
     viewport_listeners: Map([]),
+    clock_ms: 0L,
+    clock_driven: false,
+    tooltip_tickers: Map([]),
+    tooltip_pending_checks: Map([]),
     next_reg_id: 1,
     disposed: false,
   }
@@ -564,6 +572,8 @@ pub fn OverlayLayer::try_new(
     layer.child_disposers.each((_, f) => disposers.push(f))
     layer.child_disposers.clear()
     layer.viewport_listeners.clear()
+    layer.tooltip_tickers.clear()
+    layer.tooltip_pending_checks.clear()
     for i = 0; i < disposers.length(); i = i + 1 {
       disposers[i]()
     }
@@ -678,6 +688,65 @@ pub fn OverlayLayer::viewport(self : OverlayLayer) -> @locus.Rect {
 ///|
 pub fn OverlayLayer::base_z_index(self : OverlayLayer) -> Int32 {
   self.base_z_index
+}
+
+///|
+/// Returns the current monotonic clock timestamp (in milliseconds) tracked by
+/// this overlay layer.
+pub fn OverlayLayer::clock_ms(self : OverlayLayer) -> Int64 {
+  self.clock_ms
+}
+
+///|
+/// Monotonically updates this overlay layer's clock source (in milliseconds)
+/// without stepping pending tooltip timers. Backward timestamps never regress
+/// the monotonic clock once active.
+pub fn OverlayLayer::set_clock_ms(self : OverlayLayer, now_ms : Int64) -> Unit {
+  if self.is_disposed() {
+    return
+  }
+  let clean = if now_ms < 0L { 0L } else { now_ms }
+  if !self.clock_driven || clean > self.clock_ms {
+    self.clock_ms = clean
+    self.clock_driven = true
+  }
+}
+
+///|
+/// Monotonically advances this overlay layer's clock to `now_ms` and ticks all
+/// registered `Tooltip` state machines. Returns `true` iff any tooltip changed
+/// state (e.g. opened on deadline or cancelled because its trigger vanished).
+pub fn OverlayLayer::tick(self : OverlayLayer, now_ms : Int64) -> Bool {
+  if self.is_disposed() {
+    return false
+  }
+  self.set_clock_ms(now_ms)
+  let effective_now = self.clock_ms
+  let tickers : Array[(Int64) -> Bool] = []
+  self.tooltip_tickers.each((_, f) => tickers.push(f))
+  let mut changed = false
+  for i = 0; i < tickers.length(); i = i + 1 {
+    if tickers[i](effective_now) {
+      changed = true
+    }
+  }
+  changed
+}
+
+///|
+/// Returns `true` iff any `Tooltip` mounted on this layer is currently in
+/// `TooltipPhase::PendingOpen`.
+pub fn OverlayLayer::has_pending_timers(self : OverlayLayer) -> Bool {
+  if self.is_disposed() {
+    return false
+  }
+  let mut pending = false
+  self.tooltip_pending_checks.each((_, f) => {
+    if !pending && f() {
+      pending = true
+    }
+  })
+  pending
 }
 
 ///|
@@ -807,6 +876,28 @@ fn OverlayLayer::unregister_viewport_listener(
   id : Int32,
 ) -> Unit {
   self.viewport_listeners.remove(id)
+}
+
+///|
+fn OverlayLayer::register_tooltip_timer(
+  self : OverlayLayer,
+  ticker : (Int64) -> Bool,
+  is_pending : () -> Bool,
+) -> Int32 {
+  let id = self.next_reg_id
+  self.next_reg_id = id + 1
+  self.tooltip_tickers.set(id, ticker)
+  self.tooltip_pending_checks.set(id, is_pending)
+  id
+}
+
+///|
+fn OverlayLayer::unregister_tooltip_timer(
+  self : OverlayLayer,
+  id : Int32,
+) -> Unit {
+  self.tooltip_tickers.remove(id)
+  self.tooltip_pending_checks.remove(id)
 }
 
 ///|

@@ -18,40 +18,42 @@ test "wb rc-cleanup: TextBuilder and ButtonBuilder clear all closure slots on Ow
     ..children(parent => {
       parent.mount_dynamic(() => show.get(), dyn_ctx => {
         let tb = text(dyn_ctx, () => {
-          if active.get() {
-            "Live-1"
-          } else {
-            "Live-0"
-          }
-        })
-        ..bind_color(() => {
-          if active.get() {
-            @locus.Color::from_rgb8(255, 0, 0)
-          } else {
-            @locus.Color::from_rgb8(0, 0, 255)
-          }
-        })
-        ..a11y(name="Dynamic Text")
-        .handle()
+            if active.get() {
+              "Live-1"
+            } else {
+              "Live-0"
+            }
+          })
+          ..bind_color(() => {
+            if active.get() {
+              @locus.Color::from_rgb8(255, 0, 0)
+            } else {
+              @locus.Color::from_rgb8(0, 0, 255)
+            }
+          })
+          ..a11y(name="Dynamic Text")
+          .handle()
         tb_ref.val = Some(tb)
 
         let bb = button(dyn_ctx, () => {
-          if active.get() {
-            "Btn-1"
-          } else {
-            "Btn-0"
-          }
-        })
-        ..bind_normal_color(() => {
-          if active.get() {
-            @locus.Color::from_rgb8(16, 185, 129)
-          } else {
-            @locus.Color::from_rgb8(37, 99, 235)
-          }
-        })
-        ..on_click(() => click_count.val = click_count.val + 1)
-        ..a11y()
-        .handle()
+            if active.get() {
+              "Btn-1"
+            } else {
+              "Btn-0"
+            }
+          })
+          ..bind_normal_color(() => {
+            if active.get() {
+              @locus.Color::from_rgb8(16, 185, 129)
+            } else {
+              @locus.Color::from_rgb8(37, 99, 235)
+            }
+          })
+          ..on_click(() => click_count.val = click_count.val + 1)
+          ..bind_disabled(() => active.get())
+          ..focusable(key="dyn-btn")
+          ..a11y()
+          .handle()
         bb_ref.val = Some(bb)
       })
     })
@@ -68,6 +70,7 @@ test "wb rc-cleanup: TextBuilder and ButtonBuilder clear all closure slots on Ow
   assert_true(bb.label_fn.val is Some(_))
   assert_true(bb.normal_color_fn.val is Some(_))
   assert_true(bb.click_handler.val is Some(_))
+  assert_true(bb.disabled_fn.val is Some(_))
   assert_true(bb.label_builder.content_fn.val is Some(_))
 
   // Unmount dynamic subtree -> child OwnerScope::dispose() runs on_cleanup callbacks.
@@ -81,6 +84,8 @@ test "wb rc-cleanup: TextBuilder and ButtonBuilder clear all closure slots on Ow
   assert_true(bb.label_fn.val is None)
   assert_true(bb.normal_color_fn.val is None)
   assert_true(bb.click_handler.val is None)
+  assert_true(bb.disabled_fn.val is None)
+  assert_true(bb.disabled_effect.val is None)
   assert_true(bb.label_builder.content_fn.val is None)
   assert_true(bb.label_builder.color_source.val is TextColorSource::Static(_))
 
@@ -89,9 +94,11 @@ test "wb rc-cleanup: TextBuilder and ButtonBuilder clear all closure slots on Ow
   tb.text_style(@layout.TextStyle::default())
   bb.bind_normal_color(() => @locus.Color::white())
   bb.on_click(() => click_count.val = 999)
+  bb.bind_disabled(() => true)
   assert_true(tb.color_source.val is TextColorSource::Static(_))
   assert_true(bb.normal_color_fn.val is None)
   assert_true(bb.click_handler.val is None)
+  assert_true(bb.disabled_fn.val is None)
 
   // Window teardown must be strictly clean with zero active shaped texts.
   ignore(host.close().unwrap())
@@ -103,9 +110,7 @@ test "wb rc-cleanup: TextBuilder and ButtonBuilder clear all closure slots on Ow
 ///|
 test "wb rc-cleanup: dead-scope builders never retain closures and AppCore/DesktopRuntime teardown clears all slots" {
   let rt = DesktopRuntime::new()
-  rt.register_root(APP_KIND_CUSTOM, ctx => {
-    static_text(ctx, "Custom").mount()
-  })
+  rt.register_root(APP_KIND_CUSTOM, ctx => static_text(ctx, "Custom").mount())
   assert_false(rt.custom_roots.is_empty())
   rt.clear_roots()
   assert_true(rt.custom_roots.is_empty())
@@ -135,6 +140,19 @@ test "wb rc-cleanup: dead-scope builders never retain closures and AppCore/Deskt
       ctx.on_probe_step(_step => ())
       ctx.on_workspace_action((_a, _b, _c) => ())
       ctx.core.register_pre_a11y_hook(ctx.scope(), () => ())
+      let ol = overlay_layer(ctx).unwrap()
+      let tip = @widgets.Tooltip::try_new(ol, owner=ctx.scope()).unwrap()
+      ctx.register_tooltip(tip)
+      ignore(
+        scroll_view(
+          ctx,
+          config=@widgets.ScrollViewConfig::new(
+            viewport_width=120.0,
+            viewport_height=80.0,
+            smooth_scroll=true,
+          ),
+        ).unwrap(),
+      )
       let child_scope = ctx
         .runtime()
         .try_create_child_scope(owner=ctx.scope())
@@ -147,6 +165,7 @@ test "wb rc-cleanup: dead-scope builders never retain closures and AppCore/Deskt
         parent_layout: ctx.parent_layout,
         parent_scene: ctx.parent_scene,
         parent_a11y: ctx.parent_a11y,
+        delegated_scroll_parent: false,
       }
       dead_tb_ref.val = Some(text(dead_ctx, () => "never"))
       dead_bb_ref.val = Some(button(dead_ctx, () => "never"))
@@ -177,6 +196,9 @@ test "wb rc-cleanup: dead-scope builders never retain closures and AppCore/Deskt
   assert_true(core.probe_hooks.length() == 1)
   assert_true(core.workspace_hooks.length() == 1)
   assert_true(core.pre_a11y_hooks.length() == 1)
+  assert_true(core.overlay_layers.length() == 1)
+  assert_true(core.scroll_views.length() == 1)
+  assert_true(core.tooltips.length() == 1)
 
   ignore(host.close().unwrap())
 
@@ -189,6 +211,10 @@ test "wb rc-cleanup: dead-scope builders never retain closures and AppCore/Deskt
   assert_eq(core.probe_hooks.length(), 0)
   assert_eq(core.workspace_hooks.length(), 0)
   assert_eq(core.pre_a11y_hooks.length(), 0)
+  assert_eq(core.overlay_layers.length(), 0)
+  assert_eq(core.scroll_views.length(), 0)
+  assert_eq(core.tooltips.length(), 0)
+  assert_eq(core.captured_pointer_ids.length(), 0)
   let diag = host.diagnostics()
   assert_true(diag.is_all_strictly_clean())
   assert_eq(diag.pool_active_count, 0)

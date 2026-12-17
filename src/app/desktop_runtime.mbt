@@ -219,6 +219,45 @@ pub fn DesktopRuntime::render_frame_wire(
 }
 
 ///|
+/// Returns the current monotonic clock timestamp (in milliseconds) for `handle`.
+pub fn DesktopRuntime::clock_ms(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[Int64, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.clock_ms())
+  }
+}
+
+///|
+/// Monotonically advances `handle`'s clock to `now_ms`, ticking registered
+/// tooltips and stepping active smooth-scroll animations.
+pub fn DesktopRuntime::advance_clock(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  now_ms : Int64,
+) -> Result[Bool, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.advance_clock(now_ms))
+  }
+}
+
+///|
+/// Returns `true` iff `handle` has pending tooltip hover timers or active
+/// smooth-scroll animations.
+pub fn DesktopRuntime::has_active_timers_or_animations(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[Bool, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.has_active_timers_or_animations())
+  }
+}
+
+///|
 /// Dispatches a decoded `HostEvent` to `handle` WITHOUT triggering layout solve,
 /// `SceneGraph::flush_frame`, or `FrameCommit` encoding (enabling high-frequency
 /// input coalescing onto VSync ticks). Returns `Ok(None)` for regular events.
@@ -1018,6 +1057,36 @@ pub fn MultiWindowVirtualHost::render_frame(
     Ok(_) => Ok(decoded)
     Err(e) => Err(e)
   }
+}
+
+///|
+/// Returns the current monotonic clock timestamp (in milliseconds) for `handle`.
+pub fn MultiWindowVirtualHost::clock_ms(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+) -> Result[Int64, WindowError] {
+  self.runtime.clock_ms(handle)
+}
+
+///|
+/// Monotonically advances `handle`'s clock to `now_ms`, ticking registered
+/// tooltips and stepping active smooth-scroll animations.
+pub fn MultiWindowVirtualHost::advance_clock(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+  now_ms : Int64,
+) -> Result[Bool, WindowError] {
+  self.runtime.advance_clock(handle, now_ms)
+}
+
+///|
+/// Returns `true` iff `handle` has pending tooltip hover timers or active
+/// smooth-scroll animations.
+pub fn MultiWindowVirtualHost::has_active_timers_or_animations(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+) -> Result[Bool, WindowError] {
+  self.runtime.has_active_timers_or_animations(handle)
 }
 
 ///|

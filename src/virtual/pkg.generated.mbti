@@ -8,6 +8,7 @@ import {
   "fluxionlab/layout",
   "fluxionlab/layout/geom",
   "fluxionlab/layout/text",
+  "fluxionlab/locus/input",
   "fluxionlab/locus/math",
   "fluxionlab/locus/scene",
   "moonbitlang/core/debug",
@@ -187,7 +188,7 @@ pub fn[T, K : Hash + Eq] VirtualList::sync_layout(Self[T, K], &@text.TextMeasure
 pub fn[T, K : Hash + Eq] VirtualList::sync_layout_from_root(Self[T, K], @geom.LayoutNodeId, Double, Double, &@text.TextMeasurer, scale_factor? : Double) -> VirtualSyncStats
 pub fn[T, K : Hash + Eq] VirtualList::sync_measured_heights(Self[T, K]) -> Int32
 pub fn[T, K] VirtualList::total_height(Self[T, K]) -> Double
-pub fn[T, K : Hash + Eq] VirtualList::try_new(@core.Runtime, @layout.LayoutEngine, @scene.SceneGraph, @list.RxList[T], owner~ : @core.OwnerScope, config~ : VirtualListConfig, key_of~ : (T) -> K, render_row~ : (VirtualRowCtx[T, K]) -> Unit, estimate_height? : ((T) -> Double)?, parent_layout? : @geom.LayoutNodeId, parent_scene? : @math.SceneNodeId, scheduler? : &@core.Scheduler, on_error? : ((VirtualListError[K]) -> Unit)?) -> Result[Self[T, K], VirtualListError[K]]
+pub fn[T, K : Hash + Eq] VirtualList::try_new(@core.Runtime, @layout.LayoutEngine, @scene.SceneGraph, @list.RxList[T], owner~ : @core.OwnerScope, config~ : VirtualListConfig, key_of~ : (T) -> K, render_row~ : (VirtualRowCtx[T, K]) -> Unit, estimate_height? : ((T) -> Double)?, parent_layout? : @geom.LayoutNodeId, parent_scene? : @math.SceneNodeId, scheduler? : &@core.Scheduler, router? : @input.PointerRouter, on_error? : ((VirtualListError[K]) -> Unit)?) -> Result[Self[T, K], VirtualListError[K]]
 pub fn[T, K : Hash + Eq] VirtualList::unpin_key(Self[T, K], K) -> Bool
 pub fn[T, K : Hash + Eq] VirtualList::update_key_height(Self[T, K], K, Double) -> Bool
 pub fn[T, K : Hash + Eq] VirtualList::update_row_height(Self[T, K], Int32, Double) -> Bool
@@ -309,7 +310,7 @@ pub fn[T, K : Hash + Eq] VirtualTable::sync_layout_from_root(Self[T, K], @geom.L
 pub fn[T, K : Hash + Eq] VirtualTable::sync_measured_heights(Self[T, K]) -> Int32
 pub fn[T, K] VirtualTable::total_columns_width(Self[T, K]) -> Double
 pub fn[T, K] VirtualTable::total_height(Self[T, K]) -> Double
-pub fn[T, K : Hash + Eq] VirtualTable::try_new(@core.Runtime, @layout.LayoutEngine, @scene.SceneGraph, @list.RxList[T], columns~ : Array[TableColumn], owner~ : @core.OwnerScope, config~ : VirtualTableConfig, key_of~ : (T) -> K, render_cell~ : (TableCellCtx[T, K]) -> Unit, render_header_cell? : ((TableHeaderCellCtx) -> Unit)?, estimate_height? : ((T) -> Double)?, parent_layout? : @geom.LayoutNodeId, parent_scene? : @math.SceneNodeId, scheduler? : &@core.Scheduler, on_error? : ((VirtualListError[K]) -> Unit)?) -> Result[Self[T, K], VirtualTableError[K]]
+pub fn[T, K : Hash + Eq] VirtualTable::try_new(@core.Runtime, @layout.LayoutEngine, @scene.SceneGraph, @list.RxList[T], columns~ : Array[TableColumn], owner~ : @core.OwnerScope, config~ : VirtualTableConfig, key_of~ : (T) -> K, render_cell~ : (TableCellCtx[T, K]) -> Unit, render_header_cell? : ((TableHeaderCellCtx) -> Unit)?, estimate_height? : ((T) -> Double)?, parent_layout? : @geom.LayoutNodeId, parent_scene? : @math.SceneNodeId, scheduler? : &@core.Scheduler, router? : @input.PointerRouter, on_error? : ((VirtualListError[K]) -> Unit)?) -> Result[Self[T, K], VirtualTableError[K]]
 pub fn[T, K : Hash + Eq] VirtualTable::unpin_key(Self[T, K], K) -> Bool
 pub fn[T, K : Hash + Eq] VirtualTable::update_key_height(Self[T, K], K, Double) -> Bool
 pub fn[T, K : Hash + Eq] VirtualTable::update_row_height(Self[T, K], Int32, Double) -> Bool
@@ -402,7 +403,7 @@ pub fn[T, K : Hash + Eq] VirtualTree::sync_measured_heights(Self[T, K]) -> Int32
 pub fn[T, K : Hash + Eq] VirtualTree::toggle_expanded(Self[T, K], K) -> Result[Bool, VirtualTreeError[K]]
 pub fn[T, K] VirtualTree::total_height(Self[T, K]) -> Double
 pub fn[T, K] VirtualTree::total_node_count(Self[T, K]) -> Int32
-pub fn[T, K : Hash + Eq] VirtualTree::try_new(@core.Runtime, @layout.LayoutEngine, @scene.SceneGraph, roots~ : Array[TreeNodeInput[T, K]], owner~ : @core.OwnerScope, config~ : VirtualTreeConfig, render_row~ : (TreeRowCtx[T, K]) -> Unit, estimate_height? : ((T, Int32) -> Double)?, parent_layout? : @geom.LayoutNodeId, parent_scene? : @math.SceneNodeId, on_error? : ((VirtualTreeError[K]) -> Unit)?) -> Result[Self[T, K], VirtualTreeError[K]]
+pub fn[T, K : Hash + Eq] VirtualTree::try_new(@core.Runtime, @layout.LayoutEngine, @scene.SceneGraph, roots~ : Array[TreeNodeInput[T, K]], owner~ : @core.OwnerScope, config~ : VirtualTreeConfig, render_row~ : (TreeRowCtx[T, K]) -> Unit, estimate_height? : ((T, Int32) -> Double)?, parent_layout? : @geom.LayoutNodeId, parent_scene? : @math.SceneNodeId, router? : @input.PointerRouter, on_error? : ((VirtualTreeError[K]) -> Unit)?) -> Result[Self[T, K], VirtualTreeError[K]]
 pub fn[T, K : Hash + Eq] VirtualTree::unpin_key(Self[T, K], K) -> Bool
 pub fn[T, K : Hash + Eq] VirtualTree::update_key_height(Self[T, K], K, Double) -> Bool
 pub fn[T, K : Hash + Eq] VirtualTree::update_node_data(Self[T, K], K, T) -> Result[Unit, VirtualTreeError[K]]

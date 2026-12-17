@@ -32,6 +32,8 @@ pub const A11Y_ACTION_TAG_SCROLL_INTO_VIEW : Int32 = 5
 
 pub const A11Y_ACTION_TAG_SET_VALUE : Int32 = 3
 
+pub const A11Y_MAX_FOCUS_NOTIFICATIONS : Int32 = 64
+
 pub const A11Y_ROLE_MAX : Int32 = 13
 
 pub const A11Y_ROLE_MIN : Int32 = 1
@@ -90,6 +92,7 @@ pub(all) struct A11yDiagnostics {
   published_nodes : Int32
   dirty_nodes : Int32
   pending_removed : Int32
+  focus_notifications : Int32
   disposed : Bool
 }
 pub fn A11yDiagnostics::is_clean(Self) -> Bool

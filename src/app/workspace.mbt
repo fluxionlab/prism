@@ -1051,6 +1051,7 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
       parent_layout: split.pane_b_layout(),
       parent_scene: split.pane_b_scene(),
       parent_a11y: split_a11y,
+      delegated_scroll_parent: false,
     }
     let right_col = box(pane_b_ctx)..bind_style(() => {
       @layout.flex_column().with_size(

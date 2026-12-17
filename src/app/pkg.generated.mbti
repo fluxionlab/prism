@@ -111,11 +111,11 @@ pub fn text_editor(ViewCtx, initial_text? : String, config? : @editor.EditorConf
 
 pub fn toggle_banner_root(ViewCtx) -> Unit
 
-pub fn[T, K : Hash + Eq] virtual_list(ViewCtx, @list.RxList[T], config~ : @virtual.VirtualListConfig, key_of~ : (T) -> K, render_row~ : (@virtual.VirtualRowCtx[T, K]) -> Unit, estimate_height? : ((T) -> Double)?, on_error? : ((@virtual.VirtualListError[K]) -> Unit)?) -> Result[@virtual.VirtualList[T, K], @virtual.VirtualListError[K]]
+pub fn[T, K : Hash + Eq] virtual_list(ViewCtx, @list.RxList[T], config~ : @virtual.VirtualListConfig, key_of~ : (T) -> K, render_row~ : (@virtual.VirtualRowCtx[T, K]) -> Unit, estimate_height? : ((T) -> Double)?, wheel_scroll? : Bool, on_error? : ((@virtual.VirtualListError[K]) -> Unit)?) -> Result[@virtual.VirtualList[T, K], @virtual.VirtualListError[K]]
 
-pub fn[T, K : Hash + Eq] virtual_table(ViewCtx, @list.RxList[T], columns~ : Array[@virtual.TableColumn], config~ : @virtual.VirtualTableConfig, key_of~ : (T) -> K, render_cell~ : (@virtual.TableCellCtx[T, K]) -> Unit, render_header_cell? : ((@virtual.TableHeaderCellCtx) -> Unit)?, estimate_height? : ((T) -> Double)?, on_error? : ((@virtual.VirtualListError[K]) -> Unit)?) -> Result[@virtual.VirtualTable[T, K], @virtual.VirtualTableError[K]]
+pub fn[T, K : Hash + Eq] virtual_table(ViewCtx, @list.RxList[T], columns~ : Array[@virtual.TableColumn], config~ : @virtual.VirtualTableConfig, key_of~ : (T) -> K, render_cell~ : (@virtual.TableCellCtx[T, K]) -> Unit, render_header_cell? : ((@virtual.TableHeaderCellCtx) -> Unit)?, estimate_height? : ((T) -> Double)?, wheel_scroll? : Bool, on_error? : ((@virtual.VirtualListError[K]) -> Unit)?) -> Result[@virtual.VirtualTable[T, K], @virtual.VirtualTableError[K]]
 
-pub fn[T, K : Hash + Eq] virtual_tree(ViewCtx, roots~ : Array[@virtual.TreeNodeInput[T, K]], config~ : @virtual.VirtualTreeConfig, render_row~ : (@virtual.TreeRowCtx[T, K]) -> Unit, estimate_height? : ((T, Int32) -> Double)?, on_error? : ((@virtual.VirtualTreeError[K]) -> Unit)?) -> Result[@virtual.VirtualTree[T, K], @virtual.VirtualTreeError[K]]
+pub fn[T, K : Hash + Eq] virtual_tree(ViewCtx, roots~ : Array[@virtual.TreeNodeInput[T, K]], config~ : @virtual.VirtualTreeConfig, render_row~ : (@virtual.TreeRowCtx[T, K]) -> Unit, estimate_height? : ((T, Int32) -> Double)?, wheel_scroll? : Bool, on_error? : ((@virtual.VirtualTreeError[K]) -> Unit)?) -> Result[@virtual.VirtualTree[T, K], @virtual.VirtualTreeError[K]]
 
 pub fn workspace_app_root(ViewCtx) -> Unit
 
@@ -128,7 +128,9 @@ pub struct AppSession {
 pub fn AppSession::a11y_tree(Self) -> @a11y.A11yTree
 pub fn AppSession::ack_frame(Self, Int32) -> Result[Unit, FrameAckError]
 pub fn AppSession::active_shaped_text_count(Self) -> Int32
+pub fn AppSession::advance_clock(Self, Int64) -> Bool
 pub fn AppSession::clipboard_text(Self) -> String
+pub fn AppSession::clock_ms(Self) -> Int64
 pub fn AppSession::confirmed_shaped_text_count(Self) -> Int32
 pub fn AppSession::current_cursor(Self) -> @wire.CursorKind
 pub fn AppSession::cursor_registry(Self) -> @widgets.CursorRegistry
@@ -140,6 +142,7 @@ pub fn AppSession::dispatch_event_wire(Self, Bytes, &@text.TextMeasurer) -> Resu
 pub fn AppSession::dispatch_event_wire_only(Self, Bytes, &@text.TextMeasurer) -> Result[Bytes?, @wire.ProtocolError]
 pub fn AppSession::drop_router(Self) -> @shell.DropRouter
 pub fn AppSession::focus_manager(Self) -> @focus.FocusManager
+pub fn AppSession::has_active_timers_or_animations(Self) -> Bool
 pub fn AppSession::has_pending_commit(Self) -> Bool
 pub fn AppSession::is_disposed(Self) -> Bool
 pub fn AppSession::last_a11y_patch(Self) -> @a11y.A11yPatch?
@@ -201,10 +204,15 @@ pub struct ButtonBuilder {
 }
 pub fn ButtonBuilder::a11y(Self, name? : String, focus_node? : @focus.FocusId, state_flags? : Int32, extra_actions? : Int32, on_action? : (@a11y.A11yAction) -> Bool) -> Unit
 pub fn ButtonBuilder::a11y_node(Self) -> @a11y.A11yNodeId
+pub fn ButtonBuilder::bind_disabled(Self, () -> Bool) -> Unit
 pub fn ButtonBuilder::bind_normal_color(Self, () -> @math.Color) -> Unit
 pub fn ButtonBuilder::bind_style(Self, () -> @style.BoxStyle) -> Unit
 pub fn ButtonBuilder::colors(Self, normal~ : @math.Color, hover~ : @math.Color, pressed~ : @math.Color) -> Unit
 pub fn ButtonBuilder::cursor(Self, @wire.CursorKind) -> Unit
+pub fn ButtonBuilder::disabled(Self, Bool) -> Unit
+pub fn ButtonBuilder::disabled_color(Self, @math.Color) -> Unit
+pub fn ButtonBuilder::focus_node(Self) -> @focus.FocusId
+pub fn ButtonBuilder::focusable(Self, key? : String, parent? : @focus.FocusId, tab_index? : Int32) -> Unit
 pub fn ButtonBuilder::handle(Self) -> Self
 pub fn ButtonBuilder::layout_node(Self) -> @geom.LayoutNodeId
 pub fn ButtonBuilder::mount(Self) -> Unit
@@ -218,10 +226,13 @@ pub struct DesktopApp {
   // private fields
 }
 pub fn DesktopApp::active_window_count(Self) -> Int32
+pub fn DesktopApp::advance_clock(Self, @wire.WindowHandle, Int64) -> Result[Bool, WindowError]
 pub fn DesktopApp::clear_roots(Self) -> Unit
+pub fn DesktopApp::clock_ms(Self, @wire.WindowHandle) -> Result[Int64, WindowError]
 pub fn DesktopApp::close_window(Self, @wire.WindowHandle) -> Result[@wire.DecodedFrameCommit, WindowError]
 pub fn DesktopApp::dispatch_event(Self, @wire.WindowHandle, @wire.HostEvent) -> Result[@wire.DecodedFrameCommit, WindowError]
 pub fn DesktopApp::dispatch_event_only(Self, @wire.WindowHandle, @wire.HostEvent) -> Result[@wire.DecodedFrameCommit?, WindowError]
+pub fn DesktopApp::has_active_timers_or_animations(Self, @wire.WindowHandle) -> Result[Bool, WindowError]
 pub fn DesktopApp::host(Self) -> MultiWindowVirtualHost
 pub fn DesktopApp::is_runtime_clean(Self) -> Bool
 pub fn DesktopApp::last_drawn_texts(Self, @wire.WindowHandle) -> Array[String]
@@ -247,7 +258,9 @@ pub struct DesktopRuntime {
 }
 pub fn DesktopRuntime::ack_frame(Self, @wire.WindowHandle, Int32) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::active_window_count(Self) -> Int32
+pub fn DesktopRuntime::advance_clock(Self, @wire.WindowHandle, Int64) -> Result[Bool, WindowError]
 pub fn DesktopRuntime::clear_roots(Self) -> Unit
+pub fn DesktopRuntime::clock_ms(Self, @wire.WindowHandle) -> Result[Int64, WindowError]
 pub fn DesktopRuntime::create_window(Self, (ViewCtx) -> Unit, width~ : Double, height~ : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Result[@wire.WindowHandle, WindowError]
 pub fn DesktopRuntime::create_window_by_kind(Self, Int32, width~ : Double, height~ : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Result[@wire.WindowHandle, WindowError]
 pub fn DesktopRuntime::destroy_window_wire(Self, @wire.WindowHandle, &@text.TextMeasurer) -> Result[Bytes, WindowError]
@@ -255,6 +268,7 @@ pub fn DesktopRuntime::dispatch_event(Self, @wire.WindowHandle, @wire.HostEvent,
 pub fn DesktopRuntime::dispatch_event_only(Self, @wire.WindowHandle, @wire.HostEvent, &@text.TextMeasurer) -> Result[Bytes?, WindowError]
 pub fn DesktopRuntime::dispatch_event_wire(Self, @wire.WindowHandle, Bytes, &@text.TextMeasurer) -> Result[Bytes, WindowError]
 pub fn DesktopRuntime::dispatch_event_wire_only(Self, @wire.WindowHandle, Bytes, &@text.TextMeasurer) -> Result[Bytes?, WindowError]
+pub fn DesktopRuntime::has_active_timers_or_animations(Self, @wire.WindowHandle) -> Result[Bool, WindowError]
 pub fn DesktopRuntime::has_root(Self, Int32) -> Bool
 pub fn DesktopRuntime::is_runtime_clean(Self) -> Bool
 pub fn DesktopRuntime::is_window_alive(Self, @wire.WindowHandle) -> Bool
@@ -354,9 +368,12 @@ pub struct MultiWindowVirtualHost {
   // private fields
 }
 pub fn MultiWindowVirtualHost::ack_staged(Self, @wire.WindowHandle, async_gpu? : Bool) -> Result[GpuFlightTicket?, WindowError]
+pub fn MultiWindowVirtualHost::advance_clock(Self, @wire.WindowHandle, Int64) -> Result[Bool, WindowError]
+pub fn MultiWindowVirtualHost::clock_ms(Self, @wire.WindowHandle) -> Result[Int64, WindowError]
 pub fn MultiWindowVirtualHost::close_window(Self, @wire.WindowHandle) -> Result[@wire.DecodedFrameCommit, WindowError]
 pub fn MultiWindowVirtualHost::cursor_of(Self, @wire.WindowHandle) -> @wire.CursorKind?
 pub fn MultiWindowVirtualHost::finish_gpu_flight(Self, @wire.WindowHandle, GpuFlightTicket) -> Bool
+pub fn MultiWindowVirtualHost::has_active_timers_or_animations(Self, @wire.WindowHandle) -> Result[Bool, WindowError]
 pub fn MultiWindowVirtualHost::last_drawn_texts_of(Self, @wire.WindowHandle) -> Array[String]
 pub fn MultiWindowVirtualHost::last_frame_of(Self, @wire.WindowHandle) -> @wire.DecodedFrameCommit?
 pub fn MultiWindowVirtualHost::new() -> Self
@@ -457,6 +474,7 @@ pub fn[T : Eq] ViewCtx::atom(Self, T) -> @core.Atom[T]
 pub fn ViewCtx::bind_a11y_name(Self, @a11y.A11yNodeId, () -> String, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::bind_a11y_value(Self, @a11y.A11yNodeId, () -> String, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::child_ctx(Self, layout_parent~ : @geom.LayoutNodeId, scene_parent~ : @math.SceneNodeId, a11y_parent? : @a11y.A11yNodeId, scope? : @core.OwnerScope) -> Self
+pub fn ViewCtx::clock_ms(Self) -> Int64
 pub fn ViewCtx::component(Self, (Self) -> Unit) -> Unit
 pub fn[T : Eq] ViewCtx::computed(Self, () -> T) -> @core.Computed[T]
 pub fn ViewCtx::cursor_registry(Self) -> @widgets.CursorRegistry
@@ -471,7 +489,10 @@ pub fn ViewCtx::push_focus_trap(Self, @focus.FocusId, initial_focus? : @focus.Fo
 pub fn ViewCtx::register_a11y(Self, @a11y.A11yNodeOptions, parent? : @a11y.A11yNodeId, index? : Int32, on_action? : (@a11y.A11yAction) -> Bool, scope? : @core.OwnerScope) -> @a11y.A11yNodeId
 pub fn ViewCtx::register_editor(Self, @focus.FocusId, @editor.TextEditorView, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::register_focus_node(Self, parent? : @focus.FocusId, focusable? : Bool, enabled? : Bool, visible? : Bool, tab_index? : Int32, key? : String, scene_node? : @math.SceneNodeId, scope? : @core.OwnerScope) -> @focus.FocusId
+pub fn ViewCtx::register_overlay_layer(Self, @widgets.OverlayLayer, scope? : @core.OwnerScope) -> Unit
+pub fn ViewCtx::register_scroll_view(Self, @widgets.ScrollView, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::register_shortcut(Self, @focus.ShortcutCombo, (@focus.ShortcutContext) -> Unit, target? : @focus.ShortcutScope, priority? : Int32, scope? : @core.OwnerScope) -> @focus.ShortcutId
+pub fn ViewCtx::register_tooltip(Self, @widgets.Tooltip, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::runtime(Self) -> @core.Runtime
 pub fn ViewCtx::scale_factor(Self) -> Double
 pub fn ViewCtx::scene_graph(Self) -> @scene.SceneGraph
@@ -488,14 +509,17 @@ pub struct VirtualHost {
   // private fields
 }
 pub fn VirtualHost::a11y_tree(Self) -> @a11y.A11yTree
+pub fn VirtualHost::advance_clock(Self, Int64) -> Bool
 pub fn VirtualHost::app_session(Self) -> AppSession
 pub fn VirtualHost::backing_draw_count(Self) -> Int32
 pub fn VirtualHost::clear_only_frames(Self) -> Int32
 pub fn VirtualHost::clipboard_text(Self) -> String
+pub fn VirtualHost::clock_ms(Self) -> Int64
 pub fn VirtualHost::close(Self) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError]
 pub fn VirtualHost::current_cursor(Self) -> @wire.CursorKind
 pub fn VirtualHost::diagnostics(Self) -> VirtualHostDiagnostics
 pub fn VirtualHost::drop_router(Self) -> @shell.DropRouter
+pub fn VirtualHost::has_active_timers_or_animations(Self) -> Bool
 pub fn VirtualHost::last_a11y_patch(Self) -> @a11y.A11yPatch?
 pub fn VirtualHost::last_a11y_update_wire(Self) -> Bytes?
 pub fn VirtualHost::last_drawn_texts(Self) -> Array[String]
@@ -512,6 +536,7 @@ pub fn VirtualHost::query_ime_rect_for_range(Self, Int32, Int32) -> (@math.Rect,
 pub fn VirtualHost::query_ime_substring(Self, Int32, Int32) -> (String, Int32, Int32)?
 pub fn VirtualHost::query_interaction_state(Self) -> InteractionState
 pub fn VirtualHost::query_workspace_snapshot(Self) -> WorkspaceSnapshot?
+pub fn VirtualHost::render_frame(Self) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError]
 pub fn VirtualHost::send_a11y_action(Self, @a11y.A11yNodeId, @a11y.A11yAction) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError]
 pub fn VirtualHost::send_event(Self, @wire.HostEvent) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError]
 pub fn VirtualHost::send_menu_command(Self, @shell.MenuCommandId, source? : @shell.MenuCommandSource) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError]

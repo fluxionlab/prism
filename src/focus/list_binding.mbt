@@ -152,7 +152,10 @@ fn FocusManager::remove_list_binding_internal(
     }
     None => None
   }
-  (entry.cleanup_fn)()
+  let nodes_to_remove = (entry.cleanup_fn)()
+  for i = 0; i < nodes_to_remove.length(); i = i + 1 {
+    ignore(self.remove_node_internal(nodes_to_remove[i], false))
+  }
   match sid_opt {
     Some(sid) => self.rt.dispose_scope(sid)
     None => ()
@@ -538,7 +541,7 @@ pub fn[T, K : Eq + Hash] FocusManager::bind_list(
 
   let cleanup_fn = () => {
     if !state.alive {
-      return
+      return []
     }
     state.alive = false
     match state.detached_sub {
@@ -552,9 +555,7 @@ pub fn[T, K : Eq + Hash] FocusManager::bind_list(
     state.key_to_node.each((_, nid) => nodes_to_remove.push(nid))
     state.key_to_node.clear()
     state.keys.clear()
-    for i = 0; i < nodes_to_remove.length(); i = i + 1 {
-      ignore(self.remove_node_internal(nodes_to_remove[i], false))
-    }
+    nodes_to_remove
   }
 
   let scope_id = match child_scope {

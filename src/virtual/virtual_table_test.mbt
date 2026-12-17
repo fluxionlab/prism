@@ -851,3 +851,69 @@ test "VirtualTable variable row height measurement writeback and cross-window Re
   owner.dispose()
   assert_all_clean(rt, layout, scene, router, measurer)
 }
+
+///|
+test "REQ-06: VirtualTable inherits pinned_keys dead-key pruning across Splice, SetAt, ReplaceAll, and Clear" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let measurer = @layout.VirtualTextMeasurer::new()
+  let owner = rt.create_scope()
+
+  let initial : Array[TableItem] = []
+  for i = 0; i < 25; i = i + 1 {
+    initial.push(make_table_item(i, "Name-\{i}", 100, "Active"))
+  }
+  let items = owner.with_scope(() => @delta.rx_list(rt, initial))
+  let cols = [
+    @virtual.TableColumn::new(id="name", title="Name", width=120.0),
+    @virtual.TableColumn::new(id="status", title="Status", width=100.0),
+  ]
+  let table = @virtual.VirtualTable::try_new(
+    rt,
+    layout,
+    scene,
+    items,
+    columns=cols,
+    owner~,
+    config=@virtual.VirtualTableConfig::new(
+      viewport_width=240.0,
+      viewport_height=120.0,
+      header_height=24.0,
+      default_row_height=24.0,
+      overscan=1,
+    ),
+    key_of=r => r.id,
+    render_cell=cell_ctx => ignore(cell_ctx.key),
+  ).unwrap()
+  ignore(table.sync_layout(measurer))
+  ignore(table.set_scroll_y(400.0))
+  ignore(table.sync_layout(measurer))
+
+  assert_true(table.pin_key(0))
+  assert_true(table.pin_key(1))
+  assert_eq(table.pinned_count(), 2)
+  ignore(items.splice(0, 1))
+  assert_false(table.is_pinned(0))
+  assert_true(table.is_pinned(1))
+  ignore(
+    items.splice(0, 0, inserted=[
+      make_table_item(0, "Reborn-0", 100, "Active"),
+    ]),
+  )
+  assert_false(table.is_pinned(0))
+  assert_eq(table.mounted_row_cells(0), None)
+
+  items.set(1, make_table_item(901, "Replaced-901", 100, "Active"))
+  assert_false(table.is_pinned(1))
+  assert_eq(table.pinned_count(), 0)
+
+  assert_true(table.pin_key(2))
+  items.clear()
+  assert_false(table.is_pinned(2))
+  assert_eq(table.pinned_count(), 0)
+
+  owner.dispose()
+  assert_all_clean(rt, layout, scene, router, measurer)
+}

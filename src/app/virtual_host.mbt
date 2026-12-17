@@ -806,6 +806,35 @@ pub fn VirtualHost::close(
 }
 
 ///|
+/// Renders, applies, and acknowledges one incremental frame on this virtual host
+/// (e.g. after `advance_clock`).
+pub fn VirtualHost::render_frame(
+  self : VirtualHost,
+) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError] {
+  self.apply_commit_wire(self.session.render_frame_wire(self.pool))
+}
+
+///|
+/// Returns the window's current monotonic clock timestamp (in milliseconds).
+pub fn VirtualHost::clock_ms(self : VirtualHost) -> Int64 {
+  self.session.clock_ms()
+}
+
+///|
+/// Monotonically advances the window clock to `now_ms`, ticking registered
+/// tooltips and stepping active smooth-scroll animations.
+pub fn VirtualHost::advance_clock(self : VirtualHost, now_ms : Int64) -> Bool {
+  self.session.advance_clock(now_ms)
+}
+
+///|
+/// Returns `true` iff any registered tooltip has a pending hover delay or any
+/// registered scroll view has an unconverged smooth-scroll target.
+pub fn VirtualHost::has_active_timers_or_animations(self : VirtualHost) -> Bool {
+  self.session.has_active_timers_or_animations()
+}
+
+///|
 /// Returns the last decoded `FrameCommit`, if any.
 pub fn VirtualHost::last_frame(self : VirtualHost) -> @wire.DecodedFrameCommit? {
   self.last_frame

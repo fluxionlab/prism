@@ -511,3 +511,61 @@ test "APP_KIND_WORKSPACE all 13 roles, 5 actions, R-03 100k constant bound, worl
   assert_true(host.diagnostics().session.a11y_clean)
   assert_true(host.diagnostics().is_all_strictly_clean())
 }
+
+///|
+test "REQ-05: AppSession take_pending_a11y_update_wire drains focus notifications and long sessions stay bounded" {
+  let host = @app.VirtualHost::new_by_kind(
+    @app.APP_KIND_COUNTER,
+    width=420.0,
+    height=320.0,
+    scale_factor=1.0,
+  ).unwrap()
+  let session = host.app_session()
+  let tree = host.a11y_tree()
+  let inc_btn = find_exposed_by_role_and_name(
+    host,
+    @a11y.A11yRole::Button,
+    "Increment",
+  ).unwrap()
+  let theme_btn = find_exposed_by_role_and_name(
+    host,
+    @a11y.A11yRole::Button,
+    "Theme",
+  ).unwrap()
+
+  // Initial frame update wire is present; consuming it leaves notifications empty.
+  assert_true(session.take_pending_a11y_update_wire() is Some(_))
+  assert_eq(tree.focus_notifications().length(), 0)
+
+  // 100 rapid focus switches without host draining: notifications stay capped at A11Y_MAX_FOCUS_NOTIFICATIONS.
+  for i = 0; i < 100; i = i + 1 {
+    let target = if i % 2 == 0 { inc_btn.id } else { theme_btn.id }
+    ignore(host.send_a11y_action(target, @a11y.A11yAction::Focus).unwrap())
+  }
+  assert_eq(
+    tree.focus_notifications().length(),
+    @a11y.A11Y_MAX_FOCUS_NOTIFICATIONS,
+  )
+  assert_eq(
+    tree.diagnostics().focus_notifications,
+    @a11y.A11Y_MAX_FOCUS_NOTIFICATIONS,
+  )
+
+  // Consuming pending a11y update wire drains focus notifications to zero.
+  assert_true(session.take_pending_a11y_update_wire() is Some(_))
+  assert_eq(tree.focus_notifications().length(), 0)
+  assert_eq(tree.diagnostics().focus_notifications, 0)
+  // Second call with no new delta returns None.
+  assert_true(session.take_pending_a11y_update_wire() is None)
+
+  // Queue one more notification and close without draining: teardown clears to zero.
+  ignore(host.send_a11y_action(inc_btn.id, @a11y.A11yAction::Focus).unwrap())
+  assert_eq(tree.focus_notifications().length(), 1)
+  assert_eq(tree.diagnostics().focus_notifications, 1)
+  ignore(host.close().unwrap())
+  assert_eq(tree.focus_notifications().length(), 0)
+  assert_eq(tree.diagnostics().focus_notifications, 0)
+  assert_true(tree.diagnostics().is_clean())
+  assert_true(host.diagnostics().session.a11y_clean)
+  assert_true(host.diagnostics().is_all_strictly_clean())
+}
