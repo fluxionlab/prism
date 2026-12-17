@@ -1,0 +1,227 @@
+=== TIMESTAMP ===
+2026-12-17T11:14:06Z
+=== GIT FETCH & MERGE ORIGIN/MAIN ===
+Already up to date.
+HEAD=8de919a892e936cb5fbf42f4317857b8dabe3e8d
+ORIGIN_MAIN=15f315a3358e66e324cb2533dc3edd13b93710d9
+=== FILE BOUNDARY CHECK ===
+scripts/check-rc-cleanup.sh
+src/a11y/a11y_test.mbt
+src/a11y/pkg.generated.mbti
+src/a11y/tree.mbt
+src/a11y/types.mbt
+src/app/a11y_integration_test.mbt
+src/app/blueprint.mbt
+src/app/controls_interaction_test.mbt
+src/app/desktop_runtime.mbt
+src/app/editor_interaction_test.mbt
+src/app/facade.mbt
+src/app/ownership_and_pointer_test.mbt
+src/app/pkg.generated.mbti
+src/app/rc_cleanup_wbtest.mbt
+src/app/session.mbt
+src/app/virtual_host.mbt
+src/app/workspace.mbt
+src/editor/pkg.generated.mbti
+src/editor/state.mbt
+src/editor/view.mbt
+src/editor/view_test.mbt
+src/focus/focus_test.mbt
+src/focus/list_binding.mbt
+src/focus/manager.mbt
+src/shell/dnd.mbt
+src/shell/dnd_wbtest.mbt
+src/shell/shell_test.mbt
+src/virtual/pkg.generated.mbti
+src/virtual/rc_cleanup_wbtest.mbt
+src/virtual/virtual_list.mbt
+src/virtual/virtual_list_test.mbt
+src/virtual/virtual_table.mbt
+src/virtual/virtual_table_test.mbt
+src/virtual/virtual_tree.mbt
+src/virtual/virtual_tree_test.mbt
+src/virtual/virtual_wheel_test.mbt
+src/widgets/overlay.mbt
+src/widgets/overlay_test.mbt
+src/widgets/pkg.generated.mbti
+src/widgets/rc_cleanup_wbtest.mbt
+src/widgets/scroll_view.mbt
+src/widgets/tooltip.mbt
+BOUNDARY_VIOLATIONS=0
+=== UPDATE MBTI & ZERO DRIFT ===
+Finished. moon: ran 36 tasks, now up to date
+Finished. moon: ran 5 tasks, now up to date
+UPDATE_MBTI_DRIFT=0
+=== MOON FMT CHECK ===
+Finished. moon: ran 5 tasks, now up to date
+MOON_FMT_CHECK=PASS
+=== CHECK DOCS ===
+DOCS_CHECK_PASS docs=4 links=55 scanned_files=146 root_pub=1 app_leaks=0
+=== CHECK RC CLEANUP ===
+RC_CLEANUP_SELF_TEST_PASS cases=17 negative_rejected=14 positive_passed=3 temp_cleaned=1
+RC_CLEANUP_PASS files=38 audited_structs=25 closure_enums=2 violations=0 unknown=0
+  [OK:subsystem-dispose] src/a11y/tree.mbt:160 A11yTree (action_handlers)
+  [OK:subsystem-dispose] src/app/blueprint.mbt:98 AppCore (clipboard_write, clipboard_read, snapshot_provider, clear_hooks, visual_hooks, probe_hooks, workspace_hooks, pre_a11y_hooks)
+  [OK:scope-on-cleanup] src/app/blueprint.mbt:1853 ButtonBuilder (label_fn, disabled_fn, normal_color_fn, click_handler)
+  [OK:runtime-registry-teardown] src/app/desktop_runtime.mbt:44 DesktopRuntime (custom_roots)
+  [OK:scope-on-cleanup] src/app/blueprint.mbt:1537 TextBuilder (content_fn, color_source)
+  [OK:container-owned-entry] src/app/blueprint.mbt:2 HookEntry (AppCore.clear_hooks, AppCore.visual_hooks, AppCore.pre_a11y_hooks)
+  [OK:container-owned-entry] src/app/blueprint.mbt:8 ProbeHookEntry (AppCore.probe_hooks)
+  [OK:container-owned-entry] src/app/blueprint.mbt:14 WorkspaceHookEntry (AppCore.workspace_hooks)
+  [OK:subsystem-dispose] src/focus/manager.mbt:159 FocusManager (focus_listeners, key_listeners, shortcuts, list_bindings)
+  [OK:ephemeral-local-only] src/focus/manager.mbt:2616 MatchedShortcut (callback)
+  [OK:container-owned-entry] src/focus/manager.mbt:57 FocusListenerEntry (FocusManager.focus_listeners)
+  [OK:container-owned-entry] src/focus/manager.mbt:63 KeyListenerEntry (FocusManager.key_listeners)
+  [OK:container-owned-entry] src/focus/manager.mbt:81 ListBindingEntry (FocusManager.list_bindings)
+  [OK:container-owned-entry] src/focus/manager.mbt:71 ShortcutEntry (FocusManager.shortcuts)
+  [OK:subsystem-dispose] src/shell/dnd.mbt:357 DropRouter (targets)
+  [OK:subsystem-dispose] src/shell/menu.mbt:193 MenuBar (handlers)
+  [OK:container-owned-entry] src/shell/dnd.mbt:324 DropTargetEntry (DropRouter.targets)
+  [OK:scope-on-cleanup] src/virtual/virtual_list.mbt:210 VirtualList (key_of, estimate_height, render_row, on_error)
+  [OK:scope-on-cleanup] src/virtual/virtual_tree.mbt:299 VirtualTree (estimate_height, on_error)
+  [OK:scope-on-cleanup] src/widgets/context_menu.mbt:243 ContextMenu (on_select, on_open, on_close, binding_disposers)
+  [OK:scope-on-cleanup] src/widgets/overlay.mbt:440 OverlayLayer (on_track_text_node, child_disposers, viewport_listeners, tooltip_tickers, tooltip_pending_checks)
+  [OK:scope-on-cleanup] src/widgets/popover.mbt:78 Popover (on_open, on_close, binding_disposers)
+  [OK:scope-on-cleanup] src/widgets/scroll_view.mbt:221 ScrollView (on_scroll, on_cursor_change)
+  [OK:scope-on-cleanup] src/widgets/split_pane.mbt:192 SplitPane (on_change)
+  [OK:scope-on-cleanup] src/widgets/tooltip.mbt:121 Tooltip (clock, on_open, on_close, binding_disposers)
+=== FULL CI.SH ===
+==> [0/7] Ensuring local workspace dependencies (.deps/{delta,layout,locus})...
+==> [1/7] Checking formatting (moon fmt --check ./src README.mbt.md)...
+Finished. moon: no work to do
+==> [2/7] Updating & verifying package interfaces (.mbti)...
+Finished. moon: no work to do
+DOCS_CHECK_PASS docs=4 links=55 scanned_files=146 root_pub=1 app_leaks=0
+RC_CLEANUP_SELF_TEST_PASS cases=17 negative_rejected=14 positive_passed=3 temp_cleaned=1
+RC_CLEANUP_PASS files=38 audited_structs=25 closure_enums=2 violations=0 unknown=0
+  [OK:subsystem-dispose] src/a11y/tree.mbt:160 A11yTree (action_handlers)
+  [OK:subsystem-dispose] src/app/blueprint.mbt:98 AppCore (clipboard_write, clipboard_read, snapshot_provider, clear_hooks, visual_hooks, probe_hooks, workspace_hooks, pre_a11y_hooks)
+  [OK:scope-on-cleanup] src/app/blueprint.mbt:1853 ButtonBuilder (label_fn, disabled_fn, normal_color_fn, click_handler)
+  [OK:runtime-registry-teardown] src/app/desktop_runtime.mbt:44 DesktopRuntime (custom_roots)
+  [OK:scope-on-cleanup] src/app/blueprint.mbt:1537 TextBuilder (content_fn, color_source)
+  [OK:container-owned-entry] src/app/blueprint.mbt:2 HookEntry (AppCore.clear_hooks, AppCore.visual_hooks, AppCore.pre_a11y_hooks)
+  [OK:container-owned-entry] src/app/blueprint.mbt:8 ProbeHookEntry (AppCore.probe_hooks)
+  [OK:container-owned-entry] src/app/blueprint.mbt:14 WorkspaceHookEntry (AppCore.workspace_hooks)
+  [OK:subsystem-dispose] src/focus/manager.mbt:159 FocusManager (focus_listeners, key_listeners, shortcuts, list_bindings)
+  [OK:ephemeral-local-only] src/focus/manager.mbt:2616 MatchedShortcut (callback)
+  [OK:container-owned-entry] src/focus/manager.mbt:57 FocusListenerEntry (FocusManager.focus_listeners)
+  [OK:container-owned-entry] src/focus/manager.mbt:63 KeyListenerEntry (FocusManager.key_listeners)
+  [OK:container-owned-entry] src/focus/manager.mbt:81 ListBindingEntry (FocusManager.list_bindings)
+  [OK:container-owned-entry] src/focus/manager.mbt:71 ShortcutEntry (FocusManager.shortcuts)
+  [OK:subsystem-dispose] src/shell/dnd.mbt:357 DropRouter (targets)
+  [OK:subsystem-dispose] src/shell/menu.mbt:193 MenuBar (handlers)
+  [OK:container-owned-entry] src/shell/dnd.mbt:324 DropTargetEntry (DropRouter.targets)
+  [OK:scope-on-cleanup] src/virtual/virtual_list.mbt:210 VirtualList (key_of, estimate_height, render_row, on_error)
+  [OK:scope-on-cleanup] src/virtual/virtual_tree.mbt:299 VirtualTree (estimate_height, on_error)
+  [OK:scope-on-cleanup] src/widgets/context_menu.mbt:243 ContextMenu (on_select, on_open, on_close, binding_disposers)
+  [OK:scope-on-cleanup] src/widgets/overlay.mbt:440 OverlayLayer (on_track_text_node, child_disposers, viewport_listeners, tooltip_tickers, tooltip_pending_checks)
+  [OK:scope-on-cleanup] src/widgets/popover.mbt:78 Popover (on_open, on_close, binding_disposers)
+  [OK:scope-on-cleanup] src/widgets/scroll_view.mbt:221 ScrollView (on_scroll, on_cursor_change)
+  [OK:scope-on-cleanup] src/widgets/split_pane.mbt:192 SplitPane (on_change)
+  [OK:scope-on-cleanup] src/widgets/tooltip.mbt:121 Tooltip (clock, on_open, on_close, binding_disposers)
+==> [3/7] Typechecking across targets (moon check --deny-warn)...
+Finished. moon: ran 36 tasks, now up to date
+Finished. moon: no work to do
+Finished. moon: no work to do
+==> [4/7] Running test suite on native backend (and building foreign_library archives)...
+ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+Total tests: 214, passed: 214, failed: 0.
+Finished. moon: no work to do
+Artifacts:
+  fluxionlab/prism/spine_native  native  /Users/draco/Work/fluxionlab/prism/prism-core-clock-rc-and-widgets/_build/native/debug/build/fluxionlab/prism/spine_native/spine_native.a
+==> [5/7] Running isomorphic test suite on js backend...
+ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+Total tests: 211, passed: 211, failed: 0.
+==> [6/7] Running isomorphic test suite on wasm-gc backend...
+ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+Total tests: 211, passed: 211, failed: 0.
+==> [7/7] Checking native gate dispatch and running required C-ABI & desktop host tests...
+Native host gate self-tests passed.
+==> [native-hosts] Building release foreign_library archive (src/spine_native)...
+Finished. moon: no work to do
+==> [native-hosts] Discovered archive: /Users/draco/Work/fluxionlab/prism/prism-core-clock-rc-and-widgets/_build/native/release/build/fluxionlab/prism/spine_native/spine_native.a
+==> [native-hosts] Archive moonbit_init defined symbol count: 1
+==> [native-hosts] Compiling C11 roundtrip suite with clang (-std=c11 -Wall -Wextra -Werror)...
+==> [native-hosts] Verifying C++17 extern "C" header compatibility with clang++...
+==> [native-hosts] Running C11 roundtrip test suite...
+ENDURANCE_200_C11_PASS rounds=250 layout_hits=204557/785697 (26%) scene_recomp=419869 max_scene=845 blink4k_samples=7 blink4k_max_area=35.0 commit_bytes=45671440 shaped=101299/101299 lin_grad=250 rad_grad=250 path_fill=500 path_stroke=500 clip_path=250 box_shadow=750 image_ops=250 images=250/250 overlay_text_checks=750 rss_mb=[r0:28.62,r25:29.17,r50:29.67,r100:29.72,r150:29.84,r200:29.84,r250:29.84] drift_mb=0.67 slope_kb_r=3.06 tail_slope_kb_r=0.00 image_live=0 a11y_live=0 menu_live=0 text_live=0 runtime_clean=1
+C11_ROUNDTRIP_PASS tests=33 moonbit_init=1 bytes_rc=8837/8837 active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 image_live=0
+==> [native-hosts] Compiling macOS native host & demo app (clang -fobjc-arc -Wall -Wextra -Werror)...
+==> [native-hosts] Running macOS headless/offscreen native host pixel & lifecycle suite...
+==> Running macOS headless/offscreen native host pixel & lifecycle tests...
+  [ok] counter_app_root (AUTO/Metal, backend=MTLTexture, ct_alloc=4, ct_rel=4, ct_live=0, label_px=241)
+  [ok] counter_app_root (CG-fallback, backend=CGBitmapContext, ct_alloc=4, ct_rel=4, ct_live=0, label_px=241)
+  [ok] toggle_banner_root (Retina 2x 840x560, ct_alloc=3, ct_rel=3, ct_live=0, banner_px=2448)
+  [ok] utf16_probe ('A\0😀', non_white_px=378, emoji_chromatic_px=266, ct_live=0)
+  [ok] overlapping_damage_union_clip (r1=(255,127,127) overlap=(255,127,127) bbox_outside=(255,255,255))
+  [ok] resize_and_scale_change (1000x720, label_px=926, ct_live=0)
+  [ok] coretext_y_axis_upright (TTTT top=452>bot=264, LLLL bot=402>top=220, ct_live=0)
+  [ok] close_event_and_invalid_create_boundaries (ct_live_after_close=0, clean=1)
+  [ok] multiwindow_nswindow_isolation_aba (w1@1x + w2@2x + w3@1.5x gen=8->9, stale_rejects=6, clean=1)
+  [ok] live_resize_dpi_50_5px_seam (AUTO/Metal, seams=[1x:0,2x:0,1.25x:0], live_resizes=4, backing_changes=6, ct_live=0)
+  [ok] live_resize_dpi_50_5px_seam (CG-fallback, seams=[1x:0,2x:0,1.25x:0], live_resizes=4, backing_changes=6, ct_live=0)
+  [ok] goal3_shared_aba_user_tag_macos (s1=2 shared_b_px=481, aba_rel_delta=0, rebind_measures=0, ct_live=0)
+  [ok] goal3_frame_rejection_click_resync_macos (rejected=1, full_resync=1, clicks=2, ct_live=0)
+  [ok] goal3_surface_loss_cold_render_exact (AUTO/Metal, 525x375 787500 bytes memcmp==0, recoveries=2, ct_live=0)
+  [ok] goal3_surface_loss_cold_render_exact (CG-fallback, 525x375 787500 bytes memcmp==0, recoveries=2, ct_live=0)
+  [ok] goal3_async_gpu_early_close_deferred_cfrelease (ct_alloc=4, ct_rel=4, ct_live=0, violations=0)
+  [ok] m02_1_coretext_zero_reshape_layout_queries (measures=5, caret=20, sel=17, hit=8, ct_live=0)
+  [ok] m02_1_nstextinputclient_pasteboard_keys_scroll_drag_cursors (drawn_f0=91, ime=4, keys=5, scroll=2, ct_live=0)
+  [ok] m02_1_def04_ctrl_control_chars_do_not_hijack_special_keys (confirm=2, ct_live=0)
+  [ok] m02_2_workspace_deterministic_replay_parity (mounted=16, scopes=787, layout=286, scene=319, shaped=72, ct_live=0)
+  [ok] m02_2_ime_pixels_scroll_retina_reorder_offscreen_emoji_clipboard_undo [AUTO/Metal] (sub_1x=84, base_1x=56, sub_scroll=84, sub_2x=336, ct_live=0)
+  [ok] m02_2_ime_pixels_scroll_retina_reorder_offscreen_emoji_clipboard_undo [CG-fallback] (sub_1x=84, base_1x=56, sub_scroll=84, sub_2x=336, ct_live=0)
+  [ok] m02_2_4k_caret_blink_micro_damage_and_zero_remeasure (viewport=3840x2160, area_off=28.0, area_on=28.0, metal_px=45, caret_dark=12->40, ct_live=0)
+  [ok] m02_2_cross_edge_split_drag_focustrap_wheel_cursor_context_menu_and_exit (cursor_changes=13, hit_tests=2, ct_live=0)
+  [ok] m02_1_macos_a11y_counter_tree_coords_actions_pixels_and_focus_order (a11y_live=0, ct_live=0)
+  [ok] m02_1_macos_a11y_workspace_all_13_roles_5_actions_100k_bound_scroll_retina_and_modal (roles=13/13, peak_elems=118<=160, actions=11, rejected=2, a11y_live=0, ct_live=0)
+  [ok] m02_1_macos_a11y_multiwindow_isolation_and_full_reset (win_a=5, win_b=5, a11y_live=0)
+  [ok] m02_1_macos_native_menu_sync_shortcuts_popup_modal_and_rebuilds (cmds=8, rejected=4, rebuilds=8, live_pre=18, menu_live=0)
+  [ok] m02_1_macos_menu_multiwindow_isolation_n04 (menu_live=0, runtime_clean=1)
+  [ok] m02_1_macos_dnd_rounded_clip_scroll_pixels_payloads_and_modal [AUTO/Metal] (drag_evs=21, hl_files=5600, hl_text=6160, hl_hidden=6160, menu_live=0, ct_live=0)
+  [ok] m02_1_macos_dnd_rounded_clip_scroll_pixels_payloads_and_modal [CG-fallback] (drag_evs=21, hl_files=5600, hl_text=6160, hl_hidden=6160, menu_live=0, ct_live=0)
+  [ok] custom_app_root_entry_macos (non_black_px=600000, ct_live=0, menu_live=0, a11y_live=0)
+ENDURANCE_200_MACOS_PASS rounds=200 layout_hits=178006/630626 (28%) scene_recomp=383552 max_scene=845 blink4k_max_area=28.0 commit_bytes=47082272 ct_shaped=80892/80892 ct_retain_anomalies=0 grad_draws=4424 path_draws=8048 clip_paths=2012 shadow_draws=600 image_draws=2012 cg_images=200/200 overlay_text_checks=600 rss_mb=[r0:233.38,r25:245.91,r50:247.02,r100:248.98,r150:250.17,r200:197.00] drift_mb=-48.91 slope_kb_r=-286.17 ct_live=0 image_live=0 cg_image_live=0 a11y_live=0 menu_live=0 runtime_clean=1
+  [ok] m02_gradients (AUTO/Metal, lin=(247,7,0)->(0,253,1)->(0,5,251), rad=(253,0,2)->(0,0,255))
+  [ok] m02_gradients (CG-fallback, lin=(247,7,0)->(0,253,1)->(0,5,251), rad=(253,0,2)->(0,0,255))
+  [ok] m02_vector_path_and_clip (AUTO/Metal, nz_ctr=(230,26,26) eo_ctr=(255,255,255) clip_out=(255,255,255))
+  [ok] m02_vector_path_and_clip (CG-fallback, nz_ctr=(230,26,26) eo_ctr=(255,255,255) clip_out=(255,255,255))
+  [ok] m02_box_shadow (AUTO/Metal@1x, box_in=(127,127,255) sh_near=38 sh_mid=179 smooth=11 in_top=53 in_ctr=255)
+  [ok] m02_box_shadow (AUTO/Metal@2x, box_in=(127,127,255) sh_near=38 sh_mid=174 smooth=11 in_top=51 in_ctr=255)
+  [ok] m02_box_shadow (CG-fallback@1x, box_in=(127,127,255) sh_near=38 sh_mid=179 smooth=11 in_top=53 in_ctr=255)
+  [ok] m02_box_shadow (CG-fallback@2x, box_in=(127,127,255) sh_near=38 sh_mid=174 smooth=11 in_top=51 in_ctr=255)
+  [ok] m02_stroke_alignment (AUTO/Metal, Center/Inside/Outside Rect+RRect+Path verified)
+  [ok] m02_stroke_alignment (CG-fallback, Center/Inside/Outside Rect+RRect+Path verified)
+  [ok] m02_draw_image_and_pool (AUTO/Metal, cg_alloc=2 cg_rel=2 image_live=0)
+  [ok] m02_draw_image_and_pool (CG-fallback, cg_alloc=2 cg_rel=2 image_live=0)
+  [ok] m02_blend_modes (AUTO/Metal, norm=(255,0,255) mult=(0,0,255) scr=(153,0,153) add=(102,102,0))
+  [ok] m02_blend_modes (CG-fallback, norm=(255,0,255) mult=(0,0,255) scr=(153,0,153) add=(102,102,0))
+  [ok] m02_character_index_for_point (hits=[0,1,2,3,4,6,end=7], emoji_surrogate_safe=1, scrolled=2)
+  [ok] m02_def01_partial_damage_shadows (AUTO/Metal@1x, distant+transform+trail_only+inside_box+4K zero_artifact=1)
+  [ok] m02_def01_partial_damage_shadows (AUTO/Metal@2x, distant+transform+trail_only+inside_box+4K zero_artifact=1)
+  [ok] m02_def01_partial_damage_shadows (CG-fallback@1x, distant+transform+trail_only+inside_box+4K zero_artifact=1)
+  [ok] m02_def01_partial_damage_shadows (CG-fallback@2x, distant+transform+trail_only+inside_box+4K zero_artifact=1)
+  [ok] m01_macos_onscreen_window_shell (backend=1 metal_layer=1 presents=3 sync_tx=2)
+  [ok] m01_macos_onscreen_cg_fallback (draw_rect_frames=1 upright_parity=1)
+  [ok] m01_macos_vsync_100_mouse_move_coalescing (100 moves -> 1 commit, live_resize_sync=1)
+  [ok] m01_macos_run_loop_vsync_and_blink (dl_api=1 dl_ticks=10 fb_ticks=10 blink_ticks=3 frames=3 draws=3)
+  [ok] m01_macos_post_onscreen_headless_compatibility (visible=0 sync=1 clean=1)
+  [ok] m01_macos_workspace_phase2_showcase_pixels_and_interactions[AUTO/Metal] (grad+radial+bezier+clippath+image+shadows+tooltip+menu+editor_hv_dblclick clean=1)
+  [ok] m01_macos_workspace_phase2_showcase_pixels_and_interactions[CG-fallback] (grad+radial+bezier+clippath+image+shadows+tooltip+menu+editor_hv_dblclick clean=1)
+  [ok] p2_1_macos_other_mouse_side_buttons_back_forward_middle (back=2 forward=2 middle=4 drags=2 clean=1)
+MACOS_HOST_PASS tests=60 moonbit_init=1 bytes_rc=7560/7560 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_live=0 runtime_clean=1
+==> [native-hosts] prism_demo_app moonbit_init defined symbol count: 1
+==> [native-hosts] Verifying prism_demo_app rejects invalid CLI arguments...
+==> [native-hosts] Running prism_demo_app smoke (AUTO/Metal): --smoke-exit-after-frames 3 --blink-ms 40
+MACOS_DEMO_SMOKE_PASS frames=3 backing_draws=3 total_backing_draws=5 blink_ticks=3 timed_out=0 backend=1 metal_layer=1 metal_presents=5 cg_draws=0 dl_api=1 dl_ticks=7 fb_ticks=8 appearance=0 moonbit_init=1 bytes_rc=4/4 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_live=0 runtime_clean=1
+==> [native-hosts] Running prism_demo_app smoke (CG-fallback+dark): --backend cg --dark --width 900 --height 600 --smoke-exit-after-frames 3 --blink-ms 40
+MACOS_DEMO_SMOKE_PASS frames=3 backing_draws=3 total_backing_draws=5 blink_ticks=3 timed_out=0 backend=2 metal_layer=0 metal_presents=0 cg_draws=4 dl_api=1 dl_ticks=7 fb_ticks=8 appearance=2 moonbit_init=1 bytes_rc=4/4 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_live=0 runtime_clean=1
+==> [native-hosts] Running non-Windows static & protocol checks for platforms/windows/...
+==> [native-hosts] Windows static & protocol boundary checks passed (WINDOWS_STATIC_OK).
+==> [native-hosts] All requested native host checks passed.
+==> All prism CI gates passed.
+=== UPSTREAM DEPS CLEAN ===
+.deps/delta dirty=0
+.deps/layout dirty=0
+.deps/locus dirty=0
+ALL_LOCAL_GATES_PASS=1

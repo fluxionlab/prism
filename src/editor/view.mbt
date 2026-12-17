@@ -259,6 +259,7 @@ pub struct TextEditorView {
   priv mut focus_manager : @focus.FocusManager?
   priv mut focus_node : @focus.FocusId
   priv mut focus_listener : @focus.FocusListenerId
+  priv mut scroll_to_caret_pending : Bool
 }
 
 ///|
@@ -304,6 +305,7 @@ fn make_rejected_view(
     focus_manager: None,
     focus_node: @focus.FocusId::none(),
     focus_listener: @focus.FocusListenerId::none(),
+    scroll_to_caret_pending: true,
   }
 }
 
@@ -469,6 +471,7 @@ pub fn TextEditorView::new(
     focus_manager: None,
     focus_node: @focus.FocusId::none(),
     focus_listener: @focus.FocusListenerId::none(),
+    scroll_to_caret_pending: true,
   }
   view.register_pointer_listeners()
   match (focus_manager, focus_node) {
@@ -510,6 +513,11 @@ fn TextEditorView::register_pointer_listeners(self : TextEditorView) -> Unit {
       @locus.PointerEventKind::Cancel,
       ctx => self.handle_pointer_cancel(ctx),
     )
+    let h_wheel = self.router.on(
+      self.scene_root,
+      @locus.PointerEventKind::Wheel,
+      ctx => self.handle_pointer_wheel(ctx),
+    )
     if h_down.is_valid() {
       self.pointer_listeners.push(h_down)
     }
@@ -521,6 +529,9 @@ fn TextEditorView::register_pointer_listeners(self : TextEditorView) -> Unit {
     }
     if h_cancel.is_valid() {
       self.pointer_listeners.push(h_cancel)
+    }
+    if h_wheel.is_valid() {
+      self.pointer_listeners.push(h_wheel)
     }
   })
 }
@@ -934,6 +945,7 @@ pub fn TextEditorView::set_style(
       ),
     )
   }
+  self.scroll_to_caret_pending = true
   self.sync_visuals()
 }
 
@@ -1063,14 +1075,16 @@ fn TextEditorView::sync_scroll_to_caret(
   if sx < 0.0 {
     sx = 0.0
   }
-  if cx + cw - sx > view_right {
-    sx = cx + cw - view_right
-  }
-  if cx - sx < view_left {
-    sx = cx - view_left
-  }
-  if sx < 0.0 {
-    sx = 0.0
+  if self.scroll_to_caret_pending {
+    if cx + cw - sx > view_right {
+      sx = cx + cw - view_right
+    }
+    if cx - sx < view_left {
+      sx = cx - view_left
+    }
+    if sx < 0.0 {
+      sx = 0.0
+    }
   }
   if self.state.is_single_line() {
     sy = 0.0
@@ -1087,20 +1101,131 @@ fn TextEditorView::sync_scroll_to_caret(
     if sy < 0.0 {
       sy = 0.0
     }
-    if cy + ch - sy > view_bottom {
-      sy = cy + ch - view_bottom
-    }
-    if cy - sy < view_top {
-      sy = cy - view_top
-    }
-    if sy < 0.0 {
-      sy = 0.0
+    if self.scroll_to_caret_pending {
+      if cy + ch - sy > view_bottom {
+        sy = cy + ch - view_bottom
+      }
+      if cy - sy < view_top {
+        sy = cy - view_top
+      }
+      if sy < 0.0 {
+        sy = 0.0
+      }
     }
   }
   if (sx - cur.x()).abs() > 1.0e-6 || (sy - cur.y()).abs() > 1.0e-6 {
     ignore(
       self.scene.set_scroll_offset(self.scene_root, @locus.Vec2::new(sx, sy)),
     )
+  }
+}
+
+///|
+fn TextEditorView::handle_pointer_wheel(
+  self : TextEditorView,
+  ctx : @locus.PointerEventContext,
+) -> Unit {
+  if !self.alive {
+    return
+  }
+  let ev = ctx.event()
+  let raw_dx = ev.delta_x()
+  let raw_dy = ev.delta_y()
+  let dx = if raw_dx.is_nan() || raw_dx.is_inf() { 0.0 } else { raw_dx }
+  let dy = if raw_dy.is_nan() || raw_dy.is_inf() { 0.0 } else { raw_dy }
+  if dx == 0.0 && dy == 0.0 {
+    return
+  }
+  let root_rect = match self.scene.rect(self.scene_root) {
+    Some(r) if r.width() > 0.0 && r.height() > 0.0 => r
+    _ => return
+  }
+  let root_w = root_rect.width()
+  let root_h = root_rect.height()
+  let (ox, oy) = self.text_origin_in_root()
+  let (inset_l, inset_r, inset_t, inset_b) = match
+    self.layout.committed_frame(self.layout_box) {
+    Some(box_frame) => {
+      let pad = box_frame.padding()
+      let brd = box_frame.border()
+      (
+        brd.left() + pad.left(),
+        brd.right() + pad.right(),
+        brd.top() + pad.top(),
+        brd.bottom() + pad.bottom(),
+      )
+    }
+    None => (ox, ox, oy, oy)
+  }
+  let cw = self.style.caret_width
+  let view_right = if root_w - inset_l - inset_r >= cw {
+    root_w - inset_r
+  } else {
+    root_w
+  }
+  let view_bottom = if root_h - inset_t - inset_b >= 1.0 {
+    root_h - inset_b
+  } else {
+    root_h
+  }
+  let (text_w, text_h) = match self.layout.committed_frame(self.layout_text) {
+    Some(tf) => {
+      let w = if tf.content_size().width() > tf.rect().width() {
+        tf.content_size().width()
+      } else {
+        tf.rect().width()
+      }
+      let h = if tf.content_size().height() > tf.rect().height() {
+        tf.content_size().height()
+      } else {
+        tf.rect().height()
+      }
+      (w, h)
+    }
+    None =>
+      match self.scene.rect(self.scene_text) {
+        Some(tr) => (tr.width(), tr.height())
+        None => (0.0, 0.0)
+      }
+  }
+  let max_sx = if ox + text_w + cw > view_right {
+    ox + text_w + cw - view_right
+  } else {
+    0.0
+  }
+  let max_sy = if self.state.is_single_line() {
+    0.0
+  } else if oy + text_h > view_bottom {
+    oy + text_h - view_bottom
+  } else {
+    0.0
+  }
+  let cur = self.scene
+    .scroll_offset(self.scene_root)
+    .unwrap_or(@locus.Vec2::zero())
+  let mut next_sx = cur.x() + dx
+  if next_sx < 0.0 {
+    next_sx = 0.0
+  }
+  if next_sx > max_sx {
+    next_sx = max_sx
+  }
+  let mut next_sy = if self.state.is_single_line() { 0.0 } else { cur.y() + dy }
+  if next_sy < 0.0 {
+    next_sy = 0.0
+  }
+  if next_sy > max_sy {
+    next_sy = max_sy
+  }
+  if (next_sx - cur.x()).abs() > 1.0e-6 || (next_sy - cur.y()).abs() > 1.0e-6 {
+    self.scroll_to_caret_pending = false
+    ignore(
+      self.scene.set_scroll_offset(
+        self.scene_root,
+        @locus.Vec2::new(next_sx, next_sy),
+      ),
+    )
+    ctx.stop_propagation()
   }
 }
 
@@ -1586,6 +1711,7 @@ fn TextEditorView::handle_pointer_down(
     self.dragging_pointer = Some(pid)
   }
   self.caret_blink_on = true
+  self.scroll_to_caret_pending = true
   self.sync_visuals()
 }
 
@@ -1621,6 +1747,7 @@ fn TextEditorView::handle_pointer_move(
       self.apply_drag_hit(hit)
       ignore(self.sync_text_to_layout())
       self.caret_blink_on = true
+      self.scroll_to_caret_pending = true
       self.sync_visuals()
     }
     None => ()
@@ -1663,6 +1790,7 @@ fn TextEditorView::handle_pointer_up(
         }
       }
       self.release_active_capture()
+      self.scroll_to_caret_pending = true
       self.sync_visuals()
     }
     _ => ()
@@ -1794,6 +1922,7 @@ fn TextEditorView::after_state_mutation(self : TextEditorView) -> Unit {
   }
   ignore(self.sync_text_to_layout())
   self.caret_blink_on = true
+  self.scroll_to_caret_pending = true
   self.sync_visuals()
 }
 
@@ -1867,6 +1996,16 @@ pub fn TextEditorView::delete_word_forward(self : TextEditorView) -> Bool {
     return false
   }
   let changed = self.state.delete_word_forward()
+  self.after_state_mutation()
+  changed
+}
+
+///|
+pub fn TextEditorView::delete_to_line_start(self : TextEditorView) -> Bool {
+  if !self.alive {
+    return false
+  }
+  let changed = self.state.delete_to_line_start()
   self.after_state_mutation()
   changed
 }
@@ -2101,6 +2240,130 @@ pub fn TextEditorView::move_down(
   }
   self.after_state_mutation()
   moved
+}
+
+///|
+fn TextEditorView::estimate_page_lines(
+  self : TextEditorView,
+  query : &@layout.TextLayoutQuery,
+) -> Int32 {
+  let root_h = match self.scene.rect(self.scene_root) {
+    Some(r) if r.height() > 0.0 => r.height()
+    _ => return 10
+  }
+  let (_, oy) = self.text_origin_in_root()
+  let (inset_t, inset_b) = match self.layout.committed_frame(self.layout_box) {
+    Some(box_frame) => {
+      let pad = box_frame.padding()
+      let brd = box_frame.border()
+      (brd.top() + pad.top(), brd.bottom() + pad.bottom())
+    }
+    None => (oy, oy)
+  }
+  let inner_h = if root_h - inset_t - inset_b >= 1.0 {
+    root_h - inset_t - inset_b
+  } else {
+    root_h
+  }
+  let line_h = match
+    self.layout.caret_rect(self.layout_text, self.state.caret_offset(), query) {
+    Some(r) if r.height() > 0.0 => r.height()
+    _ => fallback_line_height(self.style.text_style)
+  }
+  let steps = (inner_h / line_h).floor().to_int()
+  if steps < 1 {
+    1
+  } else {
+    steps
+  }
+}
+
+///|
+/// Moves the caret up by one viewport page (at least 1 line), preserving
+/// preferred horizontal column/x and synchronizing internal scroll.
+pub fn TextEditorView::move_page_up(
+  self : TextEditorView,
+  extend_selection~ : Bool = false,
+  query? : &@layout.TextLayoutQuery,
+) -> Bool {
+  if !self.alive {
+    return false
+  }
+  let q = match query {
+    Some(override_q) => override_q
+    None => self.query
+  }
+  let steps = self.estimate_page_lines(q)
+  let layout_fresh = !self.layout.is_dirty(self.layout_text) &&
+    self.state.display_text() == self.last_synced_text
+  let shaped_opt : @layout.ShapedTextId? = if layout_fresh {
+    match self.layout.committed_frame(self.layout_text) {
+      Some(frame) if !frame.shaped_text_id().is_none() =>
+        Some(frame.shaped_text_id())
+      _ => None
+    }
+  } else {
+    None
+  }
+  let mut moved_any = false
+  for _i = 0; _i < steps; _i = _i + 1 {
+    let step_moved = match shaped_opt {
+      Some(sid) if self.state.display_text() == self.last_synced_text =>
+        self.state.move_up_with_layout(sid, q, extend_selection~)
+      _ => self.state.move_up(extend_selection~)
+    }
+    if step_moved {
+      moved_any = true
+    } else {
+      break
+    }
+  }
+  self.after_state_mutation()
+  moved_any
+}
+
+///|
+/// Moves the caret down by one viewport page (at least 1 line), preserving
+/// preferred horizontal column/x and synchronizing internal scroll.
+pub fn TextEditorView::move_page_down(
+  self : TextEditorView,
+  extend_selection~ : Bool = false,
+  query? : &@layout.TextLayoutQuery,
+) -> Bool {
+  if !self.alive {
+    return false
+  }
+  let q = match query {
+    Some(override_q) => override_q
+    None => self.query
+  }
+  let steps = self.estimate_page_lines(q)
+  let layout_fresh = !self.layout.is_dirty(self.layout_text) &&
+    self.state.display_text() == self.last_synced_text
+  let shaped_opt : @layout.ShapedTextId? = if layout_fresh {
+    match self.layout.committed_frame(self.layout_text) {
+      Some(frame) if !frame.shaped_text_id().is_none() =>
+        Some(frame.shaped_text_id())
+      _ => None
+    }
+  } else {
+    None
+  }
+  let mut moved_any = false
+  for _i = 0; _i < steps; _i = _i + 1 {
+    let step_moved = match shaped_opt {
+      Some(sid) if self.state.display_text() == self.last_synced_text =>
+        self.state.move_down_with_layout(sid, q, extend_selection~)
+      _ => self.state.move_down(extend_selection~)
+    }
+    if step_moved {
+      moved_any = true
+    } else {
+      break
+    }
+  }
+  self.after_state_mutation()
+  moved_any
 }
 
 ///|

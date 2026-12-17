@@ -116,7 +116,7 @@ ${范围}，深度求证其中指出的所有问题，如果问题存在就进�
 
 | id | 优先级 | 状态 | 类型 | 任务名 | 依赖 | 隔离 | 范围 |
 |---|---|---|---|---|---|---|---|
-| Q-01 | P0 | 修复中 | 编排 | prism-core-clock-rc-and-widgets | 无 | worktree | 阅读本文 Q-01 正文 |
+| Q-01 | P0 | 已修复 | 编排 | prism-core-clock-rc-and-widgets | 无 | worktree | 阅读本文 Q-01 正文 |
 | Q-02 | P0 | 修复中 | 编排 | prism-native-ime-text-gpu-and-menu | 无 | worktree | 阅读本文 Q-02 正文 |
 | Q-03 | P0 | 未修复 | 编排 | prism-image-api-and-external-app | Q-01, Q-02 | worktree | 阅读本文 Q-03 正文 |
 
@@ -181,7 +181,7 @@ ${范围}，深度求证其中指出的所有问题，如果问题存在就进�
 1. **开放 MoonBit 侧图像池注册/解码/释放公共 API 并点亮 `prism_demo_app` 真实图标（关闭 `[Prism-P0-3]`）**：
    - 在 `src/app/`（`ViewCtx` / `AppSession`）、`src/wire/`、`src/spine_native/` 与 `platforms/`（C11 + macOS CoreGraphics/ImageIO + Windows WIC `IWICImagingFactory`）之间打通图像资源闭环：支持从 MoonBit 代码直接通过 RGBA8 内存字节或 PNG/JPEG 字节/本地文件路径注册/更新/释放 `ImageId`（在作用域销毁或显式释放时回收原生纹理/位图句柄，零泄漏），并在 `prism_demo_app`（macOS & Windows）中让 `workspace_app_root` 的工具栏示例图标真实渲染清晰非空图像。
 2. **开放外部多包 `moon.mod` 自定义业务根注册与双端独立应用打包脚本（关闭 `[Prism-P0-2]`）**：
-   - 在 `src/spine_native/`（及必要的公开入口包）暴露干净的公共根视图注册 API（如 `@spine_native.register_app_root((@app.ViewCtx) -> Unit)` 及初始原生窗口配置透传），并将 `Q-01` 的 `AppSession::advance_clock` / `has_active_timers_or_animations` 正式接通 `Q-02` 的 macOS/Windows 原生 VSync 帧步进循环与窗口失焦通知（确保真窗悬停 500ms `Tooltip` 自动弹出、平滑滚动自动推进且收敛后自动停表休眠）。
+   - 在 `src/spine_native/`（及必要的公开入口包）暴露干净的公共根视图注册 API（如 `@spine_native.register_app_root((@app.ViewCtx) -> Unit)` 及初始原生窗口配置透传），并将 `Q-01` 的 `AppSession::advance_clock` / `has_active_timers_or_animations` 正式接通 `Q-02` 的 macOS/Windows 原生 VSync 帧步进循环与窗口失焦通知（**三项关键跨层联动守则**：① 双端宿主在窗口空闲唤醒派发任何输入事件如 `PointerMove`/`PointerDown` **之前**必须先调用 `advance_clock` 同步当前单调毫秒时钟，防止空闲期间冻结的旧 `clock_ms` 导致 `Tooltip` 计算出过期 `deadline_ms = old_clock + 500` 而在下一帧 16ms 即刻瞬时弹出，且当 `advance_clock` 返回 `false` 且无其它 `needs_frame` 脏位时跳过 `render_frame_wire` 以免 500ms 等待期空发 30 帧空报文；② 验证 Windows `AltGr` 组合键若被显式注册的 `Ctrl+Alt+<key>` 快捷键在 `WM_KEYDOWN` 消费，后续对应的 `WM_CHAR` 被宿主抑制而不重复插入焦点编辑器；③ 在布局补丁非零时同步已注册 `@app.scroll_view` 的自动测量内容尺寸 `sync_content_size_from_layout`）。
    - 新增可复用的外部桌面应用打包脚本（如 `scripts/build-macos-app.sh` 产出含 `Info.plist` 的标准可运行 `.app` 包，以及跨平台/Windows `.exe` 构建脚本或参数化入口，严禁在脚本或文档中硬编码任何本机私有主目录路径以遵守 `check-docs.sh`；关键编译器机制提示：MoonBit `1.0.0-rc2` C 后端仅发射当前根目标 `foreign_library` 包自身声明的 `#export_name` C 导出符号，被作为依赖导入的子包中的 `#export_name("prism_*")` 会被 DCE 裁剪，因此打包外部 `moon.mod` 工程时应由打包脚本在临时构建目录自动生成或使用薄根目标 `foreign_library` C-ABI 转发包装包调用外部业务注册函数，确保完整保留 `prism_*` 导出符号表）。
    - 在 CI 中新增仓库外（`$TMPDIR`）独立多包 `moon.mod` 业务消费者端到端集成测试：在仓库外创建拥有独立 `moon.mod` 与多个子包的桌面应用（综合使用自定义根组件、MoonBit 注册的真实图像渲染、延迟 `Tooltip`、可滚轮多行 `TextEditorView` 与菜单栏），编译链接原生宿主并在 macOS 与 Windows CI 上执行真实窗口启动、首帧渲染与零泄漏退出烟测！
 3. **更新文档与架构总览（关闭 `[Prism-P2-6]`）**：

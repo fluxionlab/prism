@@ -306,6 +306,21 @@ pub fn A11yTree::drain_focus_notifications(
 }
 
 ///|
+fn A11yTree::record_focus_notification(
+  self : A11yTree,
+  notif : A11yFocusNotification,
+) -> Unit {
+  let max_cap = A11Y_MAX_FOCUS_NOTIFICATIONS
+  if max_cap <= 0 {
+    return
+  }
+  while self.focus_notifications.length() >= max_cap {
+    ignore(self.focus_notifications.remove(0))
+  }
+  self.focus_notifications.push(notif)
+}
+
+///|
 /// Returns the published snapshot of `id` as of the most recent `sync()`.
 pub fn A11yTree::published_snapshot(
   self : A11yTree,
@@ -1460,7 +1475,7 @@ pub fn A11yTree::sync(
     self.published_modal_root = new_modal
     self.seq = self.seq + 1
     if focus_changed {
-      self.focus_notifications.push({
+      self.record_focus_notification({
         seq: self.seq,
         previous: prev_focused,
         current: new_focused,
@@ -1529,7 +1544,7 @@ pub fn A11yTree::sync(
   if has_changes {
     self.seq = self.seq + 1
     if focus_changed {
-      self.focus_notifications.push({
+      self.record_focus_notification({
         seq: self.seq,
         previous: prev_focused,
         current: new_focused,
@@ -1564,6 +1579,7 @@ pub fn A11yTree::diagnostics(self : A11yTree) -> A11yDiagnostics {
     published_nodes: self.published.length(),
     dirty_nodes: self.dirty_nodes.length(),
     pending_removed: self.pending_removed.length(),
+    focus_notifications: self.focus_notifications.length(),
     disposed: self.disposed,
   }
 }

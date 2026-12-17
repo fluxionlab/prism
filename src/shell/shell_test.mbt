@@ -453,6 +453,52 @@ test "normalize_local_paths handles file:// URIs, backslashes, redundant/trailin
 }
 
 ///|
+test "REQ-07: normalize_local_path preserves Windows UNC file:// URIs with spaces, percent-encoding, and Unicode" {
+  assert_eq(
+    @shell.normalize_local_path("file://server/share/doc.txt"),
+    "//server/share/doc.txt",
+  )
+  assert_eq(
+    @shell.normalize_local_path("file:////server/share/doc.txt"),
+    "//server/share/doc.txt",
+  )
+  assert_eq(
+    @shell.normalize_local_path(
+      "FILE://fileserver/share/%E6%B5%8B%E8%AF%95%20%F0%9F%9A%80/doc.txt/",
+    ),
+    "//fileserver/share/测试 🚀/doc.txt",
+  )
+  assert_eq(
+    @shell.normalize_local_path(
+      "file:////fileserver/share//%E6%96%87%E6%A1%A3%201/%F0%9F%98%80.md///",
+    ),
+    "//fileserver/share/文档 1/😀.md",
+  )
+  assert_eq(
+    @shell.normalize_local_path("file://server/share/"),
+    "//server/share",
+  )
+  // Negative controls: localhost, POSIX, drive letter, and backslash UNC stay intact.
+  assert_eq(
+    @shell.normalize_local_path("file://localhost//tmp/a.txt"),
+    "/tmp/a.txt",
+  )
+  assert_eq(
+    @shell.normalize_local_path("file://LOCALHOST/C:/Users/a.txt"),
+    "C:/Users/a.txt",
+  )
+  assert_eq(@shell.normalize_local_path("file:///tmp/a.txt"), "/tmp/a.txt")
+  assert_eq(
+    @shell.normalize_local_path("file:///C:/Users/a.txt"),
+    "C:/Users/a.txt",
+  )
+  assert_eq(
+    @shell.normalize_local_path("\\\\server\\share\\doc.txt"),
+    "//server/share/doc.txt",
+  )
+}
+
+///|
 test "DropRouter enforces ClipShape::RoundedRect corner clipping and scroll W_children precision via @locus.hit_test" {
   let rt = @delta.Runtime::new()
   let scene = @locus.scene_graph(rt)

@@ -1,0 +1,64 @@
+=== PRE-MERGE CHECK ===
+2026-12-17T11:40:15Z
+From github.com:fluxionlab/prism
+   1ca4f3a..cf3f6a4  prism-native-ime-text-gpu-and-menu -> origin/prism-native-ime-text-gpu-and-menu
+PRE_ORIGIN_MAIN=15f315a3358e66e324cb2533dc3edd13b93710d9
+BRANCH_HEAD=8de919a892e936cb5fbf42f4317857b8dabe3e8d
+=== GH PR MERGE ===
+=== POST-MERGE FETCH & VERIFY ===
+From github.com:fluxionlab/prism
+   15f315a..d100876  main       -> origin/main
+POST_ORIGIN_MAIN=d10087692240d70cff8e7f36d0381b0d623b1018
+BRANCH_HEAD=8de919a892e936cb5fbf42f4317857b8dabe3e8d
+IS_ANCESTOR_RC=0
+=== PR FINAL VIEW ===
+{"baseRefName":"main","headRefOid":"8de919a892e936cb5fbf42f4317857b8dabe3e8d","mergeCommit":{"oid":"d10087692240d70cff8e7f36d0381b0d623b1018"},"mergedAt":"2026-12-17T11:40:21Z","number":12,"state":"MERGED","url":"https://github.com/fluxionlab/prism/pull/12"}
+=== ORIGIN/MAIN LOG TOP 5 ===
+d100876 Merge pull request #12 from fluxionlab/prism-core-clock-rc-and-widgets
+8de919a feat(editor,virtual,app): add default wheel scroll, desktop editor shortcuts, and button disabled/keyboard activation (REQ-09, M-03.1)
+321bb97 fix(virtual): eliminate VirtualTree dual-copy pin drift via single-authority external_pinned_keys (DEF-01, M-02.2)
+4c6e61b fix(a11y,virtual,shell,app): bound focus notifications, prune pinned keys, fix UNC file URI & drop payload, preserve pointer capture and menu owner gen (M-02.2)
+194b667 feat(app,widgets): allow Option/AltGr printable input and wire monotonic clock for tooltips & smooth scroll (M-02.1)
+=== PR DIFF FILES (BOUNDARY CHECK) ===
+scripts/check-rc-cleanup.sh
+src/a11y/a11y_test.mbt
+src/a11y/pkg.generated.mbti
+src/a11y/tree.mbt
+src/a11y/types.mbt
+src/app/a11y_integration_test.mbt
+src/app/blueprint.mbt
+src/app/controls_interaction_test.mbt
+src/app/desktop_runtime.mbt
+src/app/editor_interaction_test.mbt
+src/app/facade.mbt
+src/app/ownership_and_pointer_test.mbt
+src/app/pkg.generated.mbti
+src/app/rc_cleanup_wbtest.mbt
+src/app/session.mbt
+src/app/virtual_host.mbt
+src/app/workspace.mbt
+src/editor/pkg.generated.mbti
+src/editor/state.mbt
+src/editor/view.mbt
+src/editor/view_test.mbt
+src/focus/focus_test.mbt
+src/focus/list_binding.mbt
+src/focus/manager.mbt
+src/shell/dnd.mbt
+src/shell/dnd_wbtest.mbt
+src/shell/shell_test.mbt
+src/virtual/pkg.generated.mbti
+src/virtual/rc_cleanup_wbtest.mbt
+src/virtual/virtual_list.mbt
+src/virtual/virtual_list_test.mbt
+src/virtual/virtual_table.mbt
+src/virtual/virtual_table_test.mbt
+src/virtual/virtual_tree.mbt
+src/virtual/virtual_tree_test.mbt
+src/virtual/virtual_wheel_test.mbt
+src/widgets/overlay.mbt
+src/widgets/overlay_test.mbt
+src/widgets/pkg.generated.mbti
+src/widgets/rc_cleanup_wbtest.mbt
+src/widgets/scroll_view.mbt
+src/widgets/tooltip.mbt

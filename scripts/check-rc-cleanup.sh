@@ -185,7 +185,7 @@ function splitTopLevelCommas(str) {
 function parseParamList(paramsStr) {
   const result = [];
   for (const part of splitTopLevelCommas(paramsStr)) {
-    const m = part.match(/^([a-z_][A-Za-z0-9_]*)~?\s*(?::\s*([\s\S]+))?$/);
+    const m = part.match(/^([a-z_][A-Za-z0-9_]*)[~?]?\s*(?::\s*([\s\S]+))?$/);
     if (m) {
       result.push({
         name: m[1],
@@ -221,6 +221,20 @@ function isMethodCalled(code, typeName, methodName) {
   const dotRe = new RegExp(`\\.\\s*${escapeRegExp(methodName)}\\s*\\(`);
   if (dotRe.test(code)) return true;
   const qualRe = new RegExp(`\\b${escapeRegExp(typeName)}\\s*::\\s*${escapeRegExp(methodName)}\\s*\\(`);
+  return qualRe.test(code);
+}
+
+function isQualifiedMethodCalled(code, pkgShort, typeName, methodName) {
+  const qualRe = new RegExp(
+    `@${escapeRegExp(pkgShort)}\\s*\\.\\s*${escapeRegExp(typeName)}\\s*::\\s*${escapeRegExp(methodName)}\\s*\\(`
+  );
+  return qualRe.test(code);
+}
+
+function isQualifiedBareCalled(code, pkgShort, fnName) {
+  const qualRe = new RegExp(
+    `@${escapeRegExp(pkgShort)}\\s*\\.\\s*${escapeRegExp(fnName)}\\s*\\(`
+  );
   return qualRe.test(code);
 }
 
@@ -422,12 +436,38 @@ function extractStructFieldBindings(fnBody, fieldNames) {
   return bindings;
 }
 
+// ---------------------------------------------------------------------------
+// 3b. Container & constructor structural helpers
+// ---------------------------------------------------------------------------
+const CONTAINER_HEAD_RE = /^(?:@[A-Za-z0-9_]+\.)?(Map|Array|SlotPool|FixedArray|Deque)\[/;
+
+function unwrapRefInnerType(rawType) {
+  const m = rawType.trim().match(/^Ref\[([\s\S]+)\]$/);
+  return m ? m[1].trim() : null;
+}
+
+function getCollectionKind(rawType) {
+  const trimmed = rawType.trim();
+  const direct = trimmed.match(CONTAINER_HEAD_RE);
+  if (direct) {
+    return { wrappedInRef: false, kind: direct[1], optional: /\?$/.test(trimmed) };
+  }
+  const inner = unwrapRefInnerType(trimmed);
+  if (inner) {
+    const innerMatch = inner.match(CONTAINER_HEAD_RE);
+    if (innerMatch) {
+      return { wrappedInRef: true, kind: innerMatch[1], optional: /\?$/.test(inner) };
+    }
+  }
+  return null;
+}
+
 function isCollectionType(rawType) {
-  return /^(?:Map|Array|SlotPool)\[/.test(rawType);
+  return getCollectionKind(rawType) !== null;
 }
 
 function isRefType(rawType) {
-  return /^Ref\[/.test(rawType);
+  return /^Ref\[/.test(rawType.trim());
 }
 
 function isMutableOrContainerField(field) {
@@ -439,8 +479,107 @@ function makeTypeNameRe(typeName) {
   return new RegExp(`(?:^|[^A-Za-z0-9_@.])${escaped}(?=$|[^A-Za-z0-9_])`);
 }
 
+function extractReturnTypeExpr(retPart) {
+  if (!retPart) return "";
+  let s = retPart.trim();
+  const arrowIdx = s.indexOf("->");
+  if (arrowIdx >= 0) {
+    s = s.slice(arrowIdx + 2).trim();
+  }
+  s = s.replace(/\braise\b[\s\S]*$/, "").replace(/\bnoraise\b[\s\S]*$/, "").trim();
+  return s;
+}
+
+function returnsStructType(fn, sName) {
+  const retExpr = extractReturnTypeExpr(fn.retType);
+  if (!retExpr) return false;
+  if (makeTypeNameRe(sName).test(retExpr)) return true;
+  if (fn.name.startsWith(`${sName}::`) && makeTypeNameRe("Self").test(retExpr)) {
+    return true;
+  }
+  return false;
+}
+
+function takesParamOfType(fn, sName) {
+  const sRe = makeTypeNameRe(sName);
+  const selfRe = makeTypeNameRe("Self");
+  return fn.parsedParams.some((p) => {
+    if (!p.type) return false;
+    if (sRe.test(p.type)) return true;
+    if (fn.name.startsWith(`${sName}::`) && selfRe.test(p.type)) return true;
+    return false;
+  });
+}
+
+// Check whether `code` contains a MoonBit struct literal constructing `structDecl`.
+// In MoonBit, a non-spread struct literal must list every field of `structDecl`
+// (either `field: expr` or shorthand `field`), and a spread literal `{ ..base, field: expr }`
+// must list only valid fields of `structDecl`.
+function bodyConstructsStructLiteral(code, structDecl) {
+  if (!structDecl || structDecl.fields.length === 0) return false;
+  const fieldSet = new Set(structDecl.fields.map((f) => f.name));
+  const fieldCount = structDecl.fields.length;
+
+  for (let i = 0; i < code.length; i++) {
+    if (code[i] !== "{") continue;
+    const closeIdx = findMatchingDelim(code, i, "{", "}");
+    if (closeIdx <= i) continue;
+    const inner = code.slice(i + 1, closeIdx).trim();
+    if (!inner) continue;
+    const items = splitTopLevelCommas(inner);
+    if (items.length === 0) continue;
+
+    let valid = true;
+    let hasSpread = false;
+    const matchedFields = new Set();
+
+    for (const rawItem of items) {
+      const item = rawItem.trim();
+      if (!item) continue;
+      if (item.startsWith("..")) {
+        hasSpread = true;
+        continue;
+      }
+      const kv = item.match(/^([a-z_][A-Za-z0-9_]*)\s*:\s*([\s\S]+)$/);
+      if (kv) {
+        if (!fieldSet.has(kv[1])) {
+          valid = false;
+          break;
+        }
+        matchedFields.add(kv[1]);
+        continue;
+      }
+      const shorthand = item.match(/^([a-z_][A-Za-z0-9_]*)$/);
+      if (shorthand) {
+        if (!fieldSet.has(shorthand[1])) {
+          valid = false;
+          break;
+        }
+        matchedFields.add(shorthand[1]);
+        continue;
+      }
+      valid = false;
+      break;
+    }
+
+    if (valid) {
+      if (hasSpread && matchedFields.size >= 1) return true;
+      if (!hasSpread && matchedFields.size === fieldCount) return true;
+    }
+  }
+  return false;
+}
+
+function bodyHasExplicitTypedStructLiteral(code, structDecl) {
+  const sEsc = escapeRegExp(structDecl.name);
+  const typedLetRe = new RegExp(`:\\s*${sEsc}(?:\\[[^\\]]*\\])?\\s*=\\s*\\{`);
+  const qualLitRe = new RegExp(`(?:^|[^A-Za-z0-9_@.])${sEsc}\\s*::\\s*\\{`);
+  if (!typedLetRe.test(code) && !qualLitRe.test(code)) return false;
+  return bodyConstructsStructLiteral(code, structDecl);
+}
+
 function matchArgToCalleeParam(argExpr, argIdx, calleeParams) {
-  const labelMatch = argExpr.match(/^([a-z_][A-Za-z0-9_]*)~?\s*=\s*([\s\S]+)$/);
+  const labelMatch = argExpr.match(/^([a-z_][A-Za-z0-9_]*)[~?]?\s*=\s*([\s\S]+)$/);
   if (labelMatch) {
     const p = calleeParams.find((cp) => cp.name === labelMatch[1]);
     return p ? { paramName: p.name, expr: labelMatch[2].trim() } : null;
@@ -462,7 +601,7 @@ function isFieldClearedInCode(
 ) {
   const fname = field.name;
   const rawType = field.rawType;
-  const isCol = isCollectionType(rawType);
+  const colInfo = getCollectionKind(rawType);
   const isRef = isRefType(rawType);
 
   // Check if field holds a closure-bearing enum
@@ -478,20 +617,82 @@ function isFieldClearedInCode(
     boundVars ? [...boundVars] : allowDotField ? [fname] : []
   );
 
-  // 1. Collection field: `.clear()`
-  if (isCol) {
+  // 1. Collection field (Map, Array, SlotPool, FixedArray, Deque, and Ref[...] wrapping any of them)
+  if (colInfo) {
+    const accessPatterns = [];
     if (allowDotField) {
-      const dotClearRe = new RegExp(`\\.${fname}\\s*\\.\\s*clear\\s*\\(`);
-      if (dotClearRe.test(code)) return true;
+      accessPatterns.push(`\\.${fname}`);
       for (const ownerField of ownerCoreFieldNames || []) {
-        if (new RegExp(`\\.${ownerField}\\s*\\.\\s*${fname}\\s*\\.\\s*clear\\s*\\(`).test(code)) {
-          return true;
-        }
+        accessPatterns.push(`\\.${ownerField}\\s*\\.\\s*${fname}`);
       }
     }
     for (const v of varsToCheck) {
-      const varClearRe = new RegExp(`\\b${v}\\s*\\.\\s*clear\\s*\\(`);
-      if (varClearRe.test(code)) return true;
+      accessPatterns.push(`\\b${escapeRegExp(v)}`);
+    }
+
+    const canReassign = colInfo.wrappedInRef || field.isMut;
+    const hasLoop = /\b(?:for|while)\b/.test(code);
+
+    for (const acc of accessPatterns) {
+      const target = colInfo.wrappedInRef ? `${acc}\\s*\\.\\s*val` : acc;
+      if (colInfo.kind === "FixedArray") {
+        if (new RegExp(`${target}\\s*\\.\\s*fill\\s*\\(\\s*None\\s*\\)`).test(code)) {
+          return true;
+        }
+        if (
+          hasLoop &&
+          new RegExp(`${target}\\s*\\[\\s*[a-z_][A-Za-z0-9_]*\\s*\\]\\s*=\\s*None\\b`).test(code)
+        ) {
+          return true;
+        }
+        if (canReassign) {
+          if (new RegExp(`${target}\\s*=\\s*\\[\\s*\\]`).test(code)) return true;
+          if (new RegExp(`${target}\\s*=\\s*FixedArray\\s*::\\s*make\\s*\\(\\s*0\\b`).test(code)) {
+            return true;
+          }
+          if (colInfo.optional && new RegExp(`${target}\\s*=\\s*None\\b`).test(code)) {
+            return true;
+          }
+        }
+      } else {
+        // Array, Map, SlotPool, Deque
+        if (new RegExp(`${target}\\s*\\.\\s*clear\\s*\\(`).test(code)) {
+          return true;
+        }
+        if (canReassign) {
+          if (
+            colInfo.kind === "Array" &&
+            new RegExp(`${target}\\s*=\\s*(?:\\[\\s*\\]|Array\\s*::\\s*new\\s*\\()`).test(code)
+          ) {
+            return true;
+          }
+          if (
+            colInfo.kind === "Map" &&
+            new RegExp(
+              `${target}\\s*=\\s*(?:Map\\s*\\(\\s*\\[\\s*\\]\\s*\\)|Map\\s*::\\s*new\\s*\\(|\\{\\s*\\})`
+            ).test(code)
+          ) {
+            return true;
+          }
+          if (
+            colInfo.kind === "Deque" &&
+            new RegExp(
+              `${target}\\s*=\\s*(?:@[A-Za-z0-9_]+\\s*\\.\\s*)?(?:Deque\\s*::\\s*)?new\\s*\\(`
+            ).test(code)
+          ) {
+            return true;
+          }
+          if (
+            colInfo.kind === "SlotPool" &&
+            new RegExp(`${target}\\s*=\\s*SlotPool\\s*::\\s*new\\s*\\(`).test(code)
+          ) {
+            return true;
+          }
+          if (colInfo.optional && new RegExp(`${target}\\s*=\\s*None\\b`).test(code)) {
+            return true;
+          }
+        }
+      }
     }
     return false;
   }
@@ -547,9 +748,7 @@ function isFieldClearedInCode(
       } else if (field.isMut && allowDotField) {
         if (new RegExp(`\\.${fname}\\s*=\\s*${rhsPattern}`).test(code)) return true;
         for (const ownerField of ownerCoreFieldNames || []) {
-          if (new RegExp(`\\.${ownerField}\\s*\\.\\s*${fname}\\s*=\\s*${rhsPattern}`).test(code)) {
-            return true;
-          }
+          if (new RegExp(`\\.${ownerField}\\s*\\.\\s*${fname}\\s*=\\s*${rhsPattern}`).test(code)) return true;
         }
       }
     }
@@ -621,9 +820,10 @@ function auditRoot(rootDir) {
   const auditedRecords = [];
   let totalClosureEnums = 0;
 
-  // Pre-parse all packages so cross-package `pub` closure-bearing enums are also tracked
+  // Pre-parse all packages so cross-package `pub` closure-bearing enums & structs are tracked
   const parsedPackages = new Map();
   const publicClosureEnums = new Map(); // `@pkgName.EnumName` -> enumDecl
+  const publicClosureStructs = new Map(); // `@pkgName.StructName` -> { pkgDir, structDecl }
 
   for (const [pkgDir, files] of [...pkgFilesMap.entries()].sort()) {
     const pkgEnums = [];
@@ -652,11 +852,71 @@ function auditRoot(rootDir) {
       }
     }
 
-    parsedPackages.set(pkgDir, { pkgEnums, pkgStructs, pkgFuncs, pkgCleanSrcs });
+    const structByName = new Map(pkgStructs.map((s) => [s.name, s]));
+    const directHolderMap = new Map(); // childStructName -> Array<{ holderName, fieldName }>
+    for (const s of pkgStructs) {
+      for (const f of s.fields) {
+        if (isCollectionType(f.rawType)) continue;
+        for (const other of pkgStructs) {
+          if (other.name === s.name) continue;
+          if (makeTypeNameRe(other.name).test(f.rawType)) {
+            if (!directHolderMap.has(other.name)) directHolderMap.set(other.name, []);
+            directHolderMap.get(other.name).push({ holderName: s.name, fieldName: f.name });
+          }
+        }
+      }
+    }
+
+    parsedPackages.set(pkgDir, {
+      pkgDir,
+      pkgShortName,
+      pkgEnums,
+      pkgStructs,
+      pkgFuncs,
+      pkgCleanSrcs,
+      structByName,
+      directHolderMap,
+    });
   }
 
+  // Pass 0: discover cross-package `pub` structs holding direct closures or closure enums
   for (const [pkgDir, pkgData] of [...parsedPackages.entries()].sort()) {
-    const { pkgEnums, pkgStructs, pkgFuncs, pkgCleanSrcs } = pkgData;
+    const { pkgShortName, pkgEnums, pkgStructs } = pkgData;
+    const localClosureEnums = new Set();
+    for (const e of pkgEnums) {
+      if (e.variants.some((v) => v.hasClosure)) localClosureEnums.add(e.name);
+    }
+    for (const qualName of publicClosureEnums.keys()) {
+      localClosureEnums.add(qualName);
+    }
+    for (const s of pkgStructs) {
+      if (!s.vis.startsWith("pub")) continue;
+      const hasDirectClosure = s.fields.some((f) => {
+        if (f.rawType.includes("->")) return true;
+        for (const ename of localClosureEnums) {
+          if (makeTypeNameRe(ename).test(f.rawType)) return true;
+        }
+        return false;
+      });
+      if (hasDirectClosure) {
+        publicClosureStructs.set(`@${pkgShortName}.${s.name}`, { pkgDir, structDecl: s });
+      }
+    }
+  }
+
+  // Track audited `subsystem-dispose` records for Pass 2 cross-package parent/scope verification
+  const subsystemRecords = [];
+
+  for (const [pkgDir, pkgData] of [...parsedPackages.entries()].sort()) {
+    const {
+      pkgShortName,
+      pkgEnums,
+      pkgStructs,
+      pkgFuncs,
+      pkgCleanSrcs,
+      structByName,
+      directHolderMap,
+    } = pkgData;
 
     // 4a. Identify closure-bearing enums visible in this package (local + cross-package pub)
     const closureEnums = new Map();
@@ -668,8 +928,6 @@ function auditRoot(rootDir) {
     for (const [qualName, e] of publicClosureEnums.entries()) {
       closureEnums.set(qualName, e);
     }
-
-    const structByName = new Map(pkgStructs.map((s) => [s.name, s]));
 
     // 4b. Identify structs with direct closure or closure-enum fields
     const directClosureStructs = new Set();
@@ -696,37 +954,49 @@ function auditRoot(rootDir) {
       }
     }
 
-    // 4c. Map which structs hold collections (`Array[E]`, `Map[_, E]`, `SlotPool[E]`)
-    //     of passive `priv struct` closure-entry records.
-    const entryOwners = new Map();
+    // 4c. Map which structs hold collections (`Map`, `Array`, `SlotPool`, `FixedArray`,
+    //     `Deque`, and `Ref[...]` wrapping any of them) of ANY closure-bearing struct
+    //     (regardless of `priv` / default-internal / `pub`, including cross-package `pub`).
+    const entryOwners = new Map(); // localTargetName -> Array<{ ownerStruct, ownerField }>
     const containerEntryFields = new Map(); // ownerStructName -> Array<{ field, entryStructName }>
+    const containerFieldSeen = new Set(); // `${ownerStruct}.${fieldName}.${targetName}`
+    const closureHoldingStructs = new Set(directClosureStructs);
 
-    for (const s of pkgStructs) {
-      for (const f of s.fields) {
-        if (!isCollectionType(f.rawType)) continue;
-        for (const targetName of directClosureStructs) {
-          if (targetName === s.name) continue;
-          const target = structByName.get(targetName);
-          if (!target || target.vis !== "priv") continue;
-          if (new RegExp(`\\b${targetName}\\b`).test(f.rawType)) {
+    let containerChanged = true;
+    while (containerChanged) {
+      containerChanged = false;
+      for (const s of pkgStructs) {
+        for (const f of s.fields) {
+          if (!isCollectionType(f.rawType)) continue;
+          // Local closure-holding structs (all visibilities: priv, internal, pub)
+          for (const targetName of [...closureHoldingStructs]) {
+            if (targetName === s.name) continue;
+            if (!makeTypeNameRe(targetName).test(f.rawType)) continue;
+            const seenKey = `${s.name}.${f.name}.${targetName}`;
+            if (containerFieldSeen.has(seenKey)) continue;
+            containerFieldSeen.add(seenKey);
             if (!entryOwners.has(targetName)) entryOwners.set(targetName, []);
             entryOwners.get(targetName).push({ ownerStruct: s.name, ownerField: f });
             if (!containerEntryFields.has(s.name)) containerEntryFields.set(s.name, []);
             containerEntryFields.get(s.name).push({ field: f, entryStructName: targetName });
+            if (!closureHoldingStructs.has(s.name)) {
+              closureHoldingStructs.add(s.name);
+              containerChanged = true;
+            }
           }
-        }
-      }
-    }
-
-    // Also map struct -> parent structs holding it directly (e.g. AppSession holds AppCore in `core`)
-    const directHolderMap = new Map(); // childStructName -> Array<{ holderName, fieldName }>
-    for (const s of pkgStructs) {
-      for (const f of s.fields) {
-        for (const other of pkgStructs) {
-          if (other.name === s.name) continue;
-          if (new RegExp(`\\b${other.name}\\b`).test(f.rawType)) {
-            if (!directHolderMap.has(other.name)) directHolderMap.set(other.name, []);
-            directHolderMap.get(other.name).push({ holderName: s.name, fieldName: f.name });
+          // Cross-package `pub` closure-bearing structs
+          for (const [qualTarget, info] of publicClosureStructs.entries()) {
+            if (info.pkgDir === pkgDir) continue;
+            if (!makeTypeNameRe(qualTarget).test(f.rawType)) continue;
+            const seenKey = `${s.name}.${f.name}.${qualTarget}`;
+            if (containerFieldSeen.has(seenKey)) continue;
+            containerFieldSeen.add(seenKey);
+            if (!containerEntryFields.has(s.name)) containerEntryFields.set(s.name, []);
+            containerEntryFields.get(s.name).push({ field: f, entryStructName: qualTarget });
+            if (!closureHoldingStructs.has(s.name)) {
+              closureHoldingStructs.add(s.name);
+              containerChanged = true;
+            }
           }
         }
       }
@@ -740,16 +1010,41 @@ function auditRoot(rootDir) {
 
     // Helper: find primary functions belonging to struct S (methods `S::...` or constructors returning `S`)
     function functionsForStruct(sName) {
-      const sRe = new RegExp(`\\b${sName}\\b`);
       const matched = [];
       for (const fn of pkgFuncs) {
         if (fn.name.startsWith(`${sName}::`)) {
           matched.push(fn);
-        } else if (!fn.name.includes("::") && sRe.test(fn.retType)) {
+        } else if (!fn.name.includes("::") && returnsStructType(fn, sName)) {
           matched.push(fn);
         }
       }
       return matched;
+    }
+
+    // Helper: find constructor functions for struct S
+    function constructorsForStruct(s) {
+      const sName = s.name;
+      const result = [];
+      const seen = new Set();
+      for (const fn of pkgFuncs) {
+        const retMatches = returnsStructType(fn, sName);
+        const constructsLit = bodyConstructsStructLiteral(fn.body, s);
+        const isOtherTypeMethod = fn.name.includes("::") && !fn.name.startsWith(`${sName}::`);
+        if (retMatches) {
+          if (isOtherTypeMethod && !constructsLit) continue;
+          if (takesParamOfType(fn, sName) && !constructsLit) continue;
+          if (!seen.has(fn)) {
+            seen.add(fn);
+            result.push({ fn, constructsLit });
+          }
+        } else if (bodyHasExplicitTypedStructLiteral(fn.body, s)) {
+          if (!seen.has(fn)) {
+            seen.add(fn);
+            result.push({ fn, constructsLit: true });
+          }
+        }
+      }
+      return result;
     }
 
     // Helper: traverse reachable same-package helper functions invoked from a code snippet
@@ -761,13 +1056,16 @@ function auditRoot(rootDir) {
       callerBindings,
       callerAllowDot,
       callerViaField,
-      callerHolderName
+      callerHolderName,
+      excludedFuncs = null
     ) {
-      const sRe = new RegExp(`\\b${sName}\\b`);
-      const holderRe = callerHolderName ? new RegExp(`\\b${callerHolderName}\\b`) : null;
+      const sRe = makeTypeNameRe(sName);
+      const holderRe = callerHolderName ? makeTypeNameRe(callerHolderName) : null;
       const reached = [];
 
       for (const callee of pkgFuncs) {
+        if (excludedFuncs && excludedFuncs.has(callee)) continue;
+
         if (callee.name.includes("::")) {
           const [ownerType, methodName] = callee.name.split("::");
           if (ownerType === sName && isMethodCalled(code, sName, methodName)) {
@@ -875,8 +1173,8 @@ function auditRoot(rootDir) {
       return changed;
     }
 
-    // Collect all reachable cleanup contexts (fn + bindings) from seed functions of a scope-owned struct
-    function reachableScopeContexts(sName, seedFuncs, allFieldNames) {
+    // Collect all reachable cleanup contexts (fn + bindings) from a single constructor seed
+    function reachableScopeContexts(sName, seedFuncs, allFieldNames, excludedFuncs = null) {
       const states = new Map(); // fn -> { fn, allowDot, bindings }
       const queue = [];
 
@@ -896,7 +1194,8 @@ function auditRoot(rootDir) {
           cur.bindings,
           cur.allowDot,
           null,
-          null
+          null,
+          excludedFuncs
         );
         for (const c of callees) {
           const existing = states.get(c.fn);
@@ -925,7 +1224,7 @@ function auditRoot(rootDir) {
 
     // Collect all code blocks executed inside a single `.on_cleanup(...)` callback body
     // (including cross-file same-package helpers transitively invoked from inside the callback).
-    function expandOnCleanupExecutionUnits(cbBody, ctx, sName, allFieldNames) {
+    function expandOnCleanupExecutionUnits(cbBody, ctx, sName, allFieldNames, excludedFuncs = null) {
       const units = [
         {
           code: cbBody,
@@ -943,7 +1242,8 @@ function auditRoot(rootDir) {
         ctx.bindings,
         ctx.allowDot,
         null,
-        null
+        null,
+        excludedFuncs
       );
       for (const c of initialCallees) {
         const bmap = new Map();
@@ -967,7 +1267,8 @@ function auditRoot(rootDir) {
           cur.bindings,
           cur.allowDot,
           null,
-          null
+          null,
+          excludedFuncs
         );
         for (const c of callees) {
           const existing = visited.get(c.fn);
@@ -995,7 +1296,7 @@ function auditRoot(rootDir) {
     }
 
     // Helper: find teardown methods (`dispose`, `destroy_wire`, `clear_roots`) for struct S
-    // (including direct holder's `destroy_wire`/`dispose` when S is a `priv struct` component like AppCore)
+    // (including direct holder's `destroy_wire`/`dispose` when S is a non-pub component like AppCore)
     function teardownMethodsForStruct(sName) {
       const s = structByName.get(sName);
       const result = [];
@@ -1008,7 +1309,7 @@ function auditRoot(rootDir) {
           result.push({ fn, viaField: null, holderName: null });
         }
       }
-      if (s && s.vis === "priv") {
+      if (s && !s.vis.startsWith("pub")) {
         const holders = directHolderMap.get(sName) || [];
         for (const h of holders) {
           for (const fn of pkgFuncs) {
@@ -1103,10 +1404,10 @@ function auditRoot(rootDir) {
       return fns.some((fn) => /Runtime::new\s*\(/.test(fn.body));
     }
 
-    // Helper: check if priv struct S is ephemeral local-only
+    // Helper: check if non-pub struct S is ephemeral local-only
     function isEphemeralLocalOnly(s) {
-      if (s.vis !== "priv") return false;
-      const sRe = new RegExp(`\\b${s.name}\\b`);
+      if (s.vis.startsWith("pub")) return false;
+      const sRe = makeTypeNameRe(s.name);
       for (const other of pkgStructs) {
         if (other.fields.some((f) => sRe.test(f.rawType))) return false;
       }
@@ -1131,18 +1432,22 @@ function auditRoot(rootDir) {
       const directEntries = structDirectFields.get(sName) || [];
       const entryCols = containerEntryFields.get(sName) || [];
 
-      // Check if this is a priv container-owned entry struct (defer until containers verified)
+      // Passive non-pub container-owned entry struct (defer until owning containers are verified).
+      // `pub` structs MUST NOT be deferred here: they must maintain their own cleanup lifecycle
+      // even when also placed inside a container.
+      const ownTeardowns = teardownMethodsForStruct(sName);
       if (
-        s.vis === "priv" &&
+        !s.vis.startsWith("pub") &&
         entryOwners.has(sName) &&
         !hasOwnerScopeField(s) &&
-        entryCols.length === 0
+        entryCols.length === 0 &&
+        ownTeardowns.length === 0
       ) {
         deferredEntries.push(s);
         continue;
       }
 
-      // Check if this is a priv ephemeral local-only value struct (e.g. MatchedShortcut)
+      // Check if this is a non-pub ephemeral local-only value struct (e.g. MatchedShortcut)
       if (isEphemeralLocalOnly(s)) {
         auditedRecords.push({
           pkgDir,
@@ -1164,57 +1469,120 @@ function auditRoot(rootDir) {
         fieldsToVerify.set(c.field.name, c.field);
       }
       const allFieldNames = [...fieldsToVerify.keys()];
-      const sFuncs = functionsForStruct(sName);
       const scopeOwned = hasOwnerScopeField(s);
       const rootRuntimeOwner = ownsRootDeltaRuntime(s);
 
       if (scopeOwned) {
-        // Scope-owned widget / builder: EVERY closure/enum/collection field MUST be cleared
-        // inside an `.on_cleanup(...)` callback reachable from `sName`'s constructors/methods
-        // (including cross-file same-package `register_*_cleanup` & cleanup helpers).
-        const scopeContexts = reachableScopeContexts(sName, sFuncs, allFieldNames);
-        const onCleanupUnits = [];
-        for (const ctx of scopeContexts) {
-          const cleanupBodies = extractOnCleanupBodies(ctx.fn.body);
-          for (const cbBody of cleanupBodies) {
-            onCleanupUnits.push(
-              ...expandOnCleanupExecutionUnits(cbBody, ctx, sName, allFieldNames)
+        // Scope-owned widget / builder: EVERY direct constructor path MUST independently
+        // clear EVERY closure/enum/collection field inside an `.on_cleanup(...)` callback
+        // reachable from that constructor (no union across unrelated constructors).
+        const ctorEntries = constructorsForStruct(s);
+        const directCtors = ctorEntries.filter((c) => c.constructsLit).map((c) => c.fn);
+        const delegatingCtors = ctorEntries.filter((c) => !c.constructsLit).map((c) => c.fn);
+
+        if (directCtors.length === 0) {
+          for (const fname of allFieldNames) {
+            containerFieldVerified.set(`${sName}.${fname}`, false);
+          }
+          violations.push(
+            `${s.file}:${s.line} ${s.name} (scope-owned): no constructor path constructs ${s.name} with OwnerScope::on_cleanup for [${allFieldNames.join(", ")}]`
+          );
+          continue;
+        }
+
+        const fieldVerifiedAllCtors = new Map(allFieldNames.map((f) => [f, true]));
+        let ctorFailed = false;
+
+        for (const ctor of directCtors) {
+          // Exclude other direct constructors of the same struct so a bad constructor
+          // calling a good constructor cannot piggyback on the other instance's on_cleanup.
+          const otherDirectCtors = new Set(directCtors.filter((f) => f !== ctor));
+          const scopeContexts = reachableScopeContexts(
+            sName,
+            [ctor],
+            allFieldNames,
+            otherDirectCtors
+          );
+          const onCleanupUnits = [];
+          for (const ctx of scopeContexts) {
+            const cleanupBodies = extractOnCleanupBodies(ctx.fn.body);
+            for (const cbBody of cleanupBodies) {
+              onCleanupUnits.push(
+                ...expandOnCleanupExecutionUnits(
+                  cbBody,
+                  ctx,
+                  sName,
+                  allFieldNames,
+                  otherDirectCtors
+                )
+              );
+            }
+          }
+
+          const uncleared = [];
+          for (const [fname, field] of fieldsToVerify.entries()) {
+            let clearedInOnCleanup = false;
+            if (isMutableOrContainerField(field)) {
+              for (const unit of onCleanupUnits) {
+                const boundVars = unit.bindings ? unit.bindings.get(fname) : null;
+                if (
+                  isFieldClearedInCode(
+                    unit.code,
+                    field,
+                    boundVars,
+                    closureEnums,
+                    null,
+                    unit.allowDot
+                  )
+                ) {
+                  clearedInOnCleanup = true;
+                  break;
+                }
+              }
+            }
+            if (!clearedInOnCleanup) {
+              fieldVerifiedAllCtors.set(fname, false);
+              uncleared.push(`${fname} : ${field.rawType}`);
+            }
+          }
+
+          if (uncleared.length > 0) {
+            ctorFailed = true;
+            violations.push(
+              `${s.file}:${s.line} ${s.name} (scope-owned, ctor ${ctor.name}): uncleared closure slot(s) in OwnerScope::on_cleanup -> [${uncleared.join("; ")}]`
             );
           }
         }
 
-        const uncleared = [];
-        for (const [fname, field] of fieldsToVerify.entries()) {
-          let clearedInOnCleanup = false;
-          if (isMutableOrContainerField(field)) {
-            for (const unit of onCleanupUnits) {
-              const boundVars = unit.bindings ? unit.bindings.get(fname) : null;
-              if (
-                isFieldClearedInCode(
-                  unit.code,
-                  field,
-                  boundVars,
-                  closureEnums,
-                  null,
-                  unit.allowDot
-                )
-              ) {
-                clearedInOnCleanup = true;
+        // Verify delegating constructors reach at least one direct constructor (or clean on their own)
+        const allCtorNames = new Set(ctorEntries.map((c) => c.fn.name));
+        for (const dctor of delegatingCtors) {
+          let delegatesToKnownCtor = false;
+          for (const target of ctorEntries) {
+            if (target.fn === dctor) continue;
+            if (target.fn.name.includes("::")) {
+              const [tType, tMethod] = target.fn.name.split("::");
+              if (isMethodCalled(dctor.body, tType, tMethod)) {
+                delegatesToKnownCtor = true;
                 break;
               }
+            } else if (extractBareCalls(dctor.body, target.fn.name).length > 0) {
+              delegatesToKnownCtor = true;
+              break;
             }
           }
-          containerFieldVerified.set(`${sName}.${fname}`, clearedInOnCleanup);
-          if (!clearedInOnCleanup) {
-            uncleared.push(`${fname} : ${field.rawType}`);
+          if (!delegatesToKnownCtor && allCtorNames.size > 0) {
+            // Not delegating to any known constructor and not constructing a literal:
+            // could be a pure getter/accessor returning an existing instance (no allocation).
+            continue;
           }
         }
 
-        if (uncleared.length > 0) {
-          violations.push(
-            `${s.file}:${s.line} ${s.name} (scope-owned): uncleared closure slot(s) in OwnerScope::on_cleanup -> [${uncleared.join("; ")}]`
-          );
-        } else {
+        for (const [fname, ok] of fieldVerifiedAllCtors.entries()) {
+          containerFieldVerified.set(`${sName}.${fname}`, ok);
+        }
+
+        if (!ctorFailed) {
           auditedRecords.push({
             pkgDir,
             file: s.file,
@@ -1228,7 +1596,7 @@ function auditRoot(rootDir) {
         // Non-scope-owned struct: must have explicit teardown (`dispose` / `destroy_wire`,
         // or `clear_roots` ONLY for a `@delta.Runtime` root owner) clearing EVERY field
         // directly or via reachable same-package teardown helpers; otherwise UNKNOWN -> FAIL.
-        const teardowns = teardownMethodsForStruct(sName).filter(({ fn }) => {
+        const teardowns = ownTeardowns.filter(({ fn }) => {
           if (fn.name.endsWith("::clear_roots")) {
             return rootRuntimeOwner;
           }
@@ -1280,19 +1648,34 @@ function auditRoot(rootDir) {
             `${s.file}:${s.line} ${s.name} (container/subsystem): uncleared closure slot(s) in teardown -> [${uncleared.join("; ")}]`
           );
         } else {
-          auditedRecords.push({
+          const rec = {
             pkgDir,
+            pkgShortName,
             file: s.file,
             line: s.line,
             name: s.name,
             category: rootRuntimeOwner ? "runtime-registry-teardown" : "subsystem-dispose",
             fields: allFieldNames,
-          });
+          };
+          auditedRecords.push(rec);
+          if (!rootRuntimeOwner) {
+            const verifiedByHolderTeardowns = teardowns
+              .filter((td) => td.holderName && td.viaField)
+              .map((td) => ({ holderName: td.holderName, fieldName: td.viaField, fn: td.fn }));
+            subsystemRecords.push({
+              rec,
+              pkgDir,
+              pkgShortName,
+              structDecl: s,
+              ctors: constructorsForStruct(s).map((c) => c.fn),
+              verifiedByHolderTeardowns,
+            });
+          }
         }
       }
     }
 
-    // Second pass: verify deferred priv container-owned entry structs
+    // Second pass (per-package): verify deferred non-pub container-owned entry structs
     for (const s of deferredEntries) {
       const owners = entryOwners.get(s.name) || [];
       const failedOwners = [];
@@ -1319,6 +1702,453 @@ function auditRoot(rootDir) {
           category: "container-owned-entry",
           fields: owners.map((o) => `${o.ownerStruct}.${o.ownerField.name}`),
         });
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Pass 2 (cross-package): verify every `subsystem-dispose` struct has an
+  // active owning parent teardown or reachable `OwnerScope::on_cleanup`
+  // invoking `.dispose()` (or directly clearing its closure fields), and that
+  // NO owning parent forgets to dispose it.
+  // -------------------------------------------------------------------------
+  function isRootRuntimeOwnerStruct(pData, structDecl) {
+    for (const fn of pData.pkgFuncs) {
+      const belongs =
+        fn.name.startsWith(`${structDecl.name}::`) ||
+        (!fn.name.includes("::") && returnsStructType(fn, structDecl.name));
+      if (belongs && /Runtime::new\s*\(/.test(fn.body)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function codeConstructsSubsystem(code, pDir, subInfo) {
+    const sName = subInfo.structDecl.name;
+    if (pDir === subInfo.pkgDir) {
+      if (bodyConstructsStructLiteral(code, subInfo.structDecl)) return true;
+      for (const ctorFn of subInfo.ctors) {
+        if (ctorFn.name.includes("::")) {
+          const [tType, tMethod] = ctorFn.name.split("::");
+          if (isMethodCalled(code, tType, tMethod)) return true;
+        } else if (extractBareCalls(code, ctorFn.name).length > 0) {
+          return true;
+        }
+      }
+      return false;
+    }
+    // Cross-package construction call (`@pkg.S::new(...)` or `@pkg.make_s(...)`)
+    for (const ctorFn of subInfo.ctors) {
+      if (ctorFn.name.includes("::")) {
+        const [tType, tMethod] = ctorFn.name.split("::");
+        if (isQualifiedMethodCalled(code, subInfo.pkgShortName, tType, tMethod)) return true;
+      } else if (isQualifiedBareCalled(code, subInfo.pkgShortName, ctorFn.name)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function collectStructTeardownBodies(pData, structName) {
+    const seedFns = pData.pkgFuncs.filter(
+      (fn) => fn.name === `${structName}::dispose` || fn.name === `${structName}::destroy_wire`
+    );
+    if (seedFns.length === 0) return [];
+    const visited = new Set(seedFns);
+    const queue = [...seedFns];
+    const sRe = makeTypeNameRe(structName);
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      for (const callee of pData.pkgFuncs) {
+        if (visited.has(callee)) continue;
+        if (callee.name.includes("::")) {
+          const [ownerType, methodName] = callee.name.split("::");
+          if (ownerType === structName && isMethodCalled(cur.body, structName, methodName)) {
+            visited.add(callee);
+            queue.push(callee);
+          }
+        } else if (
+          callee.parsedParams.some((p) => sRe.test(p.type)) &&
+          extractBareCalls(cur.body, callee.name).length > 0
+        ) {
+          visited.add(callee);
+          queue.push(callee);
+        }
+      }
+    }
+    return [...visited];
+  }
+
+  function codeInvokesDisposeOnPath(code, fieldPath, subInfo, pDir) {
+    const dotted = fieldPath.map((seg) => escapeRegExp(seg)).join("\\s*\\.\\s*");
+    if (new RegExp(`\\.${dotted}\\s*\\.\\s*dispose\\s*\\(`).test(code)) {
+      return true;
+    }
+    const sName = subInfo.structDecl.name;
+    const qualDisposeRe =
+      pDir === subInfo.pkgDir
+        ? new RegExp(`\\b${escapeRegExp(sName)}\\s*::\\s*dispose\\s*\\([^)]*\\.${dotted}\\b`)
+        : new RegExp(
+            `@${escapeRegExp(subInfo.pkgShortName)}\\s*\\.\\s*${escapeRegExp(sName)}\\s*::\\s*dispose\\s*\\([^)]*\\.${dotted}\\b`
+          );
+    return qualDisposeRe.test(code);
+  }
+
+  function codeInvokesDisposeOnVars(code, varNames, subInfo, pDir) {
+    const sName = subInfo.structDecl.name;
+    for (const v of varNames) {
+      if (new RegExp(`\\b${escapeRegExp(v)}\\s*\\.\\s*dispose\\s*\\(`).test(code)) {
+        return true;
+      }
+      const qualRe =
+        pDir === subInfo.pkgDir
+          ? new RegExp(`\\b${escapeRegExp(sName)}\\s*::\\s*dispose\\s*\\(\\s*${escapeRegExp(v)}\\b`)
+          : new RegExp(
+              `@${escapeRegExp(subInfo.pkgShortName)}\\s*\\.\\s*${escapeRegExp(sName)}\\s*::\\s*dispose\\s*\\(\\s*${escapeRegExp(v)}\\b`
+            );
+      if (qualRe.test(code)) return true;
+    }
+    return false;
+  }
+
+  // Extract local variable names assigned from constructing `subInfo` (or matching its type) inside `fn`
+  function extractSubsystemVarNames(fn, pDir, subInfo) {
+    const vars = new Set();
+    const sName = subInfo.structDecl.name;
+    const typePat =
+      pDir === subInfo.pkgDir
+        ? escapeRegExp(sName)
+        : `@${escapeRegExp(subInfo.pkgShortName)}\\s*\\.\\s*${escapeRegExp(sName)}`;
+
+    // 1. Typed `let v : S = ...`
+    const typedLetRe = new RegExp(`\\blet\\s+(?:mut\\s+)?([a-z_][A-Za-z0-9_]*)\\s*:\\s*${typePat}\\b`, "g");
+    let m;
+    while ((m = typedLetRe.exec(fn.body)) !== null) {
+      vars.add(m[1]);
+    }
+    // 2. `let v = S::new(...)` / `let v = @pkg.S::new(...)` / `let v = make_s(...)`
+    for (const ctorFn of subInfo.ctors) {
+      let rhsPat;
+      if (ctorFn.name.includes("::")) {
+        const [tType, tMethod] = ctorFn.name.split("::");
+        rhsPat =
+          pDir === subInfo.pkgDir
+            ? `${escapeRegExp(tType)}\\s*::\\s*${escapeRegExp(tMethod)}\\s*\\(`
+            : `@${escapeRegExp(subInfo.pkgShortName)}\\s*\\.\\s*${escapeRegExp(tType)}\\s*::\\s*${escapeRegExp(tMethod)}\\s*\\(`;
+      } else {
+        rhsPat =
+          pDir === subInfo.pkgDir
+            ? `${escapeRegExp(ctorFn.name)}\\s*\\(`
+            : `@${escapeRegExp(subInfo.pkgShortName)}\\s*\\.\\s*${escapeRegExp(ctorFn.name)}\\s*\\(`;
+      }
+      const assignRe = new RegExp(`\\blet\\s+(?:mut\\s+)?([a-z_][A-Za-z0-9_]*)\\s*=\\s*${rhsPat}`, "g");
+      while ((m = assignRe.exec(fn.body)) !== null) {
+        vars.add(m[1]);
+      }
+    }
+    // 3. Parameters of type S
+    const sTypeRe =
+      pDir === subInfo.pkgDir
+        ? makeTypeNameRe(sName)
+        : makeTypeNameRe(`@${subInfo.pkgShortName}.${sName}`);
+    for (const p of fn.parsedParams) {
+      if (p.name && p.type && sTypeRe.test(p.type)) {
+        vars.add(p.name);
+      }
+    }
+    return vars;
+  }
+
+  // Check whether `fn` (which constructs `subInfo`) registers an `.on_cleanup(...)` (directly or via
+  // a reachable same-package helper) that invokes `.dispose()` on `subInfo` (or on `fieldPath`).
+  function fnHasReachableOnCleanupDispose(fn, pData, pDir, subInfo, fieldPath = null, parentStruct = null) {
+    const sName = subInfo.structDecl.name;
+    const sTypeRe =
+      pDir === subInfo.pkgDir
+        ? makeTypeNameRe(sName)
+        : makeTypeNameRe(`@${subInfo.pkgShortName}.${sName}`);
+    const parentRe = parentStruct ? makeTypeNameRe(parentStruct.name) : null;
+
+    const visited = new Set([fn]);
+    const queue = [{ fn, vars: extractSubsystemVarNames(fn, pDir, subInfo), allowParentPath: Boolean(fieldPath) }];
+    if (fieldPath && fieldPath.length > 0) {
+      const lastSeg = fieldPath[fieldPath.length - 1];
+      const bindings = extractStructFieldBindings(fn.body, [lastSeg]);
+      for (const v of bindings.get(lastSeg) || []) {
+        queue[0].vars.add(v);
+      }
+    }
+
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      const cbBodies = extractOnCleanupBodies(cur.fn.body);
+      for (const cbBody of cbBodies) {
+        if (cur.allowParentPath && fieldPath && codeInvokesDisposeOnPath(cbBody, fieldPath, subInfo, pDir)) {
+          return true;
+        }
+        if (codeInvokesDisposeOnVars(cbBody, cur.vars, subInfo, pDir)) {
+          return true;
+        }
+        // Check one hop of helpers called inside cbBody
+        for (const callee of pData.pkgFuncs) {
+          if (callee.name.includes("::")) continue;
+          const calls = extractBareCalls(cbBody, callee.name);
+          if (calls.length === 0) continue;
+          if (callee.parsedParams.some((p) => sTypeRe.test(p.type))) {
+            const calleeVars = extractSubsystemVarNames(callee, pDir, subInfo);
+            if (codeInvokesDisposeOnVars(callee.body, calleeVars, subInfo, pDir)) return true;
+          }
+          if (parentRe && fieldPath && callee.parsedParams.some((p) => parentRe.test(p.type))) {
+            if (codeInvokesDisposeOnPath(callee.body, fieldPath, subInfo, pDir)) return true;
+          }
+        }
+      }
+
+      // Follow same-package helper calls from cur.fn.body (e.g., register_*_cleanup(scope, mgr))
+      for (const callee of pData.pkgFuncs) {
+        if (visited.has(callee)) continue;
+        if (callee.name.includes("::")) continue;
+        const calls = extractBareCalls(cur.fn.body, callee.name);
+        if (calls.length === 0) continue;
+        const takesSub = callee.parsedParams.some((p) => sTypeRe.test(p.type));
+        const takesParent = Boolean(parentRe) && callee.parsedParams.some((p) => parentRe.test(p.type));
+        if (takesSub || takesParent) {
+          visited.add(callee);
+          queue.push({
+            fn: callee,
+            vars: extractSubsystemVarNames(callee, pDir, subInfo),
+            allowParentPath: takesParent && Boolean(fieldPath),
+          });
+        }
+      }
+    }
+    return false;
+  }
+
+  // Determine whether a parent struct `P`'s teardown (`dispose` / `destroy_wire`) is lifecycle-rooted
+  // (preventing 2-level dangling chains where `FakeParent::dispose` is never called by anything).
+  function isParentTeardownRooted(pDir, pData, P, visited = new Set()) {
+    const key = `${pDir}::${P.name}`;
+    if (visited.has(key)) return false;
+    visited.add(key);
+
+    // 1. Root @delta.Runtime owner (e.g. AppSession, DesktopRuntime)
+    if (isRootRuntimeOwnerStruct(pData, P)) return true;
+
+    // 2. Scope-owned parent or creator calling `on_cleanup(() => p.dispose())`
+    const pCtors = pData.pkgFuncs.filter(
+      (fn) =>
+        returnsStructType(fn, P.name) &&
+        (!takesParamOfType(fn, P.name) || bodyConstructsStructLiteral(fn.body, P)) &&
+        bodyConstructsStructLiteral(fn.body, P)
+    );
+    const fakeSubInfo = { pkgDir: pDir, pkgShortName: pData.pkgShortName, structDecl: P, ctors: pCtors };
+    for (const fn of pData.pkgFuncs) {
+      if (codeConstructsSubsystem(fn.body, pDir, fakeSubInfo) || pCtors.includes(fn)) {
+        if (fnHasReachableOnCleanupDispose(fn, pData, pDir, fakeSubInfo)) {
+          return true;
+        }
+      }
+    }
+
+    // 3. Called by another rooted struct's teardown or another package's FFI/runtime entry
+    for (const [otherDir, otherData] of parsedPackages.entries()) {
+      const pTypeRe =
+        otherDir === pDir
+          ? makeTypeNameRe(P.name)
+          : makeTypeNameRe(`@${pData.pkgShortName}.${P.name}`);
+      for (const otherStruct of otherData.pkgStructs) {
+        if (otherDir === pDir && otherStruct.name === P.name) continue;
+        const holdsP = otherStruct.fields.some((f) => pTypeRe.test(f.rawType));
+        if (!holdsP) continue;
+        const tdFns = collectStructTeardownBodies(otherData, otherStruct.name);
+        const invokesTeardown = tdFns.some(
+          (fn) =>
+            isMethodCalled(fn.body, P.name, "dispose") ||
+            isMethodCalled(fn.body, P.name, "destroy_wire")
+        );
+        if (invokesTeardown && isParentTeardownRooted(otherDir, otherData, otherStruct, visited)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  for (const subInfo of subsystemRecords) {
+    const { rec, pkgDir, pkgShortName, structDecl: S, verifiedByHolderTeardowns } = subInfo;
+
+    // Step 2a: Discover all owning parent chains of `S` across all packages
+    const owningParents = [];
+    for (const [pDir, pData] of [...parsedPackages.entries()].sort()) {
+      const sTypeRe =
+        pDir === pkgDir
+          ? makeTypeNameRe(S.name)
+          : makeTypeNameRe(`@${pkgShortName}.${S.name}`);
+
+      for (const H of pData.pkgStructs) {
+        if (pDir === pkgDir && H.name === S.name) continue;
+        for (const f of H.fields) {
+          if (isCollectionType(f.rawType)) continue;
+          if (!sTypeRe.test(f.rawType)) continue;
+
+          // Case (i): Direct constructors or methods of H construct S
+          const hDirectCtors = pData.pkgFuncs.filter(
+            (fn) =>
+              returnsStructType(fn, H.name) &&
+              (!takesParamOfType(fn, H.name) || bodyConstructsStructLiteral(fn.body, H)) &&
+              bodyConstructsStructLiteral(fn.body, H)
+          );
+          const hOwnerFns = pData.pkgFuncs.filter(
+            (fn) =>
+              fn.name.startsWith(`${H.name}::`) ||
+              (!fn.name.includes("::") && returnsStructType(fn, H.name))
+          );
+          const hOwningFns = hOwnerFns.filter((fn) =>
+            codeConstructsSubsystem(fn.body, pDir, subInfo)
+          );
+          if (hOwningFns.length > 0) {
+            const ctorsForScope = hDirectCtors.filter((fn) =>
+              codeConstructsSubsystem(fn.body, pDir, subInfo)
+            );
+            owningParents.push({
+              pkgDir: pDir,
+              pkgData: pData,
+              parentStruct: H,
+              fieldPath: [f.name],
+              ctors: ctorsForScope.length > 0 ? ctorsForScope : hOwningFns,
+            });
+            continue;
+          }
+
+          // Case (ii): H is a non-pub component (e.g., AppCore) constructed inside an enclosing parent P (e.g., AppSession)
+          if (!H.vis.startsWith("pub")) {
+            const enclosing = pData.directHolderMap.get(H.name) || [];
+            for (const eh of enclosing) {
+              const P = pData.structByName.get(eh.holderName);
+              if (!P) continue;
+              const pDirectCtors = pData.pkgFuncs.filter(
+                (fn) =>
+                  returnsStructType(fn, P.name) &&
+                  (!takesParamOfType(fn, P.name) || bodyConstructsStructLiteral(fn.body, P)) &&
+                  bodyConstructsStructLiteral(fn.body, P)
+              );
+              const pOwningCtors = pDirectCtors.filter(
+                (fn) =>
+                  bodyConstructsStructLiteral(fn.body, H) &&
+                  codeConstructsSubsystem(fn.body, pDir, subInfo)
+              );
+              if (pOwningCtors.length > 0) {
+                owningParents.push({
+                  pkgDir: pDir,
+                  pkgData: pData,
+                  parentStruct: P,
+                  fieldPath: [eh.fieldName, f.name],
+                  ctors: pOwningCtors,
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (owningParents.length > 0) {
+      let parentFailed = false;
+      for (const op of owningParents) {
+        const { pkgDir: pDir, pkgData: pData, parentStruct: P, fieldPath, ctors } = op;
+
+        // Check (1): P's teardown invokes `.fieldPath.dispose()` or directly clears S's closure fields
+        const tdFns = collectStructTeardownBodies(pData, P.name);
+        const directlyClearedByP =
+          pDir === pkgDir &&
+          fieldPath.length === 1 &&
+          verifiedByHolderTeardowns.some(
+            (vh) => vh.holderName === P.name && vh.fieldName === fieldPath[0]
+          );
+        const callsDisposeInTeardown =
+          directlyClearedByP ||
+          tdFns.some((fn) => codeInvokesDisposeOnPath(fn.body, fieldPath, subInfo, pDir));
+        const rootedTeardown =
+          callsDisposeInTeardown && isParentTeardownRooted(pDir, pData, P);
+
+        // Check (2): Every owning constructor of P wires S into OwnerScope::on_cleanup
+        const scopedInAllCtors =
+          ctors.length > 0 &&
+          ctors.every((ctor) =>
+            fnHasReachableOnCleanupDispose(ctor, pData, pDir, subInfo, fieldPath, P)
+          );
+
+        if (!rootedTeardown && !scopedInAllCtors) {
+          parentFailed = true;
+          const reason = callsDisposeInTeardown
+            ? `owning parent ${P.name} has unrooted teardown (not owned by a Runtime root, OwnerScope::on_cleanup, or parent teardown)`
+            : `owning parent ${P.name}.${fieldPath.join(".")} does not invoke dispose() in teardown or OwnerScope::on_cleanup`;
+          violations.push(
+            `${rec.file}:${rec.line} ${S.name} (subsystem-dispose): ${reason}`
+          );
+        }
+      }
+      if (parentFailed) {
+        const idx = auditedRecords.indexOf(rec);
+        if (idx >= 0) auditedRecords.splice(idx, 1);
+      }
+    } else {
+      // No owning parent struct holds S: must have reachable `OwnerScope::on_cleanup` calling `dispose()`
+      // covering every direct constructor of S (or at least one creator when S has no direct ctors).
+      const directSubCtors = subInfo.ctors.filter((fn) => bodyConstructsStructLiteral(fn.body, S));
+      const scopeDisposingCreators = [];
+      for (const [pDir, pData] of [...parsedPackages.entries()].sort()) {
+        for (const fn of pData.pkgFuncs) {
+          const isCreator =
+            (pDir === pkgDir && subInfo.ctors.includes(fn)) ||
+            codeConstructsSubsystem(fn.body, pDir, subInfo);
+          if (!isCreator) continue;
+          if (fnHasReachableOnCleanupDispose(fn, pData, pDir, subInfo)) {
+            scopeDisposingCreators.push({ pDir, fn });
+          }
+        }
+      }
+
+      if (scopeDisposingCreators.length === 0) {
+        const idx = auditedRecords.indexOf(rec);
+        if (idx >= 0) auditedRecords.splice(idx, 1);
+        violations.push(
+          `${rec.file}:${rec.line} ${S.name} (subsystem-dispose): dangling dispose() — no owning parent teardown and no reachable OwnerScope::on_cleanup invokes ${S.name}::dispose()`
+        );
+      } else if (directSubCtors.length > 1) {
+        // When multiple direct constructors exist, ensure none of them bypasses on_cleanup
+        let anyUncoveredCtor = false;
+        for (const ctor of directSubCtors) {
+          const selfCovered = scopeDisposingCreators.some(
+            (c) => c.pDir === pkgDir && c.fn === ctor
+          );
+          const callerCovered = scopeDisposingCreators.some((c) => {
+            if (c.pDir === pkgDir) {
+              if (ctor.name.includes("::")) {
+                const [tType, tMethod] = ctor.name.split("::");
+                return isMethodCalled(c.fn.body, tType, tMethod);
+              }
+              return extractBareCalls(c.fn.body, ctor.name).length > 0;
+            }
+            if (ctor.name.includes("::")) {
+              const [tType, tMethod] = ctor.name.split("::");
+              return isQualifiedMethodCalled(c.fn.body, pkgShortName, tType, tMethod);
+            }
+            return isQualifiedBareCalled(c.fn.body, pkgShortName, ctor.name);
+          });
+          if (!selfCovered && !callerCovered) {
+            anyUncoveredCtor = true;
+            violations.push(
+              `${rec.file}:${rec.line} ${S.name} (subsystem-dispose, ctor ${ctor.name}): constructor path has no reachable OwnerScope::on_cleanup invoking ${S.name}::dispose()`
+            );
+          }
+        }
+        if (anyUncoveredCtor) {
+          const idx = auditedRecords.indexOf(rec);
+          if (idx >= 0) auditedRecords.splice(idx, 1);
+        }
       }
     }
   }
@@ -1440,7 +2270,7 @@ function runSelfTest() {
       }
     }
 
-    // Fixture 4 (Negative / N-03): uncalled dead helpers in another file must NOT mask violations
+    // Fixture 4 (Negative): uncalled dead helpers in another file must NOT mask violations
     {
       const dir = path.join(tmpDir, "neg4_dead_uncalled_helpers");
       writeFixtureTree(dir, {
@@ -1481,7 +2311,7 @@ function runSelfTest() {
       }
     }
 
-    // Fixture 5 (Negative): calling a helper on an UNRELATED struct with the same field name must NOT satisfy BadWidget
+    // Fixture 5 (Negative): calling a helper on an UNRELATED struct with the same field name must NOT satisfy TargetWidget
     {
       const dir = path.join(tmpDir, "neg5_unrelated_same_field");
       writeFixtureTree(dir, {
@@ -1523,7 +2353,331 @@ function runSelfTest() {
       }
     }
 
-    // Fixture 6 (Positive): cross-file reachable register_*_cleanup + nested clear helper + Ref arg + dispose helper
+    // Fixture 6 (Negative / Bypass 1a): dual-constructor union must NOT mask missing on_cleanup in second ctor
+    {
+      const dir = path.join(tmpDir, "neg6_bypass1_dual_ctor_union");
+      writeFixtureTree(dir, {
+        "src/b1/w.mbt": [
+          "pub struct DualCtorWidget {",
+          "  scope : @delta.OwnerScope",
+          "  mut on_click : (() -> Unit)?",
+          "}",
+          "",
+          "pub fn make_good(scope : @delta.OwnerScope) -> DualCtorWidget {",
+          "  let w : DualCtorWidget = { scope, on_click: None }",
+          "  scope.on_cleanup(() => { w.on_click = None })",
+          "  w",
+          "}",
+          "",
+          "pub fn make_bad(scope : @delta.OwnerScope) -> DualCtorWidget {",
+          "  { scope, on_click: None }",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (
+        res.ok ||
+        res.violations.length !== 1 ||
+        !res.violations[0].includes("make_bad") ||
+        !res.violations[0].includes("on_click")
+      ) {
+        failures.push(`neg6_bypass1_dual_ctor_union expected 1 violation on make_bad/on_click, got: ${JSON.stringify(res)}`);
+      } else {
+        negativeRejected++;
+      }
+    }
+
+    // Fixture 7 (Negative / Bypass 1b): split cleanup across two ctors (ctor A clears cb1, ctor B clears cb2)
+    {
+      const dir = path.join(tmpDir, "neg7_bypass1_split_ctor_coverage");
+      writeFixtureTree(dir, {
+        "src/b1b/w.mbt": [
+          "pub struct SplitCtorWidget {",
+          "  scope : @delta.OwnerScope",
+          "  mut cb1 : (() -> Unit)?",
+          "  mut cb2 : (() -> Unit)?",
+          "}",
+          "",
+          "pub fn make_a(scope : @delta.OwnerScope) -> SplitCtorWidget {",
+          "  let w : SplitCtorWidget = { scope, cb1: None, cb2: None }",
+          "  scope.on_cleanup(() => { w.cb1 = None })",
+          "  w",
+          "}",
+          "",
+          "pub fn make_b(scope : @delta.OwnerScope) -> SplitCtorWidget {",
+          "  let w : SplitCtorWidget = { scope, cb1: None, cb2: None }",
+          "  scope.on_cleanup(() => { w.cb2 = None })",
+          "  w",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (
+        res.ok ||
+        res.violations.length !== 2 ||
+        !res.violations.some((v) => v.includes("make_a") && v.includes("cb2")) ||
+        !res.violations.some((v) => v.includes("make_b") && v.includes("cb1"))
+      ) {
+        failures.push(`neg7_bypass1_split_ctor_coverage expected 2 violations (make_a/cb2, make_b/cb1), got: ${JSON.stringify(res)}`);
+      } else {
+        negativeRejected++;
+      }
+    }
+
+    // Fixture 8 (Negative / Bypass 1c): bad ctor calling good ctor then constructing its own literal must FAIL
+    {
+      const dir = path.join(tmpDir, "neg8_bypass1_ctor_calls_other_ctor");
+      writeFixtureTree(dir, {
+        "src/b1c/w.mbt": [
+          "pub struct SneakyWidget {",
+          "  scope : @delta.OwnerScope",
+          "  mut on_click : (() -> Unit)?",
+          "}",
+          "",
+          "pub fn make_good(scope : @delta.OwnerScope) -> SneakyWidget {",
+          "  let w : SneakyWidget = { scope, on_click: None }",
+          "  scope.on_cleanup(() => { w.on_click = None })",
+          "  w",
+          "}",
+          "",
+          "pub fn make_sneaky(scope : @delta.OwnerScope) -> SneakyWidget {",
+          "  ignore(make_good(scope))",
+          "  { scope, on_click: None }",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (res.ok || res.violations.length !== 1 || !res.violations[0].includes("make_sneaky")) {
+        failures.push(`neg8_bypass1_ctor_calls_other_ctor expected 1 violation on make_sneaky, got: ${JSON.stringify(res)}`);
+      } else {
+        negativeRejected++;
+      }
+    }
+
+    // Fixture 9 (Negative / Bypass 2a): entries held in FixedArray / Deque / Ref[Array[...]] must be audited
+    {
+      const dir = path.join(tmpDir, "neg9_bypass2a_extended_containers");
+      writeFixtureTree(dir, {
+        "src/b2a/w.mbt": [
+          "priv struct Entry { cb : () -> Unit }",
+          "pub struct Holder {",
+          "  scope : @delta.OwnerScope",
+          "  good : Array[Entry]",
+          "  fixed : FixedArray[Entry?]",
+          "  dq : Deque[Entry]",
+          "  arr_ref : Ref[Array[Entry]]",
+          "}",
+          "",
+          "pub fn make_holder(scope : @delta.OwnerScope) -> Holder {",
+          "  let h : Holder = { scope, good: [], fixed: [], dq: Deque::new(), arr_ref: Ref([]) }",
+          "  scope.on_cleanup(() => { h.good.clear() })",
+          "  h",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (
+        res.ok ||
+        !res.violations.some(
+          (v) =>
+            v.includes("Holder") &&
+            v.includes("fixed") &&
+            v.includes("dq") &&
+            v.includes("arr_ref")
+        ) ||
+        !res.violations.some((v) => v.includes("Entry") && v.includes("Holder.fixed"))
+      ) {
+        failures.push(`neg9_bypass2a_extended_containers expected violations on Holder (fixed/dq/arr_ref) and Entry, got: ${JSON.stringify(res)}`);
+      } else {
+        negativeRejected++;
+      }
+    }
+
+    // Fixture 10 (Negative / Bypass 2b): non-priv (internal/pub) entry structs inside uncleared containers
+    {
+      const dir = path.join(tmpDir, "neg10_bypass2b_nonpriv_entry_in_container");
+      writeFixtureTree(dir, {
+        "src/b2b/w.mbt": [
+          "struct InternalEntry {",
+          "  mut cb : (() -> Unit)?",
+          "}",
+          "",
+          "fn InternalEntry::dispose(self : InternalEntry) -> Unit {",
+          "  self.cb = None",
+          "}",
+          "",
+          "pub struct Holder {",
+          "  scope : @delta.OwnerScope",
+          "  entries : Array[InternalEntry]",
+          "}",
+          "",
+          "pub fn make_holder(scope : @delta.OwnerScope) -> Holder {",
+          "  let h : Holder = { scope, entries: [] }",
+          "  h",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (
+        res.ok ||
+        !res.violations.some((v) => v.includes("Holder") && v.includes("entries")) ||
+        !res.violations.some((v) => v.includes("InternalEntry") && v.includes("dangling"))
+      ) {
+        failures.push(`neg10_bypass2b_nonpriv_entry_in_container expected violations on Holder.entries and InternalEntry, got: ${JSON.stringify(res)}`);
+      } else {
+        negativeRejected++;
+      }
+    }
+
+    // Fixture 11 (Negative / N-01): `pub struct` placed in a cleared container STILL needs its own cleanup lifecycle
+    {
+      const dir = path.join(tmpDir, "neg11_pub_entry_no_own_lifecycle");
+      writeFixtureTree(dir, {
+        "src/b2c/w.mbt": [
+          "pub struct PubEntry {",
+          "  mut cb : (() -> Unit)?",
+          "}",
+          "",
+          "pub struct Holder {",
+          "  scope : @delta.OwnerScope",
+          "  entries : Array[PubEntry]",
+          "}",
+          "",
+          "pub fn make_holder(scope : @delta.OwnerScope) -> Holder {",
+          "  let h : Holder = { scope, entries: [] }",
+          "  scope.on_cleanup(() => { h.entries.clear() })",
+          "  h",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (res.ok || res.unknowns.length !== 1 || !res.unknowns[0].includes("PubEntry")) {
+        failures.push(`neg11_pub_entry_no_own_lifecycle expected 1 unknown on PubEntry, got: ${JSON.stringify(res)}`);
+      } else {
+        negativeRejected++;
+      }
+    }
+
+    // Fixture 12 (Negative / Bypass 3a): dangling subsystem-dispose (even with dead uncalled on_cleanup helper)
+    {
+      const dir = path.join(tmpDir, "neg12_bypass3_dangling_subsystem_dispose");
+      writeFixtureTree(dir, {
+        "src/b3/w.mbt": [
+          "pub struct SubMgr {",
+          "  mut cb : (() -> Unit)?",
+          "}",
+          "",
+          "pub fn SubMgr::dispose(self : SubMgr) -> Unit {",
+          "  self.cb = None",
+          "}",
+          "",
+          "fn dead_uncalled_scope_wire(scope : @delta.OwnerScope, m : SubMgr) -> Unit {",
+          "  scope.on_cleanup(() => { m.dispose() })",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (
+        res.ok ||
+        res.violations.length !== 1 ||
+        !res.violations[0].includes("SubMgr") ||
+        !res.violations[0].includes("dangling")
+      ) {
+        failures.push(`neg12_bypass3_dangling_subsystem_dispose expected 1 dangling violation on SubMgr, got: ${JSON.stringify(res)}`);
+      } else {
+        negativeRejected++;
+      }
+    }
+
+    // Fixture 13 (Negative / Bypass 3b): cross-package owning parent forgets to call self.sub.dispose()
+    {
+      const dir = path.join(tmpDir, "neg13_bypass3_parent_forgets_dispose");
+      writeFixtureTree(dir, {
+        "src/sub/mgr.mbt": [
+          "pub struct SubMgr {",
+          "  mut cb : (() -> Unit)?",
+          "}",
+          "",
+          "pub fn SubMgr::new() -> SubMgr {",
+          "  { cb: None }",
+          "}",
+          "",
+          "pub fn SubMgr::dispose(self : SubMgr) -> Unit {",
+          "  self.cb = None",
+          "}",
+        ].join("\n"),
+        "src/host/app.mbt": [
+          "pub struct HostApp {",
+          "  rt : @delta.Runtime",
+          "  sub : @sub.SubMgr",
+          "}",
+          "",
+          "pub fn HostApp::new() -> HostApp {",
+          "  { rt: @delta.Runtime::new(), sub: @sub.SubMgr::new() }",
+          "}",
+          "",
+          "pub fn HostApp::dispose(self : HostApp) -> Unit {",
+          "  ignore(self)",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (
+        res.ok ||
+        res.violations.length !== 1 ||
+        !res.violations[0].includes("SubMgr") ||
+        !res.violations[0].includes("HostApp.sub")
+      ) {
+        failures.push(`neg13_bypass3_parent_forgets_dispose expected 1 violation on SubMgr/HostApp.sub, got: ${JSON.stringify(res)}`);
+      } else {
+        negativeRejected++;
+      }
+    }
+
+    // Fixture 14 (Negative / Bypass 3c): 2-level dangling parent whose dispose() is never rooted
+    {
+      const dir = path.join(tmpDir, "neg14_bypass3_two_level_dangling_parent");
+      writeFixtureTree(dir, {
+        "src/b3c/w.mbt": [
+          "pub struct SubMgr {",
+          "  mut cb : (() -> Unit)?",
+          "}",
+          "",
+          "pub fn SubMgr::new() -> SubMgr {",
+          "  { cb: None }",
+          "}",
+          "",
+          "pub fn SubMgr::dispose(self : SubMgr) -> Unit {",
+          "  self.cb = None",
+          "}",
+          "",
+          "pub struct FakeParent {",
+          "  sub : SubMgr",
+          "}",
+          "",
+          "pub fn FakeParent::new() -> FakeParent {",
+          "  { sub: SubMgr::new() }",
+          "}",
+          "",
+          "pub fn FakeParent::dispose(self : FakeParent) -> Unit {",
+          "  self.sub.dispose()",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (
+        res.ok ||
+        res.violations.length !== 1 ||
+        !res.violations[0].includes("SubMgr") ||
+        !res.violations[0].includes("FakeParent")
+      ) {
+        failures.push(`neg14_bypass3_two_level_dangling_parent expected 1 violation on SubMgr/FakeParent, got: ${JSON.stringify(res)}`);
+      } else {
+        negativeRejected++;
+      }
+    }
+
+    // Fixture 15 (Positive): cross-file reachable register_*_cleanup + nested clear helper + Ref arg + scope-wired dispose
     {
       const dir = path.join(tmpDir, "pos1_cross_file_complete");
       writeFixtureTree(dir, {
@@ -1547,6 +2701,12 @@ function runSelfTest() {
           "  let w : CrossGoodWidget = { scope, on_click: None, on_hover: hover_ref, listeners: [] }",
           "  register_good_cleanup(scope, w, hover_ref)",
           "  w",
+          "}",
+          "",
+          "pub fn make_cross_good_mgr(scope : @delta.OwnerScope) -> CrossGoodMgr {",
+          "  let m : CrossGoodMgr = { cb1: None, cb2: None, hooks: [] }",
+          "  scope.on_cleanup(() => { m.dispose() })",
+          "  m",
           "}",
           "",
           "pub fn CrossGoodMgr::dispose(self : CrossGoodMgr) -> Unit {",
@@ -1580,6 +2740,120 @@ function runSelfTest() {
       const res = auditRoot(dir);
       if (!res.ok || res.violations.length !== 0 || res.unknowns.length !== 0 || res.auditedRecords.length !== 2) {
         failures.push(`pos1_cross_file_complete expected pass with 2 audited structs, got: ${JSON.stringify(res)}`);
+      } else {
+        positivePassed++;
+      }
+    }
+
+    // Fixture 16 (Positive): delegating constructor + cleared FixedArray / Deque / Ref[Array[...]] + internal entry struct
+    {
+      const dir = path.join(tmpDir, "pos2_ctor_delegation_and_extended_containers");
+      writeFixtureTree(dir, {
+        "src/pos2/w.mbt": [
+          "struct InternalEntry {",
+          "  cb : () -> Unit",
+          "}",
+          "",
+          "pub struct GoodContainerWidget {",
+          "  scope : @delta.OwnerScope",
+          "  fixed : FixedArray[InternalEntry?]",
+          "  fixed_loop : FixedArray[(() -> Unit)?]",
+          "  dq : Deque[InternalEntry]",
+          "  arr_ref : Ref[Array[InternalEntry]]",
+          "  map_ref : Ref[Map[Int, () -> Unit]]",
+          "}",
+          "",
+          "pub fn make_reactive(scope : @delta.OwnerScope) -> GoodContainerWidget {",
+          "  let w : GoodContainerWidget = {",
+          "    scope,",
+          "    fixed: [],",
+          "    fixed_loop: [],",
+          "    dq: Deque::new(),",
+          "    arr_ref: Ref([]),",
+          "    map_ref: Ref(Map([])),",
+          "  }",
+          "  scope.on_cleanup(() => {",
+          "    w.fixed.fill(None)",
+          "    for i = 0; i < w.fixed_loop.length(); i = i + 1 {",
+          "      w.fixed_loop[i] = None",
+          "    }",
+          "    w.dq.clear()",
+          "    w.arr_ref.val.clear()",
+          "    w.map_ref.val = Map([])",
+          "  })",
+          "  w",
+          "}",
+          "",
+          "pub fn make_static(scope : @delta.OwnerScope) -> GoodContainerWidget {",
+          "  make_reactive(scope)",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (!res.ok || res.violations.length !== 0 || res.unknowns.length !== 0 || res.auditedRecords.length !== 2) {
+        failures.push(`pos2_ctor_delegation_and_extended_containers expected pass with 2 audited structs, got: ${JSON.stringify(res)}`);
+      } else {
+        positivePassed++;
+      }
+    }
+
+    // Fixture 17 (Positive / N-01): cross-package owning parent disposes subsystem while borrowing handles do not false-positive
+    {
+      const dir = path.join(tmpDir, "pos3_cross_pkg_parent_dispose_and_borrowers");
+      writeFixtureTree(dir, {
+        "src/sub/mgr.mbt": [
+          "pub struct SubMgr {",
+          "  mut cb : (() -> Unit)?",
+          "}",
+          "",
+          "pub fn SubMgr::new() -> SubMgr {",
+          "  { cb: None }",
+          "}",
+          "",
+          "pub fn SubMgr::dispose(self : SubMgr) -> Unit {",
+          "  self.cb = None",
+          "}",
+          "",
+          "pub struct BorrowedHandle {",
+          "  mgr : SubMgr",
+          "}",
+          "",
+          "pub fn SubMgr::borrow_handle(self : SubMgr) -> BorrowedHandle {",
+          "  { mgr: self }",
+          "}",
+        ].join("\n"),
+        "src/app/host.mbt": [
+          "priv struct CoreState {",
+          "  sub : @sub.SubMgr",
+          "  mut hook : (() -> Unit)?",
+          "}",
+          "",
+          "pub struct ViewHandle {",
+          "  core : CoreState",
+          "}",
+          "",
+          "pub struct RootApp {",
+          "  rt : @delta.Runtime",
+          "  core : CoreState",
+          "}",
+          "",
+          "pub fn RootApp::new() -> RootApp {",
+          "  let rt = @delta.Runtime::new()",
+          "  let sub = @sub.SubMgr::new()",
+          "  let core : CoreState = { sub, hook: None }",
+          "  let _view : ViewHandle = { core }",
+          "  { rt, core }",
+          "}",
+          "",
+          "pub fn RootApp::dispose(self : RootApp) -> Unit {",
+          "  self.core.sub.dispose()",
+          "  self.core.hook = None",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (!res.ok || res.violations.length !== 0 || res.unknowns.length !== 0 || res.auditedRecords.length !== 2) {
+        failures.push(`pos3_cross_pkg_parent_dispose_and_borrowers expected pass with 2 audited structs, got: ${JSON.stringify(res)}`);
       } else {
         positivePassed++;
       }

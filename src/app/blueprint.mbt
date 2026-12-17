@@ -77,6 +77,24 @@ priv struct RegisteredEditor {
 }
 
 ///|
+priv struct RegisteredOverlayLayer {
+  id : Int32
+  layer : @widgets.OverlayLayer
+}
+
+///|
+priv struct RegisteredScrollView {
+  id : Int32
+  scroll_view : @widgets.ScrollView
+}
+
+///|
+priv struct RegisteredTooltip {
+  id : Int32
+  tooltip : @widgets.Tooltip
+}
+
+///|
 priv struct AppCore {
   rt : @delta.Runtime
   scheduler : @delta.QueueScheduler
@@ -94,6 +112,9 @@ priv struct AppCore {
   scale_factor : @delta.Atom[Double]
   text_nodes : Map[@layout.LayoutNodeId, Unit]
   editors : Array[RegisteredEditor]
+  overlay_layers : Array[RegisteredOverlayLayer]
+  scroll_views : Array[RegisteredScrollView]
+  tooltips : Array[RegisteredTooltip]
   clipboard_write : Ref[((String) -> Bool)?]
   clipboard_read : Ref[(() -> String?)?]
   in_memory_clipboard : Ref[String]
@@ -103,19 +124,94 @@ priv struct AppCore {
   workspace_hooks : Array[WorkspaceHookEntry]
   pre_a11y_hooks : Array[HookEntry]
   snapshot_provider : Ref[(() -> WorkspaceSnapshot)?]
+  captured_pointer_ids : Array[Int32]
+  mut menu_bar_owner_gen : Int32
+  mut clock_ms : Int64
   mut active_pointer_id : Int32
   mut next_hook_id : Int32
+}
+
+///|
+fn AppCore::prune_captured_pointers(self : AppCore) -> Unit {
+  if self.captured_pointer_ids.is_empty() {
+    return
+  }
+  let mut write = 0
+  let n = self.captured_pointer_ids.length()
+  for read = 0; read < n; read = read + 1 {
+    let pid = self.captured_pointer_ids[read]
+    if self.router.captured_node(pid) is Some(_) {
+      if write != read {
+        self.captured_pointer_ids[write] = pid
+      }
+      write = write + 1
+    }
+  }
+  while self.captured_pointer_ids.length() > write {
+    ignore(self.captured_pointer_ids.pop())
+  }
+}
+
+///|
+fn AppCore::track_captured_pointer(self : AppCore, pointer_id : Int32) -> Unit {
+  for pid in self.captured_pointer_ids {
+    if pid == pointer_id {
+      return
+    }
+  }
+  self.captured_pointer_ids.push(pointer_id)
+}
+
+///|
+fn AppCore::resolve_captured_pointer(self : AppCore) -> Int32? {
+  self.prune_captured_pointers()
+  if self.router.captured_node(self.active_pointer_id) is Some(_) {
+    self.track_captured_pointer(self.active_pointer_id)
+    return Some(self.active_pointer_id)
+  }
+  if !self.captured_pointer_ids.is_empty() {
+    let promoted = self.captured_pointer_ids[0]
+    self.active_pointer_id = promoted
+    return Some(promoted)
+  }
+  None
+}
+
+///|
+fn AppCore::sync_pointer_before_dispatch(
+  self : AppCore,
+  pointer_id : Int32,
+) -> Unit {
+  match self.resolve_captured_pointer() {
+    Some(_) => ()
+    None => self.active_pointer_id = pointer_id
+  }
+}
+
+///|
+fn AppCore::sync_pointer_after_dispatch(
+  self : AppCore,
+  pointer_id : Int32,
+) -> Unit {
+  self.prune_captured_pointers()
+  if self.router.captured_node(pointer_id) is Some(_) {
+    self.track_captured_pointer(pointer_id)
+  }
+  match self.resolve_captured_pointer() {
+    Some(_) => ()
+    None => self.active_pointer_id = pointer_id
+  }
 }
 
 ///|
 /// Single authoritative cursor resolution shared across `FrameCommit`,
 /// `InteractionState`, and `WorkspaceSnapshot` (`D-02`, `DEF-02`).
 fn AppCore::resolve_cursor(self : AppCore) -> @wire.CursorKind {
-  self.cursors.resolve_cursor(
-    self.router,
-    self.scene,
-    pointer_id=self.active_pointer_id,
-  )
+  let pid = match self.resolve_captured_pointer() {
+    Some(cap_pid) => cap_pid
+    None => self.active_pointer_id
+  }
+  self.cursors.resolve_cursor(self.router, self.scene, pointer_id=pid)
 }
 
 ///|
@@ -191,6 +287,25 @@ fn AppCore::focused_editor(self : AppCore) -> RegisteredEditor? {
     }
     None => None
   }
+}
+
+///|
+/// Returns `true` iff `text` is non-empty and contains no ASCII control
+/// characters (`0x00..=0x1F` or `0x7F`), permitting international keyboard
+/// compositions (`Option+<key>` on macOS, `AltGr` / `Ctrl+Alt+<key>` on
+/// Windows) while continuing to reject raw control characters (`D-03`).
+fn is_printable_editor_text(text : String) -> Bool {
+  let len = text.length()
+  if len == 0 {
+    return false
+  }
+  for i = 0; i < len; i = i + 1 {
+    let cu = text.code_unit_at(i).to_int()
+    if cu <= 0x1F || cu == 0x7F {
+      return false
+    }
+  }
+  true
 }
 
 ///|
@@ -272,6 +387,14 @@ fn AppCore::handle_editor_key_event(
     return
   }
 
+  let is_mac_cmd = platform == @focus.PlatformKind::MacOS &&
+    mods.meta() &&
+    !mods.ctrl() &&
+    !mods.alt()
+  let is_win_ctrl = platform == @focus.PlatformKind::Windows &&
+    mods.ctrl() &&
+    !mods.meta() &&
+    !mods.alt()
   let word_mod = match platform {
     MacOS => mods.alt()
     Windows => mods.ctrl()
@@ -279,7 +402,9 @@ fn AppCore::handle_editor_key_event(
   let mut handled = false
   match key {
     Backspace => {
-      if word_mod {
+      if is_mac_cmd {
+        ignore(view.delete_to_line_start())
+      } else if word_mod {
         ignore(view.delete_word_backward())
       } else {
         ignore(view.delete_backward())
@@ -295,7 +420,9 @@ fn AppCore::handle_editor_key_event(
       handled = true
     }
     ArrowLeft => {
-      if word_mod {
+      if is_mac_cmd {
+        ignore(view.move_line_start(extend_selection=mods.shift()))
+      } else if word_mod {
         ignore(view.move_word_left(extend_selection=mods.shift()))
       } else {
         ignore(view.move_left(extend_selection=mods.shift()))
@@ -303,7 +430,9 @@ fn AppCore::handle_editor_key_event(
       handled = true
     }
     ArrowRight => {
-      if word_mod {
+      if is_mac_cmd {
+        ignore(view.move_line_end(extend_selection=mods.shift()))
+      } else if word_mod {
         ignore(view.move_word_right(extend_selection=mods.shift()))
       } else {
         ignore(view.move_right(extend_selection=mods.shift()))
@@ -311,21 +440,47 @@ fn AppCore::handle_editor_key_event(
       handled = true
     }
     ArrowUp => {
-      ignore(view.move_up(extend_selection=mods.shift()))
+      if is_mac_cmd {
+        ignore(view.move_doc_start(extend_selection=mods.shift()))
+      } else {
+        ignore(view.move_up(extend_selection=mods.shift()))
+      }
       handled = true
     }
     ArrowDown => {
-      ignore(view.move_down(extend_selection=mods.shift()))
+      if is_mac_cmd {
+        ignore(view.move_doc_end(extend_selection=mods.shift()))
+      } else {
+        ignore(view.move_down(extend_selection=mods.shift()))
+      }
       handled = true
     }
     Home => {
-      ignore(view.move_line_start(extend_selection=mods.shift()))
+      if is_win_ctrl {
+        ignore(view.move_doc_start(extend_selection=mods.shift()))
+      } else {
+        ignore(view.move_line_start(extend_selection=mods.shift()))
+      }
       handled = true
     }
     End => {
-      ignore(view.move_line_end(extend_selection=mods.shift()))
+      if is_win_ctrl {
+        ignore(view.move_doc_end(extend_selection=mods.shift()))
+      } else {
+        ignore(view.move_line_end(extend_selection=mods.shift()))
+      }
       handled = true
     }
+    PageUp =>
+      if !mods.ctrl() && !mods.meta() && !mods.alt() {
+        ignore(view.move_page_up(extend_selection=mods.shift()))
+        handled = true
+      }
+    PageDown =>
+      if !mods.ctrl() && !mods.meta() && !mods.alt() {
+        ignore(view.move_page_down(extend_selection=mods.shift()))
+        handled = true
+      }
     Enter =>
       if !view.state().is_single_line() {
         ignore(view.insert_newline())
@@ -337,17 +492,27 @@ fn AppCore::handle_editor_key_event(
         handled = true
       }
     Space =>
-      if !mods.ctrl() && !mods.meta() && !mods.alt() {
-        let t = if ev.text().length() > 0 { ev.text() } else { " " }
-        ignore(view.insert_text(t))
-        handled = true
+      if !mods.meta() && (!mods.ctrl() || mods.alt()) {
+        let resolved_text = if !mods.ctrl() &&
+          !mods.alt() &&
+          ev.text().length() == 0 {
+          " "
+        } else {
+          ev.text()
+        }
+        if is_printable_editor_text(resolved_text) {
+          ignore(view.insert_text(resolved_text))
+          handled = true
+        }
       }
     Char(_) =>
-      if !mods.ctrl() && !mods.meta() && !mods.alt() && ev.text().length() > 0 {
+      if !mods.meta() &&
+        (!mods.ctrl() || mods.alt()) &&
+        is_printable_editor_text(ev.text()) {
         ignore(view.insert_text(ev.text()))
         handled = true
       }
-    Tab | PageUp | PageDown | F(_) | Named(_) => ()
+    Tab | F(_) | Named(_) => ()
   }
   if handled {
     self.mark_editor_visuals_dirty(ed_id)
@@ -414,6 +579,144 @@ fn AppCore::mark_editor_visuals_dirty_by_focus(
       return
     }
   }
+}
+
+///|
+fn AppCore::register_overlay_layer(
+  self : AppCore,
+  layer : @widgets.OverlayLayer,
+  scope : @delta.OwnerScope,
+) -> Unit {
+  if !scope.is_alive() || layer.is_disposed() {
+    return
+  }
+  layer.set_clock_ms(self.clock_ms)
+  let id = self.next_hook_id
+  self.next_hook_id = id + 1
+  self.overlay_layers.push({ id, layer, })
+  scope.on_cleanup(() => {
+    for i = 0; i < self.overlay_layers.length(); i = i + 1 {
+      if self.overlay_layers[i].id == id {
+        ignore(self.overlay_layers.remove(i))
+        break
+      }
+    }
+  })
+}
+
+///|
+fn AppCore::register_scroll_view(
+  self : AppCore,
+  scroll_view : @widgets.ScrollView,
+  scope : @delta.OwnerScope,
+) -> Unit {
+  if !scope.is_alive() || scroll_view.is_disposed() {
+    return
+  }
+  let id = self.next_hook_id
+  self.next_hook_id = id + 1
+  self.scroll_views.push({ id, scroll_view, })
+  scope.on_cleanup(() => {
+    for i = 0; i < self.scroll_views.length(); i = i + 1 {
+      if self.scroll_views[i].id == id {
+        ignore(self.scroll_views.remove(i))
+        break
+      }
+    }
+  })
+}
+
+///|
+fn AppCore::register_tooltip(
+  self : AppCore,
+  tooltip : @widgets.Tooltip,
+  scope : @delta.OwnerScope,
+) -> Unit {
+  if !scope.is_alive() || tooltip.is_disposed() {
+    return
+  }
+  if self.clock_ms > tooltip.now_ms() {
+    tooltip.set_time_ms(self.clock_ms)
+  }
+  let id = self.next_hook_id
+  self.next_hook_id = id + 1
+  self.tooltips.push({ id, tooltip, })
+  scope.on_cleanup(() => {
+    for i = 0; i < self.tooltips.length(); i = i + 1 {
+      if self.tooltips[i].id == id {
+        ignore(self.tooltips.remove(i))
+        break
+      }
+    }
+  })
+}
+
+///|
+fn AppCore::has_active_timers_or_animations(self : AppCore) -> Bool {
+  for entry in self.overlay_layers {
+    if !entry.layer.is_disposed() && entry.layer.has_pending_timers() {
+      return true
+    }
+  }
+  for entry in self.tooltips {
+    if !entry.tooltip.is_disposed() && entry.tooltip.is_pending() {
+      return true
+    }
+  }
+  for entry in self.scroll_views {
+    if !entry.scroll_view.is_disposed() &&
+      entry.scroll_view.has_pending_smooth_scroll() {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn AppCore::step_timers_and_animations_at_current_clock(self : AppCore) -> Bool {
+  let effective_now = self.clock_ms
+  let mut changed = false
+  let scroll_views = self.scroll_views.copy()
+  for entry in scroll_views {
+    if !entry.scroll_view.is_disposed() &&
+      entry.scroll_view.has_pending_smooth_scroll() {
+      if entry.scroll_view.step_smooth_scroll() {
+        changed = true
+      }
+    }
+  }
+  let layers = self.overlay_layers.copy()
+  for entry in layers {
+    if !entry.layer.is_disposed() {
+      if entry.layer.tick(effective_now) {
+        changed = true
+      }
+    }
+  }
+  let tips = self.tooltips.copy()
+  for entry in tips {
+    if !entry.tooltip.is_disposed() {
+      let prev_phase = entry.tooltip.phase()
+      let prev_stats = entry.tooltip.stats()
+      let next_phase = entry.tooltip.tick(effective_now)
+      if next_phase != prev_phase || entry.tooltip.stats() != prev_stats {
+        changed = true
+      }
+    }
+  }
+  changed
+}
+
+///|
+fn AppCore::advance_clock(self : AppCore, now_ms : Int64) -> Bool {
+  if now_ms > self.clock_ms {
+    self.clock_ms = now_ms
+  }
+  let mut changed = false
+  self.rt.batch(() => {
+    changed = self.step_timers_and_animations_at_current_clock()
+  })
+  changed
 }
 
 ///|
@@ -534,6 +837,7 @@ pub struct ViewCtx {
   priv parent_layout : @layout.LayoutNodeId
   priv parent_scene : @locus.SceneNodeId
   priv parent_a11y : @a11y.A11yNodeId
+  priv delegated_scroll_parent : Bool
 }
 
 ///|
@@ -659,6 +963,22 @@ pub fn ViewCtx::with_a11y_parent(
     parent_layout: self.parent_layout,
     parent_scene: self.parent_scene,
     parent_a11y: parent,
+    delegated_scroll_parent: self.delegated_scroll_parent,
+  }
+}
+
+///|
+fn ViewCtx::with_delegated_scroll_parent(
+  self : ViewCtx,
+  delegated : Bool,
+) -> ViewCtx {
+  {
+    core: self.core,
+    owner: self.owner,
+    parent_layout: self.parent_layout,
+    parent_scene: self.parent_scene,
+    parent_a11y: self.parent_a11y,
+    delegated_scroll_parent: delegated,
   }
 }
 
@@ -807,6 +1127,61 @@ pub fn ViewCtx::register_editor(
 }
 
 ///|
+/// Returns the window's current monotonic clock timestamp (in milliseconds).
+pub fn ViewCtx::clock_ms(self : ViewCtx) -> Int64 {
+  self.core.clock_ms
+}
+
+///|
+/// Registers a manually constructed `@widgets.OverlayLayer` with this window's
+/// monotonic clock so `AppSession::advance_clock` drives its tooltips and
+/// `AppSession::has_active_timers_or_animations` tracks pending hover delays.
+pub fn ViewCtx::register_overlay_layer(
+  self : ViewCtx,
+  layer : @widgets.OverlayLayer,
+  scope? : @delta.OwnerScope,
+) -> Unit {
+  let owner = match scope {
+    Some(s) => s
+    None => layer.scope()
+  }
+  self.core.register_overlay_layer(layer, owner)
+}
+
+///|
+/// Registers a manually constructed `@widgets.ScrollView` with this window's
+/// monotonic animation loop so `AppSession::advance_clock` converges
+/// `smooth_scroll = true` targets and `AppSession::has_active_timers_or_animations`
+/// reports active smooth scrolling.
+pub fn ViewCtx::register_scroll_view(
+  self : ViewCtx,
+  scroll_view : @widgets.ScrollView,
+  scope? : @delta.OwnerScope,
+) -> Unit {
+  let owner = match scope {
+    Some(s) => s
+    None => scroll_view.scope()
+  }
+  self.core.register_scroll_view(scroll_view, owner)
+}
+
+///|
+/// Registers a manually constructed `@widgets.Tooltip` directly with this
+/// window's monotonic clock (useful when mounted on an `OverlayLayer` that was
+/// not created via `@app.overlay_layer`).
+pub fn ViewCtx::register_tooltip(
+  self : ViewCtx,
+  tooltip : @widgets.Tooltip,
+  scope? : @delta.OwnerScope,
+) -> Unit {
+  let owner = match scope {
+    Some(s) => s
+    None => tooltip.scope()
+  }
+  self.core.register_tooltip(tooltip, owner)
+}
+
+///|
 /// Runs `build` once inside a dedicated child `@delta.OwnerScope`.
 /// Silently aborts if the parent scope is already disposing or dead.
 pub fn ViewCtx::component(self : ViewCtx, build : (ViewCtx) -> Unit) -> Unit {
@@ -818,6 +1193,7 @@ pub fn ViewCtx::component(self : ViewCtx, build : (ViewCtx) -> Unit) -> Unit {
         parent_layout: self.parent_layout,
         parent_scene: self.parent_scene,
         parent_a11y: self.parent_a11y,
+        delegated_scroll_parent: self.delegated_scroll_parent,
       }
       self.core.rt.untrack(() => child_scope.with_scope(() => build(child_ctx)))
     }
@@ -840,6 +1216,7 @@ pub fn ViewCtx::mount_dynamic(
   let parent_layout = self.parent_layout
   let parent_scene = self.parent_scene
   let parent_a11y = self.parent_a11y
+  let delegated_scroll_parent = self.delegated_scroll_parent
   parent_scope.on_cleanup(() => {
     match active_scope.val {
       Some(s) => {
@@ -865,6 +1242,7 @@ pub fn ViewCtx::mount_dynamic(
                 parent_layout,
                 parent_scene,
                 parent_a11y,
+                delegated_scroll_parent,
               }
               core.rt.untrack(() => {
                 child_scope.with_scope(() => build(child_ctx))
@@ -896,6 +1274,7 @@ pub struct BoxBuilder {
   priv scene_node : @locus.SceneNodeId
   priv parent_a11y : @a11y.A11yNodeId
   priv a11y_node_ref : Ref[@a11y.A11yNodeId]
+  priv delegated_scroll_parent : Bool
 }
 
 ///|
@@ -922,6 +1301,7 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
         scene_node,
         parent_a11y: ctx.parent_a11y,
         a11y_node_ref,
+        delegated_scroll_parent: ctx.delegated_scroll_parent,
       }
     }
     None =>
@@ -932,6 +1312,7 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
         scene_node: @locus.SceneNodeId::none(),
         parent_a11y: ctx.parent_a11y,
         a11y_node_ref,
+        delegated_scroll_parent: ctx.delegated_scroll_parent,
       }
   }
 }
@@ -1113,6 +1494,7 @@ pub fn BoxBuilder::children(
         parent_layout: self.layout_node,
         parent_scene: self.scene_node,
         parent_a11y: next_parent_a11y,
+        delegated_scroll_parent: self.delegated_scroll_parent,
       }
       self.core.rt.untrack(() => scope.with_scope(() => build(child_ctx)))
     }
@@ -1475,14 +1857,22 @@ pub struct ButtonBuilder {
   priv scene_node : @locus.SceneNodeId
   priv parent_a11y : @a11y.A11yNodeId
   priv a11y_node_ref : Ref[@a11y.A11yNodeId]
+  priv a11y_action_mask_ref : Ref[Int32]
+  priv focus_node_ref : Ref[@focus.FocusId]
+  priv focus_key_listener_ref : Ref[@focus.KeyListenerId]
   priv label_fn : Ref[(() -> String)?]
   priv label_builder : TextBuilder
   priv hovered : @delta.Atom[Bool]
   priv pressed : @delta.Atom[Bool]
+  priv disabled_state : @delta.Atom[Bool]
+  priv disabled_fn : Ref[(() -> Bool)?]
+  priv disabled_effect : Ref[@delta.EffectHandle?]
   priv normal_color : Ref[@locus.Color]
   priv normal_color_fn : Ref[(() -> @locus.Color)?]
   priv hover_color : Ref[@locus.Color]
   priv pressed_color : Ref[@locus.Color]
+  priv disabled_color : Ref[@locus.Color]
+  priv enabled_cursor : Ref[@wire.CursorKind]
   priv radii_ref : Ref[@locus.CornerRadii]
   priv stroke_ref : Ref[@locus.StrokeStyle?]
   priv click_handler : Ref[(() -> Unit)?]
@@ -1494,23 +1884,28 @@ fn ButtonBuilder::install_visual_binding(self : ButtonBuilder) -> Unit {
     Some(scope) if scope.is_alive() && self.scene_node.is_valid() => {
       let hovered = self.hovered
       let pressed = self.pressed
+      let disabled_atom = self.disabled_state
       let normal_c = self.normal_color
       let normal_fn = self.normal_color_fn
       let hover_c = self.hover_color
       let pressed_c = self.pressed_color
+      let disabled_c = self.disabled_color
       let radii = self.radii_ref
       let stroke = self.stroke_ref
       ignore(
         self.core.scene.bind_visual(
           self.scene_node,
           () => {
+            let is_disabled = disabled_atom.get()
             let is_pressed = pressed.get()
             let is_hovered = hovered.get()
             let base = match normal_fn.val {
               Some(f) => f()
               None => normal_c.val
             }
-            let fill_color = if is_pressed {
+            let fill_color = if is_disabled {
+              disabled_c.val
+            } else if is_pressed {
               pressed_c.val
             } else if is_hovered {
               hover_c.val
@@ -1535,8 +1930,61 @@ fn ButtonBuilder::install_visual_binding(self : ButtonBuilder) -> Unit {
 }
 
 ///|
-/// Creates a Run-Once interactive button with reactive label, hover/pressed
-/// visual states, and default `PointingHand` cursor inside an isolated `@delta.OwnerScope`.
+fn apply_button_disabled_state(
+  core : AppCore,
+  scene_node : @locus.SceneNodeId,
+  disabled_state : @delta.Atom[Bool],
+  hovered : @delta.Atom[Bool],
+  pressed : @delta.Atom[Bool],
+  enabled_cursor : Ref[@wire.CursorKind],
+  focus_node_ref : Ref[@focus.FocusId],
+  a11y_node_ref : Ref[@a11y.A11yNodeId],
+  is_disabled : Bool,
+) -> Unit {
+  if disabled_state.peek() != is_disabled {
+    disabled_state.set(is_disabled)
+  }
+  if is_disabled {
+    if hovered.peek() {
+      hovered.set(false)
+    }
+    if pressed.peek() {
+      pressed.set(false)
+    }
+  } else if scene_node.is_valid() {
+    let mut still_hovered = false
+    for node in core.router.hover_path(core.active_pointer_id) {
+      if node == scene_node {
+        still_hovered = true
+        break
+      }
+    }
+    if still_hovered && !hovered.peek() {
+      hovered.set(true)
+    }
+  }
+  if scene_node.is_valid() {
+    let target_cursor = if is_disabled {
+      @wire.CursorKind::Arrow
+    } else {
+      enabled_cursor.val
+    }
+    if core.cursors.cursor_for_node(scene_node) != Some(target_cursor) {
+      ignore(core.cursors.set_cursor(scene_node, target_cursor))
+    }
+  }
+  if focus_node_ref.val.is_valid() {
+    ignore(core.focus.set_enabled(focus_node_ref.val, !is_disabled))
+  }
+  if a11y_node_ref.val.is_valid() {
+    ignore(core.a11y.set_disabled(a11y_node_ref.val, is_disabled))
+  }
+}
+
+///|
+/// Creates a Run-Once interactive button with reactive label, hover/pressed/disabled
+/// visual states, optional keyboard focus activation, and default `PointingHand`
+/// cursor inside an isolated `@delta.OwnerScope`.
 pub fn button(
   ctx : ViewCtx,
   label : () -> String,
@@ -1545,29 +1993,43 @@ pub fn button(
   let default_normal = @locus.Color::from_rgb8(37, 99, 235)
   let default_hover = @locus.Color::from_rgb8(59, 130, 246)
   let default_pressed = @locus.Color::from_rgb8(29, 78, 216)
+  let default_disabled = @locus.Color::from_rgb8(148, 163, 184)
   let normal_color = Ref(default_normal)
   let normal_color_fn : Ref[(() -> @locus.Color)?] = Ref(None)
   let hover_color = Ref(default_hover)
   let pressed_color = Ref(default_pressed)
+  let disabled_color = Ref(default_disabled)
+  let enabled_cursor = Ref(@wire.CursorKind::PointingHand)
   let radii_ref = Ref(@locus.CornerRadii::uniform(6.0))
   let stroke_ref : Ref[@locus.StrokeStyle?] = Ref(None)
   let click_handler : Ref[(() -> Unit)?] = Ref(None)
+  let disabled_fn : Ref[(() -> Bool)?] = Ref(None)
+  let disabled_effect : Ref[@delta.EffectHandle?] = Ref(None)
+  let focus_node_ref = Ref(@focus.FocusId::none())
+  let focus_key_listener_ref = Ref(@focus.KeyListenerId::none())
   match ctx.core.rt.try_create_child_scope(owner=ctx.owner) {
     Some(scope) => {
       let label_fn : Ref[(() -> String)?] = Ref(Some(label))
-      scope.on_cleanup(() => {
-        label_fn.val = None
-        normal_color_fn.val = None
-        click_handler.val = None
-      })
       let hovered = scope.with_scope(() => @delta.atom(ctx.core.rt, false))
       let pressed = scope.with_scope(() => @delta.atom(ctx.core.rt, false))
+      let disabled_state = scope.with_scope(() => {
+        @delta.atom(ctx.core.rt, false)
+      })
       let scene_node = ctx.core.scene.create_node(
         visual=@locus.NodeVisual::from_box(
           @locus.BoxVisual::solid(default_normal, radii=radii_ref.val),
         ),
         scope~,
       )
+      let cursors = ctx.core.cursors
+      scope.on_cleanup(() => {
+        label_fn.val = None
+        normal_color_fn.val = None
+        click_handler.val = None
+        disabled_fn.val = None
+        disabled_effect.val = None
+        ignore(cursors.clear_cursor(scene_node))
+      })
       ignore(ctx.core.scene.append_child(ctx.parent_scene, scene_node))
       let default_style = @layout.flex_row()
         .with_align_items(@layout.AlignItems::Center)
@@ -1579,17 +2041,14 @@ pub fn button(
         owner=scope,
       )
       ignore(ctx.core.layout.append_child(ctx.parent_layout, layout_node))
-      ctx.core.set_node_cursor(
-        scene_node,
-        @wire.CursorKind::PointingHand,
-        scope,
-      )
+      ignore(cursors.set_cursor(scene_node, @wire.CursorKind::PointingHand))
       let inner_ctx : ViewCtx = {
         core: ctx.core,
         owner: scope,
         parent_layout: layout_node,
         parent_scene: scene_node,
         parent_a11y: ctx.parent_a11y,
+        delegated_scroll_parent: false,
       }
       let label_builder = text(
         inner_ctx,
@@ -1601,7 +2060,7 @@ pub fn button(
         ctx.core.router.on(
           scene_node,
           @locus.PointerEventKind::Enter,
-          _ev => hovered.set(true),
+          _ev => if !disabled_state.peek() { hovered.set(true) },
           scope~,
         ),
       )
@@ -1621,7 +2080,9 @@ pub fn button(
           scene_node,
           @locus.PointerEventKind::Down,
           ev => {
-            if ev.event().button() == @locus.MouseButton::Left {
+            if !disabled_state.peek() &&
+              ev.event().button() == @locus.MouseButton::Left {
+              hovered.set(true)
               pressed.set(true)
             }
           },
@@ -1634,7 +2095,9 @@ pub fn button(
           @locus.PointerEventKind::Up,
           ev => {
             if ev.event().button() == @locus.MouseButton::Left {
-              let should_click = pressed.peek() && hovered.peek()
+              let should_click = !disabled_state.peek() &&
+                pressed.peek() &&
+                hovered.peek()
               pressed.set(false)
               if should_click {
                 match click_handler.val {
@@ -1662,14 +2125,22 @@ pub fn button(
         scene_node,
         parent_a11y: ctx.parent_a11y,
         a11y_node_ref: Ref(@a11y.A11yNodeId::none()),
+        a11y_action_mask_ref: Ref(0),
+        focus_node_ref,
+        focus_key_listener_ref,
         label_fn,
         label_builder,
         hovered,
         pressed,
+        disabled_state,
+        disabled_fn,
+        disabled_effect,
         normal_color,
         normal_color_fn,
         hover_color,
         pressed_color,
+        disabled_color,
+        enabled_cursor,
         radii_ref,
         stroke_ref,
         click_handler,
@@ -1680,6 +2151,7 @@ pub fn button(
     None => {
       let dummy_hovered = @delta.fixed_atom(false)
       let dummy_pressed = @delta.fixed_atom(false)
+      let dummy_disabled = @delta.fixed_atom(false)
       let dummy_label = text(ctx, label, text_style?)
       {
         core: ctx.core,
@@ -1688,17 +2160,25 @@ pub fn button(
         scene_node: @locus.SceneNodeId::none(),
         parent_a11y: ctx.parent_a11y,
         a11y_node_ref: Ref(@a11y.A11yNodeId::none()),
+        a11y_action_mask_ref: Ref(0),
+        focus_node_ref,
+        focus_key_listener_ref,
         label_fn: Ref(None),
         label_builder: dummy_label,
         hovered: dummy_hovered,
         pressed: dummy_pressed,
+        disabled_state: dummy_disabled,
+        disabled_fn: Ref(None),
+        disabled_effect: Ref(None),
         normal_color,
-        normal_color_fn,
+        normal_color_fn: Ref(None),
         hover_color,
         pressed_color,
+        disabled_color,
+        enabled_cursor,
         radii_ref,
         stroke_ref,
-        click_handler,
+        click_handler: Ref(None),
       }
     }
   }
@@ -1781,16 +2261,202 @@ pub fn ButtonBuilder::radii(
 }
 
 ///|
-/// Overrides the cursor declared for this button.
+/// Overrides the cursor declared for this button when enabled.
 pub fn ButtonBuilder::cursor(
   self : ButtonBuilder,
   c : @wire.CursorKind,
 ) -> Unit {
+  self.enabled_cursor.val = c
   match self.scope {
-    Some(scope) if scope.is_alive() && self.scene_node.is_valid() =>
-      self.core.set_node_cursor(self.scene_node, c, scope)
+    Some(scope) if scope.is_alive() &&
+      self.scene_node.is_valid() &&
+      !self.disabled_state.peek() =>
+      ignore(self.core.cursors.set_cursor(self.scene_node, c))
     _ => ()
   }
+}
+
+///|
+/// Configures the fill color rendered when this button is disabled.
+pub fn ButtonBuilder::disabled_color(
+  self : ButtonBuilder,
+  c : @locus.Color,
+) -> Unit {
+  self.disabled_color.val = c
+  self.install_visual_binding()
+}
+
+///|
+/// Sets a static disabled state on this button (detaching any prior
+/// `bind_disabled`), synchronizing hover/pressed reset, `Arrow` cursor,
+/// `FocusManager::set_enabled`, and `A11Y_STATE_DISABLED`.
+pub fn ButtonBuilder::disabled(
+  self : ButtonBuilder,
+  is_disabled : Bool,
+) -> Unit {
+  match self.scope {
+    Some(scope) if scope.is_alive() => {
+      match self.disabled_effect.val {
+        Some(eff) => {
+          eff.dispose()
+          self.disabled_effect.val = None
+        }
+        None => ()
+      }
+      self.disabled_fn.val = None
+      apply_button_disabled_state(
+        self.core,
+        self.scene_node,
+        self.disabled_state,
+        self.hovered,
+        self.pressed,
+        self.enabled_cursor,
+        self.focus_node_ref,
+        self.a11y_node_ref,
+        is_disabled,
+      )
+    }
+    _ => ()
+  }
+}
+
+///|
+/// Binds a reactive disabled predicate to this button, synchronizing visuals,
+/// cursor (`Arrow` when disabled, without accumulating cleanup closures),
+/// `FocusManager::set_enabled`, and `A11Y_STATE_DISABLED`.
+pub fn ButtonBuilder::bind_disabled(
+  self : ButtonBuilder,
+  getter : () -> Bool,
+) -> Unit {
+  match self.scope {
+    Some(scope) if scope.is_alive() => {
+      match self.disabled_effect.val {
+        Some(eff) => {
+          eff.dispose()
+          self.disabled_effect.val = None
+        }
+        None => ()
+      }
+      self.disabled_fn.val = Some(getter)
+      let core = self.core
+      let scene_node = self.scene_node
+      let disabled_fn_ref = self.disabled_fn
+      let disabled_state = self.disabled_state
+      let hovered = self.hovered
+      let pressed = self.pressed
+      let enabled_cursor = self.enabled_cursor
+      let focus_node_ref = self.focus_node_ref
+      let a11y_node_ref = self.a11y_node_ref
+      let eff = scope.with_scope(() => {
+        @delta.autorun_with_options(core.rt, scheduler=core.scheduler, _ctx => {
+          match disabled_fn_ref.val {
+            Some(f) =>
+              apply_button_disabled_state(
+                core,
+                scene_node,
+                disabled_state,
+                hovered,
+                pressed,
+                enabled_cursor,
+                focus_node_ref,
+                a11y_node_ref,
+                f(),
+              )
+            None => ()
+          }
+        })
+      })
+      self.disabled_effect.val = Some(eff)
+    }
+    _ => ()
+  }
+}
+
+///|
+/// Registers this button in the window's `FocusManager` FocusRing and binds
+/// keyboard `Enter` / `Space` activation (when enabled) owned by the button's
+/// scope.
+pub fn ButtonBuilder::focusable(
+  self : ButtonBuilder,
+  key? : String,
+  parent? : @focus.FocusId,
+  tab_index~ : Int32 = 0,
+) -> Unit {
+  match self.scope {
+    Some(scope) if scope.is_alive() && self.scene_node.is_valid() => {
+      if self.focus_key_listener_ref.val.is_valid() {
+        ignore(self.core.focus.off_key(self.focus_key_listener_ref.val))
+        self.focus_key_listener_ref.val = @focus.KeyListenerId::none()
+      }
+      if self.focus_node_ref.val.is_valid() {
+        ignore(self.core.focus.unregister_node(self.focus_node_ref.val))
+        self.focus_node_ref.val = @focus.FocusId::none()
+      }
+      let fid = self.core.focus.register_node(
+        parent?,
+        focusable=true,
+        enabled=!self.disabled_state.peek(),
+        visible=true,
+        tab_index~,
+        key?,
+        scene_node=self.scene_node,
+        scope~,
+      )
+      self.focus_node_ref.val = fid
+      if fid.is_valid() {
+        let disabled_atom = self.disabled_state
+        let click_ref = self.click_handler
+        let klid = self.core.focus.on_key(
+          fid,
+          kctx => {
+            let ev = kctx.event()
+            if ev.kind() != @focus.KeyEventKind::Down {
+              return
+            }
+            if disabled_atom.peek() {
+              return
+            }
+            let mods = ev.modifiers()
+            if mods.ctrl() || mods.meta() || mods.alt() {
+              return
+            }
+            match ev.key() {
+              Enter | Space => {
+                match click_ref.val {
+                  Some(cb) => cb()
+                  None => ()
+                }
+                kctx.consume()
+                kctx.stop_propagation()
+              }
+              _ => ()
+            }
+          },
+          scope~,
+        )
+        self.focus_key_listener_ref.val = klid
+        if self.a11y_node_ref.val.is_valid() {
+          ignore(
+            self.core.a11y.set_focus_node(self.a11y_node_ref.val, Some(fid)),
+          )
+          let next_mask = self.a11y_action_mask_ref.val |
+            @a11y.A11Y_ACTION_MASK_FOCUS
+          self.a11y_action_mask_ref.val = next_mask
+          ignore(
+            self.core.a11y.set_action_mask(self.a11y_node_ref.val, next_mask),
+          )
+        }
+      }
+    }
+    _ => ()
+  }
+}
+
+///|
+/// Returns the `@focus.FocusId` registered via `ButtonBuilder::focusable()`, or
+/// `FocusId::none()`.
+pub fn ButtonBuilder::focus_node(self : ButtonBuilder) -> @focus.FocusId {
+  self.focus_node_ref.val
 }
 
 ///|
@@ -1822,19 +2488,38 @@ pub fn ButtonBuilder::a11y(
       if self.a11y_node_ref.val.is_valid() {
         ignore(self.core.a11y.unregister_node(self.a11y_node_ref.val))
       }
-      let focus_mask = match focus_node {
+      let effective_focus_node : @focus.FocusId? = match focus_node {
+        Some(fid) => Some(fid)
+        None =>
+          if self.focus_node_ref.val.is_valid() {
+            Some(self.focus_node_ref.val)
+          } else {
+            None
+          }
+      }
+      let focus_mask = match effective_focus_node {
         Some(_) => @a11y.A11Y_ACTION_MASK_FOCUS
         None => 0
       }
       let action_mask = @a11y.A11Y_ACTION_MASK_PRESS |
         focus_mask |
         extra_actions
+      let effective_state_flags = if self.disabled_state.peek() {
+        state_flags | @a11y.A11Y_STATE_DISABLED
+      } else {
+        state_flags
+      }
       let click_ref = self.click_handler
+      let disabled_atom = self.disabled_state
       let focus_mgr = self.core.focus
+      let focus_node_ref = self.focus_node_ref
       let resolved_handler = match on_action {
         Some(custom) => custom
         None =>
           (act : @a11y.A11yAction) => {
+            if disabled_atom.peek() {
+              return false
+            }
             match act {
               Press =>
                 match click_ref.val {
@@ -1844,11 +2529,21 @@ pub fn ButtonBuilder::a11y(
                   }
                   None => false
                 }
-              Focus =>
-                match focus_node {
+              Focus => {
+                let target_fid : @focus.FocusId? = match effective_focus_node {
+                  Some(fid) => Some(fid)
+                  None =>
+                    if focus_node_ref.val.is_valid() {
+                      Some(focus_node_ref.val)
+                    } else {
+                      None
+                    }
+                }
+                match target_fid {
                   Some(fid) => focus_mgr.focus(fid)
                   None => false
                 }
+              }
               _ => false
             }
           }
@@ -1861,15 +2556,16 @@ pub fn ButtonBuilder::a11y(
         @a11y.A11yNodeOptions::new(
           @a11y.A11yRole::Button,
           name=initial_name,
-          state_flags~,
+          state_flags=effective_state_flags,
           action_mask~,
           scene_node=self.scene_node,
-          focus_node?,
+          focus_node?=effective_focus_node,
         ),
         parent=self.parent_a11y,
         on_action=resolved_handler,
       )
       self.a11y_node_ref.val = aid
+      self.a11y_action_mask_ref.val = action_mask
       if aid.is_valid() {
         let a11y = self.core.a11y
         scope.on_cleanup(() => ignore(a11y.unregister_node(aid)))

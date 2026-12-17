@@ -165,6 +165,7 @@ pub fn TextEditorState::copy(Self) -> String?
 pub fn TextEditorState::cut(Self) -> String?
 pub fn TextEditorState::delete_backward(Self) -> Bool
 pub fn TextEditorState::delete_forward(Self) -> Bool
+pub fn TextEditorState::delete_to_line_start(Self) -> Bool
 pub fn TextEditorState::delete_word_backward(Self) -> Bool
 pub fn TextEditorState::delete_word_forward(Self) -> Bool
 pub fn TextEditorState::diagnostics(Self) -> EditorDiagnostics
@@ -225,6 +226,7 @@ pub fn TextEditorView::copy(Self) -> String?
 pub fn TextEditorView::cut(Self) -> String?
 pub fn TextEditorView::delete_backward(Self) -> Bool
 pub fn TextEditorView::delete_forward(Self) -> Bool
+pub fn TextEditorView::delete_to_line_start(Self) -> Bool
 pub fn TextEditorView::delete_word_backward(Self) -> Bool
 pub fn TextEditorView::delete_word_forward(Self) -> Bool
 pub fn TextEditorView::diagnostics(Self) -> EditorViewDiagnostics
@@ -249,6 +251,8 @@ pub fn TextEditorView::move_down(Self, extend_selection? : Bool, query? : &@text
 pub fn TextEditorView::move_left(Self, extend_selection? : Bool) -> Bool
 pub fn TextEditorView::move_line_end(Self, extend_selection? : Bool) -> Bool
 pub fn TextEditorView::move_line_start(Self, extend_selection? : Bool) -> Bool
+pub fn TextEditorView::move_page_down(Self, extend_selection? : Bool, query? : &@text.TextLayoutQuery) -> Bool
+pub fn TextEditorView::move_page_up(Self, extend_selection? : Bool, query? : &@text.TextLayoutQuery) -> Bool
 pub fn TextEditorView::move_right(Self, extend_selection? : Bool) -> Bool
 pub fn TextEditorView::move_up(Self, extend_selection? : Bool, query? : &@text.TextLayoutQuery) -> Bool
 pub fn TextEditorView::move_word_left(Self, extend_selection? : Bool) -> Bool

@@ -1642,3 +1642,110 @@ test "DEF-01 regression: direct apply_patch synchronous effects observe fully co
   owner.dispose()
   assert_all_clean(rt, layout, scene, router, measurer)
 }
+
+///|
+test "REQ-06: VirtualList prunes stale pinned_keys across Splice, SetAt, ReplaceAll, and Clear without ghost resurrection" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let measurer = @layout.VirtualTextMeasurer::new()
+  let owner = rt.create_scope()
+  let text_style = @layout.TextStyle::default()
+
+  let initial : Array[TestRow] = []
+  for i = 0; i < 30; i = i + 1 {
+    initial.push(make_row(i, "Row-\{i}", 24.0))
+  }
+  let items = owner.with_scope(() => @delta.rx_list(rt, initial))
+  let mount_counts : Map[Int32, Int32] = Map([])
+  let list = @virtual.VirtualList::try_new(
+    rt,
+    layout,
+    scene,
+    items,
+    owner~,
+    config=@virtual.VirtualListConfig::new(
+      viewport_width=240.0,
+      viewport_height=96.0,
+      default_row_height=24.0,
+      overscan=1,
+    ),
+    key_of=r => r.id,
+    render_row=make_text_row_renderer(mount_counts, text_style, None),
+  ).unwrap()
+  ignore(list.sync_layout(measurer))
+
+  // Scroll to bottom so low-index keys are offscreen unless pinned.
+  ignore(list.set_scroll_y(480.0))
+  ignore(list.sync_layout(measurer))
+
+  // 1) Splice deletion prunes deleted pinned key (1), preserves surviving pin (2),
+  //    and simultaneous delete+reinsert of same key (3) preserves its pin.
+  assert_true(list.pin_key(1))
+  assert_true(list.pin_key(2))
+  assert_true(list.pin_key(3))
+  assert_eq(list.pinned_count(), 3)
+  ignore(items.splice(1, 1))
+  assert_false(list.is_pinned(1))
+  assert_true(list.is_pinned(2))
+  assert_true(list.is_pinned(3))
+  assert_eq(list.pinned_count(), 2)
+  // Re-insert key 1 offscreen at index 0 -> must NOT resurrect as pinned!
+  ignore(items.splice(0, 0, inserted=[make_row(1, "Reborn-1", 24.0)]))
+  assert_false(list.is_pinned(1))
+  assert_eq(list.mounted_row_info(1), None)
+  // Simultaneous splice replacing key 3 with key 3 preserves pin on 3.
+  let idx3 = list.index_of_key(3).unwrap()
+  ignore(items.splice(idx3, 1, inserted=[make_row(3, "Replaced-SameKey-3", 24.0)]))
+  assert_true(list.is_pinned(3))
+
+  // 2) SetAt changing key prunes old pinned key (3), while same-key SetAt preserves pin (2).
+  let idx2 = list.index_of_key(2).unwrap()
+  items.set(idx2, make_row(2, "Updated-SameKey-2", 24.0))
+  assert_true(list.is_pinned(2))
+  let idx3b = list.index_of_key(3).unwrap()
+  items.set(idx3b, make_row(300, "SwappedKey-300", 24.0))
+  assert_false(list.is_pinned(3))
+  assert_true(list.is_pinned(2))
+  assert_eq(list.pinned_count(), 1)
+  // Re-insert key 3 offscreen at index 0 -> must NOT resurrect as pinned!
+  ignore(items.splice(0, 0, inserted=[make_row(3, "Reborn-3", 24.0)]))
+  assert_false(list.is_pinned(3))
+  assert_eq(list.mounted_row_info(3), None)
+
+  // 3) ReplaceAll prunes dropped pinned key (4) while retaining surviving pinned key (2).
+  assert_true(list.pin_key(4))
+  assert_eq(list.pinned_count(), 2)
+  let next_rows : Array[TestRow] = []
+  for i = 0; i < 25; i = i + 1 {
+    let k = if i == 4 { 400 } else { i }
+    next_rows.push(make_row(k, "Next-\{k}", 24.0))
+  }
+  items.replace_data(next_rows)
+  assert_false(list.is_pinned(4))
+  assert_true(list.is_pinned(2))
+  assert_eq(list.pinned_count(), 1)
+  // Re-insert key 4 offscreen at index 0 -> must NOT resurrect as pinned!
+  ignore(items.splice(0, 0, inserted=[make_row(4, "Reborn-4", 24.0)]))
+  assert_false(list.is_pinned(4))
+  assert_eq(list.mounted_row_info(4), None)
+
+  // 4) Clear empties pinned_keys completely and re-inserting old key 2 offscreen does not resurrect pin.
+  items.clear()
+  assert_false(list.is_pinned(2))
+  assert_eq(list.pinned_count(), 0)
+  let rebuilt : Array[TestRow] = []
+  for i = 0; i < 25; i = i + 1 {
+    rebuilt.push(make_row(i, "Rebuilt-\{i}", 24.0))
+  }
+  items.replace_data(rebuilt)
+  ignore(list.set_scroll_y(400.0))
+  ignore(list.sync_layout(measurer))
+  assert_false(list.is_pinned(2))
+  assert_eq(list.mounted_row_info(2), None)
+
+  list.dispose()
+  owner.dispose()
+  assert_all_clean(rt, layout, scene, router, measurer)
+}

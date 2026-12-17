@@ -1,0 +1,12 @@
+=== TIMESTAMP ===
+2026-12-17T11:39:57Z
+=== WATCH EXIT CODE ===
+0
+=== PR VIEW ===
+{"baseRefName":"main","headRefOid":"8de919a892e936cb5fbf42f4317857b8dabe3e8d","mergeStateStatus":"CLEAN","mergeable":"MERGEABLE","number":12,"state":"OPEN","url":"https://github.com/fluxionlab/prism/pull/12"}
+=== PR CHECKS TABLE ===
+check (macos-latest)	pass	3m40s	https://github.com/fluxionlab/prism/actions/runs/50040009670/job/154268939716	
+check (ubuntu-latest)	pass	1m43s	https://github.com/fluxionlab/prism/actions/runs/50040009670/job/154268942096	
+check (windows-latest)	pass	4m2s	https://github.com/fluxionlab/prism/actions/runs/50040009670/job/154268943844	
+=== PR CHECKS JSON ===
+[{"bucket":"pass","completedAt":"2026-12-17T11:39:48Z","link":"https://github.com/fluxionlab/prism/actions/runs/50040009670/job/154268939716","name":"check (macos-latest)","startedAt":"2026-12-17T11:36:08Z","state":"SUCCESS","workflow":"CI"},{"bucket":"pass","completedAt":"2026-12-17T11:17:02Z","link":"https://github.com/fluxionlab/prism/actions/runs/50040009670/job/154268942096","name":"check (ubuntu-latest)","startedAt":"2026-12-17T11:15:19Z","state":"SUCCESS","workflow":"CI"},{"bucket":"pass","completedAt":"2026-12-17T11:19:21Z","link":"https://github.com/fluxionlab/prism/actions/runs/50040009670/job/154268943844","name":"check (windows-latest)","startedAt":"2026-12-17T11:15:19Z","state":"SUCCESS","workflow":"CI"}]

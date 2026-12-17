@@ -126,6 +126,7 @@ pub struct Tooltip {
   priv mut on_open : ((String, @locus.Rect, OverlayPlacement) -> Unit)?
   priv mut on_close : ((TooltipCancelReason) -> Unit)?
   priv mut now_ms : Int64
+  priv mut uses_layer_clock : Bool
   priv mut phase : TooltipPhase
   priv mut session : TooltipSession?
   priv binding_disposers : Map[Int32, () -> Unit]
@@ -159,9 +160,15 @@ pub fn Tooltip::try_new(
     Some(s) => s
     None => return Err(ParentScopeDisposed)
   }
+  let uses_layer_clock = clock is None && initial_time_ms == 0L
   let start_ms = match clock {
     Some(f) => f()
-    None => initial_time_ms
+    None =>
+      if uses_layer_clock && layer.clock_driven {
+        layer.clock_ms
+      } else {
+        initial_time_ms
+      }
   }
   let tip : Tooltip = {
     layer,
@@ -171,6 +178,7 @@ pub fn Tooltip::try_new(
     on_open,
     on_close,
     now_ms: start_ms,
+    uses_layer_clock,
     phase: Hidden,
     session: None,
     binding_disposers: Map([]),
@@ -182,12 +190,27 @@ pub fn Tooltip::try_new(
     disposed: false,
   }
   let reg_id = layer.register_child(() => tip.dispose())
+  let timer_reg_id = layer.register_tooltip_timer(
+    t => {
+      let prev_phase = tip.phase
+      let prev_open = tip.open_count
+      let prev_close = tip.close_count
+      let prev_cancel = tip.cancel_count
+      let next_phase = tip.tick(t)
+      next_phase != prev_phase ||
+      tip.open_count != prev_open ||
+      tip.close_count != prev_close ||
+      tip.cancel_count != prev_cancel
+    },
+    () => tip.is_pending(),
+  )
   tip_scope.on_cleanup(() => {
     tip.disposed = true
     tip.clock = None
     tip.on_open = None
     tip.on_close = None
     layer.unregister_child(reg_id)
+    layer.unregister_tooltip_timer(timer_reg_id)
     let bdisposers : Array[() -> Unit] = []
     tip.binding_disposers.each((_, f) => bdisposers.push(f))
     tip.binding_disposers.clear()
@@ -207,7 +230,14 @@ fn Tooltip::read_now_ms(self : Tooltip) -> Int64 {
       self.now_ms = t
       t
     }
-    None => self.now_ms
+    None =>
+      if self.uses_layer_clock && self.layer.clock_driven {
+        let t = self.layer.clock_ms
+        self.now_ms = t
+        t
+      } else {
+        self.now_ms
+      }
   }
 }
 
@@ -440,6 +470,7 @@ fn Tooltip::begin_hover(
 ///|
 /// Updates the internal deterministic clock without stepping open transitions.
 pub fn Tooltip::set_time_ms(self : Tooltip, now_ms : Int64) -> Unit {
+  self.uses_layer_clock = false
   self.now_ms = now_ms
 }
 

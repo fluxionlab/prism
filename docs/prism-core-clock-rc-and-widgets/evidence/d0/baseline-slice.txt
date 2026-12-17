@@ -1,0 +1,32 @@
+=== Git & Toolchain ===
+HEAD: 15f315a3358e66e324cb2533dc3edd13b93710d9
+Branch: prism-core-clock-rc-and-widgets
+Status: 1 entries
+moon: moon 0.1.20261207 (454d7df 2026-12-07)
+node: v26.13.0
+.deps/delta: 7a803b7c2da4c4f4e5f927fd14d47aaf78712b8e
+.deps/layout: 7467dbdef280e34346c05edfedc44619750ad272
+.deps/locus: 86bb2d8474acc2eb1a07abc5231d6258119be721
+
+=== Per-package test timing (7 target packages, native) ===
+./src/focus | 76ms | Total tests: 16, passed: 16, failed: 0.
+./src/a11y | 70ms | Total tests: 7, passed: 7, failed: 0.
+./src/virtual | 186ms | Total tests: 27, passed: 27, failed: 0.
+./src/widgets | 81ms | Total tests: 29, passed: 29, failed: 0.
+./src/editor | 78ms | Total tests: 30, passed: 30, failed: 0.
+./src/shell | 69ms | Total tests: 5, passed: 5, failed: 0.
+./src/app | 5150ms | Total tests: 41, passed: 41, failed: 0.
+
+=== 3-backend isomorphic test timing (7 target packages) ===
+target=native | 5146ms | Total tests: 155, passed: 155, failed: 0.
+target=js | 7335ms | Total tests: 155, passed: 155, failed: 0.
+target=wasm-gc | 3576ms | Total tests: 155, passed: 155, failed: 0.
+
+=== Gates ===
+DOCS_CHECK_PASS docs=4 links=55 scanned_files=142 root_pub=1 app_leaks=0
+RC_CLEANUP_SELF_TEST_PASS cases=6 negative_rejected=5 positive_passed=1 temp_cleaned=1
+RC_CLEANUP_PASS files=38 audited_structs=25 closure_enums=2 violations=0 unknown=0
+  [OK:subsystem-dispose] src/a11y/tree.mbt:160 A11yTree (action_handlers)
+  [OK:subsystem-dispose] src/app/blueprint.mbt:80 AppCore (clipboard_write, clipboard_read, snapshot_provider, clear_hooks, visual_hooks, probe_hooks, workspace_hooks, pre_a11y_hooks)
+  [OK:scope-on-cleanup] src/app/blueprint.mbt:1471 ButtonBuilder (label_fn, normal_color_fn, click_handler)
+  [OK:runtime-registry-teardown] src/app/desktop_runtime.mbt:44 DesktopRuntime (custom_roots)

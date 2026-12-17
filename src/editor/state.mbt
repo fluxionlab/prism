@@ -827,6 +827,30 @@ pub fn TextEditorState::delete_word_forward(self : TextEditorState) -> Bool {
 }
 
 ///|
+/// Deletes the current selection, or backward from the caret to the start of
+/// the current logical line (macOS `Cmd+Backspace`), recording an atomic Undo
+/// step. Returns `false` when collapsed at column 0 of the line.
+pub fn TextEditorState::delete_to_line_start(self : TextEditorState) -> Bool {
+  if self.finalize_composition_for_edit() {
+    return false
+  }
+  if !self.selection.is_collapsed() {
+    return self.apply_committed_edit(
+      self.selection.start(),
+      self.selection.end(),
+      "",
+      EditCoalesceKind::Atomic,
+    )
+  }
+  let pos = self.selection.focus
+  let start = line_start_offset(self.committed_text, pos)
+  if pos <= start {
+    return false
+  }
+  self.apply_committed_edit(start, pos, "", EditCoalesceKind::Atomic)
+}
+
+///|
 /// Undoes the most recent edit group, restoring exact text and selection.
 pub fn TextEditorState::undo(self : TextEditorState) -> Bool {
   if !self.undo.can_undo() {

@@ -1436,7 +1436,8 @@ pub fn ScrollView::step_smooth_scroll(
 /// Returns `true` when smooth scroll still has remaining distance between
 /// `(scroll_x, scroll_y)` and `(target_scroll_x, target_scroll_y)`.
 pub fn ScrollView::has_pending_smooth_scroll(self : ScrollView) -> Bool {
-  self.target_scroll_x != self.scroll_x || self.target_scroll_y != self.scroll_y
+  !self.disposed &&
+  (self.target_scroll_x != self.scroll_x || self.target_scroll_y != self.scroll_y)
 }
 
 ///|

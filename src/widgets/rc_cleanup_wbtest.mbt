@@ -81,6 +81,8 @@ test "wb rc-cleanup: OverlayLayer, ContextMenu, Popover, Tooltip, SplitPane, and
   assert_true(layer.on_track_text_node is None)
   assert_true(layer.child_disposers.is_empty())
   assert_true(layer.viewport_listeners.is_empty())
+  assert_true(layer.tooltip_tickers.is_empty())
+  assert_true(layer.tooltip_pending_checks.is_empty())
   assert_true(menu.on_select is None)
   assert_true(menu.on_open is None)
   assert_true(menu.on_close is None)

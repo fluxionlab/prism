@@ -1,0 +1,3 @@
+=== DEF-01 RED BEFORE FIX (on 4c6e61bf) ===
+[fluxionlab/prism] test virtual/virtual_tree_test.mbt:1297 ("DEF-01 regression (REQ-06): VirtualTree keeps offscreen pinned rows mounted across replace_roots and rt.batch transactions") failed: src/virtual/virtual_tree_test.mbt:1367:3-1367:52@fluxionlab/prism FAILED: `false` is not true
+Total tests: 31, passed: 30, failed: 1.

@@ -83,6 +83,11 @@ pub const A11Y_ACTION_MASK_SCROLL_INTO_VIEW : Int32 = 16
 pub const A11Y_ACTION_MASK_VALID : Int32 = 31
 
 ///|
+/// Maximum retained focus change notifications in `A11yTree` before oldest
+/// entries are evicted in long-running sessions without explicit draining.
+pub const A11Y_MAX_FOCUS_NOTIFICATIONS : Int32 = 64
+
+///|
 /// Monotonic positive 31-bit non-reused accessibility node identifier (`>= 1`).
 /// `0` is the canonical invalid sentinel (`A11yNodeId::none()`), eliminating
 /// ABA mis-targeting when rows or dialogs unmount and remount.
@@ -462,6 +467,7 @@ pub(all) struct A11yDiagnostics {
   published_nodes : Int32
   dirty_nodes : Int32
   pending_removed : Int32
+  focus_notifications : Int32
   disposed : Bool
 }
 
@@ -476,5 +482,6 @@ pub fn A11yDiagnostics::is_clean(self : A11yDiagnostics) -> Bool {
   self.active_child_scopes == 0 &&
   self.published_nodes == 0 &&
   self.dirty_nodes == 0 &&
-  self.pending_removed == 0
+  self.pending_removed == 0 &&
+  self.focus_notifications == 0
 }

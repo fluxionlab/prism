@@ -1362,3 +1362,129 @@ test "KeyCode::char preserves non-BMP surrogate pairs while folding ASCII upperc
   assert_eq(@focus.KeyCode::char("A😀Z"), @focus.KeyCode::Char("a😀z"))
   assert_eq(@focus.KeyCode::char("😀"), @focus.KeyCode::Char("😀"))
 }
+
+///|
+test "REQ-03: FocusManager::bind_list attached and detached unbind/drop without fm.dispose()" {
+  // 1. Attached binding: early binding.dispose() without fm.dispose() cleans
+  //    nodes, child scopes, and subscriptions, and survives repeated dispose.
+  {
+    let rt = @delta.Runtime::new()
+    let fm = @focus.FocusManager::new(rt)
+    let root_scope = rt.create_scope()
+    let panel_scope = rt.try_create_child_scope(owner=root_scope).unwrap()
+    let rx = root_scope.with_scope(() => {
+      @delta.rx_list(rt, [row("a", "A"), row("b", "B"), row("c", "C")])
+    })
+    let fallback_btn = fm.register_node(key="fallback", scope=root_scope)
+    let list_parent = fm.register_node(
+      focusable=false,
+      key="list",
+      scope=panel_scope,
+    )
+    let binding = fm.bind_list(
+      rx,
+      r => r.id,
+      parent=list_parent,
+      scope=panel_scope,
+    )
+    let nb = binding.node_for_key("b").unwrap()
+    assert_true(fm.focus(nb))
+    assert_eq(fm.diagnostics().active_list_bindings, 1)
+
+    // Explicit binding.dispose() removes all bound nodes and clears focus on removed node.
+    binding.dispose()
+    binding.dispose() // idempotent
+    assert_false(binding.is_alive())
+    assert_eq(binding.length(), 0)
+    assert_false(fm.is_alive(nb))
+    assert_eq(fm.focused(), None)
+    assert_true(fm.focus(fallback_btn))
+    assert_eq(fm.focused(), Some(fallback_btn))
+    assert_eq(fm.diagnostics().active_list_bindings, 0)
+    assert_eq(rx.patch_channel().subscriber_count(), 0)
+
+    // Subsequent RxList mutations do not revive nodes.
+    rx.push(row("d", "D"))
+    assert_eq(fm.diagnostics().active_nodes, 2) // fallback_btn + list_parent
+
+    // Disposing scopes without ever calling fm.dispose() leaves both fm and rt clean.
+    panel_scope.dispose()
+    root_scope.dispose()
+    assert_true(fm.diagnostics().is_clean())
+    assert_true(rt.diagnostics().is_clean())
+  }
+
+  // 2. Detached binding: binding.dispose() without fm.dispose() unsubscribes,
+  //    removes all item nodes, and leaves both fm and rt strictly clean.
+  {
+    let rt = @delta.Runtime::new()
+    let fm = @focus.FocusManager::new(rt)
+    let rx = @delta.rx_list(rt, [row("x", "X"), row("y", "Y")])
+    let outer = fm.register_node(key="outer")
+    let binding = fm.bind_list(rx, r => r.id)
+    let nx = binding.node_for_key("x").unwrap()
+    assert_true(fm.focus(nx))
+    assert_eq(rx.patch_channel().subscriber_count(), 1)
+
+    binding.dispose()
+    binding.dispose() // idempotent
+    assert_false(binding.is_alive())
+    assert_eq(binding.length(), 0)
+    assert_false(fm.is_alive(nx))
+    assert_eq(fm.focused(), None)
+    assert_true(fm.focus(outer))
+    assert_eq(fm.focused(), Some(outer))
+    assert_eq(rx.patch_channel().subscriber_count(), 0)
+    assert_eq(fm.diagnostics().active_list_bindings, 0)
+
+    // Remove the outer detached node and dispose rx; fm.dispose() is never called.
+    assert_true(fm.unregister_node(outer))
+    rx.dispose()
+    assert_true(fm.diagnostics().is_clean())
+    assert_true(rt.diagnostics().is_clean())
+  }
+
+  // 3. Detached binding torn down via fm.dispose() while focused item is live.
+  {
+    let rt = @delta.Runtime::new()
+    let fm = @focus.FocusManager::new(rt)
+    let rx = @delta.rx_list(rt, [row("m", "M"), row("n", "N")])
+    let binding = fm.bind_list(rx, r => r.id)
+    let nm = binding.node_for_key("m").unwrap()
+    assert_true(fm.focus(nm))
+
+    fm.dispose()
+    fm.dispose() // idempotent
+    assert_false(binding.is_alive())
+    assert_eq(binding.length(), 0)
+    assert_eq(binding.node_for_key("m"), None)
+    assert_eq(rx.patch_channel().subscriber_count(), 0)
+    binding.dispose() // safe no-op after fm.dispose()
+    rx.dispose()
+    assert_true(fm.diagnostics().is_clean())
+    assert_true(rt.diagnostics().is_clean())
+  }
+
+  // 4. Repeated create/bind/unbind/drop cycles without calling fm.dispose().
+  {
+    let rt = @delta.Runtime::new()
+    for round = 0; round < 32; round = round + 1 {
+      let scope = rt.create_scope()
+      let fm = @focus.FocusManager::new(rt)
+      let rx = scope.with_scope(() => {
+        @delta.rx_list(rt, [row("k1", "One"), row("k2", "Two")])
+      })
+      let b_attached = fm.bind_list(rx, r => r.id, scope~)
+      let b_detached = fm.bind_list(rx, r => r.id)
+      assert_true(b_attached.is_alive())
+      assert_true(b_detached.is_alive())
+      rx.swap(0, 1)
+      b_detached.dispose()
+      scope.dispose()
+      assert_false(b_attached.is_alive())
+      assert_false(b_detached.is_alive())
+      assert_true(fm.diagnostics().is_clean())
+      assert_true(rt.diagnostics().is_clean())
+    }
+  }
+}

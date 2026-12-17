@@ -80,7 +80,7 @@ priv struct ShortcutEntry {
 ///|
 priv struct ListBindingEntry {
   mut scope_id : @delta.ScopeId?
-  cleanup_fn : () -> Unit
+  cleanup_fn : () -> Array[FocusId]
 }
 
 ///|
@@ -2836,7 +2836,7 @@ pub fn FocusManager::dispatch_key(
 /// binding, and child `@delta.ScopeId` owned by this manager. Idempotent.
 pub fn FocusManager::dispose(self : FocusManager) -> Unit {
   let scopes_to_dispose : Array[@delta.ScopeId] = []
-  let binding_cleanups : Array[() -> Unit] = []
+  let binding_cleanups : Array[() -> Array[FocusId]] = []
 
   // First clear list bindings so their subscriptions & item lists unwind cleanly.
   let removed_bindings = self.list_bindings.clear()
@@ -2934,7 +2934,7 @@ pub fn FocusManager::dispose(self : FocusManager) -> Unit {
   self.active_child_scopes = 0
 
   for i = 0; i < binding_cleanups.length(); i = i + 1 {
-    (binding_cleanups[i])()
+    ignore((binding_cleanups[i])())
   }
   for i = 0; i < scopes_to_dispose.length(); i = i + 1 {
     self.rt.dispose_scope(scopes_to_dispose[i])
