@@ -1,19 +1,14 @@
 ///|
-/// Maximum valid shared `ShapedTextId` raw handle (`1..2147483647`).
-const MAX_SHAPED_TEXT_ID : UInt64 = 2147483647UL
-
-///|
 /// Converts a `@layout.ShapedTextId` (`UInt64`) into the shared
-/// `@locus.ShapedTextId` handle space (`1..2147483647`). Values of `0` or
-/// above `2147483647` map to `@locus.ShapedTextId::none()`.
+/// `@locus.ShapedTextId` handle space (`1..2147483647`) via
+/// `@layout.ShapedTextId::to_pool_index()`. Values of `0` or above
+/// `2147483647` map to `@locus.ShapedTextId::none()`.
 pub fn layout_shaped_text_to_locus(
   id : @layout.ShapedTextId,
 ) -> @locus.ShapedTextId {
-  let raw = id.to_u64()
-  if raw == 0UL || raw > MAX_SHAPED_TEXT_ID {
-    @locus.ShapedTextId::none()
-  } else {
-    @locus.ShapedTextId::from_raw(raw.to_int())
+  match id.to_pool_index() {
+    Some(raw) => @locus.ShapedTextId::from_raw(raw)
+    None => @locus.ShapedTextId::none()
   }
 }
 

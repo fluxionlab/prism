@@ -645,8 +645,10 @@ pub fn AppSession::render_frame_wire(
   measurer : &@layout.TextMeasurer,
 ) -> Bytes {
   if self.disposed {
-    let empty_display = self.wire_encoder.encode(@locus.DisplayFrame::empty())
-    let commit = @wire.FrameCommit::new(
+    let empty_display = self.wire_encoder.encode_view(
+      @locus.DisplayFrame::empty(),
+    )
+    return @wire.encode_frame_commit_byte_view(
       frame_seq=self.frame_seq,
       is_noop=true,
       has_damage=false,
@@ -654,9 +656,8 @@ pub fn AppSession::render_frame_wire(
       cursor=@wire.CursorKind::Arrow,
       scene_acquired_ids=[],
       scene_retired_ids=[],
-      display_frame_bytes=empty_display,
-    )
-    return @wire.encode_frame_commit(commit).unwrap()
+      display_frame_view=empty_display,
+    ).unwrap()
   }
   if self.pending_commit is Some(_) {
     self.pending_commit = None
@@ -778,7 +779,6 @@ pub fn AppSession::render_frame_wire(
     }
     None => self.pending_image_update_wire = None
   }
-  let display_wire = self.wire_encoder.encode(display_frame)
   let (acquired, retired) = self.collect_text_lifecycle_deltas()
   let cursor = self.resolve_cursor()
   self.current_cursor = cursor
@@ -790,7 +790,8 @@ pub fn AppSession::render_frame_wire(
     frame_seq: seq,
     candidate_scene_ids: candidate_snapshot,
   })
-  let commit = @wire.FrameCommit::new(
+  let display_view = self.wire_encoder.encode_view(display_frame)
+  let commit_wire = @wire.encode_frame_commit_byte_view(
     frame_seq=seq,
     is_noop=display_frame.is_noop(),
     has_damage=display_frame.has_damage(),
@@ -798,9 +799,8 @@ pub fn AppSession::render_frame_wire(
     cursor~,
     scene_acquired_ids=acquired,
     scene_retired_ids=retired,
-    display_frame_bytes=display_wire,
-  )
-  let commit_wire = @wire.encode_frame_commit(commit).unwrap()
+    display_frame_view=display_view,
+  ).unwrap()
   let mut damage_area = 0.0
   for r in display_frame.damage_rects() {
     damage_area = damage_area + r.width() * r.height()
@@ -1313,10 +1313,12 @@ pub fn AppSession::destroy_wire(
     self.core.clipboard_write.val = None
     self.core.clipboard_read.val = None
     self.current_cursor = @wire.CursorKind::Arrow
-    let empty_display = self.wire_encoder.encode(@locus.DisplayFrame::empty())
+    let empty_display = self.wire_encoder.encode_view(
+      @locus.DisplayFrame::empty(),
+    )
     let seq = self.frame_seq
     self.frame_seq = seq + 1
-    let commit = @wire.FrameCommit::new(
+    let commit_wire = @wire.encode_frame_commit_byte_view(
       frame_seq=seq,
       is_noop=true,
       has_damage=false,
@@ -1324,9 +1326,8 @@ pub fn AppSession::destroy_wire(
       cursor=@wire.CursorKind::Arrow,
       scene_acquired_ids=[],
       scene_retired_ids=retired,
-      display_frame_bytes=empty_display,
-    )
-    let commit_wire = @wire.encode_frame_commit(commit).unwrap()
+      display_frame_view=empty_display,
+    ).unwrap()
     self.last_stats = {
       frame_seq: seq,
       layout_patches: 0,

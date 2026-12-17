@@ -3,4 +3,5 @@ members = [
   ".deps/delta",
   ".deps/layout",
   ".deps/locus",
+  ".deps/headless",
 ]

@@ -50,6 +50,7 @@ Optional options:
   --delta-dir <dir>         Path to fluxionlab/delta checkout
   --layout-dir <dir>        Path to fluxionlab/layout checkout
   --locus-dir <dir>         Path to fluxionlab/locus checkout
+  --headless-dir <dir>      Path to fluxionlab/headless checkout
   --extra-member <dir>      Additional local moon.work member directory (repeatable)
   --keep-temp               Preserve temporary build workspace for inspection
   -h, --help                Show this help message
@@ -67,6 +68,7 @@ PRISM_ROOT="$DEFAULT_PRISM_ROOT"
 DELTA_DIR_ARG=""
 LAYOUT_DIR_ARG=""
 LOCUS_DIR_ARG=""
+HEADLESS_DIR_ARG=""
 EXTRA_MEMBERS=()
 KEEP_TEMP=0
 
@@ -136,6 +138,11 @@ while [[ $# -gt 0 ]]; do
     --locus-dir)
       require_value "$@"
       LOCUS_DIR_ARG="$2"
+      shift 2
+      ;;
+    --headless-dir)
+      require_value "$@"
+      HEADLESS_DIR_ARG="$2"
       shift 2
       ;;
     --extra-member)
@@ -256,6 +263,7 @@ fi
 [[ -n "$DELTA_DIR_ARG" ]] && GEN_ARGS+=(--delta-dir "$(to_win_path "$DELTA_DIR_ARG")")
 [[ -n "$LAYOUT_DIR_ARG" ]] && GEN_ARGS+=(--layout-dir "$(to_win_path "$LAYOUT_DIR_ARG")")
 [[ -n "$LOCUS_DIR_ARG" ]] && GEN_ARGS+=(--locus-dir "$(to_win_path "$LOCUS_DIR_ARG")")
+[[ -n "$HEADLESS_DIR_ARG" ]] && GEN_ARGS+=(--headless-dir "$(to_win_path "$HEADLESS_DIR_ARG")")
 for em in "${EXTRA_MEMBERS[@]+"${EXTRA_MEMBERS[@]}"}"; do
   GEN_ARGS+=(--extra-member "$(to_win_path "$em")")
 done

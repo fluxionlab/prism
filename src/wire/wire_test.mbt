@@ -2731,3 +2731,169 @@ test "image update wire strictly rejects malformed headers, alignment, padding, 
     Err(@wire.ProtocolError::InvalidValue(offset=66)),
   )
 }
+
+///|
+test "FrameCommit zero-copy encode_frame_commit_view, encode_frame_commit_byte_view, and non-zero offset decode_frame_view" {
+  let damage = [@locus.Rect::new(4.0, 8.0, 120.0, 36.0)]
+  let ops = [
+    @locus.RenderOp::draw_rect_fill(
+      @locus.Rect::new(4.0, 8.0, 120.0, 36.0),
+      @locus.Paint::solid(@locus.Color::from_rgb8(24, 96, 192)),
+    ),
+    @locus.RenderOp::draw_text_run(
+      @locus.ShapedTextId::from_raw(77),
+      @locus.Rect::new(12.0, 14.0, 80.0, 20.0),
+      @locus.TextRunVisual::new(@locus.Color::white()),
+      baseline=Some(28.0),
+    ),
+  ]
+  let frame = @locus.DisplayFrame::from_parts(damage, ops)
+  let encoder = @locus.wire_encoder()
+  let legacy_display = @locus.encode_frame(frame)
+
+  // 1. encode_frame_commit_byte_view consuming WireEncoder::encode_view directly
+  //    produces byte-for-byte identical output to legacy encode_frame_commit.
+  let odd_acq : Array[Int32] = [77]
+  let odd_ret : Array[Int32] = [11, 22]
+  let legacy_commit = @wire.FrameCommit::new(
+    frame_seq=9,
+    is_noop=frame.is_noop(),
+    has_damage=frame.has_damage(),
+    has_ops=frame.has_ops(),
+    cursor=@wire.CursorKind::PointingHand,
+    scene_acquired_ids=odd_acq,
+    scene_retired_ids=odd_ret,
+    display_frame_bytes=legacy_display,
+  )
+  let expected_wire = @wire.encode_frame_commit(legacy_commit).unwrap()
+  let byte_view = encoder.encode_view(frame)
+  let from_byte_view = @wire.encode_frame_commit_byte_view(
+    frame_seq=9,
+    is_noop=frame.is_noop(),
+    has_damage=frame.has_damage(),
+    has_ops=frame.has_ops(),
+    cursor=@wire.CursorKind::PointingHand,
+    scene_acquired_ids=odd_acq,
+    scene_retired_ids=odd_ret,
+    display_frame_view=byte_view,
+  ).unwrap()
+  assert_eq(from_byte_view, expected_wire)
+
+  // 2. encode_frame_commit_view consuming a non-zero-offset BytesView sub-slice
+  //    produces the exact same wire payload.
+  let padded_buf = Buffer(capacity=16 + legacy_display.length() + 8)
+  for _i = 0; _i < 16; _i = _i + 1 {
+    padded_buf.write_byte(b'\xAA')
+  }
+  padded_buf.write_bytesview(legacy_display[:])
+  for _i = 0; _i < 8; _i = _i + 1 {
+    padded_buf.write_byte(b'\x55')
+  }
+  let padded = padded_buf.to_bytes()
+  let sub_view = padded[16:16 + legacy_display.length()]
+  let from_bytes_view = @wire.encode_frame_commit_view(
+    frame_seq=9,
+    is_noop=frame.is_noop(),
+    has_damage=frame.has_damage(),
+    has_ops=frame.has_ops(),
+    cursor=@wire.CursorKind::PointingHand,
+    scene_acquired_ids=odd_acq,
+    scene_retired_ids=odd_ret,
+    display_frame_view=sub_view,
+  ).unwrap()
+  assert_eq(from_bytes_view, expected_wire)
+
+  // 3. decode_frame_commit decodes the embedded DisplayFrame at a non-zero
+  //    8-byte aligned offset (40 + 3*4 + 4 pad = 56) via @locus.decode_frame_view.
+  let decoded = @wire.decode_frame_commit(from_byte_view).unwrap()
+  assert_eq(decoded.frame_seq, 9)
+  assert_eq(decoded.cursor, @wire.CursorKind::PointingHand)
+  assert_eq(decoded.scene_acquired_ids, [77])
+  assert_eq(decoded.scene_retired_ids, [11, 22])
+  assert_eq(decoded.display_frame_offset, 56)
+  assert_eq(decoded.display_frame_bytes, legacy_display)
+  assert_eq(decoded.display_frame, frame)
+  assert_eq(
+    @locus.decode_frame_view(
+      from_byte_view[decoded.display_frame_offset:from_byte_view.length()],
+    ),
+    Ok(frame),
+  )
+
+  // 4. Sequential reuse of WireEncoder::encode_view across empty & damage-only frames.
+  let empty_frame = @locus.DisplayFrame::empty()
+  let empty_wire = @wire.encode_frame_commit_byte_view(
+    frame_seq=10,
+    is_noop=true,
+    has_damage=false,
+    has_ops=false,
+    cursor=@wire.CursorKind::Arrow,
+    scene_acquired_ids=[],
+    scene_retired_ids=[],
+    display_frame_view=encoder.encode_view(empty_frame),
+  ).unwrap()
+  let dec_empty = @wire.decode_frame_commit(empty_wire).unwrap()
+  assert_eq(dec_empty.display_frame_offset, 40)
+  assert_eq(dec_empty.display_frame, empty_frame)
+  assert_true(dec_empty.display_frame.is_noop())
+
+  // 5. Validation errors match across encode_frame_commit_view & encode_frame_commit_byte_view.
+  assert_eq(
+    @wire.encode_frame_commit_view(
+      frame_seq=-1,
+      is_noop=true,
+      has_damage=false,
+      has_ops=false,
+      cursor=@wire.CursorKind::Arrow,
+      scene_acquired_ids=[],
+      scene_retired_ids=[],
+      display_frame_view=sub_view,
+    ),
+    Err(@wire.ProtocolError::NegativeCount(offset=8, value=-1)),
+  )
+  assert_eq(
+    @wire.encode_frame_commit_view(
+      frame_seq=0,
+      is_noop=true,
+      has_damage=true,
+      has_ops=false,
+      cursor=@wire.CursorKind::Arrow,
+      scene_acquired_ids=[],
+      scene_retired_ids=[],
+      display_frame_view=sub_view,
+    ),
+    Err(
+      @wire.ProtocolError::InvalidFlags(
+        offset=12,
+        flags=@wire.FRAME_FLAG_IS_NOOP | @wire.FRAME_FLAG_HAS_DAMAGE,
+      ),
+    ),
+  )
+  assert_eq(
+    @wire.encode_frame_commit_byte_view(
+      frame_seq=0,
+      is_noop=true,
+      has_damage=false,
+      has_ops=false,
+      cursor=@wire.CursorKind::Arrow,
+      scene_acquired_ids=[0],
+      scene_retired_ids=[],
+      display_frame_view=encoder.encode_view(empty_frame),
+    ),
+    Err(@wire.ProtocolError::InvalidShapedTextId(offset=40, raw_id=0)),
+  )
+  let short_bytes : Array[Byte] = [b'\x00', b'\x01', b'\x02', b'\x03']
+  assert_eq(
+    @wire.encode_frame_commit_byte_view(
+      frame_seq=0,
+      is_noop=true,
+      has_damage=false,
+      has_ops=false,
+      cursor=@wire.CursorKind::Arrow,
+      scene_acquired_ids=[],
+      scene_retired_ids=[],
+      display_frame_view=short_bytes[:],
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=28)),
+  )
+}

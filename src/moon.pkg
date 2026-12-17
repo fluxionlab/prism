@@ -1,7 +1,9 @@
 import {
   "fluxionlab/delta",
+  "fluxionlab/headless",
   "fluxionlab/layout",
   "fluxionlab/locus",
   "fluxionlab/prism/app",
+  "fluxionlab/prism/seam",
   "fluxionlab/prism/wire",
 } for "test"

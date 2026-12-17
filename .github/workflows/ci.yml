@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       upstream_main:
-        description: Check the latest main branches of delta, layout and locus
+        description: Check the latest main branches of delta, layout, locus, and headless
         type: boolean
         default: false
 
@@ -36,15 +36,22 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: fluxionlab/layout
-          ref: ${{ inputs.upstream_main && 'main' || 'aa7a0a9256890d2c204b3a7a5b3a4c9bd69b9bea' }}
+          ref: ${{ inputs.upstream_main && 'main' || '4639a577273d97fd9635fa73a875f631819d268f' }}
           path: .deps/layout
           token: ${{ secrets.FLUXIONLAB_READ_TOKEN || github.token }}
       - name: Checkout fluxionlab/locus into .deps/locus
         uses: actions/checkout@v4
         with:
           repository: fluxionlab/locus
-          ref: ${{ inputs.upstream_main && 'main' || '116f929ff7db6be05f254072a23500578aa8f9cd' }}
+          ref: ${{ inputs.upstream_main && 'main' || '51ecabf64e1aa16a222e028e22092f531191ebab' }}
           path: .deps/locus
+          token: ${{ secrets.FLUXIONLAB_READ_TOKEN || github.token }}
+      - name: Checkout fluxionlab/headless into .deps/headless
+        uses: actions/checkout@v4
+        with:
+          repository: fluxionlab/headless
+          ref: ${{ inputs.upstream_main && 'main' || 'c0b970aba56d39059986fb3fc1bf9ca65e6ab001' }}
+          path: .deps/headless
           token: ${{ secrets.FLUXIONLAB_READ_TOKEN || github.token }}
       - name: Install MoonBit toolchain (Unix)
         if: runner.os != 'Windows'
