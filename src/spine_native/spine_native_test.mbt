@@ -63,6 +63,53 @@ test "spine_native multi-window exports reject missing vtable, invalid args, and
   assert_eq(@spine_native.window_update_image_file(0UL, 1, b"a\x00"), -32)
   assert_eq(@spine_native.window_release_image(0UL, 1), -32)
   assert_eq(@spine_native.window_release_image(0UL, 0), -1)
+  assert_eq(@spine_native.window_advance_clock(0UL, 0L), -32)
+  assert_eq(@spine_native.window_advance_clock(0UL, -1L), -1)
+  assert_eq(@spine_native.window_has_active_timers(0UL), -32)
+  assert_eq(@spine_native.window_last_key_handled(0UL), -32)
+  assert_eq(
+    @spine_native.window_create_clock_probe_with_platform(400.0, 300.0, 1.0, 0),
+    0UL,
+  )
+  assert_eq(
+    @spine_native.window_create_clock_probe_with_platform(400.0, 300.0, 1.0, 9),
+    0UL,
+  )
+  assert_eq(@spine_native.probe_configure_external_app(-1), -1)
   assert_eq(@spine_native.window_active_count(), 0)
+  assert_eq(@spine_native.runtime_is_clean(), 1)
+}
+
+///|
+test "spine_native public external root and initial WindowConfig registration lifecycle" {
+  @spine_native.clear_registered_app_root()
+  @spine_native.clear_initial_window_config()
+  assert_false(@spine_native.has_registered_app_root())
+  assert_eq(@spine_native.initial_window_config(), None)
+  assert_eq(@spine_native.query_initial_window_config(), 0)
+
+  @spine_native.register_app_root(ctx => {
+    @app.static_text(ctx, "PublicRegisteredRoot").mount()
+  })
+  assert_true(@spine_native.has_registered_app_root())
+
+  let cfg = @app.WindowConfig::onscreen(
+    width=1120.0,
+    height=700.0,
+    scale_factor=2.0,
+    title="External App Window",
+    appearance=@app.WindowAppearance::Dark,
+    vsync_coalescing=true,
+    caret_blink_ms=500,
+  )
+  @spine_native.set_initial_window_config(cfg)
+  assert_eq(@spine_native.initial_window_config(), Some(cfg))
+  assert_eq(@spine_native.query_initial_window_config(), 0)
+
+  @spine_native.clear_registered_app_root()
+  @spine_native.clear_initial_window_config()
+  assert_false(@spine_native.has_registered_app_root())
+  assert_eq(@spine_native.initial_window_config(), None)
+  assert_eq(@spine_native.query_initial_window_config(), 0)
   assert_eq(@spine_native.runtime_is_clean(), 1)
 }

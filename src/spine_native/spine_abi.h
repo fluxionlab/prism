@@ -27,6 +27,15 @@ extern "C" {
 #define PRISM_PLATFORM_MACOS 0
 #define PRISM_PLATFORM_WINDOWS 1
 
+/* Window presentation mode tags matching src/app/facade.mbt WindowMode */
+#define PRISM_WINDOW_MODE_HEADLESS 0
+#define PRISM_WINDOW_MODE_ONSCREEN 1
+
+/* Window appearance tags matching src/app/facade.mbt WindowAppearance */
+#define PRISM_WINDOW_APPEARANCE_SYSTEM 0
+#define PRISM_WINDOW_APPEARANCE_LIGHT 1
+#define PRISM_WINDOW_APPEARANCE_DARK 2
+
 /* Text hit-test affinity tags matching @layout.TextAffinity */
 #define PRISM_TEXT_AFFINITY_LEADING 0
 #define PRISM_TEXT_AFFINITY_TRAILING 1
@@ -376,6 +385,28 @@ typedef struct prism_session_diagnostics {
 #define PRISM_WORKSPACE_KEY_MAX_UTF16 128
 #define PRISM_WORKSPACE_TEXT_MAX_UTF16 1024
 #define PRISM_DRAG_TEXT_MAX_UTF16 1024
+#define PRISM_INITIAL_WINDOW_TITLE_MAX_UTF16 256
+#define PRISM_INITIAL_WINDOW_TITLE_MAX_UTF8 772
+
+typedef struct prism_initial_window_config {
+  int32_t has_config;
+  int32_t platform_tag;
+  int32_t window_mode;
+  int32_t appearance;
+  int32_t vsync_coalescing;
+  int32_t caret_blink_ms;
+  int32_t title_utf16_len;
+  int32_t title_utf8_len;
+  double width;
+  double height;
+  double scale_factor;
+  double min_width;
+  double min_height;
+  double max_width;
+  double max_height;
+  uint16_t title_utf16[PRISM_INITIAL_WINDOW_TITLE_MAX_UTF16];
+  char title_utf8[PRISM_INITIAL_WINDOW_TITLE_MAX_UTF8];
+} prism_initial_window_config_t;
 
 typedef struct prism_interaction_state {
   int32_t has_pointer_capture;
@@ -524,6 +555,8 @@ int32_t prism_spine_read_last_dropped_path(
     uint16_t *out_utf16,
     int32_t out_cap,
     int32_t *out_len);
+int32_t prism_spine_read_last_initial_window_config(
+    prism_initial_window_config_t *out_config);
 
 #ifdef __cplusplus
 }

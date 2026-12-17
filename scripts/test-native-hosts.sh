@@ -98,7 +98,50 @@ if [[ -z "$ARCHIVE_PATH" || ! -s "$ARCHIVE_PATH_POSIX" ]]; then
 fi
 echo "==> [native-hosts] Discovered archive: $ARCHIVE_PATH"
 
-# 4. Verify archive symbol table has exactly one moonbit_init definition.
+# 4. Verify archive symbol table has exactly one moonbit_init definition and 100% of #export_name symbols.
+AUDIT_JS="$OUT_DIR/audit_symbols.mjs"
+cat >"$AUDIT_JS" <<'NODE_EOF'
+import fs from "node:fs";
+
+const mode = process.argv[2];
+const mbtSrc = fs.readFileSync(process.argv[3], "utf8");
+const symOut = fs.readFileSync(process.argv[4], "utf8");
+const defined = new Set();
+let initCount = 0;
+const symRe =
+  mode === "dumpbin"
+    ? /SECT[0-9a-fA-F]+\s+.*External\s+\|\s+_?([A-Za-z0-9_]+)(?:\s|$)/
+    : /^[0-9a-fA-F]+\s+[Tt]\s+_?([A-Za-z0-9_]+)$/;
+
+for (const line of symOut.split(/\r?\n/)) {
+  const m = line.match(symRe);
+  if (!m) continue;
+  const sym = m[1];
+  defined.add(sym);
+  if (sym === "moonbit_init") initCount++;
+}
+if (initCount !== 1) {
+  console.error(`error: expected exactly 1 defined moonbit_init symbol (${mode}), found ${initCount}`);
+  process.exit(1);
+}
+const exported = [];
+const exportRe = /#export_name\("([^"]+)"\)/g;
+let em;
+while ((em = exportRe.exec(mbtSrc)) !== null) {
+  exported.push(em[1]);
+}
+if (exported.length === 0) {
+  console.error("error: no #export_name declarations found in src/spine_native/spine_native.mbt");
+  process.exit(1);
+}
+const missing = exported.filter((sym) => !defined.has(sym));
+if (missing.length > 0) {
+  console.error(`error: missing exported symbols in archive (${mode}): ${missing.join(", ")}`);
+  process.exit(1);
+}
+process.stdout.write(`moonbit_init=${initCount} exported=${exported.length}/${exported.length}`);
+NODE_EOF
+
 if [[ "$HOST_OS" == "Darwin" || "$HOST_OS" == "Linux" ]]; then
   if ! command -v nm >/dev/null 2>&1; then
     echo "error: nm not found in PATH; cannot verify moonbit_init symbol uniqueness" >&2
@@ -106,24 +149,8 @@ if [[ "$HOST_OS" == "Darwin" || "$HOST_OS" == "Linux" ]]; then
   fi
   NM_OUT="$OUT_DIR/spine_native_nm.txt"
   nm -g "$ARCHIVE_PATH" >"$NM_OUT"
-  INIT_LINES="$(grep -E '^[0-9a-fA-F]+[[:space:]]+[Tt][[:space:]]+_?moonbit_init$' "$NM_OUT" || true)"
-  INIT_COUNT="$(printf '%s\n' "$INIT_LINES" | grep -c 'moonbit_init' || true)"
-  echo "==> [native-hosts] Archive moonbit_init defined symbol count: $INIT_COUNT"
-  if [[ "$INIT_COUNT" -ne 1 ]]; then
-    echo "error: expected exactly 1 defined moonbit_init symbol in $ARCHIVE_PATH, found $INIT_COUNT" >&2
-    printf '%s\n' "$INIT_LINES" >&2
-    exit 1
-  fi
-  if ! grep -Eq '^[0-9a-fA-F]+[[:space:]]+[Tt][[:space:]]+_?prism_window_create_app$' "$NM_OUT"; then
-    echo "error: expected exported symbol prism_window_create_app in $ARCHIVE_PATH" >&2
-    exit 1
-  fi
-  if ! grep -Eq '^[0-9a-fA-F]+[[:space:]]+[Tt][[:space:]]+_?prism_window_create_with_platform$' "$NM_OUT" ||
-     ! grep -Eq '^[0-9a-fA-F]+[[:space:]]+[Tt][[:space:]]+_?prism_window_create_app_with_platform$' "$NM_OUT" ||
-     ! grep -Eq '^[0-9a-fA-F]+[[:space:]]+[Tt][[:space:]]+_?prism_window_dispatch_event_only_wire$' "$NM_OUT"; then
-    echo "error: expected exported symbols prism_window_create_with_platform, prism_window_create_app_with_platform, and prism_window_dispatch_event_only_wire in $ARCHIVE_PATH" >&2
-    exit 1
-  fi
+  SYMBOL_AUDIT="$(node "$AUDIT_JS" nm "$ROOT_DIR/src/spine_native/spine_native.mbt" "$NM_OUT")"
+  echo "==> [native-hosts] Archive symbol audit OK: $SYMBOL_AUDIT"
 elif [[ "$IS_WINDOWS" -eq 1 ]]; then
   if ! command -v dumpbin.exe >/dev/null 2>&1; then
     echo "error: dumpbin.exe not found in PATH (MSVC developer environment required)" >&2
@@ -132,24 +159,8 @@ elif [[ "$IS_WINDOWS" -eq 1 ]]; then
   WIN_ARCHIVE_SYM="$(to_win_path "$ARCHIVE_PATH")"
   DUMPBIN_OUT="$OUT_DIR/spine_native_dumpbin.txt"
   MSYS_NO_PATHCONV=1 dumpbin.exe -nologo -symbols "$WIN_ARCHIVE_SYM" >"$DUMPBIN_OUT"
-  INIT_LINES="$(grep -E 'SECT[0-9a-fA-F]+[[:space:]].*External[[:space:]]+\|[[:space:]]+_?moonbit_init([[:space:]]|$)' "$DUMPBIN_OUT" || true)"
-  INIT_COUNT="$(printf '%s\n' "$INIT_LINES" | grep -c 'moonbit_init' || true)"
-  echo "==> [native-hosts] Windows COFF archive moonbit_init defined symbol count: $INIT_COUNT"
-  if [[ "$INIT_COUNT" -ne 1 ]]; then
-    echo "error: expected exactly 1 defined moonbit_init symbol in $ARCHIVE_PATH, found $INIT_COUNT" >&2
-    printf '%s\n' "$INIT_LINES" >&2
-    exit 1
-  fi
-  if ! grep -Eq 'SECT[0-9a-fA-F]+[[:space:]].*External[[:space:]]+\|[[:space:]]+_?prism_window_create_app([[:space:]]|$)' "$DUMPBIN_OUT"; then
-    echo "error: expected exported symbol prism_window_create_app in $ARCHIVE_PATH" >&2
-    exit 1
-  fi
-  if ! grep -Eq 'SECT[0-9a-fA-F]+[[:space:]].*External[[:space:]]+\|[[:space:]]+_?prism_window_create_with_platform([[:space:]]|$)' "$DUMPBIN_OUT" ||
-     ! grep -Eq 'SECT[0-9a-fA-F]+[[:space:]].*External[[:space:]]+\|[[:space:]]+_?prism_window_create_app_with_platform([[:space:]]|$)' "$DUMPBIN_OUT" ||
-     ! grep -Eq 'SECT[0-9a-fA-F]+[[:space:]].*External[[:space:]]+\|[[:space:]]+_?prism_window_dispatch_event_only_wire([[:space:]]|$)' "$DUMPBIN_OUT"; then
-    echo "error: expected exported symbols prism_window_create_with_platform, prism_window_create_app_with_platform, and prism_window_dispatch_event_only_wire in $ARCHIVE_PATH" >&2
-    exit 1
-  fi
+  SYMBOL_AUDIT="$(node "$AUDIT_JS" dumpbin "$ROOT_DIR/src/spine_native/spine_native.mbt" "$DUMPBIN_OUT")"
+  echo "==> [native-hosts] Windows COFF archive symbol audit OK: $SYMBOL_AUDIT"
 fi
 
 # 5. Portable ISO C11 bridge & roundtrip test suite (macOS / Linux).

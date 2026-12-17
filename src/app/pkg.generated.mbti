@@ -151,6 +151,7 @@ pub fn AppSession::last_a11y_patch(Self) -> @a11y.A11yPatch?
 pub fn AppSession::last_a11y_update_wire(Self) -> Bytes?
 pub fn AppSession::last_image_update(Self) -> @wire.ImageUpdateWire?
 pub fn AppSession::last_image_update_wire(Self) -> Bytes?
+pub fn AppSession::last_key_handled(Self) -> Bool
 pub fn AppSession::last_menu_patch(Self) -> @shell.MenuPatch?
 pub fn AppSession::last_menu_update_wire(Self) -> Bytes?
 pub fn AppSession::last_stats(Self) -> FrameStats
@@ -252,6 +253,7 @@ pub fn DesktopApp::image_count(Self, @wire.WindowHandle) -> Result[Int32, Window
 pub fn DesktopApp::is_runtime_clean(Self) -> Bool
 pub fn DesktopApp::last_drawn_texts(Self, @wire.WindowHandle) -> Array[String]
 pub fn DesktopApp::last_frame(Self, @wire.WindowHandle) -> @wire.DecodedFrameCommit?
+pub fn DesktopApp::last_key_handled(Self, @wire.WindowHandle) -> Result[Bool, WindowError]
 pub fn DesktopApp::last_stats(Self, @wire.WindowHandle) -> Result[FrameStats, WindowError]
 pub fn DesktopApp::new(platform? : @focus.PlatformKind) -> Self
 pub fn DesktopApp::open_custom(Self, kind? : Int32, config? : WindowConfig) -> Result[@wire.WindowHandle, WindowError]
@@ -296,6 +298,7 @@ pub fn DesktopRuntime::has_root(Self, Int32) -> Bool
 pub fn DesktopRuntime::image_count(Self, @wire.WindowHandle) -> Result[Int32, WindowError]
 pub fn DesktopRuntime::is_runtime_clean(Self) -> Bool
 pub fn DesktopRuntime::is_window_alive(Self, @wire.WindowHandle) -> Bool
+pub fn DesktopRuntime::last_key_handled(Self, @wire.WindowHandle) -> Result[Bool, WindowError]
 pub fn DesktopRuntime::new() -> Self
 pub fn DesktopRuntime::on_surface_lost(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::query_diagnostics(Self, @wire.WindowHandle) -> Result[SessionDiagnostics, WindowError]
@@ -432,6 +435,7 @@ pub fn MultiWindowVirtualHost::image_count(Self, @wire.WindowHandle) -> Result[I
 pub fn MultiWindowVirtualHost::last_drawn_texts_of(Self, @wire.WindowHandle) -> Array[String]
 pub fn MultiWindowVirtualHost::last_frame_of(Self, @wire.WindowHandle) -> @wire.DecodedFrameCommit?
 pub fn MultiWindowVirtualHost::last_image_update_of(Self, @wire.WindowHandle) -> @wire.ImageUpdateWire?
+pub fn MultiWindowVirtualHost::last_key_handled(Self, @wire.WindowHandle) -> Result[Bool, WindowError]
 pub fn MultiWindowVirtualHost::new() -> Self
 pub fn MultiWindowVirtualHost::open_window(Self, (ViewCtx) -> Unit, width? : Double, height? : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Result[@wire.WindowHandle, WindowError]
 pub fn MultiWindowVirtualHost::open_window_by_kind(Self, Int32, width? : Double, height? : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Result[@wire.WindowHandle, WindowError]
@@ -605,6 +609,7 @@ pub fn VirtualHost::last_drawn_texts(Self) -> Array[String]
 pub fn VirtualHost::last_frame(Self) -> @wire.DecodedFrameCommit?
 pub fn VirtualHost::last_image_update(Self) -> @wire.ImageUpdateWire?
 pub fn VirtualHost::last_image_update_wire(Self) -> Bytes?
+pub fn VirtualHost::last_key_handled(Self) -> Bool
 pub fn VirtualHost::last_menu_patch(Self) -> @shell.MenuPatch?
 pub fn VirtualHost::last_menu_update_wire(Self) -> Bytes?
 pub fn VirtualHost::last_stats(Self) -> FrameStats

@@ -341,6 +341,25 @@ extern "C" fn stub_store_frame_stats(
 ) -> Unit = "prism_stub_store_frame_stats"
 
 ///|
+#borrow(title)
+extern "C" fn stub_store_initial_window_config(
+  has_config : Int32,
+  platform_tag : Int32,
+  window_mode : Int32,
+  appearance : Int32,
+  vsync_coalescing : Int32,
+  caret_blink_ms : Int32,
+  width : Double,
+  height : Double,
+  scale_factor : Double,
+  min_width : Double,
+  min_height : Double,
+  max_width : Double,
+  max_height : Double,
+  title : String,
+) -> Unit = "prism_stub_store_initial_window_config"
+
+///|
 #borrow(text, out_units)
 extern "C" fn stub_inspect_utf16(
   text : String,
@@ -396,6 +415,7 @@ priv struct SpineRegistry {
   mut last_destroyed_id : Int32
   mut last_destroyed_diag : @app.SessionDiagnostics?
   mut last_destroyed_stats : @app.FrameStats?
+  mut initial_window_config : @app.WindowConfig?
 }
 
 ///|
@@ -408,6 +428,7 @@ let registry : SpineRegistry = {
   last_destroyed_id: 0,
   last_destroyed_diag: None,
   last_destroyed_stats: None,
+  initial_window_config: None,
 }
 
 ///|
@@ -893,6 +914,72 @@ fn alloc_session_id() -> Int32 {
 }
 
 ///|
+fn encode_platform_tag(platform : @focus.PlatformKind) -> Int32 {
+  match platform {
+    @focus.PlatformKind::MacOS => PLATFORM_TAG_MACOS
+    @focus.PlatformKind::Windows => PLATFORM_TAG_WINDOWS
+  }
+}
+
+///|
+fn encode_window_mode_tag(mode : @app.WindowMode) -> Int32 {
+  match mode {
+    @app.WindowMode::Headless => 0
+    @app.WindowMode::Onscreen => 1
+  }
+}
+
+///|
+fn encode_window_appearance_tag(appearance : @app.WindowAppearance) -> Int32 {
+  match appearance {
+    @app.WindowAppearance::System => 0
+    @app.WindowAppearance::Light => 1
+    @app.WindowAppearance::Dark => 2
+  }
+}
+
+///|
+/// Registers an external custom application root component `(ViewCtx) -> Unit`
+/// under `APP_KIND_CUSTOM` (`100`) without modifying `src/spine_native/app_entry.mbt`.
+/// Subsequent calls to `prism_window_create_app*` or
+/// `prism_window_create*(PRISM_APP_KIND_CUSTOM, ...)` mount this root.
+pub fn register_app_root(root : (@app.ViewCtx) -> Unit) -> Unit {
+  registry.desktop.register_root(@app.APP_KIND_CUSTOM, root)
+}
+
+///|
+/// Unregisters any root previously installed via `register_app_root`, restoring
+/// fallback to `custom_app_root` in `src/spine_native/app_entry.mbt`.
+pub fn clear_registered_app_root() -> Unit {
+  ignore(registry.desktop.unregister_root(@app.APP_KIND_CUSTOM))
+}
+
+///|
+/// Returns `true` iff a custom root has been registered via `register_app_root`.
+pub fn has_registered_app_root() -> Bool {
+  registry.desktop.has_root(@app.APP_KIND_CUSTOM)
+}
+
+///|
+/// Configures the optional initial native `WindowConfig` queried by native
+/// launchers via `prism_query_initial_window_config` before OS window creation.
+pub fn set_initial_window_config(config : @app.WindowConfig) -> Unit {
+  registry.initial_window_config = Some(config)
+}
+
+///|
+/// Clears any previously configured initial native `WindowConfig`.
+pub fn clear_initial_window_config() -> Unit {
+  registry.initial_window_config = None
+}
+
+///|
+/// Returns the currently configured initial native `WindowConfig`, if any.
+pub fn initial_window_config() -> @app.WindowConfig? {
+  registry.initial_window_config
+}
+
+///|
 fn decode_platform_tag(platform_tag : Int32) -> @focus.PlatformKind? {
   if platform_tag == PLATFORM_TAG_MACOS {
     Some(@focus.PlatformKind::MacOS)
@@ -1123,6 +1210,185 @@ fn image_probe_root(ctx : @app.ViewCtx) -> Unit {
     })
     ..style(@layout.block_style().with_size(@layout.px(160.0), @layout.px(32.0)))
     ..on_click(() => show_scoped.set(!show_scoped.peek()))
+    .mount()
+  })
+  .mount()
+}
+
+///|
+fn external_probe_root_v1(ctx : @app.ViewCtx) -> Unit {
+  @app.box(ctx)
+  ..style(
+    @layout.flex_column()
+    .with_size(
+      @layout.px(ctx.viewport_width()),
+      @layout.px(ctx.viewport_height()),
+    )
+    .with_padding(@layout.edges_uniform(12.0)),
+  )
+  ..children(body => @app.static_text(body, "EXTERNAL_PROBE_V1").mount())
+  .mount()
+}
+
+///|
+fn external_probe_root_v2(ctx : @app.ViewCtx) -> Unit {
+  @app.box(ctx)
+  ..style(
+    @layout.flex_column()
+    .with_size(
+      @layout.px(ctx.viewport_width()),
+      @layout.px(ctx.viewport_height()),
+    )
+    .with_padding(@layout.edges_uniform(12.0)),
+  )
+  ..children(body => @app.static_text(body, "EXTERNAL_PROBE_V2").mount())
+  .mount()
+}
+
+///|
+/// Monotonic clock, delayed Tooltip, AltGr shortcut vs editor input, and
+/// auto-sized smooth ScrollView probe root for C11 / macOS / Windows regression tests.
+fn clock_probe_root(ctx : @app.ViewCtx) -> Unit {
+  let shortcut_hits = ctx.atom(0)
+  let menu_hits = ctx.atom(0)
+  let show_extra_rows = ctx.atom(false)
+
+  // Explicit Ctrl+Alt+k shortcut (AltGr chord consumed by FocusManager).
+  ignore(
+    ctx.register_shortcut(
+      @focus.ShortcutCombo::new(
+        @focus.KeyCode::char("k"),
+        modifiers=@focus.ShortcutModifiers::new(ctrl=true, alt=true),
+      ),
+      sc => {
+        shortcut_hits.set(shortcut_hits.peek() + 1)
+        sc.consume()
+      },
+    ),
+  )
+
+  // Explicit MenuBar shortcut Ctrl+Shift+m.
+  ctx.set_menu_bar((bar, scope) => {
+    let tools = bar.add_submenu("ClockProbe", scope~)
+    let cmd_id = match @shell.MenuCommandId::from_raw(910) {
+      Some(id) => id
+      None => bar.allocate_command_id()
+    }
+    ignore(
+      bar.add_action(
+        "ProbeMenuAction",
+        cmd_id,
+        parent=tools,
+        shortcut=@focus.ShortcutCombo::new(
+          @focus.KeyCode::char("m"),
+          modifiers=@focus.ShortcutModifiers::new(ctrl=true, shift=true),
+        ),
+        on_command=() => menu_hits.set(menu_hits.peek() + 1),
+        scope~,
+      ),
+    )
+  })
+
+  let layer = @app.overlay_layer(ctx).unwrap()
+  let tip = @widgets.Tooltip::try_new(layer, owner=ctx.scope()).unwrap()
+
+  @app.box(ctx)
+  ..style(
+    @layout.flex_column()
+    .with_size(
+      @layout.px(ctx.viewport_width()),
+      @layout.px(ctx.viewport_height()),
+    )
+    .with_padding(@layout.edges_uniform(16.0))
+    .with_row_gap(@layout.lp_px(12.0)),
+  )
+  ..children(body => {
+    // Trigger box at (16, 16, 140, 36) with default 500ms Tooltip.
+    let trigger = @app.box(body)
+    ..style(@layout.flex_row().with_size(@layout.px(140.0), @layout.px(36.0)))
+    ..background(@locus.Color::from_rgb8(52, 108, 210))
+    ..children(t => @app.static_text(t, "Hover Target").mount())
+    .handle()
+    ignore(
+      tip.bind_trigger(trigger.scene_node(), text="CLOCK_PROBE_TOOLTIP_500MS"),
+    )
+
+    // Focused editor at (16, 64, 240, 32) for AltGr WM_CHAR verification.
+    @app.text_editor(
+      body,
+      initial_text="",
+      config=@editor.EditorConfig::new(single_line=true),
+      style=@editor.EditorViewStyle::new(
+        box_style=@layout.flex_column()
+          .with_size(@layout.px(240.0), @layout.px(32.0))
+          .with_padding(@layout.edges_xy(6.0, 4.0)),
+        text_style=@layout.TextStyle::new(font_size=14.0),
+        caret_width=2.0,
+      ),
+      focused=true,
+      a11y_name="Clock Probe Editor",
+    )
+    .mount()
+
+    // Auto-sized smooth ScrollView at (16, 108, 240, 80).
+    ignore(
+      @app.scroll_view(
+        body,
+        config=@widgets.ScrollViewConfig::new(
+          viewport_width=240.0,
+          viewport_height=80.0,
+          content_width=None,
+          content_height=None,
+          smooth_scroll=true,
+          smooth_factor=0.5,
+          smooth_snap_epsilon=0.5,
+          wheel_step_y=40.0,
+        ),
+        content=sc => {
+          @app.box(sc)
+          ..style(
+            @layout.flex_row()
+            .with_size(@layout.px(220.0), @layout.px(40.0))
+            .with_flex_shrink(0.0),
+          )
+          ..children(rc => @app.static_text(rc, "ScrollBase").mount())
+          .mount()
+          sc.mount_dynamic(() => show_extra_rows.get(), extra => {
+            for i = 0; i < 7; i = i + 1 {
+              @app.box(extra)
+              ..style(
+                @layout.flex_row()
+                .with_size(@layout.px(220.0), @layout.px(40.0))
+                .with_flex_shrink(0.0),
+              )
+              ..children(rc => {
+                @app.static_text(rc, "ScrollExtra-" + i.to_string()).mount()
+              })
+              .mount()
+            }
+          })
+        },
+      ),
+    )
+
+    @app.button(body, () => {
+      if show_extra_rows.get() {
+        "Shrink Scroll Rows"
+      } else {
+        "Grow Scroll Rows"
+      }
+    })
+    ..style(@layout.block_style().with_size(@layout.px(160.0), @layout.px(28.0)))
+    ..on_click(() => show_extra_rows.set(!show_extra_rows.peek()))
+    .mount()
+
+    @app.text(body, () => {
+      "ALTGR_SHORTCUT_HITS=" +
+      shortcut_hits.get().to_string() +
+      " MENU_HITS=" +
+      menu_hits.get().to_string()
+    })
+    ..style(@layout.block_style().with_height(@layout.px(24.0)))
     .mount()
   })
   .mount()
@@ -1518,13 +1784,22 @@ pub fn window_create_app(
     stub_store_last_window_error(ERR_NO_VTABLE)
     return 0UL
   }
-  match
+  let create_res = if registry.desktop.has_root(@app.APP_KIND_CUSTOM) {
+    registry.desktop.create_window_by_kind(
+      @app.APP_KIND_CUSTOM,
+      width~,
+      height~,
+      scale_factor~,
+    )
+  } else {
     registry.desktop.create_window(
       custom_app_root,
       width~,
       height~,
       scale_factor~,
-    ) {
+    )
+  }
+  match create_res {
     Ok(handle) => attach_window_handle(handle)
     Err(err) => {
       stub_store_last_window_error(window_error_to_code(err))
@@ -1665,14 +1940,24 @@ pub fn window_create_app_with_platform(
     stub_store_last_window_error(ERR_NO_VTABLE)
     return 0UL
   }
-  match
+  let create_res = if registry.desktop.has_root(@app.APP_KIND_CUSTOM) {
+    registry.desktop.create_window_by_kind(
+      @app.APP_KIND_CUSTOM,
+      width~,
+      height~,
+      scale_factor~,
+      platform~,
+    )
+  } else {
     registry.desktop.create_window(
       custom_app_root,
       width~,
       height~,
       scale_factor~,
       platform~,
-    ) {
+    )
+  }
+  match create_res {
     Ok(handle) => attach_window_handle(handle)
     Err(err) => {
       stub_store_last_window_error(window_error_to_code(err))
@@ -1814,6 +2099,53 @@ pub fn window_create_image_probe(
       width~,
       height~,
       scale_factor~,
+    ) {
+    Ok(handle) => attach_window_handle(handle)
+    Err(err) => {
+      stub_store_last_window_error(window_error_to_code(err))
+      0UL
+    }
+  }
+}
+
+///|
+/// Creates a multi-window clock/Tooltip/AltGr/ScrollView probe window with
+/// explicit initial `platform_tag` (`0 = MacOS`, `1 = Windows`).
+#export_name("prism_window_create_clock_probe_with_platform")
+pub fn window_create_clock_probe_with_platform(
+  width : Double,
+  height : Double,
+  scale_factor : Double,
+  platform_tag : Int32,
+) -> UInt64 {
+  if registry.in_host_callback {
+    stub_store_last_window_error(ERR_REENTRANCY)
+    return 0UL
+  }
+  if !is_valid_positive_double(width) ||
+    !is_valid_positive_double(height) ||
+    !is_valid_positive_double(scale_factor) {
+    stub_store_last_window_error(ERR_INVALID_ARG)
+    return 0UL
+  }
+  let platform = match decode_platform_tag(platform_tag) {
+    Some(p) => p
+    None => {
+      stub_store_last_window_error(ERR_INVALID_ARG)
+      return 0UL
+    }
+  }
+  if stub_has_window_vtable() == 0 {
+    stub_store_last_window_error(ERR_NO_VTABLE)
+    return 0UL
+  }
+  match
+    registry.desktop.create_window(
+      clock_probe_root,
+      width~,
+      height~,
+      scale_factor~,
+      platform~,
     ) {
     Ok(handle) => attach_window_handle(handle)
     Err(err) => {
@@ -2519,6 +2851,167 @@ pub fn window_query_drag_feedback(window_handle : UInt64) -> Int32 {
       store_drag_feedback_record(fb)
       STATUS_OK
     }
+    Err(err) => window_error_to_code(err)
+  }
+}
+
+///|
+/// Snapshots the optional initial native `WindowConfig` registered via
+/// `set_initial_window_config` into the C stub readback buffer
+/// (`prism_spine_read_last_initial_window_config`). Returns `PRISM_OK` (`0`)
+/// or `PRISM_ERR_REENTRANCY`.
+#export_name("prism_query_initial_window_config")
+pub fn query_initial_window_config() -> Int32 {
+  if registry.in_host_callback {
+    return ERR_REENTRANCY
+  }
+  match registry.initial_window_config {
+    Some(cfg) =>
+      stub_store_initial_window_config(
+        1,
+        encode_platform_tag(cfg.platform),
+        encode_window_mode_tag(cfg.window_mode),
+        encode_window_appearance_tag(cfg.appearance),
+        bool_to_i32(cfg.vsync_coalescing),
+        cfg.caret_blink_ms,
+        cfg.width,
+        cfg.height,
+        cfg.scale_factor,
+        cfg.min_width,
+        cfg.min_height,
+        cfg.max_width,
+        cfg.max_height,
+        cfg.title,
+      )
+    None =>
+      stub_store_initial_window_config(
+        0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, "",
+      )
+  }
+  STATUS_OK
+}
+
+///|
+/// Test-probe fixture helper exercising `register_app_root`,
+/// `clear_registered_app_root`, `set_initial_window_config`, and
+/// `clear_initial_window_config` from native C11 / macOS / Windows harnesses.
+/// Modes: `0 = clear all`, `1 = v1 root + onscreen dark config`,
+/// `2 = v2 root + headless light empty-title config`, `3 = v1 root + no config`.
+#export_name("prism_probe_configure_external_app")
+pub fn probe_configure_external_app(mode : Int32) -> Int32 {
+  if registry.in_host_callback {
+    return ERR_REENTRANCY
+  }
+  if mode == 0 {
+    clear_registered_app_root()
+    clear_initial_window_config()
+    STATUS_OK
+  } else if mode == 1 {
+    register_app_root(external_probe_root_v1)
+    set_initial_window_config(
+      @app.WindowConfig::onscreen(
+        width=960.0,
+        height=540.0,
+        scale_factor=1.5,
+        platform=@focus.PlatformKind::Windows,
+        title="Prism External Probe 🚀",
+        min_width=400.0,
+        min_height=300.0,
+        max_width=2560.0,
+        max_height=1440.0,
+        appearance=@app.WindowAppearance::Dark,
+        vsync_coalescing=true,
+        caret_blink_ms=420,
+      ),
+    )
+    STATUS_OK
+  } else if mode == 2 {
+    register_app_root(external_probe_root_v2)
+    set_initial_window_config(
+      @app.WindowConfig::new(
+        width=640.0,
+        height=480.0,
+        scale_factor=1.0,
+        platform=@focus.PlatformKind::MacOS,
+        window_mode=@app.WindowMode::Headless,
+        title="",
+        min_width=200.0,
+        min_height=150.0,
+        max_width=1920.0,
+        max_height=1080.0,
+        appearance=@app.WindowAppearance::Light,
+        vsync_coalescing=false,
+        caret_blink_ms=0,
+      ),
+    )
+    STATUS_OK
+  } else if mode == 3 {
+    register_app_root(external_probe_root_v1)
+    clear_initial_window_config()
+    STATUS_OK
+  } else {
+    ERR_INVALID_ARG
+  }
+}
+
+///|
+/// Monotonically advances `window_handle`'s clock to `now_ms` (ignoring
+/// backward timestamps), ticking registered `OverlayLayer`/`Tooltip` timers
+/// and stepping active smooth-scroll animations.
+/// Returns `1` iff any timer or animation produced a state change, `0` if
+/// unchanged, or negative `PRISM_ERR_*`.
+#export_name("prism_window_advance_clock")
+pub fn window_advance_clock(window_handle : UInt64, now_ms : Int64) -> Int32 {
+  if registry.in_host_callback {
+    return ERR_REENTRANCY
+  }
+  if now_ms < 0L {
+    return ERR_INVALID_ARG
+  }
+  let handle = match @wire.WindowHandle::from_u64(window_handle) {
+    Some(h) => h
+    None => return ERR_STALE_WINDOW
+  }
+  match registry.desktop.advance_clock(handle, now_ms) {
+    Ok(changed) => bool_to_i32(changed)
+    Err(err) => window_error_to_code(err)
+  }
+}
+
+///|
+/// Returns `1` iff `window_handle` has pending `Tooltip` / `OverlayLayer`
+/// hover delay timers or unconverged smooth-scroll animations, `0` when idle,
+/// or negative `PRISM_ERR_*`.
+#export_name("prism_window_has_active_timers")
+pub fn window_has_active_timers(window_handle : UInt64) -> Int32 {
+  if registry.in_host_callback {
+    return ERR_REENTRANCY
+  }
+  let handle = match @wire.WindowHandle::from_u64(window_handle) {
+    Some(h) => h
+    None => return ERR_STALE_WINDOW
+  }
+  match registry.desktop.has_active_timers_or_animations(handle) {
+    Ok(active) => bool_to_i32(active)
+    Err(err) => window_error_to_code(err)
+  }
+}
+
+///|
+/// Returns `1` iff the most recently dispatched event on `window_handle` was
+/// a `HostEvent::KeyEvent` consumed by `FocusManager` or `MenuBar` shortcuts,
+/// `0` otherwise, or negative `PRISM_ERR_*`.
+#export_name("prism_window_last_key_handled")
+pub fn window_last_key_handled(window_handle : UInt64) -> Int32 {
+  if registry.in_host_callback {
+    return ERR_REENTRANCY
+  }
+  let handle = match @wire.WindowHandle::from_u64(window_handle) {
+    Some(h) => h
+    None => return ERR_STALE_WINDOW
+  }
+  match registry.desktop.last_key_handled(handle) {
+    Ok(handled) => bool_to_i32(handled)
     Err(err) => window_error_to_code(err)
   }
 }

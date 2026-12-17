@@ -217,6 +217,18 @@ int32_t prism_bridge_window_create_image_probe(
     uint64_t *out_handle);
 
 /*
+ * Creates a generational clock/Tooltip/AltGr/ScrollView probe window with
+ * explicit initial `platform_tag` (`PRISM_PLATFORM_MACOS` or `PRISM_PLATFORM_WINDOWS`).
+ */
+int32_t prism_bridge_window_create_clock_probe_with_platform(
+    double width,
+    double height,
+    double scale_factor,
+    int32_t platform_tag,
+    const prism_window_callbacks_t *callbacks,
+    uint64_t *out_handle);
+
+/*
  * Renders one candidate `FrameCommit` for `window_handle`. Does NOT advance
  * `host_confirmed_ids`; caller must invoke `prism_bridge_window_ack_frame` or
  * `prism_bridge_window_reject_frame` after `on_frame_commit` returns.
@@ -429,6 +441,44 @@ int32_t prism_bridge_window_active_count(void);
 
 /* Returns 1 iff zero windows are open and the shared `@delta.Runtime` reports `is_clean()`. */
 int32_t prism_bridge_runtime_is_clean(void);
+
+/* ---- External app window config, monotonic clock & key-handled query API (D-03, D-04) ---- */
+
+/*
+ * Queries the optional initial native `WindowConfig` registered via
+ * `set_initial_window_config` before OS window creation. Returns PRISM_OK and
+ * sets `out_config->has_config` to 1 (configured) or 0 (not configured).
+ */
+int32_t prism_bridge_query_initial_window_config(
+    prism_initial_window_config_t *out_config);
+
+/*
+ * Test-probe helper configuring/clearing external root + initial WindowConfig
+ * fixtures (`0 = clear`, `1 = v1+dark`, `2 = v2+light`, `3 = v1 only`).
+ */
+int32_t prism_bridge_probe_configure_external_app(int32_t mode);
+
+/*
+ * Monotonically advances `window_handle`'s clock to `now_ms` (`>= 0`).
+ * Returns 1 iff any timer or animation produced a state change, 0 if unchanged,
+ * or negative `PRISM_ERR_*` (`PRISM_ERR_STALE_WINDOW` increments stale rejects).
+ */
+int32_t prism_bridge_window_advance_clock(
+    uint64_t window_handle,
+    int64_t now_ms);
+
+/*
+ * Returns 1 iff `window_handle` has pending hover delay timers or unconverged
+ * smooth-scroll animations, 0 when idle, or negative `PRISM_ERR_*`.
+ */
+int32_t prism_bridge_window_has_active_timers(uint64_t window_handle);
+
+/*
+ * Returns 1 iff the most recently dispatched event on `window_handle` was a
+ * `KeyEvent` consumed by `FocusManager` or `MenuBar` shortcuts, 0 otherwise,
+ * or negative `PRISM_ERR_*`.
+ */
+int32_t prism_bridge_window_last_key_handled(uint64_t window_handle);
 
 /* Returns exact MoonBit runtime init & moonbit_make_bytes_raw/decref balance stats. */
 prism_bridge_rc_stats_t prism_bridge_get_rc_stats(void);

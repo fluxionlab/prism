@@ -310,6 +310,16 @@ pub fn DesktopApp::has_active_timers_or_animations(
 }
 
 ///|
+/// Returns `true` iff the most recently dispatched event on `handle` was a
+/// `HostEvent::KeyEvent` consumed by `FocusManager` or `MenuBar` shortcuts.
+pub fn DesktopApp::last_key_handled(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+) -> Result[Bool, WindowError] {
+  self.host.last_key_handled(handle)
+}
+
+///|
 /// Dispatches a native menu bar command to `handle` and commits the resulting frame.
 pub fn DesktopApp::send_menu_command(
   self : DesktopApp,

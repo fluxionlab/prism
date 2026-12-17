@@ -322,6 +322,7 @@ pub struct AppSession {
   priv mut frame_seq : Int32
   priv mut current_cursor : @wire.CursorKind
   priv mut needs_initial_full_dirty : Bool
+  priv mut last_key_handled : Bool
   priv mut disposed : Bool
   priv mut last_stats : FrameStats
   priv mut last_a11y_patch : @a11y.A11yPatch?
@@ -457,6 +458,7 @@ pub fn AppSession::new_with_runtime(
     frame_seq: 0,
     current_cursor: @wire.CursorKind::Arrow,
     needs_initial_full_dirty: true,
+    last_key_handled: false,
     disposed: false,
     last_stats: FrameStats::zero(),
     last_a11y_patch: None,
@@ -674,6 +676,12 @@ pub fn AppSession::render_frame_wire(
   let patch_count = layout_result.patches.length()
   if patch_count > 0 {
     self.apply_layout_patches(layout_result.patches)
+    let scroll_views = self.core.scroll_views.copy()
+    for entry in scroll_views {
+      if !entry.scroll_view.is_disposed() {
+        entry.scroll_view.sync_content_size_from_layout()
+      }
+    }
   }
   for ed in self.core.editors {
     if ed.view.is_alive() && (patch_count > 0 || ed.visuals_dirty) {
@@ -834,6 +842,7 @@ pub fn AppSession::dispatch_event_only(
   if self.disposed {
     return None
   }
+  self.last_key_handled = false
   match event {
     Close => return Some(self.destroy_wire(measurer))
     SurfaceLost => {
@@ -999,15 +1008,16 @@ pub fn AppSession::dispatch_event_only(
           key_kind, key_code_tag, key_arg, modifiers, text,
         )
         let res = self.core.focus.dispatch_key(key_ev)
-        if !res.handled {
-          ignore(
-            self.core.menu_bar.dispatch_shortcut(
-              self.core.focus.platform(),
-              key_ev,
-              modal_active=self.is_modal_active(),
-            ),
+        let handled = if res.handled {
+          true
+        } else {
+          self.core.menu_bar.dispatch_shortcut(
+            self.core.focus.platform(),
+            key_ev,
+            modal_active=self.is_modal_active(),
           )
         }
+        self.last_key_handled = handled
       }
       ImeSetMarkedText(
         text~,
@@ -1229,6 +1239,7 @@ pub fn AppSession::destroy_wire(
     let next_a11y_seq = self.core.a11y.seq() + 1
     let next_menu_seq = self.core.menu_bar.seq() + 1
     self.disposed = true
+    self.last_key_handled = false
     self.root_scope.dispose()
     if self.pending_commit is Some(_) {
       self.pending_commit = None
@@ -1367,6 +1378,17 @@ pub fn AppSession::has_active_timers_or_animations(self : AppSession) -> Bool {
     return false
   }
   self.core.has_active_timers_or_animations()
+}
+
+///|
+/// Returns `true` iff the most recently dispatched host event was a
+/// `HostEvent::KeyEvent` consumed by `FocusManager` or `MenuBar` shortcuts.
+/// Reset to `false` initially, after any non-key event, and on disposal.
+pub fn AppSession::last_key_handled(self : AppSession) -> Bool {
+  if self.disposed {
+    return false
+  }
+  self.last_key_handled
 }
 
 ///|

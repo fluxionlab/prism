@@ -262,6 +262,19 @@ pub fn DesktopRuntime::has_active_timers_or_animations(
 }
 
 ///|
+/// Returns `true` iff the most recently dispatched event on `handle` was a
+/// `HostEvent::KeyEvent` consumed by `FocusManager` or `MenuBar` shortcuts.
+pub fn DesktopRuntime::last_key_handled(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[Bool, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.last_key_handled())
+  }
+}
+
+///|
 /// Dispatches a decoded `HostEvent` to `handle` WITHOUT triggering layout solve,
 /// `SceneGraph::flush_frame`, or `FrameCommit` encoding (enabling high-frequency
 /// input coalescing onto VSync ticks). Returns `Ok(None)` for regular events.
@@ -1320,6 +1333,16 @@ pub fn MultiWindowVirtualHost::has_active_timers_or_animations(
   handle : @wire.WindowHandle,
 ) -> Result[Bool, WindowError] {
   self.runtime.has_active_timers_or_animations(handle)
+}
+
+///|
+/// Returns `true` iff the most recently dispatched event on `handle` was a
+/// `HostEvent::KeyEvent` consumed by `FocusManager` or `MenuBar` shortcuts.
+pub fn MultiWindowVirtualHost::last_key_handled(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+) -> Result[Bool, WindowError] {
+  self.runtime.last_key_handled(handle)
 }
 
 ///|

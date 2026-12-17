@@ -848,6 +848,13 @@ pub fn VirtualHost::has_active_timers_or_animations(self : VirtualHost) -> Bool 
 }
 
 ///|
+/// Returns `true` iff the most recently dispatched event on this host was a
+/// `HostEvent::KeyEvent` consumed by `FocusManager` or `MenuBar` shortcuts.
+pub fn VirtualHost::last_key_handled(self : VirtualHost) -> Bool {
+  self.session.last_key_handled()
+}
+
+///|
 /// Returns the last decoded `FrameCommit`, if any.
 pub fn VirtualHost::last_frame(self : VirtualHost) -> @wire.DecodedFrameCommit? {
   self.last_frame
