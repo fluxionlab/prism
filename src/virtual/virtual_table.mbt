@@ -304,6 +304,7 @@ pub struct VirtualTable[T, K] {
   priv mut total_columns_width : Double
   priv mut column_resize_count : Int32
   priv mut column_resize_cell_updates : Int32
+  priv wheel_hit_testable : Bool
   priv mut disposed : Bool
 }
 
@@ -327,6 +328,7 @@ pub fn[T, K : Hash + Eq] VirtualTable::try_new(
   parent_layout? : @layout.LayoutNodeId,
   parent_scene? : @locus.SceneNodeId,
   scheduler? : &@delta.Scheduler,
+  router? : @locus.PointerRouter,
   on_error~ : ((VirtualListError[K]) -> Unit)? = None,
 ) -> Result[VirtualTable[T, K], VirtualTableError[K]] {
   // Step 1: Validate column ID uniqueness before allocating any scope or node.
@@ -358,6 +360,7 @@ pub fn[T, K : Hash + Eq] VirtualTable::try_new(
   let column_width_atoms : Array[@delta.Atom[Double]] = Array(
     capacity=col_count,
   )
+  let wheel_hit_testable = router is Some(_)
   let (
     root_scene,
     root_layout,
@@ -369,15 +372,10 @@ pub fn[T, K : Hash + Eq] VirtualTable::try_new(
     header_alloc_ok,
   ) = table_scope.with_scope(() => {
     let rs = scene.create_node(
-      visual=@locus.NodeVisual::container(
-        clip=@locus.ClipShape::rect(
-          @locus.Rect::new(
-            0.0,
-            0.0,
-            config.viewport_width,
-            config.viewport_height,
-          ),
-        ),
+      visual=make_virtual_viewport_visual(
+        config.viewport_width,
+        config.viewport_height,
+        wheel_hit_testable,
       ),
       rect=@locus.Rect::new(
         0.0,
@@ -656,6 +654,7 @@ pub fn[T, K : Hash + Eq] VirtualTable::try_new(
     total_columns_width,
     column_resize_count: 0,
     column_resize_cell_updates: 0,
+    wheel_hit_testable,
     disposed: false,
   }
 
@@ -670,6 +669,49 @@ pub fn[T, K : Hash + Eq] VirtualTable::try_new(
     table.column_id_to_index.clear()
     table.column_id_to_index = Map([])
   })
+
+  match router {
+    Some(r) =>
+      ignore(
+        r.on(
+          root_scene,
+          @locus.PointerEventKind::Wheel,
+          ctx => {
+            if !table.is_live() {
+              return
+            }
+            let ev = ctx.event()
+            let raw_dx = ev.delta_x()
+            let raw_dy = ev.delta_y()
+            let dx = if raw_dx.is_nan() || raw_dx.is_inf() {
+              0.0
+            } else {
+              raw_dx
+            }
+            let dy = if raw_dy.is_nan() || raw_dy.is_inf() {
+              0.0
+            } else {
+              raw_dy
+            }
+            if dx == 0.0 && dy == 0.0 {
+              return
+            }
+            let prev_x = table.scroll_x()
+            let prev_y = table.scroll_y()
+            let (next_x, next_y) = table.set_scroll_offset(
+              prev_x + dx,
+              prev_y + dy,
+            )
+            if abs_double(next_x - prev_x) > 1.0e-6 ||
+              abs_double(next_y - prev_y) > 1.0e-6 {
+              ctx.stop_propagation()
+            }
+          },
+          scope=table_scope,
+        ),
+      )
+    None => ()
+  }
 
   Ok(table)
 }
@@ -884,9 +926,7 @@ pub fn[T, K : Hash + Eq] VirtualTable::set_viewport_size(
     ignore(
       self.scene.set_visual(
         self.root_scene,
-        @locus.NodeVisual::container(
-          clip=@locus.ClipShape::rect(@locus.Rect::new(0.0, 0.0, vw, vh)),
-        ),
+        make_virtual_viewport_visual(vw, vh, self.wheel_hit_testable),
       ),
     )
   }

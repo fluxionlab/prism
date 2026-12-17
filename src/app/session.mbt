@@ -434,6 +434,7 @@ pub fn AppSession::new_with_runtime(
     parent_layout: root_layout,
     parent_scene: scene.root(),
     parent_a11y: a11y.root_id(),
+    delegated_scroll_parent: false,
   }
   root_scope.with_scope(() => root(ctx))
   scheduler.flush()
@@ -504,12 +505,9 @@ fn AppSession::apply_layout_patches(
   patches : Array[@layout.LayoutPatch],
 ) -> Unit {
   ignore(
-    @seam.apply_layout_patches(
-      self.core.layout,
-      self.core.scene,
-      patches,
-      on_shaped_text_applied=raw_id => self.scene_active_ids.set(raw_id, ()),
-    ),
+    @seam.apply_layout_patches(self.core.layout, self.core.scene, patches, on_shaped_text_applied=raw_id => {
+      self.scene_active_ids.set(raw_id, ())
+    }),
   )
 }
 
@@ -520,7 +518,8 @@ fn AppSession::resolve_cursor(self : AppSession) -> @wire.CursorKind {
 
 ///|
 fn AppSession::is_modal_active(self : AppSession) -> Bool {
-  self.core.focus.trap_depth() > 0 || self.core.a11y.active_modal_root() is Some(_)
+  self.core.focus.trap_depth() > 0 ||
+  self.core.a11y.active_modal_root() is Some(_)
 }
 
 ///|
@@ -1095,15 +1094,7 @@ pub fn AppSession::dispatch_event_only(
             )
           _ => ()
         }
-      DragEnter(
-        x~,
-        y~,
-        allowed_effects~,
-        data_kind~,
-        modifiers~,
-        text~,
-        paths~,
-      ) => {
+      DragEnter(x~, y~, allowed_effects~, data_kind~, modifiers~, text~, paths~) => {
         let payload = @shell.DragPayload::new(data_kind~, text~, paths~)
         ignore(
           self.core.drop_router.handle_drag_enter_xy(
@@ -1117,15 +1108,7 @@ pub fn AppSession::dispatch_event_only(
           ),
         )
       }
-      DragOver(
-        x~,
-        y~,
-        allowed_effects~,
-        data_kind~,
-        modifiers~,
-        text~,
-        paths~,
-      ) => {
+      DragOver(x~, y~, allowed_effects~, data_kind~, modifiers~, text~, paths~) => {
         let payload = @shell.DragPayload::new(data_kind~, text~, paths~)
         ignore(
           self.core.drop_router.handle_drag_over_xy(
@@ -1140,15 +1123,7 @@ pub fn AppSession::dispatch_event_only(
         )
       }
       DragLeave => self.core.drop_router.handle_drag_leave()
-      DragDrop(
-        x~,
-        y~,
-        allowed_effects~,
-        data_kind~,
-        modifiers~,
-        text~,
-        paths~,
-      ) => {
+      DragDrop(x~, y~, allowed_effects~, data_kind~, modifiers~, text~, paths~) => {
         let payload = @shell.DragPayload::new(data_kind~, text~, paths~)
         ignore(
           self.core.drop_router.handle_drag_drop_xy(

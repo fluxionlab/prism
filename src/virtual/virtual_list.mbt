@@ -27,11 +27,11 @@ pub struct VirtualListConfig {
 pub fn VirtualListConfig::new(
   viewport_width~ : Double,
   viewport_height~ : Double,
-  default_row_height? : Double = 24.0,
-  overscan? : Int32 = 2,
-  content_width? : Double? = None,
-  preserve_anchor_at_top? : Bool = false,
-  max_height_convergence_passes? : Int32 = 2,
+  default_row_height~ : Double = 24.0,
+  overscan~ : Int32 = 2,
+  content_width~ : Double? = None,
+  preserve_anchor_at_top~ : Bool = false,
+  max_height_convergence_passes~ : Int32 = 2,
 ) -> VirtualListConfig {
   let vw = sanitize_non_negative(viewport_width)
   let vh = sanitize_non_negative(viewport_height)
@@ -247,7 +247,25 @@ pub struct VirtualList[T, K] {
   priv mut anchor_adjustments : Int32
   priv mut height_writebacks : Int32
   priv mut rejected_patches : Int32
+  priv wheel_hit_testable : Bool
   priv mut disposed : Bool
+}
+
+///|
+fn make_virtual_viewport_visual(
+  w : Double,
+  h : Double,
+  hit_testable : Bool,
+) -> @locus.NodeVisual {
+  let clip = @locus.ClipShape::rect(@locus.Rect::new(0.0, 0.0, w, h))
+  if hit_testable {
+    @locus.NodeVisual::from_box(
+      @locus.BoxVisual::new(fill=@locus.Paint::none()),
+      clip~,
+    )
+  } else {
+    @locus.NodeVisual::container(clip~)
+  }
 }
 
 ///|
@@ -264,11 +282,12 @@ pub fn[T, K : Hash + Eq] VirtualList::try_new(
   config~ : VirtualListConfig,
   key_of~ : (T) -> K,
   render_row~ : (VirtualRowCtx[T, K]) -> Unit,
-  estimate_height? : ((T) -> Double)? = None,
+  estimate_height~ : ((T) -> Double)? = None,
   parent_layout? : @layout.LayoutNodeId,
   parent_scene? : @locus.SceneNodeId,
   scheduler? : &@delta.Scheduler,
-  on_error? : ((VirtualListError[K]) -> Unit)? = None,
+  router? : @locus.PointerRouter,
+  on_error~ : ((VirtualListError[K]) -> Unit)? = None,
 ) -> Result[VirtualList[T, K], VirtualListError[K]] {
   // Step 1: Validate initial items uniqueness before allocating any scope/node.
   let snapshot = items.peek_array()
@@ -307,17 +326,13 @@ pub fn[T, K : Hash + Eq] VirtualList::try_new(
   }
 
   // Step 3: Allocate two-layer viewport + content layout and scene nodes under list_scope.
+  let wheel_hit_testable = router is Some(_)
   let (viewport_scene, content_scene, viewport_layout, content_layout) = list_scope.with_scope(() => {
       let vs = scene.create_node(
-        visual=@locus.NodeVisual::container(
-          clip=@locus.ClipShape::rect(
-            @locus.Rect::new(
-              0.0,
-              0.0,
-              config.viewport_width,
-              config.viewport_height,
-            ),
-          ),
+        visual=make_virtual_viewport_visual(
+          config.viewport_width,
+          config.viewport_height,
+          wheel_hit_testable,
         ),
         rect=@locus.Rect::new(
           0.0,
@@ -334,10 +349,7 @@ pub fn[T, K : Hash + Eq] VirtualList::try_new(
         scope=list_scope,
       )
       let vl = layout.create_node(
-        style=make_viewport_style(
-          config.viewport_width,
-          config.viewport_height,
-        ),
+        style=make_viewport_style(config.viewport_width, config.viewport_height),
         user_tag=vs.to_u64(),
         owner=list_scope,
       )
@@ -410,6 +422,7 @@ pub fn[T, K : Hash + Eq] VirtualList::try_new(
     anchor_adjustments: 0,
     height_writebacks: 0,
     rejected_patches: 0,
+    wheel_hit_testable,
     disposed: false,
   }
 
@@ -447,6 +460,49 @@ pub fn[T, K : Hash + Eq] VirtualList::try_new(
     list.heights.clear()
   })
 
+  match router {
+    Some(r) =>
+      ignore(
+        r.on(
+          viewport_scene,
+          @locus.PointerEventKind::Wheel,
+          ctx => {
+            if !list.is_live() {
+              return
+            }
+            let ev = ctx.event()
+            let raw_dx = ev.delta_x()
+            let raw_dy = ev.delta_y()
+            let dx = if raw_dx.is_nan() || raw_dx.is_inf() {
+              0.0
+            } else {
+              raw_dx
+            }
+            let dy = if raw_dy.is_nan() || raw_dy.is_inf() {
+              0.0
+            } else {
+              raw_dy
+            }
+            if dx == 0.0 && dy == 0.0 {
+              return
+            }
+            let prev_x = list.scroll_x
+            let prev_y = list.scroll_y
+            let (next_x, next_y) = list.set_scroll_offset(
+              prev_x + dx,
+              prev_y + dy,
+            )
+            if abs_double(next_x - prev_x) > 1.0e-6 ||
+              abs_double(next_y - prev_y) > 1.0e-6 {
+              ctx.stop_propagation()
+            }
+          },
+          scope=list_scope,
+        ),
+      )
+    None => ()
+  }
+
   // Step 5: Perform initial window materialization.
   list.reconcile()
   Ok(list)
@@ -458,7 +514,10 @@ fn[T, K] VirtualList::is_live(self : VirtualList[T, K]) -> Bool {
 }
 
 ///|
-fn[T, K] VirtualList::estimate_for(self : VirtualList[T, K], item : T) -> Double {
+fn[T, K] VirtualList::estimate_for(
+  self : VirtualList[T, K],
+  item : T,
+) -> Double {
   match self.estimate_height {
     Some(est) => sanitize_height(est(item))
     None => self.default_row_height
@@ -493,7 +552,7 @@ fn[T, K] VirtualList::capture_anchor(
     return None
   }
   let top = self.heights.offset_of(idx)
-  Some({ key: self.keys[idx], delta: self.scroll_y - top })
+  Some({ key: self.keys[idx], delta: self.scroll_y - top, })
 }
 
 ///|
@@ -886,10 +945,14 @@ pub fn[T, K : Hash + Eq] VirtualList::reconcile(
     match self.scene.scroll_offset(self.viewport_scene) {
       Some(cur) =>
         if cur != desired_offset {
-          ignore(self.scene.set_scroll_offset(self.viewport_scene, desired_offset))
+          ignore(
+            self.scene.set_scroll_offset(self.viewport_scene, desired_offset),
+          )
         }
       None =>
-        ignore(self.scene.set_scroll_offset(self.viewport_scene, desired_offset))
+        ignore(
+          self.scene.set_scroll_offset(self.viewport_scene, desired_offset),
+        )
     }
   }
 
@@ -901,7 +964,10 @@ pub fn[T, K : Hash + Eq] VirtualList::reconcile(
     self.last_content_width = cw
     self.last_content_height = total_h
     ignore(
-      self.layout.set_style(self.content_layout, make_content_style(cw, total_h)),
+      self.layout.set_style(
+        self.content_layout,
+        make_content_style(cw, total_h),
+      ),
     )
   }
 
@@ -976,7 +1042,10 @@ pub fn[T, K : Hash + Eq] VirtualList::reconcile(
   let pending_replace_all = self.pending_replace_all_items
   let mut pending_items : Map[K, Unit]? = None
   if !pending_replace_all && !self.pending_item_updates.is_empty() {
-    let taken : Map[K, Unit] = Map([], capacity=self.pending_item_updates.length())
+    let taken : Map[K, Unit] = Map(
+      [],
+      capacity=self.pending_item_updates.length(),
+    )
     for pk, _ in self.pending_item_updates {
       taken.set(pk, ())
     }
@@ -1011,7 +1080,9 @@ pub fn[T, K : Hash + Eq] VirtualList::reconcile(
           }
         }
         if needs_item || needs_index {
-          pending_notifications.push((row, needs_item, self.items_mirror[idx], idx))
+          pending_notifications.push(
+            (row, needs_item, self.items_mirror[idx], idx),
+          )
         }
       }
       None => to_mount.push((k, idx, row_top))
@@ -1022,26 +1093,26 @@ pub fn[T, K : Hash + Eq] VirtualList::reconcile(
   for entry in to_mount {
     let (k, idx, row_top) = entry
     // Strictly guard row allocation against parent/list DISPOSING state.
-    let row_scope = match self.rt.try_create_child_scope(owner=self.list_scope) {
+    let row_scope = match
+      self.rt.try_create_child_scope(owner=self.list_scope) {
       Some(s) => s
       None => break
     }
     let item_val = self.items_mirror[idx]
     let (item_atom, index_atom, row_scene, row_layout) = row_scope.with_scope(() => {
-        let ia = @delta.atom_with_eq(self.rt, item_val, (_, _) => false)
-        let idxa = @delta.atom(self.rt, idx)
-        let rs = self.scene.create_node(
-          visual=@locus.NodeVisual::container(),
-          scope=row_scope,
-        )
-        let rl = self.layout.create_node(
-          style=make_row_style(row_top, cw),
-          user_tag=rs.to_u64(),
-          owner=row_scope,
-        )
-        (ia, idxa, rs, rl)
-      },
-    )
+      let ia = @delta.atom_with_eq(self.rt, item_val, (_, _) => false)
+      let idxa = @delta.atom(self.rt, idx)
+      let rs = self.scene.create_node(
+        visual=@locus.NodeVisual::container(),
+        scope=row_scope,
+      )
+      let rl = self.layout.create_node(
+        style=make_row_style(row_top, cw),
+        user_tag=rs.to_u64(),
+        owner=row_scope,
+      )
+      (ia, idxa, rs, rl)
+    })
     if !row_scene.is_valid() || !row_layout.is_valid() {
       row_scope.dispose()
       break
@@ -1152,7 +1223,7 @@ pub fn[T, K : Hash + Eq] VirtualList::sync_layout_from_root(
   root_width : Double,
   root_height : Double,
   measurer : &@layout.TextMeasurer,
-  scale_factor? : Double = 1.0,
+  scale_factor~ : Double = 1.0,
 ) -> VirtualSyncStats {
   if !self.is_live() || !self.layout.is_alive(layout_root) {
     return {
@@ -1164,7 +1235,9 @@ pub fn[T, K : Hash + Eq] VirtualList::sync_layout_from_root(
       text_measure_calls: 0,
     }
   }
-  let space_w = @layout.AvailableSpace::definite(sanitize_non_negative(root_width))
+  let space_w = @layout.AvailableSpace::definite(
+    sanitize_non_negative(root_width),
+  )
   let space_h = @layout.AvailableSpace::definite(
     sanitize_non_negative(root_height),
   )
@@ -1219,7 +1292,7 @@ pub fn[T, K : Hash + Eq] VirtualList::sync_layout_from_root(
 pub fn[T, K : Hash + Eq] VirtualList::sync_layout(
   self : VirtualList[T, K],
   measurer : &@layout.TextMeasurer,
-  scale_factor? : Double = 1.0,
+  scale_factor~ : Double = 1.0,
 ) -> VirtualSyncStats {
   self.sync_layout_from_root(
     self.viewport_layout,
@@ -1418,9 +1491,7 @@ pub fn[T, K : Hash + Eq] VirtualList::set_viewport_size(
     ignore(
       self.scene.set_visual(
         self.viewport_scene,
-        @locus.NodeVisual::container(
-          clip=@locus.ClipShape::rect(@locus.Rect::new(0.0, 0.0, vw, vh)),
-        ),
+        make_virtual_viewport_visual(vw, vh, self.wheel_hit_testable),
       ),
     )
   }
@@ -1638,10 +1709,7 @@ pub fn[T, K : Hash + Eq] VirtualList::index_of_key(
 
 ///|
 /// Returns the business key at `index`, if in bounds.
-pub fn[T, K] VirtualList::key_at(
-  self : VirtualList[T, K],
-  index : Int32,
-) -> K? {
+pub fn[T, K] VirtualList::key_at(self : VirtualList[T, K], index : Int32) -> K? {
   if index < 0 || index >= self.keys.length() {
     None
   } else {

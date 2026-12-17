@@ -57,19 +57,19 @@ pub struct WindowConfig {
 /// Constructs a sanitized `WindowConfig`. Default values preserve headless
 /// offscreen semantics for full backward compatibility.
 pub fn WindowConfig::new(
-  width? : Double = 800.0,
-  height? : Double = 600.0,
-  scale_factor? : Double = 1.0,
-  platform? : @focus.PlatformKind = @focus.PlatformKind::MacOS,
-  window_mode? : WindowMode = WindowMode::Headless,
-  title? : String = "",
-  min_width? : Double = 1.0,
-  min_height? : Double = 1.0,
-  max_width? : Double = 16384.0,
-  max_height? : Double = 16384.0,
-  appearance? : WindowAppearance = WindowAppearance::System,
-  vsync_coalescing? : Bool = false,
-  caret_blink_ms? : Int32 = 0,
+  width~ : Double = 800.0,
+  height~ : Double = 600.0,
+  scale_factor~ : Double = 1.0,
+  platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
+  window_mode~ : WindowMode = WindowMode::Headless,
+  title~ : String = "",
+  min_width~ : Double = 1.0,
+  min_height~ : Double = 1.0,
+  max_width~ : Double = 16384.0,
+  max_height~ : Double = 16384.0,
+  appearance~ : WindowAppearance = WindowAppearance::System,
+  vsync_coalescing~ : Bool = false,
+  caret_blink_ms~ : Int32 = 0,
 ) -> WindowConfig {
   let clean_min_w = sanitize_window_dim(min_width, 1.0)
   let clean_min_h = sanitize_window_dim(min_height, 1.0)
@@ -107,18 +107,18 @@ pub fn WindowConfig::new(
 /// Returns an onscreen interactive `WindowConfig` preset with VSync frame
 /// coalescing and standard caret blink timing enabled.
 pub fn WindowConfig::onscreen(
-  width? : Double = 1024.0,
-  height? : Double = 680.0,
-  scale_factor? : Double = 1.0,
-  platform? : @focus.PlatformKind = @focus.PlatformKind::MacOS,
-  title? : String = "Prism",
-  min_width? : Double = 320.0,
-  min_height? : Double = 240.0,
-  max_width? : Double = 16384.0,
-  max_height? : Double = 16384.0,
-  appearance? : WindowAppearance = WindowAppearance::System,
-  vsync_coalescing? : Bool = true,
-  caret_blink_ms? : Int32 = 530,
+  width~ : Double = 1024.0,
+  height~ : Double = 680.0,
+  scale_factor~ : Double = 1.0,
+  platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
+  title~ : String = "Prism",
+  min_width~ : Double = 320.0,
+  min_height~ : Double = 240.0,
+  max_width~ : Double = 16384.0,
+  max_height~ : Double = 16384.0,
+  appearance~ : WindowAppearance = WindowAppearance::System,
+  vsync_coalescing~ : Bool = true,
+  caret_blink_ms~ : Int32 = 530,
 ) -> WindowConfig {
   WindowConfig::new(
     width~,
@@ -159,9 +159,9 @@ pub struct DesktopApp {
 /// Creates a fresh `DesktopApp` using `platform` as the default keyboard/menu
 /// shortcut convention when `WindowConfig` is omitted.
 pub fn DesktopApp::new(
-  platform? : @focus.PlatformKind = @focus.PlatformKind::MacOS,
+  platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
 ) -> DesktopApp {
-  { host: MultiWindowVirtualHost::new(), default_platform: platform }
+  { host: MultiWindowVirtualHost::new(), default_platform: platform, }
 }
 
 ///|
@@ -233,7 +233,7 @@ pub fn DesktopApp::open_window(
 /// renders and commits.
 pub fn DesktopApp::open_custom(
   self : DesktopApp,
-  kind? : Int32 = APP_KIND_CUSTOM,
+  kind~ : Int32 = APP_KIND_CUSTOM,
   config? : WindowConfig,
 ) -> Result[@wire.WindowHandle, WindowError] {
   let cfg = self.resolve_config(config)
@@ -315,7 +315,7 @@ pub fn DesktopApp::send_menu_command(
   self : DesktopApp,
   handle : @wire.WindowHandle,
   command_id : @shell.MenuCommandId,
-  source? : @shell.MenuCommandSource = @shell.MenuCommandSource::Menu,
+  source~ : @shell.MenuCommandSource = @shell.MenuCommandSource::Menu,
 ) -> Result[@wire.DecodedFrameCommit, WindowError] {
   self.host.send_event(
     handle,
@@ -471,6 +471,7 @@ pub fn ViewCtx::child_ctx(
       Some(a) => a
       None => self.parent_a11y
     },
+    delegated_scroll_parent: self.delegated_scroll_parent,
   }
 }
 
@@ -480,10 +481,10 @@ pub fn ViewCtx::child_ctx(
 pub fn ViewCtx::register_focus_node(
   self : ViewCtx,
   parent? : @focus.FocusId,
-  focusable? : Bool = true,
-  enabled? : Bool = true,
-  visible? : Bool = true,
-  tab_index? : Int32 = 0,
+  focusable~ : Bool = true,
+  enabled~ : Bool = true,
+  visible~ : Bool = true,
+  tab_index~ : Int32 = 0,
   key? : String,
   scene_node? : @locus.SceneNodeId,
   scope? : @delta.OwnerScope,
@@ -510,8 +511,8 @@ pub fn ViewCtx::register_shortcut(
   self : ViewCtx,
   combo : @focus.ShortcutCombo,
   handler : (@focus.ShortcutContext) -> Unit,
-  target? : @focus.ShortcutScope = @focus.ShortcutScope::Global,
-  priority? : Int32 = 0,
+  target~ : @focus.ShortcutScope = @focus.ShortcutScope::Global,
+  priority~ : Int32 = 0,
   scope? : @delta.OwnerScope,
 ) -> @focus.ShortcutId {
   let resolved_scope = match scope {
@@ -533,8 +534,8 @@ pub fn ViewCtx::push_focus_trap(
   self : ViewCtx,
   root : @focus.FocusId,
   initial_focus? : @focus.FocusId,
-  restore_on_pop? : Bool = true,
-  block_global_shortcuts? : Bool = true,
+  restore_on_pop~ : Bool = true,
+  block_global_shortcuts~ : Bool = true,
   scope? : @delta.OwnerScope,
 ) -> @focus.TrapId {
   let resolved_scope = match scope {
@@ -591,7 +592,7 @@ pub fn menu_bar(ctx : ViewCtx) -> @shell.MenuBar {
 pub fn split_pane(
   ctx : ViewCtx,
   config~ : @widgets.SplitPaneConfig,
-  on_change? : ((@widgets.SplitPaneGeometry) -> Unit)? = None,
+  on_change~ : ((@widgets.SplitPaneGeometry) -> Unit)? = None,
   pane_a? : (ViewCtx) -> Unit,
   pane_b? : (ViewCtx) -> Unit,
 ) -> Result[@widgets.SplitPane, @widgets.WidgetError] {
@@ -613,22 +614,26 @@ pub fn split_pane(
   }
   match pane_a {
     Some(build_a) => {
-      let a_ctx = ctx.child_ctx(
-        layout_parent=split.pane_a_layout(),
-        scene_parent=split.pane_a_scene(),
-        scope=split.scope(),
-      )
+      let a_ctx = ctx
+        .child_ctx(
+          layout_parent=split.pane_a_layout(),
+          scene_parent=split.pane_a_scene(),
+          scope=split.scope(),
+        )
+        .with_delegated_scroll_parent(false)
       split.scope().with_scope(() => build_a(a_ctx))
     }
     None => ()
   }
   match pane_b {
     Some(build_b) => {
-      let b_ctx = ctx.child_ctx(
-        layout_parent=split.pane_b_layout(),
-        scene_parent=split.pane_b_scene(),
-        scope=split.scope(),
-      )
+      let b_ctx = ctx
+        .child_ctx(
+          layout_parent=split.pane_b_layout(),
+          scene_parent=split.pane_b_scene(),
+          scope=split.scope(),
+        )
+        .with_delegated_scroll_parent(false)
       split.scope().with_scope(() => build_b(b_ctx))
     }
     None => ()
@@ -642,8 +647,8 @@ pub fn split_pane(
 pub fn scroll_view(
   ctx : ViewCtx,
   config~ : @widgets.ScrollViewConfig,
-  on_scroll? : ((Double, Double) -> Unit)? = None,
-  on_cursor_change? : ((@wire.CursorKind) -> Unit)? = None,
+  on_scroll~ : ((Double, Double) -> Unit)? = None,
+  on_cursor_change~ : ((@wire.CursorKind) -> Unit)? = None,
   content? : (ViewCtx) -> Unit,
 ) -> Result[@widgets.ScrollView, @widgets.WidgetError] {
   let sv = match
@@ -666,11 +671,13 @@ pub fn scroll_view(
   ctx.register_scroll_view(sv, scope=sv.scope())
   match content {
     Some(build_content) => {
-      let content_ctx = ctx.child_ctx(
-        layout_parent=sv.content_layout(),
-        scene_parent=sv.content_scene(),
-        scope=sv.scope(),
-      )
+      let content_ctx = ctx
+        .child_ctx(
+          layout_parent=sv.content_layout(),
+          scene_parent=sv.content_scene(),
+          scope=sv.scope(),
+        )
+        .with_delegated_scroll_parent(config.delegate_scroll_offset)
       sv.scope().with_scope(() => build_content(content_ctx))
     }
     None => ()
@@ -706,15 +713,15 @@ pub fn MountedTextEditor::handle(self : MountedTextEditor) -> MountedTextEditor 
 /// with `Focus` and `SetValue` actions.
 pub fn text_editor(
   ctx : ViewCtx,
-  initial_text? : String = "",
-  config? : @editor.EditorConfig = @editor.EditorConfig::default(),
-  style? : @editor.EditorViewStyle = @editor.EditorViewStyle::default(),
+  initial_text~ : String = "",
+  config~ : @editor.EditorConfig = @editor.EditorConfig::default(),
+  style~ : @editor.EditorViewStyle = @editor.EditorViewStyle::default(),
   focus_key? : String,
   focus_parent? : @focus.FocusId,
-  tab_index? : Int32 = 0,
-  focused? : Bool = false,
-  a11y_name? : String = "Text Editor",
-  a11y_role? : @a11y.A11yRole = @a11y.A11yRole::TextField,
+  tab_index~ : Int32 = 0,
+  focused~ : Bool = false,
+  a11y_name~ : String = "Text Editor",
+  a11y_role~ : @a11y.A11yRole = @a11y.A11yRole::TextField,
 ) -> MountedTextEditor {
   let state = @editor.TextEditorState::new(initial_text~, config~)
   let focus_id = ctx.register_focus_node(
@@ -780,20 +787,34 @@ pub fn text_editor(
       }
     })
   }
-  { view, focus_id, a11y_id }
+  { view, focus_id, a11y_id, }
 }
 
 ///|
 /// Mounts a windowed variable-height `@virtual.VirtualList` attached to `ctx`.
+///
+/// By default (`wheel_scroll` omitted), default wheel scrolling is enabled
+/// unless mounted inside a `@widgets.ScrollView` configured with
+/// `delegate_scroll_offset=true` (preventing double-scroll conflicts).
 pub fn[T, K : Hash + Eq] virtual_list(
   ctx : ViewCtx,
   items : @delta.RxList[T],
   config~ : @virtual.VirtualListConfig,
   key_of~ : (T) -> K,
   render_row~ : (@virtual.VirtualRowCtx[T, K]) -> Unit,
-  estimate_height? : ((T) -> Double)? = None,
-  on_error? : ((@virtual.VirtualListError[K]) -> Unit)? = None,
+  estimate_height~ : ((T) -> Double)? = None,
+  wheel_scroll? : Bool,
+  on_error~ : ((@virtual.VirtualListError[K]) -> Unit)? = None,
 ) -> Result[@virtual.VirtualList[T, K], @virtual.VirtualListError[K]] {
+  let enable_wheel = match wheel_scroll {
+    Some(v) => v
+    None => !ctx.delegated_scroll_parent
+  }
+  let router : @locus.PointerRouter? = if enable_wheel {
+    Some(ctx.core.router)
+  } else {
+    None
+  }
   @virtual.VirtualList::try_new(
     ctx.core.rt,
     ctx.core.layout,
@@ -807,12 +828,17 @@ pub fn[T, K : Hash + Eq] virtual_list(
     parent_layout=ctx.parent_layout,
     parent_scene=ctx.parent_scene,
     scheduler=ctx.core.scheduler,
+    router?,
     on_error~,
   )
 }
 
 ///|
 /// Mounts a multi-column windowed `@virtual.VirtualTable` attached to `ctx`.
+///
+/// By default (`wheel_scroll` omitted), default wheel scrolling (including
+/// synchronized horizontal header scrolling) is enabled unless mounted inside
+/// a `@widgets.ScrollView` configured with `delegate_scroll_offset=true`.
 pub fn[T, K : Hash + Eq] virtual_table(
   ctx : ViewCtx,
   items : @delta.RxList[T],
@@ -820,10 +846,20 @@ pub fn[T, K : Hash + Eq] virtual_table(
   config~ : @virtual.VirtualTableConfig,
   key_of~ : (T) -> K,
   render_cell~ : (@virtual.TableCellCtx[T, K]) -> Unit,
-  render_header_cell? : ((@virtual.TableHeaderCellCtx) -> Unit)? = None,
-  estimate_height? : ((T) -> Double)? = None,
-  on_error? : ((@virtual.VirtualListError[K]) -> Unit)? = None,
+  render_header_cell~ : ((@virtual.TableHeaderCellCtx) -> Unit)? = None,
+  estimate_height~ : ((T) -> Double)? = None,
+  wheel_scroll? : Bool,
+  on_error~ : ((@virtual.VirtualListError[K]) -> Unit)? = None,
 ) -> Result[@virtual.VirtualTable[T, K], @virtual.VirtualTableError[K]] {
+  let enable_wheel = match wheel_scroll {
+    Some(v) => v
+    None => !ctx.delegated_scroll_parent
+  }
+  let router : @locus.PointerRouter? = if enable_wheel {
+    Some(ctx.core.router)
+  } else {
+    None
+  }
   @virtual.VirtualTable::try_new(
     ctx.core.rt,
     ctx.core.layout,
@@ -839,20 +875,35 @@ pub fn[T, K : Hash + Eq] virtual_table(
     parent_layout=ctx.parent_layout,
     parent_scene=ctx.parent_scene,
     scheduler=ctx.core.scheduler,
+    router?,
     on_error~,
   )
 }
 
 ///|
 /// Mounts a collapsible hierarchical `@virtual.VirtualTree` attached to `ctx`.
+///
+/// By default (`wheel_scroll` omitted), default wheel scrolling is enabled
+/// unless mounted inside a `@widgets.ScrollView` configured with
+/// `delegate_scroll_offset=true`.
 pub fn[T, K : Hash + Eq] virtual_tree(
   ctx : ViewCtx,
   roots~ : Array[@virtual.TreeNodeInput[T, K]],
   config~ : @virtual.VirtualTreeConfig,
   render_row~ : (@virtual.TreeRowCtx[T, K]) -> Unit,
-  estimate_height? : ((T, Int32) -> Double)? = None,
-  on_error? : ((@virtual.VirtualTreeError[K]) -> Unit)? = None,
+  estimate_height~ : ((T, Int32) -> Double)? = None,
+  wheel_scroll? : Bool,
+  on_error~ : ((@virtual.VirtualTreeError[K]) -> Unit)? = None,
 ) -> Result[@virtual.VirtualTree[T, K], @virtual.VirtualTreeError[K]] {
+  let enable_wheel = match wheel_scroll {
+    Some(v) => v
+    None => !ctx.delegated_scroll_parent
+  }
+  let router : @locus.PointerRouter? = if enable_wheel {
+    Some(ctx.core.router)
+  } else {
+    None
+  }
   @virtual.VirtualTree::try_new(
     ctx.core.rt,
     ctx.core.layout,
@@ -864,6 +915,7 @@ pub fn[T, K : Hash + Eq] virtual_tree(
     estimate_height~,
     parent_layout=ctx.parent_layout,
     parent_scene=ctx.parent_scene,
+    router?,
     on_error~,
   )
 }
@@ -893,8 +945,8 @@ pub fn MountedDropZone::handle(self : MountedDropZone) -> MountedDropZone {
 /// a clip- and scroll-aware `@shell.DropRouter` drop zone owned by `ctx.scope()`.
 pub fn drop_zone(
   ctx : ViewCtx,
-  accepts_data_mask? : Int32 = @wire.DRAG_DATA_TEXT | @wire.DRAG_DATA_FILES,
-  default_effect? : @shell.DropEffect = @shell.DropEffect::Copy,
+  accepts_data_mask~ : Int32 = @wire.DRAG_DATA_TEXT | @wire.DRAG_DATA_FILES,
+  default_effect~ : @shell.DropEffect = @shell.DropEffect::Copy,
   on_enter? : (@shell.DragEvent) -> Unit,
   on_over? : (@shell.DragEvent) -> @shell.DropEffect,
   on_leave? : (@shell.DragEvent) -> Unit,
@@ -912,7 +964,7 @@ pub fn drop_zone(
     on_drop?,
     scope=ctx.owner,
   )
-  { container, target_id }
+  { container, target_id, }
 }
 
 ///|
@@ -922,7 +974,7 @@ pub fn drop_zone(
 /// real `@layout` + `@locus` visible text.
 pub fn overlay_layer(
   ctx : ViewCtx,
-  base_z_index? : Int32 = 10_000,
+  base_z_index~ : Int32 = 10_000,
 ) -> Result[@widgets.OverlayLayer, @widgets.WidgetError] {
   let core = ctx.core
   let vw = core.viewport_w.peek()

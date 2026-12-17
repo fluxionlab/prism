@@ -111,11 +111,11 @@ pub fn text_editor(ViewCtx, initial_text? : String, config? : @editor.EditorConf
 
 pub fn toggle_banner_root(ViewCtx) -> Unit
 
-pub fn[T, K : Hash + Eq] virtual_list(ViewCtx, @list.RxList[T], config~ : @virtual.VirtualListConfig, key_of~ : (T) -> K, render_row~ : (@virtual.VirtualRowCtx[T, K]) -> Unit, estimate_height? : ((T) -> Double)?, on_error? : ((@virtual.VirtualListError[K]) -> Unit)?) -> Result[@virtual.VirtualList[T, K], @virtual.VirtualListError[K]]
+pub fn[T, K : Hash + Eq] virtual_list(ViewCtx, @list.RxList[T], config~ : @virtual.VirtualListConfig, key_of~ : (T) -> K, render_row~ : (@virtual.VirtualRowCtx[T, K]) -> Unit, estimate_height? : ((T) -> Double)?, wheel_scroll? : Bool, on_error? : ((@virtual.VirtualListError[K]) -> Unit)?) -> Result[@virtual.VirtualList[T, K], @virtual.VirtualListError[K]]
 
-pub fn[T, K : Hash + Eq] virtual_table(ViewCtx, @list.RxList[T], columns~ : Array[@virtual.TableColumn], config~ : @virtual.VirtualTableConfig, key_of~ : (T) -> K, render_cell~ : (@virtual.TableCellCtx[T, K]) -> Unit, render_header_cell? : ((@virtual.TableHeaderCellCtx) -> Unit)?, estimate_height? : ((T) -> Double)?, on_error? : ((@virtual.VirtualListError[K]) -> Unit)?) -> Result[@virtual.VirtualTable[T, K], @virtual.VirtualTableError[K]]
+pub fn[T, K : Hash + Eq] virtual_table(ViewCtx, @list.RxList[T], columns~ : Array[@virtual.TableColumn], config~ : @virtual.VirtualTableConfig, key_of~ : (T) -> K, render_cell~ : (@virtual.TableCellCtx[T, K]) -> Unit, render_header_cell? : ((@virtual.TableHeaderCellCtx) -> Unit)?, estimate_height? : ((T) -> Double)?, wheel_scroll? : Bool, on_error? : ((@virtual.VirtualListError[K]) -> Unit)?) -> Result[@virtual.VirtualTable[T, K], @virtual.VirtualTableError[K]]
 
-pub fn[T, K : Hash + Eq] virtual_tree(ViewCtx, roots~ : Array[@virtual.TreeNodeInput[T, K]], config~ : @virtual.VirtualTreeConfig, render_row~ : (@virtual.TreeRowCtx[T, K]) -> Unit, estimate_height? : ((T, Int32) -> Double)?, on_error? : ((@virtual.VirtualTreeError[K]) -> Unit)?) -> Result[@virtual.VirtualTree[T, K], @virtual.VirtualTreeError[K]]
+pub fn[T, K : Hash + Eq] virtual_tree(ViewCtx, roots~ : Array[@virtual.TreeNodeInput[T, K]], config~ : @virtual.VirtualTreeConfig, render_row~ : (@virtual.TreeRowCtx[T, K]) -> Unit, estimate_height? : ((T, Int32) -> Double)?, wheel_scroll? : Bool, on_error? : ((@virtual.VirtualTreeError[K]) -> Unit)?) -> Result[@virtual.VirtualTree[T, K], @virtual.VirtualTreeError[K]]
 
 pub fn workspace_app_root(ViewCtx) -> Unit
 
@@ -204,10 +204,15 @@ pub struct ButtonBuilder {
 }
 pub fn ButtonBuilder::a11y(Self, name? : String, focus_node? : @focus.FocusId, state_flags? : Int32, extra_actions? : Int32, on_action? : (@a11y.A11yAction) -> Bool) -> Unit
 pub fn ButtonBuilder::a11y_node(Self) -> @a11y.A11yNodeId
+pub fn ButtonBuilder::bind_disabled(Self, () -> Bool) -> Unit
 pub fn ButtonBuilder::bind_normal_color(Self, () -> @math.Color) -> Unit
 pub fn ButtonBuilder::bind_style(Self, () -> @style.BoxStyle) -> Unit
 pub fn ButtonBuilder::colors(Self, normal~ : @math.Color, hover~ : @math.Color, pressed~ : @math.Color) -> Unit
 pub fn ButtonBuilder::cursor(Self, @wire.CursorKind) -> Unit
+pub fn ButtonBuilder::disabled(Self, Bool) -> Unit
+pub fn ButtonBuilder::disabled_color(Self, @math.Color) -> Unit
+pub fn ButtonBuilder::focus_node(Self) -> @focus.FocusId
+pub fn ButtonBuilder::focusable(Self, key? : String, parent? : @focus.FocusId, tab_index? : Int32) -> Unit
 pub fn ButtonBuilder::handle(Self) -> Self
 pub fn ButtonBuilder::layout_node(Self) -> @geom.LayoutNodeId
 pub fn ButtonBuilder::mount(Self) -> Unit

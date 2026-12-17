@@ -332,6 +332,7 @@ pub fn[T, K : Hash + Eq] VirtualTree::try_new(
   estimate_height~ : ((T, Int32) -> Double)? = None,
   parent_layout? : @layout.LayoutNodeId,
   parent_scene? : @locus.SceneNodeId,
+  router? : @locus.PointerRouter,
   on_error~ : ((VirtualTreeError[K]) -> Unit)? = None,
 ) -> Result[VirtualTree[T, K], VirtualTreeError[K]] {
   // Step 1: Validate full-tree uniqueness iteratively before any scope/node allocation.
@@ -388,6 +389,7 @@ pub fn[T, K : Hash + Eq] VirtualTree::try_new(
     estimate_height=list_estimate,
     parent_layout?,
     parent_scene?,
+    router?,
     render_row=row_ctx => {
       let node = match nodes.get(row_ctx.key) {
         Some(n) => n

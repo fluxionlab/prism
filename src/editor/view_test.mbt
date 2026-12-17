@@ -886,7 +886,7 @@ test "strict lifecycle cleanup across mid-IME dispose, mid-drag capture dispose,
   assert_true(view_a.is_dragging())
   assert_eq(router.captured_node(7), Some(view_a.scene_root()))
   assert_eq(router.diagnostics().active_captures, 1)
-  assert_eq(router.diagnostics().active_listeners, 4)
+  assert_eq(router.diagnostics().active_listeners, 5)
 
   // Also enter active IME composition while dragging.
   view_a.set_marked_text("ce", 0, 2)
@@ -2405,5 +2405,287 @@ test "M-03: single-line horizontal and multi-line vertical internal scrolling fo
   assert_true(scene.remove_node(container))
   assert_true(single.diagnostics().is_clean())
   assert_true(multi.diagnostics().is_clean())
+  cleanup_full_stack(rt, layout, scene, router, measurer)
+}
+
+///|
+test "REQ-09: multiline TextEditorView wheel scrolling, boundary propagation, manual-scroll preservation, and single-line horizontal wheel" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let measurer = @layout.VirtualTextMeasurer::new()
+  let scope = rt.create_scope()
+
+  let outer = scene.create_node(
+    visual=@locus.NodeVisual::from_box(
+      @locus.BoxVisual::solid(@locus.Color::white()),
+    ),
+    rect=@locus.Rect::new(0.0, 0.0, 300.0, 200.0),
+  )
+  ignore(scene.append_child(scene.root(), outer))
+  let outer_wheel_count : Ref[Int32] = Ref(0)
+  ignore(
+    router.on(
+      outer,
+      @locus.PointerEventKind::Wheel,
+      _ctx => outer_wheel_count.val = outer_wheel_count.val + 1,
+      scope~,
+    ),
+  )
+
+  let multi_lines = "Line 00\nLine 01\nLine 02\nLine 03\nLine 04\nLine 05\nLine 06\nLine 07\nLine 08\nLine 09\nLine 10\nLine 11"
+  let multi = @editor.TextEditorView::new(
+    rt,
+    layout,
+    scene,
+    router,
+    measurer,
+    state=@editor.TextEditorState::new(initial_text=multi_lines),
+    style=@editor.EditorViewStyle::new(
+      box_style=@layout.flex_column()
+        .with_size(@layout.px(200.0), @layout.px(64.0))
+        .with_padding(@layout.edges_xy(8.0, 6.0)),
+      text_style=@layout.TextStyle::new(font_size=16.0),
+      caret_width=2.0,
+    ),
+    scene_parent=outer,
+    scope~,
+  )
+  ignore(
+    multi.compute_and_sync(
+      @layout.AvailableSpace::definite(200.0),
+      @layout.AvailableSpace::definite(64.0),
+      measurer,
+    ),
+  )
+  // Start at top so scroll_y == 0.0.
+  assert_true(multi.move_doc_start())
+  assert_near(multi.scroll_y(), 0.0)
+  ignore(scene.flush_frame())
+
+  // Wheel up at top boundary: cannot scroll further, so must bubble to outer.
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::wheel(@locus.Vec2::new(40.0, 20.0), 0.0, -30.0),
+    ),
+  )
+  assert_near(multi.scroll_y(), 0.0)
+  assert_eq(outer_wheel_count.val, 1)
+
+  // Wheel down: scrolls vertically and stops propagation.
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::wheel(@locus.Vec2::new(40.0, 20.0), 0.0, 36.0),
+    ),
+  )
+  assert_near(multi.scroll_y(), 36.0)
+  assert_eq(outer_wheel_count.val, 1)
+
+  // Unrelated sync_visuals() must preserve manual wheel scroll (not snap back to caret).
+  multi.sync_visuals()
+  assert_near(multi.scroll_y(), 36.0)
+
+  // Wheel far past bottom: clamps to max_sy and consumes once.
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::wheel(@locus.Vec2::new(40.0, 20.0), 0.0, 5000.0),
+    ),
+  )
+  let max_sy = multi.scroll_y()
+  assert_true(max_sy > 100.0)
+  assert_eq(outer_wheel_count.val, 1)
+
+  // Another wheel down at bottom boundary must bubble to outer without moving.
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::wheel(@locus.Vec2::new(40.0, 20.0), 0.0, 40.0),
+    ),
+  )
+  assert_near(multi.scroll_y(), max_sy)
+  assert_eq(outer_wheel_count.val, 2)
+
+  // State mutation (typing/caret move) resumes caret-follow scrolling back to top.
+  assert_true(multi.move_right())
+  assert_near(multi.scroll_y(), 0.0)
+
+  // Single-line editor: vertical wheel never scrolls and always bubbles; horizontal wheel scrolls when overflowing.
+  let single = @editor.TextEditorView::new(
+    rt,
+    layout,
+    scene,
+    router,
+    measurer,
+    state=@editor.TextEditorState::new(
+      initial_text="0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+      config=@editor.EditorConfig::new(single_line=true),
+    ),
+    style=@editor.EditorViewStyle::new(
+      box_style=@layout.flex_column()
+        .with_size(@layout.px(100.0), @layout.px(32.0))
+        .with_padding(@layout.edges_xy(4.0, 4.0)),
+      text_style=@layout.TextStyle::new(font_size=16.0),
+      caret_width=2.0,
+    ),
+    scene_parent=outer,
+    scope~,
+  )
+  ignore(
+    single.compute_and_sync(
+      @layout.AvailableSpace::definite(100.0),
+      @layout.AvailableSpace::definite(32.0),
+      measurer,
+    ),
+  )
+  ignore(
+    scene.set_rect(
+      single.scene_root(),
+      @locus.Rect::new(0.0, 100.0, 100.0, 32.0),
+    ),
+  )
+  assert_true(single.move_doc_start())
+  assert_near(single.scroll_x(), 0.0)
+  assert_near(single.scroll_y(), 0.0)
+  ignore(scene.flush_frame())
+
+  // Vertical wheel over single-line editor bubbles to outer.
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::wheel(@locus.Vec2::new(20.0, 110.0), 0.0, 50.0),
+    ),
+  )
+  assert_near(single.scroll_y(), 0.0)
+  assert_eq(outer_wheel_count.val, 3)
+
+  // Horizontal wheel over overflowing single-line editor scrolls horizontally and stops propagation.
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::wheel(@locus.Vec2::new(20.0, 110.0), 40.0, 0.0),
+    ),
+  )
+  assert_near(single.scroll_x(), 40.0)
+  assert_eq(outer_wheel_count.val, 3)
+
+  scope.dispose()
+  assert_true(scene.remove_node(outer))
+  assert_true(multi.diagnostics().is_clean())
+  assert_true(single.diagnostics().is_clean())
+  cleanup_full_stack(rt, layout, scene, router, measurer)
+}
+
+///|
+test "REQ-09: TextEditorView delete_to_line_start and move_page_up/move_page_down with Shift selection and Undo/Redo" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let measurer = @layout.VirtualTextMeasurer::new()
+  let scope = rt.create_scope()
+
+  // 1. delete_to_line_start behavior + undo/redo + selection deletion + line-start no-op.
+  let ed = @editor.TextEditorView::new(
+    rt,
+    layout,
+    scene,
+    router,
+    measurer,
+    state=@editor.TextEditorState::new(initial_text="alpha\nbeta gamma\ndelta"),
+    scope~,
+  )
+  // Place caret right after "beta " (offset 6 + 5 = 11).
+  ed.set_caret(11)
+  assert_true(ed.delete_to_line_start())
+  assert_eq(ed.state().committed_text(), "alpha\ngamma\ndelta")
+  assert_eq(ed.state().caret_offset(), 6)
+  // Already at column 0 of line 2 -> no-op (must NOT delete preceding '\n').
+  assert_false(ed.delete_to_line_start())
+  assert_eq(ed.state().committed_text(), "alpha\ngamma\ndelta")
+  // Undo restores exact text and caret.
+  assert_true(ed.undo())
+  assert_eq(ed.state().committed_text(), "alpha\nbeta gamma\ndelta")
+  assert_eq(ed.state().caret_offset(), 11)
+  assert_true(ed.redo())
+  assert_eq(ed.state().committed_text(), "alpha\ngamma\ndelta")
+  // Non-empty selection -> deletes selection atomically.
+  ed.set_selection(2, 9)
+  assert_true(ed.delete_to_line_start())
+  assert_eq(ed.state().committed_text(), "alma\ndelta")
+  assert_true(ed.undo())
+  assert_eq(ed.state().committed_text(), "alpha\ngamma\ndelta")
+
+  // 2. move_page_up / move_page_down with layout viewport height & scroll sync.
+  let buf = StringBuilder()
+  for i = 0; i < 24; i = i + 1 {
+    if i > 0 {
+      buf.write_string("\n")
+    }
+    buf.write_string("Row ")
+    if i < 10 {
+      buf.write_string("0")
+    }
+    buf.write_string(i.to_string())
+  }
+  let page_ed = @editor.TextEditorView::new(
+    rt,
+    layout,
+    scene,
+    router,
+    measurer,
+    state=@editor.TextEditorState::new(initial_text=buf.to_string()),
+    style=@editor.EditorViewStyle::new(
+      box_style=@layout.flex_column()
+        .with_size(@layout.px(200.0), @layout.px(80.0))
+        .with_padding(@layout.edges_xy(4.0, 4.0)),
+      text_style=@layout.TextStyle::new(font_size=16.0),
+      caret_width=2.0,
+    ),
+    scope~,
+  )
+  ignore(
+    page_ed.compute_and_sync(
+      @layout.AvailableSpace::definite(200.0),
+      @layout.AvailableSpace::definite(80.0),
+      measurer,
+    ),
+  )
+  assert_true(page_ed.move_doc_start())
+  assert_eq(page_ed.state().caret_offset(), 0)
+  assert_false(page_ed.move_page_up())
+
+  // PageDown steps multiple lines (more than 1 line = 7 chars) and scrolls down.
+  assert_true(page_ed.move_page_down())
+  let after_pd1 = page_ed.state().caret_offset()
+  assert_true(after_pd1 >= 21) // at least 3 lines ("Row 00\n" = 7 chars each)
+  assert_true(page_ed.scroll_y() > 0.0)
+
+  // Shift+PageDown extends selection across another page.
+  assert_true(page_ed.move_page_down(extend_selection=true))
+  let sel_pd = page_ed.state().selected_range()
+  assert_eq(sel_pd.start, after_pd1)
+  assert_true(sel_pd.end >= after_pd1 + 21)
+
+  // Shift+PageUp shrinks/reverses selection cleanly.
+  assert_true(page_ed.move_page_up(extend_selection=true))
+  assert_eq(page_ed.state().selection().anchor, after_pd1)
+  assert_eq(page_ed.state().selection().focus, after_pd1)
+
+  // PageUp returns to document top and scrolls back to 0.
+  assert_true(page_ed.move_page_up())
+  assert_eq(page_ed.state().caret_offset(), 0)
+  assert_near(page_ed.scroll_y(), 0.0)
+
+  // Move to doc end -> PageDown returns false.
+  assert_true(page_ed.move_doc_end())
+  assert_false(page_ed.move_page_down())
+
+  scope.dispose()
+  assert_true(ed.diagnostics().is_clean())
+  assert_true(page_ed.diagnostics().is_clean())
   cleanup_full_stack(rt, layout, scene, router, measurer)
 }
