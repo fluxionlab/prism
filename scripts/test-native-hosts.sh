@@ -150,6 +150,7 @@ if [[ "$HOST_OS" == "Darwin" || "$HOST_OS" == "Linux" ]]; then
   NM_OUT="$OUT_DIR/spine_native_nm.txt"
   nm -g "$ARCHIVE_PATH" >"$NM_OUT"
   SYMBOL_AUDIT="$(node "$AUDIT_JS" nm "$ROOT_DIR/src/spine_native/spine_native.mbt" "$NM_OUT")"
+  INIT_COUNT=1
   echo "==> [native-hosts] Archive symbol audit OK: $SYMBOL_AUDIT"
 elif [[ "$IS_WINDOWS" -eq 1 ]]; then
   if ! command -v dumpbin.exe >/dev/null 2>&1; then
@@ -160,6 +161,7 @@ elif [[ "$IS_WINDOWS" -eq 1 ]]; then
   DUMPBIN_OUT="$OUT_DIR/spine_native_dumpbin.txt"
   MSYS_NO_PATHCONV=1 dumpbin.exe -nologo -symbols "$WIN_ARCHIVE_SYM" >"$DUMPBIN_OUT"
   SYMBOL_AUDIT="$(node "$AUDIT_JS" dumpbin "$ROOT_DIR/src/spine_native/spine_native.mbt" "$DUMPBIN_OUT")"
+  INIT_COUNT=1
   echo "==> [native-hosts] Windows COFF archive symbol audit OK: $SYMBOL_AUDIT"
 fi
 
