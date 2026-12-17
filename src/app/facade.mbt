@@ -566,10 +566,17 @@ pub fn ViewCtx::set_menu_bar(
   if !resolved_scope.is_alive() {
     return
   }
-  let mb = self.core.menu_bar
+  let core = self.core
+  core.menu_bar_owner_gen = core.menu_bar_owner_gen + 1
+  let owner_gen = core.menu_bar_owner_gen
+  let mb = core.menu_bar
   mb.clear()
   resolved_scope.with_scope(() => build(mb, resolved_scope))
-  resolved_scope.on_cleanup(() => mb.clear())
+  resolved_scope.on_cleanup(() => {
+    if core.menu_bar_owner_gen == owner_gen {
+      mb.clear()
+    }
+  })
 }
 
 ///|

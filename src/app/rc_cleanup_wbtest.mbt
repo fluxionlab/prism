@@ -208,6 +208,7 @@ test "wb rc-cleanup: dead-scope builders never retain closures and AppCore/Deskt
   assert_eq(core.overlay_layers.length(), 0)
   assert_eq(core.scroll_views.length(), 0)
   assert_eq(core.tooltips.length(), 0)
+  assert_eq(core.captured_pointer_ids.length(), 0)
   let diag = host.diagnostics()
   assert_true(diag.is_all_strictly_clean())
   assert_eq(diag.pool_active_count, 0)

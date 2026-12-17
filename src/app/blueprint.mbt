@@ -124,20 +124,94 @@ priv struct AppCore {
   workspace_hooks : Array[WorkspaceHookEntry]
   pre_a11y_hooks : Array[HookEntry]
   snapshot_provider : Ref[(() -> WorkspaceSnapshot)?]
+  captured_pointer_ids : Array[Int32]
+  mut menu_bar_owner_gen : Int32
   mut clock_ms : Int64
   mut active_pointer_id : Int32
   mut next_hook_id : Int32
 }
 
 ///|
+fn AppCore::prune_captured_pointers(self : AppCore) -> Unit {
+  if self.captured_pointer_ids.is_empty() {
+    return
+  }
+  let mut write = 0
+  let n = self.captured_pointer_ids.length()
+  for read = 0; read < n; read = read + 1 {
+    let pid = self.captured_pointer_ids[read]
+    if self.router.captured_node(pid) is Some(_) {
+      if write != read {
+        self.captured_pointer_ids[write] = pid
+      }
+      write = write + 1
+    }
+  }
+  while self.captured_pointer_ids.length() > write {
+    ignore(self.captured_pointer_ids.pop())
+  }
+}
+
+///|
+fn AppCore::track_captured_pointer(self : AppCore, pointer_id : Int32) -> Unit {
+  for pid in self.captured_pointer_ids {
+    if pid == pointer_id {
+      return
+    }
+  }
+  self.captured_pointer_ids.push(pointer_id)
+}
+
+///|
+fn AppCore::resolve_captured_pointer(self : AppCore) -> Int32? {
+  self.prune_captured_pointers()
+  if self.router.captured_node(self.active_pointer_id) is Some(_) {
+    self.track_captured_pointer(self.active_pointer_id)
+    return Some(self.active_pointer_id)
+  }
+  if !self.captured_pointer_ids.is_empty() {
+    let promoted = self.captured_pointer_ids[0]
+    self.active_pointer_id = promoted
+    return Some(promoted)
+  }
+  None
+}
+
+///|
+fn AppCore::sync_pointer_before_dispatch(
+  self : AppCore,
+  pointer_id : Int32,
+) -> Unit {
+  match self.resolve_captured_pointer() {
+    Some(_) => ()
+    None => self.active_pointer_id = pointer_id
+  }
+}
+
+///|
+fn AppCore::sync_pointer_after_dispatch(
+  self : AppCore,
+  pointer_id : Int32,
+) -> Unit {
+  self.prune_captured_pointers()
+  if self.router.captured_node(pointer_id) is Some(_) {
+    self.track_captured_pointer(pointer_id)
+  }
+  match self.resolve_captured_pointer() {
+    Some(_) => ()
+    None => self.active_pointer_id = pointer_id
+  }
+}
+
+///|
 /// Single authoritative cursor resolution shared across `FrameCommit`,
 /// `InteractionState`, and `WorkspaceSnapshot` (`D-02`, `DEF-02`).
 fn AppCore::resolve_cursor(self : AppCore) -> @wire.CursorKind {
-  self.cursors.resolve_cursor(
-    self.router,
-    self.scene,
-    pointer_id=self.active_pointer_id,
-  )
+  let pid = match self.resolve_captured_pointer() {
+    Some(cap_pid) => cap_pid
+    None => self.active_pointer_id
+  }
+  self.cursors.resolve_cursor(self.router, self.scene, pointer_id=pid)
 }
 
 ///|

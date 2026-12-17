@@ -648,9 +648,13 @@ fn[T, K : Hash + Eq] VirtualList::apply_splice(
     ins_heights.push(h)
   }
 
-  // Remove deleted keys from key_to_index.
+  // Remove deleted keys from key_to_index and prune dead pinned_keys not reinserted.
   for i = start; i < del_end; i = i + 1 {
-    self.key_to_index.remove(self.keys[i])
+    let old_k = self.keys[i]
+    self.key_to_index.remove(old_k)
+    if !ins_seen.contains(old_k) {
+      self.pinned_keys.remove(old_k)
+    }
   }
 
   // Build updated keys and items_mirror in O(N).
@@ -716,6 +720,7 @@ fn[T, K : Hash + Eq] VirtualList::apply_set_at(
   let anchor = self.capture_anchor()
   if new_key != old_key {
     self.key_to_index.remove(old_key)
+    self.pinned_keys.remove(old_key)
     self.keys[index] = new_key
     self.key_to_index.set(new_key, index)
     self.items_mirror[index] = new_value
@@ -827,6 +832,17 @@ fn[T, K : Hash + Eq] VirtualList::apply_replace_all(
   self.keys = next_keys
   self.items_mirror = next_items
   self.key_to_index = next_map
+  if !self.pinned_keys.is_empty() {
+    let stale_pins : Array[K] = []
+    for pk, _ in self.pinned_keys {
+      if !next_map.contains(pk) {
+        stale_pins.push(pk)
+      }
+    }
+    for pk in stale_pins {
+      self.pinned_keys.remove(pk)
+    }
+  }
   self.heights.replace_all(next_heights)
   self.pending_replace_all_items = true
 
@@ -839,6 +855,7 @@ fn[T, K : Hash + Eq] VirtualList::apply_clear(self : VirtualList[T, K]) -> Unit 
   self.keys = []
   self.items_mirror = []
   self.key_to_index = Map([])
+  self.pinned_keys.clear()
   self.heights.clear()
   self.scroll_y = 0.0
 }

@@ -170,10 +170,27 @@ fn percent_decode_uri_path(s : String) -> String {
 }
 
 ///|
+fn is_path_slash(cu : Int32) -> Bool {
+  cu == 47 || cu == 92
+}
+
+///|
+fn has_slash_after_host(s : String) -> Bool {
+  let len = s.length()
+  for i = 1; i < len; i = i + 1 {
+    if is_path_slash(s.code_unit_at(i).to_int()) {
+      return true
+    }
+  }
+  false
+}
+
+///|
 /// Deterministically normalizes a single local filesystem path:
 /// - Strips `file://` (and optional `localhost`) URI prefix and percent-decodes URI bytes,
 /// - Unifies backslashes (`\`) to forward slashes (`/`),
-/// - Collapses redundant consecutive slashes (preserving Windows `\\server\share` UNC prefix),
+/// - Collapses redundant consecutive slashes (preserving Windows `\\server\share`,
+///   `file://server/share`, and `file:////server/share` UNC prefixes),
 /// - Strips trailing non-root slashes (preserving `/` and `C:/`),
 /// - Losslessly preserves Chinese characters and UTF-16 Emoji surrogate pairs.
 pub fn normalize_local_path(raw : String) -> String {
@@ -181,17 +198,34 @@ pub fn normalize_local_path(raw : String) -> String {
     return ""
   }
   let mut from_file_uri = false
+  let mut is_uri_host_unc = false
+  let mut is_uri_slash_unc = false
   let mut work = raw
   if has_ascii_prefix_ci(work, "file://") {
     from_file_uri = true
     work = slice_from_u16(work, 7)
-    if has_ascii_prefix_ci(work, "localhost/") {
+    let mut is_localhost = false
+    if has_ascii_prefix_ci(work, "localhost/") ||
+      has_ascii_prefix_ci(work, "localhost\\") {
       work = slice_from_u16(work, 9)
+      is_localhost = true
+    }
+    if !is_localhost && work.length() >= 3 {
+      let c0 = work.code_unit_at(0).to_int()
+      let c1 = work.code_unit_at(1).to_int()
+      let c2 = work.code_unit_at(2).to_int()
+      if is_path_slash(c0) && is_path_slash(c1) && !is_path_slash(c2) {
+        is_uri_slash_unc = true
+      } else if !is_path_slash(c0) &&
+        !(is_ascii_letter(c0) && c1 == 58) &&
+        has_slash_after_host(work) {
+        is_uri_host_unc = true
+      }
     }
     work = percent_decode_uri_path(work)
   }
   // Detect Windows UNC prefix (`\\server\...`) prior to backslash replacement.
-  let is_unc = !from_file_uri &&
+  let is_backslash_unc = !from_file_uri &&
     work.length() >= 3 &&
     work.code_unit_at(0).to_int() == 92 &&
     work.code_unit_at(1).to_int() == 92 &&
@@ -202,11 +236,16 @@ pub fn normalize_local_path(raw : String) -> String {
   let mut prev_slash = false
   let wlen = work.length()
   let mut i = 0
-  if is_unc {
+  if is_backslash_unc || is_uri_slash_unc {
     buf.write_char('/')
     buf.write_char('/')
     prev_slash = true
     i = 2
+  } else if is_uri_host_unc {
+    buf.write_char('/')
+    buf.write_char('/')
+    prev_slash = true
+    i = 0
   }
   while i < wlen {
     let cu = work.code_unit_at(i).to_int()
@@ -234,6 +273,8 @@ pub fn normalize_local_path(raw : String) -> String {
   let mut collapsed = buf.to_string()
   // Strip leading `/` before Windows drive letter in `file:///C:/...`
   if from_file_uri &&
+    !is_uri_slash_unc &&
+    !is_uri_host_unc &&
     collapsed.length() >= 3 &&
     collapsed.code_unit_at(0).to_int() == 47 &&
     is_ascii_letter(collapsed.code_unit_at(1).to_int()) &&
@@ -838,10 +879,14 @@ pub fn DropRouter::handle_drag_leave(
   }
   let clean_mods = modifiers & @wire.MODIFIERS_VALID_MASK
   let old_chain = self.active_chain
+  let leave_payload = self.last_payload
+  let leave_allowed = self.last_allowed_effects
   self.active_chain = []
   self.drag_active = false
   self.current_effect = DropEffect::None
   self.active_target_id = DropTargetId::none()
+  self.last_payload = DragPayload::empty()
+  self.last_allowed_effects = @wire.DROP_EFFECT_NONE
   let mut i = old_chain.length() - 1
   while i >= 0 {
     let step = old_chain[i]
@@ -855,9 +900,9 @@ pub fn DropRouter::handle_drag_leave(
               scene_node: step.scene_node,
               world_pos: pos,
               local_pos: step.local_pos,
-              allowed_effects: self.last_allowed_effects,
+              allowed_effects: leave_allowed,
               modifiers: clean_mods,
-              payload: self.last_payload,
+              payload: leave_payload,
             })
           None => ()
         }

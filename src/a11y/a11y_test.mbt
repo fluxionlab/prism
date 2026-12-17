@@ -868,3 +868,92 @@ test "A11yTree nested modals, non-root-child modal parent lifting, and default F
   assert_true(fm.diagnostics().is_clean())
   assert_true(rt.diagnostics().is_clean())
 }
+
+///|
+test "REQ-05: A11yTree focus_notifications stays bounded in long sessions and retains latest entries" {
+  let rt = @delta.Runtime::new()
+  let tree = @a11y.A11yTree::new(rt, name="Long Session Window")
+  let btn_a = tree.register_node(
+    @a11y.A11yNodeOptions::new(
+      @a11y.A11yRole::Button,
+      name="Btn A",
+      action_mask=@a11y.A11Y_ACTION_MASK_FOCUS,
+    ),
+  )
+  let btn_b = tree.register_node(
+    @a11y.A11yNodeOptions::new(
+      @a11y.A11yRole::Button,
+      name="Btn B",
+      action_mask=@a11y.A11Y_ACTION_MASK_FOCUS,
+    ),
+  )
+  ignore(tree.sync())
+
+  // 200 alternating focus switches without calling drain_focus_notifications().
+  let mut last_seq : Int32 = 0
+  for i = 0; i < 200; i = i + 1 {
+    let target = if i % 2 == 0 { btn_a } else { btn_b }
+    assert_true(tree.set_focused(Some(target)))
+    let patch = tree.sync()
+    assert_true(patch.focus_changed)
+    last_seq = patch.seq
+  }
+
+  let notifs = tree.focus_notifications()
+  assert_eq(notifs.length(), @a11y.A11Y_MAX_FOCUS_NOTIFICATIONS)
+  assert_eq(
+    tree.diagnostics().focus_notifications,
+    @a11y.A11Y_MAX_FOCUS_NOTIFICATIONS,
+  )
+  assert_false(tree.diagnostics().is_clean())
+  // Retains the latest 64 notifications in ascending sequence order.
+  assert_eq(notifs[63].seq, last_seq)
+  assert_eq(notifs[63].current, btn_b)
+  assert_eq(notifs[63].previous, btn_a)
+  assert_eq(notifs[0].seq, last_seq - 63)
+
+  // Full reset path also respects the bounded cap.
+  tree.request_full_reset()
+  assert_true(tree.set_focused(Some(btn_a)))
+  let p_reset = tree.sync()
+  assert_true(p_reset.full_reset)
+  assert_true(p_reset.focus_changed)
+  let after_reset = tree.focus_notifications()
+  assert_eq(after_reset.length(), @a11y.A11Y_MAX_FOCUS_NOTIFICATIONS)
+  assert_eq(after_reset[63].seq, p_reset.seq)
+  assert_eq(after_reset[63].current, btn_a)
+  assert_eq(after_reset[63].previous, btn_b)
+
+  // Draining clears notifications cleanly.
+  let drained = tree.drain_focus_notifications()
+  assert_eq(drained.length(), @a11y.A11Y_MAX_FOCUS_NOTIFICATIONS)
+  assert_eq(tree.focus_notifications().length(), 0)
+  assert_eq(tree.diagnostics().focus_notifications, 0)
+
+  // Negative check: A11yDiagnostics::is_clean() must reject non-zero focus_notifications alone.
+  let dirty_notif_diag : @a11y.A11yDiagnostics = {
+    active_nodes: 0,
+    active_action_handlers: 0,
+    active_focus_links: 0,
+    active_scene_links: 0,
+    active_modals: 0,
+    active_child_scopes: 0,
+    published_nodes: 0,
+    dirty_nodes: 0,
+    pending_removed: 0,
+    focus_notifications: 1,
+    disposed: true,
+  }
+  assert_false(dirty_notif_diag.is_clean())
+
+  // Disposing with undrained notifications clears them so diagnostics().is_clean() == true.
+  assert_true(tree.set_focused(Some(btn_b)))
+  ignore(tree.sync())
+  assert_eq(tree.focus_notifications().length(), 1)
+  assert_eq(tree.diagnostics().focus_notifications, 1)
+  tree.dispose()
+  assert_eq(tree.focus_notifications().length(), 0)
+  assert_eq(tree.diagnostics().focus_notifications, 0)
+  assert_true(tree.diagnostics().is_clean())
+  assert_true(rt.diagnostics().is_clean())
+}

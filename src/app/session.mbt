@@ -422,6 +422,8 @@ pub fn AppSession::new_with_runtime(
     workspace_hooks: [],
     pre_a11y_hooks: [],
     snapshot_provider: Ref(None),
+    captured_pointer_ids: [],
+    menu_bar_owner_gen: 0,
     clock_ms: 0L,
     active_pointer_id: 0,
     next_hook_id: 1,
@@ -818,7 +820,7 @@ pub fn AppSession::dispatch_event_only(
   self.core.rt.batch(() => {
     match event {
       PointerMove(pointer_id~, x~, y~, modifiers~) => {
-        self.core.active_pointer_id = pointer_id
+        self.core.sync_pointer_before_dispatch(pointer_id)
         ignore(
           self.core.router.dispatch(
             self.core.scene,
@@ -829,9 +831,10 @@ pub fn AppSession::dispatch_event_only(
             ),
           ),
         )
+        self.core.sync_pointer_after_dispatch(pointer_id)
       }
       PointerDown(pointer_id~, x~, y~, button~, click_count~, modifiers~) => {
-        self.core.active_pointer_id = pointer_id
+        self.core.sync_pointer_before_dispatch(pointer_id)
         ignore(
           self.core.router.dispatch(
             self.core.scene,
@@ -844,9 +847,10 @@ pub fn AppSession::dispatch_event_only(
             ),
           ),
         )
+        self.core.sync_pointer_after_dispatch(pointer_id)
       }
       PointerUp(pointer_id~, x~, y~, button~, click_count~, modifiers~) => {
-        self.core.active_pointer_id = pointer_id
+        self.core.sync_pointer_before_dispatch(pointer_id)
         ignore(
           self.core.router.dispatch(
             self.core.scene,
@@ -859,12 +863,14 @@ pub fn AppSession::dispatch_event_only(
             ),
           ),
         )
+        self.core.sync_pointer_after_dispatch(pointer_id)
       }
       PointerLeaveViewport(pointer_id~) => {
-        self.core.active_pointer_id = pointer_id
+        self.core.sync_pointer_before_dispatch(pointer_id)
         ignore(
           self.core.router.pointer_leave_viewport(self.core.scene, pointer_id),
         )
+        self.core.sync_pointer_after_dispatch(pointer_id)
       }
       Resize(width~, height~, scale_factor~) =>
         if width > 0.0 &&
@@ -926,7 +932,7 @@ pub fn AppSession::dispatch_event_only(
           }
         }
       PointerWheel(pointer_id~, x~, y~, delta_x~, delta_y~, modifiers~) => {
-        self.core.active_pointer_id = pointer_id
+        self.core.sync_pointer_before_dispatch(pointer_id)
         ignore(
           self.core.router.dispatch(
             self.core.scene,
@@ -939,15 +945,17 @@ pub fn AppSession::dispatch_event_only(
             ),
           ),
         )
+        self.core.sync_pointer_after_dispatch(pointer_id)
       }
       PointerCancel(pointer_id~) => {
-        self.core.active_pointer_id = pointer_id
+        self.core.sync_pointer_before_dispatch(pointer_id)
         ignore(
           self.core.router.dispatch(
             self.core.scene,
             @locus.PointerInput::cancel(pointer_id~),
           ),
         )
+        self.core.sync_pointer_after_dispatch(pointer_id)
       }
       CaretBlinkTick => {
         // Touches ONLY `scene_caret` visibility when idle (zero layout/remeasure, <1000 px² in 4K).
@@ -1280,6 +1288,9 @@ pub fn AppSession::destroy_wire(
     self.core.probe_hooks.clear()
     self.core.workspace_hooks.clear()
     self.core.pre_a11y_hooks.clear()
+    self.core.captured_pointer_ids.clear()
+    self.core.active_pointer_id = 0
+    self.core.menu_bar_owner_gen = 0
     self.core.snapshot_provider.val = None
     self.core.text_query.inner = None
     self.core.clipboard_write.val = None
@@ -1439,7 +1450,8 @@ pub fn AppSession::diagnostics(self : AppSession) -> SessionDiagnostics {
     self.core.pre_a11y_hooks.length() +
     self.core.overlay_layers.length() +
     self.core.scroll_views.length() +
-    self.core.tooltips.length(),
+    self.core.tooltips.length() +
+    self.core.captured_pointer_ids.length(),
     registered_editors: self.core.editors.length(),
     disposed: self.disposed,
   }
@@ -1522,9 +1534,8 @@ pub fn AppSession::query_interaction_state(
       trap_depth: 0,
     }
   }
-  let (has_capture, cap_pid) = match
-    self.core.router.captured_node(self.core.active_pointer_id) {
-    Some(_) => (true, self.core.active_pointer_id)
+  let (has_capture, cap_pid) = match self.core.resolve_captured_pointer() {
+    Some(pid) => (true, pid)
     None => (false, -1)
   }
   let focused_key = match self.core.focus.focused() {
@@ -1682,9 +1693,14 @@ pub fn AppSession::last_a11y_update_wire(self : AppSession) -> Bytes? {
 ///|
 /// Takes and clears the pending encoded `A11yUpdateWire` emitted by the latest
 /// frame or teardown (returns `None` when the latest frame had no a11y delta).
+/// When a non-empty update is consumed, any queued accessibility focus
+/// notifications on `A11yTree` are drained so long-running hosts keep memory clean.
 pub fn AppSession::take_pending_a11y_update_wire(self : AppSession) -> Bytes? {
   let out = self.pending_a11y_update_wire
   self.pending_a11y_update_wire = None
+  if out is Some(_) {
+    ignore(self.core.a11y.drain_focus_notifications())
+  }
   out
 }
 

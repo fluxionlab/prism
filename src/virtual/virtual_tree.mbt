@@ -304,6 +304,7 @@ pub struct VirtualTree[T, K] {
   priv mut root_keys : Array[K]
   priv visible_list : @delta.RxList[K]
   priv inner_list : VirtualList[K, K]
+  priv mut tree_pinned_keys : Map[K, Unit]
   priv mut mounted_tree_rows : Map[K, MountedTreeRow[T]]
   priv mut estimate_height : ((T, Int32) -> Double)?
   priv mut on_error : ((VirtualTreeError[K]) -> Unit)?
@@ -470,6 +471,7 @@ pub fn[T, K : Hash + Eq] VirtualTree::try_new(
     root_keys,
     visible_list,
     inner_list,
+    tree_pinned_keys: Map([]),
     mounted_tree_rows,
     estimate_height,
     on_error,
@@ -485,6 +487,8 @@ pub fn[T, K : Hash + Eq] VirtualTree::try_new(
     tree.disposed = true
     tree.estimate_height = None
     tree.on_error = None
+    tree.tree_pinned_keys.clear()
+    tree.tree_pinned_keys = Map([])
     tree.mounted_tree_rows.clear()
     tree.mounted_tree_rows = Map([])
     tree.nodes.clear()
@@ -664,6 +668,7 @@ pub fn[T, K : Hash + Eq] VirtualTree::set_expanded(
         let descendants = self.collect_visible_descendants(key)
         if !descendants.is_empty() {
           ignore(self.visible_list.splice(vis_idx + 1, 0, inserted=descendants))
+          self.sync_visible_pins()
         }
       } else if remove_count > 0 {
         ignore(self.visible_list.splice(vis_idx + 1, remove_count))
@@ -760,6 +765,7 @@ pub fn[T, K : Hash + Eq] VirtualTree::expand_all(
     }
   }
   self.visible_list.replace_data(all_visible)
+  self.sync_visible_pins()
   self.expand_ops += 1
   self.rt.batch(() => {
     for _, row in self.mounted_tree_rows {
@@ -974,8 +980,9 @@ pub fn[T, K : Hash + Eq] VirtualTree::remove_subtree(
     Some((vidx, count)) => ignore(self.visible_list.splice(vidx, count))
     None => ()
   }
-  if self.inner_list.pinned_count() > 0 {
+  if !self.tree_pinned_keys.is_empty() || self.inner_list.pinned_count() > 0 {
     for rk in all_removed {
+      self.tree_pinned_keys.remove(rk)
       ignore(self.inner_list.unpin_key(rk))
     }
   }
@@ -1091,11 +1098,13 @@ pub fn[T, K : Hash + Eq] VirtualTree::replace_roots(
   let iw = self.indent_width_ref.val
   self.rt.batch(() => {
     self.visible_list.replace_data(next_visible)
-    if self.inner_list.pinned_count() > 0 {
+    if !self.tree_pinned_keys.is_empty() || self.inner_list.pinned_count() > 0 {
       for rk in removed_keys {
+        self.tree_pinned_keys.remove(rk)
         ignore(self.inner_list.unpin_key(rk))
       }
     }
+    self.sync_visible_pins()
     if !self.is_live() {
       return
     }
@@ -1176,6 +1185,21 @@ pub fn[T, K] VirtualTree::indent_width(self : VirtualTree[T, K]) -> Double {
 }
 
 ///|
+fn[T, K : Hash + Eq] VirtualTree::sync_visible_pins(
+  self : VirtualTree[T, K],
+) -> Unit {
+  if !self.is_live() || self.tree_pinned_keys.is_empty() {
+    return
+  }
+  for pk, _ in self.tree_pinned_keys {
+    if self.inner_list.index_of_key(pk) is Some(_) &&
+      !self.inner_list.is_pinned(pk) {
+      ignore(self.inner_list.pin_key(pk))
+    }
+  }
+}
+
+///|
 pub fn[T, K : Hash + Eq] VirtualTree::pin_key(
   self : VirtualTree[T, K],
   key : K,
@@ -1183,7 +1207,14 @@ pub fn[T, K : Hash + Eq] VirtualTree::pin_key(
   if !self.is_live() || !self.nodes.contains(key) {
     return false
   }
-  self.inner_list.pin_key(key)
+  if self.tree_pinned_keys.contains(key) {
+    return false
+  }
+  self.tree_pinned_keys.set(key, ())
+  if self.inner_list.index_of_key(key) is Some(_) {
+    ignore(self.inner_list.pin_key(key))
+  }
+  true
 }
 
 ///|
@@ -1191,7 +1222,12 @@ pub fn[T, K : Hash + Eq] VirtualTree::unpin_key(
   self : VirtualTree[T, K],
   key : K,
 ) -> Bool {
-  self.inner_list.unpin_key(key)
+  if !self.is_live() || !self.tree_pinned_keys.contains(key) {
+    return false
+  }
+  self.tree_pinned_keys.remove(key)
+  ignore(self.inner_list.unpin_key(key))
+  true
 }
 
 ///|
@@ -1199,13 +1235,17 @@ pub fn[T, K : Hash + Eq] VirtualTree::is_pinned(
   self : VirtualTree[T, K],
   key : K,
 ) -> Bool {
-  self.inner_list.is_pinned(key)
+  self.tree_pinned_keys.contains(key)
 }
 
 ///|
 pub fn[T, K : Hash + Eq] VirtualTree::clear_pins(
   self : VirtualTree[T, K],
 ) -> Unit {
+  if !self.is_live() {
+    return
+  }
+  self.tree_pinned_keys.clear()
   self.inner_list.clear_pins()
 }
 
@@ -1434,7 +1474,7 @@ pub fn[T, K] VirtualTree::mounted_count(self : VirtualTree[T, K]) -> Int32 {
 
 ///|
 pub fn[T, K] VirtualTree::pinned_count(self : VirtualTree[T, K]) -> Int32 {
-  self.inner_list.pinned_count()
+  self.tree_pinned_keys.length()
 }
 
 ///|
@@ -1612,7 +1652,7 @@ pub fn[T, K] VirtualTree::stats(self : VirtualTree[T, K]) -> VirtualTreeStats {
     total_node_count: self.nodes.length(),
     visible_row_count: ls.item_count,
     mounted_count: ls.mounted_count,
-    pinned_count: ls.pinned_count,
+    pinned_count: self.tree_pinned_keys.length(),
     total_mounts: ls.total_mounts,
     total_unmounts: ls.total_unmounts,
     expand_ops: self.expand_ops,
