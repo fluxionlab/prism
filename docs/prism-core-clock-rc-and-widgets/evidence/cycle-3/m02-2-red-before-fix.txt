@@ -1,0 +1,35 @@
+=== RED BEFORE FIX: src/a11y ===
+[fluxionlab/prism] test a11y/a11y_test.mbt:873 ("REQ-05: A11yTree focus_notifications stays bounded in long sessions and retains latest entries") failed: src/a11y/a11y_test.mbt:903:3-903:33@fluxionlab/prism FAILED: `200 != 64`
+diff:
+-200 +64
+Total tests: 8, passed: 7, failed: 1.
+=== RED BEFORE FIX: src/virtual ===
+[fluxionlab/prism] test virtual/virtual_table_test.mbt:856 ("REQ-06: VirtualTable inherits pinned_keys dead-key pruning across Splice, SetAt, ReplaceAll, and Clear") failed: src/virtual/virtual_table_test.mbt:898:3-898:35@fluxionlab/prism FAILED: `true` is not false
+[fluxionlab/prism] test virtual/virtual_list_test.mbt:1647 ("REQ-06: VirtualList prunes stale pinned_keys across Splice, SetAt, ReplaceAll, and Clear without ghost resurrection") failed: src/virtual/virtual_list_test.mbt:1690:3-1690:34@fluxionlab/prism FAILED: `true` is not false
+Total tests: 29, passed: 27, failed: 2.
+=== RED BEFORE FIX: src/shell ===
+[fluxionlab/prism] test shell/shell_test.mbt:456 ("REQ-07: normalize_local_path preserves Windows UNC file:// URIs with spaces, percent-encoding, and Unicode") failed: src/shell/shell_test.mbt:457:3-460:4@fluxionlab/prism FAILED: `"server/share/doc.txt" != "//server/share/doc.txt"`
+diff:
+-"server/share/doc.txt" +"//server/share/doc.txt"
+[fluxionlab/prism] test shell/dnd_wbtest.mbt:2 ("REQ-07 wb: DropRouter releases last_payload immediately after DragLeave and DragDrop") failed: src/shell/dnd_wbtest.mbt:49:3-49:55@fluxionlab/prism FAILED: `{ data_kind: 2, text: "", paths: ["/tmp/secret.txt"] } != { data_kind: 0, text: "", paths: [] }`
+diff:
+{ data_kind: -2 +0, text: "", paths: -["/tmp/secret.txt"] +[] }
+Total tests: 7, passed: 5, failed: 2.
+=== RED BEFORE FIX: src/app ===
+ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+[fluxionlab/prism] test app/ownership_and_pointer_test.mbt:2 ("REQ-08: secondary pointer events do not clobber primary pointer capture and dual-pointer interleaved release preserves remaining capture") failed: src/app/ownership_and_pointer_test.mbt:111:3-111:38@fluxionlab/prism FAILED: `false` is not true
+[fluxionlab/prism] test app/ownership_and_pointer_test.mbt:245 ("REQ-08: ViewCtx::set_menu_bar owner generation token prevents stale scope cleanup from clearing active menu bar") failed: src/app/ownership_and_pointer_test.mbt:317:3-317:39@fluxionlab/prism FAILED: `0 != 1`
+diff:
+-0 +1
+[fluxionlab/prism] test app/a11y_integration_test.mbt:516 ("REQ-05: AppSession take_pending_a11y_update_wire drains focus notifications and long sessions stay bounded") failed: src/app/a11y_integration_test.mbt:545:3-545:53@fluxionlab/prism FAILED: `100 != 64`
+diff:
+-100 +64
+Total tests: 46, passed: 43, failed: 3.
+
+=== AUTHENTIC RED BEFORE FIX (194b667 + fixed ownership_and_pointer_test.mbt) ===
+ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+[fluxionlab/prism] test app/ownership_and_pointer_test.mbt:2 ("REQ-08: secondary pointer events do not clobber primary pointer capture and dual-pointer interleaved release preserves remaining capture") failed: src/app/ownership_and_pointer_test.mbt:126:3-126:48@fluxionlab/prism FAILED: `false` is not true
+[fluxionlab/prism] test app/ownership_and_pointer_test.mbt:248 ("REQ-08: ViewCtx::set_menu_bar owner generation token prevents stale scope cleanup from clearing active menu bar") failed: src/app/ownership_and_pointer_test.mbt:320:3-320:39@fluxionlab/prism FAILED: `0 != 1`
+diff:
+-0 +1
+Total tests: 45, passed: 43, failed: 2.

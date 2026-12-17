@@ -1,0 +1,46 @@
+# Cycle 1 Independent Acceptance Verification (Clean Clone)
+
+- Verified Commit: `0f57ee9500d16da748a1f1a4a9da8c057a9bc432`
+- Base Commit (`origin/main`): `15f315a3358e66e324cb2533dc3edd13b93710d9`
+- Clean Clone Command: `git clone --no-hardlinks` + `git checkout --detach 0f57ee9500d16da748a1f1a4a9da8c057a9bc432`
+- Upstream Deps: `ensure-deps.sh` (read-only symlinks verified clean: `.deps/{delta,layout,locus}` zero git diff)
+
+## Gate Results on Clean Clone
+
+1. `bash scripts/check-rc-cleanup.sh --self-test`
+   - PASS: `RC_CLEANUP_SELF_TEST_PASS cases=17 negative_rejected=14 positive_passed=3 temp_cleaned=1`
+2. `bash scripts/check-rc-cleanup.sh`
+   - PASS: `RC_CLEANUP_PASS files=38 audited_structs=25 closure_enums=2 violations=0 unknown=0`
+3. `moon fmt --check ./src README.mbt.md`
+   - PASS (`Finished. moon: ran 5 tasks, now up to date`)
+4. `bash scripts/update-mbti.sh && git diff --exit-code`
+   - PASS (zero `.mbti` drift)
+5. `moon check --deny-warn` & `moon test` on `./src/focus` across 3 backends:
+   - `native`: `Total tests: 17, passed: 17, failed: 0.` (0 warnings)
+   - `js`: `Total tests: 17, passed: 17, failed: 0.` (0 warnings)
+   - `wasm-gc`: `Total tests: 17, passed: 17, failed: 0.` (0 warnings)
+6. `bash scripts/check-docs.sh`
+   - PASS: `DOCS_CHECK_PASS docs=4 links=55 scanned_files=142 root_pub=1 app_leaks=0`
+7. `moon check --deny-warn --target native ./src/app ./src/widgets ./src/editor ./src/virtual ./src/a11y ./src/shell`
+   - PASS (0 warnings)
+8. File boundary check (`git diff --name-only origin/main...0f57ee9500d16da748a1f1a4a9da8c057a9bc432`):
+   - `scripts/check-rc-cleanup.sh`
+   - `src/focus/focus_test.mbt`
+   - `src/focus/list_binding.mbt`
+   - `src/focus/manager.mbt`
+   - Strictly within allowed scope (zero intersection with Q-02).
+
+## Independent Adversarial Checks
+
+- `adv_b1` (exact baseline dual-ctor union bypass): REJECTED (`exit=1`, `make_bad` / `on_click`)
+- `adv_two_parents` (two owning parents, `GoodHost` disposes `sub`, `BadHost` forgets): REJECTED (`exit=1`, only `BadHost.sub` flagged)
+- `adv_ref_containers_bad` (`Ref[@deque.Deque[Entry]]` cleared + `Ref[FixedArray[Entry?]]` uncleared): REJECTED (`exit=1`, `fa_ref`)
+- `adv_ref_containers_good` (both cleared via `.val.clear()` & `.val.fill(None)`): PASSED (`exit=0`)
+- `adv_xpkg_entry_bad` (cross-package `pub struct` inside uncleared `Array`): REJECTED (`exit=1`, `Holder.items`)
+- Real-repo mutations removing `self.core.{a11y,focus,menu_bar,drop_router}.dispose()` in `src/app/session.mbt` (4/4): ALL REJECTED (`exit=1`, pinpointing exact `AppSession.core.<field>`)
+- Hardcoded struct whitelist & private path scan on `scripts/check-rc-cleanup.sh`: 0 executable matches (only explanatory comments).
+
+## Non-Masking Observations for Future Independent Review
+
+- `isParentTeardownRooted` step 3 (`scripts/check-rc-cleanup.sh:1966-1970`) checks `isMethodCalled(fn.body, P.name, "dispose")` without binding receiver field name. Does not mask any member in the current tree (all 5 `subsystem-dispose` structs are directly owned by `AppSession`, which satisfies step 1 `isRootRuntimeOwnerStruct`).
+- `parseStructFields` splits fields by newline rather than `;`; matches `moon fmt --check` enforced multiline formatting and masks zero members in the current tree.

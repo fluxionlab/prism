@@ -1,0 +1,11 @@
+=== ADVERSARIAL PROBES (NATIVE) ===
+C4_ADVERSARIAL_VIRTUAL_TREE_PASS
+Total tests: 32, passed: 32, failed: 0.
+
+=== ADVERSARIAL PROBES (JS) ===
+C4_ADVERSARIAL_VIRTUAL_TREE_PASS
+Total tests: 32, passed: 32, failed: 0.
+
+=== ADVERSARIAL PROBES (WASM-GC) ===
+C4_ADVERSARIAL_VIRTUAL_TREE_PASS
+Total tests: 32, passed: 32, failed: 0.

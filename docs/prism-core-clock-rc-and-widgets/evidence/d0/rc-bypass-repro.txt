@@ -1,0 +1,17 @@
+=== bypass1_ctor_union (exit=0) ===
+RC_CLEANUP_PASS files=1 audited_structs=1 closure_enums=0 violations=0 unknown=0
+  [OK:scope-on-cleanup] src/b1/w.mbt:1 DualCtorWidget (on_click)
+=== bypass2_containers_and_nonpriv_entry (exit=1) ===
+RC_CLEANUP_FAIL audited_structs=2 closure_enums=0 violations=1 unknown=1
+  [VIOLATION] src/b2/w.mbt:4 ContainerWidget (scope-owned): uncleared closure slot(s) in OwnerScope::on_cleanup -> [arr_ref : Ref[Array[() -> Unit]]; fixed_cbs : FixedArray[(() -> Unit)?]; deque_cbs : Deque[() -> Unit]]
+  [UNKNOWN] src/b2/w.mbt:1 PubEntry: unknown cleanup lifecycle (no OwnerScope::on_cleanup and no dispose/destroy_wire teardown) for closure field(s) [cb]
+=== bypass3_dangling_subsystem_dispose (exit=0) ===
+RC_CLEANUP_PASS files=1 audited_structs=1 closure_enums=0 violations=0 unknown=0
+  [OK:subsystem-dispose] src/b3/w.mbt:1 SubMgr (cb)
+=== bypass2a_entry_in_fixed_deque_refarray (exit=0) ===
+RC_CLEANUP_PASS files=1 audited_structs=2 closure_enums=0 violations=0 unknown=0
+  [OK:scope-on-cleanup] src/b2a/w.mbt:2 Holder (good)
+  [OK:container-owned-entry] src/b2a/w.mbt:1 Entry (Holder.good)
+=== bypass2b_nonpriv_entry_in_container (exit=0) ===
+RC_CLEANUP_PASS files=1 audited_structs=1 closure_enums=0 violations=0 unknown=0
+  [OK:subsystem-dispose] src/b2b/w.mbt:1 InternalEntry (cb)

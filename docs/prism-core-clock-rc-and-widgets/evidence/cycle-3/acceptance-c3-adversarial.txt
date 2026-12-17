@@ -1,0 +1,28 @@
+=== Cycle 3 Independent Adversarial Probes on 4c6e61bf ===
+Date: 2026-12-17T18:35:12+08:00
+
+--- 1. REQ-05 (a11y), REQ-07 (shell), REQ-08 (app) across native/js/wasm-gc ---
+[target=native]
+ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+hover1=3 cur1=true
+hover2=3 cur2=true
+Total tests: 64, passed: 64, failed: 0.
+[target=js]
+ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+hover1=3 cur1=true
+hover2=3 cur2=true
+Total tests: 64, passed: 64, failed: 0.
+[target=wasm-gc]
+ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+hover1=3 cur1=true
+hover2=3 cur2=true
+Total tests: 64, passed: 64, failed: 0.
+
+--- 2. REQ-06 (VirtualTree) adversarial failure on 4c6e61bf ---
+CASE_A_REPLACE_ROOTS: is_pinned=true mounted=false
+CASE_B_BATCH_EXPAND: is_pinned=true mounted=false
+CASE_C_BATCH_EXPAND_ALL: is_pinned=true mounted=false
+CASE_D_BATCH_INSERT_PIN: is_pinned=true mounted=false
+[fluxionlab/prism] test virtual/c3_adversarial_test.mbt:2 ("C3 ADV REQ-06: VirtualTree replace_roots / batched expand / batched insert+pin") failed: src/virtual/c3_adversarial_test.mbt:87:3-87:44@fluxionlab/prism FAILED: `false` is not true
+Total tests: 31, passed: 30, failed: 1.
+virtual_adversarial_exit_code=2
