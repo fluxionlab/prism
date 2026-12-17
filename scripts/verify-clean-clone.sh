@@ -142,55 +142,14 @@ fi
 NM_OUT="$CUSTOM_OUT/release_nm.txt"
 nm -g "$ARCHIVE_PATH" >"$NM_OUT"
 
-AUDIT_JS="$CUSTOM_OUT/audit_symbols.mjs"
-cat >"$AUDIT_JS" <<'NODE_EOF'
-import fs from "node:fs";
-
-const mbtSrc = fs.readFileSync(process.argv[2], "utf8");
-const nmOut = fs.readFileSync(process.argv[3], "utf8");
-
-const defined = new Set();
-let moonbitInitCount = 0;
-for (const line of nmOut.split(/\r?\n/)) {
-  const m = line.match(/^[0-9a-fA-F]+\s+[Tt]\s+_?([A-Za-z0-9_]+)$/);
-  if (!m) continue;
-  const sym = m[1];
-  defined.add(sym);
-  if (sym === "moonbit_init") {
-    moonbitInitCount++;
-  }
-}
-
-if (moonbitInitCount !== 1) {
-  console.error(`error: expected exactly 1 defined moonbit_init symbol, got ${moonbitInitCount}`);
-  process.exit(1);
-}
-
-const exported = [];
-const exportRe = /#export_name\("([^"]+)"\)/g;
-let em;
-while ((em = exportRe.exec(mbtSrc)) !== null) {
-  exported.push(em[1]);
-}
-if (exported.length === 0) {
-  console.error("error: no #export_name declarations found in src/spine_native/spine_native.mbt");
-  process.exit(1);
-}
-
-const missing = exported.filter((sym) => !defined.has(sym));
-if (missing.length > 0) {
-  console.error(`error: missing exported symbols in release archive: ${missing.join(", ")}`);
-  process.exit(1);
-}
-if (!exported.includes("prism_window_create_app")) {
-  console.error("error: prism_window_create_app missing from #export_name declarations");
-  process.exit(1);
-}
-
-process.stdout.write(`moonbit_init=${moonbitInitCount} exported=${exported.length}/${exported.length}`);
-NODE_EOF
-
-SYMBOL_SUMMARY="$(node "$AUDIT_JS" "$CLONE_DIR/src/spine_native/spine_native.mbt" "$NM_OUT")"
+SYMBOL_SUMMARY="$(node "$CLONE_DIR/scripts/audit-native-symbols.mjs" \
+  --mode nm \
+  --symbols-file "$NM_OUT" \
+  --spine-mbt "$CLONE_DIR/src/spine_native/spine_native.mbt")"
+if [[ ! "$SYMBOL_SUMMARY" =~ ^moonbit_init=1[[:space:]]+exported=([0-9]+)/([0-9]+)$ ]] || [[ "${BASH_REMATCH[1]}" != "${BASH_REMATCH[2]}" ]] || [[ "${BASH_REMATCH[1]}" -lt 1 ]]; then
+  echo "error: release archive symbol audit returned unexpected summary: '$SYMBOL_SUMMARY'" >&2
+  exit 1
+fi
 echo "==> [clean-clone 4/6] Symbol audit OK: $SYMBOL_SUMMARY ($ARCHIVE_PATH)"
 
 MOON_BIN="$(command -v moon)"
@@ -527,6 +486,9 @@ int main(void) {
     must(diag.is_window_strictly_clean == 1, "window strictly clean");
     must(stats.ct_live_count == 0, "ct_live == 0");
     must(stats.ct_retain_anomalies == 0, "ct_retain_anomalies == 0");
+    must(stats.image_live_count == 0, "image_live == 0");
+    must(stats.image_global_live_count == 0, "image_global_live == 0");
+    must(stats.image_cg_alloc_count == stats.image_cg_release_count, "cg_image_live == 0");
     must(stats.a11y_global_element_live_count == 0, "a11y_live == 0");
     must(stats.menu_global_live_count == 0, "menu_live == 0");
     must(prism_bridge_window_active_count() == 0, "active windows == 0");
@@ -534,7 +496,7 @@ int main(void) {
     prism_bridge_rc_stats_t rc_stats = prism_bridge_get_rc_stats();
     must(rc_stats.live_bytes_count == 0, "bytes_rc balanced");
 
-    printf("CUSTOM_ROOT_MACOS_PASS backend=%d changed_pixels=%zu ct_live=0 ct_retain_anomalies=0 a11y_live=0 menu_live=0 runtime_clean=1\n",
+    printf("CUSTOM_ROOT_MACOS_PASS backend=%d changed_pixels=%zu ct_live=0 ct_retain_anomalies=0 image_live=0 cg_image_live=0 a11y_live=0 menu_live=0 runtime_clean=1\n",
            (int)stats.active_backend,
            changed_pixels);
   }
