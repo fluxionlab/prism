@@ -10126,11 +10126,10 @@ static void test_m03_1_req04_windows_vsync_ime_candidate_sync_after_render_frame
   CHECK_EQ_I32(cand1.valid, 1, "req04: cand1 valid");
   int32_t exp1_x = static_cast<int32_t>(std::llround(ist1.ime_candidate_rect.x));
   int32_t exp1_y = static_cast<int32_t>(std::llround(ist1.ime_candidate_rect.y + ist1.ime_candidate_rect.height));
-  int32_t w1 = cand1.rc_right - cand1.rc_left;
   CHECK(std::abs(cand1.pt_x - exp1_x) <= 1 && std::abs(cand1.pt_y - exp1_y) <= 1,
         "req04: cand1 matches post-layout ime_candidate_rect");
 
-  /* 2. Extend composition string under vsync_coalescing=1 -> candidate rect width updates immediately on tick */
+  /* 2. Extend composition string under vsync_coalescing=1 -> candidate caret X advances immediately on tick */
   imm.comp_str = u16_long;
   imm.comp_len = 8;
   imm.cursor_pos = 8;
@@ -10147,8 +10146,12 @@ static void test_m03_1_req04_windows_vsync_ime_candidate_sync_after_render_frame
   prism_win_imm_candidate_record_t cand2 = {};
   CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist2), PRISM_OK, "req04: ist2");
   CHECK_EQ_I32(prism_windows_host_get_last_ime_candidate(host, &cand2), PRISM_OK, "req04: cand2");
-  int32_t w2 = cand2.rc_right - cand2.rc_left;
-  CHECK(w2 > w1 + 20, "req04: extended marked text immediately widened candidate rcArea on VSync render");
+  int32_t exp2_x = static_cast<int32_t>(std::llround(ist2.ime_candidate_rect.x));
+  int32_t exp2_y = static_cast<int32_t>(std::llround(ist2.ime_candidate_rect.y + ist2.ime_candidate_rect.height));
+  int32_t dx = cand2.pt_x - cand1.pt_x;
+  CHECK(std::abs(cand2.pt_x - exp2_x) <= 1 && std::abs(cand2.pt_y - exp2_y) <= 1,
+        "req04: cand2 matches post-layout extended ime_candidate_rect");
+  CHECK(dx > 20, "req04: extended marked text immediately advanced candidate pt_x on VSync render");
 
   /* 3. Scroll +24px under vsync_coalescing=1 -> zero 1-frame lag after tick_vsync */
   CHECK_EQ_I32(prism_windows_host_send_win32_mouse_wheel(host, 400.0, 200.0, 0.0, 24.0, 0),
@@ -10183,10 +10186,9 @@ static void test_m03_1_req04_windows_vsync_ime_candidate_sync_after_render_frame
 
   std::printf(
       "  [ok] m03_1_req04_windows_vsync_ime_candidate_sync_after_render_frame "
-      "(cand_calls=%d, w1=%d, w2=%d, dy=%d)\n",
+      "(cand_calls=%d, dx=%d, dy=%d)\n",
       imm.set_cand_calls,
-      w1,
-      w2,
+      dx,
       dy);
 }
 
