@@ -194,6 +194,36 @@ pub const HOST_EVENT_MAX_UTF16_LEN : Int32 = 1048576
 
 pub const HOST_EVENT_WHEEL_BYTES : Int32 = 64
 
+pub const IMAGE_ID_MAX : Int32 = 2147483647
+
+pub const IMAGE_ID_MIN : Int32 = 1
+
+pub const IMAGE_MAX_DIMENSION : Int32 = 16384
+
+pub const IMAGE_MAX_PATH_UTF16_LEN : Int32 = 32768
+
+pub const IMAGE_MAX_PAYLOAD_BYTES : Int32 = 268435456
+
+pub const IMAGE_SOURCE_ENCODED_BYTES : Int32 = 1
+
+pub const IMAGE_SOURCE_FILE_PATH : Int32 = 2
+
+pub const IMAGE_SOURCE_MAX : Int32 = 2
+
+pub const IMAGE_SOURCE_MIN : Int32 = 0
+
+pub const IMAGE_SOURCE_RGBA8 : Int32 = 0
+
+pub const IMAGE_UPDATE_FLAGS_VALID_MASK : Int32 = 1
+
+pub const IMAGE_UPDATE_FLAG_FULL_RESET : Int32 = 1
+
+pub const IMAGE_UPDATE_HEADER_BYTES : Int32 = 32
+
+pub const IMAGE_UPDATE_MAGIC : UInt32 = 0x494D5250
+
+pub const IMAGE_UPSERT_HEADER_BYTES : Int32 = 32
+
 pub const IME_NO_REPLACEMENT : Int32 = -1
 
 pub const KEY_CODE_ARROW_DOWN : Int32 = 8
@@ -352,6 +382,8 @@ pub fn decode_frame_commit(Bytes) -> Result[DecodedFrameCommit, ProtocolError]
 
 pub fn decode_host_event(Bytes) -> Result[HostEvent, ProtocolError]
 
+pub fn decode_image_update(Bytes) -> Result[ImageUpdateWire, ProtocolError]
+
 pub fn decode_menu_update(Bytes) -> Result[MenuUpdateWire, ProtocolError]
 
 pub fn decode_text_measure_query(Bytes) -> Result[TextMeasureQueryWire, ProtocolError]
@@ -364,6 +396,8 @@ pub fn encode_frame_commit(FrameCommit) -> Result[Bytes, ProtocolError]
 
 pub fn encode_host_event(HostEvent) -> Result[Bytes, ProtocolError]
 
+pub fn encode_image_update(ImageUpdateWire) -> Result[Bytes, ProtocolError]
+
 pub fn encode_menu_update(MenuUpdateWire) -> Result[Bytes, ProtocolError]
 
 pub fn encode_text_measure_query(TextMeasureQueryWire) -> Result[Bytes, ProtocolError]
@@ -375,6 +409,10 @@ pub fn frame_commit_display_offset(Int32, Int32) -> Int32
 pub fn host_event_aligned_bytes(Int32) -> Int32
 
 pub fn host_event_drag_aligned_bytes(Int32, Array[Int32]) -> Int32
+
+pub fn image_update_upserts_offset(Int32) -> Int32
+
+pub fn image_upsert_record_aligned_bytes(Int32) -> Int32
 
 pub fn menu_node_record_aligned_bytes(Int32, Int32, Int32) -> Int32
 
@@ -491,6 +529,30 @@ pub(all) enum HostEvent {
   DragOver(x~ : Double, y~ : Double, allowed_effects~ : Int32, data_kind~ : Int32, modifiers~ : Int32, text~ : String, paths~ : Array[String])
   DragLeave
   DragDrop(x~ : Double, y~ : Double, allowed_effects~ : Int32, data_kind~ : Int32, modifiers~ : Int32, text~ : String, paths~ : Array[String])
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ImageSourceWire {
+  Rgba8(width~ : Int32, height~ : Int32, stride~ : Int32, bytes~ : Bytes)
+  EncodedBytes(bytes~ : Bytes)
+  FilePath(path~ : String)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ImageUpdateWire {
+  seq : Int32
+  flags : Int32
+  removed_ids : Array[Int32]
+  upserts : Array[ImageUpsertRecordWire]
+}
+pub fn ImageUpdateWire::is_empty(Self) -> Bool
+pub fn ImageUpdateWire::is_full_reset(Self) -> Bool
+pub fn ImageUpdateWire::new(seq~ : Int32, full_reset~ : Bool, removed_ids~ : Array[Int32], upserts~ : Array[ImageUpsertRecordWire]) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ImageUpsertRecordWire {
+  image_id : Int32
+  source : ImageSourceWire
 }
 
 #derive(Eq, @debug.Debug)

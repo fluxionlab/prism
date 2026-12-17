@@ -2327,3 +2327,407 @@ test "MenuUpdateWire rejects truncation, bad header, invalid kinds/flags/shortcu
     Err(@wire.ProtocolError::InvalidValue(offset=36)),
   )
 }
+
+///|
+test "image update wire roundtrip covers rgba8 padded stride, encoded bytes, utf16 paths, and full reset" {
+  let rgba_tight = Bytes::from_array([
+    b'\xEC', b'\x24', b'\xA4', b'\xFF', b'\x10', b'\x20', b'\x30', b'\x80',
+  ])
+  let rgba_padded = Bytes::from_array([
+    // Row 0: 2 pixels (8B) + 4B padding = stride 12
+    b'\xFF', b'\x00', b'\x00', b'\xFF', b'\x00', b'\xFF', b'\x00', b'\xFF', b'\xAA',
+    b'\xBB', b'\xCC', b'\xDD',
+    // Row 1: 2 pixels (8B) (exact min required = 1*12 + 8 = 20B, tests non-8B-aligned payload)
+    b'\x00', b'\x00', b'\xFF', b'\xFF', b'\x11', b'\x22', b'\x33', b'\x44',
+  ])
+  let png_bytes = Bytes::from_array([
+    b'\x89', b'\x50', b'\x4E', b'\x47', b'\x0D', b'\x0A', b'\x1A', b'\x0A', b'\x01',
+    b'\x02', b'\x03',
+  ])
+  let path_str = "/assets/图标-🎨.png"
+  let update = @wire.ImageUpdateWire::new(
+    seq=7,
+    full_reset=false,
+    removed_ids=[3, 9, 42],
+    upserts=[
+      {
+        image_id: 1001,
+        source: @wire.ImageSourceWire::Rgba8(
+          width=2,
+          height=1,
+          stride=8,
+          bytes=rgba_tight,
+        ),
+      },
+      {
+        image_id: 1002,
+        source: @wire.ImageSourceWire::Rgba8(
+          width=2,
+          height=2,
+          stride=12,
+          bytes=rgba_padded,
+        ),
+      },
+      {
+        image_id: 1003,
+        source: @wire.ImageSourceWire::EncodedBytes(bytes=png_bytes),
+      },
+      {
+        image_id: 1004,
+        source: @wire.ImageSourceWire::FilePath(path=path_str),
+      },
+    ],
+  )
+  assert_false(update.is_full_reset())
+  assert_false(update.is_empty())
+  let encoded = @wire.encode_image_update(update).unwrap()
+  assert_eq(encoded.length() % @wire.WIRE_ALIGNMENT, 0)
+  let expected_len = @wire.image_update_upserts_offset(3) +
+    @wire.image_upsert_record_aligned_bytes(rgba_tight.length()) +
+    @wire.image_upsert_record_aligned_bytes(rgba_padded.length()) +
+    @wire.image_upsert_record_aligned_bytes(png_bytes.length()) +
+    @wire.image_upsert_record_aligned_bytes(path_str.length() * 2)
+  assert_eq(encoded.length(), expected_len)
+  assert_eq(@wire.decode_image_update(encoded), Ok(update))
+
+  // Full reset teardown packet with even remove_count and zero upserts
+  let reset_update = @wire.ImageUpdateWire::new(
+    seq=8,
+    full_reset=true,
+    removed_ids=[1001, 1002],
+    upserts=[],
+  )
+  assert_true(reset_update.is_full_reset())
+  assert_false(reset_update.is_empty())
+  let reset_wire = @wire.encode_image_update(reset_update).unwrap()
+  assert_eq(reset_wire.length(), @wire.IMAGE_UPDATE_HEADER_BYTES + 8)
+  assert_eq(@wire.decode_image_update(reset_wire), Ok(reset_update))
+
+  // Empty packet
+  let empty_update = @wire.ImageUpdateWire::new(
+    seq=0,
+    full_reset=false,
+    removed_ids=[],
+    upserts=[],
+  )
+  assert_true(empty_update.is_empty())
+  let empty_wire = @wire.encode_image_update(empty_update).unwrap()
+  assert_eq(empty_wire.length(), @wire.IMAGE_UPDATE_HEADER_BYTES)
+  assert_eq(@wire.decode_image_update(empty_wire), Ok(empty_update))
+}
+
+///|
+test "image update wire strictly rejects malformed headers, alignment, padding, tags, dimensions, and paths" {
+  let valid_rgba = Bytes::from_array([b'\xFF', b'\x00', b'\x00', b'\xFF'])
+  let valid_png = Bytes::from_array([
+    b'\x89', b'\x50', b'\x4E', b'\x47', b'\x0D', b'\x0A', b'\x1A', b'\x0A', b'\x01',
+  ])
+  let base_update = @wire.ImageUpdateWire::new(
+    seq=1,
+    full_reset=false,
+    removed_ids=[5],
+    upserts=[
+      {
+        image_id: 10,
+        source: @wire.ImageSourceWire::Rgba8(
+          width=1,
+          height=1,
+          stride=4,
+          bytes=valid_rgba,
+        ),
+      },
+      {
+        image_id: 11,
+        source: @wire.ImageSourceWire::EncodedBytes(bytes=valid_png),
+      },
+      {
+        image_id: 12,
+        source: @wire.ImageSourceWire::FilePath(path="a.png"),
+      },
+    ],
+  )
+  let wire = @wire.encode_image_update(base_update).unwrap()
+  assert_eq(@wire.decode_image_update(wire), Ok(base_update))
+
+  // Header & framing rejections
+  assert_eq(
+    @wire.decode_image_update(wire[0:24].to_owned()),
+    Err(@wire.ProtocolError::TruncatedHeader),
+  )
+  assert_eq(
+    @wire.decode_image_update(patch_u32_le(wire, 0, @wire.MENU_UPDATE_MAGIC)),
+    Err(@wire.ProtocolError::InvalidMagic(@wire.MENU_UPDATE_MAGIC)),
+  )
+  assert_eq(
+    @wire.decode_image_update(patch_u32_le(wire, 4, 2U)),
+    Err(@wire.ProtocolError::UnsupportedVersion(2)),
+  )
+  assert_eq(
+    @wire.decode_image_update(append_zero_bytes(wire, 4)),
+    Err(@wire.ProtocolError::UnalignedLength(wire.length() + 4)),
+  )
+  assert_eq(
+    @wire.decode_image_update(patch_u32_le(wire, 8, 24U)),
+    Err(
+      @wire.ProtocolError::LengthMismatch(
+        expected=@wire.IMAGE_UPDATE_HEADER_BYTES,
+        actual=24,
+      ),
+    ),
+  )
+  assert_eq(
+    @wire.decode_image_update(patch_u32_le(wire, 8, 36U)),
+    Err(@wire.ProtocolError::UnalignedLength(36)),
+  )
+  assert_eq(
+    @wire.decode_image_update(wire[0:wire.length() - 8].to_owned()),
+    Err(@wire.ProtocolError::TruncatedPayload(offset=wire.length() - 8)),
+  )
+  assert_eq(
+    @wire.decode_image_update(append_zero_bytes(wire, 8)),
+    Err(@wire.ProtocolError::TrailingBytes(offset=wire.length())),
+  )
+  // Negative seq / invalid flags / negative counts / non-zero header reserved
+  assert_eq(
+    @wire.decode_image_update(patch_u32_le(wire, 12, 0xFFFFFFFFU)),
+    Err(@wire.ProtocolError::NegativeCount(offset=12, value=-1)),
+  )
+  assert_eq(
+    @wire.decode_image_update(patch_u32_le(wire, 16, 2U)),
+    Err(@wire.ProtocolError::InvalidFlags(offset=16, flags=2)),
+  )
+  assert_eq(
+    @wire.decode_image_update(patch_u32_le(wire, 20, 0xFFFFFFFFU)),
+    Err(@wire.ProtocolError::NegativeCount(offset=20, value=-1)),
+  )
+  assert_eq(
+    @wire.decode_image_update(patch_u32_le(wire, 24, 0xFFFFFFFFU)),
+    Err(@wire.ProtocolError::NegativeCount(offset=24, value=-1)),
+  )
+  assert_eq(
+    @wire.decode_image_update(patch_u32_le(wire, 28, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=28)),
+  )
+  // Non-zero padding after odd remove_count (offset 36)
+  assert_eq(
+    @wire.decode_image_update(patch_u32_le(wire, 36, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=36)),
+  )
+  // First upsert record starts at offset 40: bad source_kind, reserved0/1, trailing pad
+  assert_eq(
+    @wire.decode_image_update(patch_u32_le(wire, 40 + 4, 3U)),
+    Err(@wire.ProtocolError::InvalidEnumTag(offset=44, tag=3)),
+  )
+  assert_eq(
+    @wire.decode_image_update(patch_u32_le(wire, 40 + 24, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=64)),
+  )
+  assert_eq(
+    @wire.decode_image_update(patch_u32_le(wire, 40 + 28, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=68)),
+  )
+  // Record 0 has 4B payload at 72..75 and 4B zero pad at 76..79
+  assert_eq(
+    @wire.decode_image_update(patch_byte(wire, 76, b'\x01')),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=76)),
+  )
+  // Record 1 (EncodedBytes) starts at offset 80: non-zero width rejected
+  assert_eq(
+    @wire.decode_image_update(patch_u32_le(wire, 80 + 8, 1U)),
+    Err(@wire.ProtocolError::InvalidValue(offset=88)),
+  )
+  // Record 2 (FilePath) starts at offset 80 + align8(32 + 9) = 128: odd payload_len rejected
+  assert_eq(
+    @wire.decode_image_update(patch_u32_le(wire, 128 + 20, 3U)),
+    Err(@wire.ProtocolError::InvalidValue(offset=148)),
+  )
+  // Record 2 (FilePath): embedded NUL UTF-16 code unit at payload offset 128 + 32 + 2 = 162 rejected
+  let nul_path_wire = patch_byte(patch_byte(wire, 162, b'\x00'), 163, b'\x00')
+  assert_eq(
+    @wire.decode_image_update(nul_path_wire),
+    Err(@wire.ProtocolError::InvalidValue(offset=162)),
+  )
+  // Internal slack bytes (empty packet claiming total_bytes = 40) rejected
+  let empty_pkt = @wire.encode_image_update(
+    @wire.ImageUpdateWire::new(
+      seq=0,
+      full_reset=true,
+      removed_ids=[],
+      upserts=[],
+    ),
+  ).unwrap()
+  let slack_pkt = patch_u32_le(append_zero_bytes(empty_pkt, 8), 8, 40U)
+  assert_eq(
+    @wire.decode_image_update(slack_pkt),
+    Err(@wire.ProtocolError::TrailingBytes(offset=32)),
+  )
+
+  // Encode-side rejections: non-positive IDs, duplicates, overlap, invalid dims/stride/len/path
+  assert_eq(
+    @wire.encode_image_update(
+      @wire.ImageUpdateWire::new(
+        seq=0,
+        full_reset=false,
+        removed_ids=[0],
+        upserts=[],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=32)),
+  )
+  assert_eq(
+    @wire.encode_image_update(
+      @wire.ImageUpdateWire::new(
+        seq=0,
+        full_reset=false,
+        removed_ids=[5, 5],
+        upserts=[],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=36)),
+  )
+  assert_eq(
+    @wire.encode_image_update(
+      @wire.ImageUpdateWire::new(
+        seq=0,
+        full_reset=false,
+        removed_ids=[10],
+        upserts=[
+          {
+            image_id: 10,
+            source: @wire.ImageSourceWire::EncodedBytes(bytes=valid_png),
+          },
+        ],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=40)),
+  )
+  assert_eq(
+    @wire.encode_image_update(
+      @wire.ImageUpdateWire::new(
+        seq=0,
+        full_reset=false,
+        removed_ids=[],
+        upserts=[
+          {
+            image_id: 10,
+            source: @wire.ImageSourceWire::Rgba8(
+              width=0,
+              height=1,
+              stride=4,
+              bytes=valid_rgba,
+            ),
+          },
+        ],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=40)),
+  )
+  assert_eq(
+    @wire.encode_image_update(
+      @wire.ImageUpdateWire::new(
+        seq=0,
+        full_reset=false,
+        removed_ids=[],
+        upserts=[
+          {
+            image_id: 10,
+            source: @wire.ImageSourceWire::Rgba8(
+              width=16384,
+              height=16384,
+              stride=65536,
+              bytes=valid_rgba,
+            ),
+          },
+        ],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=40)),
+  )
+  assert_eq(
+    @wire.encode_image_update(
+      @wire.ImageUpdateWire::new(
+        seq=0,
+        full_reset=false,
+        removed_ids=[],
+        upserts=[
+          {
+            image_id: 10,
+            source: @wire.ImageSourceWire::Rgba8(
+              width=2,
+              height=2,
+              stride=4,
+              bytes=valid_rgba,
+            ),
+          },
+        ],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=48)),
+  )
+  assert_eq(
+    @wire.encode_image_update(
+      @wire.ImageUpdateWire::new(
+        seq=0,
+        full_reset=false,
+        removed_ids=[],
+        upserts=[
+          {
+            image_id: 10,
+            source: @wire.ImageSourceWire::Rgba8(
+              width=2,
+              height=1,
+              stride=8,
+              bytes=valid_rgba,
+            ),
+          },
+        ],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=52)),
+  )
+  assert_eq(
+    @wire.encode_image_update(
+      @wire.ImageUpdateWire::new(
+        seq=0,
+        full_reset=false,
+        removed_ids=[],
+        upserts=[
+          {
+            image_id: 10,
+            source: @wire.ImageSourceWire::EncodedBytes(bytes=b""),
+          },
+        ],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=52)),
+  )
+  assert_eq(
+    @wire.encode_image_update(
+      @wire.ImageUpdateWire::new(
+        seq=0,
+        full_reset=false,
+        removed_ids=[],
+        upserts=[
+          { image_id: 10, source: @wire.ImageSourceWire::FilePath(path="") },
+        ],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=52)),
+  )
+  assert_eq(
+    @wire.encode_image_update(
+      @wire.ImageUpdateWire::new(
+        seq=0,
+        full_reset=false,
+        removed_ids=[],
+        upserts=[
+          {
+            image_id: 10,
+            source: @wire.ImageSourceWire::FilePath(path="a\u{0}b.png"),
+          },
+        ],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=66)),
+  )
+}

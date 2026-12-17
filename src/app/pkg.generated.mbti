@@ -143,10 +143,14 @@ pub fn AppSession::dispatch_event_wire_only(Self, Bytes, &@text.TextMeasurer) ->
 pub fn AppSession::drop_router(Self) -> @shell.DropRouter
 pub fn AppSession::focus_manager(Self) -> @focus.FocusManager
 pub fn AppSession::has_active_timers_or_animations(Self) -> Bool
+pub fn AppSession::has_image(Self, @primitive.ImageId) -> Bool
 pub fn AppSession::has_pending_commit(Self) -> Bool
+pub fn AppSession::image_count(Self) -> Int32
 pub fn AppSession::is_disposed(Self) -> Bool
 pub fn AppSession::last_a11y_patch(Self) -> @a11y.A11yPatch?
 pub fn AppSession::last_a11y_update_wire(Self) -> Bytes?
+pub fn AppSession::last_image_update(Self) -> @wire.ImageUpdateWire?
+pub fn AppSession::last_image_update_wire(Self) -> Bytes?
 pub fn AppSession::last_menu_patch(Self) -> @shell.MenuPatch?
 pub fn AppSession::last_menu_update_wire(Self) -> Bytes?
 pub fn AppSession::last_stats(Self) -> FrameStats
@@ -164,9 +168,14 @@ pub fn AppSession::query_ime_rect_for_range(Self, Int32, Int32) -> (@math.Rect, 
 pub fn AppSession::query_ime_substring(Self, Int32, Int32) -> (String, Int32, Int32)?
 pub fn AppSession::query_interaction_state(Self) -> InteractionState
 pub fn AppSession::query_workspace_snapshot(Self) -> WorkspaceSnapshot?
+pub fn AppSession::register_image_encoded(Self, Bytes, id? : @primitive.ImageId) -> Result[@primitive.ImageId, ImageError]
+pub fn AppSession::register_image_file(Self, String, id? : @primitive.ImageId) -> Result[@primitive.ImageId, ImageError]
+pub fn AppSession::register_image_rgba8(Self, width~ : Int32, height~ : Int32, Bytes, stride? : Int32, id? : @primitive.ImageId) -> Result[@primitive.ImageId, ImageError]
 pub fn AppSession::reject_frame(Self, Int32) -> Result[Unit, FrameAckError]
+pub fn AppSession::release_image(Self, @primitive.ImageId) -> Bool
 pub fn AppSession::render_frame_wire(Self, &@text.TextMeasurer) -> Bytes
 pub fn AppSession::request_a11y_full_reset(Self) -> Unit
+pub fn AppSession::request_image_full_reset(Self) -> Unit
 pub fn AppSession::request_menu_full_reset(Self) -> Unit
 pub fn AppSession::scale_factor(Self) -> Double
 pub fn AppSession::scene_graph(Self) -> @scene.SceneGraph
@@ -176,7 +185,11 @@ pub fn AppSession::set_platform(Self, @focus.PlatformKind) -> Unit
 pub fn AppSession::set_text_layout_query(Self, &@text.TextLayoutQuery?) -> Unit
 pub fn AppSession::shell_diagnostics(Self) -> @shell.ShellDiagnostics
 pub fn AppSession::take_pending_a11y_update_wire(Self) -> Bytes?
+pub fn AppSession::take_pending_image_update_wire(Self) -> Bytes?
 pub fn AppSession::take_pending_menu_update_wire(Self) -> Bytes?
+pub fn AppSession::update_image_encoded(Self, @primitive.ImageId, Bytes) -> Result[Unit, ImageError]
+pub fn AppSession::update_image_file(Self, @primitive.ImageId, String) -> Result[Unit, ImageError]
+pub fn AppSession::update_image_rgba8(Self, @primitive.ImageId, width~ : Int32, height~ : Int32, Bytes, stride? : Int32) -> Result[Unit, ImageError]
 pub fn AppSession::viewport_height(Self) -> Double
 pub fn AppSession::viewport_width(Self) -> Double
 
@@ -233,7 +246,9 @@ pub fn DesktopApp::close_window(Self, @wire.WindowHandle) -> Result[@wire.Decode
 pub fn DesktopApp::dispatch_event(Self, @wire.WindowHandle, @wire.HostEvent) -> Result[@wire.DecodedFrameCommit, WindowError]
 pub fn DesktopApp::dispatch_event_only(Self, @wire.WindowHandle, @wire.HostEvent) -> Result[@wire.DecodedFrameCommit?, WindowError]
 pub fn DesktopApp::has_active_timers_or_animations(Self, @wire.WindowHandle) -> Result[Bool, WindowError]
+pub fn DesktopApp::has_image(Self, @wire.WindowHandle, @primitive.ImageId) -> Result[Bool, WindowError]
 pub fn DesktopApp::host(Self) -> MultiWindowVirtualHost
+pub fn DesktopApp::image_count(Self, @wire.WindowHandle) -> Result[Int32, WindowError]
 pub fn DesktopApp::is_runtime_clean(Self) -> Bool
 pub fn DesktopApp::last_drawn_texts(Self, @wire.WindowHandle) -> Array[String]
 pub fn DesktopApp::last_frame(Self, @wire.WindowHandle) -> @wire.DecodedFrameCommit?
@@ -244,12 +259,19 @@ pub fn DesktopApp::open_window(Self, (ViewCtx) -> Unit, config? : WindowConfig) 
 pub fn DesktopApp::query_drag_feedback(Self, @wire.WindowHandle) -> Result[@shell.DragFeedback, WindowError]
 pub fn DesktopApp::query_interaction_state(Self, @wire.WindowHandle) -> Result[InteractionState, WindowError]
 pub fn DesktopApp::register_custom_root(Self, (ViewCtx) -> Unit) -> Unit
+pub fn DesktopApp::register_image_encoded(Self, @wire.WindowHandle, Bytes, id? : @primitive.ImageId) -> Result[@primitive.ImageId, WindowError]
+pub fn DesktopApp::register_image_file(Self, @wire.WindowHandle, String, id? : @primitive.ImageId) -> Result[@primitive.ImageId, WindowError]
+pub fn DesktopApp::register_image_rgba8(Self, @wire.WindowHandle, width~ : Int32, height~ : Int32, Bytes, stride? : Int32, id? : @primitive.ImageId) -> Result[@primitive.ImageId, WindowError]
 pub fn DesktopApp::register_root(Self, Int32, (ViewCtx) -> Unit) -> Unit
+pub fn DesktopApp::release_image(Self, @wire.WindowHandle, @primitive.ImageId) -> Result[Bool, WindowError]
 pub fn DesktopApp::render_frame(Self, @wire.WindowHandle) -> Result[@wire.DecodedFrameCommit, WindowError]
 pub fn DesktopApp::runtime(Self) -> DesktopRuntime
 pub fn DesktopApp::send_a11y_action(Self, @wire.WindowHandle, @a11y.A11yNodeId, @a11y.A11yAction) -> Result[@wire.DecodedFrameCommit, WindowError]
 pub fn DesktopApp::send_menu_command(Self, @wire.WindowHandle, @shell.MenuCommandId, source? : @shell.MenuCommandSource) -> Result[@wire.DecodedFrameCommit, WindowError]
 pub fn DesktopApp::unregister_root(Self, Int32) -> Bool
+pub fn DesktopApp::update_image_encoded(Self, @wire.WindowHandle, @primitive.ImageId, Bytes) -> Result[Unit, WindowError]
+pub fn DesktopApp::update_image_file(Self, @wire.WindowHandle, @primitive.ImageId, String) -> Result[Unit, WindowError]
+pub fn DesktopApp::update_image_rgba8(Self, @wire.WindowHandle, @primitive.ImageId, width~ : Int32, height~ : Int32, Bytes, stride? : Int32) -> Result[Unit, WindowError]
 pub fn DesktopApp::window_diagnostics(Self, @wire.WindowHandle) -> Result[SessionDiagnostics, WindowError]
 pub fn DesktopApp::window_session(Self, @wire.WindowHandle) -> Result[AppSession, WindowError]
 
@@ -269,7 +291,9 @@ pub fn DesktopRuntime::dispatch_event_only(Self, @wire.WindowHandle, @wire.HostE
 pub fn DesktopRuntime::dispatch_event_wire(Self, @wire.WindowHandle, Bytes, &@text.TextMeasurer) -> Result[Bytes, WindowError]
 pub fn DesktopRuntime::dispatch_event_wire_only(Self, @wire.WindowHandle, Bytes, &@text.TextMeasurer) -> Result[Bytes?, WindowError]
 pub fn DesktopRuntime::has_active_timers_or_animations(Self, @wire.WindowHandle) -> Result[Bool, WindowError]
+pub fn DesktopRuntime::has_image(Self, @wire.WindowHandle, @primitive.ImageId) -> Result[Bool, WindowError]
 pub fn DesktopRuntime::has_root(Self, Int32) -> Bool
+pub fn DesktopRuntime::image_count(Self, @wire.WindowHandle) -> Result[Int32, WindowError]
 pub fn DesktopRuntime::is_runtime_clean(Self) -> Bool
 pub fn DesktopRuntime::is_window_alive(Self, @wire.WindowHandle) -> Bool
 pub fn DesktopRuntime::new() -> Self
@@ -281,18 +305,27 @@ pub fn DesktopRuntime::query_ime_substring(Self, @wire.WindowHandle, Int32, Int3
 pub fn DesktopRuntime::query_interaction_state(Self, @wire.WindowHandle) -> Result[InteractionState, WindowError]
 pub fn DesktopRuntime::query_last_stats(Self, @wire.WindowHandle) -> Result[FrameStats, WindowError]
 pub fn DesktopRuntime::query_workspace_snapshot(Self, @wire.WindowHandle) -> Result[WorkspaceSnapshot?, WindowError]
+pub fn DesktopRuntime::register_image_encoded(Self, @wire.WindowHandle, Bytes, id? : @primitive.ImageId) -> Result[@primitive.ImageId, WindowError]
+pub fn DesktopRuntime::register_image_file(Self, @wire.WindowHandle, String, id? : @primitive.ImageId) -> Result[@primitive.ImageId, WindowError]
+pub fn DesktopRuntime::register_image_rgba8(Self, @wire.WindowHandle, width~ : Int32, height~ : Int32, Bytes, stride? : Int32, id? : @primitive.ImageId) -> Result[@primitive.ImageId, WindowError]
 pub fn DesktopRuntime::register_root(Self, Int32, (ViewCtx) -> Unit) -> Unit
 pub fn DesktopRuntime::reject_frame(Self, @wire.WindowHandle, Int32) -> Result[Unit, WindowError]
+pub fn DesktopRuntime::release_image(Self, @wire.WindowHandle, @primitive.ImageId) -> Result[Bool, WindowError]
 pub fn DesktopRuntime::render_frame_wire(Self, @wire.WindowHandle, &@text.TextMeasurer) -> Result[Bytes, WindowError]
 pub fn DesktopRuntime::request_a11y_full_reset(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
+pub fn DesktopRuntime::request_image_full_reset(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::request_menu_full_reset(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::runtime_diagnostics(Self) -> @core.RetainedDiagnostics
 pub fn DesktopRuntime::set_window_clipboard_handlers(Self, @wire.WindowHandle, write~ : ((String) -> Bool)?, read~ : (() -> String?)?) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::set_window_platform(Self, @wire.WindowHandle, @focus.PlatformKind) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::set_window_text_layout_query(Self, @wire.WindowHandle, &@text.TextLayoutQuery?) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::take_pending_a11y_update_wire(Self, @wire.WindowHandle) -> Result[Bytes?, WindowError]
+pub fn DesktopRuntime::take_pending_image_update_wire(Self, @wire.WindowHandle) -> Result[Bytes?, WindowError]
 pub fn DesktopRuntime::take_pending_menu_update_wire(Self, @wire.WindowHandle) -> Result[Bytes?, WindowError]
 pub fn DesktopRuntime::unregister_root(Self, Int32) -> Bool
+pub fn DesktopRuntime::update_image_encoded(Self, @wire.WindowHandle, @primitive.ImageId, Bytes) -> Result[Unit, WindowError]
+pub fn DesktopRuntime::update_image_file(Self, @wire.WindowHandle, @primitive.ImageId, String) -> Result[Unit, WindowError]
+pub fn DesktopRuntime::update_image_rgba8(Self, @wire.WindowHandle, @primitive.ImageId, width~ : Int32, height~ : Int32, Bytes, stride? : Int32) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::window_diagnostics(Self, @wire.WindowHandle) -> Result[SessionDiagnostics, WindowError]
 pub fn DesktopRuntime::window_session(Self, @wire.WindowHandle) -> Result[AppSession, WindowError]
 
@@ -330,6 +363,23 @@ pub fn FrameStats::zero() -> Self
 pub struct GpuFlightTicket {
   frame_seq : Int32
   drawn_ids : Array[Int32]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ImageError {
+  SessionDisposed
+  InvalidImageId(Int32)
+  DuplicateImageId(Int32)
+  UnknownImageId(Int32)
+  InvalidDimensions(width~ : Int32, height~ : Int32)
+  InvalidStride(width~ : Int32, stride~ : Int32)
+  InsufficientPixelData(required~ : Int32, actual~ : Int32)
+  PayloadTooLarge(actual~ : Int32, max~ : Int32)
+  EmptyEncodedData
+  UnsupportedEncodedFormat
+  EmptyFilePath
+  InvalidFilePath
+  PoolExhausted
 }
 
 #derive(Eq, @debug.Debug)
@@ -374,14 +424,24 @@ pub fn MultiWindowVirtualHost::close_window(Self, @wire.WindowHandle) -> Result[
 pub fn MultiWindowVirtualHost::cursor_of(Self, @wire.WindowHandle) -> @wire.CursorKind?
 pub fn MultiWindowVirtualHost::finish_gpu_flight(Self, @wire.WindowHandle, GpuFlightTicket) -> Bool
 pub fn MultiWindowVirtualHost::has_active_timers_or_animations(Self, @wire.WindowHandle) -> Result[Bool, WindowError]
+pub fn MultiWindowVirtualHost::has_image(Self, @wire.WindowHandle, @primitive.ImageId) -> Result[Bool, WindowError]
+pub fn MultiWindowVirtualHost::host_has_image_of(Self, @wire.WindowHandle, @primitive.ImageId) -> Bool
+pub fn MultiWindowVirtualHost::host_image_count_of(Self, @wire.WindowHandle) -> Int32
+pub fn MultiWindowVirtualHost::host_image_source_of(Self, @wire.WindowHandle, @primitive.ImageId) -> @wire.ImageSourceWire?
+pub fn MultiWindowVirtualHost::image_count(Self, @wire.WindowHandle) -> Result[Int32, WindowError]
 pub fn MultiWindowVirtualHost::last_drawn_texts_of(Self, @wire.WindowHandle) -> Array[String]
 pub fn MultiWindowVirtualHost::last_frame_of(Self, @wire.WindowHandle) -> @wire.DecodedFrameCommit?
+pub fn MultiWindowVirtualHost::last_image_update_of(Self, @wire.WindowHandle) -> @wire.ImageUpdateWire?
 pub fn MultiWindowVirtualHost::new() -> Self
 pub fn MultiWindowVirtualHost::open_window(Self, (ViewCtx) -> Unit, width? : Double, height? : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Result[@wire.WindowHandle, WindowError]
 pub fn MultiWindowVirtualHost::open_window_by_kind(Self, Int32, width? : Double, height? : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Result[@wire.WindowHandle, WindowError]
 pub fn MultiWindowVirtualHost::pool_of(Self, @wire.WindowHandle) -> ShapedTextPool?
+pub fn MultiWindowVirtualHost::register_image_encoded(Self, @wire.WindowHandle, Bytes, id? : @primitive.ImageId) -> Result[@primitive.ImageId, WindowError]
+pub fn MultiWindowVirtualHost::register_image_file(Self, @wire.WindowHandle, String, id? : @primitive.ImageId) -> Result[@primitive.ImageId, WindowError]
+pub fn MultiWindowVirtualHost::register_image_rgba8(Self, @wire.WindowHandle, width~ : Int32, height~ : Int32, Bytes, stride? : Int32, id? : @primitive.ImageId) -> Result[@primitive.ImageId, WindowError]
 pub fn MultiWindowVirtualHost::register_root(Self, Int32, (ViewCtx) -> Unit) -> Unit
 pub fn MultiWindowVirtualHost::reject_staged(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
+pub fn MultiWindowVirtualHost::release_image(Self, @wire.WindowHandle, @primitive.ImageId) -> Result[Bool, WindowError]
 pub fn MultiWindowVirtualHost::render_frame(Self, @wire.WindowHandle) -> Result[@wire.DecodedFrameCommit, WindowError]
 pub fn MultiWindowVirtualHost::render_frame_staged(Self, @wire.WindowHandle) -> Result[@wire.DecodedFrameCommit, WindowError]
 pub fn MultiWindowVirtualHost::runtime(Self) -> DesktopRuntime
@@ -390,6 +450,9 @@ pub fn MultiWindowVirtualHost::send_event_only(Self, @wire.WindowHandle, @wire.H
 pub fn MultiWindowVirtualHost::send_event_staged(Self, @wire.WindowHandle, @wire.HostEvent) -> Result[@wire.DecodedFrameCommit, WindowError]
 pub fn MultiWindowVirtualHost::trigger_surface_lost(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
 pub fn MultiWindowVirtualHost::unregister_root(Self, Int32) -> Bool
+pub fn MultiWindowVirtualHost::update_image_encoded(Self, @wire.WindowHandle, @primitive.ImageId, Bytes) -> Result[Unit, WindowError]
+pub fn MultiWindowVirtualHost::update_image_file(Self, @wire.WindowHandle, @primitive.ImageId, String) -> Result[Unit, WindowError]
+pub fn MultiWindowVirtualHost::update_image_rgba8(Self, @wire.WindowHandle, @primitive.ImageId, width~ : Int32, height~ : Int32, Bytes, stride? : Int32) -> Result[Unit, WindowError]
 
 #derive(Eq, @debug.Debug)
 pub(all) struct SessionDiagnostics {
@@ -400,11 +463,13 @@ pub(all) struct SessionDiagnostics {
   focus_clean : Bool
   a11y_clean : Bool
   shell_clean : Bool
+  images_clean : Bool
   tracked_scene_shaped_texts : Int32
   tracked_text_nodes : Int32
   registered_node_cursors : Int32
   registered_hooks : Int32
   registered_editors : Int32
+  registered_images : Int32
   disposed : Bool
 }
 pub fn SessionDiagnostics::is_strictly_clean(Self) -> Bool
@@ -480,6 +545,8 @@ pub fn[T : Eq] ViewCtx::computed(Self, () -> T) -> @core.Computed[T]
 pub fn ViewCtx::cursor_registry(Self) -> @widgets.CursorRegistry
 pub fn ViewCtx::drop_router(Self) -> @shell.DropRouter
 pub fn ViewCtx::focus_manager(Self) -> @focus.FocusManager
+pub fn ViewCtx::has_image(Self, @primitive.ImageId) -> Bool
+pub fn ViewCtx::image_count(Self) -> Int32
 pub fn ViewCtx::layout_engine(Self) -> @layout.LayoutEngine
 pub fn ViewCtx::menu_bar(Self) -> @shell.MenuBar
 pub fn ViewCtx::mount_dynamic(Self, () -> Bool, (Self) -> Unit) -> Unit
@@ -489,10 +556,14 @@ pub fn ViewCtx::push_focus_trap(Self, @focus.FocusId, initial_focus? : @focus.Fo
 pub fn ViewCtx::register_a11y(Self, @a11y.A11yNodeOptions, parent? : @a11y.A11yNodeId, index? : Int32, on_action? : (@a11y.A11yAction) -> Bool, scope? : @core.OwnerScope) -> @a11y.A11yNodeId
 pub fn ViewCtx::register_editor(Self, @focus.FocusId, @editor.TextEditorView, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::register_focus_node(Self, parent? : @focus.FocusId, focusable? : Bool, enabled? : Bool, visible? : Bool, tab_index? : Int32, key? : String, scene_node? : @math.SceneNodeId, scope? : @core.OwnerScope) -> @focus.FocusId
+pub fn ViewCtx::register_image_encoded(Self, Bytes, id? : @primitive.ImageId, scope? : @core.OwnerScope) -> Result[@primitive.ImageId, ImageError]
+pub fn ViewCtx::register_image_file(Self, String, id? : @primitive.ImageId, scope? : @core.OwnerScope) -> Result[@primitive.ImageId, ImageError]
+pub fn ViewCtx::register_image_rgba8(Self, width~ : Int32, height~ : Int32, Bytes, stride? : Int32, id? : @primitive.ImageId, scope? : @core.OwnerScope) -> Result[@primitive.ImageId, ImageError]
 pub fn ViewCtx::register_overlay_layer(Self, @widgets.OverlayLayer, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::register_scroll_view(Self, @widgets.ScrollView, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::register_shortcut(Self, @focus.ShortcutCombo, (@focus.ShortcutContext) -> Unit, target? : @focus.ShortcutScope, priority? : Int32, scope? : @core.OwnerScope) -> @focus.ShortcutId
 pub fn ViewCtx::register_tooltip(Self, @widgets.Tooltip, scope? : @core.OwnerScope) -> Unit
+pub fn ViewCtx::release_image(Self, @primitive.ImageId) -> Bool
 pub fn ViewCtx::runtime(Self) -> @core.Runtime
 pub fn ViewCtx::scale_factor(Self) -> Double
 pub fn ViewCtx::scene_graph(Self) -> @scene.SceneGraph
@@ -501,6 +572,9 @@ pub fn ViewCtx::scope(Self) -> @core.OwnerScope
 pub fn ViewCtx::set_menu_bar(Self, (@shell.MenuBar, @core.OwnerScope) -> Unit, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::text_layout_query(Self) -> &@text.TextLayoutQuery
 pub fn ViewCtx::track_text_node(Self, @geom.LayoutNodeId, scope? : @core.OwnerScope) -> Unit
+pub fn ViewCtx::update_image_encoded(Self, @primitive.ImageId, Bytes) -> Result[Unit, ImageError]
+pub fn ViewCtx::update_image_file(Self, @primitive.ImageId, String) -> Result[Unit, ImageError]
+pub fn ViewCtx::update_image_rgba8(Self, @primitive.ImageId, width~ : Int32, height~ : Int32, Bytes, stride? : Int32) -> Result[Unit, ImageError]
 pub fn ViewCtx::viewport_height(Self) -> Double
 pub fn ViewCtx::viewport_width(Self) -> Double
 pub fn ViewCtx::with_a11y_parent(Self, @a11y.A11yNodeId) -> Self
@@ -520,10 +594,17 @@ pub fn VirtualHost::current_cursor(Self) -> @wire.CursorKind
 pub fn VirtualHost::diagnostics(Self) -> VirtualHostDiagnostics
 pub fn VirtualHost::drop_router(Self) -> @shell.DropRouter
 pub fn VirtualHost::has_active_timers_or_animations(Self) -> Bool
+pub fn VirtualHost::has_image(Self, @primitive.ImageId) -> Bool
+pub fn VirtualHost::host_has_image(Self, @primitive.ImageId) -> Bool
+pub fn VirtualHost::host_image_count(Self) -> Int32
+pub fn VirtualHost::host_image_source(Self, @primitive.ImageId) -> @wire.ImageSourceWire?
+pub fn VirtualHost::image_count(Self) -> Int32
 pub fn VirtualHost::last_a11y_patch(Self) -> @a11y.A11yPatch?
 pub fn VirtualHost::last_a11y_update_wire(Self) -> Bytes?
 pub fn VirtualHost::last_drawn_texts(Self) -> Array[String]
 pub fn VirtualHost::last_frame(Self) -> @wire.DecodedFrameCommit?
+pub fn VirtualHost::last_image_update(Self) -> @wire.ImageUpdateWire?
+pub fn VirtualHost::last_image_update_wire(Self) -> Bytes?
 pub fn VirtualHost::last_menu_patch(Self) -> @shell.MenuPatch?
 pub fn VirtualHost::last_menu_update_wire(Self) -> Bytes?
 pub fn VirtualHost::last_stats(Self) -> FrameStats
@@ -536,6 +617,10 @@ pub fn VirtualHost::query_ime_rect_for_range(Self, Int32, Int32) -> (@math.Rect,
 pub fn VirtualHost::query_ime_substring(Self, Int32, Int32) -> (String, Int32, Int32)?
 pub fn VirtualHost::query_interaction_state(Self) -> InteractionState
 pub fn VirtualHost::query_workspace_snapshot(Self) -> WorkspaceSnapshot?
+pub fn VirtualHost::register_image_encoded(Self, Bytes, id? : @primitive.ImageId) -> Result[@primitive.ImageId, ImageError]
+pub fn VirtualHost::register_image_file(Self, String, id? : @primitive.ImageId) -> Result[@primitive.ImageId, ImageError]
+pub fn VirtualHost::register_image_rgba8(Self, width~ : Int32, height~ : Int32, Bytes, stride? : Int32, id? : @primitive.ImageId) -> Result[@primitive.ImageId, ImageError]
+pub fn VirtualHost::release_image(Self, @primitive.ImageId) -> Bool
 pub fn VirtualHost::render_frame(Self) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError]
 pub fn VirtualHost::send_a11y_action(Self, @a11y.A11yNodeId, @a11y.A11yAction) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError]
 pub fn VirtualHost::send_event(Self, @wire.HostEvent) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError]
@@ -545,12 +630,16 @@ pub fn VirtualHost::set_clipboard_text(Self, String) -> Unit
 pub fn VirtualHost::set_platform(Self, @focus.PlatformKind) -> Unit
 pub fn VirtualHost::skipped_noop_frames(Self) -> Int32
 pub fn VirtualHost::text_pool(Self) -> ShapedTextPool
+pub fn VirtualHost::update_image_encoded(Self, @primitive.ImageId, Bytes) -> Result[Unit, ImageError]
+pub fn VirtualHost::update_image_file(Self, @primitive.ImageId, String) -> Result[Unit, ImageError]
+pub fn VirtualHost::update_image_rgba8(Self, @primitive.ImageId, width~ : Int32, height~ : Int32, Bytes, stride? : Int32) -> Result[Unit, ImageError]
 
 #derive(Eq, @debug.Debug)
 pub(all) struct VirtualHostDiagnostics {
   session : SessionDiagnostics
   pool_active_count : Int32
   pool_violations : Int32
+  host_image_count : Int32
 }
 pub fn VirtualHostDiagnostics::is_all_strictly_clean(Self) -> Bool
 
@@ -588,6 +677,7 @@ pub(all) enum WindowError {
   InvalidDimensions
   Protocol(@wire.ProtocolError)
   FrameAck(FrameAckError)
+  Image(ImageError)
 }
 
 #derive(Eq, @debug.Debug)

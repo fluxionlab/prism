@@ -106,6 +106,7 @@ priv struct AppCore {
   menu_bar : @shell.MenuBar
   drop_router : @shell.DropRouter
   cursors : @widgets.CursorRegistry
+  images : ImageRegistry
   text_query : DelegatingTextLayoutQuery
   viewport_w : @delta.Atom[Double]
   viewport_h : @delta.Atom[Double]

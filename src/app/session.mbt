@@ -69,11 +69,13 @@ pub(all) struct SessionDiagnostics {
   focus_clean : Bool
   a11y_clean : Bool
   shell_clean : Bool
+  images_clean : Bool
   tracked_scene_shaped_texts : Int32
   tracked_text_nodes : Int32
   registered_node_cursors : Int32
   registered_hooks : Int32
   registered_editors : Int32
+  registered_images : Int32
   disposed : Bool
 }
 
@@ -89,11 +91,13 @@ pub fn SessionDiagnostics::is_window_strictly_clean(
   self.focus_clean &&
   self.a11y_clean &&
   self.shell_clean &&
+  self.images_clean &&
   self.tracked_scene_shaped_texts == 0 &&
   self.tracked_text_nodes == 0 &&
   self.registered_node_cursors == 0 &&
   self.registered_hooks == 0 &&
-  self.registered_editors == 0
+  self.registered_editors == 0 &&
+  self.registered_images == 0
 }
 
 ///|
@@ -326,6 +330,9 @@ pub struct AppSession {
   priv mut last_menu_patch : @shell.MenuPatch?
   priv mut last_menu_update_wire : Bytes?
   priv mut pending_menu_update_wire : Bytes?
+  priv mut last_image_update : @wire.ImageUpdateWire?
+  priv mut last_image_update_wire : Bytes?
+  priv mut pending_image_update_wire : Bytes?
 }
 
 ///|
@@ -404,6 +411,7 @@ pub fn AppSession::new_with_runtime(
     menu_bar,
     drop_router,
     cursors,
+    images: ImageRegistry::new(),
     text_query,
     viewport_w,
     viewport_h,
@@ -457,6 +465,9 @@ pub fn AppSession::new_with_runtime(
     last_menu_patch: None,
     last_menu_update_wire: None,
     pending_menu_update_wire: None,
+    last_image_update: None,
+    last_image_update_wire: None,
+    pending_image_update_wire: None,
   }
 }
 
@@ -680,6 +691,9 @@ pub fn AppSession::render_frame_wire(
     self.core.scene.mark_full_viewport_dirty()
     self.needs_initial_full_dirty = false
   }
+  if self.core.images.take_scene_dirty_needed() {
+    self.core.scene.mark_full_viewport_dirty()
+  }
   let damage = self.core.scene.flush_frame(viewport~)
   let mut recomputed_nodes = self.core.scene.last_flush_recomputed_nodes()
   if patch_count > 0 || recomputed_nodes > 0 {
@@ -692,6 +706,9 @@ pub fn AppSession::render_frame_wire(
         self.core.scene.mark_full_viewport_dirty()
       }
       self.core.scheduler.flush()
+      if self.core.images.take_scene_dirty_needed() {
+        self.core.scene.mark_full_viewport_dirty()
+      }
       let extra_damage = self.core.scene.flush_frame(viewport~)
       recomputed_nodes = recomputed_nodes +
         self.core.scene.last_flush_recomputed_nodes()
@@ -743,6 +760,15 @@ pub fn AppSession::render_frame_wire(
     self.pending_menu_update_wire = Some(menu_wire)
   } else {
     self.pending_menu_update_wire = None
+  }
+  match self.core.images.sync() {
+    Some(img_update) => {
+      let img_wire = @wire.encode_image_update(img_update).unwrap()
+      self.last_image_update = Some(img_update)
+      self.last_image_update_wire = Some(img_wire)
+      self.pending_image_update_wire = Some(img_wire)
+    }
+    None => self.pending_image_update_wire = None
   }
   let display_wire = self.wire_encoder.encode(display_frame)
   let (acquired, retired) = self.collect_text_lifecycle_deltas()
@@ -1248,6 +1274,11 @@ pub fn AppSession::destroy_wire(
     ).unwrap()
     self.last_menu_update_wire = Some(menu_reset_wire)
     self.pending_menu_update_wire = Some(menu_reset_wire)
+    let image_reset = self.core.images.dispose_reset_update()
+    let image_reset_wire = @wire.encode_image_update(image_reset).unwrap()
+    self.last_image_update = Some(image_reset)
+    self.last_image_update_wire = Some(image_reset_wire)
+    self.pending_image_update_wire = Some(image_reset_wire)
     let retired : Array[Int32] = []
     self.host_confirmed_ids.each((raw_id, _) => retired.push(raw_id))
     self.host_confirmed_ids.clear()
@@ -1415,6 +1446,7 @@ pub fn AppSession::diagnostics(self : AppSession) -> SessionDiagnostics {
     focus_clean: self.core.focus.diagnostics().is_clean(),
     a11y_clean: self.core.a11y.diagnostics().is_clean(),
     shell_clean: self.shell_diagnostics().is_clean(),
+    images_clean: self.core.images.is_clean(),
     tracked_scene_shaped_texts: tracked_scene_count,
     tracked_text_nodes: self.core.text_nodes.length(),
     registered_node_cursors: self.core.cursors.active_count(),
@@ -1428,6 +1460,7 @@ pub fn AppSession::diagnostics(self : AppSession) -> SessionDiagnostics {
     self.core.tooltips.length() +
     self.core.captured_pointer_ids.length(),
     registered_editors: self.core.editors.length(),
+    registered_images: self.core.images.live_count(),
     disposed: self.disposed,
   }
 }
@@ -1776,4 +1809,179 @@ pub fn AppSession::scene_graph(self : AppSession) -> @locus.SceneGraph {
 /// Exposes read/inspection access to the underlying `@locus.PointerRouter`.
 pub fn AppSession::pointer_router(self : AppSession) -> @locus.PointerRouter {
   self.core.router
+}
+
+///|
+/// Registers a straight non-premultiplied RGBA8 pixel buffer in this window's
+/// image pool. When `stride == 0`, assumes tightly packed `width * 4` bytes.
+pub fn AppSession::register_image_rgba8(
+  self : AppSession,
+  width~ : Int32,
+  height~ : Int32,
+  bytes : Bytes,
+  stride~ : Int32 = 0,
+  id? : @locus.ImageId,
+) -> Result[@locus.ImageId, ImageError] {
+  if self.disposed {
+    return Err(ImageError::SessionDisposed)
+  }
+  match validate_rgba8_source(width, height, stride, bytes) {
+    Err(e) => Err(e)
+    Ok(src) =>
+      match self.core.images.register_source(id, src) {
+        Ok((raw_id, _)) => Ok(@locus.ImageId::from_raw(raw_id))
+        Err(e) => Err(e)
+      }
+  }
+}
+
+///|
+/// Registers PNG or JPEG encoded bytes in this window's image pool.
+pub fn AppSession::register_image_encoded(
+  self : AppSession,
+  bytes : Bytes,
+  id? : @locus.ImageId,
+) -> Result[@locus.ImageId, ImageError] {
+  if self.disposed {
+    return Err(ImageError::SessionDisposed)
+  }
+  match validate_encoded_source(bytes) {
+    Err(e) => Err(e)
+    Ok(src) =>
+      match self.core.images.register_source(id, src) {
+        Ok((raw_id, _)) => Ok(@locus.ImageId::from_raw(raw_id))
+        Err(e) => Err(e)
+      }
+  }
+}
+
+///|
+/// Registers a local image file path in this window's image pool.
+pub fn AppSession::register_image_file(
+  self : AppSession,
+  path : String,
+  id? : @locus.ImageId,
+) -> Result[@locus.ImageId, ImageError] {
+  if self.disposed {
+    return Err(ImageError::SessionDisposed)
+  }
+  match validate_file_path_source(path) {
+    Err(e) => Err(e)
+    Ok(src) =>
+      match self.core.images.register_source(id, src) {
+        Ok((raw_id, _)) => Ok(@locus.ImageId::from_raw(raw_id))
+        Err(e) => Err(e)
+      }
+  }
+}
+
+///|
+/// Updates an already registered image `id` with new RGBA8 pixel data and marks
+/// the scene dirty so the next frame repaints the updated texture.
+pub fn AppSession::update_image_rgba8(
+  self : AppSession,
+  id : @locus.ImageId,
+  width~ : Int32,
+  height~ : Int32,
+  bytes : Bytes,
+  stride~ : Int32 = 0,
+) -> Result[Unit, ImageError] {
+  if self.disposed {
+    return Err(ImageError::SessionDisposed)
+  }
+  match validate_rgba8_source(width, height, stride, bytes) {
+    Err(e) => Err(e)
+    Ok(src) => self.core.images.update_source(id, src)
+  }
+}
+
+///|
+/// Updates an already registered image `id` with new PNG/JPEG encoded bytes and
+/// marks the scene dirty so the next frame repaints the updated texture.
+pub fn AppSession::update_image_encoded(
+  self : AppSession,
+  id : @locus.ImageId,
+  bytes : Bytes,
+) -> Result[Unit, ImageError] {
+  if self.disposed {
+    return Err(ImageError::SessionDisposed)
+  }
+  match validate_encoded_source(bytes) {
+    Err(e) => Err(e)
+    Ok(src) => self.core.images.update_source(id, src)
+  }
+}
+
+///|
+/// Updates an already registered image `id` with a new local file path and marks
+/// the scene dirty so the next frame repaints the updated texture.
+pub fn AppSession::update_image_file(
+  self : AppSession,
+  id : @locus.ImageId,
+  path : String,
+) -> Result[Unit, ImageError] {
+  if self.disposed {
+    return Err(ImageError::SessionDisposed)
+  }
+  match validate_file_path_source(path) {
+    Err(e) => Err(e)
+    Ok(src) => self.core.images.update_source(id, src)
+  }
+}
+
+///|
+/// Explicitly releases a previously registered image `id`.
+pub fn AppSession::release_image(
+  self : AppSession,
+  id : @locus.ImageId,
+) -> Bool {
+  if self.disposed {
+    return false
+  }
+  self.core.images.release(id.to_raw())
+}
+
+///|
+/// Returns `true` iff `id` is currently registered in this window's image pool.
+pub fn AppSession::has_image(self : AppSession, id : @locus.ImageId) -> Bool {
+  self.core.images.contains(id)
+}
+
+///|
+/// Returns the number of currently live images registered in this window.
+pub fn AppSession::image_count(self : AppSession) -> Int32 {
+  self.core.images.live_count()
+}
+
+///|
+/// Returns the most recent non-empty `ImageUpdateWire` produced by `render_frame_wire`
+/// or teardown, if any.
+pub fn AppSession::last_image_update(
+  self : AppSession,
+) -> @wire.ImageUpdateWire? {
+  self.last_image_update
+}
+
+///|
+/// Returns the most recently encoded non-empty `"PRMI"` v1 `ImageUpdateWire` bytes, if any.
+pub fn AppSession::last_image_update_wire(self : AppSession) -> Bytes? {
+  self.last_image_update_wire
+}
+
+///|
+/// Takes and clears the pending encoded `"PRMI"` v1 `ImageUpdateWire` emitted by
+/// the latest frame or teardown (returns `None` when no image delta occurred).
+pub fn AppSession::take_pending_image_update_wire(self : AppSession) -> Bytes? {
+  let out = self.pending_image_update_wire
+  self.pending_image_update_wire = None
+  out
+}
+
+///|
+/// Forces the next rendered frame to emit a `full_reset` `"PRMI"` image update
+/// re-syncing all currently live images.
+pub fn AppSession::request_image_full_reset(self : AppSession) -> Unit {
+  if !self.disposed {
+    self.core.images.request_full_reset()
+  }
 }

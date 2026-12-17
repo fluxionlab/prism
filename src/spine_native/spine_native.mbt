@@ -445,6 +445,8 @@ fn window_error_to_code(err : @app.WindowError) -> Int32 {
     FrameAck(SessionDisposed) => ERR_SESSION_DISPOSED
     FrameAck(NoPendingCommit) => ERR_NO_PENDING_COMMIT
     FrameAck(FrameSeqMismatch(..)) => ERR_FRAME_SEQ_MISMATCH
+    Image(SessionDisposed) => ERR_SESSION_DISPOSED
+    Image(_) => ERR_INVALID_ARG
   }
 }
 

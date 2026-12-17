@@ -449,6 +449,107 @@ pub fn DesktopApp::runtime(self : DesktopApp) -> DesktopRuntime {
 }
 
 ///|
+/// Registers a straight non-premultiplied RGBA8 pixel buffer on `handle`.
+pub fn DesktopApp::register_image_rgba8(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+  width~ : Int32,
+  height~ : Int32,
+  bytes : Bytes,
+  stride~ : Int32 = 0,
+  id? : @locus.ImageId,
+) -> Result[@locus.ImageId, WindowError] {
+  self.host.register_image_rgba8(handle, width~, height~, bytes, stride~, id?)
+}
+
+///|
+/// Registers PNG or JPEG encoded bytes on `handle`.
+pub fn DesktopApp::register_image_encoded(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+  bytes : Bytes,
+  id? : @locus.ImageId,
+) -> Result[@locus.ImageId, WindowError] {
+  self.host.register_image_encoded(handle, bytes, id?)
+}
+
+///|
+/// Registers a local image file path on `handle`.
+pub fn DesktopApp::register_image_file(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+  path : String,
+  id? : @locus.ImageId,
+) -> Result[@locus.ImageId, WindowError] {
+  self.host.register_image_file(handle, path, id?)
+}
+
+///|
+/// Updates an already registered image `id` on `handle` with RGBA8 pixel data.
+pub fn DesktopApp::update_image_rgba8(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+  id : @locus.ImageId,
+  width~ : Int32,
+  height~ : Int32,
+  bytes : Bytes,
+  stride~ : Int32 = 0,
+) -> Result[Unit, WindowError] {
+  self.host.update_image_rgba8(handle, id, width~, height~, bytes, stride~)
+}
+
+///|
+/// Updates an already registered image `id` on `handle` with PNG/JPEG encoded bytes.
+pub fn DesktopApp::update_image_encoded(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+  id : @locus.ImageId,
+  bytes : Bytes,
+) -> Result[Unit, WindowError] {
+  self.host.update_image_encoded(handle, id, bytes)
+}
+
+///|
+/// Updates an already registered image `id` on `handle` with a local file path.
+pub fn DesktopApp::update_image_file(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+  id : @locus.ImageId,
+  path : String,
+) -> Result[Unit, WindowError] {
+  self.host.update_image_file(handle, id, path)
+}
+
+///|
+/// Explicitly releases a previously registered image `id` on `handle`.
+pub fn DesktopApp::release_image(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+  id : @locus.ImageId,
+) -> Result[Bool, WindowError] {
+  self.host.release_image(handle, id)
+}
+
+///|
+/// Returns `true` iff `id` is currently registered on `handle`.
+pub fn DesktopApp::has_image(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+  id : @locus.ImageId,
+) -> Result[Bool, WindowError] {
+  self.host.has_image(handle, id)
+}
+
+///|
+/// Returns the number of live images currently registered on `handle`.
+pub fn DesktopApp::image_count(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+) -> Result[Int32, WindowError] {
+  self.host.image_count(handle)
+}
+
+///|
 /// Creates a derived `ViewCtx` targeting custom layout/scene/a11y containers
 /// (useful when mounting declarative subtrees inside `SplitPane` panes,
 /// `ScrollView` content, or `VirtualList`/`VirtualTable`/`VirtualTree` rows).

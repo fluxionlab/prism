@@ -1253,3 +1253,136 @@ pub fn MenuUpdateWire::is_full_reset(self : MenuUpdateWire) -> Bool {
 pub fn MenuUpdateWire::is_modal_active(self : MenuUpdateWire) -> Bool {
   (self.flags & MENU_UPDATE_FLAG_MODAL_ACTIVE) != 0
 }
+
+///|
+/// Little-endian magic for downlink `ImageUpdate` packets (`"PRMI"`).
+pub const IMAGE_UPDATE_MAGIC : UInt32 = 0x494D5250U
+
+///|
+/// Fixed top-level header byte length of an `ImageUpdate` packet (`8 × i32 = 32B`, `32 % 8 == 0`).
+pub const IMAGE_UPDATE_HEADER_BYTES : Int32 = 32
+
+///|
+/// Fixed per-record header byte length inside `ImageUpdate` (`8 × i32 = 32B`, `32 % 8 == 0`).
+pub const IMAGE_UPSERT_HEADER_BYTES : Int32 = 32
+
+///|
+/// Minimum valid shared `ImageId` (positive 31-bit integer range).
+pub const IMAGE_ID_MIN : Int32 = 1
+
+///|
+/// Maximum valid shared `ImageId` (positive 31-bit integer range).
+pub const IMAGE_ID_MAX : Int32 = 2147483647
+
+///|
+/// Maximum supported RGBA8 image dimension (`width` or `height`) in pixels.
+pub const IMAGE_MAX_DIMENSION : Int32 = 16384
+
+///|
+/// Maximum payload byte length accepted in a single `ImageUpsertRecordWire` (`256 MiB`).
+pub const IMAGE_MAX_PAYLOAD_BYTES : Int32 = 268435456
+
+///|
+/// Maximum UTF-16 code-unit length for an image file path.
+pub const IMAGE_MAX_PATH_UTF16_LEN : Int32 = 32768
+
+///|
+/// `ImageUpdate` header flag bit: host clears all cached images before applying upserts.
+pub const IMAGE_UPDATE_FLAG_FULL_RESET : Int32 = 1
+
+///|
+/// Valid bitmask for `ImageUpdate` header flags.
+pub const IMAGE_UPDATE_FLAGS_VALID_MASK : Int32 = 1
+
+///|
+/// Image source wire tag: straight non-premultiplied RGBA8 pixel buffer (`0`).
+pub const IMAGE_SOURCE_RGBA8 : Int32 = 0
+
+///|
+/// Image source wire tag: encoded PNG/JPEG bytes (`1`).
+pub const IMAGE_SOURCE_ENCODED_BYTES : Int32 = 1
+
+///|
+/// Image source wire tag: local file path UTF-16 LE (`2`).
+pub const IMAGE_SOURCE_FILE_PATH : Int32 = 2
+
+///|
+/// Minimum valid image source wire tag.
+pub const IMAGE_SOURCE_MIN : Int32 = 0
+
+///|
+/// Maximum valid image source wire tag.
+pub const IMAGE_SOURCE_MAX : Int32 = 2
+
+///|
+/// Computes the 8-byte aligned byte offset where the `upserts` section begins
+/// inside an `ImageUpdate` wire packet given `remove_count`.
+pub fn image_update_upserts_offset(remove_count : Int32) -> Int32 {
+  let rc = if remove_count < 0 { 0 } else { remove_count }
+  let pad = if (rc & 1) == 1 { 4 } else { 0 }
+  IMAGE_UPDATE_HEADER_BYTES + rc * 4 + pad
+}
+
+///|
+/// Computes the 8-byte aligned encoded byte length of a single `ImageUpsertRecordWire`
+/// given its raw `payload_bytes` length.
+pub fn image_upsert_record_aligned_bytes(payload_bytes : Int32) -> Int32 {
+  let pb = if payload_bytes < 0 { 0 } else { payload_bytes }
+  let raw = IMAGE_UPSERT_HEADER_BYTES + pb
+  ((raw + 7) / WIRE_ALIGNMENT) * WIRE_ALIGNMENT
+}
+
+///|
+/// Image data source carried inside an `ImageUpsertRecordWire`.
+#derive(Eq, Debug)
+pub(all) enum ImageSourceWire {
+  Rgba8(width~ : Int32, height~ : Int32, stride~ : Int32, bytes~ : Bytes)
+  EncodedBytes(bytes~ : Bytes)
+  FilePath(path~ : String)
+}
+
+///|
+/// Wire representation of a single image upsert record inside `ImageUpdateWire`.
+/// Fixed header is 32 bytes (`8 × i32`), followed by `payload_len` payload bytes
+/// and `0..7` zero-pad bytes to 8-byte alignment.
+#derive(Eq, Debug)
+pub(all) struct ImageUpsertRecordWire {
+  image_id : Int32
+  source : ImageSourceWire
+}
+
+///|
+/// Downlink incremental image pool update packet (`"PRMI"` v1, 8-byte aligned).
+#derive(Eq, Debug)
+pub(all) struct ImageUpdateWire {
+  seq : Int32
+  flags : Int32
+  removed_ids : Array[Int32]
+  upserts : Array[ImageUpsertRecordWire]
+}
+
+///|
+/// Constructs an `ImageUpdateWire` with header flags built from boolean indicators.
+pub fn ImageUpdateWire::new(
+  seq~ : Int32,
+  full_reset~ : Bool,
+  removed_ids~ : Array[Int32],
+  upserts~ : Array[ImageUpsertRecordWire],
+) -> ImageUpdateWire {
+  let flags : Int32 = if full_reset { IMAGE_UPDATE_FLAG_FULL_RESET } else { 0 }
+  { seq, flags, removed_ids, upserts }
+}
+
+///|
+/// Returns `true` when `IMAGE_UPDATE_FLAG_FULL_RESET` is set.
+pub fn ImageUpdateWire::is_full_reset(self : ImageUpdateWire) -> Bool {
+  (self.flags & IMAGE_UPDATE_FLAG_FULL_RESET) != 0
+}
+
+///|
+/// Returns `true` when this packet carries no reset, no removals, and no upserts.
+pub fn ImageUpdateWire::is_empty(self : ImageUpdateWire) -> Bool {
+  !self.is_full_reset() &&
+  self.removed_ids.is_empty() &&
+  self.upserts.is_empty()
+}
