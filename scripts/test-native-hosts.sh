@@ -448,6 +448,10 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
       mustIntGte("backing_draws", 1);
       mustIntGte("blink_ticks", 1);
       mustEq("timed_out", 0);
+      if (kv["dl_api"] === "1") {
+        mustIntGte("dl_ticks", 1);
+        mustEq("fb_ticks", 0);
+      }
       mustEq("moonbit_init", 1);
       mustEq("active_sessions", 0);
       mustEq("active_windows", 0);

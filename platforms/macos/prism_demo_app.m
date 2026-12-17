@@ -483,6 +483,18 @@ int main(int argc, char **argv) {
               st_after.vsync_ticks_fired);
       failures += 1;
     }
+    if (st_after.display_link_available == 1) {
+      if (st_after.display_link_ticks < 1) {
+        fprintf(stderr, "FAIL: expected display_link_ticks >= 1 when dl_api=1, got %d\n",
+                st_after.display_link_ticks);
+        failures += 1;
+      }
+      if (st_after.fallback_timer_ticks != 0) {
+        fprintf(stderr, "FAIL: expected fallback_timer_ticks == 0 when dl_api=1, got %d\n",
+                st_after.fallback_timer_ticks);
+        failures += 1;
+      }
+    }
     if (opts.blink_ms > 0) {
       if (st_before.caret_blink_timer_active != 1) {
         fprintf(stderr, "FAIL: expected caret blink timer active before RunLoop\n");

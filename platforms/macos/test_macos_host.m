@@ -7738,6 +7738,10 @@ static void test_m01_macos_run_loop_vsync_and_caret_blink_nstimer(void) {
   CHECK_EQ_I32(st_after.run_loop_timed_out, 0, "run_loop did not time out");
   CHECK(st_after.caret_blink_ticks >= 1, "NSTimer fired >= 1 CaretBlinkTick");
   CHECK(st_after.vsync_ticks_fired >= 1, "VSync driver fired >= 1 tick");
+  if (st_after.display_link_available == 1) {
+    CHECK(st_after.display_link_ticks >= 1, "CADisplayLink fired >= 1 tick when available");
+    CHECK_EQ_I32(st_after.fallback_timer_ticks, 0, "CADisplayLink ready -> 0 fallback timer ticks");
+  }
   CHECK(st_after.vsync_frames_rendered >= 3, "VSync RunLoop rendered >= 3 coalesced frames");
   CHECK(st_after.commit_calls - st_before.commit_calls >= 3, "at least 3 commits during run_loop");
   CHECK(st_after.backing_draw_count - st_before.backing_draw_count >= 1,
@@ -9441,6 +9445,486 @@ static void test_m02_1_req06_macos_focus_priority_standard_edit_shortcuts(void) 
          prism_macos_menu_live_object_count());
 }
 
+/* ---- Q-02 M-02.2 (REQ-05 & REQ-07): macOS RunLoop SURFACE_LOST auto-recovery, CADisplayLink no-fallback & focus/idle caret blink ---- */
+
+#define M022_EXPECT(cond, msg)                                                                  \
+  do {                                                                                          \
+    if (!(cond)) {                                                                              \
+      fprintf(stderr, "FAIL [%s:%d]: %s\n", __FILE__, __LINE__, (msg));                         \
+      g_failures += 1;                                                                          \
+    }                                                                                           \
+  } while (0)
+
+#define M022_EXPECT_EQ_I32(actual, expected, msg)                                               \
+  do {                                                                                          \
+    int32_t _a = (actual);                                                                      \
+    int32_t _e = (expected);                                                                    \
+    if (_a != _e) {                                                                             \
+      fprintf(stderr, "FAIL [%s:%d]: %s (actual=%d expected=%d)\n", __FILE__, __LINE__, (msg),  \
+              _a, _e);                                                                          \
+      g_failures += 1;                                                                          \
+    }                                                                                           \
+  } while (0)
+
+@interface PrismTestM022TimerHelper : NSObject
+@property(nonatomic, assign) prism_macos_host_t *host;
+@property(nonatomic, assign) int32_t mode; /* 0=mid-loop transient loss, 1=persistent failure cap, 2=fail-then-succeed */
+@property(nonatomic, assign) int32_t step;
+- (void)onTick:(NSTimer *)timer;
+@end
+
+@implementation PrismTestM022TimerHelper
+- (void)onTick:(NSTimer *)timer {
+  prism_macos_host_t *h = self.host;
+  if (h == NULL) {
+    [timer invalidate];
+    return;
+  }
+  self.step += 1;
+  if (self.mode == 0) {
+    if (self.step == 1) {
+      /* Inject surface loss live inside the active RunLoop and enqueue Click 2 via dispatch_event_only. */
+      (void)prism_macos_host_inject_surface_loss(h);
+      prism_host_event_t ev_down = prism_event_pointer_down(0, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+      prism_host_event_t ev_up = prism_event_pointer_up(0, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+      prism_host_event_t ev_leave = prism_event_pointer_leave_viewport(0);
+      (void)prism_macos_host_dispatch_event_only(h, &ev_down);
+      (void)prism_macos_host_dispatch_event_only(h, &ev_up);
+      (void)prism_macos_host_dispatch_event_only(h, &ev_leave);
+    } else if (self.step >= 4) {
+      [timer invalidate];
+      (void)prism_macos_host_request_close(h);
+    }
+  } else if (self.mode == 1) {
+    if (self.step <= 5) {
+      prism_host_event_t ev_vis = prism_event_visual_only_update();
+      (void)prism_macos_host_dispatch_event_only(h, &ev_vis);
+    } else {
+      [timer invalidate];
+      (void)prism_macos_host_request_close(h);
+    }
+  } else if (self.mode == 2) {
+    /* Transient failure on step 1 -> fault clears before step 2 -> auto-recovery succeeds on step 2. */
+    if (self.step == 1) {
+      prism_host_event_t ev_vis = prism_event_visual_only_update();
+      (void)prism_macos_host_dispatch_event_only(h, &ev_vis);
+    } else if (self.step == 2) {
+      (void)prism_macos_host_set_fail_surface_recovery_for_test(h, 0);
+      prism_host_event_t ev_vis = prism_event_visual_only_update();
+      (void)prism_macos_host_dispatch_event_only(h, &ev_vis);
+    } else if (self.step >= 4) {
+      [timer invalidate];
+      (void)prism_macos_host_request_close(h);
+    }
+  }
+}
+@end
+
+static void test_m02_2_req05_macos_run_loop_surface_loss_auto_recovery_and_retry_cap(
+    prism_macos_backend_t requested_backend,
+    const char *label) {
+  g_tests_run += 1;
+  prism_macos_host_config_t cfg = prism_macos_host_onscreen_config(PRISM_APP_KIND_DPI_SEAM_TEST);
+  cfg.logical_width = 420.0;
+  cfg.logical_height = 300.0;
+  cfg.scale_factor = 1.25;
+  cfg.requested_backend = requested_backend;
+  cfg.vsync_coalescing = 1;
+  cfg.caret_blink_interval_ms = 0;
+  cfg.use_isolated_pasteboard = 1;
+
+  /* Build cold-rendered reference window (Click 1 + visual update + Click 2 + exit). */
+  prism_macos_host_config_t cold_cfg = prism_macos_host_default_config(PRISM_APP_KIND_DPI_SEAM_TEST);
+  cold_cfg.logical_width = 420.0;
+  cold_cfg.logical_height = 300.0;
+  cold_cfg.scale_factor = 1.25;
+  cold_cfg.requested_backend = requested_backend;
+  cold_cfg.use_isolated_pasteboard = 1;
+  prism_macos_host_t *win_cold = prism_macos_host_create(&cold_cfg);
+  CHECK(win_cold != NULL, "req05 cold ref host created");
+  if (win_cold == NULL) return;
+  M022_EXPECT_EQ_I32(prism_macos_host_render_frame(win_cold), PRISM_OK, "req05 cold frame 0");
+  M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_move(win_cold, 96.0, 128.0, 0), PRISM_OK, "req05 cold move");
+  M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_down(win_cold, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "req05 cold down 1");
+  M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_up(win_cold, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "req05 cold up 1");
+  prism_host_event_t ev_vis = prism_event_visual_only_update();
+  M022_EXPECT_EQ_I32(prism_macos_host_dispatch_event(win_cold, &ev_vis), PRISM_OK, "req05 cold vis");
+  M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_down(win_cold, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "req05 cold down 2");
+  M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_up(win_cold, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "req05 cold up 2");
+  M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_exit(win_cold), PRISM_OK, "req05 cold exit");
+
+  int32_t pw = 0, ph = 0;
+  prism_macos_host_get_physical_size(win_cold, &pw, &ph);
+  size_t fb_bytes = (size_t)pw * (size_t)ph * 4U;
+  uint8_t *fb_cold = (uint8_t *)malloc(fb_bytes);
+  uint8_t *fb_entry = (uint8_t *)malloc(fb_bytes);
+  uint8_t *fb_mid = (uint8_t *)malloc(fb_bytes);
+  CHECK(fb_cold != NULL && fb_entry != NULL && fb_mid != NULL, "req05 alloc pixel bufs");
+  M022_EXPECT_EQ_I32(prism_macos_host_read_pixels(win_cold, fb_cold, fb_bytes), PRISM_OK, "req05 read cold pixels");
+
+  /* Subtest A: Surface lost right before entering prism_macos_host_run_loop (entry auto-recovery). */
+  prism_macos_host_t *win_entry = prism_macos_host_create(&cfg);
+  M022_EXPECT(win_entry != NULL, "req05 win_entry created");
+  if (win_entry != NULL) {
+    M022_EXPECT_EQ_I32(prism_macos_host_render_frame(win_entry), PRISM_OK, "req05 win_entry frame 0");
+    M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_move(win_entry, 96.0, 128.0, 0), PRISM_OK, "req05 entry move");
+    M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_down(win_entry, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "req05 entry down 1");
+    M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_up(win_entry, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "req05 entry up 1");
+    M022_EXPECT_EQ_I32(prism_macos_host_dispatch_event_only(win_entry, &ev_vis), PRISM_OK, "req05 entry vis");
+    int32_t rendered = 0;
+    M022_EXPECT_EQ_I32(prism_macos_host_tick_vsync(win_entry, &rendered), PRISM_OK, "req05 entry tick 1");
+    M022_EXPECT_EQ_I32(prism_macos_host_inject_surface_loss(win_entry), PRISM_OK, "req05 entry inject surface loss");
+    M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_down(win_entry, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "req05 entry coalesced down 2");
+    M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_up(win_entry, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "req05 entry coalesced up 2");
+    M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_exit(win_entry), PRISM_OK, "req05 entry coalesced exit");
+    M022_EXPECT_EQ_I32(prism_macos_host_run_loop(win_entry, 1, 1500), PRISM_OK, "req05 entry run_loop auto-recovered");
+    prism_macos_host_stats_t st_entry = prism_macos_host_get_stats(win_entry);
+    M022_EXPECT_EQ_I32(st_entry.run_loop_timed_out, 0, "req05 entry run_loop no timeout");
+    M022_EXPECT_EQ_I32(st_entry.surface_loss_count, 1, "req05 entry surface_loss_count == 1");
+    M022_EXPECT_EQ_I32(st_entry.surface_loss_rejects, 1, "req05 entry surface_loss_rejects == 1");
+    M022_EXPECT_EQ_I32(st_entry.surface_auto_recovery_attempts, 1, "req05 entry auto_recovery_attempts == 1");
+    M022_EXPECT_EQ_I32(st_entry.surface_auto_recovery_failures, 0, "req05 entry auto_recovery_failures == 0");
+    M022_EXPECT_EQ_I32(st_entry.surface_recovery_count, 1, "req05 entry surface_recovery_count == 1");
+    M022_EXPECT_EQ_I32(st_entry.surface_recovery_halted, 0, "req05 entry recovery not halted");
+    int32_t read_rc = prism_macos_host_read_pixels(win_entry, fb_entry, fb_bytes);
+    M022_EXPECT_EQ_I32(read_rc, PRISM_OK, "req05 read entry recovered pixels");
+    if (read_rc == PRISM_OK) {
+      M022_EXPECT(memcmp(fb_entry, fb_cold, fb_bytes) == 0,
+                  "req05 entry auto-recovered pixels byte-exact with cold render");
+    }
+  }
+
+  /* Subtest B: Live mid-RunLoop surface loss recovered inside macos_run_loop_vsync_step. */
+  prism_macos_host_t *win_mid = prism_macos_host_create(&cfg);
+  M022_EXPECT(win_mid != NULL, "req05 win_mid created");
+  if (win_mid != NULL) {
+    M022_EXPECT_EQ_I32(prism_macos_host_render_frame(win_mid), PRISM_OK, "req05 win_mid frame 0");
+    M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_move(win_mid, 96.0, 128.0, 0), PRISM_OK, "req05 mid move");
+    M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_down(win_mid, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "req05 mid down 1");
+    M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_up(win_mid, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "req05 mid up 1");
+    M022_EXPECT_EQ_I32(prism_macos_host_dispatch_event_only(win_mid, &ev_vis), PRISM_OK, "req05 mid vis");
+    int32_t rendered = 0;
+    M022_EXPECT_EQ_I32(prism_macos_host_tick_vsync(win_mid, &rendered), PRISM_OK, "req05 mid tick 1");
+    {
+      PrismTestM022TimerHelper *helper = [[PrismTestM022TimerHelper alloc] init];
+      helper.host = win_mid;
+      helper.mode = 0;
+      NSTimer *t = [NSTimer timerWithTimeInterval:0.030
+                                           target:helper
+                                         selector:@selector(onTick:)
+                                         userInfo:nil
+                                          repeats:YES];
+      [[NSRunLoop mainRunLoop] addTimer:t forMode:NSRunLoopCommonModes];
+      M022_EXPECT_EQ_I32(prism_macos_host_run_loop(win_mid, 0, 1500), PRISM_OK, "req05 mid run_loop ok");
+      [t invalidate];
+      helper.host = NULL;
+    }
+    prism_macos_host_stats_t st_mid = prism_macos_host_get_stats(win_mid);
+    M022_EXPECT_EQ_I32(st_mid.run_loop_timed_out, 0, "req05 mid run_loop no timeout");
+    M022_EXPECT_EQ_I32(st_mid.surface_loss_count, 1, "req05 mid surface_loss_count == 1");
+    M022_EXPECT_EQ_I32(st_mid.surface_loss_rejects, 1, "req05 mid surface_loss_rejects == 1");
+    M022_EXPECT_EQ_I32(st_mid.surface_auto_recovery_attempts, 1, "req05 mid auto_recovery_attempts == 1");
+    M022_EXPECT_EQ_I32(st_mid.surface_auto_recovery_failures, 0, "req05 mid auto_recovery_failures == 0");
+    M022_EXPECT_EQ_I32(st_mid.surface_recovery_count, 1, "req05 mid surface_recovery_count == 1");
+    M022_EXPECT_EQ_I32(st_mid.surface_recovery_halted, 0, "req05 mid recovery not halted");
+    M022_EXPECT(st_mid.vsync_frames_rendered >= 2, "req05 mid recovery counted in vsync_frames_rendered");
+    int32_t read_rc = prism_macos_host_read_pixels(win_mid, fb_mid, fb_bytes);
+    M022_EXPECT_EQ_I32(read_rc, PRISM_OK, "req05 read mid recovered pixels");
+    if (read_rc == PRISM_OK) {
+      M022_EXPECT(memcmp(fb_mid, fb_cold, fb_bytes) == 0,
+                  "req05 mid-RunLoop auto-recovered pixels byte-exact with cold render");
+    }
+  }
+
+  /* Subtest C: Persistent surface recovery failure hits anti-infinite-loop cap of 3 and stops retrying. */
+  prism_macos_host_t *win_cap = prism_macos_host_create(&cfg);
+  prism_macos_host_stats_t st_cap;
+  memset(&st_cap, 0, sizeof(st_cap));
+  M022_EXPECT(win_cap != NULL, "req05 win_cap created");
+  if (win_cap != NULL) {
+    M022_EXPECT_EQ_I32(prism_macos_host_render_frame(win_cap), PRISM_OK, "req05 win_cap frame 0");
+    M022_EXPECT_EQ_I32(prism_macos_host_set_fail_surface_recovery_for_test(win_cap, 1), PRISM_OK, "req05 enable fail recovery");
+    M022_EXPECT_EQ_I32(prism_macos_host_inject_surface_loss(win_cap), PRISM_OK, "req05 cap inject surface loss");
+    {
+      PrismTestM022TimerHelper *helper = [[PrismTestM022TimerHelper alloc] init];
+      helper.host = win_cap;
+      helper.mode = 1;
+      NSTimer *t = [NSTimer timerWithTimeInterval:0.030
+                                           target:helper
+                                         selector:@selector(onTick:)
+                                         userInfo:nil
+                                          repeats:YES];
+      [[NSRunLoop mainRunLoop] addTimer:t forMode:NSRunLoopCommonModes];
+      M022_EXPECT_EQ_I32(prism_macos_host_run_loop(win_cap, 0, 2000), PRISM_OK, "req05 cap run_loop ok");
+      [t invalidate];
+      helper.host = NULL;
+    }
+    st_cap = prism_macos_host_get_stats(win_cap);
+    M022_EXPECT_EQ_I32(st_cap.run_loop_timed_out, 0, "req05 cap run_loop did not spin/timeout");
+    M022_EXPECT_EQ_I32(st_cap.surface_auto_recovery_attempts, 3, "req05 cap attempts strictly capped at 3");
+    M022_EXPECT_EQ_I32(st_cap.surface_auto_recovery_failures, 3, "req05 cap failures == 3");
+    M022_EXPECT_EQ_I32(st_cap.surface_recovery_count, 0, "req05 cap recovery_count == 0");
+    M022_EXPECT_EQ_I32(st_cap.surface_recovery_halted, 1, "req05 cap recovery_halted == 1");
+    M022_EXPECT_EQ_I32(st_cap.last_surface_recovery_error, PRISM_ERR_MACOS_SURFACE_LOST, "req05 cap recorded error");
+    M022_EXPECT_EQ_I32(st_cap.surface_loss_rejects, 3, "req05 cap halted before wasting extra rejects");
+
+    /* Once fault clears, manual recovery succeeds and clears halted flag. */
+    M022_EXPECT_EQ_I32(prism_macos_host_set_fail_surface_recovery_for_test(win_cap, 0), PRISM_OK, "req05 clear fail recovery");
+    M022_EXPECT_EQ_I32(prism_macos_host_recover_surface(win_cap), PRISM_OK, "req05 manual recovery after halt ok");
+    prism_macos_host_stats_t st_cap_after = prism_macos_host_get_stats(win_cap);
+    M022_EXPECT_EQ_I32(st_cap_after.surface_recovery_halted, 0, "req05 halted cleared after recovery");
+    M022_EXPECT_EQ_I32(st_cap_after.last_surface_recovery_error, PRISM_OK, "req05 last error cleared");
+    M022_EXPECT_EQ_I32(st_cap_after.surface_recovery_count, 1, "req05 manual recovery_count == 1");
+  }
+
+  /* Subtest D: Single failed recovery followed by successful recovery resets consecutive failure counter. */
+  prism_macos_host_t *win_reset = prism_macos_host_create(&cfg);
+  prism_macos_host_stats_t st_reset;
+  memset(&st_reset, 0, sizeof(st_reset));
+  M022_EXPECT(win_reset != NULL, "req05 win_reset created");
+  if (win_reset != NULL) {
+    M022_EXPECT_EQ_I32(prism_macos_host_render_frame(win_reset), PRISM_OK, "req05 win_reset frame 0");
+    M022_EXPECT_EQ_I32(prism_macos_host_set_fail_surface_recovery_for_test(win_reset, 1), PRISM_OK, "req05 reset enable 1st fail");
+    M022_EXPECT_EQ_I32(prism_macos_host_inject_surface_loss(win_reset), PRISM_OK, "req05 reset inject surface loss");
+    {
+      PrismTestM022TimerHelper *helper = [[PrismTestM022TimerHelper alloc] init];
+      helper.host = win_reset;
+      helper.mode = 2;
+      NSTimer *t = [NSTimer timerWithTimeInterval:0.035
+                                           target:helper
+                                         selector:@selector(onTick:)
+                                         userInfo:nil
+                                          repeats:YES];
+      [[NSRunLoop mainRunLoop] addTimer:t forMode:NSRunLoopCommonModes];
+      M022_EXPECT_EQ_I32(prism_macos_host_run_loop(win_reset, 0, 2000), PRISM_OK, "req05 reset run_loop ok");
+      [t invalidate];
+      helper.host = NULL;
+    }
+    st_reset = prism_macos_host_get_stats(win_reset);
+    M022_EXPECT_EQ_I32(st_reset.run_loop_timed_out, 0, "req05 reset run_loop no timeout");
+    M022_EXPECT_EQ_I32(st_reset.surface_auto_recovery_attempts, 2, "req05 reset attempts == 2 (1 fail + 1 succeed)");
+    M022_EXPECT_EQ_I32(st_reset.surface_auto_recovery_failures, 1, "req05 reset failures == 1");
+    M022_EXPECT_EQ_I32(st_reset.surface_recovery_count, 1, "req05 reset recovery_count == 1");
+    M022_EXPECT_EQ_I32(st_reset.surface_recovery_halted, 0, "req05 reset halted == 0");
+    M022_EXPECT_EQ_I32(st_reset.last_surface_recovery_error, PRISM_OK, "req05 reset last_error cleared");
+  }
+
+  prism_session_diagnostics_t d1, d2, d3, d4, d5;
+  prism_macos_host_stats_t f1, f2, f3, f4, f5;
+  if (win_entry != NULL) M022_EXPECT_EQ_I32((int32_t)prism_macos_host_destroy(win_entry, &d1, &f1), 0, "req05 win_entry leaked 0");
+  if (win_mid != NULL) M022_EXPECT_EQ_I32((int32_t)prism_macos_host_destroy(win_mid, &d2, &f2), 0, "req05 win_mid leaked 0");
+  if (win_cap != NULL) M022_EXPECT_EQ_I32((int32_t)prism_macos_host_destroy(win_cap, &d3, &f3), 0, "req05 win_cap leaked 0");
+  if (win_reset != NULL) M022_EXPECT_EQ_I32((int32_t)prism_macos_host_destroy(win_reset, &d4, &f4), 0, "req05 win_reset leaked 0");
+  M022_EXPECT_EQ_I32((int32_t)prism_macos_host_destroy(win_cold, &d5, &f5), 0, "req05 win_cold leaked 0");
+  free(fb_cold);
+  free(fb_entry);
+  free(fb_mid);
+  M022_EXPECT_EQ_I32(d5.is_strictly_clean, 1, "req05 runtime strictly clean");
+  M022_EXPECT_EQ_I32(prism_macos_text_global_live_count(), 0, "req05 ct_live == 0");
+  M022_EXPECT_EQ_I32(prism_macos_menu_live_object_count(), 0, "req05 menu_live == 0");
+  M022_EXPECT_EQ_I32(prism_macos_a11y_live_element_count(), 0, "req05 a11y_live == 0");
+
+  printf("  [ok] m02_2_req05_macos_run_loop_surface_loss_auto_recovery (%s, entry=1 mid=1 cap=%d/3 reset=%d/2)\n",
+         label,
+         st_cap.surface_auto_recovery_failures,
+         st_reset.surface_recovery_count);
+}
+
+static void test_m02_2_req07_macos_display_link_no_fallback_timer_and_fallback_path(void) {
+  g_tests_run += 1;
+
+  /* Subtest A: Default macOS 14+ CADisplayLink path -> fb_ticks == 0, dl_ticks >= 1. */
+  prism_macos_host_config_t cfg = prism_macos_host_onscreen_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 900.0;
+  cfg.logical_height = 600.0;
+  cfg.scale_factor = 1.0;
+  cfg.vsync_coalescing = 1;
+  cfg.caret_blink_interval_ms = 40;
+  cfg.use_isolated_pasteboard = 1;
+
+  prism_macos_host_t *host_dl = prism_macos_host_create(&cfg);
+  CHECK(host_dl != NULL, "req07 dl host created");
+  if (host_dl == NULL) return;
+  M022_EXPECT_EQ_I32(prism_macos_host_render_frame(host_dl), PRISM_OK, "req07 dl initial render");
+  M022_EXPECT_EQ_I32(prism_macos_host_send_workspace_action(host_dl, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+                     PRISM_OK, "req07 dl focus editor");
+  M022_EXPECT_EQ_I32(prism_macos_host_run_loop(host_dl, 3, 5000), PRISM_OK, "req07 dl run_loop ok");
+  prism_macos_host_stats_t st_dl = prism_macos_host_get_stats(host_dl);
+  M022_EXPECT_EQ_I32(st_dl.run_loop_timed_out, 0, "req07 dl no timeout");
+  M022_EXPECT_EQ_I32(st_dl.display_link_active, 0, "req07 dl invalidated after run_loop");
+  M022_EXPECT_EQ_I32(st_dl.vsync_fallback_timer_active, 0, "req07 dl fallback inactive after run_loop");
+  if (st_dl.display_link_available == 1) {
+    M022_EXPECT(st_dl.display_link_ticks >= 1, "req07 dl_api==1 -> dl_ticks >= 1");
+    M022_EXPECT_EQ_I32(st_dl.fallback_timer_ticks, 0, "req07 dl_api==1 -> fb_ticks == 0 (no 62.5Hz fallback)");
+  }
+
+  prism_session_diagnostics_t d_dl;
+  prism_macos_host_stats_t f_dl;
+  M022_EXPECT_EQ_I32((int32_t)prism_macos_host_destroy(host_dl, &d_dl, &f_dl), 0, "req07 dl leaked 0");
+  M022_EXPECT_EQ_I32(f_dl.caret_blink_timer_active, 0, "req07 dl blink timer 0 on destroy");
+  M022_EXPECT_EQ_I32(f_dl.display_link_active, 0, "req07 dl active 0 on destroy");
+  M022_EXPECT_EQ_I32(f_dl.vsync_fallback_timer_active, 0, "req07 dl fallback 0 on destroy");
+  M022_EXPECT_EQ_I32(d_dl.is_strictly_clean, 1, "req07 dl strictly clean");
+
+  /* Subtest B: Fallback path when CADisplayLink unavailable -> fb_ticks >= 1, dl_ticks == 0. */
+  prism_macos_host_t *host_fb = prism_macos_host_create(&cfg);
+  CHECK(host_fb != NULL, "req07 fb host created");
+  if (host_fb == NULL) return;
+  M022_EXPECT_EQ_I32(prism_macos_host_set_disable_display_link_for_test(host_fb, 1), PRISM_OK, "req07 disable dl");
+  M022_EXPECT_EQ_I32(prism_macos_host_render_frame(host_fb), PRISM_OK, "req07 fb initial render");
+  M022_EXPECT_EQ_I32(prism_macos_host_send_workspace_action(host_fb, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+                     PRISM_OK, "req07 fb focus editor");
+  M022_EXPECT_EQ_I32(prism_macos_host_run_loop(host_fb, 3, 5000), PRISM_OK, "req07 fb run_loop ok");
+  prism_macos_host_stats_t st_fb = prism_macos_host_get_stats(host_fb);
+  M022_EXPECT_EQ_I32(st_fb.run_loop_timed_out, 0, "req07 fb no timeout");
+  M022_EXPECT_EQ_I32(st_fb.display_link_available, 0, "req07 fb dl_api == 0");
+  M022_EXPECT_EQ_I32(st_fb.display_link_ticks, 0, "req07 fb dl_ticks == 0");
+  M022_EXPECT(st_fb.fallback_timer_ticks >= 1, "req07 fb dl_api==0 -> fb_ticks >= 1");
+  M022_EXPECT(st_fb.vsync_frames_rendered >= 3, "req07 fb rendered >= 3 frames");
+  M022_EXPECT(st_fb.caret_blink_ticks >= 1, "req07 fb blink_ticks >= 1");
+
+  prism_session_diagnostics_t d_fb;
+  prism_macos_host_stats_t f_fb;
+  M022_EXPECT_EQ_I32((int32_t)prism_macos_host_destroy(host_fb, &d_fb, &f_fb), 0, "req07 fb leaked 0");
+  M022_EXPECT_EQ_I32(f_fb.caret_blink_timer_active, 0, "req07 fb blink timer 0 on destroy");
+  M022_EXPECT_EQ_I32(f_fb.vsync_fallback_timer_active, 0, "req07 fb fallback 0 on destroy");
+  M022_EXPECT_EQ_I32(d_fb.is_strictly_clean, 1, "req07 fb strictly clean");
+
+  printf("  [ok] m02_2_req07_macos_display_link_no_fallback (dl_api=%d dl_ticks=%d fb_ticks=%d | fallback_fb_ticks=%d)\n",
+         st_dl.display_link_available,
+         st_dl.display_link_ticks,
+         st_dl.fallback_timer_ticks,
+         st_fb.fallback_timer_ticks);
+}
+
+static void test_m02_2_req07_macos_caret_blink_idle_focus_transitions_and_resign_become_key(void) {
+  g_tests_run += 1;
+  prism_macos_host_config_t cfg = prism_macos_host_onscreen_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 900.0;
+  cfg.logical_height = 600.0;
+  cfg.scale_factor = 1.0;
+  cfg.vsync_coalescing = 1;
+  cfg.caret_blink_interval_ms = 35;
+  cfg.use_isolated_pasteboard = 1;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "req07 blink host created");
+  if (host == NULL) return;
+
+  /* 1. Immediately after create & render (no focused editor): timer MUST stay inactive. */
+  prism_macos_host_stats_t st = prism_macos_host_get_stats(host);
+  M022_EXPECT_EQ_I32(st.window_has_focus, 1, "req07 initial window_has_focus == 1");
+  M022_EXPECT_EQ_I32(st.has_focused_editor, 0, "req07 initial has_focused_editor == 0");
+  M022_EXPECT_EQ_I32(st.caret_blink_timer_active, 0, "req07 no focused editor -> blink timer inactive after create");
+
+  M022_EXPECT_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "req07 initial render");
+  st = prism_macos_host_get_stats(host);
+  M022_EXPECT_EQ_I32(st.caret_blink_timer_active, 0, "req07 no focused editor -> blink timer inactive after render");
+
+  /* Run idle RunLoop for 150ms (>4 blink intervals) without focused editor -> 0 blink ticks, 0 commits, 0 draws. */
+  int32_t commits_idle0 = st.commit_calls;
+  int32_t draws_idle0 = st.backing_draw_count;
+  int32_t vsync_idle0 = st.vsync_frames_rendered;
+  M022_EXPECT_EQ_I32(prism_macos_host_run_loop(host, 0, 150), PRISM_OK, "req07 idle no-editor run_loop");
+  st = prism_macos_host_get_stats(host);
+  M022_EXPECT_EQ_I32(st.caret_blink_timer_active, 0, "req07 idle no-editor blink timer still 0");
+  M022_EXPECT_EQ_I32(st.caret_blink_ticks, 0, "req07 idle no-editor 0 blink ticks");
+  M022_EXPECT_EQ_I32(st.commit_calls, commits_idle0, "req07 idle no-editor 0 redundant commits");
+  M022_EXPECT_EQ_I32(st.backing_draw_count, draws_idle0, "req07 idle no-editor 0 redundant draws");
+  M022_EXPECT_EQ_I32(st.vsync_frames_rendered, vsync_idle0, "req07 idle no-editor 0 redundant vsync frames");
+  if (st.display_link_available == 1) {
+    M022_EXPECT_EQ_I32(st.fallback_timer_ticks, 0, "req07 idle no-editor fb_ticks == 0");
+  }
+
+  /* 2. FOCUS_EDITOR transitions 0 -> 1 immediately BEFORE run_loop. */
+  M022_EXPECT_EQ_I32(prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+                     PRISM_OK, "req07 FOCUS_EDITOR");
+  st = prism_macos_host_get_stats(host);
+  M022_EXPECT_EQ_I32(st.has_focused_editor, 1, "req07 FOCUS_EDITOR -> has_focused_editor == 1");
+  M022_EXPECT_EQ_I32(st.caret_blink_timer_active, 1, "req07 FOCUS_EDITOR -> blink timer immediately active before run_loop");
+
+  /* 3. Tab away (in vsync_coalescing=1 -> dispatch_event_only) transitions 1 -> 0 immediately. */
+  const uint16_t u16_tab[1] = {0x0009};
+  M022_EXPECT_EQ_I32(prism_macos_host_send_ns_key_down(host, 0x30, u16_tab, 1, u16_tab, 1, 0, 0),
+                     PRISM_OK, "req07 Tab away from editor");
+  prism_interaction_state_t istate;
+  M022_EXPECT_EQ_I32(prism_macos_host_query_interaction_state(host, &istate), PRISM_OK, "req07 query istate after Tab");
+  M022_EXPECT_EQ_I32(istate.has_focused_editor, 0, "req07 Tab moved focus off editor");
+  st = prism_macos_host_get_stats(host);
+  M022_EXPECT_EQ_I32(st.has_focused_editor, 0, "req07 host cached has_focused_editor == 0");
+  M022_EXPECT_EQ_I32(st.caret_blink_timer_active, 0, "req07 Tab off editor -> blink timer immediately inactive");
+  int32_t rendered = 0;
+  M022_EXPECT_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "req07 flush Tab frame");
+
+  /* 4. Re-focus editor, then windowDidResignKey: pauses blink timer with 0 redundant frames while resigned. */
+  M022_EXPECT_EQ_I32(prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+                     PRISM_OK, "req07 re-focus editor");
+  st = prism_macos_host_get_stats(host);
+  M022_EXPECT_EQ_I32(st.caret_blink_timer_active, 1, "req07 re-focused -> blink timer active");
+
+  M022_EXPECT_EQ_I32(prism_macos_host_trigger_resign_key(host), PRISM_OK, "req07 trigger resignKey");
+  st = prism_macos_host_get_stats(host);
+  M022_EXPECT_EQ_I32(st.window_has_focus, 0, "req07 resignKey -> window_has_focus == 0");
+  M022_EXPECT_EQ_I32(st.has_focused_editor, 1, "req07 resignKey preserves editor focus state");
+  M022_EXPECT_EQ_I32(st.caret_blink_timer_active, 0, "req07 resignKey -> blink timer immediately paused");
+
+  int32_t commits_resign = st.commit_calls;
+  int32_t draws_resign = st.backing_draw_count;
+  int32_t blinks_resign = st.caret_blink_ticks;
+  M022_EXPECT_EQ_I32(prism_macos_host_run_loop(host, 0, 150), PRISM_OK, "req07 resigned run_loop");
+  st = prism_macos_host_get_stats(host);
+  M022_EXPECT_EQ_I32(st.caret_blink_timer_active, 0, "req07 resigned -> blink timer stays 0");
+  M022_EXPECT_EQ_I32(st.caret_blink_ticks, blinks_resign, "req07 resigned -> 0 blink ticks");
+  M022_EXPECT_EQ_I32(st.commit_calls, commits_resign, "req07 resigned -> 0 redundant commits");
+  M022_EXPECT_EQ_I32(st.backing_draw_count, draws_resign, "req07 resigned -> 0 redundant draws");
+
+  /* 5. windowDidBecomeKey: resumes blink timer automatically and drives real blink micro-damage draws. */
+  M022_EXPECT_EQ_I32(prism_macos_host_trigger_become_key(host), PRISM_OK, "req07 trigger becomeKey");
+  st = prism_macos_host_get_stats(host);
+  M022_EXPECT_EQ_I32(st.window_has_focus, 1, "req07 becomeKey -> window_has_focus == 1");
+  M022_EXPECT_EQ_I32(st.caret_blink_timer_active, 1, "req07 becomeKey -> blink timer immediately resumed");
+
+  int32_t commits_resume = st.commit_calls;
+  int32_t draws_resume = st.backing_draw_count;
+  int32_t blinks_resume = st.caret_blink_ticks;
+  M022_EXPECT_EQ_I32(prism_macos_host_run_loop(host, 2, 3000), PRISM_OK, "req07 resumed run_loop");
+  st = prism_macos_host_get_stats(host);
+  M022_EXPECT_EQ_I32(st.run_loop_timed_out, 0, "req07 resumed run_loop no timeout");
+  M022_EXPECT(st.caret_blink_ticks - blinks_resume >= 1, "req07 resumed -> >= 1 blink tick");
+  M022_EXPECT(st.commit_calls - commits_resume >= 2, "req07 resumed -> >= 2 commits");
+  M022_EXPECT(st.backing_draw_count - draws_resume >= 1, "req07 resumed -> >= 1 real micro-damage draw");
+
+  /* 6. becomeKey when NO editor focused does NOT activate blink timer; interval 0 disables timer. */
+  M022_EXPECT_EQ_I32(prism_macos_host_send_ns_key_down(host, 0x30, u16_tab, 1, u16_tab, 1, 0, 0),
+                     PRISM_OK, "req07 Tab off editor before becomeKey negative check");
+  M022_EXPECT_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "req07 flush 2nd Tab");
+  M022_EXPECT_EQ_I32(prism_macos_host_trigger_resign_key(host), PRISM_OK, "req07 resignKey no-editor");
+  M022_EXPECT_EQ_I32(prism_macos_host_trigger_become_key(host), PRISM_OK, "req07 becomeKey no-editor");
+  st = prism_macos_host_get_stats(host);
+  M022_EXPECT_EQ_I32(st.window_has_focus, 1, "req07 becomeKey no-editor window_has_focus == 1");
+  M022_EXPECT_EQ_I32(st.has_focused_editor, 0, "req07 becomeKey no-editor has_focused_editor == 0");
+  M022_EXPECT_EQ_I32(st.caret_blink_timer_active, 0, "req07 becomeKey no-editor -> blink timer stays 0");
+
+  M022_EXPECT_EQ_I32(prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+                     PRISM_OK, "req07 focus editor before interval=0 check");
+  M022_EXPECT_EQ_I32(prism_macos_host_get_stats(host).caret_blink_timer_active, 1, "req07 active before interval=0");
+  M022_EXPECT_EQ_I32(prism_macos_host_set_caret_blink_interval_ms(host, 0), PRISM_OK, "req07 set interval=0");
+  M022_EXPECT_EQ_I32(prism_macos_host_get_stats(host).caret_blink_timer_active, 0, "req07 interval=0 stops timer");
+
+  prism_session_diagnostics_t final_diag;
+  prism_macos_host_stats_t final_stats;
+  M022_EXPECT_EQ_I32((int32_t)prism_macos_host_destroy(host, &final_diag, &final_stats), 0, "req07 blink host leaked 0");
+  M022_EXPECT_EQ_I32(final_stats.caret_blink_timer_active, 0, "req07 blink timer 0 on destroy");
+  M022_EXPECT_EQ_I32(final_diag.is_strictly_clean, 1, "req07 blink host strictly clean");
+  M022_EXPECT_EQ_I32(prism_macos_text_global_live_count(), 0, "req07 blink ct_live == 0");
+  M022_EXPECT_EQ_I32(prism_macos_menu_live_object_count(), 0, "req07 blink menu_live == 0");
+  M022_EXPECT_EQ_I32(prism_macos_a11y_live_element_count(), 0, "req07 blink a11y_live == 0");
+
+  printf("  [ok] m02_2_req07_macos_caret_blink_idle_focus_and_resign_become_key (resumed_blinks=%d, resumed_draws=%d)\n",
+         st.caret_blink_ticks - blinks_resume,
+         st.backing_draw_count - draws_resume);
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -9524,6 +10008,11 @@ int main(void) {
     test_m02_1_req06_macos_app_menu_slot0_and_key_window_gating();
     test_m02_1_req06_macos_menu_command_source_and_f13_f24();
     test_m02_1_req06_macos_focus_priority_standard_edit_shortcuts();
+    /* Q-02 M-02.2 (REQ-05 & REQ-07): macOS RunLoop SURFACE_LOST auto-recovery, CADisplayLink no-fallback & focus/idle caret blink */
+    test_m02_2_req05_macos_run_loop_surface_loss_auto_recovery_and_retry_cap(PRISM_MACOS_BACKEND_AUTO, "AUTO/Metal");
+    test_m02_2_req05_macos_run_loop_surface_loss_auto_recovery_and_retry_cap(PRISM_MACOS_BACKEND_CG, "CG-fallback");
+    test_m02_2_req07_macos_display_link_no_fallback_timer_and_fallback_path();
+    test_m02_2_req07_macos_caret_blink_idle_focus_transitions_and_resign_become_key();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();
