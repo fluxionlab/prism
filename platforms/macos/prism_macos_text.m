@@ -228,6 +228,7 @@ int32_t prism_macos_text_measure(
   /* Empty text fast-path: valid shaped entry with 0 lines, symmetric CFRelease lifecycle. */
   if (text_utf16_len == 0) {
     shaped->frame = NULL;
+    shaped->ct_line_count = 0;
     shaped->line_count = 0;
     shaped->measured_width = 0.0;
     shaped->measured_height = ceil(target_line_h);
@@ -384,15 +385,30 @@ int32_t prism_macos_text_measure(
     used_lines = (CFIndex)params->max_lines;
   }
 
+  /*
+   * CoreText omits an empty trailing CTLine when text ends with '\n' (or '\r\n'),
+   * whereas DirectWrite emits a trailing zero-length line. Synthesize the trailing
+   * empty line when not truncated by max_lines so line_count, measured_height,
+   * caret_rect(utf16_len) and hit_test_point match DirectWrite 100%.
+   */
+  int has_trailing_nl =
+      (text_utf16_len > 0 && text_utf16[text_utf16_len - 1] == (uint16_t)'\n') ? 1 : 0;
+  int add_trailing_empty_line =
+      (used_lines > 0 && used_lines == total_lines && has_trailing_nl &&
+       (params->max_lines <= 0 || used_lines < (CFIndex)params->max_lines))
+          ? 1
+          : 0;
+  CFIndex alloc_lines = used_lines + (add_trailing_empty_line ? 1 : 0);
+
   if (used_lines > 0) {
     CGPoint *origins = (CGPoint *)calloc((size_t)used_lines, sizeof(CGPoint));
-    shaped->line_x = (double *)calloc((size_t)used_lines, sizeof(double));
-    shaped->line_baseline_y = (double *)calloc((size_t)used_lines, sizeof(double));
-    shaped->line_top = (double *)calloc((size_t)used_lines, sizeof(double));
-    shaped->line_height = (double *)calloc((size_t)used_lines, sizeof(double));
-    shaped->line_width = (double *)calloc((size_t)used_lines, sizeof(double));
-    shaped->line_start_utf16 = (int32_t *)calloc((size_t)used_lines, sizeof(int32_t));
-    shaped->line_len_utf16 = (int32_t *)calloc((size_t)used_lines, sizeof(int32_t));
+    shaped->line_x = (double *)calloc((size_t)alloc_lines, sizeof(double));
+    shaped->line_baseline_y = (double *)calloc((size_t)alloc_lines, sizeof(double));
+    shaped->line_top = (double *)calloc((size_t)alloc_lines, sizeof(double));
+    shaped->line_height = (double *)calloc((size_t)alloc_lines, sizeof(double));
+    shaped->line_width = (double *)calloc((size_t)alloc_lines, sizeof(double));
+    shaped->line_start_utf16 = (int32_t *)calloc((size_t)alloc_lines, sizeof(int32_t));
+    shaped->line_len_utf16 = (int32_t *)calloc((size_t)alloc_lines, sizeof(int32_t));
     if (origins == NULL || shaped->line_x == NULL || shaped->line_baseline_y == NULL ||
         shaped->line_top == NULL || shaped->line_height == NULL || shaped->line_width == NULL ||
         shaped->line_start_utf16 == NULL || shaped->line_len_utf16 == NULL) {
@@ -412,7 +428,8 @@ int32_t prism_macos_text_measure(
     }
 
     CTFrameGetLineOrigins(frame, CFRangeMake(0, used_lines), origins);
-    shaped->line_count = (int32_t)used_lines;
+    shaped->ct_line_count = (int32_t)used_lines;
+    shaped->line_count = (int32_t)alloc_lines;
 
     double max_line_w = 0.0;
     double max_bottom = 0.0;
@@ -472,12 +489,37 @@ int32_t prism_macos_text_measure(
     }
     free(origins);
 
+    if (add_trailing_empty_line) {
+      CFIndex syn = used_lines;
+      double prev_top = shaped->line_top[used_lines - 1];
+      double prev_h = shaped->line_height[used_lines - 1];
+      double syn_top = prev_top + prev_h;
+      double syn_h = fmax(target_line_h, shaped->default_line_height);
+      if (!isfinite(syn_h) || syn_h <= 0.0) {
+        syn_h = shaped->default_line_height;
+      }
+      double syn_baseline_y = syn_top + font_ascent;
+      shaped->line_x[syn] = 0.0;
+      shaped->line_top[syn] = syn_top;
+      shaped->line_height[syn] = syn_h;
+      shaped->line_baseline_y[syn] = syn_baseline_y;
+      shaped->line_width[syn] = 0.0;
+      shaped->line_start_utf16[syn] = text_utf16_len;
+      shaped->line_len_utf16[syn] = 0;
+
+      double syn_bottom = syn_top + syn_h;
+      if (syn_bottom > max_bottom) {
+        max_bottom = syn_bottom;
+      }
+    }
+
     shaped->measured_width = ceil(max_line_w);
-    double min_h = (double)used_lines * target_line_h;
+    double min_h = (double)alloc_lines * target_line_h;
     shaped->measured_height = ceil(fmax(max_bottom, min_h));
     shaped->first_baseline = shaped->line_baseline_y[0];
-    shaped->last_baseline = shaped->line_baseline_y[used_lines - 1];
+    shaped->last_baseline = shaped->line_baseline_y[alloc_lines - 1];
   } else {
+    shaped->ct_line_count = 0;
     shaped->line_count = 0;
     shaped->measured_width = 0.0;
     shaped->measured_height = ceil(target_line_h);
@@ -531,7 +573,10 @@ int32_t prism_macos_text_draw(
     return PRISM_OK;
   }
   CFIndex avail_lines = CFArrayGetCount(lines);
-  int32_t draw_count = shaped->line_count;
+  int32_t draw_count = shaped->ct_line_count;
+  if (draw_count > shaped->line_count) {
+    draw_count = shaped->line_count;
+  }
   if ((CFIndex)draw_count > avail_lines) {
     draw_count = (int32_t)avail_lines;
   }
@@ -687,10 +732,14 @@ int32_t prism_macos_text_caret_rect(
     return PRISM_OK;
   }
   CFIndex avail_lines = CFArrayGetCount(lines);
-  int32_t line_count = shaped->line_count;
-  if ((CFIndex)line_count > avail_lines) {
-    line_count = (int32_t)avail_lines;
+  int32_t ct_lines = shaped->ct_line_count;
+  if (ct_lines > shaped->line_count) {
+    ct_lines = shaped->line_count;
   }
+  if ((CFIndex)ct_lines > avail_lines) {
+    ct_lines = (int32_t)avail_lines;
+  }
+  int32_t line_count = shaped->line_count;
   if (line_count <= 0) {
     out_rect->x = 0.0;
     out_rect->y = 0.0;
@@ -715,18 +764,21 @@ int32_t prism_macos_text_caret_rect(
     }
   }
 
-  int32_t ls = shaped->line_start_utf16[line_idx];
-  int32_t le = ls + shaped->line_len_utf16[line_idx];
-  int32_t query_off = off;
-  if (query_off < ls) {
-    query_off = ls;
-  } else if (query_off > le) {
-    query_off = le;
-  }
+  double x = shaped->line_x[line_idx];
+  if (line_idx < ct_lines) {
+    int32_t ls = shaped->line_start_utf16[line_idx];
+    int32_t le = ls + shaped->line_len_utf16[line_idx];
+    int32_t query_off = off;
+    if (query_off < ls) {
+      query_off = ls;
+    } else if (query_off > le) {
+      query_off = le;
+    }
 
-  CTLineRef line = (CTLineRef)CFArrayGetValueAtIndex(lines, (CFIndex)line_idx);
-  CGFloat x_off = CTLineGetOffsetForStringIndex(line, (CFIndex)query_off, NULL);
-  double x = shaped->line_x[line_idx] + (isfinite((double)x_off) ? (double)x_off : 0.0);
+    CTLineRef line = (CTLineRef)CFArrayGetValueAtIndex(lines, (CFIndex)line_idx);
+    CGFloat x_off = CTLineGetOffsetForStringIndex(line, (CFIndex)query_off, NULL);
+    x += (isfinite((double)x_off) ? (double)x_off : 0.0);
+  }
   if (x < 0.0) {
     x = 0.0;
   }
@@ -779,7 +831,10 @@ int32_t prism_macos_text_selection_rects(
     return PRISM_OK;
   }
   CFIndex avail_lines = CFArrayGetCount(lines);
-  int32_t line_count = shaped->line_count;
+  int32_t line_count = shaped->ct_line_count;
+  if (line_count > shaped->line_count) {
+    line_count = shaped->line_count;
+  }
   if ((CFIndex)line_count > avail_lines) {
     line_count = (int32_t)avail_lines;
   }
@@ -862,10 +917,14 @@ int32_t prism_macos_text_hit_test_point(
     return PRISM_OK;
   }
   CFIndex avail_lines = CFArrayGetCount(lines);
-  int32_t line_count = shaped->line_count;
-  if ((CFIndex)line_count > avail_lines) {
-    line_count = (int32_t)avail_lines;
+  int32_t ct_lines = shaped->ct_line_count;
+  if (ct_lines > shaped->line_count) {
+    ct_lines = shaped->line_count;
   }
+  if ((CFIndex)ct_lines > avail_lines) {
+    ct_lines = (int32_t)avail_lines;
+  }
+  int32_t line_count = shaped->line_count;
   if (line_count <= 0) {
     out_hit->utf16_offset = 0;
     out_hit->affinity = PRISM_TEXT_AFFINITY_LEADING;
@@ -903,6 +962,16 @@ int32_t prism_macos_text_hit_test_point(
     if (!found) {
       line_idx = best_idx;
     }
+  }
+
+  /* Synthetic trailing empty line has no backing CTLine; never index CTFrameGetLines OOB. */
+  if (line_idx >= ct_lines) {
+    out_hit->utf16_offset = shaped->line_start_utf16[line_idx];
+    out_hit->affinity = PRISM_TEXT_AFFINITY_LEADING;
+    out_hit->line_index = line_idx;
+    out_hit->reserved = 0;
+    *out_valid = 1;
+    return PRISM_OK;
   }
 
   CTLineRef line = (CTLineRef)CFArrayGetValueAtIndex(lines, (CFIndex)line_idx);

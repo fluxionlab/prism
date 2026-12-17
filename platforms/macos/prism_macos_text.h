@@ -28,6 +28,7 @@ typedef struct prism_macos_text_stats {
 typedef struct prism_macos_shaped_text {
   CTFontRef font;
   CTFrameRef frame;
+  int32_t ct_line_count;
   int32_t line_count;
   int32_t utf16_len;
   uint16_t *text_utf16;

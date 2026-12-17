@@ -8190,6 +8190,565 @@ static void test_p2_1_macos_other_mouse_side_buttons_back_forward_middle(void) {
   printf("  [ok] p2_1_macos_other_mouse_side_buttons_back_forward_middle (back=2 forward=2 middle=4 drags=2 clean=1)\n");
 }
 
+/* ---- Test 61 (M-01.2 REQ-01): macOS keyDown: -> NSTextInputContext & Option+<key> chars ---- */
+
+static void test_m01_2_macos_keydown_ime_input_context_and_option_chars(void) {
+  g_tests_run += 1;
+
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 960.0;
+  cfg.logical_height = 700.0;
+  cfg.scale_factor = 1.0;
+  cfg.use_isolated_pasteboard = 1;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "m01_2 keydown ime host created");
+  if (host == NULL) return;
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m01_2 frame 0 ok");
+
+  /* 0. No focused editor: keyDown: bypasses inputContext; Option+p carries printable UTF-16 text while Cmd/Ctrl+p suppress text (N-01) */
+  const uint16_t k_pi[1] = {0x03C0U};
+  const uint16_t k_p[1] = {'p'};
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x23, k_pi, 1, k_p, 1, PRISM_MODIFIER_ALT, 0),
+      PRISM_OK,
+      "m01_2 unfocused Option+p ok");
+  prism_macos_host_stats_t st_unfoc = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st_unfoc.ns_ime_keydown_routed_count, 0,
+               "m01_2 unfocused Option+p bypassed NSTextInputContext");
+  CHECK_EQ_I32(st_unfoc.ns_key_events_handled, 1, "m01_2 unfocused Option+p dispatched key event");
+  CHECK_EQ_I32(st_unfoc.last_key_event_tag, PRISM_KEY_CODE_CHAR, "m01_2 unfocused Option+p tag == CHAR");
+  CHECK_EQ_I32(st_unfoc.last_key_event_mods, PRISM_MODIFIER_ALT, "m01_2 unfocused Option+p mods == ALT");
+  CHECK_EQ_I32(st_unfoc.last_key_event_text_len, 1,
+               "m01_2 macos_dispatch_ns_key_event allows Option+<key> printable text payload");
+  CHECK_EQ_I32((int32_t)st_unfoc.last_key_event_first_utf16, 0x03C0,
+               "m01_2 unfocused Option+p text payload == U+03C0 ('π')");
+
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x23, k_p, 1, k_p, 1, PRISM_MODIFIER_META, 0),
+      PRISM_OK,
+      "m01_2 unfocused Cmd+p ok");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).last_key_event_text_len, 0,
+               "m01_2 Cmd+p suppresses text payload");
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x23, k_p, 1, k_p, 1, PRISM_MODIFIER_CTRL, 0),
+      PRISM_OK,
+      "m01_2 unfocused Ctrl+p ok");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).last_key_event_text_len, 0,
+               "m01_2 Ctrl+p suppresses text payload");
+
+  /* Focus row 0 editor ("Hello") */
+  CHECK_EQ_I32(
+      prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+      PRISM_OK,
+      "m01_2 focus editor-row-0");
+
+  prism_macos_host_stats_t st0 = prism_macos_host_get_stats(host);
+  prism_workspace_snapshot_t snap;
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "m01_2 initial snap");
+  CHECK(u16_equals_ascii(snap.editor_text_utf16, snap.editor_text_utf16_len, "Hello"),
+        "m01_2 initial text == 'Hello'");
+
+  /* 1. Real NSEvent keyDown: for 'x' on focused editor must route via inputContext -> insertText: without double insert */
+  const uint16_t k_x[1] = {'x'};
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x07, k_x, 1, k_x, 1, 0, 0),
+      PRISM_OK,
+      "m01_2 keyDown 'x' ok");
+  prism_macos_host_stats_t st1 = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st1.ns_ime_keydown_routed_count, st0.ns_ime_keydown_routed_count + 1,
+               "m01_2 keyDown 'x' routed to NSTextInputContext");
+  CHECK_EQ_I32(st1.ns_ime_events_handled, st0.ns_ime_events_handled + 1,
+               "m01_2 keyDown 'x' routed through NSTextInputContext -> insertText:");
+  CHECK_EQ_I32(st1.ns_key_events_handled, st0.ns_key_events_handled,
+               "m01_2 keyDown 'x' did NOT double-dispatch macos_dispatch_ns_key_event");
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "m01_2 snap after 'x'");
+  CHECK(u16_equals_ascii(snap.editor_text_utf16, snap.editor_text_utf16_len, "Hellox"),
+        "m01_2 editor text == 'Hellox' (no duplicate insertion)");
+
+  /* 2. Option+<key> printable character ('π' U+03C0) via keyDown: -> inputContext -> insertText: */
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x23, k_pi, 1, k_p, 1, PRISM_MODIFIER_ALT, 0),
+      PRISM_OK,
+      "m01_2 keyDown Option+p ('π') ok");
+  prism_macos_host_stats_t st2 = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st2.ns_ime_keydown_routed_count, st1.ns_ime_keydown_routed_count + 1,
+               "m01_2 Option+p routed to NSTextInputContext");
+  CHECK_EQ_I32(st2.ns_ime_events_handled, st1.ns_ime_events_handled + 1,
+               "m01_2 Option+p routed through NSTextInputContext -> insertText:");
+  CHECK_EQ_I32(st2.ns_key_events_handled, st1.ns_key_events_handled,
+               "m01_2 Option+p did NOT double-dispatch key event");
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "m01_2 snap after Option+p");
+  const uint16_t expected_hellox_pi[7] = {'H', 'e', 'l', 'l', 'o', 'x', 0x03C0U};
+  CHECK(u16_equals_units(snap.editor_text_utf16, snap.editor_text_utf16_len, expected_hellox_pi, 7),
+        "m01_2 editor text == 'Helloxπ' after Option+p");
+
+  /* 3. Non-composition keys (ArrowLeft, Shift+ArrowLeft, Option+ArrowLeft, Backspace repeat, Cmd+A) */
+  const uint16_t k_left[1] = {NSLeftArrowFunctionKey};
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x7B, k_left, 1, k_left, 1, 0, 0),
+      PRISM_OK,
+      "m01_2 ArrowLeft ok");
+  prism_macos_host_stats_t st3 = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st3.ns_key_events_handled, st2.ns_key_events_handled + 1,
+               "m01_2 ArrowLeft fell back to macos_dispatch_ns_key_event exactly once");
+  CHECK_EQ_I32(st3.last_key_event_tag, PRISM_KEY_CODE_ARROW_LEFT, "m01_2 ArrowLeft tag");
+  CHECK_EQ_I32(st3.last_key_event_mods, 0, "m01_2 ArrowLeft mods == 0");
+  CHECK_EQ_I32(st3.last_key_event_kind, PRISM_KEY_KIND_DOWN, "m01_2 ArrowLeft kind == DOWN");
+  int32_t s_loc = -1, s_len = -1;
+  CHECK_EQ_I32(prism_macos_host_ime_selected_range(host, &s_loc, &s_len), 1, "m01_2 selectedRange after ArrowLeft");
+  CHECK_EQ_I32(s_loc, 6, "m01_2 caret moved left to 6");
+  CHECK_EQ_I32(s_len, 0, "m01_2 selection collapsed");
+
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x7B, k_left, 1, k_left, 1, PRISM_MODIFIER_SHIFT, 0),
+      PRISM_OK,
+      "m01_2 Shift+ArrowLeft ok");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).last_key_event_mods, PRISM_MODIFIER_SHIFT,
+               "m01_2 Shift+ArrowLeft preserved PRISM_MODIFIER_SHIFT");
+  CHECK_EQ_I32(prism_macos_host_ime_selected_range(host, &s_loc, &s_len), 1, "m01_2 selectedRange after Shift+Left");
+  CHECK_EQ_I32(s_loc, 5, "m01_2 Shift+Left extended selection start to 5");
+  CHECK_EQ_I32(s_len, 1, "m01_2 Shift+Left preserved PRISM_MODIFIER_SHIFT (len == 1)");
+
+  const uint16_t k_bs[1] = {0x007FU};
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x33, k_bs, 1, k_bs, 1, 0, 1),
+      PRISM_OK,
+      "m01_2 Backspace repeat ok");
+  prism_macos_host_stats_t st_bs = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st_bs.last_key_event_kind, PRISM_KEY_KIND_REPEAT,
+               "m01_2 Backspace preserved isARepeat == PRISM_KEY_KIND_REPEAT");
+  CHECK_EQ_I32(st_bs.last_key_event_tag, PRISM_KEY_CODE_BACKSPACE, "m01_2 Backspace tag");
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "m01_2 snap after Backspace");
+  const uint16_t expected_hello_pi[6] = {'H', 'e', 'l', 'l', 'o', 0x03C0U};
+  CHECK(u16_equals_units(snap.editor_text_utf16, snap.editor_text_utf16_len, expected_hello_pi, 6),
+        "m01_2 Backspace deleted selected 'x' once -> 'Helloπ'");
+
+  /* Option+ArrowLeft preserves PRISM_MODIFIER_ALT through doCommandBySelector: fallback */
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x7B, k_left, 1, k_left, 1, PRISM_MODIFIER_ALT, 0),
+      PRISM_OK,
+      "m01_2 Option+ArrowLeft ok");
+  prism_macos_host_stats_t st_opt_left = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st_opt_left.last_key_event_tag, PRISM_KEY_CODE_ARROW_LEFT, "m01_2 Option+Left tag");
+  CHECK_EQ_I32(st_opt_left.last_key_event_mods, PRISM_MODIFIER_ALT,
+               "m01_2 Option+Left preserved PRISM_MODIFIER_ALT");
+
+  /* Cmd+A when not composing bypasses inputContext and selects all */
+  const uint16_t k_a[1] = {'a'};
+  int32_t routed_before_cmd_a = st_opt_left.ns_ime_keydown_routed_count;
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x00, k_a, 1, k_a, 1, PRISM_MODIFIER_META, 0),
+      PRISM_OK,
+      "m01_2 Cmd+A ok");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).ns_ime_keydown_routed_count, routed_before_cmd_a,
+               "m01_2 Cmd+A bypassed inputContext when has_marked_text == 0");
+  CHECK_EQ_I32(prism_macos_host_ime_selected_range(host, &s_loc, &s_len), 1, "m01_2 Cmd+A selectedRange");
+  CHECK_EQ_I32(s_loc, 0, "m01_2 Cmd+A start == 0");
+  CHECK_EQ_I32(s_len, 6, "m01_2 Cmd+A len == 6");
+
+  /* 4. Genuine CGEvent Option+e dead-key composition through real keyDown: -> NSTextInputContext (R-03) */
+  const uint16_t k_end[1] = {NSEndFunctionKey};
+  CHECK_EQ_I32(prism_macos_host_send_ns_key_down(host, 0x77, k_end, 1, k_end, 1, 0, 0), PRISM_OK, "m01_2 End key");
+  int32_t dead_marked = 0;
+  @autoreleasepool {
+    NSView *view = prism_macos_host_get_nsview(host);
+    CHECK(view != nil, "m01_2 host NSView non-nil for dead-key test");
+    [[view window] makeFirstResponder:view];
+    NSTextInputContext *ctx = [view inputContext];
+    CHECK(ctx != nil, "m01_2 view inputContext non-nil");
+    [ctx activate];
+    NSString *prev_src = [ctx selectedKeyboardInputSource];
+    NSArray<NSTextInputSourceIdentifier> *sources = [ctx keyboardInputSources];
+    NSString *latin_src = nil;
+    if ([sources containsObject:@"com.apple.keylayout.ABC"]) {
+      latin_src = @"com.apple.keylayout.ABC";
+    } else if ([sources containsObject:@"com.apple.keylayout.US"]) {
+      latin_src = @"com.apple.keylayout.US";
+    }
+    if (latin_src != nil) {
+      [ctx setSelectedKeyboardInputSource:latin_src];
+    }
+
+    int32_t routed_before_dead = prism_macos_host_get_stats(host).ns_ime_keydown_routed_count;
+    CGEventRef cg_opt_e = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)0x0E, true);
+    CHECK(cg_opt_e != NULL, "m01_2 CGEvent Option+e created");
+    CGEventSetFlags(cg_opt_e, kCGEventFlagMaskAlternate);
+    NSEvent *ev_opt_e = [NSEvent eventWithCGEvent:cg_opt_e];
+    CFRelease(cg_opt_e);
+    CHECK(ev_opt_e != nil, "m01_2 NSEvent Option+e created");
+    [view keyDown:ev_opt_e];
+
+    dead_marked = prism_macos_host_ime_has_marked_text(host);
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).ns_ime_keydown_routed_count, routed_before_dead + 1,
+                 "m01_2 CGEvent Option+e routed through NSTextInputContext");
+    if (latin_src != nil) {
+      CHECK_EQ_I32(dead_marked, 1, "m01_2 Option+e on ABC/US layout triggered setMarkedText: ('´')");
+    }
+
+    CGEventRef cg_e = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)0x0E, true);
+    CHECK(cg_e != NULL, "m01_2 CGEvent 'e' created");
+    CGEventSetFlags(cg_e, 0);
+    NSEvent *ev_e = [NSEvent eventWithCGEvent:cg_e];
+    CFRelease(cg_e);
+    CHECK(ev_e != nil, "m01_2 NSEvent 'e' created");
+    [view keyDown:ev_e];
+
+    if (prev_src != nil) {
+      [ctx setSelectedKeyboardInputSource:prev_src];
+    }
+  }
+  CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 0, "m01_2 marked text cleared after follow-up 'e'");
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "m01_2 snap after dead key");
+  if (dead_marked) {
+    /* On ABC/US macOS layout, Option+e sets marked '´' and follow-up 'e' commits 'é' (U+00E9). */
+    CHECK_EQ_I32(snap.editor_text_utf16_len, 7, "m01_2 dead key Option+e + e committed 1 accented char");
+    CHECK_EQ_I32((int32_t)snap.editor_text_utf16[6], 0x00E9, "m01_2 dead key produced 'é' (U+00E9)");
+  } else {
+    CHECK_EQ_I32(snap.editor_text_utf16_len, 7, "m01_2 follow-up 'e' committed cleanly");
+  }
+
+  /* Deterministic IME composition cycle: setMarkedText -> keyDown while has_marked_text==1 routes to inputContext -> insertText & unmarkText */
+  const uint16_t u16_ni[2] = {'n', 'i'};
+  CHECK_EQ_I32(
+      prism_macos_host_ime_set_marked_text(host, u16_ni, 2, 2, 0, PRISM_IME_NO_REPLACEMENT, 0),
+      PRISM_OK,
+      "m01_2 setMarkedText('ni') ok");
+  CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 1, "m01_2 hasMarkedText == 1");
+  int32_t routed_before_marked_key = prism_macos_host_get_stats(host).ns_ime_keydown_routed_count;
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x00, k_a, 1, k_a, 1, PRISM_MODIFIER_CTRL, 0),
+      PRISM_OK,
+      "m01_2 keyDown while has_marked_text==1 ok");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).ns_ime_keydown_routed_count, routed_before_marked_key + 1,
+               "m01_2 keyDown with active marked text routed through NSTextInputContext even with Ctrl");
+  const uint16_t u16_ni_hanzi[1] = {0x4F60U};
+  CHECK_EQ_I32(
+      prism_macos_host_ime_insert_text(host, u16_ni_hanzi, 1, PRISM_IME_NO_REPLACEMENT, 0),
+      PRISM_OK,
+      "m01_2 commit '你' ok");
+  CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 0, "m01_2 marked text cleared after commit");
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "m01_2 snap after commit");
+  CHECK_EQ_I32(snap.editor_text_utf16_len, 8, "m01_2 editor len == 8 after committing '你'");
+  CHECK_EQ_I32((int32_t)snap.editor_text_utf16[7], 0x4F60, "m01_2 committed char == '你'");
+
+  /* Cancel marked composition via unmarkText */
+  CHECK_EQ_I32(
+      prism_macos_host_ime_set_marked_text(host, u16_ni, 2, 2, 0, PRISM_IME_NO_REPLACEMENT, 0),
+      PRISM_OK,
+      "m01_2 setMarkedText for unmark ok");
+  CHECK_EQ_I32(prism_macos_host_ime_unmark_text(host), PRISM_OK, "m01_2 unmarkText ok");
+  CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 0, "m01_2 unmarkText cleared marked text");
+
+  prism_session_diagnostics_t diag;
+  prism_macos_host_stats_t final_stats;
+  size_t leaked = prism_macos_host_destroy(host, &diag, &final_stats);
+  CHECK_EQ_I32((int32_t)leaked, 0, "m01_2 keydown ime pool leaked 0");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "m01_2 keydown ime strictly clean");
+  CHECK_EQ_I32(final_stats.ct_live_count, 0, "m01_2 keydown ime ct_live == 0");
+  printf("  [ok] m01_2_macos_keydown_ime_input_context_and_option_chars (routed=%d, dead_marked=%d, ime=%d, keys=%d, ct_live=%d)\n",
+         final_stats.ns_ime_keydown_routed_count,
+         dead_marked,
+         final_stats.ns_ime_events_handled,
+         final_stats.ns_key_events_handled,
+         final_stats.ct_live_count);
+}
+
+/* ---- Test 62 (M-01.2 REQ-03): CoreText trailing '\n' / '\r\n' empty line parity with DirectWrite ---- */
+
+static void test_m01_2_coretext_trailing_newline_empty_line_parity(void) {
+  g_tests_run += 1;
+
+  prism_text_pool_t pool;
+  prism_macos_text_engine_t engine;
+  CHECK_EQ_I32(
+      prism_text_pool_init(&pool, 1, prism_macos_text_destroy_callback, &engine),
+      PRISM_OK,
+      "m01_2 trailing nl init pool");
+  prism_macos_text_engine_init(&engine, &pool);
+
+  prism_text_measure_params_t params;
+  memset(&params, 0, sizeof(params));
+  params.font_weight = 400;
+  params.font_style_tag = PRISM_FONT_STYLE_NORMAL;
+  params.wrap_mode_tag = PRISM_TEXT_WRAP_WRAP;
+  params.line_height_kind = PRISM_LINE_HEIGHT_NORMAL;
+  params.max_lines = 0;
+  params.avail_width_kind = PRISM_AVAIL_DEFINITE;
+  params.avail_width_value = 400.0;
+  params.avail_height_kind = PRISM_AVAIL_MAX_CONTENT;
+  params.font_size = 16.0;
+
+  /* Baseline single line: "hello" */
+  const uint16_t u16_hello[5] = {'h', 'e', 'l', 'l', 'o'};
+  prism_text_measure_result_t res_base;
+  memset(&res_base, 0, sizeof(res_base));
+  CHECK_EQ_I32(prism_macos_text_measure(&engine, u16_hello, 5, NULL, 0, &params, &res_base),
+               PRISM_OK, "measure 'hello'");
+  CHECK_EQ_I32(res_base.line_count, 1, "'hello' line_count == 1");
+
+  /* 1. "hello\n" (LF trailing newline) */
+  const uint16_t u16_lf[6] = {'h', 'e', 'l', 'l', 'o', '\n'};
+  prism_text_measure_result_t res_lf;
+  memset(&res_lf, 0, sizeof(res_lf));
+  CHECK_EQ_I32(prism_macos_text_measure(&engine, u16_lf, 6, NULL, 0, &params, &res_lf),
+               PRISM_OK, "measure 'hello\\n'");
+  CHECK_EQ_I32(res_lf.line_count, 2, "'hello\\n' line_count == 2");
+  CHECK(res_lf.height > res_base.height + 4.0, "'hello\\n' measured_height includes trailing empty line");
+
+  int32_t valid = 0;
+  prism_rect_t lf_c0, lf_c5, lf_c6;
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_lf.shaped_text_id, 0, &valid, &lf_c0), PRISM_OK, "lf c0");
+  CHECK_EQ_I32(valid, 1, "lf c0 valid");
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_lf.shaped_text_id, 5, &valid, &lf_c5), PRISM_OK, "lf c5");
+  CHECK_EQ_I32(valid, 1, "lf c5 valid");
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_lf.shaped_text_id, 6, &valid, &lf_c6), PRISM_OK, "lf c6");
+  CHECK_EQ_I32(valid, 1, "lf c6 valid");
+  CHECK(lf_c5.x > 5.0 && fabs(lf_c5.y - lf_c0.y) < 1e-6, "'hello\\n' offset 5 stays on line 0");
+  CHECK(fabs(lf_c6.x) < 1e-6 && lf_c6.y > lf_c0.y + 4.0 && lf_c6.height > 4.0,
+        "'hello\\n' caret_rect(6) lands at trailing empty line start (x=0, y>line0)");
+
+  prism_text_hit_result_t hit;
+  CHECK_EQ_I32(
+      prism_macos_text_hit_test_point(
+          &engine, res_lf.shaped_text_id, 24.0, lf_c6.y + lf_c6.height * 0.5, &valid, &hit),
+      PRISM_OK, "hit trailing empty line in 'hello\\n'");
+  CHECK_EQ_I32(valid, 1, "hit lf line 1 valid");
+  CHECK_EQ_I32(hit.utf16_offset, 6, "hit lf line 1 returns utf16_len (6)");
+  CHECK_EQ_I32(hit.line_index, 1, "hit lf line 1 returns line_index 1");
+
+  /* 2. "hello\r\n" (CRLF trailing newline) */
+  const uint16_t u16_crlf[7] = {'h', 'e', 'l', 'l', 'o', '\r', '\n'};
+  prism_text_measure_result_t res_crlf;
+  memset(&res_crlf, 0, sizeof(res_crlf));
+  CHECK_EQ_I32(prism_macos_text_measure(&engine, u16_crlf, 7, NULL, 0, &params, &res_crlf),
+               PRISM_OK, "measure 'hello\\r\\n'");
+  CHECK_EQ_I32(res_crlf.line_count, 2, "'hello\\r\\n' line_count == 2");
+  CHECK(res_crlf.height > res_base.height + 4.0, "'hello\\r\\n' measured_height includes trailing empty line");
+
+  prism_rect_t crlf_c0, crlf_c7;
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_crlf.shaped_text_id, 0, &valid, &crlf_c0), PRISM_OK, "crlf c0");
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_crlf.shaped_text_id, 7, &valid, &crlf_c7), PRISM_OK, "crlf c7");
+  CHECK(fabs(crlf_c7.x) < 1e-6 && crlf_c7.y > crlf_c0.y + 4.0 && crlf_c7.height > 4.0,
+        "'hello\\r\\n' caret_rect(7) lands at trailing empty line start (x=0, y>line0)");
+  CHECK_EQ_I32(
+      prism_macos_text_hit_test_point(
+          &engine, res_crlf.shaped_text_id, 10.0, crlf_c7.y + crlf_c7.height * 0.5, &valid, &hit),
+      PRISM_OK, "hit trailing empty line in 'hello\\r\\n'");
+  CHECK_EQ_I32(valid, 1, "hit crlf line 1 valid");
+  CHECK_EQ_I32(hit.utf16_offset, 7, "hit crlf line 1 returns utf16_len (7)");
+  CHECK_EQ_I32(hit.line_index, 1, "hit crlf line 1 returns line_index 1");
+
+  /* 3. Single "\n" */
+  const uint16_t u16_only_nl[1] = {'\n'};
+  prism_text_measure_result_t res_nl;
+  memset(&res_nl, 0, sizeof(res_nl));
+  CHECK_EQ_I32(prism_macos_text_measure(&engine, u16_only_nl, 1, NULL, 0, &params, &res_nl),
+               PRISM_OK, "measure '\\n'");
+  CHECK_EQ_I32(res_nl.line_count, 2, "'\\n' line_count == 2");
+  CHECK(res_nl.height > res_base.height + 4.0, "'\\n' measured_height includes 2 lines");
+  prism_rect_t nl_c0, nl_c1;
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_nl.shaped_text_id, 0, &valid, &nl_c0), PRISM_OK, "nl c0");
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_nl.shaped_text_id, 1, &valid, &nl_c1), PRISM_OK, "nl c1");
+  CHECK(fabs(nl_c1.x) < 1e-6 && nl_c1.y > nl_c0.y + 4.0, "'\\n' caret_rect(1) on line 1");
+
+  /* 4. Multi-line "a\nb\n" + selection_rects + max_lines truncation + draw safety */
+  const uint16_t u16_abn[4] = {'a', '\n', 'b', '\n'};
+  prism_text_measure_result_t res_abn;
+  memset(&res_abn, 0, sizeof(res_abn));
+  CHECK_EQ_I32(prism_macos_text_measure(&engine, u16_abn, 4, NULL, 0, &params, &res_abn),
+               PRISM_OK, "measure 'a\\nb\\n'");
+  CHECK_EQ_I32(res_abn.line_count, 3, "'a\\nb\\n' line_count == 3");
+  prism_rect_t abn_c0, abn_c2, abn_c4;
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_abn.shaped_text_id, 0, &valid, &abn_c0), PRISM_OK, "abn c0");
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_abn.shaped_text_id, 2, &valid, &abn_c2), PRISM_OK, "abn c2");
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_abn.shaped_text_id, 4, &valid, &abn_c4), PRISM_OK, "abn c4");
+  CHECK(abn_c0.y < abn_c2.y && abn_c2.y < abn_c4.y && fabs(abn_c4.x) < 1e-6,
+        "'a\\nb\\n' carets strictly descend across lines 0 < 1 < 2");
+  CHECK_EQ_I32(
+      prism_macos_text_hit_test_point(
+          &engine, res_abn.shaped_text_id, 8.0, abn_c4.y + abn_c4.height * 0.5, &valid, &hit),
+      PRISM_OK, "hit 'a\\nb\\n' line 2");
+  CHECK_EQ_I32(hit.utf16_offset, 4, "hit 'a\\nb\\n' line 2 offset == 4");
+  CHECK_EQ_I32(hit.line_index, 2, "hit 'a\\nb\\n' line 2 index == 2");
+
+  prism_rect_t sel_buf[8];
+  int32_t sel_count = -1;
+  CHECK_EQ_I32(
+      prism_macos_text_selection_rects(&engine, res_abn.shaped_text_id, 0, 4, sel_buf, 8, &sel_count),
+      PRISM_OK, "selection_rects [0,4] on 'a\\nb\\n' ok without OOB");
+  CHECK_EQ_I32(sel_count, 2, "selection_rects [0,4] on 'a\\nb\\n' yields 2 real line rects");
+
+  /* max_lines truncation must prevent synthetic line past max_lines */
+  prism_text_measure_params_t p_max1 = params;
+  p_max1.max_lines = 1;
+  prism_text_measure_result_t res_lf_max1;
+  memset(&res_lf_max1, 0, sizeof(res_lf_max1));
+  CHECK_EQ_I32(prism_macos_text_measure(&engine, u16_lf, 6, NULL, 0, &p_max1, &res_lf_max1),
+               PRISM_OK, "measure 'hello\\n' max_lines=1");
+  CHECK_EQ_I32(res_lf_max1.line_count, 1, "'hello\\n' with max_lines=1 clamped to 1 line");
+
+  prism_text_measure_params_t p_max2 = params;
+  p_max2.max_lines = 2;
+  prism_text_measure_result_t res_abn_max2;
+  memset(&res_abn_max2, 0, sizeof(res_abn_max2));
+  CHECK_EQ_I32(prism_macos_text_measure(&engine, u16_abn, 4, NULL, 0, &p_max2, &res_abn_max2),
+               PRISM_OK, "measure 'a\\nb\\n' max_lines=2");
+  CHECK_EQ_I32(res_abn_max2.line_count, 2, "'a\\nb\\n' with max_lines=2 clamped to 2 lines");
+
+  /* Draw with underline into offscreen CGContext to prove zero OOB on synthetic line */
+  CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+  CGContextRef cg = CGBitmapContextCreate(
+      NULL, 128, 128, 8, 128 * 4, cs,
+      kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+  CHECK(cg != NULL, "offscreen CGContext created for trailing nl draw test");
+  if (cg != NULL) {
+    CGContextTranslateCTM(cg, 0.0, 128.0);
+    CGContextScaleCTM(cg, 1.0, -1.0);
+    prism_locus_op_t op;
+    memset(&op, 0, sizeof(op));
+    op.opcode = PRISM_LOCUS_OP_DRAW_TEXT_RUN;
+    op.rect.x = 4.0;
+    op.rect.y = 4.0;
+    op.rect.width = 120.0;
+    op.rect.height = 120.0;
+    op.color.r = 0.0;
+    op.color.g = 0.0;
+    op.color.b = 0.0;
+    op.color.a = 1.0;
+    op.text_decoration = 1;
+    op.decoration_thickness = 1.0;
+    op.shaped_text_id = res_lf.shaped_text_id;
+    CHECK_EQ_I32(prism_macos_text_draw(&engine, cg, &op), PRISM_OK, "draw 'hello\\n' ok");
+    op.shaped_text_id = res_crlf.shaped_text_id;
+    CHECK_EQ_I32(prism_macos_text_draw(&engine, cg, &op), PRISM_OK, "draw 'hello\\r\\n' ok");
+    op.shaped_text_id = res_abn.shaped_text_id;
+    CHECK_EQ_I32(prism_macos_text_draw(&engine, cg, &op), PRISM_OK, "draw 'a\\nb\\n' ok");
+    CGContextRelease(cg);
+  }
+  if (cs != NULL) {
+    CGColorSpaceRelease(cs);
+  }
+
+  CHECK_EQ_I32(prism_text_pool_release_layout(&pool, res_base.shaped_text_id), PRISM_OK, "release base");
+  CHECK_EQ_I32(prism_text_pool_release_layout(&pool, res_lf.shaped_text_id), PRISM_OK, "release lf");
+  CHECK_EQ_I32(prism_text_pool_release_layout(&pool, res_crlf.shaped_text_id), PRISM_OK, "release crlf");
+  CHECK_EQ_I32(prism_text_pool_release_layout(&pool, res_nl.shaped_text_id), PRISM_OK, "release nl");
+  CHECK_EQ_I32(prism_text_pool_release_layout(&pool, res_abn.shaped_text_id), PRISM_OK, "release abn");
+  CHECK_EQ_I32(prism_text_pool_release_layout(&pool, res_lf_max1.shaped_text_id), PRISM_OK, "release lf_max1");
+  CHECK_EQ_I32(prism_text_pool_release_layout(&pool, res_abn_max2.shaped_text_id), PRISM_OK, "release abn_max2");
+
+  size_t leaked = prism_text_pool_deinit(&pool);
+  CHECK_EQ_I32((int32_t)leaked, 0, "m01_2 trailing nl pool leaked 0");
+  CHECK_EQ_I32(engine.stats.ct_live_count, 0, "m01_2 trailing nl ct_live == 0");
+  CHECK_EQ_I32(engine.stats.ct_retain_anomalies, 0, "m01_2 trailing nl ct_retain_anomalies == 0");
+  CHECK_EQ_I32(engine.stats.ct_alloc_count, engine.stats.ct_release_count, "m01_2 trailing nl alloc == release");
+  printf("  [ok] m01_2_coretext_trailing_newline_empty_line_parity (lf_h=%.1f base_h=%.1f ct_live=%d)\n",
+         res_lf.height, res_base.height, engine.stats.ct_live_count);
+}
+
+/* ---- Test 63 (M-01.2 REQ-04 macOS): vsync_coalescing=1 firstRectForCharacterRange: zero lag ---- */
+
+static void test_m01_2_macos_vsync_coalescing_ime_first_rect_zero_lag(void) {
+  g_tests_run += 1;
+
+  prism_macos_host_config_t cfg = prism_macos_host_onscreen_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 960.0;
+  cfg.logical_height = 700.0;
+  cfg.scale_factor = 1.0;
+  cfg.vsync_coalescing = 1;
+  cfg.caret_blink_interval_ms = 0;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "m01_2 vsync ime host created");
+  if (host == NULL) return;
+
+  CHECK_EQ_I32(prism_macos_host_set_window_origin(host, 120.0, 240.0), PRISM_OK, "m01_2 set origin");
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m01_2 render initial frame 0");
+
+  CHECK_EQ_I32(
+      prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+      PRISM_OK,
+      "m01_2 focus editor-row-0");
+  int32_t rendered = 0;
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m01_2 tick after focus");
+
+  /* Set marked text "ni" under vsync_coalescing=1 (no VSync tick yet -> needs_frame=1) */
+  prism_macos_host_stats_t st_before_mark = prism_macos_host_get_stats(host);
+  const uint16_t u16_ni[2] = {'n', 'i'};
+  CHECK_EQ_I32(
+      prism_macos_host_ime_set_marked_text(host, u16_ni, 2, 2, 0, PRISM_IME_NO_REPLACEMENT, 0),
+      PRISM_OK,
+      "m01_2 setMarkedText('ni') coalesced ok");
+  prism_macos_host_stats_t st_after_mark = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st_after_mark.commit_calls, st_before_mark.commit_calls,
+               "m01_2 setMarkedText stayed coalesced before firstRect query");
+
+  int32_t a_start = -1, a_len = -1;
+  prism_rect_t sr1;
+  CHECK_EQ_I32(
+      prism_macos_host_ime_first_rect_for_range(host, 5, 2, &a_start, &a_len, &sr1),
+      PRISM_OK,
+      "m01_2 firstRectForCharacterRange(5,2) synced immediately");
+  CHECK_EQ_I32(a_start, 5, "m01_2 sr1 actual_start == 5");
+  CHECK_EQ_I32(a_len, 2, "m01_2 sr1 actual_len == 2");
+  CHECK(sr1.width > 0.0 && sr1.height > 0.0, "m01_2 sr1 positive rect");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).commit_calls, st_before_mark.commit_calls + 1,
+               "m01_2 firstRectForCharacterRange triggered immediate sync refresh");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).ime_first_rect_sync_flushes, 1,
+               "m01_2 ime_first_rect_sync_flushes == 1");
+
+  /* Scroll table down by 24px under vsync_coalescing=1 without VSync tick -> firstRect MUST reflect +24px screen Y immediately */
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_scroll_wheel(host, 400.0, 200.0, 0.0, 24.0, 1, 0),
+      PRISM_OK,
+      "m01_2 coalesced scrollWheel +24px ok");
+  prism_rect_t sr2;
+  CHECK_EQ_I32(
+      prism_macos_host_ime_first_rect_for_range(host, 5, 2, &a_start, &a_len, &sr2),
+      PRISM_OK,
+      "m01_2 firstRectForCharacterRange after scroll ok");
+  CHECK(fabs((sr2.y - sr1.y) - 24.0) < 0.05,
+        "m01_2 firstRectForCharacterRange zero-lag screen Y shifted +24px without waiting for VSync");
+
+  /* Extend marked text to "nihao" without VSync tick -> firstRect width increases immediately */
+  const uint16_t u16_nihao[5] = {'n', 'i', 'h', 'a', 'o'};
+  CHECK_EQ_I32(
+      prism_macos_host_ime_set_marked_text(host, u16_nihao, 5, 5, 0, PRISM_IME_NO_REPLACEMENT, 0),
+      PRISM_OK,
+      "m01_2 setMarkedText('nihao') coalesced ok");
+  prism_rect_t sr3;
+  CHECK_EQ_I32(
+      prism_macos_host_ime_first_rect_for_range(host, 5, 5, &a_start, &a_len, &sr3),
+      PRISM_OK,
+      "m01_2 firstRectForCharacterRange(5,5) ok");
+  CHECK_EQ_I32(a_len, 5, "m01_2 sr3 actual_len == 5");
+  CHECK(sr3.width > sr2.width + 4.0, "m01_2 sr3 width grew immediately for 'nihao'");
+
+  /* Verify 100 -> 1 mouse move coalescing remains intact */
+  int32_t commits_before_moves = prism_macos_host_get_stats(host).commit_calls;
+  for (int32_t i = 0; i < 100; i++) {
+    CHECK_EQ_I32(prism_macos_host_send_ns_mouse_move(host, 300.0 + (double)(i % 10), 150.0, 0),
+                 PRISM_OK, "m01_2 coalesced mouseMove");
+  }
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).commit_calls, commits_before_moves,
+               "m01_2 100 mouseMoves still coalesced to 0 commits before tick_vsync");
+  rendered = 0;
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m01_2 tick after 100 moves");
+  CHECK_EQ_I32(rendered, 1, "m01_2 single tick rendered coalesced moves");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).commit_calls, commits_before_moves + 1,
+               "m01_2 100 mouseMoves committed in exactly 1 frame");
+
+  prism_session_diagnostics_t diag;
+  prism_macos_host_stats_t final_stats;
+  size_t leaked = prism_macos_host_destroy(host, &diag, &final_stats);
+  CHECK_EQ_I32((int32_t)leaked, 0, "m01_2 vsync ime pool leaked 0");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "m01_2 vsync ime strictly clean");
+  CHECK_EQ_I32(final_stats.ct_live_count, 0, "m01_2 vsync ime ct_live == 0");
+  printf("  [ok] m01_2_macos_vsync_coalescing_ime_first_rect_zero_lag (flushes=%d dy=%.1f w1=%.1f w3=%.1f)\n",
+         final_stats.ime_first_rect_sync_flushes, sr2.y - sr1.y, sr1.width, sr3.width);
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -8265,6 +8824,10 @@ int main(void) {
     test_m01_macos_workspace_phase2_showcase_pixels_and_interactions(PRISM_MACOS_BACKEND_CG, "CG-fallback");
     /* Phase 2 Hotfix P2-1: macOS auxiliary/side mouse button symmetry (buttonNumber 3=BACK, 4=FORWARD, other=MIDDLE) */
     test_p2_1_macos_other_mouse_side_buttons_back_forward_middle();
+    /* Q-02 M-01.2: macOS keyDown->inputContext/Option chars, CoreText trailing newline empty line & VSync IME zero lag */
+    test_m01_2_macos_keydown_ime_input_context_and_option_chars();
+    test_m01_2_coretext_trailing_newline_empty_line_parity();
+    test_m01_2_macos_vsync_coalescing_ime_first_rect_zero_lag();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();

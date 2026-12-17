@@ -190,6 +190,15 @@ typedef struct prism_macos_host_stats {
   int32_t ns_back_button_events_handled;
   int32_t ns_forward_button_events_handled;
   int32_t ns_other_mouse_drag_events_handled;
+  /* IME keyDown routing, Option character & VSync candidate rect sync telemetry */
+  int32_t ns_ime_keydown_routed_count;
+  int32_t last_key_event_kind;
+  int32_t last_key_event_tag;
+  int32_t last_key_event_arg;
+  int32_t last_key_event_mods;
+  int32_t last_key_event_text_len;
+  uint16_t last_key_event_first_utf16;
+  int32_t ime_first_rect_sync_flushes;
 } prism_macos_host_stats_t;
 
 typedef struct prism_macos_host prism_macos_host_t;
