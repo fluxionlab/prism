@@ -5,6 +5,7 @@
 
 #import <Cocoa/Cocoa.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <ImageIO/ImageIO.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
@@ -3889,6 +3890,216 @@ static void macos_window_on_menu_update(
   host->in_host_callback -= 1;
 }
 
+static int32_t macos_decode_cg_image_source_to_straight_rgba8(
+    CGImageSourceRef src,
+    CGColorSpaceRef color_space,
+    int32_t *out_w,
+    int32_t *out_h,
+    uint8_t **out_rgba) {
+  if (src == NULL || color_space == NULL || out_w == NULL || out_h == NULL || out_rgba == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  *out_w = 0;
+  *out_h = 0;
+  *out_rgba = NULL;
+  if (CGImageSourceGetCount(src) < 1) {
+    return PRISM_ERR_INVALID_VALUE;
+  }
+  CGImageRef cg_img = CGImageSourceCreateImageAtIndex(src, 0, NULL);
+  if (cg_img == NULL) {
+    return PRISM_ERR_INVALID_VALUE;
+  }
+  size_t w = CGImageGetWidth(cg_img);
+  size_t h = CGImageGetHeight(cg_img);
+  if (w < 1U || h < 1U ||
+      w > (size_t)PRISM_IMAGE_MAX_DIMENSION || h > (size_t)PRISM_IMAGE_MAX_DIMENSION) {
+    CGImageRelease(cg_img);
+    return PRISM_ERR_INVALID_VALUE;
+  }
+  int64_t total_bytes64 = (int64_t)w * (int64_t)h * 4LL;
+  if (total_bytes64 <= 0LL || total_bytes64 > (int64_t)PRISM_IMAGE_MAX_PAYLOAD_BYTES) {
+    CGImageRelease(cg_img);
+    return PRISM_ERR_INVALID_VALUE;
+  }
+  uint8_t *rgba = (uint8_t *)calloc(w * h, 4U);
+  if (rgba == NULL) {
+    CGImageRelease(cg_img);
+    return PRISM_ERR_OUT_OF_MEMORY;
+  }
+  CGContextRef ctx = CGBitmapContextCreate(
+      rgba,
+      w,
+      h,
+      8,
+      w * 4U,
+      color_space,
+      (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big));
+  if (ctx == NULL) {
+    free(rgba);
+    CGImageRelease(cg_img);
+    return PRISM_ERR_OUT_OF_MEMORY;
+  }
+  CGContextSetBlendMode(ctx, kCGBlendModeCopy);
+  CGContextDrawImage(ctx, CGRectMake(0.0, 0.0, (CGFloat)w, (CGFloat)h), cg_img);
+  CGContextRelease(ctx);
+  CGImageRelease(cg_img);
+
+  /* Convert premultiplied RGBA8 back to straight non-premultiplied RGBA8 (D-02). */
+  size_t npix = w * h;
+  for (size_t i = 0; i < npix; i++) {
+    uint8_t *px = rgba + i * 4U;
+    uint32_t a = px[3];
+    if (a == 0U) {
+      px[0] = 0U;
+      px[1] = 0U;
+      px[2] = 0U;
+    } else if (a < 255U) {
+      uint32_t r = ((uint32_t)px[0] * 255U + (a / 2U)) / a;
+      uint32_t g = ((uint32_t)px[1] * 255U + (a / 2U)) / a;
+      uint32_t b = ((uint32_t)px[2] * 255U + (a / 2U)) / a;
+      px[0] = (uint8_t)(r > 255U ? 255U : r);
+      px[1] = (uint8_t)(g > 255U ? 255U : g);
+      px[2] = (uint8_t)(b > 255U ? 255U : b);
+    }
+  }
+  *out_w = (int32_t)w;
+  *out_h = (int32_t)h;
+  *out_rgba = rgba;
+  return PRISM_OK;
+}
+
+static int32_t macos_apply_image_update_wire(
+    prism_macos_host_t *host,
+    const uint8_t *update_bytes,
+    int32_t update_len) {
+  if (host == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  @autoreleasepool {
+    host->stats.image_update_calls += 1;
+    if (update_bytes == NULL || update_len <= 0) {
+      host->stats.image_decode_errors += 1;
+      return PRISM_ERR_INVALID_ARG;
+    }
+    prism_image_update_view_t view;
+    int32_t err_off = -1;
+    int32_t rc = prism_decode_image_update(update_bytes, (size_t)update_len, &view, &err_off);
+    if (rc != PRISM_OK) {
+      host->stats.image_decode_errors += 1;
+      return rc;
+    }
+    if (prism_image_update_is_full_reset(&view)) {
+      size_t before = prism_image_pool_live_count(&host->image_pool);
+      prism_image_pool_clear(&host->image_pool);
+      if (before > 0U) {
+        atomic_fetch_sub(&g_prism_macos_image_entry_live, (int32_t)before);
+      }
+      host->stats.image_wire_full_resets += 1;
+    }
+    for (int32_t i = 0; i < view.remove_count; i++) {
+      int32_t rid = prism_image_update_removed_id(&view, i);
+      if (prism_image_pool_is_live(&host->image_pool, rid)) {
+        if (prism_image_pool_release(&host->image_pool, rid) == PRISM_OK) {
+          atomic_fetch_sub(&g_prism_macos_image_entry_live, 1);
+          host->stats.image_wire_removals_applied += 1;
+        }
+      }
+    }
+
+    int32_t last_err = PRISM_OK;
+    prism_image_upsert_cursor_t cur;
+    prism_image_upsert_record_view_t rec;
+    prism_image_upsert_cursor_init(&cur, &view);
+    while (prism_image_upsert_next(&cur, &rec) == 1) {
+      size_t before = prism_image_pool_live_count(&host->image_pool);
+      int32_t upsert_rc = PRISM_ERR_INVALID_VALUE;
+      if (rec.source_kind == PRISM_IMAGE_SOURCE_RGBA8) {
+        upsert_rc = prism_image_pool_upsert_rgba8_with_id(
+            &host->image_pool,
+            rec.image_id,
+            rec.width,
+            rec.height,
+            rec.payload_bytes,
+            rec.stride);
+      } else if (rec.source_kind == PRISM_IMAGE_SOURCE_ENCODED_BYTES) {
+        CFDataRef cf_data = CFDataCreate(
+            kCFAllocatorDefault, rec.payload_bytes, (CFIndex)rec.payload_len);
+        if (cf_data != NULL) {
+          CGImageSourceRef img_src = CGImageSourceCreateWithData(cf_data, NULL);
+          CFRelease(cf_data);
+          if (img_src != NULL) {
+            int32_t dec_w = 0, dec_h = 0;
+            uint8_t *dec_rgba = NULL;
+            upsert_rc = macos_decode_cg_image_source_to_straight_rgba8(
+                img_src, host->color_space, &dec_w, &dec_h, &dec_rgba);
+            CFRelease(img_src);
+            if (upsert_rc == PRISM_OK && dec_rgba != NULL) {
+              upsert_rc = prism_image_pool_upsert_rgba8_with_id(
+                  &host->image_pool, rec.image_id, dec_w, dec_h, dec_rgba, dec_w * 4);
+              free(dec_rgba);
+            }
+          }
+        } else {
+          upsert_rc = PRISM_ERR_OUT_OF_MEMORY;
+        }
+      } else if (rec.source_kind == PRISM_IMAGE_SOURCE_FILE_PATH) {
+        NSString *path_str = [[NSString alloc] initWithBytes:rec.payload_bytes
+                                                      length:(NSUInteger)rec.payload_len
+                                                    encoding:NSUTF16LittleEndianStringEncoding];
+        BOOL is_dir = NO;
+        if (path_str != nil && path_str.length > 0 &&
+            [[NSFileManager defaultManager] fileExistsAtPath:path_str isDirectory:&is_dir] &&
+            !is_dir) {
+          NSURL *url = [NSURL fileURLWithPath:path_str];
+          if (url != nil) {
+            CGImageSourceRef img_src = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
+            if (img_src != NULL) {
+              int32_t dec_w = 0, dec_h = 0;
+              uint8_t *dec_rgba = NULL;
+              upsert_rc = macos_decode_cg_image_source_to_straight_rgba8(
+                  img_src, host->color_space, &dec_w, &dec_h, &dec_rgba);
+              CFRelease(img_src);
+              if (upsert_rc == PRISM_OK && dec_rgba != NULL) {
+                upsert_rc = prism_image_pool_upsert_rgba8_with_id(
+                    &host->image_pool, rec.image_id, dec_w, dec_h, dec_rgba, dec_w * 4);
+                free(dec_rgba);
+              }
+            }
+          }
+        }
+      }
+
+      if (upsert_rc == PRISM_OK) {
+        size_t after = prism_image_pool_live_count(&host->image_pool);
+        int32_t delta = (int32_t)((intptr_t)after - (intptr_t)before);
+        if (delta != 0) {
+          atomic_fetch_add(&g_prism_macos_image_entry_live, delta);
+        }
+        host->stats.image_wire_upserts_applied += 1;
+      } else {
+        host->stats.image_decode_errors += 1;
+        last_err = upsert_rc;
+      }
+    }
+    return last_err;
+  }
+}
+
+static void macos_window_on_image_update(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *update_bytes,
+    int32_t update_len) {
+  (void)window_handle;
+  prism_macos_host_t *host = (prism_macos_host_t *)user_data;
+  if (host == NULL) {
+    return;
+  }
+  host->in_host_callback += 1;
+  (void)macos_apply_image_update_wire(host, update_bytes, update_len);
+  host->in_host_callback -= 1;
+}
+
 static void macos_window_on_frame_commit_body(
     prism_macos_host_t *host,
     const uint8_t *commit_bytes,
@@ -4790,6 +5001,8 @@ prism_macos_host_t *prism_macos_host_create(const prism_macos_host_config_t *con
     int32_t create_rc;
     if (config->use_utf16_probe) {
       create_rc = prism_bridge_window_create_utf16_probe(init_w, init_h, init_scale, &cbs, &handle);
+    } else if (config->use_image_probe) {
+      create_rc = prism_bridge_window_create_image_probe(init_w, init_h, init_scale, &cbs, &handle);
     } else if (config->app_kind == PRISM_APP_KIND_CUSTOM) {
       create_rc = prism_bridge_window_create_app_with_platform(
           init_w, init_h, init_scale, PRISM_PLATFORM_MACOS, &cbs, &handle);
@@ -4827,6 +5040,12 @@ prism_macos_host_t *prism_macos_host_create(const prism_macos_host_config_t *con
     scbs.user_data = host;
     scbs.on_menu_update = macos_window_on_menu_update;
     (void)prism_bridge_window_set_shell_callbacks(handle, &scbs);
+
+    prism_window_image_callbacks_t imgcbs;
+    memset(&imgcbs, 0, sizeof(imgcbs));
+    imgcbs.user_data = host;
+    imgcbs.on_image_update = macos_window_on_image_update;
+    (void)prism_bridge_window_set_image_callbacks(handle, &imgcbs);
 
     macos_sync_focused_editor_and_blink(host);
     return host;
@@ -6948,6 +7167,38 @@ int32_t prism_macos_host_global_image_live_count(void) {
 
 int32_t prism_macos_host_global_cg_image_live_count(void) {
   return atomic_load(&g_prism_macos_image_cg_live);
+}
+
+int32_t prism_macos_host_apply_image_update_for_test(
+    prism_macos_host_t *host,
+    const uint8_t *update_bytes,
+    int32_t update_len) {
+  if (host == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  return macos_apply_image_update_wire(host, update_bytes, update_len);
+}
+
+int32_t prism_macos_host_get_image_pixel_for_test(
+    const prism_macos_host_t *host,
+    int32_t image_id,
+    int32_t x,
+    int32_t y,
+    uint8_t out_rgba[4]) {
+  if (host == NULL || out_rgba == NULL || image_id < PRISM_IMAGE_ID_MIN || x < 0 || y < 0) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  const prism_image_view_t *iv = prism_image_pool_get(&host->image_pool, image_id);
+  if (iv == NULL || iv->rgba8_pixels == NULL || x >= iv->width || y >= iv->height) {
+    return PRISM_ERR_NOT_AVAILABLE;
+  }
+  const uint8_t *px =
+      iv->rgba8_pixels + (size_t)y * (size_t)iv->stride_bytes + (size_t)x * 4U;
+  out_rgba[0] = px[0];
+  out_rgba[1] = px[1];
+  out_rgba[2] = px[2];
+  out_rgba[3] = px[3];
+  return PRISM_OK;
 }
 
 int32_t prism_macos_host_find_drawn_text_id_ascii(

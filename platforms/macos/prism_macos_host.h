@@ -36,6 +36,7 @@ typedef enum prism_macos_appearance {
 typedef struct prism_macos_host_config {
   int32_t app_kind;        /* PRISM_APP_KIND_COUNTER (0) .. PRISM_APP_KIND_WORKSPACE (4), or PRISM_APP_KIND_CUSTOM (100) */
   int32_t use_utf16_probe; /* 1 to mount `"A\0😀"` probe session instead of app_kind */
+  int32_t use_image_probe; /* 1 to mount image pipeline probe session instead of app_kind */
   double logical_width;
   double logical_height;
   double scale_factor;
@@ -155,6 +156,11 @@ typedef struct prism_macos_host_stats {
   int32_t image_cg_alloc_count;
   int32_t image_cg_release_count;
   int32_t image_draw_calls;
+  int32_t image_update_calls;
+  int32_t image_decode_errors;
+  int32_t image_wire_upserts_applied;
+  int32_t image_wire_removals_applied;
+  int32_t image_wire_full_resets;
   /* Phase 2 @locus primitive rasterization telemetry */
   int32_t gradient_draw_calls;
   int32_t path_draw_calls;
@@ -642,6 +648,16 @@ int32_t prism_macos_host_release_image(
 size_t prism_macos_host_image_live_count(const prism_macos_host_t *host);
 int32_t prism_macos_host_global_image_live_count(void);
 int32_t prism_macos_host_global_cg_image_live_count(void);
+int32_t prism_macos_host_apply_image_update_for_test(
+    prism_macos_host_t *host,
+    const uint8_t *update_bytes,
+    int32_t update_len);
+int32_t prism_macos_host_get_image_pixel_for_test(
+    const prism_macos_host_t *host,
+    int32_t image_id,
+    int32_t x,
+    int32_t y,
+    uint8_t out_rgba[4]);
 
 /* Inspection helpers for verifying four-party text pool & CoreText lifecycle in tests. */
 int32_t prism_macos_host_find_drawn_text_id_ascii(

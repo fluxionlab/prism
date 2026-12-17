@@ -13,6 +13,7 @@ extern "C" {
 #define PRISM_WINDOW_INTERACTION_ABI_VERSION 1U
 #define PRISM_WINDOW_A11Y_ABI_VERSION 1U
 #define PRISM_WINDOW_SHELL_ABI_VERSION 1U
+#define PRISM_WINDOW_IMAGE_ABI_VERSION 1U
 
 /* Built-in business root kinds matching src/app/roots.mbt and src/app/facade.mbt */
 #define PRISM_APP_KIND_COUNTER 0
@@ -332,6 +333,27 @@ typedef struct prism_window_shell_vtable {
   prism_window_on_menu_update_fn on_menu_update;
 } prism_window_shell_vtable_t;
 
+/*
+ * Optional per-window image update callback table (ABI v1, D-01).
+ * `update_bytes` is a borrowed 8-byte aligned little-endian ImageUpdate ("PRMI" v1)
+ * buffer valid ONLY for the duration of this callback, delivered BEFORE
+ * `on_frame_commit` so newly registered/updated images are ready for Frame 0
+ * rasterization. Hosts must decode/apply within the callback without retaining
+ * the pointer or calling moonbit_decref (`in_host_callback` guard is active).
+ */
+typedef void (*prism_window_on_image_update_fn)(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *update_bytes,
+    int32_t update_len);
+
+typedef struct prism_window_image_vtable {
+  uint32_t abi_version;
+  uint32_t struct_size;
+  void *user_data;
+  prism_window_on_image_update_fn on_image_update;
+} prism_window_image_vtable_t;
+
 typedef struct prism_session_diagnostics {
   int32_t delta_clean;
   int32_t layout_clean;
@@ -483,6 +505,9 @@ void prism_spine_clear_window_a11y_vtable(void);
 int32_t prism_spine_set_window_shell_vtable(
     const prism_window_shell_vtable_t *vtable);
 void prism_spine_clear_window_shell_vtable(void);
+int32_t prism_spine_set_window_image_vtable(
+    const prism_window_image_vtable_t *vtable);
+void prism_spine_clear_window_image_vtable(void);
 int32_t prism_spine_last_window_error(void);
 int32_t prism_spine_read_last_diagnostics(prism_session_diagnostics_t *out_diag);
 int32_t prism_spine_read_last_frame_stats(prism_frame_stats_t *out_stats);

@@ -32,6 +32,8 @@ pub fn window_create_app(Double, Double, Double) -> UInt64
 
 pub fn window_create_app_with_platform(Double, Double, Double, Int32) -> UInt64
 
+pub fn window_create_image_probe(Double, Double, Double) -> UInt64
+
 pub fn window_create_platform_probe_with_platform(Double, Double, Double, Int32) -> UInt64
 
 pub fn window_create_utf16_probe(Double, Double, Double) -> UInt64
@@ -58,17 +60,33 @@ pub fn window_query_last_stats(UInt64) -> Int32
 
 pub fn window_query_workspace_snapshot(UInt64) -> Int32
 
+pub fn window_register_image_encoded(UInt64, Int32, Bytes) -> Int32
+
+pub fn window_register_image_file(UInt64, Int32, Bytes) -> Int32
+
+pub fn window_register_image_rgba8(UInt64, Int32, Int32, Int32, Int32, Bytes) -> Int32
+
 pub fn window_reject_frame(UInt64, Int32) -> Int32
+
+pub fn window_release_image(UInt64, Int32) -> Int32
 
 pub fn window_render_frame(UInt64) -> Int32
 
 pub fn window_request_a11y_full_reset(UInt64) -> Int32
+
+pub fn window_request_image_full_reset(UInt64) -> Int32
 
 pub fn window_request_menu_full_reset(UInt64) -> Int32
 
 pub fn window_set_platform(UInt64, Int32) -> Int32
 
 pub fn window_surface_lost(UInt64) -> Int32
+
+pub fn window_update_image_encoded(UInt64, Int32, Bytes) -> Int32
+
+pub fn window_update_image_file(UInt64, Int32, Bytes) -> Int32
+
+pub fn window_update_image_rgba8(UInt64, Int32, Int32, Int32, Int32, Bytes) -> Int32
 
 // Errors
 

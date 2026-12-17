@@ -579,6 +579,7 @@ OBJC_EOF
     -framework CoreText \
     -framework CoreGraphics \
     -framework CoreFoundation \
+    -framework ImageIO \
     -framework QuartzCore \
     -framework Metal \
     -lm \

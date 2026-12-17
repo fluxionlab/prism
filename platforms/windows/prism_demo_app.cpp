@@ -541,12 +541,18 @@ int main(int argc, char **argv) {
       }
     }
 
+    if (st_after.image_draw_calls < 1) {
+      std::fprintf(stderr, "FAIL: expected image_draw_calls >= 1 (MoonBit workspace icon), got %d\n",
+                   st_after.image_draw_calls);
+      failures += 1;
+    }
+
     if (failures != 0) {
       std::fprintf(
           stderr,
           "WINDOWS_DEMO_SMOKE_FAIL failures=%d frames=%d backing_draws=%d blink_ticks=%d "
           "timed_out=%d active_windows=%d hmenu_live=%d haccel_live=%d drop_target_live=%d "
-          "uia_live=%d dw_live=%d image_live=%d solid_brush_live=%d swapchain_live=%d runtime_clean=%d\n",
+          "uia_live=%d dw_live=%d image_draws=%d image_live=%d solid_brush_live=%d swapchain_live=%d runtime_clean=%d\n",
           failures,
           loop_frames,
           loop_backing_draws,
@@ -558,6 +564,7 @@ int main(int argc, char **argv) {
           drop_target_live,
           uia_live,
           dw_live,
+          st_after.image_draw_calls,
           image_live,
           solid_brush_live,
           swapchain_live,
@@ -571,7 +578,7 @@ int main(int argc, char **argv) {
         "dxgi_dirty_presents=%d gdi_presents=%d vsync_timer_ticks=%d appearance=%d "
         "dwm_dark_applied=%d moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=%d "
         "active_windows=%d hmenu_live=%d haccel_live=%d drop_target_live=%d uia_live=%d "
-        "dw_live=%d image_live=%d solid_brush_live=%d swapchain_live=%d runtime_clean=%d\n",
+        "dw_live=%d image_draws=%d image_live=%d solid_brush_live=%d swapchain_live=%d runtime_clean=%d\n",
         loop_frames,
         loop_backing_draws,
         st_after.backing_draw_count,
@@ -595,6 +602,7 @@ int main(int argc, char **argv) {
         drop_target_live,
         uia_live,
         dw_live,
+        st_after.image_draw_calls,
         image_live,
         solid_brush_live,
         swapchain_live,

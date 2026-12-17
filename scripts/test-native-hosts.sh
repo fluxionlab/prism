@@ -305,6 +305,7 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
     -framework CoreText
     -framework CoreGraphics
     -framework CoreFoundation
+    -framework ImageIO
     -framework QuartzCore
     -framework Metal
     -lm
@@ -447,6 +448,7 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
       mustIntGte("frames", 3);
       mustIntGte("backing_draws", 1);
       mustIntGte("blink_ticks", 1);
+      mustIntGte("image_draws", 1);
       mustEq("timed_out", 0);
       if (kv["dl_api"] === "1") {
         mustIntGte("dl_ticks", 1);
@@ -765,6 +767,7 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
       mustIntGte("frames", 3);
       mustIntGte("backing_draws", 1);
       mustIntGte("blink_ticks", 1);
+      mustIntGte("image_draws", 1);
       mustEq("timed_out", 0);
       mustEq("moonbit_init", 1);
       mustEq("active_sessions", 0);
@@ -1008,6 +1011,16 @@ EOF
       "prism_windows_host_set_fail_device_recovery_for_test",
       "prism_windows_host_send_win32_focus_change",
       "prism_windows_host_apply_menu_update_for_test",
+      /* Q-03 M-01.2 Windows WIC PRMI image decoding & atomic pool upsert */
+      "prism_bridge_window_set_image_callbacks",
+      "prism_image_pool_upsert_rgba8_with_id",
+      "prism_decode_image_update",
+      "GUID_WICPixelFormat32bppRGBA",
+      "CreateDecoderFromStream",
+      "CreateDecoderFromFilename",
+      "CreateFormatConverter",
+      "prism_windows_host_apply_image_update_for_test",
+      "prism_windows_host_get_image_pixel_for_test",
     ];
     for (const sym of requiredHost) {
       if (!hostSrc.includes(sym)) {
@@ -1211,6 +1224,8 @@ EOF
       "test_m03_1_req05_windows_run_loop_device_loss_auto_recovery",
       "test_m03_1_req06_windows_focus_priority_standard_edit_shortcuts",
       "test_m03_1_req07_windows_idle_vsync_and_caret_blink_focus_gating",
+      "test_m01_2_windows_wic_prmi_decode_update_scope_and_errors",
+      "test_m01_2_windows_workspace_zero_manual_preregister_icon",
     ];
     for (const sym of requiredTests) {
       if (!testSrc.includes(sym)) {

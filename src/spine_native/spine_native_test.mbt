@@ -46,6 +46,23 @@ test "spine_native multi-window exports reject missing vtable, invalid args, and
   assert_eq(@spine_native.window_query_ime_rect_for_range(0UL, 0, 1), -32)
   assert_eq(@spine_native.window_query_ime_substring(0UL, 0, 1), -32)
   assert_eq(@spine_native.window_query_workspace_snapshot(0UL), -32)
+  assert_eq(@spine_native.window_create_image_probe(400.0, 300.0, 1.0), 0UL)
+  assert_eq(@spine_native.window_request_image_full_reset(0UL), -32)
+  assert_eq(
+    @spine_native.window_register_image_rgba8(0UL, 0, 1, 1, 4, b"\x00\x00\x00\xFF"),
+    -32,
+  )
+  assert_eq(@spine_native.window_register_image_encoded(0UL, 0, b""), -32)
+  assert_eq(@spine_native.window_register_image_file(0UL, 0, b"a\x00"), -32)
+  assert_eq(
+    @spine_native.window_update_image_rgba8(0UL, 1, 1, 1, 4, b"\x00\x00\x00\xFF"),
+    -32,
+  )
+  assert_eq(@spine_native.window_update_image_rgba8(0UL, 0, 1, 1, 4, b""), -1)
+  assert_eq(@spine_native.window_update_image_encoded(0UL, 1, b""), -32)
+  assert_eq(@spine_native.window_update_image_file(0UL, 1, b"a\x00"), -32)
+  assert_eq(@spine_native.window_release_image(0UL, 1), -32)
+  assert_eq(@spine_native.window_release_image(0UL, 0), -1)
   assert_eq(@spine_native.window_active_count(), 0)
   assert_eq(@spine_native.runtime_is_clean(), 1)
 }

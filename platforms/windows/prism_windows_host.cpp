@@ -5378,6 +5378,245 @@ static void win_window_on_menu_update(
   prism_windows_menu_on_update(host->menu, window_handle, update_bytes, update_len);
 }
 
+static int32_t win_decode_wic_frame_to_straight_rgba8(
+    IWICImagingFactory *wic_fac,
+    IWICBitmapDecoder *decoder,
+    int32_t *out_w,
+    int32_t *out_h,
+    std::vector<uint8_t> *out_rgba) {
+  if (wic_fac == nullptr || decoder == nullptr ||
+      out_w == nullptr || out_h == nullptr || out_rgba == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  *out_w = 0;
+  *out_h = 0;
+  out_rgba->clear();
+
+  UINT frame_count = 0;
+  HRESULT hr = decoder->GetFrameCount(&frame_count);
+  if (FAILED(hr) || frame_count < 1U) {
+    return PRISM_ERR_INVALID_VALUE;
+  }
+  IWICBitmapFrameDecode *frame = nullptr;
+  hr = decoder->GetFrame(0U, &frame);
+  if (FAILED(hr) || frame == nullptr) {
+    return PRISM_ERR_INVALID_VALUE;
+  }
+  UINT w = 0U;
+  UINT h = 0U;
+  hr = frame->GetSize(&w, &h);
+  if (FAILED(hr) || w < 1U || h < 1U ||
+      w > static_cast<UINT>(PRISM_IMAGE_MAX_DIMENSION) ||
+      h > static_cast<UINT>(PRISM_IMAGE_MAX_DIMENSION)) {
+    win_safe_release(frame);
+    return PRISM_ERR_INVALID_VALUE;
+  }
+  int64_t total_bytes64 = static_cast<int64_t>(w) * static_cast<int64_t>(h) * 4LL;
+  if (total_bytes64 <= 0LL || total_bytes64 > static_cast<int64_t>(PRISM_IMAGE_MAX_PAYLOAD_BYTES)) {
+    win_safe_release(frame);
+    return PRISM_ERR_INVALID_VALUE;
+  }
+
+  IWICFormatConverter *conv = nullptr;
+  hr = wic_fac->CreateFormatConverter(&conv);
+  if (FAILED(hr) || conv == nullptr) {
+    win_safe_release(frame);
+    return PRISM_ERR_OUT_OF_MEMORY;
+  }
+  hr = conv->Initialize(
+      frame,
+      GUID_WICPixelFormat32bppRGBA,
+      WICBitmapDitherTypeNone,
+      nullptr,
+      0.0,
+      WICBitmapPaletteTypeCustom);
+  if (FAILED(hr)) {
+    win_safe_release(conv);
+    win_safe_release(frame);
+    return PRISM_ERR_INVALID_VALUE;
+  }
+  out_rgba->resize(static_cast<size_t>(total_bytes64));
+  hr = conv->CopyPixels(
+      nullptr,
+      static_cast<UINT>(w * 4U),
+      static_cast<UINT>(total_bytes64),
+      out_rgba->data());
+  win_safe_release(conv);
+  win_safe_release(frame);
+  if (FAILED(hr)) {
+    out_rgba->clear();
+    return PRISM_ERR_INVALID_VALUE;
+  }
+  *out_w = static_cast<int32_t>(w);
+  *out_h = static_cast<int32_t>(h);
+  return PRISM_OK;
+}
+
+static int32_t win_apply_image_update_wire(
+    prism_windows_host_t *host,
+    const uint8_t *update_bytes,
+    int32_t update_len) {
+  if (host == nullptr || !host->image_pool_initialized) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  host->stats.image_update_calls += 1;
+  if (update_bytes == nullptr || update_len <= 0) {
+    host->stats.image_decode_errors += 1;
+    return PRISM_ERR_INVALID_ARG;
+  }
+  prism_image_update_view_t view;
+  int32_t err_off = -1;
+  int32_t rc = prism_decode_image_update(
+      update_bytes, static_cast<size_t>(update_len), &view, &err_off);
+  if (rc != PRISM_OK) {
+    host->stats.image_decode_errors += 1;
+    return rc;
+  }
+  if (prism_image_update_is_full_reset(&view)) {
+    size_t before = prism_image_pool_live_count(&host->image_pool);
+    prism_image_pool_clear(&host->image_pool);
+    if (before > 0U) {
+      InterlockedExchangeAdd(&g_prism_win_image_live, -static_cast<LONG>(before));
+    }
+    host->stats.image_wire_full_resets += 1;
+  }
+  for (int32_t i = 0; i < view.remove_count; i++) {
+    int32_t rid = prism_image_update_removed_id(&view, i);
+    if (prism_image_pool_is_live(&host->image_pool, rid)) {
+      if (prism_image_pool_release(&host->image_pool, rid) == PRISM_OK) {
+        InterlockedDecrement(&g_prism_win_image_live);
+        host->stats.image_wire_removals_applied += 1;
+      }
+    }
+  }
+
+  IWICImagingFactory *wic_fac = host->wic_factory;
+  IWICImagingFactory *temp_wic_fac = nullptr;
+  int32_t last_err = PRISM_OK;
+  prism_image_upsert_cursor_t cur;
+  prism_image_upsert_record_view_t rec;
+  prism_image_upsert_cursor_init(&cur, &view);
+  while (prism_image_upsert_next(&cur, &rec) == 1) {
+    size_t before = prism_image_pool_live_count(&host->image_pool);
+    int32_t upsert_rc = PRISM_ERR_INVALID_VALUE;
+    if (rec.source_kind == PRISM_IMAGE_SOURCE_RGBA8) {
+      upsert_rc = prism_image_pool_upsert_rgba8_with_id(
+          &host->image_pool,
+          rec.image_id,
+          rec.width,
+          rec.height,
+          rec.payload_bytes,
+          rec.stride);
+    } else if (rec.source_kind == PRISM_IMAGE_SOURCE_ENCODED_BYTES ||
+               rec.source_kind == PRISM_IMAGE_SOURCE_FILE_PATH) {
+      if (wic_fac == nullptr) {
+        HRESULT fac_hr = CoCreateInstance(
+            CLSID_WICImagingFactory,
+            nullptr,
+            CLSCTX_INPROC_SERVER,
+            __uuidof(IWICImagingFactory),
+            reinterpret_cast<void **>(&temp_wic_fac));
+        if (SUCCEEDED(fac_hr) && temp_wic_fac != nullptr) {
+          wic_fac = temp_wic_fac;
+        }
+      }
+      if (wic_fac != nullptr) {
+        if (rec.source_kind == PRISM_IMAGE_SOURCE_ENCODED_BYTES) {
+          IWICStream *stream = nullptr;
+          HRESULT hr = wic_fac->CreateStream(&stream);
+          if (SUCCEEDED(hr) && stream != nullptr) {
+            hr = stream->InitializeFromMemory(
+                const_cast<WICInProcPointer>(rec.payload_bytes),
+                static_cast<DWORD>(rec.payload_len));
+            if (SUCCEEDED(hr)) {
+              IWICBitmapDecoder *decoder = nullptr;
+              hr = wic_fac->CreateDecoderFromStream(
+                  stream, nullptr, WICDecodeMetadataCacheOnDemand, &decoder);
+              if (SUCCEEDED(hr) && decoder != nullptr) {
+                int32_t dec_w = 0;
+                int32_t dec_h = 0;
+                std::vector<uint8_t> dec_rgba;
+                upsert_rc = win_decode_wic_frame_to_straight_rgba8(
+                    wic_fac, decoder, &dec_w, &dec_h, &dec_rgba);
+                win_safe_release(decoder);
+                if (upsert_rc == PRISM_OK && !dec_rgba.empty()) {
+                  upsert_rc = prism_image_pool_upsert_rgba8_with_id(
+                      &host->image_pool,
+                      rec.image_id,
+                      dec_w,
+                      dec_h,
+                      dec_rgba.data(),
+                      dec_w * 4);
+                }
+              }
+            }
+            win_safe_release(stream);
+          }
+        } else {
+          int32_t u16_len = rec.payload_len / 2;
+          std::wstring wpath(static_cast<size_t>(u16_len), L'\0');
+          for (int32_t u = 0; u < u16_len; u++) {
+            const uint8_t *p = rec.payload_bytes + static_cast<size_t>(u) * 2U;
+            wpath[static_cast<size_t>(u)] = static_cast<wchar_t>(
+                static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8));
+          }
+          IWICBitmapDecoder *decoder = nullptr;
+          HRESULT hr = wic_fac->CreateDecoderFromFilename(
+              wpath.c_str(),
+              nullptr,
+              GENERIC_READ,
+              WICDecodeMetadataCacheOnDemand,
+              &decoder);
+          if (SUCCEEDED(hr) && decoder != nullptr) {
+            int32_t dec_w = 0;
+            int32_t dec_h = 0;
+            std::vector<uint8_t> dec_rgba;
+            upsert_rc = win_decode_wic_frame_to_straight_rgba8(
+                wic_fac, decoder, &dec_w, &dec_h, &dec_rgba);
+            win_safe_release(decoder);
+            if (upsert_rc == PRISM_OK && !dec_rgba.empty()) {
+              upsert_rc = prism_image_pool_upsert_rgba8_with_id(
+                  &host->image_pool,
+                  rec.image_id,
+                  dec_w,
+                  dec_h,
+                  dec_rgba.data(),
+                  dec_w * 4);
+            }
+          }
+        }
+      }
+    }
+
+    if (upsert_rc == PRISM_OK) {
+      size_t after = prism_image_pool_live_count(&host->image_pool);
+      LONG delta = static_cast<LONG>(static_cast<intptr_t>(after) - static_cast<intptr_t>(before));
+      if (delta != 0L) {
+        InterlockedExchangeAdd(&g_prism_win_image_live, delta);
+      }
+      host->stats.image_wire_upserts_applied += 1;
+    } else {
+      host->stats.image_decode_errors += 1;
+      last_err = upsert_rc;
+    }
+  }
+  win_safe_release(temp_wic_fac);
+  return last_err;
+}
+
+static void win_window_on_image_update(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *update_bytes,
+    int32_t update_len) {
+  (void)window_handle;
+  prism_windows_host_t *host = static_cast<prism_windows_host_t *>(user_data);
+  if (host == nullptr) {
+    return;
+  }
+  (void)win_apply_image_update_wire(host, update_bytes, update_len);
+}
+
 static int32_t win_pool_rasterize_adapter(
     void *rasterize_ctx,
     const prism_frame_commit_view_t *commit) {
@@ -5655,6 +5894,7 @@ prism_windows_host_config_t prism_windows_host_default_config(int32_t app_kind) 
   cfg.app_kind = app_kind;
   cfg.use_utf16_probe = 0;
   cfg.use_platform_probe = 0;
+  cfg.use_image_probe = 0;
   cfg.logical_width = 400.0;
   cfg.logical_height = 300.0;
   cfg.scale_factor = 1.0;
@@ -5868,6 +6108,9 @@ prism_windows_host_t *prism_windows_host_create(const prism_windows_host_config_
   if (config->use_utf16_probe) {
     create_rc = prism_bridge_window_create_utf16_probe(
         config->logical_width, config->logical_height, host->scale_factor, &cbs, &handle);
+  } else if (config->use_image_probe) {
+    create_rc = prism_bridge_window_create_image_probe(
+        config->logical_width, config->logical_height, host->scale_factor, &cbs, &handle);
   } else if (config->use_platform_probe) {
     create_rc = prism_bridge_window_create_platform_probe_with_platform(
         config->logical_width,
@@ -5929,6 +6172,15 @@ prism_windows_host_t *prism_windows_host_create(const prism_windows_host_config_
   scbs.user_data = host;
   scbs.on_menu_update = win_window_on_menu_update;
   if (prism_bridge_window_set_shell_callbacks(handle, &scbs) != PRISM_OK) {
+    prism_windows_host_destroy(host, nullptr, nullptr);
+    return nullptr;
+  }
+
+  prism_window_image_callbacks_t imgcbs;
+  std::memset(&imgcbs, 0, sizeof(imgcbs));
+  imgcbs.user_data = host;
+  imgcbs.on_image_update = win_window_on_image_update;
+  if (prism_bridge_window_set_image_callbacks(handle, &imgcbs) != PRISM_OK) {
     prism_windows_host_destroy(host, nullptr, nullptr);
     return nullptr;
   }
@@ -7190,6 +7442,40 @@ int32_t prism_windows_host_global_image_live_count(void) {
 
 int32_t prism_windows_host_global_d2d_bitmap_live_count(void) {
   return static_cast<int32_t>(InterlockedCompareExchange(&g_prism_win_d2d_bitmap_live, 0, 0));
+}
+
+int32_t prism_windows_host_apply_image_update_for_test(
+    prism_windows_host_t *host,
+    const uint8_t *update_bytes,
+    int32_t update_len) {
+  if (host == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  return win_apply_image_update_wire(host, update_bytes, update_len);
+}
+
+int32_t prism_windows_host_get_image_pixel_for_test(
+    const prism_windows_host_t *host,
+    int32_t image_id,
+    int32_t x,
+    int32_t y,
+    uint8_t out_rgba[4]) {
+  if (host == nullptr || !host->image_pool_initialized || out_rgba == nullptr ||
+      image_id < PRISM_IMAGE_ID_MIN || x < 0 || y < 0) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  const prism_image_view_t *iv = prism_image_pool_get(&host->image_pool, image_id);
+  if (iv == nullptr || iv->rgba8_pixels == nullptr || x >= iv->width || y >= iv->height) {
+    return PRISM_ERR_NOT_AVAILABLE;
+  }
+  const uint8_t *px =
+      iv->rgba8_pixels + static_cast<size_t>(y) * static_cast<size_t>(iv->stride_bytes) +
+      static_cast<size_t>(x) * 4U;
+  out_rgba[0] = px[0];
+  out_rgba[1] = px[1];
+  out_rgba[2] = px[2];
+  out_rgba[3] = px[3];
+  return PRISM_OK;
 }
 
 int32_t prism_windows_host_global_solid_brush_live_count(void) {

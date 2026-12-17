@@ -10651,6 +10651,302 @@ static void test_m03_1_req07_windows_idle_vsync_and_caret_blink_focus_gating(voi
       resumed_draws);
 }
 
+/* 4x4 RGBA8 PNG: top 2 rows opaque cyan (20, 200, 230, 255), bottom 2 rows semi-transparent orange (200, 100, 50, 128). */
+static const uint8_t kWinM012TestPng4x4[82] = {
+    0x89U, 0x50U, 0x4EU, 0x47U, 0x0DU, 0x0AU, 0x1AU, 0x0AU, 0x00U, 0x00U, 0x00U, 0x0DU, 0x49U, 0x48U, 0x44U, 0x52U,
+    0x00U, 0x00U, 0x00U, 0x04U, 0x00U, 0x00U, 0x00U, 0x04U, 0x08U, 0x06U, 0x00U, 0x00U, 0x00U, 0xA9U, 0xF1U, 0x9EU,
+    0x7EU, 0x00U, 0x00U, 0x00U, 0x19U, 0x49U, 0x44U, 0x41U, 0x54U, 0x78U, 0xDAU, 0x63U, 0x10U, 0x39U, 0xF1U, 0xECU,
+    0x3FU, 0x32U, 0x66U, 0xC0U, 0x10U, 0x38U, 0x91U, 0x62U, 0xD4U, 0x80U, 0x8CU, 0x31U, 0x04U, 0x00U, 0x5AU, 0xC3U,
+    0x24U, 0xF9U, 0xBCU, 0x27U, 0xCEU, 0xB5U, 0x00U, 0x00U, 0x00U, 0x00U, 0x49U, 0x45U, 0x4EU, 0x44U, 0xAEU, 0x42U,
+    0x60U, 0x82U,
+};
+
+/* 8x8 baseline JPEG: vivid blue (20, 110, 240). */
+static const uint8_t kWinM012TestJpeg8x8[777] = {
+    0xFFU, 0xD8U, 0xFFU, 0xE0U, 0x00U, 0x10U, 0x4AU, 0x46U, 0x49U, 0x46U, 0x00U, 0x01U, 0x01U, 0x00U, 0x00U, 0x48U,
+    0x00U, 0x48U, 0x00U, 0x00U, 0xFFU, 0xE1U, 0x00U, 0x4CU, 0x45U, 0x78U, 0x69U, 0x66U, 0x00U, 0x00U, 0x4DU, 0x4DU,
+    0x00U, 0x2AU, 0x00U, 0x00U, 0x00U, 0x08U, 0x00U, 0x01U, 0x87U, 0x69U, 0x00U, 0x04U, 0x00U, 0x00U, 0x00U, 0x01U,
+    0x00U, 0x00U, 0x00U, 0x1AU, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x03U, 0xA0U, 0x01U, 0x00U, 0x03U, 0x00U, 0x00U,
+    0x00U, 0x01U, 0x00U, 0x01U, 0x00U, 0x00U, 0xA0U, 0x02U, 0x00U, 0x04U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x00U,
+    0x00U, 0x08U, 0xA0U, 0x03U, 0x00U, 0x04U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U, 0x08U, 0x00U, 0x00U,
+    0x00U, 0x00U, 0xFFU, 0xEDU, 0x00U, 0x38U, 0x50U, 0x68U, 0x6FU, 0x74U, 0x6FU, 0x73U, 0x68U, 0x6FU, 0x70U, 0x20U,
+    0x33U, 0x2EU, 0x30U, 0x00U, 0x38U, 0x42U, 0x49U, 0x4DU, 0x04U, 0x04U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+    0x38U, 0x42U, 0x49U, 0x4DU, 0x04U, 0x25U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x10U, 0xD4U, 0x1DU, 0x8CU, 0xD9U,
+    0x8FU, 0x00U, 0xB2U, 0x04U, 0xE9U, 0x80U, 0x09U, 0x98U, 0xECU, 0xF8U, 0x42U, 0x7EU, 0xFFU, 0xC0U, 0x00U, 0x11U,
+    0x08U, 0x00U, 0x08U, 0x00U, 0x08U, 0x03U, 0x01U, 0x22U, 0x00U, 0x02U, 0x11U, 0x01U, 0x03U, 0x11U, 0x01U, 0xFFU,
+    0xC4U, 0x00U, 0x1FU, 0x00U, 0x00U, 0x01U, 0x05U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x00U, 0x00U, 0x00U,
+    0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x01U, 0x02U, 0x03U, 0x04U, 0x05U, 0x06U, 0x07U, 0x08U, 0x09U, 0x0AU, 0x0BU,
+    0xFFU, 0xC4U, 0x00U, 0xB5U, 0x10U, 0x00U, 0x02U, 0x01U, 0x03U, 0x03U, 0x02U, 0x04U, 0x03U, 0x05U, 0x05U, 0x04U,
+    0x04U, 0x00U, 0x00U, 0x01U, 0x7DU, 0x01U, 0x02U, 0x03U, 0x00U, 0x04U, 0x11U, 0x05U, 0x12U, 0x21U, 0x31U, 0x41U,
+    0x06U, 0x13U, 0x51U, 0x61U, 0x07U, 0x22U, 0x71U, 0x14U, 0x32U, 0x81U, 0x91U, 0xA1U, 0x08U, 0x23U, 0x42U, 0xB1U,
+    0xC1U, 0x15U, 0x52U, 0xD1U, 0xF0U, 0x24U, 0x33U, 0x62U, 0x72U, 0x82U, 0x09U, 0x0AU, 0x16U, 0x17U, 0x18U, 0x19U,
+    0x1AU, 0x25U, 0x26U, 0x27U, 0x28U, 0x29U, 0x2AU, 0x34U, 0x35U, 0x36U, 0x37U, 0x38U, 0x39U, 0x3AU, 0x43U, 0x44U,
+    0x45U, 0x46U, 0x47U, 0x48U, 0x49U, 0x4AU, 0x53U, 0x54U, 0x55U, 0x56U, 0x57U, 0x58U, 0x59U, 0x5AU, 0x63U, 0x64U,
+    0x65U, 0x66U, 0x67U, 0x68U, 0x69U, 0x6AU, 0x73U, 0x74U, 0x75U, 0x76U, 0x77U, 0x78U, 0x79U, 0x7AU, 0x83U, 0x84U,
+    0x85U, 0x86U, 0x87U, 0x88U, 0x89U, 0x8AU, 0x92U, 0x93U, 0x94U, 0x95U, 0x96U, 0x97U, 0x98U, 0x99U, 0x9AU, 0xA2U,
+    0xA3U, 0xA4U, 0xA5U, 0xA6U, 0xA7U, 0xA8U, 0xA9U, 0xAAU, 0xB2U, 0xB3U, 0xB4U, 0xB5U, 0xB6U, 0xB7U, 0xB8U, 0xB9U,
+    0xBAU, 0xC2U, 0xC3U, 0xC4U, 0xC5U, 0xC6U, 0xC7U, 0xC8U, 0xC9U, 0xCAU, 0xD2U, 0xD3U, 0xD4U, 0xD5U, 0xD6U, 0xD7U,
+    0xD8U, 0xD9U, 0xDAU, 0xE1U, 0xE2U, 0xE3U, 0xE4U, 0xE5U, 0xE6U, 0xE7U, 0xE8U, 0xE9U, 0xEAU, 0xF1U, 0xF2U, 0xF3U,
+    0xF4U, 0xF5U, 0xF6U, 0xF7U, 0xF8U, 0xF9U, 0xFAU, 0xFFU, 0xC4U, 0x00U, 0x1FU, 0x01U, 0x00U, 0x03U, 0x01U, 0x01U,
+    0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x01U, 0x02U, 0x03U,
+    0x04U, 0x05U, 0x06U, 0x07U, 0x08U, 0x09U, 0x0AU, 0x0BU, 0xFFU, 0xC4U, 0x00U, 0xB5U, 0x11U, 0x00U, 0x02U, 0x01U,
+    0x02U, 0x04U, 0x04U, 0x03U, 0x04U, 0x07U, 0x05U, 0x04U, 0x04U, 0x00U, 0x01U, 0x02U, 0x77U, 0x00U, 0x01U, 0x02U,
+    0x03U, 0x11U, 0x04U, 0x05U, 0x21U, 0x31U, 0x06U, 0x12U, 0x41U, 0x51U, 0x07U, 0x61U, 0x71U, 0x13U, 0x22U, 0x32U,
+    0x81U, 0x08U, 0x14U, 0x42U, 0x91U, 0xA1U, 0xB1U, 0xC1U, 0x09U, 0x23U, 0x33U, 0x52U, 0xF0U, 0x15U, 0x62U, 0x72U,
+    0xD1U, 0x0AU, 0x16U, 0x24U, 0x34U, 0xE1U, 0x25U, 0xF1U, 0x17U, 0x18U, 0x19U, 0x1AU, 0x26U, 0x27U, 0x28U, 0x29U,
+    0x2AU, 0x35U, 0x36U, 0x37U, 0x38U, 0x39U, 0x3AU, 0x43U, 0x44U, 0x45U, 0x46U, 0x47U, 0x48U, 0x49U, 0x4AU, 0x53U,
+    0x54U, 0x55U, 0x56U, 0x57U, 0x58U, 0x59U, 0x5AU, 0x63U, 0x64U, 0x65U, 0x66U, 0x67U, 0x68U, 0x69U, 0x6AU, 0x73U,
+    0x74U, 0x75U, 0x76U, 0x77U, 0x78U, 0x79U, 0x7AU, 0x82U, 0x83U, 0x84U, 0x85U, 0x86U, 0x87U, 0x88U, 0x89U, 0x8AU,
+    0x92U, 0x93U, 0x94U, 0x95U, 0x96U, 0x97U, 0x98U, 0x99U, 0x9AU, 0xA2U, 0xA3U, 0xA4U, 0xA5U, 0xA6U, 0xA7U, 0xA8U,
+    0xA9U, 0xAAU, 0xB2U, 0xB3U, 0xB4U, 0xB5U, 0xB6U, 0xB7U, 0xB8U, 0xB9U, 0xBAU, 0xC2U, 0xC3U, 0xC4U, 0xC5U, 0xC6U,
+    0xC7U, 0xC8U, 0xC9U, 0xCAU, 0xD2U, 0xD3U, 0xD4U, 0xD5U, 0xD6U, 0xD7U, 0xD8U, 0xD9U, 0xDAU, 0xE2U, 0xE3U, 0xE4U,
+    0xE5U, 0xE6U, 0xE7U, 0xE8U, 0xE9U, 0xEAU, 0xF2U, 0xF3U, 0xF4U, 0xF5U, 0xF6U, 0xF7U, 0xF8U, 0xF9U, 0xFAU, 0xFFU,
+    0xDBU, 0x00U, 0x43U, 0x00U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x02U, 0x01U, 0x01U, 0x02U, 0x02U, 0x02U,
+    0x02U, 0x02U, 0x02U, 0x03U, 0x02U, 0x02U, 0x02U, 0x02U, 0x03U, 0x04U, 0x03U, 0x03U, 0x03U, 0x03U, 0x03U, 0x04U,
+    0x05U, 0x04U, 0x04U, 0x04U, 0x04U, 0x04U, 0x04U, 0x05U, 0x05U, 0x05U, 0x05U, 0x05U, 0x05U, 0x05U, 0x05U, 0x06U,
+    0x06U, 0x06U, 0x06U, 0x06U, 0x06U, 0x07U, 0x07U, 0x07U, 0x07U, 0x07U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U,
+    0x08U, 0x08U, 0x08U, 0x08U, 0xFFU, 0xDBU, 0x00U, 0x43U, 0x01U, 0x01U, 0x01U, 0x01U, 0x02U, 0x02U, 0x02U, 0x03U,
+    0x02U, 0x02U, 0x03U, 0x08U, 0x05U, 0x05U, 0x05U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U,
+    0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U,
+    0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U,
+    0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0xFFU, 0xDDU, 0x00U, 0x04U, 0x00U, 0x01U, 0xFFU,
+    0xDAU, 0x00U, 0x0CU, 0x03U, 0x01U, 0x00U, 0x02U, 0x11U, 0x03U, 0x11U, 0x00U, 0x3FU, 0x00U, 0xF8U, 0x3EU, 0x8AU,
+    0x28U, 0xAFU, 0xFAU, 0x80U, 0x3FU, 0xC3U, 0xF3U, 0xFFU, 0xD9U,
+};
+
+static void test_m01_2_windows_wic_prmi_decode_update_scope_and_errors(
+    prism_windows_backend_t backend,
+    const char *label) {
+  g_tests_run += 1;
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg.use_image_probe = 1;
+  cfg.logical_width = 320.0;
+  cfg.logical_height = 180.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = backend;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "win m01_2 image probe host created");
+  uint64_t wh = prism_windows_host_get_window_handle(host);
+
+  /* Frame 0: MoonBit PRMI delivers padded-stride RGBA8 (1001 red) & scoped (2002 green). */
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "win image probe frame 0");
+  int32_t pw = 0;
+  int32_t ph = 0;
+  prism_windows_host_get_physical_size(host, &pw, &ph);
+  size_t fb_bytes = static_cast<size_t>(pw) * static_cast<size_t>(ph) * 4U;
+  std::vector<uint8_t> fb(fb_bytes, 0U);
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, fb.data(), fb_bytes), PRISM_OK, "win read f0 pixels");
+
+  uint8_t px[4] = {};
+  sample_pixel(fb.data(), pw, ph, 40, 40, px);
+  CHECK(px[0] >= 225 && px[1] <= 35 && px[2] <= 55, "win slot 1 (1001 padded RGBA8) rendered red");
+  sample_pixel(fb.data(), pw, ph, 120, 40, px);
+  CHECK(px[0] <= 35 && px[1] >= 195 && px[2] <= 75, "win slot 2 (2002 scoped RGBA8) rendered green");
+  sample_pixel(fb.data(), pw, ph, 200, 40, px);
+  CHECK(px[0] >= 245 && px[1] >= 245 && px[2] >= 245, "win slot 3 (3003 unregistered) stays white");
+
+  /* Register real PNG (opaque cyan top + semi-transparent orange bottom) via MoonBit -> PRMI -> WIC. */
+  CHECK_EQ_I32(
+      prism_bridge_window_register_image_encoded(
+          wh, 3003, kWinM012TestPng4x4, sizeof(kWinM012TestPng4x4)),
+      3003,
+      "win register real PNG on 3003");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "win render PNG frame");
+  uint8_t straight_top[4] = {};
+  uint8_t straight_bot[4] = {};
+  CHECK_EQ_I32(prism_windows_host_get_image_pixel_for_test(host, 3003, 1, 0, straight_top), PRISM_OK,
+               "win read decoded straight RGBA8 top pixel");
+  CHECK_EQ_I32(prism_windows_host_get_image_pixel_for_test(host, 3003, 1, 3, straight_bot), PRISM_OK,
+               "win read decoded straight RGBA8 semi-transparent bottom pixel");
+  CHECK(std::abs(static_cast<int>(straight_top[0]) - 20) <= 2 &&
+            std::abs(static_cast<int>(straight_top[1]) - 200) <= 2 &&
+            std::abs(static_cast<int>(straight_top[2]) - 230) <= 2 &&
+            straight_top[3] == 255U,
+        "WIC PNG top pixel decoded to exact straight RGBA8");
+  CHECK(std::abs(static_cast<int>(straight_bot[0]) - 200) <= 2 &&
+            std::abs(static_cast<int>(straight_bot[1]) - 100) <= 2 &&
+            std::abs(static_cast<int>(straight_bot[2]) - 50) <= 2 &&
+            std::abs(static_cast<int>(straight_bot[3]) - 128) <= 2,
+        "WIC PNG semi-transparent pixel decoded to exact straight RGBA8");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, fb.data(), fb_bytes), PRISM_OK, "win read PNG pixels");
+  sample_pixel(fb.data(), pw, ph, 200, 20, px);
+  CHECK(px[0] <= 40 && px[1] >= 180 && px[2] >= 210, "win PNG top half rendered cyan");
+  sample_pixel(fb.data(), pw, ph, 200, 56, px);
+  CHECK(px[0] >= 210 && px[1] >= 160 && px[1] <= 195 && px[2] >= 135 && px[2] <= 170,
+        "win PNG semi-transparent orange bottom half blended over white without dark-fringe");
+
+  /* Atomic cross-source update 3003 -> real JPEG (vivid blue): old ID2D1Bitmap must be released. */
+  prism_windows_host_stats_t st_before_jpg = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(
+      prism_bridge_window_update_image_encoded(
+          wh, 3003, kWinM012TestJpeg8x8, sizeof(kWinM012TestJpeg8x8)),
+      PRISM_OK,
+      "win update 3003 to real JPEG");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "win render JPEG frame");
+  prism_windows_host_stats_t st_after_jpg = prism_windows_host_get_stats(host);
+  CHECK(st_after_jpg.image_bitmap_release_count > st_before_jpg.image_bitmap_release_count,
+        "win atomic update released previous ID2D1Bitmap");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, fb.data(), fb_bytes), PRISM_OK, "win read JPEG pixels");
+  sample_pixel(fb.data(), pw, ph, 200, 40, px);
+  CHECK(px[0] <= 45 && px[1] >= 90 && px[1] <= 135 && px[2] >= 215,
+        "WIC JPEG rendered vivid blue");
+
+  /* Write real PNG to non-ASCII UTF-16 temp file and update 3003 via FilePath. */
+  wchar_t tmp_dir[MAX_PATH] = {};
+  DWORD tmp_len = GetTempPathW(MAX_PATH, tmp_dir);
+  CHECK(tmp_len > 0U && tmp_len < MAX_PATH, "GetTempPathW ok");
+  std::wstring tmp_file(tmp_dir, tmp_len);
+  tmp_file += L"prism_\u56FE\u6807_";
+  tmp_file += std::to_wstring(static_cast<unsigned long>(GetCurrentProcessId()));
+  tmp_file += L"_";
+  tmp_file += std::to_wstring(static_cast<int>(backend));
+  tmp_file += L".png";
+  HANDLE fh = CreateFileW(
+      tmp_file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  CHECK(fh != INVALID_HANDLE_VALUE, "CreateFileW non-ASCII PNG temp file");
+  DWORD written = 0;
+  BOOL wok = WriteFile(
+      fh, kWinM012TestPng4x4, static_cast<DWORD>(sizeof(kWinM012TestPng4x4)), &written, nullptr);
+  CloseHandle(fh);
+  CHECK(wok && written == static_cast<DWORD>(sizeof(kWinM012TestPng4x4)), "WriteFile PNG ok");
+
+  std::vector<uint16_t> u16_path(tmp_file.size());
+  for (size_t i = 0; i < tmp_file.size(); i++) {
+    u16_path[i] = static_cast<uint16_t>(tmp_file[i]);
+  }
+  CHECK_EQ_I32(
+      prism_bridge_window_update_image_file_utf16(
+          wh, 3003, u16_path.data(), static_cast<int32_t>(u16_path.size())),
+      PRISM_OK,
+      "win update 3003 to non-ASCII FilePath");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "win render FilePath PNG frame");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, fb.data(), fb_bytes), PRISM_OK, "win read FilePath pixels");
+  sample_pixel(fb.data(), pw, ph, 200, 20, px);
+  CHECK(px[0] <= 40 && px[1] >= 180 && px[2] >= 210, "WIC FilePath PNG rendered cyan");
+  DeleteFileW(tmp_file.c_str());
+
+  /* Negative / error paths: corrupt PNG, corrupt JPEG, missing file, malformed PRMI packet. */
+  prism_windows_host_stats_t st_err0 = prism_windows_host_get_stats(host);
+  static const uint8_t kCorruptPng[16] = {
+      0x89U, 0x50U, 0x4EU, 0x47U, 0x0DU, 0x0AU, 0x1AU, 0x0AU,
+      0xDEU, 0xADU, 0xBEU, 0xEFU, 0x01U, 0x02U, 0x03U, 0x04U};
+  static const uint8_t kCorruptJpg[12] = {
+      0xFFU, 0xD8U, 0xFFU, 0xE0U, 0x00U, 0x02U, 0xBAU, 0xADU, 0xF0U, 0x0DU, 0x00U, 0x00U};
+  CHECK_EQ_I32(
+      prism_bridge_window_update_image_encoded(wh, 3003, kCorruptPng, sizeof(kCorruptPng)),
+      PRISM_OK,
+      "win enqueue corrupt PNG update");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "win render after corrupt PNG survives");
+  CHECK_EQ_I32(
+      prism_bridge_window_register_image_encoded(wh, 4004, kCorruptJpg, sizeof(kCorruptJpg)),
+      4004,
+      "win enqueue corrupt JPEG on 4004");
+  uint16_t missing_path[24] = {
+      'C', ':', '\\', 'n', 'o', 'n', 'e', 'x', 'i', 's', 't', '_', 'p', 'r', 'i', 's', 'm', '_', 0x56FEU, '.', 'p', 'n', 'g', 'x'};
+  CHECK_EQ_I32(
+      prism_bridge_window_register_image_file_utf16(wh, 4005, missing_path, 24),
+      4005,
+      "win enqueue missing file on 4005");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "win render after corrupt JPEG + missing file survives");
+  uint8_t bad_prmi[16] = {0x50U, 0x52U, 0x4DU, 0x49U, 0};
+  CHECK(prism_windows_host_apply_image_update_for_test(host, bad_prmi, static_cast<int32_t>(sizeof(bad_prmi))) < 0,
+        "win truncated PRMI rejected cleanly");
+  prism_windows_host_stats_t st_err1 = prism_windows_host_get_stats(host);
+  CHECK(st_err1.image_decode_errors >= st_err0.image_decode_errors + 4,
+        "win corrupt PNG + corrupt JPEG + missing file + malformed PRMI all incremented image_decode_errors");
+
+  /* Idempotent removal of failed-to-decode IDs 4004 & 4005 (N-03). */
+  CHECK_EQ_I32(prism_bridge_window_release_image(wh, 4004), 1, "win release failed 4004");
+  CHECK_EQ_I32(prism_bridge_window_release_image(wh, 4005), 1, "win release failed 4005");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "win idempotent removal of undecoded IDs succeeds");
+
+  /* Click toggle button at (80, 104) to unmount dynamic OwnerScope -> 2002 removed & erased. */
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_down(host, 80.0, 104.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+               PRISM_OK, "win click down toggle scoped image");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_up(host, 80.0, 104.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+               PRISM_OK, "win click up toggle scoped image");
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_image_live_count(host)), 2,
+               "win only 1001 and 3003 remain live after scope unmount of 2002");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, fb.data(), fb_bytes), PRISM_OK, "win read post-unmount pixels");
+  sample_pixel(fb.data(), pw, ph, 120, 40, px);
+  CHECK(px[0] >= 245 && px[1] >= 245 && px[2] >= 245, "win unmounted scoped image slot 2 erased back to white");
+
+  prism_session_diagnostics_t final_diag = {};
+  prism_windows_host_stats_t final_stats = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &final_diag, &final_stats)), 0,
+               "win destroy image probe leaked 0");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "win image probe strictly clean");
+  CHECK_EQ_I32(final_stats.image_live_count, 0, "win image_live_count == 0 after destroy");
+  CHECK_EQ_I32(prism_windows_host_global_image_live_count(), 0, "win global image_live == 0");
+  CHECK_EQ_I32(prism_windows_host_global_d2d_bitmap_live_count(), 0, "win global d2d_bitmap_live == 0");
+  std::printf(
+      "  [ok] m01_2_windows_wic_prmi_decode_update_scope_and_errors (%s, upserts=%d, errors=%d, bmp_rel=%d)\n",
+      label,
+      final_stats.image_wire_upserts_applied,
+      final_stats.image_decode_errors,
+      final_stats.image_bitmap_release_count);
+}
+
+static void test_m01_2_windows_workspace_zero_manual_preregister_icon(
+    prism_windows_backend_t backend,
+    const char *label) {
+  g_tests_run += 1;
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 1000.0;
+  cfg.logical_height = 600.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = backend;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "win zero-prereg workspace host created");
+  /* Deliberately DO NOT call prism_windows_host_register_image_rgba8_with_id(..., 1001, ...)! */
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_image_live_count(host)), 0,
+               "win image_live == 0 before Frame 0");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "win workspace Frame 0 with MoonBit PRMI");
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_image_live_count(host)), 1,
+               "win MoonBit auto-registered image 1001");
+
+  prism_windows_host_stats_t st0 = prism_windows_host_get_stats(host);
+  CHECK(st0.image_wire_upserts_applied >= 1, "win PRMI upsert applied on Frame 0");
+  CHECK(st0.image_draw_calls >= 1 && st0.image_bitmap_alloc_count >= 1,
+        "win workspace toolbar icon uploaded & rasterized without manual C registration");
+
+  int32_t pw = 0;
+  int32_t ph = 0;
+  prism_windows_host_get_physical_size(host, &pw, &ph);
+  size_t fb_bytes = static_cast<size_t>(pw) * static_cast<size_t>(ph) * 4U;
+  std::vector<uint8_t> fb(fb_bytes, 0U);
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, fb.data(), fb_bytes), PRISM_OK, "win read workspace f0 pixels");
+
+  uint8_t center_px[4] = {};
+  uint8_t outer_px[4] = {};
+  sample_pixel(fb.data(), pw, ph, 702, 18, center_px);
+  sample_pixel(fb.data(), pw, ph, 693, 9, outer_px);
+  CHECK(center_px[0] >= 200 && center_px[1] <= 70 && center_px[2] >= 130,
+        "win zero-prereg workspace icon center is vivid magenta");
+  CHECK(outer_px[2] >= 150 && static_cast<int>(outer_px[2]) > static_cast<int>(outer_px[0]) + 20,
+        "win zero-prereg workspace icon outer facet is indigo/violet (true MoonBit emblem)");
+
+  prism_session_diagnostics_t final_diag = {};
+  prism_windows_host_stats_t final_stats = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &final_diag, &final_stats)), 0,
+               "win destroy zero-prereg ws");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "win zero-prereg ws strictly clean");
+  CHECK_EQ_I32(final_stats.image_live_count, 0, "win zero-prereg ws image_live == 0");
+  CHECK_EQ_I32(prism_windows_host_global_image_live_count(), 0, "win global image_live == 0");
+  CHECK_EQ_I32(prism_windows_host_global_d2d_bitmap_live_count(), 0, "win global d2d_bitmap_live == 0");
+  std::printf(
+      "  [ok] m01_2_windows_workspace_zero_manual_preregister_icon (%s, center=(%u,%u,%u) outer=(%u,%u,%u))\n",
+      label,
+      static_cast<unsigned>(center_px[0]),
+      static_cast<unsigned>(center_px[1]),
+      static_cast<unsigned>(center_px[2]),
+      static_cast<unsigned>(outer_px[0]),
+      static_cast<unsigned>(outer_px[1]),
+      static_cast<unsigned>(outer_px[2]));
+}
+
 int main(void) {
   std::printf("==> Running Windows headless/offscreen native host pixel & lifecycle tests...\n");
   test_counter_app_full_pixel_sequence(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
@@ -10737,6 +11033,11 @@ int main(void) {
   test_m03_1_req05_windows_run_loop_device_loss_auto_recovery(PRISM_WINDOWS_BACKEND_D3D11_WARP, "D3D11-WARP");
   test_m03_1_req06_windows_focus_priority_standard_edit_shortcuts();
   test_m03_1_req07_windows_idle_vsync_and_caret_blink_focus_gating();
+  /* Q-03 M-01.2 (REQ-02): Windows WIC PRMI decode/update/scope/errors & zero-C-preregister workspace icon */
+  test_m01_2_windows_wic_prmi_decode_update_scope_and_errors(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
+  test_m01_2_windows_wic_prmi_decode_update_scope_and_errors(PRISM_WINDOWS_BACKEND_WIC, "WIC");
+  test_m01_2_windows_workspace_zero_manual_preregister_icon(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
+  test_m01_2_windows_workspace_zero_manual_preregister_icon(PRISM_WINDOWS_BACKEND_WIC, "WIC");
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
   if (rc.moonbit_init_calls != 1) {

@@ -3639,3 +3639,401 @@ int32_t prism_menu_record_child_id(
   }
   return read_i32_le(rec->children_le_bytes + (size_t)index * 4U);
 }
+
+/* ---- Downlink ImageUpdate ("PRMI" v1) wire decoder & zero-copy views ---- */
+
+int32_t prism_image_update_upserts_offset(int32_t remove_count) {
+  if (remove_count < 0) {
+    return -1;
+  }
+  int64_t rc64 = (int64_t)remove_count;
+  int64_t pad64 = (rc64 & 1LL) ? 4LL : 0LL;
+  int64_t off = (int64_t)PRISM_IMAGE_UPDATE_HEADER_BYTES + rc64 * 4LL + pad64;
+  if (off > (int64_t)INT32_MAX) {
+    return -1;
+  }
+  return (int32_t)off;
+}
+
+int32_t prism_image_upsert_record_aligned_bytes(int32_t payload_bytes) {
+  if (payload_bytes < 0) {
+    return -1;
+  }
+  int64_t raw = (int64_t)PRISM_IMAGE_UPSERT_HEADER_BYTES + (int64_t)payload_bytes;
+  int64_t aligned = ((raw + 7LL) / (int64_t)PRISM_WIRE_ALIGNMENT) * (int64_t)PRISM_WIRE_ALIGNMENT;
+  if (aligned > (int64_t)INT32_MAX) {
+    return -1;
+  }
+  return (int32_t)aligned;
+}
+
+int32_t prism_decode_image_update(
+    const uint8_t *bytes,
+    size_t len,
+    prism_image_update_view_t *out_view,
+    int32_t *out_err_offset) {
+  if (bytes == NULL || out_view == NULL) {
+    set_err_off(out_err_offset, 0);
+    return PRISM_ERR_INVALID_ARG;
+  }
+  memset(out_view, 0, sizeof(*out_view));
+  if (len < (size_t)PRISM_IMAGE_UPDATE_HEADER_BYTES) {
+    set_err_off(out_err_offset, 0);
+    return PRISM_ERR_TRUNCATED_HEADER;
+  }
+  uint32_t magic = read_u32_le(bytes + 0);
+  if (magic != PRISM_IMAGE_UPDATE_MAGIC) {
+    set_err_off(out_err_offset, 0);
+    return PRISM_ERR_INVALID_MAGIC;
+  }
+  int32_t version = read_i32_le(bytes + 4);
+  if (version != PRISM_PROTOCOL_VERSION) {
+    set_err_off(out_err_offset, 4);
+    return PRISM_ERR_UNSUPPORTED_VERSION;
+  }
+  if (len > (size_t)INT32_MAX) {
+    set_err_off(out_err_offset, 8);
+    return PRISM_ERR_INVALID_VALUE;
+  }
+  if ((len % (size_t)PRISM_WIRE_ALIGNMENT) != 0) {
+    set_err_off(out_err_offset, (int32_t)len);
+    return PRISM_ERR_UNALIGNED_LENGTH;
+  }
+  int32_t total_bytes = read_i32_le(bytes + 8);
+  if (total_bytes < PRISM_IMAGE_UPDATE_HEADER_BYTES) {
+    set_err_off(out_err_offset, 8);
+    return PRISM_ERR_LENGTH_MISMATCH;
+  }
+  if ((total_bytes % PRISM_WIRE_ALIGNMENT) != 0) {
+    set_err_off(out_err_offset, 8);
+    return PRISM_ERR_UNALIGNED_LENGTH;
+  }
+  if (len < (size_t)total_bytes) {
+    set_err_off(out_err_offset, (int32_t)len);
+    return PRISM_ERR_TRUNCATED_PAYLOAD;
+  }
+  if (len > (size_t)total_bytes) {
+    set_err_off(out_err_offset, total_bytes);
+    return PRISM_ERR_TRAILING_BYTES;
+  }
+  int32_t seq = read_i32_le(bytes + 12);
+  if (seq < 0) {
+    set_err_off(out_err_offset, 12);
+    return PRISM_ERR_NEGATIVE_COUNT;
+  }
+  int32_t flags = read_i32_le(bytes + 16);
+  if ((flags & ~PRISM_IMAGE_UPDATE_FLAGS_VALID_MASK) != 0) {
+    set_err_off(out_err_offset, 16);
+    return PRISM_ERR_INVALID_FLAGS;
+  }
+  int32_t remove_count = read_i32_le(bytes + 20);
+  if (remove_count < 0) {
+    set_err_off(out_err_offset, 20);
+    return PRISM_ERR_NEGATIVE_COUNT;
+  }
+  int32_t upsert_count = read_i32_le(bytes + 24);
+  if (upsert_count < 0) {
+    set_err_off(out_err_offset, 24);
+    return PRISM_ERR_NEGATIVE_COUNT;
+  }
+  int32_t rc = check_zero_i32_field(bytes, 28, out_err_offset);
+  if (rc != PRISM_OK) {
+    return rc;
+  }
+
+  int64_t remove_pad64 = (remove_count & 1) ? 4LL : 0LL;
+  int64_t upserts_off64 =
+      (int64_t)PRISM_IMAGE_UPDATE_HEADER_BYTES + (int64_t)remove_count * 4LL + remove_pad64;
+  if (upserts_off64 > (int64_t)total_bytes) {
+    set_err_off(out_err_offset, total_bytes);
+    return PRISM_ERR_TRUNCATED_PAYLOAD;
+  }
+  int64_t min_upserts64 = (int64_t)upsert_count * (int64_t)PRISM_IMAGE_UPSERT_HEADER_BYTES;
+  if (upserts_off64 + min_upserts64 > (int64_t)total_bytes) {
+    set_err_off(out_err_offset, total_bytes);
+    return PRISM_ERR_TRUNCATED_PAYLOAD;
+  }
+
+  wire_i32_set_t seen_removed;
+  wire_i32_set_t seen_upserts;
+  wire_i32_set_init(&seen_removed);
+  wire_i32_set_init(&seen_upserts);
+
+  int32_t cursor = PRISM_IMAGE_UPDATE_HEADER_BYTES;
+  for (int32_t i = 0; i < remove_count; i++) {
+    int32_t rid = read_i32_le(bytes + cursor);
+    if (rid < PRISM_IMAGE_WIRE_ID_MIN) {
+      set_err_off(out_err_offset, cursor);
+      rc = PRISM_ERR_INVALID_VALUE;
+      goto cleanup;
+    }
+    int ins = wire_i32_set_insert(&seen_removed, rid);
+    if (ins < 0) {
+      set_err_off(out_err_offset, cursor);
+      rc = PRISM_ERR_OUT_OF_MEMORY;
+      goto cleanup;
+    }
+    if (ins == 0) {
+      set_err_off(out_err_offset, cursor);
+      rc = PRISM_ERR_INVALID_VALUE;
+      goto cleanup;
+    }
+    cursor += 4;
+  }
+  if ((remove_count & 1) != 0) {
+    if ((rc = check_zero_i32_field(bytes, cursor, out_err_offset)) != PRISM_OK) {
+      goto cleanup;
+    }
+    cursor += 4;
+  }
+
+  for (int32_t i = 0; i < upsert_count; i++) {
+    int32_t rec_off = cursor;
+    if ((int64_t)rec_off + (int64_t)PRISM_IMAGE_UPSERT_HEADER_BYTES > (int64_t)total_bytes) {
+      set_err_off(out_err_offset, total_bytes);
+      rc = PRISM_ERR_TRUNCATED_PAYLOAD;
+      goto cleanup;
+    }
+    int32_t image_id = read_i32_le(bytes + rec_off + 0);
+    if (image_id < PRISM_IMAGE_WIRE_ID_MIN ||
+        wire_i32_set_contains(&seen_removed, image_id)) {
+      set_err_off(out_err_offset, rec_off);
+      rc = PRISM_ERR_INVALID_VALUE;
+      goto cleanup;
+    }
+    int ins_u = wire_i32_set_insert(&seen_upserts, image_id);
+    if (ins_u < 0) {
+      set_err_off(out_err_offset, rec_off);
+      rc = PRISM_ERR_OUT_OF_MEMORY;
+      goto cleanup;
+    }
+    if (ins_u == 0) {
+      set_err_off(out_err_offset, rec_off);
+      rc = PRISM_ERR_INVALID_VALUE;
+      goto cleanup;
+    }
+
+    int32_t source_kind = read_i32_le(bytes + rec_off + 4);
+    if (source_kind < PRISM_IMAGE_SOURCE_MIN || source_kind > PRISM_IMAGE_SOURCE_MAX) {
+      set_err_off(out_err_offset, rec_off + 4);
+      rc = PRISM_ERR_INVALID_ENUM_TAG;
+      goto cleanup;
+    }
+    int32_t width = read_i32_le(bytes + rec_off + 8);
+    int32_t height = read_i32_le(bytes + rec_off + 12);
+    int32_t stride = read_i32_le(bytes + rec_off + 16);
+    int32_t payload_len = read_i32_le(bytes + rec_off + 20);
+    if (payload_len < 0) {
+      set_err_off(out_err_offset, rec_off + 20);
+      rc = PRISM_ERR_NEGATIVE_COUNT;
+      goto cleanup;
+    }
+    if (payload_len > PRISM_IMAGE_MAX_PAYLOAD_BYTES) {
+      set_err_off(out_err_offset, rec_off + 20);
+      rc = PRISM_ERR_INVALID_VALUE;
+      goto cleanup;
+    }
+    if ((rc = check_zero_i32_field(bytes, rec_off + 24, out_err_offset)) != PRISM_OK) {
+      goto cleanup;
+    }
+    if ((rc = check_zero_i32_field(bytes, rec_off + 28, out_err_offset)) != PRISM_OK) {
+      goto cleanup;
+    }
+
+    int64_t raw_rec64 = (int64_t)PRISM_IMAGE_UPSERT_HEADER_BYTES + (int64_t)payload_len;
+    int64_t aligned_rec64 = ((raw_rec64 + 7LL) / 8LL) * 8LL;
+    if ((int64_t)rec_off + aligned_rec64 > (int64_t)total_bytes) {
+      set_err_off(out_err_offset, total_bytes);
+      rc = PRISM_ERR_TRUNCATED_PAYLOAD;
+      goto cleanup;
+    }
+    int32_t payload_off = rec_off + PRISM_IMAGE_UPSERT_HEADER_BYTES;
+    int32_t rec_end = rec_off + (int32_t)aligned_rec64;
+
+    if (source_kind == PRISM_IMAGE_SOURCE_RGBA8) {
+      if (width < 1 || width > PRISM_IMAGE_MAX_DIMENSION) {
+        set_err_off(out_err_offset, rec_off + 8);
+        rc = PRISM_ERR_INVALID_VALUE;
+        goto cleanup;
+      }
+      if (height < 1 || height > PRISM_IMAGE_MAX_DIMENSION) {
+        set_err_off(out_err_offset, rec_off + 12);
+        rc = PRISM_ERR_INVALID_VALUE;
+        goto cleanup;
+      }
+      int64_t row_bytes64 = (int64_t)width * 4LL;
+      int64_t tight_total64 = row_bytes64 * (int64_t)height;
+      if (tight_total64 <= 0LL || tight_total64 > (int64_t)PRISM_IMAGE_MAX_PAYLOAD_BYTES) {
+        set_err_off(out_err_offset, rec_off + 8);
+        rc = PRISM_ERR_INVALID_VALUE;
+        goto cleanup;
+      }
+      int64_t stride64 = (int64_t)stride;
+      if (stride64 < row_bytes64 || stride64 > (int64_t)PRISM_IMAGE_MAX_PAYLOAD_BYTES) {
+        set_err_off(out_err_offset, rec_off + 16);
+        rc = PRISM_ERR_INVALID_VALUE;
+        goto cleanup;
+      }
+      int64_t min_bytes64 = ((int64_t)height - 1LL) * stride64 + row_bytes64;
+      if (min_bytes64 <= 0LL || min_bytes64 > (int64_t)PRISM_IMAGE_MAX_PAYLOAD_BYTES) {
+        set_err_off(out_err_offset, rec_off + 16);
+        rc = PRISM_ERR_INVALID_VALUE;
+        goto cleanup;
+      }
+      if ((int64_t)payload_len < min_bytes64) {
+        set_err_off(out_err_offset, rec_off + 20);
+        rc = PRISM_ERR_INVALID_VALUE;
+        goto cleanup;
+      }
+    } else if (source_kind == PRISM_IMAGE_SOURCE_ENCODED_BYTES) {
+      if (width != 0) {
+        set_err_off(out_err_offset, rec_off + 8);
+        rc = PRISM_ERR_INVALID_VALUE;
+        goto cleanup;
+      }
+      if (height != 0) {
+        set_err_off(out_err_offset, rec_off + 12);
+        rc = PRISM_ERR_INVALID_VALUE;
+        goto cleanup;
+      }
+      if (stride != 0) {
+        set_err_off(out_err_offset, rec_off + 16);
+        rc = PRISM_ERR_INVALID_VALUE;
+        goto cleanup;
+      }
+      if (payload_len < 1) {
+        set_err_off(out_err_offset, rec_off + 20);
+        rc = PRISM_ERR_INVALID_VALUE;
+        goto cleanup;
+      }
+    } else {
+      /* PRISM_IMAGE_SOURCE_FILE_PATH */
+      if (width != 0) {
+        set_err_off(out_err_offset, rec_off + 8);
+        rc = PRISM_ERR_INVALID_VALUE;
+        goto cleanup;
+      }
+      if (height != 0) {
+        set_err_off(out_err_offset, rec_off + 12);
+        rc = PRISM_ERR_INVALID_VALUE;
+        goto cleanup;
+      }
+      if (stride != 0) {
+        set_err_off(out_err_offset, rec_off + 16);
+        rc = PRISM_ERR_INVALID_VALUE;
+        goto cleanup;
+      }
+      if (payload_len < 2 || (payload_len & 1) != 0) {
+        set_err_off(out_err_offset, rec_off + 20);
+        rc = PRISM_ERR_INVALID_VALUE;
+        goto cleanup;
+      }
+      int32_t u16_len = payload_len / 2;
+      if (u16_len > PRISM_IMAGE_MAX_PATH_UTF16_LEN) {
+        set_err_off(out_err_offset, rec_off + 20);
+        rc = PRISM_ERR_INVALID_VALUE;
+        goto cleanup;
+      }
+      for (int32_t u = 0; u < u16_len; u++) {
+        int32_t off = payload_off + u * 2;
+        if (bytes[off] == 0U && bytes[off + 1] == 0U) {
+          set_err_off(out_err_offset, off);
+          rc = PRISM_ERR_INVALID_VALUE;
+          goto cleanup;
+        }
+      }
+    }
+
+    for (int32_t p = payload_off + payload_len; p < rec_end; p++) {
+      if (bytes[p] != 0U) {
+        set_err_off(out_err_offset, p);
+        rc = PRISM_ERR_NON_ZERO_PADDING;
+        goto cleanup;
+      }
+    }
+    cursor = rec_end;
+  }
+
+  if (cursor != total_bytes) {
+    set_err_off(out_err_offset, cursor);
+    rc = PRISM_ERR_TRAILING_BYTES;
+    goto cleanup;
+  }
+
+  out_view->raw_bytes = bytes;
+  out_view->raw_len = len;
+  out_view->seq = seq;
+  out_view->flags = flags;
+  out_view->remove_count = remove_count;
+  out_view->upsert_count = upsert_count;
+  out_view->upserts_offset = (int32_t)upserts_off64;
+
+cleanup:
+  wire_i32_set_destroy(&seen_removed);
+  wire_i32_set_destroy(&seen_upserts);
+  return rc;
+}
+
+int32_t prism_image_update_removed_id(
+    const prism_image_update_view_t *view,
+    int32_t index) {
+  if (view == NULL || view->raw_bytes == NULL ||
+      index < 0 || index >= view->remove_count) {
+    return 0;
+  }
+  return read_i32_le(
+      view->raw_bytes + (size_t)PRISM_IMAGE_UPDATE_HEADER_BYTES + (size_t)index * 4U);
+}
+
+void prism_image_upsert_cursor_init(
+    prism_image_upsert_cursor_t *cursor,
+    const prism_image_update_view_t *view) {
+  if (cursor == NULL) {
+    return;
+  }
+  memset(cursor, 0, sizeof(*cursor));
+  if (view == NULL || view->raw_bytes == NULL) {
+    return;
+  }
+  cursor->raw_bytes = view->raw_bytes;
+  cursor->total_bytes = (int32_t)view->raw_len;
+  cursor->upsert_count = view->upsert_count;
+  cursor->index = 0;
+  cursor->offset = view->upserts_offset;
+}
+
+int32_t prism_image_upsert_next(
+    prism_image_upsert_cursor_t *cursor,
+    prism_image_upsert_record_view_t *out_rec) {
+  if (cursor == NULL || out_rec == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (cursor->raw_bytes == NULL || cursor->index >= cursor->upsert_count) {
+    return 0;
+  }
+  int32_t off = cursor->offset;
+  if (off < 0 ||
+      (int64_t)off + (int64_t)PRISM_IMAGE_UPSERT_HEADER_BYTES > (int64_t)cursor->total_bytes) {
+    return PRISM_ERR_TRUNCATED_PAYLOAD;
+  }
+  memset(out_rec, 0, sizeof(*out_rec));
+  out_rec->image_id = read_i32_le(cursor->raw_bytes + off + 0);
+  out_rec->source_kind = read_i32_le(cursor->raw_bytes + off + 4);
+  out_rec->width = read_i32_le(cursor->raw_bytes + off + 8);
+  out_rec->height = read_i32_le(cursor->raw_bytes + off + 12);
+  out_rec->stride = read_i32_le(cursor->raw_bytes + off + 16);
+  out_rec->payload_len = read_i32_le(cursor->raw_bytes + off + 20);
+
+  int32_t aligned = prism_image_upsert_record_aligned_bytes(out_rec->payload_len);
+  if (aligned < PRISM_IMAGE_UPSERT_HEADER_BYTES ||
+      (int64_t)off + (int64_t)aligned > (int64_t)cursor->total_bytes) {
+    return PRISM_ERR_TRUNCATED_PAYLOAD;
+  }
+  out_rec->payload_bytes =
+      (out_rec->payload_len > 0)
+          ? (cursor->raw_bytes + (size_t)off + (size_t)PRISM_IMAGE_UPSERT_HEADER_BYTES)
+          : NULL;
+  cursor->offset = off + aligned;
+  cursor->index += 1;
+  return 1;
+}

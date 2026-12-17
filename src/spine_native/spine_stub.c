@@ -22,6 +22,9 @@ static int32_t g_has_a11y_vtable = 0;
 static prism_window_shell_vtable_t g_shell_vtable;
 static int32_t g_has_shell_vtable = 0;
 
+static prism_window_image_vtable_t g_image_vtable;
+static int32_t g_has_image_vtable = 0;
+
 static int32_t g_last_window_error = PRISM_OK;
 
 static prism_session_diagnostics_t g_last_diag;
@@ -198,6 +201,25 @@ void prism_spine_clear_window_shell_vtable(void) {
   memset(&g_shell_vtable, 0, sizeof(g_shell_vtable));
   g_has_shell_vtable = 0;
   clear_last_dropped_paths();
+}
+
+int32_t prism_spine_set_window_image_vtable(
+    const prism_window_image_vtable_t *vtable) {
+  if (vtable == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (vtable->abi_version != PRISM_WINDOW_IMAGE_ABI_VERSION ||
+      vtable->struct_size != (uint32_t)sizeof(prism_window_image_vtable_t)) {
+    return PRISM_ERR_UNSUPPORTED_VERSION;
+  }
+  g_image_vtable = *vtable;
+  g_has_image_vtable = 1;
+  return PRISM_OK;
+}
+
+void prism_spine_clear_window_image_vtable(void) {
+  memset(&g_image_vtable, 0, sizeof(g_image_vtable));
+  g_has_image_vtable = 0;
 }
 
 int32_t prism_spine_last_window_error(void) {
@@ -558,6 +580,18 @@ void prism_stub_window_emit_menu_update(uint64_t window_handle, moonbit_bytes_t 
   int32_t len = (update_bytes != NULL) ? (int32_t)Moonbit_array_length(update_bytes) : 0;
   g_shell_vtable.on_menu_update(
       g_shell_vtable.user_data,
+      window_handle,
+      (const uint8_t *)update_bytes,
+      len);
+}
+
+void prism_stub_window_emit_image_update(uint64_t window_handle, moonbit_bytes_t update_bytes) {
+  if (!g_has_image_vtable || g_image_vtable.on_image_update == NULL) {
+    return;
+  }
+  int32_t len = (update_bytes != NULL) ? (int32_t)Moonbit_array_length(update_bytes) : 0;
+  g_image_vtable.on_image_update(
+      g_image_vtable.user_data,
       window_handle,
       (const uint8_t *)update_bytes,
       len);

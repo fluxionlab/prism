@@ -62,6 +62,9 @@ const ERR_TRAILING_BYTES : Int32 = -24
 const ERR_REENTRANCY : Int32 = -30
 
 ///|
+const ERR_POOL_VIOLATION : Int32 = -31
+
+///|
 const ERR_STALE_WINDOW : Int32 = -32
 
 ///|
@@ -172,6 +175,13 @@ extern "C" fn stub_window_emit_menu_update(
   window_handle : UInt64,
   update_bytes : Bytes,
 ) -> Unit = "prism_stub_window_emit_menu_update"
+
+///|
+#borrow(update_bytes)
+extern "C" fn stub_window_emit_image_update(
+  window_handle : UInt64,
+  update_bytes : Bytes,
+) -> Unit = "prism_stub_window_emit_image_update"
 
 ///|
 #borrow(out_rect_doubles)
@@ -446,6 +456,9 @@ fn window_error_to_code(err : @app.WindowError) -> Int32 {
     FrameAck(NoPendingCommit) => ERR_NO_PENDING_COMMIT
     FrameAck(FrameSeqMismatch(..)) => ERR_FRAME_SEQ_MISMATCH
     Image(SessionDisposed) => ERR_SESSION_DISPOSED
+    Image(DuplicateImageId(_))
+    | Image(UnknownImageId(_))
+    | Image(PoolExhausted) => ERR_POOL_VIOLATION
     Image(_) => ERR_INVALID_ARG
   }
 }
@@ -659,6 +672,22 @@ fn emit_window_menu_guarded(
       let prev = registry.in_host_callback
       registry.in_host_callback = true
       stub_window_emit_menu_update(window_handle, menu_bytes)
+      registry.in_host_callback = prev
+    }
+    _ => ()
+  }
+}
+
+///|
+fn emit_window_image_guarded(
+  window_handle : UInt64,
+  handle : @wire.WindowHandle,
+) -> Unit {
+  match registry.desktop.take_pending_image_update_wire(handle) {
+    Ok(Some(image_bytes)) => {
+      let prev = registry.in_host_callback
+      registry.in_host_callback = true
+      stub_window_emit_image_update(window_handle, image_bytes)
       registry.in_host_callback = prev
     }
     _ => ()
@@ -942,6 +971,161 @@ fn platform_probe_root(ctx : @app.ViewCtx) -> Unit {
       )
     }),
   )
+}
+
+///|
+fn make_probe_padded_rgba8(
+  width : Int32,
+  height : Int32,
+  stride : Int32,
+  r : Byte,
+  g : Byte,
+  b : Byte,
+  a : Byte,
+) -> Bytes {
+  let buf = Buffer(capacity=stride * height)
+  for _y = 0; _y < height; _y = _y + 1 {
+    for _x = 0; _x < width; _x = _x + 1 {
+      buf.write_byte(r)
+      buf.write_byte(g)
+      buf.write_byte(b)
+      buf.write_byte(a)
+    }
+    for _p = width * 4; _p < stride; _p = _p + 1 {
+      buf.write_byte(b'\xAA')
+    }
+  }
+  buf.to_bytes()
+}
+
+///|
+/// Image pipeline probe root for native C11 / macOS ImageIO / Windows WIC tests:
+/// - Slot 1 `(8, 8, 64, 64)`: `ImageId(1001)` registered with padded-stride RGBA8 (red)
+/// - Slot 2 `(88, 8, 64, 64)`: dynamic `mount_dynamic` scope owning `ImageId(2002)` (green)
+/// - Slot 3 `(168, 8, 64, 64)`: `ImageId(3003)` (dynamically registered/updated by host test)
+/// - Toggle button `(8, 88, 160, 32)`: toggles Slot 2 scope to verify `OwnerScope::on_cleanup`
+fn image_probe_root(ctx : @app.ViewCtx) -> Unit {
+  let show_scoped = ctx.atom(true)
+  let red_padded = make_probe_padded_rgba8(
+    4,
+    4,
+    24,
+    b'\xF0',
+    b'\x14',
+    b'\x28',
+    b'\xFF',
+  )
+  ignore(
+    ctx.register_image_rgba8(
+      width=4,
+      height=4,
+      red_padded,
+      stride=24,
+      id=@locus.ImageId::from_raw(1001),
+    ),
+  )
+  @app.box(ctx)
+  ..style(
+    @layout.flex_column()
+    .with_size(
+      @layout.px(ctx.viewport_width()),
+      @layout.px(ctx.viewport_height()),
+    )
+    .with_padding(@layout.edges_uniform(8.0))
+    .with_gap(@layout.lp_px(16.0), @layout.lp_px(16.0)),
+  )
+  ..visual(
+    @locus.NodeVisual::from_box(
+      @locus.BoxVisual::new(fill=@locus.Paint::solid(@locus.Color::white())),
+    ),
+  )
+  ..children(body => {
+    @app.box(body)
+    ..style(
+      @layout.flex_row()
+      .with_size(@layout.px(240.0), @layout.px(64.0))
+      .with_gap(@layout.lp_px(16.0), @layout.lp_px(16.0)),
+    )
+    ..children(row => {
+      @app.box(row)
+      ..style(@layout.block_style().with_size(@layout.px(64.0), @layout.px(64.0)))
+      ..visual(
+        @locus.NodeVisual::from_image(
+          @locus.ImageVisual::new(
+            @locus.ImageId::from_raw(1001),
+            fit=@locus.ImageFit::Fill,
+          ),
+        ),
+      )
+      .mount()
+      @app.box(row)
+      ..style(@layout.block_style().with_size(@layout.px(64.0), @layout.px(64.0)))
+      ..children(slot2 => {
+        slot2.mount_dynamic(
+          () => show_scoped.get(),
+          sub_ctx => {
+            let green_rgba = make_probe_padded_rgba8(
+              4,
+              4,
+              16,
+              b'\x14',
+              b'\xD2',
+              b'\x3C',
+              b'\xFF',
+            )
+            ignore(
+              sub_ctx.register_image_rgba8(
+                width=4,
+                height=4,
+                green_rgba,
+                id=@locus.ImageId::from_raw(2002),
+              ),
+            )
+            @app.box(sub_ctx)
+            ..style(
+              @layout.block_style().with_size(
+                @layout.px(64.0),
+                @layout.px(64.0),
+              ),
+            )
+            ..visual(
+              @locus.NodeVisual::from_image(
+                @locus.ImageVisual::new(
+                  @locus.ImageId::from_raw(2002),
+                  fit=@locus.ImageFit::Fill,
+                ),
+              ),
+            )
+            .mount()
+          },
+        )
+      })
+      .mount()
+      @app.box(row)
+      ..style(@layout.block_style().with_size(@layout.px(64.0), @layout.px(64.0)))
+      ..visual(
+        @locus.NodeVisual::from_image(
+          @locus.ImageVisual::new(
+            @locus.ImageId::from_raw(3003),
+            fit=@locus.ImageFit::Fill,
+          ),
+        ),
+      )
+      .mount()
+    })
+    .mount()
+    @app.button(body, () => {
+      if show_scoped.get() {
+        "Hide Scoped Image"
+      } else {
+        "Show Scoped Image"
+      }
+    })
+    ..style(@layout.block_style().with_size(@layout.px(160.0), @layout.px(32.0)))
+    ..on_click(() => show_scoped.set(!show_scoped.peek()))
+    .mount()
+  })
+  .mount()
 }
 
 ///|
@@ -1602,10 +1786,49 @@ pub fn window_create_platform_probe_with_platform(
 }
 
 ///|
+/// Creates a multi-window image pipeline probe window mounting `image_probe_root`.
+/// Returns packed 64-bit `WindowHandle` or `0UL`.
+#export_name("prism_window_create_image_probe")
+pub fn window_create_image_probe(
+  width : Double,
+  height : Double,
+  scale_factor : Double,
+) -> UInt64 {
+  if registry.in_host_callback {
+    stub_store_last_window_error(ERR_REENTRANCY)
+    return 0UL
+  }
+  if !is_valid_positive_double(width) ||
+    !is_valid_positive_double(height) ||
+    !is_valid_positive_double(scale_factor) {
+    stub_store_last_window_error(ERR_INVALID_ARG)
+    return 0UL
+  }
+  if stub_has_window_vtable() == 0 {
+    stub_store_last_window_error(ERR_NO_VTABLE)
+    return 0UL
+  }
+  match
+    registry.desktop.create_window(
+      image_probe_root,
+      width~,
+      height~,
+      scale_factor~,
+    ) {
+    Ok(handle) => attach_window_handle(handle)
+    Err(err) => {
+      stub_store_last_window_error(window_error_to_code(err))
+      0UL
+    }
+  }
+}
+
+///|
 /// Renders one candidate `FrameCommit` for `window_handle` and delivers it via
 /// the v2 window callback table WITHOUT advancing `host_confirmed_ids` (host must
 /// explicitly call `prism_window_ack_frame` or `prism_window_reject_frame` after
-/// `on_frame_commit` returns).
+/// `on_frame_commit` returns). Pending `"PRMI"` image updates are delivered
+/// strictly BEFORE `on_frame_commit`.
 #export_name("prism_window_render_frame")
 pub fn window_render_frame(window_handle : UInt64) -> Int32 {
   if registry.in_host_callback {
@@ -1624,6 +1847,7 @@ pub fn window_render_frame(window_handle : UInt64) -> Int32 {
   }
   match registry.desktop.render_frame_wire(handle, measurer) {
     Ok(commit_bytes) => {
+      emit_window_image_guarded(window_handle, handle)
       emit_window_commit_guarded(window_handle, commit_bytes)
       emit_window_a11y_guarded(window_handle, handle)
       emit_window_menu_guarded(window_handle, handle)
@@ -1638,7 +1862,7 @@ pub fn window_render_frame(window_handle : UInt64) -> Int32 {
 /// `window_handle` (`#borrow(event_bytes)`) WITHOUT triggering layout solve,
 /// `SceneGraph::flush_frame`, or `on_frame_commit` delivery (enabling VSync
 /// high-frequency input coalescing). `HostEvent::Close` still immediately tears
-/// down the window and emits its teardown callbacks.
+/// down the window and emits its teardown callbacks (including `"PRMI"` full reset).
 #export_name("prism_window_dispatch_event_only_wire")
 #borrow(event_bytes)
 pub fn window_dispatch_event_only_wire(
@@ -1666,6 +1890,7 @@ pub fn window_dispatch_event_only_wire(
       if !registry.desktop.is_window_alive(handle) {
         registry.window_measurers.remove(window_handle)
       }
+      emit_window_image_guarded(window_handle, handle)
       emit_window_commit_guarded(window_handle, teardown_bytes)
       emit_window_a11y_guarded(window_handle, handle)
       emit_window_menu_guarded(window_handle, handle)
@@ -1704,6 +1929,7 @@ pub fn window_dispatch_event_wire(
       if !registry.desktop.is_window_alive(handle) {
         registry.window_measurers.remove(window_handle)
       }
+      emit_window_image_guarded(window_handle, handle)
       emit_window_commit_guarded(window_handle, commit_bytes)
       emit_window_a11y_guarded(window_handle, handle)
       emit_window_menu_guarded(window_handle, handle)
@@ -1786,6 +2012,7 @@ pub fn window_destroy(window_handle : UInt64) -> Int32 {
   match registry.desktop.destroy_window_wire(handle, measurer) {
     Ok(commit_bytes) => {
       registry.window_measurers.remove(window_handle)
+      emit_window_image_guarded(window_handle, handle)
       emit_window_commit_guarded(window_handle, commit_bytes)
       emit_window_a11y_guarded(window_handle, handle)
       emit_window_menu_guarded(window_handle, handle)
@@ -2005,6 +2232,272 @@ pub fn window_request_menu_full_reset(window_handle : UInt64) -> Int32 {
   }
   match registry.desktop.request_menu_full_reset(handle) {
     Ok(_) => STATUS_OK
+    Err(err) => window_error_to_code(err)
+  }
+}
+
+///|
+/// Requests a `full_reset` `"PRMI"` image update on the next rendered frame of `window_handle`.
+#export_name("prism_window_request_image_full_reset")
+pub fn window_request_image_full_reset(window_handle : UInt64) -> Int32 {
+  if registry.in_host_callback {
+    return ERR_REENTRANCY
+  }
+  let handle = match @wire.WindowHandle::from_u64(window_handle) {
+    Some(h) => h
+    None => return ERR_STALE_WINDOW
+  }
+  match registry.desktop.request_image_full_reset(handle) {
+    Ok(_) => STATUS_OK
+    Err(err) => window_error_to_code(err)
+  }
+}
+
+///|
+fn decode_explicit_image_id_opt(
+  raw_id : Int32,
+) -> Result[@locus.ImageId?, Int32] {
+  if raw_id == 0 {
+    Ok(None)
+  } else if raw_id < 0 {
+    Err(ERR_INVALID_ARG)
+  } else {
+    Ok(Some(@locus.ImageId::from_raw(raw_id)))
+  }
+}
+
+///|
+fn decode_utf16_le_bytes_to_string(path_utf16_le : Bytes) -> Result[String, Int32] {
+  let len = path_utf16_le.length()
+  if len < 2 || (len & 1) != 0 {
+    return Err(ERR_INVALID_ARG)
+  }
+  let owned = path_utf16_le[:].to_owned()
+  Ok(owned.to_unchecked_string(offset=0, len~))
+}
+
+///|
+/// Registers an RGBA8 image into MoonBit's `DesktopRuntime` image registry for
+/// `window_handle` (emitted via `"PRMI"` on the next frame). Pass `image_id == 0`
+/// to auto-allocate a positive 31-bit ID. Returns the assigned `image_id > 0`
+/// or negative `PRISM_ERR_*`.
+#export_name("prism_window_register_image_rgba8")
+#borrow(pixel_bytes)
+pub fn window_register_image_rgba8(
+  window_handle : UInt64,
+  image_id : Int32,
+  width : Int32,
+  height : Int32,
+  stride : Int32,
+  pixel_bytes : Bytes,
+) -> Int32 {
+  if registry.in_host_callback {
+    return ERR_REENTRANCY
+  }
+  let handle = match @wire.WindowHandle::from_u64(window_handle) {
+    Some(h) => h
+    None => return ERR_STALE_WINDOW
+  }
+  let id_opt = match decode_explicit_image_id_opt(image_id) {
+    Ok(v) => v
+    Err(c) => return c
+  }
+  let owned = pixel_bytes[:].to_owned()
+  match
+    registry.desktop.register_image_rgba8(
+      handle,
+      width~,
+      height~,
+      owned,
+      stride~,
+      id?=id_opt,
+    ) {
+    Ok(assigned) => assigned.to_raw()
+    Err(err) => window_error_to_code(err)
+  }
+}
+
+///|
+/// Registers PNG or JPEG encoded bytes into MoonBit's `DesktopRuntime` image
+/// registry for `window_handle`. Pass `image_id == 0` to auto-allocate.
+/// Returns the assigned `image_id > 0` or negative `PRISM_ERR_*`.
+#export_name("prism_window_register_image_encoded")
+#borrow(encoded_bytes)
+pub fn window_register_image_encoded(
+  window_handle : UInt64,
+  image_id : Int32,
+  encoded_bytes : Bytes,
+) -> Int32 {
+  if registry.in_host_callback {
+    return ERR_REENTRANCY
+  }
+  let handle = match @wire.WindowHandle::from_u64(window_handle) {
+    Some(h) => h
+    None => return ERR_STALE_WINDOW
+  }
+  let id_opt = match decode_explicit_image_id_opt(image_id) {
+    Ok(v) => v
+    Err(c) => return c
+  }
+  let owned = encoded_bytes[:].to_owned()
+  match registry.desktop.register_image_encoded(handle, owned, id?=id_opt) {
+    Ok(assigned) => assigned.to_raw()
+    Err(err) => window_error_to_code(err)
+  }
+}
+
+///|
+/// Registers a UTF-16 LE local file path into MoonBit's `DesktopRuntime` image
+/// registry for `window_handle`. Pass `image_id == 0` to auto-allocate.
+/// Returns the assigned `image_id > 0` or negative `PRISM_ERR_*`.
+#export_name("prism_window_register_image_file")
+#borrow(path_utf16_le)
+pub fn window_register_image_file(
+  window_handle : UInt64,
+  image_id : Int32,
+  path_utf16_le : Bytes,
+) -> Int32 {
+  if registry.in_host_callback {
+    return ERR_REENTRANCY
+  }
+  let handle = match @wire.WindowHandle::from_u64(window_handle) {
+    Some(h) => h
+    None => return ERR_STALE_WINDOW
+  }
+  let id_opt = match decode_explicit_image_id_opt(image_id) {
+    Ok(v) => v
+    Err(c) => return c
+  }
+  let path = match decode_utf16_le_bytes_to_string(path_utf16_le) {
+    Ok(p) => p
+    Err(c) => return c
+  }
+  match registry.desktop.register_image_file(handle, path, id?=id_opt) {
+    Ok(assigned) => assigned.to_raw()
+    Err(err) => window_error_to_code(err)
+  }
+}
+
+///|
+/// Updates an already registered `image_id` on `window_handle` with RGBA8 bytes.
+#export_name("prism_window_update_image_rgba8")
+#borrow(pixel_bytes)
+pub fn window_update_image_rgba8(
+  window_handle : UInt64,
+  image_id : Int32,
+  width : Int32,
+  height : Int32,
+  stride : Int32,
+  pixel_bytes : Bytes,
+) -> Int32 {
+  if registry.in_host_callback {
+    return ERR_REENTRANCY
+  }
+  if image_id < 1 {
+    return ERR_INVALID_ARG
+  }
+  let handle = match @wire.WindowHandle::from_u64(window_handle) {
+    Some(h) => h
+    None => return ERR_STALE_WINDOW
+  }
+  let owned = pixel_bytes[:].to_owned()
+  match
+    registry.desktop.update_image_rgba8(
+      handle,
+      @locus.ImageId::from_raw(image_id),
+      width~,
+      height~,
+      owned,
+      stride~,
+    ) {
+    Ok(_) => STATUS_OK
+    Err(err) => window_error_to_code(err)
+  }
+}
+
+///|
+/// Updates an already registered `image_id` on `window_handle` with PNG/JPEG bytes.
+#export_name("prism_window_update_image_encoded")
+#borrow(encoded_bytes)
+pub fn window_update_image_encoded(
+  window_handle : UInt64,
+  image_id : Int32,
+  encoded_bytes : Bytes,
+) -> Int32 {
+  if registry.in_host_callback {
+    return ERR_REENTRANCY
+  }
+  if image_id < 1 {
+    return ERR_INVALID_ARG
+  }
+  let handle = match @wire.WindowHandle::from_u64(window_handle) {
+    Some(h) => h
+    None => return ERR_STALE_WINDOW
+  }
+  let owned = encoded_bytes[:].to_owned()
+  match
+    registry.desktop.update_image_encoded(
+      handle,
+      @locus.ImageId::from_raw(image_id),
+      owned,
+    ) {
+    Ok(_) => STATUS_OK
+    Err(err) => window_error_to_code(err)
+  }
+}
+
+///|
+/// Updates an already registered `image_id` on `window_handle` with a UTF-16 LE file path.
+#export_name("prism_window_update_image_file")
+#borrow(path_utf16_le)
+pub fn window_update_image_file(
+  window_handle : UInt64,
+  image_id : Int32,
+  path_utf16_le : Bytes,
+) -> Int32 {
+  if registry.in_host_callback {
+    return ERR_REENTRANCY
+  }
+  if image_id < 1 {
+    return ERR_INVALID_ARG
+  }
+  let handle = match @wire.WindowHandle::from_u64(window_handle) {
+    Some(h) => h
+    None => return ERR_STALE_WINDOW
+  }
+  let path = match decode_utf16_le_bytes_to_string(path_utf16_le) {
+    Ok(p) => p
+    Err(c) => return c
+  }
+  match
+    registry.desktop.update_image_file(
+      handle,
+      @locus.ImageId::from_raw(image_id),
+      path,
+    ) {
+    Ok(_) => STATUS_OK
+    Err(err) => window_error_to_code(err)
+  }
+}
+
+///|
+/// Releases an image `image_id` from MoonBit's `DesktopRuntime` image registry
+/// for `window_handle`. Returns `1` if released, `0` if absent, or negative `PRISM_ERR_*`.
+#export_name("prism_window_release_image")
+pub fn window_release_image(window_handle : UInt64, image_id : Int32) -> Int32 {
+  if registry.in_host_callback {
+    return ERR_REENTRANCY
+  }
+  if image_id < 1 {
+    return ERR_INVALID_ARG
+  }
+  let handle = match @wire.WindowHandle::from_u64(window_handle) {
+    Some(h) => h
+    None => return ERR_STALE_WINDOW
+  }
+  match
+    registry.desktop.release_image(handle, @locus.ImageId::from_raw(image_id)) {
+    Ok(released) => bool_to_i32(released)
     Err(err) => window_error_to_code(err)
   }
 }

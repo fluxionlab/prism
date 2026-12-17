@@ -314,6 +314,49 @@ int32_t prism_image_pool_register_rgba8_with_id(
   return PRISM_OK;
 }
 
+int32_t prism_image_pool_upsert_rgba8_with_id(
+    prism_image_pool_t *pool,
+    int32_t image_id,
+    int32_t width,
+    int32_t height,
+    const uint8_t *rgba8_pixels,
+    int32_t stride_bytes) {
+  if (pool == NULL || image_id < PRISM_IMAGE_ID_MIN) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  uint8_t *copy = NULL;
+  int32_t tight_stride = 0;
+  int32_t rc = imgpool_copy_rgba8(
+      width, height, rgba8_pixels, stride_bytes, &copy, &tight_stride);
+  if (rc != PRISM_OK) {
+    return rc;
+  }
+  prism_image_pool_entry_t *existing = imgpool_find_slot(pool, image_id);
+  if (existing != NULL) {
+    imgpool_destroy_native_if_set(pool, existing);
+    free(existing->rgba8_pixels);
+    existing->rgba8_pixels = copy;
+    existing->view.width = width;
+    existing->view.height = height;
+    existing->view.stride_bytes = tight_stride;
+    existing->view.rgba8_pixels = copy;
+    pool->release_count += 1;
+    pool->register_count += 1;
+    return PRISM_OK;
+  }
+  rc = imgpool_ensure_capacity(pool);
+  if (rc != PRISM_OK) {
+    free(copy);
+    return rc;
+  }
+  rc = imgpool_insert_entry(pool, image_id, width, height, tight_stride, copy);
+  if (rc != PRISM_OK) {
+    free(copy);
+    return rc;
+  }
+  return PRISM_OK;
+}
+
 const prism_image_view_t *prism_image_pool_get(
     const prism_image_pool_t *pool,
     int32_t image_id) {

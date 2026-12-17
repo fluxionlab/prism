@@ -97,6 +97,25 @@ extern "C" {
 #define PRISM_MENU_COMMAND_SOURCE_MIN 1
 #define PRISM_MENU_COMMAND_SOURCE_MAX 3
 
+/* ImageUpdate ("PRMI" v1) wire constants matching src/wire/types.mbt (D-01) */
+#define PRISM_IMAGE_UPDATE_MAGIC 0x494D5250U /* "PRMI" LE */
+#define PRISM_IMAGE_UPDATE_HEADER_BYTES 32
+#define PRISM_IMAGE_UPSERT_HEADER_BYTES 32
+#define PRISM_IMAGE_WIRE_ID_MIN 1
+#define PRISM_IMAGE_WIRE_ID_MAX 2147483647
+#define PRISM_IMAGE_MAX_DIMENSION 16384
+#define PRISM_IMAGE_MAX_PAYLOAD_BYTES 268435456
+#define PRISM_IMAGE_MAX_PATH_UTF16_LEN 32768
+
+#define PRISM_IMAGE_UPDATE_FLAG_FULL_RESET 1
+#define PRISM_IMAGE_UPDATE_FLAGS_VALID_MASK 1
+
+#define PRISM_IMAGE_SOURCE_RGBA8 0
+#define PRISM_IMAGE_SOURCE_ENCODED_BYTES 1
+#define PRISM_IMAGE_SOURCE_FILE_PATH 2
+#define PRISM_IMAGE_SOURCE_MIN 0
+#define PRISM_IMAGE_SOURCE_MAX 2
+
 #define PRISM_DROP_EFFECT_NONE 0
 #define PRISM_DROP_EFFECT_COPY 1
 #define PRISM_DROP_EFFECT_MOVE 2
@@ -818,6 +837,78 @@ int32_t prism_menu_upsert_next(
 int32_t prism_menu_record_child_id(
     const prism_menu_node_record_view_t *rec,
     int32_t index);
+
+/* ---- Downlink ImageUpdate ("PRMI" v1) wire decoder & zero-copy views (D-01) ---- */
+
+typedef struct prism_image_update_view {
+  const uint8_t *raw_bytes;
+  size_t raw_len;
+  int32_t seq;
+  int32_t flags;
+  int32_t remove_count;
+  int32_t upsert_count;
+  int32_t upserts_offset;
+} prism_image_update_view_t;
+
+static inline int prism_image_update_is_full_reset(const prism_image_update_view_t *v) {
+  return (v != NULL) && ((v->flags & PRISM_IMAGE_UPDATE_FLAG_FULL_RESET) != 0);
+}
+
+typedef struct prism_image_upsert_record_view {
+  int32_t image_id;
+  int32_t source_kind; /* PRISM_IMAGE_SOURCE_RGBA8 / ENCODED_BYTES / FILE_PATH */
+  int32_t width;
+  int32_t height;
+  int32_t stride;
+  int32_t payload_len;
+  const uint8_t *payload_bytes;
+} prism_image_upsert_record_view_t;
+
+typedef struct prism_image_upsert_cursor {
+  const uint8_t *raw_bytes;
+  int32_t total_bytes;
+  int32_t upsert_count;
+  int32_t index;
+  int32_t offset;
+} prism_image_upsert_cursor_t;
+
+/* Computes 8-byte aligned offset where ImageUpsertRecord upserts begin for `remove_count`. */
+int32_t prism_image_update_upserts_offset(int32_t remove_count);
+
+/* Computes 8-byte aligned byte length of one ImageUpsertRecord given `payload_bytes`. */
+int32_t prism_image_upsert_record_aligned_bytes(int32_t payload_bytes);
+
+/*
+ * Strictly validates and decodes an 8-byte aligned little-endian ImageUpdate
+ * ("PRMI" v1) wire buffer in one pass, matching src/wire/codec.mbt:
+ * verifies magic, version, alignment, header fields, odd-count padding, unique
+ * positive removed/upsert IDs (disjoint), source tag, RGBA8 dimensions/stride/
+ * payload bounds, non-empty encoded payload, non-empty NUL-free UTF-16 LE path,
+ * reserved zeros, and zero alignment padding.
+ */
+int32_t prism_decode_image_update(
+    const uint8_t *bytes,
+    size_t len,
+    prism_image_update_view_t *out_view,
+    int32_t *out_err_offset);
+
+/* Returns the `index`-th removed image_id from a validated view, or 0 if out of range. */
+int32_t prism_image_update_removed_id(
+    const prism_image_update_view_t *view,
+    int32_t index);
+
+/* Initializes a cursor over upsert records in a validated ImageUpdate view. */
+void prism_image_upsert_cursor_init(
+    prism_image_upsert_cursor_t *cursor,
+    const prism_image_update_view_t *view);
+
+/*
+ * Reads the next validated upsert record into `out_rec`.
+ * Returns 1 if a record was yielded, 0 at end of stream, or negative PRISM_ERR_*.
+ */
+int32_t prism_image_upsert_next(
+    prism_image_upsert_cursor_t *cursor,
+    prism_image_upsert_record_view_t *out_rec);
 
 #ifdef __cplusplus
 }

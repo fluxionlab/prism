@@ -7025,6 +7025,437 @@ static void test_menu_tree_oom_strong_exception_safety(void) {
   CHECK(update_oom_hits >= 2, "exercised at least 2 distinct OOM points during existing-node update");
 }
 
+static void prmi_write_u32_le(uint8_t *dst, uint32_t v) {
+  dst[0] = (uint8_t)(v & 0xFFU);
+  dst[1] = (uint8_t)((v >> 8) & 0xFFU);
+  dst[2] = (uint8_t)((v >> 16) & 0xFFU);
+  dst[3] = (uint8_t)((v >> 24) & 0xFFU);
+}
+
+static void prmi_write_i32_le(uint8_t *dst, int32_t v) {
+  prmi_write_u32_le(dst, (uint32_t)v);
+}
+
+static void test_image_wire_prmi_decoder_and_adversarial(void) {
+  printf("[test] image_wire_prmi_decoder_and_adversarial\n");
+  CHECK_EQ_I32(prism_image_update_upserts_offset(0), 32, "upserts offset 0");
+  CHECK_EQ_I32(prism_image_update_upserts_offset(1), 40, "upserts offset 1 (odd pad)");
+  CHECK_EQ_I32(prism_image_update_upserts_offset(2), 40, "upserts offset 2");
+  CHECK_EQ_I32(prism_image_upsert_record_aligned_bytes(0), 32, "record aligned 0");
+  CHECK_EQ_I32(prism_image_upsert_record_aligned_bytes(1), 40, "record aligned 1");
+  CHECK_EQ_I32(prism_image_upsert_record_aligned_bytes(8), 40, "record aligned 8");
+
+  /* Build a valid PRMI packet: 1 removed ID (odd pad), 3 upserts (RGBA8 padded, Encoded, FilePath). */
+  uint8_t pkt[256];
+  memset(pkt, 0, sizeof(pkt));
+  /* Header (32B) */
+  prmi_write_u32_le(pkt + 0, PRISM_IMAGE_UPDATE_MAGIC);
+  prmi_write_i32_le(pkt + 4, PRISM_PROTOCOL_VERSION);
+  /* total_bytes filled after building records */
+  prmi_write_i32_le(pkt + 12, 7); /* seq */
+  prmi_write_i32_le(pkt + 16, PRISM_IMAGE_UPDATE_FLAG_FULL_RESET);
+  prmi_write_i32_le(pkt + 20, 1); /* remove_count */
+  prmi_write_i32_le(pkt + 24, 3); /* upsert_count */
+  prmi_write_i32_le(pkt + 28, 0); /* reserved */
+  /* removed_ids[0] = 55 + 4B zero pad */
+  prmi_write_i32_le(pkt + 32, 55);
+  prmi_write_i32_le(pkt + 36, 0);
+  int32_t pos = 40;
+
+  /* Record 0: RGBA8 2x2 stride=12 payload=20 (height-1)*12 + 8 = 20, aligned = 32+24 = 56 */
+  prmi_write_i32_le(pkt + pos + 0, 101);
+  prmi_write_i32_le(pkt + pos + 4, PRISM_IMAGE_SOURCE_RGBA8);
+  prmi_write_i32_le(pkt + pos + 8, 2);
+  prmi_write_i32_le(pkt + pos + 12, 2);
+  prmi_write_i32_le(pkt + pos + 16, 12);
+  prmi_write_i32_le(pkt + pos + 20, 20);
+  memset(pkt + pos + 32, 0xCC, 20);
+  pos += 56;
+
+  /* Record 1: EncodedBytes len=5, aligned = 32+8 = 40 */
+  prmi_write_i32_le(pkt + pos + 0, 102);
+  prmi_write_i32_le(pkt + pos + 4, PRISM_IMAGE_SOURCE_ENCODED_BYTES);
+  prmi_write_i32_le(pkt + pos + 20, 5);
+  pkt[pos + 32] = 0x89U;
+  pkt[pos + 33] = 0x50U;
+  pkt[pos + 34] = 0x4EU;
+  pkt[pos + 35] = 0x47U;
+  pkt[pos + 36] = 0x0DU;
+  pos += 40;
+
+  /* Record 2: FilePath UTF-16 LE "a图" (2 units = 4 bytes), aligned = 32+8 = 40 */
+  prmi_write_i32_le(pkt + pos + 0, 103);
+  prmi_write_i32_le(pkt + pos + 4, PRISM_IMAGE_SOURCE_FILE_PATH);
+  prmi_write_i32_le(pkt + pos + 20, 4);
+  pkt[pos + 32] = 0x61U;
+  pkt[pos + 33] = 0x00U;
+  pkt[pos + 34] = 0xFEU; /* U+56FE '图' */
+  pkt[pos + 35] = 0x56U;
+  pos += 40;
+
+  prmi_write_i32_le(pkt + 8, pos);
+
+  prism_image_update_view_t view;
+  int32_t err_off = -1;
+  CHECK_EQ_I32(prism_decode_image_update(pkt, (size_t)pos, &view, &err_off), PRISM_OK,
+               "valid PRMI decodes cleanly");
+  CHECK_EQ_I32(view.seq, 7, "PRMI seq == 7");
+  CHECK_EQ_I32(prism_image_update_is_full_reset(&view), 1, "PRMI full_reset == 1");
+  CHECK_EQ_I32(view.remove_count, 1, "PRMI remove_count == 1");
+  CHECK_EQ_I32(view.upsert_count, 3, "PRMI upsert_count == 3");
+  CHECK_EQ_I32(prism_image_update_removed_id(&view, 0), 55, "PRMI removed_id[0] == 55");
+
+  prism_image_upsert_cursor_t cur;
+  prism_image_upsert_record_view_t rec;
+  prism_image_upsert_cursor_init(&cur, &view);
+  CHECK_EQ_I32(prism_image_upsert_next(&cur, &rec), 1, "yield rec 0");
+  CHECK_EQ_I32(rec.image_id, 101, "rec 0 id");
+  CHECK_EQ_I32(rec.source_kind, PRISM_IMAGE_SOURCE_RGBA8, "rec 0 RGBA8");
+  CHECK_EQ_I32(rec.stride, 12, "rec 0 stride");
+  CHECK_EQ_I32(rec.payload_len, 20, "rec 0 payload_len");
+  CHECK_EQ_I32(prism_image_upsert_next(&cur, &rec), 1, "yield rec 1");
+  CHECK_EQ_I32(rec.image_id, 102, "rec 1 id");
+  CHECK_EQ_I32(rec.source_kind, PRISM_IMAGE_SOURCE_ENCODED_BYTES, "rec 1 EncodedBytes");
+  CHECK_EQ_I32(rec.payload_len, 5, "rec 1 payload_len");
+  CHECK_EQ_I32(prism_image_upsert_next(&cur, &rec), 1, "yield rec 2");
+  CHECK_EQ_I32(rec.image_id, 103, "rec 2 id");
+  CHECK_EQ_I32(rec.source_kind, PRISM_IMAGE_SOURCE_FILE_PATH, "rec 2 FilePath");
+  CHECK_EQ_I32(rec.payload_len, 4, "rec 2 payload_len");
+  CHECK_EQ_I32(prism_image_upsert_next(&cur, &rec), 0, "end of upsert stream");
+
+  /* Adversarial mutations */
+  uint8_t bad[256];
+  CHECK_EQ_I32(prism_decode_image_update(pkt, 16, &view, &err_off), PRISM_ERR_TRUNCATED_HEADER, "truncated header");
+  memcpy(bad, pkt, (size_t)pos);
+  bad[0] ^= 0xFFU;
+  CHECK_EQ_I32(prism_decode_image_update(bad, (size_t)pos, &view, &err_off), PRISM_ERR_INVALID_MAGIC, "bad magic");
+  memcpy(bad, pkt, (size_t)pos);
+  prmi_write_i32_le(bad + 4, 2);
+  CHECK_EQ_I32(prism_decode_image_update(bad, (size_t)pos, &view, &err_off), PRISM_ERR_UNSUPPORTED_VERSION, "bad version");
+  memcpy(bad, pkt, (size_t)pos);
+  CHECK_EQ_I32(prism_decode_image_update(bad, (size_t)pos - 4U, &view, &err_off), PRISM_ERR_UNALIGNED_LENGTH, "unaligned len");
+  memcpy(bad, pkt, (size_t)pos);
+  prmi_write_i32_le(bad + 16, 2);
+  CHECK_EQ_I32(prism_decode_image_update(bad, (size_t)pos, &view, &err_off), PRISM_ERR_INVALID_FLAGS, "invalid flags");
+  memcpy(bad, pkt, (size_t)pos);
+  prmi_write_i32_le(bad + 28, 1);
+  CHECK_EQ_I32(prism_decode_image_update(bad, (size_t)pos, &view, &err_off), PRISM_ERR_NON_ZERO_PADDING, "non-zero header reserved");
+  memcpy(bad, pkt, (size_t)pos);
+  prmi_write_i32_le(bad + 36, 1);
+  CHECK_EQ_I32(prism_decode_image_update(bad, (size_t)pos, &view, &err_off), PRISM_ERR_NON_ZERO_PADDING, "non-zero odd remove pad");
+  memcpy(bad, pkt, (size_t)pos);
+  prmi_write_i32_le(bad + 40, 55); /* overlap with removed_id 55 */
+  CHECK_EQ_I32(prism_decode_image_update(bad, (size_t)pos, &view, &err_off), PRISM_ERR_INVALID_VALUE, "overlap removed & upsert");
+  memcpy(bad, pkt, (size_t)pos);
+  prmi_write_i32_le(bad + 44, 9); /* invalid source_kind */
+  CHECK_EQ_I32(prism_decode_image_update(bad, (size_t)pos, &view, &err_off), PRISM_ERR_INVALID_ENUM_TAG, "invalid source tag");
+  memcpy(bad, pkt, (size_t)pos);
+  prmi_write_i32_le(bad + 40 + 16, 4); /* stride < width*4 */
+  CHECK_EQ_I32(prism_decode_image_update(bad, (size_t)pos, &view, &err_off), PRISM_ERR_INVALID_VALUE, "RGBA8 stride < width*4");
+  memcpy(bad, pkt, (size_t)pos);
+  bad[40 + 32 + 20] = 0x01U; /* non-zero trailing pad byte */
+  CHECK_EQ_I32(prism_decode_image_update(bad, (size_t)pos, &view, &err_off), PRISM_ERR_NON_ZERO_PADDING, "non-zero record pad");
+  memcpy(bad, pkt, (size_t)pos);
+  bad[40 + 56 + 40 + 34] = 0x00U;
+  bad[40 + 56 + 40 + 35] = 0x00U; /* embedded UTF-16 NUL in file path */
+  CHECK_EQ_I32(prism_decode_image_update(bad, (size_t)pos, &view, &err_off), PRISM_ERR_INVALID_VALUE, "embedded NUL in file path");
+}
+
+static void test_prmi_img_destroy_cb(void *ctx, int32_t image_id, void *native_obj) {
+  (void)image_id;
+  int32_t *counter = (int32_t *)ctx;
+  if (counter != NULL) {
+    *counter += 1;
+  }
+  free(native_obj);
+}
+
+static void test_prmi_free_text_cb(void *ctx, int32_t shaped_text_id, void *native_obj) {
+  (void)ctx;
+  (void)shaped_text_id;
+  free(native_obj);
+}
+
+static void test_image_pool_upsert_atomic_and_register_dedup(void) {
+  printf("[test] image_pool_upsert_atomic_and_register_dedup\n");
+  int32_t destroyed_count = 0;
+  prism_image_pool_t pool;
+  CHECK_EQ_I32(prism_image_pool_init(&pool, 1, test_prmi_img_destroy_cb, &destroyed_count), PRISM_OK, "init pool");
+  uint8_t px_a[4] = {10, 20, 30, 255};
+  uint8_t px_b[16];
+  memset(px_b, 0x77, sizeof(px_b));
+  CHECK_EQ_I32(prism_image_pool_register_rgba8_with_id(&pool, 77, 1, 1, px_a, 4), PRISM_OK, "register 77");
+  CHECK_EQ_I32(prism_image_pool_register_rgba8_with_id(&pool, 77, 1, 1, px_a, 4),
+               PRISM_ERR_POOL_VIOLATION,
+               "N-03: register_rgba8_with_id preserves duplicate PRISM_ERR_POOL_VIOLATION");
+  void *nat1 = malloc(8);
+  CHECK(nat1 != NULL, "alloc nat1");
+  CHECK_EQ_I32(prism_image_pool_set_native(&pool, 77, nat1, 1), PRISM_OK, "set native 1");
+
+  /* Invalid upsert leaves existing entry & native handle intact (strong atomicity). */
+  CHECK_EQ_I32(prism_image_pool_upsert_rgba8_with_id(&pool, 77, 0, 1, px_b, 0), PRISM_ERR_INVALID_ARG, "invalid upsert width=0");
+  CHECK_EQ_I32(destroyed_count, 0, "native handle untouched on failed upsert");
+  const prism_image_view_t *v_old = prism_image_pool_get(&pool, 77);
+  CHECK(v_old != NULL && v_old->width == 1 && v_old->rgba8_pixels[0] == 10 && v_old->native_handle == nat1,
+        "old entry intact on failed upsert");
+
+  /* Valid upsert atomically destroys old native handle and replaces pixels. */
+  CHECK_EQ_I32(prism_image_pool_upsert_rgba8_with_id(&pool, 77, 2, 2, px_b, 8), PRISM_OK, "atomic upsert replace 77");
+  CHECK_EQ_I32(destroyed_count, 1, "old native handle destroyed on upsert replace");
+  CHECK_EQ_I32((int32_t)prism_image_pool_live_count(&pool), 1, "live count stays 1 on replace");
+  const prism_image_view_t *v_new = prism_image_pool_get(&pool, 77);
+  CHECK(v_new != NULL && v_new->width == 2 && v_new->height == 2 && v_new->rgba8_pixels[0] == 0x77 && v_new->native_handle == NULL,
+        "new pixels installed and native cleared");
+
+  /* Upsert on fresh ID inserts new entry. */
+  CHECK_EQ_I32(prism_image_pool_upsert_rgba8_with_id(&pool, 88, 1, 1, px_a, 4), PRISM_OK, "upsert insert 88");
+  CHECK_EQ_I32((int32_t)prism_image_pool_live_count(&pool), 2, "live count == 2");
+  prism_image_pool_clear(&pool);
+  CHECK_EQ_I32((int32_t)prism_image_pool_deinit(&pool), 0, "pool deinit leaked == 0");
+}
+
+typedef struct c11_prmi_probe_state {
+  prism_text_pool_t text_pool;
+  prism_image_pool_t image_pool;
+  int32_t order_counter;
+  int32_t last_image_order;
+  int32_t last_commit_order;
+  int32_t image_update_calls;
+  int32_t last_seq;
+  int32_t last_full_reset;
+  int32_t last_remove_count;
+  int32_t last_upsert_count;
+  int32_t last_removed_ids[8];
+  int32_t last_upsert_ids[8];
+  int32_t last_upsert_kinds[8];
+  int32_t last_frame_seq;
+  int32_t last_frame_is_noop;
+  int32_t reentrant_rc;
+  int32_t test_reentrancy_once;
+  uint64_t handle;
+} c11_prmi_probe_state_t;
+
+static int32_t prmi_probe_measure(
+    void *user_data,
+    uint64_t window_handle,
+    const uint16_t *text_utf16,
+    int32_t text_utf16_len,
+    const uint16_t *font_family_utf16,
+    int32_t font_family_utf16_len,
+    const prism_text_measure_params_t *params,
+    prism_text_measure_result_t *out_result) {
+  (void)window_handle;
+  (void)text_utf16;
+  (void)font_family_utf16;
+  (void)font_family_utf16_len;
+  c11_prmi_probe_state_t *st = (c11_prmi_probe_state_t *)user_data;
+  int32_t id = prism_text_pool_alloc(&st->text_pool, malloc(4));
+  if (id < PRISM_SHAPED_TEXT_ID_MIN) {
+    return id;
+  }
+  out_result->line_count = 1;
+  out_result->shaped_text_id = id;
+  out_result->width = (double)(text_utf16_len > 0 ? text_utf16_len : 1) * 7.0;
+  out_result->height = (params != NULL && params->font_size > 0.0) ? params->font_size * 1.2 : 16.0;
+  out_result->first_baseline = out_result->height * 0.8;
+  out_result->last_baseline = out_result->first_baseline;
+  return PRISM_OK;
+}
+
+static void prmi_probe_release(void *user_data, uint64_t window_handle, int32_t shaped_text_id) {
+  (void)window_handle;
+  c11_prmi_probe_state_t *st = (c11_prmi_probe_state_t *)user_data;
+  (void)prism_text_pool_release_layout(&st->text_pool, shaped_text_id);
+}
+
+static void prmi_probe_on_image_update(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *update_bytes,
+    int32_t update_len) {
+  c11_prmi_probe_state_t *st = (c11_prmi_probe_state_t *)user_data;
+  st->order_counter += 1;
+  st->last_image_order = st->order_counter;
+  st->image_update_calls += 1;
+  if (st->test_reentrancy_once) {
+    st->test_reentrancy_once = 0;
+    st->reentrant_rc = prism_bridge_window_render_frame(window_handle);
+  }
+  prism_image_update_view_t view;
+  int32_t err_off = -1;
+  int32_t rc = prism_decode_image_update(update_bytes, (size_t)update_len, &view, &err_off);
+  CHECK_EQ_I32(rc, PRISM_OK, "on_image_update PRMI decodes cleanly");
+  if (rc != PRISM_OK) {
+    return;
+  }
+  st->last_seq = view.seq;
+  st->last_full_reset = prism_image_update_is_full_reset(&view);
+  st->last_remove_count = view.remove_count;
+  st->last_upsert_count = view.upsert_count;
+  if (st->last_full_reset) {
+    prism_image_pool_clear(&st->image_pool);
+  }
+  for (int32_t i = 0; i < view.remove_count; i++) {
+    int32_t rid = prism_image_update_removed_id(&view, i);
+    if (i < 8) {
+      st->last_removed_ids[i] = rid;
+    }
+    if (prism_image_pool_is_live(&st->image_pool, rid)) {
+      CHECK_EQ_I32(prism_image_pool_release(&st->image_pool, rid), PRISM_OK, "pool release removed_id");
+    }
+  }
+  prism_image_upsert_cursor_t cur;
+  prism_image_upsert_record_view_t rec;
+  prism_image_upsert_cursor_init(&cur, &view);
+  int32_t idx = 0;
+  while (prism_image_upsert_next(&cur, &rec) == 1) {
+    if (idx < 8) {
+      st->last_upsert_ids[idx] = rec.image_id;
+      st->last_upsert_kinds[idx] = rec.source_kind;
+    }
+    idx += 1;
+    if (rec.source_kind == PRISM_IMAGE_SOURCE_RGBA8) {
+      CHECK_EQ_I32(
+          prism_image_pool_upsert_rgba8_with_id(
+              &st->image_pool, rec.image_id, rec.width, rec.height, rec.payload_bytes, rec.stride),
+          PRISM_OK,
+          "upsert RGBA8 into C11 pool");
+    }
+  }
+}
+
+static void prmi_probe_on_commit(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *commit_bytes,
+    int32_t commit_len) {
+  (void)window_handle;
+  c11_prmi_probe_state_t *st = (c11_prmi_probe_state_t *)user_data;
+  st->order_counter += 1;
+  st->last_commit_order = st->order_counter;
+  prism_frame_commit_view_t cv;
+  int32_t err_off = -1;
+  CHECK_EQ_I32(prism_decode_frame_commit(commit_bytes, (size_t)commit_len, &cv, &err_off), PRISM_OK,
+               "decode frame commit in prmi probe");
+  st->last_frame_seq = cv.frame_seq;
+  st->last_frame_is_noop = (cv.flags & PRISM_FRAME_FLAG_IS_NOOP) != 0 ? 1 : 0;
+  CHECK_EQ_I32(prism_text_pool_apply_commit(&st->text_pool, &cv, NULL, NULL), PRISM_OK, "apply text pool commit");
+}
+
+static void test_image_prmi_roundtrip_order_scope_unmount_and_vsync_close(void) {
+  printf("[test] image_prmi_roundtrip_order_scope_unmount_and_vsync_close\n");
+  c11_prmi_probe_state_t st;
+  memset(&st, 0, sizeof(st));
+  CHECK_EQ_I32(prism_text_pool_init(&st.text_pool, 1, test_prmi_free_text_cb, NULL), PRISM_OK, "init text pool");
+  CHECK_EQ_I32(prism_image_pool_init(&st.image_pool, 1, NULL, NULL), PRISM_OK, "init image pool");
+  st.test_reentrancy_once = 1;
+
+  prism_window_callbacks_t cbs;
+  memset(&cbs, 0, sizeof(cbs));
+  cbs.user_data = &st;
+  cbs.measure_text = prmi_probe_measure;
+  cbs.release_layout_text = prmi_probe_release;
+  cbs.on_frame_commit = prmi_probe_on_commit;
+
+  uint64_t handle = PRISM_INVALID_WINDOW_HANDLE;
+  CHECK_EQ_I32(prism_bridge_window_create_image_probe(320.0, 200.0, 1.0, &cbs, &handle), PRISM_OK,
+               "create image probe window");
+  st.handle = handle;
+  prism_window_image_callbacks_t imgcbs;
+  memset(&imgcbs, 0, sizeof(imgcbs));
+  imgcbs.user_data = &st;
+  imgcbs.on_image_update = prmi_probe_on_image_update;
+  CHECK_EQ_I32(prism_bridge_window_set_image_callbacks(handle, &imgcbs), PRISM_OK, "set image callbacks");
+
+  /* Frame 0: PRMI arrives strictly BEFORE on_frame_commit with IDs 1001 & 2002. */
+  CHECK_EQ_I32(prism_bridge_window_render_frame(handle), PRISM_OK, "render frame 0");
+  CHECK_EQ_I32(prism_bridge_window_ack_frame(handle, st.last_frame_seq), PRISM_OK, "ack frame 0");
+  CHECK(st.last_image_order > 0 && st.last_image_order < st.last_commit_order,
+        "PRMI delivered strictly BEFORE on_frame_commit on Frame 0");
+  CHECK_EQ_I32(st.reentrant_rc, PRISM_ERR_REENTRANCY, "reentrancy guard active inside on_image_update");
+  CHECK_EQ_I32(st.last_upsert_count, 2, "Frame 0 upserts 1001 & 2002");
+  CHECK_EQ_I32((int32_t)prism_image_pool_live_count(&st.image_pool), 2, "C11 pool has 2 live images");
+  const prism_image_view_t *v1001 = prism_image_pool_get(&st.image_pool, 1001);
+  CHECK(v1001 != NULL && v1001->width == 4 && v1001->height == 4 && v1001->rgba8_pixels[0] == 0xF0U &&
+            v1001->rgba8_pixels[1] == 0x14U && v1001->rgba8_pixels[2] == 0x28U,
+        "padded-stride RGBA8 1001 unpacked accurately");
+
+  /* Register PNG, update to FilePath (with non-ASCII UTF-16), reject unsupported bytes. */
+  static const uint8_t png_hdr[8] = {0x89U, 0x50U, 0x4EU, 0x47U, 0x0DU, 0x0AU, 0x1AU, 0x0AU};
+  static const uint8_t bad_fmt[8] = {'N', 'O', 'T', 'A', 'N', 'I', 'M', 'G'};
+  CHECK_EQ_I32(prism_bridge_window_register_image_encoded(handle, 3003, bad_fmt, sizeof(bad_fmt)),
+               PRISM_ERR_INVALID_ARG,
+               "reject unsupported encoded format");
+  CHECK_EQ_I32(prism_bridge_window_register_image_encoded(handle, 3003, png_hdr, sizeof(png_hdr)), 3003,
+               "register encoded PNG on 3003");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(handle), PRISM_OK, "render frame 1 (PNG)");
+  CHECK_EQ_I32(prism_bridge_window_ack_frame(handle, st.last_frame_seq), PRISM_OK, "ack frame 1");
+  CHECK_EQ_I32(st.last_frame_is_noop, 0, "N-01: image registration forces non-noop redraw");
+  CHECK_EQ_I32(st.last_upsert_count, 1, "Frame 1 upserts 3003");
+  CHECK_EQ_I32(st.last_upsert_ids[0], 3003, "upsert id == 3003");
+  CHECK_EQ_I32(st.last_upsert_kinds[0], PRISM_IMAGE_SOURCE_ENCODED_BYTES, "upsert kind == EncodedBytes");
+
+  uint16_t u16_path[6] = {'/', 't', 'm', 'p', 0x56FEU, 'p'};
+  CHECK_EQ_I32(prism_bridge_window_update_image_file_utf16(handle, 3003, u16_path, 6), PRISM_OK,
+               "update 3003 to non-ASCII FilePath");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(handle), PRISM_OK, "render frame 2 (FilePath)");
+  CHECK_EQ_I32(prism_bridge_window_ack_frame(handle, st.last_frame_seq), PRISM_OK, "ack frame 2");
+  CHECK_EQ_I32(st.last_frame_is_noop, 0, "N-01: file update forces non-noop redraw");
+  CHECK_EQ_I32(st.last_upsert_kinds[0], PRISM_IMAGE_SOURCE_FILE_PATH, "upsert kind == FilePath");
+
+  /* Click toggle button at (80, 104) to unmount dynamic OwnerScope -> removed_ids=[2002]. */
+  prism_host_event_t ev_down = prism_event_pointer_down(1, 80.0, 104.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+  prism_host_event_t ev_up = prism_event_pointer_up(1, 80.0, 104.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(handle, &ev_down), PRISM_OK, "click down toggle");
+  CHECK_EQ_I32(prism_bridge_window_ack_frame(handle, st.last_frame_seq), PRISM_OK, "ack down");
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(handle, &ev_up), PRISM_OK, "click up toggle");
+  CHECK_EQ_I32(prism_bridge_window_ack_frame(handle, st.last_frame_seq), PRISM_OK, "ack up");
+  CHECK_EQ_I32(st.last_remove_count, 1, "scope unmount emits 1 removed_id");
+  CHECK_EQ_I32(st.last_removed_ids[0], 2002, "scope unmount removed_id == 2002");
+  CHECK_EQ_I32(prism_image_pool_is_live(&st.image_pool, 2002), 0, "2002 removed from C11 pool");
+
+  /* Explicit release of 3003 (absent from C11 RGBA8 pool) tests idempotent removal (N-03). */
+  CHECK_EQ_I32(prism_bridge_window_release_image(handle, 3003), 1, "release 3003");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(handle), PRISM_OK, "render after release 3003");
+  CHECK_EQ_I32(prism_bridge_window_ack_frame(handle, st.last_frame_seq), PRISM_OK, "ack release");
+  CHECK_EQ_I32(st.last_remove_count, 1, "removed 3003 emitted");
+  CHECK_EQ_I32(st.last_removed_ids[0], 3003, "removed_id == 3003");
+
+  /* N-02: HostEvent::Close via dispatch_event_only emits PRMI full_reset BEFORE teardown commit! */
+  prism_host_event_t ev_close = prism_event_close();
+  int32_t prev_img_calls = st.image_update_calls;
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event_only(handle, &ev_close), PRISM_OK,
+               "N-02: dispatch_event_only(Close)");
+  CHECK_EQ_I32(st.image_update_calls, prev_img_calls + 1, "N-02: Close via dispatch_event_only emitted PRMI");
+  CHECK_EQ_I32(st.last_full_reset, 1, "N-02: Close PRMI has full_reset == 1");
+  CHECK(st.last_image_order < st.last_commit_order, "N-02: Close PRMI emitted before teardown commit");
+  CHECK_EQ_I32((int32_t)prism_image_pool_live_count(&st.image_pool), 0, "C11 image pool empty after Close");
+
+  prism_session_diagnostics_t diag;
+  memset(&diag, 0, sizeof(diag));
+  CHECK_EQ_I32(prism_bridge_window_get_diagnostics(handle, &diag), PRISM_OK, "post-close diag");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "window strictly clean after Close");
+  CHECK_EQ_I32((int32_t)prism_image_pool_deinit(&st.image_pool), 0, "image pool leaked == 0");
+  CHECK_EQ_I32((int32_t)prism_text_pool_deinit(&st.text_pool), 0, "text pool leaked == 0");
+
+  /* Also verify workspace_app_root emits WORKSPACE_SHOWCASE_IMAGE_ID (1001) on Frame 0! */
+  memset(&st, 0, sizeof(st));
+  CHECK_EQ_I32(prism_text_pool_init(&st.text_pool, 1, test_prmi_free_text_cb, NULL), PRISM_OK, "init ws text pool");
+  CHECK_EQ_I32(prism_image_pool_init(&st.image_pool, 1, NULL, NULL), PRISM_OK, "init ws image pool");
+  uint64_t ws_h = PRISM_INVALID_WINDOW_HANDLE;
+  CHECK_EQ_I32(prism_bridge_window_create(PRISM_APP_KIND_WORKSPACE, 1000.0, 600.0, 1.0, &cbs, &ws_h),
+               PRISM_OK,
+               "create workspace for PRMI check");
+  CHECK_EQ_I32(prism_bridge_window_set_image_callbacks(ws_h, &imgcbs), PRISM_OK, "set ws image cbs");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(ws_h), PRISM_OK, "render ws frame 0");
+  CHECK_EQ_I32(prism_bridge_window_ack_frame(ws_h, st.last_frame_seq), PRISM_OK, "ack ws frame 0");
+  CHECK(prism_image_pool_is_live(&st.image_pool, 1001), "workspace_app_root auto-registered image 1001");
+  CHECK_EQ_I32(prism_bridge_window_destroy(ws_h), PRISM_OK, "destroy ws");
+  CHECK_EQ_I32((int32_t)prism_image_pool_live_count(&st.image_pool), 0, "ws image pool 0 after destroy");
+  CHECK_EQ_I32((int32_t)prism_image_pool_deinit(&st.image_pool), 0, "ws image pool leaked == 0");
+  CHECK_EQ_I32((int32_t)prism_text_pool_deinit(&st.text_pool), 0, "ws text pool leaked == 0");
+}
+
 int main(void) {
   test_runtime_and_vtable_boundaries();
   test_utf16_embedded_nul_and_emoji_roundtrip();
@@ -7061,6 +7492,9 @@ int main(void) {
   test_wire_overflow_and_negative_bounds();
   test_text_pool_apply_commit_stage_failure_no_rasterize();
   test_menu_tree_oom_strong_exception_safety();
+  test_image_wire_prmi_decoder_and_adversarial();
+  test_image_pool_upsert_atomic_and_register_dedup();
+  test_image_prmi_roundtrip_order_scope_unmount_and_vsync_close();
   test_m02_c11_endurance_200_rounds_and_rss_steady_state();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
@@ -7097,7 +7531,7 @@ int main(void) {
     fprintf(stderr, "C11_ROUNDTRIP_FAILED failures=%d\n", g_failures);
     return 1;
   }
-  printf("C11_ROUNDTRIP_PASS tests=36 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0\n",
+  printf("C11_ROUNDTRIP_PASS tests=39 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0\n",
          (long long)rc.moonbit_init_calls,
          (long long)rc.bytes_alloc_count,
          (long long)rc.bytes_decref_count);

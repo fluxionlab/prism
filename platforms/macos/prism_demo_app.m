@@ -534,11 +534,17 @@ int main(int argc, char **argv) {
       }
     }
 
+    if (st_after.image_draw_calls < 1) {
+      fprintf(stderr, "FAIL: expected image_draw_calls >= 1 (MoonBit workspace icon), got %d\n",
+              st_after.image_draw_calls);
+      failures += 1;
+    }
+
     if (failures != 0) {
       fprintf(stderr,
               "MACOS_DEMO_SMOKE_FAIL failures=%d frames=%d backing_draws=%d blink_ticks=%d "
               "timed_out=%d active_windows=%d menu_live=%d a11y_live=%d ct_live=%d "
-              "ct_retain_anomalies=%d image_live=%d runtime_clean=%d\n",
+              "ct_retain_anomalies=%d image_draws=%d image_live=%d runtime_clean=%d\n",
               failures,
               loop_frames,
               loop_backing_draws,
@@ -549,6 +555,7 @@ int main(int argc, char **argv) {
               a11y_live,
               ct_live,
               ct_retain_anomalies,
+              st_after.image_draw_calls,
               image_live,
               runtime_clean);
       return 1;
@@ -558,8 +565,8 @@ int main(int argc, char **argv) {
            "blink_ticks=%d timed_out=%d backend=%d metal_layer=%d metal_presents=%d "
            "cg_draws=%d dl_api=%d dl_ticks=%d fb_ticks=%d appearance=%d "
            "moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=%d active_windows=%d "
-           "menu_live=%d a11y_live=%d ct_live=%d ct_retain_anomalies=%d image_live=%d "
-           "runtime_clean=%d\n",
+           "menu_live=%d a11y_live=%d ct_live=%d ct_retain_anomalies=%d image_draws=%d "
+           "image_live=%d runtime_clean=%d\n",
            loop_frames,
            loop_backing_draws,
            st_after.backing_draw_count,
@@ -582,6 +589,7 @@ int main(int argc, char **argv) {
            a11y_live,
            ct_live,
            ct_retain_anomalies,
+           st_after.image_draw_calls,
            image_live,
            runtime_clean);
     return 0;
