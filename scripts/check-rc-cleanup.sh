@@ -467,6 +467,8 @@ function isCollectionType(rawType) {
 }
 
 const DELTA_SCOPED_RE = /^(?:@(?:delta|core)\.)?(ScopedAction|ScopedCallback|ScopedCell)(?:\[[\s\S]+\])?$/;
+const CONTAINS_SCOPED_CLOSURE_RE =
+  /(?:^|[^A-Za-z0-9_])(?:@(?:delta|core)\.)?(?:ScopedAction\b|ScopedCallback\s*\[)/;
 
 function getDeltaScopedKind(rawType) {
   const trimmed = rawType.trim();
@@ -482,6 +484,10 @@ function getDeltaScopedKind(rawType) {
 
 function isDeltaScopedType(rawType) {
   return getDeltaScopedKind(rawType) !== null;
+}
+
+function containsWrappedDeltaScopedClosure(rawType) {
+  return !isDeltaScopedType(rawType) && CONTAINS_SCOPED_CLOSURE_RE.test(rawType.trim());
 }
 
 function isDeltaScopedClosureType(rawType, closureEnumsSetOrMap) {
@@ -857,7 +863,7 @@ function isDirectScopedCtorCall(expr, scopedKind, insideWithScope = false) {
   }
   const args = trimmed.slice(openIdx + 1, closeIdx);
   if (insideWithScope) return true;
-  return /\bowner(?:\s*=|\s*~|\s*\?)/.test(args);
+  return /\bowner(?:\s*=|\s*~)/.test(args);
 }
 
 function exprIsBoundDeltaScoped(
@@ -1356,6 +1362,7 @@ function auditRoot(rootDir) {
       const hasDirectClosure = s.fields.some((f) => {
         if (f.rawType.includes("->")) return true;
         if (isDeltaScopedClosureType(f.rawType, localClosureEnums)) return true;
+        if (containsWrappedDeltaScopedClosure(f.rawType)) return true;
         for (const ename of localClosureEnums) {
           if (makeTypeNameRe(ename).test(f.rawType)) return true;
         }
@@ -1399,7 +1406,8 @@ function auditRoot(rootDir) {
     for (const s of pkgStructs) {
       const cfields = [];
       for (const f of s.fields) {
-        const hasDirectArrow = f.rawType.includes("->");
+        const hasDirectArrow =
+          f.rawType.includes("->") || containsWrappedDeltaScopedClosure(f.rawType);
         const isDeltaScoped = isDeltaScopedClosureType(f.rawType, closureEnums);
         let hasClosureEnum = false;
         for (const ename of closureEnums.keys()) {
@@ -2011,6 +2019,7 @@ function auditRoot(rootDir) {
             }
             if (
               !clearedInOnCleanup &&
+              !field.isMut &&
               isDeltaScopedType(field.rawType) &&
               isDeltaScopedBoundInCtor(ctor, s, field)
             ) {
@@ -3553,6 +3562,55 @@ function runSelfTest() {
         !res.violations.some((v) => v.includes("PartialBranchWidget") && v.includes("on_click"))
       ) {
         failures.push(`neg18_delta_scoped_unbound_ctor expected 3 violations (ExternalParamWidget, UnboundOwnerWidget, PartialBranchWidget), got: ${JSON.stringify(res)}`);
+      } else {
+        negativeRejected++;
+      }
+    }
+
+    // Fixture 24 (Negative / Wave 2 P2-2): wrapped collection of ScopedAction, mut ScopedAction, and optional owner? forwarding
+    {
+      const dir = path.join(tmpDir, "neg19_delta_scoped_wrapped_mut_and_opt_owner");
+      writeFixtureTree(dir, {
+        "src/neg19/widget.mbt": [
+          "pub struct WrappedArrayScopedWidget {",
+          "  scope : @delta.OwnerScope",
+          "  actions : Array[@delta.ScopedAction]",
+          "}",
+          "",
+          "pub fn make_wrapped_array(scope : @delta.OwnerScope) -> WrappedArrayScopedWidget {",
+          "  { scope, actions: [] }",
+          "}",
+          "",
+          "pub struct MutScopedFieldWidget {",
+          "  scope : @delta.OwnerScope",
+          "  mut on_click : @delta.ScopedAction",
+          "}",
+          "",
+          "pub fn make_mut_scoped(rt : @delta.Runtime, scope : @delta.OwnerScope) -> MutScopedFieldWidget {",
+          "  let on_click = @delta.ScopedAction::empty(rt, owner=scope)",
+          "  { scope, on_click }",
+          "}",
+          "",
+          "pub struct OptOwnerForwardWidget {",
+          "  scope : @delta.OwnerScope",
+          "  on_click : @delta.ScopedAction",
+          "}",
+          "",
+          "pub fn make_opt_owner(rt : @delta.Runtime, scope : @delta.OwnerScope, owner? : @delta.OwnerScope) -> OptOwnerForwardWidget {",
+          "  let on_click = @delta.ScopedAction::empty(rt, owner?)",
+          "  { scope, on_click }",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (
+        res.ok ||
+        res.violations.length !== 3 ||
+        !res.violations.some((v) => v.includes("WrappedArrayScopedWidget") && v.includes("actions")) ||
+        !res.violations.some((v) => v.includes("MutScopedFieldWidget") && v.includes("on_click")) ||
+        !res.violations.some((v) => v.includes("OptOwnerForwardWidget") && v.includes("on_click"))
+      ) {
+        failures.push(`neg19_delta_scoped_wrapped_mut_and_opt_owner expected 3 violations, got: ${JSON.stringify(res)}`);
       } else {
         negativeRejected++;
       }
