@@ -10189,6 +10189,272 @@ static void test_m01_2_macos_workspace_zero_manual_preregister_icon(
          (unsigned)outer_px[0], (unsigned)outer_px[1], (unsigned)outer_px[2]);
 }
 
+/* ---- Q-03 M-02.2 (REQ-03 & REQ-04): macOS monotonic clock VSync, 0Hz idle, ScrollView & external WindowConfig ---- */
+
+static void test_m02_2_macos_monotonic_clock_tooltip_smooth_scroll_and_idle_convergence(void) {
+  g_tests_run += 1;
+
+  prism_macos_host_config_t cfg = prism_macos_host_onscreen_config(PRISM_APP_KIND_CUSTOM);
+  cfg.use_clock_probe = 1;
+  cfg.logical_width = 360.0;
+  cfg.logical_height = 280.0;
+  cfg.scale_factor = 1.0;
+  cfg.vsync_coalescing = 1;
+  cfg.caret_blink_interval_ms = 0;
+  cfg.use_isolated_pasteboard = 1;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "m02_2 macos clock_probe host created");
+  if (host == NULL) return;
+
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, -1), PRISM_ERR_INVALID_ARG,
+               "m02_2 negative clock override rejected");
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 0), PRISM_OK, "m02_2 clock = 0");
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m02_2 render frame 0");
+  CHECK_EQ_I32(prism_macos_host_find_drawn_text_id_ascii(host, "CLOCK_PROBE_TOOLTIP_500MS"), 0,
+               "m02_2 tooltip absent at frame 0");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 0, "m02_2 initial timers == 0");
+
+  /* REQ-04 Rule 1: 10s idle wakeup -> sync clock BEFORE PointerMove prevents 16ms instant popup. */
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 10000), PRISM_OK, "m02_2 clock = 10000");
+  CHECK_EQ_I32(prism_macos_host_send_ns_mouse_move(host, 60.0, 30.0, 0), PRISM_OK,
+               "m02_2 hover tooltip trigger after 10s idle");
+  prism_macos_host_stats_t st_hover = prism_macos_host_get_stats(host);
+  CHECK(st_hover.last_synced_clock_ms == 10000, "m02_2 clock synced to 10000ms before hover dispatch");
+  CHECK_EQ_I32(st_hover.has_active_timers, 1, "m02_2 500ms tooltip timer armed");
+
+  int32_t rendered = 0;
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 10016), PRISM_OK, "m02_2 clock = 10016");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_2 flush hover frame at 10016ms");
+  CHECK_EQ_I32(rendered, 1, "m02_2 hover frame rendered");
+  CHECK_EQ_I32(prism_macos_host_find_drawn_text_id_ascii(host, "CLOCK_PROBE_TOOLTIP_500MS"), 0,
+               "m02_2 tooltip did NOT pop prematurely at 16ms after 10s idle");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 1, "m02_2 timer still active at 10016ms");
+
+  /* 500ms waiting window: advance_clock returns 0 -> tick_vsync MUST skip render_frame_wire (0 commits). */
+  prism_macos_host_stats_t st_wait0 = prism_macos_host_get_stats(host);
+  int32_t wait_ticks = 0;
+  for (int64_t t = 10032; t < 10500; t += 16) {
+    CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, t), PRISM_OK, "m02_2 set wait clock");
+    rendered = -1;
+    CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_2 wait tick ok");
+    CHECK_EQ_I32(rendered, 0, "m02_2 wait tick skipped render_frame_wire");
+    wait_ticks += 1;
+  }
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 10499), PRISM_OK, "m02_2 clock = 10499");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_2 10499ms tick ok");
+  CHECK_EQ_I32(rendered, 0, "m02_2 10499ms still skipped render");
+  wait_ticks += 1;
+
+  prism_macos_host_stats_t st_wait1 = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st_wait1.commit_calls, st_wait0.commit_calls,
+               "m02_2 ZERO empty render_frame_wire commits during 500ms tooltip wait");
+  CHECK(st_wait1.vsync_skipped_idle_ticks >= st_wait0.vsync_skipped_idle_ticks + wait_ticks,
+        "m02_2 all wait ticks accounted in vsync_skipped_idle_ticks");
+  CHECK_EQ_I32(prism_macos_host_find_drawn_text_id_ascii(host, "CLOCK_PROBE_TOOLTIP_500MS"), 0,
+               "m02_2 tooltip still absent at 499ms");
+
+  /* Exact 500ms deadline (10500ms): advance_clock returns 1 -> tooltip renders and timers converge to 0. */
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 10500), PRISM_OK, "m02_2 clock = 10500");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_2 10500ms deadline tick ok");
+  CHECK_EQ_I32(rendered, 1, "m02_2 10500ms deadline rendered tooltip frame");
+  CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "CLOCK_PROBE_TOOLTIP_500MS") > 0,
+        "m02_2 CLOCK_PROBE_TOOLTIP_500MS rendered at exact 500ms");
+  prism_macos_host_stats_t st_open = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st_open.commit_calls, st_wait0.commit_calls + 1, "m02_2 exactly 1 commit on deadline");
+  CHECK(st_open.clock_advance_changes >= 1, "m02_2 clock_advance_changes >= 1");
+  CHECK_EQ_I32(st_open.has_active_timers, 0, "m02_2 timers converged to 0 after tooltip open");
+
+  /* Leave trigger closes tooltip cleanly. */
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 10520), PRISM_OK, "m02_2 clock = 10520");
+  CHECK_EQ_I32(prism_macos_host_send_ns_mouse_move(host, 320.0, 20.0, 0), PRISM_OK, "m02_2 leave trigger");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_2 flush leave");
+  CHECK_EQ_I32(prism_macos_host_find_drawn_text_id_ascii(host, "CLOCK_PROBE_TOOLTIP_500MS"), 0,
+               "m02_2 tooltip closed after pointer leave");
+
+  /* REQ-04 Rule 3 + smooth scroll convergence: click Grow Scroll Rows -> wheel -> smooth scroll -> 0Hz idle. */
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 11000), PRISM_OK, "m02_2 clock = 11000");
+  CHECK_EQ_I32(prism_macos_host_send_ns_mouse_down(host, 80.0, 214.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+               PRISM_OK, "m02_2 click grow down");
+  CHECK_EQ_I32(prism_macos_host_send_ns_mouse_up(host, 80.0, 214.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+               PRISM_OK, "m02_2 click grow up");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_2 flush grow click");
+  CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "Shrink Scroll Rows") > 0,
+        "m02_2 Grow Scroll Rows toggled & synced ScrollView content size");
+
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 11016), PRISM_OK, "m02_2 clock = 11016");
+  CHECK_EQ_I32(prism_macos_host_send_ns_scroll_wheel(host, 80.0, 140.0, 0.0, 2.0, 0, 0),
+               PRISM_OK, "m02_2 wheel scroll over ScrollView");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_2 flush wheel frame");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 1,
+               "m02_2 smooth_scroll animation active after auto-size sync");
+
+  int32_t smooth_frames = 0;
+  int64_t smooth_t = 11032;
+  while (prism_macos_host_get_stats(host).has_active_timers == 1 && smooth_frames < 64) {
+    CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, smooth_t), PRISM_OK, "m02_2 smooth clock");
+    rendered = 0;
+    CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_2 smooth tick");
+    CHECK_EQ_I32(rendered, 1, "m02_2 smooth step rendered frame");
+    smooth_t += 16;
+    smooth_frames += 1;
+  }
+  CHECK(smooth_frames > 0 && smooth_frames < 64, "m02_2 smooth scroll converged in bounded steps");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 0, "m02_2 smooth scroll converged to 0");
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, smooth_t + 16), PRISM_OK, "m02_2 post-scroll clock");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_2 post-scroll idle tick");
+  CHECK_EQ_I32(rendered, 0, "m02_2 post-scroll idle tick skipped render");
+
+  prism_session_diagnostics_t d1;
+  prism_macos_host_stats_t f1;
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &d1, &f1), 0, "m02_2 destroy deterministic clock host");
+  CHECK_EQ_I32(d1.is_strictly_clean, 1, "m02_2 deterministic clock host strictly clean");
+
+  /* Part B: Real AppKit run_loop + real OS monotonic clock -> 500ms tooltip opens & converges to 0Hz idle! */
+  prism_macos_host_t *live_host = prism_macos_host_create(&cfg);
+  CHECK(live_host != NULL, "m02_2 live clock_probe host created");
+  if (live_host != NULL) {
+    CHECK_EQ_I32(prism_macos_host_render_frame(live_host), PRISM_OK, "m02_2 live frame 0");
+    CHECK_EQ_I32(prism_macos_host_send_ns_mouse_move(live_host, 60.0, 30.0, 0), PRISM_OK,
+                 "m02_2 live hover trigger");
+    CHECK_EQ_I32(prism_macos_host_get_stats(live_host).has_active_timers, 1,
+                 "m02_2 live hover armed active timer");
+    CHECK_EQ_I32(prism_macos_host_run_loop(live_host, 0, 750), PRISM_OK,
+                 "m02_2 live 750ms run_loop for real 500ms tooltip");
+    prism_macos_host_stats_t st_live = prism_macos_host_get_stats(live_host);
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(live_host, "CLOCK_PROBE_TOOLTIP_500MS") > 0,
+          "m02_2 live real-clock tooltip opened in run_loop");
+    CHECK_EQ_I32(st_live.has_active_timers, 0, "m02_2 live timers converged to 0 after tooltip open");
+    CHECK(st_live.vsync_skipped_idle_ticks >= 1,
+          "m02_2 live VSync loop skipped empty renders during 500ms wait");
+
+    /* Leave trigger, flush, then run idle 150ms run_loop -> 0 VSync ticks, 0 commits (0Hz idle)! */
+    CHECK_EQ_I32(prism_macos_host_send_ns_mouse_move(live_host, 320.0, 20.0, 0), PRISM_OK,
+                 "m02_2 live leave trigger");
+    CHECK_EQ_I32(prism_macos_host_tick_vsync(live_host, &rendered), PRISM_OK, "m02_2 live flush leave");
+    prism_macos_host_stats_t st_idle0 = prism_macos_host_get_stats(live_host);
+    CHECK_EQ_I32(st_idle0.has_active_timers, 0, "m02_2 live timers == 0 before idle run_loop");
+    CHECK_EQ_I32(prism_macos_host_run_loop(live_host, 0, 150), PRISM_OK, "m02_2 live 150ms idle run_loop");
+    prism_macos_host_stats_t st_idle1 = prism_macos_host_get_stats(live_host);
+    CHECK_EQ_I32(st_idle1.vsync_ticks_fired, st_idle0.vsync_ticks_fired,
+                 "m02_2 0Hz idle after convergence: 0 vsync_ticks_fired");
+    CHECK_EQ_I32(st_idle1.display_link_ticks, st_idle0.display_link_ticks,
+                 "m02_2 0Hz idle: 0 display_link_ticks");
+    CHECK_EQ_I32(st_idle1.fallback_timer_ticks, st_idle0.fallback_timer_ticks,
+                 "m02_2 0Hz idle: 0 fallback_timer_ticks");
+    CHECK_EQ_I32(st_idle1.commit_calls, st_idle0.commit_calls, "m02_2 0Hz idle: 0 commits");
+
+    prism_session_diagnostics_t d2;
+    prism_macos_host_stats_t f2;
+    CHECK_EQ_I32((int32_t)prism_macos_host_destroy(live_host, &d2, &f2), 0, "m02_2 destroy live clock host");
+    CHECK_EQ_I32(d2.is_strictly_clean, 1, "m02_2 live clock host strictly clean");
+  }
+
+  CHECK_EQ_I32(prism_macos_text_global_live_count(), 0, "m02_2 clock ct_live == 0");
+  CHECK_EQ_I32(prism_macos_host_global_image_live_count(), 0, "m02_2 clock image_live == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m02_2 clock runtime_clean == 1");
+  printf("  [ok] m02_2_macos_monotonic_clock_tooltip_smooth_scroll_and_idle_convergence "
+         "(wait_skipped=%d, smooth_frames=%d, idle_vsync=0)\n",
+         wait_ticks,
+         smooth_frames);
+}
+
+static void test_m02_2_macos_external_root_and_initial_window_config_passthrough(void) {
+  g_tests_run += 1;
+
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(1), PRISM_OK,
+               "m02_2 configure external probe mode 1");
+  prism_initial_window_config_t init_cfg;
+  memset(&init_cfg, 0, sizeof(init_cfg));
+  CHECK_EQ_I32(prism_bridge_query_initial_window_config(&init_cfg), PRISM_OK,
+               "m02_2 query initial window config");
+  CHECK_EQ_I32(init_cfg.has_config, 1, "m02_2 has_config == 1");
+
+  prism_macos_host_config_t cfg = prism_macos_host_onscreen_config(PRISM_APP_KIND_CUSTOM);
+  cfg.use_isolated_pasteboard = 1;
+  prism_macos_host_apply_initial_window_config(&cfg, &init_cfg);
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "m02_2 external probe host created");
+  if (host != NULL) {
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m02_2 external probe frame 0");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "EXTERNAL_PROBE_V1") > 0,
+          "m02_2 external registered root rendered EXTERNAL_PROBE_V1");
+
+    char title_buf[256];
+    memset(title_buf, 0, sizeof(title_buf));
+    CHECK_EQ_I32(prism_macos_host_get_title(host, title_buf, sizeof(title_buf)), PRISM_OK,
+                 "m02_2 read applied title");
+    CHECK(strcmp(title_buf, "Prism External Probe \xF0\x9F\x9A\x80") == 0,
+          "m02_2 Unicode UTF-8 title applied from WindowConfig");
+
+    double mnw = 0.0, mnh = 0.0, mxw = 0.0, mxh = 0.0;
+    CHECK_EQ_I32(prism_macos_host_get_size_constraints(host, &mnw, &mnh, &mxw, &mxh), PRISM_OK,
+                 "m02_2 read applied constraints");
+    CHECK(mnw == 400.0 && mnh == 300.0 && mxw == 2560.0 && mxh == 1440.0,
+          "m02_2 min/max size constraints applied from WindowConfig");
+
+    prism_macos_host_stats_t st = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32((int32_t)st.active_appearance, (int32_t)PRISM_MACOS_APPEARANCE_DARK,
+                 "m02_2 dark appearance applied from WindowConfig");
+    CHECK_EQ_I32(st.vsync_coalescing_enabled, 1, "m02_2 vsync_coalescing applied");
+    CHECK_EQ_I32(st.caret_blink_interval_ms, 420, "m02_2 caret_blink_ms == 420 applied");
+
+    prism_workspace_snapshot_t ws_snap;
+    memset(&ws_snap, 0, sizeof(ws_snap));
+    CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &ws_snap), PRISM_ERR_NOT_AVAILABLE,
+                 "m02_2 non-workspace external root has no workspace snapshot");
+
+    /* N-04: Non-workspace external root smoke run_loop completes cleanly without FOCUS_EDITOR. */
+    CHECK_EQ_I32(prism_macos_host_run_loop(host, 2, 3000), PRISM_OK,
+                 "m02_2 external root smoke run_loop ok");
+    prism_macos_host_stats_t st_after = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_after.run_loop_timed_out, 0, "m02_2 external root smoke did not time out");
+    CHECK(st_after.commit_calls - st.commit_calls >= 2, "m02_2 external root rendered >= 2 smoke frames");
+
+    prism_session_diagnostics_t d1;
+    prism_macos_host_stats_t f1;
+    CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &d1, &f1), 0, "m02_2 destroy external host");
+    CHECK_EQ_I32(d1.is_strictly_clean, 1, "m02_2 external host strictly clean");
+  }
+
+  /* CLI override precedence check: explicit overrides win over registered WindowConfig. */
+  prism_macos_host_config_t cli_cfg = prism_macos_host_onscreen_config(PRISM_APP_KIND_CUSTOM);
+  cli_cfg.use_isolated_pasteboard = 1;
+  prism_macos_host_apply_initial_window_config(&cli_cfg, &init_cfg);
+  cli_cfg.logical_width = 720.0;
+  cli_cfg.logical_height = 480.0;
+  cli_cfg.appearance = PRISM_MACOS_APPEARANCE_LIGHT;
+  cli_cfg.title_utf8 = "CLI Override Title";
+  cli_cfg.caret_blink_interval_ms = 0;
+
+  prism_macos_host_t *cli_host = prism_macos_host_create(&cli_cfg);
+  CHECK(cli_host != NULL, "m02_2 CLI override host created");
+  if (cli_host != NULL) {
+    char title_buf[128];
+    memset(title_buf, 0, sizeof(title_buf));
+    CHECK_EQ_I32(prism_macos_host_get_title(cli_host, title_buf, sizeof(title_buf)), PRISM_OK,
+                 "m02_2 read CLI override title");
+    CHECK(strcmp(title_buf, "CLI Override Title") == 0, "m02_2 CLI title overrides WindowConfig");
+    prism_macos_host_stats_t st_cli = prism_macos_host_get_stats(cli_host);
+    CHECK_EQ_I32((int32_t)st_cli.active_appearance, (int32_t)PRISM_MACOS_APPEARANCE_LIGHT,
+                 "m02_2 CLI appearance overrides WindowConfig");
+    CHECK_EQ_I32(st_cli.caret_blink_interval_ms, 0, "m02_2 CLI blink_ms overrides WindowConfig");
+
+    prism_session_diagnostics_t d2;
+    prism_macos_host_stats_t f2;
+    CHECK_EQ_I32((int32_t)prism_macos_host_destroy(cli_host, &d2, &f2), 0, "m02_2 destroy CLI host");
+    CHECK_EQ_I32(d2.is_strictly_clean, 1, "m02_2 CLI host strictly clean");
+  }
+
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(0), PRISM_OK,
+               "m02_2 restore default external app fixture");
+  CHECK_EQ_I32(prism_macos_text_global_live_count(), 0, "m02_2 external ct_live == 0");
+  CHECK_EQ_I32(prism_macos_host_global_image_live_count(), 0, "m02_2 external image_live == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m02_2 external runtime_clean == 1");
+  printf("  [ok] m02_2_macos_external_root_and_initial_window_config_passthrough (title/dark/constraints/CLI-override/smoke=OK)\n");
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -10282,6 +10548,9 @@ int main(void) {
     test_m01_2_macos_imageio_prmi_decode_update_scope_and_errors(PRISM_MACOS_BACKEND_CG, "CG-fallback");
     test_m01_2_macos_workspace_zero_manual_preregister_icon(PRISM_MACOS_BACKEND_AUTO, "AUTO/Metal");
     test_m01_2_macos_workspace_zero_manual_preregister_icon(PRISM_MACOS_BACKEND_CG, "CG-fallback");
+    /* Q-03 M-02.2 (REQ-03 & REQ-04): macOS monotonic clock VSync, 0Hz idle, ScrollView & external WindowConfig */
+    test_m02_2_macos_monotonic_clock_tooltip_smooth_scroll_and_idle_convergence();
+    test_m02_2_macos_external_root_and_initial_window_config_passthrough();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();

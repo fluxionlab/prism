@@ -1032,6 +1032,14 @@ EOF
       "CreateFormatConverter",
       "prism_windows_host_apply_image_update_for_test",
       "prism_windows_host_get_image_pixel_for_test",
+      /* Q-03 M-02.2 Windows monotonic clock VSync, AltGr WM_CHAR suppression & WindowConfig */
+      "GetTickCount64",
+      "prism_bridge_window_advance_clock",
+      "prism_bridge_window_has_active_timers",
+      "prism_bridge_window_last_key_handled",
+      "prism_windows_host_apply_initial_window_config",
+      "prism_windows_host_set_clock_override_ms",
+      "suppress_next_altgr_char",
     ];
     for (const sym of requiredHost) {
       if (!hostSrc.includes(sym)) {
@@ -1237,6 +1245,9 @@ EOF
       "test_m03_1_req07_windows_idle_vsync_and_caret_blink_focus_gating",
       "test_m01_2_windows_wic_prmi_decode_update_scope_and_errors",
       "test_m01_2_windows_workspace_zero_manual_preregister_icon",
+      "test_m02_2_windows_monotonic_clock_tooltip_smooth_scroll_and_idle_convergence",
+      "test_m02_2_windows_altgr_shortcut_suppresses_wm_char_and_unbound_passes_through",
+      "test_m02_2_windows_external_root_and_initial_window_config_passthrough",
     ];
     for (const sym of requiredTests) {
       if (!testSrc.includes(sym)) {
@@ -1251,6 +1262,8 @@ EOF
       "prism_windows_host_onscreen_config",
       "prism_windows_host_run_loop",
       "prism_windows_host_global_swapchain_live_count",
+      "prism_bridge_query_initial_window_config",
+      "prism_windows_host_apply_initial_window_config",
       "WINDOWS_DEMO_SMOKE_PASS",
     ];
     for (const sym of requiredDemo) {

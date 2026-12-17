@@ -10947,6 +10947,422 @@ static void test_m01_2_windows_workspace_zero_manual_preregister_icon(
       static_cast<unsigned>(outer_px[2]));
 }
 
+/* ---- Q-03 M-02.2 (REQ-03 & REQ-04): Windows monotonic clock VSync, AltGr WM_CHAR suppression & external WindowConfig ---- */
+
+static void test_m02_2_windows_monotonic_clock_tooltip_smooth_scroll_and_idle_convergence(void) {
+  g_tests_run += 1;
+
+  prism_windows_host_config_t cfg = prism_windows_host_onscreen_config(PRISM_APP_KIND_CUSTOM);
+  cfg.use_clock_probe = 1;
+  cfg.logical_width = 360.0;
+  cfg.logical_height = 280.0;
+  cfg.scale_factor = 1.0;
+  cfg.vsync_coalescing = 1;
+  cfg.caret_blink_interval_ms = 0;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "m02_2 win clock_probe host created");
+  if (host == nullptr) return;
+
+  CHECK_EQ_I32(prism_windows_host_set_clock_override_ms(host, 1, -1), PRISM_ERR_INVALID_ARG,
+               "m02_2 win negative clock override rejected");
+  CHECK_EQ_I32(prism_windows_host_set_clock_override_ms(host, 1, 0), PRISM_OK, "m02_2 win clock = 0");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "m02_2 win render frame 0");
+  CHECK_EQ_I32(prism_windows_host_find_drawn_text_id_ascii(host, "CLOCK_PROBE_TOOLTIP_500MS"), 0,
+               "m02_2 win tooltip absent at frame 0");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).has_active_timers, 0, "m02_2 win initial timers == 0");
+
+  /* REQ-04 Rule 1: 10s idle wakeup -> sync clock BEFORE WM_MOUSEMOVE prevents 16ms instant popup. */
+  CHECK_EQ_I32(prism_windows_host_set_clock_override_ms(host, 1, 10000), PRISM_OK, "m02_2 win clock = 10000");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(host, 60.0, 30.0, 0), PRISM_OK,
+               "m02_2 win hover tooltip trigger after 10s idle");
+  prism_windows_host_stats_t st_hover = prism_windows_host_get_stats(host);
+  CHECK(st_hover.last_synced_clock_ms == 10000, "m02_2 win clock synced to 10000ms before hover dispatch");
+  CHECK_EQ_I32(st_hover.has_active_timers, 1, "m02_2 win 500ms tooltip timer armed");
+
+  int32_t rendered = 0;
+  CHECK_EQ_I32(prism_windows_host_set_clock_override_ms(host, 1, 10016), PRISM_OK, "m02_2 win clock = 10016");
+  CHECK_EQ_I32(prism_windows_host_tick_vsync(host, &rendered), PRISM_OK, "m02_2 win flush hover at 10016ms");
+  CHECK_EQ_I32(rendered, 1, "m02_2 win hover frame rendered");
+  CHECK_EQ_I32(prism_windows_host_find_drawn_text_id_ascii(host, "CLOCK_PROBE_TOOLTIP_500MS"), 0,
+               "m02_2 win tooltip did NOT pop prematurely at 16ms after 10s idle");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).has_active_timers, 1, "m02_2 win timer still active at 10016ms");
+
+  /* 500ms waiting window: advance_clock returns 0 -> tick_vsync MUST skip render_frame_wire (0 commits). */
+  prism_windows_host_stats_t st_wait0 = prism_windows_host_get_stats(host);
+  int32_t wait_ticks = 0;
+  for (int64_t t = 10032; t < 10500; t += 16) {
+    CHECK_EQ_I32(prism_windows_host_set_clock_override_ms(host, 1, t), PRISM_OK, "m02_2 win set wait clock");
+    rendered = -1;
+    CHECK_EQ_I32(prism_windows_host_tick_vsync(host, &rendered), PRISM_OK, "m02_2 win wait tick ok");
+    CHECK_EQ_I32(rendered, 0, "m02_2 win wait tick skipped render_frame_wire");
+    wait_ticks += 1;
+  }
+  CHECK_EQ_I32(prism_windows_host_set_clock_override_ms(host, 1, 10499), PRISM_OK, "m02_2 win clock = 10499");
+  CHECK_EQ_I32(prism_windows_host_tick_vsync(host, &rendered), PRISM_OK, "m02_2 win 10499ms tick ok");
+  CHECK_EQ_I32(rendered, 0, "m02_2 win 10499ms still skipped render");
+  wait_ticks += 1;
+
+  prism_windows_host_stats_t st_wait1 = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st_wait1.commit_calls, st_wait0.commit_calls,
+               "m02_2 win ZERO empty render_frame_wire commits during 500ms tooltip wait");
+  CHECK(st_wait1.vsync_skipped_idle_ticks >= st_wait0.vsync_skipped_idle_ticks + wait_ticks,
+        "m02_2 win all wait ticks accounted in vsync_skipped_idle_ticks");
+  CHECK_EQ_I32(prism_windows_host_find_drawn_text_id_ascii(host, "CLOCK_PROBE_TOOLTIP_500MS"), 0,
+               "m02_2 win tooltip still absent at 499ms");
+
+  /* Exact 500ms deadline (10500ms): advance_clock returns 1 -> tooltip renders and timers converge to 0. */
+  CHECK_EQ_I32(prism_windows_host_set_clock_override_ms(host, 1, 10500), PRISM_OK, "m02_2 win clock = 10500");
+  CHECK_EQ_I32(prism_windows_host_tick_vsync(host, &rendered), PRISM_OK, "m02_2 win 10500ms deadline tick ok");
+  CHECK_EQ_I32(rendered, 1, "m02_2 win 10500ms deadline rendered tooltip frame");
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(host, "CLOCK_PROBE_TOOLTIP_500MS") > 0,
+        "m02_2 win CLOCK_PROBE_TOOLTIP_500MS rendered at exact 500ms");
+  prism_windows_host_stats_t st_open = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st_open.commit_calls, st_wait0.commit_calls + 1, "m02_2 win exactly 1 commit on deadline");
+  CHECK(st_open.clock_advance_changes >= 1, "m02_2 win clock_advance_changes >= 1");
+  CHECK_EQ_I32(st_open.has_active_timers, 0, "m02_2 win timers converged to 0 after tooltip open");
+
+  /* Leave trigger closes tooltip cleanly. */
+  CHECK_EQ_I32(prism_windows_host_set_clock_override_ms(host, 1, 10520), PRISM_OK, "m02_2 win clock = 10520");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(host, 320.0, 20.0, 0), PRISM_OK, "m02_2 win leave trigger");
+  CHECK_EQ_I32(prism_windows_host_tick_vsync(host, &rendered), PRISM_OK, "m02_2 win flush leave");
+  CHECK_EQ_I32(prism_windows_host_find_drawn_text_id_ascii(host, "CLOCK_PROBE_TOOLTIP_500MS"), 0,
+               "m02_2 win tooltip closed after pointer leave");
+
+  /* REQ-04 Rule 3 + smooth scroll convergence: click Grow Scroll Rows -> WM_MOUSEWHEEL -> smooth scroll -> 0Hz idle. */
+  CHECK_EQ_I32(prism_windows_host_set_clock_override_ms(host, 1, 11000), PRISM_OK, "m02_2 win clock = 11000");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_down(host, 80.0, 214.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+               PRISM_OK, "m02_2 win click grow down");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_up(host, 80.0, 214.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+               PRISM_OK, "m02_2 win click grow up");
+  CHECK_EQ_I32(prism_windows_host_tick_vsync(host, &rendered), PRISM_OK, "m02_2 win flush grow click");
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(host, "Shrink Scroll Rows") > 0,
+        "m02_2 win Grow Scroll Rows toggled & synced ScrollView content size");
+
+  CHECK_EQ_I32(prism_windows_host_set_clock_override_ms(host, 1, 11016), PRISM_OK, "m02_2 win clock = 11016");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_wheel(host, 80.0, 140.0, 0.0, 40.0, 0),
+               PRISM_OK, "m02_2 win wheel scroll over ScrollView");
+  CHECK_EQ_I32(prism_windows_host_tick_vsync(host, &rendered), PRISM_OK, "m02_2 win flush wheel frame");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).has_active_timers, 1,
+               "m02_2 win smooth_scroll animation active after auto-size sync");
+
+  int32_t smooth_frames = 0;
+  int64_t smooth_t = 11032;
+  while (prism_windows_host_get_stats(host).has_active_timers == 1 && smooth_frames < 64) {
+    CHECK_EQ_I32(prism_windows_host_set_clock_override_ms(host, 1, smooth_t), PRISM_OK, "m02_2 win smooth clock");
+    rendered = 0;
+    CHECK_EQ_I32(prism_windows_host_tick_vsync(host, &rendered), PRISM_OK, "m02_2 win smooth tick");
+    CHECK_EQ_I32(rendered, 1, "m02_2 win smooth step rendered frame");
+    smooth_t += 16;
+    smooth_frames += 1;
+  }
+  CHECK(smooth_frames > 0 && smooth_frames < 64, "m02_2 win smooth scroll converged in bounded steps");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).has_active_timers, 0, "m02_2 win smooth scroll converged to 0");
+  CHECK_EQ_I32(prism_windows_host_set_clock_override_ms(host, 1, smooth_t + 16), PRISM_OK,
+               "m02_2 win post-scroll clock");
+  CHECK_EQ_I32(prism_windows_host_tick_vsync(host, &rendered), PRISM_OK, "m02_2 win post-scroll idle tick");
+  CHECK_EQ_I32(rendered, 0, "m02_2 win post-scroll idle tick skipped render");
+
+  prism_session_diagnostics_t d1 = {};
+  prism_windows_host_stats_t f1 = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &d1, &f1)), 0,
+               "m02_2 win destroy deterministic clock host");
+  CHECK_EQ_I32(d1.is_strictly_clean, 1, "m02_2 win deterministic clock host strictly clean");
+
+  /* Part B: Real Win32 GetMessageW run_loop + real GetTickCount64() -> 500ms tooltip opens & converges to 0Hz idle. */
+  prism_windows_host_t *live_host = prism_windows_host_create(&cfg);
+  CHECK(live_host != nullptr, "m02_2 win live clock_probe host created");
+  if (live_host != nullptr) {
+    CHECK_EQ_I32(prism_windows_host_render_frame(live_host), PRISM_OK, "m02_2 win live frame 0");
+    /* Settle initial ShowWindow once before hovering. */
+    CHECK_EQ_I32(prism_windows_host_run_loop(live_host, 0, 40), PRISM_OK, "m02_2 win settle ShowWindow");
+    CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(live_host, 60.0, 30.0, 0), PRISM_OK,
+                 "m02_2 win live hover trigger");
+    CHECK_EQ_I32(prism_windows_host_get_stats(live_host).has_active_timers, 1,
+                 "m02_2 win live hover armed active timer");
+    CHECK_EQ_I32(prism_windows_host_run_loop(live_host, 0, 900), PRISM_OK,
+                 "m02_2 win live 900ms run_loop for real 500ms tooltip");
+    prism_windows_host_stats_t st_live = prism_windows_host_get_stats(live_host);
+    CHECK(prism_windows_host_find_drawn_text_id_ascii(live_host, "CLOCK_PROBE_TOOLTIP_500MS") > 0,
+          "m02_2 win live real-clock tooltip opened in run_loop");
+    CHECK_EQ_I32(st_live.has_active_timers, 0, "m02_2 win live timers converged to 0 after tooltip open");
+    CHECK(st_live.vsync_skipped_idle_ticks >= 1,
+          "m02_2 win live VSync loop skipped empty renders during 500ms wait");
+
+    /* Leave trigger, flush, then run idle 150ms run_loop -> 0 VSync timer ticks, 0 commits (0Hz idle). */
+    CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(live_host, 320.0, 20.0, 0), PRISM_OK,
+                 "m02_2 win live leave trigger");
+    CHECK_EQ_I32(prism_windows_host_tick_vsync(live_host, &rendered), PRISM_OK, "m02_2 win live flush leave");
+    prism_windows_host_stats_t st_idle0 = prism_windows_host_get_stats(live_host);
+    CHECK_EQ_I32(st_idle0.has_active_timers, 0, "m02_2 win live timers == 0 before idle run_loop");
+    CHECK_EQ_I32(prism_windows_host_run_loop(live_host, 0, 150), PRISM_OK, "m02_2 win live 150ms idle run_loop");
+    prism_windows_host_stats_t st_idle1 = prism_windows_host_get_stats(live_host);
+    CHECK_EQ_I32(st_idle1.vsync_timer_ticks, st_idle0.vsync_timer_ticks,
+                 "m02_2 win 0Hz idle after convergence: 0 vsync_timer_ticks");
+    CHECK_EQ_I32(st_idle1.vsync_ticks_fired, st_idle0.vsync_ticks_fired,
+                 "m02_2 win 0Hz idle: 0 vsync_ticks_fired");
+    CHECK_EQ_I32(st_idle1.commit_calls, st_idle0.commit_calls, "m02_2 win 0Hz idle: 0 commits");
+
+    prism_session_diagnostics_t d2 = {};
+    prism_windows_host_stats_t f2 = {};
+    CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(live_host, &d2, &f2)), 0,
+                 "m02_2 win destroy live clock host");
+    CHECK_EQ_I32(d2.is_strictly_clean, 1, "m02_2 win live clock host strictly clean");
+  }
+
+  CHECK_EQ_I32(prism_windows_text_global_live_count(), 0, "m02_2 win clock dw_live == 0");
+  CHECK_EQ_I32(prism_windows_host_global_image_live_count(), 0, "m02_2 win clock image_live == 0");
+  CHECK_EQ_I32(prism_windows_host_global_d2d_bitmap_live_count(), 0, "m02_2 win clock d2d_bitmap_live == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m02_2 win clock runtime_clean == 1");
+  std::printf(
+      "  [ok] m02_2_windows_monotonic_clock_tooltip_smooth_scroll_and_idle_convergence "
+      "(wait_skipped=%d, smooth_frames=%d, idle_vsync=0)\n",
+      wait_ticks,
+      smooth_frames);
+}
+
+static void test_m02_2_windows_altgr_shortcut_suppresses_wm_char_and_unbound_passes_through(void) {
+  g_tests_run += 1;
+
+  prism_windows_host_config_t cfg = prism_windows_host_onscreen_config(PRISM_APP_KIND_CUSTOM);
+  cfg.use_clock_probe = 1;
+  cfg.logical_width = 360.0;
+  cfg.logical_height = 280.0;
+  cfg.scale_factor = 1.0;
+  cfg.vsync_coalescing = 1;
+  cfg.caret_blink_interval_ms = 0;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "m02_2 win altgr host created");
+  if (host == nullptr) return;
+
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "m02_2 win altgr frame 0");
+
+  const int32_t kAltGr = PRISM_MODIFIER_CTRL | PRISM_MODIFIER_ALT;
+  int32_t rendered = 0;
+  prism_ime_substring_result_t sres = {};
+  uint16_t u16_buf[64] = {};
+
+  /* Verify editor starts focused and empty. */
+  CHECK_EQ_I32(prism_windows_host_query_ime_substring(host, 0, 64, &sres, u16_buf, 64), PRISM_OK,
+               "m02_2 win initial editor query");
+  CHECK_EQ_I32(sres.valid, 1, "m02_2 win clock_probe editor initially focused");
+  CHECK_EQ_I32(sres.utf16_len, 0, "m02_2 win editor initially empty");
+
+  /* 1. Bound Ctrl+Alt+k shortcut consumed in WM_KEYDOWN -> paired WM_CHAR MUST be suppressed! */
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, static_cast<uint32_t>('K'), kAltGr, 0),
+               PRISM_OK, "m02_2 win SendMessageW WM_KEYDOWN Ctrl+Alt+K");
+  CHECK_EQ_I32(prism_windows_host_send_win32_char(host, static_cast<uint16_t>('@'), kAltGr),
+               PRISM_OK, "m02_2 win paired WM_CHAR after bound Ctrl+Alt+K");
+  CHECK_EQ_I32(prism_windows_host_tick_vsync(host, &rendered), PRISM_OK, "m02_2 win flush bound Ctrl+Alt+K");
+
+  prism_windows_host_stats_t st1 = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st1.wm_char_altgr_suppressed_count, 1,
+               "m02_2 win bound Ctrl+Alt+K suppressed paired WM_CHAR");
+  CHECK_EQ_I32(st1.wm_char_altgr_events_dispatched, 0,
+               "m02_2 win bound Ctrl+Alt+K dispatched 0 AltGr chars");
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(host, "ALTGR_SHORTCUT_HITS=1 MENU_HITS=0") > 0,
+        "m02_2 win Ctrl+Alt+K triggered explicit shortcut handler");
+  std::memset(&sres, 0, sizeof(sres));
+  CHECK_EQ_I32(prism_windows_host_query_ime_substring(host, 0, 64, &sres, u16_buf, 64), PRISM_OK,
+               "m02_2 win editor query after suppressed AltGr");
+  CHECK_EQ_I32(sres.utf16_len, 0, "m02_2 win focused editor remained EMPTY after bound Ctrl+Alt+K + WM_CHAR");
+
+  /* 2. Unbound Ctrl+Alt+q (AltGr '@') -> WM_CHAR passes through and inserts '@' into editor! */
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, static_cast<uint32_t>('Q'), kAltGr, 0),
+               PRISM_OK, "m02_2 win SendMessageW WM_KEYDOWN unbound Ctrl+Alt+Q");
+  CHECK_EQ_I32(prism_windows_host_send_win32_char(host, static_cast<uint16_t>('@'), kAltGr),
+               PRISM_OK, "m02_2 win paired WM_CHAR('@') after unbound Ctrl+Alt+Q");
+  CHECK_EQ_I32(prism_windows_host_tick_vsync(host, &rendered), PRISM_OK, "m02_2 win flush unbound Ctrl+Alt+Q");
+
+  prism_windows_host_stats_t st2 = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st2.wm_char_altgr_suppressed_count, 1,
+               "m02_2 win unbound Ctrl+Alt+Q did NOT suppress WM_CHAR");
+  CHECK_EQ_I32(st2.wm_char_altgr_events_dispatched, 1,
+               "m02_2 win unbound Ctrl+Alt+Q dispatched 1 AltGr WM_CHAR");
+  std::memset(&sres, 0, sizeof(sres));
+  CHECK_EQ_I32(prism_windows_host_query_ime_substring(host, 0, 64, &sres, u16_buf, 64), PRISM_OK,
+               "m02_2 win editor query after unbound AltGr '@'");
+  const uint16_t exp1[1] = {'@'};
+  CHECK(u16_equals_units(u16_buf, sres.utf16_len, exp1, 1),
+        "m02_2 win unbound AltGr inserted '@' cleanly");
+
+  /* 3. Surrogate-pair WM_CHAR after bound Ctrl+Alt+K -> both high & low units suppressed cleanly. */
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, static_cast<uint32_t>('K'), kAltGr, 0),
+               PRISM_OK, "m02_2 win bound Ctrl+Alt+K before surrogate WM_CHAR");
+  CHECK_EQ_I32(prism_windows_host_send_win32_char(host, 0xD83DU, kAltGr),
+               PRISM_OK, "m02_2 win suppressed high surrogate");
+  CHECK_EQ_I32(prism_windows_host_send_win32_char(host, 0xDE80U, kAltGr),
+               PRISM_OK, "m02_2 win suppressed low surrogate");
+  CHECK_EQ_I32(prism_windows_host_tick_vsync(host, &rendered), PRISM_OK, "m02_2 win flush surrogate suppress");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).wm_char_altgr_suppressed_count, 2,
+               "m02_2 win surrogate pair suppressed cleanly as 1 char");
+  std::memset(&sres, 0, sizeof(sres));
+  CHECK_EQ_I32(prism_windows_host_query_ime_substring(host, 0, 64, &sres, u16_buf, 64), PRISM_OK,
+               "m02_2 win editor query after suppressed surrogate");
+  CHECK(u16_equals_units(u16_buf, sres.utf16_len, exp1, 1),
+        "m02_2 win editor unaffected by suppressed surrogate WM_CHAR");
+
+  /* 4. WM_KEYUP clears suppress_next_altgr_char when no WM_CHAR arrived -> subsequent 'a' inserts! */
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, static_cast<uint32_t>('K'), kAltGr, 0),
+               PRISM_OK, "m02_2 win bound Ctrl+Alt+K (no WM_CHAR) before WM_KEYUP");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_up(host, static_cast<uint32_t>('K'), kAltGr),
+               PRISM_OK, "m02_2 win WM_KEYUP clears suppress flag");
+  CHECK_EQ_I32(prism_windows_host_send_win32_char(host, static_cast<uint16_t>('a'), 0),
+               PRISM_OK, "m02_2 win normal 'a' after WM_KEYUP");
+  CHECK_EQ_I32(prism_windows_host_tick_vsync(host, &rendered), PRISM_OK, "m02_2 win flush 'a'");
+  std::memset(&sres, 0, sizeof(sres));
+  CHECK_EQ_I32(prism_windows_host_query_ime_substring(host, 0, 64, &sres, u16_buf, 64), PRISM_OK,
+               "m02_2 win editor query after 'a'");
+  const uint16_t exp2[2] = {'@', 'a'};
+  CHECK(u16_equals_units(u16_buf, sres.utf16_len, exp2, 2),
+        "m02_2 win WM_KEYUP cleared suppress flag so 'a' inserted");
+
+  /* 5. WM_KILLFOCUS clears suppress_next_altgr_char -> subsequent 'b' after refocus inserts! */
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, static_cast<uint32_t>('K'), kAltGr, 0),
+               PRISM_OK, "m02_2 win bound Ctrl+Alt+K before WM_KILLFOCUS");
+  CHECK_EQ_I32(prism_windows_host_send_win32_focus_change(host, 0), PRISM_OK, "m02_2 win WM_KILLFOCUS");
+  CHECK_EQ_I32(prism_windows_host_send_win32_focus_change(host, 1), PRISM_OK, "m02_2 win WM_SETFOCUS");
+  CHECK_EQ_I32(prism_windows_host_send_win32_char(host, static_cast<uint16_t>('b'), 0),
+               PRISM_OK, "m02_2 win normal 'b' after WM_KILLFOCUS");
+  CHECK_EQ_I32(prism_windows_host_tick_vsync(host, &rendered), PRISM_OK, "m02_2 win flush 'b'");
+  std::memset(&sres, 0, sizeof(sres));
+  CHECK_EQ_I32(prism_windows_host_query_ime_substring(host, 0, 64, &sres, u16_buf, 64), PRISM_OK,
+               "m02_2 win editor query after 'b'");
+  const uint16_t exp3[3] = {'@', 'a', 'b'};
+  CHECK(u16_equals_units(u16_buf, sres.utf16_len, exp3, 3),
+        "m02_2 win WM_KILLFOCUS cleared suppress flag so 'b' inserted");
+
+  /* 6. Non-AltGr WM_KEYDOWN clears suppress_next_altgr_char -> subsequent 'c' inserts! */
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, static_cast<uint32_t>('K'), kAltGr, 0),
+               PRISM_OK, "m02_2 win bound Ctrl+Alt+K before non-AltGr WM_KEYDOWN");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, static_cast<uint32_t>('C'), 0, 0),
+               PRISM_OK, "m02_2 win non-AltGr WM_KEYDOWN 'C'");
+  CHECK_EQ_I32(prism_windows_host_send_win32_char(host, static_cast<uint16_t>('c'), 0),
+               PRISM_OK, "m02_2 win normal 'c' after non-AltGr keydown");
+  CHECK_EQ_I32(prism_windows_host_tick_vsync(host, &rendered), PRISM_OK, "m02_2 win flush 'c'");
+  std::memset(&sres, 0, sizeof(sres));
+  CHECK_EQ_I32(prism_windows_host_query_ime_substring(host, 0, 64, &sres, u16_buf, 64), PRISM_OK,
+               "m02_2 win editor query after 'c'");
+  const uint16_t exp4[4] = {'@', 'a', 'b', 'c'};
+  CHECK(u16_equals_units(u16_buf, sres.utf16_len, exp4, 4),
+        "m02_2 win non-AltGr WM_KEYDOWN cleared suppress flag so 'c' inserted");
+
+  prism_session_diagnostics_t diag = {};
+  prism_windows_host_stats_t final_stats = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &diag, &final_stats)), 0,
+               "m02_2 win destroy altgr host");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "m02_2 win altgr host strictly clean");
+  CHECK_EQ_I32(prism_windows_text_global_live_count(), 0, "m02_2 win altgr dw_live == 0");
+  CHECK_EQ_I32(prism_windows_host_global_image_live_count(), 0, "m02_2 win altgr image_live == 0");
+  CHECK_EQ_I32(prism_windows_host_global_d2d_bitmap_live_count(), 0, "m02_2 win altgr d2d_bitmap_live == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m02_2 win altgr runtime_clean == 1");
+  std::printf(
+      "  [ok] m02_2_windows_altgr_shortcut_suppresses_wm_char_and_unbound_passes_through "
+      "(suppressed=%d, altgr_dispatched=%d, editor='@abc')\n",
+      final_stats.wm_char_altgr_suppressed_count,
+      final_stats.wm_char_altgr_events_dispatched);
+}
+
+static void test_m02_2_windows_external_root_and_initial_window_config_passthrough(void) {
+  g_tests_run += 1;
+
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(1), PRISM_OK,
+               "m02_2 win configure external probe mode 1");
+  prism_initial_window_config_t init_cfg = {};
+  CHECK_EQ_I32(prism_bridge_query_initial_window_config(&init_cfg), PRISM_OK,
+               "m02_2 win query initial window config");
+  CHECK_EQ_I32(init_cfg.has_config, 1, "m02_2 win has_config == 1");
+
+  prism_windows_host_config_t cfg = prism_windows_host_onscreen_config(PRISM_APP_KIND_CUSTOM);
+  prism_windows_host_apply_initial_window_config(&cfg, &init_cfg);
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "m02_2 win external probe host created");
+  if (host != nullptr) {
+    CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "m02_2 win external probe frame 0");
+    CHECK(prism_windows_host_find_drawn_text_id_ascii(host, "EXTERNAL_PROBE_V1") > 0,
+          "m02_2 win external registered root rendered EXTERNAL_PROBE_V1");
+
+    char title_buf[256] = {};
+    CHECK_EQ_I32(prism_windows_host_get_title(host, title_buf, sizeof(title_buf)), PRISM_OK,
+                 "m02_2 win read applied title");
+    CHECK(std::strcmp(title_buf, "Prism External Probe \xF0\x9F\x9A\x80") == 0,
+          "m02_2 win Unicode UTF-8 title applied from WindowConfig");
+
+    double mnw = 0.0, mnh = 0.0, mxw = 0.0, mxh = 0.0;
+    CHECK_EQ_I32(prism_windows_host_get_size_constraints(host, &mnw, &mnh, &mxw, &mxh), PRISM_OK,
+                 "m02_2 win read applied constraints");
+    CHECK(mnw == 400.0 && mnh == 300.0 && mxw == 2560.0 && mxh == 1440.0,
+          "m02_2 win min/max size constraints applied from WindowConfig");
+
+    prism_windows_host_stats_t st = prism_windows_host_get_stats(host);
+    CHECK_EQ_I32(static_cast<int32_t>(st.active_appearance),
+                 static_cast<int32_t>(PRISM_WINDOWS_APPEARANCE_DARK),
+                 "m02_2 win dark appearance applied from WindowConfig");
+    CHECK_EQ_I32(st.vsync_coalescing_enabled, 1, "m02_2 win vsync_coalescing applied");
+    CHECK_EQ_I32(st.caret_blink_interval_ms, 420, "m02_2 win caret_blink_ms == 420 applied");
+
+    prism_workspace_snapshot_t ws_snap = {};
+    CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &ws_snap), PRISM_ERR_NOT_AVAILABLE,
+                 "m02_2 win non-workspace external root has no workspace snapshot");
+
+    /* N-04: Non-workspace external root smoke run_loop completes cleanly without FOCUS_EDITOR. */
+    CHECK_EQ_I32(prism_windows_host_run_loop(host, 2, 3000), PRISM_OK,
+                 "m02_2 win external root smoke run_loop ok");
+    prism_windows_host_stats_t st_after = prism_windows_host_get_stats(host);
+    CHECK_EQ_I32(st_after.run_loop_timed_out, 0, "m02_2 win external root smoke did not time out");
+    CHECK(st_after.commit_calls - st.commit_calls >= 2,
+          "m02_2 win external root rendered >= 2 smoke frames");
+
+    prism_session_diagnostics_t d1 = {};
+    prism_windows_host_stats_t f1 = {};
+    CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &d1, &f1)), 0,
+                 "m02_2 win destroy external host");
+    CHECK_EQ_I32(d1.is_strictly_clean, 1, "m02_2 win external host strictly clean");
+  }
+
+  /* CLI override precedence check: explicit overrides win over registered WindowConfig. */
+  prism_windows_host_config_t cli_cfg = prism_windows_host_onscreen_config(PRISM_APP_KIND_CUSTOM);
+  prism_windows_host_apply_initial_window_config(&cli_cfg, &init_cfg);
+  cli_cfg.logical_width = 720.0;
+  cli_cfg.logical_height = 480.0;
+  cli_cfg.appearance = PRISM_WINDOWS_APPEARANCE_LIGHT;
+  cli_cfg.title_utf8 = "CLI Override Title";
+  cli_cfg.caret_blink_interval_ms = 0;
+
+  prism_windows_host_t *cli_host = prism_windows_host_create(&cli_cfg);
+  CHECK(cli_host != nullptr, "m02_2 win CLI override host created");
+  if (cli_host != nullptr) {
+    char title_buf[128] = {};
+    CHECK_EQ_I32(prism_windows_host_get_title(cli_host, title_buf, sizeof(title_buf)), PRISM_OK,
+                 "m02_2 win read CLI override title");
+    CHECK(std::strcmp(title_buf, "CLI Override Title") == 0, "m02_2 win CLI title overrides WindowConfig");
+    prism_windows_host_stats_t st_cli = prism_windows_host_get_stats(cli_host);
+    CHECK_EQ_I32(static_cast<int32_t>(st_cli.active_appearance),
+                 static_cast<int32_t>(PRISM_WINDOWS_APPEARANCE_LIGHT),
+                 "m02_2 win CLI appearance overrides WindowConfig");
+    CHECK_EQ_I32(st_cli.caret_blink_interval_ms, 0, "m02_2 win CLI blink_ms overrides WindowConfig");
+
+    prism_session_diagnostics_t d2 = {};
+    prism_windows_host_stats_t f2 = {};
+    CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(cli_host, &d2, &f2)), 0,
+                 "m02_2 win destroy CLI host");
+    CHECK_EQ_I32(d2.is_strictly_clean, 1, "m02_2 win CLI host strictly clean");
+  }
+
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(0), PRISM_OK,
+               "m02_2 win restore default external app fixture");
+  CHECK_EQ_I32(prism_windows_text_global_live_count(), 0, "m02_2 win external dw_live == 0");
+  CHECK_EQ_I32(prism_windows_host_global_image_live_count(), 0, "m02_2 win external image_live == 0");
+  CHECK_EQ_I32(prism_windows_host_global_d2d_bitmap_live_count(), 0,
+               "m02_2 win external d2d_bitmap_live == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m02_2 win external runtime_clean == 1");
+  std::printf(
+      "  [ok] m02_2_windows_external_root_and_initial_window_config_passthrough "
+      "(title/dark/constraints/CLI-override/smoke=OK)\n");
+}
+
 int main(void) {
   std::printf("==> Running Windows headless/offscreen native host pixel & lifecycle tests...\n");
   test_counter_app_full_pixel_sequence(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
@@ -11038,6 +11454,10 @@ int main(void) {
   test_m01_2_windows_wic_prmi_decode_update_scope_and_errors(PRISM_WINDOWS_BACKEND_WIC, "WIC");
   test_m01_2_windows_workspace_zero_manual_preregister_icon(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
   test_m01_2_windows_workspace_zero_manual_preregister_icon(PRISM_WINDOWS_BACKEND_WIC, "WIC");
+  /* Q-03 M-02.2 (REQ-03 & REQ-04): Windows monotonic clock VSync, AltGr WM_CHAR suppression & external WindowConfig */
+  test_m02_2_windows_monotonic_clock_tooltip_smooth_scroll_and_idle_convergence();
+  test_m02_2_windows_altgr_shortcut_suppresses_wm_char_and_unbound_passes_through();
+  test_m02_2_windows_external_root_and_initial_window_config_passthrough();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
   if (rc.moonbit_init_calls != 1) {

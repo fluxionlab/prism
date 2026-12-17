@@ -16,13 +16,18 @@
 
 typedef struct demo_cli_options {
   int32_t smoke_exit_after_frames; /* 0 = interactive mode, >= 1 = automated smoke mode */
+  int32_t has_blink_ms;
   int32_t blink_ms;                /* 0 = disabled, > 0 = NSTimer caret blink interval */
   int32_t has_timeout_ms;
   int32_t timeout_ms;
+  int32_t has_width;
   double width;
+  int32_t has_height;
   double height;
+  int32_t has_appearance;
   prism_macos_appearance_t appearance;
   prism_macos_backend_t backend;
+  int32_t has_title;
   const char *title;
   int32_t show_help;
 } demo_cli_options_t;
@@ -149,14 +154,17 @@ static int parse_cli(int argc, char **argv, demo_cli_options_t *opts) {
     }
     if (strcmp(arg, "--dark") == 0) {
       opts->appearance = PRISM_MACOS_APPEARANCE_DARK;
+      opts->has_appearance = 1;
       continue;
     }
     if (strcmp(arg, "--light") == 0) {
       opts->appearance = PRISM_MACOS_APPEARANCE_LIGHT;
+      opts->has_appearance = 1;
       continue;
     }
     if (strcmp(arg, "--system") == 0) {
       opts->appearance = PRISM_MACOS_APPEARANCE_SYSTEM;
+      opts->has_appearance = 1;
       continue;
     }
 
@@ -181,6 +189,7 @@ static int parse_cli(int argc, char **argv, demo_cli_options_t *opts) {
                 val);
         return 0;
       }
+      opts->has_blink_ms = 1;
       continue;
     }
 
@@ -206,6 +215,7 @@ static int parse_cli(int argc, char **argv, demo_cli_options_t *opts) {
                 val);
         return 0;
       }
+      opts->has_width = 1;
       continue;
     }
 
@@ -218,6 +228,7 @@ static int parse_cli(int argc, char **argv, demo_cli_options_t *opts) {
                 val);
         return 0;
       }
+      opts->has_height = 1;
       continue;
     }
 
@@ -229,6 +240,7 @@ static int parse_cli(int argc, char **argv, demo_cli_options_t *opts) {
         return 0;
       }
       opts->title = val;
+      opts->has_title = 1;
       continue;
     }
 
@@ -255,14 +267,14 @@ static int parse_cli(int argc, char **argv, demo_cli_options_t *opts) {
   return 1;
 }
 
-static int32_t compute_smoke_timeout_ms(const demo_cli_options_t *opts) {
+static int32_t compute_smoke_timeout_ms(const demo_cli_options_t *opts, int32_t effective_blink_ms) {
   if (opts->has_timeout_ms) {
     return opts->timeout_ms;
   }
   if (opts->smoke_exit_after_frames <= 0) {
     return 0;
   }
-  int64_t per_frame_ms = (opts->blink_ms > 50) ? (int64_t)opts->blink_ms : 50;
+  int64_t per_frame_ms = (effective_blink_ms > 50) ? (int64_t)effective_blink_ms : 50;
   int64_t computed = (int64_t)opts->smoke_exit_after_frames * per_frame_ms * 4 + 5000;
   if (computed < 10000) computed = 10000;
   if (computed > 60000) computed = 60000;
@@ -283,6 +295,10 @@ int main(int argc, char **argv) {
   int32_t init_render_rc = PRISM_OK;
   int32_t focus_rc = PRISM_OK;
   int32_t host_created = 0;
+  int32_t is_workspace_root = 0;
+  int32_t effective_vsync = 1;
+  int32_t effective_blink_ms = opts.blink_ms;
+  int32_t timeout_ms = 0;
   size_t leaked_pool = 0;
   prism_macos_host_stats_t st_before;
   prism_macos_host_stats_t st_after;
@@ -293,25 +309,59 @@ int main(int argc, char **argv) {
   memset(&final_stats, 0, sizeof(final_stats));
   memset(&final_diag, 0, sizeof(final_diag));
 
-  int32_t timeout_ms = compute_smoke_timeout_ms(&opts);
-
   /* Inner autoreleasepool guarantees all AppKit/ARC temporaries drain before leak checks. */
   @autoreleasepool {
     prism_macos_host_config_t cfg = prism_macos_host_onscreen_config(PRISM_APP_KIND_CUSTOM);
+    cfg.title_utf8 = opts.title;
     cfg.logical_width = opts.width;
     cfg.logical_height = opts.height;
+    cfg.appearance = opts.appearance;
+    cfg.vsync_coalescing = 1;
+    cfg.caret_blink_interval_ms = opts.blink_ms;
+
+    /*
+     * REQ-03 / D-03 / N-04: Query optional initial WindowConfig registered by
+     * MoonBit code before creating the OS window; explicit CLI flags take
+     * strictly higher priority.
+     */
+    prism_initial_window_config_t init_cfg;
+    memset(&init_cfg, 0, sizeof(init_cfg));
+    if (prism_bridge_query_initial_window_config(&init_cfg) == PRISM_OK &&
+        init_cfg.has_config == 1) {
+      prism_macos_host_apply_initial_window_config(&cfg, &init_cfg);
+    }
+    if (opts.has_width) {
+      cfg.logical_width = opts.width;
+    }
+    if (opts.has_height) {
+      cfg.logical_height = opts.height;
+    }
     if (cfg.logical_width < cfg.min_logical_width) {
       cfg.min_logical_width = cfg.logical_width;
     }
     if (cfg.logical_height < cfg.min_logical_height) {
       cfg.min_logical_height = cfg.logical_height;
     }
-    cfg.appearance = opts.appearance;
+    if (cfg.max_logical_width > 0.0 && cfg.logical_width > cfg.max_logical_width) {
+      cfg.max_logical_width = cfg.logical_width;
+    }
+    if (cfg.max_logical_height > 0.0 && cfg.logical_height > cfg.max_logical_height) {
+      cfg.max_logical_height = cfg.logical_height;
+    }
+    if (opts.has_appearance) {
+      cfg.appearance = opts.appearance;
+    }
     cfg.requested_backend = opts.backend;
-    cfg.vsync_coalescing = 1;
-    cfg.title_utf8 = opts.title;
-    cfg.caret_blink_interval_ms = opts.blink_ms;
+    if (opts.has_title) {
+      cfg.title_utf8 = opts.title;
+    }
+    if (opts.has_blink_ms) {
+      cfg.caret_blink_interval_ms = opts.blink_ms;
+    }
     cfg.use_isolated_pasteboard = (opts.smoke_exit_after_frames > 0) ? 1 : 0;
+    effective_vsync = cfg.vsync_coalescing;
+    effective_blink_ms = cfg.caret_blink_interval_ms;
+    timeout_ms = compute_smoke_timeout_ms(&opts, effective_blink_ms);
 
     prism_macos_host_t *host = prism_macos_host_create(&cfg);
     if (host == NULL) {
@@ -323,11 +373,21 @@ int main(int argc, char **argv) {
     init_render_rc = prism_macos_host_render_frame(host);
     if (init_render_rc == PRISM_OK && opts.smoke_exit_after_frames > 0) {
       /*
-       * Focus the workspace editor in smoke mode so CaretBlinkTick drives real
-       * non-noop micro-damage redraws rather than empty noop frames (N-04).
+       * Focus the workspace editor in smoke mode ONLY when the mounted root is
+       * workspace_app_root so external custom roots do not depend on workspace
+       * actions (N-04).
        */
-      focus_rc = prism_macos_host_send_workspace_action(
-          host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0);
+      prism_workspace_snapshot_t ws_snap;
+      memset(&ws_snap, 0, sizeof(ws_snap));
+      is_workspace_root =
+          (prism_macos_host_query_workspace_snapshot(host, &ws_snap) == PRISM_OK &&
+           ws_snap.valid == 1)
+              ? 1
+              : 0;
+      if (is_workspace_root) {
+        focus_rc = prism_macos_host_send_workspace_action(
+            host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0);
+      }
     }
 
     st_before = prism_macos_host_get_stats(host);
@@ -442,8 +502,9 @@ int main(int argc, char **argv) {
       fprintf(stderr, "FAIL: expected ONSCREEN window mode, got %d\n", (int)st_after.window_mode);
       failures += 1;
     }
-    if (st_after.vsync_coalescing_enabled != 1) {
-      fprintf(stderr, "FAIL: expected vsync_coalescing_enabled == 1, got %d\n",
+    if (st_after.vsync_coalescing_enabled != effective_vsync) {
+      fprintf(stderr, "FAIL: expected vsync_coalescing_enabled == %d, got %d\n",
+              effective_vsync,
               st_after.vsync_coalescing_enabled);
       failures += 1;
     }
@@ -495,7 +556,9 @@ int main(int argc, char **argv) {
         failures += 1;
       }
     }
-    if (opts.blink_ms > 0) {
+    int expect_blink =
+        (effective_blink_ms > 0 && (is_workspace_root || st_before.has_focused_editor)) ? 1 : 0;
+    if (expect_blink) {
       if (st_before.caret_blink_timer_active != 1) {
         fprintf(stderr, "FAIL: expected caret blink timer active before RunLoop\n");
         failures += 1;
@@ -513,7 +576,7 @@ int main(int argc, char **argv) {
       }
     }
     if (st_after.active_backend == PRISM_MACOS_BACKEND_METAL) {
-      int32_t min_presents = (opts.blink_ms > 0) ? 3 : 1;
+      int32_t min_presents = (expect_blink && opts.smoke_exit_after_frames >= 3) ? 3 : 1;
       if (st_after.metal_layer_attached != 1) {
         fprintf(stderr, "FAIL: expected CAMetalLayer attached in Metal backend\n");
         failures += 1;
@@ -525,7 +588,7 @@ int main(int argc, char **argv) {
         failures += 1;
       }
     } else {
-      int32_t min_draws = (opts.blink_ms > 0) ? 3 : 1;
+      int32_t min_draws = (expect_blink && opts.smoke_exit_after_frames >= 3) ? 3 : 1;
       if (st_after.backing_draw_count < min_draws) {
         fprintf(stderr, "FAIL: expected CG backing_draw_count >= %d, got %d\n",
                 min_draws,
@@ -534,7 +597,7 @@ int main(int argc, char **argv) {
       }
     }
 
-    if (st_after.image_draw_calls < 1) {
+    if (is_workspace_root && st_after.image_draw_calls < 1) {
       fprintf(stderr, "FAIL: expected image_draw_calls >= 1 (MoonBit workspace icon), got %d\n",
               st_after.image_draw_calls);
       failures += 1;

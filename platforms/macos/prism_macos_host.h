@@ -37,6 +37,7 @@ typedef struct prism_macos_host_config {
   int32_t app_kind;        /* PRISM_APP_KIND_COUNTER (0) .. PRISM_APP_KIND_WORKSPACE (4), or PRISM_APP_KIND_CUSTOM (100) */
   int32_t use_utf16_probe; /* 1 to mount `"A\0😀"` probe session instead of app_kind */
   int32_t use_image_probe; /* 1 to mount image pipeline probe session instead of app_kind */
+  int32_t use_clock_probe; /* 1 to mount clock/Tooltip/AltGr/ScrollView probe session */
   double logical_width;
   double logical_height;
   double scale_factor;
@@ -218,6 +219,12 @@ typedef struct prism_macos_host_stats {
   int32_t vsync_fallback_timer_active;
   int32_t window_has_focus;
   int32_t has_focused_editor;
+  /* Monotonic clock & active timer/animation telemetry (REQ-04, D-04) */
+  int32_t has_active_timers;
+  int32_t clock_advance_calls;
+  int32_t clock_advance_changes;
+  int32_t vsync_skipped_idle_ticks;
+  int64_t last_synced_clock_ms;
 } prism_macos_host_stats_t;
 
 typedef struct prism_macos_host prism_macos_host_t;
@@ -227,6 +234,17 @@ prism_macos_host_config_t prism_macos_host_default_config(int32_t app_kind);
 
 /* Returns onscreen interactive defaults: 1024x680, ONSCREEN, VSync coalescing, 530ms blink. */
 prism_macos_host_config_t prism_macos_host_onscreen_config(int32_t app_kind);
+
+/* Applies registered initial WindowConfig defaults (if `init_cfg->has_config == 1`) to `cfg`. */
+void prism_macos_host_apply_initial_window_config(
+    prism_macos_host_config_t *cfg,
+    const prism_initial_window_config_t *init_cfg);
+
+/* Deterministic monotonic clock override (`now_ms >= 0`) for millisecond-exact timer/scroll tests. */
+int32_t prism_macos_host_set_clock_override_ms(
+    prism_macos_host_t *host,
+    int32_t enabled,
+    int64_t now_ms);
 
 /*
  * Creates a headless/offscreen macOS host window (`PrismHostWindow` +
