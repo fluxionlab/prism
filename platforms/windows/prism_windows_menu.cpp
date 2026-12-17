@@ -785,6 +785,10 @@ int32_t prism_windows_menu_translate_accelerator(
   if (hwnd == nullptr || menu->haccel == nullptr) {
     return 0;
   }
+  if (prism_windows_host_should_route_standard_edit_shortcut(menu->host, vk, modifiers)) {
+    prism_windows_host_note_editor_priority_shortcut(menu->host);
+    return 0;
+  }
 
   BYTE saved_ks[256] = {};
   BYTE test_ks[256] = {};

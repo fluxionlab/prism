@@ -9819,6 +9819,831 @@ static void test_hotfix_p1_2_win32_capsule_css_radii_and_zero_axis_pixels(
               label);
 }
 
+/* ---- M-03.1 REQ-02/REQ-04/REQ-05/REQ-06/REQ-07 Windows native host closure tests ---- */
+
+struct win_test_menu_action_spec_t {
+  int32_t item_id;
+  int32_t command_id;
+  const char *title;
+  int32_t key_tag;
+  int32_t key_arg;
+  int32_t modifiers;
+};
+
+static void write_u16_le_ascii_for_menu(uint8_t *dst, const char *ascii) {
+  size_t n = std::strlen(ascii);
+  for (size_t i = 0; i < n; i++) {
+    uint16_t u = static_cast<uint16_t>(static_cast<unsigned char>(ascii[i]));
+    dst[i * 2U + 0U] = static_cast<uint8_t>(u & 0xFFU);
+    dst[i * 2U + 1U] = static_cast<uint8_t>((u >> 8) & 0xFFU);
+  }
+}
+
+static size_t build_single_root_menu_update_for_win_test(
+    uint8_t *buf,
+    size_t cap,
+    int32_t seq,
+    int32_t root_id,
+    const char *root_title,
+    const win_test_menu_action_spec_t *actions,
+    int32_t action_count) {
+  int32_t root_title_len = static_cast<int32_t>(std::strlen(root_title));
+  int32_t upserts_off = prism_menu_update_upserts_offset(1, 0);
+  int32_t root_rec_bytes = prism_menu_node_record_aligned_bytes(action_count, root_title_len, 0);
+  if (upserts_off < 0 || root_rec_bytes < 0) {
+    return 0;
+  }
+  int64_t total = static_cast<int64_t>(upserts_off) + static_cast<int64_t>(root_rec_bytes);
+  for (int32_t i = 0; i < action_count; i++) {
+    int32_t tlen = static_cast<int32_t>(std::strlen(actions[i].title));
+    int32_t rbytes = prism_menu_node_record_aligned_bytes(0, tlen, 0);
+    if (rbytes < 0) {
+      return 0;
+    }
+    total += static_cast<int64_t>(rbytes);
+  }
+  if (static_cast<size_t>(total) > cap) {
+    return 0;
+  }
+  std::memset(buf, 0, static_cast<size_t>(total));
+
+  write_u32_le(buf + 0, PRISM_MENU_UPDATE_MAGIC);
+  write_i32_le(buf + 4, PRISM_PROTOCOL_VERSION);
+  write_i32_le(buf + 8, static_cast<int32_t>(total));
+  write_i32_le(buf + 12, seq);
+  write_i32_le(buf + 16, PRISM_MENU_UPDATE_FLAG_FULL_RESET);
+  write_i32_le(buf + 20, 1);
+  write_i32_le(buf + 24, 0);
+  write_i32_le(buf + 28, 1 + action_count);
+  write_i32_le(buf + 32, root_id);
+
+  uint8_t *p = buf + upserts_off;
+  write_i32_le(p + 0, root_id);
+  write_i32_le(p + 4, 0);
+  write_i32_le(p + 8, PRISM_MENU_ITEM_KIND_SUBMENU);
+  write_i32_le(p + 12, 0);
+  write_i32_le(p + 16, PRISM_MENU_STATE_ENABLED | PRISM_MENU_STATE_EFFECTIVE_ENABLED);
+  write_i32_le(p + 20, PRISM_MENU_SHORTCUT_KEY_NONE);
+  write_i32_le(p + 24, 0);
+  write_i32_le(p + 28, 0);
+  write_i32_le(p + 32, action_count);
+  write_i32_le(p + 36, root_title_len);
+  write_i32_le(p + 40, 0);
+  write_i32_le(p + 44, 0);
+  uint8_t *rp = p + PRISM_MENU_NODE_HEADER_BYTES;
+  for (int32_t i = 0; i < action_count; i++) {
+    write_i32_le(rp + static_cast<size_t>(i) * 4U, actions[i].item_id);
+  }
+  write_u16_le_ascii_for_menu(rp + static_cast<size_t>(action_count) * 4U, root_title);
+  p += root_rec_bytes;
+
+  for (int32_t i = 0; i < action_count; i++) {
+    int32_t tlen = static_cast<int32_t>(std::strlen(actions[i].title));
+    int32_t rbytes = prism_menu_node_record_aligned_bytes(0, tlen, 0);
+    write_i32_le(p + 0, actions[i].item_id);
+    write_i32_le(p + 4, root_id);
+    write_i32_le(p + 8, PRISM_MENU_ITEM_KIND_ACTION);
+    write_i32_le(p + 12, actions[i].command_id);
+    write_i32_le(p + 16, PRISM_MENU_STATE_ENABLED | PRISM_MENU_STATE_EFFECTIVE_ENABLED);
+    write_i32_le(p + 20, actions[i].key_tag);
+    write_i32_le(p + 24, actions[i].key_arg);
+    write_i32_le(p + 28, actions[i].modifiers);
+    write_i32_le(p + 32, 0);
+    write_i32_le(p + 36, tlen);
+    write_i32_le(p + 40, 0);
+    write_i32_le(p + 44, 0);
+    write_u16_le_ascii_for_menu(p + PRISM_MENU_NODE_HEADER_BYTES, actions[i].title);
+    p += rbytes;
+  }
+  return static_cast<size_t>(total);
+}
+
+static void test_m03_1_req02_windows_altgr_processkey_and_vsync_pointer_move_capture(void) {
+  g_tests_run += 1;
+
+  /* Part A & B: AltGr printable WM_CHAR delivery + Ctrl/Meta control rejection + VK_PROCESSKEY filtering */
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 960.0;
+  cfg.logical_height = 600.0;
+  cfg.scale_factor = 1.0;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "req02: create workspace host");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "req02: frame 0 ok");
+  CHECK_EQ_I32(
+      prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+      PRISM_OK,
+      "req02: focus editor");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_END, 0, 0), PRISM_OK, "req02: End");
+
+  const int32_t kAltGr = PRISM_MODIFIER_CTRL | PRISM_MODIFIER_ALT;
+  CHECK_EQ_I32(prism_windows_host_send_win32_char(host, static_cast<uint16_t>('@'), kAltGr),
+               PRISM_OK, "req02: AltGr '@' ok");
+  CHECK_EQ_I32(prism_windows_host_send_win32_char(host, 0x20ACU, kAltGr),
+               PRISM_OK, "req02: AltGr '€' ok");
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_char(host, 0x00C9U, kAltGr | PRISM_MODIFIER_SHIFT),
+      PRISM_OK, "req02: Shift+AltGr 'É' ok");
+  CHECK_EQ_I32(prism_windows_host_send_win32_char(host, 0xD83DU, kAltGr),
+               PRISM_OK, "req02: AltGr high surrogate ok");
+  CHECK_EQ_I32(prism_windows_host_send_win32_char(host, 0xDE80U, kAltGr),
+               PRISM_OK, "req02: AltGr low surrogate ok");
+
+  prism_workspace_snapshot_t snap = {};
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "req02: snap after AltGr");
+  const uint16_t exp_altgr[10] = {'H', 'e', 'l', 'l', 'o', '@', 0x20ACU, 0x00C9U, 0xD83DU, 0xDE80U};
+  CHECK(u16_equals_units(snap.editor_text_utf16, snap.editor_text_utf16_len, exp_altgr, 10),
+        "req02: AltGr printable chars ('@', '€', 'É', 🚀) inserted cleanly");
+
+  prism_windows_host_stats_t st_ag = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st_ag.wm_char_altgr_events_dispatched, 4, "req02: 4 AltGr char events dispatched");
+
+  /* Negative controls: AltGr+control, Ctrl+Alt+Meta, pure Ctrl, pure Meta must all be blocked */
+  CHECK_EQ_I32(prism_windows_host_send_win32_char(host, 0x0003U, kAltGr), PRISM_OK, "req02: AltGr+0x03 ignored");
+  CHECK_EQ_I32(prism_windows_host_send_win32_char(host, 0x001BU, kAltGr), PRISM_OK, "req02: AltGr+0x1B ignored");
+  CHECK_EQ_I32(prism_windows_host_send_win32_char(host, 0x007FU, kAltGr), PRISM_OK, "req02: AltGr+0x7F ignored");
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_char(host, static_cast<uint16_t>('@'), kAltGr | PRISM_MODIFIER_META),
+      PRISM_OK, "req02: Ctrl+Alt+Meta '@' ignored");
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_char(host, static_cast<uint16_t>('@'), PRISM_MODIFIER_CTRL),
+      PRISM_OK, "req02: pure Ctrl '@' ignored");
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_char(host, 0x0001U, PRISM_MODIFIER_CTRL),
+      PRISM_OK, "req02: pure Ctrl+A control char ignored");
+  CHECK_EQ_I32(
+      prism_windows_host_send_win32_char(host, static_cast<uint16_t>('a'), PRISM_MODIFIER_META),
+      PRISM_OK, "req02: pure Meta 'a' ignored");
+
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "req02: snap after neg controls");
+  CHECK(u16_equals_units(snap.editor_text_utf16, snap.editor_text_utf16_len, exp_altgr, 10),
+        "req02: negative control WM_CHAR messages did not mutate editor");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).wm_char_altgr_events_dispatched, 4,
+               "req02: negative controls did not increment altgr dispatched count");
+
+  /* Part B: VK_PROCESSKEY (0xE5) IME pseudo-key noise filtering */
+  prism_windows_host_stats_t st_pre_pk = prism_windows_host_get_stats(host);
+  HWND hwnd = prism_windows_host_get_hwnd(host);
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_PROCESSKEY, 0, 0),
+               PRISM_OK, "req02: VK_PROCESSKEY down filtered");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_PROCESSKEY, PRISM_MODIFIER_SHIFT, 1),
+               PRISM_OK, "req02: VK_PROCESSKEY repeat filtered");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_up(host, VK_PROCESSKEY, 0),
+               PRISM_OK, "req02: VK_PROCESSKEY up filtered");
+  (void)SendMessageW(hwnd, WM_SYSKEYDOWN, static_cast<WPARAM>(VK_PROCESSKEY), 1);
+
+  prism_windows_host_stats_t st_post_pk = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st_post_pk.wm_keydown_processkey_filtered, st_pre_pk.wm_keydown_processkey_filtered + 4,
+               "req02: 4 VK_PROCESSKEY messages filtered");
+  CHECK_EQ_I32(st_post_pk.wm_key_events_handled, st_pre_pk.wm_key_events_handled,
+               "req02: 0 VK_PROCESSKEY events dispatched to MoonBit");
+  CHECK_EQ_I32(st_post_pk.commit_calls, st_pre_pk.commit_calls,
+               "req02: VK_PROCESSKEY triggered 0 redundant frames");
+
+  prism_session_diagnostics_t diag1 = {};
+  prism_windows_host_stats_t final1 = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &diag1, &final1)), 0,
+               "req02 part A/B leaked 0");
+  CHECK_EQ_I32(diag1.is_strictly_clean, 1, "req02 part A/B strictly clean");
+
+  /* Part C: vsync_coalescing=1 PointerMove capture sync (SetCapture & ReleaseCapture) + 100->1 coalescing */
+  prism_windows_host_config_t vcfg = prism_windows_host_onscreen_config(PRISM_APP_KIND_WORKSPACE);
+  vcfg.logical_width = 960.0;
+  vcfg.logical_height = 600.0;
+  vcfg.scale_factor = 1.0;
+  vcfg.vsync_coalescing = 1;
+  vcfg.caret_blink_interval_ms = 0;
+
+  prism_windows_host_t *vhost = prism_windows_host_create(&vcfg);
+  CHECK(vhost != nullptr, "req02: create vsync capture host");
+  CHECK_EQ_I32(prism_windows_host_render_frame(vhost), PRISM_OK, "req02: vsync frame 0");
+  uint64_t wh = prism_windows_host_get_window_handle(vhost);
+  int32_t commits0 = prism_windows_host_get_stats(vhost).commit_calls;
+  int32_t set_cap0 = prism_windows_host_get_stats(vhost).set_capture_calls;
+  int32_t rel_cap0 = prism_windows_host_get_stats(vhost).release_capture_calls;
+
+  /* Simulate MoonBit pointer capture transition observed on coalesced PointerMove */
+  prism_host_event_t ev_down = prism_event_pointer_down(0, 224.0, 200.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event_only(wh, &ev_down), PRISM_OK,
+               "req02: raw split down acquires MoonBit capture");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(vhost, 280.0, 200.0, 0), PRISM_OK,
+               "req02: coalesced WM_MOUSEMOVE syncs SetCapture");
+  prism_windows_host_stats_t vst1 = prism_windows_host_get_stats(vhost);
+  CHECK_EQ_I32(vst1.commit_calls, commits0, "req02: PointerMove stayed VSync-coalesced");
+  CHECK_EQ_I32(vst1.has_pointer_capture, 1, "req02: PointerMove synced has_pointer_capture == 1");
+  CHECK_EQ_I32(vst1.set_capture_calls, set_cap0 + 1, "req02: PointerMove immediately called SetCapture");
+
+  prism_host_event_t ev_up = prism_event_pointer_up(0, 280.0, 200.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event_only(wh, &ev_up), PRISM_OK,
+               "req02: raw split up releases MoonBit capture");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(vhost, 290.0, 200.0, 0), PRISM_OK,
+               "req02: coalesced WM_MOUSEMOVE syncs ReleaseCapture");
+  prism_windows_host_stats_t vst2 = prism_windows_host_get_stats(vhost);
+  CHECK_EQ_I32(vst2.commit_calls, commits0, "req02: PointerMove release stayed VSync-coalesced");
+  CHECK_EQ_I32(vst2.has_pointer_capture, 0, "req02: PointerMove synced has_pointer_capture == 0");
+  CHECK_EQ_I32(vst2.release_capture_calls, rel_cap0 + 1,
+               "req02: PointerMove immediately called ReleaseCapture");
+
+  /* Verify 100 consecutive WM_MOUSEMOVE events still coalesce to 1 commit with 0 extra capture calls */
+  for (int32_t i = 0; i < 100; i++) {
+    double x = 320.0 + static_cast<double>(i % 20);
+    double y = 180.0 + static_cast<double>(i % 10);
+    CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(vhost, x, y, 0), PRISM_OK,
+                 "req02: coalesced burst move");
+  }
+  prism_windows_host_stats_t vst3 = prism_windows_host_get_stats(vhost);
+  CHECK_EQ_I32(vst3.commit_calls, commits0, "req02: 100 moves produced 0 immediate commits");
+  CHECK_EQ_I32(vst3.set_capture_calls, set_cap0 + 1, "req02: 0 spurious SetCapture in 100 moves");
+  CHECK_EQ_I32(vst3.release_capture_calls, rel_cap0 + 1, "req02: 0 spurious ReleaseCapture in 100 moves");
+  int32_t rendered = 0;
+  CHECK_EQ_I32(prism_windows_host_tick_vsync(vhost, &rendered), PRISM_OK, "req02: tick_vsync ok");
+  CHECK_EQ_I32(rendered, 1, "req02: 100 moves committed in 1 frame");
+  CHECK_EQ_I32(prism_windows_host_get_stats(vhost).commit_calls, commits0 + 1, "req02: exactly +1 commit");
+
+  prism_session_diagnostics_t diag2 = {};
+  prism_windows_host_stats_t final2 = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(vhost, &diag2, &final2)), 0,
+               "req02 part C leaked 0");
+  CHECK_EQ_I32(diag2.is_strictly_clean, 1, "req02 part C strictly clean");
+  CHECK_EQ_I32(prism_windows_host_global_swapchain_live_count(), 0, "req02 swapchain_live == 0");
+
+  std::printf(
+      "  [ok] m03_1_req02_windows_altgr_processkey_and_vsync_pointer_move_capture "
+      "(altgr=%d, processkey_filtered=%d, set_cap=%d, rel_cap=%d)\n",
+      final1.wm_char_altgr_events_dispatched,
+      final1.wm_keydown_processkey_filtered,
+      final2.set_capture_calls,
+      final2.release_capture_calls);
+}
+
+static void test_m03_1_req04_windows_vsync_ime_candidate_sync_after_render_frame(void) {
+  g_tests_run += 1;
+
+  prism_windows_host_config_t cfg = prism_windows_host_onscreen_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 960.0;
+  cfg.logical_height = 600.0;
+  cfg.scale_factor = 1.0;
+  cfg.vsync_coalescing = 1;
+  cfg.caret_blink_interval_ms = 0;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "req04: create vsync IME host");
+
+  test_imm_harness imm;
+  std::memset(&imm, 0, sizeof(imm));
+  prism_win_imm_ops_t imm_ops = make_test_imm_ops(&imm);
+  CHECK_EQ_I32(prism_windows_host_set_imm_ops(host, &imm_ops), PRISM_OK, "req04: install IMM ops");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "req04: frame 0");
+  CHECK_EQ_I32(
+      prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+      PRISM_OK, "req04: focus editor");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_END, 0, 0), PRISM_OK, "req04: End");
+  int32_t rendered = 0;
+  CHECK_EQ_I32(prism_windows_host_tick_vsync(host, &rendered), PRISM_OK, "req04: sync End");
+
+  const uint16_t u16_short[2] = {0x4E2DU, 0x6587U}; /* 中文 */
+  const uint16_t u16_long[8] = {
+      0x4E2DU, 0x6587U, 0x62FCU, 0x97F3U, 0x6D4BU, 0x8BD5U, 0x8F93U, 0x5165U}; /* 中文拼音测试输入 */
+
+  /* 1. Start composition under vsync_coalescing=1 and verify render_frame syncs ImmSetCandidateWindow */
+  imm.comp_str = u16_short;
+  imm.comp_len = 2;
+  imm.cursor_pos = 2;
+  CHECK_EQ_I32(prism_windows_host_send_win32_ime_start(host), PRISM_OK, "req04: IME start");
+  CHECK_EQ_I32(prism_windows_host_send_win32_ime_composition(host, GCS_COMPSTR | GCS_CURSORPOS),
+               PRISM_OK, "req04: coalesced short comp");
+  int32_t cand_calls_before_t1 = imm.set_cand_calls;
+  rendered = 0;
+  CHECK_EQ_I32(prism_windows_host_tick_vsync(host, &rendered), PRISM_OK, "req04: tick 1");
+  CHECK_EQ_I32(rendered, 1, "req04: tick 1 rendered");
+  CHECK(imm.set_cand_calls > cand_calls_before_t1,
+        "req04: render_frame synced ImmSetCandidateWindow after short composition layout");
+
+  prism_interaction_state_t ist1 = {};
+  prism_win_imm_candidate_record_t cand1 = {};
+  CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist1), PRISM_OK, "req04: ist1");
+  CHECK_EQ_I32(prism_windows_host_get_last_ime_candidate(host, &cand1), PRISM_OK, "req04: cand1");
+  CHECK_EQ_I32(cand1.valid, 1, "req04: cand1 valid");
+  int32_t exp1_x = static_cast<int32_t>(std::llround(ist1.ime_candidate_rect.x));
+  int32_t exp1_y = static_cast<int32_t>(std::llround(ist1.ime_candidate_rect.y + ist1.ime_candidate_rect.height));
+  int32_t w1 = cand1.rc_right - cand1.rc_left;
+  CHECK(std::abs(cand1.pt_x - exp1_x) <= 1 && std::abs(cand1.pt_y - exp1_y) <= 1,
+        "req04: cand1 matches post-layout ime_candidate_rect");
+
+  /* 2. Extend composition string under vsync_coalescing=1 -> candidate rect width updates immediately on tick */
+  imm.comp_str = u16_long;
+  imm.comp_len = 8;
+  imm.cursor_pos = 8;
+  CHECK_EQ_I32(prism_windows_host_send_win32_ime_composition(host, GCS_COMPSTR | GCS_CURSORPOS),
+               PRISM_OK, "req04: coalesced long comp");
+  int32_t cand_calls_before_t2 = imm.set_cand_calls;
+  rendered = 0;
+  CHECK_EQ_I32(prism_windows_host_tick_vsync(host, &rendered), PRISM_OK, "req04: tick 2");
+  CHECK_EQ_I32(rendered, 1, "req04: tick 2 rendered");
+  CHECK(imm.set_cand_calls > cand_calls_before_t2,
+        "req04: render_frame synced ImmSetCandidateWindow after extended composition");
+
+  prism_interaction_state_t ist2 = {};
+  prism_win_imm_candidate_record_t cand2 = {};
+  CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist2), PRISM_OK, "req04: ist2");
+  CHECK_EQ_I32(prism_windows_host_get_last_ime_candidate(host, &cand2), PRISM_OK, "req04: cand2");
+  int32_t w2 = cand2.rc_right - cand2.rc_left;
+  CHECK(w2 > w1 + 20, "req04: extended marked text immediately widened candidate rcArea on VSync render");
+
+  /* 3. Scroll +24px under vsync_coalescing=1 -> zero 1-frame lag after tick_vsync */
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_wheel(host, 400.0, 200.0, 0.0, 24.0, 0),
+               PRISM_OK, "req04: coalesced wheel +24px");
+  int32_t cand_calls_before_t3 = imm.set_cand_calls;
+  rendered = 0;
+  CHECK_EQ_I32(prism_windows_host_tick_vsync(host, &rendered), PRISM_OK, "req04: tick 3");
+  CHECK_EQ_I32(rendered, 1, "req04: tick 3 rendered");
+  CHECK(imm.set_cand_calls > cand_calls_before_t3,
+        "req04: render_frame synced ImmSetCandidateWindow after coalesced scroll");
+
+  prism_interaction_state_t ist3 = {};
+  prism_win_imm_candidate_record_t cand3 = {};
+  CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist3), PRISM_OK, "req04: ist3");
+  CHECK_EQ_I32(prism_windows_host_get_last_ime_candidate(host, &cand3), PRISM_OK, "req04: cand3");
+  int32_t exp3_y = static_cast<int32_t>(std::llround(ist3.ime_candidate_rect.y + ist3.ime_candidate_rect.height));
+  int32_t dy = cand2.pt_y - cand3.pt_y;
+  CHECK(std::abs(cand3.pt_y - exp3_y) <= 1, "req04: cand3 pt_y matches post-scroll layout");
+  CHECK(dy >= 20 && dy <= 28, "req04: cand3 shifted upward ~24px with zero 1-frame lag");
+  CHECK_EQ_I32(static_cast<int32_t>(imm.last_cand.ptCurrentPos.y), cand3.pt_y,
+               "req04: harness recorded exact post-scroll ptCurrentPos.y");
+
+  CHECK_EQ_I32(prism_windows_host_send_win32_ime_end(host), PRISM_OK, "req04: IME end");
+
+  prism_session_diagnostics_t final_diag = {};
+  prism_windows_host_stats_t final_stats = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &final_diag, &final_stats)), 0,
+               "req04 leaked 0");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "req04 strictly clean");
+  CHECK_EQ_I32(final_stats.dw_live_count, 0, "req04 dw_live == 0");
+  CHECK_EQ_I32(prism_windows_host_global_swapchain_live_count(), 0, "req04 swapchain_live == 0");
+
+  std::printf(
+      "  [ok] m03_1_req04_windows_vsync_ime_candidate_sync_after_render_frame "
+      "(cand_calls=%d, w1=%d, w2=%d, dy=%d)\n",
+      imm.set_cand_calls,
+      w1,
+      w2,
+      dy);
+}
+
+static void test_m03_1_req05_windows_run_loop_device_loss_auto_recovery(
+    prism_windows_backend_t backend,
+    const char *label) {
+  g_tests_run += 1;
+
+  prism_windows_host_config_t cfg = prism_windows_host_onscreen_config(PRISM_APP_KIND_COUNTER);
+  cfg.logical_width = 400.0;
+  cfg.logical_height = 300.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = backend;
+  cfg.vsync_coalescing = 1;
+  cfg.caret_blink_interval_ms = 0;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "req05: create host");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "req05: cold render 0");
+
+  int32_t pw = 0, ph = 0;
+  prism_windows_host_get_physical_size(host, &pw, &ph);
+  const size_t px_bytes = static_cast<size_t>(pw) * static_cast<size_t>(ph) * 4U;
+  std::vector<uint8_t> px_ref(px_bytes, 0);
+  std::vector<uint8_t> px_cur(px_bytes, 0);
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, px_ref.data(), px_ref.size()), PRISM_OK,
+               "req05: read reference pixels");
+
+  /* Phase 1: Entry auto-recovery inside prism_windows_host_run_loop */
+  CHECK_EQ_I32(prism_windows_host_inject_device_removed(host), PRISM_OK, "req05: inject loss 1");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(host, 5.0, 5.0, 0), PRISM_OK,
+               "req05: mark dirty for entry recovery");
+  CHECK_EQ_I32(prism_windows_host_run_loop(host, 1, 3000), PRISM_OK,
+               "req05: run_loop entry auto-recovered DEVICE_LOST");
+
+  prism_windows_host_stats_t st1 = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st1.run_loop_timed_out, 0, "req05: entry recovery did not time out");
+  CHECK_EQ_I32(st1.device_auto_recovery_attempts, 1, "req05: entry attempts == 1");
+  CHECK_EQ_I32(st1.device_auto_recovery_failures, 0, "req05: entry failures == 0");
+  CHECK_EQ_I32(st1.device_recovery_count, 1, "req05: entry device_recovery_count == 1");
+  CHECK_EQ_I32(st1.device_recovery_halted, 0, "req05: entry halted == 0");
+  CHECK(st1.vsync_frames_rendered >= 1, "req05: entry recovery counted in vsync_frames_rendered");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, px_cur.data(), px_cur.size()), PRISM_OK,
+               "req05: read pixels after entry recovery");
+  CHECK_EQ_I32(count_differing_pixels(px_ref.data(), px_cur.data(), pw, ph, 0, 0, pw, ph), 0,
+               "req05: entry recovery pixels byte-exact with cold render");
+
+  /* Phase 2: Mid-loop VSync timer step auto-recovery */
+  HWND hwnd = prism_windows_host_get_hwnd(host);
+  int32_t vsync_before_mid = st1.vsync_frames_rendered;
+  CHECK_EQ_I32(prism_windows_host_inject_device_removed(host), PRISM_OK, "req05: inject loss 2");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(host, 5.0, 5.0, 0), PRISM_OK,
+               "req05: mark dirty for mid-loop recovery");
+  (void)SendMessageW(hwnd, WM_TIMER, static_cast<WPARAM>(1U), 0);
+
+  prism_windows_host_stats_t st2 = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st2.device_auto_recovery_attempts, 2, "req05: mid-loop attempts == 2");
+  CHECK_EQ_I32(st2.device_auto_recovery_failures, 0, "req05: mid-loop failures == 0");
+  CHECK_EQ_I32(st2.device_recovery_count, 2, "req05: mid-loop device_recovery_count == 2");
+  CHECK_EQ_I32(st2.device_recovery_halted, 0, "req05: mid-loop halted == 0");
+  CHECK_EQ_I32(st2.vsync_frames_rendered, vsync_before_mid + 1,
+               "req05: mid-loop recovery incremented vsync_frames_rendered");
+  CHECK_EQ_I32(prism_windows_host_read_pixels(host, px_cur.data(), px_cur.size()), PRISM_OK,
+               "req05: read pixels after mid-loop recovery");
+  CHECK_EQ_I32(count_differing_pixels(px_ref.data(), px_cur.data(), pw, ph, 0, 0, pw, ph), 0,
+               "req05: mid-loop recovery pixels byte-exact with cold render");
+
+  /* Phase 3: Persistent failure stops after 3 consecutive failures (anti-infinite-loop guard) */
+  CHECK_EQ_I32(prism_windows_host_set_fail_device_recovery_for_test(host, 1), PRISM_OK,
+               "req05: arm forced recovery failure");
+  CHECK_EQ_I32(prism_windows_host_inject_device_removed(host), PRISM_OK, "req05: inject persistent loss");
+  for (int32_t i = 0; i < 5; i++) {
+    CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(host, 5.0, 5.0, 0), PRISM_OK,
+                 "req05: mark dirty under persistent failure");
+    (void)SendMessageW(hwnd, WM_TIMER, static_cast<WPARAM>(1U), 0);
+  }
+  prism_windows_host_stats_t st3 = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st3.device_auto_recovery_attempts, 5, "req05: attempts capped at 2 + 3 == 5");
+  CHECK_EQ_I32(st3.device_auto_recovery_failures, 3, "req05: failures capped at 3");
+  CHECK_EQ_I32(st3.device_recovery_halted, 1, "req05: halted == 1 after 3 consecutive failures");
+  CHECK_EQ_I32(st3.last_device_recovery_error, PRISM_ERR_WINDOWS_DEVICE_LOST,
+               "req05: last_device_recovery_error recorded");
+  CHECK_EQ_I32(st3.vsync_timer_active, 0, "req05: vsync timer disarmed while halted");
+
+  /* Entering run_loop while halted returns error immediately without spinning or extra attempts */
+  CHECK_EQ_I32(prism_windows_host_run_loop(host, 3, 500), PRISM_ERR_WINDOWS_DEVICE_LOST,
+               "req05: run_loop fails fast while halted");
+  prism_windows_host_stats_t st3b = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st3b.device_auto_recovery_attempts, 5, "req05: halted run_loop made 0 extra attempts");
+  CHECK_EQ_I32(st3b.run_loop_timed_out, 0, "req05: halted run_loop did not spin until timeout");
+
+  /* Phase 4: Manual recovery resets halt state and re-enables auto-recovery */
+  CHECK_EQ_I32(prism_windows_host_set_fail_device_recovery_for_test(host, 0), PRISM_OK,
+               "req05: disarm forced failure");
+  CHECK_EQ_I32(prism_windows_host_recover_device(host), PRISM_OK, "req05: manual recover resets halt");
+  prism_windows_host_stats_t st4 = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st4.device_recovery_halted, 0, "req05: halted cleared after manual recover");
+  CHECK_EQ_I32(st4.last_device_recovery_error, PRISM_OK, "req05: last error cleared");
+
+  CHECK_EQ_I32(prism_windows_host_inject_device_removed(host), PRISM_OK, "req05: inject post-reset loss");
+  CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(host, 5.0, 5.0, 0), PRISM_OK,
+               "req05: dirty post-reset");
+  (void)SendMessageW(hwnd, WM_TIMER, static_cast<WPARAM>(1U), 0);
+  prism_windows_host_stats_t st5 = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st5.device_auto_recovery_attempts, 6, "req05: post-reset auto-recovery ran");
+  CHECK_EQ_I32(st5.device_recovery_halted, 0, "req05: post-reset remains healthy");
+
+  prism_session_diagnostics_t final_diag = {};
+  prism_windows_host_stats_t final_stats = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &final_diag, &final_stats)), 0,
+               "req05 leaked 0");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "req05 strictly clean");
+  CHECK_EQ_I32(prism_windows_host_global_solid_brush_live_count(), 0, "req05 solid_brush_live == 0");
+  CHECK_EQ_I32(prism_windows_host_global_swapchain_live_count(), 0, "req05 swapchain_live == 0");
+
+  std::printf(
+      "  [ok] m03_1_req05_windows_run_loop_device_loss_auto_recovery "
+      "(%s, attempts=%d, failures=%d, recoveries=%d)\n",
+      label,
+      final_stats.device_auto_recovery_attempts,
+      final_stats.device_auto_recovery_failures,
+      final_stats.device_recovery_count);
+}
+
+static void test_m03_1_req06_windows_focus_priority_standard_edit_shortcuts(void) {
+  g_tests_run += 1;
+
+  CHECK_EQ_I32(prism_windows_menu_live_hmenu_count(), 0, "req06: hmenu_live == 0 before test");
+  CHECK_EQ_I32(prism_windows_menu_live_haccel_count(), 0, "req06: haccel_live == 0 before test");
+
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 1000.0;
+  cfg.logical_height = 600.0;
+  cfg.scale_factor = 1.0;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "req06: create host");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "req06: render 0");
+
+  const win_test_menu_action_spec_t specs[11] = {
+      {601, PRISM_WORKSPACE_CMD_NEW_ITEM, "Global Copy", PRISM_KEY_CODE_CHAR, 'c', PRISM_MODIFIER_CTRL},
+      {602, PRISM_WORKSPACE_CMD_SAVE, "Global Paste", PRISM_KEY_CODE_CHAR, 'v', PRISM_MODIFIER_CTRL},
+      {603, PRISM_WORKSPACE_CMD_EXPORT_CSV, "Global Cut", PRISM_KEY_CODE_CHAR, 'x', PRISM_MODIFIER_CTRL},
+      {604, PRISM_WORKSPACE_CMD_RESET_SPLIT, "Global Undo", PRISM_KEY_CODE_CHAR, 'z', PRISM_MODIFIER_CTRL},
+      {605, 3001, "Global Redo Shift+Z", PRISM_KEY_CODE_CHAR, 'z',
+       PRISM_MODIFIER_CTRL | PRISM_MODIFIER_SHIFT},
+      {606, 3002, "Global Redo Y", PRISM_KEY_CODE_CHAR, 'y', PRISM_MODIFIER_CTRL},
+      {607, 3003, "Global Select All", PRISM_KEY_CODE_CHAR, 'a', PRISM_MODIFIER_CTRL},
+      {608, PRISM_WORKSPACE_CMD_TOGGLE_AUTO_SAVE, "Global Save S", PRISM_KEY_CODE_CHAR, 's',
+       PRISM_MODIFIER_CTRL},
+      {609, 3005, "Global Shift+C", PRISM_KEY_CODE_CHAR, 'c',
+       PRISM_MODIFIER_CTRL | PRISM_MODIFIER_SHIFT},
+      {610, 3006, "Global Alt+C", PRISM_KEY_CODE_CHAR, 'c',
+       PRISM_MODIFIER_CTRL | PRISM_MODIFIER_ALT},
+      {611, 3007, "Global F13", PRISM_KEY_CODE_F, 13, PRISM_MODIFIER_CTRL},
+  };
+  uint8_t wire_buf[8192];
+  size_t wire_len = build_single_root_menu_update_for_win_test(
+      wire_buf, sizeof(wire_buf), 950, 450, "Edit", specs, 11);
+  CHECK(wire_len > 0, "req06: menu wire built");
+  CHECK_EQ_I32(
+      prism_windows_host_apply_menu_update_for_test(host, wire_buf, static_cast<int32_t>(wire_len)),
+      PRISM_OK, "req06: apply conflicting Edit menu");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).menu_decode_errors, 0, "req06: 0 menu decode errors");
+  CHECK(prism_windows_host_get_haccel(host) != nullptr, "req06: HACCEL built");
+
+  /* Focus editor -> all 7 standard edit chords must bypass HACCEL while non-edit chords fire HACCEL */
+  CHECK_EQ_I32(
+      prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+      PRISM_OK, "req06: focus editor");
+  prism_interaction_state_t ist = {};
+  CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK, "req06: query ist");
+  CHECK_EQ_I32(ist.has_focused_editor, 1, "req06: has_focused_editor == 1");
+
+  /* Seed editor text to "HelloPrism" and clipboard to "OLD" */
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, 'A', PRISM_MODIFIER_CTRL, 0),
+               PRISM_OK, "req06: seed select all");
+  const uint16_t u16_seed[10] = {'H', 'e', 'l', 'l', 'o', 'P', 'r', 'i', 's', 'm'};
+  for (int32_t i = 0; i < 10; i++) {
+    CHECK_EQ_I32(prism_windows_host_send_win32_char(host, u16_seed[i], 0), PRISM_OK, "req06: seed char");
+  }
+  const uint16_t u16_old[3] = {'O', 'L', 'D'};
+  CHECK_EQ_I32(prism_windows_host_clipboard_write_utf16(host, u16_old, 3), PRISM_OK, "req06: seed clip");
+
+  int32_t menu_cmds0 = prism_windows_host_get_stats(host).menu_commands_dispatched;
+  int32_t prio0 = prism_windows_host_get_stats(host).editor_priority_shortcuts_handled;
+
+  /* 1. Direct translate_accelerator check for all 7 standard edit shortcuts + real editor mutations */
+  CHECK_EQ_I32(prism_windows_host_translate_accelerator(host, 'A', PRISM_MODIFIER_CTRL), 0,
+               "req06: Ctrl+A not hijacked by HACCEL");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, 'A', PRISM_MODIFIER_CTRL, 0), PRISM_OK,
+               "req06: editor Ctrl+A");
+  CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK, "req06: ist after Ctrl+A");
+  CHECK_EQ_I32(ist.selected_start, 0, "req06: Ctrl+A selected_start == 0");
+  CHECK_EQ_I32(ist.selected_len, 10, "req06: Ctrl+A selected_len == 10");
+
+  CHECK_EQ_I32(prism_windows_host_translate_accelerator(host, 'C', PRISM_MODIFIER_CTRL), 0,
+               "req06: Ctrl+C not hijacked by HACCEL");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, 'C', PRISM_MODIFIER_CTRL, 0), PRISM_OK,
+               "req06: editor Ctrl+C");
+  uint16_t cb_buf[32] = {};
+  int32_t cb_len = 0;
+  CHECK_EQ_I32(prism_windows_host_clipboard_read_utf16(host, cb_buf, 32, &cb_len), PRISM_OK, "req06: read cb");
+  CHECK(u16_equals_ascii(cb_buf, cb_len, "HelloPrism"), "req06: Ctrl+C copied HelloPrism");
+
+  CHECK_EQ_I32(prism_windows_host_translate_accelerator(host, 'X', PRISM_MODIFIER_CTRL), 0,
+               "req06: Ctrl+X not hijacked by HACCEL");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, 'X', PRISM_MODIFIER_CTRL, 0), PRISM_OK,
+               "req06: editor Ctrl+X");
+  prism_workspace_snapshot_t snap = {};
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "req06: snap after Cut");
+  CHECK_EQ_I32(snap.editor_text_utf16_len, 0, "req06: Ctrl+X cut all text");
+
+  CHECK_EQ_I32(prism_windows_host_translate_accelerator(host, 'Z', PRISM_MODIFIER_CTRL), 0,
+               "req06: Ctrl+Z not hijacked by HACCEL");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, 'Z', PRISM_MODIFIER_CTRL, 0), PRISM_OK,
+               "req06: editor Ctrl+Z");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "req06: snap after Undo");
+  CHECK(u16_equals_ascii(snap.editor_text_utf16, snap.editor_text_utf16_len, "HelloPrism"),
+        "req06: Ctrl+Z restored HelloPrism");
+
+  CHECK_EQ_I32(prism_windows_host_translate_accelerator(host, 'Z', PRISM_MODIFIER_CTRL | PRISM_MODIFIER_SHIFT),
+               0, "req06: Ctrl+Shift+Z not hijacked by HACCEL");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, 'Z', PRISM_MODIFIER_CTRL | PRISM_MODIFIER_SHIFT, 0),
+               PRISM_OK, "req06: editor Ctrl+Shift+Z");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "req06: snap after Redo1");
+  CHECK_EQ_I32(snap.editor_text_utf16_len, 0, "req06: Ctrl+Shift+Z redid cut");
+
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, 'Z', PRISM_MODIFIER_CTRL, 0), PRISM_OK,
+               "req06: undo before Ctrl+Y");
+  CHECK_EQ_I32(prism_windows_host_translate_accelerator(host, 'Y', PRISM_MODIFIER_CTRL), 0,
+               "req06: Ctrl+Y not hijacked by HACCEL");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, 'Y', PRISM_MODIFIER_CTRL, 0), PRISM_OK,
+               "req06: editor Ctrl+Y");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "req06: snap after Redo2");
+  CHECK_EQ_I32(snap.editor_text_utf16_len, 0, "req06: Ctrl+Y redid cut");
+
+  CHECK_EQ_I32(prism_windows_host_translate_accelerator(host, 'V', PRISM_MODIFIER_CTRL), 0,
+               "req06: Ctrl+V not hijacked by HACCEL");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, 'V', PRISM_MODIFIER_CTRL, 0), PRISM_OK,
+               "req06: editor Ctrl+V");
+  CHECK_EQ_I32(prism_windows_host_query_workspace_snapshot(host, &snap), PRISM_OK, "req06: snap after Paste");
+  CHECK(u16_equals_ascii(snap.editor_text_utf16, snap.editor_text_utf16_len, "HelloPrism"),
+        "req06: Ctrl+V pasted HelloPrism");
+
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).menu_commands_dispatched, menu_cmds0,
+               "req06: 0 menu commands hijacked across all 7 edit shortcuts");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).editor_priority_shortcuts_handled, prio0 + 7,
+               "req06: 7 editor-priority shortcuts recorded");
+
+  /* 2. Non-edit shortcuts (Ctrl+S, Ctrl+Shift+C, Ctrl+Alt+C, Ctrl+F13) still trigger HACCEL while editor focused */
+  CHECK_EQ_I32(prism_windows_host_translate_accelerator(host, 'S', PRISM_MODIFIER_CTRL), 1,
+               "req06: Ctrl+S triggers HACCEL even when editor focused");
+  CHECK_EQ_I32(prism_windows_host_translate_accelerator(host, 'C', PRISM_MODIFIER_CTRL | PRISM_MODIFIER_SHIFT),
+               1, "req06: Ctrl+Shift+C triggers HACCEL");
+  CHECK_EQ_I32(prism_windows_host_translate_accelerator(host, 'C', PRISM_MODIFIER_CTRL | PRISM_MODIFIER_ALT),
+               1, "req06: Ctrl+Alt+C triggers HACCEL");
+  CHECK_EQ_I32(prism_windows_host_translate_accelerator(host, VK_F13, PRISM_MODIFIER_CTRL), 1,
+               "req06: Ctrl+F13 triggers HACCEL");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).menu_commands_dispatched, menu_cmds0 + 4,
+               "req06: all 4 non-edit accelerators dispatched menu commands");
+
+  /* 3. Live prism_windows_host_run_loop message pump bypasses TranslateAcceleratorW for Ctrl+A/C but keeps Ctrl+S */
+  CHECK_EQ_I32(prism_windows_host_clipboard_write_utf16(host, u16_old, 3), PRISM_OK, "req06: reset clip OLD");
+  int32_t cmds_pre_loop = prism_windows_host_get_stats(host).menu_commands_dispatched;
+  int32_t prio_pre_loop = prism_windows_host_get_stats(host).editor_priority_shortcuts_handled;
+  HWND hwnd = prism_windows_host_get_hwnd(host);
+  BYTE saved_ks[256] = {};
+  BYTE ctrl_ks[256] = {};
+  BOOL has_saved = GetKeyboardState(saved_ks);
+  if (has_saved) {
+    std::memcpy(ctrl_ks, saved_ks, sizeof(ctrl_ks));
+  }
+  ctrl_ks[VK_CONTROL] = 0x80;
+  ctrl_ks[VK_LCONTROL] = 0x80;
+  ctrl_ks[VK_RCONTROL] = 0x00;
+  ctrl_ks[VK_SHIFT] = 0x00;
+  ctrl_ks[VK_LSHIFT] = 0x00;
+  ctrl_ks[VK_RSHIFT] = 0x00;
+  ctrl_ks[VK_MENU] = 0x00;
+  ctrl_ks[VK_LMENU] = 0x00;
+  ctrl_ks[VK_RMENU] = 0x00;
+  ctrl_ks[VK_LWIN] = 0x00;
+  ctrl_ks[VK_RWIN] = 0x00;
+  (void)SetKeyboardState(ctrl_ks);
+  (void)PostMessageW(hwnd, WM_KEYDOWN, static_cast<WPARAM>('A'), 1);
+  (void)PostMessageW(hwnd, WM_KEYDOWN, static_cast<WPARAM>('C'), 1);
+  (void)PostMessageW(hwnd, WM_KEYDOWN, static_cast<WPARAM>('S'), 1);
+  (void)PostMessageW(hwnd, WM_CLOSE, 0, 0);
+  int32_t loop_rc = prism_windows_host_run_loop(host, 0, 2000);
+  if (has_saved) {
+    (void)SetKeyboardState(saved_ks);
+  }
+  MSG drain = {};
+  while (PeekMessageW(&drain, nullptr, 0, 0, PM_REMOVE)) {
+    (void)DispatchMessageW(&drain);
+  }
+  CHECK_EQ_I32(loop_rc, PRISM_OK, "req06: run_loop message pump exited cleanly");
+  CHECK_EQ_I32(prism_windows_host_clipboard_read_utf16(host, cb_buf, 32, &cb_len), PRISM_OK,
+               "req06: read clip after run_loop");
+  CHECK(u16_equals_ascii(cb_buf, cb_len, "HelloPrism"),
+        "req06: run_loop routed Ctrl+A & Ctrl+C to focused editor");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).menu_commands_dispatched, cmds_pre_loop + 1,
+               "req06: run_loop fired ONLY Ctrl+S menu command (Ctrl+A/C bypassed HACCEL)");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).editor_priority_shortcuts_handled, prio_pre_loop + 2,
+               "req06: run_loop recorded 2 editor-priority bypasses (Ctrl+A, Ctrl+C)");
+
+  /* 4. Unfocused editor (focus moved to non-editor via Tab) -> Ctrl+C fires global HACCEL normally */
+  for (int32_t t = 0; t < 8; t++) {
+    CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK, "req06: query ist tab");
+    if (!ist.has_focused_editor) {
+      break;
+    }
+    CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_TAB, 0, 0), PRISM_OK, "req06: Tab off editor");
+  }
+  CHECK_EQ_I32(ist.has_focused_editor, 0, "req06: focus moved off editor");
+  int32_t cmds_unfocused = prism_windows_host_get_stats(host).menu_commands_dispatched;
+  CHECK_EQ_I32(prism_windows_host_translate_accelerator(host, 'C', PRISM_MODIFIER_CTRL), 1,
+               "req06: unfocused editor lets Ctrl+C fire global HACCEL");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).menu_commands_dispatched, cmds_unfocused + 1,
+               "req06: unfocused Ctrl+C dispatched menu command");
+
+  prism_session_diagnostics_t final_diag = {};
+  prism_windows_host_stats_t final_stats = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &final_diag, &final_stats)), 0,
+               "req06 leaked 0");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "req06 strictly clean");
+  CHECK_EQ_I32(prism_windows_menu_live_hmenu_count(), 0, "req06 hmenu_live == 0");
+  CHECK_EQ_I32(prism_windows_menu_live_haccel_count(), 0, "req06 haccel_live == 0");
+
+  std::printf(
+      "  [ok] m03_1_req06_windows_focus_priority_standard_edit_shortcuts "
+      "(editor_prio=%d, menu_cmds=%d, hmenu_live=0, haccel_live=0)\n",
+      final_stats.editor_priority_shortcuts_handled,
+      final_stats.menu_commands_dispatched);
+}
+
+static void test_m03_1_req07_windows_idle_vsync_and_caret_blink_focus_gating(void) {
+  g_tests_run += 1;
+
+  prism_windows_host_config_t cfg = prism_windows_host_onscreen_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 900.0;
+  cfg.logical_height = 600.0;
+  cfg.scale_factor = 1.0;
+  cfg.vsync_coalescing = 1;
+  cfg.caret_blink_interval_ms = 40;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "req07: create workspace host");
+
+  /* 1. Initial idle state: window_has_focus=1, has_focused_editor=0, blink & vsync timers OFF */
+  prism_windows_host_stats_t st0 = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st0.window_has_focus, 1, "req07: explicit window_has_focus starts at 1");
+  CHECK_EQ_I32(st0.has_focused_editor, 0, "req07: initial has_focused_editor == 0");
+  CHECK_EQ_I32(st0.caret_blink_timer_active, 0, "req07: blink timer inactive without focused editor");
+  CHECK_EQ_I32(st0.vsync_timer_active, 0, "req07: vsync timer inactive before loop");
+
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "req07: render frame 0");
+  prism_windows_host_stats_t st_idle_pre = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st_idle_pre.caret_blink_timer_active, 0, "req07: blink still inactive after render 0");
+  CHECK_EQ_I32(st_idle_pre.vsync_timer_active, 0, "req07: vsync timer inactive when needs_frame==0");
+
+  /* Idle 180ms run_loop with NO focused editor & needs_frame==0 -> ZERO vsync/blink wakeups & 0 commits */
+  CHECK_EQ_I32(prism_windows_host_run_loop(host, 0, 180), PRISM_OK, "req07: idle 180ms run_loop ok");
+  prism_windows_host_stats_t st_idle_post = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st_idle_post.caret_blink_ticks, 0, "req07: 0 blink ticks during idle unfocused-editor window");
+  CHECK_EQ_I32(st_idle_post.vsync_timer_ticks, 0, "req07: 0 idle 16ms VSync timer ticks when needs_frame==0");
+  CHECK_EQ_I32(st_idle_post.vsync_ticks_fired, 0, "req07: 0 idle VSync ticks fired");
+  CHECK_EQ_I32(st_idle_post.commit_calls, st_idle_pre.commit_calls, "req07: 0 redundant commits while idle");
+  CHECK_EQ_I32(st_idle_post.backing_draw_count, st_idle_pre.backing_draw_count, "req07: 0 backing draws while idle");
+
+  /* 2. FOCUS_EDITOR immediately enables caret_blink_timer_active == 1 before run_loop */
+  CHECK_EQ_I32(
+      prism_windows_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+      PRISM_OK, "req07: focus editor");
+  prism_windows_host_stats_t st_foc = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st_foc.has_focused_editor, 1, "req07: has_focused_editor == 1 after FOCUS_EDITOR");
+  CHECK_EQ_I32(st_foc.caret_blink_timer_active, 1,
+               "req07: caret_blink_timer_active == 1 immediately after FOCUS_EDITOR");
+
+  CHECK_EQ_I32(prism_windows_host_run_loop(host, 3, 3000), PRISM_OK, "req07: focused smoke 3 frames ok");
+  prism_windows_host_stats_t st_foc_after = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st_foc_after.run_loop_timed_out, 0, "req07: focused smoke did not time out");
+  CHECK(st_foc_after.caret_blink_ticks >= 1, "req07: focused editor received blink ticks");
+  CHECK(st_foc_after.vsync_timer_ticks >= 1, "req07: on-demand VSync timer fired for blink redraws");
+  CHECK(st_foc_after.vsync_frames_rendered >= 3, "req07: rendered >= 3 frames");
+  CHECK_EQ_I32(st_foc_after.vsync_timer_active, 0, "req07: vsync timer killed after loop exit");
+
+  /* 3. WM_KILLFOCUS pauses caret blink timer -> 0 wakeups; WM_SETFOCUS resumes */
+  CHECK_EQ_I32(prism_windows_host_send_win32_focus_change(host, 0), PRISM_OK, "req07: WM_KILLFOCUS");
+  prism_windows_host_stats_t st_unfoc = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st_unfoc.window_has_focus, 0, "req07: window_has_focus == 0 on WM_KILLFOCUS");
+  CHECK_EQ_I32(st_unfoc.has_focused_editor, 1, "req07: editor remains logically focused");
+  CHECK_EQ_I32(st_unfoc.caret_blink_timer_active, 0, "req07: blink timer paused on WM_KILLFOCUS");
+
+  CHECK_EQ_I32(prism_windows_host_run_loop(host, 0, 180), PRISM_OK, "req07: unfocused 180ms wait");
+  prism_windows_host_stats_t st_unfoc_after = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st_unfoc_after.caret_blink_ticks, st_unfoc.caret_blink_ticks,
+               "req07: 0 blink ticks while window unfocused");
+  CHECK_EQ_I32(st_unfoc_after.vsync_timer_ticks, st_unfoc.vsync_timer_ticks,
+               "req07: 0 idle VSync ticks while window unfocused");
+  CHECK_EQ_I32(st_unfoc_after.commit_calls, st_unfoc.commit_calls,
+               "req07: 0 commits while window unfocused");
+
+  CHECK_EQ_I32(prism_windows_host_send_win32_focus_change(host, 1), PRISM_OK, "req07: WM_SETFOCUS");
+  prism_windows_host_stats_t st_refoc = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st_refoc.window_has_focus, 1, "req07: window_has_focus == 1 on WM_SETFOCUS");
+  CHECK_EQ_I32(st_refoc.caret_blink_timer_active, 1, "req07: blink timer resumed on WM_SETFOCUS");
+
+  CHECK_EQ_I32(prism_windows_host_run_loop(host, 2, 3000), PRISM_OK, "req07: resumed smoke 2 frames ok");
+  prism_windows_host_stats_t st_resumed = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st_resumed.run_loop_timed_out, 0, "req07: resumed loop did not time out");
+  int32_t resumed_blinks = st_resumed.caret_blink_ticks - st_refoc.caret_blink_ticks;
+  int32_t resumed_draws = st_resumed.backing_draw_count - st_refoc.backing_draw_count;
+  CHECK(resumed_blinks >= 1, "req07: resumed editor received blink ticks");
+  CHECK(resumed_draws >= 1, "req07: resumed editor produced real backing draws");
+
+  /* 4. Focus leaves editor via Tab -> blink timer stops immediately & stays silent */
+  prism_interaction_state_t ist = {};
+  for (int32_t t = 0; t < 8; t++) {
+    CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK, "req07: query ist tab");
+    if (!ist.has_focused_editor) {
+      break;
+    }
+    CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, VK_TAB, 0, 0), PRISM_OK, "req07: Tab off editor");
+  }
+  int32_t rendered = 0;
+  CHECK_EQ_I32(prism_windows_host_tick_vsync(host, &rendered), PRISM_OK, "req07: flush Tab frame");
+  prism_windows_host_stats_t st_blur = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st_blur.has_focused_editor, 0, "req07: has_focused_editor == 0 after Tab");
+  CHECK_EQ_I32(st_blur.caret_blink_timer_active, 0, "req07: blink timer stopped when focus left editor");
+
+  CHECK_EQ_I32(prism_windows_host_run_loop(host, 0, 150), PRISM_OK, "req07: post-blur 150ms idle wait");
+  prism_windows_host_stats_t st_blur_after = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st_blur_after.caret_blink_ticks, st_blur.caret_blink_ticks,
+               "req07: 0 blink ticks after leaving editor");
+  CHECK_EQ_I32(st_blur_after.vsync_timer_ticks, st_blur.vsync_timer_ticks,
+               "req07: 0 idle VSync ticks after leaving editor");
+  CHECK_EQ_I32(st_blur_after.commit_calls, st_blur.commit_calls,
+               "req07: 0 commits after leaving editor");
+
+  prism_session_diagnostics_t final_diag = {};
+  prism_windows_host_stats_t final_stats = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &final_diag, &final_stats)), 0,
+               "req07 leaked 0");
+  CHECK_EQ_I32(final_diag.is_strictly_clean, 1, "req07 strictly clean");
+  CHECK_EQ_I32(final_stats.caret_blink_timer_active, 0, "req07 blink inactive on destroy");
+  CHECK_EQ_I32(final_stats.vsync_timer_active, 0, "req07 vsync inactive on destroy");
+  CHECK_EQ_I32(prism_windows_host_global_swapchain_live_count(), 0, "req07 swapchain_live == 0");
+
+  std::printf(
+      "  [ok] m03_1_req07_windows_idle_vsync_and_caret_blink_focus_gating "
+      "(idle_vsync=0, idle_blink=0, resumed_blinks=%d, resumed_draws=%d)\n",
+      resumed_blinks,
+      resumed_draws);
+}
+
 int main(void) {
   std::printf("==> Running Windows headless/offscreen native host pixel & lifecycle tests...\n");
   test_counter_app_full_pixel_sequence(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
@@ -9898,6 +10723,13 @@ int main(void) {
   test_hotfix_p1_1_win32_onscreen_hidpi_auto_detect_and_override();
   test_hotfix_p1_2_win32_capsule_css_radii_and_zero_axis_pixels(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
   test_hotfix_p1_2_win32_capsule_css_radii_and_zero_axis_pixels(PRISM_WINDOWS_BACKEND_D3D11_WARP, "D3D11-WARP");
+  /* M-03.1 REQ-02/REQ-04/REQ-05/REQ-06/REQ-07 Windows IME/AltGr/GPU auto-recovery/editor-priority shortcuts/idle timers */
+  test_m03_1_req02_windows_altgr_processkey_and_vsync_pointer_move_capture();
+  test_m03_1_req04_windows_vsync_ime_candidate_sync_after_render_frame();
+  test_m03_1_req05_windows_run_loop_device_loss_auto_recovery(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
+  test_m03_1_req05_windows_run_loop_device_loss_auto_recovery(PRISM_WINDOWS_BACKEND_D3D11_WARP, "D3D11-WARP");
+  test_m03_1_req06_windows_focus_priority_standard_edit_shortcuts();
+  test_m03_1_req07_windows_idle_vsync_and_caret_blink_focus_gating();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
   if (rc.moonbit_init_calls != 1) {

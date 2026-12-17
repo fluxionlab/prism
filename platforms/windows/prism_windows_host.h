@@ -251,6 +251,17 @@ typedef struct prism_windows_host_stats {
   int32_t live_resize_sync_frames;
   int32_t window_close_requested;
   int32_t run_loop_timed_out;
+  /* M-03.1 REQ-02/REQ-04/REQ-05/REQ-06/REQ-07 telemetry */
+  int32_t wm_keydown_processkey_filtered;
+  int32_t wm_char_altgr_events_dispatched;
+  int32_t editor_priority_shortcuts_handled;
+  int32_t device_auto_recovery_attempts;
+  int32_t device_auto_recovery_failures;
+  int32_t device_recovery_halted;
+  int32_t last_device_recovery_error;
+  int32_t vsync_timer_active;
+  int32_t window_has_focus;
+  int32_t has_focused_editor;
 } prism_windows_host_stats_t;
 
 typedef struct prism_windows_host prism_windows_host_t;
@@ -401,6 +412,9 @@ int32_t prism_windows_host_inject_device_removed(prism_windows_host_t *host);
  * full-viewport recovery frame via `prism_bridge_window_render_frame`, rasterizes, and acks it.
  */
 int32_t prism_windows_host_recover_device(prism_windows_host_t *host);
+int32_t prism_windows_host_set_fail_device_recovery_for_test(
+    prism_windows_host_t *host,
+    int32_t fail_enabled);
 
 /*
  * Genuine Win32 modal Live Resize (`WM_ENTERSIZEMOVE`, `WM_SIZING`, `WM_SIZE`,
@@ -489,6 +503,19 @@ int32_t prism_windows_host_send_workspace_action(
     int32_t action,
     int32_t arg0,
     int32_t arg1);
+int32_t prism_windows_host_send_win32_focus_change(
+    prism_windows_host_t *host,
+    int32_t focused);
+int32_t prism_windows_is_standard_edit_shortcut(uint32_t vk, int32_t modifiers);
+int32_t prism_windows_host_should_route_standard_edit_shortcut(
+    const prism_windows_host_t *host,
+    uint32_t vk,
+    int32_t modifiers);
+void prism_windows_host_note_editor_priority_shortcut(prism_windows_host_t *host);
+int32_t prism_windows_host_apply_menu_update_for_test(
+    prism_windows_host_t *host,
+    const uint8_t *update_bytes,
+    int32_t update_len);
 
 #ifdef _WIN32
 /* Installs optional injectable IMM32 ops (NULL restores default real imm32.lib ops). */
