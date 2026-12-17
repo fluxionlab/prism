@@ -329,6 +329,53 @@ fn make_chart_sparkline_path_visual() -> @locus.NodeVisual {
 }
 
 ///|
+/// Builds the 16×16 straight non-premultiplied RGBA8 Prism toolbar emblem for
+/// `WORKSPACE_SHOWCASE_IMAGE_ID` (`1001`): faceted indigo/violet prism shield
+/// with a vivid magenta jewel core (`rgb(236, 36, 164)`) centered over `(5..10, 5..10)`
+/// so both human visual inspection in `prism_demo_app` and existing center-pixel
+/// showcase regressions render crisp, non-blank pixels without manual C registration.
+fn make_showcase_icon_rgba8() -> Bytes {
+  let w = 16
+  let h = 16
+  let buf = Buffer(capacity=w * h * 4)
+  for y = 0; y < h; y = y + 1 {
+    for x = 0; x < w; x = x + 1 {
+      let dx = {
+        let v = 2 * x - 15
+        if v < 0 { -v } else { v }
+      }
+      let dy = {
+        let v = 2 * y - 15
+        if v < 0 { -v } else { v }
+      }
+      let d = dx + dy
+      let (r, g, b) : (Byte, Byte, Byte) = if d <= 10 {
+        (b'\xEC', b'\x24', b'\xA4')
+      } else if d <= 16 {
+        if x + y < 15 {
+          (b'\xA8', b'\x34', b'\xE8')
+        } else {
+          (b'\x7C', b'\x3A', b'\xED')
+        }
+      } else if d <= 22 {
+        if y < 8 {
+          (b'\x43', b'\x38', b'\xCA')
+        } else {
+          (b'\x31', b'\x2E', b'\x81')
+        }
+      } else {
+        (b'\x1E', b'\x1B', b'\x4B')
+      }
+      buf.write_byte(r)
+      buf.write_byte(g)
+      buf.write_byte(b)
+      buf.write_byte(b'\xFF')
+    }
+  }
+  buf.to_bytes()
+}
+
+///|
 fn make_showcase_image_visual() -> @locus.NodeVisual {
   @locus.NodeVisual::from_image(
     @locus.ImageVisual::new(
@@ -1216,6 +1263,14 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
         .mount()
 
         // Phase 2 Showcase 4: ImageVisual slot (28x28, local x=460..488, world x=688..716)
+        ignore(
+          ctx.register_image_rgba8(
+            width=16,
+            height=16,
+            make_showcase_icon_rgba8(),
+            id=@locus.ImageId::from_raw(WORKSPACE_SHOWCASE_IMAGE_ID),
+          ),
+        )
         box(tb)
         ..style(
           @layout.block_style()

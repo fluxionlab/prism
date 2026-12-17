@@ -84,7 +84,55 @@ extern int32_t prism_window_query_ime_substring(
 extern int32_t prism_window_query_workspace_snapshot(uint64_t window_handle);
 extern int32_t prism_window_request_a11y_full_reset(uint64_t window_handle);
 extern int32_t prism_window_request_menu_full_reset(uint64_t window_handle);
+extern int32_t prism_window_request_image_full_reset(uint64_t window_handle);
+extern uint64_t prism_window_create_image_probe(
+    double width,
+    double height,
+    double scale_factor);
+extern int32_t prism_window_register_image_rgba8(
+    uint64_t window_handle,
+    int32_t image_id,
+    int32_t width,
+    int32_t height,
+    int32_t stride,
+    moonbit_bytes_t pixel_bytes);
+extern int32_t prism_window_register_image_encoded(
+    uint64_t window_handle,
+    int32_t image_id,
+    moonbit_bytes_t encoded_bytes);
+extern int32_t prism_window_register_image_file(
+    uint64_t window_handle,
+    int32_t image_id,
+    moonbit_bytes_t path_utf16_le);
+extern int32_t prism_window_update_image_rgba8(
+    uint64_t window_handle,
+    int32_t image_id,
+    int32_t width,
+    int32_t height,
+    int32_t stride,
+    moonbit_bytes_t pixel_bytes);
+extern int32_t prism_window_update_image_encoded(
+    uint64_t window_handle,
+    int32_t image_id,
+    moonbit_bytes_t encoded_bytes);
+extern int32_t prism_window_update_image_file(
+    uint64_t window_handle,
+    int32_t image_id,
+    moonbit_bytes_t path_utf16_le);
+extern int32_t prism_window_release_image(
+    uint64_t window_handle,
+    int32_t image_id);
 extern int32_t prism_window_query_drag_feedback(uint64_t window_handle);
+extern uint64_t prism_window_create_clock_probe_with_platform(
+    double width,
+    double height,
+    double scale_factor,
+    int32_t platform_tag);
+extern int32_t prism_query_initial_window_config(void);
+extern int32_t prism_probe_configure_external_app(int32_t mode);
+extern int32_t prism_window_advance_clock(uint64_t window_handle, int64_t now_ms);
+extern int32_t prism_window_has_active_timers(uint64_t window_handle);
+extern int32_t prism_window_last_key_handled(uint64_t window_handle);
 
 static int32_t g_runtime_initialized = 0;
 static prism_bridge_rc_stats_t g_rc_stats = {0, 0, 0, 0};
@@ -100,13 +148,15 @@ typedef struct window_route_entry {
   prism_window_a11y_callbacks_t a11y;
   int32_t has_shell;
   prism_window_shell_callbacks_t shell;
+  int32_t has_image;
+  prism_window_image_callbacks_t image;
 } window_route_entry_t;
 
 static window_route_entry_t *g_routes = NULL;
 static size_t g_route_count = 0;
 static size_t g_route_capacity = 0;
 static int32_t g_window_router_initialized = 0;
-static prism_window_router_stats_t g_router_stats = {0, 0, 0, 0, 0, 0, 0};
+static prism_window_router_stats_t g_router_stats = {0, 0, 0, 0, 0, 0, 0, 0};
 
 static window_route_entry_t *find_route(uint64_t window_handle) {
   if (window_handle == PRISM_INVALID_WINDOW_HANDLE) {
@@ -217,6 +267,27 @@ static void router_on_menu_update(
   }
   entry->shell.on_menu_update(
       entry->shell.user_data,
+      window_handle,
+      update_bytes,
+      update_len);
+}
+
+static void router_on_image_update(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *update_bytes,
+    int32_t update_len) {
+  (void)user_data;
+  window_route_entry_t *entry = find_route(window_handle);
+  if (entry == NULL) {
+    g_router_stats.dropped_image_callbacks += 1;
+    return;
+  }
+  if (!entry->has_image || entry->image.on_image_update == NULL) {
+    return;
+  }
+  entry->image.on_image_update(
+      entry->image.user_data,
       window_handle,
       update_bytes,
       update_len);
@@ -539,6 +610,16 @@ int32_t prism_bridge_window_router_init(void) {
   svt.user_data = NULL;
   svt.on_menu_update = router_on_menu_update;
   rc = prism_spine_set_window_shell_vtable(&svt);
+  if (rc != PRISM_OK) {
+    return rc;
+  }
+  prism_window_image_vtable_t imgvt;
+  memset(&imgvt, 0, sizeof(imgvt));
+  imgvt.abi_version = PRISM_WINDOW_IMAGE_ABI_VERSION;
+  imgvt.struct_size = (uint32_t)sizeof(prism_window_image_vtable_t);
+  imgvt.user_data = NULL;
+  imgvt.on_image_update = router_on_image_update;
+  rc = prism_spine_set_window_image_vtable(&imgvt);
   if (rc == PRISM_OK) {
     g_window_router_initialized = 1;
   }
@@ -552,6 +633,7 @@ void prism_bridge_window_router_reset_stats(void) {
   g_router_stats.stale_handle_rejects = 0;
   g_router_stats.dropped_a11y_callbacks = 0;
   g_router_stats.dropped_menu_callbacks = 0;
+  g_router_stats.dropped_image_callbacks = 0;
   g_router_stats.registered_windows = (int64_t)g_route_count;
 }
 
@@ -805,6 +887,74 @@ int32_t prism_bridge_window_create_platform_probe_with_platform(
     return init_rc;
   }
   uint64_t handle = prism_window_create_platform_probe_with_platform(
+      width, height, scale_factor, platform_tag);
+  if (handle == PRISM_INVALID_WINDOW_HANDLE) {
+    int32_t err = prism_spine_last_window_error();
+    return (err != PRISM_OK) ? err : PRISM_ERR_INVALID_ARG;
+  }
+  int32_t reg_rc = prism_bridge_window_register(handle, callbacks);
+  if (reg_rc != PRISM_OK) {
+    (void)prism_window_destroy(handle);
+    return reg_rc;
+  }
+  *out_handle = handle;
+  return PRISM_OK;
+}
+
+int32_t prism_bridge_window_create_image_probe(
+    double width,
+    double height,
+    double scale_factor,
+    const prism_window_callbacks_t *callbacks,
+    uint64_t *out_handle) {
+  if (out_handle != NULL) {
+    *out_handle = PRISM_INVALID_WINDOW_HANDLE;
+  }
+  if (out_handle == NULL || callbacks == NULL ||
+      callbacks->measure_text == NULL ||
+      callbacks->release_layout_text == NULL ||
+      callbacks->on_frame_commit == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  int32_t init_rc = ensure_window_router_init();
+  if (init_rc != PRISM_OK) {
+    return init_rc;
+  }
+  uint64_t handle = prism_window_create_image_probe(width, height, scale_factor);
+  if (handle == PRISM_INVALID_WINDOW_HANDLE) {
+    int32_t err = prism_spine_last_window_error();
+    return (err != PRISM_OK) ? err : PRISM_ERR_INVALID_ARG;
+  }
+  int32_t reg_rc = prism_bridge_window_register(handle, callbacks);
+  if (reg_rc != PRISM_OK) {
+    (void)prism_window_destroy(handle);
+    return reg_rc;
+  }
+  *out_handle = handle;
+  return PRISM_OK;
+}
+
+int32_t prism_bridge_window_create_clock_probe_with_platform(
+    double width,
+    double height,
+    double scale_factor,
+    int32_t platform_tag,
+    const prism_window_callbacks_t *callbacks,
+    uint64_t *out_handle) {
+  if (out_handle != NULL) {
+    *out_handle = PRISM_INVALID_WINDOW_HANDLE;
+  }
+  if (out_handle == NULL || callbacks == NULL ||
+      callbacks->measure_text == NULL ||
+      callbacks->release_layout_text == NULL ||
+      callbacks->on_frame_commit == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  int32_t init_rc = ensure_window_router_init();
+  if (init_rc != PRISM_OK) {
+    return init_rc;
+  }
+  uint64_t handle = prism_window_create_clock_probe_with_platform(
       width, height, scale_factor, platform_tag);
   if (handle == PRISM_INVALID_WINDOW_HANDLE) {
     int32_t err = prism_spine_last_window_error();
@@ -1183,6 +1333,246 @@ int32_t prism_bridge_window_request_menu_full_reset(uint64_t window_handle) {
   return rc;
 }
 
+int32_t prism_bridge_window_set_image_callbacks(
+    uint64_t window_handle,
+    const prism_window_image_callbacks_t *callbacks) {
+  if (!prism_window_handle_is_valid(window_handle)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  int32_t init_rc = ensure_window_router_init();
+  if (init_rc != PRISM_OK) {
+    return init_rc;
+  }
+  window_route_entry_t *entry = find_route(window_handle);
+  if (entry == NULL) {
+    return PRISM_ERR_WINDOW_NOT_REGISTERED;
+  }
+  if (callbacks == NULL) {
+    entry->has_image = 0;
+    memset(&entry->image, 0, sizeof(entry->image));
+  } else {
+    entry->image = *callbacks;
+    entry->has_image = 1;
+  }
+  return PRISM_OK;
+}
+
+int32_t prism_bridge_window_request_image_full_reset(uint64_t window_handle) {
+  prism_bridge_runtime_init();
+  int32_t rc = prism_window_request_image_full_reset(window_handle);
+  if (rc == PRISM_ERR_STALE_WINDOW) {
+    g_router_stats.stale_handle_rejects += 1;
+  }
+  return rc;
+}
+
+static int32_t make_borrowed_mb_bytes(
+    const uint8_t *src,
+    size_t len,
+    moonbit_bytes_t *out_mb) {
+  if (out_mb == NULL || len > (size_t)INT32_MAX || (len > 0 && src == NULL)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  moonbit_bytes_t mb = moonbit_make_bytes_raw((int32_t)len);
+  if (mb == NULL) {
+    return PRISM_ERR_OUT_OF_MEMORY;
+  }
+  g_rc_stats.bytes_alloc_count += 1;
+  g_rc_stats.live_bytes_count += 1;
+  if (len > 0) {
+    memcpy(mb, src, len);
+  }
+  *out_mb = mb;
+  return PRISM_OK;
+}
+
+static void release_borrowed_mb_bytes(moonbit_bytes_t mb) {
+  if (mb != NULL) {
+    moonbit_decref(mb);
+    g_rc_stats.bytes_decref_count += 1;
+    g_rc_stats.live_bytes_count -= 1;
+  }
+}
+
+static int32_t make_borrowed_utf16le_mb_bytes(
+    const uint16_t *units,
+    int32_t unit_len,
+    moonbit_bytes_t *out_mb) {
+  if (out_mb == NULL || unit_len < 0 || unit_len > PRISM_IMAGE_MAX_PATH_UTF16_LEN ||
+      (unit_len > 0 && units == NULL)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  int32_t byte_len = unit_len * 2;
+  moonbit_bytes_t mb = moonbit_make_bytes_raw(byte_len);
+  if (mb == NULL) {
+    return PRISM_ERR_OUT_OF_MEMORY;
+  }
+  g_rc_stats.bytes_alloc_count += 1;
+  g_rc_stats.live_bytes_count += 1;
+  uint8_t *dst = (uint8_t *)mb;
+  for (int32_t i = 0; i < unit_len; i++) {
+    uint16_t u = units[i];
+    dst[(size_t)i * 2U + 0U] = (uint8_t)(u & 0xFFU);
+    dst[(size_t)i * 2U + 1U] = (uint8_t)((u >> 8) & 0xFFU);
+  }
+  *out_mb = mb;
+  return PRISM_OK;
+}
+
+int32_t prism_bridge_window_register_image_rgba8(
+    uint64_t window_handle,
+    int32_t image_id,
+    int32_t width,
+    int32_t height,
+    int32_t stride,
+    const uint8_t *pixel_bytes,
+    size_t pixel_len) {
+  int32_t init_rc = ensure_window_router_init();
+  if (init_rc != PRISM_OK) {
+    return init_rc;
+  }
+  moonbit_bytes_t mb = NULL;
+  int32_t mb_rc = make_borrowed_mb_bytes(pixel_bytes, pixel_len, &mb);
+  if (mb_rc != PRISM_OK) {
+    return mb_rc;
+  }
+  int32_t rc = prism_window_register_image_rgba8(
+      window_handle, image_id, width, height, stride, mb);
+  release_borrowed_mb_bytes(mb);
+  if (rc == PRISM_ERR_STALE_WINDOW) {
+    g_router_stats.stale_handle_rejects += 1;
+  }
+  return rc;
+}
+
+int32_t prism_bridge_window_register_image_encoded(
+    uint64_t window_handle,
+    int32_t image_id,
+    const uint8_t *encoded_bytes,
+    size_t encoded_len) {
+  int32_t init_rc = ensure_window_router_init();
+  if (init_rc != PRISM_OK) {
+    return init_rc;
+  }
+  moonbit_bytes_t mb = NULL;
+  int32_t mb_rc = make_borrowed_mb_bytes(encoded_bytes, encoded_len, &mb);
+  if (mb_rc != PRISM_OK) {
+    return mb_rc;
+  }
+  int32_t rc = prism_window_register_image_encoded(window_handle, image_id, mb);
+  release_borrowed_mb_bytes(mb);
+  if (rc == PRISM_ERR_STALE_WINDOW) {
+    g_router_stats.stale_handle_rejects += 1;
+  }
+  return rc;
+}
+
+int32_t prism_bridge_window_register_image_file_utf16(
+    uint64_t window_handle,
+    int32_t image_id,
+    const uint16_t *path_utf16,
+    int32_t path_utf16_len) {
+  int32_t init_rc = ensure_window_router_init();
+  if (init_rc != PRISM_OK) {
+    return init_rc;
+  }
+  moonbit_bytes_t mb = NULL;
+  int32_t mb_rc = make_borrowed_utf16le_mb_bytes(path_utf16, path_utf16_len, &mb);
+  if (mb_rc != PRISM_OK) {
+    return mb_rc;
+  }
+  int32_t rc = prism_window_register_image_file(window_handle, image_id, mb);
+  release_borrowed_mb_bytes(mb);
+  if (rc == PRISM_ERR_STALE_WINDOW) {
+    g_router_stats.stale_handle_rejects += 1;
+  }
+  return rc;
+}
+
+int32_t prism_bridge_window_update_image_rgba8(
+    uint64_t window_handle,
+    int32_t image_id,
+    int32_t width,
+    int32_t height,
+    int32_t stride,
+    const uint8_t *pixel_bytes,
+    size_t pixel_len) {
+  int32_t init_rc = ensure_window_router_init();
+  if (init_rc != PRISM_OK) {
+    return init_rc;
+  }
+  moonbit_bytes_t mb = NULL;
+  int32_t mb_rc = make_borrowed_mb_bytes(pixel_bytes, pixel_len, &mb);
+  if (mb_rc != PRISM_OK) {
+    return mb_rc;
+  }
+  int32_t rc = prism_window_update_image_rgba8(
+      window_handle, image_id, width, height, stride, mb);
+  release_borrowed_mb_bytes(mb);
+  if (rc == PRISM_ERR_STALE_WINDOW) {
+    g_router_stats.stale_handle_rejects += 1;
+  }
+  return rc;
+}
+
+int32_t prism_bridge_window_update_image_encoded(
+    uint64_t window_handle,
+    int32_t image_id,
+    const uint8_t *encoded_bytes,
+    size_t encoded_len) {
+  int32_t init_rc = ensure_window_router_init();
+  if (init_rc != PRISM_OK) {
+    return init_rc;
+  }
+  moonbit_bytes_t mb = NULL;
+  int32_t mb_rc = make_borrowed_mb_bytes(encoded_bytes, encoded_len, &mb);
+  if (mb_rc != PRISM_OK) {
+    return mb_rc;
+  }
+  int32_t rc = prism_window_update_image_encoded(window_handle, image_id, mb);
+  release_borrowed_mb_bytes(mb);
+  if (rc == PRISM_ERR_STALE_WINDOW) {
+    g_router_stats.stale_handle_rejects += 1;
+  }
+  return rc;
+}
+
+int32_t prism_bridge_window_update_image_file_utf16(
+    uint64_t window_handle,
+    int32_t image_id,
+    const uint16_t *path_utf16,
+    int32_t path_utf16_len) {
+  int32_t init_rc = ensure_window_router_init();
+  if (init_rc != PRISM_OK) {
+    return init_rc;
+  }
+  moonbit_bytes_t mb = NULL;
+  int32_t mb_rc = make_borrowed_utf16le_mb_bytes(path_utf16, path_utf16_len, &mb);
+  if (mb_rc != PRISM_OK) {
+    return mb_rc;
+  }
+  int32_t rc = prism_window_update_image_file(window_handle, image_id, mb);
+  release_borrowed_mb_bytes(mb);
+  if (rc == PRISM_ERR_STALE_WINDOW) {
+    g_router_stats.stale_handle_rejects += 1;
+  }
+  return rc;
+}
+
+int32_t prism_bridge_window_release_image(
+    uint64_t window_handle,
+    int32_t image_id) {
+  int32_t init_rc = ensure_window_router_init();
+  if (init_rc != PRISM_OK) {
+    return init_rc;
+  }
+  int32_t rc = prism_window_release_image(window_handle, image_id);
+  if (rc == PRISM_ERR_STALE_WINDOW) {
+    g_router_stats.stale_handle_rejects += 1;
+  }
+  return rc;
+}
+
 int32_t prism_bridge_window_query_drag_feedback(
     uint64_t window_handle,
     prism_drag_feedback_t *out_feedback) {
@@ -1216,6 +1606,53 @@ int32_t prism_bridge_window_active_count(void) {
 int32_t prism_bridge_runtime_is_clean(void) {
   prism_bridge_runtime_init();
   return prism_runtime_is_clean();
+}
+
+int32_t prism_bridge_query_initial_window_config(
+    prism_initial_window_config_t *out_config) {
+  if (out_config == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  prism_bridge_runtime_init();
+  int32_t rc = prism_query_initial_window_config();
+  if (rc != PRISM_OK) {
+    return rc;
+  }
+  return prism_spine_read_last_initial_window_config(out_config);
+}
+
+int32_t prism_bridge_probe_configure_external_app(int32_t mode) {
+  prism_bridge_runtime_init();
+  return prism_probe_configure_external_app(mode);
+}
+
+int32_t prism_bridge_window_advance_clock(
+    uint64_t window_handle,
+    int64_t now_ms) {
+  prism_bridge_runtime_init();
+  int32_t rc = prism_window_advance_clock(window_handle, now_ms);
+  if (rc == PRISM_ERR_STALE_WINDOW) {
+    g_router_stats.stale_handle_rejects += 1;
+  }
+  return rc;
+}
+
+int32_t prism_bridge_window_has_active_timers(uint64_t window_handle) {
+  prism_bridge_runtime_init();
+  int32_t rc = prism_window_has_active_timers(window_handle);
+  if (rc == PRISM_ERR_STALE_WINDOW) {
+    g_router_stats.stale_handle_rejects += 1;
+  }
+  return rc;
+}
+
+int32_t prism_bridge_window_last_key_handled(uint64_t window_handle) {
+  prism_bridge_runtime_init();
+  int32_t rc = prism_window_last_key_handled(window_handle);
+  if (rc == PRISM_ERR_STALE_WINDOW) {
+    g_router_stats.stale_handle_rejects += 1;
+  }
+  return rc;
 }
 
 prism_bridge_rc_stats_t prism_bridge_get_rc_stats(void) {

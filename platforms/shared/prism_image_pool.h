@@ -101,6 +101,20 @@ int32_t prism_image_pool_register_rgba8_with_id(
     const uint8_t *rgba8_pixels,
     int32_t stride_bytes);
 
+/*
+ * Deep-copies RGBA8 pixels under an explicit positive 31-bit `image_id` (`1..2147483647`),
+ * atomically replacing any existing entry for `image_id` (destroying its cached native
+ * handle and freeing old RGBA8 pixels). If validation or allocation fails, any existing
+ * entry for `image_id` is left untouched.
+ */
+int32_t prism_image_pool_upsert_rgba8_with_id(
+    prism_image_pool_t *pool,
+    int32_t image_id,
+    int32_t width,
+    int32_t height,
+    const uint8_t *rgba8_pixels,
+    int32_t stride_bytes);
+
 /* Looks up a read-only view for `image_id`, or NULL if not registered. */
 const prism_image_view_t *prism_image_pool_get(
     const prism_image_pool_t *pool,

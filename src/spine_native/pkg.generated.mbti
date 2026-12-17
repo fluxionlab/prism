@@ -1,10 +1,30 @@
 // Generated using `moon info`, DON'T EDIT IT
 package "fluxionlab/prism/spine_native"
 
+import {
+  "fluxionlab/prism/app",
+}
+
 // Values
+pub fn clear_initial_window_config() -> Unit
+
+pub fn clear_registered_app_root() -> Unit
+
+pub fn has_registered_app_root() -> Bool
+
+pub fn initial_window_config() -> @app.WindowConfig?
+
 pub fn inspect_utf16_units(String) -> Array[Int32]
 
+pub fn probe_configure_external_app(Int32) -> Int32
+
+pub fn query_initial_window_config() -> Int32
+
+pub fn register_app_root((@app.ViewCtx) -> Unit) -> Unit
+
 pub fn runtime_is_clean() -> Int32
+
+pub fn set_initial_window_config(@app.WindowConfig) -> Unit
 
 pub fn spine_active_session_count() -> Int32
 
@@ -26,11 +46,17 @@ pub fn window_ack_frame(UInt64, Int32) -> Int32
 
 pub fn window_active_count() -> Int32
 
+pub fn window_advance_clock(UInt64, Int64) -> Int32
+
 pub fn window_create(Int32, Double, Double, Double) -> UInt64
 
 pub fn window_create_app(Double, Double, Double) -> UInt64
 
 pub fn window_create_app_with_platform(Double, Double, Double, Int32) -> UInt64
+
+pub fn window_create_clock_probe_with_platform(Double, Double, Double, Int32) -> UInt64
+
+pub fn window_create_image_probe(Double, Double, Double) -> UInt64
 
 pub fn window_create_platform_probe_with_platform(Double, Double, Double, Int32) -> UInt64
 
@@ -43,6 +69,10 @@ pub fn window_destroy(UInt64) -> Int32
 pub fn window_dispatch_event_only_wire(UInt64, Bytes) -> Int32
 
 pub fn window_dispatch_event_wire(UInt64, Bytes) -> Int32
+
+pub fn window_has_active_timers(UInt64) -> Int32
+
+pub fn window_last_key_handled(UInt64) -> Int32
 
 pub fn window_query_diagnostics(UInt64) -> Int32
 
@@ -58,17 +88,33 @@ pub fn window_query_last_stats(UInt64) -> Int32
 
 pub fn window_query_workspace_snapshot(UInt64) -> Int32
 
+pub fn window_register_image_encoded(UInt64, Int32, Bytes) -> Int32
+
+pub fn window_register_image_file(UInt64, Int32, Bytes) -> Int32
+
+pub fn window_register_image_rgba8(UInt64, Int32, Int32, Int32, Int32, Bytes) -> Int32
+
 pub fn window_reject_frame(UInt64, Int32) -> Int32
+
+pub fn window_release_image(UInt64, Int32) -> Int32
 
 pub fn window_render_frame(UInt64) -> Int32
 
 pub fn window_request_a11y_full_reset(UInt64) -> Int32
+
+pub fn window_request_image_full_reset(UInt64) -> Int32
 
 pub fn window_request_menu_full_reset(UInt64) -> Int32
 
 pub fn window_set_platform(UInt64, Int32) -> Int32
 
 pub fn window_surface_lost(UInt64) -> Int32
+
+pub fn window_update_image_encoded(UInt64, Int32, Bytes) -> Int32
+
+pub fn window_update_image_file(UInt64, Int32, Bytes) -> Int32
+
+pub fn window_update_image_rgba8(UInt64, Int32, Int32, Int32, Int32, Bytes) -> Int32
 
 // Errors
 

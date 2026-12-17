@@ -2964,3 +2964,389 @@ pub fn decode_menu_update(
   }
   Ok({ seq, flags, root_ids, removed_ids, upserts })
 }
+
+///|
+/// Shared authoritative header validator for `ImageUpdateWire`.
+fn validate_image_update_header(
+  seq : Int32,
+  flags : Int32,
+) -> Result[Unit, ProtocolError] {
+  if seq < 0 {
+    return Err(ProtocolError::NegativeCount(offset=12, value=seq))
+  }
+  if (flags & IMAGE_UPDATE_FLAGS_VALID_MASK.lnot()) != 0 {
+    return Err(ProtocolError::InvalidFlags(offset=16, flags~))
+  }
+  Ok(())
+}
+
+///|
+/// Shared authoritative upsert record validator for `ImageUpsertRecordWire`.
+fn validate_image_upsert_record(
+  rec : ImageUpsertRecordWire,
+  rec_off : Int32,
+) -> Result[Int32, ProtocolError] {
+  if rec.image_id < IMAGE_ID_MIN {
+    return Err(ProtocolError::InvalidValue(offset=rec_off))
+  }
+  match rec.source {
+    Rgba8(width~, height~, stride~, bytes~) => {
+      if width < 1 || width > IMAGE_MAX_DIMENSION {
+        return Err(ProtocolError::InvalidValue(offset=rec_off + 8))
+      }
+      if height < 1 || height > IMAGE_MAX_DIMENSION {
+        return Err(ProtocolError::InvalidValue(offset=rec_off + 12))
+      }
+      let row_bytes64 = width.to_int64() * 4L
+      let tight_total64 = row_bytes64 * height.to_int64()
+      if tight_total64 <= 0L || tight_total64 > IMAGE_MAX_PAYLOAD_BYTES.to_int64() {
+        return Err(ProtocolError::InvalidValue(offset=rec_off + 8))
+      }
+      let stride64 = stride.to_int64()
+      if stride64 < row_bytes64 || stride64 > IMAGE_MAX_PAYLOAD_BYTES.to_int64() {
+        return Err(ProtocolError::InvalidValue(offset=rec_off + 16))
+      }
+      let min_bytes64 = (height.to_int64() - 1L) * stride64 + row_bytes64
+      if min_bytes64 <= 0L || min_bytes64 > IMAGE_MAX_PAYLOAD_BYTES.to_int64() {
+        return Err(ProtocolError::InvalidValue(offset=rec_off + 16))
+      }
+      let payload_len = bytes.length()
+      if payload_len > IMAGE_MAX_PAYLOAD_BYTES ||
+        payload_len.to_int64() < min_bytes64 {
+        return Err(ProtocolError::InvalidValue(offset=rec_off + 20))
+      }
+      Ok(payload_len)
+    }
+    EncodedBytes(bytes~) => {
+      let payload_len = bytes.length()
+      if payload_len < 1 || payload_len > IMAGE_MAX_PAYLOAD_BYTES {
+        return Err(ProtocolError::InvalidValue(offset=rec_off + 20))
+      }
+      Ok(payload_len)
+    }
+    FilePath(path~) => {
+      let u16_len = path.length()
+      if u16_len < 1 || u16_len > IMAGE_MAX_PATH_UTF16_LEN {
+        return Err(ProtocolError::InvalidValue(offset=rec_off + 20))
+      }
+      for i = 0; i < u16_len; i = i + 1 {
+        if path.code_unit_at(i).to_int() == 0 {
+          return Err(
+            ProtocolError::InvalidValue(
+              offset=rec_off + IMAGE_UPSERT_HEADER_BYTES + i * 2,
+            ),
+          )
+        }
+      }
+      Ok(u16_len * 2)
+    }
+  }
+}
+
+///|
+/// Encodes an `ImageUpdateWire` into an 8-byte aligned little-endian binary packet
+/// (`"PRMI"` v1): 32B top-level header + 8B-aligned removed IDs + 8B-aligned
+/// 32B-header variable-length `ImageUpsertRecordWire` records.
+pub fn encode_image_update(
+  update : ImageUpdateWire,
+) -> Result[Bytes, ProtocolError] {
+  if validate_image_update_header(update.seq, update.flags) is Err(e) {
+    return Err(e)
+  }
+  let remove_count = update.removed_ids.length()
+  let upsert_count = update.upserts.length()
+  let seen_removed : Map[Int32, Unit] = Map([])
+  for i = 0; i < remove_count; i = i + 1 {
+    let rid = update.removed_ids[i]
+    if rid < IMAGE_ID_MIN || seen_removed.contains(rid) {
+      return Err(
+        ProtocolError::InvalidValue(offset=IMAGE_UPDATE_HEADER_BYTES + i * 4),
+      )
+    }
+    seen_removed[rid] = ()
+  }
+  let seen_upserts : Map[Int32, Unit] = Map([])
+  let mut cursor64 = image_update_upserts_offset(remove_count).to_int64()
+  for i = 0; i < upsert_count; i = i + 1 {
+    let rec = update.upserts[i]
+    let rec_off = cursor64.to_int()
+    if seen_upserts.contains(rec.image_id) || seen_removed.contains(rec.image_id) {
+      return Err(ProtocolError::InvalidValue(offset=rec_off))
+    }
+    let payload_len = match validate_image_upsert_record(rec, rec_off) {
+      Ok(n) => n
+      Err(e) => return Err(e)
+    }
+    seen_upserts[rec.image_id] = ()
+    let raw_rec64 = IMAGE_UPSERT_HEADER_BYTES.to_int64() +
+      payload_len.to_int64()
+    let aligned_rec64 = ((raw_rec64 + 7L) / 8L) * 8L
+    cursor64 = cursor64 + aligned_rec64
+    if cursor64 > 2147483647L {
+      return Err(ProtocolError::InvalidValue(offset=8))
+    }
+  }
+  let total_bytes = cursor64.to_int()
+  let buf = Buffer(capacity=total_bytes)
+  // 32-byte top-level header (`8 × i32`)
+  write_u32_le(buf, IMAGE_UPDATE_MAGIC)
+  write_i32_le(buf, PROTOCOL_VERSION)
+  write_i32_le(buf, total_bytes)
+  write_i32_le(buf, update.seq)
+  write_i32_le(buf, update.flags)
+  write_i32_le(buf, remove_count)
+  write_i32_le(buf, upsert_count)
+  write_i32_le(buf, 0) // reserved = 0 at offset +28
+  // Removed IDs section + odd-count 4-byte zero pad
+  for i = 0; i < remove_count; i = i + 1 {
+    write_i32_le(buf, update.removed_ids[i])
+  }
+  if (remove_count & 1) == 1 {
+    write_i32_le(buf, 0)
+  }
+  // Upsert records
+  for i = 0; i < upsert_count; i = i + 1 {
+    let rec = update.upserts[i]
+    let payload_len = match rec.source {
+      Rgba8(width~, height~, stride~, bytes~) => {
+        let plen = bytes.length()
+        write_i32_le(buf, rec.image_id)
+        write_i32_le(buf, IMAGE_SOURCE_RGBA8)
+        write_i32_le(buf, width)
+        write_i32_le(buf, height)
+        write_i32_le(buf, stride)
+        write_i32_le(buf, plen)
+        write_i32_le(buf, 0)
+        write_i32_le(buf, 0)
+        buf.write_bytesview(bytes[:])
+        plen
+      }
+      EncodedBytes(bytes~) => {
+        let plen = bytes.length()
+        write_i32_le(buf, rec.image_id)
+        write_i32_le(buf, IMAGE_SOURCE_ENCODED_BYTES)
+        write_i32_le(buf, 0)
+        write_i32_le(buf, 0)
+        write_i32_le(buf, 0)
+        write_i32_le(buf, plen)
+        write_i32_le(buf, 0)
+        write_i32_le(buf, 0)
+        buf.write_bytesview(bytes[:])
+        plen
+      }
+      FilePath(path~) => {
+        let plen = path.length() * 2
+        write_i32_le(buf, rec.image_id)
+        write_i32_le(buf, IMAGE_SOURCE_FILE_PATH)
+        write_i32_le(buf, 0)
+        write_i32_le(buf, 0)
+        write_i32_le(buf, 0)
+        write_i32_le(buf, plen)
+        write_i32_le(buf, 0)
+        write_i32_le(buf, 0)
+        write_utf16le_raw(buf, path)
+        plen
+      }
+    }
+    let raw_bytes = IMAGE_UPSERT_HEADER_BYTES + payload_len
+    let aligned_bytes = ((raw_bytes + 7) / WIRE_ALIGNMENT) * WIRE_ALIGNMENT
+    for _p = raw_bytes; _p < aligned_bytes; _p = _p + 1 {
+      buf.write_byte(b'\x00')
+    }
+  }
+  Ok(buf.to_bytes())
+}
+
+///|
+/// Decodes and strictly validates an 8-byte aligned little-endian `ImageUpdateWire`
+/// packet (`"PRMI"` v1), rejecting truncation, misalignment, bad magic/version/flags,
+/// invalid source tags/IDs/dimensions/stride/payloads, NUL code units in file paths,
+/// non-zero reserved/padding bytes, and trailing bytes.
+pub fn decode_image_update(
+  bytes : Bytes,
+) -> Result[ImageUpdateWire, ProtocolError] {
+  let len = bytes.length()
+  if len < IMAGE_UPDATE_HEADER_BYTES {
+    return Err(ProtocolError::TruncatedHeader)
+  }
+  let magic = read_u32_le_at(bytes, 0)
+  if magic != IMAGE_UPDATE_MAGIC {
+    return Err(ProtocolError::InvalidMagic(magic))
+  }
+  let version = read_i32_le_at(bytes, 4)
+  if version != PROTOCOL_VERSION {
+    return Err(ProtocolError::UnsupportedVersion(version))
+  }
+  if len % WIRE_ALIGNMENT != 0 {
+    return Err(ProtocolError::UnalignedLength(len))
+  }
+  let total_bytes = read_i32_le_at(bytes, 8)
+  if total_bytes < IMAGE_UPDATE_HEADER_BYTES {
+    return Err(
+      ProtocolError::LengthMismatch(
+        expected=IMAGE_UPDATE_HEADER_BYTES,
+        actual=total_bytes,
+      ),
+    )
+  }
+  if total_bytes % WIRE_ALIGNMENT != 0 {
+    return Err(ProtocolError::UnalignedLength(total_bytes))
+  }
+  if len < total_bytes {
+    return Err(ProtocolError::TruncatedPayload(offset=len))
+  }
+  if len > total_bytes {
+    return Err(ProtocolError::TrailingBytes(offset=total_bytes))
+  }
+  let seq = read_i32_le_at(bytes, 12)
+  let flags = read_i32_le_at(bytes, 16)
+  if validate_image_update_header(seq, flags) is Err(e) {
+    return Err(e)
+  }
+  let remove_count = read_i32_le_at(bytes, 20)
+  if remove_count < 0 {
+    return Err(ProtocolError::NegativeCount(offset=20, value=remove_count))
+  }
+  let upsert_count = read_i32_le_at(bytes, 24)
+  if upsert_count < 0 {
+    return Err(ProtocolError::NegativeCount(offset=24, value=upsert_count))
+  }
+  if check_zero_i32_at(bytes, 28) is Err(e) {
+    return Err(e)
+  }
+  let remove_pad64 : Int64 = if (remove_count & 1) == 1 { 4L } else { 0L }
+  let upserts_off64 = IMAGE_UPDATE_HEADER_BYTES.to_int64() +
+    remove_count.to_int64() * 4L +
+    remove_pad64
+  if upserts_off64 > total_bytes.to_int64() {
+    return Err(ProtocolError::TruncatedPayload(offset=total_bytes))
+  }
+  let min_upserts_bytes64 = upsert_count.to_int64() *
+    IMAGE_UPSERT_HEADER_BYTES.to_int64()
+  if upserts_off64 + min_upserts_bytes64 > total_bytes.to_int64() {
+    return Err(ProtocolError::TruncatedPayload(offset=total_bytes))
+  }
+  let removed_ids : Array[Int32] = Array(capacity=remove_count)
+  let seen_removed : Map[Int32, Unit] = Map([])
+  let mut cursor = IMAGE_UPDATE_HEADER_BYTES
+  for _i = 0; _i < remove_count; _i = _i + 1 {
+    let rid = read_i32_le_at(bytes, cursor)
+    if rid < IMAGE_ID_MIN || seen_removed.contains(rid) {
+      return Err(ProtocolError::InvalidValue(offset=cursor))
+    }
+    seen_removed[rid] = ()
+    removed_ids.push(rid)
+    cursor = cursor + 4
+  }
+  if (remove_count & 1) == 1 {
+    if check_zero_i32_at(bytes, cursor) is Err(e) {
+      return Err(e)
+    }
+    cursor = cursor + 4
+  }
+  let upserts : Array[ImageUpsertRecordWire] = Array(capacity=upsert_count)
+  let seen_upserts : Map[Int32, Unit] = Map([])
+  for _i = 0; _i < upsert_count; _i = _i + 1 {
+    let rec_off = cursor
+    if rec_off.to_int64() + IMAGE_UPSERT_HEADER_BYTES.to_int64() >
+      total_bytes.to_int64() {
+      return Err(ProtocolError::TruncatedPayload(offset=total_bytes))
+    }
+    let image_id = read_i32_le_at(bytes, rec_off)
+    if image_id < IMAGE_ID_MIN ||
+      seen_upserts.contains(image_id) ||
+      seen_removed.contains(image_id) {
+      return Err(ProtocolError::InvalidValue(offset=rec_off))
+    }
+    let source_kind = read_i32_le_at(bytes, rec_off + 4)
+    if source_kind < IMAGE_SOURCE_MIN || source_kind > IMAGE_SOURCE_MAX {
+      return Err(
+        ProtocolError::InvalidEnumTag(offset=rec_off + 4, tag=source_kind),
+      )
+    }
+    let width = read_i32_le_at(bytes, rec_off + 8)
+    let height = read_i32_le_at(bytes, rec_off + 12)
+    let stride = read_i32_le_at(bytes, rec_off + 16)
+    let payload_len = read_i32_le_at(bytes, rec_off + 20)
+    if payload_len < 0 {
+      return Err(
+        ProtocolError::NegativeCount(offset=rec_off + 20, value=payload_len),
+      )
+    }
+    if payload_len > IMAGE_MAX_PAYLOAD_BYTES {
+      return Err(ProtocolError::InvalidValue(offset=rec_off + 20))
+    }
+    if check_zero_i32_at(bytes, rec_off + 24) is Err(e) {
+      return Err(e)
+    }
+    if check_zero_i32_at(bytes, rec_off + 28) is Err(e) {
+      return Err(e)
+    }
+    let raw_rec64 = IMAGE_UPSERT_HEADER_BYTES.to_int64() +
+      payload_len.to_int64()
+    let aligned_rec64 = ((raw_rec64 + 7L) / 8L) * 8L
+    if rec_off.to_int64() + aligned_rec64 > total_bytes.to_int64() {
+      return Err(ProtocolError::TruncatedPayload(offset=total_bytes))
+    }
+    let payload_off = rec_off + IMAGE_UPSERT_HEADER_BYTES
+    let rec_end = rec_off + aligned_rec64.to_int()
+    let source : ImageSourceWire = match source_kind {
+      0 => {
+        let pixel_bytes = bytes[payload_off:payload_off + payload_len].to_owned()
+        ImageSourceWire::Rgba8(width~, height~, stride~, bytes=pixel_bytes)
+      }
+      1 => {
+        if width != 0 {
+          return Err(ProtocolError::InvalidValue(offset=rec_off + 8))
+        }
+        if height != 0 {
+          return Err(ProtocolError::InvalidValue(offset=rec_off + 12))
+        }
+        if stride != 0 {
+          return Err(ProtocolError::InvalidValue(offset=rec_off + 16))
+        }
+        if payload_len < 1 {
+          return Err(ProtocolError::InvalidValue(offset=rec_off + 20))
+        }
+        let encoded = bytes[payload_off:payload_off + payload_len].to_owned()
+        ImageSourceWire::EncodedBytes(bytes=encoded)
+      }
+      _ => {
+        if width != 0 {
+          return Err(ProtocolError::InvalidValue(offset=rec_off + 8))
+        }
+        if height != 0 {
+          return Err(ProtocolError::InvalidValue(offset=rec_off + 12))
+        }
+        if stride != 0 {
+          return Err(ProtocolError::InvalidValue(offset=rec_off + 16))
+        }
+        if payload_len < 2 || (payload_len & 1) != 0 {
+          return Err(ProtocolError::InvalidValue(offset=rec_off + 20))
+        }
+        let u16_len = payload_len / 2
+        if u16_len > IMAGE_MAX_PATH_UTF16_LEN {
+          return Err(ProtocolError::InvalidValue(offset=rec_off + 20))
+        }
+        let path = read_utf16le_slice(bytes, payload_off, u16_len)
+        ImageSourceWire::FilePath(path~)
+      }
+    }
+    let rec : ImageUpsertRecordWire = { image_id, source }
+    if validate_image_upsert_record(rec, rec_off) is Err(e) {
+      return Err(e)
+    }
+    for p = payload_off + payload_len; p < rec_end; p = p + 1 {
+      if bytes[p] != b'\x00' {
+        return Err(ProtocolError::NonZeroPadding(offset=p))
+      }
+    }
+    seen_upserts[image_id] = ()
+    upserts.push(rec)
+    cursor = rec_end
+  }
+  if cursor != total_bytes {
+    return Err(ProtocolError::TrailingBytes(offset=cursor))
+  }
+  Ok({ seq, flags, removed_ids, upserts })
+}

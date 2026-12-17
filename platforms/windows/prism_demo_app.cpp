@@ -15,13 +15,18 @@
 
 struct demo_cli_options_t {
   int32_t smoke_exit_after_frames; /* 0 = interactive mode, >= 1 = automated smoke mode */
+  int32_t has_blink_ms;
   int32_t blink_ms;                /* 0 = disabled, > 0 = SetTimer caret blink interval */
   int32_t has_timeout_ms;
   int32_t timeout_ms;
+  int32_t has_width;
   double width;
+  int32_t has_height;
   double height;
+  int32_t has_appearance;
   prism_windows_appearance_t appearance;
   prism_windows_backend_t backend;
+  int32_t has_title;
   const char *title;
   int32_t show_help;
 };
@@ -147,14 +152,17 @@ static int parse_cli(int argc, char **argv, demo_cli_options_t *opts) {
     }
     if (std::strcmp(arg, "--dark") == 0) {
       opts->appearance = PRISM_WINDOWS_APPEARANCE_DARK;
+      opts->has_appearance = 1;
       continue;
     }
     if (std::strcmp(arg, "--light") == 0) {
       opts->appearance = PRISM_WINDOWS_APPEARANCE_LIGHT;
+      opts->has_appearance = 1;
       continue;
     }
     if (std::strcmp(arg, "--system") == 0) {
       opts->appearance = PRISM_WINDOWS_APPEARANCE_SYSTEM;
+      opts->has_appearance = 1;
       continue;
     }
 
@@ -181,6 +189,7 @@ static int parse_cli(int argc, char **argv, demo_cli_options_t *opts) {
             val);
         return 0;
       }
+      opts->has_blink_ms = 1;
       continue;
     }
 
@@ -208,6 +217,7 @@ static int parse_cli(int argc, char **argv, demo_cli_options_t *opts) {
             val);
         return 0;
       }
+      opts->has_width = 1;
       continue;
     }
 
@@ -221,6 +231,7 @@ static int parse_cli(int argc, char **argv, demo_cli_options_t *opts) {
             val);
         return 0;
       }
+      opts->has_height = 1;
       continue;
     }
 
@@ -232,6 +243,7 @@ static int parse_cli(int argc, char **argv, demo_cli_options_t *opts) {
         return 0;
       }
       opts->title = val;
+      opts->has_title = 1;
       continue;
     }
 
@@ -263,14 +275,15 @@ static int parse_cli(int argc, char **argv, demo_cli_options_t *opts) {
   return 1;
 }
 
-static int32_t compute_smoke_timeout_ms(const demo_cli_options_t *opts) {
+static int32_t compute_smoke_timeout_ms(const demo_cli_options_t *opts, int32_t effective_blink_ms) {
   if (opts->has_timeout_ms) {
     return opts->timeout_ms;
   }
   if (opts->smoke_exit_after_frames <= 0) {
     return 0;
   }
-  int64_t per_frame_ms = (opts->blink_ms > 50) ? static_cast<int64_t>(opts->blink_ms) : 50;
+  int64_t per_frame_ms =
+      (effective_blink_ms > 50) ? static_cast<int64_t>(effective_blink_ms) : 50;
   int64_t computed = static_cast<int64_t>(opts->smoke_exit_after_frames) * per_frame_ms * 4 + 5000;
   if (computed < 10000) computed = 10000;
   if (computed > 60000) computed = 60000;
@@ -290,6 +303,7 @@ int main(int argc, char **argv) {
   int32_t init_render_rc = PRISM_OK;
   int32_t focus_rc = PRISM_OK;
   int32_t run_rc = PRISM_OK;
+  int32_t is_workspace_root = 0;
   size_t leaked_pool = 0;
   prism_windows_host_stats_t st_before;
   prism_windows_host_stats_t st_after;
@@ -300,22 +314,57 @@ int main(int argc, char **argv) {
   std::memset(&final_stats, 0, sizeof(final_stats));
   std::memset(&final_diag, 0, sizeof(final_diag));
 
-  int32_t timeout_ms = compute_smoke_timeout_ms(&opts);
-
   prism_windows_host_config_t cfg = prism_windows_host_onscreen_config(PRISM_APP_KIND_CUSTOM);
+  cfg.title_utf8 = opts.title;
   cfg.logical_width = opts.width;
   cfg.logical_height = opts.height;
+  cfg.appearance = opts.appearance;
+  cfg.vsync_coalescing = 1;
+  cfg.caret_blink_interval_ms = opts.blink_ms;
+
+  /*
+   * REQ-03 / D-03 / N-04: Query optional initial WindowConfig registered by
+   * MoonBit code before creating the OS window; explicit CLI flags take
+   * strictly higher priority.
+   */
+  prism_initial_window_config_t init_cfg;
+  std::memset(&init_cfg, 0, sizeof(init_cfg));
+  if (prism_bridge_query_initial_window_config(&init_cfg) == PRISM_OK &&
+      init_cfg.has_config == 1) {
+    prism_windows_host_apply_initial_window_config(&cfg, &init_cfg);
+  }
+  if (opts.has_width) {
+    cfg.logical_width = opts.width;
+  }
+  if (opts.has_height) {
+    cfg.logical_height = opts.height;
+  }
   if (cfg.logical_width < cfg.min_logical_width) {
     cfg.min_logical_width = cfg.logical_width;
   }
   if (cfg.logical_height < cfg.min_logical_height) {
     cfg.min_logical_height = cfg.logical_height;
   }
-  cfg.appearance = opts.appearance;
+  if (cfg.max_logical_width > 0.0 && cfg.logical_width > cfg.max_logical_width) {
+    cfg.max_logical_width = cfg.logical_width;
+  }
+  if (cfg.max_logical_height > 0.0 && cfg.logical_height > cfg.max_logical_height) {
+    cfg.max_logical_height = cfg.logical_height;
+  }
+  if (opts.has_appearance) {
+    cfg.appearance = opts.appearance;
+  }
   cfg.requested_backend = opts.backend;
-  cfg.vsync_coalescing = 1;
-  cfg.title_utf8 = opts.title;
-  cfg.caret_blink_interval_ms = opts.blink_ms;
+  if (opts.has_title) {
+    cfg.title_utf8 = opts.title;
+  }
+  if (opts.has_blink_ms) {
+    cfg.caret_blink_interval_ms = opts.blink_ms;
+  }
+
+  int32_t effective_vsync = cfg.vsync_coalescing;
+  int32_t effective_blink_ms = cfg.caret_blink_interval_ms;
+  int32_t timeout_ms = compute_smoke_timeout_ms(&opts, effective_blink_ms);
 
   prism_windows_host_t *host = prism_windows_host_create(&cfg);
   if (host == nullptr) {
@@ -326,11 +375,21 @@ int main(int argc, char **argv) {
   init_render_rc = prism_windows_host_render_frame(host);
   if (init_render_rc == PRISM_OK && opts.smoke_exit_after_frames > 0) {
     /*
-     * Focus the workspace editor in smoke mode so CaretBlinkTick drives real
-     * non-noop micro-damage redraws rather than empty noop frames (N-04).
+     * Focus the workspace editor in smoke mode ONLY when the mounted root is
+     * workspace_app_root so external custom roots do not depend on workspace
+     * actions (N-04).
      */
-    focus_rc = prism_windows_host_send_workspace_action(
-        host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0);
+    prism_workspace_snapshot_t ws_snap;
+    std::memset(&ws_snap, 0, sizeof(ws_snap));
+    is_workspace_root =
+        (prism_windows_host_query_workspace_snapshot(host, &ws_snap) == PRISM_OK &&
+         ws_snap.valid == 1)
+            ? 1
+            : 0;
+    if (is_workspace_root) {
+      focus_rc = prism_windows_host_send_workspace_action(
+          host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0);
+    }
   }
 
   st_before = prism_windows_host_get_stats(host);
@@ -464,8 +523,9 @@ int main(int argc, char **argv) {
                    static_cast<int>(st_after.window_mode));
       failures += 1;
     }
-    if (st_after.vsync_coalescing_enabled != 1) {
-      std::fprintf(stderr, "FAIL: expected vsync_coalescing_enabled == 1, got %d\n",
+    if (st_after.vsync_coalescing_enabled != effective_vsync) {
+      std::fprintf(stderr, "FAIL: expected vsync_coalescing_enabled == %d, got %d\n",
+                   effective_vsync,
                    st_after.vsync_coalescing_enabled);
       failures += 1;
     }
@@ -500,7 +560,9 @@ int main(int argc, char **argv) {
                    st_after.vsync_ticks_fired);
       failures += 1;
     }
-    if (opts.blink_ms > 0) {
+    int expect_blink =
+        (effective_blink_ms > 0 && (is_workspace_root || st_before.has_focused_editor)) ? 1 : 0;
+    if (expect_blink) {
       if (st_before.caret_blink_timer_active != 1) {
         std::fprintf(stderr, "FAIL: expected caret blink timer active before Win32 loop\n");
         failures += 1;
@@ -518,7 +580,8 @@ int main(int argc, char **argv) {
         failures += 1;
       }
     }
-    int32_t min_presents = (opts.blink_ms > 0 && opts.smoke_exit_after_frames >= 3) ? 3 : 1;
+    int32_t min_presents =
+        (expect_blink && opts.smoke_exit_after_frames >= 3) ? 3 : 1;
     if (st_after.dxgi_swapchain_active == 1) {
       if (st_after.dxgi_present_frames < min_presents) {
         std::fprintf(stderr, "FAIL: expected dxgi_present_frames >= %d, got %d\n",
@@ -541,12 +604,18 @@ int main(int argc, char **argv) {
       }
     }
 
+    if (is_workspace_root && st_after.image_draw_calls < 1) {
+      std::fprintf(stderr, "FAIL: expected image_draw_calls >= 1 (MoonBit workspace icon), got %d\n",
+                   st_after.image_draw_calls);
+      failures += 1;
+    }
+
     if (failures != 0) {
       std::fprintf(
           stderr,
           "WINDOWS_DEMO_SMOKE_FAIL failures=%d frames=%d backing_draws=%d blink_ticks=%d "
           "timed_out=%d active_windows=%d hmenu_live=%d haccel_live=%d drop_target_live=%d "
-          "uia_live=%d dw_live=%d image_live=%d solid_brush_live=%d swapchain_live=%d runtime_clean=%d\n",
+          "uia_live=%d dw_live=%d image_draws=%d image_live=%d solid_brush_live=%d swapchain_live=%d runtime_clean=%d\n",
           failures,
           loop_frames,
           loop_backing_draws,
@@ -558,6 +627,7 @@ int main(int argc, char **argv) {
           drop_target_live,
           uia_live,
           dw_live,
+          st_after.image_draw_calls,
           image_live,
           solid_brush_live,
           swapchain_live,
@@ -571,7 +641,7 @@ int main(int argc, char **argv) {
         "dxgi_dirty_presents=%d gdi_presents=%d vsync_timer_ticks=%d appearance=%d "
         "dwm_dark_applied=%d moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=%d "
         "active_windows=%d hmenu_live=%d haccel_live=%d drop_target_live=%d uia_live=%d "
-        "dw_live=%d image_live=%d solid_brush_live=%d swapchain_live=%d runtime_clean=%d\n",
+        "dw_live=%d image_draws=%d image_live=%d solid_brush_live=%d swapchain_live=%d runtime_clean=%d\n",
         loop_frames,
         loop_backing_draws,
         st_after.backing_draw_count,
@@ -595,6 +665,7 @@ int main(int argc, char **argv) {
         drop_target_live,
         uia_live,
         dw_live,
+        st_after.image_draw_calls,
         image_live,
         solid_brush_live,
         swapchain_live,

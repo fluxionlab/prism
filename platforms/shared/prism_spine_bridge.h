@@ -43,6 +43,11 @@ typedef struct prism_window_shell_callbacks {
   prism_window_on_menu_update_fn on_menu_update;
 } prism_window_shell_callbacks_t;
 
+typedef struct prism_window_image_callbacks {
+  void *user_data;
+  prism_window_on_image_update_fn on_image_update;
+} prism_window_image_callbacks_t;
+
 typedef struct prism_window_router_stats {
   int64_t registered_windows;
   int64_t dropped_measure_callbacks;
@@ -51,6 +56,7 @@ typedef struct prism_window_router_stats {
   int64_t stale_handle_rejects;
   int64_t dropped_a11y_callbacks;
   int64_t dropped_menu_callbacks;
+  int64_t dropped_image_callbacks;
 } prism_window_router_stats_t;
 
 /*
@@ -202,6 +208,26 @@ int32_t prism_bridge_window_create_platform_probe_with_platform(
     const prism_window_callbacks_t *callbacks,
     uint64_t *out_handle);
 
+/* Creates a generational image pipeline probe window and registers its callbacks. */
+int32_t prism_bridge_window_create_image_probe(
+    double width,
+    double height,
+    double scale_factor,
+    const prism_window_callbacks_t *callbacks,
+    uint64_t *out_handle);
+
+/*
+ * Creates a generational clock/Tooltip/AltGr/ScrollView probe window with
+ * explicit initial `platform_tag` (`PRISM_PLATFORM_MACOS` or `PRISM_PLATFORM_WINDOWS`).
+ */
+int32_t prism_bridge_window_create_clock_probe_with_platform(
+    double width,
+    double height,
+    double scale_factor,
+    int32_t platform_tag,
+    const prism_window_callbacks_t *callbacks,
+    uint64_t *out_handle);
+
 /*
  * Renders one candidate `FrameCommit` for `window_handle`. Does NOT advance
  * `host_confirmed_ids`; caller must invoke `prism_bridge_window_ack_frame` or
@@ -337,6 +363,64 @@ int32_t prism_bridge_window_set_shell_callbacks(
 /* Requests a full-reset MenuUpdate on the next rendered frame for `window_handle`. */
 int32_t prism_bridge_window_request_menu_full_reset(uint64_t window_handle);
 
+/* ---- Per-window ImageUpdate ("PRMI" v1) callbacks & MoonBit image registry API (D-01) ---- */
+
+/*
+ * Attaches or clears (when `callbacks == NULL`) optional per-window ImageUpdate
+ * ("PRMI" v1) delivery for a registered `window_handle`.
+ */
+int32_t prism_bridge_window_set_image_callbacks(
+    uint64_t window_handle,
+    const prism_window_image_callbacks_t *callbacks);
+
+/* Requests a full-reset ImageUpdate on the next rendered frame for `window_handle`. */
+int32_t prism_bridge_window_request_image_full_reset(uint64_t window_handle);
+
+/*
+ * Registers/updates/releases images in MoonBit's `DesktopRuntime` image registry
+ * (emitted via `"PRMI"` on the next frame). For register functions, pass `image_id == 0`
+ * to auto-allocate; returns the assigned `image_id > 0` or negative `PRISM_ERR_*`.
+ */
+int32_t prism_bridge_window_register_image_rgba8(
+    uint64_t window_handle,
+    int32_t image_id,
+    int32_t width,
+    int32_t height,
+    int32_t stride,
+    const uint8_t *pixel_bytes,
+    size_t pixel_len);
+int32_t prism_bridge_window_register_image_encoded(
+    uint64_t window_handle,
+    int32_t image_id,
+    const uint8_t *encoded_bytes,
+    size_t encoded_len);
+int32_t prism_bridge_window_register_image_file_utf16(
+    uint64_t window_handle,
+    int32_t image_id,
+    const uint16_t *path_utf16,
+    int32_t path_utf16_len);
+int32_t prism_bridge_window_update_image_rgba8(
+    uint64_t window_handle,
+    int32_t image_id,
+    int32_t width,
+    int32_t height,
+    int32_t stride,
+    const uint8_t *pixel_bytes,
+    size_t pixel_len);
+int32_t prism_bridge_window_update_image_encoded(
+    uint64_t window_handle,
+    int32_t image_id,
+    const uint8_t *encoded_bytes,
+    size_t encoded_len);
+int32_t prism_bridge_window_update_image_file_utf16(
+    uint64_t window_handle,
+    int32_t image_id,
+    const uint16_t *path_utf16,
+    int32_t path_utf16_len);
+int32_t prism_bridge_window_release_image(
+    uint64_t window_handle,
+    int32_t image_id);
+
 /* Queries non-reentrant DragFeedback (and caches all normalized dropped paths). */
 int32_t prism_bridge_window_query_drag_feedback(
     uint64_t window_handle,
@@ -357,6 +441,44 @@ int32_t prism_bridge_window_active_count(void);
 
 /* Returns 1 iff zero windows are open and the shared `@delta.Runtime` reports `is_clean()`. */
 int32_t prism_bridge_runtime_is_clean(void);
+
+/* ---- External app window config, monotonic clock & key-handled query API (D-03, D-04) ---- */
+
+/*
+ * Queries the optional initial native `WindowConfig` registered via
+ * `set_initial_window_config` before OS window creation. Returns PRISM_OK and
+ * sets `out_config->has_config` to 1 (configured) or 0 (not configured).
+ */
+int32_t prism_bridge_query_initial_window_config(
+    prism_initial_window_config_t *out_config);
+
+/*
+ * Test-probe helper configuring/clearing external root + initial WindowConfig
+ * fixtures (`0 = clear`, `1 = v1+dark`, `2 = v2+light`, `3 = v1 only`).
+ */
+int32_t prism_bridge_probe_configure_external_app(int32_t mode);
+
+/*
+ * Monotonically advances `window_handle`'s clock to `now_ms` (`>= 0`).
+ * Returns 1 iff any timer or animation produced a state change, 0 if unchanged,
+ * or negative `PRISM_ERR_*` (`PRISM_ERR_STALE_WINDOW` increments stale rejects).
+ */
+int32_t prism_bridge_window_advance_clock(
+    uint64_t window_handle,
+    int64_t now_ms);
+
+/*
+ * Returns 1 iff `window_handle` has pending hover delay timers or unconverged
+ * smooth-scroll animations, 0 when idle, or negative `PRISM_ERR_*`.
+ */
+int32_t prism_bridge_window_has_active_timers(uint64_t window_handle);
+
+/*
+ * Returns 1 iff the most recently dispatched event on `window_handle` was a
+ * `KeyEvent` consumed by `FocusManager` or `MenuBar` shortcuts, 0 otherwise,
+ * or negative `PRISM_ERR_*`.
+ */
+int32_t prism_bridge_window_last_key_handled(uint64_t window_handle);
 
 /* Returns exact MoonBit runtime init & moonbit_make_bytes_raw/decref balance stats. */
 prism_bridge_rc_stats_t prism_bridge_get_rc_stats(void);

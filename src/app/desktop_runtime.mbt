@@ -8,6 +8,7 @@ pub(all) enum WindowError {
   InvalidDimensions
   Protocol(@wire.ProtocolError)
   FrameAck(FrameAckError)
+  Image(ImageError)
 }
 
 ///|
@@ -19,6 +20,7 @@ priv struct WindowSlot {
   mut last_destroyed_stats : FrameStats?
   mut pending_teardown_a11y_wire : Bytes?
   mut pending_teardown_menu_wire : Bytes?
+  mut pending_teardown_image_wire : Bytes?
 }
 
 ///|
@@ -168,6 +170,7 @@ pub fn DesktopRuntime::create_window(
     slot.session = Some(session)
     slot.pending_teardown_a11y_wire = None
     slot.pending_teardown_menu_wire = None
+    slot.pending_teardown_image_wire = None
     @wire.WindowHandle::new(window_id=idx + 1, host_generation=slot.generation)
   } else {
     let idx = self.slots.length()
@@ -179,6 +182,7 @@ pub fn DesktopRuntime::create_window(
       last_destroyed_stats: None,
       pending_teardown_a11y_wire: None,
       pending_teardown_menu_wire: None,
+      pending_teardown_image_wire: None,
     })
     @wire.WindowHandle::new(window_id=idx + 1, host_generation=1)
   }
@@ -254,6 +258,19 @@ pub fn DesktopRuntime::has_active_timers_or_animations(
   match self.resolve_live(handle) {
     Err(e) => Err(e)
     Ok((_, session)) => Ok(session.has_active_timers_or_animations())
+  }
+}
+
+///|
+/// Returns `true` iff the most recently dispatched event on `handle` was a
+/// `HostEvent::KeyEvent` consumed by `FocusManager` or `MenuBar` shortcuts.
+pub fn DesktopRuntime::last_key_handled(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[Bool, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.last_key_handled())
   }
 }
 
@@ -409,6 +426,7 @@ pub fn DesktopRuntime::destroy_window_wire(
       let commit_bytes = session.destroy_wire(measurer)
       let teardown_a11y = session.take_pending_a11y_update_wire()
       let teardown_menu = session.take_pending_menu_update_wire()
+      let teardown_image = session.take_pending_image_update_wire()
       let diag = session.diagnostics()
       let stats = session.last_stats()
       let slot = self.slots[idx]
@@ -418,6 +436,7 @@ pub fn DesktopRuntime::destroy_window_wire(
       slot.last_destroyed_stats = Some(stats)
       slot.pending_teardown_a11y_wire = teardown_a11y
       slot.pending_teardown_menu_wire = teardown_menu
+      slot.pending_teardown_image_wire = teardown_image
       slot.generation = bump_generation(slot.generation)
       self.free_slots.push(idx)
       self.active_count = self.active_count - 1
@@ -720,6 +739,205 @@ pub fn DesktopRuntime::request_menu_full_reset(
 }
 
 ///|
+/// Registers a straight non-premultiplied RGBA8 pixel buffer on `handle`.
+pub fn DesktopRuntime::register_image_rgba8(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  width~ : Int32,
+  height~ : Int32,
+  bytes : Bytes,
+  stride~ : Int32 = 0,
+  id? : @locus.ImageId,
+) -> Result[@locus.ImageId, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) =>
+      match session.register_image_rgba8(width~, height~, bytes, stride~, id?) {
+        Ok(img_id) => Ok(img_id)
+        Err(e) => Err(WindowError::Image(e))
+      }
+  }
+}
+
+///|
+/// Registers PNG or JPEG encoded bytes on `handle`.
+pub fn DesktopRuntime::register_image_encoded(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  bytes : Bytes,
+  id? : @locus.ImageId,
+) -> Result[@locus.ImageId, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) =>
+      match session.register_image_encoded(bytes, id?) {
+        Ok(img_id) => Ok(img_id)
+        Err(e) => Err(WindowError::Image(e))
+      }
+  }
+}
+
+///|
+/// Registers a local image file path on `handle`.
+pub fn DesktopRuntime::register_image_file(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  path : String,
+  id? : @locus.ImageId,
+) -> Result[@locus.ImageId, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) =>
+      match session.register_image_file(path, id?) {
+        Ok(img_id) => Ok(img_id)
+        Err(e) => Err(WindowError::Image(e))
+      }
+  }
+}
+
+///|
+/// Updates an already registered image `id` on `handle` with RGBA8 pixels.
+pub fn DesktopRuntime::update_image_rgba8(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  id : @locus.ImageId,
+  width~ : Int32,
+  height~ : Int32,
+  bytes : Bytes,
+  stride~ : Int32 = 0,
+) -> Result[Unit, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) =>
+      match session.update_image_rgba8(id, width~, height~, bytes, stride~) {
+        Ok(_) => Ok(())
+        Err(e) => Err(WindowError::Image(e))
+      }
+  }
+}
+
+///|
+/// Updates an already registered image `id` on `handle` with PNG/JPEG bytes.
+pub fn DesktopRuntime::update_image_encoded(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  id : @locus.ImageId,
+  bytes : Bytes,
+) -> Result[Unit, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) =>
+      match session.update_image_encoded(id, bytes) {
+        Ok(_) => Ok(())
+        Err(e) => Err(WindowError::Image(e))
+      }
+  }
+}
+
+///|
+/// Updates an already registered image `id` on `handle` with a local file path.
+pub fn DesktopRuntime::update_image_file(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  id : @locus.ImageId,
+  path : String,
+) -> Result[Unit, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) =>
+      match session.update_image_file(id, path) {
+        Ok(_) => Ok(())
+        Err(e) => Err(WindowError::Image(e))
+      }
+  }
+}
+
+///|
+/// Explicitly releases an image `id` on `handle`.
+pub fn DesktopRuntime::release_image(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  id : @locus.ImageId,
+) -> Result[Bool, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.release_image(id))
+  }
+}
+
+///|
+/// Returns `true` iff `id` is currently registered on `handle`.
+pub fn DesktopRuntime::has_image(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  id : @locus.ImageId,
+) -> Result[Bool, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.has_image(id))
+  }
+}
+
+///|
+/// Returns the number of currently live images registered on `handle`.
+pub fn DesktopRuntime::image_count(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[Int32, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.image_count())
+  }
+}
+
+///|
+/// Takes and clears the pending encoded `"PRMI"` v1 `ImageUpdateWire` emitted
+/// by the latest frame or teardown for `handle`.
+pub fn DesktopRuntime::take_pending_image_update_wire(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[Bytes?, WindowError] {
+  if !handle.is_valid() {
+    return Err(WindowError::StaleWindowHandle)
+  }
+  let idx = handle.window_id - 1
+  if idx < 0 || idx >= self.slots.length() {
+    return Err(WindowError::StaleWindowHandle)
+  }
+  let slot = self.slots[idx]
+  if slot.generation == handle.host_generation {
+    match slot.session {
+      Some(session) if !session.is_disposed() =>
+        return Ok(session.take_pending_image_update_wire())
+      _ => ()
+    }
+  }
+  match slot.last_destroyed_handle {
+    Some(dh) if dh == handle => {
+      let out = slot.pending_teardown_image_wire
+      slot.pending_teardown_image_wire = None
+      Ok(out)
+    }
+    _ => Err(WindowError::StaleWindowHandle)
+  }
+}
+
+///|
+/// Forces the next rendered frame on `handle` to emit a `full_reset` `ImageUpdateWire`.
+pub fn DesktopRuntime::request_image_full_reset(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[Unit, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => {
+      session.request_image_full_reset()
+      Ok(())
+    }
+  }
+}
+
+///|
 /// Queries non-reentrant `@shell.DragFeedback` for a live window.
 pub fn DesktopRuntime::query_drag_feedback(
   self : DesktopRuntime,
@@ -749,6 +967,8 @@ pub fn DesktopRuntime::runtime_diagnostics(
 ///|
 priv struct VirtualWindowRecord {
   pool : ShapedTextPool
+  host_images : Map[Int32, @wire.ImageSourceWire]
+  mut last_image_update : @wire.ImageUpdateWire?
   mut staged : (StagedCandidate, @wire.DecodedFrameCommit)?
   mut backing_draw_count : Int32
   mut skipped_noop_frames : Int32
@@ -798,17 +1018,41 @@ fn MultiWindowVirtualHost::pool_for(
 }
 
 ///|
+fn MultiWindowVirtualHost::sync_pending_images(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+  rec : VirtualWindowRecord,
+) -> Result[Unit, WindowError] {
+  match self.runtime.take_pending_image_update_wire(handle) {
+    Ok(Some(img_wire)) =>
+      match @wire.decode_image_update(img_wire) {
+        Ok(decoded_img) => {
+          apply_image_update_to_mirror(rec.host_images, decoded_img)
+          rec.last_image_update = Some(decoded_img)
+          Ok(())
+        }
+        Err(e) => Err(WindowError::Protocol(e))
+      }
+    Ok(None) => Ok(())
+    Err(_) => Ok(())
+  }
+}
+
+///|
 fn MultiWindowVirtualHost::stage_wire(
   self : MultiWindowVirtualHost,
   handle : @wire.WindowHandle,
   commit_bytes : Bytes,
 ) -> Result[@wire.DecodedFrameCommit, WindowError] {
-  let decoded = match @wire.decode_frame_commit(commit_bytes) {
-    Ok(d) => d
-    Err(e) => return Err(WindowError::Protocol(e))
-  }
   match self.windows.get(handle.to_u64()) {
     Some(rec) => {
+      if self.sync_pending_images(handle, rec) is Err(e) {
+        return Err(e)
+      }
+      let decoded = match @wire.decode_frame_commit(commit_bytes) {
+        Ok(d) => d
+        Err(e) => return Err(WindowError::Protocol(e))
+      }
       match rec.staged {
         Some((prev_staged, _)) => {
           rec.pool.cancel_candidate(prev_staged)
@@ -842,6 +1086,8 @@ pub fn MultiWindowVirtualHost::open_window(
   }
   let rec : VirtualWindowRecord = {
     pool: ShapedTextPool::new(),
+    host_images: Map([]),
+    last_image_update: None,
     staged: None,
     backing_draw_count: 0,
     skipped_noop_frames: 0,
@@ -1090,6 +1336,16 @@ pub fn MultiWindowVirtualHost::has_active_timers_or_animations(
 }
 
 ///|
+/// Returns `true` iff the most recently dispatched event on `handle` was a
+/// `HostEvent::KeyEvent` consumed by `FocusManager` or `MenuBar` shortcuts.
+pub fn MultiWindowVirtualHost::last_key_handled(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+) -> Result[Bool, WindowError] {
+  self.runtime.last_key_handled(handle)
+}
+
+///|
 /// Convenience single-step event dispatch that stages, synchronously applies,
 /// and explicitly acknowledges the resulting `FrameCommit`.
 pub fn MultiWindowVirtualHost::send_event(
@@ -1155,6 +1411,9 @@ pub fn MultiWindowVirtualHost::close_window(
   }
   match self.windows.get(handle.to_u64()) {
     Some(rec) => {
+      if self.sync_pending_images(handle, rec) is Err(e) {
+        return Err(e)
+      }
       match rec.staged {
         Some((staged, _)) => {
           rec.staged = None
@@ -1245,4 +1504,155 @@ pub fn MultiWindowVirtualHost::last_drawn_texts_of(
     None => ()
   }
   out
+}
+
+///|
+/// Registers a straight non-premultiplied RGBA8 pixel buffer on `handle`.
+pub fn MultiWindowVirtualHost::register_image_rgba8(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+  width~ : Int32,
+  height~ : Int32,
+  bytes : Bytes,
+  stride~ : Int32 = 0,
+  id? : @locus.ImageId,
+) -> Result[@locus.ImageId, WindowError] {
+  self.runtime.register_image_rgba8(handle, width~, height~, bytes, stride~, id?)
+}
+
+///|
+/// Registers PNG or JPEG encoded bytes on `handle`.
+pub fn MultiWindowVirtualHost::register_image_encoded(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+  bytes : Bytes,
+  id? : @locus.ImageId,
+) -> Result[@locus.ImageId, WindowError] {
+  self.runtime.register_image_encoded(handle, bytes, id?)
+}
+
+///|
+/// Registers a local image file path on `handle`.
+pub fn MultiWindowVirtualHost::register_image_file(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+  path : String,
+  id? : @locus.ImageId,
+) -> Result[@locus.ImageId, WindowError] {
+  self.runtime.register_image_file(handle, path, id?)
+}
+
+///|
+/// Updates an already registered image `id` on `handle` with RGBA8 pixels.
+pub fn MultiWindowVirtualHost::update_image_rgba8(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+  id : @locus.ImageId,
+  width~ : Int32,
+  height~ : Int32,
+  bytes : Bytes,
+  stride~ : Int32 = 0,
+) -> Result[Unit, WindowError] {
+  self.runtime.update_image_rgba8(handle, id, width~, height~, bytes, stride~)
+}
+
+///|
+/// Updates an already registered image `id` on `handle` with PNG/JPEG bytes.
+pub fn MultiWindowVirtualHost::update_image_encoded(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+  id : @locus.ImageId,
+  bytes : Bytes,
+) -> Result[Unit, WindowError] {
+  self.runtime.update_image_encoded(handle, id, bytes)
+}
+
+///|
+/// Updates an already registered image `id` on `handle` with a local file path.
+pub fn MultiWindowVirtualHost::update_image_file(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+  id : @locus.ImageId,
+  path : String,
+) -> Result[Unit, WindowError] {
+  self.runtime.update_image_file(handle, id, path)
+}
+
+///|
+/// Explicitly releases an image `id` on `handle`.
+pub fn MultiWindowVirtualHost::release_image(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+  id : @locus.ImageId,
+) -> Result[Bool, WindowError] {
+  self.runtime.release_image(handle, id)
+}
+
+///|
+/// Returns `true` iff `id` is currently registered in `handle`'s session image pool.
+pub fn MultiWindowVirtualHost::has_image(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+  id : @locus.ImageId,
+) -> Result[Bool, WindowError] {
+  self.runtime.has_image(handle, id)
+}
+
+///|
+/// Returns the count of currently live images in `handle`'s session image pool.
+pub fn MultiWindowVirtualHost::image_count(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+) -> Result[Int32, WindowError] {
+  self.runtime.image_count(handle)
+}
+
+///|
+/// Returns the count of images currently live in `handle`'s decoded `"PRMI"` host mirror.
+pub fn MultiWindowVirtualHost::host_image_count_of(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+) -> Int32 {
+  match self.windows.get(handle.to_u64()) {
+    Some(rec) => rec.host_images.length()
+    None => 0
+  }
+}
+
+///|
+/// Returns `true` iff `id` is present in `handle`'s decoded `"PRMI"` host mirror.
+pub fn MultiWindowVirtualHost::host_has_image_of(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+  id : @locus.ImageId,
+) -> Bool {
+  match self.windows.get(handle.to_u64()) {
+    Some(rec) => rec.host_images.contains(id.to_raw())
+    None => false
+  }
+}
+
+///|
+/// Returns the decoded `ImageSourceWire` stored in `handle`'s host mirror for `id`.
+pub fn MultiWindowVirtualHost::host_image_source_of(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+  id : @locus.ImageId,
+) -> @wire.ImageSourceWire? {
+  match self.windows.get(handle.to_u64()) {
+    Some(rec) => rec.host_images.get(id.to_raw())
+    None => None
+  }
+}
+
+///|
+/// Returns the last decoded `"PRMI"` `ImageUpdateWire` applied on `handle`.
+pub fn MultiWindowVirtualHost::last_image_update_of(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+) -> @wire.ImageUpdateWire? {
+  match self.windows.get(handle.to_u64()) {
+    Some(rec) => rec.last_image_update
+    None => None
+  }
 }

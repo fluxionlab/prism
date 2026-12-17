@@ -667,26 +667,29 @@ pub(all) struct VirtualHostDiagnostics {
   session : SessionDiagnostics
   pool_active_count : Int32
   pool_violations : Int32
+  host_image_count : Int32
 }
 
 ///|
 /// Returns `true` iff `@delta`, `@layout`, `@locus` (scene + router), coordinator
-/// tables, and the host shaped-text pool are all strictly clean with zero violations.
+/// tables, host image mirror, and the host shaped-text pool are all strictly clean with zero violations.
 pub fn VirtualHostDiagnostics::is_all_strictly_clean(
   self : VirtualHostDiagnostics,
 ) -> Bool {
   self.session.is_strictly_clean() &&
   self.pool_active_count == 0 &&
-  self.pool_violations == 0
+  self.pool_violations == 0 &&
+  self.host_image_count == 0
 }
 
 ///|
 /// Isomorphic in-memory desktop host driving real binary wire roundtrips
-/// (`HostEvent` wire -> `AppSession` -> `FrameCommit` wire -> N-02 `ShapedTextPool`)
+/// (`HostEvent` wire -> `AppSession` -> `ImageUpdate` + `FrameCommit` wire -> N-02 `ShapedTextPool`)
 /// across `native`, `js`, and `wasm-gc`.
 pub struct VirtualHost {
   priv session : AppSession
   priv pool : ShapedTextPool
+  priv host_images : Map[Int32, @wire.ImageSourceWire]
   priv mut backing_draw_count : Int32
   priv mut skipped_noop_frames : Int32
   priv mut clear_only_frames : Int32
@@ -716,6 +719,7 @@ pub fn VirtualHost::new(
   let host : VirtualHost = {
     session,
     pool,
+    host_images: Map([]),
     backing_draw_count: 0,
     skipped_noop_frames: 0,
     clear_only_frames: 0,
@@ -747,6 +751,15 @@ fn VirtualHost::apply_commit_wire(
   self : VirtualHost,
   commit_bytes : Bytes,
 ) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError] {
+  match self.session.take_pending_image_update_wire() {
+    Some(img_wire) =>
+      match @wire.decode_image_update(img_wire) {
+        Err(e) => return Err(e)
+        Ok(decoded_img) =>
+          apply_image_update_to_mirror(self.host_images, decoded_img)
+      }
+    None => ()
+  }
   match @wire.decode_frame_commit(commit_bytes) {
     Err(e) => Err(e)
     Ok(decoded) => {
@@ -832,6 +845,13 @@ pub fn VirtualHost::advance_clock(self : VirtualHost, now_ms : Int64) -> Bool {
 /// registered scroll view has an unconverged smooth-scroll target.
 pub fn VirtualHost::has_active_timers_or_animations(self : VirtualHost) -> Bool {
   self.session.has_active_timers_or_animations()
+}
+
+///|
+/// Returns `true` iff the most recently dispatched event on this host was a
+/// `HostEvent::KeyEvent` consumed by `FocusManager` or `MenuBar` shortcuts.
+pub fn VirtualHost::last_key_handled(self : VirtualHost) -> Bool {
+  self.session.last_key_handled()
 }
 
 ///|
@@ -1040,7 +1060,133 @@ pub fn VirtualHost::diagnostics(self : VirtualHost) -> VirtualHostDiagnostics {
     session: self.session.diagnostics(),
     pool_active_count: self.pool.active_count(),
     pool_violations: self.pool.violation_count(),
+    host_image_count: self.host_images.length(),
   }
+}
+
+///|
+/// Registers a straight non-premultiplied RGBA8 pixel buffer in this host's session.
+pub fn VirtualHost::register_image_rgba8(
+  self : VirtualHost,
+  width~ : Int32,
+  height~ : Int32,
+  bytes : Bytes,
+  stride~ : Int32 = 0,
+  id? : @locus.ImageId,
+) -> Result[@locus.ImageId, ImageError] {
+  self.session.register_image_rgba8(width~, height~, bytes, stride~, id?)
+}
+
+///|
+/// Registers PNG or JPEG encoded bytes in this host's session.
+pub fn VirtualHost::register_image_encoded(
+  self : VirtualHost,
+  bytes : Bytes,
+  id? : @locus.ImageId,
+) -> Result[@locus.ImageId, ImageError] {
+  self.session.register_image_encoded(bytes, id?)
+}
+
+///|
+/// Registers a local image file path in this host's session.
+pub fn VirtualHost::register_image_file(
+  self : VirtualHost,
+  path : String,
+  id? : @locus.ImageId,
+) -> Result[@locus.ImageId, ImageError] {
+  self.session.register_image_file(path, id?)
+}
+
+///|
+/// Updates an already registered image `id` with RGBA8 pixels.
+pub fn VirtualHost::update_image_rgba8(
+  self : VirtualHost,
+  id : @locus.ImageId,
+  width~ : Int32,
+  height~ : Int32,
+  bytes : Bytes,
+  stride~ : Int32 = 0,
+) -> Result[Unit, ImageError] {
+  self.session.update_image_rgba8(id, width~, height~, bytes, stride~)
+}
+
+///|
+/// Updates an already registered image `id` with PNG/JPEG encoded bytes.
+pub fn VirtualHost::update_image_encoded(
+  self : VirtualHost,
+  id : @locus.ImageId,
+  bytes : Bytes,
+) -> Result[Unit, ImageError] {
+  self.session.update_image_encoded(id, bytes)
+}
+
+///|
+/// Updates an already registered image `id` with a local file path.
+pub fn VirtualHost::update_image_file(
+  self : VirtualHost,
+  id : @locus.ImageId,
+  path : String,
+) -> Result[Unit, ImageError] {
+  self.session.update_image_file(id, path)
+}
+
+///|
+/// Explicitly releases a previously registered image `id`.
+pub fn VirtualHost::release_image(
+  self : VirtualHost,
+  id : @locus.ImageId,
+) -> Bool {
+  self.session.release_image(id)
+}
+
+///|
+/// Returns `true` iff `id` is registered in the session's image pool.
+pub fn VirtualHost::has_image(self : VirtualHost, id : @locus.ImageId) -> Bool {
+  self.session.has_image(id)
+}
+
+///|
+/// Returns the number of live images in the session's image pool.
+pub fn VirtualHost::image_count(self : VirtualHost) -> Int32 {
+  self.session.image_count()
+}
+
+///|
+/// Returns the most recent non-empty decoded `ImageUpdateWire` produced by the session.
+pub fn VirtualHost::last_image_update(
+  self : VirtualHost,
+) -> @wire.ImageUpdateWire? {
+  self.session.last_image_update()
+}
+
+///|
+/// Returns the most recently encoded non-empty `"PRMI"` v1 wire bytes produced by the session.
+pub fn VirtualHost::last_image_update_wire(self : VirtualHost) -> Bytes? {
+  self.session.last_image_update_wire()
+}
+
+///|
+/// Returns the count of images currently live in `VirtualHost`'s decoded `"PRMI"` mirror.
+pub fn VirtualHost::host_image_count(self : VirtualHost) -> Int32 {
+  self.host_images.length()
+}
+
+///|
+/// Returns `true` iff `id` is live in `VirtualHost`'s decoded `"PRMI"` mirror.
+pub fn VirtualHost::host_has_image(
+  self : VirtualHost,
+  id : @locus.ImageId,
+) -> Bool {
+  self.host_images.contains(id.to_raw())
+}
+
+///|
+/// Returns the decoded `ImageSourceWire` currently stored in `VirtualHost`'s mirror for `id`.
+pub fn VirtualHost::host_image_source(
+  self : VirtualHost,
+  id : @locus.ImageId,
+) -> @wire.ImageSourceWire? {
+  self.host_images.get(id.to_raw())
 }
 
 ///|

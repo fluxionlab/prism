@@ -1,8 +1,11 @@
 import {
   "fluxionlab/layout",
+  "fluxionlab/locus",
   "fluxionlab/prism/app",
+  "fluxionlab/prism/editor",
   "fluxionlab/prism/focus",
   "fluxionlab/prism/shell",
+  "fluxionlab/prism/widgets",
   "fluxionlab/prism/wire",
 }
 

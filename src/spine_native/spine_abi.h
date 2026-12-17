@@ -13,6 +13,7 @@ extern "C" {
 #define PRISM_WINDOW_INTERACTION_ABI_VERSION 1U
 #define PRISM_WINDOW_A11Y_ABI_VERSION 1U
 #define PRISM_WINDOW_SHELL_ABI_VERSION 1U
+#define PRISM_WINDOW_IMAGE_ABI_VERSION 1U
 
 /* Built-in business root kinds matching src/app/roots.mbt and src/app/facade.mbt */
 #define PRISM_APP_KIND_COUNTER 0
@@ -25,6 +26,15 @@ extern "C" {
 /* Platform kinds matching src/focus/types.mbt */
 #define PRISM_PLATFORM_MACOS 0
 #define PRISM_PLATFORM_WINDOWS 1
+
+/* Window presentation mode tags matching src/app/facade.mbt WindowMode */
+#define PRISM_WINDOW_MODE_HEADLESS 0
+#define PRISM_WINDOW_MODE_ONSCREEN 1
+
+/* Window appearance tags matching src/app/facade.mbt WindowAppearance */
+#define PRISM_WINDOW_APPEARANCE_SYSTEM 0
+#define PRISM_WINDOW_APPEARANCE_LIGHT 1
+#define PRISM_WINDOW_APPEARANCE_DARK 2
 
 /* Text hit-test affinity tags matching @layout.TextAffinity */
 #define PRISM_TEXT_AFFINITY_LEADING 0
@@ -332,6 +342,27 @@ typedef struct prism_window_shell_vtable {
   prism_window_on_menu_update_fn on_menu_update;
 } prism_window_shell_vtable_t;
 
+/*
+ * Optional per-window image update callback table (ABI v1, D-01).
+ * `update_bytes` is a borrowed 8-byte aligned little-endian ImageUpdate ("PRMI" v1)
+ * buffer valid ONLY for the duration of this callback, delivered BEFORE
+ * `on_frame_commit` so newly registered/updated images are ready for Frame 0
+ * rasterization. Hosts must decode/apply within the callback without retaining
+ * the pointer or calling moonbit_decref (`in_host_callback` guard is active).
+ */
+typedef void (*prism_window_on_image_update_fn)(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *update_bytes,
+    int32_t update_len);
+
+typedef struct prism_window_image_vtable {
+  uint32_t abi_version;
+  uint32_t struct_size;
+  void *user_data;
+  prism_window_on_image_update_fn on_image_update;
+} prism_window_image_vtable_t;
+
 typedef struct prism_session_diagnostics {
   int32_t delta_clean;
   int32_t layout_clean;
@@ -354,6 +385,28 @@ typedef struct prism_session_diagnostics {
 #define PRISM_WORKSPACE_KEY_MAX_UTF16 128
 #define PRISM_WORKSPACE_TEXT_MAX_UTF16 1024
 #define PRISM_DRAG_TEXT_MAX_UTF16 1024
+#define PRISM_INITIAL_WINDOW_TITLE_MAX_UTF16 256
+#define PRISM_INITIAL_WINDOW_TITLE_MAX_UTF8 772
+
+typedef struct prism_initial_window_config {
+  int32_t has_config;
+  int32_t platform_tag;
+  int32_t window_mode;
+  int32_t appearance;
+  int32_t vsync_coalescing;
+  int32_t caret_blink_ms;
+  int32_t title_utf16_len;
+  int32_t title_utf8_len;
+  double width;
+  double height;
+  double scale_factor;
+  double min_width;
+  double min_height;
+  double max_width;
+  double max_height;
+  uint16_t title_utf16[PRISM_INITIAL_WINDOW_TITLE_MAX_UTF16];
+  char title_utf8[PRISM_INITIAL_WINDOW_TITLE_MAX_UTF8];
+} prism_initial_window_config_t;
 
 typedef struct prism_interaction_state {
   int32_t has_pointer_capture;
@@ -483,6 +536,9 @@ void prism_spine_clear_window_a11y_vtable(void);
 int32_t prism_spine_set_window_shell_vtable(
     const prism_window_shell_vtable_t *vtable);
 void prism_spine_clear_window_shell_vtable(void);
+int32_t prism_spine_set_window_image_vtable(
+    const prism_window_image_vtable_t *vtable);
+void prism_spine_clear_window_image_vtable(void);
 int32_t prism_spine_last_window_error(void);
 int32_t prism_spine_read_last_diagnostics(prism_session_diagnostics_t *out_diag);
 int32_t prism_spine_read_last_frame_stats(prism_frame_stats_t *out_stats);
@@ -499,6 +555,8 @@ int32_t prism_spine_read_last_dropped_path(
     uint16_t *out_utf16,
     int32_t out_cap,
     int32_t *out_len);
+int32_t prism_spine_read_last_initial_window_config(
+    prism_initial_window_config_t *out_config);
 
 #ifdef __cplusplus
 }

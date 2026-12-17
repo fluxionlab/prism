@@ -9,7 +9,7 @@ if ! command -v node >/dev/null 2>&1 && [[ -d "$HOME/.nvm/versions/node" ]]; the
   fi
 fi
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT_DIR"
 
 HOST_OS="$(uname -s 2>/dev/null || echo unknown)"
@@ -54,7 +54,7 @@ if [[ -z "$MOON_BIN" ]]; then
   echo "error: moon binary not found in PATH" >&2
   exit 1
 fi
-MOON_INCLUDE="$(cd "$(dirname "$MOON_BIN")/.." && pwd)/include"
+MOON_INCLUDE="$(cd "$(dirname "$MOON_BIN")/.." && pwd -P)/include"
 if [[ ! -f "$MOON_INCLUDE/moonbit.h" ]]; then
   echo "error: moonbit.h not found at $MOON_INCLUDE/moonbit.h" >&2
   exit 1
@@ -98,7 +98,23 @@ if [[ -z "$ARCHIVE_PATH" || ! -s "$ARCHIVE_PATH_POSIX" ]]; then
 fi
 echo "==> [native-hosts] Discovered archive: $ARCHIVE_PATH"
 
-# 4. Verify archive symbol table has exactly one moonbit_init definition.
+# 4. Verify archive symbol table has exactly one moonbit_init definition and 100% of #export_name symbols.
+AUDIT_JS="$ROOT_DIR/scripts/audit-native-symbols.mjs"
+if [[ ! -s "$AUDIT_JS" ]]; then
+  echo "error: missing shared symbol auditor: $AUDIT_JS" >&2
+  exit 1
+fi
+
+assert_archive_audit_output() {
+  local out="$1"
+  local label="$2"
+  if [[ ! "$out" =~ ^moonbit_init=1[[:space:]]exported=([1-9][0-9]*)/([1-9][0-9]*)$ ]] ||
+     [[ "${BASH_REMATCH[1]}" != "${BASH_REMATCH[2]}" ]]; then
+    echo "error: ${label} returned unexpected or empty symbol audit output: '$out'" >&2
+    exit 1
+  fi
+}
+
 if [[ "$HOST_OS" == "Darwin" || "$HOST_OS" == "Linux" ]]; then
   if ! command -v nm >/dev/null 2>&1; then
     echo "error: nm not found in PATH; cannot verify moonbit_init symbol uniqueness" >&2
@@ -106,24 +122,10 @@ if [[ "$HOST_OS" == "Darwin" || "$HOST_OS" == "Linux" ]]; then
   fi
   NM_OUT="$OUT_DIR/spine_native_nm.txt"
   nm -g "$ARCHIVE_PATH" >"$NM_OUT"
-  INIT_LINES="$(grep -E '^[0-9a-fA-F]+[[:space:]]+[Tt][[:space:]]+_?moonbit_init$' "$NM_OUT" || true)"
-  INIT_COUNT="$(printf '%s\n' "$INIT_LINES" | grep -c 'moonbit_init' || true)"
-  echo "==> [native-hosts] Archive moonbit_init defined symbol count: $INIT_COUNT"
-  if [[ "$INIT_COUNT" -ne 1 ]]; then
-    echo "error: expected exactly 1 defined moonbit_init symbol in $ARCHIVE_PATH, found $INIT_COUNT" >&2
-    printf '%s\n' "$INIT_LINES" >&2
-    exit 1
-  fi
-  if ! grep -Eq '^[0-9a-fA-F]+[[:space:]]+[Tt][[:space:]]+_?prism_window_create_app$' "$NM_OUT"; then
-    echo "error: expected exported symbol prism_window_create_app in $ARCHIVE_PATH" >&2
-    exit 1
-  fi
-  if ! grep -Eq '^[0-9a-fA-F]+[[:space:]]+[Tt][[:space:]]+_?prism_window_create_with_platform$' "$NM_OUT" ||
-     ! grep -Eq '^[0-9a-fA-F]+[[:space:]]+[Tt][[:space:]]+_?prism_window_create_app_with_platform$' "$NM_OUT" ||
-     ! grep -Eq '^[0-9a-fA-F]+[[:space:]]+[Tt][[:space:]]+_?prism_window_dispatch_event_only_wire$' "$NM_OUT"; then
-    echo "error: expected exported symbols prism_window_create_with_platform, prism_window_create_app_with_platform, and prism_window_dispatch_event_only_wire in $ARCHIVE_PATH" >&2
-    exit 1
-  fi
+  SYMBOL_AUDIT="$(node "$AUDIT_JS" --mode nm --spine-mbt "$ROOT_DIR/src/spine_native/spine_native.mbt" --symbols-file "$NM_OUT")"
+  assert_archive_audit_output "$SYMBOL_AUDIT" "archive symbol audit (nm)"
+  INIT_COUNT=1
+  echo "==> [native-hosts] Archive symbol audit OK: $SYMBOL_AUDIT"
 elif [[ "$IS_WINDOWS" -eq 1 ]]; then
   if ! command -v dumpbin.exe >/dev/null 2>&1; then
     echo "error: dumpbin.exe not found in PATH (MSVC developer environment required)" >&2
@@ -132,24 +134,10 @@ elif [[ "$IS_WINDOWS" -eq 1 ]]; then
   WIN_ARCHIVE_SYM="$(to_win_path "$ARCHIVE_PATH")"
   DUMPBIN_OUT="$OUT_DIR/spine_native_dumpbin.txt"
   MSYS_NO_PATHCONV=1 dumpbin.exe -nologo -symbols "$WIN_ARCHIVE_SYM" >"$DUMPBIN_OUT"
-  INIT_LINES="$(grep -E 'SECT[0-9a-fA-F]+[[:space:]].*External[[:space:]]+\|[[:space:]]+_?moonbit_init([[:space:]]|$)' "$DUMPBIN_OUT" || true)"
-  INIT_COUNT="$(printf '%s\n' "$INIT_LINES" | grep -c 'moonbit_init' || true)"
-  echo "==> [native-hosts] Windows COFF archive moonbit_init defined symbol count: $INIT_COUNT"
-  if [[ "$INIT_COUNT" -ne 1 ]]; then
-    echo "error: expected exactly 1 defined moonbit_init symbol in $ARCHIVE_PATH, found $INIT_COUNT" >&2
-    printf '%s\n' "$INIT_LINES" >&2
-    exit 1
-  fi
-  if ! grep -Eq 'SECT[0-9a-fA-F]+[[:space:]].*External[[:space:]]+\|[[:space:]]+_?prism_window_create_app([[:space:]]|$)' "$DUMPBIN_OUT"; then
-    echo "error: expected exported symbol prism_window_create_app in $ARCHIVE_PATH" >&2
-    exit 1
-  fi
-  if ! grep -Eq 'SECT[0-9a-fA-F]+[[:space:]].*External[[:space:]]+\|[[:space:]]+_?prism_window_create_with_platform([[:space:]]|$)' "$DUMPBIN_OUT" ||
-     ! grep -Eq 'SECT[0-9a-fA-F]+[[:space:]].*External[[:space:]]+\|[[:space:]]+_?prism_window_create_app_with_platform([[:space:]]|$)' "$DUMPBIN_OUT" ||
-     ! grep -Eq 'SECT[0-9a-fA-F]+[[:space:]].*External[[:space:]]+\|[[:space:]]+_?prism_window_dispatch_event_only_wire([[:space:]]|$)' "$DUMPBIN_OUT"; then
-    echo "error: expected exported symbols prism_window_create_with_platform, prism_window_create_app_with_platform, and prism_window_dispatch_event_only_wire in $ARCHIVE_PATH" >&2
-    exit 1
-  fi
+  SYMBOL_AUDIT="$(node "$(to_win_path "$AUDIT_JS")" --mode dumpbin --spine-mbt "$(to_win_path "$ROOT_DIR/src/spine_native/spine_native.mbt")" --symbols-file "$(to_win_path "$DUMPBIN_OUT")")"
+  assert_archive_audit_output "$SYMBOL_AUDIT" "Windows COFF archive symbol audit (dumpbin)"
+  INIT_COUNT=1
+  echo "==> [native-hosts] Windows COFF archive symbol audit OK: $SYMBOL_AUDIT"
 fi
 
 # 5. Portable ISO C11 bridge & roundtrip test suite (macOS / Linux).
@@ -305,6 +293,7 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
     -framework CoreText
     -framework CoreGraphics
     -framework CoreFoundation
+    -framework ImageIO
     -framework QuartzCore
     -framework Metal
     -lm
@@ -447,6 +436,7 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
       mustIntGte("frames", 3);
       mustIntGte("backing_draws", 1);
       mustIntGte("blink_ticks", 1);
+      mustIntGte("image_draws", 1);
       mustEq("timed_out", 0);
       if (kv["dl_api"] === "1") {
         mustIntGte("dl_ticks", 1);
@@ -765,6 +755,7 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
       mustIntGte("frames", 3);
       mustIntGte("backing_draws", 1);
       mustIntGte("blink_ticks", 1);
+      mustIntGte("image_draws", 1);
       mustEq("timed_out", 0);
       mustEq("moonbit_init", 1);
       mustEq("active_sessions", 0);
@@ -1008,6 +999,24 @@ EOF
       "prism_windows_host_set_fail_device_recovery_for_test",
       "prism_windows_host_send_win32_focus_change",
       "prism_windows_host_apply_menu_update_for_test",
+      /* Q-03 M-01.2 Windows WIC PRMI image decoding & atomic pool upsert */
+      "prism_bridge_window_set_image_callbacks",
+      "prism_image_pool_upsert_rgba8_with_id",
+      "prism_decode_image_update",
+      "GUID_WICPixelFormat32bppRGBA",
+      "CreateDecoderFromStream",
+      "CreateDecoderFromFilename",
+      "CreateFormatConverter",
+      "prism_windows_host_apply_image_update_for_test",
+      "prism_windows_host_get_image_pixel_for_test",
+      /* Q-03 M-02.2 Windows monotonic clock VSync, AltGr WM_CHAR suppression & WindowConfig */
+      "GetTickCount64",
+      "prism_bridge_window_advance_clock",
+      "prism_bridge_window_has_active_timers",
+      "prism_bridge_window_last_key_handled",
+      "prism_windows_host_apply_initial_window_config",
+      "prism_windows_host_set_clock_override_ms",
+      "suppress_next_altgr_char",
     ];
     for (const sym of requiredHost) {
       if (!hostSrc.includes(sym)) {
@@ -1211,6 +1220,11 @@ EOF
       "test_m03_1_req05_windows_run_loop_device_loss_auto_recovery",
       "test_m03_1_req06_windows_focus_priority_standard_edit_shortcuts",
       "test_m03_1_req07_windows_idle_vsync_and_caret_blink_focus_gating",
+      "test_m01_2_windows_wic_prmi_decode_update_scope_and_errors",
+      "test_m01_2_windows_workspace_zero_manual_preregister_icon",
+      "test_m02_2_windows_monotonic_clock_tooltip_smooth_scroll_and_idle_convergence",
+      "test_m02_2_windows_altgr_shortcut_suppresses_wm_char_and_unbound_passes_through",
+      "test_m02_2_windows_external_root_and_initial_window_config_passthrough",
     ];
     for (const sym of requiredTests) {
       if (!testSrc.includes(sym)) {
@@ -1225,6 +1239,8 @@ EOF
       "prism_windows_host_onscreen_config",
       "prism_windows_host_run_loop",
       "prism_windows_host_global_swapchain_live_count",
+      "prism_bridge_query_initial_window_config",
+      "prism_windows_host_apply_initial_window_config",
       "WINDOWS_DEMO_SMOKE_PASS",
     ];
     for (const sym of requiredDemo) {
@@ -1241,6 +1257,20 @@ EOF
     "$ROOT_DIR/platforms/windows/test_windows_host.cpp" \
     "$ROOT_DIR/platforms/windows/prism_demo_app.cpp"
   echo "==> [native-hosts] Windows static & protocol boundary checks passed (WINDOWS_STATIC_OK)."
+fi
+
+# 8. Out-of-repo ($TMPDIR) multi-package moon.mod external consumer end-to-end integration test (REQ-06).
+echo "==> [native-hosts] Running out-of-repo multi-package moon.mod external consumer integration test..."
+EXT_APP_SCRIPT="$ROOT_DIR/scripts/test-external-app.sh"
+if [[ ! -s "$EXT_APP_SCRIPT" ]]; then
+  echo "error: missing required external consumer integration script: $EXT_APP_SCRIPT" >&2
+  exit 1
+fi
+EXT_APP_LOG="$OUT_DIR/external_app_integration.log"
+bash "$EXT_APP_SCRIPT" | tee "$EXT_APP_LOG"
+if ! grep -Fq "EXTERNAL_APP_INTEGRATION_PASS" "$EXT_APP_LOG"; then
+  echo "error: external consumer integration test did not report EXTERNAL_APP_INTEGRATION_PASS" >&2
+  exit 1
 fi
 
 echo "==> [native-hosts] All requested native host checks passed."
