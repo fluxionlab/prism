@@ -169,6 +169,7 @@ struct prism_windows_host {
   int32_t needs_frame;
   int32_t in_live_resize;
   int32_t in_run_loop;
+  int32_t run_loop_shown_once;
   int32_t run_loop_exit_requested;
   int32_t window_close_requested;
   int32_t run_loop_timed_out;
@@ -6547,8 +6548,10 @@ int32_t prism_windows_host_run_loop(
     }
   }
 
-  if (host->window_mode == PRISM_WINDOWS_WINDOW_MODE_ONSCREEN && smoke_exit_after_frames == 0) {
-    (void)ShowWindow(host->hwnd, SW_SHOW);
+  if (host->window_mode == PRISM_WINDOWS_WINDOW_MODE_ONSCREEN && smoke_exit_after_frames == 0 &&
+      !host->run_loop_shown_once) {
+    host->run_loop_shown_once = 1;
+    (void)ShowWindow(host->hwnd, host->window_has_focus ? SW_SHOW : SW_SHOWNOACTIVATE);
     (void)UpdateWindow(host->hwnd);
   }
 

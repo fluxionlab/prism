@@ -10547,16 +10547,21 @@ static void test_m03_1_req07_windows_idle_vsync_and_caret_blink_focus_gating(voi
   CHECK_EQ_I32(st0.vsync_timer_active, 0, "req07: vsync timer inactive before loop");
 
   CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "req07: render frame 0");
+  /* Settle initial OS ShowWindow(SW_SHOW) synthesized mouse/paint messages once. */
+  CHECK_EQ_I32(prism_windows_host_run_loop(host, 0, 50), PRISM_OK, "req07: settle initial ShowWindow");
   prism_windows_host_stats_t st_idle_pre = prism_windows_host_get_stats(host);
-  CHECK_EQ_I32(st_idle_pre.caret_blink_timer_active, 0, "req07: blink still inactive after render 0");
+  CHECK_EQ_I32(st_idle_pre.caret_blink_timer_active, 0, "req07: blink still inactive after settle");
   CHECK_EQ_I32(st_idle_pre.vsync_timer_active, 0, "req07: vsync timer inactive when needs_frame==0");
+  CHECK_EQ_I32(st_idle_pre.caret_blink_ticks, 0, "req07: 0 blink ticks during initial settle");
 
-  /* Idle 180ms run_loop with NO focused editor & needs_frame==0 -> ZERO vsync/blink wakeups & 0 commits */
-  CHECK_EQ_I32(prism_windows_host_run_loop(host, 0, 180), PRISM_OK, "req07: idle 180ms run_loop ok");
+  /* Idle 200ms run_loop with NO focused editor & needs_frame==0 -> ZERO vsync/blink wakeups & 0 commits */
+  CHECK_EQ_I32(prism_windows_host_run_loop(host, 0, 200), PRISM_OK, "req07: idle 200ms run_loop ok");
   prism_windows_host_stats_t st_idle_post = prism_windows_host_get_stats(host);
   CHECK_EQ_I32(st_idle_post.caret_blink_ticks, 0, "req07: 0 blink ticks during idle unfocused-editor window");
-  CHECK_EQ_I32(st_idle_post.vsync_timer_ticks, 0, "req07: 0 idle 16ms VSync timer ticks when needs_frame==0");
-  CHECK_EQ_I32(st_idle_post.vsync_ticks_fired, 0, "req07: 0 idle VSync ticks fired");
+  CHECK_EQ_I32(st_idle_post.vsync_timer_ticks, st_idle_pre.vsync_timer_ticks,
+               "req07: 0 idle 16ms VSync timer ticks when needs_frame==0");
+  CHECK_EQ_I32(st_idle_post.vsync_ticks_fired, st_idle_pre.vsync_ticks_fired,
+               "req07: 0 idle VSync ticks fired");
   CHECK_EQ_I32(st_idle_post.commit_calls, st_idle_pre.commit_calls, "req07: 0 redundant commits while idle");
   CHECK_EQ_I32(st_idle_post.backing_draw_count, st_idle_pre.backing_draw_count, "req07: 0 backing draws while idle");
 
