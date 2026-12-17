@@ -1,0 +1,171 @@
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (ubuntu-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (ubuntu-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (ubuntu-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (ubuntu-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (ubuntu-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (ubuntu-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (ubuntu-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (ubuntu-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (ubuntu-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (ubuntu-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (ubuntu-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (ubuntu-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (ubuntu-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (ubuntu-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (ubuntu-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (ubuntu-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (ubuntu-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (ubuntu-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (ubuntu-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (ubuntu-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (ubuntu-latest)	pass	3m30s	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (ubuntu-latest)	pass	3m30s	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (ubuntu-latest)	pass	3m30s	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (ubuntu-latest)	pass	3m30s	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (ubuntu-latest)	pass	3m30s	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (ubuntu-latest)	pass	3m30s	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (ubuntu-latest)	pass	3m30s	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (ubuntu-latest)	pass	3m30s	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (ubuntu-latest)	pass	3m30s	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (windows-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (ubuntu-latest)	pass	3m30s	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (windows-latest)	pass	5m13s	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (ubuntu-latest)	pass	3m30s	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (windows-latest)	pass	5m13s	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (ubuntu-latest)	pass	3m30s	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (windows-latest)	pass	5m13s	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+check (ubuntu-latest)	pass	3m30s	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (macos-latest)	pending	0	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (windows-latest)	pass	5m13s	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+check (macos-latest)	pass	5m53s	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (ubuntu-latest)	pass	3m30s	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (windows-latest)	pass	5m13s	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	
+check (macos-latest)	pass	5m53s	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666629	
+check (ubuntu-latest)	pass	3m30s	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666740	
+check (windows-latest)	pass	5m13s	https://github.com/fluxionlab/prism/actions/runs/50102821810/job/154478666082	

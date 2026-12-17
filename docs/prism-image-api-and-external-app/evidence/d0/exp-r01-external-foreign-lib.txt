@@ -1,0 +1,8 @@
+=== moon build --output-json ===
+{"$message_type":"artifact","package":"example/ext_app/native_entry","target_backend":"native","path":"/private/var/folders/9r/155c_1zj17jfky9mn950rc3r0000gp/T/prism-r01-exp-L5Jyle/_build/native/release/build/example/ext_app/native_entry/native_entry.a"}
+ARCHIVE=/private/var/folders/9r/155c_1zj17jfky9mn950rc3r0000gp/T/prism-r01-exp-L5Jyle/_build/native/release/build/example/ext_app/native_entry/native_entry.a
+=== nm -g defined symbols (filtered) ===
+00000000000000d8 T _moonbit_init
+0000000000000000 T _prism_runtime_is_clean
+00000000000000c4 T _prism_window_active_count
+0000000000000094 T _prism_spine_set_window_vtable
