@@ -237,6 +237,7 @@ pub struct VirtualList[T, K] {
   priv heights : FenwickHeights
   priv mut mounted_rows : Map[K, MountedRow[T]]
   priv mut pinned_keys : Map[K, Unit]
+  priv mut external_pinned_keys : Map[K, Unit]?
   priv mut pending_item_updates : Map[K, Unit]
   priv mut pending_replace_all_items : Bool
   priv mut subscription : @delta.PatchSubscription?
@@ -399,6 +400,7 @@ pub fn[T, K : Hash + Eq] VirtualList::try_new(
     heights,
     mounted_rows: Map([]),
     pinned_keys: Map([]),
+    external_pinned_keys: None,
     pending_item_updates: Map([]),
     pending_replace_all_items: false,
     subscription: None,
@@ -434,6 +436,7 @@ pub fn[T, K : Hash + Eq] VirtualList::try_new(
     list.mounted_rows = Map([])
     list.pinned_keys.clear()
     list.pinned_keys = Map([])
+    list.external_pinned_keys = None
     list.pending_item_updates.clear()
     list.pending_item_updates = Map([])
     list.pending_replace_all_items = false
@@ -908,7 +911,14 @@ pub fn[T, K : Hash + Eq] VirtualList::reconcile(
     self.viewport_height,
     overscan=self.overscan,
   )
-  let desired_capacity = range_end - range_start + self.pinned_keys.length()
+  let ext_pinned_len = match self.external_pinned_keys {
+    Some(ext) => ext.length()
+    None => 0
+  }
+  let desired_capacity = range_end -
+    range_start +
+    self.pinned_keys.length() +
+    ext_pinned_len
   let desired : Map[K, Int32] = Map([], capacity=desired_capacity)
   let desired_order : Array[(K, Int32)] = Array(capacity=desired_capacity)
   for i = range_start; i < range_end; i = i + 1 {
@@ -927,6 +937,20 @@ pub fn[T, K : Hash + Eq] VirtualList::reconcile(
         }
       None => ()
     }
+  }
+  match self.external_pinned_keys {
+    Some(ext) =>
+      for pk, _ in ext {
+        match self.key_to_index.get(pk) {
+          Some(idx) =>
+            if !desired.contains(pk) {
+              desired.set(pk, idx)
+              desired_order.push((pk, idx))
+            }
+          None => ()
+        }
+      }
+    None => ()
   }
 
   // Step 4: Unmount rows no longer in desired set.
@@ -1238,6 +1262,14 @@ pub fn[T, K : Hash + Eq] VirtualList::update_key_height(
     Some(idx) => self.update_row_height(idx, new_height)
     None => false
   }
+}
+
+///|
+fn[T, K] VirtualList::set_external_pinned_keys(
+  self : VirtualList[T, K],
+  ext : Map[K, Unit]?,
+) -> Unit {
+  self.external_pinned_keys = ext
 }
 
 ///|

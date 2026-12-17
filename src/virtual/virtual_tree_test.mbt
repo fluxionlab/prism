@@ -1215,11 +1215,20 @@ test "REQ-06: VirtualTree preserves collapse/expand pins while pruning removed p
       overscan=1,
       indent_width=16.0,
     ),
-    render_row=row_ctx => ignore(row_ctx.key),
+    render_row=row_ctx => {
+      let cell = row_ctx.layout.create_node(
+        style=@layout.block_style()
+          .with_height(@layout.px(24.0))
+          .with_flex_shrink(0.0),
+        owner=row_ctx.scope,
+      )
+      ignore(row_ctx.layout.append_child(row_ctx.content_layout, cell))
+    },
   ).unwrap()
   ignore(tree.sync_layout(measurer))
   ignore(tree.set_scroll_y(400.0))
   ignore(tree.sync_layout(measurer))
+  assert_eq(tree.mounted_row_info(1), None)
 
   // Pin 10 & 11; collapse Folder-1 unmounts them cleanly while tree still tracks their pins;
   // re-expand Folder-1 remounts both offscreen pinned children.
@@ -1279,6 +1288,178 @@ test "REQ-06: VirtualTree preserves collapse/expand pins while pruning removed p
   )
   assert_false(tree.is_pinned(11))
   assert_eq(tree.mounted_row_info(11), None)
+
+  owner.dispose()
+  assert_all_clean(rt, layout, scene, router, measurer)
+}
+
+///|
+test "DEF-01 regression (REQ-06): VirtualTree keeps offscreen pinned rows mounted across replace_roots and rt.batch transactions" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let measurer = @layout.VirtualTextMeasurer::new()
+  let owner = rt.create_scope()
+
+  fn build_roots(folder_expanded : Bool) -> Array[@virtual.TreeNodeInput[TreeItem, Int32]] {
+    let roots : Array[@virtual.TreeNodeInput[TreeItem, Int32]] = [
+      @virtual.TreeNodeInput::new(
+        key=1,
+        data=make_tree_item("Folder-1"),
+        expanded=folder_expanded,
+        children=[
+          @virtual.TreeNodeInput::new(key=10, data=make_tree_item("Child-10")),
+          @virtual.TreeNodeInput::new(key=11, data=make_tree_item("Child-11")),
+        ],
+      ),
+    ]
+    for i = 0; i < 25; i = i + 1 {
+      roots.push(
+        @virtual.TreeNodeInput::new(
+          key=100 + i,
+          data=make_tree_item("R-\{100 + i}"),
+        ),
+      )
+    }
+    roots
+  }
+
+  // Start with Folder-1 collapsed so children 10 & 11 are not in visible_list,
+  // and scroll to bottom so Folder-1 and its children are strictly offscreen.
+  let tree = @virtual.VirtualTree::try_new(
+    rt,
+    layout,
+    scene,
+    roots=build_roots(false),
+    owner~,
+    config=@virtual.VirtualTreeConfig::new(
+      viewport_width=240.0,
+      viewport_height=96.0,
+      default_row_height=24.0,
+      overscan=1,
+      indent_width=16.0,
+    ),
+    render_row=row_ctx => {
+      let cell = row_ctx.layout.create_node(
+        style=@layout.block_style()
+          .with_height(@layout.px(24.0))
+          .with_flex_shrink(0.0),
+        owner=row_ctx.scope,
+      )
+      ignore(row_ctx.layout.append_child(row_ctx.content_layout, cell))
+    },
+  ).unwrap()
+  ignore(tree.sync_layout(measurer))
+  ignore(tree.set_scroll_y(480.0))
+  ignore(tree.sync_layout(measurer))
+  // Confirm Folder-1 is strictly offscreen throughout the test.
+  assert_eq(tree.mounted_row_info(1), None)
+
+  // CASE_A: Pin collapsed child 10, then replace_roots with Folder-1 expanded.
+  assert_true(tree.pin_key(10))
+  assert_true(tree.is_pinned(10))
+  assert_eq(tree.mounted_row_info(10), None)
+  assert_eq(tree.replace_roots(build_roots(true)), Ok(()))
+  ignore(tree.sync_layout(measurer))
+  assert_eq(tree.mounted_row_info(1), None)
+  assert_true(tree.is_pinned(10))
+  assert_true(tree.mounted_row_info(10) is Some(_))
+
+  // CASE_B: Collapse Folder-1 (unmounts pinned child 10), then expand inside external rt.batch.
+  assert_eq(tree.collapse(1), Ok(true))
+  assert_eq(tree.mounted_row_info(10), None)
+  assert_true(tree.is_pinned(10))
+  rt.batch(() => {
+    ignore(tree.expand(1))
+  })
+  ignore(tree.sync_layout(measurer))
+  assert_true(tree.is_pinned(10))
+  assert_true(tree.mounted_row_info(10) is Some(_))
+
+  // CASE_C: Collapse Folder-1, then expand_all inside external rt.batch.
+  assert_eq(tree.collapse(1), Ok(true))
+  assert_eq(tree.mounted_row_info(10), None)
+  rt.batch(() => {
+    tree.expand_all()
+  })
+  ignore(tree.sync_layout(measurer))
+  assert_true(tree.is_pinned(10))
+  assert_true(tree.mounted_row_info(10) is Some(_))
+
+  // CASE_D: Inside external rt.batch, insert offscreen child 12 under expanded Folder-1 and immediately pin it.
+  rt.batch(() => {
+    ignore(
+      tree.insert_node(
+        Some(1),
+        0,
+        @virtual.TreeNodeInput::new(key=12, data=make_tree_item("Child-12")),
+      ),
+    )
+    ignore(tree.pin_key(12))
+  })
+  ignore(tree.sync_layout(measurer))
+  assert_true(tree.is_pinned(12))
+  assert_true(tree.mounted_row_info(12) is Some(_))
+
+  // CASE_E: Batched collapse + re-expand keeps pinned child 10 mounted.
+  rt.batch(() => {
+    ignore(tree.collapse(1))
+    ignore(tree.expand(1))
+  })
+  ignore(tree.sync_layout(measurer))
+  assert_true(tree.is_pinned(10))
+  assert_true(tree.mounted_row_info(10) is Some(_))
+  assert_true(tree.is_pinned(12))
+  assert_true(tree.mounted_row_info(12) is Some(_))
+
+  // CASE_F: Batched remove_subtree prunes dead pins cleanly and re-inserting offscreen does NOT resurrect pin.
+  rt.batch(() => {
+    ignore(tree.remove_subtree(12))
+  })
+  assert_false(tree.is_pinned(12))
+  assert_eq(tree.mounted_row_info(12), None)
+  rt.batch(() => {
+    ignore(
+      tree.insert_node(
+        Some(1),
+        0,
+        @virtual.TreeNodeInput::new(key=12, data=make_tree_item("Reborn-12")),
+      ),
+    )
+  })
+  assert_false(tree.is_pinned(12))
+  assert_eq(tree.mounted_row_info(12), None)
+
+  // Clean up pinned child 10 via replace_roots dropping it -> no ghost resurrection.
+  let no_children : Array[@virtual.TreeNodeInput[TreeItem, Int32]] = [
+    @virtual.TreeNodeInput::new(
+      key=1,
+      data=make_tree_item("Folder-1"),
+      expanded=true,
+    ),
+  ]
+  for i = 0; i < 25; i = i + 1 {
+    no_children.push(
+      @virtual.TreeNodeInput::new(
+        key=100 + i,
+        data=make_tree_item("R-\{100 + i}"),
+      ),
+    )
+  }
+  assert_eq(tree.replace_roots(no_children), Ok(()))
+  assert_false(tree.is_pinned(10))
+  assert_eq(tree.pinned_count(), 0)
+  assert_eq(
+    tree.insert_node(
+      Some(1),
+      0,
+      @virtual.TreeNodeInput::new(key=10, data=make_tree_item("Reborn-10")),
+    ),
+    Ok(()),
+  )
+  assert_false(tree.is_pinned(10))
+  assert_eq(tree.mounted_row_info(10), None)
 
   owner.dispose()
   assert_all_clean(rt, layout, scene, router, measurer)
