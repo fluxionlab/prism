@@ -9,8 +9,8 @@ if ! command -v node >/dev/null 2>&1 && [[ -d "$HOME/.nvm/versions/node" ]]; the
   fi
 fi
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DEFAULT_PRISM_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+DEFAULT_PRISM_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 
 usage() {
   cat <<'EOF'
@@ -199,13 +199,13 @@ for tool in moon node clang nm plutil; do
   fi
 done
 
-PRISM_ROOT="$(cd "$PRISM_ROOT" && pwd)"
-APP_DIR="$(cd "$APP_DIR" && pwd)"
+PRISM_ROOT="$(cd "$PRISM_ROOT" && pwd -P)"
+APP_DIR="$(cd "$APP_DIR" && pwd -P)"
 mkdir -p "$OUT_DIR"
-OUT_DIR="$(cd "$OUT_DIR" && pwd)"
+OUT_DIR="$(cd "$OUT_DIR" && pwd -P)"
 
 MOON_BIN="$(command -v moon)"
-MOON_INCLUDE="$(cd "$(dirname "$MOON_BIN")/.." && pwd)/include"
+MOON_INCLUDE="$(cd "$(dirname "$MOON_BIN")/.." && pwd -P)/include"
 if [[ ! -f "$MOON_INCLUDE/moonbit.h" ]]; then
   echo "error: moonbit.h not found at $MOON_INCLUDE/moonbit.h" >&2
   exit 1
@@ -254,8 +254,37 @@ for em in "${EXTRA_MEMBERS[@]+"${EXTRA_MEMBERS[@]}"}"; do
   GEN_ARGS+=(--extra-member "$em")
 done
 
+assert_archive_audit_output() {
+  local out="$1"
+  local label="$2"
+  if [[ ! "$out" =~ ^moonbit_init=1[[:space:]]exported=([1-9][0-9]*)/([1-9][0-9]*)$ ]] ||
+     [[ "${BASH_REMATCH[1]}" != "${BASH_REMATCH[2]}" ]]; then
+    echo "error: ${label} returned unexpected or empty symbol audit output: '$out'" >&2
+    exit 1
+  fi
+}
+
+assert_init_only_audit_output() {
+  local out="$1"
+  local expected="$2"
+  local label="$3"
+  if [[ "$out" != "moonbit_init=${expected}" ]]; then
+    echo "error: ${label} returned unexpected or empty init audit output: '$out' (expected 'moonbit_init=${expected}')" >&2
+    exit 1
+  fi
+}
+
 echo "==> [build-macos-app] Generating thin root foreign_library wrapper..."
-node "$GEN_SCRIPT" "${GEN_ARGS[@]}"
+GEN_OUT="$(node "$GEN_SCRIPT" "${GEN_ARGS[@]}")"
+printf '%s\n' "$GEN_OUT"
+if [[ ! "$GEN_OUT" =~ ^WRAPPER_GEN_OK[[:space:]]exports=([1-9][0-9]*)[[:space:]] ]]; then
+  echo "error: gen-external-wrapper.mjs returned unexpected or empty output: '$GEN_OUT'" >&2
+  exit 1
+fi
+if [[ ! -s "$WORK_DIR/moon.work" || ! -s "$WORK_DIR/wrapper/moon.mod" || ! -s "$WORK_DIR/wrapper/moon.pkg" || ! -s "$WORK_DIR/wrapper/wrapper.mbt" ]]; then
+  echo "error: gen-external-wrapper.mjs did not produce non-empty wrapper files in $WORK_DIR" >&2
+  exit 1
+fi
 
 echo "==> [build-macos-app] Building single release foreign_library archive..."
 BUILD_JSON="$TMP_BUILD_DIR/wrapper_build.json"
@@ -293,6 +322,7 @@ fi
 ARCHIVE_NM="$TMP_BUILD_DIR/archive_nm.txt"
 nm -g "$ARCHIVE_PATH" >"$ARCHIVE_NM"
 ARCHIVE_AUDIT="$(node "$AUDIT_SCRIPT" --mode nm --spine-mbt "$SPINE_MBT" --symbols-file "$ARCHIVE_NM")"
+assert_archive_audit_output "$ARCHIVE_AUDIT" "archive symbol audit (nm)"
 echo "==> [build-macos-app] Archive symbol audit OK: $ARCHIVE_AUDIT"
 
 SHARED_SRCS=(
@@ -369,6 +399,7 @@ chmod +x "$STAGED_EXEC"
 BIN_NM="$TMP_BUILD_DIR/binary_nm.txt"
 nm -g "$STAGED_EXEC" >"$BIN_NM"
 BIN_AUDIT="$(node "$AUDIT_SCRIPT" --mode nm --init-only --symbols-file "$BIN_NM")"
+assert_init_only_audit_output "$BIN_AUDIT" 1 "final binary symbol audit (nm)"
 echo "==> [build-macos-app] Final binary symbol audit OK: $BIN_AUDIT"
 
 node -e '

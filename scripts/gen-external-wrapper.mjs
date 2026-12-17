@@ -14,7 +14,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 const KNOWN_ABI_TYPES = new Set([
   "Unit",
@@ -699,6 +699,38 @@ export function generateExternalWrapper(opts) {
   };
 }
 
+/**
+ * Canonical symlink-safe check for whether an ESM module is being executed
+ * directly as a CLI entrypoint (rather than imported by another module).
+ *
+ * Node's `import.meta.url` resolves symlinks to the physical module path while
+ * `process.argv[1]` preserves symlinked paths (e.g. macOS `/tmp/...` or
+ * `/var/folders/...` from `mktemp -d`, or a direct symlink to the script).
+ * Canonicalizing both sides with `fs.realpathSync.native` (plus case-folding
+ * on case-insensitive platforms) prevents silent `main()` skips.
+ */
+export function isDirectCliExecution(importMetaUrl, argv1 = process.argv[1]) {
+  if (!importMetaUrl || !argv1) {
+    return false;
+  }
+  const canonicalize = (fsPath) => {
+    const resolved = path.resolve(fsPath);
+    let real = resolved;
+    try {
+      real = fs.realpathSync.native
+        ? fs.realpathSync.native(resolved)
+        : fs.realpathSync(resolved);
+    } catch (_) {
+      real = resolved;
+    }
+    return process.platform === "win32" || process.platform === "darwin"
+      ? real.toLowerCase()
+      : real;
+  };
+  const modulePath = fileURLToPath(importMetaUrl);
+  return canonicalize(modulePath) === canonicalize(argv1);
+}
+
 function main() {
   try {
     const opts = parseCli(process.argv.slice(2));
@@ -720,9 +752,6 @@ function main() {
   }
 }
 
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
-) {
+if (isDirectCliExecution(import.meta.url)) {
   main();
 }

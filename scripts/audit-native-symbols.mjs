@@ -9,9 +9,10 @@
  */
 
 import fs from "node:fs";
-import path from "node:path";
-import { pathToFileURL } from "node:url";
-import { parseSpineNativeExports } from "./gen-external-wrapper.mjs";
+import {
+  isDirectCliExecution,
+  parseSpineNativeExports,
+} from "./gen-external-wrapper.mjs";
 
 function printUsage() {
   process.stdout.write(`Usage: node scripts/audit-native-symbols.mjs [options]
@@ -163,9 +164,6 @@ function main() {
   }
 }
 
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
-) {
+if (isDirectCliExecution(import.meta.url)) {
   main();
 }

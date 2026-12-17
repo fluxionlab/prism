@@ -9,7 +9,7 @@ if ! command -v node >/dev/null 2>&1 && [[ -d "$HOME/.nvm/versions/node" ]]; the
   fi
 fi
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT_DIR"
 
 HOST_OS="$(uname -s 2>/dev/null || echo unknown)"
@@ -54,7 +54,7 @@ if [[ -z "$MOON_BIN" ]]; then
   echo "error: moon binary not found in PATH" >&2
   exit 1
 fi
-MOON_INCLUDE="$(cd "$(dirname "$MOON_BIN")/.." && pwd)/include"
+MOON_INCLUDE="$(cd "$(dirname "$MOON_BIN")/.." && pwd -P)/include"
 if [[ ! -f "$MOON_INCLUDE/moonbit.h" ]]; then
   echo "error: moonbit.h not found at $MOON_INCLUDE/moonbit.h" >&2
   exit 1
@@ -105,6 +105,16 @@ if [[ ! -s "$AUDIT_JS" ]]; then
   exit 1
 fi
 
+assert_archive_audit_output() {
+  local out="$1"
+  local label="$2"
+  if [[ ! "$out" =~ ^moonbit_init=1[[:space:]]exported=([1-9][0-9]*)/([1-9][0-9]*)$ ]] ||
+     [[ "${BASH_REMATCH[1]}" != "${BASH_REMATCH[2]}" ]]; then
+    echo "error: ${label} returned unexpected or empty symbol audit output: '$out'" >&2
+    exit 1
+  fi
+}
+
 if [[ "$HOST_OS" == "Darwin" || "$HOST_OS" == "Linux" ]]; then
   if ! command -v nm >/dev/null 2>&1; then
     echo "error: nm not found in PATH; cannot verify moonbit_init symbol uniqueness" >&2
@@ -113,6 +123,7 @@ if [[ "$HOST_OS" == "Darwin" || "$HOST_OS" == "Linux" ]]; then
   NM_OUT="$OUT_DIR/spine_native_nm.txt"
   nm -g "$ARCHIVE_PATH" >"$NM_OUT"
   SYMBOL_AUDIT="$(node "$AUDIT_JS" --mode nm --spine-mbt "$ROOT_DIR/src/spine_native/spine_native.mbt" --symbols-file "$NM_OUT")"
+  assert_archive_audit_output "$SYMBOL_AUDIT" "archive symbol audit (nm)"
   INIT_COUNT=1
   echo "==> [native-hosts] Archive symbol audit OK: $SYMBOL_AUDIT"
 elif [[ "$IS_WINDOWS" -eq 1 ]]; then
@@ -124,6 +135,7 @@ elif [[ "$IS_WINDOWS" -eq 1 ]]; then
   DUMPBIN_OUT="$OUT_DIR/spine_native_dumpbin.txt"
   MSYS_NO_PATHCONV=1 dumpbin.exe -nologo -symbols "$WIN_ARCHIVE_SYM" >"$DUMPBIN_OUT"
   SYMBOL_AUDIT="$(node "$(to_win_path "$AUDIT_JS")" --mode dumpbin --spine-mbt "$(to_win_path "$ROOT_DIR/src/spine_native/spine_native.mbt")" --symbols-file "$(to_win_path "$DUMPBIN_OUT")")"
+  assert_archive_audit_output "$SYMBOL_AUDIT" "Windows COFF archive symbol audit (dumpbin)"
   INIT_COUNT=1
   echo "==> [native-hosts] Windows COFF archive symbol audit OK: $SYMBOL_AUDIT"
 fi
