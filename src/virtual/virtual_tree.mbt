@@ -109,7 +109,7 @@ pub struct TreeRowCtx[T, K] {
 
 ///|
 /// Read-only snapshot of a visible flattened tree row derived from the single
-/// authoritative tree node table.
+/// authoritative tree projection.
 #derive(Eq, Debug)
 pub(all) struct VisibleTreeRowInfo[T, K] {
   key : K
@@ -152,15 +152,6 @@ pub(all) struct VirtualTreeStats {
   expand_ops : Int32
   collapse_ops : Int32
   rejected_ops : Int32
-}
-
-///|
-priv struct TreeNode[T, K] {
-  mut data : T
-  parent : K?
-  children : Array[K]
-  mut expanded : Bool
-  depth : Int32
 }
 
 ///|
@@ -222,97 +213,111 @@ fn[K : Eq] array_remove_first(arr : Array[K], target : K) -> Bool {
 }
 
 ///|
-/// Iteratively validates uniqueness across `inputs` (and optionally against an
-/// existing `existing_nodes` map) and returns the flattened `(nodes, root_keys,
-/// visible_keys)` without recursion so deeply nested trees cannot overflow the
-/// call stack.
-fn[T, K : Hash + Eq] parse_tree_inputs(
-  inputs : Array[TreeNodeInput[T, K]],
-  root_parent : K?,
-  base_depth : Int32,
-  root_visible : Bool,
-  existing_nodes : Map[K, TreeNode[T, K]]?,
-) -> Result[(Map[K, TreeNode[T, K]], Array[K], Array[K]), VirtualTreeError[K]] {
-  let parsed : Map[K, TreeNode[T, K]] = Map([])
-  let top_keys : Array[K] = Array(capacity=inputs.length())
-  let visible_keys : Array[K] = []
-  let stack : Array[(TreeNodeInput[T, K], K?, Int32, Bool)] = []
-
-  let mut r = inputs.length() - 1
-  while r >= 0 {
-    stack.push((inputs[r], root_parent, base_depth, root_visible))
-    r -= 1
+/// Iteratively converts a single `@virtual.TreeNodeInput[T, K]` tree into
+/// `@headless.TreeNodeInput[T, K]` using an explicit stack (zero recursion) so
+/// deeply nested trees cannot overflow the call stack.
+fn[T, K] convert_tree_node_input(
+  input : TreeNodeInput[T, K],
+) -> @headless.TreeNodeInput[T, K] {
+  let root_children : Array[@headless.TreeNodeInput[T, K]] = Array(
+    capacity=input.children.length(),
+  )
+  let root_out = @headless.TreeNodeInput::new(
+    key=input.key,
+    data=input.data,
+    expanded=input.expanded,
+    children=root_children,
+  )
+  if input.children.is_empty() {
+    return root_out
   }
-
+  let stack : Array[(TreeNodeInput[T, K], Array[@headless.TreeNodeInput[T, K]])] = [
+    (input, root_children),
+  ]
   while !stack.is_empty() {
-    let (input, parent_k, depth, is_vis) = stack.pop().unwrap()
-    if parsed.contains(input.key) {
-      return Err(VirtualTreeError::DuplicateKey(input.key))
-    }
-    match existing_nodes {
-      Some(existing) =>
-        if existing.contains(input.key) {
-          return Err(VirtualTreeError::DuplicateKey(input.key))
-        }
-      None => ()
-    }
-    let child_count = input.children.length()
-    let child_keys : Array[K] = Array(capacity=child_count)
-    for c = 0; c < child_count; c = c + 1 {
-      child_keys.push(input.children[c].key)
-    }
-    parsed.set(input.key, {
-      data: input.data,
-      parent: parent_k,
-      children: child_keys,
-      expanded: input.expanded,
-      depth,
-    })
-    if depth == base_depth {
-      top_keys.push(input.key)
-    }
-    if is_vis {
-      visible_keys.push(input.key)
-    }
-    let children_vis = is_vis && input.expanded
-    let mut c = child_count - 1
-    while c >= 0 {
-      stack.push((input.children[c], Some(input.key), depth + 1, children_vis))
-      c -= 1
+    let (src, dst_children) = stack.pop().unwrap()
+    let count = src.children.length()
+    for i = 0; i < count; i = i + 1 {
+      let child = src.children[i]
+      let child_out_children : Array[@headless.TreeNodeInput[T, K]] = Array(
+        capacity=child.children.length(),
+      )
+      dst_children.push(
+        @headless.TreeNodeInput::new(
+          key=child.key,
+          data=child.data,
+          expanded=child.expanded,
+          children=child_out_children,
+        ),
+      )
+      if !child.children.is_empty() {
+        stack.push((child, child_out_children))
+      }
     }
   }
-
-  Ok((parsed, top_keys, visible_keys))
+  root_out
 }
 
 ///|
-/// Collapsible hierarchical virtual tree composing `VirtualList[K, K]` as its
-/// single authoritative windowing kernel (`D-04`).
+/// Iteratively converts an array of `@virtual.TreeNodeInput[T, K]` roots into
+/// `@headless.TreeNodeInput[T, K]`.
+fn[T, K] convert_tree_node_inputs(
+  inputs : Array[TreeNodeInput[T, K]],
+) -> Array[@headless.TreeNodeInput[T, K]] {
+  let n = inputs.length()
+  let out : Array[@headless.TreeNodeInput[T, K]] = Array(capacity=n)
+  for i = 0; i < n; i = i + 1 {
+    out.push(convert_tree_node_input(inputs[i]))
+  }
+  out
+}
+
+///|
+fn[K] map_reconcile_error(
+  err : @headless.ReconcileError[K],
+) -> VirtualTreeError[K] {
+  match err {
+    @headless.ReconcileError::ParentScopeDisposed =>
+      VirtualTreeError::ParentScopeDisposed
+    @headless.ReconcileError::DuplicateKey(k) =>
+      VirtualTreeError::DuplicateKey(k)
+    @headless.ReconcileError::NodeNotFound(k) =>
+      VirtualTreeError::NodeNotFound(k)
+    @headless.ReconcileError::InvalidIndex(i) =>
+      VirtualTreeError::InvalidIndex(i)
+    @headless.ReconcileError::InvalidPatch(_) =>
+      VirtualTreeError::ParentScopeDisposed
+  }
+}
+
+///|
+/// Collapsible hierarchical virtual tree composing `@headless.TreeKeyProjection`
+/// for zero-per-node-scope flattened key projection and `VirtualList[K, K]` as
+/// its single authoritative windowing kernel.
 ///
-/// Maintains a single authoritative full-tree node table (`nodes`) rejecting
-/// duplicate business keys across the entire tree (including collapsed
-/// subtrees), incrementally splices only affected visible descendants into an
-/// internal `@delta.RxList[K]` on expand/collapse/insert/remove, updates expand
-/// indicators via fine-grained `@delta.Atom[Bool]`, preserves surviving and
-/// Pinned row scopes (`total_mounts` unchanged), and bounds live resources by
-/// `window + 2 * overscan + pinned` even at `100,000+` nodes.
+/// Maintains full-tree key uniqueness (including collapsed subtrees),
+/// incrementally splices only affected visible descendants into
+/// `projection.target() : @delta.RxList[K]` on expand/collapse/insert/remove,
+/// updates expand indicators via fine-grained `@delta.Atom[Bool]`, preserves
+/// surviving and pinned row scopes (`total_mounts` unchanged), and bounds live
+/// resources by `window + 2 * overscan + pinned` even at `100,000+` nodes.
 pub struct VirtualTree[T, K] {
   priv rt : @delta.Runtime
   priv layout : @layout.LayoutEngine
   priv tree_scope : @delta.OwnerScope
-  priv mut nodes : Map[K, TreeNode[T, K]]
+  priv projection : @headless.TreeKeyProjection[T, K]
   priv mut root_keys : Array[K]
-  priv visible_list : @delta.RxList[K]
   priv inner_list : VirtualList[K, K]
   priv mut tree_pinned_keys : Map[K, Unit]
   priv mut mounted_tree_rows : Map[K, MountedTreeRow[T]]
   priv mut estimate_height : ((T, Int32) -> Double)?
   priv mut on_error : ((VirtualTreeError[K]) -> Unit)?
+  priv mut collapse_all_fn : (() -> Result[Unit, @headless.ReconcileError[K]])?
   priv indent_width_ref : Ref[Double]
   priv mut last_error : VirtualTreeError[K]?
-  priv mut expand_ops : Int32
-  priv mut collapse_ops : Int32
-  priv mut rejected_ops : Int32
+  priv mut extra_expand_ops : Int32
+  priv mut extra_collapse_ops : Int32
+  priv mut extra_rejected_ops : Int32
   priv mut disposed : Bool
 }
 
@@ -335,30 +340,45 @@ pub fn[T, K : Hash + Eq] VirtualTree::try_new(
   router? : @locus.PointerRouter,
   on_error~ : ((VirtualTreeError[K]) -> Unit)? = None,
 ) -> Result[VirtualTree[T, K], VirtualTreeError[K]] {
-  // Step 1: Validate full-tree uniqueness iteratively before any scope/node allocation.
-  let (nodes, root_keys, initial_visible) = match
-    parse_tree_inputs(roots, None, 0, true, None) {
-    Ok(res) => res
-    Err(err) => return Err(err)
-  }
+  // Step 1: Iteratively convert declarative inputs before allocating scopes.
+  let headless_roots = convert_tree_node_inputs(roots)
 
-  // Step 2: Acquire isolated child scope under owner.
+  // Step 2: Acquire isolated child scope under owner (rejects DISPOSING/disposed).
   let tree_scope = match rt.try_create_child_scope(owner~) {
     Some(s) => s
     None => return Err(VirtualTreeError::ParentScopeDisposed)
   }
 
-  let visible_list = tree_scope.with_scope(() => {
-    @delta.rx_list(rt, initial_visible)
-  })
+  // Step 3: Delegate authoritative full-tree table and visible key projection
+  // to @headless.TreeKeyProjection (no on_error closure passed here to guarantee
+  // zero Perceus RC cycles between VirtualTree and TreeKeyProjection).
+  let projection = match
+    @headless.TreeKeyProjection::try_new(
+      rt,
+      owner=tree_scope,
+      roots=headless_roots,
+    ) {
+    Ok(p) => p
+    Err(err) => {
+      tree_scope.dispose()
+      return Err(map_reconcile_error(err))
+    }
+  }
+
+  let root_keys : Array[K] = Array(capacity=roots.length())
+  for r in roots {
+    root_keys.push(r.key)
+  }
+
+  let visible_list = projection.target()
   let mounted_tree_rows : Map[K, MountedTreeRow[T]] = Map([])
   let indent_width_ref : Ref[Double] = Ref(config.indent_width)
 
   let list_estimate : ((K) -> Double)? = match estimate_height {
     Some(est) =>
       Some(k => {
-        match nodes.get(k) {
-          Some(node) => sanitize_height(est(node.data, node.depth))
+        match projection.node_snapshot(k) {
+          Some(snap) => sanitize_height(est(snap.data, snap.depth))
           None => config.default_row_height
         }
       })
@@ -375,9 +395,8 @@ pub fn[T, K : Hash + Eq] VirtualTree::try_new(
     max_height_convergence_passes=config.max_height_convergence_passes,
   )
 
-  // Step 3: Compose VirtualList as the single windowing kernel (synchronous
-  // internal RxList -> VirtualList projection so tree and flat index stay
-  // strictly atomic across consecutive expand/collapse/insert/remove calls).
+  // Step 4: Compose VirtualList as the single windowing kernel driven by
+  // projection.target().
   let inner_list_res = VirtualList::try_new(
     rt,
     layout,
@@ -391,15 +410,15 @@ pub fn[T, K : Hash + Eq] VirtualTree::try_new(
     parent_scene?,
     router?,
     render_row=row_ctx => {
-      let node = match nodes.get(row_ctx.key) {
-        Some(n) => n
+      let snap = match projection.node_snapshot(row_ctx.key) {
+        Some(s) => s
         None => return
       }
-      let indent_px = node.depth.to_double() * indent_width_ref.val
-      let data_atom = @delta.atom_with_eq(rt, node.data, (_, _) => false)
-      let depth_atom = @delta.atom(rt, node.depth)
-      let expanded_atom = @delta.atom(rt, node.expanded)
-      let has_children_atom = @delta.atom(rt, !node.children.is_empty())
+      let indent_px = snap.depth.to_double() * indent_width_ref.val
+      let data_atom = @delta.atom_with_eq(rt, snap.data, (_, _) => false)
+      let depth_atom = @delta.atom(rt, snap.depth)
+      let expanded_atom = @delta.atom(rt, snap.expanded)
+      let has_children_atom = @delta.atom(rt, snap.has_children)
       let content_scene = row_ctx.scene.create_node(
         visual=@locus.NodeVisual::container(),
         scope=row_ctx.scope,
@@ -468,23 +487,30 @@ pub fn[T, K : Hash + Eq] VirtualTree::try_new(
   let tree_pinned_keys : Map[K, Unit] = Map([])
   inner_list.set_external_pinned_keys(Some(tree_pinned_keys))
 
+  // Captures only `projection` (never `tree`) and is cleared in `tree_scope.on_cleanup`
+  // so `VirtualTree::collapse_all` keeps its unconstrained `[T, K]` public signature.
+  let collapse_all_fn : (() -> Result[Unit, @headless.ReconcileError[K]])? = Some(() => {
+      projection.collapse_all()
+    },
+  )
+
   let tree : VirtualTree[T, K] = {
     rt,
     layout,
     tree_scope,
-    nodes,
+    projection,
     root_keys,
-    visible_list,
     inner_list,
     tree_pinned_keys,
     mounted_tree_rows,
     estimate_height,
     on_error,
+    collapse_all_fn,
     indent_width_ref,
     last_error: None,
-    expand_ops: 0,
-    collapse_ops: 0,
-    rejected_ops: 0,
+    extra_expand_ops: 0,
+    extra_collapse_ops: 0,
+    extra_rejected_ops: 0,
     disposed: false,
   }
 
@@ -492,13 +518,12 @@ pub fn[T, K : Hash + Eq] VirtualTree::try_new(
     tree.disposed = true
     tree.estimate_height = None
     tree.on_error = None
+    tree.collapse_all_fn = None
     tree.inner_list.set_external_pinned_keys(None)
     tree.tree_pinned_keys.clear()
     tree.tree_pinned_keys = Map([])
     tree.mounted_tree_rows.clear()
     tree.mounted_tree_rows = Map([])
-    tree.nodes.clear()
-    tree.nodes = Map([])
     tree.root_keys = []
   })
 
@@ -516,7 +541,7 @@ fn[T, K] VirtualTree::record_error(
   err : VirtualTreeError[K],
 ) -> Unit {
   self.last_error = Some(err)
-  self.rejected_ops += 1
+  self.extra_rejected_ops += 1
   match self.on_error {
     Some(cb) => cb(err)
     None => ()
@@ -524,99 +549,33 @@ fn[T, K] VirtualTree::record_error(
 }
 
 ///|
-/// Iteratively collects all currently visible descendants of `key` in pre-order.
-/// Returns an empty array when `key` is missing or collapsed (`!node.expanded`).
-fn[T, K : Hash + Eq] VirtualTree::collect_visible_descendants(
+fn[T, K] VirtualTree::record_projection_error(
   self : VirtualTree[T, K],
-  key : K,
-) -> Array[K] {
-  let result : Array[K] = []
-  let node = match self.nodes.get(key) {
-    Some(n) => n
-    None => return result
+  err : VirtualTreeError[K],
+) -> Unit {
+  self.last_error = Some(err)
+  match self.on_error {
+    Some(cb) => cb(err)
+    None => ()
   }
-  if !node.expanded {
-    return result
-  }
-  let stack : Array[K] = []
-  let mut i = node.children.length() - 1
-  while i >= 0 {
-    stack.push(node.children[i])
-    i -= 1
-  }
-  while !stack.is_empty() {
-    let cur = stack.pop().unwrap()
-    result.push(cur)
-    match self.nodes.get(cur) {
-      Some(cn) =>
-        if cn.expanded {
-          let mut j = cn.children.length() - 1
-          while j >= 0 {
-            stack.push(cn.children[j])
-            j -= 1
-          }
-        }
-      None => ()
-    }
-  }
-  result
 }
 
 ///|
-/// Iteratively counts all currently visible descendants of `key`.
-/// Returns `0` when `key` is missing or collapsed (`!node.expanded`).
-fn[T, K : Hash + Eq] VirtualTree::count_visible_descendants(
+fn[T, K : Hash + Eq] VirtualTree::prune_stale_pins(
   self : VirtualTree[T, K],
-  key : K,
-) -> Int32 {
-  let node = match self.nodes.get(key) {
-    Some(n) => n
-    None => return 0
+) -> Unit {
+  if self.tree_pinned_keys.is_empty() {
+    return
   }
-  if !node.expanded {
-    return 0
-  }
-  let mut count : Int32 = 0
-  let stack : Array[K] = []
-  for ck in node.children {
-    stack.push(ck)
-  }
-  while !stack.is_empty() {
-    let cur = stack.pop().unwrap()
-    count += 1
-    match self.nodes.get(cur) {
-      Some(cn) =>
-        if cn.expanded {
-          for ck in cn.children {
-            stack.push(ck)
-          }
-        }
-      None => ()
+  let stale_pins : Array[K] = []
+  for pk, _ in self.tree_pinned_keys {
+    if !self.projection.contains_key(pk) {
+      stale_pins.push(pk)
     }
   }
-  count
-}
-
-///|
-/// Iteratively collects `key` and all of its descendants (visible or hidden).
-fn[T, K : Hash + Eq] VirtualTree::collect_all_subtree_keys(
-  self : VirtualTree[T, K],
-  key : K,
-) -> Array[K] {
-  let result : Array[K] = []
-  let stack : Array[K] = [key]
-  while !stack.is_empty() {
-    let cur = stack.pop().unwrap()
-    result.push(cur)
-    match self.nodes.get(cur) {
-      Some(cn) =>
-        for ck in cn.children {
-          stack.push(ck)
-        }
-      None => ()
-    }
+  for pk in stale_pins {
+    self.tree_pinned_keys.remove(pk)
   }
-  result
 }
 
 ///|
@@ -637,51 +596,17 @@ pub fn[T, K : Hash + Eq] VirtualTree::set_expanded(
     self.record_error(err)
     return Err(err)
   }
-  let node = match self.nodes.get(key) {
-    Some(n) => n
-    None => {
-      let err = VirtualTreeError::NodeNotFound(key)
-      self.record_error(err)
-      return Err(err)
+  let changed = match self.projection.set_expanded(key, expanded) {
+    Ok(c) => c
+    Err(err) => {
+      let mapped = map_reconcile_error(err)
+      self.record_projection_error(mapped)
+      return Err(mapped)
     }
   }
-  if node.expanded == expanded {
+  if !changed {
     return Ok(false)
   }
-
-  // When collapsing a visible node, measure its currently visible descendants
-  // while `node.expanded == true`, then commit the new flag & counter BEFORE
-  // splicing so any effect triggered by splice observes committed tree state.
-  let vis_idx_opt = self.inner_list.index_of_key(key)
-  let remove_count : Int32 = if !expanded && vis_idx_opt is Some(_) {
-    self.count_visible_descendants(key)
-  } else {
-    0
-  }
-
-  // Commit authoritative node flag and counter before splicing visible rows.
-  node.expanded = expanded
-  if expanded {
-    self.expand_ops += 1
-  } else {
-    self.collapse_ops += 1
-  }
-
-  // If this node is currently in the visible flat list, splice only its subtree.
-  match vis_idx_opt {
-    Some(vis_idx) =>
-      if expanded {
-        let descendants = self.collect_visible_descendants(key)
-        if !descendants.is_empty() {
-          ignore(self.visible_list.splice(vis_idx + 1, 0, inserted=descendants))
-        }
-      } else if remove_count > 0 {
-        ignore(self.visible_list.splice(vis_idx + 1, remove_count))
-      }
-    None => ()
-  }
-
-  // Post-commit reactive update of the node's expand indicator atom.
   match self.mounted_tree_rows.get(key) {
     Some(row) =>
       if self.is_live() && self.rt.is_scope_alive(row.scope_id) {
@@ -721,20 +646,22 @@ pub fn[T, K : Hash + Eq] VirtualTree::toggle_expanded(
     self.record_error(err)
     return Err(err)
   }
-  match self.nodes.get(key) {
-    Some(node) => {
-      let next = !node.expanded
-      match self.set_expanded(key, next) {
-        Ok(_) => Ok(next)
-        Err(err) => Err(err)
-      }
-    }
-    None => {
-      let err = VirtualTreeError::NodeNotFound(key)
-      self.record_error(err)
-      Err(err)
+  let next = match self.projection.toggle(key) {
+    Ok(v) => v
+    Err(err) => {
+      let mapped = map_reconcile_error(err)
+      self.record_projection_error(mapped)
+      return Err(mapped)
     }
   }
+  match self.mounted_tree_rows.get(key) {
+    Some(row) =>
+      if self.is_live() && self.rt.is_scope_alive(row.scope_id) {
+        self.rt.batch(() => row.expanded_atom.set(next))
+      }
+    None => ()
+  }
+  Ok(next)
 }
 
 ///|
@@ -745,42 +672,25 @@ pub fn[T, K : Hash + Eq] VirtualTree::expand_all(
   if !self.is_live() {
     return
   }
-  for _, node in self.nodes {
-    node.expanded = true
-  }
-  let all_visible : Array[K] = Array(capacity=self.nodes.length())
-  let stack : Array[K] = []
-  let mut r = self.root_keys.length() - 1
-  while r >= 0 {
-    stack.push(self.root_keys[r])
-    r -= 1
-  }
-  while !stack.is_empty() {
-    let cur = stack.pop().unwrap()
-    all_visible.push(cur)
-    match self.nodes.get(cur) {
-      Some(cn) => {
-        let mut j = cn.children.length() - 1
-        while j >= 0 {
-          stack.push(cn.children[j])
-          j -= 1
+  let before_ops = self.projection.stats().expand_ops
+  match self.projection.expand_all() {
+    Ok(_) => {
+      if self.projection.stats().expand_ops == before_ops {
+        self.extra_expand_ops += 1
+      }
+      self.rt.batch(() => {
+        for _, row in self.mounted_tree_rows {
+          if !self.is_live() {
+            break
+          }
+          if self.rt.is_scope_alive(row.scope_id) {
+            row.expanded_atom.set(true)
+          }
         }
-      }
-      None => ()
+      })
     }
+    Err(_) => ()
   }
-  self.visible_list.replace_data(all_visible)
-  self.expand_ops += 1
-  self.rt.batch(() => {
-    for _, row in self.mounted_tree_rows {
-      if !self.is_live() {
-        break
-      }
-      if self.rt.is_scope_alive(row.scope_id) {
-        row.expanded_atom.set(true)
-      }
-    }
-  })
 }
 
 ///|
@@ -789,21 +699,29 @@ pub fn[T, K] VirtualTree::collapse_all(self : VirtualTree[T, K]) -> Unit {
   if !self.is_live() {
     return
   }
-  for _, node in self.nodes {
-    node.expanded = false
+  let before_ops = self.projection.stats().collapse_ops
+  let res = match self.collapse_all_fn {
+    Some(f) => f()
+    None => return
   }
-  self.visible_list.replace_data(self.root_keys.copy())
-  self.collapse_ops += 1
-  self.rt.batch(() => {
-    for _, row in self.mounted_tree_rows {
-      if !self.is_live() {
-        break
+  match res {
+    Ok(_) => {
+      if self.projection.stats().collapse_ops == before_ops {
+        self.extra_collapse_ops += 1
       }
-      if self.rt.is_scope_alive(row.scope_id) {
-        row.expanded_atom.set(false)
-      }
+      self.rt.batch(() => {
+        for _, row in self.mounted_tree_rows {
+          if !self.is_live() {
+            break
+          }
+          if self.rt.is_scope_alive(row.scope_id) {
+            row.expanded_atom.set(false)
+          }
+        }
+      })
     }
-  })
+    Err(_) => ()
+  }
 }
 
 ///|
@@ -823,102 +741,29 @@ pub fn[T, K : Hash + Eq] VirtualTree::insert_node(
     self.record_error(err)
     return Err(err)
   }
-
-  let (base_depth, siblings_len, parent_visible_and_expanded) = match
-    parent_key {
+  let parent_was_leaf = match parent_key {
     Some(pk) =>
-      match self.nodes.get(pk) {
-        Some(parent_node) => {
-          let is_vis_exp = parent_node.expanded &&
-            self.inner_list.index_of_key(pk) is Some(_)
-          (parent_node.depth + 1, parent_node.children.length(), is_vis_exp)
-        }
-        None => {
-          let err = VirtualTreeError::NodeNotFound(pk)
-          self.record_error(err)
-          return Err(err)
-        }
-      }
-    None => (0, self.root_keys.length(), true)
+      self.projection.contains_key(pk) && !self.projection.has_children(pk)
+    None => false
   }
-
-  if index < 0 || index > siblings_len {
-    let err = VirtualTreeError::InvalidIndex(index)
-    self.record_error(err)
-    return Err(err)
+  let headless_input = convert_tree_node_input(node_input)
+  let res = match parent_key {
+    Some(pk) =>
+      self.projection.insert_subtree(parent=pk, index~, headless_input)
+    None => self.projection.insert_subtree(index~, headless_input)
   }
-
-  // Atomic tree-wide uniqueness validation before mutating.
-  let (parsed_nodes, _, new_visible_keys) = match
-    parse_tree_inputs(
-      [node_input],
-      parent_key,
-      base_depth,
-      parent_visible_and_expanded,
-      Some(self.nodes),
-    ) {
-    Ok(res) => res
+  match res {
+    Ok(_) => ()
     Err(err) => {
-      self.record_error(err)
-      return Err(err)
+      let mapped = map_reconcile_error(err)
+      self.record_projection_error(mapped)
+      return Err(mapped)
     }
   }
-
-  // Compute exact visible splice position BEFORE mutating parent.children / root_keys.
-  let vis_insert_idx : Int32? = if parent_visible_and_expanded {
-    match parent_key {
-      Some(pk) => {
-        let parent_node = self.nodes.get(pk).unwrap()
-        let p_vis = self.inner_list.index_of_key(pk).unwrap()
-        if index == 0 {
-          Some(p_vis + 1)
-        } else if index < siblings_len {
-          self.inner_list.index_of_key(parent_node.children[index])
-        } else {
-          let prev_sib = parent_node.children[siblings_len - 1]
-          let prev_vis = self.inner_list.index_of_key(prev_sib).unwrap()
-          let prev_desc = self.count_visible_descendants(prev_sib)
-          Some(prev_vis + 1 + prev_desc)
-        }
-      }
-      None =>
-        if index == 0 {
-          Some(0)
-        } else if index < siblings_len {
-          self.inner_list.index_of_key(self.root_keys[index])
-        } else {
-          Some(self.inner_list.item_count())
-        }
-    }
-  } else {
-    None
+  if parent_key is None {
+    array_insert_at(self.root_keys, index, node_input.key)
   }
-
-  // Commit parsed nodes into the authoritative map.
-  for k, n in parsed_nodes {
-    self.nodes.set(k, n)
-  }
-  let mut parent_gained_first_child = false
-  match parent_key {
-    Some(pk) => {
-      let parent_node = self.nodes.get(pk).unwrap()
-      parent_gained_first_child = parent_node.children.is_empty()
-      array_insert_at(parent_node.children, index, node_input.key)
-    }
-    None => array_insert_at(self.root_keys, index, node_input.key)
-  }
-
-  // Splice newly visible keys into VirtualList.
-  match vis_insert_idx {
-    Some(vidx) =>
-      if !new_visible_keys.is_empty() {
-        ignore(self.visible_list.splice(vidx, 0, inserted=new_visible_keys))
-      }
-    None => ()
-  }
-
-  // Update parent's has_children atom if it transitioned from leaf to branch.
-  if parent_gained_first_child {
+  if parent_was_leaf {
     match parent_key {
       Some(pk) =>
         match self.mounted_tree_rows.get(pk) {
@@ -947,53 +792,35 @@ pub fn[T, K : Hash + Eq] VirtualTree::remove_subtree(
     self.record_error(err)
     return Err(err)
   }
-  let target = match self.nodes.get(key) {
-    Some(n) => n
-    None => {
-      let err = VirtualTreeError::NodeNotFound(key)
-      self.record_error(err)
-      return Err(err)
+  let parent_key = self.projection.parent_key(key)
+  let mut remove_res : Result[Int32, @headless.ReconcileError[K]] = Err(
+    @headless.ReconcileError::NodeNotFound(key),
+  )
+  // Batch projection removal with stale-pin pruning so inner_list.reconcile()
+  // immediately observes the authoritative pin set on batch flush.
+  self.rt.batch(() => {
+    remove_res = self.projection.remove_subtree(key)
+    match remove_res {
+      Ok(_) => {
+        if parent_key is None {
+          ignore(array_remove_first(self.root_keys, key))
+        }
+        self.prune_stale_pins()
+      }
+      Err(_) => ()
+    }
+  })
+  let removed_count = match remove_res {
+    Ok(c) => c
+    Err(err) => {
+      let mapped = map_reconcile_error(err)
+      self.record_projection_error(mapped)
+      return Err(mapped)
     }
   }
-  let parent_key = target.parent
-  let all_removed = self.collect_all_subtree_keys(key)
-  let vis_removal : (Int32, Int32)? = match self.inner_list.index_of_key(key) {
-    Some(vidx) => Some((vidx, 1 + self.count_visible_descendants(key)))
-    None => None
-  }
-
-  // Detach from parent or roots and erase all removed keys from self.nodes.
-  let mut parent_became_leaf = false
   match parent_key {
     Some(pk) =>
-      match self.nodes.get(pk) {
-        Some(pnode) => {
-          ignore(array_remove_first(pnode.children, key))
-          parent_became_leaf = pnode.children.is_empty()
-        }
-        None => ()
-      }
-    None => ignore(array_remove_first(self.root_keys, key))
-  }
-  for rk in all_removed {
-    self.nodes.remove(rk)
-  }
-
-  // Release any pins held on removed keys BEFORE splicing visible range so
-  // inner_list.reconcile() immediately observes the authoritative pin set.
-  if !self.tree_pinned_keys.is_empty() {
-    for rk in all_removed {
-      self.tree_pinned_keys.remove(rk)
-    }
-  }
-  match vis_removal {
-    Some((vidx, count)) => ignore(self.visible_list.splice(vidx, count))
-    None => ()
-  }
-
-  if parent_became_leaf {
-    match parent_key {
-      Some(pk) =>
+      if self.projection.contains_key(pk) && !self.projection.has_children(pk) {
         match self.mounted_tree_rows.get(pk) {
           Some(row) =>
             if self.is_live() && self.rt.is_scope_alive(row.scope_id) {
@@ -1001,10 +828,10 @@ pub fn[T, K : Hash + Eq] VirtualTree::remove_subtree(
             }
           None => ()
         }
-      None => ()
-    }
+      }
+    None => ()
   }
-  Ok(all_removed.length())
+  Ok(removed_count)
 }
 
 ///|
@@ -1019,23 +846,22 @@ pub fn[T, K : Hash + Eq] VirtualTree::update_node_data(
     self.record_error(err)
     return Err(err)
   }
-  let node = match self.nodes.get(key) {
-    Some(n) => n
-    None => {
-      let err = VirtualTreeError::NodeNotFound(key)
-      self.record_error(err)
-      return Err(err)
+  match self.projection.update_data(key, data) {
+    Ok(_) => ()
+    Err(err) => {
+      let mapped = map_reconcile_error(err)
+      self.record_projection_error(mapped)
+      return Err(mapped)
     }
   }
-  node.data = data
   match self.estimate_height {
     Some(est) =>
-      match self.inner_list.index_of_key(key) {
-        Some(vidx) => {
-          let next_h = sanitize_height(est(data, node.depth))
+      match (self.inner_list.index_of_key(key), self.projection.depth(key)) {
+        (Some(vidx), Some(depth)) => {
+          let next_h = sanitize_height(est(data, depth))
           ignore(self.inner_list.update_row_height(vidx, next_h))
         }
-        None => ()
+        _ => ()
       }
     None => ()
   }
@@ -1062,22 +888,7 @@ pub fn[T, K : Hash + Eq] VirtualTree::replace_roots(
     self.record_error(err)
     return Err(err)
   }
-  let (next_nodes, next_roots, next_visible) = match
-    parse_tree_inputs(roots, None, 0, true, None) {
-    Ok(res) => res
-    Err(err) => {
-      self.record_error(err)
-      return Err(err)
-    }
-  }
-
-  // Collect keys removed by this replacement so stale pins are released.
-  let removed_keys : Array[K] = []
-  for old_k, _ in self.nodes {
-    if !next_nodes.contains(old_k) {
-      removed_keys.push(old_k)
-    }
-  }
+  let headless_roots = convert_tree_node_inputs(roots)
 
   // Snapshot pre-existing mounted rows (key -> scope_id) so post-replace sync
   // updates ONLY surviving rows and never double-notifies newly mounted rows.
@@ -1089,24 +900,20 @@ pub fn[T, K : Hash + Eq] VirtualTree::replace_roots(
     pre_existing_mounted.set(mk, row.scope_id)
   }
 
-  // Update self.nodes IN PLACE so the closure's map reference sees new nodes.
-  self.nodes.clear()
-  for k, n in next_nodes {
-    self.nodes.set(k, n)
-  }
-  self.root_keys = next_roots
-
-  // Batch visible list replacement with surviving-row atom updates so surviving
-  // rows observe index + data/depth/expanded/has_children atomically in one pass,
-  // while newly mounted rows run their single initial mount read only once.
+  let mut replace_res : Result[Unit, @headless.ReconcileError[K]] = Ok(())
   let iw = self.indent_width_ref.val
   self.rt.batch(() => {
-    if !self.tree_pinned_keys.is_empty() {
-      for rk in removed_keys {
-        self.tree_pinned_keys.remove(rk)
-      }
+    replace_res = self.projection.replace_roots(headless_roots)
+    match replace_res {
+      Err(_) => return
+      Ok(_) => ()
     }
-    self.visible_list.replace_data(next_visible)
+    let next_roots : Array[K] = Array(capacity=roots.length())
+    for r in roots {
+      next_roots.push(r.key)
+    }
+    self.root_keys = next_roots
+    self.prune_stale_pins()
     if !self.is_live() {
       return
     }
@@ -1121,9 +928,12 @@ pub fn[T, K : Hash + Eq] VirtualTree::replace_roots(
       if !self.rt.is_scope_alive(row.scope_id) {
         continue
       }
-      match self.nodes.get(k) {
-        Some(node) => {
-          let next_indent = node.depth.to_double() * iw
+      match self.projection.node_snapshot(k) {
+        Some(snap) => {
+          if !snap.visible {
+            continue
+          }
+          let next_indent = snap.depth.to_double() * iw
           if row.current_indent_px != next_indent &&
             self.layout.is_alive(row.content_layout) {
             row.current_indent_px = next_indent
@@ -1134,16 +944,23 @@ pub fn[T, K : Hash + Eq] VirtualTree::replace_roots(
               ),
             )
           }
-          row.data_atom.set(node.data)
-          row.depth_atom.set(node.depth)
-          row.expanded_atom.set(node.expanded)
-          row.has_children_atom.set(!node.children.is_empty())
+          row.data_atom.set(snap.data)
+          row.depth_atom.set(snap.depth)
+          row.expanded_atom.set(snap.expanded)
+          row.has_children_atom.set(snap.has_children)
         }
         None => ()
       }
     }
   })
-  Ok(())
+  match replace_res {
+    Ok(_) => Ok(())
+    Err(err) => {
+      let mapped = map_reconcile_error(err)
+      self.record_projection_error(mapped)
+      Err(mapped)
+    }
+  }
 }
 
 ///|
@@ -1162,9 +979,9 @@ pub fn[T, K : Hash + Eq] VirtualTree::set_indent_width(
   }
   self.indent_width_ref.val = iw
   for k, row in self.mounted_tree_rows {
-    match self.nodes.get(k) {
-      Some(node) => {
-        let next_indent = node.depth.to_double() * iw
+    match self.projection.depth(k) {
+      Some(depth) => {
+        let next_indent = depth.to_double() * iw
         if row.current_indent_px != next_indent &&
           self.layout.is_alive(row.content_layout) {
           row.current_indent_px = next_indent
@@ -1191,7 +1008,7 @@ pub fn[T, K : Hash + Eq] VirtualTree::pin_key(
   self : VirtualTree[T, K],
   key : K,
 ) -> Bool {
-  if !self.is_live() || !self.nodes.contains(key) {
+  if !self.is_live() || !self.projection.contains_key(key) {
     return false
   }
   if self.tree_pinned_keys.contains(key) {
@@ -1352,8 +1169,8 @@ pub fn[T, K : Hash + Eq] VirtualTree::sync_layout_from_root(
 }
 
 ///|
-/// Disposes this `VirtualTree`, its internal `RxList`, its underlying
-/// `VirtualList`, and all mounted row scopes.
+/// Disposes this `VirtualTree`, its internal `TreeKeyProjection`, its
+/// underlying `VirtualList`, and all mounted row scopes.
 pub fn[T, K] VirtualTree::dispose(self : VirtualTree[T, K]) -> Unit {
   if self.disposed {
     return
@@ -1444,7 +1261,7 @@ pub fn[T, K] VirtualTree::total_height(self : VirtualTree[T, K]) -> Double {
 
 ///|
 pub fn[T, K] VirtualTree::total_node_count(self : VirtualTree[T, K]) -> Int32 {
-  self.nodes.length()
+  self.projection.node_count()
 }
 
 ///|
@@ -1497,7 +1314,7 @@ pub fn[T, K : Hash + Eq] VirtualTree::contains_key(
   self : VirtualTree[T, K],
   key : K,
 ) -> Bool {
-  self.nodes.contains(key)
+  self.projection.contains_key(key)
 }
 
 ///|
@@ -1505,9 +1322,10 @@ pub fn[T, K : Hash + Eq] VirtualTree::is_expanded(
   self : VirtualTree[T, K],
   key : K,
 ) -> Bool? {
-  match self.nodes.get(key) {
-    Some(n) => Some(n.expanded)
-    None => None
+  if self.projection.contains_key(key) {
+    Some(self.projection.is_expanded(key))
+  } else {
+    None
   }
 }
 
@@ -1516,10 +1334,7 @@ pub fn[T, K : Hash + Eq] VirtualTree::node_depth(
   self : VirtualTree[T, K],
   key : K,
 ) -> Int32? {
-  match self.nodes.get(key) {
-    Some(n) => Some(n.depth)
-    None => None
-  }
+  self.projection.depth(key)
 }
 
 ///|
@@ -1527,9 +1342,10 @@ pub fn[T, K : Hash + Eq] VirtualTree::has_children(
   self : VirtualTree[T, K],
   key : K,
 ) -> Bool? {
-  match self.nodes.get(key) {
-    Some(n) => Some(!n.children.is_empty())
-    None => None
+  if self.projection.contains_key(key) {
+    Some(self.projection.has_children(key))
+  } else {
+    None
   }
 }
 
@@ -1538,10 +1354,7 @@ pub fn[T, K : Hash + Eq] VirtualTree::node_data(
   self : VirtualTree[T, K],
   key : K,
 ) -> T? {
-  match self.nodes.get(key) {
-    Some(n) => Some(n.data)
-    None => None
-  }
+  self.projection.data(key)
 }
 
 ///|
@@ -1549,9 +1362,10 @@ pub fn[T, K : Hash + Eq] VirtualTree::child_keys(
   self : VirtualTree[T, K],
   key : K,
 ) -> Array[K]? {
-  match self.nodes.get(key) {
-    Some(n) => Some(n.children.copy())
-    None => None
+  if self.projection.contains_key(key) {
+    Some(self.projection.children_of(key))
+  } else {
+    None
   }
 }
 
@@ -1583,16 +1397,16 @@ pub fn[T, K : Hash + Eq] VirtualTree::visible_row_at(
 ) -> VisibleTreeRowInfo[T, K]? {
   match self.inner_list.key_at(visible_index) {
     Some(k) =>
-      match self.nodes.get(k) {
-        Some(node) =>
+      match self.projection.node_snapshot(k) {
+        Some(snap) =>
           Some({
             key: k,
-            data: node.data,
+            data: snap.data,
             visible_index,
-            depth: node.depth,
-            indent_px: node.depth.to_double() * self.indent_width_ref.val,
-            expanded: node.expanded,
-            has_children: !node.children.is_empty(),
+            depth: snap.depth,
+            indent_px: snap.depth.to_double() * self.indent_width_ref.val,
+            expanded: snap.expanded,
+            has_children: snap.has_children,
           })
         None => None
       }
@@ -1609,9 +1423,9 @@ pub fn[T, K : Hash + Eq] VirtualTree::mounted_row_info(
     (
       self.inner_list.mounted_row_info(key),
       self.mounted_tree_rows.get(key),
-      self.nodes.get(key),
+      self.projection.node_snapshot(key),
     ) {
-    (Some(base), Some(row), Some(node)) =>
+    (Some(base), Some(row), Some(snap)) =>
       Some({
         scope_id: base.scope_id,
         row_layout: base.row_layout,
@@ -1619,10 +1433,10 @@ pub fn[T, K : Hash + Eq] VirtualTree::mounted_row_info(
         content_layout: row.content_layout,
         content_scene: row.content_scene,
         visible_index: base.index,
-        depth: node.depth,
-        indent_px: node.depth.to_double() * self.indent_width_ref.val,
-        expanded: node.expanded,
-        has_children: !node.children.is_empty(),
+        depth: snap.depth,
+        indent_px: snap.depth.to_double() * self.indent_width_ref.val,
+        expanded: snap.expanded,
+        has_children: snap.has_children,
         top: base.top,
         height: base.height,
       })
@@ -1633,15 +1447,16 @@ pub fn[T, K : Hash + Eq] VirtualTree::mounted_row_info(
 ///|
 pub fn[T, K] VirtualTree::stats(self : VirtualTree[T, K]) -> VirtualTreeStats {
   let ls = self.inner_list.stats()
+  let ps = self.projection.stats()
   {
-    total_node_count: self.nodes.length(),
+    total_node_count: ps.total_node_count,
     visible_row_count: ls.item_count,
     mounted_count: ls.mounted_count,
     pinned_count: self.tree_pinned_keys.length(),
     total_mounts: ls.total_mounts,
     total_unmounts: ls.total_unmounts,
-    expand_ops: self.expand_ops,
-    collapse_ops: self.collapse_ops,
-    rejected_ops: self.rejected_ops,
+    expand_ops: ps.expand_ops + self.extra_expand_ops,
+    collapse_ops: ps.collapse_ops + self.extra_collapse_ops,
+    rejected_ops: ps.rejected_ops + self.extra_rejected_ops,
   }
 }

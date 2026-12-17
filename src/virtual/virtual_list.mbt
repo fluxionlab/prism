@@ -127,7 +127,7 @@ priv struct MountedRow[T] {
 ///|
 priv struct ScrollAnchor[K] {
   key : K
-  delta : Double
+  old_offset : Double
 }
 
 ///|
@@ -552,7 +552,7 @@ fn[T, K] VirtualList::capture_anchor(
     return None
   }
   let top = self.heights.offset_of(idx)
-  Some({ key: self.keys[idx], delta: self.scroll_y - top, })
+  Some({ key: self.keys[idx], old_offset: top, })
 }
 
 ///|
@@ -566,7 +566,13 @@ fn[T, K : Hash + Eq] VirtualList::apply_anchor(
       match self.key_to_index.get(a.key) {
         Some(new_idx) => {
           let new_top = self.heights.offset_of(new_idx)
-          let target = clamp_double(new_top + a.delta, 0.0, max_y)
+          let target = @headless.compute_anchor_scroll_adjustment(
+            current_scroll_offset=self.scroll_y,
+            anchor_old_offset=a.old_offset,
+            anchor_new_offset=new_top,
+            max_scroll=max_y,
+            preserve_at_top=self.preserve_anchor_at_top,
+          )
           if target != self.scroll_y {
             self.scroll_y = target
             self.anchor_adjustments += 1

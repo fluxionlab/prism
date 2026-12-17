@@ -24,11 +24,9 @@ test "wb rc-cleanup: VirtualList and VirtualTree clear all closure slots on Owne
     layout,
     scene,
     roots=[
-      TreeNodeInput::new(
-        key=1,
-        data="root",
-        children=[TreeNodeInput::new(key=2, data="leaf")],
-      ),
+      TreeNodeInput::new(key=1, data="root", children=[
+        TreeNodeInput::new(key=2, data="leaf"),
+      ]),
     ],
     owner=root_scope,
     config=VirtualTreeConfig::new(viewport_width=320.0, viewport_height=160.0),
@@ -48,6 +46,7 @@ test "wb rc-cleanup: VirtualList and VirtualTree clear all closure slots on Owne
   assert_true(vlist.on_error is Some(_))
   assert_true(vtree.estimate_height is Some(_))
   assert_true(vtree.on_error is Some(_))
+  assert_true(vtree.collapse_all_fn is Some(_))
 
   // Disposing owner scope clears every closure slot and external pin reference on both VirtualList and VirtualTree.
   root_scope.dispose()
@@ -58,6 +57,8 @@ test "wb rc-cleanup: VirtualList and VirtualTree clear all closure slots on Owne
   assert_true(vlist.on_error is None)
   assert_true(vtree.estimate_height is None)
   assert_true(vtree.on_error is None)
+  assert_true(vtree.collapse_all_fn is None)
+  assert_true(vtree.projection.diagnostics().is_clean())
   assert_true(vtree.inner_list.external_pinned_keys is None)
   assert_eq(vtree.inner_list.pinned_keys.length(), 0)
   assert_eq(vtree.tree_pinned_keys.length(), 0)

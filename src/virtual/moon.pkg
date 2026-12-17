@@ -1,5 +1,6 @@
 import {
   "fluxionlab/delta",
+  "fluxionlab/headless",
   "fluxionlab/layout",
   "fluxionlab/locus",
   "fluxionlab/prism/seam",
