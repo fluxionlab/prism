@@ -1,6 +1,6 @@
 # fluxionlab/prism
 
-Prism is the FluxionLab L3 desktop UI framework for **macOS** and **Windows**. It compiles MoonBit application logic ahead-of-time to native code, drives all interior desktop controls through a unified retained 2D GPU scene graph (`@delta` + `@layout` + `@locus`) with lossless 17-op vector/gradient/shadow/image rasterization, and integrates directly with dual-mode (onscreen VSync swapchain interactive window + headless/offscreen CI) native OS hosts, MoonBit-managed image pools (RGBA8, PNG/JPEG, local file), monotonic VSync timers, font shaping, IME composition, menus, clipboard, drag-and-drop, and accessibility trees—without Electron, WebViews, or OS child-control trees.
+Prism is the FluxionLab L3 desktop UI framework for **macOS** and **Windows**. It compiles MoonBit application logic ahead-of-time to native code, drives all interior desktop controls through a unified retained 2D GPU scene graph (`@delta` + `@layout` + `@locus` + `@headless`) with lossless 17-op vector/gradient/shadow/image rasterization, and integrates directly with dual-mode (onscreen VSync swapchain interactive window + headless/offscreen CI) native OS hosts, MoonBit-managed image pools (RGBA8, PNG/JPEG, local file), monotonic VSync timers, font shaping, IME composition, menus, clipboard, drag-and-drop, and accessibility trees—without Electron, WebViews, or OS child-control trees.
 
 ## Package Architecture
 
@@ -25,10 +25,10 @@ Prism is the FluxionLab L3 desktop UI framework for **macOS** and **Windows**. I
 
 ## Quick Start
 
-With compatible checkouts of `fluxionlab/delta`, `fluxionlab/layout`, and `fluxionlab/locus` placed as sibling directories (or supplied via `DELTA_DIR`, `LAYOUT_DIR`, `LOCUS_DIR`):
+With compatible checkouts of `fluxionlab/delta`, `fluxionlab/layout`, `fluxionlab/locus`, and `fluxionlab/headless` placed as sibling directories (or supplied via `DELTA_DIR`, `LAYOUT_DIR`, `LOCUS_DIR`, `HEADLESS_DIR`):
 
 ```bash
-# 1. Link read-only upstream workspaces into .deps/{delta,layout,locus}
+# 1. Link read-only upstream workspaces into .deps/{delta,layout,locus,headless}
 bash scripts/ensure-deps.sh
 
 # 2. Run the full CI gate (fmt, .mbti drift, check-docs, check-rc-cleanup --self-test & audit,
@@ -232,7 +232,7 @@ MoonBit `1.0.0-rc2` C exports (`#export_name`) are non-transitive across package
 
 ### Option A (Recommended): Standalone Multi-Package External `moon.mod` + Bundling Scripts
 
-1. Create an external multi-package MoonBit module (for example `acme/my_desktop_app` with `src/ui/` and `src/entry/`) depending on `fluxionlab/prism` and its L0–L2 upstreams (`delta`, `layout`, `locus`).
+1. Create an external multi-package MoonBit module (for example `acme/my_desktop_app` with `src/ui/` and `src/entry/`) depending on `fluxionlab/prism` and the L0–L2 packages your module directly imports (`delta`, `layout`, `locus`; Prism's transitive `fluxionlab/headless` dependency is wired automatically into the generated `moon.work` from `.deps/headless` or `--headless-dir`).
 2. In your entry package (e.g. `src/entry/entry.mbt`), configure optional initial native window settings and register your Run-Once root view via `@spine_native`:
    ```moonbit nocheck
    ///|
