@@ -116,7 +116,7 @@ ${范围}，深度求证其中指出的所有问题，如果问题存在就进�
 
 | id | 优先级 | 状态 | 类型 | 任务名 | 依赖 | 隔离 | 范围 |
 |---|---|---|---|---|---|---|---|
-| Q-01 | P0 | 修复中 | 编排 | prism-core-clock-rc-and-widgets | 无 | worktree | 阅读本文 Q-01 正文 |
+| Q-01 | P0 | 已修复 | 编排 | prism-core-clock-rc-and-widgets | 无 | worktree | 阅读本文 Q-01 正文 |
 | Q-02 | P0 | 修复中 | 编排 | prism-native-ime-text-gpu-and-menu | 无 | worktree | 阅读本文 Q-02 正文 |
 | Q-03 | P0 | 未修复 | 编排 | prism-image-api-and-external-app | Q-01, Q-02 | worktree | 阅读本文 Q-03 正文 |
 
