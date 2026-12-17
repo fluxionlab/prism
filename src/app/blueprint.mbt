@@ -1542,7 +1542,7 @@ pub struct TextBuilder {
   priv scene_node : @locus.SceneNodeId
   priv parent_a11y : @a11y.A11yNodeId
   priv a11y_node_ref : Ref[@a11y.A11yNodeId]
-  priv content_fn : Ref[(() -> String)?]
+  priv content_fn : @delta.ScopedCell[() -> String]
   priv text_style_ref : Ref[@layout.TextStyle]
   priv color_source : Ref[TextColorSource]
   priv pointer_events_ref : Ref[@locus.PointerEvents]
@@ -1617,9 +1617,12 @@ pub fn text(
   let pointer_events_ref = Ref(@locus.PointerEvents::Auto)
   match ctx.core.rt.try_create_child_scope(owner=ctx.owner) {
     Some(scope) => {
-      let content_fn : Ref[(() -> String)?] = Ref(Some(content))
+      let content_fn = @delta.ScopedCell::new(
+        ctx.core.rt,
+        content,
+        owner=scope,
+      )
       scope.on_cleanup(() => {
-        content_fn.val = None
         color_source.val = TextColorSource::Static(resolved_color)
       })
       let scene_node = ctx.core.scene.create_node(
@@ -1639,7 +1642,7 @@ pub fn text(
       ignore(ctx.core.layout.append_child(ctx.parent_layout, layout_node))
       ignore(
         ctx.core.layout.bind_text(layout_node, scheduler=ctx.core.scheduler, () => {
-          match content_fn.val {
+          match content_fn.get() {
             Some(f) => (f(), text_style_ref.val)
             None => ("", text_style_ref.val)
           }
@@ -1666,7 +1669,7 @@ pub fn text(
         scene_node: @locus.SceneNodeId::none(),
         parent_a11y: ctx.parent_a11y,
         a11y_node_ref: Ref(@a11y.A11yNodeId::none()),
-        content_fn: Ref(None),
+        content_fn: @delta.ScopedCell::empty(ctx.core.rt, owner=ctx.owner),
         text_style_ref,
         color_source,
         pointer_events_ref,
@@ -1727,7 +1730,7 @@ pub fn TextBuilder::text_style(
           self.layout_node,
           scheduler=self.core.scheduler,
           () => {
-            match content_ref.val {
+            match content_ref.get() {
               Some(f) => (f(), ts_ref.val)
               None => ("", ts_ref.val)
             }
@@ -1803,7 +1806,7 @@ pub fn TextBuilder::a11y(
                 self.core.rt,
                 scheduler=self.core.scheduler,
                 _ctx => {
-                  match content_ref.val {
+                  match content_ref.get() {
                     Some(f) => ignore(a11y.set_value(aid, f()))
                     None => ()
                   }
@@ -1861,22 +1864,22 @@ pub struct ButtonBuilder {
   priv a11y_action_mask_ref : Ref[Int32]
   priv focus_node_ref : Ref[@focus.FocusId]
   priv focus_key_listener_ref : Ref[@focus.KeyListenerId]
-  priv label_fn : Ref[(() -> String)?]
+  priv label_fn : @delta.ScopedCell[() -> String]
   priv label_builder : TextBuilder
   priv hovered : @delta.Atom[Bool]
   priv pressed : @delta.Atom[Bool]
   priv disabled_state : @delta.Atom[Bool]
-  priv disabled_fn : Ref[(() -> Bool)?]
+  priv disabled_fn : @delta.ScopedCell[() -> Bool]
   priv disabled_effect : Ref[@delta.EffectHandle?]
   priv normal_color : Ref[@locus.Color]
-  priv normal_color_fn : Ref[(() -> @locus.Color)?]
+  priv normal_color_fn : @delta.ScopedCell[() -> @locus.Color]
   priv hover_color : Ref[@locus.Color]
   priv pressed_color : Ref[@locus.Color]
   priv disabled_color : Ref[@locus.Color]
   priv enabled_cursor : Ref[@wire.CursorKind]
   priv radii_ref : Ref[@locus.CornerRadii]
   priv stroke_ref : Ref[@locus.StrokeStyle?]
-  priv click_handler : Ref[(() -> Unit)?]
+  priv click_handler : @delta.ScopedAction
 }
 
 ///|
@@ -1900,7 +1903,7 @@ fn ButtonBuilder::install_visual_binding(self : ButtonBuilder) -> Unit {
             let is_disabled = disabled_atom.get()
             let is_pressed = pressed.get()
             let is_hovered = hovered.get()
-            let base = match normal_fn.val {
+            let base = match normal_fn.get() {
               Some(f) => f()
               None => normal_c.val
             }
@@ -1996,21 +1999,27 @@ pub fn button(
   let default_pressed = @locus.Color::from_rgb8(29, 78, 216)
   let default_disabled = @locus.Color::from_rgb8(148, 163, 184)
   let normal_color = Ref(default_normal)
-  let normal_color_fn : Ref[(() -> @locus.Color)?] = Ref(None)
   let hover_color = Ref(default_hover)
   let pressed_color = Ref(default_pressed)
   let disabled_color = Ref(default_disabled)
   let enabled_cursor = Ref(@wire.CursorKind::PointingHand)
   let radii_ref = Ref(@locus.CornerRadii::uniform(6.0))
   let stroke_ref : Ref[@locus.StrokeStyle?] = Ref(None)
-  let click_handler : Ref[(() -> Unit)?] = Ref(None)
-  let disabled_fn : Ref[(() -> Bool)?] = Ref(None)
   let disabled_effect : Ref[@delta.EffectHandle?] = Ref(None)
   let focus_node_ref = Ref(@focus.FocusId::none())
   let focus_key_listener_ref = Ref(@focus.KeyListenerId::none())
   match ctx.core.rt.try_create_child_scope(owner=ctx.owner) {
     Some(scope) => {
-      let label_fn : Ref[(() -> String)?] = Ref(Some(label))
+      let label_fn = @delta.ScopedCell::new(ctx.core.rt, label, owner=scope)
+      let normal_color_fn : @delta.ScopedCell[() -> @locus.Color] = @delta.ScopedCell::empty(
+        ctx.core.rt,
+        owner=scope,
+      )
+      let click_handler = @delta.ScopedAction::empty(ctx.core.rt, owner=scope)
+      let disabled_fn : @delta.ScopedCell[() -> Bool] = @delta.ScopedCell::empty(
+        ctx.core.rt,
+        owner=scope,
+      )
       let hovered = scope.with_scope(() => @delta.atom(ctx.core.rt, false))
       let pressed = scope.with_scope(() => @delta.atom(ctx.core.rt, false))
       let disabled_state = scope.with_scope(() => {
@@ -2024,10 +2033,6 @@ pub fn button(
       )
       let cursors = ctx.core.cursors
       scope.on_cleanup(() => {
-        label_fn.val = None
-        normal_color_fn.val = None
-        click_handler.val = None
-        disabled_fn.val = None
         disabled_effect.val = None
         ignore(cursors.clear_cursor(scene_node))
       })
@@ -2101,10 +2106,7 @@ pub fn button(
                 hovered.peek()
               pressed.set(false)
               if should_click {
-                match click_handler.val {
-                  Some(cb) => cb()
-                  None => ()
-                }
+                ignore(click_handler.run())
               }
             }
           },
@@ -2164,22 +2166,22 @@ pub fn button(
         a11y_action_mask_ref: Ref(0),
         focus_node_ref,
         focus_key_listener_ref,
-        label_fn: Ref(None),
+        label_fn: @delta.ScopedCell::empty(ctx.core.rt, owner=ctx.owner),
         label_builder: dummy_label,
         hovered: dummy_hovered,
         pressed: dummy_pressed,
         disabled_state: dummy_disabled,
-        disabled_fn: Ref(None),
+        disabled_fn: @delta.ScopedCell::empty(ctx.core.rt, owner=ctx.owner),
         disabled_effect: Ref(None),
         normal_color,
-        normal_color_fn: Ref(None),
+        normal_color_fn: @delta.ScopedCell::empty(ctx.core.rt, owner=ctx.owner),
         hover_color,
         pressed_color,
         disabled_color,
         enabled_cursor,
         radii_ref,
         stroke_ref,
-        click_handler: Ref(None),
+        click_handler: @delta.ScopedAction::empty(ctx.core.rt, owner=ctx.owner),
       }
     }
   }
@@ -2220,7 +2222,7 @@ pub fn ButtonBuilder::colors(
   pressed~ : @locus.Color,
 ) -> Unit {
   self.normal_color.val = normal
-  self.normal_color_fn.val = None
+  self.normal_color_fn.clear()
   self.hover_color.val = hover
   self.pressed_color.val = pressed
   self.install_visual_binding()
@@ -2235,7 +2237,7 @@ pub fn ButtonBuilder::bind_normal_color(
 ) -> Unit {
   match self.scope {
     Some(scope) if scope.is_alive() => {
-      self.normal_color_fn.val = Some(getter)
+      ignore(self.normal_color_fn.set(getter))
       self.install_visual_binding()
     }
     _ => ()
@@ -2304,7 +2306,7 @@ pub fn ButtonBuilder::disabled(
         }
         None => ()
       }
-      self.disabled_fn.val = None
+      self.disabled_fn.clear()
       apply_button_disabled_state(
         self.core,
         self.scene_node,
@@ -2338,7 +2340,7 @@ pub fn ButtonBuilder::bind_disabled(
         }
         None => ()
       }
-      self.disabled_fn.val = Some(getter)
+      ignore(self.disabled_fn.set(getter))
       let core = self.core
       let scene_node = self.scene_node
       let disabled_fn_ref = self.disabled_fn
@@ -2350,7 +2352,7 @@ pub fn ButtonBuilder::bind_disabled(
       let a11y_node_ref = self.a11y_node_ref
       let eff = scope.with_scope(() => {
         @delta.autorun_with_options(core.rt, scheduler=core.scheduler, _ctx => {
-          match disabled_fn_ref.val {
+          match disabled_fn_ref.get() {
             Some(f) =>
               apply_button_disabled_state(
                 core,
@@ -2423,10 +2425,7 @@ pub fn ButtonBuilder::focusable(
             }
             match ev.key() {
               Enter | Space => {
-                match click_ref.val {
-                  Some(cb) => cb()
-                  None => ()
-                }
+                ignore(click_ref.run())
                 kctx.consume()
                 kctx.stop_propagation()
               }
@@ -2467,7 +2466,7 @@ pub fn ButtonBuilder::on_click(
   handler : () -> Unit,
 ) -> Unit {
   match self.scope {
-    Some(scope) if scope.is_alive() => self.click_handler.val = Some(handler)
+    Some(scope) if scope.is_alive() => ignore(self.click_handler.set(handler))
     _ => ()
   }
 }
@@ -2522,14 +2521,7 @@ pub fn ButtonBuilder::a11y(
               return false
             }
             match act {
-              Press =>
-                match click_ref.val {
-                  Some(cb) => {
-                    cb()
-                    true
-                  }
-                  None => false
-                }
+              Press => click_ref.run()
               Focus => {
                 let target_fid : @focus.FocusId? = match effective_focus_node {
                   Some(fid) => Some(fid)
@@ -2578,7 +2570,7 @@ pub fn ButtonBuilder::a11y(
                 self.core.rt,
                 scheduler=self.core.scheduler,
                 _ctx => {
-                  match lbl_ref.val {
+                  match lbl_ref.get() {
                     Some(f) => ignore(a11y.set_name(aid, f()))
                     None => ()
                   }

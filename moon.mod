@@ -19,4 +19,5 @@ import {
   "fluxionlab/delta@0.1.0",
   "fluxionlab/layout@0.1.0",
   "fluxionlab/locus@0.1.0",
+  "fluxionlab/headless@0.1.0",
 }

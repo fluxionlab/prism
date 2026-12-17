@@ -65,13 +65,13 @@ test "wb rc-cleanup: TextBuilder and ButtonBuilder clear all closure slots on Ow
   let bb = bb_ref.val.unwrap()
 
   // Before scope disposal: all user closure slots are populated.
-  assert_true(tb.content_fn.val is Some(_))
+  assert_true(tb.content_fn.get() is Some(_))
   assert_true(tb.color_source.val is TextColorSource::Reactive(_))
-  assert_true(bb.label_fn.val is Some(_))
-  assert_true(bb.normal_color_fn.val is Some(_))
-  assert_true(bb.click_handler.val is Some(_))
-  assert_true(bb.disabled_fn.val is Some(_))
-  assert_true(bb.label_builder.content_fn.val is Some(_))
+  assert_true(bb.label_fn.get() is Some(_))
+  assert_true(bb.normal_color_fn.get() is Some(_))
+  assert_true(bb.click_handler.is_alive())
+  assert_true(bb.disabled_fn.get() is Some(_))
+  assert_true(bb.label_builder.content_fn.get() is Some(_))
 
   // Unmount dynamic subtree -> child OwnerScope::dispose() runs on_cleanup callbacks.
   show_ref.val.unwrap().set(false)
@@ -79,14 +79,20 @@ test "wb rc-cleanup: TextBuilder and ButtonBuilder clear all closure slots on Ow
 
   // After OwnerScope::dispose(): EVERY closure slot on TextBuilder, ButtonBuilder,
   // and ButtonBuilder's inner label_builder must be cleared to None / Static(_).
-  assert_true(tb.content_fn.val is None)
+  assert_true(tb.content_fn.get() is None)
+  assert_false(tb.content_fn.is_alive())
   assert_true(tb.color_source.val is TextColorSource::Static(_))
-  assert_true(bb.label_fn.val is None)
-  assert_true(bb.normal_color_fn.val is None)
-  assert_true(bb.click_handler.val is None)
-  assert_true(bb.disabled_fn.val is None)
+  assert_true(bb.label_fn.get() is None)
+  assert_false(bb.label_fn.is_alive())
+  assert_true(bb.normal_color_fn.get() is None)
+  assert_false(bb.normal_color_fn.is_alive())
+  assert_false(bb.click_handler.is_alive())
+  assert_false(bb.click_handler.run())
+  assert_true(bb.disabled_fn.get() is None)
+  assert_false(bb.disabled_fn.is_alive())
   assert_true(bb.disabled_effect.val is None)
-  assert_true(bb.label_builder.content_fn.val is None)
+  assert_true(bb.label_builder.content_fn.get() is None)
+  assert_false(bb.label_builder.content_fn.is_alive())
   assert_true(bb.label_builder.color_source.val is TextColorSource::Static(_))
 
   // Post-dispose mutations must NOT resurrect user closures into dead builders.
@@ -96,9 +102,10 @@ test "wb rc-cleanup: TextBuilder and ButtonBuilder clear all closure slots on Ow
   bb.on_click(() => click_count.val = 999)
   bb.bind_disabled(() => true)
   assert_true(tb.color_source.val is TextColorSource::Static(_))
-  assert_true(bb.normal_color_fn.val is None)
-  assert_true(bb.click_handler.val is None)
-  assert_true(bb.disabled_fn.val is None)
+  assert_true(bb.normal_color_fn.get() is None)
+  assert_false(bb.click_handler.run())
+  assert_eq(click_count.val, 0)
+  assert_true(bb.disabled_fn.get() is None)
 
   // Window teardown must be strictly clean with zero active shaped texts.
   ignore(host.close().unwrap())
@@ -176,11 +183,22 @@ test "wb rc-cleanup: dead-scope builders never retain closures and AppCore/Deskt
 
   let dead_tb = dead_tb_ref.val.unwrap()
   let dead_bb = dead_bb_ref.val.unwrap()
-  assert_true(dead_tb.content_fn.val is None)
+  assert_true(dead_tb.content_fn.get() is None)
+  assert_false(dead_tb.content_fn.is_alive())
   assert_true(dead_tb.color_source.val is TextColorSource::Static(_))
-  assert_true(dead_bb.label_fn.val is None)
-  assert_true(dead_bb.normal_color_fn.val is None)
-  assert_true(dead_bb.click_handler.val is None)
+  assert_true(dead_bb.label_fn.get() is None)
+  assert_false(dead_bb.label_fn.is_alive())
+  assert_true(dead_bb.normal_color_fn.get() is None)
+  assert_false(dead_bb.normal_color_fn.is_alive())
+  assert_false(dead_bb.click_handler.is_alive())
+  assert_false(dead_bb.click_handler.run())
+  // Dead-scope builders must also reject subsequent closure writes (N-03).
+  dead_bb.on_click(() => ())
+  dead_bb.bind_normal_color(() => @locus.Color::white())
+  dead_bb.bind_disabled(() => true)
+  assert_false(dead_bb.click_handler.run())
+  assert_true(dead_bb.normal_color_fn.get() is None)
+  assert_true(dead_bb.disabled_fn.get() is None)
 
   host
   .app_session()

@@ -92,3 +92,4 @@ link_dep() {
 link_dep "delta" "${DELTA_DIR:-}"
 link_dep "layout" "${LAYOUT_DIR:-}"
 link_dep "locus" "${LOCUS_DIR:-}"
+link_dep "headless" "${HEADLESS_DIR:-}"

@@ -29,7 +29,7 @@ while IFS= read -r pkg_file; do
   fi
 done < <(find ./src -name "moon.pkg" | sort)
 
-echo "==> [0/7] Ensuring local workspace dependencies (.deps/{delta,layout,locus})..."
+echo "==> [0/7] Ensuring local workspace dependencies (.deps/{delta,layout,locus,headless})..."
 bash scripts/ensure-deps.sh "$ROOT_DIR"
 
 echo "==> [1/7] Checking formatting (moon fmt --check ./src README.mbt.md)..."
@@ -82,7 +82,7 @@ bash scripts/test-native-host-gate.sh
 NATIVE_PKG_COUNT=$((${#ALL_PKGS[@]} - ${#ISOMORPHIC_PKGS[@]}))
 bash scripts/check-native-hosts.sh "$NATIVE_PKG_COUNT"
 
-for dep in delta layout locus; do
+for dep in delta layout locus headless; do
   if [[ -e ".deps/$dep" ]] && git -C ".deps/$dep" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     if [[ -n "$(git -C ".deps/$dep" status --porcelain)" ]]; then
       echo "error: upstream .deps/$dep working tree was unexpectedly modified or polluted!" >&2

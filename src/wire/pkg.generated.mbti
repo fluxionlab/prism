@@ -394,6 +394,10 @@ pub fn encode_a11y_update(A11yUpdateWire) -> Result[Bytes, ProtocolError]
 
 pub fn encode_frame_commit(FrameCommit) -> Result[Bytes, ProtocolError]
 
+pub fn encode_frame_commit_byte_view(frame_seq~ : Int32, is_noop~ : Bool, has_damage~ : Bool, has_ops~ : Bool, cursor~ : CursorKind, scene_acquired_ids~ : Array[Int32], scene_retired_ids~ : Array[Int32], display_frame_view~ : ArrayView[Byte]) -> Result[Bytes, ProtocolError]
+
+pub fn encode_frame_commit_view(frame_seq~ : Int32, is_noop~ : Bool, has_damage~ : Bool, has_ops~ : Bool, cursor~ : CursorKind, scene_acquired_ids~ : Array[Int32], scene_retired_ids~ : Array[Int32], display_frame_view~ : BytesView) -> Result[Bytes, ProtocolError]
+
 pub fn encode_host_event(HostEvent) -> Result[Bytes, ProtocolError]
 
 pub fn encode_image_update(ImageUpdateWire) -> Result[Bytes, ProtocolError]

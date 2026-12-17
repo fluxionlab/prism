@@ -438,6 +438,7 @@ Optional options:
   --delta-dir <dir>       Path to fluxionlab/delta checkout (default: <prism-root>/.deps/delta)
   --layout-dir <dir>      Path to fluxionlab/layout checkout (default: <prism-root>/.deps/layout)
   --locus-dir <dir>       Path to fluxionlab/locus checkout (default: <prism-root>/.deps/locus)
+  --headless-dir <dir>    Path to fluxionlab/headless checkout (default: <prism-root>/.deps/headless)
   --extra-member <dir>    Additional local moon.work member directory (repeatable)
   --wrapper-mod <name>    Generated wrapper module name (default: prism_external_wrapper/entry)
   --json                  Emit machine-readable JSON summary to stdout
@@ -457,6 +458,7 @@ function parseCli(argv) {
     deltaDir: null,
     layoutDir: null,
     locusDir: null,
+    headlessDir: null,
     extraMembers: [],
     wrapperMod: "prism_external_wrapper/entry",
     json: false,
@@ -507,6 +509,9 @@ function parseCli(argv) {
         break;
       case "--locus-dir":
         opts.locusDir = nextVal();
+        break;
+      case "--headless-dir":
+        opts.headlessDir = nextVal();
         break;
       case "--extra-member":
         opts.extraMembers.push(nextVal());
@@ -608,6 +613,7 @@ export function generateExternalWrapper(opts) {
   const deltaDir = resolveUpstreamDep(opts.deltaDir, prismRoot, "delta", "DELTA_DIR");
   const layoutDir = resolveUpstreamDep(opts.layoutDir, prismRoot, "layout", "LAYOUT_DIR");
   const locusDir = resolveUpstreamDep(opts.locusDir, prismRoot, "locus", "LOCUS_DIR");
+  const headlessDir = resolveUpstreamDep(opts.headlessDir, prismRoot, "headless", "HEADLESS_DIR");
   const extraMemberDirs = (opts.extraMembers || []).map((m, idx) =>
     resolveRealDir(m, `extra-member[${idx}]`)
   );
@@ -623,7 +629,7 @@ export function generateExternalWrapper(opts) {
   // Deduplicate workspace members in deterministic order.
   const members = ["wrapper"];
   const seenMembers = new Set();
-  for (const dirPath of [appDir, prismRoot, deltaDir, layoutDir, locusDir, ...extraMemberDirs]) {
+  for (const dirPath of [appDir, prismRoot, deltaDir, layoutDir, locusDir, headlessDir, ...extraMemberDirs]) {
     const workPath = toMoonWorkPath(dirPath);
     if (!seenMembers.has(workPath)) {
       seenMembers.add(workPath);

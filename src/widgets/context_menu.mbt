@@ -244,9 +244,9 @@ pub struct ContextMenu {
   priv layer : OverlayLayer
   priv scope : @delta.OwnerScope
   priv config : ContextMenuConfig
-  priv mut on_select : ((String) -> Unit)?
-  priv mut on_open : ((@locus.Rect, OverlayPlacement) -> Unit)?
-  priv mut on_close : ((OverlayDismissReason) -> Unit)?
+  priv on_select : @delta.ScopedCallback[String, Unit]
+  priv on_open : @delta.ScopedCell[(@locus.Rect, OverlayPlacement) -> Unit]
+  priv on_close : @delta.ScopedCallback[OverlayDismissReason, Unit]
   priv mut active : ActiveContextMenu?
   priv binding_disposers : Map[Int32, () -> Unit]
   priv mut next_binding_id : Int32
@@ -280,13 +280,25 @@ pub fn ContextMenu::try_new(
     Some(s) => s
     None => return Err(ParentScopeDisposed)
   }
+  let on_select_slot = match on_select {
+    Some(cb) => @delta.ScopedCallback::new(layer.rt, cb, owner=menu_scope)
+    None => @delta.ScopedCallback::empty(layer.rt, owner=menu_scope)
+  }
+  let on_open_slot = match on_open {
+    Some(cb) => @delta.ScopedCell::new(layer.rt, cb, owner=menu_scope)
+    None => @delta.ScopedCell::empty(layer.rt, owner=menu_scope)
+  }
+  let on_close_slot = match on_close {
+    Some(cb) => @delta.ScopedCallback::new(layer.rt, cb, owner=menu_scope)
+    None => @delta.ScopedCallback::empty(layer.rt, owner=menu_scope)
+  }
   let menu : ContextMenu = {
     layer,
     scope: menu_scope,
     config,
-    on_select,
-    on_open,
-    on_close,
+    on_select: on_select_slot,
+    on_open: on_open_slot,
+    on_close: on_close_slot,
     active: None,
     binding_disposers: Map([]),
     next_binding_id: 1,
@@ -301,9 +313,6 @@ pub fn ContextMenu::try_new(
   let reg_id = layer.register_child(() => menu.dispose())
   menu_scope.on_cleanup(() => {
     menu.disposed = true
-    menu.on_select = None
-    menu.on_open = None
-    menu.on_close = None
     layer.unregister_child(reg_id)
     let bdisposers : Array[() -> Unit] = []
     menu.binding_disposers.each((_, f) => bdisposers.push(f))
@@ -336,10 +345,7 @@ fn ContextMenu::close_internal(
     ignore(self.layer.router.sync_hover(self.layer.scene))
   }
   if !from_dispose {
-    match self.on_close {
-      Some(cb) => cb(reason)
-      None => ()
-    }
+    ignore(self.on_close.call(reason))
   }
   true
 }
@@ -472,7 +478,7 @@ fn ContextMenu::open_at_coords(
   let menu_w = self.measure_menu_width(items, has_checked)
   let total_h = self.measure_menu_height(items)
   let pref = placement.unwrap_or(cfg.placement)
-  let placed = compute_overlay_placement_coords(
+  let placed = solve_overlay_layout_with_headless(
     ax,
     ay,
     aw,
@@ -797,10 +803,7 @@ fn ContextMenu::open_at_coords(
               if cfg.close_on_select {
                 ignore(self.close_internal(ItemSelected, false))
               }
-              match self.on_select {
-                Some(cb) => cb(id)
-                None => ()
-              }
+              ignore(self.on_select.call(id))
             },
             scope=open_scope,
           ),
@@ -844,7 +847,7 @@ fn ContextMenu::open_at_coords(
   self.open_count = self.open_count + 1
   if self.active is Some(_) && !self.is_disposed() && !self.layer.is_disposed() {
     ignore(self.layer.router.sync_hover(self.layer.scene))
-    match self.on_open {
+    match self.on_open.get() {
       Some(cb) => cb(placed.rect, placed.resolved_placement)
       None => ()
     }

@@ -39,7 +39,8 @@ resolve_dep_dir() {
 DELTA_DIR="$(resolve_dep_dir delta "${DELTA_DIR:-}")"
 LAYOUT_DIR="$(resolve_dep_dir layout "${LAYOUT_DIR:-}")"
 LOCUS_DIR="$(resolve_dep_dir locus "${LOCUS_DIR:-}")"
-export DELTA_DIR LAYOUT_DIR LOCUS_DIR
+HEADLESS_DIR="$(resolve_dep_dir headless "${HEADLESS_DIR:-}")"
+export DELTA_DIR LAYOUT_DIR LOCUS_DIR HEADLESS_DIR
 
 CLONE_DIR="${PRISM_VERIFY_CLONE_DIR:-$ROOT_DIR/_build/clean-clone-verify}"
 cleanup() {
@@ -553,7 +554,7 @@ OBJC_EOF
   MACOS_RESULT="pass"
 fi
 
-for dep in delta layout locus; do
+for dep in delta layout locus headless; do
   if [[ -e "$CLONE_DIR/.deps/$dep" ]] && git -C "$CLONE_DIR/.deps/$dep" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     if [[ -n "$(git -C "$CLONE_DIR/.deps/$dep" status --porcelain)" ]]; then
       echo "error: upstream .deps/$dep polluted during clean-clone verification!" >&2

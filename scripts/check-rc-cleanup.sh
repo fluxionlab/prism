@@ -466,12 +466,52 @@ function isCollectionType(rawType) {
   return getCollectionKind(rawType) !== null;
 }
 
+const DELTA_SCOPED_RE = /^(?:@(?:delta|core)\.)?(ScopedAction|ScopedCallback|ScopedCell)(?:\[[\s\S]+\])?$/;
+
+function getDeltaScopedKind(rawType) {
+  const trimmed = rawType.trim();
+  const m = trimmed.match(DELTA_SCOPED_RE);
+  if (!m) return null;
+  const kind = m[1];
+  if (kind === "ScopedAction" && trimmed.includes("[")) return null;
+  if ((kind === "ScopedCallback" || kind === "ScopedCell") && !trimmed.includes("[")) {
+    return null;
+  }
+  return kind;
+}
+
+function isDeltaScopedType(rawType) {
+  return getDeltaScopedKind(rawType) !== null;
+}
+
+function isDeltaScopedClosureType(rawType, closureEnumsSetOrMap) {
+  const kind = getDeltaScopedKind(rawType);
+  if (!kind) return false;
+  if (kind === "ScopedAction" || kind === "ScopedCallback") return true;
+  if (rawType.includes("->")) return true;
+  if (closureEnumsSetOrMap) {
+    const keys =
+      closureEnumsSetOrMap instanceof Map
+        ? closureEnumsSetOrMap.keys()
+        : closureEnumsSetOrMap;
+    for (const ename of keys) {
+      if (makeTypeNameRe(ename).test(rawType)) return true;
+    }
+  }
+  return false;
+}
+
 function isRefType(rawType) {
   return /^Ref\[/.test(rawType.trim());
 }
 
 function isMutableOrContainerField(field) {
-  return field.isMut || isRefType(field.rawType) || isCollectionType(field.rawType);
+  return (
+    field.isMut ||
+    isRefType(field.rawType) ||
+    isCollectionType(field.rawType) ||
+    isDeltaScopedType(field.rawType)
+  );
 }
 
 function makeTypeNameRe(typeName) {
@@ -511,14 +551,15 @@ function takesParamOfType(fn, sName) {
   });
 }
 
-// Check whether `code` contains a MoonBit struct literal constructing `structDecl`.
+// Extract all MoonBit struct literals constructing `structDecl` inside `code`.
 // In MoonBit, a non-spread struct literal must list every field of `structDecl`
 // (either `field: expr` or shorthand `field`), and a spread literal `{ ..base, field: expr }`
 // must list only valid fields of `structDecl`.
-function bodyConstructsStructLiteral(code, structDecl) {
-  if (!structDecl || structDecl.fields.length === 0) return false;
+function extractStructLiterals(code, structDecl) {
+  if (!structDecl || structDecl.fields.length === 0) return [];
   const fieldSet = new Set(structDecl.fields.map((f) => f.name));
   const fieldCount = structDecl.fields.length;
+  const literals = [];
 
   for (let i = 0; i < code.length; i++) {
     if (code[i] !== "{") continue;
@@ -531,7 +572,7 @@ function bodyConstructsStructLiteral(code, structDecl) {
 
     let valid = true;
     let hasSpread = false;
-    const matchedFields = new Set();
+    const fieldExprs = new Map();
 
     for (const rawItem of items) {
       const item = rawItem.trim();
@@ -546,7 +587,7 @@ function bodyConstructsStructLiteral(code, structDecl) {
           valid = false;
           break;
         }
-        matchedFields.add(kv[1]);
+        fieldExprs.set(kv[1], kv[2].trim());
         continue;
       }
       const shorthand = item.match(/^([a-z_][A-Za-z0-9_]*)$/);
@@ -555,7 +596,7 @@ function bodyConstructsStructLiteral(code, structDecl) {
           valid = false;
           break;
         }
-        matchedFields.add(shorthand[1]);
+        fieldExprs.set(shorthand[1], shorthand[1]);
         continue;
       }
       valid = false;
@@ -563,11 +604,403 @@ function bodyConstructsStructLiteral(code, structDecl) {
     }
 
     if (valid) {
-      if (hasSpread && matchedFields.size >= 1) return true;
-      if (!hasSpread && matchedFields.size === fieldCount) return true;
+      if ((hasSpread && fieldExprs.size >= 1) || (!hasSpread && fieldExprs.size === fieldCount)) {
+        literals.push({ hasSpread, fieldExprs, startIdx: i, endIdx: closeIdx });
+      }
     }
   }
+  return literals;
+}
+
+function bodyConstructsStructLiteral(code, structDecl) {
+  return extractStructLiterals(code, structDecl).length > 0;
+}
+
+// Extract lexically-scoped `let [mut] v [: ...] = <rhs>` bindings from a function body
+// so constructor verification can trace local `@delta.Scoped*` variables accurately.
+function extractLocalLetBindings(code) {
+  const bindings = [];
+  const blockStack = [{ start: 0, end: code.length }];
+  const n = code.length;
+
+  function skipWs(pos) {
+    while (pos < n && /\s/.test(code[pos])) pos++;
+    return pos;
+  }
+
+  function parseRhsExpr(startPos) {
+    let p = skipWs(startPos);
+    if (p >= n) return { rhs: "", endPos: p };
+
+    if (/^match\b/.test(code.slice(p))) {
+      let bracePos = p + 5;
+      let paren = 0;
+      let bracket = 0;
+      while (bracePos < n) {
+        const ch = code[bracePos];
+        if (ch === "(") paren++;
+        else if (ch === ")") paren = Math.max(0, paren - 1);
+        else if (ch === "[") bracket++;
+        else if (ch === "]") bracket = Math.max(0, bracket - 1);
+        else if (ch === "{" && paren === 0 && bracket === 0) break;
+        bracePos++;
+      }
+      if (bracePos < n && code[bracePos] === "{") {
+        const closePos = findMatchingDelim(code, bracePos, "{", "}");
+        if (closePos > bracePos) {
+          return { rhs: code.slice(p, closePos + 1).trim(), endPos: closePos + 1 };
+        }
+      }
+    }
+
+    if (/^if\b/.test(code.slice(p))) {
+      let cur = p;
+      while (cur < n) {
+        let bracePos = cur;
+        let paren = 0;
+        let bracket = 0;
+        while (bracePos < n) {
+          const ch = code[bracePos];
+          if (ch === "(") paren++;
+          else if (ch === ")") paren = Math.max(0, paren - 1);
+          else if (ch === "[") bracket++;
+          else if (ch === "]") bracket = Math.max(0, bracket - 1);
+          else if (ch === "{" && paren === 0 && bracket === 0) break;
+          bracePos++;
+        }
+        if (bracePos >= n || code[bracePos] !== "{") break;
+        const closePos = findMatchingDelim(code, bracePos, "{", "}");
+        if (closePos <= bracePos) break;
+        cur = closePos + 1;
+        const afterBlock = skipWs(cur);
+        if (/^else\b/.test(code.slice(afterBlock))) {
+          const afterElse = skipWs(afterBlock + 4);
+          if (/^if\b/.test(code.slice(afterElse))) {
+            cur = afterElse;
+            continue;
+          }
+          if (afterElse < n && code[afterElse] === "{") {
+            const elseClose = findMatchingDelim(code, afterElse, "{", "}");
+            if (elseClose > afterElse) {
+              cur = elseClose + 1;
+            }
+          }
+          break;
+        }
+        break;
+      }
+      return { rhs: code.slice(p, cur).trim(), endPos: cur };
+    }
+
+    let paren = 0;
+    let bracket = 0;
+    let brace = 0;
+    let end = p;
+    while (end < n) {
+      const ch = code[end];
+      if (ch === "(") paren++;
+      else if (ch === ")") {
+        if (paren === 0) break;
+        paren--;
+      } else if (ch === "[") bracket++;
+      else if (ch === "]") {
+        if (bracket === 0) break;
+        bracket--;
+      } else if (ch === "{") brace++;
+      else if (ch === "}") {
+        if (brace === 0) break;
+        brace--;
+      } else if (paren === 0 && bracket === 0 && brace === 0) {
+        if (ch === ";") break;
+        if (ch === "\n") {
+          const nextNonWs = skipWs(end + 1);
+          if (nextNonWs < n && code[nextNonWs] === ".") {
+            end++;
+            continue;
+          }
+          break;
+        }
+      }
+      end++;
+    }
+    return { rhs: code.slice(p, end).trim(), endPos: end };
+  }
+
+  for (let i = 0; i < n; i++) {
+    while (blockStack.length > 1 && i > blockStack[blockStack.length - 1].end) {
+      blockStack.pop();
+    }
+    const ch = code[i];
+    if (ch === "{") {
+      const closeIdx = findMatchingDelim(code, i, "{", "}");
+      if (closeIdx > i) {
+        blockStack.push({ start: i, end: closeIdx });
+      }
+      continue;
+    }
+    if (
+      ch === "l" &&
+      (i === 0 || !/[A-Za-z0-9_.]/.test(code[i - 1])) &&
+      /^let\s+(?:mut\s+)?[a-z_][A-Za-z0-9_]*/.test(code.slice(i))
+    ) {
+      const m = code.slice(i).match(/^let\s+(?:mut\s+)?([a-z_][A-Za-z0-9_]*)\s*/);
+      if (!m) continue;
+      const varName = m[1];
+      let eqPos = i + m[0].length;
+      if (code[eqPos] === ":") {
+        let paren = 0;
+        let bracket = 0;
+        let brace = 0;
+        while (eqPos < n) {
+          const c = code[eqPos];
+          if (c === "(") paren++;
+          else if (c === ")") paren = Math.max(0, paren - 1);
+          else if (c === "[") bracket++;
+          else if (c === "]") bracket = Math.max(0, bracket - 1);
+          else if (c === "{") brace++;
+          else if (c === "}") brace = Math.max(0, brace - 1);
+          else if (
+            c === "=" &&
+            code[eqPos + 1] !== "=" &&
+            code[eqPos + 1] !== ">" &&
+            paren === 0 &&
+            bracket === 0 &&
+            brace === 0
+          ) {
+            break;
+          }
+          eqPos++;
+        }
+      }
+      if (eqPos < n && code[eqPos] === "=" && code[eqPos + 1] !== "=" && code[eqPos + 1] !== ">") {
+        const { rhs } = parseRhsExpr(eqPos + 1);
+        const curBlock = blockStack[blockStack.length - 1];
+        bindings.push({
+          name: varName,
+          letIdx: i,
+          blockStart: curBlock.start,
+          blockEnd: curBlock.end,
+          rhs,
+        });
+      }
+    }
+  }
+  return bindings;
+}
+
+function splitMatchArmExprs(matchBody) {
+  const arrowPositions = [];
+  let paren = 0;
+  let bracket = 0;
+  let brace = 0;
+  for (let i = 0; i < matchBody.length - 1; i++) {
+    const ch = matchBody[i];
+    if (ch === "(") paren++;
+    else if (ch === ")") paren = Math.max(0, paren - 1);
+    else if (ch === "[") bracket++;
+    else if (ch === "]") bracket = Math.max(0, bracket - 1);
+    else if (ch === "{") brace++;
+    else if (ch === "}") brace = Math.max(0, brace - 1);
+    else if (ch === "=" && matchBody[i + 1] === ">" && paren === 0 && bracket === 0 && brace === 0) {
+      arrowPositions.push(i);
+      i++;
+    }
+  }
+  if (arrowPositions.length === 0) return [];
+  const arms = [];
+  for (let k = 0; k < arrowPositions.length; k++) {
+    const bodyStart = arrowPositions[k] + 2;
+    if (k === arrowPositions.length - 1) {
+      arms.push(matchBody.slice(bodyStart).trim());
+    } else {
+      const seg = matchBody.slice(bodyStart, arrowPositions[k + 1]);
+      // Find last top-level newline or semicolon separating this arm's expr from the next arm's pattern
+      let p = 0;
+      let br = 0;
+      let bc = 0;
+      let splitAt = -1;
+      for (let j = 0; j < seg.length; j++) {
+        const ch = seg[j];
+        if (ch === "(") p++;
+        else if (ch === ")") p = Math.max(0, p - 1);
+        else if (ch === "[") br++;
+        else if (ch === "]") br = Math.max(0, br - 1);
+        else if (ch === "{") bc++;
+        else if (ch === "}") bc = Math.max(0, bc - 1);
+        else if ((ch === "\n" || ch === ";") && p === 0 && br === 0 && bc === 0) {
+          if (seg.slice(0, j).trim().length > 0) {
+            splitAt = j;
+          }
+        }
+      }
+      if (splitAt >= 0) {
+        arms.push(seg.slice(0, splitAt).trim());
+      } else {
+        return [];
+      }
+    }
+  }
+  return arms;
+}
+
+function isDirectScopedCtorCall(expr, scopedKind, insideWithScope = false) {
+  const trimmed = expr.trim();
+  const ctorRe = new RegExp(
+    `^(?:@(?:delta|core)\\s*\\.\\s*)?${escapeRegExp(scopedKind)}\\s*::\\s*(?:new|empty)\\s*\\(`
+  );
+  const m = trimmed.match(ctorRe);
+  if (!m) return false;
+  const openIdx = m[0].length - 1;
+  const closeIdx = findMatchingDelim(trimmed, openIdx, "(", ")");
+  if (closeIdx < 0 || trimmed.slice(closeIdx + 1).trim().length > 0) {
+    return false;
+  }
+  const args = trimmed.slice(openIdx + 1, closeIdx);
+  if (insideWithScope) return true;
+  return /\bowner(?:\s*=|\s*~|\s*\?)/.test(args);
+}
+
+function exprIsBoundDeltaScoped(
+  expr,
+  scopedKind,
+  allBindings,
+  posIdx,
+  visitedVars = new Set(),
+  insideWithScope = false
+) {
+  let trimmed = expr.trim();
+  if (!trimmed) return false;
+
+  // Unwrap outer parentheses `(expr)`
+  while (trimmed.startsWith("(") && findMatchingDelim(trimmed, 0, "(", ")") === trimmed.length - 1) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+
+  // Unwrap single-expression block `{ ... }` (check its tail expression)
+  if (trimmed.startsWith("{")) {
+    const closeBrace = findMatchingDelim(trimmed, 0, "{", "}");
+    if (closeBrace === trimmed.length - 1) {
+      const inner = trimmed.slice(1, -1).trim();
+      const lines = inner.split("\n").map((l) => l.trim()).filter(Boolean);
+      if (lines.length === 1) {
+        return exprIsBoundDeltaScoped(lines[0], scopedKind, allBindings, posIdx, visitedVars, insideWithScope);
+      }
+    }
+  }
+
+  // Direct `@delta.Scoped*::new(...)` or `@delta.Scoped*::empty(...)`
+  if (isDirectScopedCtorCall(trimmed, scopedKind, insideWithScope)) {
+    return true;
+  }
+
+  // Wrapped in `scope.with_scope(() => @delta.Scoped*::new/empty(...))`
+  const wsMatch = trimmed.match(/\.with_scope\s*\(/);
+  if (wsMatch) {
+    const openIdx = wsMatch.index + wsMatch[0].length - 1;
+    const closeIdx = findMatchingDelim(trimmed, openIdx, "(", ")");
+    if (closeIdx > openIdx && trimmed.slice(closeIdx + 1).trim().length === 0) {
+      const wsBody = trimmed.slice(openIdx + 1, closeIdx).trim();
+      const arrowMatch = wsBody.match(/^(?:\(\s*\)|[a-z_][A-Za-z0-9_]*)\s*=>\s*([\s\S]+)$/);
+      const fnMatch = wsBody.match(/^fn\s*\(\s*\)\s*\{([\s\S]+)\}$/);
+      const innerBody = arrowMatch ? arrowMatch[1].trim() : fnMatch ? fnMatch[1].trim() : "";
+      if (innerBody) {
+        return exprIsBoundDeltaScoped(innerBody, scopedKind, allBindings, posIdx, visitedVars, true);
+      }
+    }
+  }
+
+  // `match ... { pat => expr ... }`: EVERY arm must construct a bound Scoped*
+  if (/^match\b/.test(trimmed)) {
+    const braceIdx = trimmed.indexOf("{");
+    if (braceIdx > 0) {
+      const closeIdx = findMatchingDelim(trimmed, braceIdx, "{", "}");
+      if (closeIdx === trimmed.length - 1) {
+        const arms = splitMatchArmExprs(trimmed.slice(braceIdx + 1, closeIdx));
+        if (arms.length > 0) {
+          return arms.every((armExpr) =>
+            exprIsBoundDeltaScoped(armExpr, scopedKind, allBindings, posIdx, visitedVars, insideWithScope)
+          );
+        }
+      }
+    }
+    return false;
+  }
+
+  // `if ... { thenExpr } else { elseExpr }`: BOTH branches must construct a bound Scoped*
+  if (/^if\b/.test(trimmed)) {
+    const braceIdx = trimmed.indexOf("{");
+    if (braceIdx > 0) {
+      const thenClose = findMatchingDelim(trimmed, braceIdx, "{", "}");
+      if (thenClose > braceIdx) {
+        const thenBody = trimmed.slice(braceIdx + 1, thenClose).trim();
+        const rest = trimmed.slice(thenClose + 1).trim();
+        const elseMatch = rest.match(/^else\b([\s\S]+)$/);
+        if (elseMatch) {
+          let elsePart = elseMatch[1].trim();
+          if (elsePart.startsWith("{") && findMatchingDelim(elsePart, 0, "{", "}") === elsePart.length - 1) {
+            elsePart = elsePart.slice(1, -1).trim();
+          }
+          return (
+            exprIsBoundDeltaScoped(thenBody, scopedKind, allBindings, posIdx, visitedVars, insideWithScope) &&
+            exprIsBoundDeltaScoped(elsePart, scopedKind, allBindings, posIdx, visitedVars, insideWithScope)
+          );
+        }
+      }
+    }
+    return false;
+  }
+
+  // Bare local variable identifier -> resolve innermost enclosing `let` binding before `posIdx`
+  if (/^[a-z_][A-Za-z0-9_]*$/.test(trimmed)) {
+    if (visitedVars.has(trimmed)) return false;
+    const candidates = allBindings.filter(
+      (b) => b.name === trimmed && b.letIdx < posIdx && b.blockStart <= posIdx && posIdx <= b.blockEnd
+    );
+    if (candidates.length === 0) return false;
+    // Innermost lexical block, then latest binding before `posIdx`
+    candidates.sort((a, b) => {
+      const spanA = a.blockEnd - a.blockStart;
+      const spanB = b.blockEnd - b.blockStart;
+      if (spanA !== spanB) return spanA - spanB;
+      return b.letIdx - a.letIdx;
+    });
+    const best = candidates[0];
+    const nextVisited = new Set(visitedVars);
+    nextVisited.add(trimmed);
+    return exprIsBoundDeltaScoped(
+      best.rhs,
+      scopedKind,
+      allBindings,
+      best.letIdx,
+      nextVisited,
+      insideWithScope
+    );
+  }
+
   return false;
+}
+
+// Verify whether EVERY struct literal constructing `structDecl` in `ctor` binds
+// `@delta.Scoped*` field `field` via `Scoped*::new(...)` / `Scoped*::empty(...)`
+// bound to an explicit `owner` (or inside `with_scope`).
+function isDeltaScopedBoundInCtor(ctor, structDecl, field) {
+  const scopedKind = getDeltaScopedKind(field.rawType);
+  if (!scopedKind) return false;
+  const literals = extractStructLiterals(ctor.body, structDecl);
+  if (literals.length === 0) return false;
+  const allBindings = extractLocalLetBindings(ctor.body);
+
+  for (const lit of literals) {
+    if (!lit.fieldExprs.has(field.name)) {
+      // Spread literal not overriding this field cannot prove scope binding here
+      return false;
+    }
+    const expr = lit.fieldExprs.get(field.name);
+    if (!exprIsBoundDeltaScoped(expr, scopedKind, allBindings, lit.startIdx)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function bodyHasExplicitTypedStructLiteral(code, structDecl) {
@@ -692,6 +1125,35 @@ function isFieldClearedInCode(
             return true;
           }
         }
+      }
+    }
+    return false;
+  }
+
+  // 1b. @delta.Scoped* interior-mutable container field (`ScopedAction`, `ScopedCallback[...]`, `ScopedCell[...]`):
+  //     Must be cleared via `.clear()` (or `Scoped*::clear(...)`) in explicit teardown / cleanup code.
+  if (isDeltaScopedType(rawType)) {
+    const accessPatterns = [];
+    if (allowDotField) {
+      accessPatterns.push(`\\.${fname}`);
+      for (const ownerField of ownerCoreFieldNames || []) {
+        accessPatterns.push(`\\.${ownerField}\\s*\\.\\s*${fname}`);
+      }
+    }
+    for (const v of varsToCheck) {
+      accessPatterns.push(`\\b${escapeRegExp(v)}`);
+    }
+    const scopedKind = getDeltaScopedKind(rawType);
+    for (const acc of accessPatterns) {
+      if (new RegExp(`${acc}\\s*\\.\\s*clear\\s*\\(`).test(code)) {
+        return true;
+      }
+      if (
+        new RegExp(
+          `(?:@(?:delta|core)\\s*\\.\\s*)?${escapeRegExp(scopedKind)}\\s*::\\s*clear\\s*\\([^)]*${acc}\\b`
+        ).test(code)
+      ) {
+        return true;
       }
     }
     return false;
@@ -893,6 +1355,7 @@ function auditRoot(rootDir) {
       if (!s.vis.startsWith("pub")) continue;
       const hasDirectClosure = s.fields.some((f) => {
         if (f.rawType.includes("->")) return true;
+        if (isDeltaScopedClosureType(f.rawType, localClosureEnums)) return true;
         for (const ename of localClosureEnums) {
           if (makeTypeNameRe(ename).test(f.rawType)) return true;
         }
@@ -937,6 +1400,7 @@ function auditRoot(rootDir) {
       const cfields = [];
       for (const f of s.fields) {
         const hasDirectArrow = f.rawType.includes("->");
+        const isDeltaScoped = isDeltaScopedClosureType(f.rawType, closureEnums);
         let hasClosureEnum = false;
         for (const ename of closureEnums.keys()) {
           if (makeTypeNameRe(ename).test(f.rawType)) {
@@ -944,8 +1408,13 @@ function auditRoot(rootDir) {
             break;
           }
         }
-        if (hasDirectArrow || hasClosureEnum) {
-          cfields.push({ field: f, kind: hasDirectArrow ? "direct-closure" : "closure-enum" });
+        if (hasDirectArrow || isDeltaScoped || hasClosureEnum) {
+          const kind = isDeltaScoped
+            ? "delta-scoped"
+            : hasDirectArrow
+              ? "direct-closure"
+              : "closure-enum";
+          cfields.push({ field: f, kind });
         }
       }
       if (cfields.length > 0) {
@@ -1539,6 +2008,13 @@ function auditRoot(rootDir) {
                   break;
                 }
               }
+            }
+            if (
+              !clearedInOnCleanup &&
+              isDeltaScopedType(field.rawType) &&
+              isDeltaScopedBoundInCtor(ctor, s, field)
+            ) {
+              clearedInOnCleanup = true;
             }
             if (!clearedInOnCleanup) {
               fieldVerifiedAllCtors.set(fname, false);
@@ -2856,6 +3332,229 @@ function runSelfTest() {
         failures.push(`pos3_cross_pkg_parent_dispose_and_borrowers expected pass with 2 audited structs, got: ${JSON.stringify(res)}`);
       } else {
         positivePassed++;
+      }
+    }
+
+    // Fixture 18 (Positive / Wave 2 R-06): scope-owned struct using @delta.ScopedAction / ScopedCallback / ScopedCell
+    // (direct owner=, match arms, with_scope, and mixed with manually cleared Ref in on_cleanup)
+    {
+      const dir = path.join(tmpDir, "pos4_delta_scoped_scope_owned");
+      writeFixtureTree(dir, {
+        "src/pos4/widget.mbt": [
+          "pub struct ScopedWidget {",
+          "  scope : @delta.OwnerScope",
+          "  on_click : @delta.ScopedAction",
+          "  on_change : @delta.ScopedCallback[Int, Unit]",
+          "  label_fn : @delta.ScopedCell[() -> String]",
+          "  legacy_cb : Ref[(() -> Unit)?]",
+          "}",
+          "",
+          "pub fn make_scoped_widget(",
+          "  rt : @delta.Runtime,",
+          "  scope : @delta.OwnerScope,",
+          "  opt_change : ((Int) -> Unit)?,",
+          "  label : () -> String,",
+          ") -> ScopedWidget {",
+          "  let on_click = @delta.ScopedAction::empty(rt, owner=scope)",
+          "  let on_change = match opt_change {",
+          "    Some(cb) => @delta.ScopedCallback::new(rt, cb, owner=scope)",
+          "    None => @delta.ScopedCallback::empty(rt, owner=scope)",
+          "  }",
+          "  let label_fn = scope.with_scope(() => @delta.ScopedCell::new(rt, label))",
+          "  let legacy_cb : Ref[(() -> Unit)?] = Ref(None)",
+          "  scope.on_cleanup(() => {",
+          "    legacy_cb.val = None",
+          "  })",
+          "  { scope, on_click, on_change, label_fn, legacy_cb }",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (!res.ok || res.violations.length !== 0 || res.unknowns.length !== 0 || res.auditedRecords.length !== 1) {
+        failures.push(`pos4_delta_scoped_scope_owned expected pass with 1 audited struct, got: ${JSON.stringify(res)}`);
+      } else {
+        positivePassed++;
+      }
+    }
+
+    // Fixture 19 (Positive / Wave 2 R-06): subsystem-dispose struct holding @delta.Scoped* cleared via .clear()
+    {
+      const dir = path.join(tmpDir, "pos5_delta_scoped_subsystem_dispose");
+      writeFixtureTree(dir, {
+        "src/pos5/mgr.mbt": [
+          "pub struct ScopedSubMgr {",
+          "  action : @delta.ScopedAction",
+          "  callback : @delta.ScopedCallback[Int, Bool]",
+          "  cell : @core.ScopedCell[() -> String]",
+          "}",
+          "",
+          "pub fn ScopedSubMgr::new(rt : @delta.Runtime, owner : @delta.OwnerScope) -> ScopedSubMgr {",
+          "  {",
+          "    action: @delta.ScopedAction::empty(rt, owner~),",
+          "    callback: @delta.ScopedCallback::empty(rt, owner~),",
+          "    cell: @core.ScopedCell::empty(rt, owner~),",
+          "  }",
+          "}",
+          "",
+          "pub fn ScopedSubMgr::dispose(self : ScopedSubMgr) -> Unit {",
+          "  self.action.clear()",
+          "  self.callback.clear()",
+          "  self.cell.clear()",
+          "}",
+          "",
+          "pub struct ScopedHost {",
+          "  rt : @delta.Runtime",
+          "  sub : ScopedSubMgr",
+          "}",
+          "",
+          "pub fn ScopedHost::new() -> ScopedHost {",
+          "  let rt = @delta.Runtime::new()",
+          "  let s = rt.create_scope()",
+          "  { rt, sub: ScopedSubMgr::new(rt, s) }",
+          "}",
+          "",
+          "pub fn ScopedHost::dispose(self : ScopedHost) -> Unit {",
+          "  self.sub.dispose()",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (!res.ok || res.violations.length !== 0 || res.unknowns.length !== 0 || res.auditedRecords.length !== 1) {
+        failures.push(`pos5_delta_scoped_subsystem_dispose expected pass with 1 audited struct, got: ${JSON.stringify(res)}`);
+      } else {
+        positivePassed++;
+      }
+    }
+
+    // Fixture 20 (Negative / Wave 2 R-06 & N-03): subsystem-dispose holding @delta.Scoped* forgets .clear()
+    {
+      const dir = path.join(tmpDir, "neg15_delta_scoped_subsystem_missing_clear");
+      writeFixtureTree(dir, {
+        "src/neg15/mgr.mbt": [
+          "pub struct BadScopedMgr {",
+          "  action : @delta.ScopedAction",
+          "  callback : @delta.ScopedCallback[Int, Unit]",
+          "  cell : @delta.ScopedCell[() -> String]",
+          "}",
+          "",
+          "pub fn BadScopedMgr::dispose(self : BadScopedMgr) -> Unit {",
+          "  self.action.clear()",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (
+        res.ok ||
+        res.violations.length !== 1 ||
+        !res.violations[0].includes("BadScopedMgr") ||
+        !res.violations[0].includes("callback") ||
+        !res.violations[0].includes("cell")
+      ) {
+        failures.push(`neg15_delta_scoped_subsystem_missing_clear expected 1 violation on BadScopedMgr.{callback,cell}, got: ${JSON.stringify(res)}`);
+      } else {
+        negativeRejected++;
+      }
+    }
+
+    // Fixture 21 (Negative / Wave 2 R-06): non-scope struct holding @delta.ScopedAction with NO dispose() -> UNKNOWN
+    {
+      const dir = path.join(tmpDir, "neg16_delta_scoped_unknown_lifecycle");
+      writeFixtureTree(dir, {
+        "src/neg16/mgr.mbt": [
+          "pub struct OrphanScopedHolder {",
+          "  action : @delta.ScopedAction",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (res.ok || res.unknowns.length !== 1 || !res.unknowns[0].includes("OrphanScopedHolder")) {
+        failures.push(`neg16_delta_scoped_unknown_lifecycle expected 1 unknown on OrphanScopedHolder, got: ${JSON.stringify(res)}`);
+      } else {
+        negativeRejected++;
+      }
+    }
+
+    // Fixture 22 (Negative / Wave 2 R-06): scope-owned struct mixing valid @delta.ScopedAction with uncleared bare Ref
+    {
+      const dir = path.join(tmpDir, "neg17_delta_scoped_mixed_uncleared_ref");
+      writeFixtureTree(dir, {
+        "src/neg17/widget.mbt": [
+          "pub struct MixedBadWidget {",
+          "  scope : @delta.OwnerScope",
+          "  on_click : @delta.ScopedAction",
+          "  leaked_ref : Ref[(() -> Unit)?]",
+          "}",
+          "",
+          "pub fn make_mixed_bad(rt : @delta.Runtime, scope : @delta.OwnerScope) -> MixedBadWidget {",
+          "  let on_click = @delta.ScopedAction::empty(rt, owner=scope)",
+          "  let leaked_ref : Ref[(() -> Unit)?] = Ref(None)",
+          "  { scope, on_click, leaked_ref }",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (
+        res.ok ||
+        res.violations.length !== 1 ||
+        !res.violations[0].includes("MixedBadWidget") ||
+        !res.violations[0].includes("leaked_ref")
+      ) {
+        failures.push(`neg17_delta_scoped_mixed_uncleared_ref expected 1 violation on MixedBadWidget.leaked_ref, got: ${JSON.stringify(res)}`);
+      } else {
+        negativeRejected++;
+      }
+    }
+
+    // Fixture 23 (Negative / Wave 2 R-06): scope-owned struct taking external bare ScopedAction param or missing owner=
+    {
+      const dir = path.join(tmpDir, "neg18_delta_scoped_unbound_ctor");
+      writeFixtureTree(dir, {
+        "src/neg18/widget.mbt": [
+          "pub struct ExternalParamWidget {",
+          "  scope : @delta.OwnerScope",
+          "  on_click : @delta.ScopedAction",
+          "}",
+          "",
+          "pub fn make_from_param(scope : @delta.OwnerScope, on_click : @delta.ScopedAction) -> ExternalParamWidget {",
+          "  { scope, on_click }",
+          "}",
+          "",
+          "pub struct UnboundOwnerWidget {",
+          "  scope : @delta.OwnerScope",
+          "  on_click : @delta.ScopedAction",
+          "}",
+          "",
+          "pub fn make_without_owner(rt : @delta.Runtime, scope : @delta.OwnerScope) -> UnboundOwnerWidget {",
+          "  let on_click = @delta.ScopedAction::empty(rt)",
+          "  { scope, on_click }",
+          "}",
+          "",
+          "pub struct PartialBranchWidget {",
+          "  scope : @delta.OwnerScope",
+          "  on_click : @delta.ScopedAction",
+          "}",
+          "",
+          "pub fn make_partial_branch(rt : @delta.Runtime, scope : @delta.OwnerScope, ext : @delta.ScopedAction, flag : Bool) -> PartialBranchWidget {",
+          "  if flag {",
+          "    let on_click = @delta.ScopedAction::empty(rt, owner=scope)",
+          "    { scope, on_click }",
+          "  } else {",
+          "    { scope, on_click: ext }",
+          "  }",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (
+        res.ok ||
+        res.violations.length !== 3 ||
+        !res.violations.some((v) => v.includes("ExternalParamWidget") && v.includes("on_click")) ||
+        !res.violations.some((v) => v.includes("UnboundOwnerWidget") && v.includes("on_click")) ||
+        !res.violations.some((v) => v.includes("PartialBranchWidget") && v.includes("on_click"))
+      ) {
+        failures.push(`neg18_delta_scoped_unbound_ctor expected 3 violations (ExternalParamWidget, UnboundOwnerWidget, PartialBranchWidget), got: ${JSON.stringify(res)}`);
+      } else {
+        negativeRejected++;
       }
     }
   } finally {

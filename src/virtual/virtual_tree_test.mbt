@@ -1302,7 +1302,9 @@ test "DEF-01 regression (REQ-06): VirtualTree keeps offscreen pinned rows mounte
   let measurer = @layout.VirtualTextMeasurer::new()
   let owner = rt.create_scope()
 
-  fn build_roots(folder_expanded : Bool) -> Array[@virtual.TreeNodeInput[TreeItem, Int32]] {
+  fn build_roots(
+    folder_expanded : Bool,
+  ) -> Array[@virtual.TreeNodeInput[TreeItem, Int32]] {
     let roots : Array[@virtual.TreeNodeInput[TreeItem, Int32]] = [
       @virtual.TreeNodeInput::new(
         key=1,
@@ -1370,9 +1372,7 @@ test "DEF-01 regression (REQ-06): VirtualTree keeps offscreen pinned rows mounte
   assert_eq(tree.collapse(1), Ok(true))
   assert_eq(tree.mounted_row_info(10), None)
   assert_true(tree.is_pinned(10))
-  rt.batch(() => {
-    ignore(tree.expand(1))
-  })
+  rt.batch(() => ignore(tree.expand(1)))
   ignore(tree.sync_layout(measurer))
   assert_true(tree.is_pinned(10))
   assert_true(tree.mounted_row_info(10) is Some(_))
@@ -1380,9 +1380,7 @@ test "DEF-01 regression (REQ-06): VirtualTree keeps offscreen pinned rows mounte
   // CASE_C: Collapse Folder-1, then expand_all inside external rt.batch.
   assert_eq(tree.collapse(1), Ok(true))
   assert_eq(tree.mounted_row_info(10), None)
-  rt.batch(() => {
-    tree.expand_all()
-  })
+  rt.batch(() => tree.expand_all())
   ignore(tree.sync_layout(measurer))
   assert_true(tree.is_pinned(10))
   assert_true(tree.mounted_row_info(10) is Some(_))
@@ -1414,9 +1412,7 @@ test "DEF-01 regression (REQ-06): VirtualTree keeps offscreen pinned rows mounte
   assert_true(tree.mounted_row_info(12) is Some(_))
 
   // CASE_F: Batched remove_subtree prunes dead pins cleanly and re-inserting offscreen does NOT resurrect pin.
-  rt.batch(() => {
-    ignore(tree.remove_subtree(12))
-  })
+  rt.batch(() => ignore(tree.remove_subtree(12)))
   assert_false(tree.is_pinned(12))
   assert_eq(tree.mounted_row_info(12), None)
   rt.batch(() => {
@@ -1460,6 +1456,137 @@ test "DEF-01 regression (REQ-06): VirtualTree keeps offscreen pinned rows mounte
   )
   assert_false(tree.is_pinned(10))
   assert_eq(tree.mounted_row_info(10), None)
+
+  owner.dispose()
+  assert_all_clean(rt, layout, scene, router, measurer)
+}
+
+///|
+test "R-02 regression: TreeKeyProjection delegation preserves Option queries, root_keys, stats, deep iterative conversion, and disposed error parity" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let measurer = @layout.VirtualTextMeasurer::new()
+  let owner = rt.create_scope()
+
+  let recorded_errors : Array[@virtual.VirtualTreeError[Int32]] = []
+  let tree = @virtual.VirtualTree::try_new(
+    rt,
+    layout,
+    scene,
+    roots=[
+      @virtual.TreeNodeInput::new(
+        key=1,
+        data=make_tree_item("R1"),
+        expanded=false,
+        children=[
+          @virtual.TreeNodeInput::new(key=10, data=make_tree_item("Leaf-10")),
+        ],
+      ),
+      @virtual.TreeNodeInput::new(key=2, data=make_tree_item("Leaf-2")),
+    ],
+    owner~,
+    config=@virtual.VirtualTreeConfig::new(
+      viewport_width=240.0,
+      viewport_height=120.0,
+      default_row_height=24.0,
+    ),
+    render_row=_ => (),
+    on_error=Some(e => recorded_errors.push(e)),
+  ).unwrap()
+
+  // Option queries distinguish existing false/empty values from absent keys.
+  assert_eq(tree.is_expanded(1), Some(false))
+  assert_eq(tree.has_children(1), Some(true))
+  assert_eq(tree.child_keys(1), Some([10]))
+  assert_eq(tree.is_expanded(2), Some(false))
+  assert_eq(tree.has_children(2), Some(false))
+  assert_eq(tree.child_keys(2), Some([]))
+  assert_eq(tree.is_expanded(999), None)
+  assert_eq(tree.has_children(999), None)
+  assert_eq(tree.child_keys(999), None)
+  assert_eq(tree.node_depth(999), None)
+  assert_true(tree.node_data(999) is None)
+  assert_eq(tree.node_data(1).unwrap().label, "R1")
+
+  // root_keys stays exact across root/child insert, remove, and replace_roots.
+  assert_eq(tree.root_keys(), [1, 2])
+  let rk_copy = tree.root_keys()
+  rk_copy.push(9999)
+  assert_eq(tree.root_keys(), [1, 2])
+  assert_eq(
+    tree.insert_node(
+      None,
+      1,
+      @virtual.TreeNodeInput::new(key=15, data=make_tree_item("MidRoot")),
+    ),
+    Ok(()),
+  )
+  assert_eq(tree.root_keys(), [1, 15, 2])
+  assert_eq(
+    tree.insert_node(
+      Some(1),
+      0,
+      @virtual.TreeNodeInput::new(key=11, data=make_tree_item("Child-11")),
+    ),
+    Ok(()),
+  )
+  assert_eq(tree.root_keys(), [1, 15, 2])
+  assert_eq(tree.child_keys(1), Some([11, 10]))
+  assert_eq(tree.remove_subtree(11), Ok(1))
+  assert_eq(tree.root_keys(), [1, 15, 2])
+  assert_eq(tree.remove_subtree(15), Ok(1))
+  assert_eq(tree.root_keys(), [1, 2])
+
+  // Stats parity across toggle, idempotent ops, expand_all, collapse_all, and errors.
+  assert_eq(tree.toggle_expanded(1), Ok(true))
+  assert_eq(tree.expand(1), Ok(false))
+  assert_eq(tree.toggle_expanded(1), Ok(false))
+  assert_eq(tree.collapse(1), Ok(false))
+  assert_eq(tree.stats().expand_ops, 1)
+  assert_eq(tree.stats().collapse_ops, 1)
+  tree.expand_all()
+  tree.expand_all() // already expanded still counts expand_all op
+  tree.collapse_all()
+  tree.collapse_all() // already collapsed still counts collapse_all op
+  assert_eq(tree.stats().expand_ops, 3)
+  assert_eq(tree.stats().collapse_ops, 3)
+
+  // Deep 2,000-level chain converted iteratively without stack overflow.
+  let mut deep = @virtual.TreeNodeInput::new(
+    key=2000,
+    data=make_tree_item("Deep-2000"),
+  )
+  for d = 1999; d >= 1; d = d - 1 {
+    deep = @virtual.TreeNodeInput::new(
+      key=d,
+      data=make_tree_item("Deep-\{d}"),
+      expanded=true,
+      children=[deep],
+    )
+  }
+  assert_eq(tree.replace_roots([deep]), Ok(()))
+  assert_eq(tree.root_keys(), [1])
+  assert_eq(tree.total_node_count(), 2000)
+  assert_eq(tree.visible_count(), 2000)
+  assert_eq(tree.node_depth(2000), Some(1999))
+
+  // Missing-key error and post-dispose errors update rejected_ops and last_error.
+  assert_eq(
+    tree.toggle_expanded(99999),
+    Err(@virtual.VirtualTreeError::NodeNotFound(99999)),
+  )
+  assert_eq(tree.stats().rejected_ops, 1)
+  assert_eq(
+    tree.last_error(),
+    Some(@virtual.VirtualTreeError::NodeNotFound(99999)),
+  )
+  tree.dispose()
+  assert_eq(tree.root_keys(), [])
+  assert_eq(tree.expand(1), Err(@virtual.VirtualTreeError::ParentScopeDisposed))
+  assert_eq(tree.stats().rejected_ops, 2)
+  assert_eq(recorded_errors.length(), 1) // on_error cleared on dispose
 
   owner.dispose()
   assert_all_clean(rt, layout, scene, router, measurer)

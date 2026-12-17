@@ -1,6 +1,6 @@
 # FluxionLab 全栈与 prism 桌面端架构指南
 
-本文为 `fluxionlab/prism`（macOS + Windows 桌面框架）提供全栈上下文、已核实的上游 `@delta` / `@layout` / `@locus` 接入契约、MoonBit 1.0 Native C-FFI 所有权规范以及双端原生图形/字体/输入法/窗口工程指南。
+本文为 `fluxionlab/prism`（macOS + Windows 桌面框架）提供全栈上下文、已核实的上游 `@delta` / `@layout` / `@locus` / `@headless` 接入契约、MoonBit 1.0 Native C-FFI 所有权规范以及双端原生图形/字体/输入法/窗口工程指南。
 
 [项目画像](agent-project-profile.md)是约束项目目标、非目标、包边界与验收门禁的宪法性文档；具体子包内部模块切分与数据结构可在实施任务（如 `orchestrated-task` 立项设计）中根据实测证据演进，但跨仓接缝语义、内存安全、增量复杂度与原生门禁不可违背。
 
@@ -12,11 +12,11 @@ FluxionLab 将跨平台 UI 技术栈按物理渲染与交互机制划分为三�
 
 | 层级 | 仓库 | 核心职责 | `prism` 的消费方式 |
 | --- | --- | --- | --- |
-| **L0** | `fluxionlab/delta` | 细粒度响应式图（`Atom`/`Computed`/`Effect`）、分层生命周期 `OwnerScope`、`RxList` 结构化 `ListPatch`、`QueueScheduler` | 驱动逻辑组件实例作用域、属性闭包订阅与动态列表增量对账 |
+| **L0** | `fluxionlab/delta` | 细粒度响应式图（`Atom`/`Computed`/`Effect`）、分层生命周期 `OwnerScope`、`ScopedAction`/`ScopedCallback`/`ScopedCell` 作用域安全容器、`RxList` 结构化 `ListPatch`、`QueueScheduler` | 驱动逻辑组件实例作用域、作用域自动置空回调槽位、属性闭包订阅与动态列表增量对账 |
 | **L1** | `fluxionlab/axiom` | 响应式领域状态与业务规则引擎 | 业务应用可自由引入，`prism` 框架自身不依赖 `axiom` |
-| **L2** | `fluxionlab/layout` | 确定性盒模型、Flexbox、CSS Grid 增量几何求解器、有界文本测量缓存与 UTF-16 光标/选区查询协议 | 为窗内所有控件容器与文本段落求解未滚动父相几何框及基线 |
-| **L2** | `fluxionlab/locus` | 保留模式 2D 矢量场景图（双矩阵 `W_self`/`W_children`）、动态空间索引、有界多矩形脏区追踪、精确几何命中与 `PointerRouter`、8 字节对齐绘制流 | **窗内全部 UI 控件的统一保留渲染、局部脏区裁剪与指针悬停/捕获命中内核** |
-| **L2** | `fluxionlab/headless` | 无头交互状态机规划方向（当前仅骨架） | **不添加包依赖**；桌面端焦点环、快捷键、文本编辑与虚拟滚动状态机在 `prism` 同构子包内自包含实现 |
+| **L2** | `fluxionlab/layout` | 确定性盒模型、Flexbox、CSS Grid 增量几何求解器、有界文本测量缓存、`ShapedTextId::to_pool_index()` 权威句柄转换与 UTF-16 光标/选区查询协议 | 为窗内所有控件容器与文本段落求解未滚动父相几何框及基线，并经 `src/seam/` 统一交接给 `@locus` |
+| **L2** | `fluxionlab/locus` | 保留模式 2D 矢量场景图（双矩阵 `W_self`/`W_children`）、动态空间索引、有界多矩形脏区追踪、精确几何命中与 `PointerRouter`、8 字节对齐零拷贝视图绘制流（`WireEncoder::encode_view` / `decode_frame_view`） | **窗内全部 UI 控件的统一保留渲染、局部脏区裁剪、零拷贝帧提交解码与指针悬停/捕获命中内核** |
+| **L2** | `fluxionlab/headless` | 跨端无头 L2 算法原语：变高 `FenwickHeights` 与锚点滚动对齐、`TreeKeyProjection` 树到扁平可见流 `ListPatch` 投影、`compute_overlay_layout` 浮层翻转/夹紧几何求解、UAX #29 扩展字素簇与 UTF-16 分词引擎 | **正式包依赖**（`src/virtual/`、`src/widgets/`、`src/editor/` 直接委托消费）；桌面窗口焦点/快捷键与渲染物化仍由 `prism` 同构子包负责 |
 | **L3** | `facet` / `prism` / `basis` | Web DOM（Group 1）、Desktop macOS+Windows（Group 2）、Mobile iOS+Android（Group 3） | 共享 Run-Once 静态函数 + `..` 级联构建器范式，按端物化 |
 
 ### 为什么桌面端（`prism`）与移动端（`basis`）物化路径不同？
@@ -34,22 +34,24 @@ FluxionLab 将跨平台 UI 技术栈按物理渲染与交互机制划分为三�
 
 ## 2. 已核实的上游接口契约与接缝不变量
 
-建立基线时已固定并验证三个只读上游提交（见 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 与 [`src/upstream_contract_test.mbt`](../src/upstream_contract_test.mbt)）：
-- `fluxionlab/delta`：`fdbb1a366ce3d6f0c14a609d1eaed7fb3daeab03`
-- `fluxionlab/layout`：`aa7a0a9256890d2c204b3a7a5b3a4c9bd69b9bea`
-- `fluxionlab/locus`：`116f929ff7db6be05f254072a23500578aa8f9cd`
+当前已固定并验证四个只读上游 Wave 1 权威提交（见 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 与 [`src/upstream_contract_test.mbt`](../src/upstream_contract_test.mbt)）：
+- `fluxionlab/delta`：`7a803b7c2da4c4f4e5f927fd14d47aaf78712b8e`
+- `fluxionlab/layout`：`4639a577273d97fd9635fa73a875f631819d268f`
+- `fluxionlab/locus`：`51ecabf64e1aa16a222e028e22092f531191ebab`
+- `fluxionlab/headless`：`c0b970aba56d39059986fb3fc1bf9ca65e6ab001`
 
-### 2.1 `@delta` 显式父子作用域与帧级批处理
+### 2.1 `@delta` 显式父子作用域、帧级批处理与 `Scoped*` 回调收口
 
 - 每个 UI 线程持有独立的 `@delta.Runtime::new()` 与共享的 `@delta.QueueScheduler::new()`；外部输入事件到达时在 `rt.batch(() => ...)` 中更新响应式信号，随后在帧构建入口调用 `scheduler.flush()` 一次性排空结构与属性副作用。
 - **动态子节点与延迟回调必须使用 `rt.try_create_child_scope(owner=parent)`**：
   - `RxList::on_change` 或条件分支在异步/延迟刷清时，`rt.current_scope()` 已不在外层组件构建栈内。统一调用 `rt.try_create_child_scope(owner=parent)` 创建行或分支的独立子作用域。
   - 当 `parent` 处于已销毁或**正在销毁（`DISPOSING`）**状态时，`try_create_child_scope` 返回 `None` 且不污染存活计数；此时必须立即放弃节点、绑定与监听器的分配（切勿仅凭 `scope.is_alive()` 判断，兄弟清理回调期间 `is_alive()` 可能尚未翻转）。
+- **作用域安全回调容器（`@delta.ScopedAction` / `@delta.ScopedCallback` / `@delta.ScopedCell`）**：`src/app/blueprint.mbt`（`TextBuilder`、`ButtonBuilder`，在 `scope=None` 死作用域路径显式绑定已销毁 `ctx.owner` 构造非活跃空槽）与 `src/widgets/`（`SplitPane`、`ScrollView`、`OverlayLayer`、`ContextMenu`、`Popover`、`Tooltip`）统一采用 `@delta.Scoped*` 容器托管回调闭包，随 `OwnerScope` 销毁自动置空并拒绝销毁后复活，消除手工 `Ref[(...) -> ...?]` + `scope.on_cleanup` 样板。
 - 动态列表协调按稳定且唯一的**业务 key** 处理 `ListPatch`（`Reorder` 移动存续实例并保持焦点与 IME 组合态；`SetAt` 同 key 更新数据源、换 key 重建子作用域；`Splice`/`Clear`/`ReplaceAll` 仅为新增项建子作用域、对真正移除项执行一次 `scope.dispose()`）。
 
-### 2.2 `@layout` → `@locus` 几何补丁交接与双矩阵运动学
+### 2.2 `@layout` → `@locus` 几何补丁交接、零拷贝帧视图与双矩阵运动学
 
-`src/seam/`（[`src/seam/pkg.generated.mbti`](../src/seam/pkg.generated.mbti)）固化了 `@layout -> @locus` 的单一权威接缝实现（`apply_layout_patches`、`hide_scene_node_and_clear_text`、`layout_shaped_text_to_locus`），由 `editor`、`virtual`、`widgets` 与 `app` 共同消费，消除多副本补丁漂移：
+`src/seam/`（[`src/seam/pkg.generated.mbti`](../src/seam/pkg.generated.mbti)）固化了 `@layout -> @locus` 的单一权威接缝实现（`apply_layout_patches`、`hide_scene_node_and_clear_text`、`layout_shaped_text_to_locus`，其中 `layout_shaped_text_to_locus` 直接委托 `@layout.ShapedTextId::to_pool_index()` 消除手写上限常量），由 `editor`、`virtual`、`widgets` 与 `app` 共同消费，消除多副本补丁漂移。下行帧提交路径（`src/wire/codec.mbt` 与 `src/app/session.mbt`）已接通 `@locus` 零拷贝视图 API：`AppSession::render_frame_wire` 与 `dispose` 直接消费 `self.wire_encoder.encode_view(display_frame) : ArrayView[Byte]` 经 `@wire.encode_frame_commit_byte_view` 写入 `"PRMF"` 帧封套（零临时 `Bytes` 堆分配与二次拷贝），`src/wire/` 同时公开 `encode_frame_commit_view(... : BytesView)`，且 `decode_frame_commit` 先在零拷贝 `BytesView` 子切片上通过 `@locus.decode_frame_view` 完成校验与解码。
 
 - **显式窗口根约束**：窗口根布局节点使用 `@layout.flex_column().with_size(@layout.px(viewport_w), @layout.px(viewport_h))`（否则包裹内容的自动尺寸根不会撑满窗口），在窗口尺寸或缩放比变化时更新并传入 `scale_factor`。
 - **64 位代数安全关联**：把目标场景节点的 `scene_node_id.to_u64()`（高 32 位代数 + 低 32 位槽位）存入布局节点的 `user_tag`。经 `@seam.apply_layout_patches` 消费 `LayoutPatch` 时：
@@ -74,6 +76,14 @@ FluxionLab 将跨平台 UI 技术栈按物理渲染与交互机制划分为三�
 
 1. **MoonBit 公开图像 API 与作用域自动回收**：业务代码可通过 `ViewCtx`（绑定当前 `@delta.OwnerScope` 自动清理）、`AppSession`、`DesktopRuntime`、`DesktopApp` 或 `VirtualHost` 注册、更新与释放图像，支持三种来源：① 直通非预乘 RGBA8 内存字节（`register_image_rgba8` / `update_image_rgba8`，严格校验正宽高、步幅对齐、溢出与字节长度）；② PNG/JPEG 编码字节（`register_image_encoded` / `update_image_encoded`）；③ 本地文件路径（`register_image_file` / `update_image_file`，拒绝空串或内嵌 NUL）。支持自动分配正 31 位 `@locus.ImageId`（`1..2147483647`）或指定 ID；`ImageRegistry` 不持有闭包字段（零 Perceus RC 引用环风险），组件卸载（`OwnerScope::on_cleanup`）、显式 `release_image` 或窗口销毁时可靠发射释放增量。
 2. **8 字节对齐 `"PRMI"` v1 增量通道与双端直通 RGBA8 解码**：图像增量与 `A11yUpdate`（`"PRMA"`）/`MenuUpdate`（`"PRMM"`）对称，在每次 `on_frame_commit` **之前**经 `prism_window_image_vtable_t` 发射至宿主；更新既有 `ImageId` 时自动标记场景脏区强制非空重绘，并由 `prism_image_pool` 原子释放旧条目（回收旧 `CGImageRef` / `ID2D1Bitmap`）后写入新像素。macOS 经 `-framework ImageIO`（`CGImageSourceCreateWithData` / `CGImageSourceCreateWithURL`）解码 PNG/JPEG/文件并将半透明像素反预乘为直通 RGBA8；Windows 复用 `windowscodecs.lib`（`IWICImagingFactory` + `GUID_WICPixelFormat32bppRGBA`）输出直通 RGBA8。损坏数据、不支持格式或不存在路径仅递增 `image_decode_errors` 安全恢复不崩溃；渲染未注册 `ImageId` 时安全跳过返回 `PRISM_OK`。`workspace_app_root` 直接在 MoonBit 中注册 `WORKSPACE_SHOWCASE_IMAGE_ID`（`1001`）16×16 徽标，使 macOS/Windows `prism_demo_app` 无需手工 C 预注册即可渲染清晰图标，销毁时严格验证 `image_live == 0` 与 `cg_image_live == 0` / `d2d_bitmap_live == 0`。
+
+### 2.4 `@headless` L2 无头算法原语统一复用
+
+Wave 2 已移除 `prism` 内部重复维护的 L2 纯算法副本，在保持 100% 既有公开 API 兼容的前提下统一委托至 `fluxionlab/headless`：
+
+- **`src/virtual/`**：`src/virtual/fenwick.mbt` 委托 `@headless.FenwickHeights`、`@headless.sanitize_size`、`@headless.sanitize_non_negative` 与 `@headless.validate_reorder_info`；`VirtualList` 锚点滚动对齐委托 `@headless.compute_anchor_scroll_adjustment`；`src/virtual/virtual_tree.mbt` 委托 `@headless.TreeKeyProjection[T, K]` 驱动树节点到扁平可见流 `RxList[K]` 的增量 `ListPatch` 投影，保留迭代输入转换、轻量 `root_keys()` 镜像、`contains_key` 区分查询与 `tree_pinned_keys` 共享固定行集合语义。
+- **`src/widgets/overlay.mbt`**：删除手写轴向翻转与夹紧求解器，薄适配器经 `@headless.compute_overlay_layout`（`MainAxisFitPolicy::Shift`、`FlipAxisPolicy::Both`、平滑边距收敛与非有限锚点/负 `offset` 净化）求解浮层坐标与夹紧标志。
+- **`src/editor/utf16.mbt`**：删除近 800 行重复 UAX #29 扩展字素簇表与分词状态机，全面委托 `@headless` 根门面权威实现，在薄包装层保留簇内向前回退先 `snap_grapheme_down` 与行界判定一致性。
 
 ---
 
@@ -166,14 +176,14 @@ MoonBit Native 运行时的 `String` 内存布局天然是 **UTF-16 代码单元
 仓库已落地 **11 个 MoonBit 包**（10 个三后端同构包 + 1 个 `native` 专用 `foreign_library` 导出包）与 3 个原生平台目录：
 
 ```text
-src/ (fluxionlab/prism: 极简同构根门面, 仅暴露 version(); for "test" 消费 delta/layout/locus/app/wire)
+src/ (fluxionlab/prism: 极简同构根门面, 仅暴露 version(); for "test" 消费 delta/layout/locus/headless/app/wire)
 
 src/seam/     ──▶ @layout, @locus
 src/wire/     ──▶ @locus
 src/focus/    ──▶ @delta, @locus
-src/virtual/  ──▶ @delta, @layout, @locus, @seam
-src/editor/   ──▶ @delta, @layout, @locus, @focus, @seam
-src/widgets/  ──▶ @delta, @layout, @locus, @seam, @wire  (for "test" 消费 @virtual)
+src/virtual/  ──▶ @delta, @layout, @locus, @headless, @seam
+src/editor/   ──▶ @delta, @layout, @locus, @headless, @focus, @seam
+src/widgets/  ──▶ @delta, @layout, @locus, @headless, @seam, @wire  (for "test" 消费 @virtual)
 src/a11y/     ──▶ @delta, @locus, @focus
 src/shell/    ──▶ @delta, @locus, @focus, @wire
 src/app/      ──▶ @delta, @layout, @locus, @seam, @wire, @focus, @editor, @virtual, @widgets, @a11y, @shell
@@ -193,18 +203,18 @@ src/spine_native/ (supported_targets="native", foreign_library)
 - **MoonBit 图像池公开 API**：`ViewCtx` / `AppSession` / `DesktopRuntime` / `DesktopApp` / `VirtualHost` 均提供 `register_image_rgba8`、`register_image_encoded`（PNG/JPEG）、`register_image_file`、`update_image_rgba8`、`update_image_encoded`、`update_image_file`、`release_image`、`has_image` 与 `image_count`，`ViewCtx` 注册的图像默认绑定当前 `OwnerScope` 并在子树卸载或关窗时自动回收原生位图/纹理句柄。
 - **13 项 `.mount()` 零 `ignore(...)` Run-Once 构建器**：`box`、`text`、`static_text`、`button`、`split_pane`、`scroll_view`（布局补丁非零时自动同步内容尺寸）、`overlay_layer`、`text_editor`（自动联动 `FocusManager`、`IBeam` 光标与无障碍节点）、`virtual_list`、`virtual_table`、`virtual_tree`、`drop_zone`、`menu_bar`，均支持 `.mount() -> Unit` 零警告终结或绑定句柄使用，以及 `ViewCtx::{child_ctx, register_focus_node, register_shortcut, push_focus_trap, set_menu_bar}`。
 - **旗舰桌面工作台 `workspace_app_root`**：作为 `APP_KIND_WORKSPACE` 与 `prism_demo_app` 默认业务根，同屏整合线性/径向渐变工具栏、贝塞尔矢量图标与 `PushClipPath` 裁剪图表卡片、由 MoonBit 直接注册 `WORKSPACE_SHOWCASE_IMAGE_ID`（`1001`）16×16 徽标的图像槽位、柔和模糊阴影浮层、带 `@layout` 真实文字标签的右键 `ContextMenu` 与 500ms 单调时钟悬停 `Tooltip`、单/多行自绘编辑器（横/纵内部滚动、双击选词与中文 IME）、`100,000` 行 `VirtualTable`、原生 `MenuBar`、文件拖放区与 `A11yTree`。
-- **Perceus RC 回调清理门禁（已内置于 `scripts/ci.sh` 与三平台 `ci.yml`）**：所有持有回调闭包字段的组件与子系统在 `@delta.OwnerScope` 清理或 `dispose()` 时强制清空闭包槽位防止引用环；[`scripts/check-rc-cleanup.sh`](../scripts/check-rc-cleanup.sh) 已内置于 [`scripts/ci.sh`](../scripts/ci.sh) 并在 GitHub Actions `ubuntu-latest`、`macos-latest`、`windows-latest` 三平台全量执行——先运行 `--self-test` 17 项负向/跨文件/死函数自检（`RC_CLEANUP_SELF_TEST_PASS cases=17 negative_rejected=14 positive_passed=3`），再跨文件审计 `src/` 全包（`RC_CLEANUP_PASS files=39 audited_structs=25 closure_enums=2 violations=0 unknown=0`）。
+- **Perceus RC 回调清理门禁（已内置于 `scripts/ci.sh` 与三平台 `ci.yml`）**：所有持有回调闭包字段的组件与子系统在 `@delta.OwnerScope` 清理、采用 `@delta.ScopedAction` / `@delta.ScopedCallback` / `@delta.ScopedCell` 作用域安全容器或 `dispose()` 时强制清空闭包槽位防止引用环；[`scripts/check-rc-cleanup.sh`](../scripts/check-rc-cleanup.sh) 已内置于 [`scripts/ci.sh`](../scripts/ci.sh) 并在 GitHub Actions `ubuntu-latest`、`macos-latest`、`windows-latest` 三平台全量执行——先运行 `--self-test` 23 项负向/跨文件/死函数/`@delta.Scoped*` 绑定与 `.clear()` 自检（`RC_CLEANUP_SELF_TEST_PASS cases=23 negative_rejected=18 positive_passed=5`），再跨文件审计 `src/` 全包（`RC_CLEANUP_PASS files=39 audited_structs=25 closure_enums=2 violations=0 unknown=0`）。
 
 ### 6.3 无需 Fork 的外部多包 `moon.mod` 桌面应用创建与双端打包规范
 
 MoonBit `1.0.0-rc2` C 后端仅发射当前根目标 `foreign_library` 包自身声明的 `#export_name` 符号，子包中的 `#export_name("prism_*")` 会被 DCE 裁剪，且每个原生可执行程序必须仅链接 **1** 份 `foreign_library` 归档（`moonbit_init == 1`）。Prism 提供无需修改或 Fork 仓内源码的标准外部打包流水线（同时完全向后兼容仓内 `app_entry.mbt` 替换）：
 
 1. **推荐路径（无需 Fork）：外部独立多包 `moon.mod` + 双端自动化打包脚本**：
-   - 外部工程在自己的 `moon.mod` 中声明对 `fluxionlab/prism`（及 L0–L2 上游 `delta`/`layout`/`locus`）的依赖，并可按业务拆分任意多个子包（如 `src/ui/`、`src/entry/`）。
+   - 外部工程在自己的 `moon.mod` 中声明对 `fluxionlab/prism`（及直接使用的 `delta`/`layout`/`locus`）的依赖，无需显式声明传递依赖 `fluxionlab/headless`，并可按业务拆分任意多个子包（如 `src/ui/`、`src/entry/`）。
    - 在入口子包调用 `@spine_native.set_initial_window_config(@app.WindowConfig::onscreen(...))`（可选）与 `@spine_native.register_app_root(@ui.app_root)`（向 `DesktopRuntime` 注册 `APP_KIND_CUSTOM` 根，零新增闭包结构体、零 RC 环风险；或直接将 `(@app.ViewCtx) -> Unit` 传给打包脚本的 `--root-fn` 参数）。
-   - **薄根包装包生成与单一权威符号审计**：[`scripts/gen-external-wrapper.mjs`](../scripts/gen-external-wrapper.mjs) 动态解析 [`src/spine_native/spine_native.mbt`](../src/spine_native/spine_native.mbt) 全部 **48** 个 `#export_name(...)`（含 `#borrow(...)` 注解），在隔离临时工作区生成外部工程的薄根 `foreign_library` 转发包（幂等调用外部 `--init-fn` / `--root-fn` 并原样转发全部 `prism_*` 符号）；[`scripts/audit-native-symbols.mjs`](../scripts/audit-native-symbols.mjs) 作为单一权威符号审计器（兼容 macOS/Linux `nm -g` 与 Windows `dumpbin.exe -nologo -symbols`）强制校验产出归档满足 `moonbit_init == 1` 且 `48/48` 导出符号无一遗漏。
-   - **macOS `.app` 打包（[`scripts/build-macos-app.sh`](../scripts/build-macos-app.sh)）**：自动调用上述生成器与符号审计器，编译链接 `platforms/shared/` 与 `platforms/macos/`（含 `-framework ImageIO` 与 `prism_demo_app.m` 通用启动器），产出含 `plutil -lint` 校验通过的规范 `Info.plist` 的 `<AppName>.app` 标准应用包。
-   - **Windows `.exe` 打包（[`scripts/build-windows-app.sh`](../scripts/build-windows-app.sh)）**：在 MSVC 环境下自动调用生成器与 COFF 符号审计器，自动检测 MoonBit 归档 CRT（`/MT` vs `/MD`），编译链接 `platforms/shared/` 与 `platforms/windows/`（含 `windowscodecs.lib` 与 `prism_demo_app.cpp` 通用启动器），产出独立 `<AppName>.exe`。
+   - **薄根包装包生成与单一权威符号审计**：[`scripts/gen-external-wrapper.mjs`](../scripts/gen-external-wrapper.mjs) 动态解析 [`src/spine_native/spine_native.mbt`](../src/spine_native/spine_native.mbt) 全部 **48** 个 `#export_name(...)`（含 `#borrow(...)` 注解），支持可选 `--headless-dir <dir>`（默认从 `<prism-root>/.deps/headless` 或 `HEADLESS_DIR` 解析并自动写入生成 `moon.work` `members`），在隔离临时工作区生成外部工程的薄根 `foreign_library` 转发包（幂等调用外部 `--init-fn` / `--root-fn` 并原样转发全部 `prism_*` 符号）；[`scripts/audit-native-symbols.mjs`](../scripts/audit-native-symbols.mjs) 作为单一权威符号审计器（兼容 macOS/Linux `nm -g` 与 Windows `dumpbin.exe -nologo -symbols`）强制校验产出归档满足 `moonbit_init == 1` 且 `48/48` 导出符号无一遗漏。
+   - **macOS `.app` 打包（[`scripts/build-macos-app.sh`](../scripts/build-macos-app.sh)）**：支持可选 `--headless-dir <dir>`，自动调用上述生成器与符号审计器，编译链接 `platforms/shared/` 与 `platforms/macos/`（含 `-framework ImageIO` 与 `prism_demo_app.m` 通用启动器），产出含 `plutil -lint` 校验通过的规范 `Info.plist` 的 `<AppName>.app` 标准应用包。
+   - **Windows `.exe` 打包（[`scripts/build-windows-app.sh`](../scripts/build-windows-app.sh)）**：支持可选 `--headless-dir <dir>`（经 `to_win_path` 转换），在 MSVC 环境下自动调用生成器与 COFF 符号审计器，自动检测 MoonBit 归档 CRT（`/MT` vs `/MD`），编译链接 `platforms/shared/` 与 `platforms/windows/`（含 `windowscodecs.lib` 与 `prism_demo_app.cpp` 通用启动器），产出独立 `<AppName>.exe`。
    - **三平台外部多包消费者集成测试（[`scripts/test-external-app.sh`](../scripts/test-external-app.sh)）**：已接入 `scripts/test-native-hosts.sh` 与 `scripts/ci.sh`，每次 CI 在仓库外 OS 临时目录创建多包 `moon.mod` 工程（自定义根、初始 `WindowConfig`、MoonBit RGBA8/PNG/文件三源图像、500ms 延迟 `Tooltip`、可滚轮多行 `TextEditorView`、原生 `MenuBar`），在 Linux 上验证薄包装包构建、符号审计与 C11 E2E 往返，在 macOS/Windows 上分别通过打包脚本生成真实 `.app`/`.exe` 并完成真窗首帧渲染、逐像素回读、交互与 100% 零泄漏退出烟测。
 2. **仓内快速替换路径（向后兼容）**：直接修改 [`src/spine_native/app_entry.mbt`](../src/spine_native/app_entry.mbt) 中的 `fn custom_app_root(ctx : @app.ViewCtx) -> Unit`（在未调用 `register_app_root` 时作为回退，默认挂载 `@app.workspace_app_root(ctx)`），保持内置测试根 `0..4` 零改动；执行 `moon build --target native --release --output-json ./src/spine_native` 产出单一归档，以 `node scripts/audit-native-symbols.mjs` 核验 `moonbit_init=1` 与全部 **48/48** `#export_name` 符号；原生宿主通过 `prism_bridge_window_create_app_with_platform(...)`、`prism_bridge_window_create_app(...)` 或 `PRISM_APP_KIND_CUSTOM`（`100`）挂载自定义业务根。
 3. **端到端干净克隆复现**：运行 [`scripts/verify-clean-clone.sh`](../scripts/verify-clean-clone.sh) 可在 `_build/` 临时克隆中自动验证 `ensure-deps.sh`、`check-docs.sh`、`check-rc-cleanup.sh --self-test`、`check-rc-cleanup.sh`、`ci.sh`（含 `test-external-app.sh`）、以 `.mount()` 零 `ignore(...)` 风格替换 `app_entry.mbt`、`moon build --target native --release` 符号表核对（`moonbit_init=1`、`48/48` 导出符号）、显式链接 `prism_image_pool.c` 的 C11 ABI 往返与本机 macOS 原生宿主（链接 `-framework ImageIO`）启动/点击/像素回读及严格零泄漏关闭全流程。
@@ -215,7 +225,7 @@ MoonBit `1.0.0-rc2` C 后端仅发射当前根目标 `foreign_library` 包自身
 
 桌面端采用 **「纯内存 `VirtualHost` 全量确定性回放 + 双模式真实原生宿主 CI 门禁 + 仓库外多包外部消费者三平台打包实跑 + 四层 200/250 轮全图元长稳零泄漏压测」** 验证体系；[`scripts/ci.sh`](../scripts/ci.sh) 内置 [`scripts/check-docs.sh`](../scripts/check-docs.sh) 与 [`scripts/check-rc-cleanup.sh`](../scripts/check-rc-cleanup.sh)（先 `--self-test` 再全仓跨文件静态审计），在 `ubuntu-latest`、`macos-latest`、`windows-latest` 三平台 GitHub Actions `ci.yml` 全量自动执行：
 
-1. **同构内存宿主（`VirtualHost` / `MultiWindowVirtualHost`）**：在纯 MoonBit 中实现可控字体度量、`"PRMI"` 图像镜像与帧指令解码校验、输入事件回放器，在 `native`（`226/226`）、`js`（`222/222`）、`wasm-gc`（`222/222`）三后端上运行全量单测（含 `README.mbt.md` 门面与图像池 `mbt check` doctest、图像三源校验与作用域清理、单调时钟 500ms `Tooltip`、布局驱动 `ScrollView` 内容尺寸同步与 `last_key_handled`），并包含 [`src/app/endurance_stress_test.mbt`](../src/app/endurance_stress_test.mbt) 200 轮 8 阶段全图元长稳回归与 `is_all_strictly_clean()` 断言。
+1. **同构内存宿主（`VirtualHost` / `MultiWindowVirtualHost`）**：在纯 MoonBit 中实现可控字体度量、`"PRMI"` 图像镜像与帧指令解码校验、输入事件回放器，在 `native`（`230/230`）、`js`（`226/226`）、`wasm-gc`（`226/226`）三后端上运行全量单测（含 `README.mbt.md` 门面与图像池 `mbt check` doctest、Wave 2 `@headless` / `@layout.ShapedTextId` / `@locus` 零拷贝视图跨仓契约与 UTF-16 边界回归、图像三源校验与作用域清理、单调时钟 500ms `Tooltip`、布局驱动 `ScrollView` 内容尺寸同步与 `last_key_handled`），并包含 [`src/app/endurance_stress_test.mbt`](../src/app/endurance_stress_test.mbt) 200 轮 8 阶段全图元长稳回归与 `is_all_strictly_clean()` 断言。
 2. **可移植 C11 ABI 往返程序与外部多包消费者验证（`PRISM_C11=required`）**：在 macOS、Linux（`-std=c11 -Wall -Wextra -Werror`）与 Windows（MSVC `-std:c11 -W4 -WX`）上链接真实 `moon build --target native --release` 归档（`scripts/audit-native-symbols.mjs` 校验 `moonbit_init=1 exported=48/48`）与 `platforms/shared/`，运行 **41 项**往返（含 `"PRMI"` 协议、图像注册/更新/释放/错误处理、外部根/窗口配置、单调时钟/定时器/`last_key_handled` 与重入/过期句柄防护）、**250 轮全图元跨子系统 OS RSS 稳态压测**，以及仓库外 `$TMPDIR` 多包 `moon.mod` 消费者 C11 集成测试（`EXTERNAL_APP_C11_PASS`）。
 3. **macOS 与 Windows 双模式真实原生宿主测试、`prism_demo_app` 烟测与外部打包实跑（`PRISM_MACOS=required` / `PRISM_WINDOWS=required`）**：
    - **macOS（本机 + GitHub Actions `macos-latest`）**：**76 项**测试覆盖双模式（屏幕可见 VSync `CAMetalLayer`/`CADisplayLink` 交互 + 离屏）`NSWindow` + `NSView` + `CoreText` + ImageIO PNG/JPEG/文件解码 + `MTLTexture`/`CGBitmapContext` 持久背板像素回读、单调时钟空闲唤醒防 16ms 提前弹出与等待期零空报文、零 C 预注册 `workspace_app_root` 徽标像素回读、外部根与窗口配置透传、`NSTextInputClient` 中文组合、`NSMenu`、`NSAccessibility`、`NSDraggingDestination`，以及 **200 轮全图元全栈长稳回归**；同时执行 `prism_demo_app` 双烟测（`AUTO/Metal` 与 `CG-fallback Dark`，均断言 `image_draws=1 image_live=0`）及外部多包 `scripts/build-macos-app.sh` `.app` 打包、真窗烟测与像素/500ms Tooltip/滚轮编辑器/菜单零泄漏集成测试（`MACOS_APP_BUNDLE_OK` + `EXTERNAL_APP_MACOS_PASS`）。

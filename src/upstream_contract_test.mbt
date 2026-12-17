@@ -429,3 +429,84 @@ test "queued list insertions attach to try_create_child_scope and A-B-A cancels 
   router.dispose()
   scene.dispose()
 }
+
+///|
+test "Wave 1/2 upstream contract: ShapedTextId pool index, locus zero-copy view API, and headless integration" {
+  // 1. @layout.ShapedTextId::{from_pool_index, to_pool_index, is_locus_compatible}
+  //    must stay aligned with @seam.layout_shaped_text_to_locus across bounds.
+  let none_id = @layout.ShapedTextId::none()
+  assert_eq(none_id.to_pool_index(), None)
+  assert_true(none_id.is_locus_compatible())
+  assert_true(@seam.layout_shaped_text_to_locus(none_id).is_none())
+
+  let non_pos = @layout.ShapedTextId::from_pool_index(0)
+  assert_true(non_pos.is_none())
+  assert_eq(
+    @layout.ShapedTextId::from_pool_index(-5),
+    @layout.ShapedTextId::none(),
+  )
+
+  let min_id = @layout.ShapedTextId::from_pool_index(1)
+  assert_eq(min_id.to_pool_index(), Some(1))
+  assert_true(min_id.is_locus_compatible())
+  assert_eq(
+    @seam.layout_shaped_text_to_locus(min_id),
+    @locus.ShapedTextId::from_raw(1),
+  )
+
+  let max_id = @layout.ShapedTextId::from_pool_index(2147483647)
+  assert_eq(max_id.to_pool_index(), Some(2147483647))
+  assert_true(max_id.is_locus_compatible())
+  assert_eq(
+    @seam.layout_shaped_text_to_locus(max_id),
+    @locus.ShapedTextId::from_raw(2147483647),
+  )
+
+  let overflow_id = @layout.ShapedTextId::from_u64(2147483648UL)
+  assert_eq(overflow_id.to_pool_index(), None)
+  assert_false(overflow_id.is_locus_compatible())
+  assert_true(@seam.layout_shaped_text_to_locus(overflow_id).is_none())
+
+  // 2. @locus zero-copy WireEncoder::encode_view -> FrameCommit -> decode_frame_view
+  let frame = @locus.DisplayFrame::from_parts(
+    [@locus.Rect::new(0.0, 0.0, 64.0, 32.0)],
+    [
+      @locus.RenderOp::draw_rect_fill(
+        @locus.Rect::new(0.0, 0.0, 64.0, 32.0),
+        @locus.Paint::solid(@locus.Color::from_rgb8(10, 20, 30)),
+      ),
+    ],
+  )
+  let encoder = @locus.wire_encoder()
+  let view = encoder.encode_view(frame)
+  assert_eq(view.length(), encoder.last_byte_length())
+  let commit_wire = @wire.encode_frame_commit_byte_view(
+    frame_seq=1,
+    is_noop=frame.is_noop(),
+    has_damage=frame.has_damage(),
+    has_ops=frame.has_ops(),
+    cursor=@wire.CursorKind::Arrow,
+    scene_acquired_ids=[1],
+    scene_retired_ids=[],
+    display_frame_view=view,
+  ).unwrap()
+  let decoded = @wire.decode_frame_commit(commit_wire).unwrap()
+  assert_eq(decoded.display_frame_offset, 48)
+  assert_eq(decoded.display_frame, frame)
+  let embedded_slice = commit_wire[decoded.display_frame_offset:commit_wire.length()]
+  assert_eq(@locus.validate_frame_view(embedded_slice), Ok(frame.op_count()))
+  assert_eq(@locus.decode_frame_view(embedded_slice), Ok(frame))
+
+  // 3. @headless L2 core primitives integration smoke check.
+  assert_true(@headless.version().length() > 0)
+  let fenwick = @headless.FenwickHeights::from_sizes([20.0, 30.0, 50.0])
+  assert_eq(fenwick.total_size(), 100.0)
+  assert_eq(fenwick.index_at_offset(25.0), 1)
+  let overlay_res = @headless.compute_overlay_layout(
+    @headless.OverlayRect::new(10.0, 10.0, 40.0, 20.0),
+    @headless.OverlaySize::new(60.0, 30.0),
+    @headless.OverlayRect::new(0.0, 0.0, 200.0, 200.0),
+  )
+  assert_true(overlay_res.x >= 0.0 && overlay_res.y >= 0.0)
+  assert_eq(@headless.word_range_at("hello world", 1), (0, 5))
+}

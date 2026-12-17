@@ -79,8 +79,8 @@ pub struct Popover {
   priv layer : OverlayLayer
   priv scope : @delta.OwnerScope
   priv config : PopoverConfig
-  priv mut on_open : ((@locus.Rect, OverlayPlacement) -> Unit)?
-  priv mut on_close : ((OverlayDismissReason) -> Unit)?
+  priv on_open : @delta.ScopedCell[(@locus.Rect, OverlayPlacement) -> Unit]
+  priv on_close : @delta.ScopedCallback[OverlayDismissReason, Unit]
   priv mut active : ActivePopover?
   priv binding_disposers : Map[Int32, () -> Unit]
   priv mut next_binding_id : Int32
@@ -110,12 +110,20 @@ pub fn Popover::try_new(
     Some(s) => s
     None => return Err(ParentScopeDisposed)
   }
+  let on_open_slot = match on_open {
+    Some(cb) => @delta.ScopedCell::new(layer.rt, cb, owner=pop_scope)
+    None => @delta.ScopedCell::empty(layer.rt, owner=pop_scope)
+  }
+  let on_close_slot = match on_close {
+    Some(cb) => @delta.ScopedCallback::new(layer.rt, cb, owner=pop_scope)
+    None => @delta.ScopedCallback::empty(layer.rt, owner=pop_scope)
+  }
   let pop : Popover = {
     layer,
     scope: pop_scope,
     config,
-    on_open,
-    on_close,
+    on_open: on_open_slot,
+    on_close: on_close_slot,
     active: None,
     binding_disposers: Map([]),
     next_binding_id: 1,
@@ -127,8 +135,6 @@ pub fn Popover::try_new(
   let reg_id = layer.register_child(() => pop.dispose())
   pop_scope.on_cleanup(() => {
     pop.disposed = true
-    pop.on_open = None
-    pop.on_close = None
     layer.unregister_child(reg_id)
     let bdisposers : Array[() -> Unit] = []
     pop.binding_disposers.each((_, f) => bdisposers.push(f))
@@ -161,10 +167,7 @@ fn Popover::close_internal(
     ignore(self.layer.router.sync_hover(self.layer.scene))
   }
   if !from_dispose {
-    match self.on_close {
-      Some(cb) => cb(reason)
-      None => ()
-    }
+    ignore(self.on_close.call(reason))
   }
   true
 }
@@ -196,7 +199,7 @@ fn Popover::open_at_coords(
   }
   let cfg = self.config
   let pref = placement.unwrap_or(cfg.placement)
-  let placed = compute_overlay_placement_coords(
+  let placed = solve_overlay_layout_with_headless(
     ax,
     ay,
     aw,
@@ -255,7 +258,7 @@ fn Popover::open_at_coords(
   }
   if self.active is Some(_) && !self.is_disposed() && !self.layer.is_disposed() {
     ignore(self.layer.router.sync_hover(self.layer.scene))
-    match self.on_open {
+    match self.on_open.get() {
       Some(cb) => cb(placed.rect, placed.resolved_placement)
       None => ()
     }

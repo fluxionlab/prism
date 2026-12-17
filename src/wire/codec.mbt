@@ -1606,29 +1606,49 @@ fn validate_frame_commit_flags(flags : Int32) -> Result[Unit, ProtocolError] {
 }
 
 ///|
-/// Encodes a `FrameCommit` into an 8-byte naturally aligned little-endian wire buffer.
-/// When `(scene_acquired_ids.length() + scene_retired_ids.length())` is odd, an
-/// explicit 4-byte zero padding is emitted before the embedded `@locus` display frame.
-pub fn encode_frame_commit(
-  commit : FrameCommit,
-) -> Result[Bytes, ProtocolError] {
-  if commit.frame_seq < 0 {
-    return Err(ProtocolError::NegativeCount(offset=8, value=commit.frame_seq))
+fn build_frame_commit_flags(
+  is_noop : Bool,
+  has_damage : Bool,
+  has_ops : Bool,
+) -> Int32 {
+  let mut flags : Int32 = 0
+  if is_noop {
+    flags = flags | FRAME_FLAG_IS_NOOP
   }
-  if validate_frame_commit_flags(commit.flags) is Err(e) {
+  if has_damage {
+    flags = flags | FRAME_FLAG_HAS_DAMAGE
+  }
+  if has_ops {
+    flags = flags | FRAME_FLAG_HAS_OPS
+  }
+  flags
+}
+
+///|
+fn prepare_frame_commit_header(
+  frame_seq : Int32,
+  flags : Int32,
+  cursor : CursorKind,
+  scene_acquired_ids : Array[Int32],
+  scene_retired_ids : Array[Int32],
+  display_len : Int32,
+) -> Result[Buffer, ProtocolError] {
+  if frame_seq < 0 {
+    return Err(ProtocolError::NegativeCount(offset=8, value=frame_seq))
+  }
+  if validate_frame_commit_flags(flags) is Err(e) {
     return Err(e)
   }
-  let display_len = commit.display_frame_bytes.length()
   if display_len < @locus.WIRE_HEADER_BYTES {
     return Err(ProtocolError::InvalidValue(offset=28))
   }
   if display_len % WIRE_ALIGNMENT != 0 {
     return Err(ProtocolError::UnalignedLength(display_len))
   }
-  let acq_count = commit.scene_acquired_ids.length()
-  let ret_count = commit.scene_retired_ids.length()
+  let acq_count = scene_acquired_ids.length()
+  let ret_count = scene_retired_ids.length()
   for i = 0; i < acq_count; i = i + 1 {
-    let raw_id = commit.scene_acquired_ids[i]
+    let raw_id = scene_acquired_ids[i]
     if raw_id < SHAPED_TEXT_ID_MIN {
       return Err(
         ProtocolError::InvalidShapedTextId(
@@ -1639,7 +1659,7 @@ pub fn encode_frame_commit(
     }
   }
   for i = 0; i < ret_count; i = i + 1 {
-    let raw_id = commit.scene_retired_ids[i]
+    let raw_id = scene_retired_ids[i]
     if raw_id < SHAPED_TEXT_ID_MIN {
       return Err(
         ProtocolError::InvalidShapedTextId(
@@ -1654,25 +1674,113 @@ pub fn encode_frame_commit(
   let buf = Buffer(capacity=total_bytes)
   write_u32_le(buf, FRAME_COMMIT_MAGIC)
   write_i32_le(buf, PROTOCOL_VERSION)
-  write_i32_le(buf, commit.frame_seq)
-  write_i32_le(buf, commit.flags)
-  write_i32_le(buf, commit.cursor.to_tag())
+  write_i32_le(buf, frame_seq)
+  write_i32_le(buf, flags)
+  write_i32_le(buf, cursor.to_tag())
   write_i32_le(buf, acq_count)
   write_i32_le(buf, ret_count)
   write_i32_le(buf, display_len)
   write_i32_le(buf, total_bytes)
   write_i32_le(buf, 0)
   for i = 0; i < acq_count; i = i + 1 {
-    write_i32_le(buf, commit.scene_acquired_ids[i])
+    write_i32_le(buf, scene_acquired_ids[i])
   }
   for i = 0; i < ret_count; i = i + 1 {
-    write_i32_le(buf, commit.scene_retired_ids[i])
+    write_i32_le(buf, scene_retired_ids[i])
   }
   if ((acq_count + ret_count) & 1) == 1 {
     write_i32_le(buf, 0)
   }
-  buf.write_bytesview(commit.display_frame_bytes[:])
+  Ok(buf)
+}
+
+///|
+/// Encodes a `FrameCommit` directly from a zero-copy `BytesView` of the
+/// embedded `@locus` display frame into an 8-byte naturally aligned
+/// little-endian wire buffer.
+pub fn encode_frame_commit_view(
+  frame_seq~ : Int32,
+  is_noop~ : Bool,
+  has_damage~ : Bool,
+  has_ops~ : Bool,
+  cursor~ : CursorKind,
+  scene_acquired_ids~ : Array[Int32],
+  scene_retired_ids~ : Array[Int32],
+  display_frame_view~ : BytesView,
+) -> Result[Bytes, ProtocolError] {
+  let flags = build_frame_commit_flags(is_noop, has_damage, has_ops)
+  let buf = match
+    prepare_frame_commit_header(
+      frame_seq,
+      flags,
+      cursor,
+      scene_acquired_ids,
+      scene_retired_ids,
+      display_frame_view.length(),
+    ) {
+    Ok(b) => b
+    Err(e) => return Err(e)
+  }
+  buf.write_bytesview(display_frame_view)
   Ok(buf.to_bytes())
+}
+
+///|
+/// Encodes a `FrameCommit` directly from a zero-copy `ArrayView[Byte]` (such as
+/// `@locus.WireEncoder::encode_view`) into an 8-byte naturally aligned
+/// little-endian wire buffer without intermediate `Bytes` allocation.
+pub fn encode_frame_commit_byte_view(
+  frame_seq~ : Int32,
+  is_noop~ : Bool,
+  has_damage~ : Bool,
+  has_ops~ : Bool,
+  cursor~ : CursorKind,
+  scene_acquired_ids~ : Array[Int32],
+  scene_retired_ids~ : Array[Int32],
+  display_frame_view~ : ArrayView[Byte],
+) -> Result[Bytes, ProtocolError] {
+  let flags = build_frame_commit_flags(is_noop, has_damage, has_ops)
+  let buf = match
+    prepare_frame_commit_header(
+      frame_seq,
+      flags,
+      cursor,
+      scene_acquired_ids,
+      scene_retired_ids,
+      display_frame_view.length(),
+    ) {
+    Ok(b) => b
+    Err(e) => return Err(e)
+  }
+  for b in display_frame_view {
+    buf.write_byte(b)
+  }
+  Ok(buf.to_bytes())
+}
+
+///|
+/// Encodes a `FrameCommit` into an 8-byte naturally aligned little-endian wire buffer.
+/// When `(scene_acquired_ids.length() + scene_retired_ids.length())` is odd, an
+/// explicit 4-byte zero padding is emitted before the embedded `@locus` display frame.
+pub fn encode_frame_commit(
+  commit : FrameCommit,
+) -> Result[Bytes, ProtocolError] {
+  if commit.frame_seq < 0 {
+    return Err(ProtocolError::NegativeCount(offset=8, value=commit.frame_seq))
+  }
+  if validate_frame_commit_flags(commit.flags) is Err(e) {
+    return Err(e)
+  }
+  encode_frame_commit_view(
+    frame_seq=commit.frame_seq,
+    is_noop=commit.is_noop(),
+    has_damage=commit.has_damage(),
+    has_ops=commit.has_ops(),
+    cursor=commit.cursor,
+    scene_acquired_ids=commit.scene_acquired_ids,
+    scene_retired_ids=commit.scene_retired_ids,
+    display_frame_view=commit.display_frame_bytes[:],
+  )
 }
 
 ///|
@@ -1778,8 +1886,8 @@ pub fn decode_frame_commit(
     }
     cursor_pos = cursor_pos + 4
   }
-  let display_frame_bytes = bytes[display_offset:display_offset + display_len].to_owned()
-  let display_frame = match @locus.decode_frame(display_frame_bytes) {
+  let display_view = bytes[display_offset:display_offset + display_len]
+  let display_frame = match @locus.decode_frame_view(display_view) {
     Ok(f) => f
     Err(e) => return Err(ProtocolError::EmbeddedDisplayFrameError(e))
   }
@@ -1794,6 +1902,7 @@ pub fn decode_frame_commit(
   if flags != expected_flags {
     return Err(ProtocolError::InvalidFlags(offset=12, flags~))
   }
+  let display_frame_bytes = display_view.to_owned()
   Ok({
     frame_seq,
     flags,
