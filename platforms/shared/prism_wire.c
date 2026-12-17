@@ -2457,15 +2457,17 @@ int32_t prism_frame_commit_acquired_id(const prism_frame_commit_view_t *view, in
   if (view == NULL || index < 0 || index >= view->scene_acquired_count) {
     return 0;
   }
-  return read_i32_le(view->raw_bytes + PRISM_FRAME_COMMIT_HEADER_BYTES + index * 4);
+  return read_i32_le(
+      view->raw_bytes + (size_t)PRISM_FRAME_COMMIT_HEADER_BYTES + (size_t)index * 4U);
 }
 
 int32_t prism_frame_commit_retired_id(const prism_frame_commit_view_t *view, int32_t index) {
   if (view == NULL || index < 0 || index >= view->scene_retired_count) {
     return 0;
   }
-  int32_t base = PRISM_FRAME_COMMIT_HEADER_BYTES + view->scene_acquired_count * 4;
-  return read_i32_le(view->raw_bytes + base + index * 4);
+  size_t base =
+      (size_t)PRISM_FRAME_COMMIT_HEADER_BYTES + (size_t)view->scene_acquired_count * 4U;
+  return read_i32_le(view->raw_bytes + base + (size_t)index * 4U);
 }
 
 int32_t prism_locus_damage_rect(
@@ -2990,7 +2992,8 @@ int32_t prism_a11y_update_removed_id(
   if (view == NULL || view->raw_bytes == NULL || index < 0 || index >= view->remove_count) {
     return 0;
   }
-  return read_i32_le(view->raw_bytes + PRISM_A11Y_UPDATE_HEADER_BYTES + index * 4);
+  return read_i32_le(
+      view->raw_bytes + (size_t)PRISM_A11Y_UPDATE_HEADER_BYTES + (size_t)index * 4U);
 }
 
 void prism_a11y_upsert_cursor_init(
@@ -3055,9 +3058,9 @@ int32_t prism_a11y_upsert_next(
   }
   const uint8_t *payload = p + PRISM_A11Y_NODE_HEADER_BYTES;
   out_rec->children_le_bytes = (out_rec->child_count > 0) ? payload : NULL;
-  payload += out_rec->child_count * 4;
+  payload += (size_t)out_rec->child_count * 4U;
   out_rec->name_utf16_le_bytes = (out_rec->name_utf16_len > 0) ? payload : NULL;
-  payload += out_rec->name_utf16_len * 2;
+  payload += (size_t)out_rec->name_utf16_len * 2U;
   out_rec->value_utf16_le_bytes = (out_rec->value_utf16_len > 0) ? payload : NULL;
 
   cursor->offset = rec_off + aligned;
@@ -3072,7 +3075,7 @@ int32_t prism_a11y_record_child_id(
       index < 0 || index >= rec->child_count) {
     return 0;
   }
-  return read_i32_le(rec->children_le_bytes + index * 4);
+  return read_i32_le(rec->children_le_bytes + (size_t)index * 4U);
 }
 
 int32_t prism_a11y_read_utf16le(
@@ -3545,7 +3548,8 @@ int32_t prism_menu_update_root_id(
       index < 0 || index >= view->root_count) {
     return 0;
   }
-  return read_i32_le(view->raw_bytes + PRISM_MENU_UPDATE_HEADER_BYTES + index * 4);
+  return read_i32_le(
+      view->raw_bytes + (size_t)PRISM_MENU_UPDATE_HEADER_BYTES + (size_t)index * 4U);
 }
 
 int32_t prism_menu_update_removed_id(
@@ -3555,8 +3559,8 @@ int32_t prism_menu_update_removed_id(
       index < 0 || index >= view->remove_count) {
     return 0;
   }
-  int32_t base = PRISM_MENU_UPDATE_HEADER_BYTES + view->root_count * 4;
-  return read_i32_le(view->raw_bytes + base + index * 4);
+  size_t base = (size_t)PRISM_MENU_UPDATE_HEADER_BYTES + (size_t)view->root_count * 4U;
+  return read_i32_le(view->raw_bytes + base + (size_t)index * 4U);
 }
 
 void prism_menu_upsert_cursor_init(
@@ -3611,13 +3615,13 @@ int32_t prism_menu_upsert_next(
       (int64_t)off + (int64_t)aligned > (int64_t)cursor->total_bytes) {
     return PRISM_ERR_TRUNCATED_PAYLOAD;
   }
-  int32_t payload = off + PRISM_MENU_NODE_HEADER_BYTES;
+  size_t payload = (size_t)off + (size_t)PRISM_MENU_NODE_HEADER_BYTES;
   out_rec->children_le_bytes =
       (out_rec->child_count > 0) ? (cursor->raw_bytes + payload) : NULL;
-  payload += out_rec->child_count * 4;
+  payload += (size_t)out_rec->child_count * 4U;
   out_rec->title_utf16_le_bytes =
       (out_rec->title_utf16_len > 0) ? (cursor->raw_bytes + payload) : NULL;
-  payload += out_rec->title_utf16_len * 2;
+  payload += (size_t)out_rec->title_utf16_len * 2U;
   out_rec->shortcut_text_utf16_le_bytes =
       (out_rec->shortcut_text_utf16_len > 0) ? (cursor->raw_bytes + payload) : NULL;
 
@@ -3633,5 +3637,5 @@ int32_t prism_menu_record_child_id(
       index < 0 || index >= rec->child_count) {
     return 0;
   }
-  return read_i32_le(rec->children_le_bytes + index * 4);
+  return read_i32_le(rec->children_le_bytes + (size_t)index * 4U);
 }

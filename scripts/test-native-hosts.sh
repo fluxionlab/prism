@@ -555,6 +555,9 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
   WIN_TEST_SRC="$ROOT_DIR/platforms/windows/test_windows_host.cpp"
   WIN_DEMO_SRC="$ROOT_DIR/platforms/windows/prism_demo_app.cpp"
 
+  # Note: MSVC VS2022 p2 rejects `-d2UndefIntOverflow` with C1007; signed overflow
+  # safety across platforms/shared/ is enforced portably via explicit int64_t/size_t
+  # checked arithmetic.
   WIN_SHARED_OBJS=()
   echo "==> [native-hosts] Compiling shared C11 bridge with MSVC cl.exe (-std:c11 $CRT_FLAG -W4 -WX)..."
   for src in "${WIN_SHARED_SRCS[@]}"; do
@@ -562,7 +565,7 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
     win_src="$(to_win_path "$src")"
     win_obj="$(to_win_path "$obj")"
     MSYS_NO_PATHCONV=1 cl.exe -nologo -std:c11 "$CRT_FLAG" -W4 -WX \
-      -fp:precise -d2UndefIntOverflow \
+      -fp:precise \
       -external:anglebrackets -external:I"$WIN_MOON_INCLUDE" -external:W0 \
       -I"$WIN_ROOT/platforms/shared" \
       -I"$WIN_ROOT/src/spine_native" \
@@ -579,7 +582,7 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
   WIN_C11_TEST_SRC="$(to_win_path "$ROOT_DIR/platforms/shared/test_c11_roundtrip.c")"
   WIN_C11_TEST_OBJ="$(to_win_path "$WIN_OBJ_DIR/test_c11_roundtrip.obj")"
   MSYS_NO_PATHCONV=1 cl.exe -nologo -std:c11 "$CRT_FLAG" -W4 -WX \
-    -fp:precise -d2UndefIntOverflow \
+    -fp:precise \
     -external:anglebrackets -external:I"$WIN_MOON_INCLUDE" -external:W0 \
     -I"$WIN_ROOT/platforms/shared" \
     -I"$WIN_ROOT/src/spine_native" \
@@ -603,7 +606,7 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
     win_src="$(to_win_path "$src")"
     win_obj="$(to_win_path "$obj")"
     MSYS_NO_PATHCONV=1 cl.exe -nologo -std:c++17 -EHsc "$CRT_FLAG" -W4 -WX \
-      -DUNICODE -D_UNICODE -fp:precise -d2UndefIntOverflow \
+      -DUNICODE -D_UNICODE -fp:precise \
       -external:anglebrackets -external:I"$WIN_MOON_INCLUDE" -external:W0 \
       -I"$WIN_ROOT/platforms/shared" \
       -I"$WIN_ROOT/platforms/windows" \
@@ -614,7 +617,7 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
 
   WIN_TEST_OBJ="$(to_win_path "$WIN_OBJ_DIR/test_windows_host.obj")"
   MSYS_NO_PATHCONV=1 cl.exe -nologo -std:c++17 -EHsc "$CRT_FLAG" -W4 -WX \
-    -DUNICODE -D_UNICODE -fp:precise -d2UndefIntOverflow \
+    -DUNICODE -D_UNICODE -fp:precise \
     -external:anglebrackets -external:I"$WIN_MOON_INCLUDE" -external:W0 \
     -I"$WIN_ROOT/platforms/shared" \
     -I"$WIN_ROOT/platforms/windows" \
@@ -649,7 +652,7 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
   # 7b. Standalone Windows native desktop demo (prism_demo_app.exe) link, single moonbit_init & smoke test.
   WIN_DEMO_OBJ="$(to_win_path "$WIN_OBJ_DIR/prism_demo_app.obj")"
   MSYS_NO_PATHCONV=1 cl.exe -nologo -std:c++17 -EHsc "$CRT_FLAG" -W4 -WX \
-    -DUNICODE -D_UNICODE -fp:precise -d2UndefIntOverflow \
+    -DUNICODE -D_UNICODE -fp:precise \
     -external:anglebrackets -external:I"$WIN_MOON_INCLUDE" -external:W0 \
     -I"$WIN_ROOT/platforms/shared" \
     -I"$WIN_ROOT/platforms/windows" \
