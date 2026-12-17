@@ -562,7 +562,7 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
     win_src="$(to_win_path "$src")"
     win_obj="$(to_win_path "$obj")"
     MSYS_NO_PATHCONV=1 cl.exe -nologo -std:c11 "$CRT_FLAG" -W4 -WX \
-      -fp:precise \
+      -fp:precise -d2UndefIntOverflow \
       -external:anglebrackets -external:I"$WIN_MOON_INCLUDE" -external:W0 \
       -I"$WIN_ROOT/platforms/shared" \
       -I"$WIN_ROOT/src/spine_native" \
@@ -579,7 +579,7 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
   WIN_C11_TEST_SRC="$(to_win_path "$ROOT_DIR/platforms/shared/test_c11_roundtrip.c")"
   WIN_C11_TEST_OBJ="$(to_win_path "$WIN_OBJ_DIR/test_c11_roundtrip.obj")"
   MSYS_NO_PATHCONV=1 cl.exe -nologo -std:c11 "$CRT_FLAG" -W4 -WX \
-    -fp:precise \
+    -fp:precise -d2UndefIntOverflow \
     -external:anglebrackets -external:I"$WIN_MOON_INCLUDE" -external:W0 \
     -I"$WIN_ROOT/platforms/shared" \
     -I"$WIN_ROOT/src/spine_native" \
@@ -603,7 +603,7 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
     win_src="$(to_win_path "$src")"
     win_obj="$(to_win_path "$obj")"
     MSYS_NO_PATHCONV=1 cl.exe -nologo -std:c++17 -EHsc "$CRT_FLAG" -W4 -WX \
-      -DUNICODE -D_UNICODE -fp:precise \
+      -DUNICODE -D_UNICODE -fp:precise -d2UndefIntOverflow \
       -external:anglebrackets -external:I"$WIN_MOON_INCLUDE" -external:W0 \
       -I"$WIN_ROOT/platforms/shared" \
       -I"$WIN_ROOT/platforms/windows" \
@@ -614,7 +614,7 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
 
   WIN_TEST_OBJ="$(to_win_path "$WIN_OBJ_DIR/test_windows_host.obj")"
   MSYS_NO_PATHCONV=1 cl.exe -nologo -std:c++17 -EHsc "$CRT_FLAG" -W4 -WX \
-    -DUNICODE -D_UNICODE -fp:precise \
+    -DUNICODE -D_UNICODE -fp:precise -d2UndefIntOverflow \
     -external:anglebrackets -external:I"$WIN_MOON_INCLUDE" -external:W0 \
     -I"$WIN_ROOT/platforms/shared" \
     -I"$WIN_ROOT/platforms/windows" \
@@ -649,7 +649,7 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
   # 7b. Standalone Windows native desktop demo (prism_demo_app.exe) link, single moonbit_init & smoke test.
   WIN_DEMO_OBJ="$(to_win_path "$WIN_OBJ_DIR/prism_demo_app.obj")"
   MSYS_NO_PATHCONV=1 cl.exe -nologo -std:c++17 -EHsc "$CRT_FLAG" -W4 -WX \
-    -DUNICODE -D_UNICODE -fp:precise \
+    -DUNICODE -D_UNICODE -fp:precise -d2UndefIntOverflow \
     -external:anglebrackets -external:I"$WIN_MOON_INCLUDE" -external:W0 \
     -I"$WIN_ROOT/platforms/shared" \
     -I"$WIN_ROOT/platforms/windows" \

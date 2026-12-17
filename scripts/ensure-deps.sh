@@ -43,7 +43,20 @@ link_dep() {
     return 0
   fi
 
-  if [[ -d "$TARGET_ROOT/.deps/$name" && -f "$TARGET_ROOT/.deps/$name/moon.mod" ]]; then
+  local dep_path="$TARGET_ROOT/.deps/$name"
+  if [[ -L "$dep_path" ]]; then
+    local link_target=""
+    link_target="$(readlink "$dep_path" || true)"
+    local resolved_target=""
+    if [[ -d "$dep_path" ]]; then
+      resolved_target="$(cd "$dep_path" 2>/dev/null && pwd -P || true)"
+    fi
+    if [[ -f "$dep_path/moon.mod" ]] &&
+       [[ "$link_target" != *"/_build/"* && "$link_target" != *"/_build" && "$link_target" != "_build/"* && "$link_target" != "_build" ]] &&
+       [[ "$resolved_target" != *"/_build/"* && "$resolved_target" != *"/_build" ]]; then
+      return 0
+    fi
+  elif [[ -d "$dep_path" && -f "$dep_path/moon.mod" ]]; then
     return 0
   fi
 

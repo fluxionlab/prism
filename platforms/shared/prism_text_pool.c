@@ -7,6 +7,24 @@
 #define SLOT_OCCUPIED 1
 #define SLOT_TOMBSTONE 2
 
+static int32_t g_text_pool_fail_alloc_countdown = -1;
+
+void prism_text_pool_debug_fail_next_alloc(int32_t countdown) {
+  g_text_pool_fail_alloc_countdown = countdown;
+}
+
+static int text_pool_should_fail_alloc(void) {
+  if (g_text_pool_fail_alloc_countdown < 0) {
+    return 0;
+  }
+  if (g_text_pool_fail_alloc_countdown == 0) {
+    g_text_pool_fail_alloc_countdown = -1;
+    return 1;
+  }
+  g_text_pool_fail_alloc_countdown -= 1;
+  return 0;
+}
+
 static size_t hash_i32(int32_t id) {
   uint32_t x = (uint32_t)id;
   x ^= x >> 16;
@@ -37,6 +55,9 @@ static prism_text_pool_entry_t *find_slot(const prism_text_pool_t *pool, int32_t
 }
 
 static int32_t rehash_pool(prism_text_pool_t *pool, size_t new_cap) {
+  if (text_pool_should_fail_alloc()) {
+    return PRISM_ERR_OUT_OF_MEMORY;
+  }
   prism_text_pool_entry_t *new_slots =
       (prism_text_pool_entry_t *)calloc(new_cap, sizeof(prism_text_pool_entry_t));
   if (new_slots == NULL) {
@@ -97,6 +118,9 @@ static void try_reclaim(prism_text_pool_t *pool, prism_text_pool_entry_t *e) {
 static int32_t push_i32(int32_t **buf, size_t *len, size_t *cap, int32_t val) {
   if (*len == *cap) {
     size_t next_cap = (*cap == 0) ? 16 : (*cap * 2);
+    if (text_pool_should_fail_alloc()) {
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
     int32_t *next = (int32_t *)malloc(next_cap * sizeof(int32_t));
     if (next == NULL) {
       return PRISM_ERR_OUT_OF_MEMORY;
@@ -588,9 +612,12 @@ int32_t prism_text_pool_apply_commit(
   }
   prism_staged_candidate_t staged;
   int32_t stage_rc = prism_text_pool_stage_candidate(pool, commit, &staged);
-  int32_t commit_rc = prism_text_pool_commit_candidate_sync(
+  if (stage_rc != PRISM_OK) {
+    (void)prism_text_pool_cancel_candidate(pool, &staged);
+    return stage_rc;
+  }
+  return prism_text_pool_commit_candidate_sync(
       pool, &staged, commit, rasterize_fn, rasterize_ctx);
-  return (stage_rc != PRISM_OK) ? stage_rc : commit_rc;
 }
 
 /* D-02: compile core RGBA8 image pool symbols into prism_text_pool.o for dual-link compatibility. */
