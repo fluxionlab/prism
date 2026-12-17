@@ -122,9 +122,11 @@ pub struct Tooltip {
   priv layer : OverlayLayer
   priv scope : @delta.OwnerScope
   priv config : TooltipConfig
-  priv mut clock : (() -> Int64)?
-  priv mut on_open : ((String, @locus.Rect, OverlayPlacement) -> Unit)?
-  priv mut on_close : ((TooltipCancelReason) -> Unit)?
+  priv clock : @delta.ScopedCell[() -> Int64]
+  priv on_open : @delta.ScopedCell[
+    (String, @locus.Rect, OverlayPlacement) -> Unit,
+  ]
+  priv on_close : @delta.ScopedCallback[TooltipCancelReason, Unit]
   priv mut now_ms : Int64
   priv mut uses_layer_clock : Bool
   priv mut phase : TooltipPhase
@@ -170,13 +172,25 @@ pub fn Tooltip::try_new(
         initial_time_ms
       }
   }
+  let clock_slot = match clock {
+    Some(cb) => @delta.ScopedCell::new(layer.rt, cb, owner=tip_scope)
+    None => @delta.ScopedCell::empty(layer.rt, owner=tip_scope)
+  }
+  let on_open_slot = match on_open {
+    Some(cb) => @delta.ScopedCell::new(layer.rt, cb, owner=tip_scope)
+    None => @delta.ScopedCell::empty(layer.rt, owner=tip_scope)
+  }
+  let on_close_slot = match on_close {
+    Some(cb) => @delta.ScopedCallback::new(layer.rt, cb, owner=tip_scope)
+    None => @delta.ScopedCallback::empty(layer.rt, owner=tip_scope)
+  }
   let tip : Tooltip = {
     layer,
     scope: tip_scope,
     config,
-    clock,
-    on_open,
-    on_close,
+    clock: clock_slot,
+    on_open: on_open_slot,
+    on_close: on_close_slot,
     now_ms: start_ms,
     uses_layer_clock,
     phase: Hidden,
@@ -206,9 +220,6 @@ pub fn Tooltip::try_new(
   )
   tip_scope.on_cleanup(() => {
     tip.disposed = true
-    tip.clock = None
-    tip.on_open = None
-    tip.on_close = None
     layer.unregister_child(reg_id)
     layer.unregister_tooltip_timer(timer_reg_id)
     let bdisposers : Array[() -> Unit] = []
@@ -224,7 +235,7 @@ pub fn Tooltip::try_new(
 
 ///|
 fn Tooltip::read_now_ms(self : Tooltip) -> Int64 {
-  match self.clock {
+  match self.clock.get() {
     Some(f) => {
       let t = f()
       self.now_ms = t
@@ -268,10 +279,7 @@ fn Tooltip::cancel_internal(
     None => ()
   }
   if !from_dispose {
-    match self.on_close {
-      Some(cb) => cb(reason)
-      None => ()
-    }
+    ignore(self.on_close.call(reason))
   }
   true
 }
@@ -401,7 +409,7 @@ fn Tooltip::mount_open_popup(self : Tooltip, sess : TooltipSession) -> Bool {
   sess.resolved_placement = Some(placed.resolved_placement)
   self.phase = Open
   self.open_count = self.open_count + 1
-  match self.on_open {
+  match self.on_open.get() {
     Some(cb) => cb(sess.text, placed.rect, placed.resolved_placement)
     None => ()
   }

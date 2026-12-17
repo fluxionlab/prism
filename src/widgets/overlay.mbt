@@ -366,9 +366,9 @@ pub struct OverlayLayer {
   priv cursors : CursorRegistry?
   priv layout : @layout.LayoutEngine?
   priv root_layout : @layout.LayoutNodeId?
-  priv mut on_track_text_node : (
-    (@layout.LayoutNodeId, @delta.OwnerScope) -> Unit
-  )?
+  priv on_track_text_node : @delta.ScopedCell[
+    (@layout.LayoutNodeId, @delta.OwnerScope) -> Unit,
+  ]
   priv tracked_text_nodes : Map[@layout.LayoutNodeId, Unit]
   priv mut last_scale_factor : Double
   priv mut viewport : @locus.Rect
@@ -457,6 +457,11 @@ pub fn OverlayLayer::try_new(
     None => None
   }
 
+  let on_track_text_node_slot = match on_track_text_node {
+    Some(cb) => @delta.ScopedCell::new(rt, cb, owner=layer_scope)
+    None => @delta.ScopedCell::empty(rt, owner=layer_scope)
+  }
+
   let layer : OverlayLayer = {
     rt,
     scene,
@@ -467,7 +472,7 @@ pub fn OverlayLayer::try_new(
     cursors,
     layout,
     root_layout,
-    on_track_text_node,
+    on_track_text_node: on_track_text_node_slot,
     tracked_text_nodes: Map([]),
     last_scale_factor: 1.0,
     viewport: clean_vp,
@@ -485,7 +490,6 @@ pub fn OverlayLayer::try_new(
 
   layer_scope.on_cleanup(() => {
     layer.disposed = true
-    layer.on_track_text_node = None
     layer.tracked_text_nodes.clear()
     let disposers : Array[() -> Unit] = []
     layer.child_disposers.each((_, f) => disposers.push(f))
@@ -539,7 +543,7 @@ pub fn OverlayLayer::track_text_node(
   if !already {
     scope.on_cleanup(() => self.tracked_text_nodes.remove(node))
   }
-  match self.on_track_text_node {
+  match self.on_track_text_node.get() {
     Some(cb) => cb(node, scope)
     None => ()
   }

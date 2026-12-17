@@ -215,7 +215,7 @@ pub struct SplitPane {
   priv mut drag_start_axis : Double
   priv mut drag_start_size : Double
   priv mut disposed : Bool
-  priv mut on_change : ((SplitPaneGeometry) -> Unit)?
+  priv on_change : @delta.ScopedCallback[SplitPaneGeometry, Unit]
 }
 
 ///|
@@ -374,10 +374,7 @@ fn SplitPane::apply_geometry(
     self.collapsed_atom.set(geom.collapsed)
   })
   if notify && changed {
-    match self.on_change {
-      Some(cb) => cb(geom)
-      None => ()
-    }
+    ignore(self.on_change.call(geom))
   }
 }
 
@@ -513,6 +510,11 @@ pub fn SplitPane::try_new(
     None => ()
   }
 
+  let on_change_slot = match on_change {
+    Some(cb) => @delta.ScopedCallback::new(rt, cb, owner=scope)
+    None => @delta.ScopedCallback::empty(rt, owner=scope)
+  }
+
   let split : SplitPane = {
     rt,
     layout,
@@ -539,7 +541,7 @@ pub fn SplitPane::try_new(
     drag_start_axis: 0.0,
     drag_start_size: initial_geom.first_size,
     disposed: false,
-    on_change,
+    on_change: on_change_slot,
   }
 
   // Register pointer listeners on the divider bar.
@@ -657,7 +659,6 @@ pub fn SplitPane::try_new(
   // without ever disturbing a capture taken over by another widget.
   scope.on_cleanup(() => {
     split.disposed = true
-    split.on_change = None
     ignore(split.release_drag_capture())
   })
 

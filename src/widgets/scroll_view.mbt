@@ -254,8 +254,8 @@ pub struct ScrollView {
   priv mut pending_cancel_leave_reset : Bool
   priv cursors : CursorRegistry?
   priv cursor_pointer_id : Int32
-  priv mut on_scroll : ((Double, Double) -> Unit)?
-  priv mut on_cursor_change : ((@wire.CursorKind) -> Unit)?
+  priv on_scroll : @delta.ScopedCell[(Double, Double) -> Unit]
+  priv on_cursor_change : @delta.ScopedCallback[@wire.CursorKind, Unit]
   priv mut scroll_changes : Int32
   priv mut wheel_events : Int32
   priv mut smooth_steps : Int32
@@ -542,10 +542,7 @@ fn ScrollView::set_resolved_cursor(
   if next != self.current_cursor {
     self.current_cursor = next
     self.cursor_atom.set(next)
-    match self.on_cursor_change {
-      Some(cb) => cb(next)
-      None => ()
-    }
+    ignore(self.on_cursor_change.call(next))
   }
 }
 
@@ -719,7 +716,7 @@ fn ScrollView::commit_scroll(
     )
   }
   self.update_scrollbars()
-  match self.on_scroll {
+  match self.on_scroll.get() {
     Some(cb) => cb(next_x, next_y)
     None => ()
   }
@@ -893,6 +890,15 @@ pub fn ScrollView::try_new(
     max_thumb_offset: 0.0,
   }
 
+  let on_scroll_slot = match on_scroll {
+    Some(cb) => @delta.ScopedCell::new(rt, cb, owner=scope)
+    None => @delta.ScopedCell::empty(rt, owner=scope)
+  }
+  let on_cursor_change_slot = match on_cursor_change {
+    Some(cb) => @delta.ScopedCallback::new(rt, cb, owner=scope)
+    None => @delta.ScopedCallback::empty(rt, owner=scope)
+  }
+
   let sv : ScrollView = {
     rt,
     layout,
@@ -929,8 +935,8 @@ pub fn ScrollView::try_new(
     pending_cancel_leave_reset: false,
     cursors,
     cursor_pointer_id,
-    on_scroll,
-    on_cursor_change,
+    on_scroll: on_scroll_slot,
+    on_cursor_change: on_cursor_change_slot,
     scroll_changes: 0,
     wheel_events: 0,
     smooth_steps: 0,
@@ -1381,8 +1387,6 @@ pub fn ScrollView::try_new(
   // without ever disturbing a capture taken over by another widget.
   scope.on_cleanup(() => {
     sv.disposed = true
-    sv.on_scroll = None
-    sv.on_cursor_change = None
     ignore(sv.release_drag_capture())
   })
 

@@ -1,6 +1,6 @@
 # AGENTS.md — `fluxionlab/prism`
 
-Authoritative project goals, non-goals, architectural invariants, package boundaries, and test gates live in [`docs/agent-project-profile.md`](docs/agent-project-profile.md). For full-stack FluxionLab context, verified upstream `@delta` / `@layout` / `@locus` integration maps, MoonBit 1.0 Native C-FFI ABI rules, and macOS/Windows desktop host architecture guidance, read [`docs/desktop-architecture-overview.md`](docs/desktop-architecture-overview.md). Read both first before making design or code changes.
+Authoritative project goals, non-goals, architectural invariants, package boundaries, and test gates live in [`docs/agent-project-profile.md`](docs/agent-project-profile.md). For full-stack FluxionLab context, verified upstream `@delta` / `@layout` / `@locus` / `@headless` integration maps, MoonBit 1.0 Native C-FFI ABI rules, and macOS/Windows desktop host architecture guidance, read [`docs/desktop-architecture-overview.md`](docs/desktop-architecture-overview.md). Read both first before making design or code changes.
 
 ## MoonBit 1.0 Conventions
 
@@ -11,4 +11,4 @@ Authoritative project goals, non-goals, architectural invariants, package bounda
 - Separate top-level items with `///|` block markers.
 - Never hand-edit `*.mbti` files; run `bash scripts/update-mbti.sh` after code changes (never bare `moon info` without package paths, which would touch `.deps/*`) and verify `pkg.generated.mbti` diffs.
 - Before finishing any step or milestone, run `bash scripts/ci.sh` (all gates must pass with zero warnings).
-- Upstream `fluxionlab/delta` (`.deps/delta`), `fluxionlab/layout` (`.deps/layout`), and `fluxionlab/locus` (`.deps/locus`) are **strictly read-only**; never modify files outside this repository.
+- Upstream `fluxionlab/delta` (`.deps/delta`), `fluxionlab/layout` (`.deps/layout`), `fluxionlab/locus` (`.deps/locus`), and `fluxionlab/headless` (`.deps/headless`) are **strictly read-only**; never modify files outside this repository.
