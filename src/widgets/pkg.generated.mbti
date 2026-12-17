@@ -149,15 +149,19 @@ pub struct OverlayLayer {
 }
 pub fn OverlayLayer::anchor_world_rect(Self, @math.SceneNodeId, local_rect? : @math.Rect) -> @math.Rect?
 pub fn OverlayLayer::base_z_index(Self) -> Int32
+pub fn OverlayLayer::clock_ms(Self) -> Int64
 pub fn OverlayLayer::dispose(Self) -> Unit
+pub fn OverlayLayer::has_pending_timers(Self) -> Bool
 pub fn OverlayLayer::invalidate_text_measurements(Self) -> Unit
 pub fn OverlayLayer::is_disposed(Self) -> Bool
 pub fn OverlayLayer::layout(Self) -> @layout.LayoutEngine?
 pub fn OverlayLayer::root_layout(Self) -> @geom.LayoutNodeId?
 pub fn OverlayLayer::root_scene(Self) -> @math.SceneNodeId
 pub fn OverlayLayer::scope(Self) -> @core.OwnerScope
+pub fn OverlayLayer::set_clock_ms(Self, Int64) -> Unit
 pub fn OverlayLayer::set_viewport(Self, @math.Rect) -> Unit
 pub fn OverlayLayer::sync_layout(Self, &@text.TextMeasurer, scale_factor? : Double) -> Int32
+pub fn OverlayLayer::tick(Self, Int64) -> Bool
 pub fn OverlayLayer::track_text_node(Self, @geom.LayoutNodeId, @core.OwnerScope) -> Unit
 pub fn OverlayLayer::try_new(@core.Runtime, @scene.SceneGraph, @input.PointerRouter, owner~ : @core.OwnerScope, viewport~ : @math.Rect, parent_scene? : @math.SceneNodeId, base_z_index? : Int32, cursors? : CursorRegistry, layout? : @layout.LayoutEngine, parent_layout? : @geom.LayoutNodeId, on_track_text_node? : (@geom.LayoutNodeId, @core.OwnerScope) -> Unit) -> Result[Self, WidgetError]
 pub fn OverlayLayer::viewport(Self) -> @math.Rect

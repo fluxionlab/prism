@@ -1954,3 +1954,156 @@ test "M-02.1 Tooltip with @layout: visible DrawTextRun text, PointerEvents::None
   assert_eq(measurer.entries.length(), 0)
   assert_all_widgets_clean(rt, layout, scene, router, cursors)
 }
+
+///|
+test "REQ-02 OverlayLayer monotonic clock & tooltip timer registry (with explicit initial_time_ms compatibility)" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let cursors = @widgets.CursorRegistry::new()
+  let root_scope = rt.create_scope()
+  let vp = @locus.Rect::new(0.0, 0.0, 800.0, 600.0)
+
+  let trigger_a = scene.create_node(
+    visual=@locus.NodeVisual::from_box(
+      @locus.BoxVisual::solid(@locus.Color::from_rgb8(90, 140, 210)),
+    ),
+    rect=@locus.Rect::new(60.0, 120.0, 120.0, 32.0),
+    scope=root_scope,
+  )
+  ignore(scene.append_child(scene.root(), trigger_a))
+
+  let trigger_b = scene.create_node(
+    visual=@locus.NodeVisual::from_box(
+      @locus.BoxVisual::solid(@locus.Color::from_rgb8(140, 180, 110)),
+    ),
+    rect=@locus.Rect::new(260.0, 120.0, 120.0, 32.0),
+    scope=root_scope,
+  )
+  ignore(scene.append_child(scene.root(), trigger_b))
+
+  let layer = @widgets.OverlayLayer::try_new(
+    rt,
+    scene,
+    router,
+    owner=root_scope,
+    viewport=vp,
+    cursors~,
+  ).unwrap()
+
+  // Layer starts clock_ms == 0 and no pending timers.
+  assert_eq(layer.clock_ms(), 0L)
+  assert_false(layer.has_pending_timers())
+
+  // Enable monotonic clock on layer at t = 1000L.
+  layer.set_clock_ms(1000L)
+  assert_eq(layer.clock_ms(), 1000L)
+  // Backward timestamp must not regress monotonic clock.
+  layer.set_clock_ms(500L)
+  assert_eq(layer.clock_ms(), 1000L)
+
+  // Default delay_ms = 500L tooltip mounted after set_clock_ms inherits layer clock.
+  let tip = @widgets.Tooltip::try_new(layer, owner=root_scope).unwrap()
+  assert_true(tip.bind_trigger(trigger_a, text="Delayed Tip"))
+
+  // Hover trigger_a at t = 1000L -> PendingOpen(1500L), layer.has_pending_timers() == true.
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(@locus.Vec2::new(100.0, 136.0)),
+    ),
+  )
+  assert_eq(tip.phase(), @widgets.TooltipPhase::PendingOpen(deadline_ms=1500L))
+  assert_true(layer.has_pending_timers())
+
+  // Tick before deadline (and backward tick) keeps tooltip closed.
+  assert_false(layer.tick(1499L))
+  assert_eq(layer.clock_ms(), 1499L)
+  assert_false(tip.is_open())
+  assert_true(layer.has_pending_timers())
+  assert_false(layer.tick(1200L))
+  assert_eq(layer.clock_ms(), 1499L)
+  assert_false(tip.is_open())
+
+  // Tick at exact deadline opens tooltip and clears pending timers.
+  assert_true(layer.tick(1500L))
+  assert_eq(layer.clock_ms(), 1500L)
+  assert_true(tip.is_open())
+  assert_false(layer.has_pending_timers())
+  // Subsequent tick while already Open reports no state change.
+  assert_false(layer.tick(1600L))
+
+  // Disposing a child Tooltip scope while PendingOpen immediately clears has_pending_timers().
+  let child_scope = rt.try_create_child_scope(owner=root_scope).unwrap()
+  let child_tip = @widgets.Tooltip::try_new(layer, owner=child_scope).unwrap()
+  assert_true(child_tip.bind_trigger(trigger_b, text="Child Tip"))
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(@locus.Vec2::new(300.0, 136.0)),
+    ),
+  )
+  assert_eq(
+    child_tip.phase(),
+    @widgets.TooltipPhase::PendingOpen(deadline_ms=2100L),
+  )
+  assert_true(layer.has_pending_timers())
+  child_scope.dispose()
+  assert_false(layer.has_pending_timers())
+
+  // Standalone OverlayLayer without set_clock_ms preserves explicit initial_time_ms & set_time_ms (N-02).
+  let legacy_layer = @widgets.OverlayLayer::try_new(
+    rt,
+    scene,
+    router,
+    owner=root_scope,
+    viewport=vp,
+    cursors~,
+  ).unwrap()
+  let legacy_tip = @widgets.Tooltip::try_new(
+    legacy_layer,
+    owner=root_scope,
+    config=@widgets.TooltipConfig::new(delay_ms=400L),
+    initial_time_ms=100L,
+  ).unwrap()
+  assert_true(legacy_tip.bind_trigger(trigger_b, text="Legacy"))
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(@locus.Vec2::new(10.0, 10.0)),
+    ),
+  )
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(@locus.Vec2::new(300.0, 136.0)),
+    ),
+  )
+  assert_eq(
+    legacy_tip.phase(),
+    @widgets.TooltipPhase::PendingOpen(deadline_ms=500L),
+  )
+  legacy_tip.set_time_ms(250L)
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(@locus.Vec2::new(10.0, 10.0)),
+    ),
+  )
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(@locus.Vec2::new(300.0, 136.0)),
+    ),
+  )
+  assert_eq(
+    legacy_tip.phase(),
+    @widgets.TooltipPhase::PendingOpen(deadline_ms=650L),
+  )
+
+  root_scope.dispose()
+  router.dispose()
+  scene.dispose()
+  assert_all_widgets_clean(rt, layout, scene, router, cursors)
+}

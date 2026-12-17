@@ -77,6 +77,24 @@ priv struct RegisteredEditor {
 }
 
 ///|
+priv struct RegisteredOverlayLayer {
+  id : Int32
+  layer : @widgets.OverlayLayer
+}
+
+///|
+priv struct RegisteredScrollView {
+  id : Int32
+  scroll_view : @widgets.ScrollView
+}
+
+///|
+priv struct RegisteredTooltip {
+  id : Int32
+  tooltip : @widgets.Tooltip
+}
+
+///|
 priv struct AppCore {
   rt : @delta.Runtime
   scheduler : @delta.QueueScheduler
@@ -94,6 +112,9 @@ priv struct AppCore {
   scale_factor : @delta.Atom[Double]
   text_nodes : Map[@layout.LayoutNodeId, Unit]
   editors : Array[RegisteredEditor]
+  overlay_layers : Array[RegisteredOverlayLayer]
+  scroll_views : Array[RegisteredScrollView]
+  tooltips : Array[RegisteredTooltip]
   clipboard_write : Ref[((String) -> Bool)?]
   clipboard_read : Ref[(() -> String?)?]
   in_memory_clipboard : Ref[String]
@@ -103,6 +124,7 @@ priv struct AppCore {
   workspace_hooks : Array[WorkspaceHookEntry]
   pre_a11y_hooks : Array[HookEntry]
   snapshot_provider : Ref[(() -> WorkspaceSnapshot)?]
+  mut clock_ms : Int64
   mut active_pointer_id : Int32
   mut next_hook_id : Int32
 }
@@ -191,6 +213,25 @@ fn AppCore::focused_editor(self : AppCore) -> RegisteredEditor? {
     }
     None => None
   }
+}
+
+///|
+/// Returns `true` iff `text` is non-empty and contains no ASCII control
+/// characters (`0x00..=0x1F` or `0x7F`), permitting international keyboard
+/// compositions (`Option+<key>` on macOS, `AltGr` / `Ctrl+Alt+<key>` on
+/// Windows) while continuing to reject raw control characters (`D-03`).
+fn is_printable_editor_text(text : String) -> Bool {
+  let len = text.length()
+  if len == 0 {
+    return false
+  }
+  for i = 0; i < len; i = i + 1 {
+    let cu = text.code_unit_at(i).to_int()
+    if cu <= 0x1F || cu == 0x7F {
+      return false
+    }
+  }
+  true
 }
 
 ///|
@@ -337,13 +378,23 @@ fn AppCore::handle_editor_key_event(
         handled = true
       }
     Space =>
-      if !mods.ctrl() && !mods.meta() && !mods.alt() {
-        let t = if ev.text().length() > 0 { ev.text() } else { " " }
-        ignore(view.insert_text(t))
-        handled = true
+      if !mods.meta() && (!mods.ctrl() || mods.alt()) {
+        let resolved_text = if !mods.ctrl() &&
+          !mods.alt() &&
+          ev.text().length() == 0 {
+          " "
+        } else {
+          ev.text()
+        }
+        if is_printable_editor_text(resolved_text) {
+          ignore(view.insert_text(resolved_text))
+          handled = true
+        }
       }
     Char(_) =>
-      if !mods.ctrl() && !mods.meta() && !mods.alt() && ev.text().length() > 0 {
+      if !mods.meta() &&
+        (!mods.ctrl() || mods.alt()) &&
+        is_printable_editor_text(ev.text()) {
         ignore(view.insert_text(ev.text()))
         handled = true
       }
@@ -414,6 +465,146 @@ fn AppCore::mark_editor_visuals_dirty_by_focus(
       return
     }
   }
+}
+
+///|
+fn AppCore::register_overlay_layer(
+  self : AppCore,
+  layer : @widgets.OverlayLayer,
+  scope : @delta.OwnerScope,
+) -> Unit {
+  if !scope.is_alive() || layer.is_disposed() {
+    return
+  }
+  layer.set_clock_ms(self.clock_ms)
+  let id = self.next_hook_id
+  self.next_hook_id = id + 1
+  self.overlay_layers.push({ id, layer })
+  scope.on_cleanup(() => {
+    for i = 0; i < self.overlay_layers.length(); i = i + 1 {
+      if self.overlay_layers[i].id == id {
+        ignore(self.overlay_layers.remove(i))
+        break
+      }
+    }
+  })
+}
+
+///|
+fn AppCore::register_scroll_view(
+  self : AppCore,
+  scroll_view : @widgets.ScrollView,
+  scope : @delta.OwnerScope,
+) -> Unit {
+  if !scope.is_alive() || scroll_view.is_disposed() {
+    return
+  }
+  let id = self.next_hook_id
+  self.next_hook_id = id + 1
+  self.scroll_views.push({ id, scroll_view })
+  scope.on_cleanup(() => {
+    for i = 0; i < self.scroll_views.length(); i = i + 1 {
+      if self.scroll_views[i].id == id {
+        ignore(self.scroll_views.remove(i))
+        break
+      }
+    }
+  })
+}
+
+///|
+fn AppCore::register_tooltip(
+  self : AppCore,
+  tooltip : @widgets.Tooltip,
+  scope : @delta.OwnerScope,
+) -> Unit {
+  if !scope.is_alive() || tooltip.is_disposed() {
+    return
+  }
+  if self.clock_ms > tooltip.now_ms() {
+    tooltip.set_time_ms(self.clock_ms)
+  }
+  let id = self.next_hook_id
+  self.next_hook_id = id + 1
+  self.tooltips.push({ id, tooltip })
+  scope.on_cleanup(() => {
+    for i = 0; i < self.tooltips.length(); i = i + 1 {
+      if self.tooltips[i].id == id {
+        ignore(self.tooltips.remove(i))
+        break
+      }
+    }
+  })
+}
+
+///|
+fn AppCore::has_active_timers_or_animations(self : AppCore) -> Bool {
+  for entry in self.overlay_layers {
+    if !entry.layer.is_disposed() && entry.layer.has_pending_timers() {
+      return true
+    }
+  }
+  for entry in self.tooltips {
+    if !entry.tooltip.is_disposed() && entry.tooltip.is_pending() {
+      return true
+    }
+  }
+  for entry in self.scroll_views {
+    if !entry.scroll_view.is_disposed() &&
+      entry.scroll_view.has_pending_smooth_scroll() {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn AppCore::step_timers_and_animations_at_current_clock(
+  self : AppCore,
+) -> Bool {
+  let effective_now = self.clock_ms
+  let mut changed = false
+  let scroll_views = self.scroll_views.copy()
+  for entry in scroll_views {
+    if !entry.scroll_view.is_disposed() &&
+      entry.scroll_view.has_pending_smooth_scroll() {
+      if entry.scroll_view.step_smooth_scroll() {
+        changed = true
+      }
+    }
+  }
+  let layers = self.overlay_layers.copy()
+  for entry in layers {
+    if !entry.layer.is_disposed() {
+      if entry.layer.tick(effective_now) {
+        changed = true
+      }
+    }
+  }
+  let tips = self.tooltips.copy()
+  for entry in tips {
+    if !entry.tooltip.is_disposed() {
+      let prev_phase = entry.tooltip.phase()
+      let prev_stats = entry.tooltip.stats()
+      let next_phase = entry.tooltip.tick(effective_now)
+      if next_phase != prev_phase || entry.tooltip.stats() != prev_stats {
+        changed = true
+      }
+    }
+  }
+  changed
+}
+
+///|
+fn AppCore::advance_clock(self : AppCore, now_ms : Int64) -> Bool {
+  if now_ms > self.clock_ms {
+    self.clock_ms = now_ms
+  }
+  let mut changed = false
+  self.rt.batch(() => {
+    changed = self.step_timers_and_animations_at_current_clock()
+  })
+  changed
 }
 
 ///|
@@ -804,6 +995,61 @@ pub fn ViewCtx::register_editor(
     None => self.owner
   }
   self.core.register_editor(focus_node, view, owner)
+}
+
+///|
+/// Returns the window's current monotonic clock timestamp (in milliseconds).
+pub fn ViewCtx::clock_ms(self : ViewCtx) -> Int64 {
+  self.core.clock_ms
+}
+
+///|
+/// Registers a manually constructed `@widgets.OverlayLayer` with this window's
+/// monotonic clock so `AppSession::advance_clock` drives its tooltips and
+/// `AppSession::has_active_timers_or_animations` tracks pending hover delays.
+pub fn ViewCtx::register_overlay_layer(
+  self : ViewCtx,
+  layer : @widgets.OverlayLayer,
+  scope? : @delta.OwnerScope,
+) -> Unit {
+  let owner = match scope {
+    Some(s) => s
+    None => layer.scope()
+  }
+  self.core.register_overlay_layer(layer, owner)
+}
+
+///|
+/// Registers a manually constructed `@widgets.ScrollView` with this window's
+/// monotonic animation loop so `AppSession::advance_clock` converges
+/// `smooth_scroll = true` targets and `AppSession::has_active_timers_or_animations`
+/// reports active smooth scrolling.
+pub fn ViewCtx::register_scroll_view(
+  self : ViewCtx,
+  scroll_view : @widgets.ScrollView,
+  scope? : @delta.OwnerScope,
+) -> Unit {
+  let owner = match scope {
+    Some(s) => s
+    None => scroll_view.scope()
+  }
+  self.core.register_scroll_view(scroll_view, owner)
+}
+
+///|
+/// Registers a manually constructed `@widgets.Tooltip` directly with this
+/// window's monotonic clock (useful when mounted on an `OverlayLayer` that was
+/// not created via `@app.overlay_layer`).
+pub fn ViewCtx::register_tooltip(
+  self : ViewCtx,
+  tooltip : @widgets.Tooltip,
+  scope? : @delta.OwnerScope,
+) -> Unit {
+  let owner = match scope {
+    Some(s) => s
+    None => tooltip.scope()
+  }
+  self.core.register_tooltip(tooltip, owner)
 }
 
 ///|

@@ -280,6 +280,36 @@ pub fn DesktopApp::render_frame(
 }
 
 ///|
+/// Returns the current monotonic clock timestamp (in milliseconds) for `handle`.
+pub fn DesktopApp::clock_ms(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+) -> Result[Int64, WindowError] {
+  self.host.clock_ms(handle)
+}
+
+///|
+/// Monotonically advances `handle`'s clock to `now_ms`, ticking registered
+/// tooltips and stepping active smooth-scroll animations.
+pub fn DesktopApp::advance_clock(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+  now_ms : Int64,
+) -> Result[Bool, WindowError] {
+  self.host.advance_clock(handle, now_ms)
+}
+
+///|
+/// Returns `true` iff `handle` has pending tooltip hover timers or active
+/// smooth-scroll animations requiring further frame/clock ticks.
+pub fn DesktopApp::has_active_timers_or_animations(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+) -> Result[Bool, WindowError] {
+  self.host.has_active_timers_or_animations(handle)
+}
+
+///|
 /// Dispatches a native menu bar command to `handle` and commits the resulting frame.
 pub fn DesktopApp::send_menu_command(
   self : DesktopApp,
@@ -626,6 +656,7 @@ pub fn scroll_view(
     Ok(s) => s
     Err(e) => return Err(e)
   }
+  ctx.register_scroll_view(sv, scope=sv.scope())
   match content {
     Some(build_content) => {
       let content_ctx = ctx.child_ctx(
@@ -906,6 +937,7 @@ pub fn overlay_layer(
     Ok(ol) => ol
     Err(e) => return Err(e)
   }
+  ctx.register_overlay_layer(layer, scope=layer.scope())
   ignore(
     layer
     .scope()

@@ -410,6 +410,9 @@ pub fn AppSession::new_with_runtime(
     scale_factor: scale_atom,
     text_nodes: Map([]),
     editors: [],
+    overlay_layers: [],
+    scroll_views: [],
+    tooltips: [],
     clipboard_write: Ref(None),
     clipboard_read: Ref(None),
     in_memory_clipboard: Ref(""),
@@ -419,6 +422,7 @@ pub fn AppSession::new_with_runtime(
     workspace_hooks: [],
     pre_a11y_hooks: [],
     snapshot_provider: Ref(None),
+    clock_ms: 0L,
     active_pointer_id: 0,
     next_hook_id: 1,
   }
@@ -945,12 +949,18 @@ pub fn AppSession::dispatch_event_only(
           ),
         )
       }
-      CaretBlinkTick =>
-        // Touches ONLY `scene_caret` visibility (zero layout/remeasure, <1000 px² in 4K).
+      CaretBlinkTick => {
+        // Touches ONLY `scene_caret` visibility when idle (zero layout/remeasure, <1000 px² in 4K).
         match self.core.focused_editor() {
           Some(ed) => ignore(ed.view.toggle_caret_blink())
           None => ()
         }
+        // Step active smooth scrolls / already-due timers at the current clock
+        // without forging or advancing `clock_ms` (`D-04`, `N-02`).
+        if self.core.has_active_timers_or_animations() {
+          ignore(self.core.step_timers_and_animations_at_current_clock())
+        }
+      }
       KeyEvent(key_kind~, key_code_tag~, key_arg~, modifiers~, text~) => {
         let key_ev = decode_wire_key_event(
           key_kind, key_code_tag, key_arg, modifiers, text,
@@ -1262,6 +1272,9 @@ pub fn AppSession::destroy_wire(
     self.core.text_nodes.clear()
     self.core.cursors.clear_all()
     self.core.editors.clear()
+    self.core.overlay_layers.clear()
+    self.core.scroll_views.clear()
+    self.core.tooltips.clear()
     self.core.clear_hooks.clear()
     self.core.visual_hooks.clear()
     self.core.probe_hooks.clear()
@@ -1309,6 +1322,34 @@ pub fn AppSession::destroy_wire(
     return commit_wire
   }
   self.render_frame_wire(measurer)
+}
+
+///|
+/// Returns the window's current monotonic clock timestamp (in milliseconds).
+pub fn AppSession::clock_ms(self : AppSession) -> Int64 {
+  self.core.clock_ms
+}
+
+///|
+/// Monotonically advances the window clock to `now_ms` (ignoring backward
+/// timestamps), ticks all registered `OverlayLayer`/`Tooltip` timers, and
+/// steps all registered `ScrollView`s with pending smooth scrolling.
+/// Returns `true` iff any timer or animation produced a state change.
+pub fn AppSession::advance_clock(self : AppSession, now_ms : Int64) -> Bool {
+  if self.disposed {
+    return false
+  }
+  self.core.advance_clock(now_ms)
+}
+
+///|
+/// Returns `true` iff any registered `Tooltip` has a pending hover delay or
+/// any registered `ScrollView` has an unconverged smooth-scroll target.
+pub fn AppSession::has_active_timers_or_animations(self : AppSession) -> Bool {
+  if self.disposed {
+    return false
+  }
+  self.core.has_active_timers_or_animations()
 }
 
 ///|
@@ -1395,7 +1436,10 @@ pub fn AppSession::diagnostics(self : AppSession) -> SessionDiagnostics {
     self.core.visual_hooks.length() +
     self.core.probe_hooks.length() +
     self.core.workspace_hooks.length() +
-    self.core.pre_a11y_hooks.length(),
+    self.core.pre_a11y_hooks.length() +
+    self.core.overlay_layers.length() +
+    self.core.scroll_views.length() +
+    self.core.tooltips.length(),
     registered_editors: self.core.editors.length(),
     disposed: self.disposed,
   }
