@@ -23,6 +23,9 @@ typedef struct prism_macos_menu_stats {
   int32_t commands_rejected;
   int32_t reentrancy_errors;
   int32_t is_attached_to_nsapp;
+  int32_t last_command_source;
+  int32_t commands_via_menu_count;
+  int32_t commands_via_accelerator_count;
 } prism_macos_menu_stats_t;
 
 /*
@@ -54,6 +57,8 @@ void prism_macos_menu_on_update(
     const uint8_t *update_bytes,
     int32_t update_len);
 void prism_macos_menu_flush(prism_macos_menu_t *menu);
+void prism_macos_menu_note_window_became_key(prism_macos_menu_t *menu);
+void prism_macos_menu_note_window_resigned_key(prism_macos_menu_t *menu);
 void prism_macos_menu_teardown(prism_macos_menu_t *menu);
 void prism_macos_menu_destroy(prism_macos_menu_t *menu);
 
@@ -89,6 +94,10 @@ NSMenuItem *prism_macos_host_menu_item_for_command(
     int32_t command_id);
 const prism_menu_tree_t *prism_macos_host_get_menu_tree(const prism_macos_host_t *host);
 int32_t prism_macos_host_menu_request_full_reset(prism_macos_host_t *host);
+int32_t prism_macos_host_apply_menu_update_for_test(
+    prism_macos_host_t *host,
+    const uint8_t *update_bytes,
+    int32_t update_len);
 int32_t prism_macos_host_perform_menu_key_equivalent(
     prism_macos_host_t *host,
     uint16_t key_code,
@@ -97,6 +106,14 @@ int32_t prism_macos_host_perform_menu_key_equivalent(
     const uint16_t *chars_ignoring_mods_utf16,
     int32_t chars_ignoring_mods_len,
     int32_t modifiers);
+
+/* Focus-first standard edit shortcut helpers (implemented in `prism_macos_host.m`). */
+int prism_macos_host_should_route_standard_edit_shortcut(
+    const prism_macos_host_t *host,
+    NSEvent *event);
+void prism_macos_host_dispatch_editor_priority_shortcut(
+    prism_macos_host_t *host,
+    NSEvent *event);
 
 #ifdef __cplusplus
 }

@@ -145,6 +145,10 @@ typedef struct prism_macos_host_stats {
   int32_t menu_reentrancy_errors;
   int32_t menu_is_attached_to_nsapp;
   int32_t menu_global_live_count;
+  int32_t menu_last_command_source;
+  int32_t menu_commands_via_menu;
+  int32_t menu_commands_via_accelerator;
+  int32_t editor_priority_shortcuts_handled;
   /* Shared RGBA8 image pool & CoreGraphics CGImageRef cache telemetry */
   int32_t image_live_count;
   int32_t image_global_live_count;
