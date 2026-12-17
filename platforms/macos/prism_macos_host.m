@@ -650,13 +650,21 @@ void prism_macos_host_dispatch_editor_priority_shortcut(
   }
 }
 
-static void ensure_ns_app_initialized(void) {
+static void ensure_ns_app_initialized(int is_onscreen) {
   static dispatch_once_t once_token;
   dispatch_once(&once_token, ^{
     @autoreleasepool {
       NSApplication *app = [NSApplication sharedApplication];
-      /* Avoid Dock icon or GUI focus stealing in headless CI/offscreen test runs. */
-      [app setActivationPolicy:NSApplicationActivationPolicyProhibited];
+      if (!is_onscreen) {
+        /*
+         * Avoid Dock icon or GUI focus stealing in headless CI/offscreen test
+         * runs. Never transition a bundled onscreen .app through Prohibited
+         * first, as LaunchServices delivers an async hide event (`isHidden=YES`)
+         * on the next `[NSApp run]` that orders out onscreen windows and stalls
+         * CADisplayLink.
+         */
+        [app setActivationPolicy:NSApplicationActivationPolicyProhibited];
+      }
     }
   });
 }
@@ -4930,7 +4938,12 @@ static void sanitize_macos_constraints(
 
 static void ensure_ns_app_regular_primed(void) {
   static int32_t g_nsapp_regular_menubar_primed = 0;
-  [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+  if ([NSApp activationPolicy] != NSApplicationActivationPolicyRegular) {
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+  }
+  if ([NSApp isHidden]) {
+    [NSApp unhideWithoutActivation];
+  }
   if (g_nsapp_regular_menubar_primed) {
     return;
   }
@@ -4976,10 +4989,10 @@ prism_macos_host_t *prism_macos_host_create(const prism_macos_host_config_t *con
     return NULL;
   }
   @autoreleasepool {
-    ensure_ns_app_initialized();
+    int is_onscreen = (config->window_mode == PRISM_MACOS_WINDOW_MODE_ONSCREEN) ? 1 : 0;
+    ensure_ns_app_initialized(is_onscreen);
     prism_bridge_runtime_init();
 
-    int is_onscreen = (config->window_mode == PRISM_MACOS_WINDOW_MODE_ONSCREEN) ? 1 : 0;
     if (is_onscreen) {
       ensure_ns_app_regular_primed();
     }
