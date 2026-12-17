@@ -46,8 +46,12 @@
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1
 #define DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 19
 #endif
+#ifndef VK_PROCESSKEY
+#define VK_PROCESSKEY 0xE5
+#endif
 
 static const double kPrismWinWheelPixelsPerNotch = 60.0;
+static const int32_t kPrismWinMaxConsecutiveDeviceRecoveryFailures = 3;
 static const UINT_PTR kPrismWinTimerVsync = 1;
 static const UINT_PTR kPrismWinTimerCaretBlink = 2;
 static const UINT_PTR kPrismWinTimerSmokeTimeout = 3;
@@ -156,18 +160,26 @@ struct prism_windows_host {
   double max_logical_width;
   double max_logical_height;
   int32_t caret_blink_interval_ms;
+  int32_t caret_blink_timer_interval_ms;
   int32_t caret_blink_timer_active;
+  int32_t window_has_focus;
+  int32_t has_focused_editor;
   int32_t vsync_timer_active;
   int32_t smoke_timeout_timer_active;
   int32_t needs_frame;
   int32_t in_live_resize;
   int32_t in_run_loop;
+  int32_t run_loop_shown_once;
   int32_t run_loop_exit_requested;
   int32_t window_close_requested;
   int32_t run_loop_timed_out;
   int32_t smoke_target_frames;
   int32_t run_loop_start_commit_calls;
   int32_t run_loop_start_backing_draws;
+  int32_t run_loop_start_blink_ticks;
+  int32_t in_device_recovery;
+  int32_t consecutive_device_recovery_failures;
+  int32_t fail_device_recovery_for_test;
 
   /* Four-party shared text pool + DirectWrite shaper */
   prism_text_pool_t text_pool;
@@ -234,6 +246,11 @@ static void win_release_dxgi_swapchain(prism_windows_host_t *host);
 static void win_create_dxgi_swapchain(prism_windows_host_t *host);
 static void win_resize_dxgi_swapchain(prism_windows_host_t *host, int32_t pw, int32_t ph);
 static void win_sync_caret_blink_timer(prism_windows_host_t *host);
+static void win_sync_focused_editor_and_blink(prism_windows_host_t *host);
+static void win_sync_vsync_timer(prism_windows_host_t *host);
+static int32_t win_tick_vsync_with_recovery(
+    prism_windows_host_t *host,
+    int32_t *out_rendered);
 static void win_kill_run_loop_timers(prism_windows_host_t *host, int32_t include_blink);
 static void win_stop_run_loop(prism_windows_host_t *host);
 static void win_check_smoke_exit(prism_windows_host_t *host);
@@ -480,7 +497,7 @@ static void win_map_vk_to_key_code(
     case VK_OEM_3: *out_tag = PRISM_KEY_CODE_CHAR; *out_arg = '`'; return;
     default: break;
   }
-  if (vk >= VK_F1 && vk <= VK_F12) {
+  if (vk >= VK_F1 && vk <= VK_F24) {
     *out_tag = PRISM_KEY_CODE_F;
     *out_arg = static_cast<int32_t>(vk - VK_F1 + 1);
     return;
@@ -497,6 +514,51 @@ static void win_map_vk_to_key_code(
   }
   *out_tag = PRISM_KEY_CODE_NAMED;
   *out_arg = 0;
+}
+
+int32_t prism_windows_is_standard_edit_shortcut(uint32_t vk, int32_t modifiers) {
+  if ((modifiers & PRISM_MODIFIER_CTRL) == 0 ||
+      (modifiers & (PRISM_MODIFIER_ALT | PRISM_MODIFIER_META)) != 0) {
+    return 0;
+  }
+  const int32_t has_shift = ((modifiers & PRISM_MODIFIER_SHIFT) != 0) ? 1 : 0;
+  if (has_shift) {
+    return (vk == static_cast<uint32_t>('Z')) ? 1 : 0;
+  }
+  switch (vk) {
+    case 'C':
+    case 'V':
+    case 'X':
+    case 'Z':
+    case 'Y':
+    case 'A':
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+int32_t prism_windows_host_should_route_standard_edit_shortcut(
+    const prism_windows_host_t *host,
+    uint32_t vk,
+    int32_t modifiers) {
+  if (host == nullptr || host->session_closed || host->session_destroyed ||
+      host->window_handle == PRISM_INVALID_WINDOW_HANDLE ||
+      !prism_windows_is_standard_edit_shortcut(vk, modifiers)) {
+    return 0;
+  }
+  prism_interaction_state_t ist;
+  std::memset(&ist, 0, sizeof(ist));
+  if (prism_bridge_window_query_interaction_state(host->window_handle, &ist) != PRISM_OK) {
+    return 0;
+  }
+  return (ist.has_focused_editor != 0) ? 1 : 0;
+}
+
+void prism_windows_host_note_editor_priority_shortcut(prism_windows_host_t *host) {
+  if (host != nullptr) {
+    host->stats.editor_priority_shortcuts_handled += 1;
+  }
 }
 
 static void win_update_ime_candidate_window_with_state(
@@ -823,6 +885,20 @@ static LRESULT CALLBACK prism_win_wndproc(
       if (wparam == kPrismWinTimerCaretBlink) {
         if (!host->session_closed && !host->session_destroyed &&
             host->window_handle != PRISM_INVALID_WINDOW_HANDLE) {
+          if (!host->window_has_focus || !host->has_focused_editor ||
+              host->caret_blink_interval_ms <= 0) {
+            win_sync_caret_blink_timer(host);
+            return 0;
+          }
+          prism_interaction_state_t ist;
+          std::memset(&ist, 0, sizeof(ist));
+          if (prism_bridge_window_query_interaction_state(host->window_handle, &ist) == PRISM_OK) {
+            host->has_focused_editor = (ist.has_focused_editor != 0) ? 1 : 0;
+            if (!host->has_focused_editor) {
+              win_sync_caret_blink_timer(host);
+              return 0;
+            }
+          }
           host->stats.caret_blink_ticks += 1;
           prism_host_event_t ev = prism_event_caret_blink_tick();
           host->last_win32_event_rc = win_dispatch_input_event(host, &ev);
@@ -1082,7 +1158,21 @@ static LRESULT CALLBACK prism_win_wndproc(
       return TRUE;
     }
 
-    case WM_KILLFOCUS:
+    case WM_SETFOCUS: {
+      host->window_has_focus = 1;
+      host->stats.window_has_focus = 1;
+      win_sync_focused_editor_and_blink(host);
+      break;
+    }
+
+    case WM_KILLFOCUS: {
+      win_reset_click_tracking(host);
+      host->window_has_focus = 0;
+      host->stats.window_has_focus = 0;
+      win_sync_focused_editor_and_blink(host);
+      break;
+    }
+
     case WM_CANCELMODE: {
       win_reset_click_tracking(host);
       break;
@@ -1142,6 +1232,12 @@ static LRESULT CALLBACK prism_win_wndproc(
     case WM_SYSKEYDOWN:
     case WM_KEYUP:
     case WM_SYSKEYUP: {
+      /* REQ-02: Filter IME composition VK_PROCESSKEY (0xE5) pseudo-key noise. */
+      if (wparam == VK_PROCESSKEY) {
+        host->stats.wm_keydown_processkey_filtered += 1;
+        host->last_win32_event_rc = PRISM_OK;
+        return 0;
+      }
       int32_t mods = win_query_key_modifiers(host);
       int32_t key_kind = PRISM_KEY_KIND_DOWN;
       if (msg == WM_KEYUP || msg == WM_SYSKEYUP) {
@@ -1172,13 +1268,28 @@ static LRESULT CALLBACK prism_win_wndproc(
       uint16_t u16 = static_cast<uint16_t>(wparam & 0xFFFFU);
       int32_t mods = win_query_key_modifiers(host);
       host->stats.wm_char_events_handled += 1;
-      /* Ignore ASCII control codes (e.g. Ctrl+C=0x03, Ctrl+H=0x08, Tab/Enter/Esc) & shortcut chords. */
-      if ((mods & (PRISM_MODIFIER_CTRL | PRISM_MODIFIER_META)) != 0 ||
-          u16 < 0x0020U || u16 == 0x007FU) {
+      /*
+       * REQ-02 (AltGr): On international Windows keyboards, AltGr is encoded as
+       * CTRL + ALT (without META) and TranslateMessage delivers the printable
+       * character via WM_CHAR. Allow AltGr printable characters while still
+       * blocking ASCII control codes and non-AltGr Ctrl/Meta shortcut chords.
+       * Strip synthetic CTRL|ALT on AltGr WM_CHAR events so the text character
+       * reaches focused editors cleanly without colliding with shortcut filters.
+       */
+      const int32_t is_altgr =
+          ((mods & (PRISM_MODIFIER_CTRL | PRISM_MODIFIER_ALT)) ==
+           (PRISM_MODIFIER_CTRL | PRISM_MODIFIER_ALT)) &&
+          ((mods & PRISM_MODIFIER_META) == 0);
+      const int32_t has_disallowed_shortcut_mod =
+          ((mods & PRISM_MODIFIER_META) != 0) ||
+          (((mods & PRISM_MODIFIER_CTRL) != 0) && !is_altgr);
+      if (has_disallowed_shortcut_mod || u16 < 0x0020U || u16 == 0x007FU) {
         host->pending_high_surrogate = 0;
         host->last_win32_event_rc = PRISM_OK;
         return 0;
       }
+      const int32_t dispatch_mods =
+          is_altgr ? (mods & ~(PRISM_MODIFIER_CTRL | PRISM_MODIFIER_ALT)) : mods;
       if (u16 >= 0xD800U && u16 <= 0xDBFFU) {
         host->pending_high_surrogate = u16;
         host->last_win32_event_rc = PRISM_OK;
@@ -1191,8 +1302,11 @@ static LRESULT CALLBACK prism_win_wndproc(
                        ((static_cast<int32_t>(pair[0]) - 0xD800) << 10) +
                        (static_cast<int32_t>(pair[1]) - 0xDC00);
           host->pending_high_surrogate = 0;
+          if (is_altgr) {
+            host->stats.wm_char_altgr_events_dispatched += 1;
+          }
           prism_host_event_t ev = prism_event_key(
-              PRISM_KEY_KIND_DOWN, PRISM_KEY_CODE_CHAR, cp, mods, pair, 2);
+              PRISM_KEY_KIND_DOWN, PRISM_KEY_CODE_CHAR, cp, dispatch_mods, pair, 2);
           host->last_win32_event_rc = win_dispatch_input_event(host, &ev);
         } else {
           host->last_win32_event_rc = PRISM_OK;
@@ -1205,11 +1319,14 @@ static LRESULT CALLBACK prism_win_wndproc(
         host->last_win32_event_rc = PRISM_OK;
         return 0;
       }
+      if (is_altgr) {
+        host->stats.wm_char_altgr_events_dispatched += 1;
+      }
       prism_host_event_t ev = prism_event_key(
           PRISM_KEY_KIND_DOWN,
           PRISM_KEY_CODE_CHAR,
           static_cast<int32_t>(u16),
-          mods,
+          dispatch_mods,
           &u16,
           1);
       host->last_win32_event_rc = win_dispatch_input_event(host, &ev);
@@ -1903,21 +2020,105 @@ static void win_sync_caret_blink_timer(prism_windows_host_t *host) {
   if (host == nullptr) {
     return;
   }
+  host->stats.caret_blink_interval_ms = host->caret_blink_interval_ms;
+  host->stats.window_has_focus = host->window_has_focus;
+  host->stats.has_focused_editor = host->has_focused_editor;
+  int32_t should_run =
+      (host->caret_blink_interval_ms > 0 &&
+       host->window_has_focus != 0 &&
+       host->has_focused_editor != 0 &&
+       host->hwnd != nullptr &&
+       !host->session_closed &&
+       !host->session_destroyed &&
+       !host->window_close_requested)
+          ? 1
+          : 0;
+  if (!should_run) {
+    if (host->caret_blink_timer_active && host->hwnd != nullptr) {
+      (void)KillTimer(host->hwnd, kPrismWinTimerCaretBlink);
+    }
+    host->caret_blink_timer_active = 0;
+    host->caret_blink_timer_interval_ms = 0;
+    host->stats.caret_blink_timer_active = 0;
+    return;
+  }
+  if (host->caret_blink_timer_active &&
+      host->caret_blink_timer_interval_ms == host->caret_blink_interval_ms) {
+    host->stats.caret_blink_timer_active = 1;
+    return;
+  }
   if (host->caret_blink_timer_active && host->hwnd != nullptr) {
     (void)KillTimer(host->hwnd, kPrismWinTimerCaretBlink);
   }
   host->caret_blink_timer_active = 0;
+  host->caret_blink_timer_interval_ms = 0;
   host->stats.caret_blink_timer_active = 0;
-  host->stats.caret_blink_interval_ms = host->caret_blink_interval_ms;
-  if (host->caret_blink_interval_ms > 0 && host->hwnd != nullptr &&
-      !host->session_closed && !host->session_destroyed && !host->window_close_requested) {
-    UINT elapse = static_cast<UINT>(host->caret_blink_interval_ms);
-    if (elapse < 10U) elapse = 10U;
-    if (SetTimer(host->hwnd, kPrismWinTimerCaretBlink, elapse, nullptr) != 0) {
-      host->caret_blink_timer_active = 1;
-      host->stats.caret_blink_timer_active = 1;
+  UINT elapse = static_cast<UINT>(host->caret_blink_interval_ms);
+  if (elapse < 10U) elapse = 10U;
+  if (SetTimer(host->hwnd, kPrismWinTimerCaretBlink, elapse, nullptr) != 0) {
+    host->caret_blink_timer_active = 1;
+    host->caret_blink_timer_interval_ms = host->caret_blink_interval_ms;
+    host->stats.caret_blink_timer_active = 1;
+  }
+}
+
+static void win_sync_focused_editor_and_blink(prism_windows_host_t *host) {
+  if (host == nullptr) {
+    return;
+  }
+  if (host->session_closed || host->session_destroyed ||
+      host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    host->has_focused_editor = 0;
+    win_sync_caret_blink_timer(host);
+    return;
+  }
+  prism_interaction_state_t ist;
+  std::memset(&ist, 0, sizeof(ist));
+  if (prism_bridge_window_query_interaction_state(host->window_handle, &ist) == PRISM_OK) {
+    host->has_focused_editor = (ist.has_focused_editor != 0) ? 1 : 0;
+  }
+  win_sync_caret_blink_timer(host);
+}
+
+static int32_t win_needs_vsync_timer(const prism_windows_host_t *host) {
+  if (host == nullptr || !host->in_run_loop || host->hwnd == nullptr ||
+      host->session_closed || host->session_destroyed ||
+      host->window_close_requested || host->stats.device_recovery_halted) {
+    return 0;
+  }
+  if (host->needs_frame != 0) {
+    return 1;
+  }
+  if (host->smoke_target_frames > 0 && host->caret_blink_interval_ms <= 0) {
+    int32_t frames_done = host->stats.commit_calls - host->run_loop_start_commit_calls;
+    if (frames_done < host->smoke_target_frames) {
+      return 1;
     }
   }
+  return 0;
+}
+
+static void win_sync_vsync_timer(prism_windows_host_t *host) {
+  if (host == nullptr) {
+    return;
+  }
+  int32_t want = win_needs_vsync_timer(host);
+  if (!want) {
+    if (host->vsync_timer_active) {
+      if (host->hwnd != nullptr) {
+        (void)KillTimer(host->hwnd, kPrismWinTimerVsync);
+      }
+      host->vsync_timer_active = 0;
+    }
+    host->stats.vsync_timer_active = 0;
+    return;
+  }
+  if (!host->vsync_timer_active && host->hwnd != nullptr) {
+    if (SetTimer(host->hwnd, kPrismWinTimerVsync, 16U, nullptr) != 0) {
+      host->vsync_timer_active = 1;
+    }
+  }
+  host->stats.vsync_timer_active = host->vsync_timer_active;
 }
 
 static void win_kill_run_loop_timers(prism_windows_host_t *host, int32_t include_blink) {
@@ -1930,6 +2131,7 @@ static void win_kill_run_loop_timers(prism_windows_host_t *host, int32_t include
     }
     host->vsync_timer_active = 0;
   }
+  host->stats.vsync_timer_active = 0;
   if (host->smoke_timeout_timer_active) {
     if (host->hwnd != nullptr) {
       (void)KillTimer(host->hwnd, kPrismWinTimerSmokeTimeout);
@@ -1941,6 +2143,7 @@ static void win_kill_run_loop_timers(prism_windows_host_t *host, int32_t include
       (void)KillTimer(host->hwnd, kPrismWinTimerCaretBlink);
     }
     host->caret_blink_timer_active = 0;
+    host->caret_blink_timer_interval_ms = 0;
     host->stats.caret_blink_timer_active = 0;
   }
 }
@@ -1966,12 +2169,83 @@ static void win_check_smoke_exit(prism_windows_host_t *host) {
   if (host->smoke_target_frames > 0) {
     int32_t frames_done = host->stats.commit_calls - host->run_loop_start_commit_calls;
     int32_t draws_done = host->stats.backing_draw_count - host->run_loop_start_backing_draws;
+    int32_t blinks_done = host->stats.caret_blink_ticks - host->run_loop_start_blink_ticks;
     int blink_ok = (host->caret_blink_interval_ms <= 0 ||
-                    (host->stats.caret_blink_ticks >= 1 && draws_done >= 1));
+                    (blinks_done >= 1 && draws_done >= 1));
     if (frames_done >= host->smoke_target_frames && blink_ok) {
       win_stop_run_loop(host);
     }
   }
+}
+
+static int32_t win_tick_vsync_with_recovery(
+    prism_windows_host_t *host,
+    int32_t *out_rendered) {
+  if (out_rendered != nullptr) {
+    *out_rendered = 0;
+  }
+  if (host == nullptr || host->session_closed || host->session_destroyed ||
+      host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (host->stats.device_recovery_halted) {
+    host->needs_frame = 0;
+    return (host->stats.last_device_recovery_error != PRISM_OK)
+               ? host->stats.last_device_recovery_error
+               : PRISM_ERR_WINDOWS_DEVICE_LOST;
+  }
+  int32_t rendered = 0;
+  int32_t rc = prism_windows_host_tick_vsync(host, &rendered);
+  if (rc == PRISM_OK) {
+    if (rendered) {
+      host->consecutive_device_recovery_failures = 0;
+      host->stats.last_device_recovery_error = PRISM_OK;
+    }
+    if (out_rendered != nullptr) {
+      *out_rendered = rendered;
+    }
+    return PRISM_OK;
+  }
+  if (rc != PRISM_ERR_WINDOWS_DEVICE_LOST) {
+    return rc;
+  }
+
+  /* Anti-recursion and consecutive failure cap guard (REQ-05, D-04). */
+  if (host->in_device_recovery ||
+      host->consecutive_device_recovery_failures >=
+          kPrismWinMaxConsecutiveDeviceRecoveryFailures) {
+    host->needs_frame = 0;
+    host->stats.device_recovery_halted = 1;
+    host->stats.last_device_recovery_error = rc;
+    return rc;
+  }
+
+  host->in_device_recovery = 1;
+  host->stats.device_auto_recovery_attempts += 1;
+  int32_t rec_rc = prism_windows_host_recover_device(host);
+  host->in_device_recovery = 0;
+
+  if (rec_rc == PRISM_OK) {
+    host->consecutive_device_recovery_failures = 0;
+    host->stats.device_recovery_halted = 0;
+    host->stats.last_device_recovery_error = PRISM_OK;
+    host->needs_frame = 0;
+    host->stats.vsync_frames_rendered += 1;
+    if (out_rendered != nullptr) {
+      *out_rendered = 1;
+    }
+    return PRISM_OK;
+  }
+
+  host->consecutive_device_recovery_failures += 1;
+  host->stats.device_auto_recovery_failures += 1;
+  host->stats.last_device_recovery_error = rec_rc;
+  host->needs_frame = 0;
+  if (host->consecutive_device_recovery_failures >=
+      kPrismWinMaxConsecutiveDeviceRecoveryFailures) {
+    host->stats.device_recovery_halted = 1;
+  }
+  return rec_rc;
 }
 
 static void win_run_loop_vsync_step(prism_windows_host_t *host) {
@@ -1985,14 +2259,16 @@ static void win_run_loop_vsync_step(prism_windows_host_t *host) {
     win_stop_run_loop(host);
     return;
   }
-  if (host->smoke_target_frames > 0 && host->caret_blink_interval_ms <= 0) {
+  if (host->smoke_target_frames > 0 && host->caret_blink_interval_ms <= 0 &&
+      !host->stats.device_recovery_halted) {
     int32_t frames_done = host->stats.commit_calls - host->run_loop_start_commit_calls;
     if (frames_done < host->smoke_target_frames && !host->needs_frame) {
       host->needs_frame = 1;
     }
   }
   int32_t rendered = 0;
-  (void)prism_windows_host_tick_vsync(host, &rendered);
+  (void)win_tick_vsync_with_recovery(host, &rendered);
+  win_sync_vsync_timer(host);
   win_check_smoke_exit(host);
 }
 
@@ -5300,6 +5576,8 @@ static void win_sync_post_dispatch_state(prism_windows_host_t *host) {
   if (prism_bridge_window_query_interaction_state(host->window_handle, &ist) != PRISM_OK) {
     return;
   }
+  host->has_focused_editor = (ist.has_focused_editor != 0) ? 1 : 0;
+  win_sync_caret_blink_timer(host);
   host->stats.has_pointer_capture = ist.has_pointer_capture;
   host->stats.captured_pointer_id = ist.captured_pointer_id;
 
@@ -5347,6 +5625,7 @@ static int32_t win_handle_live_size_or_scale_change(
 
   host->in_programmatic_resize = 1;
   host->needs_frame = 0;
+  win_sync_vsync_timer(host);
   int32_t brc = allocate_backing_surface(host, new_w, new_h, new_scale);
   if (brc != PRISM_OK) {
     host->in_programmatic_resize = 0;
@@ -5456,6 +5735,9 @@ prism_windows_host_t *prism_windows_host_create(const prism_windows_host_config_
   host->vsync_coalescing = (config->vsync_coalescing != 0) ? 1 : 0;
   host->caret_blink_interval_ms =
       (config->caret_blink_interval_ms > 0) ? config->caret_blink_interval_ms : 0;
+  host->caret_blink_timer_interval_ms = 0;
+  host->window_has_focus = 1;
+  host->has_focused_editor = 0;
   sanitize_win_constraints(
       config->min_logical_width,
       config->min_logical_height,
@@ -5544,13 +5826,12 @@ prism_windows_host_t *prism_windows_host_create(const prism_windows_host_config_
   }
   host->stats.hwnd_created = 1;
   host->stats.hwnd_is_visible = IsWindowVisible(host->hwnd) ? 1 : 0;
+  host->window_has_focus = 1;
+  host->stats.window_has_focus = 1;
 
   if (host->window_mode == PRISM_WINDOWS_WINDOW_MODE_ONSCREEN) {
     win_apply_appearance(host, host->appearance);
     win_create_dxgi_swapchain(host);
-  }
-  if (host->caret_blink_interval_ms > 0) {
-    win_sync_caret_blink_timer(host);
   }
 
   host->a11y = prism_windows_a11y_create(host);
@@ -5651,6 +5932,7 @@ prism_windows_host_t *prism_windows_host_create(const prism_windows_host_config_
     prism_windows_host_destroy(host, nullptr, nullptr);
     return nullptr;
   }
+  win_sync_focused_editor_and_blink(host);
   return host;
 }
 
@@ -5792,6 +6074,9 @@ int32_t prism_windows_host_recover_device(prism_windows_host_t *host) {
     host->has_staged_commit = 0;
     win_clear_staged_buffer(host);
   }
+  if (host->fail_device_recovery_for_test) {
+    return PRISM_ERR_WINDOWS_DEVICE_LOST;
+  }
 
   int32_t sl_rc = prism_bridge_window_surface_lost(host->window_handle);
   if (sl_rc != PRISM_OK) {
@@ -5822,9 +6107,25 @@ int32_t prism_windows_host_recover_device(prism_windows_host_t *host) {
     return commit_rc;
   }
 
+  host->consecutive_device_recovery_failures = 0;
+  host->stats.device_recovery_halted = 0;
+  host->stats.last_device_recovery_error = PRISM_OK;
+  host->needs_frame = 0;
   host->stats.device_recovery_count += 1;
+  win_sync_post_dispatch_state(host);
+  win_sync_vsync_timer(host);
   prism_windows_a11y_flush_notifications(host->a11y);
   prism_windows_menu_flush(host->menu);
+  return PRISM_OK;
+}
+
+int32_t prism_windows_host_set_fail_device_recovery_for_test(
+    prism_windows_host_t *host,
+    int32_t fail_enabled) {
+  if (host == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  host->fail_device_recovery_for_test = (fail_enabled != 0) ? 1 : 0;
   return PRISM_OK;
 }
 
@@ -5940,6 +6241,9 @@ int32_t prism_windows_host_render_frame(prism_windows_host_t *host) {
     rc = prism_windows_host_commit_pending_frame(host);
   }
   if (rc == PRISM_OK) {
+    /* REQ-04 & REQ-07: sync IME candidate window post-layout, focus/blink & idle VSync timer. */
+    win_sync_post_dispatch_state(host);
+    win_sync_vsync_timer(host);
     prism_windows_a11y_flush_notifications(host->a11y);
     prism_windows_menu_flush(host->menu);
   }
@@ -5999,6 +6303,7 @@ int32_t prism_windows_host_dispatch_event(
   if (rc == PRISM_OK && event->tag == PRISM_EVENT_TAG_CLOSE) {
     host->session_closed = 1;
     host->session_destroyed = 1;
+    win_kill_run_loop_timers(host, 1);
     prism_windows_a11y_teardown_tree(host->a11y);
     prism_windows_menu_teardown(host->menu);
     prism_windows_dnd_revoke(host->dnd);
@@ -6033,10 +6338,9 @@ int32_t prism_windows_host_dispatch_event_only(
   if (rc == PRISM_OK && !host->session_closed && !host->session_destroyed) {
     host->needs_frame = 1;
     host->stats.coalesced_input_events += 1;
-    /* N-03: keep SetCapture/ReleaseCapture & IMM32 candidate synced immediately on coalesced input. */
-    if (event->tag != PRISM_EVENT_TAG_POINTER_MOVE || host->ime_composing) {
-      win_sync_post_dispatch_state(host);
-    }
+    /* REQ-02 & REQ-07: keep SetCapture/ReleaseCapture, focus/blink & IMM32 synced on ALL coalesced inputs. */
+    win_sync_post_dispatch_state(host);
+    win_sync_vsync_timer(host);
   }
   return rc;
 }
@@ -6156,7 +6460,7 @@ int32_t prism_windows_host_set_caret_blink_interval_ms(
     return PRISM_ERR_INVALID_ARG;
   }
   host->caret_blink_interval_ms = interval_ms;
-  win_sync_caret_blink_timer(host);
+  win_sync_focused_editor_and_blink(host);
   return PRISM_OK;
 }
 
@@ -6220,11 +6524,23 @@ int32_t prism_windows_host_run_loop(
   host->smoke_target_frames = smoke_exit_after_frames;
   host->run_loop_start_commit_calls = host->stats.commit_calls;
   host->run_loop_start_backing_draws = host->stats.backing_draw_count;
+  host->run_loop_start_blink_ticks = host->stats.caret_blink_ticks;
+
+  if (host->stats.device_recovery_halted &&
+      (host->stats.commit_calls == 0 || host->needs_frame || smoke_exit_after_frames > 0)) {
+    int32_t err = (host->stats.last_device_recovery_error != PRISM_OK)
+                      ? host->stats.last_device_recovery_error
+                      : PRISM_ERR_WINDOWS_DEVICE_LOST;
+    host->needs_frame = 0;
+    host->in_run_loop = 0;
+    host->smoke_target_frames = 0;
+    return err;
+  }
 
   if (host->stats.commit_calls == 0 || host->needs_frame) {
     host->needs_frame = 1;
     int32_t rendered = 0;
-    int32_t rc = prism_windows_host_tick_vsync(host, &rendered);
+    int32_t rc = win_tick_vsync_with_recovery(host, &rendered);
     if (rc != PRISM_OK) {
       host->in_run_loop = 0;
       host->smoke_target_frames = 0;
@@ -6232,15 +6548,15 @@ int32_t prism_windows_host_run_loop(
     }
   }
 
-  if (host->window_mode == PRISM_WINDOWS_WINDOW_MODE_ONSCREEN && smoke_exit_after_frames == 0) {
-    (void)ShowWindow(host->hwnd, SW_SHOW);
+  if (host->window_mode == PRISM_WINDOWS_WINDOW_MODE_ONSCREEN && smoke_exit_after_frames == 0 &&
+      !host->run_loop_shown_once) {
+    host->run_loop_shown_once = 1;
+    (void)ShowWindow(host->hwnd, host->window_has_focus ? SW_SHOW : SW_SHOWNOACTIVATE);
     (void)UpdateWindow(host->hwnd);
   }
 
-  if (SetTimer(host->hwnd, kPrismWinTimerVsync, 16U, nullptr) != 0) {
-    host->vsync_timer_active = 1;
-  }
-  win_sync_caret_blink_timer(host);
+  win_sync_vsync_timer(host);
+  win_sync_focused_editor_and_blink(host);
 
   if (timeout_ms > 0) {
     UINT to_ms = static_cast<UINT>(timeout_ms);
@@ -6256,8 +6572,9 @@ int32_t prism_windows_host_run_loop(
   } else if (smoke_exit_after_frames > 0) {
     int32_t frames_done = host->stats.commit_calls - host->run_loop_start_commit_calls;
     int32_t draws_done = host->stats.backing_draw_count - host->run_loop_start_backing_draws;
+    int32_t blinks_done = host->stats.caret_blink_ticks - host->run_loop_start_blink_ticks;
     int blink_ok = (host->caret_blink_interval_ms <= 0 ||
-                    (host->stats.caret_blink_ticks >= 1 && draws_done >= 1));
+                    (blinks_done >= 1 && draws_done >= 1));
     if (frames_done >= smoke_exit_after_frames && blink_ok) {
       already_done = 1;
     }
@@ -6271,7 +6588,17 @@ int32_t prism_windows_host_run_loop(
         break;
       }
       HACCEL haccel = (host->menu != nullptr) ? prism_windows_menu_get_haccel(host->menu) : nullptr;
+      int32_t bypass_accel_for_editor = 0;
       if (haccel != nullptr && host->hwnd != nullptr &&
+          (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN)) {
+        int32_t msg_mods = win_query_key_modifiers(host);
+        if (prism_windows_host_should_route_standard_edit_shortcut(
+                host, static_cast<uint32_t>(msg.wParam), msg_mods)) {
+          bypass_accel_for_editor = 1;
+          host->stats.editor_priority_shortcuts_handled += 1;
+        }
+      }
+      if (!bypass_accel_for_editor && haccel != nullptr && host->hwnd != nullptr &&
           TranslateAcceleratorW(host->hwnd, haccel, &msg)) {
         continue;
       }
@@ -6555,6 +6882,32 @@ int32_t prism_windows_host_send_workspace_action(
   return prism_windows_host_dispatch_event(host, &ev);
 }
 
+int32_t prism_windows_host_send_win32_focus_change(
+    prism_windows_host_t *host,
+    int32_t focused) {
+  if (host == nullptr || host->hwnd == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  (void)SendMessageW(host->hwnd, focused ? WM_SETFOCUS : WM_KILLFOCUS, 0, 0);
+  return PRISM_OK;
+}
+
+int32_t prism_windows_host_apply_menu_update_for_test(
+    prism_windows_host_t *host,
+    const uint8_t *update_bytes,
+    int32_t update_len) {
+  if (host == nullptr || host->menu == nullptr || update_bytes == nullptr || update_len <= 0) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (host->session_closed || host->session_destroyed ||
+      host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  prism_windows_menu_on_update(host->menu, host->window_handle, update_bytes, update_len);
+  prism_windows_menu_flush(host->menu);
+  return PRISM_OK;
+}
+
 int32_t prism_windows_host_set_imm_ops(
     prism_windows_host_t *host,
     const prism_win_imm_ops_t *ops) {
@@ -6737,6 +7090,9 @@ prism_windows_host_stats_t prism_windows_host_get_stats(const prism_windows_host
   st.vsync_coalescing_enabled = host->vsync_coalescing;
   st.caret_blink_interval_ms = host->caret_blink_interval_ms;
   st.caret_blink_timer_active = host->caret_blink_timer_active;
+  st.vsync_timer_active = host->vsync_timer_active;
+  st.window_has_focus = host->window_has_focus;
+  st.has_focused_editor = host->has_focused_editor;
   st.window_close_requested = host->window_close_requested;
   st.run_loop_timed_out = host->run_loop_timed_out;
   return st;

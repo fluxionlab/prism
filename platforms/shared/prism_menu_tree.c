@@ -3,6 +3,24 @@
 #include <stdlib.h>
 #include <string.h>
 
+static int32_t g_menu_tree_fail_alloc_countdown = -1;
+
+void prism_menu_tree_debug_fail_next_alloc(int32_t countdown) {
+  g_menu_tree_fail_alloc_countdown = countdown;
+}
+
+static int menu_tree_should_fail_alloc(void) {
+  if (g_menu_tree_fail_alloc_countdown < 0) {
+    return 0;
+  }
+  if (g_menu_tree_fail_alloc_countdown == 0) {
+    g_menu_tree_fail_alloc_countdown = -1;
+    return 1;
+  }
+  g_menu_tree_fail_alloc_countdown -= 1;
+  return 0;
+}
+
 static uint32_t hash_item_id(int32_t id) {
   uint32_t x = (uint32_t)id;
   x ^= x >> 16;
@@ -23,78 +41,72 @@ static void free_node_buffers(prism_menu_node_t *node) {
   memset(node, 0, sizeof(*node));
 }
 
-static int32_t copy_i32_le_array(
+static int32_t alloc_copy_i32_le_array(
     const uint8_t *le_bytes,
     int32_t count,
-    int32_t **dst_ptr,
-    int32_t *dst_cap,
-    int32_t *dst_len) {
+    int32_t **out_ptr,
+    int32_t *out_cap) {
+  *out_ptr = NULL;
+  *out_cap = 0;
   if (count <= 0) {
-    *dst_len = 0;
     return PRISM_OK;
   }
-  if (count > *dst_cap) {
-    int32_t next_cap = (*dst_cap > 0) ? *dst_cap : 8;
-    while (next_cap < count) {
-      if (next_cap > 1073741823) {
-        next_cap = count;
-        break;
-      }
-      next_cap *= 2;
-    }
-    int32_t *next = (int32_t *)realloc(*dst_ptr, (size_t)next_cap * sizeof(int32_t));
-    if (next == NULL) {
-      return PRISM_ERR_OUT_OF_MEMORY;
-    }
-    *dst_ptr = next;
-    *dst_cap = next_cap;
+  if (le_bytes == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (menu_tree_should_fail_alloc()) {
+    return PRISM_ERR_OUT_OF_MEMORY;
+  }
+  int32_t *buf = (int32_t *)malloc((size_t)count * sizeof(int32_t));
+  if (buf == NULL) {
+    return PRISM_ERR_OUT_OF_MEMORY;
   }
   for (int32_t i = 0; i < count; i++) {
-    uint32_t b0 = (uint32_t)le_bytes[i * 4 + 0];
-    uint32_t b1 = (uint32_t)le_bytes[i * 4 + 1];
-    uint32_t b2 = (uint32_t)le_bytes[i * 4 + 2];
-    uint32_t b3 = (uint32_t)le_bytes[i * 4 + 3];
-    (*dst_ptr)[i] = (int32_t)(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24));
+    uint32_t b0 = (uint32_t)le_bytes[(size_t)i * 4U + 0U];
+    uint32_t b1 = (uint32_t)le_bytes[(size_t)i * 4U + 1U];
+    uint32_t b2 = (uint32_t)le_bytes[(size_t)i * 4U + 2U];
+    uint32_t b3 = (uint32_t)le_bytes[(size_t)i * 4U + 3U];
+    buf[i] = (int32_t)(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24));
   }
-  *dst_len = count;
+  *out_ptr = buf;
+  *out_cap = count;
   return PRISM_OK;
 }
 
-static int32_t copy_u16_le_array(
+static int32_t alloc_copy_u16_le_array(
     const uint8_t *le_bytes,
     int32_t count,
-    uint16_t **dst_ptr,
-    int32_t *dst_cap,
-    int32_t *dst_len) {
+    uint16_t **out_ptr,
+    int32_t *out_cap) {
+  *out_ptr = NULL;
+  *out_cap = 0;
   if (count <= 0) {
-    *dst_len = 0;
     return PRISM_OK;
   }
-  if (count > *dst_cap) {
-    int32_t next_cap = (*dst_cap > 0) ? *dst_cap : 32;
-    while (next_cap < count) {
-      if (next_cap > 1073741823) {
-        next_cap = count;
-        break;
-      }
-      next_cap *= 2;
-    }
-    uint16_t *next = (uint16_t *)realloc(*dst_ptr, (size_t)next_cap * sizeof(uint16_t));
-    if (next == NULL) {
-      return PRISM_ERR_OUT_OF_MEMORY;
-    }
-    *dst_ptr = next;
-    *dst_cap = next_cap;
+  if (le_bytes == NULL) {
+    return PRISM_ERR_INVALID_ARG;
   }
-  int32_t rc = prism_a11y_read_utf16le(le_bytes, count, *dst_ptr, *dst_cap);
+  if (menu_tree_should_fail_alloc()) {
+    return PRISM_ERR_OUT_OF_MEMORY;
+  }
+  uint16_t *buf = (uint16_t *)malloc((size_t)count * sizeof(uint16_t));
+  if (buf == NULL) {
+    return PRISM_ERR_OUT_OF_MEMORY;
+  }
+  int32_t rc = prism_a11y_read_utf16le(le_bytes, count, buf, count);
   if (rc != PRISM_OK) {
+    free(buf);
     return rc;
   }
-  *dst_len = count;
+  *out_ptr = buf;
+  *out_cap = count;
   return PRISM_OK;
 }
 
 static int32_t menu_table_rehash(prism_menu_tree_t *tree, size_t new_cap) {
+  if (menu_tree_should_fail_alloc()) {
+    return PRISM_ERR_OUT_OF_MEMORY;
+  }
   prism_menu_slot_t *next = (prism_menu_slot_t *)calloc(new_cap, sizeof(prism_menu_slot_t));
   if (next == NULL) {
     return PRISM_ERR_OUT_OF_MEMORY;
@@ -288,6 +300,9 @@ static int32_t update_root_ids(
       }
       next_cap *= 2;
     }
+    if (menu_tree_should_fail_alloc()) {
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
     int32_t *next = (int32_t *)realloc(tree->root_ids, (size_t)next_cap * sizeof(int32_t));
     if (next == NULL) {
       return PRISM_ERR_OUT_OF_MEMORY;
@@ -335,12 +350,49 @@ int32_t prism_menu_tree_apply_view(
   prism_menu_node_record_view_t rec;
   int32_t step = 0;
   while ((step = prism_menu_upsert_next(&cur, &rec)) == 1) {
+    /* Strong exception safety: allocate & copy all buffers BEFORE mutating table/slot. */
+    int32_t *new_children = NULL;
+    int32_t new_child_cap = 0;
+    uint16_t *new_title = NULL;
+    int32_t new_title_cap = 0;
+    uint16_t *new_shortcut = NULL;
+    int32_t new_shortcut_cap = 0;
+
+    int32_t rc = alloc_copy_i32_le_array(
+        rec.children_le_bytes, rec.child_count, &new_children, &new_child_cap);
+    if (rc == PRISM_OK) {
+      rc = alloc_copy_u16_le_array(
+          rec.title_utf16_le_bytes, rec.title_utf16_len, &new_title, &new_title_cap);
+    }
+    if (rc == PRISM_OK) {
+      rc = alloc_copy_u16_le_array(
+          rec.shortcut_text_utf16_le_bytes,
+          rec.shortcut_text_utf16_len,
+          &new_shortcut,
+          &new_shortcut_cap);
+    }
+    if (rc != PRISM_OK) {
+      free(new_children);
+      free(new_title);
+      free(new_shortcut);
+      return rc;
+    }
+
     int32_t is_new = 0;
     prism_menu_slot_t *slot = menu_table_upsert_slot(tree, rec.item_id, &is_new);
     if (slot == NULL) {
+      free(new_children);
+      free(new_title);
+      free(new_shortcut);
       return PRISM_ERR_OUT_OF_MEMORY;
     }
+
     prism_menu_node_t *node = &slot->node;
+    if (!is_new) {
+      free(node->children);
+      free(node->title_utf16);
+      free(node->shortcut_text_utf16);
+    }
     node->item_id = rec.item_id;
     node->parent_id = rec.parent_id;
     node->kind = rec.kind;
@@ -349,34 +401,17 @@ int32_t prism_menu_tree_apply_view(
     node->shortcut_key_code_tag = rec.shortcut_key_code_tag;
     node->shortcut_key_arg = rec.shortcut_key_arg;
     node->shortcut_modifiers = rec.shortcut_modifiers;
+    node->children = new_children;
+    node->child_count = (rec.child_count > 0) ? rec.child_count : 0;
+    node->child_capacity = new_child_cap;
+    node->title_utf16 = new_title;
+    node->title_utf16_len = (rec.title_utf16_len > 0) ? rec.title_utf16_len : 0;
+    node->title_capacity = new_title_cap;
+    node->shortcut_text_utf16 = new_shortcut;
+    node->shortcut_text_utf16_len =
+        (rec.shortcut_text_utf16_len > 0) ? rec.shortcut_text_utf16_len : 0;
+    node->shortcut_text_capacity = new_shortcut_cap;
 
-    int32_t rc = copy_i32_le_array(
-        rec.children_le_bytes,
-        rec.child_count,
-        &node->children,
-        &node->child_capacity,
-        &node->child_count);
-    if (rc != PRISM_OK) {
-      return rc;
-    }
-    rc = copy_u16_le_array(
-        rec.title_utf16_le_bytes,
-        rec.title_utf16_len,
-        &node->title_utf16,
-        &node->title_capacity,
-        &node->title_utf16_len);
-    if (rc != PRISM_OK) {
-      return rc;
-    }
-    rc = copy_u16_le_array(
-        rec.shortcut_text_utf16_le_bytes,
-        rec.shortcut_text_utf16_len,
-        &node->shortcut_text_utf16,
-        &node->shortcut_text_capacity,
-        &node->shortcut_text_utf16_len);
-    if (rc != PRISM_OK) {
-      return rc;
-    }
     tree->total_upserts += 1;
     if (tree->hooks.on_item_upsert != NULL) {
       tree->hooks.on_item_upsert(tree->hooks.user_data, node, is_new);

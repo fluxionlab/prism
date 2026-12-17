@@ -195,6 +195,13 @@ int32_t prism_text_pool_apply_commit(
     prism_frame_rasterize_fn rasterize_fn,
     void *rasterize_ctx);
 
+/*
+ * Test-only deterministic OOM injector: when `countdown >= 0`, causes the
+ * `(countdown + 1)`-th internal heap allocation in `prism_text_pool` to fail
+ * once and then resets to disabled (`-1`). Pass `< 0` to disable.
+ */
+void prism_text_pool_debug_fail_next_alloc(int32_t countdown);
+
 #ifdef __cplusplus
 }
 #endif

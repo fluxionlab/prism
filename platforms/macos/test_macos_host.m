@@ -4431,14 +4431,20 @@ static void test_m02_1_macos_native_menu_sync_shortcuts_popup_modal_and_rebuilds
     CHECK(mainMenu != nil, "mainMenu created");
     CHECK([NSApp mainMenu] == mainMenu, "NSApp.mainMenu attached to workspace host");
     CHECK(![mainMenu autoenablesItems], "mainMenu autoenablesItems == NO");
-    CHECK_EQ_I32((int32_t)[[mainMenu itemArray] count], 3, "3 root menus: File, View, Window");
+    CHECK_EQ_I32((int32_t)[[mainMenu itemArray] count], 4,
+                 "4 top menus: slot 0 Application Menu + File, View, Window");
 
-    NSMenuItem *fileTop = [mainMenu itemAtIndex:0];
-    NSMenuItem *viewTop = [mainMenu itemAtIndex:1];
-    NSMenuItem *winTop = [mainMenu itemAtIndex:2];
-    CHECK([[fileTop title] isEqualToString:@"File"], "root 0 == File");
-    CHECK([[viewTop title] isEqualToString:@"View"], "root 1 == View");
-    CHECK([[winTop title] isEqualToString:@"Window"], "root 2 == Window");
+    NSMenuItem *appTop = [mainMenu itemAtIndex:0];
+    NSMenu *appMenu = [appTop submenu];
+    CHECK(appTop != nil && appMenu != nil, "slot 0 Application Menu present");
+    CHECK_EQ_I32((int32_t)[[appMenu itemArray] count], 5,
+                 "slot 0 Application Menu has 5 items (Hide, Hide Others, Show All, Sep, Quit)");
+    NSMenuItem *fileTop = [mainMenu itemAtIndex:1];
+    NSMenuItem *viewTop = [mainMenu itemAtIndex:2];
+    NSMenuItem *winTop = [mainMenu itemAtIndex:3];
+    CHECK([[fileTop title] isEqualToString:@"File"], "root 1 == File");
+    CHECK([[viewTop title] isEqualToString:@"View"], "root 2 == View");
+    CHECK([[winTop title] isEqualToString:@"Window"], "root 3 == Window");
 
     NSMenu *fileMenu = [fileTop submenu];
     NSMenu *viewMenu = [viewTop submenu];
@@ -7732,6 +7738,10 @@ static void test_m01_macos_run_loop_vsync_and_caret_blink_nstimer(void) {
   CHECK_EQ_I32(st_after.run_loop_timed_out, 0, "run_loop did not time out");
   CHECK(st_after.caret_blink_ticks >= 1, "NSTimer fired >= 1 CaretBlinkTick");
   CHECK(st_after.vsync_ticks_fired >= 1, "VSync driver fired >= 1 tick");
+  if (st_after.display_link_available == 1) {
+    CHECK(st_after.display_link_ticks >= 1, "CADisplayLink fired >= 1 tick when available");
+    CHECK_EQ_I32(st_after.fallback_timer_ticks, 0, "CADisplayLink ready -> 0 fallback timer ticks");
+  }
   CHECK(st_after.vsync_frames_rendered >= 3, "VSync RunLoop rendered >= 3 coalesced frames");
   CHECK(st_after.commit_calls - st_before.commit_calls >= 3, "at least 3 commits during run_loop");
   CHECK(st_after.backing_draw_count - st_before.backing_draw_count >= 1,
@@ -8190,6 +8200,1731 @@ static void test_p2_1_macos_other_mouse_side_buttons_back_forward_middle(void) {
   printf("  [ok] p2_1_macos_other_mouse_side_buttons_back_forward_middle (back=2 forward=2 middle=4 drags=2 clean=1)\n");
 }
 
+/* ---- Test 61 (M-01.2 REQ-01): macOS keyDown: -> NSTextInputContext & Option+<key> chars ---- */
+
+static void test_m01_2_macos_keydown_ime_input_context_and_option_chars(void) {
+  g_tests_run += 1;
+
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 960.0;
+  cfg.logical_height = 700.0;
+  cfg.scale_factor = 1.0;
+  cfg.use_isolated_pasteboard = 1;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "m01_2 keydown ime host created");
+  if (host == NULL) return;
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m01_2 frame 0 ok");
+
+  /* 0. No focused editor: keyDown: bypasses inputContext; Option+p carries printable UTF-16 text while Cmd/Ctrl+p suppress text (N-01) */
+  const uint16_t k_pi[1] = {0x03C0U};
+  const uint16_t k_p[1] = {'p'};
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x23, k_pi, 1, k_p, 1, PRISM_MODIFIER_ALT, 0),
+      PRISM_OK,
+      "m01_2 unfocused Option+p ok");
+  prism_macos_host_stats_t st_unfoc = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st_unfoc.ns_ime_keydown_routed_count, 0,
+               "m01_2 unfocused Option+p bypassed NSTextInputContext");
+  CHECK_EQ_I32(st_unfoc.ns_key_events_handled, 1, "m01_2 unfocused Option+p dispatched key event");
+  CHECK_EQ_I32(st_unfoc.last_key_event_tag, PRISM_KEY_CODE_CHAR, "m01_2 unfocused Option+p tag == CHAR");
+  CHECK_EQ_I32(st_unfoc.last_key_event_mods, PRISM_MODIFIER_ALT, "m01_2 unfocused Option+p mods == ALT");
+  CHECK_EQ_I32(st_unfoc.last_key_event_text_len, 1,
+               "m01_2 macos_dispatch_ns_key_event allows Option+<key> printable text payload");
+  CHECK_EQ_I32((int32_t)st_unfoc.last_key_event_first_utf16, 0x03C0,
+               "m01_2 unfocused Option+p text payload == U+03C0 ('π')");
+
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x23, k_p, 1, k_p, 1, PRISM_MODIFIER_META, 0),
+      PRISM_OK,
+      "m01_2 unfocused Cmd+p ok");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).last_key_event_text_len, 0,
+               "m01_2 Cmd+p suppresses text payload");
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x23, k_p, 1, k_p, 1, PRISM_MODIFIER_CTRL, 0),
+      PRISM_OK,
+      "m01_2 unfocused Ctrl+p ok");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).last_key_event_text_len, 0,
+               "m01_2 Ctrl+p suppresses text payload");
+
+  /* Focus row 0 editor ("Hello") */
+  CHECK_EQ_I32(
+      prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+      PRISM_OK,
+      "m01_2 focus editor-row-0");
+
+  prism_macos_host_stats_t st0 = prism_macos_host_get_stats(host);
+  prism_workspace_snapshot_t snap;
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "m01_2 initial snap");
+  CHECK(u16_equals_ascii(snap.editor_text_utf16, snap.editor_text_utf16_len, "Hello"),
+        "m01_2 initial text == 'Hello'");
+
+  /* 1. Real NSEvent keyDown: for 'x' on focused editor must route via inputContext -> insertText: without double insert */
+  const uint16_t k_x[1] = {'x'};
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x07, k_x, 1, k_x, 1, 0, 0),
+      PRISM_OK,
+      "m01_2 keyDown 'x' ok");
+  prism_macos_host_stats_t st1 = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st1.ns_ime_keydown_routed_count, st0.ns_ime_keydown_routed_count + 1,
+               "m01_2 keyDown 'x' routed to NSTextInputContext");
+  CHECK_EQ_I32(st1.ns_ime_events_handled, st0.ns_ime_events_handled + 1,
+               "m01_2 keyDown 'x' routed through NSTextInputContext -> insertText:");
+  CHECK_EQ_I32(st1.ns_key_events_handled, st0.ns_key_events_handled,
+               "m01_2 keyDown 'x' did NOT double-dispatch macos_dispatch_ns_key_event");
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "m01_2 snap after 'x'");
+  CHECK(u16_equals_ascii(snap.editor_text_utf16, snap.editor_text_utf16_len, "Hellox"),
+        "m01_2 editor text == 'Hellox' (no duplicate insertion)");
+
+  /* 2. Option+<key> printable character ('π' U+03C0) via keyDown: -> inputContext -> insertText: */
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x23, k_pi, 1, k_p, 1, PRISM_MODIFIER_ALT, 0),
+      PRISM_OK,
+      "m01_2 keyDown Option+p ('π') ok");
+  prism_macos_host_stats_t st2 = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st2.ns_ime_keydown_routed_count, st1.ns_ime_keydown_routed_count + 1,
+               "m01_2 Option+p routed to NSTextInputContext");
+  CHECK_EQ_I32(st2.ns_ime_events_handled, st1.ns_ime_events_handled + 1,
+               "m01_2 Option+p routed through NSTextInputContext -> insertText:");
+  CHECK_EQ_I32(st2.ns_key_events_handled, st1.ns_key_events_handled,
+               "m01_2 Option+p did NOT double-dispatch key event");
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "m01_2 snap after Option+p");
+  const uint16_t expected_hellox_pi[7] = {'H', 'e', 'l', 'l', 'o', 'x', 0x03C0U};
+  CHECK(u16_equals_units(snap.editor_text_utf16, snap.editor_text_utf16_len, expected_hellox_pi, 7),
+        "m01_2 editor text == 'Helloxπ' after Option+p");
+
+  /* 3. Non-composition keys (ArrowLeft, Shift+ArrowLeft, Option+ArrowLeft, Backspace repeat, Cmd+A) */
+  const uint16_t k_left[1] = {NSLeftArrowFunctionKey};
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x7B, k_left, 1, k_left, 1, 0, 0),
+      PRISM_OK,
+      "m01_2 ArrowLeft ok");
+  prism_macos_host_stats_t st3 = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st3.ns_key_events_handled, st2.ns_key_events_handled + 1,
+               "m01_2 ArrowLeft fell back to macos_dispatch_ns_key_event exactly once");
+  CHECK_EQ_I32(st3.last_key_event_tag, PRISM_KEY_CODE_ARROW_LEFT, "m01_2 ArrowLeft tag");
+  CHECK_EQ_I32(st3.last_key_event_mods, 0, "m01_2 ArrowLeft mods == 0");
+  CHECK_EQ_I32(st3.last_key_event_kind, PRISM_KEY_KIND_DOWN, "m01_2 ArrowLeft kind == DOWN");
+  int32_t s_loc = -1, s_len = -1;
+  CHECK_EQ_I32(prism_macos_host_ime_selected_range(host, &s_loc, &s_len), 1, "m01_2 selectedRange after ArrowLeft");
+  CHECK_EQ_I32(s_loc, 6, "m01_2 caret moved left to 6");
+  CHECK_EQ_I32(s_len, 0, "m01_2 selection collapsed");
+
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x7B, k_left, 1, k_left, 1, PRISM_MODIFIER_SHIFT, 0),
+      PRISM_OK,
+      "m01_2 Shift+ArrowLeft ok");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).last_key_event_mods, PRISM_MODIFIER_SHIFT,
+               "m01_2 Shift+ArrowLeft preserved PRISM_MODIFIER_SHIFT");
+  CHECK_EQ_I32(prism_macos_host_ime_selected_range(host, &s_loc, &s_len), 1, "m01_2 selectedRange after Shift+Left");
+  CHECK_EQ_I32(s_loc, 5, "m01_2 Shift+Left extended selection start to 5");
+  CHECK_EQ_I32(s_len, 1, "m01_2 Shift+Left preserved PRISM_MODIFIER_SHIFT (len == 1)");
+
+  const uint16_t k_bs[1] = {0x007FU};
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x33, k_bs, 1, k_bs, 1, 0, 1),
+      PRISM_OK,
+      "m01_2 Backspace repeat ok");
+  prism_macos_host_stats_t st_bs = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st_bs.last_key_event_kind, PRISM_KEY_KIND_REPEAT,
+               "m01_2 Backspace preserved isARepeat == PRISM_KEY_KIND_REPEAT");
+  CHECK_EQ_I32(st_bs.last_key_event_tag, PRISM_KEY_CODE_BACKSPACE, "m01_2 Backspace tag");
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "m01_2 snap after Backspace");
+  const uint16_t expected_hello_pi[6] = {'H', 'e', 'l', 'l', 'o', 0x03C0U};
+  CHECK(u16_equals_units(snap.editor_text_utf16, snap.editor_text_utf16_len, expected_hello_pi, 6),
+        "m01_2 Backspace deleted selected 'x' once -> 'Helloπ'");
+
+  /* Option+ArrowLeft preserves PRISM_MODIFIER_ALT through doCommandBySelector: fallback */
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x7B, k_left, 1, k_left, 1, PRISM_MODIFIER_ALT, 0),
+      PRISM_OK,
+      "m01_2 Option+ArrowLeft ok");
+  prism_macos_host_stats_t st_opt_left = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st_opt_left.last_key_event_tag, PRISM_KEY_CODE_ARROW_LEFT, "m01_2 Option+Left tag");
+  CHECK_EQ_I32(st_opt_left.last_key_event_mods, PRISM_MODIFIER_ALT,
+               "m01_2 Option+Left preserved PRISM_MODIFIER_ALT");
+
+  /* Cmd+A when not composing bypasses inputContext and selects all */
+  const uint16_t k_a[1] = {'a'};
+  int32_t routed_before_cmd_a = st_opt_left.ns_ime_keydown_routed_count;
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x00, k_a, 1, k_a, 1, PRISM_MODIFIER_META, 0),
+      PRISM_OK,
+      "m01_2 Cmd+A ok");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).ns_ime_keydown_routed_count, routed_before_cmd_a,
+               "m01_2 Cmd+A bypassed inputContext when has_marked_text == 0");
+  CHECK_EQ_I32(prism_macos_host_ime_selected_range(host, &s_loc, &s_len), 1, "m01_2 Cmd+A selectedRange");
+  CHECK_EQ_I32(s_loc, 0, "m01_2 Cmd+A start == 0");
+  CHECK_EQ_I32(s_len, 6, "m01_2 Cmd+A len == 6");
+
+  /* 4. Genuine CGEvent Option+e dead-key composition through real keyDown: -> NSTextInputContext (R-03) */
+  const uint16_t k_end[1] = {NSEndFunctionKey};
+  CHECK_EQ_I32(prism_macos_host_send_ns_key_down(host, 0x77, k_end, 1, k_end, 1, 0, 0), PRISM_OK, "m01_2 End key");
+  int32_t dead_marked = 0;
+  @autoreleasepool {
+    NSView *view = prism_macos_host_get_nsview(host);
+    CHECK(view != nil, "m01_2 host NSView non-nil for dead-key test");
+    [[view window] makeFirstResponder:view];
+    NSTextInputContext *ctx = [view inputContext];
+    CHECK(ctx != nil, "m01_2 view inputContext non-nil");
+    [ctx activate];
+    NSString *prev_src = [ctx selectedKeyboardInputSource];
+    NSArray<NSTextInputSourceIdentifier> *sources = [ctx keyboardInputSources];
+    NSString *latin_src = nil;
+    if ([sources containsObject:@"com.apple.keylayout.ABC"]) {
+      latin_src = @"com.apple.keylayout.ABC";
+    } else if ([sources containsObject:@"com.apple.keylayout.US"]) {
+      latin_src = @"com.apple.keylayout.US";
+    }
+    if (latin_src != nil) {
+      [ctx setSelectedKeyboardInputSource:latin_src];
+    }
+
+    int32_t routed_before_dead = prism_macos_host_get_stats(host).ns_ime_keydown_routed_count;
+    CGEventRef cg_opt_e = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)0x0E, true);
+    CHECK(cg_opt_e != NULL, "m01_2 CGEvent Option+e created");
+    CGEventSetFlags(cg_opt_e, kCGEventFlagMaskAlternate);
+    NSEvent *ev_opt_e = [NSEvent eventWithCGEvent:cg_opt_e];
+    CFRelease(cg_opt_e);
+    CHECK(ev_opt_e != nil, "m01_2 NSEvent Option+e created");
+    [view keyDown:ev_opt_e];
+
+    dead_marked = prism_macos_host_ime_has_marked_text(host);
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).ns_ime_keydown_routed_count, routed_before_dead + 1,
+                 "m01_2 CGEvent Option+e routed through NSTextInputContext");
+    if (latin_src != nil) {
+      CHECK_EQ_I32(dead_marked, 1, "m01_2 Option+e on ABC/US layout triggered setMarkedText: ('´')");
+    }
+
+    CGEventRef cg_e = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)0x0E, true);
+    CHECK(cg_e != NULL, "m01_2 CGEvent 'e' created");
+    CGEventSetFlags(cg_e, 0);
+    NSEvent *ev_e = [NSEvent eventWithCGEvent:cg_e];
+    CFRelease(cg_e);
+    CHECK(ev_e != nil, "m01_2 NSEvent 'e' created");
+    [view keyDown:ev_e];
+
+    if (prev_src != nil) {
+      [ctx setSelectedKeyboardInputSource:prev_src];
+    }
+  }
+  CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 0, "m01_2 marked text cleared after follow-up 'e'");
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "m01_2 snap after dead key");
+  if (dead_marked) {
+    /* On ABC/US macOS layout, Option+e sets marked '´' and follow-up 'e' commits 'é' (U+00E9). */
+    CHECK_EQ_I32(snap.editor_text_utf16_len, 7, "m01_2 dead key Option+e + e committed 1 accented char");
+    CHECK_EQ_I32((int32_t)snap.editor_text_utf16[6], 0x00E9, "m01_2 dead key produced 'é' (U+00E9)");
+  } else {
+    CHECK_EQ_I32(snap.editor_text_utf16_len, 7, "m01_2 follow-up 'e' committed cleanly");
+  }
+
+  /* Deterministic IME composition cycle: setMarkedText -> keyDown while has_marked_text==1 routes to inputContext -> insertText & unmarkText */
+  const uint16_t u16_ni[2] = {'n', 'i'};
+  CHECK_EQ_I32(
+      prism_macos_host_ime_set_marked_text(host, u16_ni, 2, 2, 0, PRISM_IME_NO_REPLACEMENT, 0),
+      PRISM_OK,
+      "m01_2 setMarkedText('ni') ok");
+  CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 1, "m01_2 hasMarkedText == 1");
+  int32_t routed_before_marked_key = prism_macos_host_get_stats(host).ns_ime_keydown_routed_count;
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x00, k_a, 1, k_a, 1, PRISM_MODIFIER_CTRL, 0),
+      PRISM_OK,
+      "m01_2 keyDown while has_marked_text==1 ok");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).ns_ime_keydown_routed_count, routed_before_marked_key + 1,
+               "m01_2 keyDown with active marked text routed through NSTextInputContext even with Ctrl");
+  const uint16_t u16_ni_hanzi[1] = {0x4F60U};
+  CHECK_EQ_I32(
+      prism_macos_host_ime_insert_text(host, u16_ni_hanzi, 1, PRISM_IME_NO_REPLACEMENT, 0),
+      PRISM_OK,
+      "m01_2 commit '你' ok");
+  CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 0, "m01_2 marked text cleared after commit");
+  CHECK_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "m01_2 snap after commit");
+  CHECK_EQ_I32(snap.editor_text_utf16_len, 8, "m01_2 editor len == 8 after committing '你'");
+  CHECK_EQ_I32((int32_t)snap.editor_text_utf16[7], 0x4F60, "m01_2 committed char == '你'");
+
+  /* Cancel marked composition via unmarkText */
+  CHECK_EQ_I32(
+      prism_macos_host_ime_set_marked_text(host, u16_ni, 2, 2, 0, PRISM_IME_NO_REPLACEMENT, 0),
+      PRISM_OK,
+      "m01_2 setMarkedText for unmark ok");
+  CHECK_EQ_I32(prism_macos_host_ime_unmark_text(host), PRISM_OK, "m01_2 unmarkText ok");
+  CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 0, "m01_2 unmarkText cleared marked text");
+
+  prism_session_diagnostics_t diag;
+  prism_macos_host_stats_t final_stats;
+  size_t leaked = prism_macos_host_destroy(host, &diag, &final_stats);
+  CHECK_EQ_I32((int32_t)leaked, 0, "m01_2 keydown ime pool leaked 0");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "m01_2 keydown ime strictly clean");
+  CHECK_EQ_I32(final_stats.ct_live_count, 0, "m01_2 keydown ime ct_live == 0");
+  printf("  [ok] m01_2_macos_keydown_ime_input_context_and_option_chars (routed=%d, dead_marked=%d, ime=%d, keys=%d, ct_live=%d)\n",
+         final_stats.ns_ime_keydown_routed_count,
+         dead_marked,
+         final_stats.ns_ime_events_handled,
+         final_stats.ns_key_events_handled,
+         final_stats.ct_live_count);
+}
+
+/* ---- Test 62 (M-01.2 REQ-03): CoreText trailing '\n' / '\r\n' empty line parity with DirectWrite ---- */
+
+static void test_m01_2_coretext_trailing_newline_empty_line_parity(void) {
+  g_tests_run += 1;
+
+  prism_text_pool_t pool;
+  prism_macos_text_engine_t engine;
+  CHECK_EQ_I32(
+      prism_text_pool_init(&pool, 1, prism_macos_text_destroy_callback, &engine),
+      PRISM_OK,
+      "m01_2 trailing nl init pool");
+  prism_macos_text_engine_init(&engine, &pool);
+
+  prism_text_measure_params_t params;
+  memset(&params, 0, sizeof(params));
+  params.font_weight = 400;
+  params.font_style_tag = PRISM_FONT_STYLE_NORMAL;
+  params.wrap_mode_tag = PRISM_TEXT_WRAP_WRAP;
+  params.line_height_kind = PRISM_LINE_HEIGHT_NORMAL;
+  params.max_lines = 0;
+  params.avail_width_kind = PRISM_AVAIL_DEFINITE;
+  params.avail_width_value = 400.0;
+  params.avail_height_kind = PRISM_AVAIL_MAX_CONTENT;
+  params.font_size = 16.0;
+
+  /* Baseline single line: "hello" */
+  const uint16_t u16_hello[5] = {'h', 'e', 'l', 'l', 'o'};
+  prism_text_measure_result_t res_base;
+  memset(&res_base, 0, sizeof(res_base));
+  CHECK_EQ_I32(prism_macos_text_measure(&engine, u16_hello, 5, NULL, 0, &params, &res_base),
+               PRISM_OK, "measure 'hello'");
+  CHECK_EQ_I32(res_base.line_count, 1, "'hello' line_count == 1");
+
+  /* 1. "hello\n" (LF trailing newline) */
+  const uint16_t u16_lf[6] = {'h', 'e', 'l', 'l', 'o', '\n'};
+  prism_text_measure_result_t res_lf;
+  memset(&res_lf, 0, sizeof(res_lf));
+  CHECK_EQ_I32(prism_macos_text_measure(&engine, u16_lf, 6, NULL, 0, &params, &res_lf),
+               PRISM_OK, "measure 'hello\\n'");
+  CHECK_EQ_I32(res_lf.line_count, 2, "'hello\\n' line_count == 2");
+  CHECK(res_lf.height > res_base.height + 4.0, "'hello\\n' measured_height includes trailing empty line");
+
+  int32_t valid = 0;
+  prism_rect_t lf_c0, lf_c5, lf_c6;
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_lf.shaped_text_id, 0, &valid, &lf_c0), PRISM_OK, "lf c0");
+  CHECK_EQ_I32(valid, 1, "lf c0 valid");
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_lf.shaped_text_id, 5, &valid, &lf_c5), PRISM_OK, "lf c5");
+  CHECK_EQ_I32(valid, 1, "lf c5 valid");
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_lf.shaped_text_id, 6, &valid, &lf_c6), PRISM_OK, "lf c6");
+  CHECK_EQ_I32(valid, 1, "lf c6 valid");
+  CHECK(lf_c5.x > 5.0 && fabs(lf_c5.y - lf_c0.y) < 1e-6, "'hello\\n' offset 5 stays on line 0");
+  CHECK(fabs(lf_c6.x) < 1e-6 && lf_c6.y > lf_c0.y + 4.0 && lf_c6.height > 4.0,
+        "'hello\\n' caret_rect(6) lands at trailing empty line start (x=0, y>line0)");
+
+  prism_text_hit_result_t hit;
+  CHECK_EQ_I32(
+      prism_macos_text_hit_test_point(
+          &engine, res_lf.shaped_text_id, 24.0, lf_c6.y + lf_c6.height * 0.5, &valid, &hit),
+      PRISM_OK, "hit trailing empty line in 'hello\\n'");
+  CHECK_EQ_I32(valid, 1, "hit lf line 1 valid");
+  CHECK_EQ_I32(hit.utf16_offset, 6, "hit lf line 1 returns utf16_len (6)");
+  CHECK_EQ_I32(hit.line_index, 1, "hit lf line 1 returns line_index 1");
+
+  /* 2. "hello\r\n" (CRLF trailing newline) */
+  const uint16_t u16_crlf[7] = {'h', 'e', 'l', 'l', 'o', '\r', '\n'};
+  prism_text_measure_result_t res_crlf;
+  memset(&res_crlf, 0, sizeof(res_crlf));
+  CHECK_EQ_I32(prism_macos_text_measure(&engine, u16_crlf, 7, NULL, 0, &params, &res_crlf),
+               PRISM_OK, "measure 'hello\\r\\n'");
+  CHECK_EQ_I32(res_crlf.line_count, 2, "'hello\\r\\n' line_count == 2");
+  CHECK(res_crlf.height > res_base.height + 4.0, "'hello\\r\\n' measured_height includes trailing empty line");
+
+  prism_rect_t crlf_c0, crlf_c7;
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_crlf.shaped_text_id, 0, &valid, &crlf_c0), PRISM_OK, "crlf c0");
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_crlf.shaped_text_id, 7, &valid, &crlf_c7), PRISM_OK, "crlf c7");
+  CHECK(fabs(crlf_c7.x) < 1e-6 && crlf_c7.y > crlf_c0.y + 4.0 && crlf_c7.height > 4.0,
+        "'hello\\r\\n' caret_rect(7) lands at trailing empty line start (x=0, y>line0)");
+  CHECK_EQ_I32(
+      prism_macos_text_hit_test_point(
+          &engine, res_crlf.shaped_text_id, 10.0, crlf_c7.y + crlf_c7.height * 0.5, &valid, &hit),
+      PRISM_OK, "hit trailing empty line in 'hello\\r\\n'");
+  CHECK_EQ_I32(valid, 1, "hit crlf line 1 valid");
+  CHECK_EQ_I32(hit.utf16_offset, 7, "hit crlf line 1 returns utf16_len (7)");
+  CHECK_EQ_I32(hit.line_index, 1, "hit crlf line 1 returns line_index 1");
+
+  /* 3. Single "\n" */
+  const uint16_t u16_only_nl[1] = {'\n'};
+  prism_text_measure_result_t res_nl;
+  memset(&res_nl, 0, sizeof(res_nl));
+  CHECK_EQ_I32(prism_macos_text_measure(&engine, u16_only_nl, 1, NULL, 0, &params, &res_nl),
+               PRISM_OK, "measure '\\n'");
+  CHECK_EQ_I32(res_nl.line_count, 2, "'\\n' line_count == 2");
+  CHECK(res_nl.height > res_base.height + 4.0, "'\\n' measured_height includes 2 lines");
+  prism_rect_t nl_c0, nl_c1;
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_nl.shaped_text_id, 0, &valid, &nl_c0), PRISM_OK, "nl c0");
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_nl.shaped_text_id, 1, &valid, &nl_c1), PRISM_OK, "nl c1");
+  CHECK(fabs(nl_c1.x) < 1e-6 && nl_c1.y > nl_c0.y + 4.0, "'\\n' caret_rect(1) on line 1");
+
+  /* 4. Multi-line "a\nb\n" + selection_rects + max_lines truncation + draw safety */
+  const uint16_t u16_abn[4] = {'a', '\n', 'b', '\n'};
+  prism_text_measure_result_t res_abn;
+  memset(&res_abn, 0, sizeof(res_abn));
+  CHECK_EQ_I32(prism_macos_text_measure(&engine, u16_abn, 4, NULL, 0, &params, &res_abn),
+               PRISM_OK, "measure 'a\\nb\\n'");
+  CHECK_EQ_I32(res_abn.line_count, 3, "'a\\nb\\n' line_count == 3");
+  prism_rect_t abn_c0, abn_c2, abn_c4;
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_abn.shaped_text_id, 0, &valid, &abn_c0), PRISM_OK, "abn c0");
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_abn.shaped_text_id, 2, &valid, &abn_c2), PRISM_OK, "abn c2");
+  CHECK_EQ_I32(prism_macos_text_caret_rect(&engine, res_abn.shaped_text_id, 4, &valid, &abn_c4), PRISM_OK, "abn c4");
+  CHECK(abn_c0.y < abn_c2.y && abn_c2.y < abn_c4.y && fabs(abn_c4.x) < 1e-6,
+        "'a\\nb\\n' carets strictly descend across lines 0 < 1 < 2");
+  CHECK_EQ_I32(
+      prism_macos_text_hit_test_point(
+          &engine, res_abn.shaped_text_id, 8.0, abn_c4.y + abn_c4.height * 0.5, &valid, &hit),
+      PRISM_OK, "hit 'a\\nb\\n' line 2");
+  CHECK_EQ_I32(hit.utf16_offset, 4, "hit 'a\\nb\\n' line 2 offset == 4");
+  CHECK_EQ_I32(hit.line_index, 2, "hit 'a\\nb\\n' line 2 index == 2");
+
+  prism_rect_t sel_buf[8];
+  int32_t sel_count = -1;
+  CHECK_EQ_I32(
+      prism_macos_text_selection_rects(&engine, res_abn.shaped_text_id, 0, 4, sel_buf, 8, &sel_count),
+      PRISM_OK, "selection_rects [0,4] on 'a\\nb\\n' ok without OOB");
+  CHECK_EQ_I32(sel_count, 2, "selection_rects [0,4] on 'a\\nb\\n' yields 2 real line rects");
+
+  /* max_lines truncation must prevent synthetic line past max_lines */
+  prism_text_measure_params_t p_max1 = params;
+  p_max1.max_lines = 1;
+  prism_text_measure_result_t res_lf_max1;
+  memset(&res_lf_max1, 0, sizeof(res_lf_max1));
+  CHECK_EQ_I32(prism_macos_text_measure(&engine, u16_lf, 6, NULL, 0, &p_max1, &res_lf_max1),
+               PRISM_OK, "measure 'hello\\n' max_lines=1");
+  CHECK_EQ_I32(res_lf_max1.line_count, 1, "'hello\\n' with max_lines=1 clamped to 1 line");
+
+  prism_text_measure_params_t p_max2 = params;
+  p_max2.max_lines = 2;
+  prism_text_measure_result_t res_abn_max2;
+  memset(&res_abn_max2, 0, sizeof(res_abn_max2));
+  CHECK_EQ_I32(prism_macos_text_measure(&engine, u16_abn, 4, NULL, 0, &p_max2, &res_abn_max2),
+               PRISM_OK, "measure 'a\\nb\\n' max_lines=2");
+  CHECK_EQ_I32(res_abn_max2.line_count, 2, "'a\\nb\\n' with max_lines=2 clamped to 2 lines");
+
+  /* Draw with underline into offscreen CGContext to prove zero OOB on synthetic line */
+  CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+  CGContextRef cg = CGBitmapContextCreate(
+      NULL, 128, 128, 8, 128 * 4, cs,
+      kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+  CHECK(cg != NULL, "offscreen CGContext created for trailing nl draw test");
+  if (cg != NULL) {
+    CGContextTranslateCTM(cg, 0.0, 128.0);
+    CGContextScaleCTM(cg, 1.0, -1.0);
+    prism_locus_op_t op;
+    memset(&op, 0, sizeof(op));
+    op.opcode = PRISM_LOCUS_OP_DRAW_TEXT_RUN;
+    op.rect.x = 4.0;
+    op.rect.y = 4.0;
+    op.rect.width = 120.0;
+    op.rect.height = 120.0;
+    op.color.r = 0.0;
+    op.color.g = 0.0;
+    op.color.b = 0.0;
+    op.color.a = 1.0;
+    op.text_decoration = 1;
+    op.decoration_thickness = 1.0;
+    op.shaped_text_id = res_lf.shaped_text_id;
+    CHECK_EQ_I32(prism_macos_text_draw(&engine, cg, &op), PRISM_OK, "draw 'hello\\n' ok");
+    op.shaped_text_id = res_crlf.shaped_text_id;
+    CHECK_EQ_I32(prism_macos_text_draw(&engine, cg, &op), PRISM_OK, "draw 'hello\\r\\n' ok");
+    op.shaped_text_id = res_abn.shaped_text_id;
+    CHECK_EQ_I32(prism_macos_text_draw(&engine, cg, &op), PRISM_OK, "draw 'a\\nb\\n' ok");
+    CGContextRelease(cg);
+  }
+  if (cs != NULL) {
+    CGColorSpaceRelease(cs);
+  }
+
+  CHECK_EQ_I32(prism_text_pool_release_layout(&pool, res_base.shaped_text_id), PRISM_OK, "release base");
+  CHECK_EQ_I32(prism_text_pool_release_layout(&pool, res_lf.shaped_text_id), PRISM_OK, "release lf");
+  CHECK_EQ_I32(prism_text_pool_release_layout(&pool, res_crlf.shaped_text_id), PRISM_OK, "release crlf");
+  CHECK_EQ_I32(prism_text_pool_release_layout(&pool, res_nl.shaped_text_id), PRISM_OK, "release nl");
+  CHECK_EQ_I32(prism_text_pool_release_layout(&pool, res_abn.shaped_text_id), PRISM_OK, "release abn");
+  CHECK_EQ_I32(prism_text_pool_release_layout(&pool, res_lf_max1.shaped_text_id), PRISM_OK, "release lf_max1");
+  CHECK_EQ_I32(prism_text_pool_release_layout(&pool, res_abn_max2.shaped_text_id), PRISM_OK, "release abn_max2");
+
+  size_t leaked = prism_text_pool_deinit(&pool);
+  CHECK_EQ_I32((int32_t)leaked, 0, "m01_2 trailing nl pool leaked 0");
+  CHECK_EQ_I32(engine.stats.ct_live_count, 0, "m01_2 trailing nl ct_live == 0");
+  CHECK_EQ_I32(engine.stats.ct_retain_anomalies, 0, "m01_2 trailing nl ct_retain_anomalies == 0");
+  CHECK_EQ_I32(engine.stats.ct_alloc_count, engine.stats.ct_release_count, "m01_2 trailing nl alloc == release");
+  printf("  [ok] m01_2_coretext_trailing_newline_empty_line_parity (lf_h=%.1f base_h=%.1f ct_live=%d)\n",
+         res_lf.height, res_base.height, engine.stats.ct_live_count);
+}
+
+/* ---- Test 63 (M-01.2 REQ-04 macOS): vsync_coalescing=1 firstRectForCharacterRange: zero lag ---- */
+
+static void test_m01_2_macos_vsync_coalescing_ime_first_rect_zero_lag(void) {
+  g_tests_run += 1;
+
+  prism_macos_host_config_t cfg = prism_macos_host_onscreen_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 960.0;
+  cfg.logical_height = 700.0;
+  cfg.scale_factor = 1.0;
+  cfg.vsync_coalescing = 1;
+  cfg.caret_blink_interval_ms = 0;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "m01_2 vsync ime host created");
+  if (host == NULL) return;
+
+  CHECK_EQ_I32(prism_macos_host_set_window_origin(host, 120.0, 240.0), PRISM_OK, "m01_2 set origin");
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m01_2 render initial frame 0");
+
+  CHECK_EQ_I32(
+      prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+      PRISM_OK,
+      "m01_2 focus editor-row-0");
+  int32_t rendered = 0;
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m01_2 tick after focus");
+
+  /* Set marked text "ni" under vsync_coalescing=1 (no VSync tick yet -> needs_frame=1) */
+  prism_macos_host_stats_t st_before_mark = prism_macos_host_get_stats(host);
+  const uint16_t u16_ni[2] = {'n', 'i'};
+  CHECK_EQ_I32(
+      prism_macos_host_ime_set_marked_text(host, u16_ni, 2, 2, 0, PRISM_IME_NO_REPLACEMENT, 0),
+      PRISM_OK,
+      "m01_2 setMarkedText('ni') coalesced ok");
+  prism_macos_host_stats_t st_after_mark = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st_after_mark.commit_calls, st_before_mark.commit_calls,
+               "m01_2 setMarkedText stayed coalesced before firstRect query");
+
+  int32_t a_start = -1, a_len = -1;
+  prism_rect_t sr1;
+  CHECK_EQ_I32(
+      prism_macos_host_ime_first_rect_for_range(host, 5, 2, &a_start, &a_len, &sr1),
+      PRISM_OK,
+      "m01_2 firstRectForCharacterRange(5,2) synced immediately");
+  CHECK_EQ_I32(a_start, 5, "m01_2 sr1 actual_start == 5");
+  CHECK_EQ_I32(a_len, 2, "m01_2 sr1 actual_len == 2");
+  CHECK(sr1.width > 0.0 && sr1.height > 0.0, "m01_2 sr1 positive rect");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).commit_calls, st_before_mark.commit_calls + 1,
+               "m01_2 firstRectForCharacterRange triggered immediate sync refresh");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).ime_first_rect_sync_flushes, 1,
+               "m01_2 ime_first_rect_sync_flushes == 1");
+
+  /* Scroll table down by 24px under vsync_coalescing=1 without VSync tick -> firstRect MUST reflect +24px screen Y immediately */
+  CHECK_EQ_I32(
+      prism_macos_host_send_ns_scroll_wheel(host, 400.0, 200.0, 0.0, 24.0, 1, 0),
+      PRISM_OK,
+      "m01_2 coalesced scrollWheel +24px ok");
+  prism_rect_t sr2;
+  CHECK_EQ_I32(
+      prism_macos_host_ime_first_rect_for_range(host, 5, 2, &a_start, &a_len, &sr2),
+      PRISM_OK,
+      "m01_2 firstRectForCharacterRange after scroll ok");
+  CHECK(fabs((sr2.y - sr1.y) - 24.0) < 0.05,
+        "m01_2 firstRectForCharacterRange zero-lag screen Y shifted +24px without waiting for VSync");
+
+  /* Extend marked text to "nihao" without VSync tick -> firstRect width increases immediately */
+  const uint16_t u16_nihao[5] = {'n', 'i', 'h', 'a', 'o'};
+  CHECK_EQ_I32(
+      prism_macos_host_ime_set_marked_text(host, u16_nihao, 5, 5, 0, PRISM_IME_NO_REPLACEMENT, 0),
+      PRISM_OK,
+      "m01_2 setMarkedText('nihao') coalesced ok");
+  prism_rect_t sr3;
+  CHECK_EQ_I32(
+      prism_macos_host_ime_first_rect_for_range(host, 5, 5, &a_start, &a_len, &sr3),
+      PRISM_OK,
+      "m01_2 firstRectForCharacterRange(5,5) ok");
+  CHECK_EQ_I32(a_len, 5, "m01_2 sr3 actual_len == 5");
+  CHECK(sr3.width > sr2.width + 4.0, "m01_2 sr3 width grew immediately for 'nihao'");
+
+  /* Verify 100 -> 1 mouse move coalescing remains intact */
+  int32_t commits_before_moves = prism_macos_host_get_stats(host).commit_calls;
+  for (int32_t i = 0; i < 100; i++) {
+    CHECK_EQ_I32(prism_macos_host_send_ns_mouse_move(host, 300.0 + (double)(i % 10), 150.0, 0),
+                 PRISM_OK, "m01_2 coalesced mouseMove");
+  }
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).commit_calls, commits_before_moves,
+               "m01_2 100 mouseMoves still coalesced to 0 commits before tick_vsync");
+  rendered = 0;
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m01_2 tick after 100 moves");
+  CHECK_EQ_I32(rendered, 1, "m01_2 single tick rendered coalesced moves");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).commit_calls, commits_before_moves + 1,
+               "m01_2 100 mouseMoves committed in exactly 1 frame");
+
+  prism_session_diagnostics_t diag;
+  prism_macos_host_stats_t final_stats;
+  size_t leaked = prism_macos_host_destroy(host, &diag, &final_stats);
+  CHECK_EQ_I32((int32_t)leaked, 0, "m01_2 vsync ime pool leaked 0");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "m01_2 vsync ime strictly clean");
+  CHECK_EQ_I32(final_stats.ct_live_count, 0, "m01_2 vsync ime ct_live == 0");
+  printf("  [ok] m01_2_macos_vsync_coalescing_ime_first_rect_zero_lag (flushes=%d dy=%.1f w1=%.1f w3=%.1f)\n",
+         final_stats.ime_first_rect_sync_flushes, sr2.y - sr1.y, sr1.width, sr3.width);
+}
+
+/* ---- Q-02 M-02.1 (REQ-06): Wire MenuUpdate builder & macOS menu slot-0 / keyWindow / source / F13..F24 / focus-priority edit shortcuts ---- */
+
+typedef struct test_menu_action_spec {
+  int32_t item_id;
+  int32_t command_id;
+  const char *title;
+  int32_t key_tag;
+  int32_t key_arg;
+  int32_t modifiers;
+} test_menu_action_spec_t;
+
+static void write_u16_le_ascii(uint8_t *dst, const char *ascii) {
+  size_t n = strlen(ascii);
+  for (size_t i = 0; i < n; i++) {
+    dst[i * 2] = (uint8_t)ascii[i];
+    dst[i * 2 + 1] = 0;
+  }
+}
+
+static size_t build_single_root_menu_update_for_test(
+    uint8_t *buf,
+    size_t cap,
+    int32_t seq,
+    int32_t root_id,
+    const char *root_title,
+    const test_menu_action_spec_t *actions,
+    int32_t action_count) {
+  int32_t root_title_len = (int32_t)strlen(root_title);
+  int32_t upserts_off = prism_menu_update_upserts_offset(1, 0);
+  int32_t root_rec_bytes = prism_menu_node_record_aligned_bytes(action_count, root_title_len, 0);
+  if (upserts_off < 0 || root_rec_bytes < 0) {
+    return 0;
+  }
+  int64_t total = (int64_t)upserts_off + (int64_t)root_rec_bytes;
+  for (int32_t i = 0; i < action_count; i++) {
+    int32_t tlen = (int32_t)strlen(actions[i].title);
+    int32_t rbytes = prism_menu_node_record_aligned_bytes(0, tlen, 0);
+    if (rbytes < 0) {
+      return 0;
+    }
+    total += (int64_t)rbytes;
+  }
+  if ((size_t)total > cap) {
+    return 0;
+  }
+  memset(buf, 0, (size_t)total);
+
+  /* Header (32B) */
+  write_u32_le(buf + 0, PRISM_MENU_UPDATE_MAGIC);
+  write_i32_le(buf + 4, PRISM_PROTOCOL_VERSION);
+  write_i32_le(buf + 8, (int32_t)total);
+  write_i32_le(buf + 12, seq);
+  write_i32_le(buf + 16, PRISM_MENU_UPDATE_FLAG_FULL_RESET);
+  write_i32_le(buf + 20, 1); /* root_count = 1 */
+  write_i32_le(buf + 24, 0); /* remove_count = 0 */
+  write_i32_le(buf + 28, 1 + action_count); /* upsert_count */
+  write_i32_le(buf + 32, root_id);
+
+  /* Root submenu record */
+  uint8_t *p = buf + upserts_off;
+  write_i32_le(p + 0, root_id);
+  write_i32_le(p + 4, 0);
+  write_i32_le(p + 8, PRISM_MENU_ITEM_KIND_SUBMENU);
+  write_i32_le(p + 12, 0);
+  write_i32_le(p + 16, PRISM_MENU_STATE_ENABLED | PRISM_MENU_STATE_EFFECTIVE_ENABLED);
+  write_i32_le(p + 20, PRISM_MENU_SHORTCUT_KEY_NONE);
+  write_i32_le(p + 24, 0);
+  write_i32_le(p + 28, 0);
+  write_i32_le(p + 32, action_count);
+  write_i32_le(p + 36, root_title_len);
+  write_i32_le(p + 40, 0);
+  write_i32_le(p + 44, 0);
+  uint8_t *rp = p + PRISM_MENU_NODE_HEADER_BYTES;
+  for (int32_t i = 0; i < action_count; i++) {
+    write_i32_le(rp + (size_t)i * 4U, actions[i].item_id);
+  }
+  write_u16_le_ascii(rp + (size_t)action_count * 4U, root_title);
+  p += root_rec_bytes;
+
+  /* Child action records */
+  for (int32_t i = 0; i < action_count; i++) {
+    int32_t tlen = (int32_t)strlen(actions[i].title);
+    int32_t rbytes = prism_menu_node_record_aligned_bytes(0, tlen, 0);
+    write_i32_le(p + 0, actions[i].item_id);
+    write_i32_le(p + 4, root_id);
+    write_i32_le(p + 8, PRISM_MENU_ITEM_KIND_ACTION);
+    write_i32_le(p + 12, actions[i].command_id);
+    write_i32_le(p + 16, PRISM_MENU_STATE_ENABLED | PRISM_MENU_STATE_EFFECTIVE_ENABLED);
+    write_i32_le(p + 20, actions[i].key_tag);
+    write_i32_le(p + 24, actions[i].key_arg);
+    write_i32_le(p + 28, actions[i].modifiers);
+    write_i32_le(p + 32, 0);
+    write_i32_le(p + 36, tlen);
+    write_i32_le(p + 40, 0);
+    write_i32_le(p + 44, 0);
+    write_u16_le_ascii(p + PRISM_MENU_NODE_HEADER_BYTES, actions[i].title);
+    p += rbytes;
+  }
+  return (size_t)total;
+}
+
+static NSEvent *make_test_key_down_event(
+    NSWindow *win,
+    uint16_t key_code,
+    NSString *chars,
+    NSString *chars_ign,
+    NSEventModifierFlags flags) {
+  return [NSEvent keyEventWithType:NSEventTypeKeyDown
+                          location:NSMakePoint(0.0, 0.0)
+                     modifierFlags:flags
+                         timestamp:0.0
+                      windowNumber:(win != nil ? [win windowNumber] : 0)
+                           context:nil
+                        characters:(chars != nil ? chars : @"")
+       charactersIgnoringModifiers:(chars_ign != nil ? chars_ign : @"")
+                         isARepeat:NO
+                           keyCode:key_code];
+}
+
+#define REQ06_EXPECT(cond, msg)                                                \
+  do {                                                                         \
+    if (!(cond)) {                                                             \
+      fprintf(stderr, "FAIL [%s:%d]: %s\n", __FILE__, __LINE__, (msg));        \
+      g_failures += 1;                                                         \
+    }                                                                          \
+  } while (0)
+
+#define REQ06_EXPECT_EQ_I32(actual, expected, msg)                             \
+  do {                                                                         \
+    int32_t _a = (actual);                                                     \
+    int32_t _e = (expected);                                                   \
+    if (_a != _e) {                                                            \
+      fprintf(stderr, "FAIL [%s:%d]: %s (actual=%d expected=%d)\n", __FILE__,  \
+              __LINE__, (msg), _a, _e);                                        \
+      g_failures += 1;                                                         \
+    }                                                                          \
+  } while (0)
+
+static void test_m02_1_req06_macos_app_menu_slot0_and_key_window_gating(void) {
+  g_tests_run += 1;
+
+  REQ06_EXPECT_EQ_I32(prism_macos_menu_live_object_count(), 0,
+                      "req06 slot0: menu_live == 0 before test");
+
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 1000.0;
+  cfg.logical_height = 600.0;
+  cfg.use_isolated_pasteboard = 1;
+
+  prism_macos_host_t *w1 = prism_macos_host_create(&cfg);
+  CHECK(w1 != NULL, "req06 slot0: create w1");
+  CHECK_EQ_I32(prism_macos_host_render_frame(w1), PRISM_OK, "req06 slot0: render w1");
+
+  @autoreleasepool {
+    NSMenu *mm1 = prism_macos_host_get_main_menu(w1);
+    REQ06_EXPECT(mm1 != nil && [NSApp mainMenu] == mm1, "req06 slot0: w1 attached to NSApp.mainMenu");
+    int32_t top_count = (int32_t)[[mm1 itemArray] count];
+    REQ06_EXPECT_EQ_I32(top_count, 4,
+                        "req06 slot0: mainMenu has 4 top items (AppMenu + File + View + Window)");
+
+    /* Inspect slot 0 standard macOS Application Menu */
+    NSMenuItem *appTop = (top_count > 0) ? [mm1 itemAtIndex:0] : nil;
+    NSMenu *appSub = [appTop submenu];
+    REQ06_EXPECT(appTop != nil && [[appTop title] length] > 0, "req06 slot0: slot 0 title non-empty");
+    REQ06_EXPECT(appSub != nil, "req06 slot0: slot 0 has Application Menu submenu");
+    int32_t app_sub_count = (appSub != nil) ? (int32_t)[[appSub itemArray] count] : 0;
+    REQ06_EXPECT_EQ_I32(app_sub_count, 5,
+                        "req06 slot0: Application Menu has 5 items");
+    if (app_sub_count >= 5) {
+      NSMenuItem *hideItem = [appSub itemAtIndex:0];
+      NSMenuItem *hideOthersItem = [appSub itemAtIndex:1];
+      NSMenuItem *showAllItem = [appSub itemAtIndex:2];
+      NSMenuItem *sepItem = [appSub itemAtIndex:3];
+      NSMenuItem *quitItem = [appSub itemAtIndex:4];
+      REQ06_EXPECT([hideItem action] == @selector(hide:) && [hideItem target] == NSApp &&
+                       [[hideItem keyEquivalent] isEqualToString:@"h"] &&
+                       [hideItem keyEquivalentModifierMask] == NSEventModifierFlagCommand,
+                   "req06 slot0: Hide item wired to NSApp hide: Cmd+H");
+      REQ06_EXPECT([hideOthersItem action] == @selector(hideOtherApplications:) &&
+                       [hideOthersItem target] == NSApp &&
+                       [[hideOthersItem keyEquivalent] isEqualToString:@"h"] &&
+                       [hideOthersItem keyEquivalentModifierMask] ==
+                           (NSEventModifierFlagCommand | NSEventModifierFlagOption),
+                   "req06 slot0: Hide Others item wired to NSApp hideOtherApplications: Cmd+Opt+H");
+      REQ06_EXPECT([showAllItem action] == @selector(unhideAllApplications:) &&
+                       [showAllItem target] == NSApp,
+                   "req06 slot0: Show All item wired to NSApp unhideAllApplications:");
+      REQ06_EXPECT([sepItem isSeparatorItem], "req06 slot0: index 3 is separator");
+      REQ06_EXPECT([quitItem action] == @selector(terminate:) && [quitItem target] == NSApp &&
+                       [[quitItem keyEquivalent] isEqualToString:@"q"] &&
+                       [quitItem keyEquivalentModifierMask] == NSEventModifierFlagCommand,
+                   "req06 slot0: Quit item wired to NSApp terminate: Cmd+Q");
+    }
+
+    if (top_count >= 4) {
+      REQ06_EXPECT([[[mm1 itemAtIndex:1] title] isEqualToString:@"File"], "req06 slot0: slot 1 == File");
+      REQ06_EXPECT([[[mm1 itemAtIndex:2] title] isEqualToString:@"View"], "req06 slot0: slot 2 == View");
+      REQ06_EXPECT([[[mm1 itemAtIndex:3] title] isEqualToString:@"Window"], "req06 slot0: slot 3 == Window");
+    }
+
+    /* Popup menu (root_item_id == 0) must NOT include slot 0 Application Menu */
+    NSMenu *popupRoot = prism_macos_host_create_native_popup_menu(w1, 0);
+    REQ06_EXPECT(popupRoot != nil, "req06 slot0: root popup created");
+    REQ06_EXPECT_EQ_I32((int32_t)[[popupRoot itemArray] count], 3,
+                        "req06 slot0: root popup has only 3 business menus (no Application Menu)");
+    REQ06_EXPECT([[[popupRoot itemAtIndex:0] title] isEqualToString:@"File"],
+                 "req06 slot0: root popup index 0 == File");
+    popupRoot = nil;
+
+    /* Incremental update, menu rebuild, and full reset must all preserve slot 0 without duplication */
+    REQ06_EXPECT_EQ_I32(
+        prism_macos_host_send_workspace_action(w1, PRISM_WORKSPACE_ACTION_TOGGLE_MENU_SAVE_ENABLED, -1, 0),
+        PRISM_OK, "req06 slot0: incremental update");
+    REQ06_EXPECT_EQ_I32((int32_t)[[mm1 itemArray] count], 4, "req06 slot0: count == 4 after incremental update");
+    REQ06_EXPECT([mm1 itemAtIndex:0] == appTop, "req06 slot0: slot 0 preserved on incremental update");
+
+    REQ06_EXPECT_EQ_I32(
+        prism_macos_host_send_workspace_action(w1, PRISM_WORKSPACE_ACTION_REBUILD_MENU, 0, 0),
+        PRISM_OK, "req06 slot0: rebuild menu");
+    REQ06_EXPECT_EQ_I32(prism_macos_host_menu_request_full_reset(w1), PRISM_OK, "req06 slot0: full reset");
+    REQ06_EXPECT_EQ_I32(prism_macos_host_render_frame(w1), PRISM_OK, "req06 slot0: render after full reset");
+    int32_t post_reset_count = (int32_t)[[mm1 itemArray] count];
+    REQ06_EXPECT_EQ_I32(post_reset_count, 4, "req06 slot0: count == 4 after full reset");
+    if (post_reset_count >= 2 && [[[mm1 itemAtIndex:0] submenu] numberOfItems] >= 5) {
+      REQ06_EXPECT([[[[mm1 itemAtIndex:0] submenu] itemAtIndex:4] action] == @selector(terminate:),
+                   "req06 slot0: slot 0 Application Menu intact after full reset");
+      REQ06_EXPECT([[[mm1 itemAtIndex:1] title] isEqualToString:@"File"],
+                   "req06 slot0: slot 1 == File after full reset");
+    }
+  }
+
+  /* Key-window gating: once w1 is active key window, creating/flushing background w2 must NOT steal mainMenu */
+  @autoreleasepool {
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:NSWindowDidBecomeKeyNotification
+                      object:prism_macos_host_get_nswindow(w1)];
+  }
+  REQ06_EXPECT_EQ_I32(nsapp_main_menu_matches_host(w1), 1, "req06 keyWin: w1 owns mainMenu as key window");
+
+  prism_macos_host_t *w2 = prism_macos_host_create(&cfg);
+  CHECK(w2 != NULL, "req06 keyWin: create background w2");
+  REQ06_EXPECT_EQ_I32(prism_macos_host_render_frame(w2), PRISM_OK, "req06 keyWin: initial render background w2");
+  REQ06_EXPECT_EQ_I32(nsapp_main_menu_matches_host(w1), 1,
+                      "req06 keyWin: background w2 initial flush must NOT steal NSApp.mainMenu from key w1");
+
+  REQ06_EXPECT_EQ_I32(
+      prism_macos_host_send_workspace_action(w2, PRISM_WORKSPACE_ACTION_TOGGLE_MENU_SAVE_ENABLED, -1, 0),
+      PRISM_OK, "req06 keyWin: background w2 incremental update");
+  REQ06_EXPECT_EQ_I32(nsapp_main_menu_matches_host(w1), 1,
+                      "req06 keyWin: background w2 update preserves key w1 mainMenu");
+
+  /* When w2 becomes key window, NSApp.mainMenu switches to w2 */
+  @autoreleasepool {
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:NSWindowDidBecomeKeyNotification
+                      object:prism_macos_host_get_nswindow(w2)];
+  }
+  REQ06_EXPECT_EQ_I32(nsapp_main_menu_matches_host(w2), 1,
+                      "req06 keyWin: w2 becoming key switches NSApp.mainMenu to w2");
+
+  /* Background update on w1 while w2 is key must NOT steal mainMenu */
+  REQ06_EXPECT_EQ_I32(
+      prism_macos_host_send_workspace_action(w1, PRISM_WORKSPACE_ACTION_REBUILD_MENU, 0, 0),
+      PRISM_OK, "req06 keyWin: background w1 rebuild while w2 is key");
+  REQ06_EXPECT_EQ_I32(nsapp_main_menu_matches_host(w2), 1,
+                      "req06 keyWin: background w1 rebuild preserves key w2 mainMenu");
+
+  /* Switching key back to w1 restores w1 mainMenu */
+  @autoreleasepool {
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:NSWindowDidBecomeKeyNotification
+                      object:prism_macos_host_get_nswindow(w1)];
+  }
+  REQ06_EXPECT_EQ_I32(nsapp_main_menu_matches_host(w1), 1,
+                      "req06 keyWin: w1 becoming key restores w1 mainMenu");
+
+  prism_session_diagnostics_t d1, d2;
+  prism_macos_host_stats_t s1, s2;
+  REQ06_EXPECT_EQ_I32((int32_t)prism_macos_host_destroy(w2, &d2, &s2), 0, "req06 keyWin: destroy w2 clean");
+  REQ06_EXPECT_EQ_I32(nsapp_main_menu_matches_host(w1), 1, "req06 keyWin: destroying w2 preserves key w1 mainMenu");
+  REQ06_EXPECT_EQ_I32((int32_t)prism_macos_host_destroy(w1, &d1, &s1), 0, "req06 keyWin: destroy w1 clean");
+  REQ06_EXPECT_EQ_I32(d1.is_strictly_clean, 1, "req06 slot0/keyWin: runtime strictly clean");
+  @autoreleasepool {
+    REQ06_EXPECT(![[NSApp mainMenu] isKindOfClass:[PrismMacosMenu class]],
+                 "req06 slot0/keyWin: PrismMacosMenu detached from NSApp.mainMenu after teardown");
+  }
+  REQ06_EXPECT_EQ_I32(prism_macos_menu_live_object_count(), 0,
+                      "req06 slot0/keyWin: menu_live == 0 after teardown");
+
+  printf("  [ok] m02_1_req06_macos_app_menu_slot0_and_key_window_gating (menu_live=%d, runtime_clean=%d)\n",
+         prism_macos_menu_live_object_count(),
+         prism_bridge_runtime_is_clean());
+}
+
+static void test_m02_1_req06_macos_menu_command_source_and_f13_f24(void) {
+  g_tests_run += 1;
+
+  REQ06_EXPECT_EQ_I32(prism_macos_menu_live_object_count(), 0,
+                      "req06 source/F24: menu_live == 0 before test");
+
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 1000.0;
+  cfg.logical_height = 600.0;
+  cfg.use_isolated_pasteboard = 1;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "req06 source/F24: create host");
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "req06 source/F24: render initial");
+
+  prism_macos_host_stats_t st;
+  prism_workspace_snapshot_t snap;
+
+  @autoreleasepool {
+    NSMenu *mainMenu = prism_macos_host_get_main_menu(host);
+    NSWindow *win = prism_macos_host_get_nswindow(host);
+    REQ06_EXPECT(mainMenu != nil && win != nil, "req06 source/F24: mainMenu & win valid");
+    NSMenuItem *saveItem = prism_macos_host_menu_item_for_command(host, PRISM_WORKSPACE_CMD_SAVE);
+    NSMenu *fileMenu = [saveItem menu];
+    REQ06_EXPECT(fileMenu != nil, "req06 source/F24: File submenu owns Save item");
+
+    /* 1. Direct menu click -> PRISM_MENU_COMMAND_SOURCE_MENU */
+    if (fileMenu != nil) {
+      NSInteger saveIdx = [fileMenu indexOfItem:saveItem];
+      if (saveIdx >= 0) {
+        [fileMenu performActionForItemAtIndex:saveIdx];
+      }
+    }
+    st = prism_macos_host_get_stats(host);
+    REQ06_EXPECT_EQ_I32(st.menu_last_command_source, PRISM_MENU_COMMAND_SOURCE_MENU,
+                        "req06 source: direct menu click reports PRISM_MENU_COMMAND_SOURCE_MENU");
+    REQ06_EXPECT_EQ_I32(st.menu_commands_via_menu, 1, "req06 source: via_menu == 1");
+    REQ06_EXPECT_EQ_I32(st.menu_commands_via_accelerator, 0, "req06 source: via_accel == 0");
+
+    /* 2. Direct AppKit [mainMenu performKeyEquivalent:] (NOT wrapper) -> PRISM_MENU_COMMAND_SOURCE_ACCELERATOR */
+    NSEvent *cmdS = make_test_key_down_event(win, 0x01, @"s", @"s", NSEventModifierFlagCommand);
+    REQ06_EXPECT([mainMenu performKeyEquivalent:cmdS] == YES,
+                 "req06 source: direct [mainMenu performKeyEquivalent:Cmd+S] handled");
+    st = prism_macos_host_get_stats(host);
+    REQ06_EXPECT_EQ_I32(st.menu_last_command_source, PRISM_MENU_COMMAND_SOURCE_ACCELERATOR,
+                        "req06 source: direct [mainMenu performKeyEquivalent:] reports ACCELERATOR");
+    REQ06_EXPECT_EQ_I32(st.menu_commands_via_accelerator, 1, "req06 source: via_accel == 1");
+    REQ06_EXPECT_EQ_I32(st.menu_commands_via_menu, 1, "req06 source: via_menu unchanged == 1");
+
+    /* 3. Wrapper prism_macos_host_perform_menu_key_equivalent -> ACCELERATOR */
+    const uint16_t u16_s[1] = {'s'};
+    REQ06_EXPECT_EQ_I32(
+        prism_macos_host_perform_menu_key_equivalent(host, 0x01, u16_s, 1, u16_s, 1, PRISM_MODIFIER_META),
+        1, "req06 source: wrapper Cmd+S handled");
+    st = prism_macos_host_get_stats(host);
+    REQ06_EXPECT_EQ_I32(st.menu_last_command_source, PRISM_MENU_COMMAND_SOURCE_ACCELERATOR,
+                        "req06 source: wrapper performKeyEquivalent reports ACCELERATOR");
+    REQ06_EXPECT_EQ_I32(st.menu_commands_via_accelerator, 2, "req06 source: via_accel == 2");
+
+    /* 4. Inject MenuUpdate covering F1..F24 (unique command_ids) + verify F0/F25 rejected by wire */
+    test_menu_action_spec_t specs[24];
+    char titles[24][16];
+    for (int32_t f = 1; f <= 24; f++) {
+      snprintf(titles[f - 1], sizeof(titles[f - 1]), "Action F%d", f);
+      specs[f - 1].item_id = 500 + f;
+      specs[f - 1].command_id = (f == 13) ? PRISM_WORKSPACE_CMD_NEW_ITEM
+                                          : ((f == 24) ? PRISM_WORKSPACE_CMD_SAVE : (2000 + f));
+      specs[f - 1].title = titles[f - 1];
+      specs[f - 1].key_tag = PRISM_KEY_CODE_F;
+      specs[f - 1].key_arg = f;
+      specs[f - 1].modifiers = (f == 13 || f == 24) ? PRISM_MODIFIER_META : 0;
+    }
+
+    uint8_t wire_buf[8192];
+    size_t wire_len = build_single_root_menu_update_for_test(
+        wire_buf, sizeof(wire_buf), 900, 400, "Tools", specs, 24);
+    REQ06_EXPECT(wire_len > 0, "req06 F1..F24: wire menu update built");
+    REQ06_EXPECT_EQ_I32(
+        prism_macos_host_apply_menu_update_for_test(host, wire_buf, (int32_t)wire_len),
+        PRISM_OK, "req06 F1..F24: applied test menu update");
+    st = prism_macos_host_get_stats(host);
+    REQ06_EXPECT_EQ_I32(st.menu_decode_errors, 0, "req06 F1..F24: 0 decode errors");
+
+    REQ06_EXPECT_EQ_I32((int32_t)[[mainMenu itemArray] count], 2,
+                        "req06 F1..F24: mainMenu has slot 0 AppMenu + slot 1 Tools");
+    if ([[mainMenu itemArray] count] >= 2) {
+      REQ06_EXPECT([[[mainMenu itemAtIndex:1] title] isEqualToString:@"Tools"],
+                   "req06 F1..F24: slot 1 == Tools");
+    }
+
+    int32_t fn_mismatches = 0;
+    for (int32_t f = 1; f <= 24; f++) {
+      NSMenuItem *it = prism_macos_host_menu_item_for_id(host, 500 + f);
+      NSString *ke = (it != nil) ? [it keyEquivalent] : @"";
+      unichar expected_u = (unichar)(NSF1FunctionKey + (f - 1));
+      if (it == nil || [ke length] != 1 || [ke characterAtIndex:0] != expected_u) {
+        fn_mismatches += 1;
+      }
+    }
+    REQ06_EXPECT_EQ_I32(fn_mismatches, 0,
+                        "req06 F1..F24: all 24 function keys map to NSF1FunctionKey..NSF24FunctionKey");
+
+    /* Out-of-range F0 and F25 must be rejected cleanly by wire validation */
+    test_menu_action_spec_t bad_f0_spec = {590, 2090, "Invalid F0", PRISM_KEY_CODE_F, 0, PRISM_MODIFIER_META};
+    test_menu_action_spec_t bad_f25_spec = {591, 2091, "Invalid F25", PRISM_KEY_CODE_F, 25, PRISM_MODIFIER_META};
+    uint8_t bad_buf[1024];
+    prism_menu_update_view_t bad_view;
+    int32_t bad_err = 0;
+    size_t bad_len0 = build_single_root_menu_update_for_test(bad_buf, sizeof(bad_buf), 901, 401, "Bad0", &bad_f0_spec, 1);
+    REQ06_EXPECT(bad_len0 > 0 && prism_decode_menu_update(bad_buf, bad_len0, &bad_view, &bad_err) != PRISM_OK,
+                 "req06 F0 negative control rejected by wire validation");
+    size_t bad_len25 = build_single_root_menu_update_for_test(bad_buf, sizeof(bad_buf), 902, 402, "Bad25", &bad_f25_spec, 1);
+    REQ06_EXPECT(bad_len25 > 0 && prism_decode_menu_update(bad_buf, bad_len25, &bad_view, &bad_err) != PRISM_OK,
+                 "req06 F25 negative control rejected by wire validation");
+
+    REQ06_EXPECT_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap before F13");
+    int32_t cmds_before_fn = snap.app_menu_command_count;
+
+    unichar u_f13 = (unichar)NSF13FunctionKey;
+    NSString *s_f13 = [[NSString alloc] initWithCharacters:&u_f13 length:1];
+    NSEvent *ev_f13 = make_test_key_down_event(win, 0x69, s_f13, s_f13, NSEventModifierFlagCommand);
+    REQ06_EXPECT([mainMenu performKeyEquivalent:ev_f13] == YES,
+                 "req06 F13: direct [mainMenu performKeyEquivalent:Cmd+F13] handled");
+    st = prism_macos_host_get_stats(host);
+    REQ06_EXPECT_EQ_I32(st.menu_last_command_source, PRISM_MENU_COMMAND_SOURCE_ACCELERATOR,
+                        "req06 F13: direct [mainMenu performKeyEquivalent:] reports ACCELERATOR");
+    REQ06_EXPECT_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after F13");
+    REQ06_EXPECT_EQ_I32(snap.app_menu_command_count, cmds_before_fn + 1, "req06 F13 fired NEW_ITEM");
+    REQ06_EXPECT_EQ_I32(snap.last_app_menu_command_id, PRISM_WORKSPACE_CMD_NEW_ITEM, "req06 F13 cmd == NEW_ITEM");
+
+    const uint16_t u16_f24[1] = {(uint16_t)NSF24FunctionKey};
+    REQ06_EXPECT_EQ_I32(
+        prism_macos_host_perform_menu_key_equivalent(
+            host, 0, u16_f24, 1, u16_f24, 1, PRISM_MODIFIER_META),
+        1, "req06 F24: wrapper performKeyEquivalent Cmd+F24 handled");
+    st = prism_macos_host_get_stats(host);
+    REQ06_EXPECT_EQ_I32(st.menu_last_command_source, PRISM_MENU_COMMAND_SOURCE_ACCELERATOR,
+                        "req06 F24: wrapper reports ACCELERATOR");
+    REQ06_EXPECT_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after F24");
+    REQ06_EXPECT_EQ_I32(snap.app_menu_command_count, cmds_before_fn + 2, "req06 F24 fired SAVE");
+    REQ06_EXPECT_EQ_I32(snap.last_app_menu_command_id, PRISM_WORKSPACE_CMD_SAVE, "req06 F24 cmd == SAVE");
+  }
+
+  prism_session_diagnostics_t diag;
+  prism_macos_host_stats_t final_st;
+  REQ06_EXPECT_EQ_I32((int32_t)prism_macos_host_destroy(host, &diag, &final_st), 0,
+                      "req06 source/F24: destroy clean");
+  REQ06_EXPECT_EQ_I32(diag.is_strictly_clean, 1, "req06 source/F24: runtime strictly clean");
+  REQ06_EXPECT_EQ_I32(prism_macos_menu_live_object_count(), 0, "req06 source/F24: menu_live == 0");
+
+  printf("  [ok] m02_1_req06_macos_menu_command_source_and_f13_f24 (via_menu=%d, via_accel=%d, menu_live=%d)\n",
+         final_st.menu_commands_via_menu,
+         final_st.menu_commands_via_accelerator,
+         prism_macos_menu_live_object_count());
+}
+
+static void test_m02_1_req06_macos_focus_priority_standard_edit_shortcuts(void) {
+  g_tests_run += 1;
+
+  REQ06_EXPECT_EQ_I32(prism_macos_menu_live_object_count(), 0,
+                      "req06 edit-prio: menu_live == 0 before test");
+
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 1000.0;
+  cfg.logical_height = 600.0;
+  cfg.use_isolated_pasteboard = 1;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "req06 edit-prio: create host");
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "req06 edit-prio: render initial");
+
+  const test_menu_action_spec_t specs[11] = {
+      {601, PRISM_WORKSPACE_CMD_NEW_ITEM, "Global Copy", PRISM_KEY_CODE_CHAR, 'c', PRISM_MODIFIER_META},
+      {602, PRISM_WORKSPACE_CMD_SAVE, "Global Paste", PRISM_KEY_CODE_CHAR, 'v', PRISM_MODIFIER_META},
+      {603, PRISM_WORKSPACE_CMD_EXPORT_CSV, "Global Cut", PRISM_KEY_CODE_CHAR, 'x', PRISM_MODIFIER_META},
+      {604, PRISM_WORKSPACE_CMD_RESET_SPLIT, "Global Undo", PRISM_KEY_CODE_CHAR, 'z', PRISM_MODIFIER_META},
+      {605, 3001, "Global Redo Shift+Z", PRISM_KEY_CODE_CHAR, 'z',
+       PRISM_MODIFIER_META | PRISM_MODIFIER_SHIFT},
+      {606, 3002, "Global Redo Y", PRISM_KEY_CODE_CHAR, 'y', PRISM_MODIFIER_META},
+      {607, 3003, "Global Select All", PRISM_KEY_CODE_CHAR, 'a', PRISM_MODIFIER_META},
+      {608, 3004, "Global Save S", PRISM_KEY_CODE_CHAR, 's', PRISM_MODIFIER_META},
+      {609, 3005, "Global Shift+C", PRISM_KEY_CODE_CHAR, 'c',
+       PRISM_MODIFIER_META | PRISM_MODIFIER_SHIFT},
+      {610, 3006, "Global Opt+C", PRISM_KEY_CODE_CHAR, 'c',
+       PRISM_MODIFIER_META | PRISM_MODIFIER_ALT},
+      {611, 3007, "Global F13", PRISM_KEY_CODE_F, 13, PRISM_MODIFIER_META},
+  };
+  uint8_t wire_buf[8192];
+  size_t wire_len = build_single_root_menu_update_for_test(
+      wire_buf, sizeof(wire_buf), 950, 450, "Edit", specs, 11);
+  prism_interaction_state_t ist;
+  prism_workspace_snapshot_t snap;
+  prism_macos_host_stats_t st;
+
+  REQ06_EXPECT(wire_len > 0, "req06 edit-prio: wire menu built");
+  REQ06_EXPECT_EQ_I32(
+      prism_macos_host_apply_menu_update_for_test(host, wire_buf, (int32_t)wire_len),
+      PRISM_OK, "req06 edit-prio: applied conflicting Edit menu");
+  st = prism_macos_host_get_stats(host);
+  REQ06_EXPECT_EQ_I32(st.menu_decode_errors, 0, "req06 edit-prio: 0 decode errors");
+
+  REQ06_EXPECT_EQ_I32(
+      prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+      PRISM_OK, "req06 edit-prio: focus editor");
+  REQ06_EXPECT_EQ_I32(prism_macos_host_query_interaction_state(host, &ist), PRISM_OK, "query ist focused");
+  REQ06_EXPECT_EQ_I32(ist.has_focused_editor, 1, "req06 edit-prio: has_focused_editor == 1");
+
+  const uint16_t u16_a[1] = {'a'};
+  const uint16_t u16_c[1] = {'c'};
+  const uint16_t u16_v[1] = {'v'};
+  const uint16_t u16_x[1] = {'x'};
+  const uint16_t u16_z[1] = {'z'};
+  const uint16_t u16_Z[1] = {'Z'};
+  const uint16_t u16_y[1] = {'y'};
+  const uint16_t u16_s[1] = {'s'};
+  const uint16_t u16_C[1] = {'C'};
+  const uint16_t u16_hello[10] = {'H', 'e', 'l', 'l', 'o', 'P', 'r', 'i', 's', 'm'};
+
+  REQ06_EXPECT_EQ_I32(
+      prism_macos_host_send_ns_key_down(host, 0x00, u16_a, 1, u16_a, 1, PRISM_MODIFIER_META, 0),
+      PRISM_OK, "seed select all");
+  REQ06_EXPECT_EQ_I32(
+      prism_macos_host_ime_insert_text(host, u16_hello, 10, -1, 0),
+      PRISM_OK, "seed insert HelloPrism");
+  const uint16_t u16_sentinel[3] = {'O', 'L', 'D'};
+  REQ06_EXPECT_EQ_I32(prism_macos_host_pasteboard_write_utf16(host, u16_sentinel, 3), PRISM_OK, "seed pasteboard");
+
+  @autoreleasepool {
+    NSWindow *win = prism_macos_host_get_nswindow(host);
+    NSView *view = prism_macos_host_get_nsview(host);
+    NSMenu *mainMenu = prism_macos_host_get_main_menu(host);
+
+    NSEvent *evA = make_test_key_down_event(win, 0x00, @"a", @"a", NSEventModifierFlagCommand);
+    REQ06_EXPECT([win performKeyEquivalent:evA] == YES, "req06 edit-prio: [win performKeyEquivalent:Cmd+A] YES");
+    int32_t sel_loc = -1, sel_len = -1;
+    REQ06_EXPECT_EQ_I32(prism_macos_host_ime_selected_range(host, &sel_loc, &sel_len), 1, "sel after Cmd+A");
+    REQ06_EXPECT_EQ_I32(sel_loc, 0, "req06 edit-prio: Cmd+A selected from 0");
+    REQ06_EXPECT_EQ_I32(sel_len, 10, "req06 edit-prio: Cmd+A selected all 10 UTF-16 units");
+
+    REQ06_EXPECT_EQ_I32(
+        prism_macos_host_perform_menu_key_equivalent(host, 0x08, u16_c, 1, u16_c, 1, PRISM_MODIFIER_META),
+        1, "req06 edit-prio: Cmd+C handled by editor");
+    uint16_t pb_buf[32];
+    int32_t pb_len = 0;
+    REQ06_EXPECT_EQ_I32(prism_macos_host_pasteboard_read_utf16(host, pb_buf, 32, &pb_len), PRISM_OK, "read pb after Cmd+C");
+    REQ06_EXPECT(u16_equals_ascii(pb_buf, pb_len, "HelloPrism"),
+                 "req06 edit-prio: Cmd+C copied 'HelloPrism' to pasteboard");
+
+    NSEvent *evX = make_test_key_down_event(win, 0x07, @"x", @"x", NSEventModifierFlagCommand);
+    REQ06_EXPECT([win performKeyEquivalent:evX] == YES, "req06 edit-prio: [win performKeyEquivalent:Cmd+X] YES");
+    uint16_t sub_buf[32];
+    int32_t act_start = 0, act_len = 0, sub_len = 0;
+    REQ06_EXPECT_EQ_I32(
+        prism_macos_host_ime_attributed_substring(host, 0, 32, &act_start, &act_len, sub_buf, 32, &sub_len),
+        PRISM_OK, "read editor after Cmd+X");
+    REQ06_EXPECT_EQ_I32(sub_len, 0, "req06 edit-prio: Cmd+X emptied editor text");
+
+    NSEvent *evZ = make_test_key_down_event(win, 0x06, @"z", @"z", NSEventModifierFlagCommand);
+    REQ06_EXPECT([view performKeyEquivalent:evZ] == YES, "req06 edit-prio: [view performKeyEquivalent:Cmd+Z] YES");
+    REQ06_EXPECT_EQ_I32(
+        prism_macos_host_ime_attributed_substring(host, 0, 32, &act_start, &act_len, sub_buf, 32, &sub_len),
+        PRISM_OK, "read editor after Cmd+Z");
+    REQ06_EXPECT(u16_equals_ascii(sub_buf, sub_len, "HelloPrism"),
+                 "req06 edit-prio: Cmd+Z restored 'HelloPrism'");
+
+    REQ06_EXPECT_EQ_I32(
+        prism_macos_host_perform_menu_key_equivalent(
+            host, 0x06, u16_Z, 1, u16_z, 1, PRISM_MODIFIER_META | PRISM_MODIFIER_SHIFT),
+        1, "req06 edit-prio: Cmd+Shift+Z handled by editor");
+    REQ06_EXPECT_EQ_I32(
+        prism_macos_host_ime_attributed_substring(host, 0, 32, &act_start, &act_len, sub_buf, 32, &sub_len),
+        PRISM_OK, "read editor after Cmd+Shift+Z");
+    REQ06_EXPECT_EQ_I32(sub_len, 0, "req06 edit-prio: Cmd+Shift+Z redid cut");
+
+    REQ06_EXPECT_EQ_I32(
+        prism_macos_host_perform_menu_key_equivalent(host, 0x06, u16_z, 1, u16_z, 1, PRISM_MODIFIER_META),
+        1, "req06 edit-prio: second Cmd+Z handled by editor");
+    NSEvent *evY = make_test_key_down_event(win, 0x10, @"y", @"y", NSEventModifierFlagCommand);
+    REQ06_EXPECT([win performKeyEquivalent:evY] == YES, "req06 edit-prio: [win performKeyEquivalent:Cmd+Y] YES");
+    REQ06_EXPECT_EQ_I32(
+        prism_macos_host_ime_attributed_substring(host, 0, 32, &act_start, &act_len, sub_buf, 32, &sub_len),
+        PRISM_OK, "read editor after Cmd+Y");
+    REQ06_EXPECT_EQ_I32(sub_len, 0, "req06 edit-prio: Cmd+Y redid cut");
+
+    REQ06_EXPECT_EQ_I32(
+        prism_macos_host_perform_menu_key_equivalent(host, 0x09, u16_v, 1, u16_v, 1, PRISM_MODIFIER_META),
+        1, "req06 edit-prio: Cmd+V handled by editor");
+    REQ06_EXPECT_EQ_I32(
+        prism_macos_host_ime_attributed_substring(host, 0, 32, &act_start, &act_len, sub_buf, 32, &sub_len),
+        PRISM_OK, "read editor after Cmd+V");
+    REQ06_EXPECT(u16_equals_ascii(sub_buf, sub_len, "HelloPrism"),
+                 "req06 edit-prio: Cmd+V pasted 'HelloPrism' from pasteboard");
+
+    NSEvent *direct_edit_events[7] = {
+        make_test_key_down_event(win, 0x08, @"c", @"c", NSEventModifierFlagCommand),
+        make_test_key_down_event(win, 0x09, @"v", @"v", NSEventModifierFlagCommand),
+        make_test_key_down_event(win, 0x07, @"x", @"x", NSEventModifierFlagCommand),
+        make_test_key_down_event(win, 0x06, @"z", @"z", NSEventModifierFlagCommand),
+        make_test_key_down_event(win, 0x06, @"Z", @"z", NSEventModifierFlagCommand | NSEventModifierFlagShift),
+        make_test_key_down_event(win, 0x10, @"y", @"y", NSEventModifierFlagCommand),
+        make_test_key_down_event(win, 0x00, @"a", @"a", NSEventModifierFlagCommand),
+    };
+    int32_t direct_hijacks = 0;
+    for (int i = 0; i < 7; i++) {
+      if ([mainMenu performKeyEquivalent:direct_edit_events[i]] != NO) {
+        direct_hijacks += 1;
+      }
+    }
+    REQ06_EXPECT_EQ_I32(direct_hijacks, 0,
+                        "req06 edit-prio: [mainMenu performKeyEquivalent:] refuses all 7 edit shortcuts while editor focused");
+
+    st = prism_macos_host_get_stats(host);
+    REQ06_EXPECT_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after 7 edit shortcuts");
+    REQ06_EXPECT_EQ_I32(st.menu_commands_dispatched, 0,
+                        "req06 edit-prio: ZERO global menu commands hijacked during focused editor shortcuts");
+    REQ06_EXPECT_EQ_I32(snap.app_menu_command_count, 0,
+                        "req06 edit-prio: workspace app_menu_command_count == 0 during focused editor shortcuts");
+    REQ06_EXPECT(st.editor_priority_shortcuts_handled >= 8,
+                 "req06 edit-prio: editor_priority_shortcuts_handled recorded");
+
+    REQ06_EXPECT_EQ_I32(
+        prism_macos_host_perform_menu_key_equivalent(host, 0x01, u16_s, 1, u16_s, 1, PRISM_MODIFIER_META),
+        1, "req06 edit-prio: Cmd+S still triggers global menu while editor focused");
+    REQ06_EXPECT_EQ_I32(
+        prism_macos_host_perform_menu_key_equivalent(
+            host, 0x08, u16_C, 1, u16_c, 1, PRISM_MODIFIER_META | PRISM_MODIFIER_SHIFT),
+        1, "req06 edit-prio: Cmd+Shift+C (non-edit) still triggers global menu while editor focused");
+    REQ06_EXPECT_EQ_I32(
+        prism_macos_host_perform_menu_key_equivalent(
+            host, 0x08, u16_c, 1, u16_c, 1, PRISM_MODIFIER_META | PRISM_MODIFIER_ALT),
+        1, "req06 edit-prio: Cmd+Opt+C (non-edit) still triggers global menu while editor focused");
+    const uint16_t u16_f13[1] = {(uint16_t)NSF13FunctionKey};
+    REQ06_EXPECT_EQ_I32(
+        prism_macos_host_perform_menu_key_equivalent(
+            host, 0x69, u16_f13, 1, u16_f13, 1, PRISM_MODIFIER_META),
+        1, "req06 edit-prio: Cmd+F13 still triggers global menu while editor focused");
+    st = prism_macos_host_get_stats(host);
+    REQ06_EXPECT_EQ_I32(st.menu_commands_dispatched, 4,
+                        "req06 edit-prio: 4 non-edit global shortcuts dispatched while editor focused");
+    REQ06_EXPECT_EQ_I32(st.menu_commands_via_accelerator, 4,
+                        "req06 edit-prio: all 4 reported PRISM_MENU_COMMAND_SOURCE_ACCELERATOR");
+
+    const uint16_t u16_tab[1] = {'\t'};
+    REQ06_EXPECT_EQ_I32(
+        prism_macos_host_send_ns_key_down(host, 0x30, u16_tab, 1, u16_tab, 1, 0, 0),
+        PRISM_OK, "req06 edit-prio: Tab moves focus off editor");
+    REQ06_EXPECT_EQ_I32(prism_macos_host_query_interaction_state(host, &ist), PRISM_OK, "query ist blurred");
+    REQ06_EXPECT_EQ_I32(ist.has_focused_editor, 0, "req06 edit-prio: has_focused_editor == 0 after Tab");
+
+    REQ06_EXPECT_EQ_I32(
+        prism_macos_host_perform_menu_key_equivalent(host, 0x08, u16_c, 1, u16_c, 1, PRISM_MODIFIER_META),
+        1, "req06 blurred: Cmd+C triggers global menu");
+    REQ06_EXPECT_EQ_I32(
+        prism_macos_host_perform_menu_key_equivalent(host, 0x09, u16_v, 1, u16_v, 1, PRISM_MODIFIER_META),
+        1, "req06 blurred: Cmd+V triggers global menu");
+    REQ06_EXPECT_EQ_I32(
+        prism_macos_host_perform_menu_key_equivalent(host, 0x07, u16_x, 1, u16_x, 1, PRISM_MODIFIER_META),
+        1, "req06 blurred: Cmd+X triggers global menu");
+    REQ06_EXPECT_EQ_I32(
+        prism_macos_host_perform_menu_key_equivalent(host, 0x06, u16_z, 1, u16_z, 1, PRISM_MODIFIER_META),
+        1, "req06 blurred: Cmd+Z triggers global menu");
+    REQ06_EXPECT_EQ_I32(
+        prism_macos_host_perform_menu_key_equivalent(
+            host, 0x06, u16_Z, 1, u16_z, 1, PRISM_MODIFIER_META | PRISM_MODIFIER_SHIFT),
+        1, "req06 blurred: Cmd+Shift+Z triggers global menu");
+    REQ06_EXPECT_EQ_I32(
+        prism_macos_host_perform_menu_key_equivalent(host, 0x10, u16_y, 1, u16_y, 1, PRISM_MODIFIER_META),
+        1, "req06 blurred: Cmd+Y triggers global menu");
+    REQ06_EXPECT_EQ_I32(
+        prism_macos_host_perform_menu_key_equivalent(host, 0x00, u16_a, 1, u16_a, 1, PRISM_MODIFIER_META),
+        1, "req06 blurred: Cmd+A triggers global menu");
+    st = prism_macos_host_get_stats(host);
+    REQ06_EXPECT_EQ_I32(st.menu_commands_dispatched, 11,
+                        "req06 blurred: all 7 edit shortcuts fired global menu when no editor focused");
+    REQ06_EXPECT_EQ_I32(st.menu_commands_via_accelerator, 11,
+                        "req06 blurred: all 11 global shortcuts reported ACCELERATOR");
+  }
+
+  prism_session_diagnostics_t diag;
+  prism_macos_host_stats_t final_st;
+  REQ06_EXPECT_EQ_I32((int32_t)prism_macos_host_destroy(host, &diag, &final_st), 0,
+                      "req06 edit-prio: destroy clean");
+  REQ06_EXPECT_EQ_I32(diag.is_strictly_clean, 1, "req06 edit-prio: runtime strictly clean");
+  REQ06_EXPECT_EQ_I32(final_st.ct_live_count, 0, "req06 edit-prio: ct_live == 0");
+  REQ06_EXPECT_EQ_I32(prism_macos_menu_live_object_count(), 0, "req06 edit-prio: menu_live == 0");
+
+  printf("  [ok] m02_1_req06_macos_focus_priority_standard_edit_shortcuts (editor_prio=%d, menu_accel=%d, menu_live=%d)\n",
+         final_st.editor_priority_shortcuts_handled,
+         final_st.menu_commands_via_accelerator,
+         prism_macos_menu_live_object_count());
+}
+
+/* ---- Q-02 M-02.2 (REQ-05 & REQ-07): macOS RunLoop SURFACE_LOST auto-recovery, CADisplayLink no-fallback & focus/idle caret blink ---- */
+
+#define M022_EXPECT(cond, msg)                                                                  \
+  do {                                                                                          \
+    if (!(cond)) {                                                                              \
+      fprintf(stderr, "FAIL [%s:%d]: %s\n", __FILE__, __LINE__, (msg));                         \
+      g_failures += 1;                                                                          \
+    }                                                                                           \
+  } while (0)
+
+#define M022_EXPECT_EQ_I32(actual, expected, msg)                                               \
+  do {                                                                                          \
+    int32_t _a = (actual);                                                                      \
+    int32_t _e = (expected);                                                                    \
+    if (_a != _e) {                                                                             \
+      fprintf(stderr, "FAIL [%s:%d]: %s (actual=%d expected=%d)\n", __FILE__, __LINE__, (msg),  \
+              _a, _e);                                                                          \
+      g_failures += 1;                                                                          \
+    }                                                                                           \
+  } while (0)
+
+@interface PrismTestM022TimerHelper : NSObject
+@property(nonatomic, assign) prism_macos_host_t *host;
+@property(nonatomic, assign) int32_t mode; /* 0=mid-loop transient loss, 1=persistent failure cap, 2=fail-then-succeed */
+@property(nonatomic, assign) int32_t step;
+- (void)onTick:(NSTimer *)timer;
+@end
+
+@implementation PrismTestM022TimerHelper
+- (void)onTick:(NSTimer *)timer {
+  prism_macos_host_t *h = self.host;
+  if (h == NULL) {
+    [timer invalidate];
+    return;
+  }
+  self.step += 1;
+  if (self.mode == 0) {
+    if (self.step == 1) {
+      /* Inject surface loss live inside the active RunLoop and enqueue Click 2 via dispatch_event_only. */
+      (void)prism_macos_host_inject_surface_loss(h);
+      prism_host_event_t ev_down = prism_event_pointer_down(0, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+      prism_host_event_t ev_up = prism_event_pointer_up(0, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+      prism_host_event_t ev_leave = prism_event_pointer_leave_viewport(0);
+      (void)prism_macos_host_dispatch_event_only(h, &ev_down);
+      (void)prism_macos_host_dispatch_event_only(h, &ev_up);
+      (void)prism_macos_host_dispatch_event_only(h, &ev_leave);
+    } else if (self.step >= 4) {
+      [timer invalidate];
+      (void)prism_macos_host_request_close(h);
+    }
+  } else if (self.mode == 1) {
+    if (self.step <= 5) {
+      prism_host_event_t ev_vis = prism_event_visual_only_update();
+      (void)prism_macos_host_dispatch_event_only(h, &ev_vis);
+    } else {
+      [timer invalidate];
+      (void)prism_macos_host_request_close(h);
+    }
+  } else if (self.mode == 2) {
+    /* Transient failure on step 1 -> fault clears before step 2 -> auto-recovery succeeds on step 2. */
+    if (self.step == 1) {
+      prism_host_event_t ev_vis = prism_event_visual_only_update();
+      (void)prism_macos_host_dispatch_event_only(h, &ev_vis);
+    } else if (self.step == 2) {
+      (void)prism_macos_host_set_fail_surface_recovery_for_test(h, 0);
+      prism_host_event_t ev_vis = prism_event_visual_only_update();
+      (void)prism_macos_host_dispatch_event_only(h, &ev_vis);
+    } else if (self.step >= 4) {
+      [timer invalidate];
+      (void)prism_macos_host_request_close(h);
+    }
+  }
+}
+@end
+
+static void test_m02_2_req05_macos_run_loop_surface_loss_auto_recovery_and_retry_cap(
+    prism_macos_backend_t requested_backend,
+    const char *label) {
+  g_tests_run += 1;
+  prism_macos_host_config_t cfg = prism_macos_host_onscreen_config(PRISM_APP_KIND_DPI_SEAM_TEST);
+  cfg.logical_width = 420.0;
+  cfg.logical_height = 300.0;
+  cfg.scale_factor = 1.25;
+  cfg.requested_backend = requested_backend;
+  cfg.vsync_coalescing = 1;
+  cfg.caret_blink_interval_ms = 0;
+  cfg.use_isolated_pasteboard = 1;
+
+  /* Build cold-rendered reference window (Click 1 + visual update + Click 2 + exit). */
+  prism_macos_host_config_t cold_cfg = prism_macos_host_default_config(PRISM_APP_KIND_DPI_SEAM_TEST);
+  cold_cfg.logical_width = 420.0;
+  cold_cfg.logical_height = 300.0;
+  cold_cfg.scale_factor = 1.25;
+  cold_cfg.requested_backend = requested_backend;
+  cold_cfg.use_isolated_pasteboard = 1;
+  prism_macos_host_t *win_cold = prism_macos_host_create(&cold_cfg);
+  CHECK(win_cold != NULL, "req05 cold ref host created");
+  if (win_cold == NULL) return;
+  M022_EXPECT_EQ_I32(prism_macos_host_render_frame(win_cold), PRISM_OK, "req05 cold frame 0");
+  M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_move(win_cold, 96.0, 128.0, 0), PRISM_OK, "req05 cold move");
+  M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_down(win_cold, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "req05 cold down 1");
+  M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_up(win_cold, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "req05 cold up 1");
+  prism_host_event_t ev_vis = prism_event_visual_only_update();
+  M022_EXPECT_EQ_I32(prism_macos_host_dispatch_event(win_cold, &ev_vis), PRISM_OK, "req05 cold vis");
+  M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_down(win_cold, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "req05 cold down 2");
+  M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_up(win_cold, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "req05 cold up 2");
+  M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_exit(win_cold), PRISM_OK, "req05 cold exit");
+
+  int32_t pw = 0, ph = 0;
+  prism_macos_host_get_physical_size(win_cold, &pw, &ph);
+  size_t fb_bytes = (size_t)pw * (size_t)ph * 4U;
+  uint8_t *fb_cold = (uint8_t *)malloc(fb_bytes);
+  uint8_t *fb_entry = (uint8_t *)malloc(fb_bytes);
+  uint8_t *fb_mid = (uint8_t *)malloc(fb_bytes);
+  CHECK(fb_cold != NULL && fb_entry != NULL && fb_mid != NULL, "req05 alloc pixel bufs");
+  M022_EXPECT_EQ_I32(prism_macos_host_read_pixels(win_cold, fb_cold, fb_bytes), PRISM_OK, "req05 read cold pixels");
+
+  /* Subtest A: Surface lost right before entering prism_macos_host_run_loop (entry auto-recovery). */
+  prism_macos_host_t *win_entry = prism_macos_host_create(&cfg);
+  M022_EXPECT(win_entry != NULL, "req05 win_entry created");
+  if (win_entry != NULL) {
+    M022_EXPECT_EQ_I32(prism_macos_host_render_frame(win_entry), PRISM_OK, "req05 win_entry frame 0");
+    M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_move(win_entry, 96.0, 128.0, 0), PRISM_OK, "req05 entry move");
+    M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_down(win_entry, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "req05 entry down 1");
+    M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_up(win_entry, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "req05 entry up 1");
+    M022_EXPECT_EQ_I32(prism_macos_host_dispatch_event_only(win_entry, &ev_vis), PRISM_OK, "req05 entry vis");
+    int32_t rendered = 0;
+    M022_EXPECT_EQ_I32(prism_macos_host_tick_vsync(win_entry, &rendered), PRISM_OK, "req05 entry tick 1");
+    M022_EXPECT_EQ_I32(prism_macos_host_inject_surface_loss(win_entry), PRISM_OK, "req05 entry inject surface loss");
+    M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_down(win_entry, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "req05 entry coalesced down 2");
+    M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_up(win_entry, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "req05 entry coalesced up 2");
+    M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_exit(win_entry), PRISM_OK, "req05 entry coalesced exit");
+    M022_EXPECT_EQ_I32(prism_macos_host_run_loop(win_entry, 1, 1500), PRISM_OK, "req05 entry run_loop auto-recovered");
+    prism_macos_host_stats_t st_entry = prism_macos_host_get_stats(win_entry);
+    M022_EXPECT_EQ_I32(st_entry.run_loop_timed_out, 0, "req05 entry run_loop no timeout");
+    M022_EXPECT_EQ_I32(st_entry.surface_loss_count, 1, "req05 entry surface_loss_count == 1");
+    M022_EXPECT_EQ_I32(st_entry.surface_loss_rejects, 1, "req05 entry surface_loss_rejects == 1");
+    M022_EXPECT_EQ_I32(st_entry.surface_auto_recovery_attempts, 1, "req05 entry auto_recovery_attempts == 1");
+    M022_EXPECT_EQ_I32(st_entry.surface_auto_recovery_failures, 0, "req05 entry auto_recovery_failures == 0");
+    M022_EXPECT_EQ_I32(st_entry.surface_recovery_count, 1, "req05 entry surface_recovery_count == 1");
+    M022_EXPECT_EQ_I32(st_entry.surface_recovery_halted, 0, "req05 entry recovery not halted");
+    int32_t read_rc = prism_macos_host_read_pixels(win_entry, fb_entry, fb_bytes);
+    M022_EXPECT_EQ_I32(read_rc, PRISM_OK, "req05 read entry recovered pixels");
+    if (read_rc == PRISM_OK) {
+      M022_EXPECT(memcmp(fb_entry, fb_cold, fb_bytes) == 0,
+                  "req05 entry auto-recovered pixels byte-exact with cold render");
+    }
+  }
+
+  /* Subtest B: Live mid-RunLoop surface loss recovered inside macos_run_loop_vsync_step. */
+  prism_macos_host_t *win_mid = prism_macos_host_create(&cfg);
+  M022_EXPECT(win_mid != NULL, "req05 win_mid created");
+  if (win_mid != NULL) {
+    M022_EXPECT_EQ_I32(prism_macos_host_render_frame(win_mid), PRISM_OK, "req05 win_mid frame 0");
+    M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_move(win_mid, 96.0, 128.0, 0), PRISM_OK, "req05 mid move");
+    M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_down(win_mid, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "req05 mid down 1");
+    M022_EXPECT_EQ_I32(prism_macos_host_send_ns_mouse_up(win_mid, 96.0, 128.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "req05 mid up 1");
+    M022_EXPECT_EQ_I32(prism_macos_host_dispatch_event_only(win_mid, &ev_vis), PRISM_OK, "req05 mid vis");
+    int32_t rendered = 0;
+    M022_EXPECT_EQ_I32(prism_macos_host_tick_vsync(win_mid, &rendered), PRISM_OK, "req05 mid tick 1");
+    {
+      PrismTestM022TimerHelper *helper = [[PrismTestM022TimerHelper alloc] init];
+      helper.host = win_mid;
+      helper.mode = 0;
+      NSTimer *t = [NSTimer timerWithTimeInterval:0.030
+                                           target:helper
+                                         selector:@selector(onTick:)
+                                         userInfo:nil
+                                          repeats:YES];
+      [[NSRunLoop mainRunLoop] addTimer:t forMode:NSRunLoopCommonModes];
+      M022_EXPECT_EQ_I32(prism_macos_host_run_loop(win_mid, 0, 1500), PRISM_OK, "req05 mid run_loop ok");
+      [t invalidate];
+      helper.host = NULL;
+    }
+    prism_macos_host_stats_t st_mid = prism_macos_host_get_stats(win_mid);
+    M022_EXPECT_EQ_I32(st_mid.run_loop_timed_out, 0, "req05 mid run_loop no timeout");
+    M022_EXPECT_EQ_I32(st_mid.surface_loss_count, 1, "req05 mid surface_loss_count == 1");
+    M022_EXPECT_EQ_I32(st_mid.surface_loss_rejects, 1, "req05 mid surface_loss_rejects == 1");
+    M022_EXPECT_EQ_I32(st_mid.surface_auto_recovery_attempts, 1, "req05 mid auto_recovery_attempts == 1");
+    M022_EXPECT_EQ_I32(st_mid.surface_auto_recovery_failures, 0, "req05 mid auto_recovery_failures == 0");
+    M022_EXPECT_EQ_I32(st_mid.surface_recovery_count, 1, "req05 mid surface_recovery_count == 1");
+    M022_EXPECT_EQ_I32(st_mid.surface_recovery_halted, 0, "req05 mid recovery not halted");
+    M022_EXPECT(st_mid.vsync_frames_rendered >= 2, "req05 mid recovery counted in vsync_frames_rendered");
+    int32_t read_rc = prism_macos_host_read_pixels(win_mid, fb_mid, fb_bytes);
+    M022_EXPECT_EQ_I32(read_rc, PRISM_OK, "req05 read mid recovered pixels");
+    if (read_rc == PRISM_OK) {
+      M022_EXPECT(memcmp(fb_mid, fb_cold, fb_bytes) == 0,
+                  "req05 mid-RunLoop auto-recovered pixels byte-exact with cold render");
+    }
+  }
+
+  /* Subtest C: Persistent surface recovery failure hits anti-infinite-loop cap of 3 and stops retrying. */
+  prism_macos_host_t *win_cap = prism_macos_host_create(&cfg);
+  prism_macos_host_stats_t st_cap;
+  memset(&st_cap, 0, sizeof(st_cap));
+  M022_EXPECT(win_cap != NULL, "req05 win_cap created");
+  if (win_cap != NULL) {
+    M022_EXPECT_EQ_I32(prism_macos_host_render_frame(win_cap), PRISM_OK, "req05 win_cap frame 0");
+    M022_EXPECT_EQ_I32(prism_macos_host_set_fail_surface_recovery_for_test(win_cap, 1), PRISM_OK, "req05 enable fail recovery");
+    M022_EXPECT_EQ_I32(prism_macos_host_inject_surface_loss(win_cap), PRISM_OK, "req05 cap inject surface loss");
+    {
+      PrismTestM022TimerHelper *helper = [[PrismTestM022TimerHelper alloc] init];
+      helper.host = win_cap;
+      helper.mode = 1;
+      NSTimer *t = [NSTimer timerWithTimeInterval:0.030
+                                           target:helper
+                                         selector:@selector(onTick:)
+                                         userInfo:nil
+                                          repeats:YES];
+      [[NSRunLoop mainRunLoop] addTimer:t forMode:NSRunLoopCommonModes];
+      M022_EXPECT_EQ_I32(prism_macos_host_run_loop(win_cap, 0, 2000), PRISM_OK, "req05 cap run_loop ok");
+      [t invalidate];
+      helper.host = NULL;
+    }
+    st_cap = prism_macos_host_get_stats(win_cap);
+    M022_EXPECT_EQ_I32(st_cap.run_loop_timed_out, 0, "req05 cap run_loop did not spin/timeout");
+    M022_EXPECT_EQ_I32(st_cap.surface_auto_recovery_attempts, 3, "req05 cap attempts strictly capped at 3");
+    M022_EXPECT_EQ_I32(st_cap.surface_auto_recovery_failures, 3, "req05 cap failures == 3");
+    M022_EXPECT_EQ_I32(st_cap.surface_recovery_count, 0, "req05 cap recovery_count == 0");
+    M022_EXPECT_EQ_I32(st_cap.surface_recovery_halted, 1, "req05 cap recovery_halted == 1");
+    M022_EXPECT_EQ_I32(st_cap.last_surface_recovery_error, PRISM_ERR_MACOS_SURFACE_LOST, "req05 cap recorded error");
+    M022_EXPECT_EQ_I32(st_cap.surface_loss_rejects, 3, "req05 cap halted before wasting extra rejects");
+
+    /* Once fault clears, manual recovery succeeds and clears halted flag. */
+    M022_EXPECT_EQ_I32(prism_macos_host_set_fail_surface_recovery_for_test(win_cap, 0), PRISM_OK, "req05 clear fail recovery");
+    M022_EXPECT_EQ_I32(prism_macos_host_recover_surface(win_cap), PRISM_OK, "req05 manual recovery after halt ok");
+    prism_macos_host_stats_t st_cap_after = prism_macos_host_get_stats(win_cap);
+    M022_EXPECT_EQ_I32(st_cap_after.surface_recovery_halted, 0, "req05 halted cleared after recovery");
+    M022_EXPECT_EQ_I32(st_cap_after.last_surface_recovery_error, PRISM_OK, "req05 last error cleared");
+    M022_EXPECT_EQ_I32(st_cap_after.surface_recovery_count, 1, "req05 manual recovery_count == 1");
+  }
+
+  /* Subtest D: Single failed recovery followed by successful recovery resets consecutive failure counter. */
+  prism_macos_host_t *win_reset = prism_macos_host_create(&cfg);
+  prism_macos_host_stats_t st_reset;
+  memset(&st_reset, 0, sizeof(st_reset));
+  M022_EXPECT(win_reset != NULL, "req05 win_reset created");
+  if (win_reset != NULL) {
+    M022_EXPECT_EQ_I32(prism_macos_host_render_frame(win_reset), PRISM_OK, "req05 win_reset frame 0");
+    M022_EXPECT_EQ_I32(prism_macos_host_set_fail_surface_recovery_for_test(win_reset, 1), PRISM_OK, "req05 reset enable 1st fail");
+    M022_EXPECT_EQ_I32(prism_macos_host_inject_surface_loss(win_reset), PRISM_OK, "req05 reset inject surface loss");
+    {
+      PrismTestM022TimerHelper *helper = [[PrismTestM022TimerHelper alloc] init];
+      helper.host = win_reset;
+      helper.mode = 2;
+      NSTimer *t = [NSTimer timerWithTimeInterval:0.035
+                                           target:helper
+                                         selector:@selector(onTick:)
+                                         userInfo:nil
+                                          repeats:YES];
+      [[NSRunLoop mainRunLoop] addTimer:t forMode:NSRunLoopCommonModes];
+      M022_EXPECT_EQ_I32(prism_macos_host_run_loop(win_reset, 0, 2000), PRISM_OK, "req05 reset run_loop ok");
+      [t invalidate];
+      helper.host = NULL;
+    }
+    st_reset = prism_macos_host_get_stats(win_reset);
+    M022_EXPECT_EQ_I32(st_reset.run_loop_timed_out, 0, "req05 reset run_loop no timeout");
+    M022_EXPECT_EQ_I32(st_reset.surface_auto_recovery_attempts, 2, "req05 reset attempts == 2 (1 fail + 1 succeed)");
+    M022_EXPECT_EQ_I32(st_reset.surface_auto_recovery_failures, 1, "req05 reset failures == 1");
+    M022_EXPECT_EQ_I32(st_reset.surface_recovery_count, 1, "req05 reset recovery_count == 1");
+    M022_EXPECT_EQ_I32(st_reset.surface_recovery_halted, 0, "req05 reset halted == 0");
+    M022_EXPECT_EQ_I32(st_reset.last_surface_recovery_error, PRISM_OK, "req05 reset last_error cleared");
+  }
+
+  prism_session_diagnostics_t d1, d2, d3, d4, d5;
+  prism_macos_host_stats_t f1, f2, f3, f4, f5;
+  if (win_entry != NULL) M022_EXPECT_EQ_I32((int32_t)prism_macos_host_destroy(win_entry, &d1, &f1), 0, "req05 win_entry leaked 0");
+  if (win_mid != NULL) M022_EXPECT_EQ_I32((int32_t)prism_macos_host_destroy(win_mid, &d2, &f2), 0, "req05 win_mid leaked 0");
+  if (win_cap != NULL) M022_EXPECT_EQ_I32((int32_t)prism_macos_host_destroy(win_cap, &d3, &f3), 0, "req05 win_cap leaked 0");
+  if (win_reset != NULL) M022_EXPECT_EQ_I32((int32_t)prism_macos_host_destroy(win_reset, &d4, &f4), 0, "req05 win_reset leaked 0");
+  M022_EXPECT_EQ_I32((int32_t)prism_macos_host_destroy(win_cold, &d5, &f5), 0, "req05 win_cold leaked 0");
+  free(fb_cold);
+  free(fb_entry);
+  free(fb_mid);
+  M022_EXPECT_EQ_I32(d5.is_strictly_clean, 1, "req05 runtime strictly clean");
+  M022_EXPECT_EQ_I32(prism_macos_text_global_live_count(), 0, "req05 ct_live == 0");
+  M022_EXPECT_EQ_I32(prism_macos_menu_live_object_count(), 0, "req05 menu_live == 0");
+  M022_EXPECT_EQ_I32(prism_macos_a11y_live_element_count(), 0, "req05 a11y_live == 0");
+
+  printf("  [ok] m02_2_req05_macos_run_loop_surface_loss_auto_recovery (%s, entry=1 mid=1 cap=%d/3 reset=%d/2)\n",
+         label,
+         st_cap.surface_auto_recovery_failures,
+         st_reset.surface_recovery_count);
+}
+
+static void test_m02_2_req07_macos_display_link_no_fallback_timer_and_fallback_path(void) {
+  g_tests_run += 1;
+
+  /* Subtest A: Default macOS 14+ CADisplayLink path -> fb_ticks == 0, dl_ticks >= 1. */
+  prism_macos_host_config_t cfg = prism_macos_host_onscreen_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 900.0;
+  cfg.logical_height = 600.0;
+  cfg.scale_factor = 1.0;
+  cfg.vsync_coalescing = 1;
+  cfg.caret_blink_interval_ms = 40;
+  cfg.use_isolated_pasteboard = 1;
+
+  prism_macos_host_t *host_dl = prism_macos_host_create(&cfg);
+  CHECK(host_dl != NULL, "req07 dl host created");
+  if (host_dl == NULL) return;
+  M022_EXPECT_EQ_I32(prism_macos_host_render_frame(host_dl), PRISM_OK, "req07 dl initial render");
+  M022_EXPECT_EQ_I32(prism_macos_host_send_workspace_action(host_dl, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+                     PRISM_OK, "req07 dl focus editor");
+  M022_EXPECT_EQ_I32(prism_macos_host_run_loop(host_dl, 3, 5000), PRISM_OK, "req07 dl run_loop ok");
+  prism_macos_host_stats_t st_dl = prism_macos_host_get_stats(host_dl);
+  M022_EXPECT_EQ_I32(st_dl.run_loop_timed_out, 0, "req07 dl no timeout");
+  M022_EXPECT_EQ_I32(st_dl.display_link_active, 0, "req07 dl invalidated after run_loop");
+  M022_EXPECT_EQ_I32(st_dl.vsync_fallback_timer_active, 0, "req07 dl fallback inactive after run_loop");
+  if (st_dl.display_link_available == 1) {
+    M022_EXPECT(st_dl.display_link_ticks >= 1, "req07 dl_api==1 -> dl_ticks >= 1");
+    M022_EXPECT_EQ_I32(st_dl.fallback_timer_ticks, 0, "req07 dl_api==1 -> fb_ticks == 0 (no 62.5Hz fallback)");
+  }
+
+  prism_session_diagnostics_t d_dl;
+  prism_macos_host_stats_t f_dl;
+  M022_EXPECT_EQ_I32((int32_t)prism_macos_host_destroy(host_dl, &d_dl, &f_dl), 0, "req07 dl leaked 0");
+  M022_EXPECT_EQ_I32(f_dl.caret_blink_timer_active, 0, "req07 dl blink timer 0 on destroy");
+  M022_EXPECT_EQ_I32(f_dl.display_link_active, 0, "req07 dl active 0 on destroy");
+  M022_EXPECT_EQ_I32(f_dl.vsync_fallback_timer_active, 0, "req07 dl fallback 0 on destroy");
+  M022_EXPECT_EQ_I32(d_dl.is_strictly_clean, 1, "req07 dl strictly clean");
+
+  /* Subtest B: Fallback path when CADisplayLink unavailable -> fb_ticks >= 1, dl_ticks == 0. */
+  prism_macos_host_t *host_fb = prism_macos_host_create(&cfg);
+  CHECK(host_fb != NULL, "req07 fb host created");
+  if (host_fb == NULL) return;
+  M022_EXPECT_EQ_I32(prism_macos_host_set_disable_display_link_for_test(host_fb, 1), PRISM_OK, "req07 disable dl");
+  M022_EXPECT_EQ_I32(prism_macos_host_render_frame(host_fb), PRISM_OK, "req07 fb initial render");
+  M022_EXPECT_EQ_I32(prism_macos_host_send_workspace_action(host_fb, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+                     PRISM_OK, "req07 fb focus editor");
+  M022_EXPECT_EQ_I32(prism_macos_host_run_loop(host_fb, 3, 5000), PRISM_OK, "req07 fb run_loop ok");
+  prism_macos_host_stats_t st_fb = prism_macos_host_get_stats(host_fb);
+  M022_EXPECT_EQ_I32(st_fb.run_loop_timed_out, 0, "req07 fb no timeout");
+  M022_EXPECT_EQ_I32(st_fb.display_link_available, 0, "req07 fb dl_api == 0");
+  M022_EXPECT_EQ_I32(st_fb.display_link_ticks, 0, "req07 fb dl_ticks == 0");
+  M022_EXPECT(st_fb.fallback_timer_ticks >= 1, "req07 fb dl_api==0 -> fb_ticks >= 1");
+  M022_EXPECT(st_fb.vsync_frames_rendered >= 3, "req07 fb rendered >= 3 frames");
+  M022_EXPECT(st_fb.caret_blink_ticks >= 1, "req07 fb blink_ticks >= 1");
+
+  prism_session_diagnostics_t d_fb;
+  prism_macos_host_stats_t f_fb;
+  M022_EXPECT_EQ_I32((int32_t)prism_macos_host_destroy(host_fb, &d_fb, &f_fb), 0, "req07 fb leaked 0");
+  M022_EXPECT_EQ_I32(f_fb.caret_blink_timer_active, 0, "req07 fb blink timer 0 on destroy");
+  M022_EXPECT_EQ_I32(f_fb.vsync_fallback_timer_active, 0, "req07 fb fallback 0 on destroy");
+  M022_EXPECT_EQ_I32(d_fb.is_strictly_clean, 1, "req07 fb strictly clean");
+
+  printf("  [ok] m02_2_req07_macos_display_link_no_fallback (dl_api=%d dl_ticks=%d fb_ticks=%d | fallback_fb_ticks=%d)\n",
+         st_dl.display_link_available,
+         st_dl.display_link_ticks,
+         st_dl.fallback_timer_ticks,
+         st_fb.fallback_timer_ticks);
+}
+
+static void test_m02_2_req07_macos_caret_blink_idle_focus_transitions_and_resign_become_key(void) {
+  g_tests_run += 1;
+  prism_macos_host_config_t cfg = prism_macos_host_onscreen_config(PRISM_APP_KIND_WORKSPACE);
+  cfg.logical_width = 900.0;
+  cfg.logical_height = 600.0;
+  cfg.scale_factor = 1.0;
+  cfg.vsync_coalescing = 1;
+  cfg.caret_blink_interval_ms = 35;
+  cfg.use_isolated_pasteboard = 1;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "req07 blink host created");
+  if (host == NULL) return;
+
+  /* 1. Immediately after create & render (no focused editor): timer MUST stay inactive. */
+  prism_macos_host_stats_t st = prism_macos_host_get_stats(host);
+  M022_EXPECT_EQ_I32(st.window_has_focus, 1, "req07 initial window_has_focus == 1");
+  M022_EXPECT_EQ_I32(st.has_focused_editor, 0, "req07 initial has_focused_editor == 0");
+  M022_EXPECT_EQ_I32(st.caret_blink_timer_active, 0, "req07 no focused editor -> blink timer inactive after create");
+
+  M022_EXPECT_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "req07 initial render");
+  st = prism_macos_host_get_stats(host);
+  M022_EXPECT_EQ_I32(st.caret_blink_timer_active, 0, "req07 no focused editor -> blink timer inactive after render");
+
+  /* Run idle RunLoop for 150ms (>4 blink intervals) without focused editor -> 0 blink ticks, 0 commits, 0 draws. */
+  int32_t commits_idle0 = st.commit_calls;
+  int32_t draws_idle0 = st.backing_draw_count;
+  int32_t vsync_idle0 = st.vsync_frames_rendered;
+  M022_EXPECT_EQ_I32(prism_macos_host_run_loop(host, 0, 150), PRISM_OK, "req07 idle no-editor run_loop");
+  st = prism_macos_host_get_stats(host);
+  M022_EXPECT_EQ_I32(st.caret_blink_timer_active, 0, "req07 idle no-editor blink timer still 0");
+  M022_EXPECT_EQ_I32(st.caret_blink_ticks, 0, "req07 idle no-editor 0 blink ticks");
+  M022_EXPECT_EQ_I32(st.commit_calls, commits_idle0, "req07 idle no-editor 0 redundant commits");
+  M022_EXPECT_EQ_I32(st.backing_draw_count, draws_idle0, "req07 idle no-editor 0 redundant draws");
+  M022_EXPECT_EQ_I32(st.vsync_frames_rendered, vsync_idle0, "req07 idle no-editor 0 redundant vsync frames");
+  if (st.display_link_available == 1) {
+    M022_EXPECT_EQ_I32(st.fallback_timer_ticks, 0, "req07 idle no-editor fb_ticks == 0");
+  }
+
+  /* 2. FOCUS_EDITOR transitions 0 -> 1 immediately BEFORE run_loop. */
+  M022_EXPECT_EQ_I32(prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+                     PRISM_OK, "req07 FOCUS_EDITOR");
+  st = prism_macos_host_get_stats(host);
+  M022_EXPECT_EQ_I32(st.has_focused_editor, 1, "req07 FOCUS_EDITOR -> has_focused_editor == 1");
+  M022_EXPECT_EQ_I32(st.caret_blink_timer_active, 1, "req07 FOCUS_EDITOR -> blink timer immediately active before run_loop");
+
+  /* 3. Tab away (in vsync_coalescing=1 -> dispatch_event_only) transitions 1 -> 0 immediately. */
+  const uint16_t u16_tab[1] = {0x0009};
+  M022_EXPECT_EQ_I32(prism_macos_host_send_ns_key_down(host, 0x30, u16_tab, 1, u16_tab, 1, 0, 0),
+                     PRISM_OK, "req07 Tab away from editor");
+  prism_interaction_state_t istate;
+  M022_EXPECT_EQ_I32(prism_macos_host_query_interaction_state(host, &istate), PRISM_OK, "req07 query istate after Tab");
+  M022_EXPECT_EQ_I32(istate.has_focused_editor, 0, "req07 Tab moved focus off editor");
+  st = prism_macos_host_get_stats(host);
+  M022_EXPECT_EQ_I32(st.has_focused_editor, 0, "req07 host cached has_focused_editor == 0");
+  M022_EXPECT_EQ_I32(st.caret_blink_timer_active, 0, "req07 Tab off editor -> blink timer immediately inactive");
+  int32_t rendered = 0;
+  M022_EXPECT_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "req07 flush Tab frame");
+
+  /* 4. Re-focus editor, then windowDidResignKey: pauses blink timer with 0 redundant frames while resigned. */
+  M022_EXPECT_EQ_I32(prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+                     PRISM_OK, "req07 re-focus editor");
+  st = prism_macos_host_get_stats(host);
+  M022_EXPECT_EQ_I32(st.caret_blink_timer_active, 1, "req07 re-focused -> blink timer active");
+
+  M022_EXPECT_EQ_I32(prism_macos_host_trigger_resign_key(host), PRISM_OK, "req07 trigger resignKey");
+  st = prism_macos_host_get_stats(host);
+  M022_EXPECT_EQ_I32(st.window_has_focus, 0, "req07 resignKey -> window_has_focus == 0");
+  M022_EXPECT_EQ_I32(st.has_focused_editor, 1, "req07 resignKey preserves editor focus state");
+  M022_EXPECT_EQ_I32(st.caret_blink_timer_active, 0, "req07 resignKey -> blink timer immediately paused");
+
+  int32_t commits_resign = st.commit_calls;
+  int32_t draws_resign = st.backing_draw_count;
+  int32_t blinks_resign = st.caret_blink_ticks;
+  M022_EXPECT_EQ_I32(prism_macos_host_run_loop(host, 0, 150), PRISM_OK, "req07 resigned run_loop");
+  st = prism_macos_host_get_stats(host);
+  M022_EXPECT_EQ_I32(st.caret_blink_timer_active, 0, "req07 resigned -> blink timer stays 0");
+  M022_EXPECT_EQ_I32(st.caret_blink_ticks, blinks_resign, "req07 resigned -> 0 blink ticks");
+  M022_EXPECT_EQ_I32(st.commit_calls, commits_resign, "req07 resigned -> 0 redundant commits");
+  M022_EXPECT_EQ_I32(st.backing_draw_count, draws_resign, "req07 resigned -> 0 redundant draws");
+
+  /* 5. windowDidBecomeKey: resumes blink timer automatically and drives real blink micro-damage draws. */
+  M022_EXPECT_EQ_I32(prism_macos_host_trigger_become_key(host), PRISM_OK, "req07 trigger becomeKey");
+  st = prism_macos_host_get_stats(host);
+  M022_EXPECT_EQ_I32(st.window_has_focus, 1, "req07 becomeKey -> window_has_focus == 1");
+  M022_EXPECT_EQ_I32(st.caret_blink_timer_active, 1, "req07 becomeKey -> blink timer immediately resumed");
+
+  int32_t commits_resume = st.commit_calls;
+  int32_t draws_resume = st.backing_draw_count;
+  int32_t blinks_resume = st.caret_blink_ticks;
+  M022_EXPECT_EQ_I32(prism_macos_host_run_loop(host, 2, 3000), PRISM_OK, "req07 resumed run_loop");
+  st = prism_macos_host_get_stats(host);
+  M022_EXPECT_EQ_I32(st.run_loop_timed_out, 0, "req07 resumed run_loop no timeout");
+  M022_EXPECT(st.caret_blink_ticks - blinks_resume >= 1, "req07 resumed -> >= 1 blink tick");
+  M022_EXPECT(st.commit_calls - commits_resume >= 2, "req07 resumed -> >= 2 commits");
+  M022_EXPECT(st.backing_draw_count - draws_resume >= 1, "req07 resumed -> >= 1 real micro-damage draw");
+
+  /* 6. becomeKey when NO editor focused does NOT activate blink timer; interval 0 disables timer. */
+  M022_EXPECT_EQ_I32(prism_macos_host_send_ns_key_down(host, 0x30, u16_tab, 1, u16_tab, 1, 0, 0),
+                     PRISM_OK, "req07 Tab off editor before becomeKey negative check");
+  M022_EXPECT_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "req07 flush 2nd Tab");
+  M022_EXPECT_EQ_I32(prism_macos_host_trigger_resign_key(host), PRISM_OK, "req07 resignKey no-editor");
+  M022_EXPECT_EQ_I32(prism_macos_host_trigger_become_key(host), PRISM_OK, "req07 becomeKey no-editor");
+  st = prism_macos_host_get_stats(host);
+  M022_EXPECT_EQ_I32(st.window_has_focus, 1, "req07 becomeKey no-editor window_has_focus == 1");
+  M022_EXPECT_EQ_I32(st.has_focused_editor, 0, "req07 becomeKey no-editor has_focused_editor == 0");
+  M022_EXPECT_EQ_I32(st.caret_blink_timer_active, 0, "req07 becomeKey no-editor -> blink timer stays 0");
+
+  M022_EXPECT_EQ_I32(prism_macos_host_send_workspace_action(host, PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0),
+                     PRISM_OK, "req07 focus editor before interval=0 check");
+  M022_EXPECT_EQ_I32(prism_macos_host_get_stats(host).caret_blink_timer_active, 1, "req07 active before interval=0");
+  M022_EXPECT_EQ_I32(prism_macos_host_set_caret_blink_interval_ms(host, 0), PRISM_OK, "req07 set interval=0");
+  M022_EXPECT_EQ_I32(prism_macos_host_get_stats(host).caret_blink_timer_active, 0, "req07 interval=0 stops timer");
+
+  prism_session_diagnostics_t final_diag;
+  prism_macos_host_stats_t final_stats;
+  M022_EXPECT_EQ_I32((int32_t)prism_macos_host_destroy(host, &final_diag, &final_stats), 0, "req07 blink host leaked 0");
+  M022_EXPECT_EQ_I32(final_stats.caret_blink_timer_active, 0, "req07 blink timer 0 on destroy");
+  M022_EXPECT_EQ_I32(final_diag.is_strictly_clean, 1, "req07 blink host strictly clean");
+  M022_EXPECT_EQ_I32(prism_macos_text_global_live_count(), 0, "req07 blink ct_live == 0");
+  M022_EXPECT_EQ_I32(prism_macos_menu_live_object_count(), 0, "req07 blink menu_live == 0");
+  M022_EXPECT_EQ_I32(prism_macos_a11y_live_element_count(), 0, "req07 blink a11y_live == 0");
+
+  printf("  [ok] m02_2_req07_macos_caret_blink_idle_focus_and_resign_become_key (resumed_blinks=%d, resumed_draws=%d)\n",
+         st.caret_blink_ticks - blinks_resume,
+         st.backing_draw_count - draws_resume);
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -8265,6 +10000,19 @@ int main(void) {
     test_m01_macos_workspace_phase2_showcase_pixels_and_interactions(PRISM_MACOS_BACKEND_CG, "CG-fallback");
     /* Phase 2 Hotfix P2-1: macOS auxiliary/side mouse button symmetry (buttonNumber 3=BACK, 4=FORWARD, other=MIDDLE) */
     test_p2_1_macos_other_mouse_side_buttons_back_forward_middle();
+    /* Q-02 M-01.2: macOS keyDown->inputContext/Option chars, CoreText trailing newline empty line & VSync IME zero lag */
+    test_m01_2_macos_keydown_ime_input_context_and_option_chars();
+    test_m01_2_coretext_trailing_newline_empty_line_parity();
+    test_m01_2_macos_vsync_coalescing_ime_first_rect_zero_lag();
+    /* Q-02 M-02.1 (REQ-06): macOS slot-0 Application Menu, keyWindow gating, ACCELERATOR/MENU source, F13..F24 & focus-priority edit shortcuts */
+    test_m02_1_req06_macos_app_menu_slot0_and_key_window_gating();
+    test_m02_1_req06_macos_menu_command_source_and_f13_f24();
+    test_m02_1_req06_macos_focus_priority_standard_edit_shortcuts();
+    /* Q-02 M-02.2 (REQ-05 & REQ-07): macOS RunLoop SURFACE_LOST auto-recovery, CADisplayLink no-fallback & focus/idle caret blink */
+    test_m02_2_req05_macos_run_loop_surface_loss_auto_recovery_and_retry_cap(PRISM_MACOS_BACKEND_AUTO, "AUTO/Metal");
+    test_m02_2_req05_macos_run_loop_surface_loss_auto_recovery_and_retry_cap(PRISM_MACOS_BACKEND_CG, "CG-fallback");
+    test_m02_2_req07_macos_display_link_no_fallback_timer_and_fallback_path();
+    test_m02_2_req07_macos_caret_blink_idle_focus_transitions_and_resign_become_key();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();

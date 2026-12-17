@@ -29,7 +29,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: fluxionlab/delta
-          ref: ${{ inputs.upstream_main && 'main' || 'fdbb1a366ce3d6f0c14a609d1eaed7fb3daeab03' }}
+          ref: ${{ inputs.upstream_main && 'main' || '7a803b7c2da4c4f4e5f927fd14d47aaf78712b8e' }}
           path: .deps/delta
           token: ${{ secrets.FLUXIONLAB_READ_TOKEN || github.token }}
       - name: Checkout fluxionlab/layout into .deps/layout

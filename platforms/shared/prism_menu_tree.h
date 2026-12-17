@@ -170,6 +170,13 @@ int32_t prism_menu_utf16_equals_ascii(
     int32_t len,
     const char *ascii);
 
+/*
+ * Test-only deterministic OOM injector: when `countdown >= 0`, causes the
+ * `(countdown + 1)`-th internal heap allocation in `prism_menu_tree` to fail
+ * once and then resets to disabled (`-1`). Pass `< 0` to disable.
+ */
+void prism_menu_tree_debug_fail_next_alloc(int32_t countdown);
+
 #ifdef __cplusplus
 }
 #endif

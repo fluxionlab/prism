@@ -145,6 +145,10 @@ typedef struct prism_macos_host_stats {
   int32_t menu_reentrancy_errors;
   int32_t menu_is_attached_to_nsapp;
   int32_t menu_global_live_count;
+  int32_t menu_last_command_source;
+  int32_t menu_commands_via_menu;
+  int32_t menu_commands_via_accelerator;
+  int32_t editor_priority_shortcuts_handled;
   /* Shared RGBA8 image pool & CoreGraphics CGImageRef cache telemetry */
   int32_t image_live_count;
   int32_t image_global_live_count;
@@ -190,6 +194,24 @@ typedef struct prism_macos_host_stats {
   int32_t ns_back_button_events_handled;
   int32_t ns_forward_button_events_handled;
   int32_t ns_other_mouse_drag_events_handled;
+  /* IME keyDown routing, Option character & VSync candidate rect sync telemetry */
+  int32_t ns_ime_keydown_routed_count;
+  int32_t last_key_event_kind;
+  int32_t last_key_event_tag;
+  int32_t last_key_event_arg;
+  int32_t last_key_event_mods;
+  int32_t last_key_event_text_len;
+  uint16_t last_key_event_first_utf16;
+  int32_t ime_first_rect_sync_flushes;
+  /* RunLoop SURFACE_LOST auto-recovery & idle/focus timer telemetry (REQ-05, REQ-07) */
+  int32_t surface_auto_recovery_attempts;
+  int32_t surface_auto_recovery_failures;
+  int32_t surface_recovery_halted;
+  int32_t last_surface_recovery_error;
+  int32_t display_link_active;
+  int32_t vsync_fallback_timer_active;
+  int32_t window_has_focus;
+  int32_t has_focused_editor;
 } prism_macos_host_stats_t;
 
 typedef struct prism_macos_host prism_macos_host_t;
@@ -336,6 +358,12 @@ int32_t prism_macos_host_inject_surface_loss(prism_macos_host_t *host);
  * full-viewport recovery frame via `prism_bridge_window_render_frame`, rasterizes, and acks it.
  */
 int32_t prism_macos_host_recover_surface(prism_macos_host_t *host);
+int32_t prism_macos_host_set_fail_surface_recovery_for_test(
+    prism_macos_host_t *host,
+    int32_t fail_enabled);
+int32_t prism_macos_host_set_disable_display_link_for_test(
+    prism_macos_host_t *host,
+    int32_t disabled);
 
 /*
  * Genuine AppKit Live Resize & `windowDidChangeBackingProperties:` drivers (`D-05`, `N-03`).
@@ -423,6 +451,7 @@ int32_t prism_macos_host_send_workspace_action(
     int32_t arg0,
     int32_t arg1);
 int32_t prism_macos_host_trigger_resign_key(prism_macos_host_t *host);
+int32_t prism_macos_host_trigger_become_key(prism_macos_host_t *host);
 
 /*
  * Genuine AppKit `NSTextInputClient` protocol drivers routing directly through

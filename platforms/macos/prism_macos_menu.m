@@ -6,32 +6,16 @@
 #import <string.h>
 
 static _Atomic int32_t g_prism_macos_menu_live_objects = 0;
+static __weak NSWindow *g_prism_active_key_window = nil;
 
 /* ---- Tracked AppKit subclasses & action target (zero ARC retain cycles) ---- */
+
+@class PrismMacosMenuTarget;
 
 @interface PrismMacosMenu () {
   BOOL _prismCounted;
 }
-@end
-
-@implementation PrismMacosMenu
-
-- (instancetype)initWithTitle:(NSString *)title {
-  self = [super initWithTitle:title];
-  if (self != nil && !_prismCounted) {
-    _prismCounted = YES;
-    atomic_fetch_add(&g_prism_macos_menu_live_objects, 1);
-  }
-  return self;
-}
-
-- (void)dealloc {
-  if (_prismCounted) {
-    _prismCounted = NO;
-    atomic_fetch_sub(&g_prism_macos_menu_live_objects, 1);
-  }
-}
-
+@property(nonatomic, weak) PrismMacosMenuTarget *prismTarget;
 @end
 
 @interface PrismMacosMenuItem () {
@@ -88,6 +72,8 @@ struct prism_macos_menu {
 
   /* ARC-owned AppKit menu graph & lookup tables keyed by positive item_id. */
   PrismMacosMenu *main_menu;
+  PrismMacosMenuItem *app_menu_item;
+  PrismMacosMenu *app_menu;
   PrismMacosMenuTarget *action_target;
   NSMutableDictionary<NSNumber *, NSMenuItem *> *items;
   NSMutableDictionary<NSNumber *, PrismMacosMenu *> *submenus;
@@ -116,7 +102,48 @@ struct prism_macos_menu {
   int32_t commands_dispatched;
   int32_t commands_rejected;
   int32_t reentrancy_errors;
+  int32_t last_command_source;
+  int32_t commands_via_menu_count;
+  int32_t commands_via_accelerator_count;
 };
+
+@implementation PrismMacosMenu
+
+- (instancetype)initWithTitle:(NSString *)title {
+  self = [super initWithTitle:title];
+  if (self != nil && !_prismCounted) {
+    _prismCounted = YES;
+    atomic_fetch_add(&g_prism_macos_menu_live_objects, 1);
+  }
+  return self;
+}
+
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+  PrismMacosMenuTarget *target = self.prismTarget;
+  prism_macos_menu_t *owner = (target != nil) ? target.owner : NULL;
+  if (owner != NULL && owner->host != NULL &&
+      prism_macos_host_should_route_standard_edit_shortcut(owner->host, event)) {
+    return NO;
+  }
+  if (owner != NULL) {
+    owner->in_key_equivalent += 1;
+  }
+  BOOL handled = [super performKeyEquivalent:event];
+  prism_macos_menu_t *owner_after = (target != nil) ? target.owner : NULL;
+  if (owner_after != NULL && owner_after->in_key_equivalent > 0) {
+    owner_after->in_key_equivalent -= 1;
+  }
+  return handled;
+}
+
+- (void)dealloc {
+  if (_prismCounted) {
+    _prismCounted = NO;
+    atomic_fetch_sub(&g_prism_macos_menu_live_objects, 1);
+  }
+}
+
+@end
 
 static int32_t append_id_unique(
     int32_t **arr,
@@ -251,7 +278,7 @@ static void shortcut_to_appkit(
       break;
     }
     case PRISM_KEY_CODE_F: {
-      if (key_arg >= 1 && key_arg <= 12) {
+      if (key_arg >= 1 && key_arg <= 24) {
         unichar u = (unichar)(NSF1FunctionKey + (key_arg - 1));
         ke = [[NSString alloc] initWithCharacters:&u length:1];
       }
@@ -316,6 +343,12 @@ static void shortcut_to_appkit(
 
   int32_t source = menu->in_key_equivalent ? PRISM_MENU_COMMAND_SOURCE_ACCELERATOR
                                            : PRISM_MENU_COMMAND_SOURCE_MENU;
+  menu->last_command_source = source;
+  if (source == PRISM_MENU_COMMAND_SOURCE_ACCELERATOR) {
+    menu->commands_via_accelerator_count += 1;
+  } else {
+    menu->commands_via_menu_count += 1;
+  }
   prism_host_event_t ev = prism_event_menu_command(command_id, source);
   menu->commands_dispatched += 1;
   int32_t rc = prism_macos_host_dispatch_event(menu->host, &ev);
@@ -402,6 +435,97 @@ static void macos_menu_hook_on_modal_changed(
 
 /* ---- Internal AppKit NSMenu synchronization helpers ---- */
 
+static NSString *prism_macos_application_menu_title(void) {
+  NSString *proc = [[NSProcessInfo processInfo] processName];
+  if (proc != nil && [proc length] > 0) {
+    return proc;
+  }
+  return @"Prism";
+}
+
+static void ensure_app_menu_created(prism_macos_menu_t *menu) {
+  if (menu == NULL || (menu->app_menu_item != nil && menu->app_menu != nil)) {
+    return;
+  }
+  NSString *appName = prism_macos_application_menu_title();
+  PrismMacosMenu *appSub = [[PrismMacosMenu alloc] initWithTitle:appName];
+  [appSub setAutoenablesItems:NO];
+
+  PrismMacosMenuItem *hideItem =
+      [[PrismMacosMenuItem alloc] initWithTitle:[NSString stringWithFormat:@"Hide %@", appName]
+                                         action:@selector(hide:)
+                                  keyEquivalent:@"h"];
+  [hideItem setTarget:NSApp];
+  [hideItem setKeyEquivalentModifierMask:NSEventModifierFlagCommand];
+  [hideItem setEnabled:YES];
+  [appSub addItem:hideItem];
+
+  PrismMacosMenuItem *hideOthersItem =
+      [[PrismMacosMenuItem alloc] initWithTitle:@"Hide Others"
+                                         action:@selector(hideOtherApplications:)
+                                  keyEquivalent:@"h"];
+  [hideOthersItem setTarget:NSApp];
+  [hideOthersItem
+      setKeyEquivalentModifierMask:(NSEventModifierFlagCommand | NSEventModifierFlagOption)];
+  [hideOthersItem setEnabled:YES];
+  [appSub addItem:hideOthersItem];
+
+  PrismMacosMenuItem *showAllItem =
+      [[PrismMacosMenuItem alloc] initWithTitle:@"Show All"
+                                         action:@selector(unhideAllApplications:)
+                                  keyEquivalent:@""];
+  [showAllItem setTarget:NSApp];
+  [showAllItem setKeyEquivalentModifierMask:0];
+  [showAllItem setEnabled:YES];
+  [appSub addItem:showAllItem];
+
+  [appSub addItem:[NSMenuItem separatorItem]];
+
+  PrismMacosMenuItem *quitItem =
+      [[PrismMacosMenuItem alloc] initWithTitle:[NSString stringWithFormat:@"Quit %@", appName]
+                                         action:@selector(terminate:)
+                                  keyEquivalent:@"q"];
+  [quitItem setTarget:NSApp];
+  [quitItem setKeyEquivalentModifierMask:NSEventModifierFlagCommand];
+  [quitItem setEnabled:YES];
+  [appSub addItem:quitItem];
+
+  PrismMacosMenuItem *appTop =
+      [[PrismMacosMenuItem alloc] initWithTitle:appName action:nil keyEquivalent:@""];
+  [appTop setEnabled:YES];
+  [appTop setSubmenu:appSub];
+
+  menu->app_menu = appSub;
+  menu->app_menu_item = appTop;
+}
+
+static void detach_submenu_from_nsapp_special_slots(NSMenu *sub);
+
+static void teardown_app_menu(prism_macos_menu_t *menu) {
+  if (menu == NULL) {
+    return;
+  }
+  if (menu->app_menu_item != nil) {
+    if ([menu->app_menu_item menu] != nil) {
+      [[menu->app_menu_item menu] removeItem:menu->app_menu_item];
+    }
+    [menu->app_menu_item setSubmenu:nil];
+    [menu->app_menu_item setTarget:nil];
+    [menu->app_menu_item setAction:nil];
+    menu->app_menu_item = nil;
+  }
+  if (menu->app_menu != nil) {
+    detach_submenu_from_nsapp_special_slots(menu->app_menu);
+    NSArray<NSMenuItem *> *app_items = [[menu->app_menu itemArray] copy];
+    for (NSMenuItem *it in app_items) {
+      [it setTarget:nil];
+      [it setAction:nil];
+    }
+    [menu->app_menu removeAllItems];
+    menu->app_menu = nil;
+  }
+}
+
 static void ensure_live_appkit_containers(prism_macos_menu_t *menu) {
   if (menu->action_target == nil) {
     menu->action_target = [[PrismMacosMenuTarget alloc] initWithOwner:menu];
@@ -410,6 +534,8 @@ static void ensure_live_appkit_containers(prism_macos_menu_t *menu) {
     menu->main_menu = [[PrismMacosMenu alloc] initWithTitle:@"MainMenu"];
     [menu->main_menu setAutoenablesItems:NO];
   }
+  menu->main_menu.prismTarget = menu->action_target;
+  ensure_app_menu_created(menu);
   if (menu->items == nil) {
     menu->items = [[NSMutableDictionary alloc] init];
   }
@@ -443,6 +569,7 @@ static void detach_and_clear_appkit_items(prism_macos_menu_t *menu) {
       (void)key;
       (void)stop;
       detach_submenu_from_nsapp_special_slots(sub);
+      sub.prismTarget = nil;
       [sub removeAllItems];
     }];
     [menu->submenus removeAllObjects];
@@ -481,10 +608,12 @@ static void apply_node_properties_to_item(
     if (sub == nil) {
       sub = [[PrismMacosMenu alloc] initWithTitle:title];
       [sub setAutoenablesItems:NO];
+      sub.prismTarget = menu->action_target;
       menu->submenus[@(node->item_id)] = sub;
     } else {
       [sub setTitle:title];
       [sub setAutoenablesItems:NO];
+      sub.prismTarget = menu->action_target;
     }
     if ([item submenu] != sub) {
       [item setSubmenu:sub];
@@ -553,6 +682,7 @@ static void upsert_single_node_in_appkit(
     PrismMacosMenu *old_sub = menu->submenus[key];
     if (old_sub != nil) {
       detach_submenu_from_nsapp_special_slots(old_sub);
+      old_sub.prismTarget = nil;
       [old_sub removeAllItems];
       [menu->submenus removeObjectForKey:key];
     }
@@ -593,9 +723,10 @@ static void visit_upsert_all_nodes(const prism_menu_node_t *node, void *ctx) {
   upsert_single_node_in_appkit(u->menu, node, &u->structure_changed);
 }
 
-static void sync_nsmenu_children(
+static void sync_nsmenu_children_with_prefix(
     prism_macos_menu_t *menu,
     NSMenu *nsmenu,
+    NSMenuItem *prefix_item,
     const int32_t *child_ids,
     int32_t child_count) {
   if (nsmenu == nil) {
@@ -603,8 +734,12 @@ static void sync_nsmenu_children(
   }
   [nsmenu setAutoenablesItems:NO];
 
+  NSUInteger extra = (prefix_item != nil) ? 1U : 0U;
   NSMutableArray<NSMenuItem *> *desired =
-      [NSMutableArray arrayWithCapacity:(child_count > 0 ? (NSUInteger)child_count : 0)];
+      [NSMutableArray arrayWithCapacity:(child_count > 0 ? ((NSUInteger)child_count + extra) : extra)];
+  if (prefix_item != nil) {
+    [desired addObject:prefix_item];
+  }
   for (int32_t i = 0; i < child_count; i++) {
     NSMenuItem *item = menu->items[@(child_ids[i])];
     if (item != nil) {
@@ -634,6 +769,14 @@ static void sync_nsmenu_children(
     }
     [nsmenu addItem:item];
   }
+}
+
+static void sync_nsmenu_children(
+    prism_macos_menu_t *menu,
+    NSMenu *nsmenu,
+    const int32_t *child_ids,
+    int32_t child_count) {
+  sync_nsmenu_children_with_prefix(menu, nsmenu, nil, child_ids, child_count);
 }
 
 static void visit_sync_submenu_children(const prism_menu_node_t *node, void *ctx) {
@@ -678,6 +821,7 @@ static void populate_popup_menu_recursive(
     if (node->kind == PRISM_MENU_ITEM_KIND_SUBMENU) {
       PrismMacosMenu *sub = [[PrismMacosMenu alloc] initWithTitle:title];
       [sub setAutoenablesItems:NO];
+      sub.prismTarget = menu->action_target;
       populate_popup_menu_recursive(menu, sub, node->children, node->child_count, depth + 1);
       [item setSubmenu:sub];
     } else {
@@ -761,7 +905,7 @@ void prism_macos_menu_on_update(
 
 static NSMenu *prism_make_plain_release_menu(void) {
   NSMenu *m = [[NSMenu alloc] initWithTitle:@"MainMenu"];
-  NSArray<NSString *> *titles = @[ @"File", @"Edit", @"View", @"Window", @"Help" ];
+  NSArray<NSString *> *titles = @[ @"Prism", @"File", @"Edit", @"View", @"Window", @"Help" ];
   for (NSString *t in titles) {
     NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:t action:nil keyEquivalent:@""];
     [item setSubmenu:[[NSMenu alloc] initWithTitle:t]];
@@ -838,6 +982,7 @@ void prism_macos_menu_flush(prism_macos_menu_t *menu) {
       /* Empty menu bar: detach NSApp.mainMenu first (if owned by this window, N-04), then clear items. */
       detach_main_menu_from_nsapp_cleanly(menu->main_menu);
       detach_and_clear_appkit_items(menu);
+      teardown_app_menu(menu);
       NSWindow *win = (menu->host != NULL) ? prism_macos_host_get_nswindow(menu->host) : nil;
       detach_menu_from_all_nswindows(menu->main_menu, win);
       menu->main_menu = nil;
@@ -879,6 +1024,7 @@ void prism_macos_menu_flush(prism_macos_menu_t *menu) {
         PrismMacosMenu *sub = menu->submenus[key];
         if (sub != nil) {
           detach_submenu_from_nsapp_special_slots(sub);
+          sub.prismTarget = nil;
           [sub removeAllItems];
           [menu->submenus removeObjectForKey:key];
           structure_sync = 1;
@@ -903,18 +1049,59 @@ void prism_macos_menu_flush(prism_macos_menu_t *menu) {
     menu->dirty_item_count = 0;
     menu->removed_item_count = 0;
 
+    if (menu->app_menu_item != nil &&
+        ([menu->main_menu numberOfItems] == 0 ||
+         [menu->main_menu itemAtIndex:0] != menu->app_menu_item)) {
+      structure_sync = 1;
+    }
+
     if (structure_sync) {
-      sync_nsmenu_children(menu, menu->main_menu, menu->tree.root_ids, menu->tree.root_count);
+      sync_nsmenu_children_with_prefix(
+          menu, menu->main_menu, menu->app_menu_item, menu->tree.root_ids, menu->tree.root_count);
       (void)prism_menu_tree_for_each(&menu->tree, visit_sync_submenu_children, menu);
     }
 
-    if (menu->main_menu != nil &&
-        ([NSApp mainMenu] == nil || !menu->has_attached_once)) {
-      [NSApp setMainMenu:menu->main_menu];
-      menu->has_attached_once = 1;
+    if (menu->main_menu != nil) {
+      NSWindow *win = (menu->host != NULL) ? prism_macos_host_get_nswindow(menu->host) : nil;
+      NSWindow *app_key_win = (NSApp != nil) ? [NSApp keyWindow] : nil;
+      NSWindow *effective_key_win =
+          (app_key_win != nil) ? app_key_win : g_prism_active_key_window;
+      BOOL is_key = (win != nil && ([win isKeyWindow] || effective_key_win == win));
+      BOOL other_is_key = (effective_key_win != nil && effective_key_win != win);
+      if (is_key) {
+        if ([NSApp mainMenu] != menu->main_menu) {
+          [NSApp setMainMenu:menu->main_menu];
+        }
+        menu->has_attached_once = 1;
+      } else if (!other_is_key &&
+                 ([NSApp mainMenu] == nil || !menu->has_attached_once)) {
+        [NSApp setMainMenu:menu->main_menu];
+        menu->has_attached_once = 1;
+      }
     }
   }
   menu->in_flush = 0;
+}
+
+void prism_macos_menu_note_window_became_key(prism_macos_menu_t *menu) {
+  if (menu == NULL || menu->host == NULL ||
+      prism_macos_host_is_closed_or_destroyed(menu->host)) {
+    return;
+  }
+  NSWindow *win = prism_macos_host_get_nswindow(menu->host);
+  if (win != nil) {
+    g_prism_active_key_window = win;
+  }
+}
+
+void prism_macos_menu_note_window_resigned_key(prism_macos_menu_t *menu) {
+  if (menu == NULL || menu->host == NULL) {
+    return;
+  }
+  NSWindow *win = prism_macos_host_get_nswindow(menu->host);
+  if (win != nil && g_prism_active_key_window == win) {
+    g_prism_active_key_window = nil;
+  }
 }
 
 void prism_macos_menu_teardown(prism_macos_menu_t *menu) {
@@ -931,8 +1118,10 @@ void prism_macos_menu_teardown(prism_macos_menu_t *menu) {
     menu->has_attached_once = 0;
 
     /* N-04 multi-window isolation: ONLY detach NSApp.mainMenu if it belongs to this window, before mutating items! */
+    prism_macos_menu_note_window_resigned_key(menu);
     detach_main_menu_from_nsapp_cleanly(menu->main_menu);
     detach_and_clear_appkit_items(menu);
+    teardown_app_menu(menu);
     NSWindow *win = (menu->host != NULL) ? prism_macos_host_get_nswindow(menu->host) : nil;
     detach_menu_from_all_nswindows(menu->main_menu, win);
     if (menu->action_target != nil) {
@@ -994,6 +1183,7 @@ void prism_macos_menu_activate_main_menu(prism_macos_menu_t *menu) {
   @autoreleasepool {
     if (menu->main_menu != nil) {
       [NSApp setMainMenu:menu->main_menu];
+      menu->has_attached_once = 1;
     }
   }
 }
@@ -1012,6 +1202,7 @@ NSMenu *prism_macos_menu_create_popup_menu(
   if (root_item_id == 0) {
     PrismMacosMenu *popup = [[PrismMacosMenu alloc] initWithTitle:@"PopupMenu"];
     [popup setAutoenablesItems:NO];
+    popup.prismTarget = menu->action_target;
     populate_popup_menu_recursive(menu, popup, menu->tree.root_ids, menu->tree.root_count, 0);
     return popup;
   }
@@ -1022,6 +1213,7 @@ NSMenu *prism_macos_menu_create_popup_menu(
   NSString *title = menu_ns_string_from_utf16(root_node->title_utf16, root_node->title_utf16_len);
   PrismMacosMenu *popup = [[PrismMacosMenu alloc] initWithTitle:title];
   [popup setAutoenablesItems:NO];
+  popup.prismTarget = menu->action_target;
   populate_popup_menu_recursive(menu, popup, root_node->children, root_node->child_count, 0);
   return popup;
 }
@@ -1055,10 +1247,11 @@ BOOL prism_macos_menu_perform_key_equivalent(
       menu->host == NULL || prism_macos_host_is_closed_or_destroyed(menu->host)) {
     return NO;
   }
-  menu->in_key_equivalent += 1;
-  BOOL handled = [menu->main_menu performKeyEquivalent:event];
-  menu->in_key_equivalent -= 1;
-  return handled;
+  if (prism_macos_host_should_route_standard_edit_shortcut(menu->host, event)) {
+    prism_macos_host_dispatch_editor_priority_shortcut(menu->host, event);
+    return YES;
+  }
+  return [menu->main_menu performKeyEquivalent:event];
 }
 
 const prism_menu_tree_t *prism_macos_menu_get_tree(const prism_macos_menu_t *menu) {
@@ -1082,6 +1275,9 @@ prism_macos_menu_stats_t prism_macos_menu_get_stats(const prism_macos_menu_t *me
   st.commands_dispatched = menu->commands_dispatched;
   st.commands_rejected = menu->commands_rejected;
   st.reentrancy_errors = menu->reentrancy_errors;
+  st.last_command_source = menu->last_command_source;
+  st.commands_via_menu_count = menu->commands_via_menu_count;
+  st.commands_via_accelerator_count = menu->commands_via_accelerator_count;
   @autoreleasepool {
     st.is_attached_to_nsapp =
         (menu->main_menu != nil && [NSApp mainMenu] == menu->main_menu) ? 1 : 0;

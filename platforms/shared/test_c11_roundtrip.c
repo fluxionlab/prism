@@ -6589,6 +6589,442 @@ static void test_dispatch_event_only_100_mouse_move_coalescing_and_close(void) {
   mw_win_ctx_deinit(&w);
 }
 
+/* ---- Test 34: REQ-08 Wire alignment/offset signed overflow & negative bounds ---- */
+
+static void test_wire_overflow_and_negative_bounds(void) {
+  /* prism_host_event_aligned_bytes */
+  CHECK_EQ_I32(prism_host_event_aligned_bytes(0), PRISM_HOST_EVENT_BYTES, "host_event aligned(0)");
+  CHECK_EQ_I32(
+      prism_host_event_aligned_bytes(1),
+      PRISM_HOST_EVENT_BYTES + PRISM_WIRE_ALIGNMENT,
+      "host_event aligned(1)");
+  CHECK_EQ_I32(
+      prism_host_event_aligned_bytes(PRISM_HOST_EVENT_MAX_UTF16_LEN),
+      PRISM_HOST_EVENT_BYTES + ((PRISM_HOST_EVENT_MAX_UTF16_LEN + 3) / 4) * PRISM_WIRE_ALIGNMENT,
+      "host_event aligned(MAX_UTF16_LEN)");
+  CHECK_EQ_I32(prism_host_event_aligned_bytes(-1), -1, "host_event aligned(-1) rejected");
+  CHECK_EQ_I32(prism_host_event_aligned_bytes(INT32_MIN), -1, "host_event aligned(INT32_MIN) rejected");
+  CHECK_EQ_I32(
+      prism_host_event_aligned_bytes(PRISM_HOST_EVENT_MAX_UTF16_LEN + 1),
+      -1,
+      "host_event aligned(MAX+1) rejected");
+  CHECK_EQ_I32(prism_host_event_aligned_bytes(INT32_MAX), -1, "host_event aligned(INT32_MAX) rejected");
+
+  /* Caller check: prism_host_event_encoded_size rejects negative & overflowing lengths */
+  prism_host_event_t bad_ev = prism_event_clipboard_paste(NULL, 0);
+  size_t sz = 0;
+  bad_ev.text_utf16_len = -1;
+  CHECK_EQ_I32(prism_host_event_encoded_size(&bad_ev, &sz), PRISM_ERR_NEGATIVE_COUNT, "encoded_size(-1)");
+  bad_ev.text_utf16_len = PRISM_HOST_EVENT_MAX_UTF16_LEN + 1;
+  CHECK_EQ_I32(prism_host_event_encoded_size(&bad_ev, &sz), PRISM_ERR_INVALID_VALUE, "encoded_size(MAX+1)");
+  bad_ev.text_utf16_len = INT32_MAX;
+  CHECK_EQ_I32(prism_host_event_encoded_size(&bad_ev, &sz), PRISM_ERR_INVALID_VALUE, "encoded_size(INT32_MAX)");
+
+  /* prism_menu_update_upserts_offset */
+  CHECK_EQ_I32(
+      prism_menu_update_upserts_offset(0, 0),
+      PRISM_MENU_UPDATE_HEADER_BYTES,
+      "menu upserts_offset(0,0)");
+  CHECK_EQ_I32(
+      prism_menu_update_upserts_offset(1, 0),
+      PRISM_MENU_UPDATE_HEADER_BYTES + 8,
+      "menu upserts_offset(1,0) padded");
+  CHECK_EQ_I32(prism_menu_update_upserts_offset(-1, 0), -1, "menu upserts_offset(-1,0) rejected");
+  CHECK_EQ_I32(prism_menu_update_upserts_offset(0, -1), -1, "menu upserts_offset(0,-1) rejected");
+  CHECK_EQ_I32(
+      prism_menu_update_upserts_offset(536870912, 0),
+      -1,
+      "menu upserts_offset(536870912,0) overflow rejected");
+  CHECK_EQ_I32(
+      prism_menu_update_upserts_offset(300000000, 300000000),
+      -1,
+      "menu upserts_offset(3e8,3e8) overflow rejected");
+  CHECK_EQ_I32(
+      prism_menu_update_upserts_offset(INT32_MAX, INT32_MAX),
+      -1,
+      "menu upserts_offset(INT32_MAX,INT32_MAX) overflow rejected");
+
+  /* prism_menu_node_record_aligned_bytes */
+  CHECK_EQ_I32(
+      prism_menu_node_record_aligned_bytes(0, 0, 0),
+      PRISM_MENU_NODE_HEADER_BYTES,
+      "menu_node aligned(0,0,0)");
+  CHECK_EQ_I32(
+      prism_menu_node_record_aligned_bytes(-1, 0, 0),
+      -1,
+      "menu_node aligned(-1,0,0) rejected");
+  CHECK_EQ_I32(
+      prism_menu_node_record_aligned_bytes(0, -1, 0),
+      -1,
+      "menu_node aligned(0,-1,0) rejected");
+  CHECK_EQ_I32(
+      prism_menu_node_record_aligned_bytes(0, 0, -1),
+      -1,
+      "menu_node aligned(0,0,-1) rejected");
+  CHECK_EQ_I32(
+      prism_menu_node_record_aligned_bytes(536870912, 0, 0),
+      -1,
+      "menu_node aligned(child overflow) rejected");
+  CHECK_EQ_I32(
+      prism_menu_node_record_aligned_bytes(0, 1073741824, 0),
+      -1,
+      "menu_node aligned(title overflow) rejected");
+  CHECK_EQ_I32(
+      prism_menu_node_record_aligned_bytes(0, 536870912, 536870912),
+      -1,
+      "menu_node aligned(title+shortcut overflow) rejected");
+  CHECK_EQ_I32(
+      prism_menu_node_record_aligned_bytes(INT32_MAX, INT32_MAX, INT32_MAX),
+      -1,
+      "menu_node aligned(INT32_MAX) rejected");
+
+  /* Same-class check: prism_a11y_update_upserts_offset & prism_a11y_node_record_aligned_bytes */
+  CHECK_EQ_I32(prism_a11y_update_upserts_offset(0), PRISM_A11Y_UPDATE_HEADER_BYTES, "a11y upserts(0)");
+  CHECK_EQ_I32(prism_a11y_update_upserts_offset(-1), -1, "a11y upserts(-1) rejected");
+  CHECK_EQ_I32(prism_a11y_update_upserts_offset(INT32_MAX), -1, "a11y upserts(INT32_MAX) rejected");
+  CHECK_EQ_I32(prism_a11y_node_record_aligned_bytes(-1, 0, 0), -1, "a11y node(-1) rejected");
+  CHECK_EQ_I32(
+      prism_a11y_node_record_aligned_bytes(INT32_MAX, 0, 0),
+      -1,
+      "a11y node(INT32_MAX) rejected");
+
+  /* Caller check: prism_menu_upsert_next rejects negative/overflowing record counts instead of rewinding */
+  uint8_t raw_rec[PRISM_MENU_NODE_HEADER_BYTES];
+  memset(raw_rec, 0, sizeof(raw_rec));
+  write_i32_le_buf(raw_rec + 0, 1);          /* item_id */
+  write_i32_le_buf(raw_rec + 8, PRISM_MENU_ITEM_KIND_SUBMENU);
+  write_i32_le_buf(raw_rec + 32, 536870912); /* overflowing child_count -> aligned == -1 */
+
+  prism_menu_upsert_cursor_t cur;
+  memset(&cur, 0, sizeof(cur));
+  cur.raw_bytes = raw_rec;
+  cur.total_bytes = PRISM_MENU_NODE_HEADER_BYTES;
+  cur.upsert_count = 1;
+  cur.index = 0;
+  cur.offset = 0;
+  prism_menu_node_record_view_t rec_out;
+  CHECK_EQ_I32(
+      prism_menu_upsert_next(&cur, &rec_out),
+      PRISM_ERR_TRUNCATED_PAYLOAD,
+      "menu_upsert_next rejects overflowing child_count");
+  CHECK_EQ_I32(cur.offset, 0, "menu_upsert_next did not rewind or corrupt offset");
+
+  write_i32_le_buf(raw_rec + 32, -5); /* negative child_count */
+  cur.index = 0;
+  cur.offset = 0;
+  CHECK_EQ_I32(
+      prism_menu_upsert_next(&cur, &rec_out),
+      PRISM_ERR_TRUNCATED_PAYLOAD,
+      "menu_upsert_next rejects negative child_count");
+}
+
+/* ---- Test 35: REQ-08 prism_text_pool_apply_commit OOM/stage failure must never rasterize ---- */
+
+static int32_t counting_raster_cb(void *ctx_ptr, const prism_frame_commit_view_t *commit) {
+  (void)commit;
+  int32_t *calls = (int32_t *)ctx_ptr;
+  *calls += 1;
+  return PRISM_OK;
+}
+
+static void build_single_text_commit(
+    uint8_t buf[240],
+    int32_t acq_id,
+    int32_t ret_id,
+    int32_t draw_id) {
+  memset(buf, 0, 240);
+  write_u32_le_buf(buf + 0, PRISM_FRAME_COMMIT_MAGIC);
+  write_i32_le_buf(buf + 4, PRISM_PROTOCOL_VERSION);
+  write_i32_le_buf(buf + 8, 1);
+  write_i32_le_buf(buf + 12, PRISM_FRAME_FLAG_HAS_DAMAGE | PRISM_FRAME_FLAG_HAS_OPS);
+  write_i32_le_buf(buf + 16, PRISM_CURSOR_ARROW);
+  write_i32_le_buf(buf + 20, 1);   /* acq_count = 1 */
+  write_i32_le_buf(buf + 24, 1);   /* ret_count = 1 */
+  write_i32_le_buf(buf + 28, 192); /* display_len */
+  write_i32_le_buf(buf + 32, 240); /* total_bytes */
+  write_i32_le_buf(buf + 36, 0);
+  write_i32_le_buf(buf + 40, acq_id);
+  write_i32_le_buf(buf + 44, ret_id);
+
+  uint8_t *df = buf + 48;
+  write_u32_le_buf(df + 0, PRISM_LOCUS_WIRE_MAGIC);
+  write_i32_le_buf(df + 4, PRISM_LOCUS_WIRE_VERSION);
+  write_i32_le_buf(df + 8, 1);
+  write_i32_le_buf(df + 12, 1);
+  write_i32_le_buf(df + 16, 192);
+  write_i32_le_buf(df + 20, 0);
+  write_f64_le_buf(df + 24, 0.0);
+  write_f64_le_buf(df + 32, 0.0);
+  write_f64_le_buf(df + 40, 100.0);
+  write_f64_le_buf(df + 48, 30.0);
+
+  uint8_t *op = df + 56;
+  write_i32_le_buf(op + 0, PRISM_LOCUS_OP_DRAW_TEXT_RUN);
+  write_i32_le_buf(op + 4, 136);
+  write_i32_le_buf(op + 8, draw_id);
+  write_i32_le_buf(op + 12, 1);
+  write_f64_le_buf(op + 16, 12.0);
+  write_f64_le_buf(op + 24, 0.0);
+  write_f64_le_buf(op + 32, 0.0);
+  write_f64_le_buf(op + 40, 80.0);
+  write_f64_le_buf(op + 48, 20.0);
+  write_f64_le_buf(op + 80, 1.0);
+}
+
+static void test_text_pool_apply_commit_stage_failure_no_rasterize(void) {
+  pool_unit_ctx_t uctx = {0, 0};
+  prism_text_pool_t pool;
+  CHECK_EQ_I32(prism_text_pool_init(&pool, 1, pool_unit_destroy, &uctx), PRISM_OK, "oom pool init");
+
+  int sentinel = 77;
+  int32_t id = prism_text_pool_alloc(&pool, &sentinel);
+  CHECK_EQ_I32(id, 1, "oom alloc id 1");
+
+  uint8_t buf[240];
+  build_single_text_commit(buf, id, id, id);
+  prism_frame_commit_view_t view;
+  int32_t err_off = 0;
+  CHECK_EQ_I32(prism_decode_frame_commit(buf, sizeof(buf), &view, &err_off), PRISM_OK, "oom frame decoded");
+
+  /* Inject OOM at each staging allocation (acquired_ids, held_ids, retired_ids, drawn_ids) */
+  for (int32_t fail_at = 0; fail_at < 4; fail_at++) {
+    int32_t raster_calls = 0;
+    prism_text_pool_debug_fail_next_alloc(fail_at);
+    int32_t rc = prism_text_pool_apply_commit(&pool, &view, counting_raster_cb, &raster_calls);
+    prism_text_pool_debug_fail_next_alloc(-1);
+
+    CHECK_EQ_I32(rc, PRISM_ERR_OUT_OF_MEMORY, "apply_commit returns OOM when stage_candidate OOMs");
+    CHECK_EQ_I32(raster_calls, 0, "rasterize_fn NEVER invoked when stage_candidate OOMs");
+    prism_text_holder_counts_t hc;
+    CHECK_EQ_I32(prism_text_pool_get_holders(&pool, id, &hc), 1, "id remains live after OOM");
+    CHECK_EQ_I32(hc.layout_held, 1, "layout_held unchanged after OOM");
+    CHECK_EQ_I32(hc.scene_held, 0, "scene_held unchanged after OOM");
+    CHECK_EQ_I32(hc.candidate_held, 0, "candidate_held == 0 after OOM");
+    CHECK_EQ_I32(hc.gpu_in_flight, 0, "gpu_in_flight == 0 after OOM");
+    CHECK_EQ_I32(uctx.destroyed_count, 0, "not destroyed after OOM");
+  }
+
+  /* Non-OOM stage failure (unknown drawn id 999) must also cancel held_ids & skip rasterize_fn */
+  uint8_t bad_buf[240];
+  build_single_text_commit(bad_buf, id, id, 999);
+  prism_frame_commit_view_t bad_view;
+  CHECK_EQ_I32(prism_decode_frame_commit(bad_buf, sizeof(bad_buf), &bad_view, &err_off), PRISM_OK, "bad frame decoded");
+  int32_t bad_raster_calls = 0;
+  int32_t bad_rc = prism_text_pool_apply_commit(&pool, &bad_view, counting_raster_cb, &bad_raster_calls);
+  CHECK_EQ_I32(bad_rc, PRISM_ERR_POOL_VIOLATION, "apply_commit returns POOL_VIOLATION on unknown draw id");
+  CHECK_EQ_I32(bad_raster_calls, 0, "rasterize_fn NEVER invoked when stage_candidate reports violation");
+  prism_text_holder_counts_t hc_after_bad;
+  CHECK_EQ_I32(prism_text_pool_get_holders(&pool, id, &hc_after_bad), 1, "id still live after stage violation");
+  CHECK_EQ_I32(hc_after_bad.candidate_held, 0, "candidate_held rolled back after stage violation");
+  CHECK_EQ_I32(hc_after_bad.scene_held, 0, "scene_held untouched after stage violation");
+  CHECK_EQ_I32(hc_after_bad.gpu_in_flight, 0, "gpu_in_flight == 0 after stage violation");
+
+  /* Clean release & verify zero leaks */
+  CHECK_EQ_I32(prism_text_pool_release_layout(&pool, id), PRISM_OK, "release layout id");
+  CHECK_EQ_I32(uctx.destroyed_count, 1, "id destroyed cleanly");
+  CHECK(prism_text_pool_deinit(&pool) == 0, "oom pool deinit clean");
+}
+
+/* ---- Test 36: REQ-08 prism_menu_tree OOM strong exception safety ---- */
+
+typedef struct menu_oom_hook_ctx {
+  int32_t upsert_calls;
+  int32_t bad_nodes_seen;
+} menu_oom_hook_ctx_t;
+
+static void menu_oom_on_upsert(void *user_data, const prism_menu_node_t *node, int32_t is_new) {
+  (void)is_new;
+  menu_oom_hook_ctx_t *h = (menu_oom_hook_ctx_t *)user_data;
+  h->upsert_calls += 1;
+  if (node == NULL || node->item_id < 1 ||
+      (node->child_count > 0 && node->children == NULL) ||
+      (node->title_utf16_len > 0 && node->title_utf16 == NULL) ||
+      (node->shortcut_text_utf16_len > 0 && node->shortcut_text_utf16 == NULL)) {
+    h->bad_nodes_seen += 1;
+  }
+}
+
+static void menu_oom_verify_visitor(const prism_menu_node_t *node, void *ctx) {
+  menu_oom_hook_ctx_t *h = (menu_oom_hook_ctx_t *)ctx;
+  if (node == NULL || node->item_id < 1 ||
+      (node->child_count > 0 && node->children == NULL) ||
+      (node->title_utf16_len > 0 && node->title_utf16 == NULL) ||
+      (node->shortcut_text_utf16_len > 0 && node->shortcut_text_utf16 == NULL)) {
+    h->bad_nodes_seen += 1;
+  }
+}
+
+static size_t build_two_node_menu_update(
+    uint8_t *buf,
+    size_t cap,
+    int32_t seq,
+    int32_t action_cmd_id,
+    const char *action_title,
+    const char *action_shortcut) {
+  const char *root_title = "File";
+  int32_t root_title_len = (int32_t)strlen(root_title);
+  int32_t act_title_len = (int32_t)strlen(action_title);
+  int32_t act_sc_len = (int32_t)strlen(action_shortcut);
+
+  int32_t upserts_off = prism_menu_update_upserts_offset(1, 0);
+  int32_t rec0_bytes = prism_menu_node_record_aligned_bytes(1, root_title_len, 0);
+  int32_t rec1_bytes = prism_menu_node_record_aligned_bytes(0, act_title_len, act_sc_len);
+  int32_t total = upserts_off + rec0_bytes + rec1_bytes;
+  if ((size_t)total > cap) {
+    return 0;
+  }
+  memset(buf, 0, (size_t)total);
+  /* Header (32B) */
+  write_u32_le_buf(buf + 0, PRISM_MENU_UPDATE_MAGIC);
+  write_i32_le_buf(buf + 4, PRISM_PROTOCOL_VERSION);
+  write_i32_le_buf(buf + 8, total);
+  write_i32_le_buf(buf + 12, seq);
+  write_i32_le_buf(buf + 16, 0); /* flags */
+  write_i32_le_buf(buf + 20, 1); /* root_count = 1 */
+  write_i32_le_buf(buf + 24, 0); /* remove_count = 0 */
+  write_i32_le_buf(buf + 28, 2); /* upsert_count = 2 */
+  /* Root IDs (1 -> 4B + 4B pad) */
+  write_i32_le_buf(buf + 32, 10);
+  write_i32_le_buf(buf + 36, 0);
+
+  /* Record 0: Submenu item_id=10, child=[20], title="File" */
+  uint8_t *r0 = buf + upserts_off;
+  write_i32_le_buf(r0 + 0, 10);
+  write_i32_le_buf(r0 + 4, 0);
+  write_i32_le_buf(r0 + 8, PRISM_MENU_ITEM_KIND_SUBMENU);
+  write_i32_le_buf(r0 + 12, 0);
+  write_i32_le_buf(r0 + 16, PRISM_MENU_STATE_ENABLED | PRISM_MENU_STATE_EFFECTIVE_ENABLED);
+  write_i32_le_buf(r0 + 20, PRISM_MENU_SHORTCUT_KEY_NONE);
+  write_i32_le_buf(r0 + 24, 0);
+  write_i32_le_buf(r0 + 28, 0);
+  write_i32_le_buf(r0 + 32, 1); /* child_count */
+  write_i32_le_buf(r0 + 36, root_title_len);
+  write_i32_le_buf(r0 + 40, 0);
+  write_i32_le_buf(r0 + 44, 0);
+  write_i32_le_buf(r0 + 48, 20); /* child[0] = 20 */
+  for (int32_t i = 0; i < root_title_len; i++) {
+    r0[52 + i * 2] = (uint8_t)root_title[i];
+    r0[52 + i * 2 + 1] = 0;
+  }
+
+  /* Record 1: Action item_id=20, parent=10, cmd=action_cmd_id, title, shortcut */
+  uint8_t *r1 = buf + upserts_off + rec0_bytes;
+  write_i32_le_buf(r1 + 0, 20);
+  write_i32_le_buf(r1 + 4, 10);
+  write_i32_le_buf(r1 + 8, PRISM_MENU_ITEM_KIND_ACTION);
+  write_i32_le_buf(r1 + 12, action_cmd_id);
+  write_i32_le_buf(r1 + 16, PRISM_MENU_STATE_ENABLED | PRISM_MENU_STATE_EFFECTIVE_ENABLED);
+  write_i32_le_buf(r1 + 20, PRISM_KEY_CODE_CHAR);
+  write_i32_le_buf(r1 + 24, (int32_t)'s');
+  write_i32_le_buf(r1 + 28, PRISM_MODIFIER_META);
+  write_i32_le_buf(r1 + 32, 0);
+  write_i32_le_buf(r1 + 36, act_title_len);
+  write_i32_le_buf(r1 + 40, act_sc_len);
+  write_i32_le_buf(r1 + 44, 0);
+  uint8_t *p1 = r1 + 48;
+  for (int32_t i = 0; i < act_title_len; i++) {
+    p1[i * 2] = (uint8_t)action_title[i];
+    p1[i * 2 + 1] = 0;
+  }
+  p1 += act_title_len * 2;
+  for (int32_t i = 0; i < act_sc_len; i++) {
+    p1[i * 2] = (uint8_t)action_shortcut[i];
+    p1[i * 2 + 1] = 0;
+  }
+  return (size_t)total;
+}
+
+static void test_menu_tree_oom_strong_exception_safety(void) {
+  uint8_t pkt1[512];
+  size_t len1 = build_two_node_menu_update(pkt1, sizeof(pkt1), 1, 101, "Save", "Cmd+S");
+  CHECK(len1 > 0, "built menu pkt1");
+  prism_menu_update_view_t view1;
+  int32_t err_off = 0;
+  CHECK_EQ_I32(prism_decode_menu_update(pkt1, len1, &view1, &err_off), PRISM_OK, "decode menu pkt1");
+
+  /* Phase A: Fail EVERY single allocation step during fresh insertion */
+  int32_t oom_hits = 0;
+  for (int32_t fail_at = 0; fail_at < 8; fail_at++) {
+    prism_menu_tree_t tree;
+    menu_oom_hook_ctx_t hctx = {0, 0};
+    prism_menu_tree_hooks_t hooks;
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.user_data = &hctx;
+    hooks.on_item_upsert = menu_oom_on_upsert;
+    prism_menu_tree_init(&tree, &hooks);
+
+    prism_menu_tree_debug_fail_next_alloc(fail_at);
+    int32_t rc = prism_menu_tree_apply_view(&tree, &view1);
+    prism_menu_tree_debug_fail_next_alloc(-1);
+
+    if (rc == PRISM_ERR_OUT_OF_MEMORY) {
+      oom_hits += 1;
+      /* live_count MUST equal exact count of nodes whose upsert fully succeeded (0 half-init slots) */
+      CHECK_EQ_I32(
+          prism_menu_tree_live_count(&tree),
+          hctx.upsert_calls,
+          "menu_tree live_count matches committed upserts on OOM");
+      int32_t visited = prism_menu_tree_for_each(&tree, menu_oom_verify_visitor, &hctx);
+      CHECK_EQ_I32(visited, hctx.upsert_calls, "visited live nodes matches committed upserts");
+      CHECK_EQ_I32(hctx.bad_nodes_seen, 0, "zero half-initialized nodes on OOM");
+      if (hctx.upsert_calls == 0) {
+        CHECK(prism_menu_tree_find(&tree, 10) == NULL, "node 10 absent when its insert OOMed");
+      }
+      if (hctx.upsert_calls <= 1) {
+        CHECK(prism_menu_tree_find(&tree, 20) == NULL, "node 20 absent when its insert OOMed");
+      }
+      /* Retry without OOM must cleanly converge */
+      CHECK_EQ_I32(prism_menu_tree_apply_view(&tree, &view1), PRISM_OK, "retry after OOM succeeds");
+      CHECK_EQ_I32(prism_menu_tree_live_count(&tree), 2, "live_count == 2 after recovery");
+    } else {
+      CHECK_EQ_I32(rc, PRISM_OK, "non-OOM iteration succeeds");
+    }
+    prism_menu_tree_destroy(&tree);
+    CHECK_EQ_I32(prism_menu_tree_live_count(&tree), 0, "menu_tree live_count == 0 after destroy");
+  }
+  CHECK(oom_hits >= 4, "exercised at least 4 distinct OOM failure points during new-node insert");
+
+  /* Phase B: Updating an existing node under OOM must preserve its prior state (no torn update) */
+  uint8_t pkt2[512];
+  size_t len2 = build_two_node_menu_update(pkt2, sizeof(pkt2), 2, 202, "Save As Long Title", "Cmd+Shift+S");
+  CHECK(len2 > 0, "built menu pkt2");
+  prism_menu_update_view_t view2;
+  CHECK_EQ_I32(prism_decode_menu_update(pkt2, len2, &view2, &err_off), PRISM_OK, "decode menu pkt2");
+
+  int32_t update_oom_hits = 0;
+  for (int32_t fail_at = 0; fail_at < 6; fail_at++) {
+    prism_menu_tree_t tree;
+    prism_menu_tree_init(&tree, NULL);
+    CHECK_EQ_I32(prism_menu_tree_apply_view(&tree, &view1), PRISM_OK, "seed tree with pkt1");
+    CHECK_EQ_I32(prism_menu_tree_live_count(&tree), 2, "seeded live_count == 2");
+
+    prism_menu_tree_debug_fail_next_alloc(fail_at);
+    int32_t rc = prism_menu_tree_apply_view(&tree, &view2);
+    prism_menu_tree_debug_fail_next_alloc(-1);
+
+    if (rc == PRISM_ERR_OUT_OF_MEMORY) {
+      update_oom_hits += 1;
+      CHECK_EQ_I32(prism_menu_tree_live_count(&tree), 2, "live_count unchanged on update OOM");
+      const prism_menu_node_t *n20 = prism_menu_tree_find(&tree, 20);
+      CHECK(n20 != NULL, "existing node 20 still live");
+      if (n20 != NULL) {
+        /* Must be atomically either old (cmd=101, Save, Cmd+S) or new (cmd=202, Save As..., Cmd+Shift+S), never torn */
+        int is_old = (n20->command_id == 101 &&
+                      prism_menu_utf16_equals_ascii(n20->title_utf16, n20->title_utf16_len, "Save") &&
+                      prism_menu_utf16_equals_ascii(n20->shortcut_text_utf16, n20->shortcut_text_utf16_len, "Cmd+S"));
+        int is_new = (n20->command_id == 202 &&
+                      prism_menu_utf16_equals_ascii(n20->title_utf16, n20->title_utf16_len, "Save As Long Title") &&
+                      prism_menu_utf16_equals_ascii(n20->shortcut_text_utf16, n20->shortcut_text_utf16_len, "Cmd+Shift+S"));
+        CHECK(is_old || is_new, "existing node 20 never torn between old and new state on OOM");
+      }
+    } else {
+      CHECK_EQ_I32(rc, PRISM_OK, "non-OOM update iteration succeeds");
+    }
+    prism_menu_tree_destroy(&tree);
+  }
+  CHECK(update_oom_hits >= 2, "exercised at least 2 distinct OOM points during existing-node update");
+}
+
 int main(void) {
   test_runtime_and_vtable_boundaries();
   test_utf16_embedded_nul_and_emoji_roundtrip();
@@ -6622,6 +7058,9 @@ int main(void) {
   test_image_pool_rgba8_lifecycle_and_boundaries();
   test_first_frame_platform_abi_and_probe();
   test_dispatch_event_only_100_mouse_move_coalescing_and_close();
+  test_wire_overflow_and_negative_bounds();
+  test_text_pool_apply_commit_stage_failure_no_rasterize();
+  test_menu_tree_oom_strong_exception_safety();
   test_m02_c11_endurance_200_rounds_and_rss_steady_state();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
@@ -6658,7 +7097,7 @@ int main(void) {
     fprintf(stderr, "C11_ROUNDTRIP_FAILED failures=%d\n", g_failures);
     return 1;
   }
-  printf("C11_ROUNDTRIP_PASS tests=33 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 image_live=0\n",
+  printf("C11_ROUNDTRIP_PASS tests=36 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0\n",
          (long long)rc.moonbit_init_calls,
          (long long)rc.bytes_alloc_count,
          (long long)rc.bytes_decref_count);

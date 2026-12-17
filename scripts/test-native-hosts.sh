@@ -448,6 +448,10 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
       mustIntGte("backing_draws", 1);
       mustIntGte("blink_ticks", 1);
       mustEq("timed_out", 0);
+      if (kv["dl_api"] === "1") {
+        mustIntGte("dl_ticks", 1);
+        mustEq("fb_ticks", 0);
+      }
       mustEq("moonbit_init", 1);
       mustEq("active_sessions", 0);
       mustEq("active_windows", 0);
@@ -555,6 +559,9 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
   WIN_TEST_SRC="$ROOT_DIR/platforms/windows/test_windows_host.cpp"
   WIN_DEMO_SRC="$ROOT_DIR/platforms/windows/prism_demo_app.cpp"
 
+  # Note: MSVC VS2022 p2 rejects `-d2UndefIntOverflow` with C1007; signed overflow
+  # safety across platforms/shared/ is enforced portably via explicit int64_t/size_t
+  # checked arithmetic.
   WIN_SHARED_OBJS=()
   echo "==> [native-hosts] Compiling shared C11 bridge with MSVC cl.exe (-std:c11 $CRT_FLAG -W4 -WX)..."
   for src in "${WIN_SHARED_SRCS[@]}"; do
@@ -990,12 +997,27 @@ EOF
       "prism_windows_host_run_loop",
       "prism_windows_host_tick_vsync",
       "prism_windows_host_global_swapchain_live_count",
+      /* M-03.1 REQ-02/REQ-04/REQ-05/REQ-06/REQ-07 Windows IME/AltGr/GPU auto-recovery/editor-priority shortcuts/idle timers */
+      "VK_PROCESSKEY",
+      "WM_SETFOCUS",
+      "win_tick_vsync_with_recovery",
+      "win_sync_vsync_timer",
+      "win_sync_focused_editor_and_blink",
+      "prism_windows_is_standard_edit_shortcut",
+      "prism_windows_host_should_route_standard_edit_shortcut",
+      "prism_windows_host_set_fail_device_recovery_for_test",
+      "prism_windows_host_send_win32_focus_change",
+      "prism_windows_host_apply_menu_update_for_test",
     ];
     for (const sym of requiredHost) {
       if (!hostSrc.includes(sym)) {
         console.error("error: platforms/windows/prism_windows_host.cpp missing required symbol: " + sym);
         process.exit(1);
       }
+    }
+    if (/\bGetFocus\s*\(/.test(hostSrc)) {
+      console.error("error: REQ-07/D-06 violation — platforms/windows/prism_windows_host.cpp must not poll GetFocus()");
+      process.exit(1);
     }
     if (hostSrc.includes("parent_solid_slot") || hostSrc.includes("cur_solid_slot") || hostSrc.includes("&opacity_stack.back()")) {
       console.error("error: DEF-02 violation — raw pointer into reallocatable std::vector opacity_stack forbidden");
@@ -1082,6 +1104,7 @@ EOF
       "prism_menu_tree_is_effectively_enabled",
       "prism_windows_menu_live_hmenu_count",
       "prism_windows_menu_live_haccel_count",
+      "prism_windows_host_should_route_standard_edit_shortcut",
     ];
     for (const sym of requiredMenu) {
       if (!menuSrc.includes(sym)) {
@@ -1183,6 +1206,11 @@ EOF
       "test_m03_windows_run_loop_getmessage_vsync_and_caret_blink_settimer",
       "test_m03_windows_post_onscreen_headless_compatibility",
       "test_m01_windows_workspace_phase2_showcase_pixels_and_interactions",
+      "test_m03_1_req02_windows_altgr_processkey_and_vsync_pointer_move_capture",
+      "test_m03_1_req04_windows_vsync_ime_candidate_sync_after_render_frame",
+      "test_m03_1_req05_windows_run_loop_device_loss_auto_recovery",
+      "test_m03_1_req06_windows_focus_priority_standard_edit_shortcuts",
+      "test_m03_1_req07_windows_idle_vsync_and_caret_blink_focus_gating",
     ];
     for (const sym of requiredTests) {
       if (!testSrc.includes(sym)) {
