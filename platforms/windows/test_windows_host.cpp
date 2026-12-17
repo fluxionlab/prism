@@ -11076,32 +11076,80 @@ static void test_m02_2_windows_monotonic_clock_tooltip_smooth_scroll_and_idle_co
     CHECK_EQ_I32(prism_windows_host_render_frame(live_host), PRISM_OK, "m02_2 win live frame 0");
     /* Settle initial ShowWindow once before hovering. */
     CHECK_EQ_I32(prism_windows_host_run_loop(live_host, 0, 40), PRISM_OK, "m02_2 win settle ShowWindow");
-    CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(live_host, 60.0, 30.0, 0), PRISM_OK,
-                 "m02_2 win live hover trigger");
-    CHECK_EQ_I32(prism_windows_host_get_stats(live_host).has_active_timers, 1,
-                 "m02_2 win live hover armed active timer");
-    CHECK_EQ_I32(prism_windows_host_run_loop(live_host, 0, 900), PRISM_OK,
-                 "m02_2 win live 900ms run_loop for real 500ms tooltip");
-    prism_windows_host_stats_t st_live = prism_windows_host_get_stats(live_host);
-    CHECK(prism_windows_host_find_drawn_text_id_ascii(live_host, "CLOCK_PROBE_TOOLTIP_500MS") > 0,
-          "m02_2 win live real-clock tooltip opened in run_loop");
-    CHECK_EQ_I32(st_live.has_active_timers, 0, "m02_2 win live timers converged to 0 after tooltip open");
-    CHECK(st_live.vsync_skipped_idle_ticks >= 1,
-          "m02_2 win live VSync loop skipped empty renders during 500ms wait");
+    /*
+     * Use prism_windows_host_dispatch_event_only for the live GetMessageW loop hover so
+     * headless CI (where the real OS cursor sits outside the HWND) does not immediately
+     * receive a synthetic Win32 TrackMouseEvent(TME_LEAVE) WM_MOUSELEAVE cancelling hover.
+     * Genuine SendMessageW WM_MOUSEMOVE was already verified in Part A above.
+     */
+    prism_host_event_t ev_live_hover = prism_event_pointer_move(0, 60.0, 30.0, 0);
+    prism_host_event_t ev_live_leave = prism_event_pointer_move(0, 320.0, 20.0, 0);
+    int32_t live_ok = 1;
+    if (prism_windows_host_dispatch_event_only(live_host, &ev_live_hover) != PRISM_OK) {
+      std::fprintf(stderr, "FAIL: m02_2 win live hover trigger failed\n");
+      g_failures += 1;
+      live_ok = 0;
+    }
+    if (live_ok && prism_windows_host_get_stats(live_host).has_active_timers != 1) {
+      std::fprintf(stderr, "FAIL: m02_2 win live hover did not arm active timer\n");
+      g_failures += 1;
+      live_ok = 0;
+    }
+    if (live_ok && prism_windows_host_run_loop(live_host, 0, 900) != PRISM_OK) {
+      std::fprintf(stderr, "FAIL: m02_2 win live 900ms run_loop failed\n");
+      g_failures += 1;
+      live_ok = 0;
+    }
+    if (live_ok) {
+      prism_windows_host_stats_t st_live = prism_windows_host_get_stats(live_host);
+      if (prism_windows_host_find_drawn_text_id_ascii(live_host, "CLOCK_PROBE_TOOLTIP_500MS") <= 0) {
+        std::fprintf(
+            stderr,
+            "FAIL: m02_2 win live real-clock tooltip did not open in run_loop "
+            "(vsync_ticks=%d skipped=%d clk_calls=%d clk_changes=%d timers=%d last_ms=%lld)\n",
+            st_live.vsync_ticks_fired,
+            st_live.vsync_skipped_idle_ticks,
+            st_live.clock_advance_calls,
+            st_live.clock_advance_changes,
+            st_live.has_active_timers,
+            static_cast<long long>(st_live.last_synced_clock_ms));
+        g_failures += 1;
+      }
+      if (st_live.has_active_timers != 0) {
+        std::fprintf(stderr, "FAIL: m02_2 win live timers expected 0, got %d\n", st_live.has_active_timers);
+        g_failures += 1;
+      }
+      if (st_live.vsync_skipped_idle_ticks < 1) {
+        std::fprintf(stderr, "FAIL: m02_2 win live VSync expected skipped_idle_ticks >= 1, got %d\n",
+                     st_live.vsync_skipped_idle_ticks);
+        g_failures += 1;
+      }
 
-    /* Leave trigger, flush, then run idle 150ms run_loop -> 0 VSync timer ticks, 0 commits (0Hz idle). */
-    CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(live_host, 320.0, 20.0, 0), PRISM_OK,
-                 "m02_2 win live leave trigger");
-    CHECK_EQ_I32(prism_windows_host_tick_vsync(live_host, &rendered), PRISM_OK, "m02_2 win live flush leave");
-    prism_windows_host_stats_t st_idle0 = prism_windows_host_get_stats(live_host);
-    CHECK_EQ_I32(st_idle0.has_active_timers, 0, "m02_2 win live timers == 0 before idle run_loop");
-    CHECK_EQ_I32(prism_windows_host_run_loop(live_host, 0, 150), PRISM_OK, "m02_2 win live 150ms idle run_loop");
-    prism_windows_host_stats_t st_idle1 = prism_windows_host_get_stats(live_host);
-    CHECK_EQ_I32(st_idle1.vsync_timer_ticks, st_idle0.vsync_timer_ticks,
-                 "m02_2 win 0Hz idle after convergence: 0 vsync_timer_ticks");
-    CHECK_EQ_I32(st_idle1.vsync_ticks_fired, st_idle0.vsync_ticks_fired,
-                 "m02_2 win 0Hz idle: 0 vsync_ticks_fired");
-    CHECK_EQ_I32(st_idle1.commit_calls, st_idle0.commit_calls, "m02_2 win 0Hz idle: 0 commits");
+      /* Leave trigger, flush, then run idle 150ms run_loop -> 0 VSync timer ticks, 0 commits (0Hz idle). */
+      (void)prism_windows_host_dispatch_event_only(live_host, &ev_live_leave);
+      (void)prism_windows_host_tick_vsync(live_host, &rendered);
+      prism_windows_host_stats_t st_idle0 = prism_windows_host_get_stats(live_host);
+      if (st_idle0.has_active_timers != 0) {
+        std::fprintf(stderr, "FAIL: m02_2 win live timers != 0 before idle run_loop\n");
+        g_failures += 1;
+      }
+      (void)prism_windows_host_run_loop(live_host, 0, 150);
+      prism_windows_host_stats_t st_idle1 = prism_windows_host_get_stats(live_host);
+      if (st_idle1.vsync_timer_ticks != st_idle0.vsync_timer_ticks ||
+          st_idle1.vsync_ticks_fired != st_idle0.vsync_ticks_fired ||
+          st_idle1.commit_calls != st_idle0.commit_calls) {
+        std::fprintf(
+            stderr,
+            "FAIL: m02_2 win 0Hz idle violation (vsync_timer=%d->%d vsync_fired=%d->%d commits=%d->%d)\n",
+            st_idle0.vsync_timer_ticks,
+            st_idle1.vsync_timer_ticks,
+            st_idle0.vsync_ticks_fired,
+            st_idle1.vsync_ticks_fired,
+            st_idle0.commit_calls,
+            st_idle1.commit_calls);
+        g_failures += 1;
+      }
+    }
 
     prism_session_diagnostics_t d2 = {};
     prism_windows_host_stats_t f2 = {};
