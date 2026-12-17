@@ -740,9 +740,7 @@ pub fn TextEditorState::delete_backward(self : TextEditorState) -> Bool {
     return false
   }
   let prev = prev_cluster_boundary(self.committed_text, pos)
-  let deleted_cls = classify_cluster_at(self.committed_text, prev)
-  let kind = if deleted_cls == WordCharClass::Newline ||
-    deleted_cls == WordCharClass::Whitespace {
+  let kind = if is_whitespace_or_newline_at(self.committed_text, prev) {
     EditCoalesceKind::Atomic
   } else {
     EditCoalesceKind::Backspace
@@ -771,9 +769,7 @@ pub fn TextEditorState::delete_forward(self : TextEditorState) -> Bool {
     return false
   }
   let next = next_cluster_boundary(self.committed_text, pos)
-  let deleted_cls = classify_cluster_at(self.committed_text, pos)
-  let kind = if deleted_cls == WordCharClass::Newline ||
-    deleted_cls == WordCharClass::Whitespace {
+  let kind = if is_whitespace_or_newline_at(self.committed_text, pos) {
     EditCoalesceKind::Atomic
   } else {
     EditCoalesceKind::DeleteForward

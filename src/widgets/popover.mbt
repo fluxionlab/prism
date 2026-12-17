@@ -196,7 +196,7 @@ fn Popover::open_at_coords(
   }
   let cfg = self.config
   let pref = placement.unwrap_or(cfg.placement)
-  let placed = compute_overlay_placement_coords(
+  let placed = solve_overlay_layout_with_headless(
     ax,
     ay,
     aw,

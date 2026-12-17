@@ -1411,3 +1411,47 @@ test "M-03: word_range_at, line_range_at, select_word_at, and select_line_at cov
   assert_eq(ed.selected_text(), "gamma delta")
   assert_state_boundaries(ed)
 }
+
+///|
+test "Wave 2 R-04: headless UTF-16 delegation preserves interior-cluster backward snapping and lone CR line parity" {
+  // 1. Interior offsets inside surrogate pair, ZWJ emoji, combining accent, and CRLF.
+  // "hi"(0..2) " "(2..3) "😀"(3..5) " "(5..6) "👨‍👩‍👧"(6..14) "\r\n"(14..16) "e\u{0301}"(16..18)
+  let s = "hi 😀 👨‍👩‍👧\r\ne\u{0301}"
+  assert_eq(@editor.snap_utf16_down(s, 4), 3)
+  assert_eq(@editor.prev_cluster_boundary(s, 4), 2)
+  assert_eq(@editor.prev_word_boundary(s, 4), 0)
+  // Interior of ZWJ family emoji [6..14) snaps down to 6 before stepping back.
+  assert_eq(@editor.snap_utf16_down(s, 10), 6)
+  assert_eq(@editor.prev_cluster_boundary(s, 10), 5)
+  assert_eq(@editor.prev_word_boundary(s, 10), 3)
+  // Interior of "\r\n" [14..16) snaps down to 14 before stepping back.
+  assert_eq(@editor.prev_cluster_boundary(s, 15), 6)
+  assert_eq(@editor.prev_word_boundary(s, 15), 6)
+  // Interior of "e\u{0301}" [16..18) snaps down to 16 before stepping back across "\r\n".
+  assert_eq(@editor.prev_cluster_boundary(s, 17), 14)
+  assert_eq(@editor.prev_word_boundary(s, 17), 14)
+
+  // 2. Line boundaries across CRLF, LF, and lone CR match @headless consistently.
+  // "ab"(0..2) "\r"(2..3) "cd"(3..5) "\r\n"(5..7) "ef"(7..9) "\n"(9..10) "g"(10..11)
+  let lines = "ab\rcd\r\nef\ng"
+  assert_eq(@editor.line_start_offset(lines, 1), 0)
+  assert_eq(@editor.line_end_offset(lines, 1), 2)
+  assert_eq(@editor.line_range_at(lines, 1), @editor.TextRange::new(0, 2))
+  assert_eq(
+    @editor.line_range_at(lines, 1, include_newline=true),
+    @editor.TextRange::new(0, 3),
+  )
+  assert_eq(@editor.line_start_offset(lines, 3), 3)
+  assert_eq(@editor.line_end_offset(lines, 3), 5)
+  assert_eq(@editor.cluster_column_on_line(lines, 4), 1)
+  assert_eq(
+    @editor.line_range_at(lines, 4, include_newline=true),
+    @editor.TextRange::new(3, 7),
+  )
+  assert_eq(@editor.line_start_offset(lines, 8), 7)
+  assert_eq(@editor.line_end_offset(lines, 8), 9)
+  assert_eq(
+    @editor.line_range_at(lines, 8, include_newline=true),
+    @editor.TextRange::new(7, 10),
+  )
+}

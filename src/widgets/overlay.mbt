@@ -114,10 +114,43 @@ fn sanitize_rect(
 }
 
 ///|
-fn overflow_1d(pos : Double, len : Double, lo : Double, hi : Double) -> Double {
-  let under = if pos < lo { lo - pos } else { 0.0 }
-  let over = if pos + len > hi { pos + len - hi } else { 0.0 }
-  under + over
+fn to_headless_placement(
+  placement : OverlayPlacement,
+) -> @headless.OverlayPlacement {
+  match placement {
+    BottomStart => @headless.OverlayPlacement::BottomStart
+    BottomCenter => @headless.OverlayPlacement::BottomCenter
+    BottomEnd => @headless.OverlayPlacement::BottomEnd
+    TopStart => @headless.OverlayPlacement::TopStart
+    TopCenter => @headless.OverlayPlacement::TopCenter
+    TopEnd => @headless.OverlayPlacement::TopEnd
+    RightStart => @headless.OverlayPlacement::RightStart
+    RightCenter => @headless.OverlayPlacement::RightCenter
+    RightEnd => @headless.OverlayPlacement::RightEnd
+    LeftStart => @headless.OverlayPlacement::LeftStart
+    LeftCenter => @headless.OverlayPlacement::LeftCenter
+    LeftEnd => @headless.OverlayPlacement::LeftEnd
+  }
+}
+
+///|
+fn from_headless_placement(
+  placement : @headless.OverlayPlacement,
+) -> OverlayPlacement {
+  match placement {
+    @headless.OverlayPlacement::BottomStart => BottomStart
+    @headless.OverlayPlacement::BottomCenter => BottomCenter
+    @headless.OverlayPlacement::BottomEnd => BottomEnd
+    @headless.OverlayPlacement::TopStart => TopStart
+    @headless.OverlayPlacement::TopCenter => TopCenter
+    @headless.OverlayPlacement::TopEnd => TopEnd
+    @headless.OverlayPlacement::RightStart => RightStart
+    @headless.OverlayPlacement::RightCenter => RightCenter
+    @headless.OverlayPlacement::RightEnd => RightEnd
+    @headless.OverlayPlacement::LeftStart => LeftStart
+    @headless.OverlayPlacement::LeftCenter => LeftCenter
+    @headless.OverlayPlacement::LeftEnd => LeftEnd
+  }
 }
 
 ///|
@@ -147,7 +180,7 @@ pub fn anchor_world_rect(
 }
 
 ///|
-fn compute_overlay_placement_coords(
+fn solve_overlay_layout_with_headless(
   raw_ax : Double,
   raw_ay : Double,
   raw_aw : Double,
@@ -164,18 +197,18 @@ fn compute_overlay_placement_coords(
   let vp_w = vp.width()
   let vp_h = vp.height()
 
-  let ax = sanitize_finite(raw_ax, vp_x)
-  let ay = sanitize_finite(raw_ay, vp_y)
-  let aw = sanitize_non_negative(raw_aw)
-  let ah = sanitize_non_negative(raw_ah)
+  let ax = @headless.sanitize_finite(raw_ax, fallback=vp_x)
+  let ay = @headless.sanitize_finite(raw_ay, fallback=vp_y)
+  let aw = @headless.sanitize_non_negative(raw_aw)
+  let ah = @headless.sanitize_non_negative(raw_ah)
 
-  let raw_w = sanitize_non_negative(overlay_size.width())
-  let raw_h = sanitize_non_negative(overlay_size.height())
+  let raw_w = @headless.sanitize_non_negative(overlay_size.width())
+  let raw_h = @headless.sanitize_non_negative(overlay_size.height())
   let out_w = if raw_w > vp_w { vp_w } else { raw_w }
   let out_h = if raw_h > vp_h { vp_h } else { raw_h }
 
-  let clean_offset = sanitize_non_negative(offset)
-  let clean_pad = sanitize_non_negative(padding)
+  let clean_offset = @headless.sanitize_non_negative(offset)
+  let clean_pad = @headless.sanitize_non_negative(padding)
 
   let eff_pad_x = if vp_w >= out_w + 2.0 * clean_pad {
     clean_pad
@@ -191,143 +224,29 @@ fn compute_overlay_placement_coords(
   } else {
     0.0
   }
-  let safe_min_x = vp_x + eff_pad_x
-  let safe_max_x = vp_x + vp_w - eff_pad_x
-  let safe_min_y = vp_y + eff_pad_y
-  let safe_max_y = vp_y + vp_h - eff_pad_y
 
-  let mut resolved = placement
-  let mut flipped_main = false
-  let mut flipped_cross = false
-
-  let (chosen_x, chosen_y) = match placement {
-    BottomStart | BottomCenter | BottomEnd | TopStart | TopCenter | TopEnd => {
-      // Main axis: vertical (Bottom / Top)
-      let (pref_y, flip_y) = match placement {
-        BottomStart | BottomCenter | BottomEnd =>
-          (ay + ah + clean_offset, ay - clean_offset - out_h)
-        _ => (ay - clean_offset - out_h, ay + ah + clean_offset)
-      }
-      let pref_y_ov = overflow_1d(pref_y, out_h, safe_min_y, safe_max_y)
-      let flip_y_ov = overflow_1d(flip_y, out_h, safe_min_y, safe_max_y)
-      let y = if pref_y_ov > 0.0 && flip_y_ov < pref_y_ov {
-        flipped_main = true
-        resolved = resolved.flip_main()
-        flip_y
-      } else {
-        pref_y
-      }
-
-      // Cross axis: horizontal (Start / Center / End)
-      let x = match placement {
-        BottomStart | TopStart => {
-          let pref_x = ax
-          let flip_x = ax + aw - out_w
-          let pref_x_ov = overflow_1d(pref_x, out_w, safe_min_x, safe_max_x)
-          let flip_x_ov = overflow_1d(flip_x, out_w, safe_min_x, safe_max_x)
-          if pref_x_ov > 0.0 && flip_x_ov < pref_x_ov {
-            flipped_cross = true
-            resolved = resolved.flip_cross()
-            flip_x
-          } else {
-            pref_x
-          }
-        }
-        BottomEnd | TopEnd => {
-          let pref_x = ax + aw - out_w
-          let flip_x = ax
-          let pref_x_ov = overflow_1d(pref_x, out_w, safe_min_x, safe_max_x)
-          let flip_x_ov = overflow_1d(flip_x, out_w, safe_min_x, safe_max_x)
-          if pref_x_ov > 0.0 && flip_x_ov < pref_x_ov {
-            flipped_cross = true
-            resolved = resolved.flip_cross()
-            flip_x
-          } else {
-            pref_x
-          }
-        }
-        _ => ax + (aw - out_w) * 0.5
-      }
-      (x, y)
-    }
-    RightStart | RightCenter | RightEnd | LeftStart | LeftCenter | LeftEnd => {
-      // Main axis: horizontal (Right / Left)
-      let (pref_x, flip_x) = match placement {
-        RightStart | RightCenter | RightEnd =>
-          (ax + aw + clean_offset, ax - clean_offset - out_w)
-        _ => (ax - clean_offset - out_w, ax + aw + clean_offset)
-      }
-      let pref_x_ov = overflow_1d(pref_x, out_w, safe_min_x, safe_max_x)
-      let flip_x_ov = overflow_1d(flip_x, out_w, safe_min_x, safe_max_x)
-      let x = if pref_x_ov > 0.0 && flip_x_ov < pref_x_ov {
-        flipped_main = true
-        resolved = resolved.flip_main()
-        flip_x
-      } else {
-        pref_x
-      }
-
-      // Cross axis: vertical (Start / Center / End)
-      let y = match placement {
-        RightStart | LeftStart => {
-          let pref_y = ay
-          let flip_y = ay + ah - out_h
-          let pref_y_ov = overflow_1d(pref_y, out_h, safe_min_y, safe_max_y)
-          let flip_y_ov = overflow_1d(flip_y, out_h, safe_min_y, safe_max_y)
-          if pref_y_ov > 0.0 && flip_y_ov < pref_y_ov {
-            flipped_cross = true
-            resolved = resolved.flip_cross()
-            flip_y
-          } else {
-            pref_y
-          }
-        }
-        RightEnd | LeftEnd => {
-          let pref_y = ay + ah - out_h
-          let flip_y = ay
-          let pref_y_ov = overflow_1d(pref_y, out_h, safe_min_y, safe_max_y)
-          let flip_y_ov = overflow_1d(flip_y, out_h, safe_min_y, safe_max_y)
-          if pref_y_ov > 0.0 && flip_y_ov < pref_y_ov {
-            flipped_cross = true
-            resolved = resolved.flip_cross()
-            flip_y
-          } else {
-            pref_y
-          }
-        }
-        _ => ay + (ah - out_h) * 0.5
-      }
-      (x, y)
-    }
-  }
-
-  let max_origin_x = if safe_max_x - out_w > safe_min_x {
-    safe_max_x - out_w
-  } else {
-    safe_min_x
-  }
-  let max_origin_y = if safe_max_y - out_h > safe_min_y {
-    safe_max_y - out_h
-  } else {
-    safe_min_y
-  }
-  let final_x = sanitize_finite(
-    clamp_double(chosen_x, safe_min_x, max_origin_x),
-    vp_x,
+  let res = @headless.compute_overlay_layout(
+    @headless.OverlayRect::new(ax, ay, aw, ah),
+    @headless.OverlaySize::new(raw_w, raw_h),
+    @headless.OverlayRect::new(vp_x, vp_y, vp_w, vp_h),
+    placement=to_headless_placement(placement),
+    main_offset=clean_offset,
+    viewport_padding=@headless.OverlayEdges::symmetric(
+      horizontal=eff_pad_x,
+      vertical=eff_pad_y,
+    ),
+    flip=@headless.FlipAxisPolicy::Both,
+    main_axis_fit=@headless.MainAxisFitPolicy::Shift,
   )
-  let final_y = sanitize_finite(
-    clamp_double(chosen_y, safe_min_y, max_origin_y),
-    vp_y,
-  )
-  let clamped_x = final_x != chosen_x || out_w != raw_w
-  let clamped_y = final_y != chosen_y || out_h != raw_h
+  let res_w = res.rect.width()
+  let res_h = res.rect.height()
   {
-    rect: @locus.Rect::new(final_x, final_y, out_w, out_h),
-    resolved_placement: resolved,
-    flipped_main,
-    flipped_cross,
-    clamped_x,
-    clamped_y,
+    rect: @locus.Rect::new(res.x, res.y, res_w, res_h),
+    resolved_placement: from_headless_placement(res.resolved_placement),
+    flipped_main: res.flipped_main,
+    flipped_cross: res.flipped_cross,
+    clamped_x: res.clamped_x || res_w != raw_w,
+    clamped_y: res.clamped_y || res_h != raw_h,
   }
 }
 
@@ -350,7 +269,7 @@ pub fn compute_overlay_placement(
   offset~ : Double = 0.0,
   padding~ : Double = 0.0,
 ) -> OverlayPlacementResult {
-  compute_overlay_placement_coords(
+  solve_overlay_layout_with_headless(
     anchor_world.x(),
     anchor_world.y(),
     anchor_world.width(),
@@ -375,7 +294,7 @@ pub fn compute_overlay_placement_for_point(
   offset~ : Double = 0.0,
   padding~ : Double = 0.0,
 ) -> OverlayPlacementResult {
-  compute_overlay_placement_coords(
+  solve_overlay_layout_with_headless(
     point_world.x(),
     point_world.y(),
     0.0,

@@ -472,7 +472,7 @@ fn ContextMenu::open_at_coords(
   let menu_w = self.measure_menu_width(items, has_checked)
   let total_h = self.measure_menu_height(items)
   let pref = placement.unwrap_or(cfg.placement)
-  let placed = compute_overlay_placement_coords(
+  let placed = solve_overlay_layout_with_headless(
     ax,
     ay,
     aw,
