@@ -80,14 +80,55 @@ function countRawExportNameAttrs(src) {
 }
 
 /**
- * Dynamically parse all `#export_name("...")` function declarations from
- * `src/spine_native/spine_native.mbt`.
+ * Parse and validate a single `#borrow(...)` / `#owned(...)` attribute line.
+ */
+function parseParamAttrLine(t, lineNum, exportName, sourceLabel) {
+  const attrMatch = t.match(/^#([A-Za-z_][A-Za-z0-9_]*)\(([^)]*)\)$/);
+  if (!attrMatch) {
+    throw new Error(
+      `${sourceLabel}:${lineNum}: unrecognized attribute syntax on export ${exportName}: ${t}`
+    );
+  }
+  const attrName = attrMatch[1];
+  if (!KNOWN_PARAM_ATTRS.has(attrName)) {
+    throw new Error(
+      `${sourceLabel}:${lineNum}: unsupported attribute #${attrName} on export ${exportName}`
+    );
+  }
+  const attrParams = attrMatch[2]
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  if (attrParams.length === 0) {
+    throw new Error(
+      `${sourceLabel}:${lineNum}: empty #${attrName}() on export ${exportName}`
+    );
+  }
+  for (const p of attrParams) {
+    if (!/^[a-z_][A-Za-z0-9_]*$/.test(p)) {
+      throw new Error(
+        `${sourceLabel}:${lineNum}: invalid parameter name '${p}' in #${attrName} on export ${exportName}`
+      );
+    }
+  }
+  return { name: attrName, params: attrParams };
+}
+
+/**
+ * Dynamically parse all `#export_name("...")` function declarations from a
+ * MoonBit source file (such as `src/spine_native/spine_native.mbt` or a file
+ * inside an `--extra-export-pkg` package).
  *
  * Unknown attributes, non-`pub` exports, unknown parameter/return types,
- * invalid `#borrow`/`#owned` targets, duplicates, or unparsed `#export_name`
- * occurrences throw an Error (unknown = fail).
+ * invalid/conflicting `#borrow`/`#owned` targets, duplicates, or unparsed
+ * `#export_name` occurrences throw an Error (unknown = fail).
  */
-export function parseSpineNativeExports(mbtSrc, sourceLabel = "spine_native.mbt") {
+export function parseSpineNativeExports(
+  mbtSrc,
+  sourceLabel = "spine_native.mbt",
+  options = {}
+) {
+  const { allowEmpty = false } = options;
   const normalized = mbtSrc.replace(/\r\n/g, "\n");
   const lines = normalized.split("\n");
   const exportsList = [];
@@ -125,6 +166,29 @@ export function parseSpineNativeExports(mbtSrc, sourceLabel = "spine_native.mbt"
     seenExportNames.add(exportName);
 
     const attrs = [];
+
+    // Also inspect any attributes placed immediately before `#export_name(...)`
+    // on the same declaration (stopping at `///|`, blank lines, or code lines).
+    const preAttrEntries = [];
+    for (let k = i - 1; k >= 0; k--) {
+      const prev = lines[k].trim();
+      if (prev.startsWith("///|") || prev === "") {
+        break;
+      }
+      if (prev.startsWith("//")) {
+        continue;
+      }
+      if (prev.startsWith("#") && !prev.startsWith("#export_name")) {
+        preAttrEntries.push({ text: prev, lineNum: k + 1 });
+        continue;
+      }
+      break;
+    }
+    preAttrEntries.reverse();
+    for (const entry of preAttrEntries) {
+      attrs.push(parseParamAttrLine(entry.text, entry.lineNum, exportName, sourceLabel));
+    }
+
     i++;
 
     // Collect optional attributes (#borrow(...), #owned(...)) and skip comments/blank lines.
@@ -135,35 +199,7 @@ export function parseSpineNativeExports(mbtSrc, sourceLabel = "spine_native.mbt"
         continue;
       }
       if (t.startsWith("#")) {
-        const attrMatch = t.match(/^#([A-Za-z_][A-Za-z0-9_]*)\(([^)]*)\)$/);
-        if (!attrMatch) {
-          throw new Error(
-            `${sourceLabel}:${i + 1}: unrecognized attribute syntax on export ${exportName}: ${t}`
-          );
-        }
-        const attrName = attrMatch[1];
-        if (!KNOWN_PARAM_ATTRS.has(attrName)) {
-          throw new Error(
-            `${sourceLabel}:${i + 1}: unsupported attribute #${attrName} on export ${exportName}`
-          );
-        }
-        const attrParams = attrMatch[2]
-          .split(",")
-          .map((s) => s.trim())
-          .filter((s) => s.length > 0);
-        if (attrParams.length === 0) {
-          throw new Error(
-            `${sourceLabel}:${i + 1}: empty #${attrName}() on export ${exportName}`
-          );
-        }
-        for (const p of attrParams) {
-          if (!/^[a-z_][A-Za-z0-9_]*$/.test(p)) {
-            throw new Error(
-              `${sourceLabel}:${i + 1}: invalid parameter name '${p}' in #${attrName} on export ${exportName}`
-            );
-          }
-        }
-        attrs.push({ name: attrName, params: attrParams });
+        attrs.push(parseParamAttrLine(t, i + 1, exportName, sourceLabel));
         i++;
         continue;
       }
@@ -259,6 +295,7 @@ export function parseSpineNativeExports(mbtSrc, sourceLabel = "spine_native.mbt"
       }
     }
 
+    const paramOwnership = new Map();
     for (const attr of attrs) {
       for (const p of attr.params) {
         if (!paramNames.has(p)) {
@@ -266,6 +303,12 @@ export function parseSpineNativeExports(mbtSrc, sourceLabel = "spine_native.mbt"
             `${sourceLabel}:${startLine}: #${attr.name}(${p}) references unknown parameter on export ${exportName}`
           );
         }
+        if (paramOwnership.has(p)) {
+          throw new Error(
+            `${sourceLabel}:${startLine}: duplicate or conflicting ownership attribute #${attr.name}(${p}) on export ${exportName} (already #${paramOwnership.get(p)})`
+          );
+        }
+        paramOwnership.set(p, attr.name);
       }
     }
 
@@ -285,11 +328,189 @@ export function parseSpineNativeExports(mbtSrc, sourceLabel = "spine_native.mbt"
       `${sourceLabel}: parsed ${exportsList.length} #export_name declarations, but found ${rawCount} raw #export_name( occurrences`
     );
   }
-  if (exportsList.length === 0) {
+  if (!allowEmpty && exportsList.length === 0) {
     throw new Error(`${sourceLabel}: no #export_name declarations found`);
   }
 
   return exportsList;
+}
+
+/**
+ * Parse a `--extra-export-pkg <pkg_import_path>:<pkg_dir>` argument by splitting
+ * on the FIRST colon (`indexOf(':')`) so Windows drive-letter paths such as
+ * `acme/demo/ext:C:/work/ext` are preserved intact.
+ */
+export function parseExtraExportPkgSpec(rawSpec) {
+  if (typeof rawSpec !== "string" || rawSpec.trim() === "") {
+    throw new Error("empty --extra-export-pkg specification");
+  }
+  const colonIdx = rawSpec.indexOf(":");
+  if (colonIdx <= 0) {
+    throw new Error(
+      `invalid --extra-export-pkg '${rawSpec}': expected '<pkg_import_path>:<pkg_dir>'`
+    );
+  }
+  const pkgImportPath = rawSpec.slice(0, colonIdx).trim();
+  const pkgDir = rawSpec.slice(colonIdx + 1).trim();
+  if (
+    !/^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/.test(pkgImportPath) ||
+    pkgImportPath.includes("..")
+  ) {
+    throw new Error(
+      `invalid MoonBit package import path in --extra-export-pkg: '${pkgImportPath}'`
+    );
+  }
+  if (pkgImportPath === "fluxionlab/prism/spine_native") {
+    throw new Error(
+      "--extra-export-pkg must not target fluxionlab/prism/spine_native"
+    );
+  }
+  if (!pkgDir) {
+    throw new Error(
+      `missing package directory in --extra-export-pkg '${rawSpec}': expected '<pkg_import_path>:<pkg_dir>'`
+    );
+  }
+  return { pkgImportPath, pkgDir };
+}
+
+/**
+ * Scan every non-test `.mbt` file (`*.mbt`, excluding `*_test.mbt` and
+ * `*_wbtest.mbt`) inside an `--extra-export-pkg` directory.
+ *
+ * Helper `.mbt` files with 0 `#export_name` declarations are allowed, but the
+ * package as a whole must declare at least 1 `#export_name` export.
+ */
+export function parsePackageNativeExports(pkgDir, pkgImportPath) {
+  const realPkgDir = resolveRealDir(pkgDir, `extra-export-pkg '${pkgImportPath}'`);
+  const entries = fs.readdirSync(realPkgDir, { withFileTypes: true });
+  const mbtFiles = [];
+  for (const entry of entries) {
+    const name = entry.name;
+    if (
+      !name.endsWith(".mbt") ||
+      name.endsWith("_test.mbt") ||
+      name.endsWith("_wbtest.mbt")
+    ) {
+      continue;
+    }
+    const fullPath = path.join(realPkgDir, name);
+    const isFile =
+      entry.isFile() ||
+      (entry.isSymbolicLink() &&
+        fs.existsSync(fullPath) &&
+        fs.statSync(fullPath).isFile());
+    if (isFile) {
+      mbtFiles.push(name);
+    }
+  }
+  mbtFiles.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+  if (mbtFiles.length === 0) {
+    throw new Error(
+      `extra-export-pkg '${pkgImportPath}' (${realPkgDir}): no non-test .mbt files found`
+    );
+  }
+
+  const pkgExports = [];
+  const seenExportNames = new Map();
+  const seenFnNames = new Map();
+
+  for (const fileName of mbtFiles) {
+    const fullPath = path.join(realPkgDir, fileName);
+    const src = fs.readFileSync(fullPath, "utf8");
+    const fileExports = parseSpineNativeExports(src, fullPath, { allowEmpty: true });
+    for (const exp of fileExports) {
+      if (seenExportNames.has(exp.exportName)) {
+        throw new Error(
+          `duplicate #export_name("${exp.exportName}") in extra-export-pkg '${pkgImportPath}' (${fullPath}:${exp.line}; already declared at ${seenExportNames.get(exp.exportName)})`
+        );
+      }
+      if (seenFnNames.has(exp.fnName)) {
+        throw new Error(
+          `duplicate exported MoonBit function '${exp.fnName}' in extra-export-pkg '${pkgImportPath}' (${fullPath}:${exp.line}; already declared at ${seenFnNames.get(exp.fnName)})`
+        );
+      }
+      seenExportNames.set(exp.exportName, `${fullPath}:${exp.line}`);
+      seenFnNames.set(exp.fnName, `${fullPath}:${exp.line}`);
+      pkgExports.push({
+        ...exp,
+        sourceFile: fullPath,
+        pkgImportPath,
+      });
+    }
+  }
+
+  if (pkgExports.length === 0) {
+    throw new Error(
+      `extra-export-pkg '${pkgImportPath}' (${realPkgDir}): no #export_name declarations found across ${mbtFiles.length} non-test .mbt file(s)`
+    );
+  }
+
+  return {
+    pkgImportPath,
+    pkgDir: realPkgDir,
+    filesScanned: mbtFiles.length,
+    exports: pkgExports,
+  };
+}
+
+/**
+ * Single-authority collector combining `src/spine_native/spine_native.mbt` and
+ * all `--extra-export-pkg <pkg_import_path>:<pkg_dir>` declarations, rejecting
+ * any global symbol collision or duplicate package specification.
+ */
+export function collectAllExpectedExports(spineMbtPath, extraExportPkgSpecs = []) {
+  const spineSrc = fs.readFileSync(spineMbtPath, "utf8");
+  const spineExports = parseSpineNativeExports(spineSrc, spineMbtPath, {
+    allowEmpty: false,
+  });
+
+  const globalExportNames = new Map();
+  for (const exp of spineExports) {
+    globalExportNames.set(exp.exportName, `${spineMbtPath}:${exp.line}`);
+  }
+
+  const seenPkgPaths = new Set();
+  const extraPackages = [];
+  const allExports = [...spineExports];
+
+  for (let idx = 0; idx < extraExportPkgSpecs.length; idx++) {
+    const rawSpec = extraExportPkgSpecs[idx];
+    const { pkgImportPath, pkgDir } = parseExtraExportPkgSpec(rawSpec);
+    if (seenPkgPaths.has(pkgImportPath)) {
+      throw new Error(`duplicate --extra-export-pkg '${pkgImportPath}'`);
+    }
+    seenPkgPaths.add(pkgImportPath);
+
+    const parsed = parsePackageNativeExports(pkgDir, pkgImportPath);
+    for (const exp of parsed.exports) {
+      if (globalExportNames.has(exp.exportName)) {
+        throw new Error(
+          `duplicate #export_name("${exp.exportName}") in '${pkgImportPath}' (${exp.sourceFile}:${exp.line}); already declared at ${globalExportNames.get(exp.exportName)}`
+        );
+      }
+      globalExportNames.set(
+        exp.exportName,
+        `${pkgImportPath} (${exp.sourceFile}:${exp.line})`
+      );
+      allExports.push(exp);
+    }
+
+    extraPackages.push({
+      pkgIdx: idx,
+      pkgImportPath,
+      pkgDir: parsed.pkgDir,
+      filesScanned: parsed.filesScanned,
+      alias: `ext_export_${idx}`,
+      exports: parsed.exports,
+    });
+  }
+
+  return {
+    spineExports,
+    extraPackages,
+    allExports,
+  };
 }
 
 function readMoonModManifest(modDir) {
@@ -377,7 +598,7 @@ function resolveUpstreamDep(explicitPath, prismRoot, depName, envVarName) {
   );
 }
 
-function generateWrapperMbt(exportsList, mode, fnName) {
+function generateWrapperMbt(spineExports, extraPackages, mode, fnName) {
   const lines = [];
   lines.push("// Auto-generated by scripts/gen-external-wrapper.mjs. DO NOT EDIT.");
   lines.push("// Thin root foreign_library C-ABI forwarder for external MoonBit desktop apps.");
@@ -399,7 +620,14 @@ function generateWrapperMbt(exportsList, mode, fnName) {
   lines.push("  }");
   lines.push("}");
 
-  for (const exp of exportsList) {
+  const seenWrapperFnNames = new Set();
+  const emitForwarder = (wrapFnName, targetAlias, exp) => {
+    if (seenWrapperFnNames.has(wrapFnName)) {
+      throw new Error(
+        `internal error: generated wrapper function name collision '${wrapFnName}' for export '${exp.exportName}'`
+      );
+    }
+    seenWrapperFnNames.add(wrapFnName);
     lines.push("");
     lines.push("///|");
     lines.push(`#export_name("${exp.exportName}")`);
@@ -408,10 +636,19 @@ function generateWrapperMbt(exportsList, mode, fnName) {
     }
     const paramDecls = exp.params.map((p) => `${p.name} : ${p.type}`).join(", ");
     const callArgs = exp.params.map((p) => p.name).join(", ");
-    lines.push(`pub fn wrap_${exp.fnName}(${paramDecls}) -> ${exp.returnType} {`);
+    lines.push(`pub fn ${wrapFnName}(${paramDecls}) -> ${exp.returnType} {`);
     lines.push("  ensure_external_app_registered()");
-    lines.push(`  @spine_native.${exp.fnName}(${callArgs})`);
+    lines.push(`  @${targetAlias}.${exp.fnName}(${callArgs})`);
     lines.push("}");
+  };
+
+  for (const exp of spineExports) {
+    emitForwarder(`wrap_${exp.fnName}`, "spine_native", exp);
+  }
+  for (const pkg of extraPackages) {
+    for (const exp of pkg.exports) {
+      emitForwarder(`wrap_ext_${pkg.pkgIdx}_${exp.fnName}`, pkg.alias, exp);
+    }
   }
 
   lines.push("");
@@ -439,8 +676,9 @@ Optional options:
   --layout-dir <dir>      Path to fluxionlab/layout checkout (default: <prism-root>/.deps/layout)
   --locus-dir <dir>       Path to fluxionlab/locus checkout (default: <prism-root>/.deps/locus)
   --headless-dir <dir>    Path to fluxionlab/headless checkout (default: <prism-root>/.deps/headless)
-  --extra-member <dir>    Additional local moon.work member directory (repeatable)
-  --wrapper-mod <name>    Generated wrapper module name (default: prism_external_wrapper/entry)
+  --extra-member <dir>          Additional local moon.work member directory (repeatable)
+  --extra-export-pkg <pkg:dir>  Additional MoonBit package whose #export_name symbols are forwarded (repeatable)
+  --wrapper-mod <name>          Generated wrapper module name (default: prism_external_wrapper/entry)
   --json                  Emit machine-readable JSON summary to stdout
   -h, --help              Show this help message
 `;
@@ -460,6 +698,7 @@ function parseCli(argv) {
     locusDir: null,
     headlessDir: null,
     extraMembers: [],
+    extraExportPkgs: [],
     wrapperMod: "prism_external_wrapper/entry",
     json: false,
     help: false,
@@ -515,6 +754,9 @@ function parseCli(argv) {
         break;
       case "--extra-member":
         opts.extraMembers.push(nextVal());
+        break;
+      case "--extra-export-pkg":
+        opts.extraExportPkgs.push(nextVal());
         break;
       case "--wrapper-mod":
         opts.wrapperMod = nextVal();
@@ -617,10 +859,25 @@ export function generateExternalWrapper(opts) {
   const extraMemberDirs = (opts.extraMembers || []).map((m, idx) =>
     resolveRealDir(m, `extra-member[${idx}]`)
   );
+  const extraMemberManifests = extraMemberDirs.map((dir) => {
+    const manifest = readMoonModManifest(dir);
+    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(manifest.name)) {
+      throw new Error(`invalid module name in ${manifest.path}: '${manifest.name}'`);
+    }
+    if (manifest.name === wrapperMod) {
+      throw new Error(
+        `extra-member module name '${manifest.name}' collides with --wrapper-mod '${wrapperMod}'`
+      );
+    }
+    return { dir, manifest };
+  });
 
-  // Dynamically parse every #export_name function from src/spine_native/spine_native.mbt.
-  const spineSrc = fs.readFileSync(spineMbtPath, "utf8");
-  const exportsList = parseSpineNativeExports(spineSrc, spineMbtPath);
+  // Dynamically parse every #export_name function from src/spine_native/spine_native.mbt
+  // and all repeatable --extra-export-pkg packages (single-authority parser).
+  const { spineExports, extraPackages, allExports } = collectAllExpectedExports(
+    spineMbtPath,
+    opts.extraExportPkgs || []
+  );
 
   const outDir = path.resolve(opts.outDir);
   const wrapperDir = path.join(outDir, "wrapper");
@@ -642,15 +899,60 @@ export function generateExternalWrapper(opts) {
     members.map((m) => `  "${m}",`).join("\n") +
     "\n]\n";
 
-  const prismImportSpec = prismManifest.version
-    ? `${prismManifest.name}@${prismManifest.version}`
-    : prismManifest.name;
-  const modImports = [prismImportSpec];
-  if (appManifest.name !== prismManifest.name) {
-    const appImportSpec = appManifest.version
-      ? `${appManifest.name}@${appManifest.version}`
-      : appManifest.name;
-    modImports.push(appImportSpec);
+  const formatModImportSpec = (manifest) =>
+    manifest.version ? `${manifest.name}@${manifest.version}` : manifest.name;
+
+  const modImports = [];
+  const seenModNames = new Set();
+  const addModImport = (manifest) => {
+    if (!seenModNames.has(manifest.name)) {
+      seenModNames.add(manifest.name);
+      modImports.push(formatModImportSpec(manifest));
+    }
+  };
+  addModImport(prismManifest);
+  addModImport(appManifest);
+
+  const pkgImports = [`  "fluxionlab/prism/spine_native" @spine_native,`];
+  if (entryPkg === "fluxionlab/prism/spine_native") {
+    throw new Error("--entry-pkg must point to an external application package, not fluxionlab/prism/spine_native");
+  }
+  pkgImports.push(`  "${entryPkg}" @ext_entry,`);
+
+  const knownModules = [
+    { dir: appDir, manifest: appManifest },
+    ...extraMemberManifests,
+    { dir: prismRoot, manifest: prismManifest },
+  ];
+
+  for (const pkg of extraPackages) {
+    if (
+      !fs.existsSync(path.join(pkg.pkgDir, "moon.pkg")) &&
+      !fs.existsSync(path.join(pkg.pkgDir, "moon.pkg.json"))
+    ) {
+      throw new Error(
+        `extra-export-pkg directory ${pkg.pkgDir} for '${pkg.pkgImportPath}' is missing moon.pkg / moon.pkg.json`
+      );
+    }
+    const owner = knownModules.find(
+      (m) =>
+        pkg.pkgImportPath === m.manifest.name ||
+        pkg.pkgImportPath.startsWith(`${m.manifest.name}/`)
+    );
+    if (!owner) {
+      throw new Error(
+        `--extra-export-pkg '${pkg.pkgImportPath}' does not belong to --app-dir ('${appManifest.name}') or any --extra-member module`
+      );
+    }
+    addModImport(owner.manifest);
+
+    if (pkg.pkgImportPath === entryPkg) {
+      // MoonBit forbids importing the same package twice with two aliases; reuse @ext_entry.
+      pkg.alias = "ext_entry";
+    } else {
+      pkg.alias = `ext_export_${pkg.pkgIdx}`;
+      pkgImports.push(`  "${pkg.pkgImportPath}" @${pkg.alias},`);
+    }
   }
 
   const wrapperMoonModContent = [
@@ -663,12 +965,6 @@ export function generateExternalWrapper(opts) {
     "}",
     "",
   ].join("\n");
-
-  const pkgImports = [`  "fluxionlab/prism/spine_native" @spine_native,`];
-  if (entryPkg === "fluxionlab/prism/spine_native") {
-    throw new Error("--entry-pkg must point to an external application package, not fluxionlab/prism/spine_native");
-  }
-  pkgImports.push(`  "${entryPkg}" @ext_entry,`);
 
   const wrapperMoonPkgContent = [
     "import {",
@@ -685,7 +981,7 @@ export function generateExternalWrapper(opts) {
     "",
   ].join("\n");
 
-  const wrapperMbtContent = generateWrapperMbt(exportsList, mode, fnName);
+  const wrapperMbtContent = generateWrapperMbt(spineExports, extraPackages, mode, fnName);
 
   fs.writeFileSync(path.join(outDir, "moon.work"), moonWorkContent, "utf8");
   fs.writeFileSync(path.join(wrapperDir, "moon.mod"), wrapperMoonModContent, "utf8");
@@ -699,8 +995,18 @@ export function generateExternalWrapper(opts) {
     entryPkg,
     mode,
     fnName,
-    exportCount: exportsList.length,
-    exportNames: exportsList.map((e) => e.exportName),
+    exportCount: allExports.length,
+    spineExportCount: spineExports.length,
+    extraExportCount: allExports.length - spineExports.length,
+    extraExportPkgs: extraPackages.map((p) => ({
+      pkgImportPath: p.pkgImportPath,
+      pkgDir: p.pkgDir,
+      alias: p.alias,
+      filesScanned: p.filesScanned,
+      exportCount: p.exports.length,
+      exportNames: p.exports.map((e) => e.exportName),
+    })),
+    exportNames: allExports.map((e) => e.exportName),
     members,
   };
 }

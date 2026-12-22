@@ -36,8 +36,9 @@ Optional options:
   --layout-dir <dir>        Path to fluxionlab/layout checkout
   --locus-dir <dir>         Path to fluxionlab/locus checkout
   --headless-dir <dir>      Path to fluxionlab/headless checkout
-  --extra-member <dir>      Additional local moon.work member directory (repeatable)
-  --keep-temp               Preserve temporary build workspace for inspection
+  --extra-member <dir>          Additional local moon.work member directory (repeatable)
+  --extra-export-pkg <pkg:dir>  Additional MoonBit package whose #export_name symbols are forwarded (repeatable)
+  --keep-temp                   Preserve temporary build workspace for inspection
   -h, --help                Show this help message
 EOF
 }
@@ -57,6 +58,7 @@ LAYOUT_DIR_ARG=""
 LOCUS_DIR_ARG=""
 HEADLESS_DIR_ARG=""
 EXTRA_MEMBERS=()
+EXTRA_EXPORT_PKGS=()
 KEEP_TEMP=0
 
 require_value() {
@@ -145,6 +147,11 @@ while [[ $# -gt 0 ]]; do
     --extra-member)
       require_value "$@"
       EXTRA_MEMBERS+=("$2")
+      shift 2
+      ;;
+    --extra-export-pkg)
+      require_value "$@"
+      EXTRA_EXPORT_PKGS+=("$2")
       shift 2
       ;;
     --keep-temp)
@@ -261,6 +268,26 @@ fi
 for em in "${EXTRA_MEMBERS[@]+"${EXTRA_MEMBERS[@]}"}"; do
   GEN_ARGS+=(--extra-member "$em")
 done
+AUDIT_EXTRA_ARGS=()
+for spec in "${EXTRA_EXPORT_PKGS[@]+"${EXTRA_EXPORT_PKGS[@]}"}"; do
+  if [[ "$spec" != *:* ]]; then
+    echo "error: invalid --extra-export-pkg '$spec' (expected <pkg_import_path>:<pkg_dir>)" >&2
+    exit 2
+  fi
+  pkg_path="${spec%%:*}"
+  pkg_dir="${spec#*:}"
+  if [[ -z "$pkg_path" || -z "$pkg_dir" ]]; then
+    echo "error: invalid --extra-export-pkg '$spec' (expected non-empty <pkg_import_path>:<pkg_dir>)" >&2
+    exit 2
+  fi
+  if [[ ! -d "$pkg_dir" ]]; then
+    echo "error: --extra-export-pkg directory does not exist: $pkg_dir" >&2
+    exit 1
+  fi
+  pkg_dir_abs="$(cd "$pkg_dir" && pwd -P)"
+  GEN_ARGS+=(--extra-export-pkg "${pkg_path}:${pkg_dir_abs}")
+  AUDIT_EXTRA_ARGS+=(--extra-export-pkg "${pkg_path}:${pkg_dir_abs}")
+done
 
 assert_archive_audit_output() {
   local out="$1"
@@ -329,7 +356,7 @@ fi
 
 ARCHIVE_NM="$TMP_BUILD_DIR/archive_nm.txt"
 nm -g "$ARCHIVE_PATH" >"$ARCHIVE_NM"
-ARCHIVE_AUDIT="$(node "$AUDIT_SCRIPT" --mode nm --spine-mbt "$SPINE_MBT" --symbols-file "$ARCHIVE_NM")"
+ARCHIVE_AUDIT="$(node "$AUDIT_SCRIPT" --mode nm --spine-mbt "$SPINE_MBT" --symbols-file "$ARCHIVE_NM" "${AUDIT_EXTRA_ARGS[@]+"${AUDIT_EXTRA_ARGS[@]}"}")"
 assert_archive_audit_output "$ARCHIVE_AUDIT" "archive symbol audit (nm)"
 echo "==> [build-macos-app] Archive symbol audit OK: $ARCHIVE_AUDIT"
 

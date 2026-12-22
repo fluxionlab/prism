@@ -676,12 +676,23 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
   WRAP_AUDIT="$(node "$AUDIT_SCRIPT_ARG" --mode dumpbin --spine-mbt "$SPINE_MBT_ARG" --symbols-file "$(to_win_path "$WRAP_DUMPBIN")")"
   assert_archive_audit_output "$WRAP_AUDIT" "external consumer archive audit (dumpbin)"
   echo "==> [external-app] External consumer COFF archive audit OK: $WRAP_AUDIT"
+  BASE_AUDIT_MODE="dumpbin"
+  BASE_SYM_FILE_ARG="$(to_win_path "$WRAP_DUMPBIN")"
 else
   WRAP_NM="$TMP_ROOT/wrap_nm.txt"
   nm -g "$WRAP_ARCHIVE" >"$WRAP_NM"
   WRAP_AUDIT="$(node "$AUDIT_SCRIPT_ARG" --mode nm --spine-mbt "$SPINE_MBT_ARG" --symbols-file "$WRAP_NM")"
   assert_archive_audit_output "$WRAP_AUDIT" "external consumer archive audit (nm)"
   echo "==> [external-app] External consumer archive audit OK: $WRAP_AUDIT"
+  BASE_AUDIT_MODE="nm"
+  BASE_SYM_FILE_ARG="$WRAP_NM"
+fi
+
+if [[ "$WRAP_AUDIT" =~ exported=([1-9][0-9]*)/([1-9][0-9]*) ]]; then
+  BASE_EXPORT_COUNT="${BASH_REMATCH[1]}"
+else
+  echo "error: failed to parse base export count from '$WRAP_AUDIT'" >&2
+  exit 1
 fi
 
 # 3. Portable C11 ABI end-to-end external consumer verifier (runs on Linux and macOS).
@@ -1889,4 +1900,831 @@ WIN_EOF
   fi
 fi
 
-echo "EXTERNAL_APP_INTEGRATION_PASS os=$HOST_OS $WRAP_AUDIT"
+# 6. `--extra-export-pkg` positive & negative contrast suite (all 6 categories):
+#    (1) Windows drive-letter colon parsing (`indexOf(':')` & bash `${spec%%:*}`/`${spec#*:}`)
+#    (2) 0-export package rejected (while test files `*_test.mbt`/`*_wbtest.mbt` are skipped)
+#    (3) Duplicate symbol names rejected (`prism_*` collision, intra-pkg, cross-pkg, dup pkg)
+#    (4) Non-`pub` export declaration rejected
+#    (5) Unknown ABI type & invalid/conflicting `#borrow`/`#owned` rejected
+#    (6) Audit missing symbol rejected (base archive missing extra exports)
+echo "==> [external-app] Running --extra-export-pkg positive/negative contrast suite (6 categories)..."
+
+WIN_SPEC_SPLIT_TEST="acme/demo/ext:C:/work/ext_consumer/src/ext"
+if [[ "${WIN_SPEC_SPLIT_TEST%%:*}" != "acme/demo/ext" || "${WIN_SPEC_SPLIT_TEST#*:}" != "C:/work/ext_consumer/src/ext" ]]; then
+  echo "error: bash first-colon split failed on Windows drive-letter spec" >&2
+  exit 1
+fi
+
+EXTRA_BRIDGE_DIR="$APP_DIR/src/ext_bridge"
+EXTRA_PLUGIN_DIR="$TMP_ROOT/ext_plugin"
+EXTRA_PLUGIN_PKG_DIR="$EXTRA_PLUGIN_DIR/src/native_ext"
+mkdir -p "$EXTRA_BRIDGE_DIR" "$EXTRA_PLUGIN_PKG_DIR"
+
+EXTRA_BRIDGE_DIR_ARG="$EXTRA_BRIDGE_DIR"
+EXTRA_PLUGIN_DIR_ARG="$EXTRA_PLUGIN_DIR"
+EXTRA_PLUGIN_PKG_DIR_ARG="$EXTRA_PLUGIN_PKG_DIR"
+TMP_ROOT_ARG="$TMP_ROOT"
+if [[ "$IS_WINDOWS" -eq 1 ]]; then
+  EXTRA_BRIDGE_DIR_ARG="$(to_win_path "$EXTRA_BRIDGE_DIR")"
+  EXTRA_PLUGIN_DIR_ARG="$(to_win_path "$EXTRA_PLUGIN_DIR")"
+  EXTRA_PLUGIN_PKG_DIR_ARG="$(to_win_path "$EXTRA_PLUGIN_PKG_DIR")"
+  TMP_ROOT_ARG="$(to_win_path "$TMP_ROOT")"
+fi
+
+# Scaffold valid multi-file `--extra-export-pkg` packages:
+# - acme/ext_consumer/ext_bridge: helper .mbt (0 exports) + ping.mbt (`ext_app_ping`)
+#   + bytes.mbt (`ext_app_push_bytes` with `#borrow(payload)`) + bridge_test.mbt (ignored)
+# - acme/ext_plugin/native_ext (in separate `--extra-member` module acme/ext_plugin@0.2.0):
+#   helper .mbt (0 exports) + exports.mbt (`ext_plugin_mix`)
+MSYS_NO_PATHCONV=1 node --input-type=module - \
+  "$GEN_SCRIPT_ARG" \
+  "$AUDIT_SCRIPT_ARG" \
+  "$GEN_PRISM_ARG" \
+  "$GEN_APP_ARG" \
+  "$SPINE_MBT_ARG" \
+  "$BASE_AUDIT_MODE" \
+  "$BASE_SYM_FILE_ARG" \
+  "$EXTRA_BRIDGE_DIR_ARG" \
+  "$EXTRA_PLUGIN_DIR_ARG" \
+  "$EXTRA_PLUGIN_PKG_DIR_ARG" \
+  "$TMP_ROOT_ARG" <<'NODE_EOF'
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+const [
+  genScriptPath,
+  auditScriptPath,
+  prismRoot,
+  appDir,
+  spineMbt,
+  baseAuditMode,
+  baseSymFile,
+  extraBridgeDir,
+  extraPluginDir,
+  extraPluginPkgDir,
+  tmpRoot,
+] = process.argv.slice(2);
+
+const {
+  generateExternalWrapper,
+  parseExtraExportPkgSpec,
+  parseSpineNativeExports,
+} = await import(pathToFileURL(genScriptPath).href);
+
+// Scaffold valid multi-file package inside --app-dir (`acme/ext_consumer/ext_bridge`).
+fs.writeFileSync(
+  path.join(extraBridgeDir, "moon.pkg"),
+  `import {
+}
+
+options(
+  "supported_targets": "native",
+)
+
+pkgtype(
+  kind: "foreign_library",
+)
+`,
+  "utf8"
+);
+fs.writeFileSync(
+  path.join(extraBridgeDir, "helpers.mbt"),
+  `///|
+/// Non-exporting helper file inside multi-file --extra-export-pkg package.
+fn ping_formula(x : Int32) -> Int32 {
+  x * 3 + 7
+}
+
+///|
+fn bytes_checksum(payload : Bytes, seed : Int32) -> Int32 {
+  let mut acc = seed
+  for i = 0; i < payload.length(); i = i + 1 {
+    acc = acc + payload[i].to_int()
+  }
+  acc
+}
+`,
+  "utf8"
+);
+fs.writeFileSync(
+  path.join(extraBridgeDir, "ping.mbt"),
+  `///|
+#export_name("ext_app_ping")
+pub fn ext_ping(x : Int32) -> Int32 {
+  ping_formula(x)
+}
+`,
+  "utf8"
+);
+fs.writeFileSync(
+  path.join(extraBridgeDir, "bytes.mbt"),
+  `///|
+#export_name("ext_app_push_bytes")
+#borrow(payload)
+pub fn ext_push_bytes(payload : Bytes, seed : Int32) -> Int32 {
+  bytes_checksum(payload, seed)
+}
+`,
+  "utf8"
+);
+fs.writeFileSync(
+  path.join(extraBridgeDir, "bridge_test.mbt"),
+  `///|
+test "ext_bridge helpers" {
+  assert_eq(ping_formula(21), 70)
+}
+`,
+  "utf8"
+);
+
+// Scaffold separate --extra-member module (`acme/ext_plugin@0.2.0`) with package `acme/ext_plugin/native_ext`.
+fs.writeFileSync(
+  path.join(extraPluginDir, "moon.mod"),
+  `name = "acme/ext_plugin"
+version = "0.2.0"
+source = "src"
+`,
+  "utf8"
+);
+fs.writeFileSync(
+  path.join(extraPluginPkgDir, "moon.pkg"),
+  `import {
+}
+
+options(
+  "supported_targets": "native",
+)
+
+pkgtype(
+  kind: "foreign_library",
+)
+`,
+  "utf8"
+);
+fs.writeFileSync(
+  path.join(extraPluginPkgDir, "helper.mbt"),
+  `///|
+/// Non-exporting helper file inside --extra-member export package.
+fn mix_impl(a : Int64, b : Double) -> Int32 {
+  (a.to_double() * b).to_int()
+}
+`,
+  "utf8"
+);
+fs.writeFileSync(
+  path.join(extraPluginPkgDir, "exports.mbt"),
+  `///|
+/// Cross-module custom export exercising automatic wrapper/moon.mod dependency injection.
+#export_name("ext_plugin_mix")
+pub fn plugin_mix(a : Int64, b : Double) -> Int32 {
+  mix_impl(a, b)
+}
+`,
+  "utf8"
+);
+
+// Category 1: Windows drive-letter colon parsing (`indexOf(':')`).
+{
+  const p1 = parseExtraExportPkgSpec("acme/demo/ext:C:/work/ext_consumer/src/ext");
+  assert.equal(p1.pkgImportPath, "acme/demo/ext");
+  assert.equal(p1.pkgDir, "C:/work/ext_consumer/src/ext");
+
+  const p2 = parseExtraExportPkgSpec("acme/demo/ext:D:\\build\\a:b\\ext");
+  assert.equal(p2.pkgImportPath, "acme/demo/ext");
+  assert.equal(p2.pkgDir, "D:\\build\\a:b\\ext");
+
+  for (const bad of [
+    "acme/demo/ext",
+    ":C:/work/ext",
+    "acme/demo/ext:",
+    "../bad/pkg:C:/work/ext",
+    "fluxionlab/prism/spine_native:C:/work/ext",
+  ]) {
+    assert.throws(
+      () => parseExtraExportPkgSpec(bad),
+      `expected parseExtraExportPkgSpec to reject '${bad}'`
+    );
+  }
+}
+
+const negRoot = path.join(tmpRoot, "neg_cases");
+fs.mkdirSync(negRoot, { recursive: true });
+
+function makeNegPkg(dirName, files) {
+  const pkgDir = path.join(negRoot, dirName);
+  fs.mkdirSync(pkgDir, { recursive: true });
+  fs.writeFileSync(path.join(pkgDir, "moon.pkg"), "import {\n}\n", "utf8");
+  for (const [name, content] of Object.entries(files)) {
+    fs.writeFileSync(path.join(pkgDir, name), content, "utf8");
+  }
+  return pkgDir;
+}
+
+function assertBothFail(label, extraSpecs, expectedRe) {
+  const outDir = path.join(negRoot, `out_${label.replace(/[^A-Za-z0-9_]/g, "_")}`);
+  const genArgs = [
+    genScriptPath,
+    "--prism-root",
+    prismRoot,
+    "--app-dir",
+    appDir,
+    "--entry-pkg",
+    "acme/ext_consumer/entry",
+    "--init-fn",
+    "init_external_app",
+    "--out-dir",
+    outDir,
+  ];
+  const auditArgs = [
+    auditScriptPath,
+    "--mode",
+    baseAuditMode,
+    "--spine-mbt",
+    spineMbt,
+    "--symbols-file",
+    baseSymFile,
+  ];
+  for (const spec of extraSpecs) {
+    genArgs.push("--extra-export-pkg", spec);
+    auditArgs.push("--extra-export-pkg", spec);
+  }
+
+  const genRes = spawnSync(process.execPath, genArgs, { encoding: "utf8" });
+  assert.notEqual(
+    genRes.status,
+    0,
+    `${label}: gen-external-wrapper.mjs unexpectedly succeeded: ${genRes.stdout}`
+  );
+  assert.match(
+    genRes.stderr || "",
+    expectedRe,
+    `${label}: gen-external-wrapper.mjs stderr did not match ${expectedRe}: ${genRes.stderr}`
+  );
+
+  const auditRes = spawnSync(process.execPath, auditArgs, { encoding: "utf8" });
+  assert.notEqual(
+    auditRes.status,
+    0,
+    `${label}: audit-native-symbols.mjs unexpectedly succeeded: ${auditRes.stdout}`
+  );
+  assert.match(
+    auditRes.stderr || "",
+    expectedRe,
+    `${label}: audit-native-symbols.mjs stderr did not match ${expectedRe}: ${auditRes.stderr}`
+  );
+}
+
+// Category 2: 0-export package rejected (even if *_test.mbt / *_wbtest.mbt contain #export_name).
+{
+  const emptyPkg = makeNegPkg("empty_pkg", {
+    "helper.mbt": "pub fn only_helper() -> Int32 { 1 }\n",
+    "ignored_test.mbt": '#export_name("ext_in_test")\npub fn ext_in_test() -> Int32 { 1 }\n',
+    "ignored_wbtest.mbt": '#export_name("ext_in_wbtest")\npub fn ext_in_wbtest() -> Int32 { 1 }\n',
+  });
+  assertBothFail(
+    "zero_export_pkg",
+    [`acme/ext_consumer/neg_empty:${emptyPkg}`],
+    /no #export_name declarations found/
+  );
+}
+
+// Category 3: Duplicate symbol names rejected (prism_* collision, intra-pkg, cross-pkg, dup pkg).
+{
+  const dupPrism = makeNegPkg("dup_prism", {
+    "dup.mbt": '#export_name("prism_window_create")\npub fn clash() -> Int32 { 0 }\n',
+  });
+  assertBothFail(
+    "dup_with_prism",
+    [`acme/ext_consumer/neg_dup_prism:${dupPrism}`],
+    /duplicate #export_name\("prism_window_create"\)/
+  );
+
+  const dupIntra = makeNegPkg("dup_intra", {
+    "a.mbt": '#export_name("ext_dup_intra")\npub fn f1() -> Int32 { 1 }\n',
+    "b.mbt": '#export_name("ext_dup_intra")\npub fn f2() -> Int32 { 2 }\n',
+  });
+  assertBothFail(
+    "dup_intra_pkg",
+    [`acme/ext_consumer/neg_dup_intra:${dupIntra}`],
+    /duplicate #export_name\("ext_dup_intra"\)/
+  );
+
+  const dupCrossA = makeNegPkg("dup_cross_a", {
+    "a.mbt": '#export_name("ext_dup_cross")\npub fn fa() -> Int32 { 1 }\n',
+  });
+  const dupCrossB = makeNegPkg("dup_cross_b", {
+    "b.mbt": '#export_name("ext_dup_cross")\npub fn fb() -> Int32 { 2 }\n',
+  });
+  assertBothFail(
+    "dup_cross_pkg",
+    [
+      `acme/ext_consumer/neg_dup_cross_a:${dupCrossA}`,
+      `acme/ext_consumer/neg_dup_cross_b:${dupCrossB}`,
+    ],
+    /duplicate #export_name\("ext_dup_cross"\)/
+  );
+
+  assertBothFail(
+    "dup_pkg_import_path",
+    [
+      `acme/ext_consumer/ext_bridge:${extraBridgeDir}`,
+      `acme/ext_consumer/ext_bridge:${extraBridgeDir}`,
+    ],
+    /duplicate --extra-export-pkg/
+  );
+}
+
+// Category 4: Non-`pub` declaration rejected.
+{
+  const nonPub = makeNegPkg("non_pub", {
+    "priv.mbt": '#export_name("ext_priv_sym")\nfn ext_priv_sym(x : Int32) -> Int32 { x }\n',
+  });
+  assertBothFail(
+    "non_pub_export",
+    [`acme/ext_consumer/neg_non_pub:${nonPub}`],
+    /must declare a 'pub fn/
+  );
+}
+
+// Category 5: Unknown ABI type & invalid/conflicting `#borrow`/`#owned` rejected.
+{
+  const badParamType = makeNegPkg("bad_param_type", {
+    "bad.mbt": '#export_name("ext_bad_param")\npub fn ext_bad_param(xs : Array[Int32]) -> Int32 { 0 }\n',
+  });
+  assertBothFail(
+    "unknown_param_type",
+    [`acme/ext_consumer/neg_bad_param:${badParamType}`],
+    /unsupported parameter/
+  );
+
+  const badRetType = makeNegPkg("bad_ret_type", {
+    "bad.mbt": '#export_name("ext_bad_ret")\npub fn ext_bad_ret() -> CustomFoo { panic() }\n',
+  });
+  assertBothFail(
+    "unknown_return_type",
+    [`acme/ext_consumer/neg_bad_ret:${badRetType}`],
+    /unsupported return type/
+  );
+
+  const badBorrow = makeNegPkg("bad_borrow", {
+    "bad.mbt": '#export_name("ext_bad_borrow")\n#borrow(missing_param)\npub fn ext_bad_borrow(x : Bytes) -> Int32 { 0 }\n',
+  });
+  assertBothFail(
+    "invalid_borrow_target",
+    [`acme/ext_consumer/neg_bad_borrow:${badBorrow}`],
+    /references unknown parameter/
+  );
+
+  const conflictAttr = makeNegPkg("conflict_attr", {
+    "bad.mbt": '#export_name("ext_conflict_attr")\n#borrow(buf)\n#owned(buf)\npub fn ext_conflict_attr(buf : Bytes) -> Int32 { 0 }\n',
+  });
+  assertBothFail(
+    "conflicting_borrow_owned",
+    [`acme/ext_consumer/neg_conflict_attr:${conflictAttr}`],
+    /duplicate or conflicting ownership attribute/
+  );
+
+  // Order-independent attribute handling: #borrow before #export_name parses cleanly;
+  // unknown attribute before #export_name is rejected.
+  const preBorrow = parseSpineNativeExports(
+    '///|\n#borrow(buf)\n#export_name("ext_pre_borrow")\npub fn pre_b(buf : Bytes) -> Int32 { 0 }\n',
+    "pre_borrow.mbt"
+  );
+  assert.equal(preBorrow.length, 1);
+  assert.equal(preBorrow[0].attrs.length, 1);
+  assert.equal(preBorrow[0].attrs[0].name, "borrow");
+  assert.deepEqual(preBorrow[0].attrs[0].params, ["buf"]);
+  assert.throws(
+    () =>
+      parseSpineNativeExports(
+        '///|\n#unknown_attr(buf)\n#export_name("ext_bad_pre")\npub fn bad_pre(buf : Bytes) -> Int32 { 0 }\n',
+        "bad_pre.mbt"
+      ),
+    /unsupported attribute #unknown_attr/
+  );
+}
+
+// Same-package --extra-export-pkg == --entry-pkg reuses @ext_entry without duplicate moon.pkg import.
+{
+  const samePkgApp = path.join(negRoot, "same_pkg_app");
+  const sameEntryDir = path.join(samePkgApp, "src", "entry");
+  fs.mkdirSync(sameEntryDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(samePkgApp, "moon.mod"),
+    'name = "acme/same_pkg_app"\nversion = "0.1.0"\nsource = "src"\n',
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(sameEntryDir, "moon.pkg"),
+    'import {}\noptions("supported_targets": "native")\npkgtype(kind: "foreign_library")\n',
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(sameEntryDir, "entry.mbt"),
+    'pub fn init_same() -> Unit {}\n#export_name("ext_same_entry")\npub fn same_export() -> Int32 { 7 }\n',
+    "utf8"
+  );
+  const sameOut = path.join(negRoot, "out_same_pkg");
+  const res = generateExternalWrapper({
+    prismRoot,
+    appDir: samePkgApp,
+    entryPkg: "acme/same_pkg_app/entry",
+    initFn: "init_same",
+    extraExportPkgs: [`acme/same_pkg_app/entry:${sameEntryDir}`],
+    outDir: sameOut,
+  });
+  const pkgTxt = fs.readFileSync(path.join(sameOut, "wrapper", "moon.pkg"), "utf8");
+  const mbtTxt = fs.readFileSync(path.join(sameOut, "wrapper", "wrapper.mbt"), "utf8");
+  assert.equal(pkgTxt.match(/"acme\/same_pkg_app\/entry"/g)?.length, 1);
+  assert.equal(res.extraExportPkgs[0].alias, "ext_entry");
+  assert.match(mbtTxt, /@ext_entry\.same_export\(\)/);
+}
+
+// Unregistered extra-member module check: gen-external-wrapper.mjs rejects missing --extra-member.
+{
+  const res = spawnSync(
+    process.execPath,
+    [
+      genScriptPath,
+      "--prism-root",
+      prismRoot,
+      "--app-dir",
+      appDir,
+      "--entry-pkg",
+      "acme/ext_consumer/entry",
+      "--init-fn",
+      "init_external_app",
+      "--extra-export-pkg",
+      `acme/ext_plugin/native_ext:${extraPluginPkgDir}`,
+      "--out-dir",
+      path.join(negRoot, "out_missing_member"),
+    ],
+    { encoding: "utf8" }
+  );
+  assert.notEqual(res.status, 0, "expected missing --extra-member to fail");
+  assert.match(res.stderr || "", /does not belong to --app-dir/);
+}
+
+// Category 6a: Base archive (built without --extra-export-pkg) must FAIL audit when extra pkgs are expected.
+{
+  const auditRes = spawnSync(
+    process.execPath,
+    [
+      auditScriptPath,
+      "--mode",
+      baseAuditMode,
+      "--spine-mbt",
+      spineMbt,
+      "--symbols-file",
+      baseSymFile,
+      "--extra-export-pkg",
+      `acme/ext_consumer/ext_bridge:${extraBridgeDir}`,
+    ],
+    { encoding: "utf8" }
+  );
+  assert.notEqual(auditRes.status, 0, "base archive must fail audit when extra symbols are required");
+  assert.match(auditRes.stderr || "", /ext_app_ping/);
+  assert.match(auditRes.stderr || "", /ext_app_push_bytes/);
+}
+
+console.log("EXTRA_EXPORT_CONTRAST_PASS categories=6");
+NODE_EOF
+
+# 7. Multi-file `--extra-export-pkg` + cross-module `--extra-member` end-to-end
+#    wrapper generation, release archive build, joint symbol audit (incl. stripped-symbol
+#    rejection), native C11 calls (`ext_app_ping`, `ext_app_push_bytes`, `ext_plugin_mix`),
+#    and platform packaging (`build-macos-app.sh` / `build-windows-app.sh`).
+echo "==> [external-app] Running multi-file --extra-export-pkg + --extra-member E2E..."
+
+EXTRA_WRAP_WORK="$TMP_ROOT/extra_wrap_work"
+mkdir -p "$EXTRA_WRAP_WORK"
+EXTRA_WRAP_WORK_ARG="$EXTRA_WRAP_WORK"
+if [[ "$IS_WINDOWS" -eq 1 ]]; then
+  EXTRA_WRAP_WORK_ARG="$(to_win_path "$EXTRA_WRAP_WORK")"
+fi
+
+SPEC_BRIDGE="acme/ext_consumer/ext_bridge:${EXTRA_BRIDGE_DIR_ARG}"
+SPEC_PLUGIN="acme/ext_plugin/native_ext:${EXTRA_PLUGIN_PKG_DIR_ARG}"
+EXPECTED_EXTRA_EXPORTS=$((BASE_EXPORT_COUNT + 3))
+
+EXTRA_GEN_OUT="$(MSYS_NO_PATHCONV=1 node "$GEN_SCRIPT_ARG" \
+  --prism-root "$GEN_PRISM_ARG" \
+  --app-dir "$GEN_APP_ARG" \
+  --entry-pkg acme/ext_consumer/entry \
+  --init-fn init_external_app \
+  --extra-member "$EXTRA_PLUGIN_DIR_ARG" \
+  --extra-export-pkg "$SPEC_BRIDGE" \
+  --extra-export-pkg "$SPEC_PLUGIN" \
+  --out-dir "$EXTRA_WRAP_WORK_ARG")"
+printf '%s\n' "$EXTRA_GEN_OUT"
+if [[ ! "$EXTRA_GEN_OUT" =~ ^WRAPPER_GEN_OK[[:space:]]exports=${EXPECTED_EXTRA_EXPORTS}[[:space:]] ]]; then
+  echo "error: expected WRAPPER_GEN_OK exports=${EXPECTED_EXTRA_EXPORTS}, got: '$EXTRA_GEN_OUT'" >&2
+  exit 1
+fi
+
+# Verify auto-injected extra-member dependency in wrapper/moon.mod, aliases in wrapper/moon.pkg,
+# and deterministic forwarder names + #borrow preservation in wrapper/wrapper.mbt.
+if ! grep -Fq '"acme/ext_plugin@0.2.0"' "$EXTRA_WRAP_WORK/wrapper/moon.mod"; then
+  echo "error: wrapper/moon.mod missing auto-injected extra-member import 'acme/ext_plugin@0.2.0'" >&2
+  cat "$EXTRA_WRAP_WORK/wrapper/moon.mod" >&2
+  exit 1
+fi
+if ! grep -Fq '"acme/ext_consumer/ext_bridge" @ext_export_0,' "$EXTRA_WRAP_WORK/wrapper/moon.pkg" || \
+   ! grep -Fq '"acme/ext_plugin/native_ext" @ext_export_1,' "$EXTRA_WRAP_WORK/wrapper/moon.pkg"; then
+  echo "error: wrapper/moon.pkg missing expected @ext_export_0 / @ext_export_1 aliases" >&2
+  cat "$EXTRA_WRAP_WORK/wrapper/moon.pkg" >&2
+  exit 1
+fi
+if ! grep -Fq 'pub fn wrap_ext_0_ext_ping(' "$EXTRA_WRAP_WORK/wrapper/wrapper.mbt" || \
+   ! grep -Fq 'pub fn wrap_ext_0_ext_push_bytes(' "$EXTRA_WRAP_WORK/wrapper/wrapper.mbt" || \
+   ! grep -Fq '#borrow(payload)' "$EXTRA_WRAP_WORK/wrapper/wrapper.mbt" || \
+   ! grep -Fq 'pub fn wrap_ext_1_plugin_mix(' "$EXTRA_WRAP_WORK/wrapper/wrapper.mbt"; then
+  echo "error: wrapper/wrapper.mbt missing expected deterministic forwarders or #borrow attribute" >&2
+  exit 1
+fi
+
+EXTRA_BUILD_JSON="$TMP_ROOT/extra_wrap_build.json"
+if ! (cd "$EXTRA_WRAP_WORK" && moon build --target native --release --output-json ./wrapper >"$EXTRA_BUILD_JSON"); then
+  cat "$EXTRA_BUILD_JSON" >&2 || true
+  exit 1
+fi
+
+EXTRA_BUILD_JSON_ARG="$EXTRA_BUILD_JSON"
+if [[ "$IS_WINDOWS" -eq 1 ]]; then
+  EXTRA_BUILD_JSON_ARG="$(to_win_path "$EXTRA_BUILD_JSON")"
+fi
+
+EXTRA_WRAP_ARCHIVE="$(node -e '
+  const fs = require("fs");
+  const lines = fs.readFileSync(process.argv[1], "utf8").split(/\r?\n/);
+  const artifacts = [];
+  for (const line of lines) {
+    const t = line.trim();
+    if (!t.startsWith("{")) continue;
+    try {
+      const obj = JSON.parse(t);
+      if (obj.$message_type === "artifact" && obj.target_backend === "native" && typeof obj.path === "string") {
+        artifacts.push(obj.path);
+      }
+    } catch (_) {}
+  }
+  if (artifacts.length !== 1) {
+    console.error("error: expected exactly 1 native archive, got " + artifacts.length);
+    process.exit(1);
+  }
+  process.stdout.write(artifacts[0]);
+' "$EXTRA_BUILD_JSON_ARG")"
+
+EXTRA_WRAP_ARCHIVE_POSIX="$(to_posix_path "$EXTRA_WRAP_ARCHIVE")"
+if [[ -z "$EXTRA_WRAP_ARCHIVE" || ! -s "$EXTRA_WRAP_ARCHIVE_POSIX" ]]; then
+  echo "error: extra-export release archive missing or empty: $EXTRA_WRAP_ARCHIVE" >&2
+  exit 1
+fi
+
+if [[ "$IS_WINDOWS" -eq 1 ]]; then
+  WIN_EXTRA_ARCHIVE="$(to_win_path "$EXTRA_WRAP_ARCHIVE")"
+  EXTRA_SYM_FILE="$TMP_ROOT/extra_wrap_dumpbin.txt"
+  MSYS_NO_PATHCONV=1 dumpbin.exe -nologo -symbols "$WIN_EXTRA_ARCHIVE" >"$EXTRA_SYM_FILE"
+  EXTRA_SYM_FILE_ARG="$(to_win_path "$EXTRA_SYM_FILE")"
+else
+  EXTRA_SYM_FILE="$TMP_ROOT/extra_wrap_nm.txt"
+  nm -g "$EXTRA_WRAP_ARCHIVE" >"$EXTRA_SYM_FILE"
+  EXTRA_SYM_FILE_ARG="$EXTRA_SYM_FILE"
+fi
+
+EXTRA_AUDIT="$(MSYS_NO_PATHCONV=1 node "$AUDIT_SCRIPT_ARG" \
+  --mode "$BASE_AUDIT_MODE" \
+  --spine-mbt "$SPINE_MBT_ARG" \
+  --symbols-file "$EXTRA_SYM_FILE_ARG" \
+  --extra-export-pkg "$SPEC_BRIDGE" \
+  --extra-export-pkg "$SPEC_PLUGIN")"
+assert_archive_audit_output "$EXTRA_AUDIT" "extra-export archive symbol audit ($BASE_AUDIT_MODE)"
+if [[ "$EXTRA_AUDIT" != "moonbit_init=1 exported=${EXPECTED_EXTRA_EXPORTS}/${EXPECTED_EXTRA_EXPORTS}" ]]; then
+  echo "error: expected extra-export audit 'moonbit_init=1 exported=${EXPECTED_EXTRA_EXPORTS}/${EXPECTED_EXTRA_EXPORTS}', got '$EXTRA_AUDIT'" >&2
+  exit 1
+fi
+echo "==> [external-app] Extra-export joint archive audit OK: $EXTRA_AUDIT"
+
+# Category 6b: Strip `ext_app_ping` from the real symbol dump and prove auditor rejects it.
+MUTATED_SYM_FILE="$TMP_ROOT/extra_wrap_mutated_syms.txt"
+grep -v 'ext_app_ping' "$EXTRA_SYM_FILE" >"$MUTATED_SYM_FILE"
+MUTATED_SYM_FILE_ARG="$MUTATED_SYM_FILE"
+if [[ "$IS_WINDOWS" -eq 1 ]]; then
+  MUTATED_SYM_FILE_ARG="$(to_win_path "$MUTATED_SYM_FILE")"
+fi
+MUTATED_ERR="$TMP_ROOT/extra_wrap_mutated_err.txt"
+if MSYS_NO_PATHCONV=1 node "$AUDIT_SCRIPT_ARG" \
+  --mode "$BASE_AUDIT_MODE" \
+  --spine-mbt "$SPINE_MBT_ARG" \
+  --symbols-file "$MUTATED_SYM_FILE_ARG" \
+  --extra-export-pkg "$SPEC_BRIDGE" \
+  --extra-export-pkg "$SPEC_PLUGIN" >/dev/null 2>"$MUTATED_ERR"; then
+  echo "error: audit-native-symbols.mjs failed to reject symbol dump missing ext_app_ping" >&2
+  exit 1
+fi
+if ! grep -Fq "ext_app_ping" "$MUTATED_ERR"; then
+  echo "error: audit-native-symbols.mjs error did not report missing ext_app_ping:" >&2
+  cat "$MUTATED_ERR" >&2
+  exit 1
+fi
+echo "==> [external-app] Stripped-symbol negative audit rejection OK"
+
+# Native C11 end-to-end call driver for `ext_app_ping`, `ext_app_push_bytes`, and `ext_plugin_mix`.
+EXTRA_C11_DRIVER="$TMP_ROOT/verify_extra_exports.c"
+cat >"$EXTRA_C11_DRIVER" <<'EXTRA_C11_EOF'
+#include <moonbit.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "prism_spine_bridge.h"
+#include "spine_abi.h"
+
+extern int32_t ext_app_ping(int32_t x);
+extern int32_t ext_app_push_bytes(moonbit_bytes_t payload, int32_t seed);
+extern int32_t ext_plugin_mix(int64_t a, double b);
+
+static void must(int cond, const char *msg) {
+  if (!cond) {
+    fprintf(stderr, "FAIL[ext-extra-exports]: %s\n", msg);
+    exit(1);
+  }
+}
+
+int main(void) {
+  prism_bridge_runtime_init();
+
+  /* 1. Call custom #export_name BEFORE any prism_* call to verify idempotent app registration. */
+  int32_t ping_res = ext_app_ping(21);
+  must(ping_res == 70, "ext_app_ping(21) == 70");
+
+  prism_initial_window_config_t init_cfg;
+  memset(&init_cfg, 0, sizeof(init_cfg));
+  must(prism_bridge_query_initial_window_config(&init_cfg) == PRISM_OK,
+       "query initial window config after ext_app_ping");
+  must(init_cfg.has_config == 1, "ext_app_ping triggered ensure_external_app_registered()");
+  must(strcmp(init_cfg.title_utf8, "Acme External Multi-Pkg App") == 0,
+       "registered external app title matches");
+
+  /* 2. Call #borrow(payload) Bytes export and release caller-owned MoonBit Bytes cleanly. */
+  const uint8_t sample[5] = {1U, 2U, 3U, 4U, 255U};
+  moonbit_bytes_t mb = moonbit_make_bytes_raw((int32_t)sizeof(sample));
+  must(mb != NULL, "moonbit_make_bytes_raw");
+  memcpy(mb, sample, sizeof(sample));
+  int32_t push_res = ext_app_push_bytes(mb, 10);
+  moonbit_decref(mb);
+  must(push_res == 275, "ext_app_push_bytes({1,2,3,4,255}, 10) == 275");
+
+  /* 3. Call cross-module --extra-member export. */
+  int32_t mix_res = ext_plugin_mix(100, 2.5);
+  must(mix_res == 250, "ext_plugin_mix(100, 2.5) == 250");
+
+  /* 4. Verify single moonbit_init and clean runtime. */
+  prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
+  must(rc.moonbit_init_calls == 1, "moonbit_init_calls == 1");
+  must(prism_bridge_window_active_count() == 0, "active windows == 0");
+  must(prism_bridge_runtime_is_clean() == 1, "runtime_clean == 1");
+
+  printf(
+      "EXTERNAL_EXTRA_EXPORTS_C11_PASS ping=%d push_bytes=%d plugin_mix=%d "
+      "init_cfg_after_ext=1 moonbit_init=1 runtime_clean=1\n",
+      ping_res,
+      push_res,
+      mix_res);
+  return 0;
+}
+EXTRA_C11_EOF
+
+if [[ "$IS_WINDOWS" -eq 1 ]]; then
+  EXTRA_WIN_OBJ_DIR="$TMP_ROOT/extra_win_objs"
+  mkdir -p "$EXTRA_WIN_OBJ_DIR"
+  EXTRA_WIN_DIRECTIVES="$TMP_ROOT/extra_wrap_directives.txt"
+  MSYS_NO_PATHCONV=1 dumpbin.exe -nologo -directives "$WIN_EXTRA_ARCHIVE" >"$EXTRA_WIN_DIRECTIVES"
+  EXTRA_CRT_FLAG="-MT"
+  if grep -qiE 'DEFAULTLIB:"?MSVCRTD?' "$EXTRA_WIN_DIRECTIVES"; then
+    EXTRA_CRT_FLAG="-MD"
+  fi
+  EXTRA_WIN_OBJS=()
+  for src in \
+    "$ROOT_DIR/platforms/shared/prism_wire.c" \
+    "$ROOT_DIR/platforms/shared/prism_a11y_tree.c" \
+    "$ROOT_DIR/platforms/shared/prism_menu_tree.c" \
+    "$ROOT_DIR/platforms/shared/prism_text_pool.c" \
+    "$ROOT_DIR/platforms/shared/prism_image_pool.c" \
+    "$ROOT_DIR/platforms/shared/prism_native_slot_tree.c" \
+    "$ROOT_DIR/platforms/shared/prism_spine_bridge.c" \
+    "$EXTRA_C11_DRIVER"; do
+    obj="$EXTRA_WIN_OBJ_DIR/$(basename "${src%.c}.obj")"
+    win_obj="$(to_win_path "$obj")"
+    MSYS_NO_PATHCONV=1 cl.exe -nologo -std:c11 "$EXTRA_CRT_FLAG" -W4 -WX \
+      -fp:precise \
+      -external:anglebrackets -external:I"$WIN_MOON_INCLUDE" -external:W0 \
+      -I"$WIN_ROOT/platforms/shared" \
+      -I"$WIN_ROOT/src/spine_native" \
+      -c "$(to_win_path "$src")" "-Fo$win_obj"
+    EXTRA_WIN_OBJS+=("$win_obj")
+  done
+  EXTRA_WIN_EXE_POSIX="$TMP_ROOT/verify_extra_exports.exe"
+  EXTRA_WIN_EXE="$(to_win_path "$EXTRA_WIN_EXE_POSIX")"
+  MSYS_NO_PATHCONV=1 cl.exe -nologo "$EXTRA_CRT_FLAG" "${EXTRA_WIN_OBJS[@]}" "$WIN_EXTRA_ARCHIVE" \
+    "-Fe$EXTRA_WIN_EXE" -link "${WIN_SYS_LIBS[@]}"
+  EXTRA_C11_LOG="$TMP_ROOT/verify_extra_exports.log"
+  "$EXTRA_WIN_EXE_POSIX" | tee "$EXTRA_C11_LOG"
+  if ! grep -Fq "EXTERNAL_EXTRA_EXPORTS_C11_PASS" "$EXTRA_C11_LOG"; then
+    echo "error: Windows extra-export C11 verifier did not output EXTERNAL_EXTRA_EXPORTS_C11_PASS" >&2
+    exit 1
+  fi
+
+  echo "==> [external-app] Packaging standalone Windows .exe with --extra-export-pkg & --extra-member..."
+  WIN_EXTRA_OUT="$TMP_ROOT/win_extra_exe_out"
+  BUILD_WIN_EXTRA_LOG="$TMP_ROOT/build_windows_extra_app.log"
+  TMPDIR="$EXT_TMP_BASE" bash "$ROOT_DIR/scripts/build-windows-app.sh" \
+    --app-dir "$APP_DIR" \
+    --entry-pkg acme/ext_consumer/entry \
+    --init-fn init_external_app \
+    --extra-member "$EXTRA_PLUGIN_DIR" \
+    --extra-export-pkg "acme/ext_consumer/ext_bridge:${EXTRA_BRIDGE_DIR_ARG}" \
+    --extra-export-pkg "acme/ext_plugin/native_ext:${EXTRA_PLUGIN_PKG_DIR_ARG}" \
+    --app-name "AcmeExtraExportsApp" \
+    --out-dir "$WIN_EXTRA_OUT" | tee "$BUILD_WIN_EXTRA_LOG"
+  if ! grep -Fq "WINDOWS_APP_EXE_OK" "$BUILD_WIN_EXTRA_LOG" || \
+     ! grep -Fq "exported=${EXPECTED_EXTRA_EXPORTS}/${EXPECTED_EXTRA_EXPORTS}" "$BUILD_WIN_EXTRA_LOG"; then
+    echo "error: build-windows-app.sh with --extra-export-pkg did not report expected audit count" >&2
+    exit 1
+  fi
+  node -e '
+    const { spawnSync } = require("child_process");
+    const r = spawnSync(process.argv[1], ["--smoke-exit-after-frames", "2"], {
+      timeout: 30000,
+      encoding: "utf8",
+    });
+    if (r.stdout) process.stdout.write(r.stdout);
+    if (r.stderr) process.stderr.write(r.stderr);
+    if (r.error || r.status !== 0 || !(r.stdout || "").includes("WINDOWS_DEMO_SMOKE_PASS")) {
+      console.error("error: packaged --extra-export-pkg .exe smoke run failed");
+      process.exit(1);
+    }
+  ' "$(to_win_path "$WIN_EXTRA_OUT/AcmeExtraExportsApp.exe")"
+else
+  EXTRA_C11_BIN="$TMP_ROOT/verify_extra_exports"
+  "$CC_BIN" -std=c11 -Wall -Wextra -Werror -fwrapv -fno-strict-aliasing -ffp-contract=off \
+    -I"$MOON_INCLUDE" -I"$ROOT_DIR/platforms/shared" -I"$ROOT_DIR/src/spine_native" \
+    "$ROOT_DIR/platforms/shared/prism_wire.c" \
+    "$ROOT_DIR/platforms/shared/prism_a11y_tree.c" \
+    "$ROOT_DIR/platforms/shared/prism_menu_tree.c" \
+    "$ROOT_DIR/platforms/shared/prism_text_pool.c" \
+    "$ROOT_DIR/platforms/shared/prism_image_pool.c" \
+    "$ROOT_DIR/platforms/shared/prism_native_slot_tree.c" \
+    "$ROOT_DIR/platforms/shared/prism_spine_bridge.c" \
+    "$EXTRA_C11_DRIVER" \
+    "$EXTRA_WRAP_ARCHIVE" \
+    "${C11_LINK_LIBS[@]}" \
+    -o "$EXTRA_C11_BIN"
+
+  EXTRA_C11_LOG="$TMP_ROOT/verify_extra_exports.log"
+  "$EXTRA_C11_BIN" | tee "$EXTRA_C11_LOG"
+  if ! grep -Fq "EXTERNAL_EXTRA_EXPORTS_C11_PASS" "$EXTRA_C11_LOG"; then
+    echo "error: POSIX extra-export C11 verifier did not output EXTERNAL_EXTRA_EXPORTS_C11_PASS" >&2
+    exit 1
+  fi
+
+  if [[ "$HOST_OS" == "Darwin" ]]; then
+    echo "==> [external-app] Packaging standalone macOS .app with --extra-export-pkg & --extra-member..."
+    MACOS_EXTRA_OUT="$TMP_ROOT/macos_extra_bundle_out"
+    BUILD_MACOS_EXTRA_LOG="$TMP_ROOT/build_macos_extra_app.log"
+    TMPDIR="$EXT_TMP_BASE" bash "$ROOT_DIR/scripts/build-macos-app.sh" \
+      --app-dir "$APP_DIR" \
+      --entry-pkg acme/ext_consumer/entry \
+      --init-fn init_external_app \
+      --extra-member "$EXTRA_PLUGIN_DIR" \
+      --extra-export-pkg "acme/ext_consumer/ext_bridge:${EXTRA_BRIDGE_DIR}" \
+      --extra-export-pkg "acme/ext_plugin/native_ext:${EXTRA_PLUGIN_PKG_DIR}" \
+      --app-name "AcmeExtraExportsApp" \
+      --bundle-id "com.acme.external.extraexports" \
+      --out-dir "$MACOS_EXTRA_OUT" | tee "$BUILD_MACOS_EXTRA_LOG"
+    if ! grep -Fq "MACOS_APP_BUNDLE_OK" "$BUILD_MACOS_EXTRA_LOG" || \
+       ! grep -Fq "exported=${EXPECTED_EXTRA_EXPORTS}/${EXPECTED_EXTRA_EXPORTS}" "$BUILD_MACOS_EXTRA_LOG"; then
+      echo "error: build-macos-app.sh with --extra-export-pkg did not report expected audit count" >&2
+      exit 1
+    fi
+    node -e '
+      const { spawnSync } = require("child_process");
+      const r = spawnSync(process.argv[1], ["--smoke-exit-after-frames", "2"], {
+        timeout: 30000,
+        encoding: "utf8",
+      });
+      if (r.stdout) process.stdout.write(r.stdout);
+      if (r.stderr) process.stderr.write(r.stderr);
+      if (r.error || r.status !== 0 || !(r.stdout || "").includes("MACOS_DEMO_SMOKE_PASS")) {
+        console.error("error: packaged --extra-export-pkg .app smoke run failed");
+        process.exit(1);
+      }
+    ' "$MACOS_EXTRA_OUT/AcmeExtraExportsApp.app/Contents/MacOS/AcmeExtraExportsApp"
+  fi
+fi
+
+echo "EXTERNAL_APP_INTEGRATION_PASS os=$HOST_OS $WRAP_AUDIT extra_exports=$EXTRA_AUDIT"

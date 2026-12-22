@@ -51,8 +51,9 @@ Optional options:
   --layout-dir <dir>        Path to fluxionlab/layout checkout
   --locus-dir <dir>         Path to fluxionlab/locus checkout
   --headless-dir <dir>      Path to fluxionlab/headless checkout
-  --extra-member <dir>      Additional local moon.work member directory (repeatable)
-  --keep-temp               Preserve temporary build workspace for inspection
+  --extra-member <dir>          Additional local moon.work member directory (repeatable)
+  --extra-export-pkg <pkg:dir>  Additional MoonBit package whose #export_name symbols are forwarded (repeatable)
+  --keep-temp                   Preserve temporary build workspace for inspection
   -h, --help                Show this help message
 EOF
 }
@@ -70,6 +71,7 @@ LAYOUT_DIR_ARG=""
 LOCUS_DIR_ARG=""
 HEADLESS_DIR_ARG=""
 EXTRA_MEMBERS=()
+EXTRA_EXPORT_PKGS=()
 KEEP_TEMP=0
 
 require_value() {
@@ -148,6 +150,11 @@ while [[ $# -gt 0 ]]; do
     --extra-member)
       require_value "$@"
       EXTRA_MEMBERS+=("$2")
+      shift 2
+      ;;
+    --extra-export-pkg)
+      require_value "$@"
+      EXTRA_EXPORT_PKGS+=("$2")
       shift 2
       ;;
     --keep-temp)
@@ -267,6 +274,28 @@ fi
 for em in "${EXTRA_MEMBERS[@]+"${EXTRA_MEMBERS[@]}"}"; do
   GEN_ARGS+=(--extra-member "$(to_win_path "$em")")
 done
+AUDIT_EXTRA_ARGS=()
+for spec in "${EXTRA_EXPORT_PKGS[@]+"${EXTRA_EXPORT_PKGS[@]}"}"; do
+  if [[ "$spec" != *:* ]]; then
+    echo "error: invalid --extra-export-pkg '$spec' (expected <pkg_import_path>:<pkg_dir>)" >&2
+    exit 2
+  fi
+  pkg_path="${spec%%:*}"
+  pkg_dir_raw="${spec#*:}"
+  if [[ -z "$pkg_path" || -z "$pkg_dir_raw" ]]; then
+    echo "error: invalid --extra-export-pkg '$spec' (expected non-empty <pkg_import_path>:<pkg_dir>)" >&2
+    exit 2
+  fi
+  pkg_dir_posix="$(to_posix_path "$pkg_dir_raw")"
+  if [[ ! -d "$pkg_dir_posix" ]]; then
+    echo "error: --extra-export-pkg directory does not exist: $pkg_dir_raw" >&2
+    exit 1
+  fi
+  pkg_dir_abs="$(cd "$pkg_dir_posix" && pwd -P)"
+  pkg_dir_win="$(to_win_path "$pkg_dir_abs")"
+  GEN_ARGS+=(--extra-export-pkg "${pkg_path}:${pkg_dir_win}")
+  AUDIT_EXTRA_ARGS+=(--extra-export-pkg "${pkg_path}:${pkg_dir_win}")
+done
 
 assert_archive_audit_output() {
   local out="$1"
@@ -289,7 +318,7 @@ assert_init_only_audit_output() {
 }
 
 echo "==> [build-windows-app] Generating thin root foreign_library wrapper..."
-GEN_OUT="$(node "$WIN_GEN_SCRIPT" "${GEN_ARGS[@]}")"
+GEN_OUT="$(MSYS_NO_PATHCONV=1 node "$WIN_GEN_SCRIPT" "${GEN_ARGS[@]}")"
 printf '%s\n' "$GEN_OUT"
 if [[ ! "$GEN_OUT" =~ ^WRAPPER_GEN_OK[[:space:]]exports=([1-9][0-9]*)[[:space:]] ]]; then
   echo "error: gen-external-wrapper.mjs returned unexpected or empty output: '$GEN_OUT'" >&2
@@ -337,7 +366,7 @@ WIN_ARCHIVE="$(to_win_path "$ARCHIVE_PATH")"
 
 DUMPBIN_OUT="$TMP_BUILD_DIR/archive_dumpbin.txt"
 MSYS_NO_PATHCONV=1 dumpbin.exe -nologo -symbols "$WIN_ARCHIVE" >"$DUMPBIN_OUT"
-ARCHIVE_AUDIT="$(node "$WIN_AUDIT_SCRIPT" --mode dumpbin --spine-mbt "$WIN_SPINE_MBT" --symbols-file "$(to_win_path "$DUMPBIN_OUT")")"
+ARCHIVE_AUDIT="$(MSYS_NO_PATHCONV=1 node "$WIN_AUDIT_SCRIPT" --mode dumpbin --spine-mbt "$WIN_SPINE_MBT" --symbols-file "$(to_win_path "$DUMPBIN_OUT")" "${AUDIT_EXTRA_ARGS[@]+"${AUDIT_EXTRA_ARGS[@]}"}")"
 assert_archive_audit_output "$ARCHIVE_AUDIT" "Windows COFF archive symbol audit (dumpbin)"
 echo "==> [build-windows-app] Windows COFF archive symbol audit OK: $ARCHIVE_AUDIT"
 
