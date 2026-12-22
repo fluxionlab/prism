@@ -5,9 +5,14 @@
 #include <stdint.h>
 
 #include "prism_image_pool.h"
+#include "prism_native_slot_tree.h"
 #include "prism_spine_bridge.h"
 #include "prism_text_pool.h"
 #include "prism_wire.h"
+
+#ifdef __OBJC__
+@class NSView;
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -35,9 +40,12 @@ typedef enum prism_macos_appearance {
 
 typedef struct prism_macos_host_config {
   int32_t app_kind;        /* PRISM_APP_KIND_COUNTER (0) .. PRISM_APP_KIND_WORKSPACE (4), or PRISM_APP_KIND_CUSTOM (100) */
-  int32_t use_utf16_probe; /* 1 to mount `"A\0😀"` probe session instead of app_kind */
-  int32_t use_image_probe; /* 1 to mount image pipeline probe session instead of app_kind */
-  int32_t use_clock_probe; /* 1 to mount clock/Tooltip/AltGr/ScrollView probe session */
+  int32_t use_utf16_probe;    /* 1 to mount `"A\0😀"` probe session instead of app_kind */
+  int32_t use_image_probe;    /* 1 to mount image pipeline probe session instead of app_kind */
+  int32_t use_clock_probe;    /* 1 to mount clock/Tooltip/AltGr/ScrollView probe session */
+  int32_t use_sandwich_probe; /* 1 to mount sandwich/overlay/focus/video probe session */
+  int32_t enable_split_overlay_plane; /* 0 = single-plane default; 1 = Layer 0/1/2 dual-plane sandwich */
+  int32_t enable_native_slots;        /* 0 = disabled default; 1 = mount Layer 1 PRMS slot containers */
   double logical_width;
   double logical_height;
   double scale_factor;
@@ -225,9 +233,52 @@ typedef struct prism_macos_host_stats {
   int32_t clock_advance_changes;
   int32_t vsync_skipped_idle_ticks;
   int64_t last_synced_clock_ms;
+  /* Dual-plane overlay, Layer 1 PRMS slot container & focus coordination telemetry (D-02) */
+  int32_t split_overlay_plane_enabled;
+  int32_t overlay_commit_calls;
+  int32_t overlay_backing_draw_count;
+  int32_t overlay_skipped_noop_frames;
+  int32_t overlay_clear_only_frames;
+  int32_t overlay_rejected_frames;
+  int32_t overlay_decode_errors;
+  int32_t overlay_raster_errors;
+  int32_t overlay_metal_layer_attached;
+  int32_t overlay_metal_present_frames;
+  int32_t overlay_cg_draw_rect_frames;
+  int32_t has_staged_overlay_commit;
+  int32_t native_slots_enabled;
+  int32_t native_slot_update_calls;
+  int32_t native_slot_decode_errors;
+  int32_t native_slot_sync_calls;
+  int32_t native_slot_live_count;
+  int32_t native_slot_visible_count;
+  int32_t slot_clip_views_live;
+  int32_t slot_clip_views_global_live;
+  int32_t reentrancy_errors;
+  int32_t active_external_slot_id;
+  int32_t external_focus_enter_count;
+  int32_t external_focus_leave_count;
+  int32_t focus_pullback_count;
 } prism_macos_host_stats_t;
 
 typedef struct prism_macos_host prism_macos_host_t;
+
+typedef struct prism_macos_slot_change {
+  int32_t slot_id;
+  int32_t kind;
+  int32_t z_order;
+  int32_t visible;
+  int32_t has_clip;
+  int32_t removed;
+  prism_rect_t bounds;
+  prism_rect_t clip_rect;
+  double corner_radius;
+} prism_macos_slot_change_t;
+
+typedef void (*prism_macos_slot_observer_fn)(
+    void *user_data,
+    prism_macos_host_t *host,
+    const prism_macos_slot_change_t *change);
 
 /* Returns sensible headless defaults: 400x300 @ 1x, AUTO backend, opaque white background. */
 prism_macos_host_config_t prism_macos_host_default_config(int32_t app_kind);
@@ -635,6 +686,99 @@ int32_t prism_macos_host_read_pixels(
     const prism_macos_host_t *host,
     uint8_t *out_rgba,
     size_t out_bytes);
+
+/* ---- Three-layer flipped NSView sandwich, PRMS slots & focus coordination (D-02) ---- */
+
+/* Enables (`enabled != 0`) or disables (`enabled == 0`) dual-plane overlay separation. */
+int32_t prism_macos_host_set_split_overlay_plane(
+    prism_macos_host_t *host,
+    int32_t enabled);
+
+/* Registers an optional post-frame C observer for slot visibility/geometry/removal changes. */
+void prism_macos_host_set_slot_observer(
+    prism_macos_host_t *host,
+    prism_macos_slot_observer_fn observer,
+    void *user_data);
+
+/* Pulls NSWindow firstResponder back to Layer 0 PrismHostView with anti-oscillation guard. */
+int32_t prism_macos_host_focus_base_view(prism_macos_host_t *host);
+
+/* Reads back Layer 2 transparent overlay backing RGBA8 pixels (`phys_w * phys_h * 4` bytes). */
+int32_t prism_macos_host_read_overlay_pixels(
+    const prism_macos_host_t *host,
+    uint8_t *out_rgba,
+    size_t out_bytes);
+
+/*
+ * Composites Layer 0 PrismHostView + Layer 1 PrismNativeSlotContainerView external views +
+ * Layer 2 PrismOverlayHostView via real AppKit `[baseView cacheDisplayInRect:toBitmapImageRep:]`
+ * into an sRGB RGBA8 buffer (`phys_w * phys_h * 4` bytes) without altering headless draw stats.
+ */
+int32_t prism_macos_host_capture_composited_sandwich_pixels(
+    prism_macos_host_t *host,
+    uint8_t *out_rgba,
+    size_t out_bytes);
+
+/* Returns read-only pointer to the window's decoded `"PRMS"` native slot mirror tree. */
+const prism_native_slot_tree_t *prism_macos_host_get_native_slot_tree(
+    const prism_macos_host_t *host);
+
+/* Returns global atomic live count of allocated Layer 1 per-slot clip container views. */
+int32_t prism_macos_host_global_slot_clip_view_live_count(void);
+
+#ifdef __OBJC__
+/* Ensures the Layer 1 flipped clip container NSView for `slot_id` exists and returns it. */
+NSView *prism_macos_host_ensure_slot_view(
+    prism_macos_host_t *host,
+    int32_t slot_id);
+
+/* Attaches an external NSView into `slot_id`'s Layer 1 clip container (never mutating `view.layer`). */
+int32_t prism_macos_host_attach_external_view(
+    prism_macos_host_t *host,
+    int32_t slot_id,
+    NSView *view);
+
+/* Detaches any external NSView from `slot_id`'s Layer 1 clip container. */
+int32_t prism_macos_host_detach_external_view(
+    prism_macos_host_t *host,
+    int32_t slot_id);
+
+/* Inspection & real sandwich hit-test / mouse routing helpers for tests & host extensions. */
+NSView *prism_macos_host_get_slot_container_view(const prism_macos_host_t *host);
+NSView *prism_macos_host_get_overlay_view(const prism_macos_host_t *host);
+NSView *prism_macos_host_get_slot_clip_view(
+    const prism_macos_host_t *host,
+    int32_t slot_id);
+NSView *prism_macos_host_hit_test_logical(
+    const prism_macos_host_t *host,
+    double logical_x,
+    double logical_y);
+int32_t prism_macos_host_send_window_mouse_down(
+    prism_macos_host_t *host,
+    double logical_x,
+    double logical_y,
+    int32_t button,
+    int32_t click_count,
+    int32_t modifiers);
+int32_t prism_macos_host_send_window_mouse_up(
+    prism_macos_host_t *host,
+    double logical_x,
+    double logical_y,
+    int32_t button,
+    int32_t click_count,
+    int32_t modifiers);
+#else
+void *prism_macos_host_ensure_slot_view(
+    prism_macos_host_t *host,
+    int32_t slot_id);
+int32_t prism_macos_host_attach_external_view(
+    prism_macos_host_t *host,
+    int32_t slot_id,
+    void *view);
+int32_t prism_macos_host_detach_external_view(
+    prism_macos_host_t *host,
+    int32_t slot_id);
+#endif
 
 /*
  * Directly rasterizes a validated `prism_frame_commit_view_t` onto the host's

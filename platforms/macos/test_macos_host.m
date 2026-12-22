@@ -10669,6 +10669,597 @@ static void test_m04_macos_a11y_identifier_roundtrip_unicode_update_and_teardown
   printf("  [ok] m04_macos_a11y_identifier_roundtrip_unicode_update_and_teardown (counter/unicode/clear/hidden/teardown=OK)\n");
 }
 
+/* ---- Q-02 M-01.1: Three-layer flipped NSView sandwich, PRMS slots, overlay hitTest & KVO focus ---- */
+
+@interface PrismTestClickCountView : NSView
+@property(nonatomic, assign) int32_t mouseDownCount;
+@property(nonatomic, assign) int32_t mouseUpCount;
+@property(nonatomic, assign) NSPoint lastLocalPoint;
+@property(nonatomic, assign) BOOL focusOnMouseDown;
+@property(nonatomic, assign) CGFloat fillR;
+@property(nonatomic, assign) CGFloat fillG;
+@property(nonatomic, assign) CGFloat fillB;
+@end
+
+@implementation PrismTestClickCountView
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+  self = [super initWithFrame:frameRect];
+  if (self != nil) {
+    _mouseDownCount = 0;
+    _mouseUpCount = 0;
+    _lastLocalPoint = NSZeroPoint;
+    _focusOnMouseDown = YES;
+    _fillR = 0.0;
+    _fillG = 0.0;
+    _fillB = 211.0 / 255.0;
+  }
+  return self;
+}
+
+- (BOOL)isFlipped {
+  return YES;
+}
+
+- (BOOL)acceptsFirstResponder {
+  return YES;
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+  (void)dirtyRect;
+  NSColor *c = [NSColor colorWithSRGBRed:self.fillR green:self.fillG blue:self.fillB alpha:1.0];
+  [c setFill];
+  NSRectFill([self bounds]);
+}
+
+- (void)mouseDown:(NSEvent *)event {
+  self.mouseDownCount += 1;
+  self.lastLocalPoint = [self convertPoint:[event locationInWindow] fromView:nil];
+  if (self.focusOnMouseDown && [self window] != nil) {
+    [[self window] makeFirstResponder:self];
+  }
+}
+
+- (void)mouseUp:(NSEvent *)event {
+  (void)event;
+  self.mouseUpCount += 1;
+}
+
+@end
+
+@interface PrismTestDescendantResponderView : NSView
+@end
+
+@implementation PrismTestDescendantResponderView
+
+- (BOOL)isFlipped {
+  return YES;
+}
+
+- (BOOL)acceptsFirstResponder {
+  return YES;
+}
+
+@end
+
+typedef struct m01_slot_observer_log {
+  int32_t event_count;
+  int32_t query_ok_count;
+  int32_t reentrancy_failures;
+  int32_t saw_slot1;
+  int32_t saw_slot2;
+  int32_t removed_count;
+  prism_macos_slot_change_t last_slot1;
+  prism_macos_slot_change_t last_slot2;
+} m01_slot_observer_log_t;
+
+static void m01_test_slot_observer(
+    void *user_data,
+    prism_macos_host_t *host,
+    const prism_macos_slot_change_t *change) {
+  m01_slot_observer_log_t *log = (m01_slot_observer_log_t *)user_data;
+  if (log == NULL || change == NULL) {
+    return;
+  }
+  log->event_count += 1;
+  if (change->removed) {
+    log->removed_count += 1;
+  }
+  if (change->slot_id == 1 && !change->removed) {
+    log->saw_slot1 += 1;
+    log->last_slot1 = *change;
+  } else if (change->slot_id == 2 && !change->removed) {
+    log->saw_slot2 += 1;
+    log->last_slot2 = *change;
+  }
+  /* Prove observer executes strictly AFTER frame ack (in_host_callback == 0): query succeeds. */
+  prism_interaction_state_t istate;
+  int32_t qrc = prism_macos_host_query_interaction_state(host, &istate);
+  if (qrc == PRISM_OK) {
+    log->query_ok_count += 1;
+  } else if (qrc == PRISM_ERR_REENTRANCY) {
+    log->reentrancy_failures += 1;
+  }
+}
+
+static void test_m01_macos_sandwich_pixels_hittest_passthrough_and_clip_containers(
+    prism_macos_backend_t backend,
+    const char *label) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.enable_split_overlay_plane = 1;
+    cfg.enable_native_slots = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+    cfg.scale_factor = 1.0;
+    cfg.requested_backend = backend;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "m01 sandwich host create");
+
+    m01_slot_observer_log_t obs_log;
+    memset(&obs_log, 0, sizeof(obs_log));
+    prism_macos_host_set_slot_observer(host, m01_test_slot_observer, &obs_log);
+
+    /* Render Frame 0 and verify 3-layer flipped NSView hierarchy & PRMS post-frame sync. */
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m01 frame 0");
+    prism_macos_host_stats_t st0 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st0.split_overlay_plane_enabled, 1, "m01 split_overlay enabled");
+    CHECK_EQ_I32(st0.native_slots_enabled, 1, "m01 native_slots enabled");
+    CHECK_EQ_I32(st0.reentrancy_errors, 0, "m01 zero reentrancy errors");
+    CHECK_EQ_I32(st0.native_slot_live_count, 2, "m01 2 initial PRMS slots");
+    CHECK(st0.native_slot_sync_calls >= 1, "m01 post-frame slot sync executed");
+    CHECK_EQ_I32(obs_log.reentrancy_failures, 0, "m01 slot observer zero reentrancy");
+    CHECK(obs_log.query_ok_count == obs_log.event_count && obs_log.saw_slot1 >= 1 && obs_log.saw_slot2 >= 1,
+          "m01 slot observer received slot 1 & 2 post-frame with live queries");
+    CHECK(fabs(obs_log.last_slot1.bounds.x - 20.0) < 0.5 &&
+          fabs(obs_log.last_slot1.bounds.y - 70.0) < 0.5 &&
+          fabs(obs_log.last_slot1.bounds.width - 200.0) < 0.5 &&
+          fabs(obs_log.last_slot1.bounds.height - 100.0) < 0.5,
+          "m01 slot 1 geometry exact (20,70,200,100)");
+    CHECK_EQ_I32(obs_log.last_slot1.has_clip, 0, "m01 slot 1 unclipped");
+    CHECK_EQ_I32(obs_log.last_slot2.has_clip, 1, "m01 slot 2 clipped inside ScrollView");
+    CHECK(fabs(obs_log.last_slot2.clip_rect.height - 60.0) < 0.5,
+          "m01 slot 2 partial clip height == 60");
+
+    NSView *base_view = prism_macos_host_get_nsview(host);
+    NSView *slot_container = prism_macos_host_get_slot_container_view(host);
+    NSView *overlay_view = prism_macos_host_get_overlay_view(host);
+    CHECK(base_view != nil && slot_container != nil && overlay_view != nil,
+          "m01 layer 0/1/2 views exist");
+    CHECK([base_view isFlipped] && [slot_container isFlipped] && [overlay_view isFlipped],
+          "m01 all 3 layers are flipped");
+    CHECK(![overlay_view isOpaque] && [overlay_view layer] != nil && ![overlay_view layer].opaque,
+          "m01 Layer 2 overlay view & layer are non-opaque");
+    NSArray<NSView *> *base_subs = [base_view subviews];
+    NSUInteger idx_slots = [base_subs indexOfObject:slot_container];
+    NSUInteger idx_overlay = [base_subs indexOfObject:overlay_view];
+    CHECK(idx_slots != NSNotFound && idx_overlay != NSNotFound && idx_overlay > idx_slots,
+          "m01 Layer 2 PrismOverlayHostView strictly NSWindowAbove Layer 1 PrismNativeSlotContainerView");
+
+    NSView *clip1 = prism_macos_host_get_slot_clip_view(host, 1);
+    NSView *clip2 = prism_macos_host_get_slot_clip_view(host, 2);
+    CHECK(clip1 != nil && clip2 != nil, "m01 slot clip views 1 & 2 created");
+    CHECK([clip1 isFlipped] && [clip1 wantsLayer] && [clip1 layer].masksToBounds,
+          "m01 slot 1 clip view flipped & masksToBounds");
+    CHECK(fabs((double)[clip1 layer].cornerRadius - 8.0) < 0.1,
+          "m01 slot 1 clip view cornerRadius == 8.0");
+    CHECK(fabs((double)[clip2 frame].size.height - 60.0) < 0.5 &&
+          fabs((double)[clip2 layer].cornerRadius - 12.0) < 0.1,
+          "m01 slot 2 clip view partial height 60 & cornerRadius 12");
+
+    /* Attach custom click-counting blue NSView to slot 1 and verify its layer is NOT mutated. */
+    PrismTestClickCountView *ext1 =
+        [[PrismTestClickCountView alloc] initWithFrame:NSMakeRect(0, 0, 10, 10)];
+    CHECK_EQ_I32(prism_macos_host_attach_external_view(host, 1, ext1), PRISM_OK,
+                 "m01 attach ext1 to slot 1");
+    CHECK(fabs((double)[ext1 frame].origin.x) < 0.5 &&
+          fabs((double)[ext1 frame].origin.y) < 0.5 &&
+          fabs((double)[ext1 frame].size.width - 200.0) < 0.5 &&
+          fabs((double)[ext1 frame].size.height - 100.0) < 0.5,
+          "m01 ext1 fills clip1 local (0,0,200,100)");
+    CHECK(![ext1 wantsLayer] || [ext1 layer] == nil || [ext1 layer].cornerRadius == 0.0,
+          "m01 ext1.layer never mutated by host");
+
+    PrismTestClickCountView *ext2 =
+        [[PrismTestClickCountView alloc] initWithFrame:NSMakeRect(0, 0, 10, 10)];
+    ext2.fillR = 0.0;
+    ext2.fillG = 180.0 / 255.0;
+    ext2.fillB = 220.0 / 255.0;
+    CHECK_EQ_I32(prism_macos_host_attach_external_view(host, 2, ext2), PRISM_OK,
+                 "m01 attach ext2 to slot 2");
+    CHECK(fabs((double)[ext2 frame].origin.x) < 0.5 &&
+          fabs((double)[ext2 frame].origin.y) < 0.5 &&
+          fabs((double)[ext2 frame].size.width - 160.0) < 0.5 &&
+          fabs((double)[ext2 frame].size.height - 100.0) < 0.5,
+          "m01 ext2 keeps full 160x100 inside clipped 160x60 clip2");
+
+    /* 0Hz idle check on Layer 2 when overlay is closed. */
+    int32_t ov_draws_before_idle = st0.overlay_backing_draw_count;
+    int32_t ov_noops_before_idle = st0.overlay_skipped_noop_frames;
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m01 idle frame");
+    prism_macos_host_stats_t st_idle = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_idle.overlay_backing_draw_count, ov_draws_before_idle,
+                 "m01 overlay 0Hz idle draw count unchanged");
+    CHECK_EQ_I32(st_idle.overlay_skipped_noop_frames, ov_noops_before_idle + 1,
+                 "m01 overlay skipped noop incremented");
+
+    /* Overlay CLOSED: hitTest reaches ext1 inside slot 1, and baseView in blank area. */
+    CHECK(prism_macos_host_hit_test_logical(host, 70.0, 120.0) == ext1,
+          "m01 closed overlay: (70,120) hits ext1");
+    CHECK(prism_macos_host_hit_test_logical(host, 170.0, 120.0) == ext1,
+          "m01 closed overlay: (170,120) hits ext1");
+    CHECK(prism_macos_host_hit_test_logical(host, 300.0, 300.0) == base_view,
+          "m01 closed overlay: blank (300,300) penetrates Layer 1 to base_view");
+
+    int32_t pw = 0, ph = 0;
+    prism_macos_host_get_physical_size(host, &pw, &ph);
+    size_t pbytes = (size_t)pw * (size_t)ph * 4U;
+    uint8_t *comp = (uint8_t *)malloc(pbytes);
+    uint8_t *ov_px = (uint8_t *)malloc(pbytes);
+    CHECK(comp != NULL && ov_px != NULL, "m01 alloc pixel buffers");
+
+    CHECK_EQ_I32(prism_macos_host_capture_composited_sandwich_pixels(host, comp, pbytes),
+                 PRISM_OK, "m01 capture closed sandwich");
+    uint8_t px_left[4], px_right[4], px_base[4];
+    sample_pixel(comp, pw, ph, 70, 120, px_left);
+    sample_pixel(comp, pw, ph, 170, 120, px_right);
+    sample_pixel(comp, pw, ph, 300, 300, px_base);
+    CHECK(color_near(px_left, 0, 0, 211, 20), "m01 closed sandwich (70,120) is Layer 1 blue");
+    CHECK(color_near(px_right, 0, 0, 211, 20), "m01 closed sandwich (170,120) is Layer 1 blue");
+    CHECK(color_near(px_base, 25, 194, 4, 20), "m01 closed sandwich (300,300) is Layer 0 green");
+    prism_macos_host_stats_t st_cap = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_cap.cg_draw_rect_frames, 0, "m01 headless capture preserves cg_draw_rect_frames==0");
+    CHECK_EQ_I32(st_cap.overlay_cg_draw_rect_frames, 0,
+                 "m01 headless capture preserves overlay_cg_draw_rect_frames==0");
+
+    /* Open Layer 2 red overlay (menu cmd 970) covering left half (20..120, 70..170) of slot 1. */
+    prism_host_event_t ev_toggle_ov = prism_event_menu_command(970, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_toggle_ov), PRISM_OK, "m01 open overlay");
+
+    /* Verify Layer 2 transparent backing directly via read_overlay_pixels. */
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov_px, pbytes), PRISM_OK,
+                 "m01 read overlay pixels");
+    sample_pixel(ov_px, pw, ph, 70, 120, px_left);
+    sample_pixel(ov_px, pw, ph, 170, 120, px_right);
+    sample_pixel(ov_px, pw, ph, 300, 300, px_base);
+    CHECK(color_near(px_left, 209, 0, 5, 6), "m01 overlay backing (70,120) is opaque red");
+    CHECK(px_right[0] == 0 && px_right[1] == 0 && px_right[2] == 0 && px_right[3] == 0,
+          "m01 overlay backing (170,120) is fully transparent (0,0,0,0)");
+    CHECK(px_base[0] == 0 && px_base[1] == 0 && px_base[2] == 0 && px_base[3] == 0,
+          "m01 overlay backing (300,300) is fully transparent (0,0,0,0)");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "Ov") > 0,
+          "m01 shared text_pool drew 'Ov' on Layer 2");
+
+    /* Verify real AppKit 3-layer composited pixels: Red over Blue, Blue outside Red, Green outside Slot. */
+    CHECK_EQ_I32(prism_macos_host_capture_composited_sandwich_pixels(host, comp, pbytes),
+                 PRISM_OK, "m01 capture open sandwich");
+    sample_pixel(comp, pw, ph, 70, 120, px_left);
+    sample_pixel(comp, pw, ph, 170, 120, px_right);
+    sample_pixel(comp, pw, ph, 300, 300, px_base);
+    CHECK(color_near(px_left, 209, 0, 5, 22),
+          "m01 open sandwich overlap (70,120) displays Layer 2 RED over Layer 1 blue");
+    CHECK(color_near(px_right, 0, 0, 211, 22),
+          "m01 open sandwich uncovered slot (170,120) displays Layer 1 BLUE");
+    CHECK(color_near(px_base, 25, 194, 4, 22),
+          "m01 open sandwich blank (300,300) displays Layer 0 GREEN");
+
+    /* Hit-test & click routing: overlap hits overlay_view, transparent slot hits ext1, blank hits baseView. */
+    CHECK(prism_macos_host_hit_test_logical(host, 70.0, 120.0) == overlay_view,
+          "m01 open overlay: (70,120) hits Layer 2 overlay_view");
+    CHECK(prism_macos_host_hit_test_logical(host, 170.0, 120.0) == ext1,
+          "m01 open overlay: transparent (170,120) penetrates Layer 2 to Layer 1 ext1");
+    CHECK(prism_macos_host_hit_test_logical(host, 300.0, 300.0) == base_view,
+          "m01 open overlay: transparent (300,300) penetrates Layer 2 & 1 to Layer 0 base_view");
+
+    /* Click inside red overlay -> intercepted by overlay, forwarded to MoonBit, ext1 untouched! */
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m01 click on overlay down");
+    CHECK_EQ_I32(ext1.mouseDownCount, 0, "m01 overlay click did NOT leak to ext1");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "Base=0 Ov=1 Cl=0") > 0,
+          "m01 overlay click forwarded to MoonBit (Ov=1)");
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_up(host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m01 click on overlay up");
+
+    /* Editor starts focused; clicking transparent right half of slot 1 hits ext1 & blurs editor via KVO! */
+    prism_interaction_state_t istate;
+    CHECK_EQ_I32(prism_macos_host_query_interaction_state(host, &istate), PRISM_OK, "m01 query istate before ext click");
+    CHECK_EQ_I32(istate.has_focused_editor, 1, "m01 editor initially focused");
+
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(host, 170.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m01 click on ext1 down");
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_up(host, 170.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m01 click on ext1 up");
+    CHECK_EQ_I32(ext1.mouseDownCount, 1, "m01 transparent area click reached ext1 (mouseDownCount==1)");
+    CHECK_EQ_I32(prism_macos_host_query_interaction_state(host, &istate), PRISM_OK, "m01 query istate after ext click");
+    CHECK_EQ_I32(istate.has_focused_editor, 0, "m01 ExternalFocusChanged blurred internal editor");
+    prism_macos_host_stats_t st_ext_focus = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_ext_focus.active_external_slot_id, 1, "m01 active_external_slot_id == 1");
+    CHECK_EQ_I32(st_ext_focus.external_focus_enter_count, 1, "m01 external_focus_enter_count == 1");
+
+    /* CaretBlinkTick while blurred produces a noop frame (caret stopped blinking). */
+    int32_t draws_before_blink = st_ext_focus.backing_draw_count;
+    CHECK_EQ_I32(prism_macos_host_send_caret_blink_tick(host), PRISM_OK, "m01 blink tick while blurred");
+    prism_macos_host_stats_t st_after_blink = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_after_blink.backing_draw_count, draws_before_blink,
+                 "m01 blurred editor caret blink stopped (0 backing draws)");
+
+    /* Click Layer 0 base button at (350, 30) -> pulls firstResponder back to baseView & increments Base! */
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(host, 350.0, 30.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m01 click base button down");
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_up(host, 350.0, 30.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m01 click base button up");
+    CHECK([prism_macos_host_get_nswindow(host) firstResponder] == base_view,
+          "m01 Layer 0 click pulled firstResponder back to baseView");
+    prism_macos_host_stats_t st_pull = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_pull.active_external_slot_id, 0, "m01 active_external_slot_id reset to 0");
+    CHECK(st_pull.focus_pullback_count >= 1, "m01 focus_pullback_count >= 1");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "Base=1 Ov=1 Cl=0") > 0,
+          "m01 base button click registered (Base=1)");
+
+    /* ScrollView slot 2 full / out / partial clipping & slot 1 shift / visibility toggle. */
+    prism_host_event_t ev_s2_full = prism_event_menu_command(975, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_s2_full), PRISM_OK, "m01 scroll slot 2 full");
+    CHECK(![clip2 isHidden] && fabs((double)[clip2 frame].size.height - 100.0) < 0.5,
+          "m01 slot 2 fully visible (height 100)");
+
+    prism_host_event_t ev_s2_out = prism_event_menu_command(976, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_s2_out), PRISM_OK, "m01 scroll slot 2 out");
+    CHECK([clip2 isHidden], "m01 slot 2 hidden when scrolled completely out of ScrollView");
+
+    prism_host_event_t ev_s2_part = prism_event_menu_command(974, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_s2_part), PRISM_OK, "m01 scroll slot 2 partial");
+    CHECK(![clip2 isHidden] && fabs((double)[clip2 frame].size.height - 60.0) < 0.5,
+          "m01 slot 2 restored partial clip (height 60)");
+
+    prism_host_event_t ev_shift1 = prism_event_menu_command(973, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_shift1), PRISM_OK, "m01 shift slot 1");
+    CHECK(fabs((double)[clip1 frame].origin.x - 30.0) < 0.5 &&
+          fabs((double)[clip1 frame].size.width - 210.0) < 0.5 &&
+          fabs((double)[ext1 frame].size.width - 210.0) < 0.5,
+          "m01 shifted slot 1 clip & ext1 frames updated post-frame");
+
+    prism_host_event_t ev_vis1 = prism_event_menu_command(972, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_vis1), PRISM_OK, "m01 hide slot 1");
+    CHECK([clip1 isHidden], "m01 slot 1 hidden on visible=false");
+    CHECK(prism_macos_host_hit_test_logical(host, 170.0, 120.0) == base_view,
+          "m01 hidden slot 1 penetrates to base_view");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_vis1), PRISM_OK, "m01 show slot 1");
+    CHECK(![clip1 isHidden], "m01 slot 1 visible again");
+
+    /* Close Layer 2 overlay -> overlay backing clears to (0,0,0,0) and composited pixel returns to blue. */
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_toggle_ov), PRISM_OK, "m01 close overlay");
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov_px, pbytes), PRISM_OK,
+                 "m01 read cleared overlay pixels");
+    sample_pixel(ov_px, pw, ph, 70, 120, px_left);
+    CHECK(px_left[0] == 0 && px_left[1] == 0 && px_left[2] == 0 && px_left[3] == 0,
+          "m01 closed overlay backing cleared to (0,0,0,0)");
+    CHECK_EQ_I32(prism_macos_host_capture_composited_sandwich_pixels(host, comp, pbytes),
+                 PRISM_OK, "m01 capture re-closed sandwich");
+    sample_pixel(comp, pw, ph, 70, 120, px_left);
+    CHECK(color_near(px_left, 0, 0, 211, 22), "m01 re-closed sandwich (70,120) back to Layer 1 blue");
+
+    free(comp);
+    free(ov_px);
+
+    CHECK_EQ_I32(prism_macos_host_detach_external_view(host, 1), PRISM_OK, "m01 detach ext1");
+    CHECK_EQ_I32(prism_macos_host_detach_external_view(host, 2), PRISM_OK, "m01 detach ext2");
+
+    prism_session_diagnostics_t diag;
+    prism_macos_host_stats_t fstats;
+    size_t leaked = prism_macos_host_destroy(host, &diag, &fstats);
+    CHECK_EQ_I32((int32_t)leaked, 0, "m01 destroy zero text pool leaks");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "m01 strictly clean");
+    CHECK_EQ_I32(fstats.reentrancy_errors, 0, "m01 zero reentrancy errors on exit");
+    CHECK_EQ_I32(fstats.ct_live_count, 0, "m01 ct_live==0");
+    CHECK_EQ_I32(fstats.image_live_count, 0, "m01 image_live==0");
+  }
+  CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0,
+               "m01 global slot clip views == 0 after autoreleasepool drain");
+  printf("  [ok] m01_macos_sandwich_pixels_hittest_passthrough_and_clip_containers [%s] (overlap=red, uncovered=blue, base=green, clips=OK, clip_live=0)\n",
+         label);
+}
+
+static void test_m01_macos_focus_kvo_descendant_pullback_and_no_oscillation(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.enable_split_overlay_plane = 1;
+    cfg.enable_native_slots = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+    cfg.scale_factor = 1.0;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "m01 focus host create");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m01 focus frame 0");
+
+    NSWindow *win = prism_macos_host_get_nswindow(host);
+    NSView *base_view = prism_macos_host_get_nsview(host);
+    PrismTestClickCountView *ext =
+        [[PrismTestClickCountView alloc] initWithFrame:NSMakeRect(0, 0, 200, 100)];
+    PrismTestDescendantResponderView *desc =
+        [[PrismTestDescendantResponderView alloc] initWithFrame:NSMakeRect(10, 10, 80, 40)];
+    [ext addSubview:desc];
+    CHECK_EQ_I32(prism_macos_host_attach_external_view(host, 1, ext), PRISM_OK, "m01 focus attach ext");
+
+    /* Start active IME marked text in internal editor before focusing descendant external NSView. */
+    uint16_t marked_u16[5] = {'n', 'i', 'h', 'a', 'o'};
+    CHECK_EQ_I32(prism_macos_host_ime_set_marked_text(host, marked_u16, 5, 5, 0, -1, 0),
+                 PRISM_OK, "m01 set marked text");
+    prism_interaction_state_t istate;
+    CHECK_EQ_I32(prism_macos_host_query_interaction_state(host, &istate), PRISM_OK, "m01 query before desc focus");
+    CHECK_EQ_I32(istate.has_focused_editor, 1, "m01 editor focused before desc");
+    CHECK_EQ_I32(istate.has_marked_text, 1, "m01 editor has marked text before desc");
+
+    /* Focus descendant subview inside Layer 1 external view -> KVO detects slot 1 & cancels IME! */
+    CHECK([win makeFirstResponder:desc], "m01 makeFirstResponder descendant");
+    CHECK_EQ_I32(prism_macos_host_query_interaction_state(host, &istate), PRISM_OK, "m01 query after desc focus");
+    CHECK_EQ_I32(istate.has_focused_editor, 0, "m01 descendant focus blurred internal editor");
+    CHECK_EQ_I32(istate.has_marked_text, 0, "m01 descendant focus cancelled uncommitted marked text");
+    prism_macos_host_stats_t st1 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st1.active_external_slot_id, 1, "m01 desc focus active_external_slot_id==1");
+    CHECK_EQ_I32(st1.external_focus_enter_count, 1, "m01 desc focus enter==1");
+
+    /* Path 2: MoonBit programmatically focuses internal editor (cmd 971) -> auto pullback, zero KVO ping-pong! */
+    prism_host_event_t ev_focus_ed = prism_event_menu_command(971, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_focus_ed), PRISM_OK, "m01 cmd FocusEditor");
+    CHECK([win firstResponder] == base_view, "m01 MoonBit FocusEditor auto-pulled firstResponder to baseView");
+    prism_macos_host_stats_t st2 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st2.active_external_slot_id, 0, "m01 pullback cleared active_external_slot_id");
+    CHECK_EQ_I32(st2.focus_pullback_count, 1, "m01 pullback count == 1");
+    CHECK_EQ_I32(st2.external_focus_enter_count, 1, "m01 no KVO enter oscillation after pullback");
+    CHECK_EQ_I32(prism_macos_host_query_interaction_state(host, &istate), PRISM_OK, "m01 query after pullback");
+    CHECK_EQ_I32(istate.has_focused_editor, 1, "m01 editor stays focused after pullback");
+
+    /* Path 3: Focus ext again, then explicit prism_macos_host_focus_base_view -> zero oscillation. */
+    CHECK([win makeFirstResponder:ext], "m01 makeFirstResponder ext");
+    prism_macos_host_stats_t st3 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st3.active_external_slot_id, 1, "m01 ext focus active_external_slot_id==1");
+    CHECK_EQ_I32(st3.external_focus_enter_count, 2, "m01 ext focus enter==2");
+
+    CHECK_EQ_I32(prism_macos_host_focus_base_view(host), PRISM_OK, "m01 explicit focus_base_view");
+    CHECK([win firstResponder] == base_view, "m01 explicit focus_base_view restored baseView");
+    prism_macos_host_stats_t st4 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st4.active_external_slot_id, 0, "m01 explicit pullback cleared active slot");
+    CHECK_EQ_I32(st4.focus_pullback_count, 2, "m01 explicit pullback count == 2");
+    CHECK_EQ_I32(st4.external_focus_enter_count, 2, "m01 zero oscillation on explicit pullback");
+
+    /* Detaching focused external view also pulls focus safely back to baseView. */
+    CHECK([win makeFirstResponder:ext], "m01 makeFirstResponder ext before detach");
+    CHECK_EQ_I32(prism_macos_host_detach_external_view(host, 1), PRISM_OK, "m01 detach focused ext");
+    CHECK([win firstResponder] == base_view, "m01 detach pulled firstResponder back to baseView");
+
+    prism_session_diagnostics_t diag;
+    prism_macos_host_stats_t fstats;
+    CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &diag, &fstats), 0, "m01 focus destroy");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "m01 focus strictly clean");
+    CHECK_EQ_I32(fstats.reentrancy_errors, 0, "m01 focus zero reentrancy");
+  }
+  CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0,
+               "m01 focus clip views == 0");
+  printf("  [ok] m01_macos_focus_kvo_descendant_pullback_and_no_oscillation (desc=OK, ime_cancel=OK, pullbacks=3, osc=0)\n");
+}
+
+static void test_m01_macos_dual_plane_defer_reject_resize_dpi_surface_loss_and_teardown(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    /* Start in default single-plane mode (enable_split_overlay_plane == 0) then upgrade mid-session. */
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+    cfg.scale_factor = 1.0;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "m01 lifecycle host create");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m01 single-plane frame 0");
+    prism_macos_host_stats_t st0 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st0.split_overlay_plane_enabled, 0, "m01 default split_overlay_plane == 0");
+    CHECK_EQ_I32(st0.overlay_commit_calls, 0, "m01 single-plane 0 overlay commits");
+
+    /* Dynamically enable dual-plane via ensure_slot_view (verifies D-02 §1 auto-sandwich activation). */
+    NSView *clip1 = prism_macos_host_ensure_slot_view(host, 1);
+    CHECK(clip1 != nil, "m01 ensure_slot_view(1) returned clip view");
+    prism_macos_host_stats_t st_en = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_en.split_overlay_plane_enabled, 1, "m01 ensure_slot_view enabled split overlay");
+    CHECK_EQ_I32(st_en.native_slots_enabled, 1, "m01 ensure_slot_view enabled native slots");
+
+    /* Open red overlay and render frame. */
+    prism_host_event_t ev_toggle_ov = prism_event_menu_command(970, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_toggle_ov), PRISM_OK, "m01 open overlay");
+
+    /* 1. defer_frame_commit + reject_pending_frame lockstep on both planes. */
+    prism_macos_host_set_defer_commit(host, 1);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_toggle_ov), PRISM_OK, "m01 deferred close overlay");
+    prism_macos_host_stats_t st_def = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_def.has_staged_commit, 1, "m01 deferred base staged");
+    CHECK_EQ_I32(st_def.has_staged_overlay_commit, 1, "m01 deferred overlay staged");
+
+    CHECK_EQ_I32(prism_macos_host_reject_pending_frame(host), PRISM_OK, "m01 reject dual-plane pending");
+    prism_macos_host_stats_t st_rej = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_rej.has_staged_commit, 0, "m01 rejected base cleared");
+    CHECK_EQ_I32(st_rej.has_staged_overlay_commit, 0, "m01 rejected overlay cleared");
+    CHECK(st_rej.overlay_rejected_frames >= 1, "m01 overlay_rejected_frames incremented");
+
+    /* Overlay pixel is still red before resync; resync now clears it. */
+    int32_t pw = 0, ph = 0;
+    prism_macos_host_get_physical_size(host, &pw, &ph);
+    size_t pbytes = (size_t)pw * (size_t)ph * 4U;
+    uint8_t *ov_px = (uint8_t *)malloc(pbytes);
+    CHECK(ov_px != NULL, "m01 alloc ov_px");
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov_px, pbytes), PRISM_OK, "m01 read pre-resync");
+    uint8_t px[4];
+    sample_pixel(ov_px, pw, ph, 70, 120, px);
+    CHECK(color_near(px, 209, 0, 5, 6), "m01 rejected overlay preserved prior red pixels");
+
+    prism_macos_host_set_defer_commit(host, 0);
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m01 resync frame after reject");
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov_px, pbytes), PRISM_OK, "m01 read post-resync");
+    sample_pixel(ov_px, pw, ph, 70, 120, px);
+    CHECK(px[3] == 0, "m01 resync cleared overlay after reject");
+    free(ov_px);
+
+    /* 2. async_gpu_flight_mode with overlay text ('Ov'). */
+    prism_macos_host_set_async_gpu_flight(host, 1);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_toggle_ov), PRISM_OK, "m01 reopen overlay async gpu");
+    prism_macos_host_stats_t st_gpu = prism_macos_host_get_stats(host);
+    CHECK(st_gpu.active_gpu_flights > 0, "m01 async_gpu_flight tracked active flights");
+    CHECK_EQ_I32(prism_macos_host_finish_gpu_flights(host), PRISM_OK, "m01 finish gpu flights");
+    prism_macos_host_set_async_gpu_flight(host, 0);
+
+    /* 3. Live resize + Retina 2x DPI hot-switch updates BOTH base & overlay backings. */
+    CHECK_EQ_I32(prism_macos_host_live_resize_to(host, 500.0, 380.0), PRISM_OK, "m01 live resize dual-plane");
+    CHECK_EQ_I32(prism_macos_host_trigger_backing_scale_change(host, 2.0), PRISM_OK, "m01 2x DPI dual-plane");
+    prism_macos_host_get_physical_size(host, &pw, &ph);
+    CHECK_EQ_I32(pw, 1000, "m01 2x phys width == 1000");
+    CHECK_EQ_I32(ph, 760, "m01 2x phys height == 760");
+    size_t pbytes2 = (size_t)pw * (size_t)ph * 4U;
+    uint8_t *ov_px2 = (uint8_t *)malloc(pbytes2);
+    CHECK(ov_px2 != NULL, "m01 alloc 2x ov_px");
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov_px2, pbytes2), PRISM_OK, "m01 read 2x overlay");
+    sample_pixel(ov_px2, pw, ph, 140, 240, px);
+    CHECK(color_near(px, 209, 0, 5, 6), "m01 2x overlay backing red at (140,240)");
+
+    /* 4. Surface loss + recovery rebuilds BOTH backings and restores red overlay. */
+    CHECK_EQ_I32(prism_macos_host_inject_surface_loss(host), PRISM_OK, "m01 inject surface loss");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_ERR_MACOS_SURFACE_LOST,
+                 "m01 render during surface loss fails cleanly");
+    CHECK_EQ_I32(prism_macos_host_recover_surface(host), PRISM_OK, "m01 recover dual-plane surface");
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov_px2, pbytes2), PRISM_OK,
+                 "m01 read recovered 2x overlay");
+    sample_pixel(ov_px2, pw, ph, 140, 240, px);
+    CHECK(color_near(px, 209, 0, 5, 6), "m01 recovered 2x overlay backing red at (140,240)");
+    free(ov_px2);
+
+    /* 5. Dynamic slot churn (50 mount/unmount cycles) keeps clip views bounded with zero leaks. */
+    prism_host_event_t ev_stress = prism_event_menu_command(977, PRISM_MENU_COMMAND_SOURCE_MENU);
+    for (int i = 0; i < 50; i++) {
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_stress), PRISM_OK, "m01 mount dyn slot");
+      prism_macos_host_stats_t st_m = prism_macos_host_get_stats(host);
+      CHECK(st_m.slot_clip_views_live <= 3, "m01 dyn slot clip views bounded <= 3");
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_stress), PRISM_OK, "m01 unmount dyn slot");
+    }
+    prism_macos_host_stats_t st_after_churn = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_after_churn.slot_clip_views_live, 2, "m01 clip views back to 2 after churn");
+
+    prism_session_diagnostics_t diag;
+    prism_macos_host_stats_t fstats;
+    size_t leaked = prism_macos_host_destroy(host, &diag, &fstats);
+    CHECK_EQ_I32((int32_t)leaked, 0, "m01 lifecycle destroy zero leaks");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "m01 lifecycle strictly clean");
+    CHECK_EQ_I32(fstats.pool_violation_count, 0, "m01 zero text pool violations");
+    CHECK_EQ_I32(fstats.reentrancy_errors, 0, "m01 zero reentrancy errors");
+    CHECK_EQ_I32(fstats.ct_live_count, 0, "m01 ct_live==0");
+  }
+  CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0,
+               "m01 lifecycle global slot clip views == 0");
+  printf("  [ok] m01_macos_dual_plane_defer_reject_resize_dpi_surface_loss_and_teardown (defer/reject/async_gpu/2x/surface_loss/churn50=OK, clip_live=0)\n");
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -10767,6 +11358,11 @@ int main(void) {
     test_m02_2_macos_external_root_and_initial_window_config_passthrough();
     /* M-04 (R-05 / D-05): macOS NSAccessibility accessibilityIdentifier end-to-end, UTF-16 & teardown */
     test_m04_macos_a11y_identifier_roundtrip_unicode_update_and_teardown();
+    /* Q-02 M-01.1: macOS 3-layer flipped NSView sandwich, PRMS slots, overlay hitTest & KVO focus */
+    test_m01_macos_sandwich_pixels_hittest_passthrough_and_clip_containers(PRISM_MACOS_BACKEND_AUTO, "AUTO/Metal");
+    test_m01_macos_sandwich_pixels_hittest_passthrough_and_clip_containers(PRISM_MACOS_BACKEND_CG, "CG-fallback");
+    test_m01_macos_focus_kvo_descendant_pullback_and_no_oscillation();
+    test_m01_macos_dual_plane_defer_reject_resize_dpi_surface_loss_and_teardown();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();
@@ -10775,6 +11371,7 @@ int main(void) {
     int32_t ct_retain_anomalies = prism_macos_text_global_retain_anomalies();
     int32_t image_live =
         prism_macos_host_global_image_live_count() + prism_macos_host_global_cg_image_live_count();
+    int32_t slot_clip_live = prism_macos_host_global_slot_clip_view_live_count();
     if (rc.moonbit_init_calls != 1) {
       fprintf(stderr, "FAIL: expected moonbit_init_calls == 1, got %lld\n", (long long)rc.moonbit_init_calls);
       g_failures += 1;
@@ -10812,6 +11409,10 @@ int main(void) {
     }
     if (image_live != 0) {
       fprintf(stderr, "FAIL: leaked macOS image pool/CGImageRef objects = %d\n", image_live);
+      g_failures += 1;
+    }
+    if (slot_clip_live != 0) {
+      fprintf(stderr, "FAIL: leaked macOS Layer 1 slot clip views = %d\n", slot_clip_live);
       g_failures += 1;
     }
     if (prism_bridge_runtime_is_clean() != 1) {

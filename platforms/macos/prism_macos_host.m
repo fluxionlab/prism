@@ -18,11 +18,18 @@
 @class PrismHostWindow;
 @class PrismWindowDelegate;
 @class PrismRunLoopDriver;
+@class PrismNativeSlotContainerView;
+@class PrismSlotClipView;
+@class PrismOverlayHostView;
+@class PrismSlotRecord;
+@class PrismFirstResponderObserver;
 
 static const double kPrismMacosNonPreciseWheelStep = 20.0;
 static const int32_t kPrismMacosMaxConsecutiveSurfaceRecoveryFailures = 3;
 static _Atomic int32_t g_prism_macos_image_entry_live = 0;
 static _Atomic int32_t g_prism_macos_image_cg_live = 0;
+static _Atomic int32_t g_prism_macos_slot_clip_view_live = 0;
+static void *kPrismFirstResponderKVOContext = &kPrismFirstResponderKVOContext;
 
 struct prism_macos_host {
   uint64_t window_handle;
@@ -160,6 +167,46 @@ struct prism_macos_host {
   int64_t last_synced_clock_ms;
   int32_t has_active_timers;
 
+  /* Three-layer flipped NSView sandwich, dual-plane overlay & PRMS slots (D-02) */
+  int32_t split_overlay_plane;
+  int32_t native_slots_enabled;
+  int32_t native_slots_callback_registered;
+  int32_t overlay_callback_registered;
+  int32_t in_headless_composite_capture;
+
+  PrismNativeSlotContainerView *slot_container_view;
+  PrismOverlayHostView *overlay_view;
+  NSMutableDictionary<NSNumber *, PrismSlotRecord *> *slot_records;
+  prism_native_slot_tree_t native_slot_tree;
+  int32_t native_slots_dirty;
+  prism_macos_slot_observer_fn slot_observer_fn;
+  void *slot_observer_user_data;
+
+  /* Layer 2 transparent persistent overlay backing + optional CAMetalLayer swapchain */
+  CGContextRef overlay_backing_cg;
+  uint8_t *overlay_backing_pixels;
+  size_t overlay_backing_bytes;
+  id<MTLTexture> overlay_mtl_texture;
+  CAMetalLayer *overlay_mtl_layer;
+  id<MTLTexture> overlay_mtl_present_texture;
+  uint8_t *overlay_bgra_pixels;
+  size_t overlay_bgra_bytes;
+  int32_t overlay_present_needs_full_sync;
+
+  /* Layer 2 candidate staging & drawn text IDs (sharing host->text_pool & image_pool) */
+  int32_t has_staged_overlay_commit;
+  prism_staged_candidate_t staged_overlay_commit;
+  uint8_t *staged_overlay_commit_bytes;
+  size_t staged_overlay_commit_len;
+  int32_t *last_overlay_drawn_ids;
+  int32_t last_overlay_drawn_count;
+  int32_t last_overlay_drawn_cap;
+
+  /* NSWindow firstResponder KVO focus coordination & anti-oscillation guard */
+  PrismFirstResponderObserver *first_responder_observer;
+  int32_t active_external_slot_id;
+  int32_t in_focus_sync;
+
   /* Telemetry */
   prism_macos_host_stats_t stats;
   int32_t last_ns_event_rc;
@@ -184,6 +231,19 @@ static int32_t macos_needs_vsync_driver(const prism_macos_host_t *host);
 static void macos_sync_vsync_driver(prism_macos_host_t *host);
 static void macos_sync_caret_blink_timer(prism_macos_host_t *host);
 static void macos_sync_focused_editor_and_blink(prism_macos_host_t *host);
+static void macos_apply_interaction_state_focus_pullback(
+    prism_macos_host_t *host,
+    const prism_interaction_state_t *istate);
+static void macos_pull_focus_to_base_view_silent(prism_macos_host_t *host);
+static int32_t macos_find_external_slot_for_responder(
+    const prism_macos_host_t *host,
+    NSResponder *responder);
+static void macos_sync_sandwich_subview_frames(prism_macos_host_t *host);
+static void macos_sync_native_slots_post_frame(prism_macos_host_t *host);
+static void macos_free_overlay_backing(prism_macos_host_t *host);
+static int32_t allocate_overlay_backing_surface(prism_macos_host_t *host);
+static void macos_present_overlay_metal_layer(prism_macos_host_t *host);
+static void macos_clear_staged_overlay_buffer(prism_macos_host_t *host);
 static int32_t macos_tick_vsync_with_recovery(prism_macos_host_t *host, int32_t *out_rendered);
 static void macos_apply_appearance(prism_macos_host_t *host, prism_macos_appearance_t appearance);
 static void macos_apply_size_constraints(prism_macos_host_t *host);
@@ -1013,8 +1073,9 @@ static void record_mouse_button_telemetry(
       h->backing_cg == NULL || !h->surface_valid) {
     return;
   }
-  if (h->window_mode != PRISM_MACOS_WINDOW_MODE_ONSCREEN ||
-      (h->active_backend == PRISM_MACOS_BACKEND_METAL && h->mtl_layer != nil)) {
+  if (!h->in_headless_composite_capture &&
+      (h->window_mode != PRISM_MACOS_WINDOW_MODE_ONSCREEN ||
+       (h->active_backend == PRISM_MACOS_BACKEND_METAL && h->mtl_layer != nil))) {
     return;
   }
   CGContextRef cg = [[NSGraphicsContext currentContext] CGContext];
@@ -1038,7 +1099,9 @@ static void record_mouse_button_telemetry(
   CGContextDrawImage(cg, CGRectMake(0.0, 0.0, bounds.size.width, bounds.size.height), img);
   CGContextRestoreGState(cg);
   CGImageRelease(img);
-  h->stats.cg_draw_rect_frames += 1;
+  if (!h->in_headless_composite_capture) {
+    h->stats.cg_draw_rect_frames += 1;
+  }
 }
 
 - (BOOL)isFlipped {
@@ -1103,6 +1166,7 @@ static void record_mouse_button_telemetry(
   prism_macos_host_t *h = self.host;
   if (h == NULL) return;
   h->stats.view_set_frame_size_count += 1;
+  macos_sync_sandwich_subview_frames(h);
   if (h->in_programmatic_resize || h->session_closed || h->session_destroyed ||
       h->window == nil || h->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
     return;
@@ -1146,6 +1210,9 @@ static void record_mouse_button_telemetry(
 - (void)mouseDown:(NSEvent *)event {
   prism_macos_host_t *h = self.host;
   if (h == NULL) return;
+  if (h->window != nil && [h->window firstResponder] != self && !h->in_focus_sync) {
+    macos_pull_focus_to_base_view_silent(h);
+  }
   NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
   int32_t mods = modifiers_from_ns_flags([event modifierFlags]);
   int32_t clicks = (int32_t)[event clickCount];
@@ -1174,6 +1241,9 @@ static void record_mouse_button_telemetry(
 - (void)rightMouseDown:(NSEvent *)event {
   prism_macos_host_t *h = self.host;
   if (h == NULL) return;
+  if (h->window != nil && [h->window firstResponder] != self && !h->in_focus_sync) {
+    macos_pull_focus_to_base_view_silent(h);
+  }
   NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
   int32_t mods = modifiers_from_ns_flags([event modifierFlags]);
   int32_t clicks = (int32_t)[event clickCount];
@@ -1985,6 +2055,327 @@ static int32_t macos_extract_drag_payload(
 
 @end
 
+/* ---- Three-layer flipped NSView sandwich classes & firstResponder KVO observer (D-02) ---- */
+
+@interface PrismSlotClipView : NSView
+@property(nonatomic, assign) int32_t slotId;
+@end
+
+@implementation PrismSlotClipView
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+  self = [super initWithFrame:frameRect];
+  if (self != nil) {
+    _slotId = 0;
+    [self setWantsLayer:YES];
+    if ([self layer] != nil) {
+      [self layer].masksToBounds = YES;
+      [self layer].opaque = NO;
+      [self layer].backgroundColor = CGColorGetConstantColor(kCGColorClear);
+    }
+    atomic_fetch_add(&g_prism_macos_slot_clip_view_live, 1);
+  }
+  return self;
+}
+
+- (void)dealloc {
+  atomic_fetch_sub(&g_prism_macos_slot_clip_view_live, 1);
+}
+
+- (BOOL)isFlipped {
+  return YES;
+}
+
+- (BOOL)isOpaque {
+  return NO;
+}
+
+- (nullable NSView *)hitTest:(NSPoint)point {
+  NSView *hit = [super hitTest:point];
+  return (hit == self) ? nil : hit;
+}
+
+@end
+
+@interface PrismSlotRecord : NSObject
+@property(nonatomic, assign) int32_t slotId;
+@property(nonatomic, assign) int32_t kind;
+@property(nonatomic, assign) int32_t zOrder;
+@property(nonatomic, assign) int32_t visible;
+@property(nonatomic, assign) int32_t hasClip;
+@property(nonatomic, assign) prism_rect_t bounds;
+@property(nonatomic, assign) prism_rect_t clipRect;
+@property(nonatomic, assign) double cornerRadius;
+@property(nonatomic, assign) int32_t hasReported;
+@property(nonatomic, assign) int32_t lastReportedVisible;
+@property(nonatomic, assign) int32_t lastReportedHasClip;
+@property(nonatomic, assign) int32_t lastReportedZOrder;
+@property(nonatomic, assign) prism_rect_t lastReportedBounds;
+@property(nonatomic, assign) prism_rect_t lastReportedClip;
+@property(nonatomic, assign) double lastReportedCornerRadius;
+@property(nonatomic, strong, nullable) PrismSlotClipView *clipView;
+@property(nonatomic, strong, nullable) NSView *externalView;
+@end
+
+@implementation PrismSlotRecord
+@end
+
+@interface PrismNativeSlotContainerView : NSView
+@property(nonatomic, assign) prism_macos_host_t *host;
+@end
+
+@implementation PrismNativeSlotContainerView
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+  self = [super initWithFrame:frameRect];
+  if (self != nil) {
+    _host = NULL;
+    [self setWantsLayer:YES];
+    if ([self layer] != nil) {
+      [self layer].opaque = NO;
+      [self layer].backgroundColor = CGColorGetConstantColor(kCGColorClear);
+    }
+    [self setAutoresizingMask:(NSViewWidthSizable | NSViewHeightSizable)];
+  }
+  return self;
+}
+
+- (BOOL)isFlipped {
+  return YES;
+}
+
+- (BOOL)isOpaque {
+  return NO;
+}
+
+- (nullable NSView *)hitTest:(NSPoint)point {
+  NSView *hit = [super hitTest:point];
+  return (hit == self) ? nil : hit;
+}
+
+@end
+
+@interface PrismOverlayHostView : NSView
+@property(nonatomic, assign) prism_macos_host_t *host;
+@property(nonatomic, assign) BOOL useMetalLayer;
+@property(nonatomic, strong, nullable) CAMetalLayer *metalLayer;
+@end
+
+@implementation PrismOverlayHostView
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+  self = [super initWithFrame:frameRect];
+  if (self != nil) {
+    _host = NULL;
+    _useMetalLayer = NO;
+    _metalLayer = nil;
+    [self setAutoresizingMask:(NSViewWidthSizable | NSViewHeightSizable)];
+  }
+  return self;
+}
+
+- (CALayer *)makeBackingLayer {
+  if (self.useMetalLayer) {
+    CAMetalLayer *layer = [CAMetalLayer layer];
+    layer.opaque = NO;
+    layer.backgroundColor = CGColorGetConstantColor(kCGColorClear);
+    self.metalLayer = layer;
+    return layer;
+  }
+  CALayer *layer = [super makeBackingLayer];
+  layer.opaque = NO;
+  layer.backgroundColor = CGColorGetConstantColor(kCGColorClear);
+  return layer;
+}
+
+- (BOOL)isFlipped {
+  return YES;
+}
+
+- (BOOL)isOpaque {
+  return NO;
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+  (void)dirtyRect;
+  prism_macos_host_t *h = self.host;
+  if (h == NULL || h->session_closed || h->session_destroyed ||
+      h->overlay_backing_cg == NULL || !h->surface_valid || !h->split_overlay_plane) {
+    return;
+  }
+  if (!h->in_headless_composite_capture &&
+      (h->window_mode != PRISM_MACOS_WINDOW_MODE_ONSCREEN ||
+       (h->active_backend == PRISM_MACOS_BACKEND_METAL && h->overlay_mtl_layer != nil))) {
+    return;
+  }
+  CGContextRef cg = [[NSGraphicsContext currentContext] CGContext];
+  if (cg == NULL) {
+    return;
+  }
+  CGImageRef img = CGBitmapContextCreateImage(h->overlay_backing_cg);
+  if (img == NULL) {
+    return;
+  }
+  NSRect bounds = [self bounds];
+  CGContextSaveGState(cg);
+  CGContextSetInterpolationQuality(cg, kCGInterpolationNone);
+  CGContextTranslateCTM(cg, 0.0, bounds.size.height);
+  CGContextScaleCTM(cg, 1.0, -1.0);
+  CGContextDrawImage(cg, CGRectMake(0.0, 0.0, bounds.size.width, bounds.size.height), img);
+  CGContextRestoreGState(cg);
+  CGImageRelease(img);
+  if (!h->in_headless_composite_capture) {
+    h->stats.overlay_cg_draw_rect_frames += 1;
+  }
+}
+
+- (nullable NSView *)hitTest:(NSPoint)point {
+  prism_macos_host_t *h = self.host;
+  if (h == NULL || h->session_closed || h->session_destroyed ||
+      h->window_handle == PRISM_INVALID_WINDOW_HANDLE || !h->split_overlay_plane ||
+      [self isHidden]) {
+    return nil;
+  }
+  NSPoint local_pt = [self convertPoint:point fromView:[self superview]];
+  if (!NSPointInRect(local_pt, [self bounds])) {
+    return nil;
+  }
+  int32_t hit = prism_bridge_window_hit_test_overlay(
+      h->window_handle, (double)local_pt.x, (double)local_pt.y);
+  if (hit == PRISM_ERR_REENTRANCY) {
+    h->stats.reentrancy_errors += 1;
+    return nil;
+  }
+  return (hit == 1) ? self : nil;
+}
+
+- (void)mouseMoved:(NSEvent *)event {
+  prism_macos_host_t *h = self.host;
+  if (h != NULL && h->view != nil) {
+    [h->view mouseMoved:event];
+  }
+}
+
+- (void)mouseDown:(NSEvent *)event {
+  prism_macos_host_t *h = self.host;
+  if (h != NULL && h->view != nil) {
+    [h->view mouseDown:event];
+  }
+}
+
+- (void)mouseDragged:(NSEvent *)event {
+  prism_macos_host_t *h = self.host;
+  if (h != NULL && h->view != nil) {
+    [h->view mouseDragged:event];
+  }
+}
+
+- (void)mouseUp:(NSEvent *)event {
+  prism_macos_host_t *h = self.host;
+  if (h != NULL && h->view != nil) {
+    [h->view mouseUp:event];
+  }
+}
+
+- (void)rightMouseDown:(NSEvent *)event {
+  prism_macos_host_t *h = self.host;
+  if (h != NULL && h->view != nil) {
+    [h->view rightMouseDown:event];
+  }
+}
+
+- (void)rightMouseDragged:(NSEvent *)event {
+  prism_macos_host_t *h = self.host;
+  if (h != NULL && h->view != nil) {
+    [h->view rightMouseDragged:event];
+  }
+}
+
+- (void)rightMouseUp:(NSEvent *)event {
+  prism_macos_host_t *h = self.host;
+  if (h != NULL && h->view != nil) {
+    [h->view rightMouseUp:event];
+  }
+}
+
+- (void)otherMouseDown:(NSEvent *)event {
+  prism_macos_host_t *h = self.host;
+  if (h != NULL && h->view != nil) {
+    [h->view otherMouseDown:event];
+  }
+}
+
+- (void)otherMouseDragged:(NSEvent *)event {
+  prism_macos_host_t *h = self.host;
+  if (h != NULL && h->view != nil) {
+    [h->view otherMouseDragged:event];
+  }
+}
+
+- (void)otherMouseUp:(NSEvent *)event {
+  prism_macos_host_t *h = self.host;
+  if (h != NULL && h->view != nil) {
+    [h->view otherMouseUp:event];
+  }
+}
+
+- (void)scrollWheel:(NSEvent *)event {
+  prism_macos_host_t *h = self.host;
+  if (h != NULL && h->view != nil) {
+    [h->view scrollWheel:event];
+  }
+}
+
+@end
+
+@interface PrismFirstResponderObserver : NSObject
+@property(nonatomic, assign) prism_macos_host_t *host;
+@end
+
+@implementation PrismFirstResponderObserver
+
+- (void)observeValueForKeyPath:(nullable NSString *)keyPath
+                      ofObject:(nullable id)object
+                        change:(nullable NSDictionary<NSKeyValueChangeKey, id> *)change
+                       context:(nullable void *)context {
+  if (context != kPrismFirstResponderKVOContext) {
+    [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+    return;
+  }
+  prism_macos_host_t *h = self.host;
+  if (h == NULL || h->in_focus_sync || h->in_host_callback ||
+      h->session_closed || h->session_destroyed ||
+      h->window == nil || h->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return;
+  }
+  NSResponder *resp = [h->window firstResponder];
+  int32_t new_ext_slot_id = macos_find_external_slot_for_responder(h, resp);
+  if (new_ext_slot_id > 0 && new_ext_slot_id != h->active_external_slot_id) {
+    h->active_external_slot_id = new_ext_slot_id;
+    h->stats.external_focus_enter_count += 1;
+    h->in_focus_sync = 1;
+    prism_host_event_t ev = prism_event_external_focus_changed(new_ext_slot_id, 1);
+    int32_t rc = macos_dispatch_input_event(h, &ev);
+    if (rc == PRISM_ERR_REENTRANCY) {
+      h->stats.reentrancy_errors += 1;
+    }
+    h->in_focus_sync = 0;
+  } else if (new_ext_slot_id == 0 && h->active_external_slot_id > 0) {
+    int32_t prev_slot = h->active_external_slot_id;
+    h->active_external_slot_id = 0;
+    h->stats.external_focus_leave_count += 1;
+    h->in_focus_sync = 1;
+    prism_host_event_t ev = prism_event_external_focus_changed(prev_slot, 0);
+    int32_t rc = macos_dispatch_input_event(h, &ev);
+    if (rc == PRISM_ERR_REENTRANCY) {
+      h->stats.reentrancy_errors += 1;
+    }
+    h->in_focus_sync = 0;
+  }
+}
+
+@end
+
 /* ---- Persistent backing surface allocation & Metal upload helpers ---- */
 
 static void macos_swizzle_rgba_to_bgra_rect(
@@ -2245,7 +2636,192 @@ static int32_t allocate_backing_surface(
   }
 
   fill_backing_with_bg(host);
+  if (host->split_overlay_plane != 0) {
+    int32_t ov_rc = allocate_overlay_backing_surface(host);
+    if (ov_rc != PRISM_OK) {
+      return ov_rc;
+    }
+  }
   return PRISM_OK;
+}
+
+static void macos_free_overlay_backing(prism_macos_host_t *host) {
+  if (host == NULL) {
+    return;
+  }
+  if (host->overlay_mtl_texture != nil) {
+    [host->overlay_mtl_texture setPurgeableState:MTLPurgeableStateEmpty];
+    host->overlay_mtl_texture = nil;
+  }
+  if (host->overlay_mtl_present_texture != nil) {
+    [host->overlay_mtl_present_texture setPurgeableState:MTLPurgeableStateEmpty];
+    host->overlay_mtl_present_texture = nil;
+  }
+  free(host->overlay_bgra_pixels);
+  host->overlay_bgra_pixels = NULL;
+  host->overlay_bgra_bytes = 0;
+  if (host->overlay_backing_cg != NULL) {
+    CGContextRelease(host->overlay_backing_cg);
+    host->overlay_backing_cg = NULL;
+  }
+  free(host->overlay_backing_pixels);
+  host->overlay_backing_pixels = NULL;
+  host->overlay_backing_bytes = 0;
+}
+
+static int32_t allocate_overlay_backing_surface(prism_macos_host_t *host) {
+  if (host == NULL || host->phys_width <= 0 || host->phys_height <= 0 || host->color_space == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  int32_t pw = host->phys_width;
+  int32_t ph = host->phys_height;
+  size_t bytes = (size_t)pw * (size_t)ph * 4U;
+  /* Zero-initialized premultiplied RGBA8 (bg_a = 0 fully transparent). */
+  uint8_t *new_pixels = (uint8_t *)calloc(1, bytes);
+  if (new_pixels == NULL) {
+    return PRISM_ERR_OUT_OF_MEMORY;
+  }
+  CGContextRef new_cg = CGBitmapContextCreate(
+      new_pixels,
+      (size_t)pw,
+      (size_t)ph,
+      8,
+      (size_t)pw * 4U,
+      host->color_space,
+      (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big));
+  if (new_cg == NULL) {
+    free(new_pixels);
+    return PRISM_ERR_OUT_OF_MEMORY;
+  }
+
+  id<MTLTexture> new_tex = nil;
+  id<MTLTexture> new_present_tex = nil;
+  uint8_t *new_bgra = NULL;
+  if (host->active_backend == PRISM_MACOS_BACKEND_METAL && host->mtl_device != nil) {
+    MTLTextureDescriptor *desc =
+        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                           width:(NSUInteger)pw
+                                                          height:(NSUInteger)ph
+                                                       mipmapped:NO];
+    desc.storageMode = MTLStorageModeShared;
+    desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+    new_tex = [host->mtl_device newTextureWithDescriptor:desc];
+    if (new_tex != nil) {
+      MTLRegion full_reg = MTLRegionMake2D(0, 0, (NSUInteger)pw, (NSUInteger)ph);
+      [new_tex replaceRegion:full_reg
+                 mipmapLevel:0
+                   withBytes:new_pixels
+                 bytesPerRow:(NSUInteger)(pw * 4)];
+      if (host->window_mode == PRISM_MACOS_WINDOW_MODE_ONSCREEN) {
+        MTLTextureDescriptor *pdesc =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                               width:(NSUInteger)pw
+                                                              height:(NSUInteger)ph
+                                                           mipmapped:NO];
+        pdesc.storageMode = MTLStorageModeShared;
+        pdesc.usage = MTLTextureUsageShaderRead;
+        new_present_tex = [host->mtl_device newTextureWithDescriptor:pdesc];
+        if (new_present_tex != nil) {
+          new_bgra = (uint8_t *)calloc(1, bytes);
+          if (new_bgra == NULL) {
+            [new_present_tex setPurgeableState:MTLPurgeableStateEmpty];
+            new_present_tex = nil;
+          } else {
+            [new_present_tex replaceRegion:full_reg
+                               mipmapLevel:0
+                                 withBytes:new_bgra
+                               bytesPerRow:(NSUInteger)(pw * 4)];
+          }
+        }
+      }
+    }
+  }
+
+  macos_free_overlay_backing(host);
+  host->overlay_backing_pixels = new_pixels;
+  host->overlay_backing_bytes = bytes;
+  host->overlay_backing_cg = new_cg;
+  host->overlay_mtl_texture = new_tex;
+  host->overlay_mtl_present_texture = new_present_tex;
+  host->overlay_bgra_pixels = new_bgra;
+  host->overlay_bgra_bytes = (new_bgra != NULL) ? bytes : 0;
+  host->overlay_present_needs_full_sync = 1;
+  if (host->overlay_mtl_layer != nil) {
+    host->overlay_mtl_layer.contentsScale = (CGFloat)host->scale_factor;
+    host->overlay_mtl_layer.drawableSize = CGSizeMake((CGFloat)pw, (CGFloat)ph);
+  }
+  return PRISM_OK;
+}
+
+static void macos_present_overlay_metal_layer(prism_macos_host_t *host) {
+  if (host == NULL || host->window_mode != PRISM_MACOS_WINDOW_MODE_ONSCREEN ||
+      host->active_backend != PRISM_MACOS_BACKEND_METAL ||
+      host->overlay_mtl_layer == nil || host->mtl_command_queue == nil ||
+      host->overlay_mtl_present_texture == nil || !host->surface_valid ||
+      !host->split_overlay_plane) {
+    return;
+  }
+  host->overlay_mtl_layer.opaque = NO;
+  host->overlay_mtl_layer.contentsScale = (CGFloat)host->scale_factor;
+  CGSize target_size = CGSizeMake((CGFloat)host->phys_width, (CGFloat)host->phys_height);
+  if (fabs((double)host->overlay_mtl_layer.drawableSize.width - (double)target_size.width) > 0.5 ||
+      fabs((double)host->overlay_mtl_layer.drawableSize.height - (double)target_size.height) > 0.5) {
+    host->overlay_mtl_layer.drawableSize = target_size;
+  }
+  BOOL sync_tx = (host->in_live_resize || (host->view != nil && [host->view inLiveResize]))
+                     ? YES
+                     : NO;
+  host->overlay_mtl_layer.presentsWithTransaction = sync_tx;
+
+  @autoreleasepool {
+    id<CAMetalDrawable> drawable = [host->overlay_mtl_layer nextDrawable];
+    if (drawable == nil) {
+      return;
+    }
+    id<MTLTexture> dst = drawable.texture;
+    if (dst == nil) {
+      return;
+    }
+    NSUInteger cw = (host->overlay_mtl_present_texture.width < dst.width)
+                        ? host->overlay_mtl_present_texture.width
+                        : dst.width;
+    NSUInteger ch = (host->overlay_mtl_present_texture.height < dst.height)
+                        ? host->overlay_mtl_present_texture.height
+                        : dst.height;
+    if (cw == 0 || ch == 0) {
+      return;
+    }
+    id<MTLCommandBuffer> cb = [host->mtl_command_queue commandBuffer];
+    if (cb == nil) {
+      return;
+    }
+    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+    if (blit == nil) {
+      return;
+    }
+    [blit copyFromTexture:host->overlay_mtl_present_texture
+              sourceSlice:0
+              sourceLevel:0
+             sourceOrigin:MTLOriginMake(0, 0, 0)
+               sourceSize:MTLSizeMake(cw, ch, 1)
+                toTexture:dst
+         destinationSlice:0
+         destinationLevel:0
+        destinationOrigin:MTLOriginMake(0, 0, 0)];
+    [blit endEncoding];
+    if (sync_tx) {
+      [CATransaction begin];
+      [CATransaction setDisableActions:YES];
+      [cb commit];
+      [cb waitUntilScheduled];
+      [drawable present];
+      [CATransaction commit];
+    } else {
+      [cb presentDrawable:drawable];
+      [cb commit];
+    }
+    host->stats.overlay_metal_present_frames += 1;
+  }
 }
 
 /* ---- Shared RGBA8 image pool native destruction callback ---- */
@@ -3317,26 +3893,40 @@ static int32_t draw_image_macos(
   return PRISM_OK;
 }
 
-/* ---- Single-pass union-clipped persistent backing rasterizer ---- */
+/* ---- Single-pass union-clipped persistent backing rasterizer (Layer 0 & Layer 2) ---- */
 
-static int32_t rasterize_commit_to_backing(
+static int32_t rasterize_commit_to_plane(
     prism_macos_host_t *host,
-    const prism_frame_commit_view_t *commit) {
+    const prism_frame_commit_view_t *commit,
+    int is_overlay) {
+  CGContextRef target_cg = is_overlay ? host->overlay_backing_cg : host->backing_cg;
+  uint8_t *target_pixels = is_overlay ? host->overlay_backing_pixels : host->backing_pixels;
   /* Detect lost GPU/backing surface BEFORE noop fast-path so mid-flight frames fail cleanly. */
-  if (!host->surface_valid || host->backing_cg == NULL) {
+  if (!host->surface_valid || target_cg == NULL || target_pixels == NULL) {
     return PRISM_ERR_MACOS_SURFACE_LOST;
   }
 
   if (prism_frame_commit_is_noop(commit)) {
-    host->stats.skipped_noop_frames += 1;
-    host->stats.last_metal_upload_pixels = 0;
+    if (is_overlay) {
+      host->stats.overlay_skipped_noop_frames += 1;
+    } else {
+      host->stats.skipped_noop_frames += 1;
+      host->stats.last_metal_upload_pixels = 0;
+    }
     return PRISM_OK;
   }
 
-  CGContextRef cg = host->backing_cg;
-  host->stats.backing_draw_count += 1;
-  if (prism_frame_commit_has_damage(commit) && !prism_frame_commit_has_ops(commit)) {
-    host->stats.clear_only_frames += 1;
+  CGContextRef cg = target_cg;
+  if (is_overlay) {
+    host->stats.overlay_backing_draw_count += 1;
+    if (prism_frame_commit_has_damage(commit) && !prism_frame_commit_has_ops(commit)) {
+      host->stats.overlay_clear_only_frames += 1;
+    }
+  } else {
+    host->stats.backing_draw_count += 1;
+    if (prism_frame_commit_has_damage(commit) && !prism_frame_commit_has_ops(commit)) {
+      host->stats.clear_only_frames += 1;
+    }
   }
 
   int32_t dcount = commit->damage_count;
@@ -3348,7 +3938,11 @@ static int32_t rasterize_commit_to_backing(
   if (dcount > 32) {
     cg_rects = (CGRect *)malloc((size_t)dcount * sizeof(CGRect));
     if (cg_rects == NULL) {
-      host->stats.raster_errors += 1;
+      if (is_overlay) {
+        host->stats.overlay_raster_errors += 1;
+      } else {
+        host->stats.raster_errors += 1;
+      }
       return PRISM_ERR_OUT_OF_MEMORY;
     }
   }
@@ -3357,7 +3951,11 @@ static int32_t rasterize_commit_to_backing(
     int32_t rc = prism_locus_damage_rect(commit, i, &r);
     if (rc != PRISM_OK) {
       if (cg_rects != inline_rects) free(cg_rects);
-      host->stats.raster_errors += 1;
+      if (is_overlay) {
+        host->stats.overlay_raster_errors += 1;
+      } else {
+        host->stats.raster_errors += 1;
+      }
       return rc;
     }
     cg_rects[i] = CGRectMake((CGFloat)r.x, (CGFloat)r.y, (CGFloat)r.width, (CGFloat)r.height);
@@ -3380,17 +3978,21 @@ static int32_t rasterize_commit_to_backing(
     CGContextClipToRects(cg, cg_rects, (size_t)dcount);
   }
 
-  /* Clear ONLY the clipped union damage region to the window background color. */
+  /* Clear ONLY the clipped union damage region: bg color for Layer 0, transparent (0,0,0,0) for Layer 2. */
   CGContextSaveGState(cg);
   CGContextSetBlendMode(cg, kCGBlendModeCopy);
   CGContextSetShouldAntialias(cg, false);
-  set_fill_rgba(
-      cg,
-      host->color_space,
-      (double)host->bg_r / 255.0,
-      (double)host->bg_g / 255.0,
-      (double)host->bg_b / 255.0,
-      (double)host->bg_a / 255.0);
+  if (is_overlay) {
+    set_fill_rgba(cg, host->color_space, 0.0, 0.0, 0.0, 0.0);
+  } else {
+    set_fill_rgba(
+        cg,
+        host->color_space,
+        (double)host->bg_r / 255.0,
+        (double)host->bg_g / 255.0,
+        (double)host->bg_b / 255.0,
+        (double)host->bg_a / 255.0);
+  }
   CGContextFillRect(
       cg, CGRectMake(0.0, 0.0, (CGFloat)host->logical_width, (CGFloat)host->logical_height));
   CGContextRestoreGState(cg);
@@ -3588,8 +4190,17 @@ static int32_t rasterize_commit_to_backing(
   CGContextRestoreGState(cg);
 
   /* Upload ONLY the damaged physical sub-regions to offscreen MTLTexture when Metal is active. */
-  host->stats.last_metal_upload_pixels = 0;
-  if (host->active_backend == PRISM_MACOS_BACKEND_METAL && host->mtl_texture != nil) {
+  id<MTLTexture> target_mtl_tex = is_overlay ? host->overlay_mtl_texture : host->mtl_texture;
+  id<MTLTexture> target_present_tex =
+      is_overlay ? host->overlay_mtl_present_texture : host->mtl_present_texture;
+  uint8_t *target_bgra = is_overlay ? host->overlay_bgra_pixels : host->bgra_pixels;
+  int32_t *target_full_sync =
+      is_overlay ? &host->overlay_present_needs_full_sync : &host->present_needs_full_sync;
+
+  if (!is_overlay) {
+    host->stats.last_metal_upload_pixels = 0;
+  }
+  if (host->active_backend == PRISM_MACOS_BACKEND_METAL && target_mtl_tex != nil) {
     int64_t uploaded = 0;
     for (int32_t i = 0; i < dcount; i++) {
       int32_t px0 = (int32_t)floor((double)cg_rects[i].origin.x * host->scale_factor);
@@ -3604,41 +4215,45 @@ static int32_t rasterize_commit_to_backing(
       if (py1 > host->phys_height) py1 = host->phys_height;
       if (px1 > px0 && py1 > py0) {
         size_t stride = (size_t)host->phys_width * 4U;
-        const uint8_t *src = host->backing_pixels + (size_t)py0 * stride + (size_t)px0 * 4U;
+        const uint8_t *src = target_pixels + (size_t)py0 * stride + (size_t)px0 * 4U;
         MTLRegion reg = MTLRegionMake2D(
             (NSUInteger)px0,
             (NSUInteger)py0,
             (NSUInteger)(px1 - px0),
             (NSUInteger)(py1 - py0));
-        [host->mtl_texture replaceRegion:reg
-                             mipmapLevel:0
-                               withBytes:src
-                             bytesPerRow:(NSUInteger)stride];
-        host->stats.metal_upload_rects += 1;
-        uploaded += (int64_t)(px1 - px0) * (int64_t)(py1 - py0);
+        [target_mtl_tex replaceRegion:reg
+                          mipmapLevel:0
+                            withBytes:src
+                          bytesPerRow:(NSUInteger)stride];
+        if (!is_overlay) {
+          host->stats.metal_upload_rects += 1;
+          uploaded += (int64_t)(px1 - px0) * (int64_t)(py1 - py0);
+        }
 
         if (host->window_mode == PRISM_MACOS_WINDOW_MODE_ONSCREEN &&
-            !host->present_needs_full_sync &&
-            host->mtl_present_texture != nil && host->bgra_pixels != NULL) {
+            !(*target_full_sync) &&
+            target_present_tex != nil && target_bgra != NULL) {
           macos_swizzle_rgba_to_bgra_rect(
-              host->backing_pixels, host->bgra_pixels, host->phys_width, px0, py0, px1, py1);
-          const uint8_t *bsrc = host->bgra_pixels + (size_t)py0 * stride + (size_t)px0 * 4U;
-          [host->mtl_present_texture replaceRegion:reg
-                                       mipmapLevel:0
-                                         withBytes:bsrc
-                                       bytesPerRow:(NSUInteger)stride];
+              target_pixels, target_bgra, host->phys_width, px0, py0, px1, py1);
+          const uint8_t *bsrc = target_bgra + (size_t)py0 * stride + (size_t)px0 * 4U;
+          [target_present_tex replaceRegion:reg
+                                mipmapLevel:0
+                                  withBytes:bsrc
+                                bytesPerRow:(NSUInteger)stride];
         }
       }
     }
-    host->stats.metal_upload_frames += 1;
-    host->stats.last_metal_upload_pixels = uploaded;
+    if (!is_overlay) {
+      host->stats.metal_upload_frames += 1;
+      host->stats.last_metal_upload_pixels = uploaded;
+    }
 
     if (host->window_mode == PRISM_MACOS_WINDOW_MODE_ONSCREEN &&
-        host->mtl_present_texture != nil && host->bgra_pixels != NULL) {
-      if (host->present_needs_full_sync) {
+        target_present_tex != nil && target_bgra != NULL) {
+      if (*target_full_sync) {
         macos_swizzle_rgba_to_bgra_rect(
-            host->backing_pixels,
-            host->bgra_pixels,
+            target_pixels,
+            target_bgra,
             host->phys_width,
             0,
             0,
@@ -3646,21 +4261,32 @@ static int32_t rasterize_commit_to_backing(
             host->phys_height);
         MTLRegion full_reg = MTLRegionMake2D(
             0, 0, (NSUInteger)host->phys_width, (NSUInteger)host->phys_height);
-        [host->mtl_present_texture replaceRegion:full_reg
-                                     mipmapLevel:0
-                                       withBytes:host->bgra_pixels
-                                     bytesPerRow:(NSUInteger)(host->phys_width * 4)];
-        host->present_needs_full_sync = 0;
+        [target_present_tex replaceRegion:full_reg
+                              mipmapLevel:0
+                                withBytes:target_bgra
+                              bytesPerRow:(NSUInteger)(host->phys_width * 4)];
+        *target_full_sync = 0;
       }
-      if (host->mtl_layer != nil) {
+      if (is_overlay) {
+        if (host->overlay_mtl_layer != nil) {
+          macos_present_overlay_metal_layer(host);
+        }
+      } else if (host->mtl_layer != nil) {
         macos_present_metal_layer(host);
       }
     }
-  } else if (host->window_mode == PRISM_MACOS_WINDOW_MODE_ONSCREEN && host->view != nil) {
-    /* Onscreen CG fallback: trigger CALayer / PrismHostView::drawRect: presentation. */
-    [host->view setNeedsDisplay:YES];
-    if (host->in_live_resize || [host->view inLiveResize]) {
-      [host->view displayIfNeeded];
+  } else if (host->window_mode == PRISM_MACOS_WINDOW_MODE_ONSCREEN) {
+    if (is_overlay && host->overlay_view != nil) {
+      [host->overlay_view setNeedsDisplay:YES];
+      if (host->in_live_resize || (host->view != nil && [host->view inLiveResize])) {
+        [host->overlay_view displayIfNeeded];
+      }
+    } else if (!is_overlay && host->view != nil) {
+      /* Onscreen CG fallback: trigger CALayer / PrismHostView::drawRect: presentation. */
+      [host->view setNeedsDisplay:YES];
+      if (host->in_live_resize || [host->view inLiveResize]) {
+        [host->view displayIfNeeded];
+      }
     }
   }
 
@@ -3668,9 +4294,25 @@ static int32_t rasterize_commit_to_backing(
     free(cg_rects);
   }
   if (raster_rc != PRISM_OK) {
-    host->stats.raster_errors += 1;
+    if (is_overlay) {
+      host->stats.overlay_raster_errors += 1;
+    } else {
+      host->stats.raster_errors += 1;
+    }
   }
   return raster_rc;
+}
+
+static int32_t rasterize_commit_to_backing(
+    prism_macos_host_t *host,
+    const prism_frame_commit_view_t *commit) {
+  return rasterize_commit_to_plane(host, commit, 0);
+}
+
+static int32_t rasterize_overlay_commit_to_backing(
+    prism_macos_host_t *host,
+    const prism_frame_commit_view_t *commit) {
+  return rasterize_commit_to_plane(host, commit, 1);
 }
 
 /* ---- Per-window C11 router callbacks (D-04, N-02: NO reentrant bridge calls inside!) ---- */
@@ -3865,6 +4507,13 @@ static int32_t macos_pool_rasterize_adapter(
   return rasterize_commit_to_backing(host, commit);
 }
 
+static int32_t macos_pool_overlay_rasterize_adapter(
+    void *rasterize_ctx,
+    const prism_frame_commit_view_t *commit) {
+  prism_macos_host_t *host = (prism_macos_host_t *)rasterize_ctx;
+  return rasterize_overlay_commit_to_backing(host, commit);
+}
+
 static void macos_apply_cursor(prism_macos_host_t *host, int32_t cursor_kind) {
   NSCursor *target = ns_cursor_for_kind(cursor_kind);
   if (cursor_kind != host->stats.current_cursor_kind || host->current_ns_cursor != target) {
@@ -3892,6 +4541,12 @@ static void macos_clear_staged_buffer(prism_macos_host_t *host) {
   free(host->staged_commit_bytes);
   host->staged_commit_bytes = NULL;
   host->staged_commit_len = 0;
+}
+
+static void macos_clear_staged_overlay_buffer(prism_macos_host_t *host) {
+  free(host->staged_overlay_commit_bytes);
+  host->staged_overlay_commit_bytes = NULL;
+  host->staged_overlay_commit_len = 0;
 }
 
 static void macos_window_on_a11y_update(
@@ -4259,6 +4914,124 @@ static void macos_window_on_frame_commit(
   host->in_host_callback -= 1;
 }
 
+static void macos_window_on_overlay_frame_commit_body(
+    prism_macos_host_t *host,
+    const uint8_t *commit_bytes,
+    int32_t commit_len) {
+  @autoreleasepool {
+    host->stats.overlay_commit_calls += 1;
+
+    if (host->has_staged_overlay_commit) {
+      (void)prism_text_pool_cancel_candidate(&host->text_pool, &host->staged_overlay_commit);
+      host->has_staged_overlay_commit = 0;
+      macos_clear_staged_overlay_buffer(host);
+    }
+
+    if (commit_bytes == NULL || commit_len <= 0) {
+      host->stats.overlay_decode_errors += 1;
+      return;
+    }
+
+    prism_frame_commit_view_t view;
+    int32_t err_off = 0;
+    int32_t rc = prism_decode_frame_commit(commit_bytes, (size_t)commit_len, &view, &err_off);
+    if (rc != PRISM_OK) {
+      host->stats.overlay_decode_errors += 1;
+      return;
+    }
+
+    uint8_t *copy = (uint8_t *)malloc((size_t)commit_len);
+    if (copy == NULL) {
+      host->stats.overlay_raster_errors += 1;
+      return;
+    }
+    memcpy(copy, commit_bytes, (size_t)commit_len);
+
+    prism_frame_commit_view_t owned_view;
+    if (prism_decode_frame_commit(copy, (size_t)commit_len, &owned_view, &err_off) != PRISM_OK) {
+      free(copy);
+      host->stats.overlay_decode_errors += 1;
+      return;
+    }
+
+    /* Overlay packets have empty scene_acquired/scene_retired; stage_candidate holds DrawTextRun IDs. */
+    int32_t stage_rc = prism_text_pool_stage_candidate(
+        &host->text_pool, &owned_view, &host->staged_overlay_commit);
+    if (stage_rc != PRISM_OK) {
+      (void)prism_text_pool_cancel_candidate(&host->text_pool, &host->staged_overlay_commit);
+      free(copy);
+      host->stats.overlay_raster_errors += 1;
+      return;
+    }
+
+    int32_t drawn_n = (int32_t)host->staged_overlay_commit.drawn_count;
+    if (drawn_n > 0 &&
+        ensure_i32_array_cap(&host->last_overlay_drawn_ids, &host->last_overlay_drawn_cap, drawn_n) ==
+            PRISM_OK) {
+      host->last_overlay_drawn_count = drawn_n;
+      for (int32_t i = 0; i < drawn_n; i++) {
+        host->last_overlay_drawn_ids[i] = host->staged_overlay_commit.drawn_ids[i];
+      }
+    } else {
+      host->last_overlay_drawn_count = 0;
+    }
+
+    host->staged_overlay_commit_bytes = copy;
+    host->staged_overlay_commit_len = (size_t)commit_len;
+    host->has_staged_overlay_commit = 1;
+  }
+}
+
+static void macos_window_on_overlay_frame_commit(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *commit_bytes,
+    int32_t commit_len) {
+  prism_macos_host_t *host = (prism_macos_host_t *)user_data;
+  if (host == NULL) {
+    return;
+  }
+  if (host->window_handle != PRISM_INVALID_WINDOW_HANDLE &&
+      window_handle != host->window_handle) {
+    host->stats.wrong_handle_callbacks += 1;
+    return;
+  }
+  host->in_host_callback += 1;
+  macos_window_on_overlay_frame_commit_body(host, commit_bytes, commit_len);
+  host->in_host_callback -= 1;
+}
+
+static void macos_window_on_native_slot_update(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *update_bytes,
+    int32_t update_len) {
+  prism_macos_host_t *host = (prism_macos_host_t *)user_data;
+  if (host == NULL) {
+    return;
+  }
+  if (host->window_handle != PRISM_INVALID_WINDOW_HANDLE &&
+      window_handle != host->window_handle) {
+    host->stats.wrong_handle_callbacks += 1;
+    return;
+  }
+  host->in_host_callback += 1;
+  host->stats.native_slot_update_calls += 1;
+  if (update_bytes == NULL || update_len <= 0) {
+    host->stats.native_slot_decode_errors += 1;
+  } else {
+    int32_t err_off = 0;
+    int32_t rc = prism_native_slot_tree_apply_bytes(
+        &host->native_slot_tree, update_bytes, (size_t)update_len, &err_off);
+    if (rc != PRISM_OK) {
+      host->stats.native_slot_decode_errors += 1;
+    } else {
+      host->native_slots_dirty = 1;
+    }
+  }
+  host->in_host_callback -= 1;
+}
+
 static int32_t push_gpu_flight_ticket(
     prism_macos_host_t *host,
     const prism_gpu_flight_ticket_t *ticket) {
@@ -4288,13 +5061,25 @@ static int32_t push_gpu_flight_ticket(
 }
 
 static int32_t apply_teardown_staged(prism_macos_host_t *host) {
-  if (host == NULL || !host->has_staged_commit) {
+  if (host == NULL) {
     return PRISM_OK;
   }
-  int32_t rc = prism_text_pool_commit_candidate_sync(
-      &host->text_pool, &host->staged_commit, NULL, NULL, NULL);
-  host->has_staged_commit = 0;
-  macos_clear_staged_buffer(host);
+  int32_t rc = PRISM_OK;
+  if (host->has_staged_commit) {
+    rc = prism_text_pool_commit_candidate_sync(
+        &host->text_pool, &host->staged_commit, NULL, NULL, NULL);
+    host->has_staged_commit = 0;
+    macos_clear_staged_buffer(host);
+  }
+  if (host->has_staged_overlay_commit) {
+    int32_t ov_rc = prism_text_pool_commit_candidate_sync(
+        &host->text_pool, &host->staged_overlay_commit, NULL, NULL, NULL);
+    host->has_staged_overlay_commit = 0;
+    macos_clear_staged_overlay_buffer(host);
+    if (rc == PRISM_OK) {
+      rc = ov_rc;
+    }
+  }
   return rc;
 }
 
@@ -4524,6 +5309,385 @@ static void macos_sync_caret_blink_timer(prism_macos_host_t *host) {
   }
 }
 
+static void macos_apply_interaction_state_focus_pullback(
+    prism_macos_host_t *host,
+    const prism_interaction_state_t *istate) {
+  if (host == NULL || istate == NULL || host->in_focus_sync ||
+      host->in_host_callback || host->session_closed || host->session_destroyed ||
+      host->window == nil || host->view == nil) {
+    return;
+  }
+  if (host->active_external_slot_id != 0 &&
+      (istate->has_focused_editor != 0 || istate->focused_key_utf16_len > 0)) {
+    host->in_focus_sync = 1;
+    BOOL ok = [host->window makeFirstResponder:host->view];
+    if (ok || [host->window firstResponder] == host->view) {
+      host->active_external_slot_id = 0;
+      host->stats.focus_pullback_count += 1;
+      host->stats.external_focus_leave_count += 1;
+    }
+    host->in_focus_sync = 0;
+  }
+}
+
+static void macos_pull_focus_to_base_view_silent(prism_macos_host_t *host) {
+  if (host == NULL || host->window == nil || host->view == nil ||
+      host->session_closed || host->session_destroyed || host->in_focus_sync) {
+    return;
+  }
+  int32_t prev_slot = host->active_external_slot_id;
+  host->in_focus_sync = 1;
+  BOOL ok = [host->window makeFirstResponder:host->view];
+  if (ok || [host->window firstResponder] == host->view) {
+    host->active_external_slot_id = 0;
+    host->stats.focus_pullback_count += 1;
+    if (prev_slot > 0) {
+      host->stats.external_focus_leave_count += 1;
+    }
+  }
+  host->in_focus_sync = 0;
+}
+
+static int32_t macos_find_external_slot_for_responder(
+    const prism_macos_host_t *host,
+    NSResponder *responder) {
+  if (host == NULL || host->slot_container_view == nil || responder == nil) {
+    return 0;
+  }
+  if (![responder isKindOfClass:[NSView class]]) {
+    return 0;
+  }
+  NSView *v = (NSView *)responder;
+  while (v != nil) {
+    if ([v isKindOfClass:[PrismSlotClipView class]] &&
+        [v superview] == host->slot_container_view) {
+      return ((PrismSlotClipView *)v).slotId;
+    }
+    if (v == host->view || v == host->slot_container_view) {
+      break;
+    }
+    v = [v superview];
+  }
+  return 0;
+}
+
+static void macos_sync_sandwich_subview_frames(prism_macos_host_t *host) {
+  if (host == NULL || host->view == nil) {
+    return;
+  }
+  NSRect bounds = [host->view bounds];
+  if (host->slot_container_view != nil) {
+    [host->slot_container_view setFrame:bounds];
+  }
+  if (host->overlay_view != nil) {
+    [host->overlay_view setFrame:bounds];
+  }
+}
+
+static int32_t macos_ensure_native_slot_layer(prism_macos_host_t *host) {
+  if (host == NULL || host->view == nil || host->session_closed || host->session_destroyed) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (host->slot_records == nil) {
+    host->slot_records = [NSMutableDictionary dictionary];
+  }
+  if (host->slot_container_view == nil) {
+    PrismNativeSlotContainerView *container =
+        [[PrismNativeSlotContainerView alloc] initWithFrame:[host->view bounds]];
+    container.host = host;
+    if (host->overlay_view != nil && [host->overlay_view superview] == host->view) {
+      [host->view addSubview:container positioned:NSWindowBelow relativeTo:host->overlay_view];
+    } else {
+      [host->view addSubview:container];
+    }
+    host->slot_container_view = container;
+  }
+  host->native_slots_enabled = 1;
+  if (!host->native_slots_callback_registered &&
+      host->window_handle != PRISM_INVALID_WINDOW_HANDLE) {
+    prism_window_native_slot_callbacks_t nscbs;
+    memset(&nscbs, 0, sizeof(nscbs));
+    nscbs.user_data = host;
+    nscbs.on_native_slot_update = macos_window_on_native_slot_update;
+    int32_t rc = prism_bridge_window_set_native_slot_callbacks(host->window_handle, &nscbs);
+    if (rc != PRISM_OK) {
+      return rc;
+    }
+    host->native_slots_callback_registered = 1;
+    if (!host->in_host_callback) {
+      (void)prism_bridge_window_request_native_slot_full_reset(host->window_handle);
+    }
+  }
+  return PRISM_OK;
+}
+
+static int32_t macos_ensure_overlay_view(prism_macos_host_t *host) {
+  if (host == NULL || host->view == nil || host->session_closed || host->session_destroyed) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  int32_t nsrc = macos_ensure_native_slot_layer(host);
+  if (nsrc != PRISM_OK) {
+    return nsrc;
+  }
+  if (host->overlay_view == nil) {
+    PrismOverlayHostView *ov = [[PrismOverlayHostView alloc] initWithFrame:[host->view bounds]];
+    ov.host = host;
+    if (host->window_mode == PRISM_MACOS_WINDOW_MODE_ONSCREEN &&
+        host->active_backend == PRISM_MACOS_BACKEND_METAL &&
+        host->mtl_device != nil && host->mtl_command_queue != nil) {
+      ov.useMetalLayer = YES;
+      [ov setWantsLayer:YES];
+      CAMetalLayer *ml = ov.metalLayer;
+      if (ml == nil && [[ov layer] isKindOfClass:[CAMetalLayer class]]) {
+        ml = (CAMetalLayer *)[ov layer];
+        ov.metalLayer = ml;
+      }
+      if (ml != nil) {
+        ml.device = host->mtl_device;
+        ml.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        ml.framebufferOnly = NO;
+        ml.opaque = NO;
+        ml.backgroundColor = CGColorGetConstantColor(kCGColorClear);
+        ml.contentsScale = (CGFloat)host->scale_factor;
+        ml.drawableSize = CGSizeMake((CGFloat)host->phys_width, (CGFloat)host->phys_height);
+        ml.presentsWithTransaction = NO;
+        host->overlay_mtl_layer = ml;
+        host->stats.overlay_metal_layer_attached = 1;
+      }
+    } else {
+      [ov setWantsLayer:YES];
+      if ([ov layer] != nil) {
+        [ov layer].opaque = NO;
+        [ov layer].backgroundColor = CGColorGetConstantColor(kCGColorClear);
+      }
+    }
+    [host->view addSubview:ov positioned:NSWindowAbove relativeTo:host->slot_container_view];
+    host->overlay_view = ov;
+  } else {
+    [host->overlay_view setHidden:NO];
+  }
+  return PRISM_OK;
+}
+
+static int macos_rect_differs(prism_rect_t a, prism_rect_t b) {
+  return fabs(a.x - b.x) > 1e-6 || fabs(a.y - b.y) > 1e-6 ||
+         fabs(a.width - b.width) > 1e-6 || fabs(a.height - b.height) > 1e-6;
+}
+
+static void macos_apply_slot_geometry_to_record(
+    PrismSlotRecord *rec,
+    const prism_native_slot_node_t *node) {
+  if (rec == nil || rec.clipView == nil) {
+    return;
+  }
+  PrismSlotClipView *clip = rec.clipView;
+  if (node == NULL) {
+    rec.visible = 0;
+    [clip setHidden:YES];
+    return;
+  }
+  int32_t vis = prism_native_slot_node_is_visible(node) ? 1 : 0;
+  int32_t has_clip = prism_native_slot_node_has_clip(node) ? 1 : 0;
+  prism_rect_t bounds = node->bounds;
+  prism_rect_t clip_rect = node->clip_rect;
+  double radius = (node->corner_radius > 0.0 && isfinite(node->corner_radius))
+                      ? node->corner_radius
+                      : 0.0;
+  int32_t effective_vis =
+      (vis && bounds.width > 0.0 && bounds.height > 0.0 &&
+       (!has_clip || (clip_rect.width > 0.0 && clip_rect.height > 0.0)))
+          ? 1
+          : 0;
+
+  rec.kind = node->kind;
+  rec.zOrder = node->z_order;
+  rec.visible = effective_vis;
+  rec.hasClip = has_clip;
+  rec.bounds = bounds;
+  rec.clipRect = clip_rect;
+  rec.cornerRadius = radius;
+
+  if (!effective_vis) {
+    [clip setHidden:YES];
+    return;
+  }
+
+  [clip setHidden:NO];
+  if (has_clip) {
+    [clip setFrame:NSMakeRect(
+        (CGFloat)clip_rect.x, (CGFloat)clip_rect.y,
+        (CGFloat)clip_rect.width, (CGFloat)clip_rect.height)];
+    if (rec.externalView != nil) {
+      [rec.externalView setFrame:NSMakeRect(
+          (CGFloat)(bounds.x - clip_rect.x), (CGFloat)(bounds.y - clip_rect.y),
+          (CGFloat)bounds.width, (CGFloat)bounds.height)];
+    }
+  } else {
+    [clip setFrame:NSMakeRect(
+        (CGFloat)bounds.x, (CGFloat)bounds.y,
+        (CGFloat)bounds.width, (CGFloat)bounds.height)];
+    if (rec.externalView != nil) {
+      [rec.externalView setFrame:NSMakeRect(
+          0.0, 0.0, (CGFloat)bounds.width, (CGFloat)bounds.height)];
+    }
+  }
+  /* Apply cornerRadius & clipping strictly to PrismSlotClipView.layer; NEVER mutate externalView.layer. */
+  if ([clip layer] != nil) {
+    [clip layer].masksToBounds = YES;
+    [clip layer].cornerRadius = (CGFloat)radius;
+  }
+}
+
+typedef struct macos_slot_visit_ctx {
+  prism_macos_host_t *host;
+  NSMutableSet<NSNumber *> *live_keys;
+  NSMutableArray<PrismSlotRecord *> *notify_records;
+} macos_slot_visit_ctx_t;
+
+static void macos_slot_sync_visitor(const prism_native_slot_node_t *node, void *raw_ctx) {
+  macos_slot_visit_ctx_t *vctx = (macos_slot_visit_ctx_t *)raw_ctx;
+  if (vctx == NULL || vctx->host == NULL || node == NULL || node->slot_id < 1) {
+    return;
+  }
+  prism_macos_host_t *host = vctx->host;
+  NSNumber *key = @(node->slot_id);
+  [vctx->live_keys addObject:key];
+  PrismSlotRecord *rec = [host->slot_records objectForKey:key];
+  if (rec == nil) {
+    rec = [[PrismSlotRecord alloc] init];
+    rec.slotId = node->slot_id;
+    PrismSlotClipView *clip = [[PrismSlotClipView alloc] initWithFrame:NSZeroRect];
+    clip.slotId = node->slot_id;
+    [clip setHidden:YES];
+    [host->slot_container_view addSubview:clip];
+    rec.clipView = clip;
+    [host->slot_records setObject:rec forKey:key];
+  } else if (rec.clipView == nil) {
+    PrismSlotClipView *clip = [[PrismSlotClipView alloc] initWithFrame:NSZeroRect];
+    clip.slotId = node->slot_id;
+    [clip setHidden:YES];
+    [host->slot_container_view addSubview:clip];
+    rec.clipView = clip;
+  }
+
+  macos_apply_slot_geometry_to_record(rec, node);
+
+  int changed =
+      (!rec.hasReported ||
+       rec.lastReportedVisible != rec.visible ||
+       rec.lastReportedHasClip != rec.hasClip ||
+       rec.lastReportedZOrder != rec.zOrder ||
+       fabs(rec.lastReportedCornerRadius - rec.cornerRadius) > 1e-6 ||
+       macos_rect_differs(rec.lastReportedBounds, rec.bounds) ||
+       (rec.hasClip && macos_rect_differs(rec.lastReportedClip, rec.clipRect)))
+          ? 1
+          : 0;
+  if (changed) {
+    rec.hasReported = 1;
+    rec.lastReportedVisible = rec.visible;
+    rec.lastReportedHasClip = rec.hasClip;
+    rec.lastReportedZOrder = rec.zOrder;
+    rec.lastReportedBounds = rec.bounds;
+    rec.lastReportedClip = rec.clipRect;
+    rec.lastReportedCornerRadius = rec.cornerRadius;
+    [vctx->notify_records addObject:rec];
+  }
+}
+
+static void macos_sync_native_slots_post_frame(prism_macos_host_t *host) {
+  if (host == NULL || host->in_host_callback || host->session_closed ||
+      host->session_destroyed || !host->native_slots_enabled || !host->native_slots_dirty) {
+    return;
+  }
+  if (host->slot_container_view == nil || host->slot_records == nil) {
+    return;
+  }
+  @autoreleasepool {
+    host->native_slots_dirty = 0;
+    host->stats.native_slot_sync_calls += 1;
+
+    NSMutableSet<NSNumber *> *live_keys = [NSMutableSet set];
+    NSMutableArray<PrismSlotRecord *> *notify_records = [NSMutableArray array];
+    macos_slot_visit_ctx_t vctx;
+    vctx.host = host;
+    vctx.live_keys = live_keys;
+    vctx.notify_records = notify_records;
+    (void)prism_native_slot_tree_for_each(&host->native_slot_tree, macos_slot_sync_visitor, &vctx);
+
+    /* Remove or hide slots no longer present in the PRMS tree. */
+    NSArray<NSNumber *> *all_keys = [host->slot_records allKeys];
+    NSMutableArray<NSNumber *> *removed_ids = [NSMutableArray array];
+    for (NSNumber *key in all_keys) {
+      if (![live_keys containsObject:key]) {
+        PrismSlotRecord *rec = [host->slot_records objectForKey:key];
+        if (rec != nil) {
+          int was_reported = rec.hasReported;
+          if (rec.clipView != nil) {
+            [rec.clipView setHidden:YES];
+          }
+          rec.visible = 0;
+          rec.hasReported = 0;
+          if (was_reported) {
+            [removed_ids addObject:key];
+          }
+          if (rec.externalView == nil) {
+            [rec.clipView removeFromSuperview];
+            rec.clipView = nil;
+            [host->slot_records removeObjectForKey:key];
+          }
+        }
+      }
+    }
+
+    /* Maintain deterministic z_order (tie-broken by slot_id ascending) in Layer 1 container. */
+    NSArray<PrismSlotRecord *> *records = [host->slot_records allValues];
+    NSArray<PrismSlotRecord *> *sorted = [records sortedArrayUsingComparator:
+        ^NSComparisonResult(PrismSlotRecord *a, PrismSlotRecord *b) {
+          if (a.zOrder < b.zOrder) return NSOrderedAscending;
+          if (a.zOrder > b.zOrder) return NSOrderedDescending;
+          if (a.slotId < b.slotId) return NSOrderedAscending;
+          if (a.slotId > b.slotId) return NSOrderedDescending;
+          return NSOrderedSame;
+        }];
+    NSMutableArray<NSView *> *desired = [NSMutableArray arrayWithCapacity:[sorted count]];
+    for (PrismSlotRecord *rec in sorted) {
+      if (rec.clipView != nil) {
+        [desired addObject:rec.clipView];
+      }
+    }
+    NSArray<NSView *> *current_subs = [host->slot_container_view subviews];
+    if (![current_subs isEqualToArray:desired]) {
+      [host->slot_container_view setSubviews:desired];
+    }
+
+    /* Fire optional post-frame C slot observer strictly outside in_host_callback. */
+    if (host->slot_observer_fn != NULL) {
+      for (PrismSlotRecord *rec in notify_records) {
+        prism_macos_slot_change_t ch;
+        memset(&ch, 0, sizeof(ch));
+        ch.slot_id = rec.slotId;
+        ch.kind = rec.kind;
+        ch.z_order = rec.zOrder;
+        ch.visible = rec.visible;
+        ch.has_clip = rec.hasClip;
+        ch.removed = 0;
+        ch.bounds = rec.bounds;
+        ch.clip_rect = rec.clipRect;
+        ch.corner_radius = rec.cornerRadius;
+        host->slot_observer_fn(host->slot_observer_user_data, host, &ch);
+      }
+      for (NSNumber *rem_key in removed_ids) {
+        prism_macos_slot_change_t ch;
+        memset(&ch, 0, sizeof(ch));
+        ch.slot_id = [rem_key intValue];
+        ch.visible = 0;
+        ch.removed = 1;
+        host->slot_observer_fn(host->slot_observer_user_data, host, &ch);
+      }
+    }
+  }
+}
+
 static void macos_sync_focused_editor_and_blink(prism_macos_host_t *host) {
   if (host == NULL) {
     return;
@@ -4538,6 +5702,7 @@ static void macos_sync_focused_editor_and_blink(prism_macos_host_t *host) {
     prism_interaction_state_t istate;
     if (prism_bridge_window_query_interaction_state(host->window_handle, &istate) == PRISM_OK) {
       host->has_focused_editor = (istate.has_focused_editor != 0) ? 1 : 0;
+      macos_apply_interaction_state_focus_pullback(host, &istate);
     }
   }
   macos_sync_caret_blink_timer(host);
@@ -4756,6 +5921,52 @@ static void teardown_appkit_and_backing(prism_macos_host_t *host) {
     return;
   }
   macos_invalidate_run_loop_timers(host, 1);
+  if (host->first_responder_observer != nil) {
+    if (host->window != nil) {
+      [host->window removeObserver:host->first_responder_observer
+                        forKeyPath:@"firstResponder"
+                           context:kPrismFirstResponderKVOContext];
+    }
+    host->first_responder_observer.host = NULL;
+    host->first_responder_observer = nil;
+  }
+  host->active_external_slot_id = 0;
+  host->in_focus_sync = 0;
+
+  if (host->slot_records != nil) {
+    for (PrismSlotRecord *rec in [host->slot_records allValues]) {
+      if (rec.externalView != nil) {
+        [rec.externalView removeFromSuperview];
+        rec.externalView = nil;
+      }
+      if (rec.clipView != nil) {
+        [rec.clipView removeFromSuperview];
+        rec.clipView = nil;
+      }
+    }
+    [host->slot_records removeAllObjects];
+    host->slot_records = nil;
+  }
+  if (host->overlay_view != nil) {
+    host->overlay_view.host = NULL;
+    host->overlay_view.metalLayer = nil;
+    [host->overlay_view removeFromSuperview];
+    host->overlay_view = nil;
+  }
+  if (host->overlay_mtl_layer != nil) {
+    host->overlay_mtl_layer.device = nil;
+    host->overlay_mtl_layer = nil;
+  }
+  host->stats.overlay_metal_layer_attached = 0;
+  if (host->slot_container_view != nil) {
+    host->slot_container_view.host = NULL;
+    [host->slot_container_view removeFromSuperview];
+    host->slot_container_view = nil;
+  }
+  prism_native_slot_tree_clear(&host->native_slot_tree);
+  host->native_slots_dirty = 0;
+  macos_free_overlay_backing(host);
+
   if (host->run_loop_driver != nil) {
     host->run_loop_driver.host = NULL;
     host->run_loop_driver = nil;
@@ -4823,6 +6034,9 @@ prism_macos_host_config_t prism_macos_host_default_config(int32_t app_kind) {
   cfg.use_utf16_probe = 0;
   cfg.use_image_probe = 0;
   cfg.use_clock_probe = 0;
+  cfg.use_sandwich_probe = 0;
+  cfg.enable_split_overlay_plane = 0;
+  cfg.enable_native_slots = 0;
   cfg.logical_width = 400.0;
   cfg.logical_height = 300.0;
   cfg.scale_factor = 1.0;
@@ -5056,6 +6270,7 @@ prism_macos_host_t *prism_macos_host_create(const prism_macos_host_config_t *con
     host->clock_override_ms = 0;
     host->last_synced_clock_ms = 0;
     host->has_active_timers = 0;
+    prism_native_slot_tree_init(&host->native_slot_tree, NULL);
 
     if (prism_text_pool_init(
             &host->text_pool, 1, prism_macos_text_destroy_callback, &host->text_engine) != PRISM_OK) {
@@ -5187,6 +6402,14 @@ prism_macos_host_t *prism_macos_host_create(const prism_macos_host_config_t *con
     }
     host->in_programmatic_resize = 0;
 
+    PrismFirstResponderObserver *fr_obs = [[PrismFirstResponderObserver alloc] init];
+    fr_obs.host = host;
+    [win addObserver:fr_obs
+          forKeyPath:@"firstResponder"
+             options:(NSKeyValueObservingOptionOld | NSKeyValueObservingOptionNew)
+             context:kPrismFirstResponderKVOContext];
+    host->first_responder_observer = fr_obs;
+
     if (config->use_isolated_pasteboard) {
       host->pasteboard = [NSPasteboard pasteboardWithUniqueName];
       host->owns_isolated_pasteboard = (host->pasteboard != nil) ? 1 : 0;
@@ -5236,6 +6459,8 @@ prism_macos_host_t *prism_macos_host_create(const prism_macos_host_config_t *con
     } else if (config->use_clock_probe) {
       create_rc = prism_bridge_window_create_clock_probe_with_platform(
           init_w, init_h, init_scale, PRISM_PLATFORM_MACOS, &cbs, &handle);
+    } else if (config->use_sandwich_probe) {
+      create_rc = prism_bridge_window_create_sandwich_probe(init_w, init_h, init_scale, &cbs, &handle);
     } else if (config->app_kind == PRISM_APP_KIND_CUSTOM) {
       create_rc = prism_bridge_window_create_app_with_platform(
           init_w, init_h, init_scale, PRISM_PLATFORM_MACOS, &cbs, &handle);
@@ -5280,6 +6505,18 @@ prism_macos_host_t *prism_macos_host_create(const prism_macos_host_config_t *con
     imgcbs.on_image_update = macos_window_on_image_update;
     (void)prism_bridge_window_set_image_callbacks(handle, &imgcbs);
 
+    if (config->enable_split_overlay_plane != 0) {
+      if (prism_macos_host_set_split_overlay_plane(host, 1) != PRISM_OK) {
+        prism_macos_host_destroy(host, NULL, NULL);
+        return NULL;
+      }
+    } else if (config->enable_native_slots != 0) {
+      if (macos_ensure_native_slot_layer(host) != PRISM_OK) {
+        prism_macos_host_destroy(host, NULL, NULL);
+        return NULL;
+      }
+    }
+
     macos_sync_focused_editor_and_blink(host);
     return host;
   }
@@ -5313,19 +6550,36 @@ int32_t prism_macos_host_commit_pending_frame(prism_macos_host_t *host) {
     return PRISM_ERR_NO_PENDING_COMMIT;
   }
   @autoreleasepool {
+    int had_overlay =
+        (host->has_staged_overlay_commit && host->staged_overlay_commit_bytes != NULL) ? 1 : 0;
     prism_frame_commit_view_t view;
     int32_t err_off = 0;
     int32_t dec_rc = prism_decode_frame_commit(
         host->staged_commit_bytes, host->staged_commit_len, &view, &err_off);
     int32_t frame_seq = host->staged_commit.frame_seq;
-    if (dec_rc != PRISM_OK) {
-      host->stats.decode_errors += 1;
+    prism_frame_commit_view_t ov_view;
+    memset(&ov_view, 0, sizeof(ov_view));
+    int32_t ov_frame_seq = had_overlay ? host->staged_overlay_commit.frame_seq : frame_seq;
+    int32_t ov_dec_rc = PRISM_OK;
+    if (had_overlay) {
+      ov_dec_rc = prism_decode_frame_commit(
+          host->staged_overlay_commit_bytes, host->staged_overlay_commit_len, &ov_view, &err_off);
+    }
+    if (dec_rc != PRISM_OK || ov_dec_rc != PRISM_OK) {
+      if (dec_rc != PRISM_OK) host->stats.decode_errors += 1;
+      if (ov_dec_rc != PRISM_OK) host->stats.overlay_decode_errors += 1;
       (void)prism_text_pool_cancel_candidate(&host->text_pool, &host->staged_commit);
       host->has_staged_commit = 0;
       macos_clear_staged_buffer(host);
+      if (had_overlay) {
+        (void)prism_text_pool_cancel_candidate(&host->text_pool, &host->staged_overlay_commit);
+        host->has_staged_overlay_commit = 0;
+        macos_clear_staged_overlay_buffer(host);
+        host->stats.overlay_rejected_frames += 1;
+      }
       (void)prism_bridge_window_reject_frame(host->window_handle, frame_seq);
       host->stats.rejected_frames += 1;
-      return dec_rc;
+      return (dec_rc != PRISM_OK) ? dec_rc : ov_dec_rc;
     }
 
     prism_gpu_flight_ticket_t ticket;
@@ -5348,6 +6602,12 @@ int32_t prism_macos_host_commit_pending_frame(prism_macos_host_t *host) {
       } else {
         host->stats.raster_errors += 1;
       }
+      if (had_overlay) {
+        (void)prism_text_pool_cancel_candidate(&host->text_pool, &host->staged_overlay_commit);
+        host->has_staged_overlay_commit = 0;
+        macos_clear_staged_overlay_buffer(host);
+        host->stats.overlay_rejected_frames += 1;
+      }
       /* Rollback already preserved scene_held; explicitly reject frame so MoonBit keeps baseline. */
       (void)prism_bridge_window_reject_frame(host->window_handle, frame_seq);
       host->stats.rejected_frames += 1;
@@ -5358,7 +6618,54 @@ int32_t prism_macos_host_commit_pending_frame(prism_macos_host_t *host) {
       int32_t qrc = push_gpu_flight_ticket(host, &ticket);
       if (qrc != PRISM_OK) {
         (void)prism_text_pool_finish_gpu_flight(&host->text_pool, &ticket);
+        if (had_overlay) {
+          (void)prism_text_pool_cancel_candidate(&host->text_pool, &host->staged_overlay_commit);
+          host->has_staged_overlay_commit = 0;
+          macos_clear_staged_overlay_buffer(host);
+          host->stats.overlay_rejected_frames += 1;
+        }
+        (void)prism_bridge_window_reject_frame(host->window_handle, frame_seq);
+        host->stats.rejected_frames += 1;
         return qrc;
+      }
+    }
+
+    if (had_overlay) {
+      prism_gpu_flight_ticket_t ov_ticket;
+      memset(&ov_ticket, 0, sizeof(ov_ticket));
+      prism_gpu_flight_ticket_t *ov_ticket_ptr = host->async_gpu_flight_mode ? &ov_ticket : NULL;
+
+      int32_t ov_commit_rc = prism_text_pool_commit_candidate_async(
+          &host->text_pool,
+          &host->staged_overlay_commit,
+          &ov_view,
+          macos_pool_overlay_rasterize_adapter,
+          host,
+          ov_ticket_ptr);
+      host->has_staged_overlay_commit = 0;
+      macos_clear_staged_overlay_buffer(host);
+
+      if (ov_commit_rc != PRISM_OK) {
+        if (ov_commit_rc == PRISM_ERR_MACOS_SURFACE_LOST) {
+          host->stats.surface_loss_rejects += 1;
+        } else {
+          host->stats.overlay_raster_errors += 1;
+        }
+        (void)prism_bridge_window_reject_overlay_frame(host->window_handle, ov_frame_seq);
+        host->stats.overlay_rejected_frames += 1;
+        host->stats.rejected_frames += 1;
+        return ov_commit_rc;
+      }
+
+      if (ov_ticket_ptr != NULL) {
+        int32_t oqrc = push_gpu_flight_ticket(host, &ov_ticket);
+        if (oqrc != PRISM_OK) {
+          (void)prism_text_pool_finish_gpu_flight(&host->text_pool, &ov_ticket);
+          (void)prism_bridge_window_reject_overlay_frame(host->window_handle, ov_frame_seq);
+          host->stats.overlay_rejected_frames += 1;
+          host->stats.rejected_frames += 1;
+          return oqrc;
+        }
       }
     }
 
@@ -5367,7 +6674,20 @@ int32_t prism_macos_host_commit_pending_frame(prism_macos_host_t *host) {
     if (host->session_closed || host->session_destroyed) {
       return PRISM_OK;
     }
-    return prism_bridge_window_ack_frame(host->window_handle, frame_seq);
+    int32_t ack_rc = prism_bridge_window_ack_frame(host->window_handle, frame_seq);
+    if (ack_rc == PRISM_ERR_REENTRANCY) {
+      host->stats.reentrancy_errors += 1;
+    }
+    if (ack_rc == PRISM_OK && had_overlay) {
+      ack_rc = prism_bridge_window_ack_overlay_frame(host->window_handle, ov_frame_seq);
+      if (ack_rc == PRISM_ERR_REENTRANCY) {
+        host->stats.reentrancy_errors += 1;
+      }
+    }
+    if (ack_rc == PRISM_OK) {
+      macos_sync_native_slots_post_frame(host);
+    }
+    return ack_rc;
   }
 }
 
@@ -5382,9 +6702,22 @@ int32_t prism_macos_host_reject_pending_frame(prism_macos_host_t *host) {
   int32_t cancel_rc = prism_text_pool_cancel_candidate(&host->text_pool, &host->staged_commit);
   host->has_staged_commit = 0;
   macos_clear_staged_buffer(host);
+  int had_overlay = host->has_staged_overlay_commit;
+  if (had_overlay) {
+    int32_t ov_cancel_rc =
+        prism_text_pool_cancel_candidate(&host->text_pool, &host->staged_overlay_commit);
+    host->has_staged_overlay_commit = 0;
+    macos_clear_staged_overlay_buffer(host);
+    if (cancel_rc == PRISM_OK) {
+      cancel_rc = ov_cancel_rc;
+    }
+  }
   int32_t rej_rc = prism_bridge_window_reject_frame(host->window_handle, frame_seq);
   if (rej_rc == PRISM_OK) {
     host->stats.rejected_frames += 1;
+    if (had_overlay) {
+      host->stats.overlay_rejected_frames += 1;
+    }
   }
   return (rej_rc != PRISM_OK) ? rej_rc : cancel_rc;
 }
@@ -5427,6 +6760,7 @@ int32_t prism_macos_host_inject_surface_loss(prism_macos_host_t *host) {
     free(host->backing_pixels);
     host->backing_pixels = NULL;
     host->backing_bytes = 0;
+    macos_free_overlay_backing(host);
     host->surface_valid = 0;
     host->stats.surface_loss_count += 1;
     return PRISM_OK;
@@ -5438,11 +6772,16 @@ int32_t prism_macos_host_recover_surface(prism_macos_host_t *host) {
     return PRISM_ERR_INVALID_ARG;
   }
   @autoreleasepool {
-    /* Cancel any lingering unconfirmed staged commit on host side before recovery. */
+    /* Cancel any lingering unconfirmed staged commits on host side before recovery. */
     if (host->has_staged_commit) {
       (void)prism_text_pool_cancel_candidate(&host->text_pool, &host->staged_commit);
       host->has_staged_commit = 0;
       macos_clear_staged_buffer(host);
+    }
+    if (host->has_staged_overlay_commit) {
+      (void)prism_text_pool_cancel_candidate(&host->text_pool, &host->staged_overlay_commit);
+      host->has_staged_overlay_commit = 0;
+      macos_clear_staged_overlay_buffer(host);
     }
 
     if (host->fail_surface_recovery_for_test) {
@@ -5674,6 +7013,7 @@ int32_t prism_macos_host_dispatch_event(
           host->stats.captured_pointer_id = istate.captured_pointer_id;
         }
         host->has_focused_editor = (istate.has_focused_editor != 0) ? 1 : 0;
+        macos_apply_interaction_state_focus_pullback(host, &istate);
         macos_sync_caret_blink_timer(host);
       }
       macos_refresh_active_timers(host);
@@ -5711,6 +7051,7 @@ int32_t prism_macos_host_dispatch_event_only(
           host->stats.captured_pointer_id = istate.captured_pointer_id;
         }
         host->has_focused_editor = (istate.has_focused_editor != 0) ? 1 : 0;
+        macos_apply_interaction_state_focus_pullback(host, &istate);
         macos_sync_caret_blink_timer(host);
       }
       macos_refresh_active_timers(host);
@@ -7172,6 +8513,22 @@ prism_macos_host_stats_t prism_macos_host_get_stats(const prism_macos_host_t *ho
   st.has_active_timers = host->has_active_timers;
   st.last_synced_clock_ms = host->last_synced_clock_ms;
   st.window_close_requested = host->window_close_requested;
+  st.split_overlay_plane_enabled = host->split_overlay_plane;
+  st.has_staged_overlay_commit = host->has_staged_overlay_commit;
+  st.native_slots_enabled = host->native_slots_enabled;
+  st.native_slot_live_count = prism_native_slot_tree_live_count(&host->native_slot_tree);
+  st.native_slot_visible_count = prism_native_slot_tree_visible_count(&host->native_slot_tree);
+  int32_t clip_live = 0;
+  if (host->slot_records != nil) {
+    for (PrismSlotRecord *rec in [host->slot_records allValues]) {
+      if (rec.clipView != nil) {
+        clip_live += 1;
+      }
+    }
+  }
+  st.slot_clip_views_live = clip_live;
+  st.slot_clip_views_global_live = atomic_load(&g_prism_macos_slot_clip_view_live);
+  st.active_external_slot_id = host->active_external_slot_id;
   return st;
 }
 
@@ -7361,6 +8718,434 @@ int32_t prism_macos_host_read_pixels(
   return PRISM_OK;
 }
 
+/* ---- Three-layer flipped NSView sandwich, PRMS slots & focus coordination APIs (D-02) ---- */
+
+int32_t prism_macos_host_set_split_overlay_plane(
+    prism_macos_host_t *host,
+    int32_t enabled) {
+  if (host == NULL || host->session_closed || host->session_destroyed ||
+      host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  @autoreleasepool {
+    int want = (enabled != 0) ? 1 : 0;
+    if (want) {
+      int32_t ov_rc = macos_ensure_overlay_view(host);
+      if (ov_rc != PRISM_OK) {
+        return ov_rc;
+      }
+      if (host->overlay_backing_cg == NULL) {
+        int32_t alloc_rc = allocate_overlay_backing_surface(host);
+        if (alloc_rc != PRISM_OK) {
+          return alloc_rc;
+        }
+      }
+      if (!host->overlay_callback_registered) {
+        prism_window_overlay_callbacks_t ovcbs;
+        memset(&ovcbs, 0, sizeof(ovcbs));
+        ovcbs.user_data = host;
+        ovcbs.on_overlay_frame_commit = macos_window_on_overlay_frame_commit;
+        int32_t cb_rc = prism_bridge_window_set_overlay_callbacks(host->window_handle, &ovcbs);
+        if (cb_rc != PRISM_OK) {
+          return cb_rc;
+        }
+        host->overlay_callback_registered = 1;
+      }
+      int32_t br_rc = prism_bridge_window_set_split_overlay_plane(host->window_handle, 1);
+      if (br_rc != PRISM_OK) {
+        if (br_rc == PRISM_ERR_REENTRANCY) {
+          host->stats.reentrancy_errors += 1;
+        }
+        return br_rc;
+      }
+      host->split_overlay_plane = 1;
+      if (host->overlay_view != nil) {
+        [host->overlay_view setHidden:NO];
+      }
+      return PRISM_OK;
+    }
+
+    int32_t br_rc = prism_bridge_window_set_split_overlay_plane(host->window_handle, 0);
+    if (br_rc != PRISM_OK) {
+      if (br_rc == PRISM_ERR_REENTRANCY) {
+        host->stats.reentrancy_errors += 1;
+      }
+      return br_rc;
+    }
+    if (host->has_staged_overlay_commit) {
+      (void)prism_text_pool_cancel_candidate(&host->text_pool, &host->staged_overlay_commit);
+      host->has_staged_overlay_commit = 0;
+      macos_clear_staged_overlay_buffer(host);
+    }
+    host->split_overlay_plane = 0;
+    if (host->overlay_view != nil) {
+      [host->overlay_view setHidden:YES];
+    }
+    return PRISM_OK;
+  }
+}
+
+void prism_macos_host_set_slot_observer(
+    prism_macos_host_t *host,
+    prism_macos_slot_observer_fn observer,
+    void *user_data) {
+  if (host == NULL) {
+    return;
+  }
+  host->slot_observer_fn = observer;
+  host->slot_observer_user_data = user_data;
+}
+
+int32_t prism_macos_host_focus_base_view(prism_macos_host_t *host) {
+  if (host == NULL || host->window == nil || host->view == nil ||
+      host->session_closed || host->session_destroyed) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  @autoreleasepool {
+    int32_t prev_slot = host->active_external_slot_id;
+    host->in_focus_sync = 1;
+    BOOL ok = [host->window makeFirstResponder:host->view];
+    if (ok || [host->window firstResponder] == host->view) {
+      host->active_external_slot_id = 0;
+      host->stats.focus_pullback_count += 1;
+      if (prev_slot > 0) {
+        host->stats.external_focus_leave_count += 1;
+      }
+    }
+    host->in_focus_sync = 0;
+    if (prev_slot > 0 && host->active_external_slot_id == 0 &&
+        !host->in_host_callback &&
+        host->window_handle != PRISM_INVALID_WINDOW_HANDLE) {
+      prism_host_event_t ev = prism_event_external_focus_changed(prev_slot, 0);
+      host->in_focus_sync = 1;
+      (void)macos_dispatch_input_event(host, &ev);
+      host->in_focus_sync = 0;
+    }
+    return (ok || [host->window firstResponder] == host->view)
+               ? PRISM_OK
+               : PRISM_ERR_NOT_AVAILABLE;
+  }
+}
+
+int32_t prism_macos_host_read_overlay_pixels(
+    const prism_macos_host_t *host,
+    uint8_t *out_rgba,
+    size_t out_bytes) {
+  if (host == NULL || out_rgba == NULL || !host->surface_valid ||
+      !host->split_overlay_plane || host->overlay_backing_pixels == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (out_bytes < host->overlay_backing_bytes) {
+    return PRISM_ERR_LENGTH_MISMATCH;
+  }
+  if (host->active_backend == PRISM_MACOS_BACKEND_METAL && host->overlay_mtl_texture != nil) {
+    MTLRegion reg = MTLRegionMake2D(
+        0, 0, (NSUInteger)host->phys_width, (NSUInteger)host->phys_height);
+    [host->overlay_mtl_texture getBytes:out_rgba
+                            bytesPerRow:(NSUInteger)(host->phys_width * 4)
+                             fromRegion:reg
+                            mipmapLevel:0];
+    return PRISM_OK;
+  }
+  memcpy(out_rgba, host->overlay_backing_pixels, host->overlay_backing_bytes);
+  return PRISM_OK;
+}
+
+int32_t prism_macos_host_capture_composited_sandwich_pixels(
+    prism_macos_host_t *host,
+    uint8_t *out_rgba,
+    size_t out_bytes) {
+  if (host == NULL || host->view == nil || !host->surface_valid ||
+      host->backing_cg == NULL || out_rgba == NULL ||
+      host->phys_width <= 0 || host->phys_height <= 0) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  size_t need = (size_t)host->phys_width * (size_t)host->phys_height * 4U;
+  if (out_bytes < need) {
+    return PRISM_ERR_BUFFER_TOO_SMALL;
+  }
+  @autoreleasepool {
+    NSRect bounds = [host->view bounds];
+    NSBitmapImageRep *raw_rep = [[NSBitmapImageRep alloc]
+        initWithBitmapDataPlanes:NULL
+                      pixelsWide:(NSInteger)host->phys_width
+                      pixelsHigh:(NSInteger)host->phys_height
+                   bitsPerSample:8
+                 samplesPerPixel:4
+                        hasAlpha:YES
+                        isPlanar:NO
+                  colorSpaceName:NSCalibratedRGBColorSpace
+                    bitmapFormat:0
+                     bytesPerRow:(NSInteger)((size_t)host->phys_width * 4U)
+                    bitsPerPixel:32];
+    if (raw_rep == nil) {
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
+    NSBitmapImageRep *rep =
+        [raw_rep bitmapImageRepByRetaggingWithColorSpace:[NSColorSpace sRGBColorSpace]];
+    if (rep == nil) {
+      rep = raw_rep;
+    }
+    [rep setSize:bounds.size];
+
+    host->in_headless_composite_capture = 1;
+    [host->view cacheDisplayInRect:bounds toBitmapImageRep:rep];
+    host->in_headless_composite_capture = 0;
+
+    CGImageRef cg_img = [rep CGImage];
+    if (cg_img == NULL) {
+      return PRISM_ERR_NOT_AVAILABLE;
+    }
+    memset(out_rgba, 0, need);
+    CGContextRef dst_cg = CGBitmapContextCreate(
+        out_rgba,
+        (size_t)host->phys_width,
+        (size_t)host->phys_height,
+        8,
+        (size_t)host->phys_width * 4U,
+        host->color_space,
+        (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big));
+    if (dst_cg == NULL) {
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
+    CGContextSetInterpolationQuality(dst_cg, kCGInterpolationNone);
+    CGContextDrawImage(
+        dst_cg,
+        CGRectMake(0.0, 0.0, (CGFloat)host->phys_width, (CGFloat)host->phys_height),
+        cg_img);
+    CGContextRelease(dst_cg);
+    return PRISM_OK;
+  }
+}
+
+const prism_native_slot_tree_t *prism_macos_host_get_native_slot_tree(
+    const prism_macos_host_t *host) {
+  return (host != NULL) ? &host->native_slot_tree : NULL;
+}
+
+int32_t prism_macos_host_global_slot_clip_view_live_count(void) {
+  return atomic_load(&g_prism_macos_slot_clip_view_live);
+}
+
+NSView *prism_macos_host_ensure_slot_view(
+    prism_macos_host_t *host,
+    int32_t slot_id) {
+  if (host == NULL || slot_id < 1 || host->session_closed || host->session_destroyed ||
+      host->view == nil) {
+    return nil;
+  }
+  @autoreleasepool {
+    if (!host->split_overlay_plane) {
+      if (prism_macos_host_set_split_overlay_plane(host, 1) != PRISM_OK) {
+        return nil;
+      }
+    } else if (macos_ensure_native_slot_layer(host) != PRISM_OK) {
+      return nil;
+    }
+    NSNumber *key = @(slot_id);
+    PrismSlotRecord *rec = [host->slot_records objectForKey:key];
+    if (rec == nil) {
+      rec = [[PrismSlotRecord alloc] init];
+      rec.slotId = slot_id;
+      PrismSlotClipView *clip = [[PrismSlotClipView alloc] initWithFrame:NSZeroRect];
+      clip.slotId = slot_id;
+      [clip setHidden:YES];
+      [host->slot_container_view addSubview:clip];
+      rec.clipView = clip;
+      [host->slot_records setObject:rec forKey:key];
+    } else if (rec.clipView == nil) {
+      PrismSlotClipView *clip = [[PrismSlotClipView alloc] initWithFrame:NSZeroRect];
+      clip.slotId = slot_id;
+      [clip setHidden:YES];
+      [host->slot_container_view addSubview:clip];
+      rec.clipView = clip;
+    }
+    const prism_native_slot_node_t *node =
+        prism_native_slot_tree_find(&host->native_slot_tree, slot_id);
+    if (node != NULL) {
+      macos_apply_slot_geometry_to_record(rec, node);
+    }
+    return rec.clipView;
+  }
+}
+
+int32_t prism_macos_host_attach_external_view(
+    prism_macos_host_t *host,
+    int32_t slot_id,
+    NSView *view) {
+  if (host == NULL || slot_id < 1 || view == nil ||
+      host->session_closed || host->session_destroyed) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  @autoreleasepool {
+    NSView *clip_raw = prism_macos_host_ensure_slot_view(host, slot_id);
+    if (clip_raw == nil) {
+      return PRISM_ERR_NOT_AVAILABLE;
+    }
+    PrismSlotRecord *rec = [host->slot_records objectForKey:@(slot_id)];
+    if (rec == nil || rec.clipView == nil) {
+      return PRISM_ERR_NOT_AVAILABLE;
+    }
+    if (rec.externalView != nil && rec.externalView != view) {
+      [rec.externalView removeFromSuperview];
+      rec.externalView = nil;
+    }
+    if ([view superview] != rec.clipView) {
+      [view removeFromSuperview];
+      [rec.clipView addSubview:view];
+    }
+    rec.externalView = view;
+    const prism_native_slot_node_t *node =
+        prism_native_slot_tree_find(&host->native_slot_tree, slot_id);
+    if (node != NULL) {
+      macos_apply_slot_geometry_to_record(rec, node);
+    } else {
+      NSRect cb = [rec.clipView bounds];
+      [view setFrame:NSMakeRect(0.0, 0.0, cb.size.width, cb.size.height)];
+    }
+    return PRISM_OK;
+  }
+}
+
+int32_t prism_macos_host_detach_external_view(
+    prism_macos_host_t *host,
+    int32_t slot_id) {
+  if (host == NULL || slot_id < 1) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  @autoreleasepool {
+    if (host->slot_records == nil) {
+      return PRISM_OK;
+    }
+    NSNumber *key = @(slot_id);
+    PrismSlotRecord *rec = [host->slot_records objectForKey:key];
+    if (rec == nil) {
+      return PRISM_OK;
+    }
+    if (host->active_external_slot_id == slot_id) {
+      macos_pull_focus_to_base_view_silent(host);
+    }
+    if (rec.externalView != nil) {
+      [rec.externalView removeFromSuperview];
+      rec.externalView = nil;
+    }
+    if (prism_native_slot_tree_find(&host->native_slot_tree, slot_id) == NULL) {
+      if (rec.clipView != nil) {
+        [rec.clipView removeFromSuperview];
+        rec.clipView = nil;
+      }
+      [host->slot_records removeObjectForKey:key];
+    }
+    return PRISM_OK;
+  }
+}
+
+NSView *prism_macos_host_get_slot_container_view(const prism_macos_host_t *host) {
+  return (host != NULL) ? host->slot_container_view : nil;
+}
+
+NSView *prism_macos_host_get_overlay_view(const prism_macos_host_t *host) {
+  return (host != NULL) ? host->overlay_view : nil;
+}
+
+NSView *prism_macos_host_get_slot_clip_view(
+    const prism_macos_host_t *host,
+    int32_t slot_id) {
+  if (host == NULL || slot_id < 1 || host->slot_records == nil) {
+    return nil;
+  }
+  PrismSlotRecord *rec = [host->slot_records objectForKey:@(slot_id)];
+  return (rec != nil) ? rec.clipView : nil;
+}
+
+NSView *prism_macos_host_hit_test_logical(
+    const prism_macos_host_t *host,
+    double logical_x,
+    double logical_y) {
+  if (host == NULL || host->view == nil || host->window == nil ||
+      !isfinite(logical_x) || !isfinite(logical_y)) {
+    return nil;
+  }
+  NSPoint win_pt = window_point_from_logical(host, logical_x, logical_y);
+  NSView *superv = [host->view superview];
+  NSPoint pt_in_super = (superv != nil) ? [superv convertPoint:win_pt fromView:nil] : win_pt;
+  return [host->view hitTest:pt_in_super];
+}
+
+int32_t prism_macos_host_send_window_mouse_down(
+    prism_macos_host_t *host,
+    double logical_x,
+    double logical_y,
+    int32_t button,
+    int32_t click_count,
+    int32_t modifiers) {
+  if (host == NULL || host->view == nil || host->window == nil ||
+      !isfinite(logical_x) || !isfinite(logical_y)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  @autoreleasepool {
+    NSEventType etype = (button == PRISM_MOUSE_BUTTON_RIGHT) ? NSEventTypeRightMouseDown
+                                                             : NSEventTypeLeftMouseDown;
+    NSEvent *ev = [NSEvent mouseEventWithType:etype
+                                     location:window_point_from_logical(host, logical_x, logical_y)
+                                modifierFlags:ns_flags_from_modifiers(modifiers)
+                                    timestamp:0.0
+                                 windowNumber:[host->window windowNumber]
+                                      context:nil
+                                  eventNumber:0
+                                   clickCount:(NSInteger)(click_count > 0 ? click_count : 1)
+                                     pressure:1.0];
+    host->last_ns_event_rc = PRISM_OK;
+    NSView *target = prism_macos_host_hit_test_logical(host, logical_x, logical_y);
+    if (target == nil) {
+      return PRISM_OK;
+    }
+    if (button == PRISM_MOUSE_BUTTON_RIGHT) {
+      [target rightMouseDown:ev];
+    } else {
+      [target mouseDown:ev];
+    }
+    return host->last_ns_event_rc;
+  }
+}
+
+int32_t prism_macos_host_send_window_mouse_up(
+    prism_macos_host_t *host,
+    double logical_x,
+    double logical_y,
+    int32_t button,
+    int32_t click_count,
+    int32_t modifiers) {
+  if (host == NULL || host->view == nil || host->window == nil ||
+      !isfinite(logical_x) || !isfinite(logical_y)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  @autoreleasepool {
+    NSEventType etype = (button == PRISM_MOUSE_BUTTON_RIGHT) ? NSEventTypeRightMouseUp
+                                                             : NSEventTypeLeftMouseUp;
+    NSEvent *ev = [NSEvent mouseEventWithType:etype
+                                     location:window_point_from_logical(host, logical_x, logical_y)
+                                modifierFlags:ns_flags_from_modifiers(modifiers)
+                                    timestamp:0.0
+                                 windowNumber:[host->window windowNumber]
+                                      context:nil
+                                  eventNumber:0
+                                   clickCount:(NSInteger)(click_count > 0 ? click_count : 1)
+                                     pressure:0.0];
+    host->last_ns_event_rc = PRISM_OK;
+    NSView *target = prism_macos_host_hit_test_logical(host, logical_x, logical_y);
+    if (target == nil) {
+      return PRISM_OK;
+    }
+    if (button == PRISM_MOUSE_BUTTON_RIGHT) {
+      [target rightMouseUp:ev];
+    } else {
+      [target mouseUp:ev];
+    }
+    return host->last_ns_event_rc;
+  }
+}
+
 int32_t prism_macos_host_rasterize_commit_for_test(
     prism_macos_host_t *host,
     const prism_frame_commit_view_t *commit) {
@@ -7479,6 +9264,14 @@ int32_t prism_macos_host_find_drawn_text_id_ascii(
       return id;
     }
   }
+  for (int32_t i = 0; i < host->last_overlay_drawn_count; i++) {
+    int32_t id = host->last_overlay_drawn_ids[i];
+    const prism_macos_shaped_text_t *shaped =
+        (const prism_macos_shaped_text_t *)prism_text_pool_get(&host->text_pool, id);
+    if (prism_macos_text_equals_ascii(shaped, ascii)) {
+      return id;
+    }
+  }
   return 0;
 }
 
@@ -7569,6 +9362,11 @@ size_t prism_macos_host_destroy(
       host->has_staged_commit = 0;
       macos_clear_staged_buffer(host);
     }
+    if (host->has_staged_overlay_commit) {
+      (void)prism_text_pool_cancel_candidate(&host->text_pool, &host->staged_overlay_commit);
+      host->has_staged_overlay_commit = 0;
+      macos_clear_staged_overlay_buffer(host);
+    }
 
     size_t remaining_images = prism_image_pool_live_count(&host->image_pool);
     prism_image_pool_clear(&host->image_pool);
@@ -7611,6 +9409,13 @@ size_t prism_macos_host_destroy(
     host->last_drawn_ids = NULL;
     host->last_drawn_count = 0;
     host->last_drawn_cap = 0;
+
+    free(host->last_overlay_drawn_ids);
+    host->last_overlay_drawn_ids = NULL;
+    host->last_overlay_drawn_count = 0;
+    host->last_overlay_drawn_cap = 0;
+
+    prism_native_slot_tree_destroy(&host->native_slot_tree);
 
     size_t leaked = prism_text_pool_deinit(&host->text_pool);
     free(host);

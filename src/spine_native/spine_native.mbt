@@ -2162,6 +2162,358 @@ fn native_slot_probe_root(ctx : @app.ViewCtx) -> Unit {
 }
 
 ///|
+/// Probe root integrating Layer 0 focusable IME `TextEditor` & base button,
+/// Layer 1 `ExternalView` (`slot_id=1`) & clipped `ScrollView` `VideoSurface`
+/// (`slot_id=2`) + dynamic stress slot (`100+g`), Layer 2 `OverlayLayer`
+/// red popover covering the left half of `slot_id=1`, toggleable
+/// `on_close_requested` interceptor, and MenuBar control commands (`970..981`)
+/// for macOS sandwich / focus / child popup / video / multi-window tests (`D-06`).
+fn sandwich_probe_root(ctx : @app.ViewCtx) -> Unit {
+  let slot1_visible = ctx.atom(true)
+  let slot1_shift = ctx.atom(0)
+  let base_clicks = ctx.atom(0)
+  let overlay_clicks = ctx.atom(0)
+  let allow_close = ctx.atom(false)
+  let close_attempts = ctx.atom(0)
+  let stress_active = ctx.atom(false)
+  let stress_gen = ctx.atom(0)
+  let scroll_ref : Ref[@widgets.ScrollView?] = Ref(None)
+  let pop_ref : Ref[@widgets.Popover?] = Ref(None)
+  let editor_focus_ref : Ref[@focus.FocusId?] = Ref(None)
+
+  ctx.on_close_requested(() => {
+    close_attempts.set(close_attempts.peek() + 1)
+    allow_close.peek()
+  })
+
+  let overlay_layer = @app.overlay_layer(ctx).unwrap()
+  let pop = @widgets.Popover::try_new(
+    overlay_layer,
+    owner=ctx.scope(),
+    config=@widgets.PopoverConfig::new(
+      width=100.0,
+      height=100.0,
+      placement=@widgets.OverlayPlacement::BottomStart,
+      offset=0.0,
+      padding=0.0,
+      backdrop=@widgets.BackdropPolicy::PassThroughBoxNone,
+      dismiss_on_outside_click=false,
+      background_color=@locus.Color::from_rgb8(209, 0, 5),
+      corner_radius=0.0,
+    ),
+  ).unwrap()
+  pop_ref.val = Some(pop)
+  ctx.scope().on_cleanup(() => {
+    pop_ref.val = None
+    scroll_ref.val = None
+    editor_focus_ref.val = None
+  })
+
+  ctx.set_menu_bar((bar, scope) => {
+    let menu = bar.add_submenu("SandwichProbe", scope~)
+    let add_cmd = (raw_id : Int32, title : String, action : () -> Unit) => {
+      let cid = match @shell.MenuCommandId::from_raw(raw_id) {
+        Some(id) => id
+        None => bar.allocate_command_id()
+      }
+      ignore(bar.add_action(title, cid, parent=menu, on_command=action, scope~))
+    }
+    add_cmd(970, "ToggleOverlay", () => {
+      match pop_ref.val {
+        Some(p) if !p.is_disposed() =>
+          if p.is_open() {
+            ignore(p.close())
+          } else {
+            ignore(
+              p.open_at_anchor(
+                @locus.Rect::new(20.0, 60.0, 100.0, 10.0),
+                mount_content=(op_scope, panel, _rect) => {
+                  ignore(
+                    ctx.pointer_router().on(
+                      panel,
+                      @locus.PointerEventKind::Down,
+                      _ev => overlay_clicks.set(overlay_clicks.peek() + 1),
+                      scope=op_scope,
+                    ),
+                  )
+                  match overlay_layer.root_layout() {
+                    Some(rl) => {
+                      let child_ctx = ctx.child_ctx(
+                        layout_parent=rl,
+                        scene_parent=panel,
+                        scope=op_scope,
+                      )
+                      @app.static_text(
+                        child_ctx,
+                        "Ov",
+                        color=@locus.Color::from_rgb8(255, 255, 255),
+                      )
+                      ..style(
+                        @layout.block_style()
+                        .with_size(@layout.px(40.0), @layout.px(18.0))
+                        .with_margin(
+                          @layout.DimensionEdges::new(
+                            @layout.px(4.0),
+                            @layout.px(0.0),
+                            @layout.px(0.0),
+                            @layout.px(4.0),
+                          ),
+                        ),
+                      )
+                      .mount()
+                    }
+                    None => ()
+                  }
+                },
+              ),
+            )
+          }
+        _ => ()
+      }
+    })
+    add_cmd(971, "FocusEditor", () => {
+      match editor_focus_ref.val {
+        Some(fid) => ignore(ctx.focus_manager().focus(fid))
+        None => ()
+      }
+    })
+    add_cmd(972, "ToggleSlot1Visible", () => {
+      slot1_visible.set(!slot1_visible.peek())
+    })
+    add_cmd(973, "ShiftSlot1", () => {
+      slot1_shift.set(slot1_shift.peek() + 1)
+    })
+    add_cmd(974, "ScrollSlot2Partial", () => {
+      match scroll_ref.val {
+        Some(sv) => ignore(sv.set_scroll_offset(0.0, 0.0))
+        None => ()
+      }
+    })
+    add_cmd(975, "ScrollSlot2Full", () => {
+      match scroll_ref.val {
+        Some(sv) => ignore(sv.set_scroll_offset(0.0, 40.0))
+        None => ()
+      }
+    })
+    add_cmd(976, "ScrollSlot2Out", () => {
+      match scroll_ref.val {
+        Some(sv) => ignore(sv.set_scroll_offset(0.0, 220.0))
+        None => ()
+      }
+    })
+    add_cmd(977, "StepStressSlot", () => {
+      if stress_active.peek() {
+        stress_active.set(false)
+      } else {
+        stress_gen.set(stress_gen.peek() + 1)
+        stress_active.set(true)
+      }
+    })
+    add_cmd(978, "ToggleAllowClose", () => {
+      allow_close.set(!allow_close.peek())
+    })
+    add_cmd(979, "OpenChildPopup", () => {
+      ignore(
+        ctx.request_open_child_popup(
+          popup_id=1,
+          x=20.0,
+          y=300.0,
+          width=200.0,
+          height=120.0,
+          flags=1,
+        ),
+      )
+    })
+    add_cmd(980, "CloseChildPopup", () => {
+      ignore(
+        ctx.request_update_child_popup_frame(
+          popup_id=1,
+          x=20.0,
+          y=300.0,
+          width=200.0,
+          height=120.0,
+          visible=false,
+        ),
+      )
+    })
+    add_cmd(981, "ClearFocus", () => {
+      ignore(ctx.focus_manager().clear_focus())
+    })
+  })
+
+  @app.box(ctx)
+  ..bind_style(() => {
+    @layout.flex_column().with_size(
+      @layout.px(ctx.viewport_width()),
+      @layout.px(ctx.viewport_height()),
+    )
+  })
+  ..background(@locus.Color::from_rgb8(25, 194, 4))
+  ..children(root => {
+    // Row 1 (y=0..60): Focusable IME TextEditor + Layer 0 clickable counter button.
+    @app.box(root)
+    ..style(
+      @layout.flex_row()
+      .with_size(@layout.px(480.0), @layout.px(60.0))
+      .with_flex_shrink(0.0)
+      .with_padding(@layout.edges_uniform(12.0))
+      .with_column_gap(@layout.lp_px(12.0)),
+    )
+    ..children(top_bar => {
+      let ed = @app.text_editor(
+        top_bar,
+        initial_text="hello",
+        style=@editor.EditorViewStyle::new(
+          box_style=@layout.flex_column()
+            .with_size(@layout.px(240.0), @layout.px(36.0))
+            .with_flex_shrink(0.0),
+        ),
+        focus_key="sandwich-editor",
+        focused=true,
+      )
+      editor_focus_ref.val = Some(ed.focus_id)
+      ed.mount()
+
+      @app.button(top_bar, () => {
+        "Base=" +
+        base_clicks.get().to_string() +
+        " Ov=" +
+        overlay_clicks.get().to_string() +
+        " Cl=" +
+        close_attempts.get().to_string()
+      })
+      ..style(@layout.block_style().with_size(@layout.px(196.0), @layout.px(36.0)))
+      ..on_click(() => base_clicks.set(base_clicks.peek() + 1))
+      .mount()
+    })
+    .mount()
+
+    // Row 2 (y=60..180): ExternalView slot 1 (20,70,200,100) + Clipped ScrollView VideoSurface slot 2 (250,70,200,100).
+    @app.box(root)
+    ..style(
+      @layout.flex_row()
+      .with_size(@layout.px(480.0), @layout.px(120.0))
+      .with_flex_shrink(0.0),
+    )
+    ..children(mid_row => {
+      @app.native_slot(
+        mid_row,
+        slot_id=1,
+        kind=@app.NativeSlotKind::ExternalView,
+        z_order=1,
+        corner_radius=8.0,
+        visible=() => slot1_visible.get(),
+      )
+      ..bind_style(() => {
+        let shift = slot1_shift.get().to_double() * 10.0
+        @layout.block_style()
+        .with_size(@layout.px(200.0 + shift), @layout.px(100.0))
+        .with_flex_shrink(0.0)
+        .with_margin(
+          @layout.DimensionEdges::new(
+            @layout.px(10.0),
+            @layout.px(0.0),
+            @layout.px(0.0),
+            @layout.px(20.0 + shift),
+          ),
+        )
+      })
+      .mount()
+
+      @app.box(mid_row)
+      ..style(
+        @layout.block_style()
+        .with_size(@layout.px(200.0), @layout.px(100.0))
+        .with_flex_shrink(0.0)
+        .with_margin(
+          @layout.DimensionEdges::new(
+            @layout.px(10.0),
+            @layout.px(0.0),
+            @layout.px(0.0),
+            @layout.px(30.0),
+          ),
+        ),
+      )
+      ..children(sv_wrap => {
+        let sv_cfg = @widgets.ScrollViewConfig::new(
+          viewport_width=200.0,
+          viewport_height=100.0,
+          content_width=Some(200.0),
+          content_height=Some(400.0),
+          smooth_scroll=false,
+        )
+        match
+          @app.scroll_view(sv_wrap, config=sv_cfg, content=sc => {
+            @app.box(sc)
+            ..style(
+              @layout.block_style().with_size(@layout.px(200.0), @layout.px(40.0)),
+            )
+            .mount()
+            @app.native_slot(
+              sc,
+              slot_id=2,
+              kind=@app.NativeSlotKind::VideoSurface,
+              z_order=2,
+              corner_radius=12.0,
+            )
+            ..style(
+              @layout.block_style().with_size(
+                @layout.px(160.0),
+                @layout.px(100.0),
+              ),
+            )
+            .mount()
+            @app.box(sc)
+            ..style(
+              @layout.block_style().with_size(
+                @layout.px(200.0),
+                @layout.px(260.0),
+              ),
+            )
+            .mount()
+          }) {
+          Ok(sv) => scroll_ref.val = Some(sv)
+          Err(_) => ()
+        }
+      })
+      .mount()
+    })
+    .mount()
+
+    // Row 3 (y=180..240): Dynamic stress slot (slot_id = 100 + stress_gen).
+    @app.box(root)
+    ..style(
+      @layout.flex_row()
+      .with_size(@layout.px(480.0), @layout.px(60.0))
+      .with_flex_shrink(0.0)
+      .with_padding(@layout.edges_uniform(12.0)),
+    )
+    ..children(bot_row => {
+      bot_row.mount_dynamic(() => stress_active.get(), dyn_ctx => {
+        let g = stress_gen.peek()
+        let kind = if (g & 1) == 0 {
+          @app.NativeSlotKind::VideoSurface
+        } else {
+          @app.NativeSlotKind::ExternalView
+        }
+        @app.native_slot(
+          dyn_ctx,
+          slot_id=100 + g,
+          kind~,
+          z_order=10 + (g % 5),
+          corner_radius=(g % 8).to_double(),
+          visible=() => true,
+        )
+        ..style(@layout.block_style().with_size(@layout.px(80.0), @layout.px(30.0)))
+        .mount()
+      })
+    })
+    .mount()
+  })
+  .mount()
+}
+
+///|
 /// Creates a multi-window generational desktop window mounting the replaceable
 /// custom business root defined in `src/spine_native/app_entry.mbt`
 /// (`custom_app_root`). Returns packed 64-bit `WindowHandle` or `0UL`.
@@ -2357,6 +2709,44 @@ pub fn window_create_native_slot_probe(
   match
     registry.desktop.create_window(
       native_slot_probe_root,
+      width~,
+      height~,
+      scale_factor~,
+    ) {
+    Ok(handle) => attach_window_handle(handle)
+    Err(err) => {
+      stub_store_last_window_error(window_error_to_code(err))
+      0UL
+    }
+  }
+}
+
+///|
+/// Creates a multi-layer sandwich / focus / child popup / video probe window (`D-06`).
+/// Returns packed 64-bit `WindowHandle` or `0UL`.
+#export_name("prism_window_create_sandwich_probe")
+pub fn window_create_sandwich_probe(
+  width : Double,
+  height : Double,
+  scale_factor : Double,
+) -> UInt64 {
+  if registry.in_host_callback {
+    stub_store_last_window_error(ERR_REENTRANCY)
+    return 0UL
+  }
+  if !is_valid_positive_double(width) ||
+    !is_valid_positive_double(height) ||
+    !is_valid_positive_double(scale_factor) {
+    stub_store_last_window_error(ERR_INVALID_ARG)
+    return 0UL
+  }
+  if stub_has_window_vtable() == 0 {
+    stub_store_last_window_error(ERR_NO_VTABLE)
+    return 0UL
+  }
+  match
+    registry.desktop.create_window(
+      sandwich_probe_root,
       width~,
       height~,
       scale_factor~,
