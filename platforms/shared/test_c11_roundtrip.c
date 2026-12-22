@@ -8237,8 +8237,12 @@ static void test_m01_dual_plane_overlay_state_machine_hit_test_and_200_round_str
 
   /* 6. hit_test_overlay: empty == 0, NaN/Inf == 0, ContextMenu == 1, Modal + scrim == 1, closed == 0! */
   CHECK_EQ_I32(prism_bridge_window_hit_test_overlay(wh, 480.0, 320.0), 0, "empty overlay hit == 0");
-  double nan_v = 0.0 / 0.0;
-  double inf_v = 1.0 / 0.0;
+  uint64_t nan_bits = 0x7FF8000000000000ULL;
+  uint64_t inf_bits = 0x7FF0000000000000ULL;
+  double nan_v = 0.0;
+  double inf_v = 0.0;
+  memcpy(&nan_v, &nan_bits, sizeof(nan_v));
+  memcpy(&inf_v, &inf_bits, sizeof(inf_v));
   CHECK_EQ_I32(prism_bridge_window_hit_test_overlay(wh, nan_v, 10.0), 0, "NaN overlay hit == 0");
   CHECK_EQ_I32(prism_bridge_window_hit_test_overlay(wh, 10.0, inf_v), 0, "Inf overlay hit == 0");
 
@@ -8889,7 +8893,7 @@ static void test_m02_close_requested_and_lifecycle_vtable(void) {
   CHECK_EQ_I32(prism_bridge_window_dispatch_event_only(wh, &ev_cr), PRISM_OK, "vetoed CloseRequested dispatch_only");
   CHECK_EQ_I32(wctx.commit_calls, commits_before_only, "vetoed dispatch_only emitted 0 commits");
   CHECK_EQ_I32(prism_bridge_window_is_alive(wh), 1, "vetoed dispatch_only window still alive");
-  CHECK_EQ_I32(prism_bridge_window_get_router_stats().registered_windows, 1, "vetoed dispatch_only route kept");
+  CHECK(prism_bridge_window_get_router_stats().registered_windows == 1, "vetoed dispatch_only route kept");
 
   /* 5. Toggle allow_close = true (MenuCommand 950), then dispatch CloseRequested -> approved! */
   prism_host_event_t ev_allow = prism_event_menu_command(950, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
@@ -8911,7 +8915,7 @@ static void test_m02_close_requested_and_lifecycle_vtable(void) {
   memset(&diag, 0, sizeof(diag));
   CHECK_EQ_I32(prism_bridge_window_get_diagnostics(wh, &diag), PRISM_OK, "post-CloseRequested diag");
   CHECK_EQ_I32(diag.is_strictly_clean, 1, "post-CloseRequested is_strictly_clean == 1");
-  CHECK_EQ_I32(wctx.pool.active_count, 0, "post-CloseRequested text_pool active == 0");
+  CHECK(wctx.pool.active_count == 0U, "post-CloseRequested text_pool active == 0");
   CHECK_EQ_I32(wctx.pool.violation_count, 0, "post-CloseRequested text_pool violations == 0");
   CHECK_EQ_I32(prism_bridge_unregister_wake(wh, &wrec), PRISM_OK, "unregister probe wake");
   mw_win_ctx_deinit(&wctx);
