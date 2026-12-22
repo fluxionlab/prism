@@ -1396,3 +1396,179 @@ pub fn ImageUpdateWire::is_empty(self : ImageUpdateWire) -> Bool {
   self.removed_ids.is_empty() &&
   self.upserts.is_empty()
 }
+
+///|
+/// Little-endian magic for downlink `NativeSlotUpdate` packets (`"PRMS"`).
+pub const NATIVE_SLOT_UPDATE_MAGIC : UInt32 = 0x534D5250U
+
+///|
+/// Fixed top-level header byte length of a `NativeSlotUpdate` packet (`8 × i32 = 32B`, `32 % 8 == 0`).
+pub const NATIVE_SLOT_UPDATE_HEADER_BYTES : Int32 = 32
+
+///|
+/// Fixed encoded byte length of a single `NativeSlotRecordWire` (`6 × i32 + 9 × f64 = 96B`, `96 % 8 == 0`).
+pub const NATIVE_SLOT_RECORD_BYTES : Int32 = 96
+
+///|
+/// Minimum valid native surface slot identifier (`slot_id >= 1`).
+pub const NATIVE_SLOT_ID_MIN : Int32 = 1
+
+///|
+/// `NativeSlotUpdate` header flag bit: host clears all cached native slots before applying upserts.
+pub const NATIVE_SLOT_UPDATE_FLAG_FULL_RESET : Int32 = 1
+
+///|
+/// Valid bitmask for `NativeSlotUpdate` header flags.
+pub const NATIVE_SLOT_UPDATE_FLAGS_VALID_MASK : Int32 = 1
+
+///|
+/// Native surface slot kind wire tag: embedded external OS child view (e.g. CEF / WebView) (`1`).
+pub const NATIVE_SLOT_KIND_EXTERNAL_VIEW : Int32 = 1
+
+///|
+/// Native surface slot kind wire tag: hardware-accelerated video surface (`2`).
+pub const NATIVE_SLOT_KIND_VIDEO_SURFACE : Int32 = 2
+
+///|
+/// Minimum valid native surface slot kind wire tag.
+pub const NATIVE_SLOT_KIND_MIN : Int32 = 1
+
+///|
+/// Maximum valid native surface slot kind wire tag.
+pub const NATIVE_SLOT_KIND_MAX : Int32 = 2
+
+///|
+/// Native slot record flag bit: effective visibility after layout, `Display::None`,
+/// ancestor clip intersection, and user `visible` closure evaluation.
+pub const NATIVE_SLOT_FLAG_VISIBLE : Int32 = 1
+
+///|
+/// Native slot record flag bit: slot has an active ancestor clip rectangle (`clip_*` valid).
+pub const NATIVE_SLOT_FLAG_HAS_CLIP : Int32 = 2
+
+///|
+/// Valid bitmask for native slot record flags (`VISIBLE | HAS_CLIP`).
+pub const NATIVE_SLOT_FLAGS_VALID_MASK : Int32 = 3
+
+///|
+/// Computes the 8-byte aligned byte offset where upsert records start inside
+/// a `NativeSlotUpdate` wire packet given `remove_count`.
+pub fn native_slot_update_upserts_offset(remove_count : Int32) -> Int32 {
+  let rc = if remove_count < 0 { 0 } else { remove_count }
+  let pad = if (rc & 1) == 1 { 4 } else { 0 }
+  NATIVE_SLOT_UPDATE_HEADER_BYTES + rc * 4 + pad
+}
+
+///|
+/// Fixed-size 96-byte wire representation of a single native surface slot record
+/// inside `NativeSlotUpdateWire` (`"PRMS"` v1).
+#derive(Eq, Debug)
+pub(all) struct NativeSlotRecordWire {
+  slot_id : Int32
+  kind : Int32
+  z_order : Int32
+  flags : Int32
+  x : Double
+  y : Double
+  width : Double
+  height : Double
+  clip_x : Double
+  clip_y : Double
+  clip_width : Double
+  clip_height : Double
+  corner_radius : Double
+}
+
+///|
+/// Constructs a `NativeSlotRecordWire` with `flags` built from `visible` and `has_clip`.
+pub fn NativeSlotRecordWire::new(
+  slot_id~ : Int32,
+  kind~ : Int32,
+  z_order~ : Int32 = 0,
+  visible~ : Bool,
+  has_clip~ : Bool,
+  x~ : Double,
+  y~ : Double,
+  width~ : Double,
+  height~ : Double,
+  clip_x~ : Double = 0.0,
+  clip_y~ : Double = 0.0,
+  clip_width~ : Double = 0.0,
+  clip_height~ : Double = 0.0,
+  corner_radius~ : Double = 0.0,
+) -> NativeSlotRecordWire {
+  let mut flags : Int32 = 0
+  if visible {
+    flags = flags | NATIVE_SLOT_FLAG_VISIBLE
+  }
+  if has_clip {
+    flags = flags | NATIVE_SLOT_FLAG_HAS_CLIP
+  }
+  {
+    slot_id,
+    kind,
+    z_order,
+    flags,
+    x,
+    y,
+    width,
+    height,
+    clip_x,
+    clip_y,
+    clip_width,
+    clip_height,
+    corner_radius,
+  }
+}
+
+///|
+/// Returns `true` when `NATIVE_SLOT_FLAG_VISIBLE` is set.
+pub fn NativeSlotRecordWire::is_visible(self : NativeSlotRecordWire) -> Bool {
+  (self.flags & NATIVE_SLOT_FLAG_VISIBLE) != 0
+}
+
+///|
+/// Returns `true` when `NATIVE_SLOT_FLAG_HAS_CLIP` is set.
+pub fn NativeSlotRecordWire::has_clip(self : NativeSlotRecordWire) -> Bool {
+  (self.flags & NATIVE_SLOT_FLAG_HAS_CLIP) != 0
+}
+
+///|
+/// Downlink incremental native surface slot update packet (`"PRMS"` v1, 8-byte aligned).
+#derive(Eq, Debug)
+pub(all) struct NativeSlotUpdateWire {
+  seq : Int32
+  flags : Int32
+  removed_ids : Array[Int32]
+  upserts : Array[NativeSlotRecordWire]
+}
+
+///|
+/// Constructs a `NativeSlotUpdateWire` with header flags built from `full_reset`.
+pub fn NativeSlotUpdateWire::new(
+  seq~ : Int32,
+  full_reset~ : Bool,
+  removed_ids~ : Array[Int32],
+  upserts~ : Array[NativeSlotRecordWire],
+) -> NativeSlotUpdateWire {
+  let flags : Int32 = if full_reset {
+    NATIVE_SLOT_UPDATE_FLAG_FULL_RESET
+  } else {
+    0
+  }
+  { seq, flags, removed_ids, upserts }
+}
+
+///|
+/// Returns `true` when `NATIVE_SLOT_UPDATE_FLAG_FULL_RESET` is set.
+pub fn NativeSlotUpdateWire::is_full_reset(self : NativeSlotUpdateWire) -> Bool {
+  (self.flags & NATIVE_SLOT_UPDATE_FLAG_FULL_RESET) != 0
+}
+
+///|
+/// Returns `true` when this packet carries no reset, no removals, and no upserts.
+pub fn NativeSlotUpdateWire::is_empty(self : NativeSlotUpdateWire) -> Bool {
+  !self.is_full_reset() &&
+  self.removed_ids.is_empty() &&
+  self.upserts.is_empty()
+}

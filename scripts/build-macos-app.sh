@@ -339,6 +339,7 @@ SHARED_SRCS=(
   "$PRISM_ROOT/platforms/shared/prism_menu_tree.c"
   "$PRISM_ROOT/platforms/shared/prism_text_pool.c"
   "$PRISM_ROOT/platforms/shared/prism_image_pool.c"
+  "$PRISM_ROOT/platforms/shared/prism_native_slot_tree.c"
   "$PRISM_ROOT/platforms/shared/prism_spine_bridge.c"
 )
 MACOS_SRCS=(

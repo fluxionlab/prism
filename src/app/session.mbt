@@ -70,12 +70,14 @@ pub(all) struct SessionDiagnostics {
   a11y_clean : Bool
   shell_clean : Bool
   images_clean : Bool
+  native_slots_clean : Bool
   tracked_scene_shaped_texts : Int32
   tracked_text_nodes : Int32
   registered_node_cursors : Int32
   registered_hooks : Int32
   registered_editors : Int32
   registered_images : Int32
+  registered_native_slots : Int32
   disposed : Bool
 }
 
@@ -92,12 +94,14 @@ pub fn SessionDiagnostics::is_window_strictly_clean(
   self.a11y_clean &&
   self.shell_clean &&
   self.images_clean &&
+  self.native_slots_clean &&
   self.tracked_scene_shaped_texts == 0 &&
   self.tracked_text_nodes == 0 &&
   self.registered_node_cursors == 0 &&
   self.registered_hooks == 0 &&
   self.registered_editors == 0 &&
-  self.registered_images == 0
+  self.registered_images == 0 &&
+  self.registered_native_slots == 0
 }
 
 ///|
@@ -342,6 +346,9 @@ pub struct AppSession {
   priv mut last_image_update : @wire.ImageUpdateWire?
   priv mut last_image_update_wire : Bytes?
   priv mut pending_image_update_wire : Bytes?
+  priv mut last_native_slot_update : @wire.NativeSlotUpdateWire?
+  priv mut last_native_slot_update_wire : Bytes?
+  priv mut pending_native_slot_update_wire : Bytes?
   priv mut last_overlay_commit_wire : Bytes?
   priv mut pending_overlay_commit_wire : Bytes?
 }
@@ -424,6 +431,7 @@ pub fn AppSession::new_with_runtime(
     drop_router,
     cursors,
     images: ImageRegistry::new(),
+    native_slots: NativeSlotRegistry::new(rt),
     text_query,
     viewport_w,
     viewport_h,
@@ -489,6 +497,9 @@ pub fn AppSession::new_with_runtime(
     last_image_update: None,
     last_image_update_wire: None,
     pending_image_update_wire: None,
+    last_native_slot_update: None,
+    last_native_slot_update_wire: None,
+    pending_native_slot_update_wire: None,
     last_overlay_commit_wire: None,
     pending_overlay_commit_wire: None,
   }
@@ -1048,6 +1059,15 @@ pub fn AppSession::render_frame_wire(
       self.pending_image_update_wire = Some(img_wire)
     }
     None => self.pending_image_update_wire = None
+  }
+  match self.core.native_slots.sync(scene=self.core.scene) {
+    Some(slot_update) => {
+      let slot_wire = @wire.encode_native_slot_update(slot_update).unwrap()
+      self.last_native_slot_update = Some(slot_update)
+      self.last_native_slot_update_wire = Some(slot_wire)
+      self.pending_native_slot_update_wire = Some(slot_wire)
+    }
+    None => self.pending_native_slot_update_wire = None
   }
   let (acquired, retired) = self.collect_text_lifecycle_deltas()
   let cursor = self.resolve_cursor()
@@ -1609,6 +1629,14 @@ pub fn AppSession::destroy_wire(
     self.last_image_update = Some(image_reset)
     self.last_image_update_wire = Some(image_reset_wire)
     self.pending_image_update_wire = Some(image_reset_wire)
+    let native_slot_reset = self.core.native_slots.dispose_reset_update()
+    self.core.native_slots.dispose()
+    let native_slot_reset_wire = @wire.encode_native_slot_update(
+      native_slot_reset,
+    ).unwrap()
+    self.last_native_slot_update = Some(native_slot_reset)
+    self.last_native_slot_update_wire = Some(native_slot_reset_wire)
+    self.pending_native_slot_update_wire = Some(native_slot_reset_wire)
     let retired : Array[Int32] = []
     self.host_confirmed_ids.each((raw_id, _) => retired.push(raw_id))
     self.host_confirmed_ids.clear()
@@ -1974,6 +2002,7 @@ pub fn AppSession::diagnostics(self : AppSession) -> SessionDiagnostics {
     a11y_clean: self.core.a11y.diagnostics().is_clean(),
     shell_clean: self.shell_diagnostics().is_clean(),
     images_clean: self.core.images.is_clean(),
+    native_slots_clean: self.core.native_slots.is_clean(),
     tracked_scene_shaped_texts: tracked_scene_count,
     tracked_text_nodes: self.core.text_nodes.length(),
     registered_node_cursors: self.core.cursors.active_count(),
@@ -1989,6 +2018,7 @@ pub fn AppSession::diagnostics(self : AppSession) -> SessionDiagnostics {
     self.core.captured_pointer_ids.length(),
     registered_editors: self.core.editors.length(),
     registered_images: self.core.images.live_count(),
+    registered_native_slots: self.core.native_slots.live_count(),
     disposed: self.disposed,
   }
 }
@@ -2511,5 +2541,46 @@ pub fn AppSession::take_pending_image_update_wire(self : AppSession) -> Bytes? {
 pub fn AppSession::request_image_full_reset(self : AppSession) -> Unit {
   if !self.disposed {
     self.core.images.request_full_reset()
+  }
+}
+
+///|
+/// Returns the number of currently live `native_slot` declarations registered in this window.
+pub fn AppSession::native_slot_count(self : AppSession) -> Int32 {
+  self.core.native_slots.live_count()
+}
+
+///|
+/// Returns the most recent non-empty `NativeSlotUpdateWire` produced by `render_frame_wire`
+/// or teardown, if any.
+pub fn AppSession::last_native_slot_update(
+  self : AppSession,
+) -> @wire.NativeSlotUpdateWire? {
+  self.last_native_slot_update
+}
+
+///|
+/// Returns the most recently encoded non-empty `"PRMS"` v1 `NativeSlotUpdateWire` bytes, if any.
+pub fn AppSession::last_native_slot_update_wire(self : AppSession) -> Bytes? {
+  self.last_native_slot_update_wire
+}
+
+///|
+/// Takes and clears the pending encoded `"PRMS"` v1 `NativeSlotUpdateWire` emitted by
+/// the latest frame or teardown (returns `None` when no native slot delta occurred).
+pub fn AppSession::take_pending_native_slot_update_wire(
+  self : AppSession,
+) -> Bytes? {
+  let out = self.pending_native_slot_update_wire
+  self.pending_native_slot_update_wire = None
+  out
+}
+
+///|
+/// Forces the next rendered frame to emit a `full_reset` `"PRMS"` native slot update
+/// re-syncing all currently live native surface slots.
+pub fn AppSession::request_native_slot_full_reset(self : AppSession) -> Unit {
+  if !self.disposed {
+    self.core.native_slots.request_full_reset()
   }
 }

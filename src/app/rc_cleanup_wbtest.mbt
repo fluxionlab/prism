@@ -251,3 +251,58 @@ test "wb rc-cleanup: dead-scope builders never retain closures and AppCore/Deskt
   ignore(captured_a11y.val)
   ignore(dead_scope_ref.val)
 }
+
+///|
+test "wb rc-cleanup: native_slot ScopedCell visible closure clears on OwnerScope::dispose and destroy_wire" {
+  let show_dyn_ref : Ref[@delta.Atom[Bool]?] = Ref(None)
+  let captured_core : Ref[AppCore?] = Ref(None)
+
+  let root : (ViewCtx) -> Unit = ctx => {
+    let show_dyn = ctx.atom(true)
+    show_dyn_ref.val = Some(show_dyn)
+    captured_core.val = Some(ctx.core)
+    box(ctx)
+    ..style(@layout.flex_column().with_size(@layout.px(320.0), @layout.px(200.0)))
+    ..children(col => {
+      native_slot(col, slot_id=1, visible=() => true)
+      ..style(@layout.block_style().with_size(@layout.px(100.0), @layout.px(50.0)))
+      .mount()
+      col.mount_dynamic(() => show_dyn.get(), dyn_ctx => {
+        native_slot(
+          dyn_ctx,
+          slot_id=2,
+          kind=NativeSlotKind::VideoSurface,
+          visible=() => true,
+        )
+        ..style(@layout.block_style().with_size(@layout.px(100.0), @layout.px(50.0)))
+        .mount()
+      })
+    })
+    .mount()
+  }
+
+  let host = VirtualHost::new(root, width=320.0, height=200.0)
+  let core = captured_core.val.unwrap()
+  assert_eq(core.native_slots.entries.length(), 2)
+  let cell1 = core.native_slots.entries.get(1).unwrap().visible_fn
+  let cell2 = core.native_slots.entries.get(2).unwrap().visible_fn
+  assert_true(cell1.get() is Some(_))
+  assert_true(cell2.get() is Some(_))
+
+  // Unmount dynamic child scope -> slot 2 removed and its ScopedCell cleared
+  show_dyn_ref.val.unwrap().set(false)
+  ignore(host.send_event(@wire.HostEvent::IdleTick).unwrap())
+  assert_eq(core.native_slots.entries.length(), 1)
+  assert_true(cell2.get() is None)
+  assert_false(cell2.is_alive())
+  assert_true(cell1.get() is Some(_))
+
+  // Close window -> destroy_wire clears slot 1 ScopedCell and empties registry
+  ignore(host.close().unwrap())
+  assert_eq(core.native_slots.entries.length(), 0)
+  assert_true(cell1.get() is None)
+  assert_false(cell1.is_alive())
+  assert_true(core.native_slots.is_clean())
+  let diag = host.diagnostics()
+  assert_true(diag.is_all_strictly_clean())
+}

@@ -243,6 +243,13 @@ extern "C" fn stub_window_emit_overlay_frame_commit(
 ) -> Unit = "prism_stub_window_emit_overlay_frame_commit"
 
 ///|
+#borrow(update_bytes)
+extern "C" fn stub_window_emit_native_slot_update(
+  window_handle : UInt64,
+  update_bytes : Bytes,
+) -> Unit = "prism_stub_window_emit_native_slot_update"
+
+///|
 #borrow(out_rect_doubles)
 extern "C" fn stub_window_caret_rect(
   window_handle : UInt64,
@@ -784,6 +791,22 @@ fn emit_window_overlay_commit_guarded(
       let prev = registry.in_host_callback
       registry.in_host_callback = true
       stub_window_emit_overlay_frame_commit(window_handle, overlay_bytes)
+      registry.in_host_callback = prev
+    }
+    _ => ()
+  }
+}
+
+///|
+fn emit_window_native_slot_guarded(
+  window_handle : UInt64,
+  handle : @wire.WindowHandle,
+) -> Unit {
+  match registry.desktop.take_pending_native_slot_update_wire(handle) {
+    Ok(Some(slot_bytes)) => {
+      let prev = registry.in_host_callback
+      registry.in_host_callback = true
+      stub_window_emit_native_slot_update(window_handle, slot_bytes)
       registry.in_host_callback = prev
     }
     _ => ()
@@ -1983,6 +2006,162 @@ fn wake_lifecycle_probe_root(ctx : @app.ViewCtx) -> Unit {
 }
 
 ///|
+/// Probe root exercising `native_slot(...)`, unclipped vs clipped (`ScrollView`)
+/// geometry, `visible` closure, `Display::None`, `OwnerScope` dynamic unmount,
+/// and 200-round dynamic add/remove stress via MenuBar commands (`960..966`)
+/// for end-to-end C11 ABI verification (`M-03.1`).
+fn native_slot_probe_root(ctx : @app.ViewCtx) -> Unit {
+  let slot1_visible = ctx.atom(true)
+  let slot1_display_none = ctx.atom(false)
+  let slot1_shift = ctx.atom(0)
+  let show_slot3 = ctx.atom(true)
+  let stress_active = ctx.atom(false)
+  let stress_gen = ctx.atom(0)
+  let scroll_ref : Ref[@widgets.ScrollView?] = Ref(None)
+
+  ctx.set_menu_bar((bar, scope) => {
+    let menu = bar.add_submenu("NativeSlotProbe", scope~)
+    let add_cmd = (raw_id : Int32, title : String, action : () -> Unit) => {
+      let cid = match @shell.MenuCommandId::from_raw(raw_id) {
+        Some(id) => id
+        None => bar.allocate_command_id()
+      }
+      ignore(bar.add_action(title, cid, parent=menu, on_command=action, scope~))
+    }
+    add_cmd(960, "ToggleSlot1Visible", () => {
+      slot1_visible.set(!slot1_visible.peek())
+    })
+    add_cmd(961, "ToggleSlot1DisplayNone", () => {
+      slot1_display_none.set(!slot1_display_none.peek())
+    })
+    add_cmd(962, "ShiftSlot1", () => {
+      slot1_shift.set(slot1_shift.peek() + 1)
+    })
+    add_cmd(963, "ScrollSlot2Out", () => {
+      match scroll_ref.val {
+        Some(sv) => ignore(sv.set_scroll_offset(0.0, 220.0))
+        None => ()
+      }
+    })
+    add_cmd(964, "ScrollSlot2In", () => {
+      match scroll_ref.val {
+        Some(sv) => ignore(sv.set_scroll_offset(0.0, 0.0))
+        None => ()
+      }
+    })
+    add_cmd(965, "ToggleSlot3Mount", () => {
+      show_slot3.set(!show_slot3.peek())
+    })
+    add_cmd(966, "StepStressSlot", () => {
+      if stress_active.peek() {
+        stress_active.set(false)
+      } else {
+        stress_gen.set(stress_gen.peek() + 1)
+        stress_active.set(true)
+      }
+    })
+  })
+
+  @app.box(ctx)
+  ..style(@layout.flex_column().with_size(@layout.px(400.0), @layout.px(320.0)))
+  ..children(root => {
+    // 1. Unclipped ExternalView slot (slot_id = 1)
+    @app.native_slot(
+      root,
+      slot_id=1,
+      kind=@app.NativeSlotKind::ExternalView,
+      z_order=1,
+      corner_radius=6.0,
+      visible=() => slot1_visible.get(),
+    )
+    ..bind_style(() => {
+      let shift = slot1_shift.get().to_double() * 10.0
+      let base = @layout.block_style()
+        .with_size(@layout.px(180.0 + shift), @layout.px(60.0))
+        .with_margin(@layout.DimensionEdges::new(
+          @layout.px(10.0),
+          @layout.px(0.0),
+          @layout.px(0.0),
+          @layout.px(20.0 + shift),
+        ))
+      if slot1_display_none.get() {
+        base.with_display(@layout.Display::None)
+      } else {
+        base
+      }
+    })
+    .mount()
+
+    // 2. Clipped ScrollView containing VideoSurface slot (slot_id = 2)
+    let sv_cfg = @widgets.ScrollViewConfig::new(
+      viewport_width=200.0,
+      viewport_height=100.0,
+      content_width=Some(200.0),
+      content_height=Some(400.0),
+      smooth_scroll=false,
+    )
+    match
+      @app.scroll_view(root, config=sv_cfg, content=sc => {
+        @app.box(sc)
+        ..style(@layout.block_style().with_size(@layout.px(200.0), @layout.px(40.0)))
+        .mount()
+        @app.native_slot(
+          sc,
+          slot_id=2,
+          kind=@app.NativeSlotKind::VideoSurface,
+          z_order=2,
+          corner_radius=12.0,
+        )
+        ..style(@layout.block_style().with_size(@layout.px(160.0), @layout.px(100.0)))
+        .mount()
+        @app.box(sc)
+        ..style(@layout.block_style().with_size(@layout.px(200.0), @layout.px(260.0)))
+        .mount()
+      }) {
+      Ok(sv) => {
+        scroll_ref.val = Some(sv)
+        root.scope().on_cleanup(() => scroll_ref.val = None)
+      }
+      Err(_) => ()
+    }
+
+    // 3. Dynamic OwnerScope slot (slot_id = 3)
+    root.mount_dynamic(() => show_slot3.get(), dyn_ctx => {
+      @app.native_slot(
+        dyn_ctx,
+        slot_id=3,
+        kind=@app.NativeSlotKind::ExternalView,
+        z_order=3,
+        corner_radius=0.0,
+      )
+      ..style(@layout.block_style().with_size(@layout.px(120.0), @layout.px(40.0)))
+      .mount()
+    })
+
+    // 4. Stress dynamic slot (slot_id = 100 + stress_gen)
+    root.mount_dynamic(() => stress_active.get(), dyn_ctx => {
+      let g = stress_gen.peek()
+      let kind = if (g & 1) == 0 {
+        @app.NativeSlotKind::VideoSurface
+      } else {
+        @app.NativeSlotKind::ExternalView
+      }
+      @app.native_slot(
+        dyn_ctx,
+        slot_id=100 + g,
+        kind~,
+        z_order=10 + (g % 5),
+        corner_radius=(g % 8).to_double(),
+        visible=() => true,
+      )
+      ..style(@layout.block_style().with_size(@layout.px(80.0), @layout.px(30.0)))
+      .mount()
+    })
+  })
+  .mount()
+}
+
+///|
 /// Creates a multi-window generational desktop window mounting the replaceable
 /// custom business root defined in `src/spine_native/app_entry.mbt`
 /// (`custom_app_root`). Returns packed 64-bit `WindowHandle` or `0UL`.
@@ -2140,6 +2319,44 @@ pub fn window_create_wake_lifecycle_probe(
   match
     registry.desktop.create_window(
       wake_lifecycle_probe_root,
+      width~,
+      height~,
+      scale_factor~,
+    ) {
+    Ok(handle) => attach_window_handle(handle)
+    Err(err) => {
+      stub_store_last_window_error(window_error_to_code(err))
+      0UL
+    }
+  }
+}
+
+///|
+/// Creates a native surface slot (`"PRMS"` v1) probe window (`M-03.1`).
+/// Returns packed 64-bit `WindowHandle` or `0UL`.
+#export_name("prism_window_create_native_slot_probe")
+pub fn window_create_native_slot_probe(
+  width : Double,
+  height : Double,
+  scale_factor : Double,
+) -> UInt64 {
+  if registry.in_host_callback {
+    stub_store_last_window_error(ERR_REENTRANCY)
+    return 0UL
+  }
+  if !is_valid_positive_double(width) ||
+    !is_valid_positive_double(height) ||
+    !is_valid_positive_double(scale_factor) {
+    stub_store_last_window_error(ERR_INVALID_ARG)
+    return 0UL
+  }
+  if stub_has_window_vtable() == 0 {
+    stub_store_last_window_error(ERR_NO_VTABLE)
+    return 0UL
+  }
+  match
+    registry.desktop.create_window(
+      native_slot_probe_root,
       width~,
       height~,
       scale_factor~,
@@ -2434,6 +2651,7 @@ pub fn window_render_frame(window_handle : UInt64) -> Int32 {
       emit_window_image_guarded(window_handle, handle)
       emit_window_commit_guarded(window_handle, commit_bytes)
       emit_window_overlay_commit_guarded(window_handle, handle)
+      emit_window_native_slot_guarded(window_handle, handle)
       emit_window_a11y_guarded(window_handle, handle)
       emit_window_menu_guarded(window_handle, handle)
       STATUS_OK
@@ -2486,6 +2704,7 @@ pub fn window_dispatch_event_only_wire(
       emit_window_image_guarded(window_handle, handle)
       emit_window_commit_guarded(window_handle, teardown_bytes)
       emit_window_overlay_commit_guarded(window_handle, handle)
+      emit_window_native_slot_guarded(window_handle, handle)
       emit_window_a11y_guarded(window_handle, handle)
       emit_window_menu_guarded(window_handle, handle)
       STATUS_OK
@@ -2534,6 +2753,7 @@ pub fn window_dispatch_event_wire(
       emit_window_image_guarded(window_handle, handle)
       emit_window_commit_guarded(window_handle, commit_bytes)
       emit_window_overlay_commit_guarded(window_handle, handle)
+      emit_window_native_slot_guarded(window_handle, handle)
       emit_window_a11y_guarded(window_handle, handle)
       emit_window_menu_guarded(window_handle, handle)
       STATUS_OK
@@ -2712,6 +2932,7 @@ pub fn window_destroy(window_handle : UInt64) -> Int32 {
       emit_window_image_guarded(window_handle, handle)
       emit_window_commit_guarded(window_handle, commit_bytes)
       emit_window_overlay_commit_guarded(window_handle, handle)
+      emit_window_native_slot_guarded(window_handle, handle)
       emit_window_a11y_guarded(window_handle, handle)
       emit_window_menu_guarded(window_handle, handle)
       STATUS_OK
@@ -2946,6 +3167,23 @@ pub fn window_request_image_full_reset(window_handle : UInt64) -> Int32 {
     None => return ERR_STALE_WINDOW
   }
   match registry.desktop.request_image_full_reset(handle) {
+    Ok(_) => STATUS_OK
+    Err(err) => window_error_to_code(err)
+  }
+}
+
+///|
+/// Requests a `full_reset` `"PRMS"` native slot update on the next rendered frame of `window_handle`.
+#export_name("prism_window_request_native_slot_full_reset")
+pub fn window_request_native_slot_full_reset(window_handle : UInt64) -> Int32 {
+  if registry.in_host_callback {
+    return ERR_REENTRANCY
+  }
+  let handle = match @wire.WindowHandle::from_u64(window_handle) {
+    Some(h) => h
+    None => return ERR_STALE_WINDOW
+  }
+  match registry.desktop.request_native_slot_full_reset(handle) {
     Ok(_) => STATUS_OK
     Err(err) => window_error_to_code(err)
   }

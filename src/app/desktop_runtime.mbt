@@ -21,6 +21,7 @@ priv struct WindowSlot {
   mut pending_teardown_a11y_wire : Bytes?
   mut pending_teardown_menu_wire : Bytes?
   mut pending_teardown_image_wire : Bytes?
+  mut pending_teardown_native_slot_wire : Bytes?
   mut pending_teardown_overlay_wire : Bytes?
 }
 
@@ -174,6 +175,7 @@ pub fn DesktopRuntime::create_window(
     slot.pending_teardown_a11y_wire = None
     slot.pending_teardown_menu_wire = None
     slot.pending_teardown_image_wire = None
+    slot.pending_teardown_native_slot_wire = None
     slot.pending_teardown_overlay_wire = None
     @wire.WindowHandle::new(window_id=idx + 1, host_generation=slot.generation)
   } else {
@@ -187,6 +189,7 @@ pub fn DesktopRuntime::create_window(
       pending_teardown_a11y_wire: None,
       pending_teardown_menu_wire: None,
       pending_teardown_image_wire: None,
+      pending_teardown_native_slot_wire: None,
       pending_teardown_overlay_wire: None,
     })
     @wire.WindowHandle::new(window_id=idx + 1, host_generation=1)
@@ -564,6 +567,7 @@ pub fn DesktopRuntime::destroy_window_wire(
       let teardown_a11y = session.take_pending_a11y_update_wire()
       let teardown_menu = session.take_pending_menu_update_wire()
       let teardown_image = session.take_pending_image_update_wire()
+      let teardown_native_slot = session.take_pending_native_slot_update_wire()
       let teardown_overlay = session.take_pending_overlay_commit_wire()
       let diag = session.diagnostics()
       let stats = session.last_stats()
@@ -575,6 +579,7 @@ pub fn DesktopRuntime::destroy_window_wire(
       slot.pending_teardown_a11y_wire = teardown_a11y
       slot.pending_teardown_menu_wire = teardown_menu
       slot.pending_teardown_image_wire = teardown_image
+      slot.pending_teardown_native_slot_wire = teardown_native_slot
       slot.pending_teardown_overlay_wire = teardown_overlay
       slot.generation = bump_generation(slot.generation)
       self.free_slots.push(idx)
@@ -1239,6 +1244,53 @@ pub fn DesktopRuntime::take_pending_image_update_wire(
       Ok(out)
     }
     _ => Err(WindowError::StaleWindowHandle)
+  }
+}
+
+///|
+/// Takes and clears the pending encoded `"PRMS"` v1 `NativeSlotUpdateWire` emitted
+/// by the latest frame or teardown for `handle`.
+pub fn DesktopRuntime::take_pending_native_slot_update_wire(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[Bytes?, WindowError] {
+  if !handle.is_valid() {
+    return Err(WindowError::StaleWindowHandle)
+  }
+  let idx = handle.window_id - 1
+  if idx < 0 || idx >= self.slots.length() {
+    return Err(WindowError::StaleWindowHandle)
+  }
+  let slot = self.slots[idx]
+  if slot.generation == handle.host_generation {
+    match slot.session {
+      Some(session) if !session.is_disposed() =>
+        return Ok(session.take_pending_native_slot_update_wire())
+      _ => ()
+    }
+  }
+  match slot.last_destroyed_handle {
+    Some(dh) if dh == handle => {
+      let out = slot.pending_teardown_native_slot_wire
+      slot.pending_teardown_native_slot_wire = None
+      Ok(out)
+    }
+    _ => Err(WindowError::StaleWindowHandle)
+  }
+}
+
+///|
+/// Forces the next rendered frame on `handle` to emit a `full_reset` `"PRMS"` native slot update.
+pub fn DesktopRuntime::request_native_slot_full_reset(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[Unit, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => {
+      session.request_native_slot_full_reset()
+      Ok(())
+    }
   }
 }
 

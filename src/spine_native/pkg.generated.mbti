@@ -60,6 +60,8 @@ pub fn window_create_clock_probe_with_platform(Double, Double, Double, Int32) ->
 
 pub fn window_create_image_probe(Double, Double, Double) -> UInt64
 
+pub fn window_create_native_slot_probe(Double, Double, Double) -> UInt64
+
 pub fn window_create_platform_probe_with_platform(Double, Double, Double, Int32) -> UInt64
 
 pub fn window_create_utf16_probe(Double, Double, Double) -> UInt64
@@ -115,6 +117,8 @@ pub fn window_request_a11y_full_reset(UInt64) -> Int32
 pub fn window_request_image_full_reset(UInt64) -> Int32
 
 pub fn window_request_menu_full_reset(UInt64) -> Int32
+
+pub fn window_request_native_slot_full_reset(UInt64) -> Int32
 
 pub fn window_set_platform(UInt64, Int32) -> Int32
 

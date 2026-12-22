@@ -62,6 +62,11 @@ typedef struct prism_window_lifecycle_callbacks {
   prism_window_request_close_window_fn request_close_window;
 } prism_window_lifecycle_callbacks_t;
 
+typedef struct prism_window_native_slot_callbacks {
+  void *user_data;
+  prism_window_on_native_slot_update_fn on_native_slot_update;
+} prism_window_native_slot_callbacks_t;
+
 typedef struct prism_window_router_stats {
   int64_t registered_windows;
   int64_t dropped_measure_callbacks;
@@ -73,6 +78,7 @@ typedef struct prism_window_router_stats {
   int64_t dropped_image_callbacks;
   int64_t dropped_overlay_callbacks;
   int64_t dropped_lifecycle_callbacks;
+  int64_t dropped_native_slot_callbacks;
 } prism_window_router_stats_t;
 
 /*
@@ -246,6 +252,14 @@ int32_t prism_bridge_window_create_clock_probe_with_platform(
 
 /* Creates a generational wake/close-interception/lifecycle probe window. */
 int32_t prism_bridge_window_create_wake_lifecycle_probe(
+    double width,
+    double height,
+    double scale_factor,
+    const prism_window_callbacks_t *callbacks,
+    uint64_t *out_handle);
+
+/* Creates a generational native surface slot ("PRMS" v1) probe window. */
+int32_t prism_bridge_window_create_native_slot_probe(
     double width,
     double height,
     double scale_factor,
@@ -457,6 +471,19 @@ int32_t prism_bridge_window_set_image_callbacks(
 
 /* Requests a full-reset ImageUpdate on the next rendered frame for `window_handle`. */
 int32_t prism_bridge_window_request_image_full_reset(uint64_t window_handle);
+
+/* ---- Per-window NativeSlotUpdate ("PRMS" v1) callbacks (D-02) ---- */
+
+/*
+ * Attaches or clears (when `callbacks == NULL`) optional per-window NativeSlotUpdate
+ * ("PRMS" v1) delivery for a registered `window_handle`.
+ */
+int32_t prism_bridge_window_set_native_slot_callbacks(
+    uint64_t window_handle,
+    const prism_window_native_slot_callbacks_t *callbacks);
+
+/* Requests a full-reset NativeSlotUpdate on the next rendered frame for `window_handle`. */
+int32_t prism_bridge_window_request_native_slot_full_reset(uint64_t window_handle);
 
 /*
  * Registers/updates/releases images in MoonBit's `DesktopRuntime` image registry

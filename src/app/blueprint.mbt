@@ -148,6 +148,7 @@ priv struct AppCore {
   drop_router : @shell.DropRouter
   cursors : @widgets.CursorRegistry
   images : ImageRegistry
+  native_slots : NativeSlotRegistry
   text_query : DelegatingTextLayoutQuery
   viewport_w : @delta.Atom[Double]
   viewport_h : @delta.Atom[Double]

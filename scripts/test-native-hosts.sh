@@ -179,6 +179,7 @@ if [[ "$RUN_C11" -eq 1 ]]; then
     "$ROOT_DIR/platforms/shared/prism_menu_tree.c"
     "$ROOT_DIR/platforms/shared/prism_text_pool.c"
     "$ROOT_DIR/platforms/shared/prism_image_pool.c"
+    "$ROOT_DIR/platforms/shared/prism_native_slot_tree.c"
     "$ROOT_DIR/platforms/shared/prism_spine_bridge.c"
     "$ROOT_DIR/platforms/shared/test_c11_roundtrip.c"
   )
@@ -209,6 +210,7 @@ if [[ "$RUN_C11" -eq 1 ]]; then
 #include "prism_menu_tree.h"
 #include "prism_text_pool.h"
 #include "prism_image_pool.h"
+#include "prism_native_slot_tree.h"
 #include "prism_spine_bridge.h"
 int main() { return PRISM_OK; }
 EOF
@@ -253,6 +255,7 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
     "$ROOT_DIR/platforms/shared/prism_menu_tree.c"
     "$ROOT_DIR/platforms/shared/prism_text_pool.c"
     "$ROOT_DIR/platforms/shared/prism_image_pool.c"
+    "$ROOT_DIR/platforms/shared/prism_native_slot_tree.c"
     "$ROOT_DIR/platforms/shared/prism_spine_bridge.c"
   )
   MACOS_HOST_OBJC_SRCS=(
@@ -537,6 +540,7 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
     "$ROOT_DIR/platforms/shared/prism_menu_tree.c"
     "$ROOT_DIR/platforms/shared/prism_text_pool.c"
     "$ROOT_DIR/platforms/shared/prism_image_pool.c"
+    "$ROOT_DIR/platforms/shared/prism_native_slot_tree.c"
     "$ROOT_DIR/platforms/shared/prism_spine_bridge.c"
   )
   WIN_HOST_CPP_SRCS=(

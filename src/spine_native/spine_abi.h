@@ -16,6 +16,7 @@ extern "C" {
 #define PRISM_WINDOW_IMAGE_ABI_VERSION 1U
 #define PRISM_WINDOW_OVERLAY_ABI_VERSION 1U
 #define PRISM_WINDOW_LIFECYCLE_ABI_VERSION 1U
+#define PRISM_WINDOW_NATIVE_SLOT_ABI_VERSION 1U
 
 /* Child popup behavior flags for prism_window_lifecycle_vtable_t (D-04) */
 #define PRISM_POPUP_FLAG_NONE 0U
@@ -455,6 +456,25 @@ typedef struct prism_window_lifecycle_vtable {
 } prism_window_lifecycle_vtable_t;
 
 /*
+ * Optional per-window native surface slot update callback table (ABI v1, D-02).
+ * `update_bytes` is a borrowed 8-byte aligned little-endian NativeSlotUpdate
+ * ("PRMS" v1) buffer valid ONLY for the duration of this callback (`in_host_callback`
+ * guard is active; hosts MUST NOT retain the pointer or synchronously re-enter MoonBit).
+ */
+typedef void (*prism_window_on_native_slot_update_fn)(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *update_bytes,
+    int32_t update_len);
+
+typedef struct prism_window_native_slot_vtable {
+  uint32_t abi_version;
+  uint32_t struct_size;
+  void *user_data;
+  prism_window_on_native_slot_update_fn on_native_slot_update;
+} prism_window_native_slot_vtable_t;
+
+/*
  * Thread-safe cross-thread wake callback registered by native hosts to wake
  * the UI thread run loop (`D-01`). Invoked AFTER releasing internal wake lock
  * and NEVER touches MoonBit Perceus RC.
@@ -653,6 +673,9 @@ void prism_spine_clear_window_overlay_vtable(void);
 int32_t prism_spine_set_window_lifecycle_vtable(
     const prism_window_lifecycle_vtable_t *vtable);
 void prism_spine_clear_window_lifecycle_vtable(void);
+int32_t prism_spine_set_window_native_slot_vtable(
+    const prism_window_native_slot_vtable_t *vtable);
+void prism_spine_clear_window_native_slot_vtable(void);
 int32_t prism_spine_last_window_error(void);
 int32_t prism_spine_read_last_diagnostics(prism_session_diagnostics_t *out_diag);
 int32_t prism_spine_read_last_frame_stats(prism_frame_stats_t *out_stats);

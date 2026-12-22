@@ -668,18 +668,21 @@ pub(all) struct VirtualHostDiagnostics {
   pool_active_count : Int32
   pool_violations : Int32
   host_image_count : Int32
+  host_native_slot_count : Int32
 }
 
 ///|
 /// Returns `true` iff `@delta`, `@layout`, `@locus` (scene + router), coordinator
-/// tables, host image mirror, and the host shaped-text pool are all strictly clean with zero violations.
+/// tables, host image mirror, host native slot mirror, and the host shaped-text pool
+/// are all strictly clean with zero violations.
 pub fn VirtualHostDiagnostics::is_all_strictly_clean(
   self : VirtualHostDiagnostics,
 ) -> Bool {
   self.session.is_strictly_clean() &&
   self.pool_active_count == 0 &&
   self.pool_violations == 0 &&
-  self.host_image_count == 0
+  self.host_image_count == 0 &&
+  self.host_native_slot_count == 0
 }
 
 ///|
@@ -690,6 +693,7 @@ pub struct VirtualHost {
   priv session : AppSession
   priv pool : ShapedTextPool
   priv host_images : Map[Int32, @wire.ImageSourceWire]
+  priv host_native_slots : Map[Int32, @wire.NativeSlotRecordWire]
   priv mut backing_draw_count : Int32
   priv mut skipped_noop_frames : Int32
   priv mut clear_only_frames : Int32
@@ -723,6 +727,7 @@ pub fn VirtualHost::new(
     session,
     pool,
     host_images: Map([]),
+    host_native_slots: Map([]),
     backing_draw_count: 0,
     skipped_noop_frames: 0,
     clear_only_frames: 0,
@@ -771,6 +776,18 @@ fn VirtualHost::apply_commit_wire(
         Err(e) => return Err(e)
         Ok(decoded_img) =>
           apply_image_update_to_mirror(self.host_images, decoded_img)
+      }
+    None => ()
+  }
+  match self.session.take_pending_native_slot_update_wire() {
+    Some(slot_wire) =>
+      match @wire.decode_native_slot_update(slot_wire) {
+        Err(e) => return Err(e)
+        Ok(decoded_slot) =>
+          apply_native_slot_update_to_mirror(
+            self.host_native_slots,
+            decoded_slot,
+          )
       }
     None => ()
   }
@@ -1154,6 +1171,7 @@ pub fn VirtualHost::diagnostics(self : VirtualHost) -> VirtualHostDiagnostics {
     pool_active_count: self.pool.active_count(),
     pool_violations: self.pool.violation_count(),
     host_image_count: self.host_images.length(),
+    host_native_slot_count: self.host_native_slots.length(),
   }
 }
 
@@ -1280,6 +1298,41 @@ pub fn VirtualHost::host_image_source(
   id : @locus.ImageId,
 ) -> @wire.ImageSourceWire? {
   self.host_images.get(id.to_raw())
+}
+
+///|
+/// Returns the number of live `native_slot` declarations registered in the session.
+pub fn VirtualHost::native_slot_count(self : VirtualHost) -> Int32 {
+  self.session.native_slot_count()
+}
+
+///|
+/// Returns the most recent non-empty decoded `NativeSlotUpdateWire` produced by the session.
+pub fn VirtualHost::last_native_slot_update(
+  self : VirtualHost,
+) -> @wire.NativeSlotUpdateWire? {
+  self.session.last_native_slot_update()
+}
+
+///|
+/// Returns the most recently encoded non-empty `"PRMS"` v1 wire bytes produced by the session.
+pub fn VirtualHost::last_native_slot_update_wire(self : VirtualHost) -> Bytes? {
+  self.session.last_native_slot_update_wire()
+}
+
+///|
+/// Returns the count of native slots currently live in `VirtualHost`'s decoded `"PRMS"` mirror.
+pub fn VirtualHost::host_native_slot_count(self : VirtualHost) -> Int32 {
+  self.host_native_slots.length()
+}
+
+///|
+/// Returns the decoded `NativeSlotRecordWire` currently stored in `VirtualHost`'s mirror for `slot_id`.
+pub fn VirtualHost::host_native_slot(
+  self : VirtualHost,
+  slot_id : Int32,
+) -> @wire.NativeSlotRecordWire? {
+  self.host_native_slots.get(slot_id)
 }
 
 ///|

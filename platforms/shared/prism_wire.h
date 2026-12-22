@@ -118,6 +118,24 @@ extern "C" {
 #define PRISM_IMAGE_SOURCE_MIN 0
 #define PRISM_IMAGE_SOURCE_MAX 2
 
+/* NativeSlotUpdate ("PRMS" v1) wire constants matching src/wire/types.mbt (D-02) */
+#define PRISM_NATIVE_SLOT_UPDATE_MAGIC 0x534D5250U /* "PRMS" LE */
+#define PRISM_NATIVE_SLOT_UPDATE_HEADER_BYTES 32
+#define PRISM_NATIVE_SLOT_RECORD_BYTES 96
+#define PRISM_NATIVE_SLOT_ID_MIN 1
+
+#define PRISM_NATIVE_SLOT_UPDATE_FLAG_FULL_RESET 1
+#define PRISM_NATIVE_SLOT_UPDATE_FLAGS_VALID_MASK 1
+
+#define PRISM_NATIVE_SLOT_KIND_EXTERNAL_VIEW 1
+#define PRISM_NATIVE_SLOT_KIND_VIDEO_SURFACE 2
+#define PRISM_NATIVE_SLOT_KIND_MIN 1
+#define PRISM_NATIVE_SLOT_KIND_MAX 2
+
+#define PRISM_NATIVE_SLOT_FLAG_VISIBLE 1
+#define PRISM_NATIVE_SLOT_FLAG_HAS_CLIP 2
+#define PRISM_NATIVE_SLOT_FLAGS_VALID_MASK 3
+
 #define PRISM_DROP_EFFECT_NONE 0
 #define PRISM_DROP_EFFECT_COPY 1
 #define PRISM_DROP_EFFECT_MOVE 2
@@ -913,6 +931,86 @@ void prism_image_upsert_cursor_init(
 int32_t prism_image_upsert_next(
     prism_image_upsert_cursor_t *cursor,
     prism_image_upsert_record_view_t *out_rec);
+
+/* ---- Downlink NativeSlotUpdate ("PRMS" v1) wire decoder & zero-copy views (D-02) ---- */
+
+typedef struct prism_native_slot_update_view {
+  const uint8_t *raw_bytes;
+  size_t raw_len;
+  int32_t seq;
+  int32_t flags;
+  int32_t remove_count;
+  int32_t upsert_count;
+  int32_t upserts_offset;
+} prism_native_slot_update_view_t;
+
+static inline int prism_native_slot_update_is_full_reset(
+    const prism_native_slot_update_view_t *v) {
+  return (v != NULL) && ((v->flags & PRISM_NATIVE_SLOT_UPDATE_FLAG_FULL_RESET) != 0);
+}
+
+typedef struct prism_native_slot_record_view {
+  int32_t slot_id;
+  int32_t kind;    /* PRISM_NATIVE_SLOT_KIND_EXTERNAL_VIEW / VIDEO_SURFACE */
+  int32_t z_order;
+  int32_t flags;   /* PRISM_NATIVE_SLOT_FLAG_VISIBLE | HAS_CLIP */
+  prism_rect_t bounds;
+  prism_rect_t clip_rect;
+  double corner_radius;
+} prism_native_slot_record_view_t;
+
+static inline int prism_native_slot_record_is_visible(
+    const prism_native_slot_record_view_t *r) {
+  return (r != NULL) && ((r->flags & PRISM_NATIVE_SLOT_FLAG_VISIBLE) != 0);
+}
+
+static inline int prism_native_slot_record_has_clip(
+    const prism_native_slot_record_view_t *r) {
+  return (r != NULL) && ((r->flags & PRISM_NATIVE_SLOT_FLAG_HAS_CLIP) != 0);
+}
+
+typedef struct prism_native_slot_upsert_cursor {
+  const uint8_t *raw_bytes;
+  int32_t total_bytes;
+  int32_t upsert_count;
+  int32_t index;
+  int32_t offset;
+} prism_native_slot_upsert_cursor_t;
+
+/* Computes 8-byte aligned offset where NativeSlotRecord upserts begin for `remove_count`. */
+int32_t prism_native_slot_update_upserts_offset(int32_t remove_count);
+
+/*
+ * Strictly validates and decodes an 8-byte aligned little-endian NativeSlotUpdate
+ * ("PRMS" v1) wire buffer in one pass, matching src/wire/codec.mbt:
+ * verifies magic, version, alignment, exact length, header/record flags,
+ * reserved/padding zeros, unique positive disjoint removed/upsert slot_ids,
+ * valid kind tags, finite doubles, non-negative dimensions/corner_radius,
+ * and zero clip fields when `!has_clip`.
+ */
+int32_t prism_decode_native_slot_update(
+    const uint8_t *bytes,
+    size_t len,
+    prism_native_slot_update_view_t *out_view,
+    int32_t *out_err_offset);
+
+/* Returns the `index`-th removed slot_id from a validated view, or 0 if out of range. */
+int32_t prism_native_slot_update_removed_id(
+    const prism_native_slot_update_view_t *view,
+    int32_t index);
+
+/* Initializes a cursor over upsert records in a validated NativeSlotUpdate view. */
+void prism_native_slot_upsert_cursor_init(
+    prism_native_slot_upsert_cursor_t *cursor,
+    const prism_native_slot_update_view_t *view);
+
+/*
+ * Reads the next validated upsert record into `out_rec`.
+ * Returns 1 if a record was yielded, 0 at end of stream, or negative PRISM_ERR_*.
+ */
+int32_t prism_native_slot_upsert_next(
+    prism_native_slot_upsert_cursor_t *cursor,
+    prism_native_slot_record_view_t *out_rec);
 
 #ifdef __cplusplus
 }

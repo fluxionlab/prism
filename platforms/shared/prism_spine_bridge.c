@@ -89,6 +89,7 @@ extern int32_t prism_window_query_workspace_snapshot(uint64_t window_handle);
 extern int32_t prism_window_request_a11y_full_reset(uint64_t window_handle);
 extern int32_t prism_window_request_menu_full_reset(uint64_t window_handle);
 extern int32_t prism_window_request_image_full_reset(uint64_t window_handle);
+extern int32_t prism_window_request_native_slot_full_reset(uint64_t window_handle);
 extern uint64_t prism_window_create_image_probe(
     double width,
     double height,
@@ -136,6 +137,10 @@ extern uint64_t prism_window_create_wake_lifecycle_probe(
     double width,
     double height,
     double scale_factor);
+extern uint64_t prism_window_create_native_slot_probe(
+    double width,
+    double height,
+    double scale_factor);
 extern int32_t prism_window_is_alive(uint64_t window_handle);
 extern int32_t prism_query_initial_window_config(void);
 extern int32_t prism_probe_configure_external_app(int32_t mode);
@@ -164,13 +169,15 @@ typedef struct window_route_entry {
   prism_window_overlay_callbacks_t overlay;
   int32_t has_lifecycle;
   prism_window_lifecycle_callbacks_t lifecycle;
+  int32_t has_native_slot;
+  prism_window_native_slot_callbacks_t native_slot;
 } window_route_entry_t;
 
 static window_route_entry_t *g_routes = NULL;
 static size_t g_route_count = 0;
 static size_t g_route_capacity = 0;
 static int32_t g_window_router_initialized = 0;
-static prism_window_router_stats_t g_router_stats = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+static prism_window_router_stats_t g_router_stats = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 
 static window_route_entry_t *find_route(uint64_t window_handle) {
   if (window_handle == PRISM_INVALID_WINDOW_HANDLE) {
@@ -323,6 +330,27 @@ static void router_on_overlay_frame_commit(
       window_handle,
       commit_bytes,
       commit_len);
+}
+
+static void router_on_native_slot_update(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *update_bytes,
+    int32_t update_len) {
+  (void)user_data;
+  window_route_entry_t *entry = find_route(window_handle);
+  if (entry == NULL) {
+    g_router_stats.dropped_native_slot_callbacks += 1;
+    return;
+  }
+  if (!entry->has_native_slot || entry->native_slot.on_native_slot_update == NULL) {
+    return;
+  }
+  entry->native_slot.on_native_slot_update(
+      entry->native_slot.user_data,
+      window_handle,
+      update_bytes,
+      update_len);
 }
 
 static int32_t router_request_open_window(
@@ -803,6 +831,16 @@ int32_t prism_bridge_window_router_init(void) {
   lvt.request_set_window_title = router_request_set_window_title;
   lvt.request_close_window = router_request_close_window;
   rc = prism_spine_set_window_lifecycle_vtable(&lvt);
+  if (rc != PRISM_OK) {
+    return rc;
+  }
+  prism_window_native_slot_vtable_t nsvt;
+  memset(&nsvt, 0, sizeof(nsvt));
+  nsvt.abi_version = PRISM_WINDOW_NATIVE_SLOT_ABI_VERSION;
+  nsvt.struct_size = (uint32_t)sizeof(prism_window_native_slot_vtable_t);
+  nsvt.user_data = NULL;
+  nsvt.on_native_slot_update = router_on_native_slot_update;
+  rc = prism_spine_set_window_native_slot_vtable(&nsvt);
   if (rc == PRISM_OK) {
     g_window_router_initialized = 1;
   }
@@ -819,6 +857,7 @@ void prism_bridge_window_router_reset_stats(void) {
   g_router_stats.dropped_image_callbacks = 0;
   g_router_stats.dropped_overlay_callbacks = 0;
   g_router_stats.dropped_lifecycle_callbacks = 0;
+  g_router_stats.dropped_native_slot_callbacks = 0;
   g_router_stats.registered_windows = (int64_t)g_route_count;
 }
 
@@ -1174,6 +1213,39 @@ int32_t prism_bridge_window_create_wake_lifecycle_probe(
     return init_rc;
   }
   uint64_t handle = prism_window_create_wake_lifecycle_probe(width, height, scale_factor);
+  if (handle == PRISM_INVALID_WINDOW_HANDLE) {
+    int32_t err = prism_spine_last_window_error();
+    return (err != PRISM_OK) ? err : PRISM_ERR_INVALID_ARG;
+  }
+  int32_t reg_rc = prism_bridge_window_register(handle, callbacks);
+  if (reg_rc != PRISM_OK) {
+    (void)prism_window_destroy(handle);
+    return reg_rc;
+  }
+  *out_handle = handle;
+  return PRISM_OK;
+}
+
+int32_t prism_bridge_window_create_native_slot_probe(
+    double width,
+    double height,
+    double scale_factor,
+    const prism_window_callbacks_t *callbacks,
+    uint64_t *out_handle) {
+  if (out_handle != NULL) {
+    *out_handle = PRISM_INVALID_WINDOW_HANDLE;
+  }
+  if (out_handle == NULL || callbacks == NULL ||
+      callbacks->measure_text == NULL ||
+      callbacks->release_layout_text == NULL ||
+      callbacks->on_frame_commit == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  int32_t init_rc = ensure_window_router_init();
+  if (init_rc != PRISM_OK) {
+    return init_rc;
+  }
+  uint64_t handle = prism_window_create_native_slot_probe(width, height, scale_factor);
   if (handle == PRISM_INVALID_WINDOW_HANDLE) {
     int32_t err = prism_spine_last_window_error();
     return (err != PRISM_OK) ? err : PRISM_ERR_INVALID_ARG;
@@ -1731,6 +1803,39 @@ int32_t prism_bridge_window_set_image_callbacks(
 int32_t prism_bridge_window_request_image_full_reset(uint64_t window_handle) {
   prism_bridge_runtime_init();
   int32_t rc = prism_window_request_image_full_reset(window_handle);
+  if (rc == PRISM_ERR_STALE_WINDOW) {
+    g_router_stats.stale_handle_rejects += 1;
+  }
+  return rc;
+}
+
+int32_t prism_bridge_window_set_native_slot_callbacks(
+    uint64_t window_handle,
+    const prism_window_native_slot_callbacks_t *callbacks) {
+  if (!prism_window_handle_is_valid(window_handle)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  int32_t init_rc = ensure_window_router_init();
+  if (init_rc != PRISM_OK) {
+    return init_rc;
+  }
+  window_route_entry_t *entry = find_route(window_handle);
+  if (entry == NULL) {
+    return PRISM_ERR_WINDOW_NOT_REGISTERED;
+  }
+  if (callbacks == NULL) {
+    entry->has_native_slot = 0;
+    memset(&entry->native_slot, 0, sizeof(entry->native_slot));
+  } else {
+    entry->native_slot = *callbacks;
+    entry->has_native_slot = 1;
+  }
+  return PRISM_OK;
+}
+
+int32_t prism_bridge_window_request_native_slot_full_reset(uint64_t window_handle) {
+  prism_bridge_runtime_init();
+  int32_t rc = prism_window_request_native_slot_full_reset(window_handle);
   if (rc == PRISM_ERR_STALE_WINDOW) {
     g_router_stats.stale_handle_rejects += 1;
   }

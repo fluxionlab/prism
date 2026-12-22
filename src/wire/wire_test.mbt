@@ -3020,3 +3020,300 @@ test "M-02.1: HostEvent::CloseRequested wire roundtrip and malformed rejection" 
     Err(@wire.ProtocolError::TrailingBytes(offset=@wire.HOST_EVENT_BYTES)),
   )
 }
+
+///|
+test "M-03.1: NativeSlotUpdate PRMS v1 roundtrip and exhaustive malformed rejection" {
+  // 1. Empty full_reset packet (32B header only)
+  let reset_pkt = @wire.NativeSlotUpdateWire::new(
+    seq=0,
+    full_reset=true,
+    removed_ids=[],
+    upserts=[],
+  )
+  assert_false(reset_pkt.is_empty())
+  let reset_wire = @wire.encode_native_slot_update(reset_pkt).unwrap()
+  assert_eq(reset_wire.length(), @wire.NATIVE_SLOT_UPDATE_HEADER_BYTES)
+  assert_eq(reset_wire.length() % @wire.WIRE_ALIGNMENT, 0)
+  assert_eq(@wire.decode_native_slot_update(reset_wire), Ok(reset_pkt))
+
+  // 2. Odd remove_count (1 -> 4B pad) + 2 upserts (ExternalView unclipped & VideoSurface clipped)
+  let rec1 = @wire.NativeSlotRecordWire::new(
+    slot_id=10,
+    kind=@wire.NATIVE_SLOT_KIND_EXTERNAL_VIEW,
+    z_order=-3,
+    visible=true,
+    has_clip=false,
+    x=12.5,
+    y=24.25,
+    width=320.0,
+    height=180.0,
+    corner_radius=8.0,
+  )
+  assert_true(rec1.is_visible())
+  assert_false(rec1.has_clip())
+  let rec2 = @wire.NativeSlotRecordWire::new(
+    slot_id=20,
+    kind=@wire.NATIVE_SLOT_KIND_VIDEO_SURFACE,
+    z_order=7,
+    visible=false,
+    has_clip=true,
+    x=40.0,
+    y=80.0,
+    width=640.0,
+    height=360.0,
+    clip_x=50.0,
+    clip_y=90.0,
+    clip_width=300.0,
+    clip_height=150.0,
+    corner_radius=12.5,
+  )
+  assert_false(rec2.is_visible())
+  assert_true(rec2.has_clip())
+  let update = @wire.NativeSlotUpdateWire::new(
+    seq=5,
+    full_reset=false,
+    removed_ids=[3],
+    upserts=[rec1, rec2],
+  )
+  let wire = @wire.encode_native_slot_update(update).unwrap()
+  let expected_len = @wire.native_slot_update_upserts_offset(1) +
+    2 * @wire.NATIVE_SLOT_RECORD_BYTES
+  assert_eq(wire.length(), expected_len)
+  assert_eq(wire.length() % @wire.WIRE_ALIGNMENT, 0)
+  assert_eq(@wire.decode_native_slot_update(wire), Ok(update))
+
+  // 3. Even remove_count (2 -> 0B pad)
+  let even_update = @wire.NativeSlotUpdateWire::new(
+    seq=6,
+    full_reset=false,
+    removed_ids=[4, 5],
+    upserts=[rec1],
+  )
+  let even_wire = @wire.encode_native_slot_update(even_update).unwrap()
+  assert_eq(
+    even_wire.length(),
+    @wire.NATIVE_SLOT_UPDATE_HEADER_BYTES + 8 + @wire.NATIVE_SLOT_RECORD_BYTES,
+  )
+  assert_eq(@wire.decode_native_slot_update(even_wire), Ok(even_update))
+
+  // 4. Header & framing malformed rejections
+  assert_eq(
+    @wire.decode_native_slot_update(wire[0:24].to_owned()),
+    Err(@wire.ProtocolError::TruncatedHeader),
+  )
+  assert_eq(
+    @wire.decode_native_slot_update(
+      patch_u32_le(wire, 0, @wire.IMAGE_UPDATE_MAGIC),
+    ),
+    Err(@wire.ProtocolError::InvalidMagic(@wire.IMAGE_UPDATE_MAGIC)),
+  )
+  assert_eq(
+    @wire.decode_native_slot_update(patch_u32_le(wire, 4, 2U)),
+    Err(@wire.ProtocolError::UnsupportedVersion(2)),
+  )
+  assert_eq(
+    @wire.decode_native_slot_update(append_zero_bytes(wire, 4)),
+    Err(@wire.ProtocolError::UnalignedLength(wire.length() + 4)),
+  )
+  assert_eq(
+    @wire.decode_native_slot_update(patch_u32_le(wire, 8, 24U)),
+    Err(
+      @wire.ProtocolError::LengthMismatch(
+        expected=@wire.NATIVE_SLOT_UPDATE_HEADER_BYTES,
+        actual=24,
+      ),
+    ),
+  )
+  assert_eq(
+    @wire.decode_native_slot_update(patch_u32_le(wire, 8, 36U)),
+    Err(@wire.ProtocolError::UnalignedLength(36)),
+  )
+  assert_eq(
+    @wire.decode_native_slot_update(wire[0:wire.length() - 8].to_owned()),
+    Err(@wire.ProtocolError::TruncatedPayload(offset=wire.length() - 8)),
+  )
+  assert_eq(
+    @wire.decode_native_slot_update(append_zero_bytes(wire, 8)),
+    Err(@wire.ProtocolError::TrailingBytes(offset=wire.length())),
+  )
+  // Internal slack bytes (total_bytes claims +8 extra beyond expected records)
+  let slack_pkt = patch_u32_le(append_zero_bytes(reset_wire, 8), 8, 40U)
+  assert_eq(
+    @wire.decode_native_slot_update(slack_pkt),
+    Err(@wire.ProtocolError::TrailingBytes(offset=32)),
+  )
+  // Negative seq / invalid flags / negative counts / non-zero header reserved
+  assert_eq(
+    @wire.decode_native_slot_update(patch_u32_le(wire, 12, 0xFFFFFFFFU)),
+    Err(@wire.ProtocolError::NegativeCount(offset=12, value=-1)),
+  )
+  assert_eq(
+    @wire.decode_native_slot_update(patch_u32_le(wire, 16, 2U)),
+    Err(@wire.ProtocolError::InvalidFlags(offset=16, flags=2)),
+  )
+  assert_eq(
+    @wire.decode_native_slot_update(patch_u32_le(wire, 20, 0xFFFFFFFFU)),
+    Err(@wire.ProtocolError::NegativeCount(offset=20, value=-1)),
+  )
+  assert_eq(
+    @wire.decode_native_slot_update(patch_u32_le(wire, 24, 0xFFFFFFFFU)),
+    Err(@wire.ProtocolError::NegativeCount(offset=24, value=-1)),
+  )
+  assert_eq(
+    @wire.decode_native_slot_update(patch_u32_le(wire, 28, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=28)),
+  )
+  // Non-zero odd-count remove padding at offset 36
+  assert_eq(
+    @wire.decode_native_slot_update(patch_u32_le(wire, 36, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=36)),
+  )
+
+  // 5. Record-level malformed rejections (record 0 starts at offset 40)
+  assert_eq(
+    @wire.decode_native_slot_update(patch_u32_le(wire, 40, 0U)),
+    Err(@wire.ProtocolError::InvalidValue(offset=40)),
+  )
+  assert_eq(
+    @wire.decode_native_slot_update(patch_u32_le(wire, 40 + 4, 0U)),
+    Err(@wire.ProtocolError::InvalidEnumTag(offset=44, tag=0)),
+  )
+  assert_eq(
+    @wire.decode_native_slot_update(patch_u32_le(wire, 40 + 4, 3U)),
+    Err(@wire.ProtocolError::InvalidEnumTag(offset=44, tag=3)),
+  )
+  assert_eq(
+    @wire.decode_native_slot_update(patch_u32_le(wire, 40 + 12, 4U)),
+    Err(@wire.ProtocolError::InvalidFlags(offset=52, flags=4)),
+  )
+  assert_eq(
+    @wire.decode_native_slot_update(patch_u32_le(wire, 40 + 16, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=56)),
+  )
+  assert_eq(
+    @wire.decode_native_slot_update(patch_u32_le(wire, 40 + 20, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=60)),
+  )
+  // Duplicate slot_id between record 0 (id=10) and record 1 (at offset 40+96=136)
+  assert_eq(
+    @wire.decode_native_slot_update(patch_u32_le(wire, 136, 10U)),
+    Err(@wire.ProtocolError::InvalidValue(offset=136)),
+  )
+  // Overlap between removed_ids ([3]) and record 0
+  assert_eq(
+    @wire.decode_native_slot_update(patch_u32_le(wire, 40, 3U)),
+    Err(@wire.ProtocolError::InvalidValue(offset=40)),
+  )
+  // NaN / Inf / negative dimensions / non-zero clip when !has_clip (encode & decode)
+  let nan_val = 0.0 / 0.0
+  let inf_val = 1.0 / 0.0
+  assert_eq(
+    @wire.encode_native_slot_update(
+      @wire.NativeSlotUpdateWire::new(
+        seq=1,
+        full_reset=false,
+        removed_ids=[],
+        upserts=[{ ..rec1, x: nan_val }],
+      ),
+    ),
+    Err(@wire.ProtocolError::NonFiniteFloat(offset=32 + 24)),
+  )
+  assert_eq(
+    @wire.encode_native_slot_update(
+      @wire.NativeSlotUpdateWire::new(
+        seq=1,
+        full_reset=false,
+        removed_ids=[],
+        upserts=[{ ..rec1, y: inf_val }],
+      ),
+    ),
+    Err(@wire.ProtocolError::NonFiniteFloat(offset=32 + 32)),
+  )
+  assert_eq(
+    @wire.encode_native_slot_update(
+      @wire.NativeSlotUpdateWire::new(
+        seq=1,
+        full_reset=false,
+        removed_ids=[],
+        upserts=[{ ..rec1, width: -1.0 }],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=32 + 40)),
+  )
+  assert_eq(
+    @wire.encode_native_slot_update(
+      @wire.NativeSlotUpdateWire::new(
+        seq=1,
+        full_reset=false,
+        removed_ids=[],
+        upserts=[{ ..rec1, height: -0.5 }],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=32 + 48)),
+  )
+  assert_eq(
+    @wire.encode_native_slot_update(
+      @wire.NativeSlotUpdateWire::new(
+        seq=1,
+        full_reset=false,
+        removed_ids=[],
+        upserts=[{ ..rec2, clip_width: -2.0 }],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=32 + 72)),
+  )
+  assert_eq(
+    @wire.encode_native_slot_update(
+      @wire.NativeSlotUpdateWire::new(
+        seq=1,
+        full_reset=false,
+        removed_ids=[],
+        upserts=[{ ..rec2, clip_height: -2.0 }],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=32 + 80)),
+  )
+  assert_eq(
+    @wire.encode_native_slot_update(
+      @wire.NativeSlotUpdateWire::new(
+        seq=1,
+        full_reset=false,
+        removed_ids=[],
+        upserts=[{ ..rec1, corner_radius: -1.0 }],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=32 + 88)),
+  )
+  // Non-zero clip_x when has_clip == false
+  assert_eq(
+    @wire.encode_native_slot_update(
+      @wire.NativeSlotUpdateWire::new(
+        seq=1,
+        full_reset=false,
+        removed_ids=[],
+        upserts=[{ ..rec1, clip_x: 1.0 }],
+      ),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=32 + 56)),
+  )
+  // Patching NaN directly in wire bytes for record 0 x (offset 40 + 24 = 64)
+  let nan_bits_wire = patch_u32_le(
+    patch_u32_le(wire, 64, 0x00000000U),
+    68,
+    0x7FF80000U,
+  )
+  assert_eq(
+    @wire.decode_native_slot_update(nan_bits_wire),
+    Err(@wire.ProtocolError::NonFiniteFloat(offset=64)),
+  )
+  // Patching negative width (-1.0 = 0xBFF00000_00000000) in record 0 width (offset 40 + 40 = 80)
+  let neg_w_wire = patch_u32_le(
+    patch_u32_le(wire, 80, 0x00000000U),
+    84,
+    0xBFF00000U,
+  )
+  assert_eq(
+    @wire.decode_native_slot_update(neg_w_wire),
+    Err(@wire.ProtocolError::InvalidValue(offset=80)),
+  )
+}

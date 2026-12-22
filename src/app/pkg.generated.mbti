@@ -97,6 +97,8 @@ pub fn lifecycle_probe_root(ViewCtx) -> Unit
 
 pub fn menu_bar(ViewCtx) -> @shell.MenuBar
 
+pub fn native_slot(ViewCtx, slot_id~ : Int32, kind? : NativeSlotKind, z_order? : Int32, corner_radius? : Double, visible? : () -> Bool) -> BoxBuilder
+
 pub fn overlay_layer(ViewCtx, base_z_index? : Int32) -> Result[@widgets.OverlayLayer, @widgets.WidgetError]
 
 pub fn root_by_kind(Int32) -> ((ViewCtx) -> Unit)?
@@ -160,10 +162,13 @@ pub fn AppSession::last_image_update_wire(Self) -> Bytes?
 pub fn AppSession::last_key_handled(Self) -> Bool
 pub fn AppSession::last_menu_patch(Self) -> @shell.MenuPatch?
 pub fn AppSession::last_menu_update_wire(Self) -> Bytes?
+pub fn AppSession::last_native_slot_update(Self) -> @wire.NativeSlotUpdateWire?
+pub fn AppSession::last_native_slot_update_wire(Self) -> Bytes?
 pub fn AppSession::last_overlay_commit_wire(Self) -> Bytes?
 pub fn AppSession::last_stats(Self) -> FrameStats
 pub fn AppSession::layout_engine(Self) -> @layout.LayoutEngine
 pub fn AppSession::menu_bar(Self) -> @shell.MenuBar
+pub fn AppSession::native_slot_count(Self) -> Int32
 pub fn AppSession::new((ViewCtx) -> Unit, width~ : Double, height~ : Double, scale_factor? : Double, platform? : @focus.PlatformKind, split_overlay_plane? : Bool) -> Self
 pub fn AppSession::new_by_kind(Int32, width~ : Double, height~ : Double, scale_factor? : Double, platform? : @focus.PlatformKind, split_overlay_plane? : Bool) -> Self?
 pub fn AppSession::new_with_runtime(@core.Runtime, @core.QueueScheduler, (ViewCtx) -> Unit, width~ : Double, height~ : Double, scale_factor? : Double, platform? : @focus.PlatformKind, split_overlay_plane? : Bool) -> Self
@@ -189,6 +194,7 @@ pub fn AppSession::request_frame(Self) -> Bool
 pub fn AppSession::request_frame_count(Self) -> Int32
 pub fn AppSession::request_image_full_reset(Self) -> Unit
 pub fn AppSession::request_menu_full_reset(Self) -> Unit
+pub fn AppSession::request_native_slot_full_reset(Self) -> Unit
 pub fn AppSession::request_open_child_popup(Self, popup_id~ : Int32, x~ : Double, y~ : Double, width~ : Double, height~ : Double, flags? : Int32) -> Bool
 pub fn AppSession::request_open_window(Self, app_kind? : Int32, width? : Double, height? : Double, title? : String, flags? : Int32) -> Bool
 pub fn AppSession::request_set_window_title(Self, String) -> Bool
@@ -208,6 +214,7 @@ pub fn AppSession::take_frame_requested(Self) -> Bool
 pub fn AppSession::take_pending_a11y_update_wire(Self) -> Bytes?
 pub fn AppSession::take_pending_image_update_wire(Self) -> Bytes?
 pub fn AppSession::take_pending_menu_update_wire(Self) -> Bytes?
+pub fn AppSession::take_pending_native_slot_update_wire(Self) -> Bytes?
 pub fn AppSession::take_pending_overlay_commit_wire(Self) -> Bytes?
 pub fn AppSession::update_image_encoded(Self, @primitive.ImageId, Bytes) -> Result[Unit, ImageError]
 pub fn AppSession::update_image_file(Self, @primitive.ImageId, String) -> Result[Unit, ImageError]
@@ -349,6 +356,7 @@ pub fn DesktopRuntime::request_close_window(Self, @wire.WindowHandle, force? : B
 pub fn DesktopRuntime::request_frame(Self, @wire.WindowHandle) -> Bool
 pub fn DesktopRuntime::request_image_full_reset(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::request_menu_full_reset(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
+pub fn DesktopRuntime::request_native_slot_full_reset(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::request_open_child_popup(Self, @wire.WindowHandle, popup_id~ : Int32, x~ : Double, y~ : Double, width~ : Double, height~ : Double, flags? : Int32) -> Result[Bool, WindowError]
 pub fn DesktopRuntime::request_open_window(Self, @wire.WindowHandle, app_kind? : Int32, width? : Double, height? : Double, title? : String, flags? : Int32) -> Result[Bool, WindowError]
 pub fn DesktopRuntime::request_set_window_title(Self, @wire.WindowHandle, String) -> Result[Bool, WindowError]
@@ -364,6 +372,7 @@ pub fn DesktopRuntime::split_overlay_plane(Self, @wire.WindowHandle) -> Result[B
 pub fn DesktopRuntime::take_pending_a11y_update_wire(Self, @wire.WindowHandle) -> Result[Bytes?, WindowError]
 pub fn DesktopRuntime::take_pending_image_update_wire(Self, @wire.WindowHandle) -> Result[Bytes?, WindowError]
 pub fn DesktopRuntime::take_pending_menu_update_wire(Self, @wire.WindowHandle) -> Result[Bytes?, WindowError]
+pub fn DesktopRuntime::take_pending_native_slot_update_wire(Self, @wire.WindowHandle) -> Result[Bytes?, WindowError]
 pub fn DesktopRuntime::take_pending_overlay_commit_wire(Self, @wire.WindowHandle) -> Result[Bytes?, WindowError]
 pub fn DesktopRuntime::take_window_frame_requested(Self, @wire.WindowHandle) -> Result[Bool, WindowError]
 pub fn DesktopRuntime::unregister_root(Self, Int32) -> Bool
@@ -506,6 +515,14 @@ pub fn MultiWindowVirtualHost::update_image_encoded(Self, @wire.WindowHandle, @p
 pub fn MultiWindowVirtualHost::update_image_file(Self, @wire.WindowHandle, @primitive.ImageId, String) -> Result[Unit, WindowError]
 pub fn MultiWindowVirtualHost::update_image_rgba8(Self, @wire.WindowHandle, @primitive.ImageId, width~ : Int32, height~ : Int32, Bytes, stride? : Int32) -> Result[Unit, WindowError]
 
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum NativeSlotKind {
+  ExternalView
+  VideoSurface
+}
+pub fn NativeSlotKind::from_tag(Int32) -> Self?
+pub fn NativeSlotKind::to_tag(Self) -> Int32
+
 #derive(Eq, @debug.Debug)
 pub(all) struct SessionDiagnostics {
   delta_clean : Bool
@@ -516,12 +533,14 @@ pub(all) struct SessionDiagnostics {
   a11y_clean : Bool
   shell_clean : Bool
   images_clean : Bool
+  native_slots_clean : Bool
   tracked_scene_shaped_texts : Int32
   tracked_text_nodes : Int32
   registered_node_cursors : Int32
   registered_hooks : Int32
   registered_editors : Int32
   registered_images : Int32
+  registered_native_slots : Int32
   disposed : Bool
 }
 pub fn SessionDiagnostics::is_strictly_clean(Self) -> Bool
@@ -659,6 +678,8 @@ pub fn VirtualHost::hit_test_overlay(Self, Double, Double) -> Bool
 pub fn VirtualHost::host_has_image(Self, @primitive.ImageId) -> Bool
 pub fn VirtualHost::host_image_count(Self) -> Int32
 pub fn VirtualHost::host_image_source(Self, @primitive.ImageId) -> @wire.ImageSourceWire?
+pub fn VirtualHost::host_native_slot(Self, Int32) -> @wire.NativeSlotRecordWire?
+pub fn VirtualHost::host_native_slot_count(Self) -> Int32
 pub fn VirtualHost::image_count(Self) -> Int32
 pub fn VirtualHost::last_a11y_patch(Self) -> @a11y.A11yPatch?
 pub fn VirtualHost::last_a11y_update_wire(Self) -> Bytes?
@@ -669,9 +690,12 @@ pub fn VirtualHost::last_image_update_wire(Self) -> Bytes?
 pub fn VirtualHost::last_key_handled(Self) -> Bool
 pub fn VirtualHost::last_menu_patch(Self) -> @shell.MenuPatch?
 pub fn VirtualHost::last_menu_update_wire(Self) -> Bytes?
+pub fn VirtualHost::last_native_slot_update(Self) -> @wire.NativeSlotUpdateWire?
+pub fn VirtualHost::last_native_slot_update_wire(Self) -> Bytes?
 pub fn VirtualHost::last_overlay_frame(Self) -> @wire.DecodedFrameCommit?
 pub fn VirtualHost::last_stats(Self) -> FrameStats
 pub fn VirtualHost::menu_bar(Self) -> @shell.MenuBar
+pub fn VirtualHost::native_slot_count(Self) -> Int32
 pub fn VirtualHost::new((ViewCtx) -> Unit, width? : Double, height? : Double, scale_factor? : Double, platform? : @focus.PlatformKind, split_overlay_plane? : Bool) -> Self
 pub fn VirtualHost::new_by_kind(Int32, width? : Double, height? : Double, scale_factor? : Double, platform? : @focus.PlatformKind, split_overlay_plane? : Bool) -> Self?
 pub fn VirtualHost::platform(Self) -> @focus.PlatformKind
@@ -708,6 +732,7 @@ pub(all) struct VirtualHostDiagnostics {
   pool_active_count : Int32
   pool_violations : Int32
   host_image_count : Int32
+  host_native_slot_count : Int32
 }
 pub fn VirtualHostDiagnostics::is_all_strictly_clean(Self) -> Bool
 

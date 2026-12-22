@@ -1096,6 +1096,7 @@ C11_EOF
     "$ROOT_DIR/platforms/shared/prism_menu_tree.c" \
     "$ROOT_DIR/platforms/shared/prism_text_pool.c" \
     "$ROOT_DIR/platforms/shared/prism_image_pool.c" \
+    "$ROOT_DIR/platforms/shared/prism_native_slot_tree.c" \
     "$ROOT_DIR/platforms/shared/prism_spine_bridge.c" \
     "$C11_DRIVER" \
     "$WRAP_ARCHIVE" \
@@ -1450,6 +1451,7 @@ MACOS_EOF
     "$ROOT_DIR/platforms/shared/prism_menu_tree.c" \
     "$ROOT_DIR/platforms/shared/prism_text_pool.c" \
     "$ROOT_DIR/platforms/shared/prism_image_pool.c" \
+    "$ROOT_DIR/platforms/shared/prism_native_slot_tree.c" \
     "$ROOT_DIR/platforms/shared/prism_spine_bridge.c"; do
     obj="$MACOS_VOBJ_DIR/$(basename "${src%.c}.o")"
     clang -std=c11 "${MACOS_VFLAGS[@]}" -c "$src" -o "$obj"
@@ -1839,6 +1841,7 @@ WIN_EOF
     "$ROOT_DIR/platforms/shared/prism_menu_tree.c" \
     "$ROOT_DIR/platforms/shared/prism_text_pool.c" \
     "$ROOT_DIR/platforms/shared/prism_image_pool.c" \
+    "$ROOT_DIR/platforms/shared/prism_native_slot_tree.c" \
     "$ROOT_DIR/platforms/shared/prism_spine_bridge.c"; do
     obj="$WIN_VOBJ_DIR/$(basename "${src%.c}.obj")"
     win_obj="$(to_win_path "$obj")"
