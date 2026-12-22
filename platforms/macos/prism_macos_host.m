@@ -8831,6 +8831,25 @@ int32_t prism_macos_host_read_pixels(
 
 /* ---- Three-layer flipped NSView sandwich, PRMS slots & focus coordination APIs (D-02) ---- */
 
+static void macos_reject_staged_candidates_for_mode_change(prism_macos_host_t *host) {
+  if (host == NULL || host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return;
+  }
+  if (host->has_staged_commit) {
+    (void)prism_macos_host_reject_pending_frame(host);
+  } else if (host->has_staged_overlay_commit) {
+    int32_t ov_frame_seq = host->staged_overlay_commit.frame_seq;
+    (void)prism_text_pool_cancel_candidate(&host->text_pool, &host->staged_overlay_commit);
+    host->has_staged_overlay_commit = 0;
+    macos_clear_staged_overlay_buffer(host);
+    int32_t rej_rc = prism_bridge_window_reject_overlay_frame(
+        host->window_handle, ov_frame_seq);
+    if (rej_rc == PRISM_OK) {
+      host->stats.overlay_rejected_frames += 1;
+    }
+  }
+}
+
 int32_t prism_macos_host_set_split_overlay_plane(
     prism_macos_host_t *host,
     int32_t enabled) {
@@ -8880,6 +8899,7 @@ int32_t prism_macos_host_set_split_overlay_plane(
         }
         return br_rc;
       }
+      macos_reject_staged_candidates_for_mode_change(host);
       host->split_overlay_plane = 1;
       if (host->overlay_view != nil) {
         [host->overlay_view setHidden:NO];
@@ -8894,11 +8914,7 @@ int32_t prism_macos_host_set_split_overlay_plane(
       }
       return br_rc;
     }
-    if (host->has_staged_overlay_commit) {
-      (void)prism_text_pool_cancel_candidate(&host->text_pool, &host->staged_overlay_commit);
-      host->has_staged_overlay_commit = 0;
-      macos_clear_staged_overlay_buffer(host);
-    }
+    macos_reject_staged_candidates_for_mode_change(host);
     macos_free_overlay_backing(host);
     host->split_overlay_plane = 0;
     if (host->overlay_view != nil) {

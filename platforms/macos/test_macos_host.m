@@ -11503,6 +11503,232 @@ static void test_m01_def02_macos_overlay_only_failure_atomic_scene_held_and_asyn
   printf("  [ok] m01_def02_macos_overlay_only_failure_atomic_scene_held_and_async_gpu_resync (async/sync overlay-fail->resync->destroy: violations=0, leaked=0)\n");
 }
 
+static void test_m01_def03_macos_deferred_split_overlay_toggle_lockstep_and_resync(
+    int32_t async_gpu,
+    const char *label) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.enable_split_overlay_plane = 1;
+    cfg.enable_native_slots = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+    cfg.scale_factor = 1.0;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "def03 host create");
+    prism_macos_host_set_async_gpu_flight(host, async_gpu);
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "def03 frame 0");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "Base=0 Ov=0 Cl=0") > 0,
+          "def03 initial base text confirmed");
+
+    /* Open red overlay so both Layer 0 ("Base=0 Ov=0 Cl=0") and Layer 2 ("Ov") are active. */
+    prism_host_event_t ev_toggle_ov = prism_event_menu_command(970, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_toggle_ov), PRISM_OK,
+                 "def03 open overlay");
+
+    /*
+     * Combo A (exact DEF-03): defer_frame_commit == 1, dual-plane staged candidate with
+     * scene_retired (has_staged_commit == 1 && has_staged_overlay_commit == 1) ->
+     * set_split_overlay_plane(0) -> commit_pending_frame -> next render_frame.
+     */
+    prism_macos_host_set_defer_commit(host, 1);
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(
+                     host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "def03 combo A deferred overlay click");
+    prism_macos_host_stats_t st_a0 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_a0.has_staged_commit, 1, "def03 combo A base staged");
+    CHECK_EQ_I32(st_a0.has_staged_overlay_commit, 1, "def03 combo A overlay staged");
+
+    CHECK_EQ_I32(prism_macos_host_set_split_overlay_plane(host, 0), PRISM_OK,
+                 "def03 combo A disable split overlay while dual-plane staged");
+    prism_macos_host_stats_t st_a1 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_a1.has_staged_commit, 0,
+                 "def03 combo A paired-rejected base staged commit");
+    CHECK_EQ_I32(st_a1.has_staged_overlay_commit, 0,
+                 "def03 combo A paired-rejected overlay staged commit");
+    CHECK_EQ_I32(prism_macos_host_commit_pending_frame(host), PRISM_ERR_NO_PENDING_COMMIT,
+                 "def03 combo A commit_pending_frame returns NO_PENDING_COMMIT");
+
+    prism_macos_host_set_defer_commit(host, 0);
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK,
+                 "def03 combo A resync render_frame succeeds with 0 pool violations");
+    prism_macos_host_stats_t st_a2 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_a2.pool_violation_count, 0, "def03 combo A pool_violation_count == 0");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "Base=0 Ov=1 Cl=0") > 0,
+          "def03 combo A resync committed Base=0 Ov=1 Cl=0");
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_up(
+                     host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "def03 combo A mouse up");
+
+    /*
+     * Combo B: single-plane deferred candidate (has_staged_commit == 1 &&
+     * has_staged_overlay_commit == 0, with scene_retired) -> set_split_overlay_plane(0).
+     */
+    prism_macos_host_set_defer_commit(host, 1);
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(
+                     host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "def03 combo B deferred single-plane click");
+    prism_macos_host_stats_t st_b0 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_b0.has_staged_commit, 1, "def03 combo B base staged");
+    CHECK_EQ_I32(st_b0.has_staged_overlay_commit, 0, "def03 combo B overlay not staged");
+
+    CHECK_EQ_I32(prism_macos_host_set_split_overlay_plane(host, 0), PRISM_OK,
+                 "def03 combo B idempotent disable split overlay");
+    prism_macos_host_stats_t st_b1 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_b1.has_staged_commit, 0, "def03 combo B base staged cleared");
+    CHECK_EQ_I32(prism_macos_host_commit_pending_frame(host), PRISM_ERR_NO_PENDING_COMMIT,
+                 "def03 combo B commit_pending_frame returns NO_PENDING_COMMIT");
+
+    prism_macos_host_set_defer_commit(host, 0);
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK,
+                 "def03 combo B resync render_frame succeeds");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).pool_violation_count, 0,
+                 "def03 combo B pool_violation_count == 0");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "Base=0 Ov=2 Cl=0") > 0,
+          "def03 combo B resync committed Base=0 Ov=2 Cl=0");
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_up(
+                     host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "def03 combo B mouse up");
+
+    /*
+     * Combo C: single-plane deferred candidate (has_staged_commit == 1 &&
+     * has_staged_overlay_commit == 0, with scene_retired) -> set_split_overlay_plane(1).
+     */
+    prism_macos_host_set_defer_commit(host, 1);
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(
+                     host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "def03 combo C deferred single-plane click");
+    prism_macos_host_stats_t st_c0 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_c0.has_staged_commit, 1, "def03 combo C base staged");
+    CHECK_EQ_I32(st_c0.has_staged_overlay_commit, 0, "def03 combo C overlay not staged");
+
+    CHECK_EQ_I32(prism_macos_host_set_split_overlay_plane(host, 1), PRISM_OK,
+                 "def03 combo C enable split overlay while single-plane staged");
+    prism_macos_host_stats_t st_c1 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_c1.has_staged_commit, 0, "def03 combo C base staged cleared");
+    CHECK_EQ_I32(st_c1.has_staged_overlay_commit, 0, "def03 combo C overlay staged cleared");
+    CHECK_EQ_I32(prism_macos_host_commit_pending_frame(host), PRISM_ERR_NO_PENDING_COMMIT,
+                 "def03 combo C commit_pending_frame returns NO_PENDING_COMMIT");
+
+    prism_macos_host_set_defer_commit(host, 0);
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK,
+                 "def03 combo C resync dual-plane render_frame succeeds");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).pool_violation_count, 0,
+                 "def03 combo C pool_violation_count == 0");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "Base=0 Ov=3 Cl=0") > 0,
+          "def03 combo C resync committed Base=0 Ov=3 Cl=0");
+
+    int32_t pw = 0, ph = 0;
+    prism_macos_host_get_physical_size(host, &pw, &ph);
+    size_t pbytes = (size_t)pw * (size_t)ph * 4U;
+    uint8_t *ov_px = (uint8_t *)malloc(pbytes);
+    CHECK(ov_px != NULL, "def03 alloc ov_px");
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov_px, pbytes), PRISM_OK,
+                 "def03 combo C read overlay pixels");
+    uint8_t px[4];
+    sample_pixel(ov_px, pw, ph, 70, 120, px);
+    CHECK(color_near(px, 209, 0, 5, 6), "def03 combo C overlay red at (70,120)");
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_up(
+                     host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "def03 combo C mouse up");
+
+    /*
+     * Combo D: single-plane deferred candidate -> implicit enable via ensure_slot_view(host, 1).
+     */
+    CHECK_EQ_I32(prism_macos_host_set_split_overlay_plane(host, 0), PRISM_OK,
+                 "def03 combo D switch to single-plane");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK,
+                 "def03 combo D render single-plane baseline");
+
+    prism_macos_host_set_defer_commit(host, 1);
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(
+                     host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "def03 combo D deferred click");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).has_staged_commit, 1,
+                 "def03 combo D base staged");
+    NSView *clip1 = prism_macos_host_ensure_slot_view(host, 1);
+    CHECK(clip1 != nil, "def03 combo D ensure_slot_view(1) succeeded");
+    prism_macos_host_stats_t st_d1 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_d1.split_overlay_plane_enabled, 1,
+                 "def03 combo D ensure_slot_view enabled split overlay");
+    CHECK_EQ_I32(st_d1.has_staged_commit, 0,
+                 "def03 combo D ensure_slot_view paired-rejected base staged commit");
+    CHECK_EQ_I32(prism_macos_host_commit_pending_frame(host), PRISM_ERR_NO_PENDING_COMMIT,
+                 "def03 combo D commit_pending_frame returns NO_PENDING_COMMIT");
+
+    prism_macos_host_set_defer_commit(host, 0);
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK,
+                 "def03 combo D resync render_frame succeeds");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).pool_violation_count, 0,
+                 "def03 combo D pool_violation_count == 0");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "Base=0 Ov=4 Cl=0") > 0,
+          "def03 combo D resync committed Base=0 Ov=4 Cl=0");
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov_px, pbytes), PRISM_OK,
+                 "def03 combo D read overlay pixels");
+    sample_pixel(ov_px, pw, ph, 70, 120, px);
+    CHECK(color_near(px, 209, 0, 5, 6), "def03 combo D overlay red at (70,120)");
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_up(
+                     host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "def03 combo D mouse up");
+
+    /*
+     * Combo E: dual-plane deferred candidate (1 -> 1 idempotent set_split_overlay_plane(1)).
+     */
+    prism_macos_host_set_defer_commit(host, 1);
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(
+                     host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "def03 combo E deferred dual-plane click");
+    prism_macos_host_stats_t st_e0 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_e0.has_staged_commit, 1, "def03 combo E base staged");
+    CHECK_EQ_I32(st_e0.has_staged_overlay_commit, 1, "def03 combo E overlay staged");
+    CHECK_EQ_I32(prism_macos_host_set_split_overlay_plane(host, 1), PRISM_OK,
+                 "def03 combo E idempotent enable split overlay");
+    prism_macos_host_stats_t st_e1 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_e1.has_staged_commit, 0, "def03 combo E base staged cleared");
+    CHECK_EQ_I32(st_e1.has_staged_overlay_commit, 0, "def03 combo E overlay staged cleared");
+    CHECK_EQ_I32(prism_macos_host_commit_pending_frame(host), PRISM_ERR_NO_PENDING_COMMIT,
+                 "def03 combo E commit_pending_frame returns NO_PENDING_COMMIT");
+    prism_macos_host_set_defer_commit(host, 0);
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK,
+                 "def03 combo E resync render_frame succeeds");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).pool_violation_count, 0,
+                 "def03 combo E pool_violation_count == 0");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "Base=0 Ov=5 Cl=0") > 0,
+          "def03 combo E resync committed Base=0 Ov=5 Cl=0");
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov_px, pbytes), PRISM_OK,
+                 "def03 combo E read overlay pixels");
+    sample_pixel(ov_px, pw, ph, 70, 120, px);
+    CHECK(color_near(px, 209, 0, 5, 6), "def03 combo E overlay red at (70,120)");
+    free(ov_px);
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_up(
+                     host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "def03 combo E mouse up");
+
+    if (async_gpu) {
+      CHECK_EQ_I32(prism_macos_host_finish_gpu_flights(host), PRISM_OK,
+                   "def03 finish all async gpu flights");
+      CHECK_EQ_I32(prism_macos_host_get_stats(host).active_gpu_flights, 0,
+                   "def03 active_gpu_flights == 0");
+    }
+
+    prism_session_diagnostics_t diag;
+    prism_macos_host_stats_t fstats;
+    size_t leaked = prism_macos_host_destroy(host, &diag, &fstats);
+    CHECK_EQ_I32((int32_t)leaked, 0, "def03 destroy zero text pool leaks");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "def03 strictly clean");
+    CHECK_EQ_I32(fstats.pool_violation_count, 0, "def03 final zero pool violations");
+    CHECK_EQ_I32(fstats.reentrancy_errors, 0, "def03 final zero reentrancy errors");
+    CHECK_EQ_I32(fstats.ct_live_count, 0, "def03 ct_live==0");
+    CHECK_EQ_I32(fstats.image_live_count, 0, "def03 image_live==0");
+  }
+  CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0,
+               "def03 global slot clip views == 0");
+  printf("  [ok] m01_def03_macos_deferred_split_overlay_toggle_lockstep_and_resync [%s] (1->0/0->0/0->1/ensure_slot_view: violations=0, leaked=0)\n",
+         label);
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -11609,6 +11835,8 @@ int main(void) {
     test_m01_def01_macos_split_overlay_toggle_resize_dpi_and_stale_clear(PRISM_MACOS_BACKEND_AUTO, "AUTO/Metal");
     test_m01_def01_macos_split_overlay_toggle_resize_dpi_and_stale_clear(PRISM_MACOS_BACKEND_CG, "CG-fallback");
     test_m01_def02_macos_overlay_only_failure_atomic_scene_held_and_async_gpu_resync();
+    test_m01_def03_macos_deferred_split_overlay_toggle_lockstep_and_resync(0, "sync");
+    test_m01_def03_macos_deferred_split_overlay_toggle_lockstep_and_resync(1, "async_gpu");
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();
