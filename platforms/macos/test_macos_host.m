@@ -11729,6 +11729,616 @@ static void test_m01_def03_macos_deferred_split_overlay_toggle_lockstep_and_resy
          label);
 }
 
+/* ---- Q-02 M-02.1: Non-activating child NSPanel, IME preservation, outside-click & deferred lifecycle ---- */
+
+typedef struct m02_dismiss_obs_rec {
+  int32_t count;
+  int32_t ids[16];
+} m02_dismiss_obs_rec_t;
+
+static void m02_test_dismiss_observer(
+    void *user_data,
+    prism_macos_host_t *host,
+    int32_t popup_id) {
+  (void)host;
+  m02_dismiss_obs_rec_t *r = (m02_dismiss_obs_rec_t *)user_data;
+  if (r->count < 16) {
+    r->ids[r->count] = popup_id;
+  }
+  r->count += 1;
+}
+
+typedef struct m02_delegate_rec {
+  int32_t open_calls;
+  int32_t open_app_kind;
+  double open_w;
+  double open_h;
+  uint32_t open_flags;
+  char open_title[128];
+  int32_t open_is_alive_rc;
+  int32_t close_calls;
+  int32_t close_force;
+  int32_t close_is_alive_rc;
+  int32_t close_window_on_callback;
+} m02_delegate_rec_t;
+
+static int32_t m02_delegate_on_open_window(
+    void *user_data,
+    prism_macos_host_t *parent_host,
+    int32_t app_kind,
+    double width,
+    double height,
+    const char *title_utf8,
+    uint32_t flags) {
+  m02_delegate_rec_t *r = (m02_delegate_rec_t *)user_data;
+  r->open_calls += 1;
+  r->open_app_kind = app_kind;
+  r->open_w = width;
+  r->open_h = height;
+  r->open_flags = flags;
+  if (title_utf8 != NULL) {
+    snprintf(r->open_title, sizeof(r->open_title), "%s", title_utf8);
+  }
+  r->open_is_alive_rc =
+      prism_bridge_window_is_alive(prism_macos_host_get_window_handle(parent_host));
+  return PRISM_OK;
+}
+
+static int32_t m02_delegate_on_close_window(
+    void *user_data,
+    prism_macos_host_t *host,
+    int32_t force) {
+  m02_delegate_rec_t *r = (m02_delegate_rec_t *)user_data;
+  r->close_calls += 1;
+  r->close_force = force;
+  r->close_is_alive_rc =
+      prism_bridge_window_is_alive(prism_macos_host_get_window_handle(host));
+  if (r->close_window_on_callback) {
+    (void)prism_macos_host_close_window(host, NULL);
+  }
+  return PRISM_OK;
+}
+
+static void test_m02_macos_child_nspanel_coords_ime_preservation_and_headless_guarantee(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.enable_split_overlay_plane = 1;
+    cfg.enable_native_slots = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+    cfg.scale_factor = 1.0;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "m02_1 create host");
+    CHECK_EQ_I32(prism_macos_host_set_window_origin(host, 200.0, 300.0), PRISM_OK, "m02_1 set origin");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m02_1 render frame 0");
+
+    NSWindow *parent_win = prism_macos_host_get_nswindow(host);
+    NSView *base_view = prism_macos_host_get_nsview(host);
+    CHECK(parent_win != nil && base_view != nil, "m02_1 parent window and base view live");
+    [parent_win makeFirstResponder:base_view];
+    CHECK([parent_win firstResponder] == base_view, "m02_1 baseView is initial firstResponder");
+
+    /* Start CJK IME markedText composition in parent editor ("你好"). */
+    const uint16_t cjk_marked[2] = { 0x4F60, 0x597D };
+    CHECK_EQ_I32(prism_macos_host_ime_set_marked_text(host, cjk_marked, 2, 2, 0, -1, 0), PRISM_OK,
+                 "m02_1 set CJK markedText");
+    CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 1, "m02_1 hasMarkedText == 1 before popup");
+    int32_t mloc = -1, mlen = -1;
+    CHECK_EQ_I32(prism_macos_host_ime_marked_range(host, &mloc, &mlen), 1, "m02_1 markedRange before");
+    CHECK_EQ_I32(mlen, 2, "m02_1 markedRange length == 2");
+
+    /* Open child popup 1 via MenuCommand 979 (x=20, y=300, w=200, h=120 => extends 60pt below 360pt parent!). */
+    NSApplicationActivationPolicy policy_before = [NSApp activationPolicy];
+    prism_host_event_t ev_open1 = prism_event_menu_command(979, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_open1), PRISM_OK, "m02_1 dispatch OpenChildPopup(1)");
+
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 1), 1, "m02_1 popup 1 visible");
+    NSPanel *panel = prism_macos_host_get_child_popup_panel(host, 1);
+    NSView *pcontent = prism_macos_host_get_child_popup_content_view(host, 1);
+    CHECK(panel != nil && pcontent != nil, "m02_1 panel and contentView created");
+    CHECK(([panel styleMask] & (NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable)) == 0,
+          "m02_1 panel borderless (no title/chrome bits)");
+    CHECK(([panel styleMask] & NSWindowStyleMaskNonactivatingPanel) != 0, "m02_1 panel nonactivating");
+    CHECK([panel becomesKeyOnlyIfNeeded] == YES, "m02_1 becomesKeyOnlyIfNeeded == YES");
+    CHECK([panel isOpaque] == NO, "m02_1 panel opaque == NO");
+    CHECK([[panel backgroundColor] isEqual:[NSColor clearColor]], "m02_1 panel clearColor bg");
+    CHECK([panel hasShadow] == YES, "m02_1 panel hasShadow == YES");
+    CHECK([panel isReleasedWhenClosed] == NO, "m02_1 panel releasedWhenClosed == NO");
+    CHECK([panel canBecomeKeyWindow] == NO, "m02_1 panel cannot steal keyWindow");
+    CHECK([panel isKeyWindow] == NO, "m02_1 panel is not keyWindow");
+    CHECK([pcontent isFlipped] == YES, "m02_1 contentView isFlipped == YES");
+    CHECK([pcontent isOpaque] == NO, "m02_1 contentView isOpaque == NO");
+    CHECK([[parent_win childWindows] containsObject:panel], "m02_1 panel attached as child window");
+
+    /* HEADLESS zero-onscreen & zero-activation guarantee. */
+    CHECK([parent_win isVisible] == NO, "m02_1 headless parent stays offscreen");
+    CHECK([panel isVisible] == NO, "m02_1 headless panel stays offscreen");
+    CHECK([NSApp activationPolicy] == policy_before,
+          "m02_1 headless popup did not mutate app activation policy");
+
+    /* Mount an arbitrary content subview inside child popup transparent contentView. */
+    PrismTestClickCountView *popup_inner =
+        [[PrismTestClickCountView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 200.0, 120.0)];
+    [pcontent addSubview:popup_inner];
+    CHECK([popup_inner superview] == pcontent, "m02_1 custom view mounted in child popup contentView");
+
+    /* Exact screen coordinate conversion & extending below parent window bottom edge. */
+    prism_rect_t parent_screen, popup_screen;
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(host, &parent_screen), PRISM_OK,
+                 "m02_1 parent content screen rect");
+    CHECK_EQ_I32(prism_macos_host_get_child_popup_screen_rect(host, 1, &popup_screen), PRISM_OK,
+                 "m02_1 popup 1 screen rect");
+    CHECK(fabs(popup_screen.x - (parent_screen.x + 20.0)) < 1e-3, "m02_1 popup x == parent.x + 20");
+    CHECK(fabs(popup_screen.y - (parent_screen.y - 60.0)) < 1e-3, "m02_1 popup y == parent.y - 60 (below bottom)");
+    CHECK(popup_screen.y < parent_screen.y, "m02_1 popup extends below parent bottom edge");
+    CHECK(fabs(popup_screen.width - 200.0) < 1e-3 && fabs(popup_screen.height - 120.0) < 1e-3,
+          "m02_1 popup size 200x120");
+
+    /* Parent editor firstResponder & CJK IME markedText MUST be completely preserved! */
+    CHECK([parent_win firstResponder] == base_view, "m02_1 firstResponder still baseView after popup open");
+    CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 1, "m02_1 IME markedText preserved after popup open");
+    int32_t mloc2 = -1, mlen2 = -1;
+    CHECK_EQ_I32(prism_macos_host_ime_marked_range(host, &mloc2, &mlen2), 1, "m02_1 markedRange after open");
+    CHECK_EQ_I32(mloc2, mloc, "m02_1 markedRange location unchanged");
+    CHECK_EQ_I32(mlen2, 2, "m02_1 markedRange length still 2");
+
+    /* Update child popup 1 frame (MenuCommand 983: x=40, y=320, w=220, h=130, visible=true) while IME active. */
+    prism_host_event_t ev_upd1 = prism_event_menu_command(983, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_upd1), PRISM_OK, "m02_1 dispatch UpdateChildPopup1");
+    CHECK_EQ_I32(prism_macos_host_get_child_popup_screen_rect(host, 1, &popup_screen), PRISM_OK,
+                 "m02_1 updated popup 1 screen rect");
+    CHECK(fabs(popup_screen.x - (parent_screen.x + 40.0)) < 1e-3, "m02_1 updated x == parent.x + 40");
+    CHECK(fabs(popup_screen.y - (parent_screen.y - 90.0)) < 1e-3, "m02_1 updated y == parent.y - 90");
+    CHECK(fabs(popup_screen.width - 220.0) < 1e-3 && fabs(popup_screen.height - 130.0) < 1e-3,
+          "m02_1 updated size 220x130");
+    CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 1, "m02_1 IME markedText preserved after update");
+    CHECK([parent_win firstResponder] == base_view, "m02_1 firstResponder preserved after update");
+
+    /* Commit CJK IME composition while popup is open. */
+    const uint16_t cjk_commit[4] = { 0x4F60, 0x597D, 0x4E16, 0x754C };
+    CHECK_EQ_I32(prism_macos_host_ime_insert_text(host, cjk_commit, 4, -1, 0), PRISM_OK,
+                 "m02_1 commit CJK IME while popup open");
+    CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 0, "m02_1 IME committed cleanly");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 1), 1, "m02_1 popup still visible after IME commit");
+
+    /* Hide via 980, re-show via 983, repeat open via 979: panel reused with child_popups_live == 1. */
+    prism_host_event_t ev_close1 = prism_event_menu_command(980, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_close1), PRISM_OK, "m02_1 hide popup 1");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 1), 0, "m02_1 popup 1 hidden");
+    CHECK(![[parent_win childWindows] containsObject:panel], "m02_1 hidden panel detached from childWindows");
+    prism_macos_host_stats_t st_hidden = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_hidden.child_popups_visible, 0, "m02_1 visible == 0 when hidden");
+    CHECK_EQ_I32(st_hidden.child_popup_outside_monitor_active, 0, "m02_1 monitor removed when 0 visible");
+
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_open1), PRISM_OK, "m02_1 repeat open popup 1");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 1), 1, "m02_1 popup 1 re-opened");
+    CHECK(prism_macos_host_get_child_popup_panel(host, 1) == panel, "m02_1 panel reused without leak");
+    prism_macos_host_stats_t st_reopen = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_reopen.child_popups_live, 1, "m02_1 child_popups_live == 1 after repeat open");
+    CHECK_EQ_I32(st_reopen.child_popup_outside_monitor_active, 1, "m02_1 monitor active when reopened");
+
+    panel = nil;
+    pcontent = nil;
+    popup_inner = nil;
+    prism_session_diagnostics_t diag;
+    prism_macos_host_stats_t fstats;
+    size_t leaked = prism_macos_host_destroy(host, &diag, &fstats);
+    CHECK_EQ_I32((int32_t)leaked, 0, "m02_1 zero text pool leaks");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "m02_1 strictly clean");
+    CHECK_EQ_I32(fstats.reentrancy_errors, 0, "m02_1 zero reentrancy errors");
+    CHECK_EQ_I32(fstats.child_popups_live, 0, "m02_1 child_popups_live == 0");
+    CHECK_EQ_I32(fstats.child_popups_visible, 0, "m02_1 child_popups_visible == 0");
+    CHECK_EQ_I32(fstats.child_popup_outside_monitor_active, 0, "m02_1 monitor inactive at teardown");
+    CHECK_EQ_I32(fstats.ct_live_count, 0, "m02_1 ct_live == 0");
+  }
+  CHECK_EQ_I32(prism_macos_host_global_child_popup_live_count(), 0, "m02_1 global child_popups == 0");
+  CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0, "m02_1 global clip views == 0");
+  printf("  [ok] m02_macos_child_nspanel_coords_ime_preservation_and_headless_guarantee (below_bottom=1, ime_preserved=1, headless_vis=0, popups_live=0)\n");
+}
+
+static void test_m02_macos_child_nspanel_outside_click_anchor_layer1_and_outside_parent(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.enable_split_overlay_plane = 1;
+    cfg.enable_native_slots = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+    cfg.scale_factor = 1.0;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "m02_2 create host");
+    CHECK_EQ_I32(prism_macos_host_set_window_origin(host, 240.0, 320.0), PRISM_OK, "m02_2 set origin");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m02_2 render frame 0");
+    int32_t pop0_id = prism_macos_host_find_drawn_text_id_ascii(host, "PopD=0 Last=0");
+    CHECK(pop0_id > 0, "m02_2 initial PopD=0 Last=0");
+    int32_t base0_id = prism_macos_host_find_drawn_text_id_ascii(host, "Base=0 Ov=0 Cl=0");
+    CHECK(base0_id > 0, "m02_2 initial Base=0 Ov=0 Cl=0");
+
+    /* Attach Layer 1 external click-counting NSView to slot 1 (20, 70, 200, 100). */
+    PrismTestClickCountView *ext_view = [[PrismTestClickCountView alloc] initWithFrame:NSZeroRect];
+    CHECK_EQ_I32(prism_macos_host_attach_external_view(host, 1, ext_view), PRISM_OK,
+                 "m02_2 attach Layer 1 external view");
+
+    m02_dismiss_obs_rec_t obs;
+    memset(&obs, 0, sizeof(obs));
+    prism_macos_host_set_child_popup_dismiss_observer(host, m02_test_dismiss_observer, &obs);
+
+    /* Register anchor rect covering editor/address bar (12, 12, 240, 36) BEFORE opening popup 1. */
+    CHECK_EQ_I32(prism_macos_host_set_child_popup_anchor_rect(host, 1, 12.0, 12.0, 240.0, 36.0),
+                 PRISM_OK, "m02_2 set anchor rect for popup 1");
+    CHECK_EQ_I32(prism_macos_host_set_child_popup_anchor_rect(host, 0, 0.0, 0.0, 10.0, 10.0),
+                 PRISM_ERR_INVALID_ARG, "m02_2 reject popup_id=0 anchor");
+
+    prism_host_event_t ev_open1 = prism_event_menu_command(979, PRISM_MENU_COMMAND_SOURCE_MENU);
+    prism_host_event_t ev_open2 = prism_event_menu_command(982, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_open1), PRISM_OK, "m02_2 open popup 1");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 1), 1, "m02_2 popup 1 visible");
+
+    prism_rect_t parent_screen, popup1_screen;
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(host, &parent_screen), PRISM_OK,
+                 "m02_2 parent screen rect");
+    CHECK_EQ_I32(prism_macos_host_get_child_popup_screen_rect(host, 1, &popup1_screen), PRISM_OK,
+                 "m02_2 popup 1 screen rect");
+
+    /* 1. Click INSIDE child NSPanel -> exempt (NOT dismissed). */
+    CHECK_EQ_I32(prism_macos_host_send_screen_mouse_down(
+                     host, popup1_screen.x + 50.0, popup1_screen.y + 40.0,
+                     PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m02_2 click inside popup 1");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 1), 1, "m02_2 inside popup click exempt");
+    CHECK_EQ_I32(obs.count, 0, "m02_2 observer count == 0 after inside-popup click");
+
+    /* 2. Click INSIDE registered anchor rect (logical 60, 24) -> exempt (NOT dismissed). */
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(host, 60.0, 24.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m02_2 click inside anchor rect");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 1), 1, "m02_2 anchor rect click exempt");
+    CHECK_EQ_I32(obs.count, 0, "m02_2 observer count == 0 after anchor click");
+
+    /* 3. Click on Layer 1 external NSView (logical 150, 120) -> dismisses popup 1 via ChildPopupDismissRequested(1)
+     *    WITHOUT faking PointerDown to Layer 0, while Layer 1 external NSView still receives its real click! */
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(host, 150.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m02_2 click on Layer 1 external view");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 1), 0, "m02_2 Layer 1 click dismissed popup 1");
+    CHECK_EQ_I32(obs.count, 1, "m02_2 observer fired once on Layer 1 click");
+    CHECK_EQ_I32(obs.ids[0], 1, "m02_2 observer popup_id == 1");
+    CHECK_EQ_I32(ext_view.mouseDownCount, 1, "m02_2 Layer 1 external NSView received its real click");
+    /* Clicking ext_view also focused it (triggering ExternalFocusChanged frame), so verify PopD=0 was retired
+     * and Base=0 Ov=0 Cl=0 stayed intact (zero fake PointerDown to Layer 0). */
+    prism_text_holder_counts_t ph;
+    CHECK(prism_macos_host_get_text_holders(host, pop0_id, &ph) == 0,
+          "m02_2 PopD=0 Last=0 retired (updated to PopD=1 Last=1)");
+    prism_text_holder_counts_t bh;
+    CHECK(prism_macos_host_get_text_holders(host, base0_id, &bh) == 1 && bh.scene_held == 1,
+          "m02_2 Base=0 Ov=0 Cl=0 still live (zero fake PointerDown to Layer 0)");
+    /* Second Layer 1 click while ext_view already focused (no KVO focus change): PopD=2 Last=1 is in last_drawn. */
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_open1), PRISM_OK, "m02_2 reopen popup 1 for 2nd Layer 1 click");
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(host, 150.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m02_2 2nd click on Layer 1 external view");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 1), 0, "m02_2 2nd Layer 1 click dismissed popup 1");
+    CHECK_EQ_I32(ext_view.mouseDownCount, 2, "m02_2 Layer 1 external NSView click count == 2");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "PopD=2 Last=1") > 0, "m02_2 MoonBit rendered PopD=2 Last=1");
+
+    /* 4. Re-open popup 1, CLEAR anchor rect (w<=0), click former anchor (60, 24) -> NOW dismissed! */
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_open1), PRISM_OK, "m02_2 reopen popup 1");
+    CHECK_EQ_I32(prism_macos_host_set_child_popup_anchor_rect(host, 1, 0.0, 0.0, 0.0, 0.0), PRISM_OK,
+                 "m02_2 clear anchor rect");
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(host, 60.0, 24.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m02_2 click former anchor after clear");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 1), 0, "m02_2 cleared anchor click dismissed popup 1");
+    CHECK_EQ_I32(obs.count, 3, "m02_2 observer count == 3 after cleared-anchor click");
+
+    /* 5. Multi-popup (1 & 2) + click OUTSIDE parent window -> BOTH dismissed in ascending order (1, 2),
+     *    ZERO PointerDown sent to Layer 0! */
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_open1), PRISM_OK, "m02_2 open popup 1 (multi)");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_open2), PRISM_OK, "m02_2 open popup 2 (multi)");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 1), 1, "m02_2 multi popup 1 visible");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 2), 1, "m02_2 multi popup 2 visible");
+    CHECK_EQ_I32(prism_macos_host_send_screen_mouse_down(
+                     host, parent_screen.x - 100.0, parent_screen.y - 100.0,
+                     PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m02_2 click outside parent window");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 1), 0, "m02_2 outside-parent dismissed popup 1");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 2), 0, "m02_2 outside-parent dismissed popup 2");
+    CHECK_EQ_I32(obs.count, 5, "m02_2 observer fired for both popups");
+    CHECK_EQ_I32(obs.ids[3], 1, "m02_2 multi dismiss order[0] == 1");
+    CHECK_EQ_I32(obs.ids[4], 2, "m02_2 multi dismiss order[1] == 2");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "PopD=5 Last=2") > 0, "m02_2 PopD=5 Last=2");
+    CHECK(prism_macos_host_get_text_holders(host, base0_id, &bh) == 1 && bh.scene_held == 1,
+          "m02_2 outside-parent click sent zero PointerDown to Layer 0");
+    prism_macos_host_stats_t st_after_multi = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_after_multi.child_popup_outside_monitor_active, 0,
+                 "m02_2 monitor removed when all popups dismissed");
+
+    /* 6. Selective anchor exemption with 2 popups + right-click outside dismiss. */
+    CHECK_EQ_I32(prism_macos_host_set_child_popup_anchor_rect(host, 1, 12.0, 12.0, 240.0, 36.0), PRISM_OK,
+                 "m02_2 set anchor only for popup 1");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_open1), PRISM_OK, "m02_2 reopen popup 1 selective");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_open2), PRISM_OK, "m02_2 reopen popup 2 selective");
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(host, 60.0, 24.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m02_2 click inside popup 1 anchor only");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 1), 1, "m02_2 popup 1 kept via its anchor");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 2), 0, "m02_2 popup 2 dismissed (no anchor)");
+    CHECK_EQ_I32(prism_macos_host_send_screen_mouse_down(
+                     host, parent_screen.x - 50.0, parent_screen.y + 10.0,
+                     PRISM_MOUSE_BUTTON_RIGHT, 1, 0),
+                 PRISM_OK, "m02_2 right-click outside parent window");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 1), 0, "m02_2 right-click outside dismissed popup 1");
+
+    prism_session_diagnostics_t diag;
+    prism_macos_host_stats_t fstats;
+    size_t leaked = prism_macos_host_destroy(host, &diag, &fstats);
+    CHECK_EQ_I32((int32_t)leaked, 0, "m02_2 zero text pool leaks");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "m02_2 strictly clean");
+    CHECK_EQ_I32(fstats.reentrancy_errors, 0, "m02_2 zero reentrancy errors");
+    CHECK_EQ_I32(fstats.child_popups_live, 0, "m02_2 child_popups_live == 0");
+    CHECK_EQ_I32(fstats.child_popups_global_live, 0, "m02_2 child_popups_global_live == 0");
+    CHECK_EQ_I32(fstats.ct_live_count, 0, "m02_2 ct_live == 0");
+  }
+  CHECK_EQ_I32(prism_macos_host_global_child_popup_live_count(), 0, "m02_2 global child_popups == 0");
+  CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0, "m02_2 global clip views == 0");
+  printf("  [ok] m02_macos_child_nspanel_outside_click_anchor_layer1_and_outside_parent (anchor=exempt, clear=dismiss, layer1=dismiss+ext_click, outside_parent=dismiss_both, base_clicks=0)\n");
+}
+
+static void test_m02_macos_child_nspanel_parent_move_resize_2x_dpi_and_destroy_sync(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.enable_split_overlay_plane = 1;
+    cfg.enable_native_slots = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+    cfg.scale_factor = 1.0;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "m02_3 create host");
+    CHECK_EQ_I32(prism_macos_host_set_window_origin(host, 200.0, 300.0), PRISM_OK, "m02_3 initial origin");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m02_3 render frame 0");
+
+    prism_host_event_t ev_open1 = prism_event_menu_command(979, PRISM_MENU_COMMAND_SOURCE_MENU);
+    prism_host_event_t ev_open2 = prism_event_menu_command(982, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_open1), PRISM_OK, "m02_3 open popup 1");
+
+    prism_rect_t p0, pop0;
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(host, &p0), PRISM_OK, "m02_3 parent rect 0");
+    CHECK_EQ_I32(prism_macos_host_get_child_popup_screen_rect(host, 1, &pop0), PRISM_OK, "m02_3 popup rect 0");
+    CHECK(fabs(pop0.x - (p0.x + 20.0)) < 1e-3 && fabs(pop0.y - (p0.y - 60.0)) < 1e-3, "m02_3 initial popup coords");
+
+    /* 1. Move parent window -> child popup follows accurately. */
+    CHECK_EQ_I32(prism_macos_host_set_window_origin(host, 350.0, 420.0), PRISM_OK, "m02_3 move parent");
+    prism_rect_t p1, pop1;
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(host, &p1), PRISM_OK, "m02_3 parent rect 1");
+    CHECK_EQ_I32(prism_macos_host_get_child_popup_screen_rect(host, 1, &pop1), PRISM_OK, "m02_3 popup rect 1");
+    CHECK(fabs(pop1.x - (p1.x + 20.0)) < 1e-3 && fabs(pop1.y - (p1.y - 60.0)) < 1e-3,
+          "m02_3 popup followed parent move exactly");
+    CHECK(prism_macos_host_get_stats(host).child_popup_parent_sync_count >= 1,
+          "m02_3 parent_sync_count incremented on move");
+
+    /* 2. Live resize parent to 600x500 -> flipped Y recomputed: 500 - 300 - 120 = +80. */
+    CHECK_EQ_I32(prism_macos_host_begin_live_resize(host), PRISM_OK, "m02_3 begin live resize");
+    CHECK_EQ_I32(prism_macos_host_live_resize_to(host, 600.0, 500.0), PRISM_OK, "m02_3 live resize 600x500");
+    CHECK_EQ_I32(prism_macos_host_end_live_resize(host), PRISM_OK, "m02_3 end live resize");
+    prism_rect_t p2, pop2;
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(host, &p2), PRISM_OK, "m02_3 parent rect 2");
+    CHECK_EQ_I32(prism_macos_host_get_child_popup_screen_rect(host, 1, &pop2), PRISM_OK, "m02_3 popup rect 2");
+    CHECK(fabs(pop2.x - (p2.x + 20.0)) < 1e-3 && fabs(pop2.y - (p2.y + 80.0)) < 1e-3,
+          "m02_3 popup recomputed flipped Y on live resize 600x500");
+
+    /* 3. Programmatic PRISM_EVENT_TAG_RESIZE to 520x340@1x -> flipped Y: 340 - 300 - 120 = -80. */
+    prism_host_event_t ev_res = prism_event_resize(520.0, 340.0, 1.0);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_res), PRISM_OK, "m02_3 programmatic resize 520x340");
+    prism_rect_t p3, pop3;
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(host, &p3), PRISM_OK, "m02_3 parent rect 3");
+    CHECK_EQ_I32(prism_macos_host_get_child_popup_screen_rect(host, 1, &pop3), PRISM_OK, "m02_3 popup rect 3");
+    CHECK(fabs(pop3.x - (p3.x + 20.0)) < 1e-3 && fabs(pop3.y - (p3.y - 80.0)) < 1e-3,
+          "m02_3 popup recomputed flipped Y on programmatic resize 520x340");
+
+    /* 4. 2x Retina backing scale hot switch -> panel scale updates to 2.0 while logical screen rect stays exact! */
+    CHECK_EQ_I32(prism_macos_host_trigger_backing_scale_change(host, 2.0), PRISM_OK, "m02_3 trigger 2x Retina");
+    NSPanel *panel1 = prism_macos_host_get_child_popup_panel(host, 1);
+    NSView *cv1 = prism_macos_host_get_child_popup_content_view(host, 1);
+    CHECK(panel1 != nil && cv1 != nil, "m02_3 panel1 live at 2x");
+    CHECK(fabs((double)[panel1 backingScaleFactor] - 2.0) < 1e-3, "m02_3 panel backingScaleFactor == 2.0");
+    CHECK(cv1.layer != nil && fabs((double)cv1.layer.contentsScale - 2.0) < 1e-3,
+          "m02_3 contentView layer contentsScale == 2.0");
+    prism_rect_t p4, pop4;
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(host, &p4), PRISM_OK, "m02_3 parent rect 4");
+    CHECK_EQ_I32(prism_macos_host_get_child_popup_screen_rect(host, 1, &pop4), PRISM_OK, "m02_3 popup rect 4");
+    CHECK(fabs(pop4.x - (p4.x + 20.0)) < 1e-3 && fabs(pop4.y - (p4.y - 80.0)) < 1e-3 &&
+              fabs(pop4.width - 200.0) < 1e-3 && fabs(pop4.height - 120.0) < 1e-3,
+          "m02_3 popup logical screen rect invariant at 2x Retina");
+    panel1 = nil;
+    cv1 = nil;
+
+    /* 5. Explicit single popup destroy clears live & global counts immediately. */
+    CHECK_EQ_I32(prism_macos_host_destroy_child_popup(host, 1), PRISM_OK, "m02_3 destroy popup 1");
+    CHECK_EQ_I32(prism_macos_host_destroy_child_popup(host, 1), PRISM_ERR_NOT_AVAILABLE,
+                 "m02_3 second destroy returns NOT_AVAILABLE");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).child_popups_live, 0, "m02_3 child_popups_live == 0");
+    CHECK_EQ_I32(prism_macos_host_global_child_popup_live_count(), 0, "m02_3 global live == 0 after single destroy");
+
+    /* 6. Open 2 popups and dispatch PRISM_EVENT_TAG_CLOSE -> immediate teardown of both popups & monitor. */
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_open1), PRISM_OK, "m02_3 reopen popup 1 before close");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_open2), PRISM_OK, "m02_3 open popup 2 before close");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).child_popups_live, 2, "m02_3 2 popups live before CLOSE");
+    prism_host_event_t ev_close = prism_event_close();
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_close), PRISM_OK, "m02_3 dispatch CLOSE");
+    prism_macos_host_stats_t st_closed = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_closed.child_popups_live, 0, "m02_3 CLOSE tore down all popups");
+    CHECK_EQ_I32(st_closed.child_popup_outside_monitor_active, 0, "m02_3 CLOSE removed local monitor");
+    CHECK_EQ_I32(prism_macos_host_global_child_popup_live_count(), 0, "m02_3 global live == 0 on CLOSE");
+
+    prism_session_diagnostics_t diag;
+    prism_macos_host_stats_t fstats;
+    size_t leaked = prism_macos_host_destroy(host, &diag, &fstats);
+    CHECK_EQ_I32((int32_t)leaked, 0, "m02_3 zero text pool leaks");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "m02_3 strictly clean");
+    CHECK_EQ_I32(fstats.reentrancy_errors, 0, "m02_3 zero reentrancy errors");
+    CHECK_EQ_I32(fstats.ct_live_count, 0, "m02_3 ct_live == 0");
+  }
+  CHECK_EQ_I32(prism_macos_host_global_child_popup_live_count(), 0, "m02_3 final global child_popups == 0");
+  printf("  [ok] m02_macos_child_nspanel_parent_move_resize_2x_dpi_and_destroy_sync (move+live_resize+prog_resize+2x_dpi+CLOSE=OK, popups_live=0)\n");
+}
+
+static void test_m02_macos_deferred_lifecycle_delegate_queue_and_teardown_discard(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    /* Part A: Normal deferred drain + host->app delegate + fallback + mid-drain close discard. */
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+    cfg.scale_factor = 1.0;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "m02_4A create host");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m02_4A frame 0");
+
+    m02_delegate_rec_t drec;
+    memset(&drec, 0, sizeof(drec));
+    prism_macos_host_lifecycle_delegate_t del;
+    del.user_data = &drec;
+    del.on_open_window = m02_delegate_on_open_window;
+    del.on_close_window = m02_delegate_on_close_window;
+    prism_macos_host_set_lifecycle_delegate(host, &del);
+
+    prism_host_event_t ev_title = prism_event_menu_command(984, PRISM_MENU_COMMAND_SOURCE_MENU);
+    prism_host_event_t ev_openw = prism_event_menu_command(985, PRISM_MENU_COMMAND_SOURCE_MENU);
+    prism_host_event_t ev_closew = prism_event_menu_command(986, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_title), PRISM_OK, "m02_4A SetTitleProbe");
+    char title_buf[128];
+    CHECK_EQ_I32(prism_macos_host_get_title(host, title_buf, sizeof(title_buf)), PRISM_OK, "m02_4A get title");
+    CHECK(strcmp(title_buf, "SandwichTitle \xE7\xAA\x97\xE5\x8F\xA3") == 0, "m02_4A UTF-16 title drained to NSWindow");
+
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_openw), PRISM_OK, "m02_4A OpenWindowProbe");
+    CHECK_EQ_I32(drec.open_calls, 1, "m02_4A delegate on_open_window called");
+    CHECK_EQ_I32(drec.open_app_kind, PRISM_APP_KIND_COUNTER, "m02_4A open_window app_kind");
+    CHECK(fabs(drec.open_w - 500.0) < 1e-3 && fabs(drec.open_h - 320.0) < 1e-3, "m02_4A open_window dims 500x320");
+    CHECK(drec.open_flags == 2U, "m02_4A open_window flags == 2");
+    CHECK(strcmp(drec.open_title, "ChildWin \xF0\x9F\x9A\x80") == 0, "m02_4A open_window emoji title");
+    CHECK_EQ_I32(drec.open_is_alive_rc, 1, "m02_4A delegate ran strictly outside in_host_callback");
+
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_closew), PRISM_OK, "m02_4A CloseWindowProbe via delegate");
+    CHECK_EQ_I32(drec.close_calls, 1, "m02_4A delegate on_close_window called");
+    CHECK_EQ_I32(drec.close_force, 0, "m02_4A close_window force == 0");
+    CHECK_EQ_I32(drec.close_is_alive_rc, 1, "m02_4A close delegate ran outside in_host_callback");
+
+    /* Clear delegate -> default fallback triggers prism_macos_host_request_close. */
+    prism_macos_host_set_lifecycle_delegate(host, NULL);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_closew), PRISM_OK, "m02_4A fallback close_window");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).window_close_requested, 1,
+                 "m02_4A fallback set window_close_requested == 1");
+
+    /* Mid-drain close discards remaining queued items (BatchCloseAndOpenPopup: close + open_popup(3) + set_title). */
+    drec.close_window_on_callback = 1;
+    prism_macos_host_set_lifecycle_delegate(host, &del);
+    prism_host_event_t ev_batch = prism_event_menu_command(987, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_batch), PRISM_OK, "m02_4A BatchCloseAndOpenPopup");
+    prism_session_diagnostics_t diagA;
+    prism_macos_host_stats_t fstatsA;
+    size_t leakedA = prism_macos_host_destroy(host, &diagA, &fstatsA);
+    CHECK_EQ_I32((int32_t)leakedA, 0, "m02_4A zero text pool leaks");
+    CHECK_EQ_I32(diagA.is_strictly_clean, 1, "m02_4A strictly clean");
+    CHECK(fstatsA.lifecycle_discarded_on_teardown >= 2, "m02_4A trailing queued items discarded on mid-drain close");
+    CHECK_EQ_I32(fstatsA.child_popups_live, 0, "m02_4A discarded popup 3 never created");
+    CHECK_EQ_I32(fstatsA.reentrancy_errors, 0, "m02_4A zero reentrancy errors");
+
+    /* Part B (N-05): Items enqueued under defer_frame_commit==1 and host destroyed BEFORE drain/commit. */
+    prism_macos_host_t *hostB = prism_macos_host_create(&cfg);
+    CHECK(hostB != NULL, "m02_4B create hostB");
+    CHECK_EQ_I32(prism_macos_host_render_frame(hostB), PRISM_OK, "m02_4B frame 0");
+    prism_macos_host_set_defer_commit(hostB, 1);
+    prism_host_event_t ev_open1 = prism_event_menu_command(979, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event_only(hostB, &ev_open1), PRISM_OK, "m02_4B enqueue popup 1");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event_only(hostB, &ev_title), PRISM_OK, "m02_4B enqueue set_title");
+    prism_macos_host_stats_t stB_pend = prism_macos_host_get_stats(hostB);
+    CHECK_EQ_I32(stB_pend.lifecycle_pending_count, 2, "m02_4B 2 deferred items pending before drain");
+    CHECK_EQ_I32(stB_pend.child_popups_live, 0, "m02_4B popup not created before drain");
+
+    prism_session_diagnostics_t diagB;
+    prism_macos_host_stats_t fstatsB;
+    size_t leakedB = prism_macos_host_destroy(hostB, &diagB, &fstatsB);
+    CHECK_EQ_I32((int32_t)leakedB, 0, "m02_4B zero text pool leaks");
+    CHECK_EQ_I32(diagB.is_strictly_clean, 1, "m02_4B strictly clean");
+    CHECK_EQ_I32(fstatsB.lifecycle_pending_count, 0, "m02_4B pending queue emptied");
+    CHECK_EQ_I32(fstatsB.lifecycle_discarded_on_teardown, 2, "m02_4B discarded == 2 on undrained teardown");
+    CHECK_EQ_I32(fstatsB.child_popups_live, 0, "m02_4B child_popups_live == 0");
+    CHECK_EQ_I32(fstatsB.reentrancy_errors, 0, "m02_4B zero reentrancy errors");
+
+    /* Part C (N-05): VSync coalescing (dispatch_event_only) with defer_frame_commit==0 drains & dismisses cleanly. */
+    prism_macos_host_config_t cfgC = cfg;
+    cfgC.vsync_coalescing = 1;
+    prism_macos_host_t *hostC = prism_macos_host_create(&cfgC);
+    CHECK(hostC != NULL, "m02_4C create hostC");
+    CHECK_EQ_I32(prism_macos_host_render_frame(hostC), PRISM_OK, "m02_4C frame 0");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event_only(hostC, &ev_open1), PRISM_OK,
+                 "m02_4C dispatch_event_only OpenChildPopup");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(hostC, 1), 1,
+                 "m02_4C popup 1 drained & visible in VSync coalescing mode");
+    prism_rect_t pC;
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(hostC, &pC), PRISM_OK, "m02_4C parent screen rect");
+    CHECK_EQ_I32(prism_macos_host_send_screen_mouse_down(
+                     hostC, pC.x - 80.0, pC.y - 80.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m02_4C outside click in VSync coalescing mode");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(hostC, 1), 0,
+                 "m02_4C popup 1 dismissed in VSync coalescing mode");
+    prism_session_diagnostics_t diagC;
+    prism_macos_host_stats_t fstatsC;
+    size_t leakedC = prism_macos_host_destroy(hostC, &diagC, &fstatsC);
+    CHECK_EQ_I32((int32_t)leakedC, 0, "m02_4C zero text pool leaks");
+    CHECK_EQ_I32(diagC.is_strictly_clean, 1, "m02_4C strictly clean");
+    CHECK_EQ_I32(fstatsC.reentrancy_errors, 0, "m02_4C zero reentrancy errors");
+    CHECK_EQ_I32(fstatsC.child_popups_live, 0, "m02_4C child_popups_live == 0");
+
+    /* Part D (N-05): Multi-popup outside click while defer_frame_commit==1 + approved CloseRequested teardown. */
+    prism_macos_host_t *hostD = prism_macos_host_create(&cfg);
+    CHECK(hostD != NULL, "m02_4D create hostD");
+    CHECK_EQ_I32(prism_macos_host_render_frame(hostD), PRISM_OK, "m02_4D frame 0");
+    prism_host_event_t ev_open2 = prism_event_menu_command(982, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(hostD, &ev_open1), PRISM_OK, "m02_4D open popup 1");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(hostD, &ev_open2), PRISM_OK, "m02_4D open popup 2");
+    prism_macos_host_set_defer_commit(hostD, 1);
+    /* Stage a pending frame first (has_staged_commit == 1), then fire multi-popup outside click! */
+    CHECK_EQ_I32(prism_macos_host_render_frame(hostD), PRISM_OK, "m02_4D stage pending frame");
+    CHECK_EQ_I32(prism_macos_host_get_stats(hostD).has_staged_commit, 1, "m02_4D has_staged_commit == 1");
+    prism_rect_t pD;
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(hostD, &pD), PRISM_OK, "m02_4D parent rect");
+    CHECK_EQ_I32(prism_macos_host_send_screen_mouse_down(
+                     hostD, pD.x - 100.0, pD.y - 100.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m02_4D outside click with 2 popups while defer_commit+staged");
+    /* Commit staged frame -> drains both queued dismiss updates with ZERO pool violations! */
+    CHECK_EQ_I32(prism_macos_host_commit_pending_frame(hostD), PRISM_OK, "m02_4D commit staged frame");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(hostD, 1), 0, "m02_4D popup 1 dismissed after commit");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(hostD, 2), 0, "m02_4D popup 2 dismissed after commit");
+    CHECK_EQ_I32(prism_macos_host_get_stats(hostD).pool_violation_count, 0, "m02_4D zero pool violations");
+    /* Re-open both popups, enable allow_close (978), dispatch CloseRequested -> tears down popups cleanly. */
+    prism_macos_host_set_defer_commit(hostD, 0);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(hostD, &ev_open1), PRISM_OK, "m02_4D reopen popup 1");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(hostD, &ev_open2), PRISM_OK, "m02_4D reopen popup 2");
+    prism_host_event_t ev_allow = prism_event_menu_command(978, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(hostD, &ev_allow), PRISM_OK, "m02_4D allow_close=true");
+    prism_host_event_t ev_cr = prism_event_close_requested();
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(hostD, &ev_cr), PRISM_OK, "m02_4D approved CloseRequested");
+    CHECK_EQ_I32(prism_macos_host_get_stats(hostD).child_popups_live, 0, "m02_4D CloseRequested tore down popups");
+    CHECK_EQ_I32(prism_macos_host_global_child_popup_live_count(), 0, "m02_4D global popups == 0 on CloseRequested");
+    prism_session_diagnostics_t diagD;
+    prism_macos_host_stats_t fstatsD;
+    size_t leakedD = prism_macos_host_destroy(hostD, &diagD, &fstatsD);
+    CHECK_EQ_I32((int32_t)leakedD, 0, "m02_4D zero text pool leaks");
+    CHECK_EQ_I32(diagD.is_strictly_clean, 1, "m02_4D strictly clean");
+    CHECK_EQ_I32(fstatsD.pool_violation_count, 0, "m02_4D final zero pool violations");
+    CHECK_EQ_I32(fstatsD.reentrancy_errors, 0, "m02_4D final zero reentrancy errors");
+  }
+  CHECK_EQ_I32(prism_macos_host_global_child_popup_live_count(), 0, "m02_4 final global child_popups == 0");
+  printf("  [ok] m02_macos_deferred_lifecycle_delegate_queue_and_teardown_discard (delegate=OK, fallback=OK, mid_drain_discard=OK, undrained_destroy=OK, vsync_coalesce=OK, defer_multi_dismiss+close_req=OK)\n");
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -11837,6 +12447,11 @@ int main(void) {
     test_m01_def02_macos_overlay_only_failure_atomic_scene_held_and_async_gpu_resync();
     test_m01_def03_macos_deferred_split_overlay_toggle_lockstep_and_resync(0, "sync");
     test_m01_def03_macos_deferred_split_overlay_toggle_lockstep_and_resync(1, "async_gpu");
+    /* Q-02 M-02.1 (REQ-02, D-03, R-02): Non-activating child NSPanel & deferred lifecycle queue */
+    test_m02_macos_child_nspanel_coords_ime_preservation_and_headless_guarantee();
+    test_m02_macos_child_nspanel_outside_click_anchor_layer1_and_outside_parent();
+    test_m02_macos_child_nspanel_parent_move_resize_2x_dpi_and_destroy_sync();
+    test_m02_macos_deferred_lifecycle_delegate_queue_and_teardown_discard();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();
@@ -11846,6 +12461,7 @@ int main(void) {
     int32_t image_live =
         prism_macos_host_global_image_live_count() + prism_macos_host_global_cg_image_live_count();
     int32_t slot_clip_live = prism_macos_host_global_slot_clip_view_live_count();
+    int32_t child_popup_live = prism_macos_host_global_child_popup_live_count();
     if (rc.moonbit_init_calls != 1) {
       fprintf(stderr, "FAIL: expected moonbit_init_calls == 1, got %lld\n", (long long)rc.moonbit_init_calls);
       g_failures += 1;
@@ -11887,6 +12503,10 @@ int main(void) {
     }
     if (slot_clip_live != 0) {
       fprintf(stderr, "FAIL: leaked macOS Layer 1 slot clip views = %d\n", slot_clip_live);
+      g_failures += 1;
+    }
+    if (child_popup_live != 0) {
+      fprintf(stderr, "FAIL: leaked macOS child NSPanel popups = %d\n", child_popup_live);
       g_failures += 1;
     }
     if (prism_bridge_runtime_is_clean() != 1) {

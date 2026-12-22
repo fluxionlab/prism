@@ -11,6 +11,7 @@
 #include "prism_wire.h"
 
 #ifdef __OBJC__
+@class NSPanel;
 @class NSView;
 #endif
 
@@ -259,6 +260,19 @@ typedef struct prism_macos_host_stats {
   int32_t external_focus_enter_count;
   int32_t external_focus_leave_count;
   int32_t focus_pullback_count;
+  /* Deferred lifecycle queue & non-activating child NSPanel telemetry (D-03) */
+  int32_t lifecycle_enqueued_count;
+  int32_t lifecycle_drained_count;
+  int32_t lifecycle_discarded_on_teardown;
+  int32_t lifecycle_pending_count;
+  int32_t child_popups_live;
+  int32_t child_popups_global_live;
+  int32_t child_popups_visible;
+  int32_t child_popup_open_count;
+  int32_t child_popup_update_count;
+  int32_t child_popup_dismiss_dispatched;
+  int32_t child_popup_outside_monitor_active;
+  int32_t child_popup_parent_sync_count;
 } prism_macos_host_stats_t;
 
 typedef struct prism_macos_host prism_macos_host_t;
@@ -279,6 +293,27 @@ typedef void (*prism_macos_slot_observer_fn)(
     void *user_data,
     prism_macos_host_t *host,
     const prism_macos_slot_change_t *change);
+
+typedef struct prism_macos_host_lifecycle_delegate {
+  void *user_data;
+  int32_t (*on_open_window)(
+      void *user_data,
+      prism_macos_host_t *parent_host,
+      int32_t app_kind,
+      double width,
+      double height,
+      const char *title_utf8,
+      uint32_t flags);
+  int32_t (*on_close_window)(
+      void *user_data,
+      prism_macos_host_t *host,
+      int32_t force);
+} prism_macos_host_lifecycle_delegate_t;
+
+typedef void (*prism_macos_child_popup_dismiss_observer_fn)(
+    void *user_data,
+    prism_macos_host_t *host,
+    int32_t popup_id);
 
 /* Returns sensible headless defaults: 400x300 @ 1x, AUTO backend, opaque white background. */
 prism_macos_host_config_t prism_macos_host_default_config(int32_t app_kind);
@@ -729,7 +764,77 @@ const prism_native_slot_tree_t *prism_macos_host_get_native_slot_tree(
 /* Returns global atomic live count of allocated Layer 1 per-slot clip container views. */
 int32_t prism_macos_host_global_slot_clip_view_live_count(void);
 
+/* ---- Single-authority deferred lifecycle delegate & non-activating child NSPanel API (D-03) ---- */
+
+/* Attaches or clears (`delegate == NULL`) the host->app delegate for open_window / close_window. */
+void prism_macos_host_set_lifecycle_delegate(
+    prism_macos_host_t *host,
+    const prism_macos_host_lifecycle_delegate_t *delegate);
+
+/* Attaches or clears an optional C observer invoked on outside clicks requesting popup dismiss. */
+void prism_macos_host_set_child_popup_dismiss_observer(
+    prism_macos_host_t *host,
+    prism_macos_child_popup_dismiss_observer_fn observer,
+    void *user_data);
+
+/* Drains queued deferred lifecycle requests (no-op if called inside `in_host_callback`). */
+int32_t prism_macos_host_drain_deferred_lifecycle(prism_macos_host_t *host);
+
+/*
+ * Registers or clears (`width <= 0 || height <= 0`) a parent-window flipped logical anchor rect
+ * for `popup_id`. Clicks inside the anchor rect or inside any visible child popup are exempt
+ * from outside-click dismissal.
+ */
+int32_t prism_macos_host_set_child_popup_anchor_rect(
+    prism_macos_host_t *host,
+    int32_t popup_id,
+    double x,
+    double y,
+    double width,
+    double height);
+
+/* Queries the macOS global bottom-left screen rectangle of child popup `popup_id`. */
+int32_t prism_macos_host_get_child_popup_screen_rect(
+    const prism_macos_host_t *host,
+    int32_t popup_id,
+    prism_rect_t *out_rect);
+
+/* Returns 1 iff child popup `popup_id` is currently open & logically visible, else 0. */
+int32_t prism_macos_host_child_popup_is_visible(
+    const prism_macos_host_t *host,
+    int32_t popup_id);
+
+/* Explicitly detaches, closes, and removes child popup `popup_id` from `host`. */
+int32_t prism_macos_host_destroy_child_popup(
+    prism_macos_host_t *host,
+    int32_t popup_id);
+
+/* Returns global atomic live count of allocated `PrismChildPopupPanel` instances. */
+int32_t prism_macos_host_global_child_popup_live_count(void);
+
+/*
+ * Constructs a genuine AppKit `NSEvent` at global bottom-left screen coordinates `(screen_x, screen_y)`
+ * and routes it through `[NSApp sendEvent:]` so the production local mouse event monitor executes.
+ */
+int32_t prism_macos_host_send_screen_mouse_down(
+    prism_macos_host_t *host,
+    double screen_x,
+    double screen_y,
+    int32_t button,
+    int32_t click_count,
+    int32_t modifiers);
+
 #ifdef __OBJC__
+/* Returns the flipped transparent content NSView of child popup `popup_id` (or nil). */
+NSView *prism_macos_host_get_child_popup_content_view(
+    const prism_macos_host_t *host,
+    int32_t popup_id);
+
+/* Returns the non-activating borderless child NSPanel for `popup_id` (or nil). */
+NSPanel *prism_macos_host_get_child_popup_panel(
+    const prism_macos_host_t *host,
+    int32_t popup_id);
+
 /* Ensures the Layer 1 flipped clip container NSView for `slot_id` exists and returns it. */
 NSView *prism_macos_host_ensure_slot_view(
     prism_macos_host_t *host,
@@ -771,6 +876,12 @@ int32_t prism_macos_host_send_window_mouse_up(
     int32_t click_count,
     int32_t modifiers);
 #else
+void *prism_macos_host_get_child_popup_content_view(
+    const prism_macos_host_t *host,
+    int32_t popup_id);
+void *prism_macos_host_get_child_popup_panel(
+    const prism_macos_host_t *host,
+    int32_t popup_id);
 void *prism_macos_host_ensure_slot_view(
     prism_macos_host_t *host,
     int32_t slot_id);

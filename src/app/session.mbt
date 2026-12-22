@@ -451,6 +451,7 @@ pub fn AppSession::new_with_runtime(
     workspace_hooks: [],
     pre_a11y_hooks: [],
     close_interceptors: [],
+    child_popup_dismiss_handlers: [],
     request_frame_hook: Ref(None),
     lifecycle_hook: Ref(None),
     lifecycle_requests: [],
@@ -1512,6 +1513,13 @@ pub fn AppSession::dispatch_event_only(
           }
         }
       }
+      ChildPopupDismissRequested(popup_id~) =>
+        if popup_id >= 1 {
+          let handlers = self.core.child_popup_dismiss_handlers.copy()
+          for entry in handlers {
+            ignore(entry.cb.call(popup_id))
+          }
+        }
       IdleTick | Close | CloseRequested | SurfaceLost => ()
     }
   })
@@ -1657,6 +1665,10 @@ pub fn AppSession::destroy_wire(
       entry.cb.clear()
     }
     self.core.close_interceptors.clear()
+    for entry in self.core.child_popup_dismiss_handlers {
+      entry.cb.clear()
+    }
+    self.core.child_popup_dismiss_handlers.clear()
     self.core.request_frame_hook.val = None
     self.core.lifecycle_hook.val = None
     self.core.lifecycle_requests.clear()
@@ -2013,6 +2025,7 @@ pub fn AppSession::diagnostics(self : AppSession) -> SessionDiagnostics {
     self.core.workspace_hooks.length() +
     self.core.pre_a11y_hooks.length() +
     self.core.close_interceptors.length() +
+    self.core.child_popup_dismiss_handlers.length() +
     self.core.overlay_layers.length() +
     self.core.scroll_views.length() +
     self.core.tooltips.length() +

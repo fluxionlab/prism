@@ -9600,6 +9600,91 @@ static void test_m04_a11y_identifier_prma_roundtrip_unicode_and_adversarial(void
   CHECK_EQ_I32(prism_a11y_tree_live_count(&tree), 0, "m04 destroyed tree live_count == 0");
 }
 
+static void test_m02_child_popup_dismiss_requested_wire_and_callback(void) {
+  /* 1. Positive wire roundtrip for ChildPopupDismissRequested (tag 31, fixed 56B). */
+  prism_host_event_t ev = prism_event_child_popup_dismiss_requested(9);
+  size_t need = 0;
+  CHECK_EQ_I32(prism_host_event_encoded_size(&ev, &need), PRISM_OK, "ChildPopupDismissRequested encoded_size");
+  CHECK(need == (size_t)PRISM_HOST_EVENT_BYTES, "ChildPopupDismissRequested is fixed 56B");
+  uint8_t wire[PRISM_HOST_EVENT_BYTES];
+  CHECK_EQ_I32(prism_encode_host_event(&ev, wire), PRISM_OK, "encode ChildPopupDismissRequested");
+  prism_host_event_t dec;
+  int32_t err_off = -1;
+  CHECK_EQ_I32(prism_decode_host_event(wire, sizeof(wire), &dec, &err_off), PRISM_OK, "decode ChildPopupDismissRequested");
+  CHECK_EQ_I32(dec.tag, PRISM_EVENT_TAG_CHILD_POPUP_DISMISS_REQUESTED, "decoded tag == 31");
+  CHECK_EQ_I32(dec.pointer_id, 9, "decoded popup_id == 9");
+
+  /* 2. Reject popup_id <= 0 on encode and decode, plus non-zero padding & bad length. */
+  prism_host_event_t ev_zero = prism_event_child_popup_dismiss_requested(0);
+  prism_host_event_t ev_neg = prism_event_child_popup_dismiss_requested(-1);
+  CHECK_EQ_I32(prism_encode_host_event(&ev_zero, wire), PRISM_ERR_INVALID_VALUE, "encode popup_id=0 rejected");
+  CHECK_EQ_I32(prism_encode_host_event(&ev_neg, wire), PRISM_ERR_INVALID_VALUE, "encode popup_id=-1 rejected");
+  CHECK_EQ_I32(prism_encode_host_event(&ev, wire), PRISM_OK, "re-encode valid ChildPopupDismissRequested");
+
+  uint8_t bad_id[PRISM_HOST_EVENT_BYTES];
+  memcpy(bad_id, wire, sizeof(bad_id));
+  memset(bad_id + 16, 0, 4);
+  CHECK_EQ_I32(prism_decode_host_event(bad_id, sizeof(bad_id), &dec, &err_off), PRISM_ERR_INVALID_VALUE, "decode popup_id=0 rejected");
+  CHECK_EQ_I32(err_off, 16, "decode popup_id=0 err_off == 16");
+  memset(bad_id + 16, 0xFF, 4);
+  CHECK_EQ_I32(prism_decode_host_event(bad_id, sizeof(bad_id), &dec, &err_off), PRISM_ERR_INVALID_VALUE, "decode popup_id=-1 rejected");
+  CHECK_EQ_I32(err_off, 16, "decode popup_id=-1 err_off == 16");
+
+  static const size_t pad_offsets[6] = {20, 24, 28, 32, 40, 48};
+  for (size_t i = 0; i < 6; i++) {
+    uint8_t bad[PRISM_HOST_EVENT_BYTES];
+    memcpy(bad, wire, sizeof(bad));
+    bad[pad_offsets[i]] = 1;
+    CHECK_EQ_I32(prism_decode_host_event(bad, sizeof(bad), &dec, &err_off), PRISM_ERR_NON_ZERO_PADDING, "ChildPopupDismissRequested non-zero pad rejected");
+    CHECK_EQ_I32(err_off, (int32_t)pad_offsets[i], "ChildPopupDismissRequested pad err_off matches");
+  }
+  uint8_t bad_len[PRISM_HOST_EVENT_BYTES];
+  memcpy(bad_len, wire, sizeof(bad_len));
+  bad_len[12] = 64;
+  CHECK_EQ_I32(prism_decode_host_event(bad_len, sizeof(bad_len), &dec, &err_off), PRISM_ERR_LENGTH_MISMATCH, "ChildPopupDismissRequested length mismatch rejected");
+  CHECK_EQ_I32(prism_decode_host_event(wire, 48, &dec, &err_off), PRISM_ERR_TRUNCATED_PAYLOAD, "ChildPopupDismissRequested truncated rejected");
+
+  /* 3. End-to-end sandwich_probe_root: ChildPopupDismissRequested(popup_id=1) invokes
+   *    ViewCtx::on_child_popup_dismiss -> request_update_child_popup_frame(popup_id=1, visible=0). */
+  mw_win_ctx_t wctx;
+  mw_win_ctx_init(&wctx, 200);
+  prism_window_callbacks_t wcb = {&wctx, mw_cb_measure_text, mw_cb_release_layout_text, mw_cb_on_frame_commit};
+  uint64_t wh = PRISM_INVALID_WINDOW_HANDLE;
+  CHECK_EQ_I32(prism_bridge_window_create_sandwich_probe(480.0, 360.0, 1.0, &wcb, &wh), PRISM_OK, "create sandwich_probe for ChildPopupDismissRequested");
+
+  m02_lifecycle_rec_t lrec;
+  memset(&lrec, 0, sizeof(lrec));
+  prism_window_lifecycle_callbacks_t lcb = {
+      &lrec,
+      m02_on_open_window,
+      m02_on_open_child_popup,
+      m02_on_update_child_popup_frame,
+      m02_on_set_window_title,
+      m02_on_close_window,
+  };
+  CHECK_EQ_I32(prism_bridge_window_set_lifecycle_callbacks(wh, &lcb), PRISM_OK, "attach lifecycle callbacks on sandwich_probe");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "sandwich_probe frame 0");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "sandwich_probe ack frame 0");
+
+  prism_host_event_t ev_dismiss = prism_event_child_popup_dismiss_requested(1);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_dismiss), PRISM_OK, "dispatch ChildPopupDismissRequested(1)");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack ChildPopupDismissRequested(1)");
+  CHECK_EQ_I32(lrec.update_popup_calls, 1, "on_child_popup_dismiss triggered update_child_popup_frame");
+  CHECK_EQ_I32(lrec.update_popup_id, 1, "update_child_popup_frame popup_id == 1");
+  CHECK_EQ_I32(lrec.update_popup_visible, 0, "update_child_popup_frame visible == 0");
+  CHECK_EQ_I32(lrec.reentrancy_checks_total, 3, "3 reentrancy checks ran inside dismiss lifecycle callback");
+  CHECK_EQ_I32(lrec.reentrancy_checks_passed, 3, "all 3 reentrant calls returned PRISM_ERR_REENTRANCY");
+
+  CHECK_EQ_I32(prism_bridge_window_destroy(wh), PRISM_OK, "destroy sandwich_probe");
+  CHECK_EQ_I32(prism_text_pool_commit_candidate_sync(&wctx.pool, &wctx.staged, NULL, NULL, NULL), PRISM_OK, "apply sandwich_probe teardown");
+  wctx.has_staged = 0;
+  CHECK(wctx.pool.active_count == 0U, "sandwich_probe text_pool active == 0");
+  CHECK_EQ_I32(wctx.pool.violation_count, 0, "sandwich_probe text_pool violations == 0");
+  mw_win_ctx_deinit(&wctx);
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "runtime clean after ChildPopupDismissRequested test");
+  printf("  [ok] m02_child_popup_dismiss_requested_wire_and_callback (tag=31 56B, popup_id<=0 rejected, on_child_popup_dismiss->visible=0)\n");
+}
+
 int main(void) {
   test_runtime_and_vtable_boundaries();
   test_utf16_embedded_nul_and_emoji_roundtrip();
@@ -9645,6 +9730,7 @@ int main(void) {
   test_m01_dual_plane_overlay_state_machine_hit_test_and_200_round_stress();
   test_m02_wake_registry_multithread_and_drain();
   test_m02_close_requested_and_lifecycle_vtable();
+  test_m02_child_popup_dismiss_requested_wire_and_callback();
   test_m03_prms_decoder_and_slot_tree_transactional();
   test_m03_native_slot_roundtrip_reentrancy_and_200_round_stress();
   test_m04_a11y_identifier_prma_roundtrip_unicode_and_adversarial();
@@ -9684,7 +9770,7 @@ int main(void) {
     fprintf(stderr, "C11_ROUNDTRIP_FAILED failures=%d\n", g_failures);
     return 1;
   }
-  printf("C11_ROUNDTRIP_PASS tests=48 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0 slot_live=0\n",
+  printf("C11_ROUNDTRIP_PASS tests=49 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0 slot_live=0\n",
          (long long)rc.moonbit_init_calls,
          (long long)rc.bytes_alloc_count,
          (long long)rc.bytes_decref_count);

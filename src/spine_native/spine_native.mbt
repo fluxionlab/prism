@@ -2175,6 +2175,8 @@ fn sandwich_probe_root(ctx : @app.ViewCtx) -> Unit {
   let overlay_clicks = ctx.atom(0)
   let allow_close = ctx.atom(false)
   let close_attempts = ctx.atom(0)
+  let popup_dismiss_count = ctx.atom(0)
+  let last_dismissed_popup = ctx.atom(0)
   let stress_active = ctx.atom(false)
   let stress_gen = ctx.atom(0)
   let scroll_ref : Ref[@widgets.ScrollView?] = Ref(None)
@@ -2184,6 +2186,20 @@ fn sandwich_probe_root(ctx : @app.ViewCtx) -> Unit {
   ctx.on_close_requested(() => {
     close_attempts.set(close_attempts.peek() + 1)
     allow_close.peek()
+  })
+  ctx.on_child_popup_dismiss(popup_id => {
+    popup_dismiss_count.set(popup_dismiss_count.peek() + 1)
+    last_dismissed_popup.set(popup_id)
+    ignore(
+      ctx.request_update_child_popup_frame(
+        popup_id~,
+        x=20.0,
+        y=300.0,
+        width=200.0,
+        height=120.0,
+        visible=false,
+      ),
+    )
   })
 
   let overlay_layer = @app.overlay_layer(ctx).unwrap()
@@ -2339,6 +2355,61 @@ fn sandwich_probe_root(ctx : @app.ViewCtx) -> Unit {
     add_cmd(981, "ClearFocus", () => {
       ignore(ctx.focus_manager().clear_focus())
     })
+    add_cmd(982, "OpenChildPopup2", () => {
+      ignore(
+        ctx.request_open_child_popup(
+          popup_id=2,
+          x=240.0,
+          y=310.0,
+          width=180.0,
+          height=100.0,
+          flags=1,
+        ),
+      )
+    })
+    add_cmd(983, "UpdateChildPopup1", () => {
+      ignore(
+        ctx.request_update_child_popup_frame(
+          popup_id=1,
+          x=40.0,
+          y=320.0,
+          width=220.0,
+          height=130.0,
+          visible=true,
+        ),
+      )
+    })
+    add_cmd(984, "SetTitleProbe", () => {
+      ignore(ctx.request_set_window_title("SandwichTitle 窗口"))
+    })
+    add_cmd(985, "OpenWindowProbe", () => {
+      ignore(
+        ctx.request_open_window(
+          app_kind=@app.APP_KIND_COUNTER,
+          width=500.0,
+          height=320.0,
+          title="ChildWin 🚀",
+          flags=2,
+        ),
+      )
+    })
+    add_cmd(986, "CloseWindowProbe", () => {
+      ignore(ctx.request_close_window(force=false))
+    })
+    add_cmd(987, "BatchCloseAndOpenPopup", () => {
+      ignore(ctx.request_close_window(force=true))
+      ignore(
+        ctx.request_open_child_popup(
+          popup_id=3,
+          x=10.0,
+          y=300.0,
+          width=120.0,
+          height=80.0,
+          flags=1,
+        ),
+      )
+      ignore(ctx.request_set_window_title("ShouldBeDiscarded"))
+    })
   })
 
   @app.box(ctx)
@@ -2480,13 +2551,14 @@ fn sandwich_probe_root(ctx : @app.ViewCtx) -> Unit {
     })
     .mount()
 
-    // Row 3 (y=180..240): Dynamic stress slot (slot_id = 100 + stress_gen).
+    // Row 3 (y=180..240): Dynamic stress slot (slot_id = 100 + stress_gen) + popup dismiss counter.
     @app.box(root)
     ..style(
       @layout.flex_row()
       .with_size(@layout.px(480.0), @layout.px(60.0))
       .with_flex_shrink(0.0)
-      .with_padding(@layout.edges_uniform(12.0)),
+      .with_padding(@layout.edges_uniform(12.0))
+      .with_column_gap(@layout.lp_px(12.0)),
     )
     ..children(bot_row => {
       bot_row.mount_dynamic(() => stress_active.get(), dyn_ctx => {
@@ -2507,6 +2579,14 @@ fn sandwich_probe_root(ctx : @app.ViewCtx) -> Unit {
         ..style(@layout.block_style().with_size(@layout.px(80.0), @layout.px(30.0)))
         .mount()
       })
+      @app.text(bot_row, () => {
+        "PopD=" +
+        popup_dismiss_count.get().to_string() +
+        " Last=" +
+        last_dismissed_popup.get().to_string()
+      })
+      ..style(@layout.block_style().with_size(@layout.px(180.0), @layout.px(24.0)))
+      .mount()
     })
     .mount()
   })

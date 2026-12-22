@@ -23,13 +23,39 @@
 @class PrismOverlayHostView;
 @class PrismSlotRecord;
 @class PrismFirstResponderObserver;
+@class PrismChildPopupContentView;
+@class PrismChildPopupPanel;
+@class PrismChildPopupRecord;
 
 static const double kPrismMacosNonPreciseWheelStep = 20.0;
 static const int32_t kPrismMacosMaxConsecutiveSurfaceRecoveryFailures = 3;
 static _Atomic int32_t g_prism_macos_image_entry_live = 0;
 static _Atomic int32_t g_prism_macos_image_cg_live = 0;
 static _Atomic int32_t g_prism_macos_slot_clip_view_live = 0;
+static _Atomic int32_t g_prism_macos_child_popup_live = 0;
 static void *kPrismFirstResponderKVOContext = &kPrismFirstResponderKVOContext;
+
+typedef enum prism_macos_deferred_lifecycle_kind {
+  PRISM_MACOS_DEFERRED_OPEN_WINDOW = 1,
+  PRISM_MACOS_DEFERRED_OPEN_CHILD_POPUP = 2,
+  PRISM_MACOS_DEFERRED_UPDATE_CHILD_POPUP_FRAME = 3,
+  PRISM_MACOS_DEFERRED_SET_WINDOW_TITLE = 4,
+  PRISM_MACOS_DEFERRED_CLOSE_WINDOW = 5
+} prism_macos_deferred_lifecycle_kind_t;
+
+typedef struct prism_macos_deferred_lifecycle_item {
+  prism_macos_deferred_lifecycle_kind_t kind;
+  int32_t app_kind;
+  int32_t popup_id;
+  double x;
+  double y;
+  double width;
+  double height;
+  uint32_t flags;
+  int32_t visible;
+  int32_t force;
+  char *title_utf8;
+} prism_macos_deferred_lifecycle_item_t;
 
 struct prism_macos_host {
   uint64_t window_handle;
@@ -210,6 +236,19 @@ struct prism_macos_host {
   int32_t active_external_slot_id;
   int32_t in_focus_sync;
 
+  /* Single-authority deferred lifecycle queue, delegate & non-activating child NSPanel (D-03) */
+  prism_macos_deferred_lifecycle_item_t *lifecycle_queue;
+  size_t lifecycle_queue_count;
+  size_t lifecycle_queue_cap;
+  int32_t in_lifecycle_drain;
+  prism_macos_host_lifecycle_delegate_t lifecycle_delegate;
+  prism_macos_child_popup_dismiss_observer_fn child_popup_dismiss_observer_fn;
+  void *child_popup_dismiss_observer_user_data;
+  NSMutableDictionary<NSNumber *, PrismChildPopupRecord *> *child_popups;
+  NSMutableDictionary<NSNumber *, NSValue *> *child_popup_anchors;
+  id child_popup_local_monitor;
+  int32_t in_popup_monitor_dispatch;
+
   /* Telemetry */
   prism_macos_host_stats_t stats;
   int32_t last_ns_event_rc;
@@ -243,6 +282,11 @@ static int32_t macos_find_external_slot_for_responder(
     NSResponder *responder);
 static void macos_sync_sandwich_subview_frames(prism_macos_host_t *host);
 static void macos_sync_native_slots_post_frame(prism_macos_host_t *host);
+static void macos_discard_deferred_lifecycle_queue(prism_macos_host_t *host);
+static void macos_drain_deferred_lifecycle(prism_macos_host_t *host);
+static void macos_sync_child_popup_frames(prism_macos_host_t *host);
+static void macos_sync_child_popup_local_monitor(prism_macos_host_t *host);
+static void macos_teardown_child_popups(prism_macos_host_t *host);
 static void macos_free_overlay_backing(prism_macos_host_t *host);
 static int macos_overlay_backing_matches_host(const prism_macos_host_t *host);
 static int32_t allocate_overlay_backing_surface(prism_macos_host_t *host);
@@ -852,13 +896,26 @@ static void ensure_ns_app_initialized(int is_onscreen) {
   h->in_live_resize = 1;
 }
 
+- (void)windowDidMove:(NSNotification *)notification {
+  (void)notification;
+  prism_macos_host_t *h = self.host;
+  if (h == NULL || h->session_closed || h->session_destroyed || h->window == nil) {
+    return;
+  }
+  macos_sync_child_popup_frames(h);
+}
+
 - (void)windowDidResize:(NSNotification *)notification {
   (void)notification;
   prism_macos_host_t *h = self.host;
   if (h == NULL) return;
   h->stats.delegate_did_resize_count += 1;
-  if (h->in_programmatic_resize || h->session_closed || h->session_destroyed ||
+  if (h->session_closed || h->session_destroyed ||
       h->window == nil || h->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return;
+  }
+  if (h->in_programmatic_resize) {
+    macos_sync_child_popup_frames(h);
     return;
   }
   NSSize csize = [h->window contentRectForFrameRect:[h->window frame]].size;
@@ -879,8 +936,12 @@ static void ensure_ns_app_initialized(int is_onscreen) {
   prism_macos_host_t *h = self.host;
   if (h == NULL) return;
   h->stats.backing_properties_change_count += 1;
-  if (h->in_programmatic_resize || h->session_closed || h->session_destroyed ||
+  if (h->session_closed || h->session_destroyed ||
       h->window == nil || h->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return;
+  }
+  if (h->in_programmatic_resize) {
+    macos_sync_child_popup_frames(h);
     return;
   }
   NSSize csize = [h->window contentRectForFrameRect:[h->window frame]].size;
@@ -2379,6 +2440,102 @@ static int32_t macos_extract_drag_payload(
   }
 }
 
+@end
+
+/* ---- Non-activating borderless transparent child NSPanel classes (D-03) ---- */
+
+@interface PrismChildPopupContentView : NSView
+@end
+
+@implementation PrismChildPopupContentView
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+  self = [super initWithFrame:frameRect];
+  if (self != nil) {
+    [self setWantsLayer:YES];
+    if ([self layer] != nil) {
+      [self layer].opaque = NO;
+      [self layer].backgroundColor = CGColorGetConstantColor(kCGColorClear);
+    }
+    [self setAutoresizingMask:(NSViewWidthSizable | NSViewHeightSizable)];
+  }
+  return self;
+}
+
+- (BOOL)isFlipped {
+  return YES;
+}
+
+- (BOOL)isOpaque {
+  return NO;
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+  [[NSColor clearColor] setFill];
+  NSRectFill(dirtyRect);
+}
+
+@end
+
+@interface PrismChildPopupPanel : NSPanel
+@property(nonatomic, assign) BOOL hasOverrideBackingScale;
+@property(nonatomic, assign) CGFloat overrideBackingScaleFactor;
+@end
+
+@implementation PrismChildPopupPanel
+
+- (instancetype)initWithContentRect:(NSRect)contentRect
+                          styleMask:(NSWindowStyleMask)style
+                            backing:(NSBackingStoreType)backingStoreType
+                              defer:(BOOL)flag {
+  self = [super initWithContentRect:contentRect
+                          styleMask:style
+                            backing:backingStoreType
+                              defer:flag];
+  if (self != nil) {
+    _hasOverrideBackingScale = NO;
+    _overrideBackingScaleFactor = 1.0;
+    atomic_fetch_add(&g_prism_macos_child_popup_live, 1);
+  }
+  return self;
+}
+
+- (void)dealloc {
+  atomic_fetch_sub(&g_prism_macos_child_popup_live, 1);
+}
+
+- (BOOL)canBecomeKeyWindow {
+  return NO;
+}
+
+- (BOOL)canBecomeMainWindow {
+  return NO;
+}
+
+- (CGFloat)backingScaleFactor {
+  if (self.hasOverrideBackingScale && self.overrideBackingScaleFactor > 0.0) {
+    return self.overrideBackingScaleFactor;
+  }
+  return [super backingScaleFactor];
+}
+
+- (NSRect)constrainFrameRect:(NSRect)frameRect toScreen:(nullable NSScreen *)screen {
+  (void)screen;
+  return frameRect;
+}
+
+@end
+
+@interface PrismChildPopupRecord : NSObject
+@property(nonatomic, assign) int32_t popupId;
+@property(nonatomic, assign) uint32_t flags;
+@property(nonatomic, assign) prism_rect_t logicalRect;
+@property(nonatomic, assign) int32_t visible;
+@property(nonatomic, strong, nullable) PrismChildPopupPanel *panel;
+@property(nonatomic, strong, nullable) PrismChildPopupContentView *contentView;
+@end
+
+@implementation PrismChildPopupRecord
 @end
 
 /* ---- Persistent backing surface allocation & Metal upload helpers ---- */
@@ -5084,6 +5241,675 @@ static void macos_window_on_native_slot_update(
   host->in_host_callback -= 1;
 }
 
+/* ---- Single-authority deferred lifecycle queue & child NSPanel engine (D-03) ---- */
+
+static char *macos_utf16_dup_to_utf8(const uint16_t *units, int32_t len) {
+  @autoreleasepool {
+    if (units == NULL || len <= 0) {
+      char *empty = (char *)malloc(1U);
+      if (empty != NULL) {
+        empty[0] = '\0';
+      }
+      return empty;
+    }
+    NSString *str = [[NSString alloc] initWithCharacters:units length:(NSUInteger)len];
+    const char *u8 = (str != nil) ? [str UTF8String] : "";
+    if (u8 == NULL) {
+      u8 = "";
+    }
+    size_t u8_len = strlen(u8);
+    char *copy = (char *)malloc(u8_len + 1U);
+    if (copy != NULL) {
+      memcpy(copy, u8, u8_len + 1U);
+    }
+    return copy;
+  }
+}
+
+static int32_t macos_enqueue_deferred_lifecycle(
+    prism_macos_host_t *host,
+    const prism_macos_deferred_lifecycle_item_t *item) {
+  if (host == NULL || item == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (host->lifecycle_queue_count == host->lifecycle_queue_cap) {
+    size_t next_cap = (host->lifecycle_queue_cap == 0) ? 8U : host->lifecycle_queue_cap * 2U;
+    if (next_cap < host->lifecycle_queue_cap) {
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
+    prism_macos_deferred_lifecycle_item_t *next =
+        (prism_macos_deferred_lifecycle_item_t *)realloc(
+            host->lifecycle_queue, next_cap * sizeof(prism_macos_deferred_lifecycle_item_t));
+    if (next == NULL) {
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
+    host->lifecycle_queue = next;
+    host->lifecycle_queue_cap = next_cap;
+  }
+  host->lifecycle_queue[host->lifecycle_queue_count] = *item;
+  host->lifecycle_queue_count += 1U;
+  host->stats.lifecycle_enqueued_count += 1;
+  return PRISM_OK;
+}
+
+static void macos_discard_deferred_lifecycle_queue(prism_macos_host_t *host) {
+  if (host == NULL) {
+    return;
+  }
+  if (host->lifecycle_queue != NULL) {
+    for (size_t i = 0; i < host->lifecycle_queue_count; i++) {
+      free(host->lifecycle_queue[i].title_utf8);
+      host->lifecycle_queue[i].title_utf8 = NULL;
+    }
+    host->stats.lifecycle_discarded_on_teardown += (int32_t)host->lifecycle_queue_count;
+    free(host->lifecycle_queue);
+    host->lifecycle_queue = NULL;
+  }
+  host->lifecycle_queue_count = 0U;
+  host->lifecycle_queue_cap = 0U;
+}
+
+static int32_t macos_window_request_open_window(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t app_kind,
+    double width,
+    double height,
+    const uint16_t *title_utf16,
+    int32_t title_utf16_len,
+    uint32_t flags) {
+  prism_macos_host_t *host = (prism_macos_host_t *)user_data;
+  if (host == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (host->window_handle != PRISM_INVALID_WINDOW_HANDLE &&
+      window_handle != host->window_handle) {
+    host->stats.wrong_handle_callbacks += 1;
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  if (host->session_closed || host->session_destroyed) {
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  host->in_host_callback += 1;
+  prism_macos_deferred_lifecycle_item_t item;
+  memset(&item, 0, sizeof(item));
+  item.kind = PRISM_MACOS_DEFERRED_OPEN_WINDOW;
+  item.app_kind = app_kind;
+  item.width = width;
+  item.height = height;
+  item.flags = flags;
+  item.title_utf8 = macos_utf16_dup_to_utf8(title_utf16, title_utf16_len);
+  int32_t rc = (item.title_utf8 != NULL)
+                   ? macos_enqueue_deferred_lifecycle(host, &item)
+                   : PRISM_ERR_OUT_OF_MEMORY;
+  if (rc != PRISM_OK) {
+    free(item.title_utf8);
+  }
+  host->in_host_callback -= 1;
+  return rc;
+}
+
+static int32_t macos_window_request_open_child_popup(
+    void *user_data,
+    uint64_t parent_window_handle,
+    int32_t popup_id,
+    double x,
+    double y,
+    double width,
+    double height,
+    uint32_t flags) {
+  prism_macos_host_t *host = (prism_macos_host_t *)user_data;
+  if (host == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (host->window_handle != PRISM_INVALID_WINDOW_HANDLE &&
+      parent_window_handle != host->window_handle) {
+    host->stats.wrong_handle_callbacks += 1;
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  if (host->session_closed || host->session_destroyed) {
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  host->in_host_callback += 1;
+  prism_macos_deferred_lifecycle_item_t item;
+  memset(&item, 0, sizeof(item));
+  item.kind = PRISM_MACOS_DEFERRED_OPEN_CHILD_POPUP;
+  item.popup_id = popup_id;
+  item.x = x;
+  item.y = y;
+  item.width = width;
+  item.height = height;
+  item.flags = flags;
+  int32_t rc = macos_enqueue_deferred_lifecycle(host, &item);
+  host->in_host_callback -= 1;
+  return rc;
+}
+
+static int32_t macos_window_request_update_child_popup_frame(
+    void *user_data,
+    uint64_t parent_window_handle,
+    int32_t popup_id,
+    double x,
+    double y,
+    double width,
+    double height,
+    int32_t visible) {
+  prism_macos_host_t *host = (prism_macos_host_t *)user_data;
+  if (host == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (host->window_handle != PRISM_INVALID_WINDOW_HANDLE &&
+      parent_window_handle != host->window_handle) {
+    host->stats.wrong_handle_callbacks += 1;
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  if (host->session_closed || host->session_destroyed) {
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  host->in_host_callback += 1;
+  prism_macos_deferred_lifecycle_item_t item;
+  memset(&item, 0, sizeof(item));
+  item.kind = PRISM_MACOS_DEFERRED_UPDATE_CHILD_POPUP_FRAME;
+  item.popup_id = popup_id;
+  item.x = x;
+  item.y = y;
+  item.width = width;
+  item.height = height;
+  item.visible = (visible != 0) ? 1 : 0;
+  int32_t rc = macos_enqueue_deferred_lifecycle(host, &item);
+  host->in_host_callback -= 1;
+  return rc;
+}
+
+static int32_t macos_window_request_set_window_title(
+    void *user_data,
+    uint64_t window_handle,
+    const uint16_t *title_utf16,
+    int32_t title_utf16_len) {
+  prism_macos_host_t *host = (prism_macos_host_t *)user_data;
+  if (host == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (host->window_handle != PRISM_INVALID_WINDOW_HANDLE &&
+      window_handle != host->window_handle) {
+    host->stats.wrong_handle_callbacks += 1;
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  if (host->session_closed || host->session_destroyed) {
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  host->in_host_callback += 1;
+  prism_macos_deferred_lifecycle_item_t item;
+  memset(&item, 0, sizeof(item));
+  item.kind = PRISM_MACOS_DEFERRED_SET_WINDOW_TITLE;
+  item.title_utf8 = macos_utf16_dup_to_utf8(title_utf16, title_utf16_len);
+  int32_t rc = (item.title_utf8 != NULL)
+                   ? macos_enqueue_deferred_lifecycle(host, &item)
+                   : PRISM_ERR_OUT_OF_MEMORY;
+  if (rc != PRISM_OK) {
+    free(item.title_utf8);
+  }
+  host->in_host_callback -= 1;
+  return rc;
+}
+
+static int32_t macos_window_request_close_window(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t force) {
+  prism_macos_host_t *host = (prism_macos_host_t *)user_data;
+  if (host == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (host->window_handle != PRISM_INVALID_WINDOW_HANDLE &&
+      window_handle != host->window_handle) {
+    host->stats.wrong_handle_callbacks += 1;
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  if (host->session_closed || host->session_destroyed) {
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  host->in_host_callback += 1;
+  prism_macos_deferred_lifecycle_item_t item;
+  memset(&item, 0, sizeof(item));
+  item.kind = PRISM_MACOS_DEFERRED_CLOSE_WINDOW;
+  item.force = (force != 0) ? 1 : 0;
+  int32_t rc = macos_enqueue_deferred_lifecycle(host, &item);
+  host->in_host_callback -= 1;
+  return rc;
+}
+
+static NSRect macos_logical_rect_to_screen(const prism_macos_host_t *host, prism_rect_t r) {
+  if (host == NULL || host->window == nil) {
+    return NSZeroRect;
+  }
+  NSRect content_screen = [host->window contentRectForFrameRect:[host->window frame]];
+  double content_h = (host->logical_height > 0.0)
+                         ? host->logical_height
+                         : (double)content_screen.size.height;
+  NSRect win_rect = NSMakeRect(
+      (CGFloat)r.x,
+      (CGFloat)(content_h - r.y - r.height),
+      (CGFloat)r.width,
+      (CGFloat)r.height);
+  if (host->view != nil) {
+    win_rect = [host->view
+        convertRect:NSMakeRect((CGFloat)r.x, (CGFloat)r.y, (CGFloat)r.width, (CGFloat)r.height)
+             toView:nil];
+  }
+  return [host->window convertRectToScreen:win_rect];
+}
+
+static void macos_handle_child_popup_outside_mouse_event(
+    prism_macos_host_t *host,
+    NSEvent *event) {
+  if (host == NULL || event == NULL || host->session_closed || host->session_destroyed ||
+      host->in_host_callback > 0 || host->window == nil || host->child_popups == nil) {
+    return;
+  }
+  NSPoint screen_pt;
+  NSWindow *ev_win = [event window];
+  if (ev_win != nil) {
+    NSPoint loc = [event locationInWindow];
+    screen_pt = [ev_win convertRectToScreen:NSMakeRect(loc.x, loc.y, 0.0, 0.0)].origin;
+  } else {
+    screen_pt = [event locationInWindow];
+  }
+
+  /* Clicks inside ANY visible child NSPanel are exempt from outside-click dismissal. */
+  for (PrismChildPopupRecord *rec in [host->child_popups allValues]) {
+    if (!rec.visible || rec.panel == nil) {
+      continue;
+    }
+    if (NSPointInRect(screen_pt, [rec.panel frame])) {
+      return;
+    }
+  }
+
+  /* Collect visible popups whose registered anchor rect (if any) does NOT contain screen_pt. */
+  NSMutableArray<NSNumber *> *dismiss_ids = [[NSMutableArray alloc] init];
+  for (PrismChildPopupRecord *rec in [host->child_popups allValues]) {
+    if (!rec.visible || rec.panel == nil) {
+      continue;
+    }
+    NSValue *anchor_val = (host->child_popup_anchors != nil)
+                              ? host->child_popup_anchors[@(rec.popupId)]
+                              : nil;
+    if (anchor_val != nil) {
+      NSRect anchor_logical = [anchor_val rectValue];
+      prism_rect_t ar = {
+        (double)anchor_logical.origin.x,
+        (double)anchor_logical.origin.y,
+        (double)anchor_logical.size.width,
+        (double)anchor_logical.size.height
+      };
+      NSRect anchor_screen = macos_logical_rect_to_screen(host, ar);
+      if (NSPointInRect(screen_pt, anchor_screen)) {
+        continue;
+      }
+    }
+    [dismiss_ids addObject:@(rec.popupId)];
+  }
+  if ([dismiss_ids count] == 0) {
+    return;
+  }
+  [dismiss_ids sortUsingSelector:@selector(compare:)];
+
+  for (NSNumber *pid_num in dismiss_ids) {
+    if (host->session_closed || host->session_destroyed ||
+        host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+      break;
+    }
+    int32_t popup_id = [pid_num intValue];
+    if (popup_id < 1) {
+      continue;
+    }
+    if (host->child_popup_dismiss_observer_fn != NULL) {
+      host->child_popup_dismiss_observer_fn(
+          host->child_popup_dismiss_observer_user_data, host, popup_id);
+    }
+    prism_host_event_t ev = prism_event_child_popup_dismiss_requested(popup_id);
+    host->stats.child_popup_dismiss_dispatched += 1;
+    int32_t rc;
+    if (host->defer_frame_commit || host->has_staged_commit) {
+      rc = prism_macos_host_dispatch_event_only(host, &ev);
+    } else {
+      rc = macos_dispatch_input_event(host, &ev);
+    }
+    if (rc == PRISM_ERR_REENTRANCY) {
+      host->stats.reentrancy_errors += 1;
+    }
+  }
+}
+
+static void macos_sync_child_popup_local_monitor(prism_macos_host_t *host) {
+  if (host == NULL || host->in_popup_monitor_dispatch) {
+    return;
+  }
+  int has_visible = 0;
+  if (!host->session_closed && !host->session_destroyed && host->child_popups != nil) {
+    for (PrismChildPopupRecord *rec in [host->child_popups allValues]) {
+      if (rec.visible && rec.panel != nil) {
+        has_visible = 1;
+        break;
+      }
+    }
+  }
+  if (has_visible && host->child_popup_local_monitor == nil) {
+    prism_macos_host_t *h = host;
+    host->child_popup_local_monitor = [NSEvent
+        addLocalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown |
+                                              NSEventMaskRightMouseDown |
+                                              NSEventMaskOtherMouseDown)
+                                     handler:^NSEvent *(NSEvent *event) {
+      if (h == NULL || h->session_closed || h->session_destroyed ||
+          h->in_host_callback > 0 || h->in_popup_monitor_dispatch) {
+        return event;
+      }
+      h->in_popup_monitor_dispatch = 1;
+      macos_handle_child_popup_outside_mouse_event(h, event);
+      h->in_popup_monitor_dispatch = 0;
+      macos_sync_child_popup_local_monitor(h);
+      return event;
+    }];
+  } else if (!has_visible && host->child_popup_local_monitor != nil) {
+    [NSEvent removeMonitor:host->child_popup_local_monitor];
+    host->child_popup_local_monitor = nil;
+  }
+  host->stats.child_popup_outside_monitor_active =
+      (host->child_popup_local_monitor != nil) ? 1 : 0;
+}
+
+static void macos_exec_open_child_popup(
+    prism_macos_host_t *host,
+    int32_t popup_id,
+    double x,
+    double y,
+    double width,
+    double height,
+    uint32_t flags) {
+  if (host == NULL || host->session_closed || host->session_destroyed ||
+      host->window == nil || popup_id < 1 ||
+      !isfinite(x) || !isfinite(y) ||
+      !isfinite(width) || !isfinite(height) ||
+      width <= 0.0 || height <= 0.0) {
+    return;
+  }
+  @autoreleasepool {
+    if (host->child_popups == nil) {
+      host->child_popups = [[NSMutableDictionary alloc] init];
+    }
+    NSNumber *key = @(popup_id);
+    PrismChildPopupRecord *rec = host->child_popups[key];
+    prism_rect_t logical_rect = { x, y, width, height };
+    NSRect screen_rect = macos_logical_rect_to_screen(host, logical_rect);
+
+    if (rec == nil || rec.panel == nil) {
+      NSWindowStyleMask style_mask =
+          NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel;
+      PrismChildPopupPanel *panel = [[PrismChildPopupPanel alloc]
+          initWithContentRect:screen_rect
+                    styleMask:style_mask
+                      backing:NSBackingStoreBuffered
+                        defer:NO];
+      [panel setReleasedWhenClosed:NO];
+      [panel setBecomesKeyOnlyIfNeeded:YES];
+      [panel setOpaque:NO];
+      [panel setBackgroundColor:[NSColor clearColor]];
+      [panel setHasShadow:YES];
+      [panel setHidesOnDeactivate:NO];
+      if (host->window.hasOverrideBackingScale) {
+        panel.hasOverrideBackingScale = YES;
+        panel.overrideBackingScaleFactor = host->window.overrideBackingScaleFactor;
+      }
+
+      PrismChildPopupContentView *content = [[PrismChildPopupContentView alloc]
+          initWithFrame:NSMakeRect(0.0, 0.0, screen_rect.size.width, screen_rect.size.height)];
+      if (content.layer != nil) {
+        content.layer.contentsScale = (CGFloat)host->scale_factor;
+      }
+      [panel setContentView:content];
+
+      rec = [[PrismChildPopupRecord alloc] init];
+      rec.popupId = popup_id;
+      rec.panel = panel;
+      rec.contentView = content;
+      host->child_popups[key] = rec;
+    } else {
+      [rec.panel setFrame:screen_rect display:NO];
+      if (rec.contentView != nil) {
+        [rec.contentView
+            setFrame:NSMakeRect(0.0, 0.0, screen_rect.size.width, screen_rect.size.height)];
+        if (rec.contentView.layer != nil) {
+          rec.contentView.layer.contentsScale = (CGFloat)host->scale_factor;
+        }
+      }
+      if (host->window.hasOverrideBackingScale) {
+        rec.panel.hasOverrideBackingScale = YES;
+        rec.panel.overrideBackingScaleFactor = host->window.overrideBackingScaleFactor;
+      }
+    }
+
+    rec.flags = flags;
+    rec.logicalRect = logical_rect;
+    rec.visible = 1;
+
+    if (![[host->window childWindows] containsObject:rec.panel]) {
+      [host->window addChildWindow:rec.panel ordered:NSWindowAbove];
+    }
+    if (host->window_mode == PRISM_MACOS_WINDOW_MODE_ONSCREEN) {
+      [rec.panel orderFront:nil];
+    }
+    host->stats.child_popup_open_count += 1;
+    macos_sync_child_popup_local_monitor(host);
+  }
+}
+
+static void macos_exec_update_child_popup_frame(
+    prism_macos_host_t *host,
+    int32_t popup_id,
+    double x,
+    double y,
+    double width,
+    double height,
+    int32_t visible) {
+  if (host == NULL || host->session_closed || host->session_destroyed ||
+      host->window == nil || popup_id < 1 || host->child_popups == nil) {
+    return;
+  }
+  @autoreleasepool {
+    PrismChildPopupRecord *rec = host->child_popups[@(popup_id)];
+    if (rec == nil || rec.panel == nil) {
+      return;
+    }
+    if (isfinite(x) && isfinite(y) && isfinite(width) && isfinite(height) &&
+        width > 0.0 && height > 0.0) {
+      prism_rect_t logical_rect = { x, y, width, height };
+      rec.logicalRect = logical_rect;
+      NSRect screen_rect = macos_logical_rect_to_screen(host, logical_rect);
+      [rec.panel setFrame:screen_rect display:NO];
+      if (rec.contentView != nil) {
+        [rec.contentView
+            setFrame:NSMakeRect(0.0, 0.0, screen_rect.size.width, screen_rect.size.height)];
+        if (rec.contentView.layer != nil) {
+          rec.contentView.layer.contentsScale = (CGFloat)host->scale_factor;
+        }
+      }
+      if (host->window.hasOverrideBackingScale) {
+        rec.panel.hasOverrideBackingScale = YES;
+        rec.panel.overrideBackingScaleFactor = host->window.overrideBackingScaleFactor;
+      }
+    }
+    if (visible != 0) {
+      rec.visible = 1;
+      if (!(isfinite(x) && isfinite(y) && isfinite(width) && isfinite(height) &&
+            width > 0.0 && height > 0.0)) {
+        NSRect screen_rect = macos_logical_rect_to_screen(host, rec.logicalRect);
+        [rec.panel setFrame:screen_rect display:NO];
+        if (rec.contentView != nil) {
+          [rec.contentView
+              setFrame:NSMakeRect(0.0, 0.0, screen_rect.size.width, screen_rect.size.height)];
+        }
+      }
+      if (![[host->window childWindows] containsObject:rec.panel]) {
+        [host->window addChildWindow:rec.panel ordered:NSWindowAbove];
+      }
+      if (host->window_mode == PRISM_MACOS_WINDOW_MODE_ONSCREEN) {
+        [rec.panel orderFront:nil];
+      }
+    } else {
+      rec.visible = 0;
+      if ([[host->window childWindows] containsObject:rec.panel]) {
+        [host->window removeChildWindow:rec.panel];
+      }
+      [rec.panel orderOut:nil];
+    }
+    host->stats.child_popup_update_count += 1;
+    macos_sync_child_popup_local_monitor(host);
+  }
+}
+
+static void macos_sync_child_popup_frames(prism_macos_host_t *host) {
+  if (host == NULL || host->session_closed || host->session_destroyed ||
+      host->window == nil || host->child_popups == nil) {
+    return;
+  }
+  @autoreleasepool {
+    int synced = 0;
+    for (PrismChildPopupRecord *rec in [host->child_popups allValues]) {
+      if (!rec.visible || rec.panel == nil) {
+        continue;
+      }
+      NSRect screen_rect = macos_logical_rect_to_screen(host, rec.logicalRect);
+      [rec.panel setFrame:screen_rect display:NO];
+      if (rec.contentView != nil) {
+        [rec.contentView
+            setFrame:NSMakeRect(0.0, 0.0, screen_rect.size.width, screen_rect.size.height)];
+        if (rec.contentView.layer != nil) {
+          rec.contentView.layer.contentsScale = (CGFloat)host->scale_factor;
+        }
+      }
+      if (host->window.hasOverrideBackingScale) {
+        rec.panel.hasOverrideBackingScale = YES;
+        rec.panel.overrideBackingScaleFactor = host->window.overrideBackingScaleFactor;
+      } else {
+        rec.panel.hasOverrideBackingScale = NO;
+      }
+      synced += 1;
+    }
+    if (synced > 0) {
+      host->stats.child_popup_parent_sync_count += 1;
+    }
+  }
+}
+
+static void macos_teardown_child_popups(prism_macos_host_t *host) {
+  if (host == NULL) {
+    return;
+  }
+  @autoreleasepool {
+    if (host->child_popup_local_monitor != nil) {
+      [NSEvent removeMonitor:host->child_popup_local_monitor];
+      host->child_popup_local_monitor = nil;
+    }
+    host->stats.child_popup_outside_monitor_active = 0;
+    if (host->child_popups != nil) {
+      for (PrismChildPopupRecord *rec in [host->child_popups allValues]) {
+        if (rec.panel != nil) {
+          if (host->window != nil && [[host->window childWindows] containsObject:rec.panel]) {
+            [host->window removeChildWindow:rec.panel];
+          }
+          [rec.panel orderOut:nil];
+          [rec.panel setContentView:nil];
+          [rec.panel close];
+          rec.panel = nil;
+        }
+        if (rec.contentView != nil) {
+          [rec.contentView removeFromSuperview];
+          rec.contentView = nil;
+        }
+        rec.visible = 0;
+      }
+      [host->child_popups removeAllObjects];
+      host->child_popups = nil;
+    }
+    if (host->child_popup_anchors != nil) {
+      [host->child_popup_anchors removeAllObjects];
+      host->child_popup_anchors = nil;
+    }
+  }
+}
+
+static void macos_drain_deferred_lifecycle(prism_macos_host_t *host) {
+  if (host == NULL || host->in_host_callback > 0 || host->in_lifecycle_drain ||
+      host->session_closed || host->session_destroyed ||
+      host->lifecycle_queue_count == 0U) {
+    return;
+  }
+  int safety_rounds = 0;
+  while (!host->session_closed && !host->session_destroyed &&
+         host->lifecycle_queue_count > 0U && safety_rounds < 8) {
+    safety_rounds += 1;
+    host->in_lifecycle_drain = 1;
+    prism_macos_deferred_lifecycle_item_t *items = host->lifecycle_queue;
+    size_t count = host->lifecycle_queue_count;
+    host->lifecycle_queue = NULL;
+    host->lifecycle_queue_count = 0U;
+    host->lifecycle_queue_cap = 0U;
+
+    for (size_t i = 0; i < count; i++) {
+      prism_macos_deferred_lifecycle_item_t *it = &items[i];
+      if (host->session_closed || host->session_destroyed || host->window == nil) {
+        for (size_t j = i; j < count; j++) {
+          free(items[j].title_utf8);
+          items[j].title_utf8 = NULL;
+        }
+        host->stats.lifecycle_discarded_on_teardown += (int32_t)(count - i);
+        break;
+      }
+      switch (it->kind) {
+        case PRISM_MACOS_DEFERRED_OPEN_WINDOW:
+          if (host->lifecycle_delegate.on_open_window != NULL) {
+            (void)host->lifecycle_delegate.on_open_window(
+                host->lifecycle_delegate.user_data,
+                host,
+                it->app_kind,
+                it->width,
+                it->height,
+                (it->title_utf8 != NULL) ? it->title_utf8 : "",
+                it->flags);
+          }
+          break;
+        case PRISM_MACOS_DEFERRED_OPEN_CHILD_POPUP:
+          macos_exec_open_child_popup(
+              host, it->popup_id, it->x, it->y, it->width, it->height, it->flags);
+          break;
+        case PRISM_MACOS_DEFERRED_UPDATE_CHILD_POPUP_FRAME:
+          macos_exec_update_child_popup_frame(
+              host, it->popup_id, it->x, it->y, it->width, it->height, it->visible);
+          break;
+        case PRISM_MACOS_DEFERRED_SET_WINDOW_TITLE:
+          (void)prism_macos_host_set_title(
+              host, (it->title_utf8 != NULL) ? it->title_utf8 : "");
+          break;
+        case PRISM_MACOS_DEFERRED_CLOSE_WINDOW:
+          if (host->lifecycle_delegate.on_close_window != NULL) {
+            (void)host->lifecycle_delegate.on_close_window(
+                host->lifecycle_delegate.user_data, host, it->force);
+          } else {
+            (void)prism_macos_host_request_close(host);
+          }
+          break;
+      }
+      free(it->title_utf8);
+      it->title_utf8 = NULL;
+      host->stats.lifecycle_drained_count += 1;
+    }
+    free(items);
+    host->in_lifecycle_drain = 0;
+  }
+}
+
 static int32_t reserve_gpu_flight_slots(
     prism_macos_host_t *host,
     size_t additional) {
@@ -5996,6 +6822,10 @@ static int32_t macos_handle_live_size_or_scale_change(
     macos_refresh_active_timers(host);
     macos_sync_vsync_driver(host);
   }
+  macos_sync_child_popup_frames(host);
+  if (rc == PRISM_OK && !host->defer_frame_commit) {
+    macos_drain_deferred_lifecycle(host);
+  }
   host->in_programmatic_resize = 0;
   host->last_ns_event_rc = rc;
   return rc;
@@ -6006,6 +6836,8 @@ static void teardown_appkit_and_backing(prism_macos_host_t *host) {
     return;
   }
   macos_invalidate_run_loop_timers(host, 1);
+  macos_discard_deferred_lifecycle_queue(host);
+  macos_teardown_child_popups(host);
   if (host->first_responder_observer != nil) {
     if (host->window != nil) {
       [host->window removeObserver:host->first_responder_observer
@@ -6590,6 +7422,17 @@ prism_macos_host_t *prism_macos_host_create(const prism_macos_host_config_t *con
     imgcbs.on_image_update = macos_window_on_image_update;
     (void)prism_bridge_window_set_image_callbacks(handle, &imgcbs);
 
+    /* Single-authority deferred lifecycle registration for this window handle (D-03, B-02). */
+    prism_window_lifecycle_callbacks_t lcbs;
+    memset(&lcbs, 0, sizeof(lcbs));
+    lcbs.user_data = host;
+    lcbs.request_open_window = macos_window_request_open_window;
+    lcbs.request_open_child_popup = macos_window_request_open_child_popup;
+    lcbs.request_update_child_popup_frame = macos_window_request_update_child_popup_frame;
+    lcbs.request_set_window_title = macos_window_request_set_window_title;
+    lcbs.request_close_window = macos_window_request_close_window;
+    (void)prism_bridge_window_set_lifecycle_callbacks(handle, &lcbs);
+
     if (config->enable_split_overlay_plane != 0) {
       if (prism_macos_host_set_split_overlay_plane(host, 1) != PRISM_OK) {
         prism_macos_host_destroy(host, NULL, NULL);
@@ -6787,6 +7630,7 @@ int32_t prism_macos_host_commit_pending_frame(prism_macos_host_t *host) {
     }
     if (ack_rc == PRISM_OK) {
       macos_sync_native_slots_post_frame(host);
+      macos_drain_deferred_lifecycle(host);
     }
     return ack_rc;
   }
@@ -7039,6 +7883,9 @@ int32_t prism_macos_host_render_frame(prism_macos_host_t *host) {
       macos_sync_focused_editor_and_blink(host);
       macos_refresh_active_timers(host);
       macos_sync_vsync_driver(host);
+      if (!host->defer_frame_commit) {
+        macos_drain_deferred_lifecycle(host);
+      }
     }
     return rc;
   }
@@ -7068,6 +7915,7 @@ int32_t prism_macos_host_dispatch_event(
         if (host->view != nil) {
           [host->view setFrame:NSMakeRect(0.0, 0.0, (CGFloat)event->f0, (CGFloat)event->f1)];
         }
+        macos_sync_child_popup_frames(host);
         host->in_programmatic_resize = 0;
       }
     } else if (event->tag == PRISM_EVENT_TAG_SURFACE_LOST &&
@@ -7091,12 +7939,17 @@ int32_t prism_macos_host_dispatch_event(
     }
 
     int32_t rc = prism_bridge_window_dispatch_event(host->window_handle, event);
-    if (rc == PRISM_OK && event->tag == PRISM_EVENT_TAG_CLOSE) {
+    if (rc == PRISM_OK &&
+        (event->tag == PRISM_EVENT_TAG_CLOSE ||
+         (event->tag == PRISM_EVENT_TAG_CLOSE_REQUESTED &&
+          prism_bridge_window_is_alive(host->window_handle) == 0))) {
       host->session_closed = 1;
       host->session_destroyed = 1;
       host->has_active_timers = 0;
       host->stats.has_active_timers = 0;
       macos_invalidate_run_loop_timers(host, 1);
+      macos_discard_deferred_lifecycle_queue(host);
+      macos_teardown_child_popups(host);
       prism_macos_a11y_teardown_tree(host->a11y);
       prism_macos_menu_teardown(host->menu);
       (void)apply_teardown_staged(host);
@@ -7129,6 +7982,9 @@ int32_t prism_macos_host_dispatch_event(
       }
       macos_refresh_active_timers(host);
       macos_sync_vsync_driver(host);
+      if (!host->defer_frame_commit) {
+        macos_drain_deferred_lifecycle(host);
+      }
     }
     return rc;
   }
@@ -7149,6 +8005,25 @@ int32_t prism_macos_host_dispatch_event_only(
       (void)macos_sync_clock_now(host);
     }
     int32_t rc = prism_bridge_window_dispatch_event_only(host->window_handle, event);
+    if (rc == PRISM_OK &&
+        event->tag == PRISM_EVENT_TAG_CLOSE_REQUESTED &&
+        prism_bridge_window_is_alive(host->window_handle) == 0) {
+      host->session_closed = 1;
+      host->session_destroyed = 1;
+      host->has_active_timers = 0;
+      host->stats.has_active_timers = 0;
+      macos_invalidate_run_loop_timers(host, 1);
+      macos_discard_deferred_lifecycle_queue(host);
+      macos_teardown_child_popups(host);
+      prism_macos_a11y_teardown_tree(host->a11y);
+      prism_macos_menu_teardown(host->menu);
+      (void)apply_teardown_staged(host);
+      if (prism_bridge_window_get_diagnostics(host->window_handle, &host->cached_final_diag) ==
+          PRISM_OK) {
+        host->has_cached_final_diag = 1;
+      }
+      return PRISM_OK;
+    }
     if (rc == PRISM_OK && !host->session_closed && !host->session_destroyed) {
       host->needs_frame = 1;
       host->stats.coalesced_input_events += 1;
@@ -7167,6 +8042,9 @@ int32_t prism_macos_host_dispatch_event_only(
       }
       macos_refresh_active_timers(host);
       macos_sync_vsync_driver(host);
+      if (!host->defer_frame_commit) {
+        macos_drain_deferred_lifecycle(host);
+      }
     }
     return rc;
   }
@@ -8129,6 +9007,7 @@ int32_t prism_macos_host_set_window_origin(
   @autoreleasepool {
     host->in_programmatic_resize = 1;
     [host->window setFrameOrigin:NSMakePoint((CGFloat)screen_x, (CGFloat)screen_y)];
+    macos_sync_child_popup_frames(host);
     host->in_programmatic_resize = 0;
     return PRISM_OK;
   }
@@ -8640,6 +9519,23 @@ prism_macos_host_stats_t prism_macos_host_get_stats(const prism_macos_host_t *ho
   st.slot_clip_views_live = clip_live;
   st.slot_clip_views_global_live = atomic_load(&g_prism_macos_slot_clip_view_live);
   st.active_external_slot_id = host->active_external_slot_id;
+  st.lifecycle_pending_count = (int32_t)host->lifecycle_queue_count;
+  int32_t pop_live = 0;
+  int32_t pop_vis = 0;
+  if (host->child_popups != nil) {
+    for (PrismChildPopupRecord *rec in [host->child_popups allValues]) {
+      if (rec.panel != nil) {
+        pop_live += 1;
+        if (rec.visible) {
+          pop_vis += 1;
+        }
+      }
+    }
+  }
+  st.child_popups_live = pop_live;
+  st.child_popups_global_live = atomic_load(&g_prism_macos_child_popup_live);
+  st.child_popups_visible = pop_vis;
+  st.child_popup_outside_monitor_active = (host->child_popup_local_monitor != nil) ? 1 : 0;
   return st;
 }
 
@@ -9235,15 +10131,235 @@ int32_t prism_macos_host_send_window_mouse_down(
                                    clickCount:(NSInteger)(click_count > 0 ? click_count : 1)
                                      pressure:1.0];
     host->last_ns_event_rc = PRISM_OK;
+    if ([host->window isVisible]) {
+      [NSApp sendEvent:ev];
+      return host->last_ns_event_rc;
+    }
+    [NSApp sendEvent:ev];
     NSView *target = prism_macos_host_hit_test_logical(host, logical_x, logical_y);
     if (target == nil) {
-      return PRISM_OK;
+      return host->last_ns_event_rc;
     }
     if (button == PRISM_MOUSE_BUTTON_RIGHT) {
       [target rightMouseDown:ev];
     } else {
       [target mouseDown:ev];
     }
+    return host->last_ns_event_rc;
+  }
+}
+
+/* ---- Public deferred lifecycle delegate & non-activating child NSPanel API (D-03) ---- */
+
+void prism_macos_host_set_lifecycle_delegate(
+    prism_macos_host_t *host,
+    const prism_macos_host_lifecycle_delegate_t *delegate) {
+  if (host == NULL) {
+    return;
+  }
+  if (delegate == NULL) {
+    memset(&host->lifecycle_delegate, 0, sizeof(host->lifecycle_delegate));
+  } else {
+    host->lifecycle_delegate = *delegate;
+  }
+}
+
+void prism_macos_host_set_child_popup_dismiss_observer(
+    prism_macos_host_t *host,
+    prism_macos_child_popup_dismiss_observer_fn observer,
+    void *user_data) {
+  if (host == NULL) {
+    return;
+  }
+  host->child_popup_dismiss_observer_fn = observer;
+  host->child_popup_dismiss_observer_user_data = user_data;
+}
+
+int32_t prism_macos_host_drain_deferred_lifecycle(prism_macos_host_t *host) {
+  if (host == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (host->in_host_callback > 0) {
+    host->stats.reentrancy_errors += 1;
+    return PRISM_ERR_REENTRANCY;
+  }
+  @autoreleasepool {
+    macos_drain_deferred_lifecycle(host);
+    return PRISM_OK;
+  }
+}
+
+int32_t prism_macos_host_set_child_popup_anchor_rect(
+    prism_macos_host_t *host,
+    int32_t popup_id,
+    double x,
+    double y,
+    double width,
+    double height) {
+  if (host == NULL || popup_id < 1 ||
+      !isfinite(x) || !isfinite(y) || !isfinite(width) || !isfinite(height)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  @autoreleasepool {
+    if (width <= 0.0 || height <= 0.0) {
+      if (host->child_popup_anchors != nil) {
+        [host->child_popup_anchors removeObjectForKey:@(popup_id)];
+      }
+      return PRISM_OK;
+    }
+    if (host->child_popup_anchors == nil) {
+      host->child_popup_anchors = [[NSMutableDictionary alloc] init];
+    }
+    NSRect anchor = NSMakeRect((CGFloat)x, (CGFloat)y, (CGFloat)width, (CGFloat)height);
+    host->child_popup_anchors[@(popup_id)] = [NSValue valueWithRect:anchor];
+    return PRISM_OK;
+  }
+}
+
+int32_t prism_macos_host_get_child_popup_screen_rect(
+    const prism_macos_host_t *host,
+    int32_t popup_id,
+    prism_rect_t *out_rect) {
+  if (host == NULL || out_rect == NULL || popup_id < 1) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (host->child_popups == nil) {
+    return PRISM_ERR_NOT_AVAILABLE;
+  }
+  PrismChildPopupRecord *rec = host->child_popups[@(popup_id)];
+  if (rec == nil || rec.panel == nil) {
+    return PRISM_ERR_NOT_AVAILABLE;
+  }
+  NSRect f = [rec.panel frame];
+  out_rect->x = (double)f.origin.x;
+  out_rect->y = (double)f.origin.y;
+  out_rect->width = (double)f.size.width;
+  out_rect->height = (double)f.size.height;
+  return PRISM_OK;
+}
+
+int32_t prism_macos_host_child_popup_is_visible(
+    const prism_macos_host_t *host,
+    int32_t popup_id) {
+  if (host == NULL || popup_id < 1 || host->child_popups == nil) {
+    return 0;
+  }
+  PrismChildPopupRecord *rec = host->child_popups[@(popup_id)];
+  return (rec != nil && rec.panel != nil && rec.visible != 0) ? 1 : 0;
+}
+
+int32_t prism_macos_host_destroy_child_popup(
+    prism_macos_host_t *host,
+    int32_t popup_id) {
+  if (host == NULL || popup_id < 1) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (host->child_popups == nil) {
+    return PRISM_ERR_NOT_AVAILABLE;
+  }
+  PrismChildPopupRecord *rec = host->child_popups[@(popup_id)];
+  if (rec == nil) {
+    return PRISM_ERR_NOT_AVAILABLE;
+  }
+  @autoreleasepool {
+    if (rec.panel != nil) {
+      if (host->window != nil && [[host->window childWindows] containsObject:rec.panel]) {
+        [host->window removeChildWindow:rec.panel];
+      }
+      [rec.panel orderOut:nil];
+      [rec.panel setContentView:nil];
+      [rec.panel close];
+      rec.panel = nil;
+    }
+    if (rec.contentView != nil) {
+      [rec.contentView removeFromSuperview];
+      rec.contentView = nil;
+    }
+    rec.visible = 0;
+    [host->child_popups removeObjectForKey:@(popup_id)];
+    if (host->child_popup_anchors != nil) {
+      [host->child_popup_anchors removeObjectForKey:@(popup_id)];
+    }
+    macos_sync_child_popup_local_monitor(host);
+  }
+  return PRISM_OK;
+}
+
+int32_t prism_macos_host_global_child_popup_live_count(void) {
+  return atomic_load(&g_prism_macos_child_popup_live);
+}
+
+NSView *prism_macos_host_get_child_popup_content_view(
+    const prism_macos_host_t *host,
+    int32_t popup_id) {
+  if (host == NULL || popup_id < 1 || host->child_popups == nil) {
+    return nil;
+  }
+  PrismChildPopupRecord *rec = host->child_popups[@(popup_id)];
+  return (rec != nil) ? rec.contentView : nil;
+}
+
+NSPanel *prism_macos_host_get_child_popup_panel(
+    const prism_macos_host_t *host,
+    int32_t popup_id) {
+  if (host == NULL || popup_id < 1 || host->child_popups == nil) {
+    return nil;
+  }
+  PrismChildPopupRecord *rec = host->child_popups[@(popup_id)];
+  return (rec != nil) ? rec.panel : nil;
+}
+
+int32_t prism_macos_host_send_screen_mouse_down(
+    prism_macos_host_t *host,
+    double screen_x,
+    double screen_y,
+    int32_t button,
+    int32_t click_count,
+    int32_t modifiers) {
+  if (host == NULL || !isfinite(screen_x) || !isfinite(screen_y)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  @autoreleasepool {
+    NSEventType etype = NSEventTypeLeftMouseDown;
+    if (button == PRISM_MOUSE_BUTTON_RIGHT) {
+      etype = NSEventTypeRightMouseDown;
+    } else if (button == PRISM_MOUSE_BUTTON_MIDDLE ||
+               button == PRISM_MOUSE_BUTTON_BACK ||
+               button == PRISM_MOUSE_BUTTON_FORWARD) {
+      etype = NSEventTypeOtherMouseDown;
+    }
+    NSPoint screen_pt = NSMakePoint((CGFloat)screen_x, (CGFloat)screen_y);
+    NSWindow *target_win = nil;
+    if (host->child_popups != nil) {
+      for (PrismChildPopupRecord *rec in [host->child_popups allValues]) {
+        if (rec.visible && rec.panel != nil && NSPointInRect(screen_pt, [rec.panel frame])) {
+          target_win = rec.panel;
+          break;
+        }
+      }
+    }
+    if (target_win == nil && host->window != nil &&
+        NSPointInRect(screen_pt, [host->window frame])) {
+      target_win = host->window;
+    }
+    NSPoint loc = screen_pt;
+    NSInteger win_num = 0;
+    if (target_win != nil) {
+      NSRect wr = [target_win convertRectFromScreen:NSMakeRect(screen_pt.x, screen_pt.y, 0.0, 0.0)];
+      loc = wr.origin;
+      win_num = [target_win windowNumber];
+    }
+    NSEvent *ev = [NSEvent mouseEventWithType:etype
+                                     location:loc
+                                modifierFlags:ns_flags_from_modifiers(modifiers)
+                                    timestamp:0.0
+                                 windowNumber:win_num
+                                      context:nil
+                                  eventNumber:0
+                                   clickCount:(NSInteger)(click_count > 0 ? click_count : 1)
+                                     pressure:1.0];
+    host->last_ns_event_rc = PRISM_OK;
+    [NSApp sendEvent:ev];
     return host->last_ns_event_rc;
   }
 }
@@ -9555,6 +10671,7 @@ size_t prism_macos_host_destroy(
     host->last_overlay_drawn_cap = 0;
 
     prism_native_slot_tree_destroy(&host->native_slot_tree);
+    macos_discard_deferred_lifecycle_queue(host);
 
     size_t leaked = prism_text_pool_deinit(&host->text_pool);
     free(host);
