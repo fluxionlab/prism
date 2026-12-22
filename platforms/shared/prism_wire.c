@@ -439,6 +439,24 @@ prism_host_event_t prism_event_drag_drop(
       path_count);
 }
 
+prism_host_event_t prism_event_external_focus_changed(
+    int32_t slot_id,
+    int32_t focused) {
+  prism_host_event_t ev;
+  memset(&ev, 0, sizeof(ev));
+  ev.tag = PRISM_EVENT_TAG_EXTERNAL_FOCUS_CHANGED;
+  ev.pointer_id = slot_id;
+  ev.button = focused ? 1 : 0;
+  return ev;
+}
+
+prism_host_event_t prism_event_close_requested(void) {
+  prism_host_event_t ev;
+  memset(&ev, 0, sizeof(ev));
+  ev.tag = PRISM_EVENT_TAG_CLOSE_REQUESTED;
+  return ev;
+}
+
 static int is_var_utf16_event_tag(int32_t tag) {
   return tag == PRISM_EVENT_TAG_KEY_EVENT ||
          tag == PRISM_EVENT_TAG_IME_SET_MARKED_TEXT ||
@@ -597,7 +615,9 @@ int32_t prism_host_event_encoded_size(
   if ((ev->tag >= PRISM_EVENT_TAG_POINTER_MOVE &&
        ev->tag <= PRISM_EVENT_TAG_CLIPBOARD_PASTE) ||
       ev->tag == PRISM_EVENT_TAG_MENU_COMMAND ||
-      ev->tag == PRISM_EVENT_TAG_DRAG_LEAVE) {
+      ev->tag == PRISM_EVENT_TAG_DRAG_LEAVE ||
+      ev->tag == PRISM_EVENT_TAG_EXTERNAL_FOCUS_CHANGED ||
+      ev->tag == PRISM_EVENT_TAG_CLOSE_REQUESTED) {
     *out_size = (size_t)PRISM_HOST_EVENT_BYTES;
     return PRISM_OK;
   }
@@ -673,6 +693,7 @@ int32_t prism_encode_host_event_ex(
       break;
 
     case PRISM_EVENT_TAG_CLOSE:
+    case PRISM_EVENT_TAG_CLOSE_REQUESTED:
     case PRISM_EVENT_TAG_TRIGGER_CLEAR_LAST_NODE:
     case PRISM_EVENT_TAG_TRIGGER_VISUAL_ONLY_UPDATE:
     case PRISM_EVENT_TAG_IDLE_TICK:
@@ -820,6 +841,17 @@ int32_t prism_encode_host_event_ex(
       break;
 
     case PRISM_EVENT_TAG_DRAG_LEAVE:
+      break;
+
+    case PRISM_EVENT_TAG_EXTERNAL_FOCUS_CHANGED:
+      if (ev->pointer_id < 0) {
+        return PRISM_ERR_INVALID_VALUE;
+      }
+      if (ev->button != 0 && ev->button != 1) {
+        return PRISM_ERR_INVALID_VALUE;
+      }
+      write_i32_le(out_buf + 16, ev->pointer_id);
+      write_i32_le(out_buf + 20, ev->button);
       break;
 
     case PRISM_EVENT_TAG_DRAG_ENTER:
@@ -1081,7 +1113,9 @@ int32_t prism_decode_host_event(
   } else if ((tag >= PRISM_EVENT_TAG_POINTER_MOVE &&
               tag <= PRISM_EVENT_TAG_CLIPBOARD_PASTE) ||
              tag == PRISM_EVENT_TAG_MENU_COMMAND ||
-             tag == PRISM_EVENT_TAG_DRAG_LEAVE) {
+             tag == PRISM_EVENT_TAG_DRAG_LEAVE ||
+             tag == PRISM_EVENT_TAG_EXTERNAL_FOCUS_CHANGED ||
+             tag == PRISM_EVENT_TAG_CLOSE_REQUESTED) {
     if (declared_len != PRISM_HOST_EVENT_BYTES) {
       set_err_off(out_err_offset, 12);
       return PRISM_ERR_LENGTH_MISMATCH;
@@ -1187,6 +1221,7 @@ int32_t prism_decode_host_event(
     }
 
     case PRISM_EVENT_TAG_CLOSE:
+    case PRISM_EVENT_TAG_CLOSE_REQUESTED:
     case PRISM_EVENT_TAG_TRIGGER_CLEAR_LAST_NODE:
     case PRISM_EVENT_TAG_TRIGGER_VISUAL_ONLY_UPDATE:
     case PRISM_EVENT_TAG_IDLE_TICK:
@@ -1509,6 +1544,19 @@ int32_t prism_decode_host_event(
       out_ev->path_count = path_count;
       out_ev->paths_wire_bytes = (path_count > 0) ? (bytes + paths_start) : NULL;
       out_ev->paths_wire_len = pos - paths_start;
+      return PRISM_OK;
+    }
+
+    case PRISM_EVENT_TAG_EXTERNAL_FOCUS_CHANGED: {
+      if (pointer_id < 0) { set_err_off(out_err_offset, 16); return PRISM_ERR_INVALID_VALUE; }
+      if (button != 0 && button != 1) { set_err_off(out_err_offset, 20); return PRISM_ERR_INVALID_VALUE; }
+      if ((rc = check_zero_i32_field(bytes, 24, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_i32_field(bytes, 28, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_u64_field(bytes, 32, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_u64_field(bytes, 40, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_u64_field(bytes, 48, out_err_offset)) != PRISM_OK) return rc;
+      out_ev->pointer_id = pointer_id;
+      out_ev->button = button;
       return PRISM_OK;
     }
 
@@ -2672,22 +2720,33 @@ int32_t prism_a11y_update_upserts_offset(int32_t remove_count) {
   return (int32_t)off;
 }
 
-int32_t prism_a11y_node_record_aligned_bytes(
+int32_t prism_a11y_node_record_aligned_bytes_ex(
     int32_t child_count,
     int32_t name_utf16_len,
-    int32_t value_utf16_len) {
-  if (child_count < 0 || name_utf16_len < 0 || value_utf16_len < 0) {
+    int32_t value_utf16_len,
+    int32_t identifier_utf16_len) {
+  if (child_count < 0 || name_utf16_len < 0 || value_utf16_len < 0 ||
+      identifier_utf16_len < 0) {
     return -1;
   }
   int64_t raw = (int64_t)PRISM_A11Y_NODE_HEADER_BYTES +
                 (int64_t)child_count * 4 +
                 (int64_t)name_utf16_len * 2 +
-                (int64_t)value_utf16_len * 2;
+                (int64_t)value_utf16_len * 2 +
+                (int64_t)identifier_utf16_len * 2;
   int64_t aligned = ((raw + 7) / (int64_t)PRISM_WIRE_ALIGNMENT) * (int64_t)PRISM_WIRE_ALIGNMENT;
   if (aligned > (int64_t)INT32_MAX) {
     return -1;
   }
   return (int32_t)aligned;
+}
+
+int32_t prism_a11y_node_record_aligned_bytes(
+    int32_t child_count,
+    int32_t name_utf16_len,
+    int32_t value_utf16_len) {
+  return prism_a11y_node_record_aligned_bytes_ex(
+      child_count, name_utf16_len, value_utf16_len, 0);
 }
 
 int32_t prism_decode_a11y_update(
@@ -2824,7 +2883,7 @@ int32_t prism_decode_a11y_update(
     int32_t child_count = read_i32_le(bytes + rec_off + 48);
     int32_t name_u16 = read_i32_le(bytes + rec_off + 52);
     int32_t value_u16 = read_i32_le(bytes + rec_off + 56);
-    int32_t reserved = read_i32_le(bytes + rec_off + 60);
+    int32_t identifier_u16 = read_i32_le(bytes + rec_off + 60);
 
     if (child_count < 0) {
       set_err_off(out_err_offset, rec_off + 48);
@@ -2846,9 +2905,13 @@ int32_t prism_decode_a11y_update(
       set_err_off(out_err_offset, rec_off + 56);
       return PRISM_ERR_INVALID_VALUE;
     }
-    if (reserved != 0) {
+    if (identifier_u16 < 0) {
       set_err_off(out_err_offset, rec_off + 60);
-      return PRISM_ERR_NON_ZERO_PADDING;
+      return PRISM_ERR_NEGATIVE_COUNT;
+    }
+    if (identifier_u16 > PRISM_A11Y_MAX_UTF16_LEN) {
+      set_err_off(out_err_offset, rec_off + 60);
+      return PRISM_ERR_INVALID_VALUE;
     }
 
     double bx = read_f64_le(bytes + rec_off + 64);
@@ -2859,7 +2922,8 @@ int32_t prism_decode_a11y_update(
     int64_t raw_rec64 = (int64_t)PRISM_A11Y_NODE_HEADER_BYTES +
                         (int64_t)child_count * 4 +
                         (int64_t)name_u16 * 2 +
-                        (int64_t)value_u16 * 2;
+                        (int64_t)value_u16 * 2 +
+                        (int64_t)identifier_u16 * 2;
     int64_t aligned_rec64 = ((raw_rec64 + 7) / 8) * 8;
     if ((int64_t)rec_off + aligned_rec64 > (int64_t)total_bytes) {
       set_err_off(out_err_offset, total_bytes);
@@ -2877,6 +2941,7 @@ int32_t prism_decode_a11y_update(
     }
     payload_pos += name_u16 * 2;
     payload_pos += value_u16 * 2;
+    payload_pos += identifier_u16 * 2;
     int32_t rec_end = rec_off + (int32_t)aligned_rec64;
     for (int32_t p = payload_pos; p < rec_end; p++) {
       if (bytes[p] != 0) {
@@ -3045,13 +3110,17 @@ int32_t prism_a11y_upsert_next(
   out_rec->child_count = read_i32_le(p + 48);
   out_rec->name_utf16_len = read_i32_le(p + 52);
   out_rec->value_utf16_len = read_i32_le(p + 56);
+  out_rec->identifier_utf16_len = read_i32_le(p + 60);
   out_rec->bounds.x = read_f64_le(p + 64);
   out_rec->bounds.y = read_f64_le(p + 72);
   out_rec->bounds.width = read_f64_le(p + 80);
   out_rec->bounds.height = read_f64_le(p + 88);
 
-  int32_t aligned = prism_a11y_node_record_aligned_bytes(
-      out_rec->child_count, out_rec->name_utf16_len, out_rec->value_utf16_len);
+  int32_t aligned = prism_a11y_node_record_aligned_bytes_ex(
+      out_rec->child_count,
+      out_rec->name_utf16_len,
+      out_rec->value_utf16_len,
+      out_rec->identifier_utf16_len);
   if (aligned < PRISM_A11Y_NODE_HEADER_BYTES ||
       (int64_t)rec_off + (int64_t)aligned > (int64_t)cursor->total_bytes) {
     return PRISM_ERR_TRUNCATED_PAYLOAD;
@@ -3062,6 +3131,8 @@ int32_t prism_a11y_upsert_next(
   out_rec->name_utf16_le_bytes = (out_rec->name_utf16_len > 0) ? payload : NULL;
   payload += (size_t)out_rec->name_utf16_len * 2U;
   out_rec->value_utf16_le_bytes = (out_rec->value_utf16_len > 0) ? payload : NULL;
+  payload += (size_t)out_rec->value_utf16_len * 2U;
+  out_rec->identifier_utf16_le_bytes = (out_rec->identifier_utf16_len > 0) ? payload : NULL;
 
   cursor->offset = rec_off + aligned;
   cursor->index += 1;
@@ -4034,6 +4105,360 @@ int32_t prism_image_upsert_next(
           ? (cursor->raw_bytes + (size_t)off + (size_t)PRISM_IMAGE_UPSERT_HEADER_BYTES)
           : NULL;
   cursor->offset = off + aligned;
+  cursor->index += 1;
+  return 1;
+}
+
+/* ---- Downlink NativeSlotUpdate ("PRMS" v1) wire decoder & zero-copy views ---- */
+
+int32_t prism_native_slot_update_upserts_offset(int32_t remove_count) {
+  int64_t rc = (remove_count < 0) ? 0LL : (int64_t)remove_count;
+  int64_t pad = ((rc & 1LL) != 0LL) ? 4LL : 0LL;
+  int64_t off = (int64_t)PRISM_NATIVE_SLOT_UPDATE_HEADER_BYTES + rc * 4LL + pad;
+  if (off > (int64_t)INT32_MAX) {
+    return -1;
+  }
+  return (int32_t)off;
+}
+
+int32_t prism_decode_native_slot_update(
+    const uint8_t *bytes,
+    size_t len,
+    prism_native_slot_update_view_t *out_view,
+    int32_t *out_err_offset) {
+  if (bytes == NULL || out_view == NULL) {
+    set_err_off(out_err_offset, 0);
+    return PRISM_ERR_INVALID_ARG;
+  }
+  memset(out_view, 0, sizeof(*out_view));
+  if (len < (size_t)PRISM_NATIVE_SLOT_UPDATE_HEADER_BYTES) {
+    set_err_off(out_err_offset, 0);
+    return PRISM_ERR_TRUNCATED_HEADER;
+  }
+  uint32_t magic = read_u32_le(bytes + 0);
+  if (magic != PRISM_NATIVE_SLOT_UPDATE_MAGIC) {
+    set_err_off(out_err_offset, 0);
+    return PRISM_ERR_INVALID_MAGIC;
+  }
+  int32_t version = read_i32_le(bytes + 4);
+  if (version != PRISM_PROTOCOL_VERSION) {
+    set_err_off(out_err_offset, 4);
+    return PRISM_ERR_UNSUPPORTED_VERSION;
+  }
+  if (len > (size_t)INT32_MAX) {
+    set_err_off(out_err_offset, 8);
+    return PRISM_ERR_INVALID_VALUE;
+  }
+  if ((len % (size_t)PRISM_WIRE_ALIGNMENT) != 0) {
+    set_err_off(out_err_offset, (int32_t)len);
+    return PRISM_ERR_UNALIGNED_LENGTH;
+  }
+  int32_t total_bytes = read_i32_le(bytes + 8);
+  if (total_bytes < PRISM_NATIVE_SLOT_UPDATE_HEADER_BYTES) {
+    set_err_off(out_err_offset, 8);
+    return PRISM_ERR_LENGTH_MISMATCH;
+  }
+  if ((total_bytes % PRISM_WIRE_ALIGNMENT) != 0) {
+    set_err_off(out_err_offset, 8);
+    return PRISM_ERR_UNALIGNED_LENGTH;
+  }
+  if (len < (size_t)total_bytes) {
+    set_err_off(out_err_offset, (int32_t)len);
+    return PRISM_ERR_TRUNCATED_PAYLOAD;
+  }
+  if (len > (size_t)total_bytes) {
+    set_err_off(out_err_offset, total_bytes);
+    return PRISM_ERR_TRAILING_BYTES;
+  }
+  int32_t seq = read_i32_le(bytes + 12);
+  if (seq < 0) {
+    set_err_off(out_err_offset, 12);
+    return PRISM_ERR_NEGATIVE_COUNT;
+  }
+  int32_t flags = read_i32_le(bytes + 16);
+  if ((flags & ~PRISM_NATIVE_SLOT_UPDATE_FLAGS_VALID_MASK) != 0) {
+    set_err_off(out_err_offset, 16);
+    return PRISM_ERR_INVALID_FLAGS;
+  }
+  int32_t remove_count = read_i32_le(bytes + 20);
+  if (remove_count < 0) {
+    set_err_off(out_err_offset, 20);
+    return PRISM_ERR_NEGATIVE_COUNT;
+  }
+  int32_t upsert_count = read_i32_le(bytes + 24);
+  if (upsert_count < 0) {
+    set_err_off(out_err_offset, 24);
+    return PRISM_ERR_NEGATIVE_COUNT;
+  }
+  int32_t rc = check_zero_i32_field(bytes, 28, out_err_offset);
+  if (rc != PRISM_OK) {
+    return rc;
+  }
+
+  int64_t remove_pad64 = (remove_count & 1) ? 4LL : 0LL;
+  int64_t upserts_off64 =
+      (int64_t)PRISM_NATIVE_SLOT_UPDATE_HEADER_BYTES + (int64_t)remove_count * 4LL + remove_pad64;
+  int64_t expected_total64 =
+      upserts_off64 + (int64_t)upsert_count * (int64_t)PRISM_NATIVE_SLOT_RECORD_BYTES;
+  if (expected_total64 > (int64_t)total_bytes) {
+    set_err_off(out_err_offset, total_bytes);
+    return PRISM_ERR_TRUNCATED_PAYLOAD;
+  }
+  if (expected_total64 < (int64_t)total_bytes) {
+    set_err_off(out_err_offset, (int32_t)expected_total64);
+    return PRISM_ERR_TRAILING_BYTES;
+  }
+
+  wire_i32_set_t seen_removed;
+  wire_i32_set_t seen_upserts;
+  wire_i32_set_init(&seen_removed);
+  wire_i32_set_init(&seen_upserts);
+
+  int32_t cursor = PRISM_NATIVE_SLOT_UPDATE_HEADER_BYTES;
+  for (int32_t i = 0; i < remove_count; i++) {
+    int32_t rid = read_i32_le(bytes + cursor);
+    if (rid < PRISM_NATIVE_SLOT_ID_MIN) {
+      set_err_off(out_err_offset, cursor);
+      rc = PRISM_ERR_INVALID_VALUE;
+      goto cleanup;
+    }
+    int ins = wire_i32_set_insert(&seen_removed, rid);
+    if (ins < 0) {
+      set_err_off(out_err_offset, cursor);
+      rc = PRISM_ERR_OUT_OF_MEMORY;
+      goto cleanup;
+    }
+    if (ins == 0) {
+      set_err_off(out_err_offset, cursor);
+      rc = PRISM_ERR_INVALID_VALUE;
+      goto cleanup;
+    }
+    cursor += 4;
+  }
+  if ((remove_count & 1) != 0) {
+    if ((rc = check_zero_i32_field(bytes, cursor, out_err_offset)) != PRISM_OK) {
+      goto cleanup;
+    }
+    cursor += 4;
+  }
+
+  for (int32_t i = 0; i < upsert_count; i++) {
+    int32_t rec_off = cursor;
+    int32_t slot_id = read_i32_le(bytes + rec_off + 0);
+    if (slot_id < PRISM_NATIVE_SLOT_ID_MIN ||
+        wire_i32_set_contains(&seen_removed, slot_id)) {
+      set_err_off(out_err_offset, rec_off);
+      rc = PRISM_ERR_INVALID_VALUE;
+      goto cleanup;
+    }
+    int ins_u = wire_i32_set_insert(&seen_upserts, slot_id);
+    if (ins_u < 0) {
+      set_err_off(out_err_offset, rec_off);
+      rc = PRISM_ERR_OUT_OF_MEMORY;
+      goto cleanup;
+    }
+    if (ins_u == 0) {
+      set_err_off(out_err_offset, rec_off);
+      rc = PRISM_ERR_INVALID_VALUE;
+      goto cleanup;
+    }
+    int32_t kind = read_i32_le(bytes + rec_off + 4);
+    if (kind < PRISM_NATIVE_SLOT_KIND_MIN || kind > PRISM_NATIVE_SLOT_KIND_MAX) {
+      set_err_off(out_err_offset, rec_off + 4);
+      rc = PRISM_ERR_INVALID_ENUM_TAG;
+      goto cleanup;
+    }
+    int32_t rec_flags = read_i32_le(bytes + rec_off + 12);
+    if ((rec_flags & ~PRISM_NATIVE_SLOT_FLAGS_VALID_MASK) != 0) {
+      set_err_off(out_err_offset, rec_off + 12);
+      rc = PRISM_ERR_INVALID_FLAGS;
+      goto cleanup;
+    }
+    if ((rc = check_zero_i32_field(bytes, rec_off + 16, out_err_offset)) != PRISM_OK ||
+        (rc = check_zero_i32_field(bytes, rec_off + 20, out_err_offset)) != PRISM_OK) {
+      goto cleanup;
+    }
+    double x = read_f64_le(bytes + rec_off + 24);
+    if (!isfinite(x)) {
+      set_err_off(out_err_offset, rec_off + 24);
+      rc = PRISM_ERR_NON_FINITE_FLOAT;
+      goto cleanup;
+    }
+    double y = read_f64_le(bytes + rec_off + 32);
+    if (!isfinite(y)) {
+      set_err_off(out_err_offset, rec_off + 32);
+      rc = PRISM_ERR_NON_FINITE_FLOAT;
+      goto cleanup;
+    }
+    double width = read_f64_le(bytes + rec_off + 40);
+    if (!isfinite(width)) {
+      set_err_off(out_err_offset, rec_off + 40);
+      rc = PRISM_ERR_NON_FINITE_FLOAT;
+      goto cleanup;
+    }
+    if (width < 0.0) {
+      set_err_off(out_err_offset, rec_off + 40);
+      rc = PRISM_ERR_INVALID_VALUE;
+      goto cleanup;
+    }
+    double height = read_f64_le(bytes + rec_off + 48);
+    if (!isfinite(height)) {
+      set_err_off(out_err_offset, rec_off + 48);
+      rc = PRISM_ERR_NON_FINITE_FLOAT;
+      goto cleanup;
+    }
+    if (height < 0.0) {
+      set_err_off(out_err_offset, rec_off + 48);
+      rc = PRISM_ERR_INVALID_VALUE;
+      goto cleanup;
+    }
+    double clip_x = read_f64_le(bytes + rec_off + 56);
+    if (!isfinite(clip_x)) {
+      set_err_off(out_err_offset, rec_off + 56);
+      rc = PRISM_ERR_NON_FINITE_FLOAT;
+      goto cleanup;
+    }
+    double clip_y = read_f64_le(bytes + rec_off + 64);
+    if (!isfinite(clip_y)) {
+      set_err_off(out_err_offset, rec_off + 64);
+      rc = PRISM_ERR_NON_FINITE_FLOAT;
+      goto cleanup;
+    }
+    double clip_width = read_f64_le(bytes + rec_off + 72);
+    if (!isfinite(clip_width)) {
+      set_err_off(out_err_offset, rec_off + 72);
+      rc = PRISM_ERR_NON_FINITE_FLOAT;
+      goto cleanup;
+    }
+    if (clip_width < 0.0) {
+      set_err_off(out_err_offset, rec_off + 72);
+      rc = PRISM_ERR_INVALID_VALUE;
+      goto cleanup;
+    }
+    double clip_height = read_f64_le(bytes + rec_off + 80);
+    if (!isfinite(clip_height)) {
+      set_err_off(out_err_offset, rec_off + 80);
+      rc = PRISM_ERR_NON_FINITE_FLOAT;
+      goto cleanup;
+    }
+    if (clip_height < 0.0) {
+      set_err_off(out_err_offset, rec_off + 80);
+      rc = PRISM_ERR_INVALID_VALUE;
+      goto cleanup;
+    }
+    double corner_radius = read_f64_le(bytes + rec_off + 88);
+    if (!isfinite(corner_radius)) {
+      set_err_off(out_err_offset, rec_off + 88);
+      rc = PRISM_ERR_NON_FINITE_FLOAT;
+      goto cleanup;
+    }
+    if (corner_radius < 0.0) {
+      set_err_off(out_err_offset, rec_off + 88);
+      rc = PRISM_ERR_INVALID_VALUE;
+      goto cleanup;
+    }
+    if ((rec_flags & PRISM_NATIVE_SLOT_FLAG_HAS_CLIP) == 0) {
+      if (clip_x != 0.0) {
+        set_err_off(out_err_offset, rec_off + 56);
+        rc = PRISM_ERR_INVALID_VALUE;
+        goto cleanup;
+      }
+      if (clip_y != 0.0) {
+        set_err_off(out_err_offset, rec_off + 64);
+        rc = PRISM_ERR_INVALID_VALUE;
+        goto cleanup;
+      }
+      if (clip_width != 0.0) {
+        set_err_off(out_err_offset, rec_off + 72);
+        rc = PRISM_ERR_INVALID_VALUE;
+        goto cleanup;
+      }
+      if (clip_height != 0.0) {
+        set_err_off(out_err_offset, rec_off + 80);
+        rc = PRISM_ERR_INVALID_VALUE;
+        goto cleanup;
+      }
+    }
+    cursor = rec_off + PRISM_NATIVE_SLOT_RECORD_BYTES;
+  }
+
+  if (cursor != total_bytes) {
+    set_err_off(out_err_offset, cursor);
+    rc = PRISM_ERR_TRAILING_BYTES;
+    goto cleanup;
+  }
+
+  out_view->raw_bytes = bytes;
+  out_view->raw_len = len;
+  out_view->seq = seq;
+  out_view->flags = flags;
+  out_view->remove_count = remove_count;
+  out_view->upsert_count = upsert_count;
+  out_view->upserts_offset = (int32_t)upserts_off64;
+
+cleanup:
+  wire_i32_set_destroy(&seen_removed);
+  wire_i32_set_destroy(&seen_upserts);
+  return rc;
+}
+
+int32_t prism_native_slot_update_removed_id(
+    const prism_native_slot_update_view_t *view,
+    int32_t index) {
+  if (view == NULL || view->raw_bytes == NULL ||
+      index < 0 || index >= view->remove_count) {
+    return 0;
+  }
+  return read_i32_le(
+      view->raw_bytes + (size_t)PRISM_NATIVE_SLOT_UPDATE_HEADER_BYTES + (size_t)index * 4U);
+}
+
+void prism_native_slot_upsert_cursor_init(
+    prism_native_slot_upsert_cursor_t *cursor,
+    const prism_native_slot_update_view_t *view) {
+  if (cursor == NULL) {
+    return;
+  }
+  memset(cursor, 0, sizeof(*cursor));
+  if (view == NULL || view->raw_bytes == NULL) {
+    return;
+  }
+  cursor->raw_bytes = view->raw_bytes;
+  cursor->total_bytes = (int32_t)view->raw_len;
+  cursor->upsert_count = view->upsert_count;
+  cursor->index = 0;
+  cursor->offset = view->upserts_offset;
+}
+
+int32_t prism_native_slot_upsert_next(
+    prism_native_slot_upsert_cursor_t *cursor,
+    prism_native_slot_record_view_t *out_rec) {
+  if (cursor == NULL || out_rec == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (cursor->raw_bytes == NULL || cursor->index >= cursor->upsert_count) {
+    return 0;
+  }
+  int32_t off = cursor->offset;
+  if (off < 0 ||
+      (int64_t)off + (int64_t)PRISM_NATIVE_SLOT_RECORD_BYTES > (int64_t)cursor->total_bytes) {
+    return PRISM_ERR_TRUNCATED_PAYLOAD;
+  }
+  memset(out_rec, 0, sizeof(*out_rec));
+  out_rec->slot_id = read_i32_le(cursor->raw_bytes + off + 0);
+  out_rec->kind = read_i32_le(cursor->raw_bytes + off + 4);
+  out_rec->z_order = read_i32_le(cursor->raw_bytes + off + 8);
+  out_rec->flags = read_i32_le(cursor->raw_bytes + off + 12);
+  out_rec->bounds.x = read_f64_le(cursor->raw_bytes + off + 24);
+  out_rec->bounds.y = read_f64_le(cursor->raw_bytes + off + 32);
+  out_rec->bounds.width = read_f64_le(cursor->raw_bytes + off + 40);
+  out_rec->bounds.height = read_f64_le(cursor->raw_bytes + off + 48);
+  out_rec->clip_rect.x = read_f64_le(cursor->raw_bytes + off + 56);
+  out_rec->clip_rect.y = read_f64_le(cursor->raw_bytes + off + 64);
+  out_rec->clip_rect.width = read_f64_le(cursor->raw_bytes + off + 72);
+  out_rec->clip_rect.height = read_f64_le(cursor->raw_bytes + off + 80);
+  out_rec->corner_radius = read_f64_le(cursor->raw_bytes + off + 88);
+  cursor->offset = off + PRISM_NATIVE_SLOT_RECORD_BYTES;
   cursor->index += 1;
   return 1;
 }

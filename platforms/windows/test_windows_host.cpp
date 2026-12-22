@@ -11411,6 +11411,239 @@ static void test_m02_2_windows_external_root_and_initial_window_config_passthrou
       "(title/dark/constraints/CLI-override/smoke=OK)\n");
 }
 
+/* ---- Test 82 (M-04 / D-05): Windows UIAutomation UIA_AutomationIdPropertyId roundtrip, UTF-16 update & teardown ---- */
+
+static void win_test_wr_i32_le(uint8_t *p, int32_t v) {
+  uint32_t u = static_cast<uint32_t>(v);
+  p[0] = static_cast<uint8_t>(u & 0xFFU);
+  p[1] = static_cast<uint8_t>((u >> 8) & 0xFFU);
+  p[2] = static_cast<uint8_t>((u >> 16) & 0xFFU);
+  p[3] = static_cast<uint8_t>((u >> 24) & 0xFFU);
+}
+
+static void win_test_wr_f64_le(uint8_t *p, double d) {
+  uint64_t u = 0ULL;
+  std::memcpy(&u, &d, sizeof(u));
+  for (int i = 0; i < 8; i++) {
+    p[i] = static_cast<uint8_t>((u >> (i * 8)) & 0xFFULL);
+  }
+}
+
+static size_t win_build_prma_two_node_pkt(
+    uint8_t *buf,
+    size_t cap,
+    int32_t seq,
+    int32_t flags,
+    int32_t child_state_flags,
+    const uint16_t *child_id_u16,
+    int32_t child_id_len) {
+  int32_t root_aligned = prism_a11y_node_record_aligned_bytes_ex(1, 3, 0, 0);
+  int32_t child_aligned = prism_a11y_node_record_aligned_bytes_ex(0, 3, 0, child_id_len);
+  size_t total = static_cast<size_t>(PRISM_A11Y_UPDATE_HEADER_BYTES) +
+                 static_cast<size_t>(root_aligned) +
+                 static_cast<size_t>(child_aligned);
+  if (root_aligned < PRISM_A11Y_NODE_HEADER_BYTES ||
+      child_aligned < PRISM_A11Y_NODE_HEADER_BYTES ||
+      total > cap) {
+    return 0U;
+  }
+  std::memset(buf, 0, total);
+  win_test_wr_i32_le(buf + 0, static_cast<int32_t>(PRISM_A11Y_UPDATE_MAGIC));
+  win_test_wr_i32_le(buf + 4, PRISM_PROTOCOL_VERSION);
+  win_test_wr_i32_le(buf + 8, static_cast<int32_t>(total));
+  win_test_wr_i32_le(buf + 12, seq);
+  win_test_wr_i32_le(buf + 16, 1); /* root_id */
+  win_test_wr_i32_le(buf + 20, 0);
+  win_test_wr_i32_le(buf + 24, 0);
+  win_test_wr_i32_le(buf + 28, flags);
+  win_test_wr_i32_le(buf + 32, 2); /* upsert_count */
+  win_test_wr_i32_le(buf + 36, 0);
+
+  uint8_t *r0 = buf + PRISM_A11Y_UPDATE_HEADER_BYTES;
+  win_test_wr_i32_le(r0 + 0, 1);
+  win_test_wr_i32_le(r0 + 4, 0);
+  win_test_wr_i32_le(r0 + 8, PRISM_A11Y_ROLE_WINDOW);
+  win_test_wr_i32_le(r0 + 32, -1);
+  win_test_wr_i32_le(r0 + 40, -1);
+  win_test_wr_i32_le(r0 + 44, -1);
+  win_test_wr_i32_le(r0 + 48, 1);
+  win_test_wr_i32_le(r0 + 52, 3);
+  win_test_wr_i32_le(r0 + 56, 0);
+  win_test_wr_i32_le(r0 + 60, 0);
+  win_test_wr_f64_le(r0 + 64, 0.0);
+  win_test_wr_f64_le(r0 + 72, 0.0);
+  win_test_wr_f64_le(r0 + 80, 420.0);
+  win_test_wr_f64_le(r0 + 88, 320.0);
+  uint8_t *p0 = r0 + PRISM_A11Y_NODE_HEADER_BYTES;
+  win_test_wr_i32_le(p0, 2);
+  p0 += 4;
+  const uint16_t win_name[3] = { 'W', 'i', 'n' };
+  for (int i = 0; i < 3; i++) {
+    p0[0] = static_cast<uint8_t>(win_name[i] & 0xFFU);
+    p0[1] = static_cast<uint8_t>((win_name[i] >> 8) & 0xFFU);
+    p0 += 2;
+  }
+
+  uint8_t *r1 = r0 + root_aligned;
+  win_test_wr_i32_le(r1 + 0, 2);
+  win_test_wr_i32_le(r1 + 4, 1);
+  win_test_wr_i32_le(r1 + 8, PRISM_A11Y_ROLE_BUTTON);
+  win_test_wr_i32_le(r1 + 12, child_state_flags);
+  win_test_wr_i32_le(r1 + 16, PRISM_A11Y_ACTION_MASK_PRESS);
+  win_test_wr_i32_le(r1 + 32, -1);
+  win_test_wr_i32_le(r1 + 40, -1);
+  win_test_wr_i32_le(r1 + 44, -1);
+  win_test_wr_i32_le(r1 + 48, 0);
+  win_test_wr_i32_le(r1 + 52, 3);
+  win_test_wr_i32_le(r1 + 56, 0);
+  win_test_wr_i32_le(r1 + 60, child_id_len);
+  win_test_wr_f64_le(r1 + 64, 16.0);
+  win_test_wr_f64_le(r1 + 72, 16.0);
+  win_test_wr_f64_le(r1 + 80, 120.0);
+  win_test_wr_f64_le(r1 + 88, 36.0);
+  uint8_t *p1 = r1 + PRISM_A11Y_NODE_HEADER_BYTES;
+  const uint16_t btn_name[3] = { 'B', 't', 'n' };
+  for (int i = 0; i < 3; i++) {
+    p1[0] = static_cast<uint8_t>(btn_name[i] & 0xFFU);
+    p1[1] = static_cast<uint8_t>((btn_name[i] >> 8) & 0xFFU);
+    p1 += 2;
+  }
+  for (int32_t i = 0; i < child_id_len; i++) {
+    p1[0] = static_cast<uint8_t>(child_id_u16[i] & 0xFFU);
+    p1[1] = static_cast<uint8_t>((child_id_u16[i] >> 8) & 0xFFU);
+    p1 += 2;
+  }
+  return total;
+}
+
+static void test_m04_windows_a11y_automation_id_roundtrip_unicode_update_and_teardown(void) {
+  g_tests_run += 1;
+
+  CHECK_EQ_I32(prism_windows_a11y_live_provider_count(), 0, "m04 uia_live == 0 before test");
+
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg.logical_width = 420.0;
+  cfg.logical_height = 320.0;
+  cfg.scale_factor = 1.0;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "m04 Windows Counter host created");
+  if (host == nullptr) {
+    return;
+  }
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "m04 render frame 0");
+
+  {
+    WinComPtr<IRawElementProviderFragmentRoot> root;
+    CHECK(SUCCEEDED(prism_windows_host_get_a11y_root_provider(host, root.put())) && root,
+          "m04 got UIA root provider");
+    WinComPtr<IRawElementProviderFragment> rootFrag;
+    CHECK(SUCCEEDED(root->QueryInterface(
+              __uuidof(IRawElementProviderFragment), reinterpret_cast<void **>(rootFrag.put()))) &&
+              rootFrag,
+          "m04 root QI IRawElementProviderFragment");
+    WinComPtr<IRawElementProviderSimple> rootSimple;
+    CHECK(SUCCEEDED(root->QueryInterface(
+              __uuidof(IRawElementProviderSimple), reinterpret_cast<void **>(rootSimple.put()))) &&
+              rootSimple,
+          "m04 root QI IRawElementProviderSimple");
+
+    /* 1. Verify MoonBit-emitted a11y_id values via UIA_AutomationIdPropertyId */
+    std::wstring aid;
+    CHECK(uia_get_str_prop(rootSimple.get(), UIA_AutomationIdPropertyId, &aid) && aid.empty(),
+          "m04 Window UIA_AutomationIdPropertyId == \"\"");
+
+    WinComPtr<IRawElementProviderSimple> rootGrp =
+        uia_find_recursive(rootFrag.get(), UIA_GroupControlTypeId, L"group", L"Counter App", 0);
+    WinComPtr<IRawElementProviderSimple> cntGrp =
+        uia_find_recursive(rootFrag.get(), UIA_GroupControlTypeId, L"group", L"Counter", 0);
+    WinComPtr<IRawElementProviderSimple> incBtn =
+        uia_find_recursive(rootFrag.get(), UIA_ButtonControlTypeId, L"button", L"Increment", 0);
+    WinComPtr<IRawElementProviderSimple> themeBtn =
+        uia_find_recursive(rootFrag.get(), UIA_ButtonControlTypeId, L"button", L"Theme", 0);
+    CHECK(rootGrp && cntGrp && incBtn && themeBtn, "m04 found all Counter UIA providers");
+
+    CHECK(uia_get_str_prop(rootGrp.get(), UIA_AutomationIdPropertyId, &aid) && aid == L"counter.root",
+          "m04 Counter App AutomationId == counter.root");
+    CHECK(uia_get_str_prop(cntGrp.get(), UIA_AutomationIdPropertyId, &aid) && aid == L"counter.value",
+          "m04 Counter text AutomationId == counter.value");
+    CHECK(uia_get_str_prop(incBtn.get(), UIA_AutomationIdPropertyId, &aid) && aid == L"counter.increment",
+          "m04 Increment AutomationId == counter.increment");
+    CHECK(uia_get_str_prop(themeBtn.get(), UIA_AutomationIdPropertyId, &aid) && aid.empty(),
+          "m04 untagged Theme AutomationId == \"\"");
+
+    /* 2. Dynamic incremental PRMA updates (ASCII -> CJK+Emoji+NUL -> empty -> hidden -> unavailable) */
+    prism_windows_a11y_t *probe = prism_windows_a11y_create(host);
+    CHECK(probe != nullptr, "m04 standalone prism_windows_a11y_t created");
+    if (probe != nullptr) {
+      uint64_t wh = prism_windows_host_get_window_handle(host);
+      uint8_t pkt[512];
+
+      const uint16_t id_ascii[8] = { 'b', 't', 'n', '.', 'i', 'n', 'i', 't' };
+      size_t len1 = win_build_prma_two_node_pkt(
+          pkt, sizeof(pkt), 1, PRISM_A11Y_UPDATE_FLAG_FULL_RESET, 0, id_ascii, 8);
+      CHECK(len1 > 0U, "m04 built initial PRMA");
+      prism_windows_a11y_on_update(probe, wh, pkt, static_cast<int32_t>(len1));
+
+      WinComPtr<IRawElementProviderSimple> dynProv;
+      CHECK(SUCCEEDED(prism_windows_a11y_get_provider_for_node_id(probe, 2, dynProv.put())) && dynProv,
+            "m04 lookup dynamic UIA provider");
+      CHECK(uia_get_str_prop(dynProv.get(), UIA_AutomationIdPropertyId, &aid) && aid == L"btn.init",
+            "m04 initial AutomationId == btn.init");
+
+      const uint16_t id_uni[9] = {
+          'i', 'd', '-', 0x4E2DU, 0x6587U, 0xD83DU, 0xDE80U, 0x0000U, '!'
+      };
+      size_t len2 = win_build_prma_two_node_pkt(pkt, sizeof(pkt), 2, 0, 0, id_uni, 9);
+      CHECK(len2 > 0U, "m04 built unicode PRMA");
+      prism_windows_a11y_on_update(probe, wh, pkt, static_cast<int32_t>(len2));
+      std::wstring exp_uni(reinterpret_cast<const wchar_t *>(id_uni), 9);
+      CHECK(uia_get_str_prop(dynProv.get(), UIA_AutomationIdPropertyId, &aid) &&
+                aid.size() == 9U && aid == exp_uni,
+            "m04 dynamic CJK + Emoji surrogate + embedded NUL AutomationId exact");
+
+      size_t len3 = win_build_prma_two_node_pkt(pkt, sizeof(pkt), 3, 0, 0, nullptr, 0);
+      CHECK(len3 > 0U, "m04 built empty clear PRMA");
+      prism_windows_a11y_on_update(probe, wh, pkt, static_cast<int32_t>(len3));
+      CHECK(uia_get_str_prop(dynProv.get(), UIA_AutomationIdPropertyId, &aid) && aid.empty(),
+            "m04 cleared AutomationId == \"\"");
+
+      size_t len4 = win_build_prma_two_node_pkt(
+          pkt, sizeof(pkt), 4, 0, PRISM_A11Y_STATE_HIDDEN, id_ascii, 8);
+      CHECK(len4 > 0U, "m04 built hidden node PRMA");
+      prism_windows_a11y_on_update(probe, wh, pkt, static_cast<int32_t>(len4));
+      WinVariant hiddenVar;
+      CHECK(dynProv->GetPropertyValue(UIA_AutomationIdPropertyId, &hiddenVar.v) ==
+                UIA_E_ELEMENTNOTAVAILABLE,
+            "m04 hidden provider returns UIA_E_ELEMENTNOTAVAILABLE");
+
+      prism_windows_a11y_destroy(probe);
+      WinVariant deadVar;
+      CHECK(dynProv->GetPropertyValue(UIA_AutomationIdPropertyId, &deadVar.v) ==
+                UIA_E_ELEMENTNOTAVAILABLE,
+            "m04 destroyed provider returns UIA_E_ELEMENTNOTAVAILABLE");
+    }
+
+    /* 3. Unmounting dynamic subtree via ClearLastNode disconnects Increment provider -> unavailable */
+    prism_host_event_t ev_clear = prism_event_clear_last_node();
+    CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &ev_clear), PRISM_OK, "m04 clear_last_node");
+    WinVariant staleVar;
+    CHECK(incBtn->GetPropertyValue(UIA_AutomationIdPropertyId, &staleVar.v) ==
+              UIA_E_ELEMENTNOTAVAILABLE,
+          "m04 removed Increment provider returns UIA_E_ELEMENTNOTAVAILABLE");
+  }
+
+  prism_session_diagnostics_t diag = {};
+  prism_windows_host_stats_t fstats = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &diag, &fstats)), 0,
+               "m04 destroy Windows Counter host");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "m04 Windows Counter host strictly clean");
+  CHECK_EQ_I32(prism_windows_a11y_live_provider_count(), 0, "m04 uia_live == 0 after destroy");
+  std::printf(
+      "  [ok] m04_windows_a11y_automation_id_roundtrip_unicode_update_and_teardown "
+      "(counter/unicode/clear/hidden/teardown=OK)\n");
+}
+
 int main(void) {
   std::printf("==> Running Windows headless/offscreen native host pixel & lifecycle tests...\n");
   test_counter_app_full_pixel_sequence(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
@@ -11506,6 +11739,8 @@ int main(void) {
   test_m02_2_windows_monotonic_clock_tooltip_smooth_scroll_and_idle_convergence();
   test_m02_2_windows_altgr_shortcut_suppresses_wm_char_and_unbound_passes_through();
   test_m02_2_windows_external_root_and_initial_window_config_passthrough();
+  /* M-04 (R-05 / D-05): Windows UIAutomation UIA_AutomationIdPropertyId end-to-end, UTF-16 & teardown */
+  test_m04_windows_a11y_automation_id_roundtrip_unicode_update_and_teardown();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
   if (rc.moonbit_init_calls != 1) {

@@ -1896,6 +1896,7 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
     parent_layout=ctx.parent_layout,
     on_track_text_node=(node, scope) => core.track_text_node(node, scope),
   ).unwrap()
+  ctx.register_overlay_layer(overlay_layer, scope=root_owner)
   overlay_ref.val = Some(overlay_layer)
 
   let handle_menu_select = (action_id : String) => {

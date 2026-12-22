@@ -12,6 +12,7 @@ priv struct A11yNodeEntry {
   role : A11yRole
   mut name : String
   mut value : String
+  mut identifier : String
   mut state_flags : Int32
   mut action_mask : Int32
   mut selection_start : Int32
@@ -76,6 +77,7 @@ fn snapshot_approx_eq(a : A11yNodeSnapshot, b : A11yNodeSnapshot) -> Bool {
   a.children == b.children &&
   a.name == b.name &&
   a.value == b.value &&
+  a.identifier == b.identifier &&
   rect_approx_eq(a.bounds, b.bounds)
 }
 
@@ -195,6 +197,7 @@ pub fn A11yTree::new(
     role: A11yRole::Window,
     name,
     value: "",
+    identifier: "",
     state_flags: 0,
     action_mask: 0,
     selection_start: 0,
@@ -606,6 +609,7 @@ pub fn A11yTree::register_node(
     role: options.role,
     name: options.name,
     value: options.value,
+    identifier: options.identifier,
     state_flags,
     action_mask: options.action_mask & A11Y_ACTION_MASK_VALID,
     selection_start: clamp_non_negative(options.selection_start),
@@ -897,6 +901,25 @@ pub fn A11yTree::set_value(
     Some(entry) => {
       if entry.value != value {
         entry.value = value
+        self.mark_dirty(id)
+      }
+      true
+    }
+  }
+}
+
+///|
+/// Updates a node's stable accessibility identifier (`O(1)` dirty marking only on actual change).
+pub fn A11yTree::set_identifier(
+  self : A11yTree,
+  id : A11yNodeId,
+  identifier : String,
+) -> Bool {
+  match self.nodes.get(id.raw) {
+    None => false
+    Some(entry) => {
+      if entry.identifier != identifier {
+        entry.identifier = identifier
         self.mark_dirty(id)
       }
       true
@@ -1320,6 +1343,7 @@ fn A11yTree::build_snapshot(
     children,
     name: entry.name,
     value: entry.value,
+    identifier: entry.identifier,
     bounds: entry.bounds,
   }
 }

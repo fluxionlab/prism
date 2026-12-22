@@ -264,6 +264,14 @@ static BOOL dispatch_a11y_action_from_element(
   return [self accessibilityTitle];
 }
 
+- (nullable NSString *)accessibilityIdentifier {
+  const prism_a11y_node_t *node = element_exposed_node(self);
+  if (node == NULL) {
+    return nil;
+  }
+  return ns_string_from_utf16(node->identifier_utf16, node->identifier_utf16_len);
+}
+
 - (nullable id)accessibilityValue {
   const prism_a11y_node_t *node = element_exposed_node(self);
   if (node == NULL) {

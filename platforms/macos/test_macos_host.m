@@ -10455,6 +10455,220 @@ static void test_m02_2_macos_external_root_and_initial_window_config_passthrough
   printf("  [ok] m02_2_macos_external_root_and_initial_window_config_passthrough (title/dark/constraints/CLI-override/smoke=OK)\n");
 }
 
+/* ---- Test 77 (M-04 / D-05): macOS PrismA11yElement accessibilityIdentifier roundtrip, Unicode update & teardown ---- */
+
+static void macos_test_wr_i32_le(uint8_t *p, int32_t v) {
+  uint32_t u = (uint32_t)v;
+  p[0] = (uint8_t)(u & 0xFFU);
+  p[1] = (uint8_t)((u >> 8) & 0xFFU);
+  p[2] = (uint8_t)((u >> 16) & 0xFFU);
+  p[3] = (uint8_t)((u >> 24) & 0xFFU);
+}
+
+static void macos_test_wr_f64_le(uint8_t *p, double d) {
+  uint64_t u = 0ULL;
+  memcpy(&u, &d, sizeof(u));
+  for (int i = 0; i < 8; i++) {
+    p[i] = (uint8_t)((u >> (i * 8)) & 0xFFULL);
+  }
+}
+
+static size_t macos_build_prma_two_node_pkt(
+    uint8_t *buf,
+    size_t cap,
+    int32_t seq,
+    int32_t flags,
+    int32_t child_state_flags,
+    const uint16_t *child_id_u16,
+    int32_t child_id_len) {
+  int32_t root_aligned = prism_a11y_node_record_aligned_bytes_ex(1, 3, 0, 0);
+  int32_t child_aligned = prism_a11y_node_record_aligned_bytes_ex(0, 3, 0, child_id_len);
+  size_t total = (size_t)PRISM_A11Y_UPDATE_HEADER_BYTES + (size_t)root_aligned + (size_t)child_aligned;
+  if (root_aligned < PRISM_A11Y_NODE_HEADER_BYTES ||
+      child_aligned < PRISM_A11Y_NODE_HEADER_BYTES ||
+      total > cap) {
+    return 0U;
+  }
+  memset(buf, 0, total);
+  macos_test_wr_i32_le(buf + 0, (int32_t)PRISM_A11Y_UPDATE_MAGIC);
+  macos_test_wr_i32_le(buf + 4, PRISM_PROTOCOL_VERSION);
+  macos_test_wr_i32_le(buf + 8, (int32_t)total);
+  macos_test_wr_i32_le(buf + 12, seq);
+  macos_test_wr_i32_le(buf + 16, 1); /* root_id */
+  macos_test_wr_i32_le(buf + 20, 0);
+  macos_test_wr_i32_le(buf + 24, 0);
+  macos_test_wr_i32_le(buf + 28, flags);
+  macos_test_wr_i32_le(buf + 32, 2); /* upsert_count */
+  macos_test_wr_i32_le(buf + 36, 0);
+
+  /* Record 0: root Window (id=1, child=[2], name="Win", identifier="") */
+  uint8_t *r0 = buf + PRISM_A11Y_UPDATE_HEADER_BYTES;
+  macos_test_wr_i32_le(r0 + 0, 1);
+  macos_test_wr_i32_le(r0 + 4, 0);
+  macos_test_wr_i32_le(r0 + 8, PRISM_A11Y_ROLE_WINDOW);
+  macos_test_wr_i32_le(r0 + 32, -1);
+  macos_test_wr_i32_le(r0 + 40, -1);
+  macos_test_wr_i32_le(r0 + 44, -1);
+  macos_test_wr_i32_le(r0 + 48, 1); /* child_count */
+  macos_test_wr_i32_le(r0 + 52, 3); /* name_len */
+  macos_test_wr_i32_le(r0 + 56, 0);
+  macos_test_wr_i32_le(r0 + 60, 0);
+  macos_test_wr_f64_le(r0 + 64, 0.0);
+  macos_test_wr_f64_le(r0 + 72, 0.0);
+  macos_test_wr_f64_le(r0 + 80, 420.0);
+  macos_test_wr_f64_le(r0 + 88, 320.0);
+  uint8_t *p0 = r0 + PRISM_A11Y_NODE_HEADER_BYTES;
+  macos_test_wr_i32_le(p0, 2);
+  p0 += 4;
+  const uint16_t win_name[3] = { 'W', 'i', 'n' };
+  for (int i = 0; i < 3; i++) {
+    p0[0] = (uint8_t)(win_name[i] & 0xFFU);
+    p0[1] = (uint8_t)((win_name[i] >> 8) & 0xFFU);
+    p0 += 2;
+  }
+
+  /* Record 1: Button (id=2, parent=1, name="Btn", identifier=child_id_u16) */
+  uint8_t *r1 = r0 + root_aligned;
+  macos_test_wr_i32_le(r1 + 0, 2);
+  macos_test_wr_i32_le(r1 + 4, 1);
+  macos_test_wr_i32_le(r1 + 8, PRISM_A11Y_ROLE_BUTTON);
+  macos_test_wr_i32_le(r1 + 12, child_state_flags);
+  macos_test_wr_i32_le(r1 + 16, PRISM_A11Y_ACTION_MASK_PRESS);
+  macos_test_wr_i32_le(r1 + 32, -1);
+  macos_test_wr_i32_le(r1 + 40, -1);
+  macos_test_wr_i32_le(r1 + 44, -1);
+  macos_test_wr_i32_le(r1 + 48, 0);
+  macos_test_wr_i32_le(r1 + 52, 3); /* name_len */
+  macos_test_wr_i32_le(r1 + 56, 0);
+  macos_test_wr_i32_le(r1 + 60, child_id_len);
+  macos_test_wr_f64_le(r1 + 64, 16.0);
+  macos_test_wr_f64_le(r1 + 72, 16.0);
+  macos_test_wr_f64_le(r1 + 80, 120.0);
+  macos_test_wr_f64_le(r1 + 88, 36.0);
+  uint8_t *p1 = r1 + PRISM_A11Y_NODE_HEADER_BYTES;
+  const uint16_t btn_name[3] = { 'B', 't', 'n' };
+  for (int i = 0; i < 3; i++) {
+    p1[0] = (uint8_t)(btn_name[i] & 0xFFU);
+    p1[1] = (uint8_t)((btn_name[i] >> 8) & 0xFFU);
+    p1 += 2;
+  }
+  for (int32_t i = 0; i < child_id_len; i++) {
+    p1[0] = (uint8_t)(child_id_u16[i] & 0xFFU);
+    p1[1] = (uint8_t)((child_id_u16[i] >> 8) & 0xFFU);
+    p1 += 2;
+  }
+  return total;
+}
+
+static void test_m04_macos_a11y_identifier_roundtrip_unicode_update_and_teardown(void) {
+  g_tests_run += 1;
+
+  CHECK_EQ_I32(prism_macos_a11y_live_element_count(), 0, "m04 a11y live == 0 before test");
+
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg.logical_width = 420.0;
+  cfg.logical_height = 320.0;
+  cfg.scale_factor = 1.0;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "m04 macOS Counter host created");
+  if (host == NULL) {
+    return;
+  }
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m04 render frame 0");
+
+  @autoreleasepool {
+    NSView *view = prism_macos_host_get_nsview(host);
+    CHECK(view != nil, "m04 NSView non-nil");
+
+    /* 1. Verify MoonBit-emitted a11y_id values on real AppKit PrismA11yElement tree */
+    PrismA11yElement *winElem = find_a11y_element(view, NSAccessibilityWindowRole, nil, @"Window");
+    PrismA11yElement *rootGrp = find_a11y_element(view, NSAccessibilityGroupRole, nil, @"Counter App");
+    PrismA11yElement *cntGrp = find_a11y_element(view, NSAccessibilityGroupRole, nil, @"Counter");
+    PrismA11yElement *incBtn = find_a11y_element(view, NSAccessibilityButtonRole, nil, @"Increment");
+    PrismA11yElement *themeBtn = find_a11y_element(view, NSAccessibilityButtonRole, nil, @"Theme");
+
+    CHECK(winElem != nil && rootGrp != nil && cntGrp != nil && incBtn != nil && themeBtn != nil,
+          "m04 found all Counter PrismA11yElement nodes");
+    CHECK([winElem isAccessibilitySelectorAllowed:@selector(accessibilityIdentifier)],
+          "m04 accessibilityIdentifier selector allowed");
+    NSString *winId = [winElem accessibilityIdentifier];
+    NSString *rootId = [rootGrp accessibilityIdentifier];
+    NSString *cntId = [cntGrp accessibilityIdentifier];
+    NSString *incId = [incBtn accessibilityIdentifier];
+    NSString *themeId = [themeBtn accessibilityIdentifier];
+    CHECK(winId != nil && [winId isEqualToString:@""], "m04 Window accessibilityIdentifier == \"\"");
+    CHECK(rootId != nil && [rootId isEqualToString:@"counter.root"],
+          "m04 Counter App accessibilityIdentifier == \"counter.root\"");
+    CHECK(cntId != nil && [cntId isEqualToString:@"counter.value"],
+          "m04 Counter text accessibilityIdentifier == \"counter.value\"");
+    CHECK(incId != nil && [incId isEqualToString:@"counter.increment"],
+          "m04 Increment accessibilityIdentifier == \"counter.increment\"");
+    CHECK(themeId != nil && [themeId isEqualToString:@""],
+          "m04 untagged Theme accessibilityIdentifier == \"\"");
+
+    /* 2. Dynamic incremental PRMA updates (ASCII -> CJK+Emoji+NUL -> empty -> hidden -> nil) */
+    prism_macos_a11y_t *probe = prism_macos_a11y_create(host);
+    CHECK(probe != NULL, "m04 standalone prism_macos_a11y_t created");
+    if (probe != NULL) {
+      uint64_t wh = prism_macos_host_get_window_handle(host);
+      uint8_t pkt[512];
+
+      const uint16_t id_ascii[8] = { 'b', 't', 'n', '.', 'i', 'n', 'i', 't' };
+      size_t len1 = macos_build_prma_two_node_pkt(
+          pkt, sizeof(pkt), 1, PRISM_A11Y_UPDATE_FLAG_FULL_RESET, 0, id_ascii, 8);
+      CHECK(len1 > 0U, "m04 built initial PRMA");
+      prism_macos_a11y_on_update(probe, wh, pkt, (int32_t)len1);
+      PrismA11yElement *dynElem = prism_macos_a11y_element_for_node_id(probe, 2);
+      CHECK(dynElem != nil, "m04 lookup dynamic element");
+      CHECK([[dynElem accessibilityIdentifier] isEqualToString:@"btn.init"],
+            "m04 initial accessibilityIdentifier == \"btn.init\"");
+
+      const uint16_t id_uni[9] = {
+          'i', 'd', '-', 0x4E2DU, 0x6587U, 0xD83DU, 0xDE80U, 0x0000U, '!'
+      };
+      size_t len2 = macos_build_prma_two_node_pkt(pkt, sizeof(pkt), 2, 0, 0, id_uni, 9);
+      CHECK(len2 > 0U, "m04 built unicode update PRMA");
+      prism_macos_a11y_on_update(probe, wh, pkt, (int32_t)len2);
+      NSString *gotUni = [dynElem accessibilityIdentifier];
+      NSString *expUni = [[NSString alloc] initWithCharacters:(const unichar *)id_uni length:9];
+      CHECK(gotUni != nil && [gotUni length] == 9 && [gotUni isEqualToString:expUni],
+            "m04 dynamic CJK + Emoji surrogate + embedded NUL accessibilityIdentifier exact");
+
+      size_t len3 = macos_build_prma_two_node_pkt(pkt, sizeof(pkt), 3, 0, 0, NULL, 0);
+      CHECK(len3 > 0U, "m04 built empty clear PRMA");
+      prism_macos_a11y_on_update(probe, wh, pkt, (int32_t)len3);
+      NSString *gotEmpty = [dynElem accessibilityIdentifier];
+      CHECK(gotEmpty != nil && [gotEmpty isEqualToString:@""],
+            "m04 cleared accessibilityIdentifier == \"\"");
+
+      size_t len4 = macos_build_prma_two_node_pkt(
+          pkt, sizeof(pkt), 4, 0, PRISM_A11Y_STATE_HIDDEN, id_ascii, 8);
+      CHECK(len4 > 0U, "m04 built hidden node PRMA");
+      prism_macos_a11y_on_update(probe, wh, pkt, (int32_t)len4);
+      CHECK([dynElem accessibilityIdentifier] == nil,
+            "m04 hidden element accessibilityIdentifier returns nil");
+
+      prism_macos_a11y_destroy(probe);
+      CHECK([dynElem accessibilityIdentifier] == nil,
+            "m04 destroyed element accessibilityIdentifier returns nil");
+    }
+
+    /* 3. Unmounting dynamic subtree via ClearLastNode invalidates stale Increment element -> nil */
+    prism_host_event_t ev_clear = prism_event_clear_last_node();
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_clear), PRISM_OK, "m04 clear_last_node");
+    CHECK([incBtn accessibilityIdentifier] == nil,
+          "m04 removed Increment element returns nil for accessibilityIdentifier");
+  }
+
+  prism_session_diagnostics_t diag;
+  prism_macos_host_stats_t fstats;
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &diag, &fstats), 0, "m04 destroy Counter host");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "m04 Counter host strictly clean");
+  CHECK_EQ_I32(prism_macos_a11y_live_element_count(), 0, "m04 a11y live elements == 0 after destroy");
+  printf("  [ok] m04_macos_a11y_identifier_roundtrip_unicode_update_and_teardown (counter/unicode/clear/hidden/teardown=OK)\n");
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -10551,6 +10765,8 @@ int main(void) {
     /* Q-03 M-02.2 (REQ-03 & REQ-04): macOS monotonic clock VSync, 0Hz idle, ScrollView & external WindowConfig */
     test_m02_2_macos_monotonic_clock_tooltip_smooth_scroll_and_idle_convergence();
     test_m02_2_macos_external_root_and_initial_window_config_passthrough();
+    /* M-04 (R-05 / D-05): macOS NSAccessibility accessibilityIdentifier end-to-end, UTF-16 & teardown */
+    test_m04_macos_a11y_identifier_roundtrip_unicode_update_and_teardown();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();

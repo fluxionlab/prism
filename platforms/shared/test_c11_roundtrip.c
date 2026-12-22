@@ -4,6 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if !defined(_WIN32)
+#include <pthread.h>
+#endif
+
 #if defined(__APPLE__)
 #include <mach/mach.h>
 #elif defined(_WIN32)
@@ -31,6 +35,7 @@ __declspec(dllimport) int __stdcall K32GetProcessMemoryInfo(
 #include "prism_a11y_tree.h"
 #include "prism_image_pool.h"
 #include "prism_menu_tree.h"
+#include "prism_native_slot_tree.h"
 #include "prism_spine_bridge.h"
 #include "prism_text_pool.h"
 #include "prism_wire.h"
@@ -3871,8 +3876,17 @@ static void test_a11y_wire_codec_and_adversarial_packets(void) {
   test_wr_i32_le(mut + 40 + 16, 32);
   CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len, &err_off), PRISM_ERR_INVALID_FLAGS, "action_mask 32 rejected");
   memcpy(mut, actx.last_update_copy, actx.last_update_len);
-  test_wr_i32_le(mut + 40 + 60, 1);
-  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len, &err_off), PRISM_ERR_NON_ZERO_PADDING, "reserved@+60 rejected");
+  /* +60 is now identifier_u16: verify negative, over-limit, and truncated identifier payload rejection */
+  test_wr_i32_le(mut + 40 + 60, -1);
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len, &err_off), PRISM_ERR_NEGATIVE_COUNT, "negative identifier_u16@+60 rejected");
+  CHECK_EQ_I32(err_off, 100, "negative identifier_u16 err_off == 100");
+  memcpy(mut, actx.last_update_copy, actx.last_update_len);
+  test_wr_i32_le(mut + 40 + 60, PRISM_A11Y_MAX_UTF16_LEN + 1);
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len, &err_off), PRISM_ERR_INVALID_VALUE, "over-limit identifier_u16@+60 rejected");
+  CHECK_EQ_I32(err_off, 100, "over-limit identifier_u16 err_off == 100");
+  memcpy(mut, actx.last_update_copy, actx.last_update_len);
+  test_wr_i32_le(mut + 40 + 60, 512);
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len, &err_off), PRISM_ERR_TRUNCATED_PAYLOAD, "truncated identifier payload rejected");
   memcpy(mut, actx.last_update_copy, actx.last_update_len);
   test_wr_u64_le(mut + 40 + 64, 0x7FF8000000000000ULL); /* NaN */
   CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len, &err_off), PRISM_ERR_NON_FINITE_FLOAT, "NaN bounds.x rejected");
@@ -6687,6 +6701,18 @@ static void test_wire_overflow_and_negative_bounds(void) {
       prism_a11y_node_record_aligned_bytes(INT32_MAX, 0, 0),
       -1,
       "a11y node(INT32_MAX) rejected");
+  CHECK_EQ_I32(
+      prism_a11y_node_record_aligned_bytes_ex(0, 0, 0, -1),
+      -1,
+      "a11y node_ex(id=-1) rejected");
+  CHECK_EQ_I32(
+      prism_a11y_node_record_aligned_bytes_ex(0, 0, 0, INT32_MAX),
+      -1,
+      "a11y node_ex(id=INT32_MAX) rejected");
+  CHECK_EQ_I32(
+      prism_a11y_node_record_aligned_bytes_ex(0, 2, 1, 10),
+      128,
+      "a11y node_ex(0,2,1,10) == align8(96+4+2+20) == 128");
 
   /* Caller check: prism_menu_upsert_next rejects negative/overflowing record counts instead of rewinding */
   uint8_t raw_rec[PRISM_MENU_NODE_HEADER_BYTES];
@@ -7875,6 +7901,1705 @@ static void test_m02_1_clock_timers_and_last_key_handled_bridge(void) {
   CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "clock probe runtime_clean == 1");
 }
 
+/* ---- M-01.1: ExternalFocusChanged wire codec + Dual-plane overlay state machine & 200-round stress ---- */
+
+extern int32_t prism_window_render_frame(uint64_t window_handle);
+extern int32_t prism_window_set_split_overlay_plane(uint64_t window_handle, int32_t enabled);
+extern int32_t prism_window_ack_overlay_frame(uint64_t window_handle, int32_t frame_seq);
+extern int32_t prism_window_reject_overlay_frame(uint64_t window_handle, int32_t frame_seq);
+extern int32_t prism_window_hit_test_overlay(uint64_t window_handle, double logical_x, double logical_y);
+
+static void test_m01_external_focus_changed_wire_and_editor_blur(void) {
+  /* 1. Positive wire roundtrip for ExternalFocusChanged (tag 29, fixed 56B). */
+  prism_host_event_t ev_gain = prism_event_external_focus_changed(7, 1);
+  prism_host_event_t ev_loss = prism_event_external_focus_changed(0, 0);
+  size_t need = 0;
+  CHECK_EQ_I32(prism_host_event_encoded_size(&ev_gain, &need), PRISM_OK, "ext focus size ok");
+  CHECK_EQ_I32((int32_t)need, PRISM_HOST_EVENT_BYTES, "ext focus size == 56");
+
+  uint8_t buf_gain[PRISM_HOST_EVENT_BYTES];
+  uint8_t buf_loss[PRISM_HOST_EVENT_BYTES];
+  CHECK_EQ_I32(prism_encode_host_event(&ev_gain, buf_gain), PRISM_OK, "encode ext focus gain");
+  CHECK_EQ_I32(prism_encode_host_event(&ev_loss, buf_loss), PRISM_OK, "encode ext focus loss");
+
+  prism_host_event_t dec;
+  int32_t err_off = -1;
+  CHECK_EQ_I32(
+      prism_decode_host_event(buf_gain, sizeof(buf_gain), &dec, &err_off),
+      PRISM_OK,
+      "decode ext focus gain");
+  CHECK_EQ_I32(dec.tag, PRISM_EVENT_TAG_EXTERNAL_FOCUS_CHANGED, "dec ext focus tag");
+  CHECK_EQ_I32(dec.pointer_id, 7, "dec ext focus slot_id == 7");
+  CHECK_EQ_I32(dec.button, 1, "dec ext focus focused == 1");
+
+  CHECK_EQ_I32(
+      prism_decode_host_event(buf_loss, sizeof(buf_loss), &dec, &err_off),
+      PRISM_OK,
+      "decode ext focus loss");
+  CHECK_EQ_I32(dec.pointer_id, 0, "dec ext focus slot_id == 0");
+  CHECK_EQ_I32(dec.button, 0, "dec ext focus focused == 0");
+
+  /* 2. Adversarial encode/decode rejections (negative slot_id, invalid focused tag, padding, length). */
+  prism_host_event_t bad_slot = ev_gain;
+  bad_slot.pointer_id = -1;
+  CHECK_EQ_I32(prism_encode_host_event(&bad_slot, buf_loss), PRISM_ERR_INVALID_VALUE, "encode negative slot_id");
+  prism_host_event_t bad_foc = ev_gain;
+  bad_foc.button = 2;
+  CHECK_EQ_I32(prism_encode_host_event(&bad_foc, buf_loss), PRISM_ERR_INVALID_VALUE, "encode focused=2 rejected");
+
+  uint8_t mut_buf[PRISM_HOST_EVENT_BYTES];
+  memcpy(mut_buf, buf_gain, sizeof(mut_buf));
+  mut_buf[16] = 0xFFU; mut_buf[17] = 0xFFU; mut_buf[18] = 0xFFU; mut_buf[19] = 0xFFU;
+  CHECK_EQ_I32(prism_decode_host_event(mut_buf, sizeof(mut_buf), &dec, &err_off), PRISM_ERR_INVALID_VALUE, "decode neg slot_id");
+  CHECK_EQ_I32(err_off, 16, "decode neg slot_id offset == 16");
+
+  memcpy(mut_buf, buf_gain, sizeof(mut_buf));
+  mut_buf[20] = 2U;
+  CHECK_EQ_I32(prism_decode_host_event(mut_buf, sizeof(mut_buf), &dec, &err_off), PRISM_ERR_INVALID_VALUE, "decode focused=2");
+  CHECK_EQ_I32(err_off, 20, "decode focused=2 offset == 20");
+
+  const int32_t pad_offsets[5] = {24, 28, 32, 40, 48};
+  for (int i = 0; i < 5; i++) {
+    memcpy(mut_buf, buf_gain, sizeof(mut_buf));
+    mut_buf[pad_offsets[i]] = 1U;
+    CHECK_EQ_I32(prism_decode_host_event(mut_buf, sizeof(mut_buf), &dec, &err_off), PRISM_ERR_NON_ZERO_PADDING, "decode ext focus non-zero pad");
+    CHECK_EQ_I32(err_off, pad_offsets[i], "decode ext focus pad offset");
+  }
+
+  /* 3. End-to-end Workspace editor blur + IME cancel + caret blink stop via ExternalFocusChanged. */
+  mw_win_ctx_t ws;
+  mw_win_ctx_init(&ws, 1);
+  prism_window_callbacks_t cbs = mw_make_callbacks(&ws);
+  uint64_t wh = PRISM_INVALID_WINDOW_HANDLE;
+  CHECK_EQ_I32(
+      prism_bridge_window_create(PRISM_APP_KIND_WORKSPACE, 960.0, 640.0, 1.0, &cbs, &wh),
+      PRISM_OK,
+      "create workspace for ext focus test");
+  ws.expected_handle = wh;
+  prism_window_interaction_callbacks_t icbs = mw_make_interaction_callbacks(&ws);
+  CHECK_EQ_I32(prism_bridge_window_set_interaction_callbacks(wh, &icbs), PRISM_OK, "attach icbs");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "render frame 0");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &ws, NULL), PRISM_OK, "ack frame 0");
+
+  prism_host_event_t ev_focus_ed = prism_event_workspace_action(PRISM_WORKSPACE_ACTION_FOCUS_EDITOR, 0, 0);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_focus_ed), PRISM_OK, "focus workspace editor");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &ws, NULL), PRISM_OK, "ack focus editor");
+
+  prism_workspace_snapshot_t snap_before;
+  CHECK_EQ_I32(prism_bridge_window_query_workspace_snapshot(wh, &snap_before), PRISM_OK, "snap before IME");
+  int32_t base_text_len = snap_before.editor_text_utf16_len;
+
+  const uint16_t marked_u16[] = {'n', 'i', 'h', 'a', 'o'};
+  prism_host_event_t ev_ime = prism_event_ime_set_marked_text(marked_u16, 5, 5, 0, PRISM_IME_NO_REPLACEMENT, 0);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_ime), PRISM_OK, "set marked text");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &ws, NULL), PRISM_OK, "ack marked text");
+
+  prism_interaction_state_t ist1;
+  CHECK_EQ_I32(prism_bridge_window_query_interaction_state(wh, &ist1), PRISM_OK, "ist with IME");
+  CHECK_EQ_I32(ist1.has_focused_editor, 1, "editor focused before ext focus");
+  CHECK_EQ_I32(ist1.has_marked_text, 1, "IME marked active before ext focus");
+
+  /* focused=0 does NOT blur Prism editor. */
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_loss), PRISM_OK, "dispatch ext focus loss");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &ws, NULL), PRISM_OK, "ack ext focus loss");
+  prism_interaction_state_t ist_loss;
+  CHECK_EQ_I32(prism_bridge_window_query_interaction_state(wh, &ist_loss), PRISM_OK, "ist after ext focus loss");
+  CHECK_EQ_I32(ist_loss.has_focused_editor, 1, "focused=0 preserves editor focus");
+  CHECK_EQ_I32(ist_loss.has_marked_text, 1, "focused=0 preserves marked text");
+
+  /* focused=1 cleanly blurs editor, cancels uncommitted IME, and hides caret. */
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_gain), PRISM_OK, "dispatch ext focus gain");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &ws, NULL), PRISM_OK, "ack ext focus gain");
+  prism_interaction_state_t ist2;
+  CHECK_EQ_I32(prism_bridge_window_query_interaction_state(wh, &ist2), PRISM_OK, "ist after ext focus gain");
+  CHECK_EQ_I32(ist2.focused_key_utf16_len, 0, "FocusManager cleared");
+  CHECK_EQ_I32(ist2.has_focused_editor, 0, "editor blurred");
+  CHECK_EQ_I32(ist2.has_marked_text, 0, "IME marked cancelled");
+
+  prism_workspace_snapshot_t snap_after;
+  CHECK_EQ_I32(prism_bridge_window_query_workspace_snapshot(wh, &snap_after), PRISM_OK, "snap after ext focus");
+  CHECK_EQ_I32(snap_after.editor_caret_visible, 0, "caret hidden after ext focus");
+  CHECK_EQ_I32(snap_after.editor_text_utf16_len, base_text_len, "uncommitted IME cancelled, NOT committed");
+
+  /* CaretBlinkTick must be strict noop while blurred. */
+  prism_host_event_t ev_blink = prism_event_caret_blink_tick();
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_blink), PRISM_OK, "blink tick after blur");
+  CHECK((ws.last_flags & PRISM_FRAME_FLAG_IS_NOOP) != 0, "blink tick after blur is noop");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &ws, NULL), PRISM_OK, "ack blink tick");
+
+  CHECK_EQ_I32(prism_bridge_window_destroy(wh), PRISM_OK, "destroy ext focus window");
+  CHECK_EQ_I32(prism_text_pool_commit_candidate_sync(&ws.pool, &ws.staged, NULL, NULL, NULL), PRISM_OK, "apply teardown commit");
+  ws.has_staged = 0;
+  prism_session_diagnostics_t diag;
+  CHECK_EQ_I32(prism_bridge_window_get_diagnostics(wh, &diag), PRISM_OK, "ext focus diag");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "ext focus window strictly clean");
+  CHECK_EQ_I32(ws.native_objects_live, 0, "ext focus native text live == 0");
+  mw_win_ctx_deinit(&ws);
+}
+
+typedef struct dual_plane_ov_ctx {
+  mw_win_ctx_t *base;
+  int32_t overlay_commit_calls;
+  int32_t decode_errors;
+  int32_t has_staged;
+  prism_staged_candidate_t staged;
+  uint8_t *last_commit_copy;
+  size_t last_commit_len;
+  int32_t last_frame_seq;
+  int32_t last_flags;
+  int32_t last_acq_count;
+  int32_t last_ret_count;
+  int32_t last_op_count;
+  int32_t last_drawn_text_count;
+  int32_t inject_reentrancy_once;
+  int32_t reentrant_set_split_rc;
+  int32_t reentrant_ack_ov_rc;
+  int32_t reentrant_rej_ov_rc;
+  int32_t reentrant_hit_rc;
+} dual_plane_ov_ctx_t;
+
+static void dual_plane_ov_ctx_init(dual_plane_ov_ctx_t *ov, mw_win_ctx_t *base) {
+  memset(ov, 0, sizeof(*ov));
+  ov->base = base;
+}
+
+static void dual_plane_ov_ctx_deinit(dual_plane_ov_ctx_t *ov) {
+  if (ov->has_staged) {
+    (void)prism_text_pool_cancel_candidate(&ov->base->pool, &ov->staged);
+    ov->has_staged = 0;
+  }
+  free(ov->last_commit_copy);
+  ov->last_commit_copy = NULL;
+  ov->last_commit_len = 0;
+}
+
+static void dual_plane_on_overlay_commit(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *commit_bytes,
+    int32_t commit_len) {
+  dual_plane_ov_ctx_t *ov = (dual_plane_ov_ctx_t *)user_data;
+  ov->overlay_commit_calls += 1;
+
+  if (ov->inject_reentrancy_once) {
+    ov->inject_reentrancy_once = 0;
+    ov->reentrant_set_split_rc = prism_window_set_split_overlay_plane(window_handle, 0);
+    ov->reentrant_ack_ov_rc = prism_window_ack_overlay_frame(window_handle, 0);
+    ov->reentrant_rej_ov_rc = prism_window_reject_overlay_frame(window_handle, 0);
+    ov->reentrant_hit_rc = prism_window_hit_test_overlay(window_handle, 10.0, 10.0);
+  }
+
+  if (ov->has_staged) {
+    (void)prism_text_pool_cancel_candidate(&ov->base->pool, &ov->staged);
+    ov->has_staged = 0;
+  }
+  free(ov->last_commit_copy);
+  ov->last_commit_copy = NULL;
+  ov->last_commit_len = 0;
+  if (commit_len <= 0 || commit_bytes == NULL) {
+    ov->decode_errors += 1;
+    return;
+  }
+  ov->last_commit_copy = (uint8_t *)malloc((size_t)commit_len);
+  if (ov->last_commit_copy == NULL) {
+    ov->decode_errors += 1;
+    return;
+  }
+  memcpy(ov->last_commit_copy, commit_bytes, (size_t)commit_len);
+  ov->last_commit_len = (size_t)commit_len;
+
+  prism_frame_commit_view_t view;
+  int32_t err_off = -1;
+  if (prism_decode_frame_commit(ov->last_commit_copy, ov->last_commit_len, &view, &err_off) != PRISM_OK) {
+    ov->decode_errors += 1;
+    return;
+  }
+  ov->last_frame_seq = view.frame_seq;
+  ov->last_flags = view.flags;
+  ov->last_acq_count = view.scene_acquired_count;
+  ov->last_ret_count = view.scene_retired_count;
+  ov->last_op_count = view.command_count;
+  ov->last_drawn_text_count = 0;
+  if (!prism_frame_commit_is_noop(&view) && prism_frame_commit_has_ops(&view)) {
+    prism_locus_op_cursor_t cur;
+    prism_locus_op_cursor_init(&cur, &view);
+    prism_locus_op_t op;
+    while (prism_locus_next_op(&cur, &op) == 1) {
+      if (op.opcode == PRISM_LOCUS_OP_DRAW_TEXT_RUN && op.shaped_text_id > 0) {
+        ov->last_drawn_text_count += 1;
+      }
+    }
+  }
+  if (prism_text_pool_stage_candidate(&ov->base->pool, &view, &ov->staged) != PRISM_OK) {
+    ov->decode_errors += 1;
+    return;
+  }
+  ov->has_staged = 1;
+}
+
+static int32_t dual_plane_commit_and_ack(
+    uint64_t wh,
+    mw_win_ctx_t *base,
+    dual_plane_ov_ctx_t *ov,
+    int32_t ack_base_first) {
+  if (!base->has_staged || !ov->has_staged) {
+    return PRISM_ERR_NO_PENDING_COMMIT;
+  }
+  /* Shared text pool atomic order (D-03): commit overlay first (acquired=[], retired=[]), then base! */
+  int32_t ov_rc = prism_text_pool_commit_candidate_sync(&base->pool, &ov->staged, NULL, NULL, NULL);
+  ov->has_staged = 0;
+  if (ov_rc != PRISM_OK) {
+    return ov_rc;
+  }
+  int32_t base_rc = prism_text_pool_commit_candidate_sync(&base->pool, &base->staged, NULL, NULL, NULL);
+  base->has_staged = 0;
+  if (base_rc != PRISM_OK) {
+    return base_rc;
+  }
+  if (ack_base_first) {
+    int32_t r1 = prism_bridge_window_ack_frame(wh, base->last_frame_seq);
+    if (r1 != PRISM_OK) return r1;
+    return prism_bridge_window_ack_overlay_frame(wh, ov->last_frame_seq);
+  }
+  int32_t r1 = prism_bridge_window_ack_overlay_frame(wh, ov->last_frame_seq);
+  if (r1 != PRISM_OK) return r1;
+  return prism_bridge_window_ack_frame(wh, base->last_frame_seq);
+}
+
+static void test_m01_dual_plane_overlay_state_machine_hit_test_and_200_round_stress(void) {
+  mw_win_ctx_t base;
+  mw_win_ctx_init(&base, 1);
+  dual_plane_ov_ctx_t ov;
+  dual_plane_ov_ctx_init(&ov, &base);
+
+  prism_window_callbacks_t cbs = mw_make_callbacks(&base);
+  uint64_t wh = PRISM_INVALID_WINDOW_HANDLE;
+  CHECK_EQ_I32(
+      prism_bridge_window_create(PRISM_APP_KIND_WORKSPACE, 960.0, 640.0, 1.0, &cbs, &wh),
+      PRISM_OK,
+      "create workspace for dual-plane test");
+  base.expected_handle = wh;
+  prism_window_interaction_callbacks_t icbs = mw_make_interaction_callbacks(&base);
+  CHECK_EQ_I32(prism_bridge_window_set_interaction_callbacks(wh, &icbs), PRISM_OK, "attach icbs");
+
+  /* 1. vtable guard: enabling split_overlay_plane without overlay callback returns PRISM_ERR_NO_VTABLE. */
+  CHECK_EQ_I32(
+      prism_bridge_window_set_split_overlay_plane(wh, 1),
+      PRISM_ERR_NO_VTABLE,
+      "enable split without per-window overlay cb -> PRISM_ERR_NO_VTABLE");
+
+  /* 2. Single-plane Frame 0: zero overlay commits, ack/reject overlay rejected. */
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "single-plane frame 0");
+  CHECK_EQ_I32(ov.overlay_commit_calls, 0, "single-plane emits 0 overlay commits");
+  CHECK_EQ_I32(prism_bridge_window_ack_overlay_frame(wh, 0), PRISM_ERR_NO_PENDING_COMMIT, "single-plane ack_overlay -> NO_PENDING_COMMIT");
+  CHECK_EQ_I32(prism_bridge_window_reject_overlay_frame(wh, 0), PRISM_ERR_NO_PENDING_COMMIT, "single-plane reject_overlay -> NO_PENDING_COMMIT");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &base, NULL), PRISM_OK, "ack single-plane frame 0");
+
+  /* 3. Attach per-window overlay callback, enable split, verify clearing cb triggers PRISM_ERR_NO_VTABLE on render/dispatch. */
+  prism_window_overlay_callbacks_t ov_cbs = {&ov, dual_plane_on_overlay_commit};
+  CHECK_EQ_I32(prism_bridge_window_set_overlay_callbacks(wh, &ov_cbs), PRISM_OK, "attach overlay cbs");
+  CHECK_EQ_I32(prism_bridge_window_set_split_overlay_plane(wh, 1), PRISM_OK, "enable split_overlay_plane");
+
+  CHECK_EQ_I32(prism_bridge_window_set_overlay_callbacks(wh, NULL), PRISM_OK, "clear per-window overlay cbs");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_ERR_NO_VTABLE, "render without per-window overlay cb -> NO_VTABLE");
+  prism_host_event_t ev_idle = prism_event_idle_tick();
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_idle), PRISM_ERR_NO_VTABLE, "dispatch without per-window overlay cb -> NO_VTABLE");
+  CHECK_EQ_I32(prism_bridge_window_set_overlay_callbacks(wh, &ov_cbs), PRISM_OK, "re-attach overlay cbs");
+
+  /* Global C-ABI vtable guard: clearing global overlay vtable causes direct C-ABI calls to return PRISM_ERR_NO_VTABLE. */
+  prism_spine_clear_window_overlay_vtable();
+  CHECK_EQ_I32(prism_window_set_split_overlay_plane(wh, 1), PRISM_ERR_NO_VTABLE, "global no vtable set_split -> NO_VTABLE");
+  CHECK_EQ_I32(prism_window_render_frame(wh), PRISM_ERR_NO_VTABLE, "global no vtable render -> NO_VTABLE");
+  CHECK_EQ_I32(prism_bridge_window_router_init(), PRISM_OK, "restore global router vtables");
+
+  /* 4. Dual-plane Frame 1: both base & overlay emitted with matching frame_seq; test Order A (overlay then base) + dup ack. */
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "dual-plane render 1");
+  CHECK_EQ_I32(ov.overlay_commit_calls, 1, "overlay commit fired");
+  CHECK_EQ_I32(base.last_frame_seq, ov.last_frame_seq, "base & overlay frame_seq match");
+  CHECK_EQ_I32(ov.last_acq_count, 0, "overlay acquired == 0");
+  CHECK_EQ_I32(ov.last_ret_count, 0, "overlay retired == 0");
+  CHECK_EQ_I32(prism_bridge_window_ack_overlay_frame(wh, 999), PRISM_ERR_FRAME_SEQ_MISMATCH, "wrong overlay frame_seq");
+  CHECK_EQ_I32(dual_plane_commit_and_ack(wh, &base, &ov, 0), PRISM_OK, "commit & ack Order A");
+  CHECK_EQ_I32(prism_bridge_window_ack_overlay_frame(wh, ov.last_frame_seq), PRISM_ERR_NO_PENDING_COMMIT, "dup overlay ack rejected");
+  CHECK_EQ_I32(prism_bridge_window_ack_frame(wh, base.last_frame_seq), PRISM_ERR_NO_PENDING_COMMIT, "dup base ack rejected");
+
+  /* 5. Idle frame: BOTH planes emit matching noop PRMF; test Order B (base then overlay) + reentrancy guard! */
+  ov.inject_reentrancy_once = 1;
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_idle), PRISM_OK, "dual-plane idle tick");
+  CHECK_EQ_I32(base.last_frame_seq, ov.last_frame_seq, "idle seq match");
+  CHECK((base.last_flags & PRISM_FRAME_FLAG_IS_NOOP) != 0, "base idle noop");
+  CHECK((ov.last_flags & PRISM_FRAME_FLAG_IS_NOOP) != 0, "overlay idle noop emitted");
+  CHECK_EQ_I32(ov.reentrant_set_split_rc, PRISM_ERR_REENTRANCY, "reentrant set_split rejected");
+  CHECK_EQ_I32(ov.reentrant_ack_ov_rc, PRISM_ERR_REENTRANCY, "reentrant ack_overlay rejected");
+  CHECK_EQ_I32(ov.reentrant_rej_ov_rc, PRISM_ERR_REENTRANCY, "reentrant reject_overlay rejected");
+  CHECK_EQ_I32(ov.reentrant_hit_rc, PRISM_ERR_REENTRANCY, "reentrant hit_test_overlay rejected");
+  CHECK_EQ_I32(dual_plane_commit_and_ack(wh, &base, &ov, 1), PRISM_OK, "commit & ack Order B");
+
+  /* 6. hit_test_overlay: empty == 0, NaN/Inf == 0, ContextMenu == 1, Modal + scrim == 1, closed == 0! */
+  CHECK_EQ_I32(prism_bridge_window_hit_test_overlay(wh, 480.0, 320.0), 0, "empty overlay hit == 0");
+  uint64_t nan_bits = 0x7FF8000000000000ULL;
+  uint64_t inf_bits = 0x7FF0000000000000ULL;
+  double nan_v = 0.0;
+  double inf_v = 0.0;
+  memcpy(&nan_v, &nan_bits, sizeof(nan_v));
+  memcpy(&inf_v, &inf_bits, sizeof(inf_v));
+  CHECK_EQ_I32(prism_bridge_window_hit_test_overlay(wh, nan_v, 10.0), 0, "NaN overlay hit == 0");
+  CHECK_EQ_I32(prism_bridge_window_hit_test_overlay(wh, 10.0, inf_v), 0, "Inf overlay hit == 0");
+
+  /* Open ContextMenu -> overlay draws menu text & ops; simulate overlay reject AFTER ack_frame! */
+  prism_host_event_t ev_open_menu = prism_event_workspace_action(PRISM_WORKSPACE_ACTION_OPEN_CONTEXT_MENU, 0, 0);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_open_menu), PRISM_OK, "open context menu");
+  CHECK((ov.last_flags & PRISM_FRAME_FLAG_IS_NOOP) == 0, "overlay non-noop on context menu");
+  CHECK(ov.last_drawn_text_count >= 1, "overlay drew menu item text runs");
+  CHECK_EQ_I32(ov.last_acq_count, 0, "overlay acquired == 0 on menu open");
+  CHECK_EQ_I32(ov.last_ret_count, 0, "overlay retired == 0 on menu open");
+  CHECK_EQ_I32(prism_bridge_window_hit_test_overlay(wh, 10.0, 10.0), 1, "ContextMenu DismissScrim intercepts hit == 1");
+  /* Base acks, then overlay rejects -> zero pool violations, next frame resyncs cleanly! */
+  CHECK_EQ_I32(prism_bridge_window_ack_frame(wh, base.last_frame_seq), PRISM_OK, "base ack before overlay reject");
+  CHECK_EQ_I32(prism_text_pool_cancel_candidate(&base.pool, &ov.staged), PRISM_OK, "cancel staged overlay");
+  ov.has_staged = 0;
+  CHECK_EQ_I32(prism_text_pool_cancel_candidate(&base.pool, &base.staged), PRISM_OK, "cancel staged base");
+  base.has_staged = 0;
+  CHECK_EQ_I32(prism_bridge_window_reject_overlay_frame(wh, ov.last_frame_seq), PRISM_OK, "reject overlay frame");
+  CHECK_EQ_I32(base.pool.violation_count, 0, "0 pool violations after overlay reject");
+  /* Resync frame */
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "resync render after overlay reject");
+  CHECK_EQ_I32(dual_plane_commit_and_ack(wh, &base, &ov, 0), PRISM_OK, "resync ack after overlay reject");
+
+  /* Open Modal -> overlay draws dialog + scrim; simulate base reject AFTER overlay ack! */
+  prism_host_event_t ev_open_modal = prism_event_workspace_action(PRISM_WORKSPACE_ACTION_OPEN_MODAL, 0, 0);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_open_modal), PRISM_OK, "open modal");
+  CHECK((ov.last_flags & PRISM_FRAME_FLAG_IS_NOOP) == 0, "overlay non-noop on modal open");
+  CHECK(ov.last_drawn_text_count >= 1, "overlay drew modal text runs");
+  CHECK_EQ_I32(prism_bridge_window_hit_test_overlay(wh, 480.0, 320.0), 1, "Modal panel hit == 1");
+  CHECK_EQ_I32(prism_bridge_window_hit_test_overlay(wh, 10.0, 10.0), 1, "Modal scrim hit == 1");
+  CHECK_EQ_I32(prism_text_pool_commit_candidate_sync(&base.pool, &ov.staged, NULL, NULL, NULL), PRISM_OK, "commit overlay before base reject");
+  ov.has_staged = 0;
+  CHECK_EQ_I32(prism_bridge_window_ack_overlay_frame(wh, ov.last_frame_seq), PRISM_OK, "ack overlay before base reject");
+  CHECK_EQ_I32(prism_text_pool_cancel_candidate(&base.pool, &base.staged), PRISM_OK, "cancel base candidate");
+  base.has_staged = 0;
+  CHECK_EQ_I32(prism_bridge_window_reject_frame(wh, base.last_frame_seq), PRISM_OK, "reject base frame");
+  CHECK_EQ_I32(base.pool.violation_count, 0, "0 pool violations after base reject");
+  /* Resync frame */
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "resync render after base reject");
+  CHECK_EQ_I32(dual_plane_commit_and_ack(wh, &base, &ov, 1), PRISM_OK, "resync ack after base reject");
+
+  /* Close Modal -> overlay clears & hit_test_overlay returns 0! */
+  prism_host_event_t ev_close_modal = prism_event_workspace_action(PRISM_WORKSPACE_ACTION_CLOSE_MODAL, 0, 0);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_close_modal), PRISM_OK, "close modal");
+  CHECK_EQ_I32(dual_plane_commit_and_ack(wh, &base, &ov, 0), PRISM_OK, "ack close modal");
+  /* Also dismiss context menu by clicking scrim at (10, 10) if still open, then check hit == 0. */
+  if (prism_bridge_window_hit_test_overlay(wh, 10.0, 10.0) == 1) {
+    prism_host_event_t ev_down = prism_event_pointer_down(1, 10.0, 10.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+    prism_host_event_t ev_up = prism_event_pointer_up(1, 10.0, 10.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+    CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_down), PRISM_OK, "dismiss menu down");
+    CHECK_EQ_I32(dual_plane_commit_and_ack(wh, &base, &ov, 0), PRISM_OK, "ack dismiss down");
+    CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_up), PRISM_OK, "dismiss menu up");
+    CHECK_EQ_I32(dual_plane_commit_and_ack(wh, &base, &ov, 0), PRISM_OK, "ack dismiss up");
+  }
+  CHECK_EQ_I32(prism_bridge_window_hit_test_overlay(wh, 480.0, 320.0), 0, "after closing overlays hit == 0");
+
+  /* 7. 200-round dual-plane dynamic overlay open/close/reorder/reject stress test. */
+  prism_host_event_t ev_reorder = prism_event_workspace_action(PRISM_WORKSPACE_ACTION_REORDER_ROWS, 0, 0);
+  for (int32_t r = 1; r <= 200; r++) {
+    const prism_host_event_t *ev = (r % 3 == 1)
+        ? &ev_open_modal
+        : ((r % 3 == 2) ? &ev_reorder : &ev_close_modal);
+    CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, ev), PRISM_OK, "200r dual-plane dispatch");
+    CHECK_EQ_I32(base.last_frame_seq, ov.last_frame_seq, "200r seq match");
+    CHECK_EQ_I32(ov.last_acq_count, 0, "200r overlay acq == 0");
+    CHECK_EQ_I32(ov.last_ret_count, 0, "200r overlay ret == 0");
+
+    if (r % 25 == 0) {
+      /* Overlay reject + resync */
+      CHECK_EQ_I32(prism_text_pool_cancel_candidate(&base.pool, &ov.staged), PRISM_OK, "200r cancel ov");
+      ov.has_staged = 0;
+      CHECK_EQ_I32(prism_text_pool_cancel_candidate(&base.pool, &base.staged), PRISM_OK, "200r cancel base");
+      base.has_staged = 0;
+      CHECK_EQ_I32(prism_bridge_window_reject_overlay_frame(wh, ov.last_frame_seq), PRISM_OK, "200r reject ov");
+      CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "200r resync render");
+      CHECK_EQ_I32(dual_plane_commit_and_ack(wh, &base, &ov, r & 1), PRISM_OK, "200r resync ack");
+    } else {
+      CHECK_EQ_I32(dual_plane_commit_and_ack(wh, &base, &ov, r & 1), PRISM_OK, "200r ack");
+    }
+    CHECK_EQ_I32(base.pool.violation_count, 0, "200r zero pool violations");
+  }
+
+  /* 8. Teardown: emits BOTH base teardown (retiring all remaining texts) and matching noop overlay teardown. */
+  int32_t ov_calls_before_td = ov.overlay_commit_calls;
+  CHECK_EQ_I32(prism_bridge_window_destroy(wh), PRISM_OK, "dual-plane destroy");
+  CHECK_EQ_I32(ov.overlay_commit_calls, ov_calls_before_td + 1, "teardown emitted overlay commit");
+  CHECK_EQ_I32(base.last_frame_seq, ov.last_frame_seq, "teardown base & overlay seq match");
+  CHECK((base.last_flags & PRISM_FRAME_FLAG_IS_NOOP) != 0, "teardown base is noop");
+  CHECK((ov.last_flags & PRISM_FRAME_FLAG_IS_NOOP) != 0, "teardown overlay is noop");
+  CHECK_EQ_I32(ov.last_acq_count, 0, "teardown overlay acq == 0");
+  CHECK_EQ_I32(ov.last_ret_count, 0, "teardown overlay ret == 0");
+
+  /* Apply teardown commits to shared text pool (no subsequent ack needed). */
+  CHECK_EQ_I32(prism_text_pool_commit_candidate_sync(&base.pool, &ov.staged, NULL, NULL, NULL), PRISM_OK, "apply teardown overlay");
+  ov.has_staged = 0;
+  CHECK_EQ_I32(prism_text_pool_commit_candidate_sync(&base.pool, &base.staged, NULL, NULL, NULL), PRISM_OK, "apply teardown base");
+  base.has_staged = 0;
+
+  /* Stale handle checks on all 4 new exports. */
+  CHECK_EQ_I32(prism_bridge_window_set_split_overlay_plane(wh, 0), PRISM_ERR_STALE_WINDOW, "stale set_split");
+  CHECK_EQ_I32(prism_bridge_window_ack_overlay_frame(wh, 0), PRISM_ERR_STALE_WINDOW, "stale ack_overlay");
+  CHECK_EQ_I32(prism_bridge_window_reject_overlay_frame(wh, 0), PRISM_ERR_STALE_WINDOW, "stale reject_overlay");
+  CHECK_EQ_I32(prism_bridge_window_hit_test_overlay(wh, 10.0, 10.0), PRISM_ERR_STALE_WINDOW, "stale hit_test_overlay");
+
+  CHECK_EQ_I32(base.decode_errors, 0, "dual-plane base decode_errors == 0");
+  CHECK_EQ_I32(ov.decode_errors, 0, "dual-plane overlay decode_errors == 0");
+  CHECK_EQ_I32(base.pool.violation_count, 0, "dual-plane pool violations == 0");
+  CHECK_EQ_I32(base.native_objects_live, 0, "dual-plane native text objects live == 0");
+
+  prism_session_diagnostics_t diag;
+  CHECK_EQ_I32(prism_bridge_window_get_diagnostics(wh, &diag), PRISM_OK, "dual-plane final diag");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "dual-plane is_strictly_clean == 1");
+  dual_plane_ov_ctx_deinit(&ov);
+  mw_win_ctx_deinit(&base);
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "dual-plane active_count == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "dual-plane runtime_clean == 1");
+}
+
+/* ---- M-02.1: Cross-thread wake registry, CloseRequested & lifecycle vtable tests ---- */
+
+typedef struct m02_wake_rec {
+  int32_t calls;
+  uint64_t last_handle;
+  int32_t check_reentrancy;
+  int32_t reentrancy_is_alive_rc;
+  int32_t reentrancy_render_rc;
+} m02_wake_rec_t;
+
+static void m02_simple_wake_cb(void *user_data, uint64_t window_handle) {
+  m02_wake_rec_t *rec = (m02_wake_rec_t *)user_data;
+  if (rec == NULL) return;
+  rec->calls += 1;
+  rec->last_handle = window_handle;
+  if (rec->check_reentrancy) {
+    rec->reentrancy_is_alive_rc = prism_bridge_window_is_alive(window_handle);
+    rec->reentrancy_render_rc = prism_bridge_window_render_frame(window_handle);
+  }
+}
+
+#if !defined(_WIN32)
+typedef struct m02_drain_state {
+  pthread_mutex_t mu;
+  pthread_cond_t entered_cond;
+  pthread_cond_t release_cond;
+  int32_t in_callback;
+  int32_t release_callback;
+  int32_t callback_finished;
+  int32_t unreg_started;
+  int32_t unreg_done;
+  int32_t unreg_rc;
+  uint64_t wh;
+} m02_drain_state_t;
+
+static void m02_blocking_wake_cb(void *user_data, uint64_t window_handle) {
+  (void)window_handle;
+  m02_drain_state_t *st = (m02_drain_state_t *)user_data;
+  pthread_mutex_lock(&st->mu);
+  st->in_callback = 1;
+  pthread_cond_broadcast(&st->entered_cond);
+  while (!st->release_callback) {
+    pthread_cond_wait(&st->release_cond, &st->mu);
+  }
+  st->callback_finished = 1;
+  pthread_mutex_unlock(&st->mu);
+}
+
+static void *m02_drain_caller_thread(void *arg) {
+  m02_drain_state_t *st = (m02_drain_state_t *)arg;
+  int32_t invoked = prism_bridge_request_frame(st->wh);
+  if (invoked != 1) {
+    fprintf(stderr, "FAIL: drain_caller expected invoked=1, got %d\n", invoked);
+  }
+  return NULL;
+}
+
+static void *m02_drain_unreg_thread(void *arg) {
+  m02_drain_state_t *st = (m02_drain_state_t *)arg;
+  pthread_mutex_lock(&st->mu);
+  st->unreg_started = 1;
+  pthread_cond_broadcast(&st->entered_cond);
+  pthread_mutex_unlock(&st->mu);
+
+  int32_t rc = prism_bridge_unregister_wake(st->wh, st);
+
+  pthread_mutex_lock(&st->mu);
+  st->unreg_rc = rc;
+  st->unreg_done = 1;
+  pthread_cond_broadcast(&st->entered_cond);
+  pthread_mutex_unlock(&st->mu);
+  return NULL;
+}
+
+typedef struct m02_stress_ctx {
+  pthread_mutex_t mu;
+  int64_t total_callbacks;
+  uint64_t handles[4];
+} m02_stress_ctx_t;
+
+static void m02_stress_wake_cb(void *user_data, uint64_t window_handle) {
+  (void)window_handle;
+  m02_stress_ctx_t *ctx = (m02_stress_ctx_t *)user_data;
+  pthread_mutex_lock(&ctx->mu);
+  ctx->total_callbacks += 1;
+  pthread_mutex_unlock(&ctx->mu);
+}
+
+static void *m02_stress_requester_thread(void *arg) {
+  m02_stress_ctx_t *ctx = (m02_stress_ctx_t *)arg;
+  for (int i = 0; i < 250; i++) {
+    uint64_t target = (i % 5 == 0) ? 0ULL : ctx->handles[i & 3];
+    int32_t n = prism_bridge_request_frame(target);
+    if (n < 0) {
+      fprintf(stderr, "FAIL: stress request_frame returned %d\n", n);
+    }
+  }
+  return NULL;
+}
+
+static void *m02_stress_churn_thread(void *arg) {
+  m02_stress_ctx_t *ctx = (m02_stress_ctx_t *)arg;
+  for (int i = 0; i < 60; i++) {
+    uint64_t h = ctx->handles[i & 3];
+    (void)prism_bridge_unregister_wake(h, ctx);
+    (void)prism_bridge_register_wake(h, m02_stress_wake_cb, ctx);
+  }
+  return NULL;
+}
+#endif
+
+static void test_m02_wake_registry_multithread_and_drain(void) {
+  uint64_t wh1 = prism_window_handle_pack(101, 1);
+  uint64_t wh2 = prism_window_handle_pack(102, 1);
+  m02_wake_rec_t rec1;
+  m02_wake_rec_t rec_global;
+  int32_t wrong_ud = 999;
+  memset(&rec1, 0, sizeof(rec1));
+  memset(&rec_global, 0, sizeof(rec_global));
+
+  CHECK_EQ_I32(prism_bridge_register_wake(wh1, NULL, &rec1), PRISM_ERR_INVALID_ARG, "wake NULL fn rejected");
+  CHECK_EQ_I32(prism_bridge_unregister_wake(wh1, &rec1), PRISM_ERR_WINDOW_NOT_REGISTERED, "wake unreg absent rejected");
+  CHECK_EQ_I32(prism_bridge_request_frame(wh1), 0, "wake empty returns 0");
+
+  CHECK_EQ_I32(prism_bridge_register_wake(wh1, m02_simple_wake_cb, &rec1), PRISM_OK, "register wake wh1");
+  CHECK_EQ_I32(prism_bridge_register_wake(wh1, m02_simple_wake_cb, &rec1), PRISM_ERR_WINDOW_ALREADY_REGISTERED, "duplicate wake wh1 rejected");
+  CHECK_EQ_I32(prism_bridge_register_wake(0ULL, m02_simple_wake_cb, &rec_global), PRISM_OK, "register global 0 wake");
+
+  /* Targeted wh1 wakes both wh1 and global 0ULL. */
+  CHECK_EQ_I32(prism_bridge_request_frame(wh1), 2, "request_frame(wh1) wakes wh1 + global");
+  CHECK_EQ_I32(rec1.calls, 1, "rec1 called once");
+  CHECK(rec1.last_handle == wh1, "rec1 received wh1");
+  CHECK_EQ_I32(rec_global.calls, 1, "global called once");
+  CHECK(rec_global.last_handle == wh1, "global received wh1");
+
+  /* Targeted wh2 wakes only global 0ULL. */
+  CHECK_EQ_I32(prism_bridge_request_frame(wh2), 1, "request_frame(wh2) wakes global only");
+  CHECK_EQ_I32(rec1.calls, 1, "rec1 not called for wh2");
+  CHECK_EQ_I32(rec_global.calls, 2, "global called for wh2");
+  CHECK(rec_global.last_handle == wh2, "global received wh2");
+
+  /* Broadcast 0ULL wakes all active slots. */
+  CHECK_EQ_I32(prism_bridge_request_frame(0ULL), 2, "request_frame(0) broadcasts to all");
+  CHECK_EQ_I32(rec1.calls, 2, "rec1 called on broadcast");
+  CHECK(rec1.last_handle == 0ULL, "rec1 received 0ULL");
+  CHECK_EQ_I32(rec_global.calls, 3, "global called on broadcast");
+  CHECK(rec_global.last_handle == 0ULL, "global received 0ULL");
+
+  /* expected_user_data mismatch must fail AND keep slot registered! */
+  CHECK_EQ_I32(prism_bridge_unregister_wake(wh1, &wrong_ud), PRISM_ERR_INVALID_ARG, "unreg wrong user_data rejected");
+  CHECK_EQ_I32(prism_bridge_request_frame(wh1), 2, "wh1 still active after mismatched unreg");
+  CHECK_EQ_I32(rec1.calls, 3, "rec1 still invoked after mismatched unreg");
+
+  CHECK_EQ_I32(prism_bridge_unregister_wake(wh1, &rec1), PRISM_OK, "unreg wh1 with matching user_data");
+  CHECK_EQ_I32(prism_bridge_request_frame(wh1), 1, "only global active after wh1 unreg");
+  CHECK_EQ_I32(rec1.calls, 3, "rec1 no longer invoked");
+
+  /* Re-register wh1 after unregister succeeds, then clean up all slots. */
+  CHECK_EQ_I32(prism_bridge_register_wake(wh1, m02_simple_wake_cb, &rec1), PRISM_OK, "re-register wh1");
+  CHECK_EQ_I32(prism_bridge_unregister_wake(wh1, &rec1), PRISM_OK, "unreg wh1 again");
+  CHECK_EQ_I32(prism_bridge_unregister_wake(0ULL, &rec_global), PRISM_OK, "unreg global 0");
+  CHECK_EQ_I32(prism_bridge_request_frame(0ULL), 0, "all wake slots cleaned");
+
+#if !defined(_WIN32)
+  /* Deterministic pthread in_flight drain verification. */
+  m02_drain_state_t dst;
+  memset(&dst, 0, sizeof(dst));
+  pthread_mutex_init(&dst.mu, NULL);
+  pthread_cond_init(&dst.entered_cond, NULL);
+  pthread_cond_init(&dst.release_cond, NULL);
+  dst.wh = prism_window_handle_pack(201, 1);
+
+  CHECK_EQ_I32(prism_bridge_register_wake(dst.wh, m02_blocking_wake_cb, &dst), PRISM_OK, "register blocking wake");
+
+  pthread_t t_call;
+  pthread_t t_unreg;
+  CHECK_EQ_I32(pthread_create(&t_call, NULL, m02_drain_caller_thread, &dst), 0, "spawn drain caller");
+
+  /* Wait until wake callback is actively running OUTSIDE internal wake lock. */
+  pthread_mutex_lock(&dst.mu);
+  while (!dst.in_callback) {
+    pthread_cond_wait(&dst.entered_cond, &dst.mu);
+  }
+  pthread_mutex_unlock(&dst.mu);
+
+  /* Spawn unregister thread which must wait until in_flight == 0. */
+  CHECK_EQ_I32(pthread_create(&t_unreg, NULL, m02_drain_unreg_thread, &dst), 0, "spawn drain unreg");
+  pthread_mutex_lock(&dst.mu);
+  while (!dst.unreg_started) {
+    pthread_cond_wait(&dst.entered_cond, &dst.mu);
+  }
+  pthread_mutex_unlock(&dst.mu);
+
+  /* Prove internal wake lock is NOT held while callback runs / unregister waits:
+   * another handle can register, wake, and unregister without deadlocking. */
+  uint64_t wh_other = prism_window_handle_pack(202, 1);
+  m02_wake_rec_t rec_other;
+  memset(&rec_other, 0, sizeof(rec_other));
+  CHECK_EQ_I32(prism_bridge_register_wake(wh_other, m02_simple_wake_cb, &rec_other), PRISM_OK, "other handle registers while drain waits");
+  CHECK_EQ_I32(prism_bridge_request_frame(wh_other), 1, "other handle wakes while drain waits");
+  CHECK_EQ_I32(rec_other.calls, 1, "other handle callback fired");
+  CHECK_EQ_I32(prism_bridge_unregister_wake(wh_other, &rec_other), PRISM_OK, "other handle unregisters while drain waits");
+
+  /* Unregister MUST still be blocked because in_flight == 1. */
+  pthread_mutex_lock(&dst.mu);
+  int32_t unreg_done_before_release = dst.unreg_done;
+  dst.release_callback = 1;
+  pthread_cond_broadcast(&dst.release_cond);
+  pthread_mutex_unlock(&dst.mu);
+  CHECK_EQ_I32(unreg_done_before_release, 0, "unregister_wake stayed blocked while in_flight > 0");
+
+  CHECK_EQ_I32(pthread_join(t_call, NULL), 0, "join drain caller");
+  CHECK_EQ_I32(pthread_join(t_unreg, NULL), 0, "join drain unreg");
+
+  CHECK_EQ_I32(dst.callback_finished, 1, "in-flight callback finished before unreg returned");
+  CHECK_EQ_I32(dst.unreg_done, 1, "unregister_wake completed after drain");
+  CHECK_EQ_I32(dst.unreg_rc, PRISM_OK, "unregister_wake returned PRISM_OK");
+  CHECK_EQ_I32(prism_bridge_request_frame(dst.wh), 0, "no callbacks fire after unregister");
+
+  pthread_cond_destroy(&dst.release_cond);
+  pthread_cond_destroy(&dst.entered_cond);
+  pthread_mutex_destroy(&dst.mu);
+
+  /* Multi-thread concurrent wake + churn stress test. */
+  m02_stress_ctx_t sctx;
+  memset(&sctx, 0, sizeof(sctx));
+  pthread_mutex_init(&sctx.mu, NULL);
+  for (int i = 0; i < 4; i++) {
+    sctx.handles[i] = prism_window_handle_pack(300 + i, 1);
+    CHECK_EQ_I32(prism_bridge_register_wake(sctx.handles[i], m02_stress_wake_cb, &sctx), PRISM_OK, "register stress slot");
+  }
+  CHECK_EQ_I32(prism_bridge_register_wake(0ULL, m02_stress_wake_cb, &sctx), PRISM_OK, "register stress global");
+
+  pthread_t req_threads[4];
+  pthread_t churn_thread;
+  for (int i = 0; i < 4; i++) {
+    CHECK_EQ_I32(pthread_create(&req_threads[i], NULL, m02_stress_requester_thread, &sctx), 0, "spawn stress req");
+  }
+  CHECK_EQ_I32(pthread_create(&churn_thread, NULL, m02_stress_churn_thread, &sctx), 0, "spawn stress churn");
+  for (int i = 0; i < 4; i++) {
+    CHECK_EQ_I32(pthread_join(req_threads[i], NULL), 0, "join stress req");
+  }
+  CHECK_EQ_I32(pthread_join(churn_thread, NULL), 0, "join stress churn");
+  CHECK(sctx.total_callbacks >= 1000, "concurrent stress delivered >= 1000 wakes");
+
+  for (int i = 0; i < 4; i++) {
+    (void)prism_bridge_unregister_wake(sctx.handles[i], &sctx);
+  }
+  CHECK_EQ_I32(prism_bridge_unregister_wake(0ULL, &sctx), PRISM_OK, "unreg stress global");
+  CHECK_EQ_I32(prism_bridge_request_frame(0ULL), 0, "stress wake table completely empty");
+  pthread_mutex_destroy(&sctx.mu);
+#endif
+}
+
+typedef struct m02_lifecycle_rec {
+  int32_t open_window_calls;
+  int32_t open_window_kind;
+  double open_window_w;
+  double open_window_h;
+  uint32_t open_window_flags;
+  int32_t open_window_title_len;
+  uint16_t open_window_title[64];
+
+  int32_t open_popup_calls;
+  int32_t open_popup_id;
+  double open_popup_x;
+  double open_popup_y;
+  double open_popup_w;
+  double open_popup_h;
+  uint32_t open_popup_flags;
+
+  int32_t update_popup_calls;
+  int32_t update_popup_id;
+  double update_popup_x;
+  double update_popup_y;
+  double update_popup_w;
+  double update_popup_h;
+  int32_t update_popup_visible;
+
+  int32_t set_title_calls;
+  int32_t set_title_len;
+  uint16_t set_title[64];
+
+  int32_t close_window_calls;
+  int32_t close_window_force;
+
+  int32_t reentrancy_checks_passed;
+  int32_t reentrancy_checks_total;
+} m02_lifecycle_rec_t;
+
+static void m02_check_lifecycle_reentrancy(m02_lifecycle_rec_t *r, uint64_t wh) {
+  r->reentrancy_checks_total += 3;
+  if (prism_bridge_window_is_alive(wh) == PRISM_ERR_REENTRANCY) {
+    r->reentrancy_checks_passed += 1;
+  }
+  if (prism_bridge_window_render_frame(wh) == PRISM_ERR_REENTRANCY) {
+    r->reentrancy_checks_passed += 1;
+  }
+  if (prism_bridge_window_destroy(wh) == PRISM_ERR_REENTRANCY) {
+    r->reentrancy_checks_passed += 1;
+  }
+}
+
+static int32_t m02_on_open_window(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t app_kind,
+    double width,
+    double height,
+    const uint16_t *title_utf16,
+    int32_t title_utf16_len,
+    uint32_t flags) {
+  m02_lifecycle_rec_t *r = (m02_lifecycle_rec_t *)user_data;
+  r->open_window_calls += 1;
+  r->open_window_kind = app_kind;
+  r->open_window_w = width;
+  r->open_window_h = height;
+  r->open_window_flags = flags;
+  int32_t n = (title_utf16_len < 64) ? title_utf16_len : 64;
+  r->open_window_title_len = title_utf16_len;
+  if (n > 0 && title_utf16 != NULL) {
+    memcpy(r->open_window_title, title_utf16, (size_t)n * sizeof(uint16_t));
+  }
+  m02_check_lifecycle_reentrancy(r, window_handle);
+  return PRISM_OK;
+}
+
+static int32_t m02_on_open_child_popup(
+    void *user_data,
+    uint64_t parent_window_handle,
+    int32_t popup_id,
+    double x,
+    double y,
+    double width,
+    double height,
+    uint32_t flags) {
+  m02_lifecycle_rec_t *r = (m02_lifecycle_rec_t *)user_data;
+  r->open_popup_calls += 1;
+  r->open_popup_id = popup_id;
+  r->open_popup_x = x;
+  r->open_popup_y = y;
+  r->open_popup_w = width;
+  r->open_popup_h = height;
+  r->open_popup_flags = flags;
+  m02_check_lifecycle_reentrancy(r, parent_window_handle);
+  return PRISM_OK;
+}
+
+static int32_t m02_on_update_child_popup_frame(
+    void *user_data,
+    uint64_t parent_window_handle,
+    int32_t popup_id,
+    double x,
+    double y,
+    double width,
+    double height,
+    int32_t visible) {
+  m02_lifecycle_rec_t *r = (m02_lifecycle_rec_t *)user_data;
+  r->update_popup_calls += 1;
+  r->update_popup_id = popup_id;
+  r->update_popup_x = x;
+  r->update_popup_y = y;
+  r->update_popup_w = width;
+  r->update_popup_h = height;
+  r->update_popup_visible = visible;
+  m02_check_lifecycle_reentrancy(r, parent_window_handle);
+  return PRISM_OK;
+}
+
+static int32_t m02_on_set_window_title(
+    void *user_data,
+    uint64_t window_handle,
+    const uint16_t *title_utf16,
+    int32_t title_utf16_len) {
+  m02_lifecycle_rec_t *r = (m02_lifecycle_rec_t *)user_data;
+  r->set_title_calls += 1;
+  int32_t n = (title_utf16_len < 64) ? title_utf16_len : 64;
+  r->set_title_len = title_utf16_len;
+  if (n > 0 && title_utf16 != NULL) {
+    memcpy(r->set_title, title_utf16, (size_t)n * sizeof(uint16_t));
+  }
+  m02_check_lifecycle_reentrancy(r, window_handle);
+  return PRISM_OK;
+}
+
+static int32_t m02_on_close_window(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t force) {
+  m02_lifecycle_rec_t *r = (m02_lifecycle_rec_t *)user_data;
+  r->close_window_calls += 1;
+  r->close_window_force = force;
+  m02_check_lifecycle_reentrancy(r, window_handle);
+  return PRISM_OK;
+}
+
+static void test_m02_close_requested_and_lifecycle_vtable(void) {
+  /* 1. CloseRequested wire codec positive & adversarial padding/length tests. */
+  prism_host_event_t ev_cr = prism_event_close_requested();
+  size_t need = 0;
+  CHECK_EQ_I32(prism_host_event_encoded_size(&ev_cr, &need), PRISM_OK, "CloseRequested encoded_size");
+  CHECK(need == (size_t)PRISM_HOST_EVENT_BYTES, "CloseRequested is fixed 56B");
+  uint8_t wire[PRISM_HOST_EVENT_BYTES];
+  CHECK_EQ_I32(prism_encode_host_event(&ev_cr, wire), PRISM_OK, "encode CloseRequested");
+  prism_host_event_t decoded;
+  int32_t err_off = -1;
+  CHECK_EQ_I32(prism_decode_host_event(wire, sizeof(wire), &decoded, &err_off), PRISM_OK, "decode CloseRequested");
+  CHECK_EQ_I32(decoded.tag, PRISM_EVENT_TAG_CLOSE_REQUESTED, "decoded tag == 30");
+
+  static const size_t pad_offsets[7] = {16, 20, 24, 28, 32, 40, 48};
+  for (size_t i = 0; i < 7; i++) {
+    uint8_t bad[PRISM_HOST_EVENT_BYTES];
+    memcpy(bad, wire, sizeof(bad));
+    bad[pad_offsets[i]] = 1;
+    CHECK_EQ_I32(prism_decode_host_event(bad, sizeof(bad), &decoded, &err_off), PRISM_ERR_NON_ZERO_PADDING, "CloseRequested non-zero pad rejected");
+    CHECK_EQ_I32(err_off, (int32_t)pad_offsets[i], "CloseRequested pad err_off matches");
+  }
+  uint8_t bad_len[PRISM_HOST_EVENT_BYTES];
+  memcpy(bad_len, wire, sizeof(bad_len));
+  bad_len[12] = 64;
+  CHECK_EQ_I32(prism_decode_host_event(bad_len, sizeof(bad_len), &decoded, &err_off), PRISM_ERR_LENGTH_MISMATCH, "CloseRequested length mismatch rejected");
+  CHECK_EQ_I32(prism_decode_host_event(wire, 48, &decoded, &err_off), PRISM_ERR_TRUNCATED_PAYLOAD, "CloseRequested truncated rejected");
+
+  /* 2. Lifecycle vtable validation checks, then restore router. */
+  CHECK_EQ_I32(prism_spine_set_window_lifecycle_vtable(NULL), PRISM_ERR_INVALID_ARG, "lifecycle vtable NULL rejected");
+  prism_window_lifecycle_vtable_t bad_lvt;
+  memset(&bad_lvt, 0, sizeof(bad_lvt));
+  bad_lvt.abi_version = 99U;
+  bad_lvt.struct_size = (uint32_t)sizeof(bad_lvt);
+  CHECK_EQ_I32(prism_spine_set_window_lifecycle_vtable(&bad_lvt), PRISM_ERR_UNSUPPORTED_VERSION, "lifecycle vtable bad version rejected");
+  bad_lvt.abi_version = PRISM_WINDOW_LIFECYCLE_ABI_VERSION;
+  bad_lvt.struct_size = 8U;
+  CHECK_EQ_I32(prism_spine_set_window_lifecycle_vtable(&bad_lvt), PRISM_ERR_UNSUPPORTED_VERSION, "lifecycle vtable bad size rejected");
+  CHECK_EQ_I32(prism_bridge_window_router_init(), PRISM_OK, "re-init router after vtable probe");
+  prism_bridge_window_router_reset_stats();
+
+  /* 3. End-to-end wake_lifecycle_probe_root: wake, all 5 lifecycle callbacks + reentrancy,
+   *    CloseRequested veto vs approval & g_routes unregistration. */
+  mw_win_ctx_t wctx;
+  mw_win_ctx_init(&wctx, 200);
+  prism_window_callbacks_t wcb = {&wctx, mw_cb_measure_text, mw_cb_release_layout_text, mw_cb_on_frame_commit};
+  uint64_t wh = PRISM_INVALID_WINDOW_HANDLE;
+  CHECK_EQ_I32(prism_bridge_window_create_wake_lifecycle_probe(400.0, 240.0, 1.0, &wcb, &wh), PRISM_OK, "create wake_lifecycle_probe");
+  CHECK_EQ_I32(prism_bridge_window_is_alive(wh), 1, "probe window is_alive == 1");
+  CHECK_EQ_I32(prism_bridge_window_is_alive(0ULL), 0, "handle 0 is_alive == 0");
+
+  m02_lifecycle_rec_t lrec;
+  memset(&lrec, 0, sizeof(lrec));
+  prism_window_lifecycle_callbacks_t lcb = {
+      &lrec,
+      m02_on_open_window,
+      m02_on_open_child_popup,
+      m02_on_update_child_popup_frame,
+      m02_on_set_window_title,
+      m02_on_close_window,
+  };
+  CHECK_EQ_I32(prism_bridge_window_set_lifecycle_callbacks(wh, &lcb), PRISM_OK, "attach lifecycle callbacks");
+
+  m02_wake_rec_t wrec;
+  memset(&wrec, 0, sizeof(wrec));
+  wrec.check_reentrancy = 1;
+  CHECK_EQ_I32(prism_bridge_register_wake(wh, m02_simple_wake_cb, &wrec), PRISM_OK, "register wake for probe window");
+
+  /* Frame 0 */
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "probe render frame 0");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "probe ack frame 0");
+
+  /* Trigger ViewCtx::request_frame() via MenuCommand 951 -> fires C wake callback with reentrancy guard! */
+  prism_host_event_t ev_wake = prism_event_menu_command(951, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_wake), PRISM_OK, "dispatch cmd 951 (request_frame)");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack cmd 951");
+  CHECK_EQ_I32(wrec.calls, 1, "ViewCtx::request_frame fired C wake callback");
+  CHECK(wrec.last_handle == wh, "C wake callback received probe window handle");
+  CHECK_EQ_I32(wrec.reentrancy_is_alive_rc, PRISM_ERR_REENTRANCY, "wake callback blocked reentrant is_alive");
+  CHECK_EQ_I32(wrec.reentrancy_render_rc, PRISM_ERR_REENTRANCY, "wake callback blocked reentrant render_frame");
+
+  /* Trigger all 5 lifecycle callbacks via MenuCommands 952..956. */
+  for (int32_t cmd = 952; cmd <= 956; cmd++) {
+    prism_host_event_t ev_cmd = prism_event_menu_command(cmd, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+    CHECK_EQ_I32(prism_bridge_window_dispatch_event_only(wh, &ev_cmd), PRISM_OK, "dispatch lifecycle cmd");
+  }
+  CHECK_EQ_I32(lrec.open_window_calls, 1, "request_open_window fired");
+  CHECK_EQ_I32(lrec.open_window_kind, PRISM_APP_KIND_CUSTOM, "open_window app_kind");
+  CHECK(lrec.open_window_w == 640.0 && lrec.open_window_h == 480.0, "open_window dims 640x480");
+  CHECK(lrec.open_window_flags == 3U, "open_window flags == 3");
+  /* "Child 窗口 🚀" in UTF-16: 'C','h','i','l','d',' ',0x7A97,0x53E3,' ',0xD83D,0xDE80 => 11 code units */
+  CHECK_EQ_I32(lrec.open_window_title_len, 11, "open_window UTF-16 title len == 11");
+  CHECK(lrec.open_window_title[6] == 0x7A97U && lrec.open_window_title[7] == 0x53E3U &&
+            lrec.open_window_title[9] == 0xD83DU && lrec.open_window_title[10] == 0xDE80U,
+        "open_window UTF-16 CJK + emoji surrogates exact");
+
+  CHECK_EQ_I32(lrec.open_popup_calls, 1, "request_open_child_popup fired");
+  CHECK_EQ_I32(lrec.open_popup_id, 77, "open_popup id == 77");
+  CHECK(lrec.open_popup_x == 12.5 && lrec.open_popup_y == 34.25 &&
+            lrec.open_popup_w == 200.0 && lrec.open_popup_h == 120.0,
+        "open_popup frame matches");
+  CHECK(lrec.open_popup_flags == 1U, "open_popup flags == 1");
+
+  CHECK_EQ_I32(lrec.update_popup_calls, 1, "request_update_child_popup_frame fired");
+  CHECK_EQ_I32(lrec.update_popup_id, 77, "update_popup id == 77");
+  CHECK(lrec.update_popup_x == 20.0 && lrec.update_popup_y == 40.0 &&
+            lrec.update_popup_w == 240.0 && lrec.update_popup_h == 150.0,
+        "update_popup frame matches");
+  CHECK_EQ_I32(lrec.update_popup_visible, 0, "update_popup visible == 0");
+
+  CHECK_EQ_I32(lrec.set_title_calls, 1, "request_set_window_title fired");
+  /* "Renamed 标题 ✨" in UTF-16: 8 ASCII + 0x6807,0x9898 + ' ' + 0x2728 => 12 code units */
+  CHECK_EQ_I32(lrec.set_title_len, 12, "set_title UTF-16 len == 12");
+  CHECK(lrec.set_title[8] == 0x6807U && lrec.set_title[9] == 0x9898U &&
+            lrec.set_title[11] == 0x2728U,
+        "set_title UTF-16 CJK + sparkle exact");
+
+  CHECK_EQ_I32(lrec.close_window_calls, 1, "request_close_window fired");
+  CHECK_EQ_I32(lrec.close_window_force, 1, "close_window force == 1");
+
+  /* All 5 lifecycle callbacks * 3 reentrancy checks = 15/15 blocked! */
+  CHECK_EQ_I32(lrec.reentrancy_checks_total, 15, "all 15 reentrancy probes ran");
+  CHECK_EQ_I32(lrec.reentrancy_checks_passed, 15, "all 15 reentrant calls returned PRISM_ERR_REENTRANCY");
+
+  /* 4. CloseRequested while allow_close == false (vetoed): window stays alive & route stays registered! */
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_cr), PRISM_OK, "vetoed CloseRequested dispatch");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack vetoed CloseRequested frame");
+  CHECK_EQ_I32(prism_bridge_window_is_alive(wh), 1, "vetoed window still alive");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 1, "vetoed active_count == 1");
+  prism_window_router_stats_t rstats_veto = prism_bridge_window_get_router_stats();
+  CHECK(rstats_veto.registered_windows == 1, "vetoed route kept registered");
+
+  /* Vetoed CloseRequested via dispatch_event_only: no frame emitted, stays alive & registered. */
+  int32_t commits_before_only = wctx.commit_calls;
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event_only(wh, &ev_cr), PRISM_OK, "vetoed CloseRequested dispatch_only");
+  CHECK_EQ_I32(wctx.commit_calls, commits_before_only, "vetoed dispatch_only emitted 0 commits");
+  CHECK_EQ_I32(prism_bridge_window_is_alive(wh), 1, "vetoed dispatch_only window still alive");
+  CHECK(prism_bridge_window_get_router_stats().registered_windows == 1, "vetoed dispatch_only route kept");
+
+  /* 5. Toggle allow_close = true (MenuCommand 950), then dispatch CloseRequested -> approved! */
+  prism_host_event_t ev_allow = prism_event_menu_command(950, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event_only(wh, &ev_allow), PRISM_OK, "enable allow_close");
+  int32_t commits_before_close = wctx.commit_calls;
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_cr), PRISM_OK, "approved CloseRequested");
+  CHECK_EQ_I32(wctx.commit_calls, commits_before_close + 1, "approved CloseRequested emitted teardown commit");
+  CHECK_EQ_I32(prism_text_pool_commit_candidate_sync(&wctx.pool, &wctx.staged, NULL, NULL, NULL), PRISM_OK, "apply teardown commit");
+  wctx.has_staged = 0;
+
+  CHECK_EQ_I32(prism_bridge_window_is_alive(wh), 0, "approved CloseRequested window is_alive == 0");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "approved CloseRequested active_count == 0");
+  prism_window_router_stats_t rstats_after = prism_bridge_window_get_router_stats();
+  CHECK(rstats_after.registered_windows == 0, "approved CloseRequested unregistered g_routes");
+  CHECK(rstats_after.dropped_commit_callbacks == 0 && rstats_after.dropped_lifecycle_callbacks == 0,
+        "approved CloseRequested had zero dropped callbacks");
+
+  prism_session_diagnostics_t diag;
+  memset(&diag, 0, sizeof(diag));
+  CHECK_EQ_I32(prism_bridge_window_get_diagnostics(wh, &diag), PRISM_OK, "post-CloseRequested diag");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "post-CloseRequested is_strictly_clean == 1");
+  CHECK(wctx.pool.active_count == 0U, "post-CloseRequested text_pool active == 0");
+  CHECK_EQ_I32(wctx.pool.violation_count, 0, "post-CloseRequested text_pool violations == 0");
+  CHECK_EQ_I32(prism_bridge_unregister_wake(wh, &wrec), PRISM_OK, "unregister probe wake");
+  mw_win_ctx_deinit(&wctx);
+
+  /* 6. CloseRequested approved via dispatch_event_only (window without close interceptors). */
+  mw_win_ctx_t wctx2;
+  mw_win_ctx_init(&wctx2, 201);
+  prism_window_callbacks_t wcb2 = {&wctx2, mw_cb_measure_text, mw_cb_release_layout_text, mw_cb_on_frame_commit};
+  uint64_t wh2 = PRISM_INVALID_WINDOW_HANDLE;
+  CHECK_EQ_I32(prism_bridge_window_create(PRISM_APP_KIND_COUNTER, 320.0, 200.0, 1.0, &wcb2, &wh2), PRISM_OK, "create counter for dispatch_only CloseRequested");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh2), PRISM_OK, "counter frame 0");
+  CHECK_EQ_I32(mw_commit_and_ack(wh2, &wctx2, NULL), PRISM_OK, "counter ack frame 0");
+  int32_t c2_before = wctx2.commit_calls;
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event_only(wh2, &ev_cr), PRISM_OK, "dispatch_only approved CloseRequested");
+  CHECK_EQ_I32(wctx2.commit_calls, c2_before + 1, "dispatch_only CloseRequested emitted teardown commit");
+  CHECK_EQ_I32(prism_text_pool_commit_candidate_sync(&wctx2.pool, &wctx2.staged, NULL, NULL, NULL), PRISM_OK, "apply dispatch_only teardown");
+  wctx2.has_staged = 0;
+  CHECK_EQ_I32(prism_bridge_window_is_alive(wh2), 0, "dispatch_only CloseRequested is_alive == 0");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "dispatch_only CloseRequested active_count == 0");
+  CHECK(prism_bridge_window_get_router_stats().registered_windows == 0, "dispatch_only CloseRequested unregistered g_routes");
+  CHECK_EQ_I32(prism_bridge_window_get_diagnostics(wh2, &diag), PRISM_OK, "dispatch_only CloseRequested diag");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "dispatch_only CloseRequested is_strictly_clean == 1");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "runtime_is_clean == 1");
+  mw_win_ctx_deinit(&wctx2);
+}
+
+/* ---- M-03.1: PRMS v1 codec, prism_native_slot_tree transactional safety & 200-round E2E ---- */
+
+static void prms_write_u32_le(uint8_t *dst, uint32_t v) {
+  dst[0] = (uint8_t)(v & 0xFFU);
+  dst[1] = (uint8_t)((v >> 8) & 0xFFU);
+  dst[2] = (uint8_t)((v >> 16) & 0xFFU);
+  dst[3] = (uint8_t)((v >> 24) & 0xFFU);
+}
+
+static void prms_write_i32_le(uint8_t *dst, int32_t v) {
+  prms_write_u32_le(dst, (uint32_t)v);
+}
+
+static void prms_write_f64_le(uint8_t *dst, double v) {
+  uint64_t bits = 0;
+  memcpy(&bits, &v, sizeof(bits));
+  for (int i = 0; i < 8; i++) {
+    dst[i] = (uint8_t)((bits >> (i * 8)) & 0xFFU);
+  }
+}
+
+static void prms_write_record(
+    uint8_t *dst,
+    int32_t slot_id,
+    int32_t kind,
+    int32_t z_order,
+    int32_t flags,
+    double x,
+    double y,
+    double w,
+    double h,
+    double cx,
+    double cy,
+    double cw,
+    double ch,
+    double radius) {
+  memset(dst, 0, PRISM_NATIVE_SLOT_RECORD_BYTES);
+  prms_write_i32_le(dst + 0, slot_id);
+  prms_write_i32_le(dst + 4, kind);
+  prms_write_i32_le(dst + 8, z_order);
+  prms_write_i32_le(dst + 12, flags);
+  prms_write_i32_le(dst + 16, 0);
+  prms_write_i32_le(dst + 20, 0);
+  prms_write_f64_le(dst + 24, x);
+  prms_write_f64_le(dst + 32, y);
+  prms_write_f64_le(dst + 40, w);
+  prms_write_f64_le(dst + 48, h);
+  prms_write_f64_le(dst + 56, cx);
+  prms_write_f64_le(dst + 64, cy);
+  prms_write_f64_le(dst + 72, cw);
+  prms_write_f64_le(dst + 80, ch);
+  prms_write_f64_le(dst + 88, radius);
+}
+
+typedef struct nslot_hook_stats {
+  int32_t reset_calls;
+  int32_t upsert_new_calls;
+  int32_t upsert_update_calls;
+  int32_t remove_calls;
+  int32_t last_removed_id;
+} nslot_hook_stats_t;
+
+static void nslot_on_reset(void *user_data) {
+  nslot_hook_stats_t *st = (nslot_hook_stats_t *)user_data;
+  st->reset_calls += 1;
+}
+
+static void nslot_on_upsert(
+    void *user_data,
+    const prism_native_slot_node_t *slot,
+    int32_t is_new) {
+  nslot_hook_stats_t *st = (nslot_hook_stats_t *)user_data;
+  (void)slot;
+  if (is_new) {
+    st->upsert_new_calls += 1;
+  } else {
+    st->upsert_update_calls += 1;
+  }
+}
+
+static void nslot_on_remove(void *user_data, int32_t slot_id) {
+  nslot_hook_stats_t *st = (nslot_hook_stats_t *)user_data;
+  st->remove_calls += 1;
+  st->last_removed_id = slot_id;
+}
+
+static void nslot_visit_count(const prism_native_slot_node_t *slot, void *ctx) {
+  int32_t *sum = (int32_t *)ctx;
+  *sum += slot->slot_id;
+}
+
+static void test_m03_prms_decoder_and_slot_tree_transactional(void) {
+  nslot_hook_stats_t hstats;
+  memset(&hstats, 0, sizeof(hstats));
+  prism_native_slot_tree_hooks_t hooks = {
+      &hstats, nslot_on_reset, nslot_on_upsert, nslot_on_remove};
+  prism_native_slot_tree_t tree;
+  prism_native_slot_tree_init(&tree, &hooks);
+
+  /* Build valid PRMS packet: 1 removed_id (odd -> 4B pad) + 2 upserts = 32 + 8 + 192 = 232B */
+  uint8_t pkt[232];
+  memset(pkt, 0, sizeof(pkt));
+  prms_write_u32_le(pkt + 0, PRISM_NATIVE_SLOT_UPDATE_MAGIC);
+  prms_write_i32_le(pkt + 4, PRISM_PROTOCOL_VERSION);
+  prms_write_i32_le(pkt + 8, (int32_t)sizeof(pkt));
+  prms_write_i32_le(pkt + 12, 1); /* seq */
+  prms_write_i32_le(pkt + 16, 0); /* flags */
+  prms_write_i32_le(pkt + 20, 1); /* remove_count */
+  prms_write_i32_le(pkt + 24, 2); /* upsert_count */
+  prms_write_i32_le(pkt + 28, 0); /* reserved */
+  prms_write_i32_le(pkt + 32, 99); /* removed slot 99 */
+  prms_write_i32_le(pkt + 36, 0);  /* odd remove_count zero pad */
+  prms_write_record(
+      pkt + 40,
+      10,
+      PRISM_NATIVE_SLOT_KIND_EXTERNAL_VIEW,
+      -2,
+      PRISM_NATIVE_SLOT_FLAG_VISIBLE,
+      12.5,
+      24.25,
+      320.0,
+      180.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      6.0);
+  prms_write_record(
+      pkt + 40 + 96,
+      20,
+      PRISM_NATIVE_SLOT_KIND_VIDEO_SURFACE,
+      5,
+      PRISM_NATIVE_SLOT_FLAG_HAS_CLIP,
+      40.0,
+      80.0,
+      640.0,
+      360.0,
+      50.0,
+      90.0,
+      300.0,
+      150.0,
+      12.0);
+
+  int32_t err_off = -1;
+  CHECK_EQ_I32(prism_native_slot_tree_apply_bytes(&tree, pkt, sizeof(pkt), &err_off), PRISM_OK,
+               "apply valid PRMS packet");
+  CHECK_EQ_I32(prism_native_slot_tree_live_count(&tree), 2, "live_count == 2");
+  CHECK_EQ_I32(prism_native_slot_tree_visible_count(&tree), 1, "visible_count == 1");
+  CHECK_EQ_I32(hstats.upsert_new_calls, 2, "2 new slot upserts");
+  int32_t id_sum = 0;
+  CHECK_EQ_I32(prism_native_slot_tree_for_each(&tree, nslot_visit_count, &id_sum), 2, "for_each visited 2");
+  CHECK_EQ_I32(id_sum, 30, "for_each slot_id sum == 30");
+
+  const prism_native_slot_node_t *n10 = prism_native_slot_tree_find(&tree, 10);
+  CHECK(n10 != NULL, "find slot 10");
+  if (n10 != NULL) {
+    CHECK_EQ_I32(n10->kind, PRISM_NATIVE_SLOT_KIND_EXTERNAL_VIEW, "slot 10 kind");
+    CHECK_EQ_I32(n10->z_order, -2, "slot 10 z_order");
+    CHECK_EQ_I32(prism_native_slot_node_is_visible(n10), 1, "slot 10 visible");
+    CHECK_EQ_I32(prism_native_slot_node_has_clip(n10), 0, "slot 10 !has_clip");
+    CHECK(fabs(n10->bounds.x - 12.5) < 1e-6 && fabs(n10->bounds.width - 320.0) < 1e-6, "slot 10 bounds");
+    CHECK(fabs(n10->corner_radius - 6.0) < 1e-6, "slot 10 radius");
+  }
+  const prism_native_slot_node_t *n20 = prism_native_slot_tree_find(&tree, 20);
+  CHECK(n20 != NULL, "find slot 20");
+  if (n20 != NULL) {
+    CHECK_EQ_I32(n20->kind, PRISM_NATIVE_SLOT_KIND_VIDEO_SURFACE, "slot 20 kind");
+    CHECK_EQ_I32(prism_native_slot_node_is_visible(n20), 0, "slot 20 hidden");
+    CHECK_EQ_I32(prism_native_slot_node_has_clip(n20), 1, "slot 20 has_clip");
+    CHECK(fabs(n20->clip_rect.width - 300.0) < 1e-6 && fabs(n20->clip_rect.height - 150.0) < 1e-6,
+          "slot 20 clip_rect");
+  }
+
+  /* Exhaustive malformed packet rejection & transactional non-pollution checks */
+  int64_t updates_before = tree.update_count;
+  nslot_hook_stats_t hooks_before = hstats;
+  uint8_t bad[240];
+
+  /* Truncated header */
+  CHECK_EQ_I32(prism_native_slot_tree_apply_bytes(&tree, pkt, 24, &err_off), PRISM_ERR_TRUNCATED_HEADER, "truncated header");
+  /* Bad magic */
+  memcpy(bad, pkt, sizeof(pkt));
+  prms_write_u32_le(bad + 0, PRISM_IMAGE_UPDATE_MAGIC);
+  CHECK_EQ_I32(prism_native_slot_tree_apply_bytes(&tree, bad, sizeof(pkt), &err_off), PRISM_ERR_INVALID_MAGIC, "bad magic");
+  /* Bad version */
+  memcpy(bad, pkt, sizeof(pkt));
+  prms_write_i32_le(bad + 4, 2);
+  CHECK_EQ_I32(prism_native_slot_tree_apply_bytes(&tree, bad, sizeof(pkt), &err_off), PRISM_ERR_UNSUPPORTED_VERSION, "bad version");
+  /* Unaligned length */
+  CHECK_EQ_I32(prism_native_slot_tree_apply_bytes(&tree, pkt, sizeof(pkt) - 4, &err_off), PRISM_ERR_UNALIGNED_LENGTH, "unaligned len");
+  /* Length mismatch (< 32) */
+  memcpy(bad, pkt, sizeof(pkt));
+  prms_write_i32_le(bad + 8, 24);
+  CHECK_EQ_I32(prism_native_slot_tree_apply_bytes(&tree, bad, sizeof(pkt), &err_off), PRISM_ERR_LENGTH_MISMATCH, "len mismatch");
+  /* Truncated payload */
+  CHECK_EQ_I32(prism_native_slot_tree_apply_bytes(&tree, pkt, sizeof(pkt) - 8, &err_off), PRISM_ERR_TRUNCATED_PAYLOAD, "truncated payload");
+  /* Trailing bytes */
+  memset(bad, 0, sizeof(bad));
+  memcpy(bad, pkt, sizeof(pkt));
+  CHECK_EQ_I32(prism_native_slot_tree_apply_bytes(&tree, bad, sizeof(pkt) + 8, &err_off), PRISM_ERR_TRAILING_BYTES, "trailing bytes");
+  /* Internal slack bytes */
+  prms_write_i32_le(bad + 8, (int32_t)(sizeof(pkt) + 8));
+  CHECK_EQ_I32(prism_native_slot_tree_apply_bytes(&tree, bad, sizeof(pkt) + 8, &err_off), PRISM_ERR_TRAILING_BYTES, "internal slack bytes");
+  /* Non-zero header reserved */
+  memcpy(bad, pkt, sizeof(pkt));
+  prms_write_i32_le(bad + 28, 1);
+  CHECK_EQ_I32(prism_native_slot_tree_apply_bytes(&tree, bad, sizeof(pkt), &err_off), PRISM_ERR_NON_ZERO_PADDING, "header reserved");
+  /* Non-zero odd remove pad */
+  memcpy(bad, pkt, sizeof(pkt));
+  prms_write_i32_le(bad + 36, 1);
+  CHECK_EQ_I32(prism_native_slot_tree_apply_bytes(&tree, bad, sizeof(pkt), &err_off), PRISM_ERR_NON_ZERO_PADDING, "odd remove pad");
+  /* Invalid kind */
+  memcpy(bad, pkt, sizeof(pkt));
+  prms_write_i32_le(bad + 40 + 4, 3);
+  CHECK_EQ_I32(prism_native_slot_tree_apply_bytes(&tree, bad, sizeof(pkt), &err_off), PRISM_ERR_INVALID_ENUM_TAG, "invalid kind");
+  /* Invalid record flags */
+  memcpy(bad, pkt, sizeof(pkt));
+  prms_write_i32_le(bad + 40 + 12, 4);
+  CHECK_EQ_I32(prism_native_slot_tree_apply_bytes(&tree, bad, sizeof(pkt), &err_off), PRISM_ERR_INVALID_FLAGS, "invalid rec flags");
+  /* Non-zero record reserved0 / reserved1 */
+  memcpy(bad, pkt, sizeof(pkt));
+  prms_write_i32_le(bad + 40 + 16, 1);
+  CHECK_EQ_I32(prism_native_slot_tree_apply_bytes(&tree, bad, sizeof(pkt), &err_off), PRISM_ERR_NON_ZERO_PADDING, "rec reserved0");
+  memcpy(bad, pkt, sizeof(pkt));
+  prms_write_i32_le(bad + 40 + 20, 1);
+  CHECK_EQ_I32(prism_native_slot_tree_apply_bytes(&tree, bad, sizeof(pkt), &err_off), PRISM_ERR_NON_ZERO_PADDING, "rec reserved1");
+  /* Duplicate slot_id in upserts */
+  memcpy(bad, pkt, sizeof(pkt));
+  prms_write_i32_le(bad + 40 + 96, 10);
+  CHECK_EQ_I32(prism_native_slot_tree_apply_bytes(&tree, bad, sizeof(pkt), &err_off), PRISM_ERR_INVALID_VALUE, "duplicate slot_id");
+  /* Overlap between removed_ids (99) and upsert */
+  memcpy(bad, pkt, sizeof(pkt));
+  prms_write_i32_le(bad + 40, 99);
+  CHECK_EQ_I32(prism_native_slot_tree_apply_bytes(&tree, bad, sizeof(pkt), &err_off), PRISM_ERR_INVALID_VALUE, "removed/upsert overlap");
+  /* NaN in x */
+  memcpy(bad, pkt, sizeof(pkt));
+  prms_write_u32_le(bad + 40 + 24, 0x00000000U);
+  prms_write_u32_le(bad + 40 + 28, 0x7FF80000U);
+  CHECK_EQ_I32(prism_native_slot_tree_apply_bytes(&tree, bad, sizeof(pkt), &err_off), PRISM_ERR_NON_FINITE_FLOAT, "NaN x");
+  /* +Inf in height */
+  memcpy(bad, pkt, sizeof(pkt));
+  prms_write_u32_le(bad + 40 + 48, 0x00000000U);
+  prms_write_u32_le(bad + 40 + 52, 0x7FF00000U);
+  CHECK_EQ_I32(prism_native_slot_tree_apply_bytes(&tree, bad, sizeof(pkt), &err_off), PRISM_ERR_NON_FINITE_FLOAT, "Inf height");
+  /* Negative width */
+  memcpy(bad, pkt, sizeof(pkt));
+  prms_write_f64_le(bad + 40 + 40, -1.0);
+  CHECK_EQ_I32(prism_native_slot_tree_apply_bytes(&tree, bad, sizeof(pkt), &err_off), PRISM_ERR_INVALID_VALUE, "negative width");
+  /* Negative corner_radius */
+  memcpy(bad, pkt, sizeof(pkt));
+  prms_write_f64_le(bad + 40 + 88, -0.5);
+  CHECK_EQ_I32(prism_native_slot_tree_apply_bytes(&tree, bad, sizeof(pkt), &err_off), PRISM_ERR_INVALID_VALUE, "negative corner_radius");
+  /* Non-zero clip_x when !has_clip */
+  memcpy(bad, pkt, sizeof(pkt));
+  prms_write_f64_le(bad + 40 + 56, 1.0);
+  CHECK_EQ_I32(prism_native_slot_tree_apply_bytes(&tree, bad, sizeof(pkt), &err_off), PRISM_ERR_INVALID_VALUE, "non-zero clip when !has_clip");
+
+  /* Verify transactional integrity: tree state & hooks completely untouched by all failed packets */
+  CHECK(tree.update_count == updates_before, "transactional: update_count unchanged");
+  CHECK_EQ_I32(prism_native_slot_tree_live_count(&tree), 2, "transactional: live_count unchanged");
+  CHECK_EQ_I32(hstats.reset_calls, hooks_before.reset_calls, "transactional: reset_calls unchanged");
+  CHECK_EQ_I32(hstats.upsert_new_calls, hooks_before.upsert_new_calls, "transactional: upsert_new unchanged");
+  CHECK_EQ_I32(hstats.remove_calls, hooks_before.remove_calls, "transactional: remove_calls unchanged");
+
+  /* Full reset clears all live slots and fires remove + reset hooks */
+  uint8_t reset_pkt[32];
+  memset(reset_pkt, 0, sizeof(reset_pkt));
+  prms_write_u32_le(reset_pkt + 0, PRISM_NATIVE_SLOT_UPDATE_MAGIC);
+  prms_write_i32_le(reset_pkt + 4, PRISM_PROTOCOL_VERSION);
+  prms_write_i32_le(reset_pkt + 8, 32);
+  prms_write_i32_le(reset_pkt + 12, 2);
+  prms_write_i32_le(reset_pkt + 16, PRISM_NATIVE_SLOT_UPDATE_FLAG_FULL_RESET);
+  CHECK_EQ_I32(prism_native_slot_tree_apply_bytes(&tree, reset_pkt, sizeof(reset_pkt), &err_off), PRISM_OK, "apply full_reset");
+  CHECK_EQ_I32(prism_native_slot_tree_live_count(&tree), 0, "full_reset live_count == 0");
+  CHECK_EQ_I32(hstats.remove_calls, 2, "full_reset fired 2 remove hooks");
+  CHECK_EQ_I32(hstats.reset_calls, 1, "full_reset fired 1 reset hook");
+
+  prism_native_slot_tree_destroy(&tree);
+}
+
+typedef struct m03_slot_cb_ctx {
+  prism_native_slot_tree_t tree;
+  int32_t callback_calls;
+  int32_t last_apply_rc;
+  int32_t probe_reentrancy;
+  int32_t reentrancy_checks_total;
+  int32_t reentrancy_checks_passed;
+} m03_slot_cb_ctx_t;
+
+static void m03_on_native_slot_update(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *update_bytes,
+    int32_t update_len) {
+  m03_slot_cb_ctx_t *ctx = (m03_slot_cb_ctx_t *)user_data;
+  ctx->callback_calls += 1;
+  int32_t err_off = -1;
+  ctx->last_apply_rc = prism_native_slot_tree_apply_bytes(
+      &ctx->tree, update_bytes, (size_t)update_len, &err_off);
+  if (ctx->probe_reentrancy) {
+    ctx->reentrancy_checks_total += 3;
+    if (prism_bridge_window_request_native_slot_full_reset(window_handle) == PRISM_ERR_REENTRANCY) {
+      ctx->reentrancy_checks_passed += 1;
+    }
+    if (prism_bridge_window_render_frame(window_handle) == PRISM_ERR_REENTRANCY) {
+      ctx->reentrancy_checks_passed += 1;
+    }
+    if (prism_bridge_window_is_alive(window_handle) == PRISM_ERR_REENTRANCY) {
+      ctx->reentrancy_checks_passed += 1;
+    }
+    ctx->probe_reentrancy = 0;
+  }
+}
+
+static void test_m03_native_slot_roundtrip_reentrancy_and_200_round_stress(void) {
+  mw_win_ctx_t wctx;
+  mw_win_ctx_init(&wctx, 300);
+  prism_window_callbacks_t wcb = {
+      &wctx, mw_cb_measure_text, mw_cb_release_layout_text, mw_cb_on_frame_commit};
+  uint64_t wh = PRISM_INVALID_WINDOW_HANDLE;
+  CHECK_EQ_I32(
+      prism_bridge_window_create_native_slot_probe(400.0, 320.0, 1.0, &wcb, &wh),
+      PRISM_OK,
+      "create native_slot_probe");
+
+  m03_slot_cb_ctx_t sctx;
+  memset(&sctx, 0, sizeof(sctx));
+  prism_native_slot_tree_init(&sctx.tree, NULL);
+  sctx.probe_reentrancy = 1;
+  prism_window_native_slot_callbacks_t scb = {&sctx, m03_on_native_slot_update};
+  CHECK_EQ_I32(prism_bridge_window_set_native_slot_callbacks(wh, &scb), PRISM_OK,
+               "set native_slot callbacks");
+
+  /* Frame 0: slots 1 (unclipped), 2 (clipped in ScrollView), 3 (dynamic OwnerScope) */
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "slot probe frame 0");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack frame 0");
+  CHECK_EQ_I32(sctx.callback_calls, 1, "frame 0 emitted 1 PRMS packet");
+  CHECK_EQ_I32(sctx.last_apply_rc, PRISM_OK, "frame 0 PRMS applied cleanly");
+  CHECK_EQ_I32(sctx.reentrancy_checks_total, 3, "3 reentrancy checks ran inside on_native_slot_update");
+  CHECK_EQ_I32(sctx.reentrancy_checks_passed, 3, "all 3 reentrant calls blocked by in_host_callback");
+  CHECK_EQ_I32(prism_native_slot_tree_live_count(&sctx.tree), 3, "frame 0 live_count == 3");
+  CHECK_EQ_I32(prism_native_slot_tree_visible_count(&sctx.tree), 3, "frame 0 visible_count == 3");
+
+  const prism_native_slot_node_t *s1 = prism_native_slot_tree_find(&sctx.tree, 1);
+  CHECK(s1 != NULL && s1->kind == PRISM_NATIVE_SLOT_KIND_EXTERNAL_VIEW &&
+            prism_native_slot_node_is_visible(s1) == 1 &&
+            prism_native_slot_node_has_clip(s1) == 0 &&
+            fabs(s1->bounds.x - 20.0) < 1e-4 && fabs(s1->bounds.y - 10.0) < 1e-4 &&
+            fabs(s1->bounds.width - 180.0) < 1e-4 && fabs(s1->bounds.height - 60.0) < 1e-4 &&
+            fabs(s1->clip_rect.width) < 1e-6 && fabs(s1->corner_radius - 6.0) < 1e-4,
+        "slot 1 unclipped ExternalView exact");
+
+  const prism_native_slot_node_t *s2 = prism_native_slot_tree_find(&sctx.tree, 2);
+  CHECK(s2 != NULL && s2->kind == PRISM_NATIVE_SLOT_KIND_VIDEO_SURFACE &&
+            prism_native_slot_node_is_visible(s2) == 1 &&
+            prism_native_slot_node_has_clip(s2) == 1 &&
+            fabs(s2->bounds.width - 160.0) < 1e-4 && fabs(s2->bounds.height - 100.0) < 1e-4 &&
+            fabs(s2->clip_rect.width - 160.0) < 1e-4 && fabs(s2->clip_rect.height - 60.0) < 1e-4 &&
+            fabs(s2->corner_radius - 12.0) < 1e-4,
+        "slot 2 clipped VideoSurface intersection exact");
+
+  /* IdleTick emits 0 PRMS updates */
+  prism_host_event_t ev_idle = prism_event_idle_tick();
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_idle), PRISM_OK, "idle tick");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack idle");
+  CHECK_EQ_I32(sctx.callback_calls, 1, "idle frame emitted 0 PRMS updates");
+
+  /* Cmd 960: visible() == false -> slot 1 hidden */
+  prism_host_event_t ev_vis = prism_event_menu_command(960, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_vis), PRISM_OK, "toggle slot1 visible off");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack vis off");
+  CHECK_EQ_I32(prism_native_slot_node_is_visible(prism_native_slot_tree_find(&sctx.tree, 1)), 0,
+               "slot 1 visible() == false hides slot");
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_vis), PRISM_OK, "toggle slot1 visible on");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack vis on");
+  CHECK_EQ_I32(prism_native_slot_node_is_visible(prism_native_slot_tree_find(&sctx.tree, 1)), 1,
+               "slot 1 visible() == true restores slot");
+
+  /* Cmd 961: Display::None -> slot 1 hidden */
+  prism_host_event_t ev_none = prism_event_menu_command(961, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_none), PRISM_OK, "slot1 Display::None on");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack Display::None on");
+  CHECK_EQ_I32(prism_native_slot_node_is_visible(prism_native_slot_tree_find(&sctx.tree, 1)), 0,
+               "slot 1 Display::None hides slot");
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_none), PRISM_OK, "slot1 Display::None off");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack Display::None off");
+  CHECK_EQ_I32(prism_native_slot_node_is_visible(prism_native_slot_tree_find(&sctx.tree, 1)), 1,
+               "slot 1 Display::Block restores slot");
+
+  /* Cmd 963/964: ScrollView scrolls slot 2 completely outside clip -> effective_visible = 0, then back */
+  prism_host_event_t ev_scroll_out = prism_event_menu_command(963, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_scroll_out), PRISM_OK, "scroll slot2 out");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack scroll out");
+  s2 = prism_native_slot_tree_find(&sctx.tree, 2);
+  CHECK(s2 != NULL && prism_native_slot_node_has_clip(s2) == 1 &&
+            prism_native_slot_node_is_visible(s2) == 0 &&
+            fabs(s2->clip_rect.height) < 1e-6,
+        "completely clipped slot 2 has effective_visible == 0");
+
+  prism_host_event_t ev_scroll_in = prism_event_menu_command(964, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_scroll_in), PRISM_OK, "scroll slot2 in");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack scroll in");
+  s2 = prism_native_slot_tree_find(&sctx.tree, 2);
+  CHECK(s2 != NULL && prism_native_slot_node_is_visible(s2) == 1 &&
+            fabs(s2->clip_rect.height - 60.0) < 1e-4,
+        "scrolled-back slot 2 visible again");
+
+  /* Cmd 965: OwnerScope unmount emits removal record for slot 3 */
+  prism_host_event_t ev_slot3 = prism_event_menu_command(965, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_slot3), PRISM_OK, "unmount slot 3");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack unmount slot 3");
+  CHECK_EQ_I32(prism_native_slot_tree_live_count(&sctx.tree), 2, "unmount slot 3 -> live_count == 2");
+  CHECK(prism_native_slot_tree_find(&sctx.tree, 3) == NULL, "slot 3 removed from C11 mirror");
+
+  /* Request explicit full_reset */
+  int64_t resets_before = sctx.tree.reset_count;
+  CHECK_EQ_I32(prism_bridge_window_request_native_slot_full_reset(wh), PRISM_OK, "request full_reset");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "render full_reset");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack full_reset");
+  CHECK(sctx.tree.reset_count == resets_before + 1, "full_reset applied");
+  CHECK_EQ_I32(prism_native_slot_tree_live_count(&sctx.tree), 2, "full_reset preserved 2 live slots");
+
+  /* 200-round dynamic add/remove stress (400 frames via cmd 966) */
+  prism_host_event_t ev_stress = prism_event_menu_command(966, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  for (int32_t r = 1; r <= 200; r++) {
+    CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_stress), PRISM_OK, "stress mount");
+    CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "stress ack mount");
+    CHECK_EQ_I32(prism_native_slot_tree_live_count(&sctx.tree), 3, "stress live_count == 3");
+    CHECK(prism_native_slot_tree_find(&sctx.tree, 100 + r) != NULL, "stress slot present");
+
+    CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_stress), PRISM_OK, "stress unmount");
+    CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "stress ack unmount");
+    CHECK_EQ_I32(prism_native_slot_tree_live_count(&sctx.tree), 2, "stress live_count == 2");
+    CHECK(prism_native_slot_tree_find(&sctx.tree, 100 + r) == NULL, "stress slot removed");
+  }
+
+  /* Window destroy emits full_reset PRMS clearing all live slots */
+  int64_t resets_before_destroy = sctx.tree.reset_count;
+  CHECK_EQ_I32(prism_bridge_window_destroy(wh), PRISM_OK, "destroy slot probe window");
+  CHECK_EQ_I32(prism_text_pool_commit_candidate_sync(&wctx.pool, &wctx.staged, NULL, NULL, NULL), PRISM_OK,
+               "apply teardown commit");
+  wctx.has_staged = 0;
+  CHECK(sctx.tree.reset_count == resets_before_destroy + 1, "destroy emitted PRMS full_reset");
+  CHECK_EQ_I32(prism_native_slot_tree_live_count(&sctx.tree), 0, "post-destroy slot_live == 0");
+
+  prism_session_diagnostics_t diag;
+  memset(&diag, 0, sizeof(diag));
+  CHECK_EQ_I32(prism_bridge_window_get_diagnostics(wh, &diag), PRISM_OK, "slot probe diag");
+  CHECK_EQ_I32(diag.is_window_strictly_clean, 1, "slot probe window strictly clean");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "slot probe runtime strictly clean");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "active_windows == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "runtime_clean == 1");
+
+  prism_native_slot_tree_destroy(&sctx.tree);
+  mw_win_ctx_deinit(&wctx);
+}
+
+/* ---- Test 48 (M-04 / D-05): PRMA v1 +60 identifier_u16 UTF-16 roundtrip, dynamic updates & adversarial checks ---- */
+
+static size_t build_prma_single_node_pkt(
+    uint8_t *buf,
+    size_t cap,
+    int32_t seq,
+    int32_t flags,
+    int32_t node_id,
+    int32_t parent_id,
+    int32_t role_tag,
+    const uint16_t *name_u16,
+    int32_t name_len,
+    const uint16_t *val_u16,
+    int32_t val_len,
+    const uint16_t *id_u16,
+    int32_t id_len) {
+  int32_t aligned = prism_a11y_node_record_aligned_bytes_ex(0, name_len, val_len, id_len);
+  size_t total = (size_t)PRISM_A11Y_UPDATE_HEADER_BYTES + (size_t)aligned;
+  if (aligned < PRISM_A11Y_NODE_HEADER_BYTES || total > cap) {
+    return 0U;
+  }
+  memset(buf, 0, total);
+  test_wr_i32_le(buf + 0, (int32_t)PRISM_A11Y_UPDATE_MAGIC);
+  test_wr_i32_le(buf + 4, PRISM_PROTOCOL_VERSION);
+  test_wr_i32_le(buf + 8, (int32_t)total);
+  test_wr_i32_le(buf + 12, seq);
+  test_wr_i32_le(buf + 16, 1); /* root_id */
+  test_wr_i32_le(buf + 20, 0); /* focused_id */
+  test_wr_i32_le(buf + 24, 0); /* active_modal_id */
+  test_wr_i32_le(buf + 28, flags);
+  test_wr_i32_le(buf + 32, 1); /* upsert_count */
+  test_wr_i32_le(buf + 36, 0); /* remove_count */
+
+  uint8_t *rec = buf + PRISM_A11Y_UPDATE_HEADER_BYTES;
+  test_wr_i32_le(rec + 0, node_id);
+  test_wr_i32_le(rec + 4, parent_id);
+  test_wr_i32_le(rec + 8, role_tag);
+  test_wr_i32_le(rec + 12, 0);
+  test_wr_i32_le(rec + 16, PRISM_A11Y_ACTION_MASK_PRESS);
+  test_wr_i32_le(rec + 20, 0);
+  test_wr_i32_le(rec + 24, 0);
+  test_wr_i32_le(rec + 28, 0);
+  test_wr_i32_le(rec + 32, -1);
+  test_wr_i32_le(rec + 36, 0);
+  test_wr_i32_le(rec + 40, -1);
+  test_wr_i32_le(rec + 44, -1);
+  test_wr_i32_le(rec + 48, 0); /* child_count */
+  test_wr_i32_le(rec + 52, name_len);
+  test_wr_i32_le(rec + 56, val_len);
+  test_wr_i32_le(rec + 60, id_len);
+  double bx = 10.0, by = 20.0, bw = 100.0, bh = 32.0;
+  uint64_t ux = 0, uy = 0, uw = 0, uh = 0;
+  memcpy(&ux, &bx, sizeof(ux));
+  memcpy(&uy, &by, sizeof(uy));
+  memcpy(&uw, &bw, sizeof(uw));
+  memcpy(&uh, &bh, sizeof(uh));
+  test_wr_u64_le(rec + 64, ux);
+  test_wr_u64_le(rec + 72, uy);
+  test_wr_u64_le(rec + 80, uw);
+  test_wr_u64_le(rec + 88, uh);
+
+  uint8_t *p = rec + PRISM_A11Y_NODE_HEADER_BYTES;
+  for (int32_t i = 0; i < name_len; i++) {
+    p[0] = (uint8_t)(name_u16[i] & 0xFFU);
+    p[1] = (uint8_t)((name_u16[i] >> 8) & 0xFFU);
+    p += 2;
+  }
+  for (int32_t i = 0; i < val_len; i++) {
+    p[0] = (uint8_t)(val_u16[i] & 0xFFU);
+    p[1] = (uint8_t)((val_u16[i] >> 8) & 0xFFU);
+    p += 2;
+  }
+  for (int32_t i = 0; i < id_len; i++) {
+    p[0] = (uint8_t)(id_u16[i] & 0xFFU);
+    p[1] = (uint8_t)((id_u16[i] >> 8) & 0xFFU);
+    p += 2;
+  }
+  return total;
+}
+
+static void test_m04_a11y_identifier_prma_roundtrip_unicode_and_adversarial(void) {
+  /* 1. Real MoonBit APP_KIND_COUNTER end-to-end PRMA -> C11 mirror tree check */
+  mw_win_ctx_t wctx;
+  mw_win_ctx_init(&wctx, 1);
+  test_a11y_ctx_t actx;
+  test_a11y_ctx_init(&actx);
+  prism_window_callbacks_t cbs = mw_make_callbacks(&wctx);
+  uint64_t wh = 0ULL;
+  CHECK_EQ_I32(
+      prism_bridge_window_create(PRISM_APP_KIND_COUNTER, 420.0, 320.0, 1.0, &cbs, &wh),
+      PRISM_OK,
+      "m04 create counter");
+  actx.expected_handle = wh;
+  prism_window_a11y_callbacks_t acbs = { &actx, test_cb_on_a11y_update };
+  CHECK_EQ_I32(prism_bridge_window_set_a11y_callbacks(wh, &acbs), PRISM_OK, "m04 set a11y cbs");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "m04 render counter frame 0");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "m04 ack counter frame 0");
+
+  const prism_a11y_node_t *root_n = prism_a11y_tree_find(&actx.tree, actx.tree.root_id);
+  CHECK(root_n != NULL && root_n->identifier_utf16_len == 0, "m04 root Window has empty identifier");
+  const prism_a11y_node_t *app_box = prism_a11y_tree_find_exposed_by_role_and_name(
+      &actx.tree, PRISM_A11Y_ROLE_GROUP, "Counter App");
+  CHECK(app_box != NULL &&
+            prism_a11y_utf16_equals_ascii(
+                app_box->identifier_utf16, app_box->identifier_utf16_len, "counter.root") == 1,
+        "m04 BoxBuilder a11y_id == counter.root");
+  const prism_a11y_node_t *cnt_txt = prism_a11y_tree_find_exposed_by_role_and_name(
+      &actx.tree, PRISM_A11Y_ROLE_GROUP, "Counter");
+  CHECK(cnt_txt != NULL &&
+            prism_a11y_utf16_equals_ascii(
+                cnt_txt->identifier_utf16, cnt_txt->identifier_utf16_len, "counter.value") == 1,
+        "m04 TextBuilder a11y_id == counter.value");
+  const prism_a11y_node_t *inc_btn = prism_a11y_tree_find_exposed_by_role_and_name(
+      &actx.tree, PRISM_A11Y_ROLE_BUTTON, "Increment");
+  CHECK(inc_btn != NULL &&
+            prism_a11y_utf16_equals_ascii(
+                inc_btn->identifier_utf16, inc_btn->identifier_utf16_len, "counter.increment") == 1,
+        "m04 ButtonBuilder a11y_id == counter.increment");
+  const prism_a11y_node_t *theme_btn = prism_a11y_tree_find_exposed_by_role_and_name(
+      &actx.tree, PRISM_A11Y_ROLE_BUTTON, "Theme");
+  CHECK(theme_btn != NULL && theme_btn->identifier_utf16_len == 0,
+        "m04 untagged Theme button has empty identifier");
+
+  CHECK_EQ_I32(prism_bridge_window_destroy(wh), PRISM_OK, "m04 destroy counter");
+  CHECK_EQ_I32(mw_apply_teardown_staged(&wctx), PRISM_OK, "m04 teardown counter");
+  CHECK_EQ_I32(prism_a11y_tree_live_count(&actx.tree), 0, "m04 counter tree cleared on destroy");
+  test_a11y_ctx_deinit(&actx);
+  mw_win_ctx_deinit(&wctx);
+
+  /* 2. Synthetic PRMA v1 UTF-16 identifier roundtrip (CJK + Emoji surrogate pair + embedded NUL), dynamic updates & adversarial rejections */
+  prism_a11y_tree_t tree;
+  prism_a11y_tree_init(&tree, NULL);
+  uint8_t pkt[512];
+  const uint16_t name_ok[2] = { 0x004FU, 0x004BU }; /* "OK" */
+  const uint16_t id_uni[9] = {
+      0x0069U, 0x0064U, 0x002DU, /* "id-" */
+      0x4E2DU, 0x6587U,          /* "中文" */
+      0xD83DU, 0xDE80U,          /* "🚀" surrogate pair */
+      0x0000U, 0x0021U           /* embedded NUL + "!" */
+  };
+  size_t pkt_len = build_prma_single_node_pkt(
+      pkt, sizeof(pkt), 1, PRISM_A11Y_UPDATE_FLAG_FULL_RESET,
+      1, 0, PRISM_A11Y_ROLE_WINDOW,
+      name_ok, 2, NULL, 0, id_uni, 9);
+  CHECK(pkt_len == 40U + 120U, "m04 align8(96 + 4 + 0 + 18) == 120, total == 160");
+
+  /* Verify low-level cursor view decodes identifier_utf16_len & slice directly */
+  prism_a11y_update_view_t view;
+  int32_t err_off = -1;
+  CHECK_EQ_I32(prism_decode_a11y_update(pkt, pkt_len, &view, &err_off), PRISM_OK, "m04 decode unicode PRMA ok");
+  prism_a11y_upsert_cursor_t cur;
+  prism_a11y_upsert_cursor_init(&cur, &view);
+  prism_a11y_node_record_view_t rec;
+  CHECK_EQ_I32(prism_a11y_upsert_next(&cur, &rec), 1, "m04 cursor yields node");
+  CHECK_EQ_I32(rec.identifier_utf16_len, 9, "m04 rec.identifier_utf16_len == 9");
+  CHECK(rec.identifier_utf16_le_bytes != NULL, "m04 rec.identifier_utf16_le_bytes non-NULL");
+  CHECK_EQ_I32(prism_a11y_upsert_next(&cur, &rec), 0, "m04 cursor EOF");
+
+  /* Apply to mirror tree and verify exact UTF-16 code units */
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&tree, pkt, pkt_len, &err_off), PRISM_OK, "m04 apply unicode PRMA");
+  const prism_a11y_node_t *n = prism_a11y_tree_find(&tree, 1);
+  CHECK(n != NULL && n->identifier_utf16_len == 9 &&
+            memcmp(n->identifier_utf16, id_uni, sizeof(id_uni)) == 0,
+        "m04 mirror tree preserves CJK + surrogate + embedded NUL identifier");
+
+  /* Adversarial: non-zero trailing pad byte after identifier (raw=118 -> pad at 40+118=158, 40+119=159) */
+  pkt[158] = 0x7FU;
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&tree, pkt, pkt_len, &err_off), PRISM_ERR_NON_ZERO_PADDING,
+               "m04 non-zero trailing pad after identifier rejected");
+  CHECK_EQ_I32(err_off, 158, "m04 pad err_off == 158");
+  pkt[158] = 0x00U;
+
+  /* Dynamic update: shrink identifier to empty "" and verify length == 0 */
+  size_t empty_len = build_prma_single_node_pkt(
+      pkt, sizeof(pkt), 2, 0,
+      1, 0, PRISM_A11Y_ROLE_WINDOW,
+      name_ok, 2, NULL, 0, NULL, 0);
+  CHECK(empty_len == 40U + 104U, "m04 empty identifier record == 104B");
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&tree, pkt, empty_len, &err_off), PRISM_OK, "m04 clear identifier to empty");
+  n = prism_a11y_tree_find(&tree, 1);
+  CHECK(n != NULL && n->identifier_utf16_len == 0, "m04 cleared identifier len == 0");
+
+  /* Dynamic update: grow identifier to longer ASCII string (reusing/reallocating buffer cleanly) */
+  const uint16_t id_long[20] = {
+      'm', 'a', 'i', 'n', '.', 'w', 'i', 'n', 'd', 'o',
+      'w', '.', 'r', 'o', 'o', 't', '.', 'v', '0', '2'
+  };
+  size_t long_len = build_prma_single_node_pkt(
+      pkt, sizeof(pkt), 3, 0,
+      1, 0, PRISM_A11Y_ROLE_WINDOW,
+      name_ok, 2, NULL, 0, id_long, 20);
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&tree, pkt, long_len, &err_off), PRISM_OK, "m04 grow identifier");
+  n = prism_a11y_tree_find(&tree, 1);
+  CHECK(n != NULL &&
+            prism_a11y_utf16_equals_ascii(n->identifier_utf16, n->identifier_utf16_len, "main.window.root.v02") == 1,
+        "m04 grown identifier exact match");
+
+  prism_a11y_tree_destroy(&tree);
+  CHECK_EQ_I32(prism_a11y_tree_live_count(&tree), 0, "m04 destroyed tree live_count == 0");
+}
+
 int main(void) {
   test_runtime_and_vtable_boundaries();
   test_utf16_embedded_nul_and_emoji_roundtrip();
@@ -7916,6 +9641,13 @@ int main(void) {
   test_image_prmi_roundtrip_order_scope_unmount_and_vsync_close();
   test_m02_1_external_root_and_initial_window_config();
   test_m02_1_clock_timers_and_last_key_handled_bridge();
+  test_m01_external_focus_changed_wire_and_editor_blur();
+  test_m01_dual_plane_overlay_state_machine_hit_test_and_200_round_stress();
+  test_m02_wake_registry_multithread_and_drain();
+  test_m02_close_requested_and_lifecycle_vtable();
+  test_m03_prms_decoder_and_slot_tree_transactional();
+  test_m03_native_slot_roundtrip_reentrancy_and_200_round_stress();
+  test_m04_a11y_identifier_prma_roundtrip_unicode_and_adversarial();
   test_m02_c11_endurance_200_rounds_and_rss_steady_state();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
@@ -7952,7 +9684,7 @@ int main(void) {
     fprintf(stderr, "C11_ROUNDTRIP_FAILED failures=%d\n", g_failures);
     return 1;
   }
-  printf("C11_ROUNDTRIP_PASS tests=41 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0\n",
+  printf("C11_ROUNDTRIP_PASS tests=48 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0 slot_live=0\n",
          (long long)rc.moonbit_init_calls,
          (long long)rc.bytes_alloc_count,
          (long long)rc.bytes_decref_count);

@@ -4,26 +4,28 @@
  * linked executables across macOS/Linux (`nm -g`) and Windows MSVC
  * (`dumpbin.exe -nologo -symbols`).
  *
- * Uses `parseSpineNativeExports` from `scripts/gen-external-wrapper.mjs` as the
- * single source of truth for expected `#export_name(...)` C symbols.
+ * Uses `collectAllExpectedExports` from `scripts/gen-external-wrapper.mjs` as the
+ * single source of truth for expected `#export_name(...)` C symbols across
+ * `src/spine_native/spine_native.mbt` and any repeatable `--extra-export-pkg`.
  */
 
 import fs from "node:fs";
 import {
+  collectAllExpectedExports,
   isDirectCliExecution,
-  parseSpineNativeExports,
 } from "./gen-external-wrapper.mjs";
 
 function printUsage() {
   process.stdout.write(`Usage: node scripts/audit-native-symbols.mjs [options]
 
 Options:
-  --mode <nm|dumpbin>     Symbol listing format (required)
-  --symbols-file <path>   Path to nm -g or dumpbin -symbols output (required)
-  --spine-mbt <path>      Path to src/spine_native/spine_native.mbt (required unless --init-only)
-  --init-only             Only audit moonbit_init definition count (for linked binaries / obj sets)
-  --expected-init <N>     Expected moonbit_init defined count (default: 1)
-  -h, --help              Show this help message
+  --mode <nm|dumpbin>           Symbol listing format (required)
+  --symbols-file <path>         Path to nm -g or dumpbin -symbols output (required)
+  --spine-mbt <path>            Path to src/spine_native/spine_native.mbt (required unless --init-only)
+  --extra-export-pkg <pkg:dir>  Additional MoonBit package whose #export_name symbols must be exported (repeatable)
+  --init-only                   Only audit moonbit_init definition count (for linked binaries / obj sets)
+  --expected-init <N>           Expected moonbit_init defined count (default: 1)
+  -h, --help                    Show this help message
 `);
 }
 
@@ -32,6 +34,7 @@ function parseCli(argv) {
     mode: null,
     symbolsFile: null,
     spineMbt: null,
+    extraExportPkgs: [],
     initOnly: false,
     expectedInit: 1,
     help: false,
@@ -63,6 +66,9 @@ function parseCli(argv) {
       case "--spine-mbt":
         opts.spineMbt = nextVal();
         break;
+      case "--extra-export-pkg":
+        opts.extraExportPkgs.push(nextVal());
+        break;
       case "--expected-init": {
         const raw = nextVal();
         if (!/^[0-9]+$/.test(raw)) {
@@ -87,6 +93,9 @@ export function auditNativeSymbols(opts) {
   }
   if (!opts.initOnly && (!opts.spineMbt || !fs.existsSync(opts.spineMbt))) {
     throw new Error(`--spine-mbt does not exist: ${opts.spineMbt || "(empty)"}`);
+  }
+  if (opts.initOnly && opts.extraExportPkgs && opts.extraExportPkgs.length > 0) {
+    throw new Error("--extra-export-pkg cannot be combined with --init-only");
   }
 
   const symOut = fs.readFileSync(opts.symbolsFile, "utf8");
@@ -129,23 +138,25 @@ export function auditNativeSymbols(opts) {
     };
   }
 
-  const mbtSrc = fs.readFileSync(opts.spineMbt, "utf8");
-  const exportsList = parseSpineNativeExports(mbtSrc, opts.spineMbt);
-  const missing = exportsList
+  const { allExports } = collectAllExpectedExports(
+    opts.spineMbt,
+    opts.extraExportPkgs || []
+  );
+  const missing = allExports
     .map((e) => e.exportName)
     .filter((sym) => !defined.has(sym));
 
   if (missing.length > 0) {
     throw new Error(
-      `missing ${missing.length}/${exportsList.length} exported symbols in archive (${opts.mode}): ${missing.join(", ")}`
+      `missing ${missing.length}/${allExports.length} exported symbols in archive (${opts.mode}): ${missing.join(", ")}`
     );
   }
 
   return {
     mode: opts.mode,
     initCount,
-    exportedCount: exportsList.length,
-    summary: `moonbit_init=${initCount} exported=${exportsList.length}/${exportsList.length}`,
+    exportedCount: allExports.length,
+    summary: `moonbit_init=${initCount} exported=${allExports.length}/${allExports.length}`,
   };
 }
 

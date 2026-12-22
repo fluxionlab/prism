@@ -668,18 +668,21 @@ pub(all) struct VirtualHostDiagnostics {
   pool_active_count : Int32
   pool_violations : Int32
   host_image_count : Int32
+  host_native_slot_count : Int32
 }
 
 ///|
 /// Returns `true` iff `@delta`, `@layout`, `@locus` (scene + router), coordinator
-/// tables, host image mirror, and the host shaped-text pool are all strictly clean with zero violations.
+/// tables, host image mirror, host native slot mirror, and the host shaped-text pool
+/// are all strictly clean with zero violations.
 pub fn VirtualHostDiagnostics::is_all_strictly_clean(
   self : VirtualHostDiagnostics,
 ) -> Bool {
   self.session.is_strictly_clean() &&
   self.pool_active_count == 0 &&
   self.pool_violations == 0 &&
-  self.host_image_count == 0
+  self.host_image_count == 0 &&
+  self.host_native_slot_count == 0
 }
 
 ///|
@@ -690,11 +693,13 @@ pub struct VirtualHost {
   priv session : AppSession
   priv pool : ShapedTextPool
   priv host_images : Map[Int32, @wire.ImageSourceWire]
+  priv host_native_slots : Map[Int32, @wire.NativeSlotRecordWire]
   priv mut backing_draw_count : Int32
   priv mut skipped_noop_frames : Int32
   priv mut clear_only_frames : Int32
   priv mut current_cursor : @wire.CursorKind
   priv mut last_frame : @wire.DecodedFrameCommit?
+  priv mut last_overlay_frame : @wire.DecodedFrameCommit?
 }
 
 ///|
@@ -706,6 +711,7 @@ pub fn VirtualHost::new(
   height~ : Double = 300.0,
   scale_factor~ : Double = 1.0,
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
+  split_overlay_plane~ : Bool = false,
 ) -> VirtualHost {
   let session = AppSession::new(
     root,
@@ -713,6 +719,7 @@ pub fn VirtualHost::new(
     height~,
     scale_factor~,
     platform~,
+    split_overlay_plane~,
   )
   let pool = ShapedTextPool::new()
   session.set_text_layout_query(Some(pool))
@@ -720,11 +727,13 @@ pub fn VirtualHost::new(
     session,
     pool,
     host_images: Map([]),
+    host_native_slots: Map([]),
     backing_draw_count: 0,
     skipped_noop_frames: 0,
     clear_only_frames: 0,
     current_cursor: @wire.CursorKind::Arrow,
     last_frame: None,
+    last_overlay_frame: None,
   }
   ignore(host.apply_commit_wire(host.session.render_frame_wire(host.pool)))
   host
@@ -738,10 +747,20 @@ pub fn VirtualHost::new_by_kind(
   height~ : Double = 300.0,
   scale_factor~ : Double = 1.0,
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
+  split_overlay_plane~ : Bool = false,
 ) -> VirtualHost? {
   match root_by_kind(app_kind) {
     Some(root) =>
-      Some(VirtualHost::new(root, width~, height~, scale_factor~, platform~))
+      Some(
+        VirtualHost::new(
+          root,
+          width~,
+          height~,
+          scale_factor~,
+          platform~,
+          split_overlay_plane~,
+        ),
+      )
     None => None
   }
 }
@@ -760,12 +779,44 @@ fn VirtualHost::apply_commit_wire(
       }
     None => ()
   }
+  match self.session.take_pending_native_slot_update_wire() {
+    Some(slot_wire) =>
+      match @wire.decode_native_slot_update(slot_wire) {
+        Err(e) => return Err(e)
+        Ok(decoded_slot) =>
+          apply_native_slot_update_to_mirror(
+            self.host_native_slots,
+            decoded_slot,
+          )
+      }
+    None => ()
+  }
   match @wire.decode_frame_commit(commit_bytes) {
     Err(e) => Err(e)
     Ok(decoded) => {
-      self.pool.apply_commit(decoded)
-      if !self.session.is_disposed() {
-        ignore(self.session.ack_frame(decoded.frame_seq))
+      match self.session.take_pending_overlay_commit_wire() {
+        Some(overlay_bytes) =>
+          match @wire.decode_frame_commit(overlay_bytes) {
+            Err(e) => return Err(e)
+            Ok(decoded_ov) => {
+              let staged_base = self.pool.stage_candidate(decoded)
+              let staged_ov = self.pool.stage_candidate(decoded_ov)
+              self.pool.commit_candidate_sync(staged_ov, decoded_ov)
+              self.pool.commit_candidate_sync(staged_base, decoded)
+              if !self.session.is_disposed() {
+                ignore(self.session.ack_overlay_frame(decoded_ov.frame_seq))
+                ignore(self.session.ack_frame(decoded.frame_seq))
+              }
+              self.last_overlay_frame = Some(decoded_ov)
+            }
+          }
+        None => {
+          self.pool.apply_commit(decoded)
+          if !self.session.is_disposed() {
+            ignore(self.session.ack_frame(decoded.frame_seq))
+          }
+          self.last_overlay_frame = None
+        }
       }
       if decoded.is_noop() {
         self.skipped_noop_frames = self.skipped_noop_frames + 1
@@ -828,6 +879,32 @@ pub fn VirtualHost::render_frame(
 }
 
 ///|
+/// Requests a frame wake for this virtual host's session (`D-01`).
+pub fn VirtualHost::request_frame(self : VirtualHost) -> Bool {
+  self.session.request_frame()
+}
+
+///|
+/// Returns and resets whether `request_frame()` was called on this virtual host.
+pub fn VirtualHost::take_frame_requested(self : VirtualHost) -> Bool {
+  self.session.take_frame_requested()
+}
+
+///|
+/// Returns total `request_frame()` invocations recorded on this virtual host.
+pub fn VirtualHost::request_frame_count(self : VirtualHost) -> Int32 {
+  self.session.request_frame_count()
+}
+
+///|
+/// Drains queued `WindowLifecycleRequest`s recorded on this virtual host (`D-04`).
+pub fn VirtualHost::drain_lifecycle_requests(
+  self : VirtualHost,
+) -> Array[WindowLifecycleRequest] {
+  self.session.drain_lifecycle_requests()
+}
+
+///|
 /// Returns the window's current monotonic clock timestamp (in milliseconds).
 pub fn VirtualHost::clock_ms(self : VirtualHost) -> Int64 {
   self.session.clock_ms()
@@ -858,6 +935,39 @@ pub fn VirtualHost::last_key_handled(self : VirtualHost) -> Bool {
 /// Returns the last decoded `FrameCommit`, if any.
 pub fn VirtualHost::last_frame(self : VirtualHost) -> @wire.DecodedFrameCommit? {
   self.last_frame
+}
+
+///|
+/// Returns the last decoded overlay `FrameCommit` (when `split_overlay_plane == true`), if any.
+pub fn VirtualHost::last_overlay_frame(
+  self : VirtualHost,
+) -> @wire.DecodedFrameCommit? {
+  self.last_overlay_frame
+}
+
+///|
+/// Enables or disables dual-plane overlay separation on this host's session.
+pub fn VirtualHost::set_split_overlay_plane(
+  self : VirtualHost,
+  enabled : Bool,
+) -> Unit {
+  self.session.set_split_overlay_plane(enabled)
+}
+
+///|
+/// Returns `true` iff dual-plane overlay separation is currently enabled.
+pub fn VirtualHost::split_overlay_plane(self : VirtualHost) -> Bool {
+  self.session.split_overlay_plane()
+}
+
+///|
+/// Non-reentrant overlay hit-test at logical coordinates `(x, y)`.
+pub fn VirtualHost::hit_test_overlay(
+  self : VirtualHost,
+  x : Double,
+  y : Double,
+) -> Bool {
+  self.session.hit_test_overlay(x, y)
 }
 
 ///|
@@ -1061,6 +1171,7 @@ pub fn VirtualHost::diagnostics(self : VirtualHost) -> VirtualHostDiagnostics {
     pool_active_count: self.pool.active_count(),
     pool_violations: self.pool.violation_count(),
     host_image_count: self.host_images.length(),
+    host_native_slot_count: self.host_native_slots.length(),
   }
 }
 
@@ -1187,6 +1298,41 @@ pub fn VirtualHost::host_image_source(
   id : @locus.ImageId,
 ) -> @wire.ImageSourceWire? {
   self.host_images.get(id.to_raw())
+}
+
+///|
+/// Returns the number of live `native_slot` declarations registered in the session.
+pub fn VirtualHost::native_slot_count(self : VirtualHost) -> Int32 {
+  self.session.native_slot_count()
+}
+
+///|
+/// Returns the most recent non-empty decoded `NativeSlotUpdateWire` produced by the session.
+pub fn VirtualHost::last_native_slot_update(
+  self : VirtualHost,
+) -> @wire.NativeSlotUpdateWire? {
+  self.session.last_native_slot_update()
+}
+
+///|
+/// Returns the most recently encoded non-empty `"PRMS"` v1 wire bytes produced by the session.
+pub fn VirtualHost::last_native_slot_update_wire(self : VirtualHost) -> Bytes? {
+  self.session.last_native_slot_update_wire()
+}
+
+///|
+/// Returns the count of native slots currently live in `VirtualHost`'s decoded `"PRMS"` mirror.
+pub fn VirtualHost::host_native_slot_count(self : VirtualHost) -> Int32 {
+  self.host_native_slots.length()
+}
+
+///|
+/// Returns the decoded `NativeSlotRecordWire` currently stored in `VirtualHost`'s mirror for `slot_id`.
+pub fn VirtualHost::host_native_slot(
+  self : VirtualHost,
+  slot_id : Int32,
+) -> @wire.NativeSlotRecordWire? {
+  self.host_native_slots.get(slot_id)
 }
 
 ///|

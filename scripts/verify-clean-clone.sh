@@ -380,6 +380,7 @@ fi
   "$CLONE_DIR/platforms/shared/prism_menu_tree.c" \
   "$CLONE_DIR/platforms/shared/prism_text_pool.c" \
   "$CLONE_DIR/platforms/shared/prism_image_pool.c" \
+  "$CLONE_DIR/platforms/shared/prism_native_slot_tree.c" \
   "$CLONE_DIR/platforms/shared/prism_spine_bridge.c" \
   "$C11_DRIVER" \
   "$ARCHIVE_PATH" \
@@ -521,6 +522,7 @@ OBJC_EOF
     "$CLONE_DIR/platforms/shared/prism_menu_tree.c" \
     "$CLONE_DIR/platforms/shared/prism_text_pool.c" \
     "$CLONE_DIR/platforms/shared/prism_image_pool.c" \
+    "$CLONE_DIR/platforms/shared/prism_native_slot_tree.c" \
     "$CLONE_DIR/platforms/shared/prism_spine_bridge.c"; do
     obj="$MACOS_OBJ_DIR/$(basename "${src%.c}.o")"
     clang -std=c11 "${MACOS_COMMON_FLAGS[@]}" -c "$src" -o "$obj"

@@ -569,3 +569,239 @@ test "REQ-05: AppSession take_pending_a11y_update_wire drains focus notification
   assert_true(host.diagnostics().session.a11y_clean)
   assert_true(host.diagnostics().is_all_strictly_clean())
 }
+
+///|
+test "M-04 a11y_id end-to-end across BoxBuilder, ButtonBuilder, TextBuilder, text_editor, ordering, and PRMA wire" {
+  let clicks_ref : Ref[Int32] = Ref(0)
+  let box_after_ref : Ref[@a11y.A11yNodeId] = Ref(@a11y.A11yNodeId::none())
+  let box_before_ref : Ref[@a11y.A11yNodeId] = Ref(@a11y.A11yNodeId::none())
+  let box_only_ref : Ref[@a11y.A11yNodeId] = Ref(@a11y.A11yNodeId::none())
+  let box_cleared_ref : Ref[@a11y.A11yNodeId] = Ref(@a11y.A11yNodeId::none())
+  let txt_after_ref : Ref[@a11y.A11yNodeId] = Ref(@a11y.A11yNodeId::none())
+  let txt_before_ref : Ref[@a11y.A11yNodeId] = Ref(@a11y.A11yNodeId::none())
+  let txt_only_ref : Ref[@a11y.A11yNodeId] = Ref(@a11y.A11yNodeId::none())
+  let btn_after_ref : Ref[@a11y.A11yNodeId] = Ref(@a11y.A11yNodeId::none())
+  let btn_before_ref : Ref[@a11y.A11yNodeId] = Ref(@a11y.A11yNodeId::none())
+  let btn_only_ref : Ref[@a11y.A11yNodeId] = Ref(@a11y.A11yNodeId::none())
+  let ed_tagged_ref : Ref[@a11y.A11yNodeId] = Ref(@a11y.A11yNodeId::none())
+  let ed_default_ref : Ref[@a11y.A11yNodeId] = Ref(@a11y.A11yNodeId::none())
+  let count_atom_ref : Ref[@delta.Atom[Int32]?] = Ref(None)
+
+  let unicode_editor_id = "editor-中文-🚀\u{0000}1"
+
+  let root : (@app.ViewCtx) -> Unit = ctx => {
+    let count = ctx.atom(0)
+    count_atom_ref.val = Some(count)
+
+    // 1. BoxBuilder: .a11y(...) then .a11y_id(...)
+    let b_after = @app.box(ctx)
+      ..a11y(role=@a11y.A11yRole::Group, name="Box After")
+      .a11y_id("box.after")
+      ..children(c => {
+        // 2. BoxBuilder: .a11y_id(...) before .a11y(...)
+        let b_before = @app.box(c)
+          .a11y_id("box.before")
+          ..a11y(role=@a11y.A11yRole::Group, name="Box Before")
+          .handle()
+        box_before_ref.val = b_before.a11y_node()
+
+        // 3. BoxBuilder: .a11y_id(...) alone (no explicit .a11y(...)), parenting child
+        let b_only = @app.box(c)
+          .a11y_id("box.only")
+          ..children(sub => {
+            // 4. TextBuilder: .a11y(...) then .a11y_id(...)
+            let t_after = @app.text(sub, () => "Val=" + count.get().to_string())
+              ..a11y(name="Text After")
+              .a11y_id("text.after")
+              .handle()
+            txt_after_ref.val = t_after.a11y_node()
+
+            // 5. TextBuilder: .a11y_id(...) before .a11y(...)
+            let t_before = @app.text(sub, () => "Before=" + count.get().to_string())
+              .a11y_id("text.before")
+              ..a11y(name="Text Before")
+              .handle()
+            txt_before_ref.val = t_before.a11y_node()
+
+            // 6. TextBuilder: .a11y_id(...) alone
+            let t_only = @app.text(sub, () => "Only=" + count.get().to_string())
+              .a11y_id("text.only")
+              .handle()
+            txt_only_ref.val = t_only.a11y_node()
+          })
+          .handle()
+        box_only_ref.val = b_only.a11y_node()
+
+        // 7. BoxBuilder: .a11y_id(...) then cleared to ""
+        let b_cleared = @app.box(c)
+          ..a11y(name="Box Cleared")
+          .a11y_id("temp.id")
+          .a11y_id("")
+          .handle()
+        box_cleared_ref.val = b_cleared.a11y_node()
+
+        // 8. ButtonBuilder: .a11y(...) then .a11y_id(...)
+        let bt_after = @app.button(c, () => "Btn After")
+          ..a11y()
+          .a11y_id("btn.after")
+          .handle()
+        btn_after_ref.val = bt_after.a11y_node()
+
+        // 9. ButtonBuilder: .a11y_id(...) before .a11y(...)
+        let bt_before = @app.button(c, () => "Btn Before " + count.get().to_string())
+          .a11y_id("btn.before")
+          ..a11y()
+          .handle()
+        btn_before_ref.val = bt_before.a11y_node()
+
+        // 10. ButtonBuilder: .a11y_id(...) alone with on_click
+        let bt_only = @app.button(c, () => "Btn Only")
+          ..on_click(() => {
+            clicks_ref.val = clicks_ref.val + 1
+            count.update(n => n + 1)
+          })
+          .a11y_id("btn.only")
+          .handle()
+        btn_only_ref.val = bt_only.a11y_node()
+
+        // 11. text_editor with Unicode/surrogate/NUL a11y_id and default empty a11y_id
+        let ed_tagged = @app.text_editor(
+          c,
+          initial_text="hello",
+          a11y_name="Tagged Editor",
+          a11y_id=unicode_editor_id,
+        )
+        ed_tagged_ref.val = ed_tagged.a11y_id
+        let ed_default = @app.text_editor(c, initial_text="plain")
+        ed_default_ref.val = ed_default.a11y_id
+      })
+      .handle()
+    box_after_ref.val = b_after.a11y_node()
+  }
+
+  let host = @app.VirtualHost::new(root, width=640.0, height=480.0)
+  let tree = host.a11y_tree()
+
+  // Verify every builder registered and propagated its exact identifier.
+  assert_eq(tree.published_snapshot(box_after_ref.val).unwrap().identifier, "box.after")
+  assert_eq(tree.published_snapshot(box_before_ref.val).unwrap().identifier, "box.before")
+  assert_eq(tree.published_snapshot(box_before_ref.val).unwrap().name, "Box Before")
+  assert_eq(tree.published_snapshot(box_only_ref.val).unwrap().identifier, "box.only")
+  assert_eq(tree.published_snapshot(box_cleared_ref.val).unwrap().identifier, "")
+  assert_eq(tree.published_snapshot(txt_after_ref.val).unwrap().identifier, "text.after")
+  assert_eq(tree.published_snapshot(txt_after_ref.val).unwrap().parent_id, box_only_ref.val)
+  assert_eq(tree.published_snapshot(txt_before_ref.val).unwrap().identifier, "text.before")
+  assert_eq(tree.published_snapshot(txt_before_ref.val).unwrap().name, "Text Before")
+  assert_eq(tree.published_snapshot(txt_only_ref.val).unwrap().identifier, "text.only")
+  assert_eq(tree.published_snapshot(txt_only_ref.val).unwrap().value, "Only=0")
+  assert_eq(tree.published_snapshot(btn_after_ref.val).unwrap().identifier, "btn.after")
+  assert_eq(tree.published_snapshot(btn_before_ref.val).unwrap().identifier, "btn.before")
+  assert_eq(tree.published_snapshot(btn_before_ref.val).unwrap().name, "Btn Before 0")
+  assert_eq(tree.published_snapshot(btn_only_ref.val).unwrap().identifier, "btn.only")
+  assert_eq(tree.published_snapshot(btn_only_ref.val).unwrap().name, "Btn Only")
+  assert_eq(
+    tree.published_snapshot(ed_tagged_ref.val).unwrap().identifier,
+    unicode_editor_id,
+  )
+  assert_eq(tree.published_snapshot(ed_default_ref.val).unwrap().identifier, "")
+
+  // Verify PRMA wire packet decodes all identifiers faithfully.
+  let wire0 = host.last_a11y_update_wire().unwrap()
+  let dec0 = @wire.decode_a11y_update(wire0).unwrap()
+  let by_id : Map[Int32, String] = Map([])
+  for rec in dec0.upserts {
+    by_id[rec.node_id] = rec.identifier
+  }
+  assert_eq(by_id.get(box_after_ref.val.raw()), Some("box.after"))
+  assert_eq(by_id.get(box_before_ref.val.raw()), Some("box.before"))
+  assert_eq(by_id.get(box_only_ref.val.raw()), Some("box.only"))
+  assert_eq(by_id.get(box_cleared_ref.val.raw()), Some(""))
+  assert_eq(by_id.get(txt_only_ref.val.raw()), Some("text.only"))
+  assert_eq(by_id.get(btn_only_ref.val.raw()), Some("btn.only"))
+  assert_eq(by_id.get(ed_tagged_ref.val.raw()), Some(unicode_editor_id))
+  assert_eq(by_id.get(ed_default_ref.val.raw()), Some(""))
+
+  // Pressing the a11y_id-only button works and updates reactive text & button labels!
+  ignore(host.send_a11y_action(btn_only_ref.val, @a11y.A11yAction::Press).unwrap())
+  assert_eq(clicks_ref.val, 1)
+  assert_eq(tree.published_snapshot(txt_only_ref.val).unwrap().value, "Only=1")
+  assert_eq(tree.published_snapshot(btn_before_ref.val).unwrap().name, "Btn Before 1")
+
+  // Dynamic A11yTree::set_identifier emits O(1) incremental PRMA update.
+  assert_true(tree.set_identifier(btn_after_ref.val, "btn.after.dynamic"))
+  ignore(host.send_event(@wire.HostEvent::IdleTick).unwrap())
+  let p_dyn = host.last_a11y_patch().unwrap()
+  assert_eq(p_dyn.upserts.length(), 1)
+  assert_eq(p_dyn.upserts[0].id, btn_after_ref.val)
+  assert_eq(p_dyn.upserts[0].identifier, "btn.after.dynamic")
+  let dec_dyn = @wire.decode_a11y_update(host.last_a11y_update_wire().unwrap()).unwrap()
+  assert_eq(dec_dyn.upserts.length(), 1)
+  assert_eq(dec_dyn.upserts[0].identifier, "btn.after.dynamic")
+
+  // Identical set_identifier produces empty patch.
+  assert_true(tree.set_identifier(btn_after_ref.val, "btn.after.dynamic"))
+  ignore(host.send_event(@wire.HostEvent::IdleTick).unwrap())
+  assert_true(host.last_a11y_patch().unwrap().is_empty())
+
+  // Clean teardown.
+  ignore(host.close().unwrap())
+  assert_true(host.diagnostics().is_all_strictly_clean())
+
+  // Also verify built-in APP_KIND_COUNTER exposes expected identifiers & empty defaults.
+  let counter_host = @app.VirtualHost::new_by_kind(
+    @app.APP_KIND_COUNTER,
+    width=420.0,
+    height=320.0,
+    scale_factor=1.0,
+  ).unwrap()
+  assert_eq(
+    counter_host
+    .a11y_tree()
+    .published_snapshot(counter_host.a11y_tree().root_id())
+    .unwrap()
+    .identifier,
+    "",
+  )
+  assert_eq(
+    find_exposed_by_role_and_name(
+      counter_host,
+      @a11y.A11yRole::Group,
+      "Counter App",
+    )
+    .unwrap()
+    .identifier,
+    "counter.root",
+  )
+  assert_eq(
+    find_exposed_by_role_and_name(
+      counter_host,
+      @a11y.A11yRole::Group,
+      "Counter",
+    )
+    .unwrap()
+    .identifier,
+    "counter.value",
+  )
+  assert_eq(
+    find_exposed_by_role_and_name(
+      counter_host,
+      @a11y.A11yRole::Button,
+      "Increment",
+    )
+    .unwrap()
+    .identifier,
+    "counter.increment",
+  )
+  assert_eq(
+    find_exposed_by_role_and_name(
+      counter_host,
+      @a11y.A11yRole::Button,
+      "Theme",
+    )
+    .unwrap()
+    .identifier,
+    "",
+  )
+  ignore(counter_host.close().unwrap())
+  assert_true(counter_host.diagnostics().is_all_strictly_clean())
+}

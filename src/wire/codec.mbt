@@ -808,6 +808,31 @@ pub fn encode_host_event(event : HostEvent) -> Result[Bytes, ProtocolError] {
         buf, EVENT_TAG_DRAG_DROP, cap, x, y, allowed_effects, data_kind, modifiers,
         text, paths,
       )
+    ExternalFocusChanged(slot_id~, focused~) => {
+      if slot_id < 0 {
+        return Err(ProtocolError::InvalidValue(offset=16))
+      }
+      write_i32_le(buf, EVENT_TAG_EXTERNAL_FOCUS_CHANGED)
+      write_i32_le(buf, HOST_EVENT_BYTES)
+      write_i32_le(buf, slot_id)
+      write_i32_le(buf, if focused { 1 } else { 0 })
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+    }
+    CloseRequested => {
+      write_i32_le(buf, EVENT_TAG_CLOSE_REQUESTED)
+      write_i32_le(buf, HOST_EVENT_BYTES)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+    }
   }
   Ok(buf.to_bytes())
 }
@@ -893,7 +918,9 @@ pub fn decode_host_event(bytes : Bytes) -> Result[HostEvent, ProtocolError] {
     }
   } else if (tag >= EVENT_TAG_POINTER_MOVE && tag <= EVENT_TAG_CLIPBOARD_PASTE) ||
     tag == EVENT_TAG_MENU_COMMAND ||
-    tag == EVENT_TAG_DRAG_LEAVE {
+    tag == EVENT_TAG_DRAG_LEAVE ||
+    tag == EVENT_TAG_EXTERNAL_FOCUS_CHANGED ||
+    tag == EVENT_TAG_CLOSE_REQUESTED {
     if declared_len != HOST_EVENT_BYTES {
       return Err(
         ProtocolError::LengthMismatch(
@@ -1577,6 +1604,59 @@ pub fn decode_host_event(bytes : Bytes) -> Result[HostEvent, ProtocolError] {
           ),
         )
       }
+    }
+    29 => {
+      if pointer_id < 0 {
+        return Err(ProtocolError::InvalidValue(offset=16))
+      }
+      if button_tag != 0 && button_tag != 1 {
+        return Err(ProtocolError::InvalidValue(offset=20))
+      }
+      if check_zero_i32_at(bytes, 24) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 28) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 32) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 40) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 48) is Err(e) {
+        return Err(e)
+      }
+      Ok(
+        HostEvent::ExternalFocusChanged(
+          slot_id=pointer_id,
+          focused=button_tag != 0,
+        ),
+      )
+    }
+    30 => {
+      if check_zero_i32_at(bytes, 16) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 20) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 24) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 28) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 32) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 40) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 48) is Err(e) {
+        return Err(e)
+      }
+      Ok(HostEvent::CloseRequested)
     }
     _ => Err(ProtocolError::InvalidEnumTag(offset=8, tag~))
   }
@@ -2284,6 +2364,10 @@ fn validate_a11y_node_record(
   if value_u16 > A11Y_MAX_UTF16_LEN {
     return Err(ProtocolError::InvalidValue(offset=rec_off + 56))
   }
+  let identifier_u16 = rec.identifier.length()
+  if identifier_u16 > A11Y_MAX_UTF16_LEN {
+    return Err(ProtocolError::InvalidValue(offset=rec_off + 60))
+  }
   if rec.selection_start > value_u16 {
     return Err(ProtocolError::InvalidValue(offset=rec_off + 20))
   }
@@ -2355,7 +2439,8 @@ pub fn encode_a11y_update(
     let raw_rec64 = A11Y_NODE_HEADER_BYTES.to_int64() +
       rec.children.length().to_int64() * 4L +
       rec.name.length().to_int64() * 2L +
-      rec.value.length().to_int64() * 2L
+      rec.value.length().to_int64() * 2L +
+      rec.identifier.length().to_int64() * 2L
     let aligned_rec64 = ((raw_rec64 + 7L) / 8L) * 8L
     cursor64 = cursor64 + aligned_rec64
     if cursor64 > 2147483647L {
@@ -2388,6 +2473,7 @@ pub fn encode_a11y_update(
     let child_count = rec.children.length()
     let name_u16 = rec.name.length()
     let value_u16 = rec.value.length()
+    let identifier_u16 = rec.identifier.length()
     // 96-byte fixed node header (`16 × i32 [0..63]` + `4 × f64 [64..95]`)
     write_i32_le(buf, rec.node_id)
     write_i32_le(buf, rec.parent_id)
@@ -2404,21 +2490,23 @@ pub fn encode_a11y_update(
     write_i32_le(buf, child_count)
     write_i32_le(buf, name_u16)
     write_i32_le(buf, value_u16)
-    write_i32_le(buf, 0) // reserved = 0 at offset +60
+    write_i32_le(buf, identifier_u16) // offset +60: identifier UTF-16 code units
     write_f64_le(buf, rec.bounds_x)
     write_f64_le(buf, rec.bounds_y)
     write_f64_le(buf, rec.bounds_width)
     write_f64_le(buf, rec.bounds_height)
-    // Variable-length payload: child_ids, name UTF-16 LE, value UTF-16 LE, zero pad
+    // Variable-length payload: child_ids, name UTF-16 LE, value UTF-16 LE, identifier UTF-16 LE, zero pad
     for c = 0; c < child_count; c = c + 1 {
       write_i32_le(buf, rec.children[c])
     }
     write_utf16le_raw(buf, rec.name)
     write_utf16le_raw(buf, rec.value)
+    write_utf16le_raw(buf, rec.identifier)
     let raw_bytes = A11Y_NODE_HEADER_BYTES +
       child_count * 4 +
       name_u16 * 2 +
-      value_u16 * 2
+      value_u16 * 2 +
+      identifier_u16 * 2
     let aligned_bytes = ((raw_bytes + 7) / WIRE_ALIGNMENT) * WIRE_ALIGNMENT
     for _p = raw_bytes; _p < aligned_bytes; _p = _p + 1 {
       buf.write_byte(b'\x00')
@@ -2555,8 +2643,14 @@ pub fn decode_a11y_update(
     if value_u16 > A11Y_MAX_UTF16_LEN {
       return Err(ProtocolError::InvalidValue(offset=rec_off + 56))
     }
-    if check_zero_i32_at(bytes, rec_off + 60) is Err(e) {
-      return Err(e)
+    let identifier_u16 = read_i32_le_at(bytes, rec_off + 60)
+    if identifier_u16 < 0 {
+      return Err(
+        ProtocolError::NegativeCount(offset=rec_off + 60, value=identifier_u16),
+      )
+    }
+    if identifier_u16 > A11Y_MAX_UTF16_LEN {
+      return Err(ProtocolError::InvalidValue(offset=rec_off + 60))
     }
     let bounds_x = read_u64_le_at(bytes, rec_off + 64).reinterpret_as_double()
     let bounds_y = read_u64_le_at(bytes, rec_off + 72).reinterpret_as_double()
@@ -2565,7 +2659,8 @@ pub fn decode_a11y_update(
     let raw_rec64 = A11Y_NODE_HEADER_BYTES.to_int64() +
       child_count.to_int64() * 4L +
       name_u16.to_int64() * 2L +
-      value_u16.to_int64() * 2L
+      value_u16.to_int64() * 2L +
+      identifier_u16.to_int64() * 2L
     let aligned_rec64 = ((raw_rec64 + 7L) / 8L) * 8L
     if rec_off.to_int64() + aligned_rec64 > total_bytes.to_int64() {
       return Err(ProtocolError::TruncatedPayload(offset=total_bytes))
@@ -2584,6 +2679,8 @@ pub fn decode_a11y_update(
     payload_pos = payload_pos + name_u16 * 2
     let value = read_utf16le_slice(bytes, payload_pos, value_u16)
     payload_pos = payload_pos + value_u16 * 2
+    let identifier = read_utf16le_slice(bytes, payload_pos, identifier_u16)
+    payload_pos = payload_pos + identifier_u16 * 2
     let rec_end = rec_off + aligned_rec64.to_int()
     for p = payload_pos; p < rec_end; p = p + 1 {
       if bytes[p] != b'\x00' {
@@ -2610,6 +2707,7 @@ pub fn decode_a11y_update(
       children,
       name,
       value,
+      identifier,
     }
     if validate_a11y_node_record(rec, rec_off) is Err(e) {
       return Err(e)
@@ -3453,6 +3551,353 @@ pub fn decode_image_update(
     seen_upserts[image_id] = ()
     upserts.push(rec)
     cursor = rec_end
+  }
+  if cursor != total_bytes {
+    return Err(ProtocolError::TrailingBytes(offset=cursor))
+  }
+  Ok({ seq, flags, removed_ids, upserts })
+}
+
+///|
+/// Shared authoritative header validator for `NativeSlotUpdateWire`.
+fn validate_native_slot_update_header(
+  seq : Int32,
+  flags : Int32,
+) -> Result[Unit, ProtocolError] {
+  if seq < 0 {
+    return Err(ProtocolError::NegativeCount(offset=12, value=seq))
+  }
+  if (flags & NATIVE_SLOT_UPDATE_FLAGS_VALID_MASK.lnot()) != 0 {
+    return Err(ProtocolError::InvalidFlags(offset=16, flags~))
+  }
+  Ok(())
+}
+
+///|
+/// Shared authoritative record validator for `NativeSlotRecordWire`.
+fn validate_native_slot_record(
+  rec : NativeSlotRecordWire,
+  rec_off : Int32,
+) -> Result[Unit, ProtocolError] {
+  if rec.slot_id < NATIVE_SLOT_ID_MIN {
+    return Err(ProtocolError::InvalidValue(offset=rec_off))
+  }
+  if rec.kind < NATIVE_SLOT_KIND_MIN || rec.kind > NATIVE_SLOT_KIND_MAX {
+    return Err(ProtocolError::InvalidEnumTag(offset=rec_off + 4, tag=rec.kind))
+  }
+  if (rec.flags & NATIVE_SLOT_FLAGS_VALID_MASK.lnot()) != 0 {
+    return Err(ProtocolError::InvalidFlags(offset=rec_off + 12, flags=rec.flags))
+  }
+  if rec.x.is_nan() || rec.x.is_inf() {
+    return Err(ProtocolError::NonFiniteFloat(offset=rec_off + 24))
+  }
+  if rec.y.is_nan() || rec.y.is_inf() {
+    return Err(ProtocolError::NonFiniteFloat(offset=rec_off + 32))
+  }
+  if rec.width.is_nan() || rec.width.is_inf() {
+    return Err(ProtocolError::NonFiniteFloat(offset=rec_off + 40))
+  }
+  if rec.width < 0.0 {
+    return Err(ProtocolError::InvalidValue(offset=rec_off + 40))
+  }
+  if rec.height.is_nan() || rec.height.is_inf() {
+    return Err(ProtocolError::NonFiniteFloat(offset=rec_off + 48))
+  }
+  if rec.height < 0.0 {
+    return Err(ProtocolError::InvalidValue(offset=rec_off + 48))
+  }
+  if rec.clip_x.is_nan() || rec.clip_x.is_inf() {
+    return Err(ProtocolError::NonFiniteFloat(offset=rec_off + 56))
+  }
+  if rec.clip_y.is_nan() || rec.clip_y.is_inf() {
+    return Err(ProtocolError::NonFiniteFloat(offset=rec_off + 64))
+  }
+  if rec.clip_width.is_nan() || rec.clip_width.is_inf() {
+    return Err(ProtocolError::NonFiniteFloat(offset=rec_off + 72))
+  }
+  if rec.clip_width < 0.0 {
+    return Err(ProtocolError::InvalidValue(offset=rec_off + 72))
+  }
+  if rec.clip_height.is_nan() || rec.clip_height.is_inf() {
+    return Err(ProtocolError::NonFiniteFloat(offset=rec_off + 80))
+  }
+  if rec.clip_height < 0.0 {
+    return Err(ProtocolError::InvalidValue(offset=rec_off + 80))
+  }
+  if rec.corner_radius.is_nan() || rec.corner_radius.is_inf() {
+    return Err(ProtocolError::NonFiniteFloat(offset=rec_off + 88))
+  }
+  if rec.corner_radius < 0.0 {
+    return Err(ProtocolError::InvalidValue(offset=rec_off + 88))
+  }
+  if (rec.flags & NATIVE_SLOT_FLAG_HAS_CLIP) == 0 {
+    if rec.clip_x != 0.0 {
+      return Err(ProtocolError::InvalidValue(offset=rec_off + 56))
+    }
+    if rec.clip_y != 0.0 {
+      return Err(ProtocolError::InvalidValue(offset=rec_off + 64))
+    }
+    if rec.clip_width != 0.0 {
+      return Err(ProtocolError::InvalidValue(offset=rec_off + 72))
+    }
+    if rec.clip_height != 0.0 {
+      return Err(ProtocolError::InvalidValue(offset=rec_off + 80))
+    }
+  }
+  Ok(())
+}
+
+///|
+/// Encodes a `NativeSlotUpdateWire` into an 8-byte aligned little-endian binary packet
+/// (`"PRMS"` v1): 32B header + 8B-aligned removed IDs + `upsert_count × 96B` records.
+pub fn encode_native_slot_update(
+  update : NativeSlotUpdateWire,
+) -> Result[Bytes, ProtocolError] {
+  if validate_native_slot_update_header(update.seq, update.flags) is Err(e) {
+    return Err(e)
+  }
+  let remove_count = update.removed_ids.length()
+  let upsert_count = update.upserts.length()
+  let seen_removed : Map[Int32, Unit] = Map([])
+  for i = 0; i < remove_count; i = i + 1 {
+    let rid = update.removed_ids[i]
+    if rid < NATIVE_SLOT_ID_MIN || seen_removed.contains(rid) {
+      return Err(
+        ProtocolError::InvalidValue(
+          offset=NATIVE_SLOT_UPDATE_HEADER_BYTES + i * 4,
+        ),
+      )
+    }
+    seen_removed[rid] = ()
+  }
+  let seen_upserts : Map[Int32, Unit] = Map([])
+  let mut cursor64 = native_slot_update_upserts_offset(remove_count).to_int64()
+  for i = 0; i < upsert_count; i = i + 1 {
+    let rec = update.upserts[i]
+    let rec_off = cursor64.to_int()
+    if seen_upserts.contains(rec.slot_id) || seen_removed.contains(rec.slot_id) {
+      return Err(ProtocolError::InvalidValue(offset=rec_off))
+    }
+    if validate_native_slot_record(rec, rec_off) is Err(e) {
+      return Err(e)
+    }
+    seen_upserts[rec.slot_id] = ()
+    cursor64 = cursor64 + NATIVE_SLOT_RECORD_BYTES.to_int64()
+    if cursor64 > 2147483647L {
+      return Err(ProtocolError::InvalidValue(offset=8))
+    }
+  }
+  let total_bytes = cursor64.to_int()
+  let buf = Buffer(capacity=total_bytes)
+  // 32-byte top-level header (`8 × i32`)
+  write_u32_le(buf, NATIVE_SLOT_UPDATE_MAGIC)
+  write_i32_le(buf, PROTOCOL_VERSION)
+  write_i32_le(buf, total_bytes)
+  write_i32_le(buf, update.seq)
+  write_i32_le(buf, update.flags)
+  write_i32_le(buf, remove_count)
+  write_i32_le(buf, upsert_count)
+  write_i32_le(buf, 0) // reserved = 0 at offset +28
+  // Removed IDs section + odd-count 4-byte zero pad
+  for i = 0; i < remove_count; i = i + 1 {
+    write_i32_le(buf, update.removed_ids[i])
+  }
+  if (remove_count & 1) == 1 {
+    write_i32_le(buf, 0)
+  }
+  // Fixed 96-byte upsert records (`6 × i32 + 9 × f64`)
+  for i = 0; i < upsert_count; i = i + 1 {
+    let rec = update.upserts[i]
+    write_i32_le(buf, rec.slot_id)
+    write_i32_le(buf, rec.kind)
+    write_i32_le(buf, rec.z_order)
+    write_i32_le(buf, rec.flags)
+    write_i32_le(buf, 0) // reserved0 = 0 at +16
+    write_i32_le(buf, 0) // reserved1 = 0 at +20
+    write_f64_le(buf, rec.x)
+    write_f64_le(buf, rec.y)
+    write_f64_le(buf, rec.width)
+    write_f64_le(buf, rec.height)
+    write_f64_le(buf, rec.clip_x)
+    write_f64_le(buf, rec.clip_y)
+    write_f64_le(buf, rec.clip_width)
+    write_f64_le(buf, rec.clip_height)
+    write_f64_le(buf, rec.corner_radius)
+  }
+  Ok(buf.to_bytes())
+}
+
+///|
+/// Decodes and strictly validates an 8-byte aligned little-endian `NativeSlotUpdateWire`
+/// packet (`"PRMS"` v1), rejecting bad magic/version/alignment/length/flags, truncation,
+/// trailing bytes, non-zero reserved/padding bytes, NaN/Inf/negative sizes, invalid kinds,
+/// non-zero clip fields when `!has_clip`, and duplicate or overlapping `slot_id`s.
+pub fn decode_native_slot_update(
+  bytes : Bytes,
+) -> Result[NativeSlotUpdateWire, ProtocolError] {
+  let len = bytes.length()
+  if len < NATIVE_SLOT_UPDATE_HEADER_BYTES {
+    return Err(ProtocolError::TruncatedHeader)
+  }
+  let magic = read_u32_le_at(bytes, 0)
+  if magic != NATIVE_SLOT_UPDATE_MAGIC {
+    return Err(ProtocolError::InvalidMagic(magic))
+  }
+  let version = read_i32_le_at(bytes, 4)
+  if version != PROTOCOL_VERSION {
+    return Err(ProtocolError::UnsupportedVersion(version))
+  }
+  if len % WIRE_ALIGNMENT != 0 {
+    return Err(ProtocolError::UnalignedLength(len))
+  }
+  let total_bytes = read_i32_le_at(bytes, 8)
+  if total_bytes < NATIVE_SLOT_UPDATE_HEADER_BYTES {
+    return Err(
+      ProtocolError::LengthMismatch(
+        expected=NATIVE_SLOT_UPDATE_HEADER_BYTES,
+        actual=total_bytes,
+      ),
+    )
+  }
+  if total_bytes % WIRE_ALIGNMENT != 0 {
+    return Err(ProtocolError::UnalignedLength(total_bytes))
+  }
+  if len < total_bytes {
+    return Err(ProtocolError::TruncatedPayload(offset=len))
+  }
+  if len > total_bytes {
+    return Err(ProtocolError::TrailingBytes(offset=total_bytes))
+  }
+  let seq = read_i32_le_at(bytes, 12)
+  let flags = read_i32_le_at(bytes, 16)
+  if validate_native_slot_update_header(seq, flags) is Err(e) {
+    return Err(e)
+  }
+  let remove_count = read_i32_le_at(bytes, 20)
+  if remove_count < 0 {
+    return Err(ProtocolError::NegativeCount(offset=20, value=remove_count))
+  }
+  let upsert_count = read_i32_le_at(bytes, 24)
+  if upsert_count < 0 {
+    return Err(ProtocolError::NegativeCount(offset=24, value=upsert_count))
+  }
+  if check_zero_i32_at(bytes, 28) is Err(e) {
+    return Err(e)
+  }
+  let remove_pad64 : Int64 = if (remove_count & 1) == 1 { 4L } else { 0L }
+  let upserts_off64 = NATIVE_SLOT_UPDATE_HEADER_BYTES.to_int64() +
+    remove_count.to_int64() * 4L +
+    remove_pad64
+  let expected_total64 = upserts_off64 +
+    upsert_count.to_int64() * NATIVE_SLOT_RECORD_BYTES.to_int64()
+  if expected_total64 > total_bytes.to_int64() {
+    return Err(ProtocolError::TruncatedPayload(offset=total_bytes))
+  }
+  if expected_total64 < total_bytes.to_int64() {
+    return Err(ProtocolError::TrailingBytes(offset=expected_total64.to_int()))
+  }
+  let removed_ids : Array[Int32] = Array(capacity=remove_count)
+  let seen_removed : Map[Int32, Unit] = Map([])
+  let mut cursor = NATIVE_SLOT_UPDATE_HEADER_BYTES
+  for _i = 0; _i < remove_count; _i = _i + 1 {
+    let rid = read_i32_le_at(bytes, cursor)
+    if rid < NATIVE_SLOT_ID_MIN || seen_removed.contains(rid) {
+      return Err(ProtocolError::InvalidValue(offset=cursor))
+    }
+    seen_removed[rid] = ()
+    removed_ids.push(rid)
+    cursor = cursor + 4
+  }
+  if (remove_count & 1) == 1 {
+    if check_zero_i32_at(bytes, cursor) is Err(e) {
+      return Err(e)
+    }
+    cursor = cursor + 4
+  }
+  let upserts : Array[NativeSlotRecordWire] = Array(capacity=upsert_count)
+  let seen_upserts : Map[Int32, Unit] = Map([])
+  for _i = 0; _i < upsert_count; _i = _i + 1 {
+    let rec_off = cursor
+    let slot_id = read_i32_le_at(bytes, rec_off)
+    if slot_id < NATIVE_SLOT_ID_MIN ||
+      seen_upserts.contains(slot_id) ||
+      seen_removed.contains(slot_id) {
+      return Err(ProtocolError::InvalidValue(offset=rec_off))
+    }
+    let kind = read_i32_le_at(bytes, rec_off + 4)
+    if kind < NATIVE_SLOT_KIND_MIN || kind > NATIVE_SLOT_KIND_MAX {
+      return Err(ProtocolError::InvalidEnumTag(offset=rec_off + 4, tag=kind))
+    }
+    let z_order = read_i32_le_at(bytes, rec_off + 8)
+    let rec_flags = read_i32_le_at(bytes, rec_off + 12)
+    if (rec_flags & NATIVE_SLOT_FLAGS_VALID_MASK.lnot()) != 0 {
+      return Err(
+        ProtocolError::InvalidFlags(offset=rec_off + 12, flags=rec_flags),
+      )
+    }
+    if check_zero_i32_at(bytes, rec_off + 16) is Err(e) {
+      return Err(e)
+    }
+    if check_zero_i32_at(bytes, rec_off + 20) is Err(e) {
+      return Err(e)
+    }
+    let x = match read_finite_double_at(bytes, rec_off + 24) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    let y = match read_finite_double_at(bytes, rec_off + 32) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    let width = match read_finite_double_at(bytes, rec_off + 40) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    let height = match read_finite_double_at(bytes, rec_off + 48) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    let clip_x = match read_finite_double_at(bytes, rec_off + 56) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    let clip_y = match read_finite_double_at(bytes, rec_off + 64) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    let clip_width = match read_finite_double_at(bytes, rec_off + 72) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    let clip_height = match read_finite_double_at(bytes, rec_off + 80) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    let corner_radius = match read_finite_double_at(bytes, rec_off + 88) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    let rec : NativeSlotRecordWire = {
+      slot_id,
+      kind,
+      z_order,
+      flags: rec_flags,
+      x,
+      y,
+      width,
+      height,
+      clip_x,
+      clip_y,
+      clip_width,
+      clip_height,
+      corner_radius,
+    }
+    if validate_native_slot_record(rec, rec_off) is Err(e) {
+      return Err(e)
+    }
+    seen_upserts[slot_id] = ()
+    upserts.push(rec)
+    cursor = rec_off + NATIVE_SLOT_RECORD_BYTES
   }
   if cursor != total_bytes {
     return Err(ProtocolError::TrailingBytes(offset=cursor))

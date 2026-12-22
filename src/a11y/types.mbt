@@ -325,6 +325,7 @@ pub(all) struct A11yNodeOptions {
   focus_node : @focus.FocusId?
   bounds : @locus.Rect
   is_modal : Bool
+  identifier : String
 }
 
 ///|
@@ -346,6 +347,7 @@ pub fn A11yNodeOptions::new(
   focus_node? : @focus.FocusId,
   bounds? : @locus.Rect = @locus.Rect::empty(),
   is_modal? : Bool = false,
+  identifier? : String = "",
 ) -> A11yNodeOptions {
   {
     role,
@@ -364,6 +366,7 @@ pub fn A11yNodeOptions::new(
     focus_node,
     bounds,
     is_modal,
+    identifier,
   }
 }
 
@@ -386,6 +389,7 @@ pub(all) struct A11yNodeSnapshot {
   children : Array[A11yNodeId]
   name : String
   value : String
+  identifier : String
   bounds : @locus.Rect
 }
 

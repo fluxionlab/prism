@@ -957,3 +957,69 @@ test "REQ-05: A11yTree focus_notifications stays bounded in long sessions and re
   assert_true(tree.diagnostics().is_clean())
   assert_true(rt.diagnostics().is_clean())
 }
+
+///|
+test "A11yTree stable identifier: defaults, Unicode/surrogate/NUL, O(1) incremental set_identifier, and teardown" {
+  let rt = @delta.Runtime::new()
+  let tree = @a11y.A11yTree::new(rt, name="ID Window")
+
+  // Backward-compatible default identifier is empty string.
+  let plain_btn = tree.register_node(
+    @a11y.A11yNodeOptions::new(@a11y.A11yRole::Button, name="Plain"),
+  )
+  let tagged_btn = tree.register_node(
+    @a11y.A11yNodeOptions::new(
+      @a11y.A11yRole::Button,
+      name="Save",
+      identifier="toolbar.save",
+    ),
+  )
+  let unicode_id = "id-中文-🚀\u{0000}tail"
+  let uni_field = tree.register_node(
+    @a11y.A11yNodeOptions::new(
+      @a11y.A11yRole::TextField,
+      name="Search",
+      identifier=unicode_id,
+    ),
+  )
+
+  let p0 = tree.sync()
+  assert_true(p0.full_reset)
+  assert_eq(tree.published_snapshot(tree.root_id()).unwrap().identifier, "")
+  assert_eq(tree.published_snapshot(plain_btn).unwrap().identifier, "")
+  assert_eq(
+    tree.published_snapshot(tagged_btn).unwrap().identifier,
+    "toolbar.save",
+  )
+  assert_eq(tree.published_snapshot(uni_field).unwrap().identifier, unicode_id)
+
+  // Re-setting identical identifier produces a zero-patch no-op.
+  assert_true(tree.set_identifier(tagged_btn, "toolbar.save"))
+  assert_true(tree.sync().is_empty())
+
+  // Changing identifier marks only that node dirty and emits exactly 1 upsert.
+  assert_true(tree.set_identifier(tagged_btn, "toolbar.save.v2"))
+  let p1 = tree.sync()
+  assert_false(p1.full_reset)
+  assert_eq(p1.upserts.length(), 1)
+  assert_eq(p1.upserts[0].id, tagged_btn)
+  assert_eq(p1.upserts[0].identifier, "toolbar.save.v2")
+  assert_eq(p1.removed.length(), 0)
+
+  // Clearing identifier back to empty string emits 1 upsert and preserves empty string.
+  assert_true(tree.set_identifier(tagged_btn, ""))
+  let p2 = tree.sync()
+  assert_eq(p2.upserts.length(), 1)
+  assert_eq(p2.upserts[0].id, tagged_btn)
+  assert_eq(p2.upserts[0].identifier, "")
+
+  // Dead / invalid node returns false.
+  assert_false(tree.set_identifier(@a11y.A11yNodeId::none(), "bad"))
+  assert_true(tree.unregister_node(plain_btn))
+  assert_false(tree.set_identifier(plain_btn, "dead"))
+
+  tree.dispose()
+  assert_false(tree.set_identifier(tagged_btn, "disposed"))
+  assert_true(tree.diagnostics().is_clean())
+  assert_true(rt.diagnostics().is_clean())
+}

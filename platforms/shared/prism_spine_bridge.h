@@ -48,6 +48,25 @@ typedef struct prism_window_image_callbacks {
   prism_window_on_image_update_fn on_image_update;
 } prism_window_image_callbacks_t;
 
+typedef struct prism_window_overlay_callbacks {
+  void *user_data;
+  prism_window_on_overlay_frame_commit_fn on_overlay_frame_commit;
+} prism_window_overlay_callbacks_t;
+
+typedef struct prism_window_lifecycle_callbacks {
+  void *user_data;
+  prism_window_request_open_window_fn request_open_window;
+  prism_window_request_open_child_popup_fn request_open_child_popup;
+  prism_window_request_update_child_popup_frame_fn request_update_child_popup_frame;
+  prism_window_request_set_window_title_fn request_set_window_title;
+  prism_window_request_close_window_fn request_close_window;
+} prism_window_lifecycle_callbacks_t;
+
+typedef struct prism_window_native_slot_callbacks {
+  void *user_data;
+  prism_window_on_native_slot_update_fn on_native_slot_update;
+} prism_window_native_slot_callbacks_t;
+
 typedef struct prism_window_router_stats {
   int64_t registered_windows;
   int64_t dropped_measure_callbacks;
@@ -57,6 +76,9 @@ typedef struct prism_window_router_stats {
   int64_t dropped_a11y_callbacks;
   int64_t dropped_menu_callbacks;
   int64_t dropped_image_callbacks;
+  int64_t dropped_overlay_callbacks;
+  int64_t dropped_lifecycle_callbacks;
+  int64_t dropped_native_slot_callbacks;
 } prism_window_router_stats_t;
 
 /*
@@ -228,6 +250,40 @@ int32_t prism_bridge_window_create_clock_probe_with_platform(
     const prism_window_callbacks_t *callbacks,
     uint64_t *out_handle);
 
+/* Creates a generational wake/close-interception/lifecycle probe window. */
+int32_t prism_bridge_window_create_wake_lifecycle_probe(
+    double width,
+    double height,
+    double scale_factor,
+    const prism_window_callbacks_t *callbacks,
+    uint64_t *out_handle);
+
+/* Creates a generational native surface slot ("PRMS" v1) probe window. */
+int32_t prism_bridge_window_create_native_slot_probe(
+    double width,
+    double height,
+    double scale_factor,
+    const prism_window_callbacks_t *callbacks,
+    uint64_t *out_handle);
+
+/* ---- Thread-safe cross-thread wake registry wrappers (D-01, safe from any thread) ---- */
+int32_t prism_bridge_register_wake(
+    uint64_t window_handle,
+    prism_wake_fn fn,
+    void *user_data);
+int32_t prism_bridge_unregister_wake(
+    uint64_t window_handle,
+    void *expected_user_data);
+int32_t prism_bridge_request_frame(uint64_t window_handle);
+
+/* ---- Deferred lifecycle callbacks & window liveness query (D-04) ---- */
+int32_t prism_bridge_window_set_lifecycle_callbacks(
+    uint64_t window_handle,
+    const prism_window_lifecycle_callbacks_t *callbacks);
+
+/* Returns 1 iff `window_handle` is live, 0 if closed/stale/invalid, or PRISM_ERR_REENTRANCY. */
+int32_t prism_bridge_window_is_alive(uint64_t window_handle);
+
 /*
  * Renders one candidate `FrameCommit` for `window_handle`. Does NOT advance
  * `host_confirmed_ids`; caller must invoke `prism_bridge_window_ack_frame` or
@@ -277,6 +333,46 @@ int32_t prism_bridge_window_ack_frame(uint64_t window_handle, int32_t frame_seq)
 
 /* Explicitly rejects candidate `frame_seq` for `window_handle` and marks full viewport dirty. */
 int32_t prism_bridge_window_reject_frame(uint64_t window_handle, int32_t frame_seq);
+
+/* ---- Dual-plane overlay separation callbacks, ack/reject & hit-test API (D-03) ---- */
+
+/*
+ * Attaches or clears (when `callbacks == NULL`) per-window overlay FrameCommit
+ * (`OVERLAY_PLANE`) delivery for a registered `window_handle`.
+ */
+int32_t prism_bridge_window_set_overlay_callbacks(
+    uint64_t window_handle,
+    const prism_window_overlay_callbacks_t *callbacks);
+
+/*
+ * Enables (`enabled != 0`) or disables (`enabled == 0`) dual-plane overlay
+ * separation (`BASE_PLANE` vs `OVERLAY_PLANE`) on `window_handle`.
+ * Enabling requires a non-NULL `on_overlay_frame_commit` callback registered
+ * for `window_handle` (otherwise returns `PRISM_ERR_NO_VTABLE`).
+ */
+int32_t prism_bridge_window_set_split_overlay_plane(
+    uint64_t window_handle,
+    int32_t enabled);
+
+/* Explicitly confirms candidate `frame_seq` on the overlay plane for `window_handle`. */
+int32_t prism_bridge_window_ack_overlay_frame(
+    uint64_t window_handle,
+    int32_t frame_seq);
+
+/* Explicitly rejects candidate `frame_seq` on the overlay plane for `window_handle`. */
+int32_t prism_bridge_window_reject_overlay_frame(
+    uint64_t window_handle,
+    int32_t frame_seq);
+
+/*
+ * Non-reentrant overlay hit-test at logical coordinates `(logical_x, logical_y)`.
+ * Returns 1 when hitting an active overlay panel or intercepting backdrop, 0 on
+ * transparent pass-through areas or non-finite coordinates, or negative `PRISM_ERR_*`.
+ */
+int32_t prism_bridge_window_hit_test_overlay(
+    uint64_t window_handle,
+    double logical_x,
+    double logical_y);
 
 /* Invokes `AppSession::on_surface_lost()` on `window_handle` without immediately emitting a frame. */
 int32_t prism_bridge_window_surface_lost(uint64_t window_handle);
@@ -375,6 +471,19 @@ int32_t prism_bridge_window_set_image_callbacks(
 
 /* Requests a full-reset ImageUpdate on the next rendered frame for `window_handle`. */
 int32_t prism_bridge_window_request_image_full_reset(uint64_t window_handle);
+
+/* ---- Per-window NativeSlotUpdate ("PRMS" v1) callbacks (D-02) ---- */
+
+/*
+ * Attaches or clears (when `callbacks == NULL`) optional per-window NativeSlotUpdate
+ * ("PRMS" v1) delivery for a registered `window_handle`.
+ */
+int32_t prism_bridge_window_set_native_slot_callbacks(
+    uint64_t window_handle,
+    const prism_window_native_slot_callbacks_t *callbacks);
+
+/* Requests a full-reset NativeSlotUpdate on the next rendered frame for `window_handle`. */
+int32_t prism_bridge_window_request_native_slot_full_reset(uint64_t window_handle);
 
 /*
  * Registers/updates/releases images in MoonBit's `DesktopRuntime` image registry

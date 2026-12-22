@@ -17,6 +17,47 @@ priv struct WorkspaceHookEntry {
 }
 
 ///|
+priv struct CloseInterceptorEntry {
+  id : Int32
+  cb : @delta.ScopedCell[() -> Bool]
+}
+
+///|
+/// Deferred native window lifecycle request emitted by business logic on the UI
+/// thread (`D-04`). In isomorphic memory hosts (`VirtualHost` / `DesktopRuntime`
+/// without a native hook), requests are recorded in a drainable queue; in native
+/// hosts (`spine_native`), requests are forwarded synchronously under
+/// `in_host_callback` reentrancy protection to `prism_window_lifecycle_vtable_t`.
+#derive(Eq, Debug)
+pub(all) enum WindowLifecycleRequest {
+  OpenWindow(
+    app_kind~ : Int32,
+    width~ : Double,
+    height~ : Double,
+    title~ : String,
+    flags~ : Int32,
+  )
+  OpenChildPopup(
+    popup_id~ : Int32,
+    x~ : Double,
+    y~ : Double,
+    width~ : Double,
+    height~ : Double,
+    flags~ : Int32,
+  )
+  UpdateChildPopupFrame(
+    popup_id~ : Int32,
+    x~ : Double,
+    y~ : Double,
+    width~ : Double,
+    height~ : Double,
+    visible~ : Bool,
+  )
+  SetWindowTitle(title~ : String)
+  CloseWindow(force~ : Bool)
+}
+
+///|
 /// Delegating `@layout.TextLayoutQuery` wrapper held by `AppCore` so
 /// `TextEditorView::new` can bind during `root(ctx)` construction before a
 /// host-specific query provider (such as `ShapedTextPool` or native CoreText /
@@ -107,6 +148,7 @@ priv struct AppCore {
   drop_router : @shell.DropRouter
   cursors : @widgets.CursorRegistry
   images : ImageRegistry
+  native_slots : NativeSlotRegistry
   text_query : DelegatingTextLayoutQuery
   viewport_w : @delta.Atom[Double]
   viewport_h : @delta.Atom[Double]
@@ -124,8 +166,16 @@ priv struct AppCore {
   probe_hooks : Array[ProbeHookEntry]
   workspace_hooks : Array[WorkspaceHookEntry]
   pre_a11y_hooks : Array[HookEntry]
+  close_interceptors : Array[CloseInterceptorEntry]
+  request_frame_hook : Ref[(() -> Bool)?]
+  lifecycle_hook : Ref[((WindowLifecycleRequest) -> Bool)?]
+  lifecycle_requests : Array[WindowLifecycleRequest]
   snapshot_provider : Ref[(() -> WorkspaceSnapshot)?]
   captured_pointer_ids : Array[Int32]
+  mut split_overlay_plane : Bool
+  mut frame_requested : Bool
+  mut request_frame_count : Int32
+  mut disposed : Bool
   mut menu_bar_owner_gen : Int32
   mut clock_ms : Int64
   mut active_pointer_id : Int32
@@ -592,6 +642,9 @@ fn AppCore::register_overlay_layer(
     return
   }
   layer.set_clock_ms(self.clock_ms)
+  if self.split_overlay_plane {
+    ignore(self.scene.set_plane(layer.root_scene(), Some(OVERLAY_PLANE)))
+  }
   let id = self.next_hook_id
   self.next_hook_id = id + 1
   self.overlay_layers.push({ id, layer, })
@@ -809,6 +862,166 @@ fn AppCore::register_visual_hook(
 }
 
 ///|
+fn is_valid_finite_coord(v : Double) -> Bool {
+  !v.is_nan() && !v.is_inf()
+}
+
+///|
+fn is_valid_positive_size(v : Double) -> Bool {
+  !v.is_nan() && !v.is_inf() && v > 0.0
+}
+
+///|
+fn AppCore::register_close_interceptor(
+  self : AppCore,
+  scope : @delta.OwnerScope,
+  handler : () -> Bool,
+) -> Unit {
+  if !scope.is_alive() || self.disposed {
+    return
+  }
+  let id = self.next_hook_id
+  self.next_hook_id = id + 1
+  let cb = @delta.ScopedCell::new(self.rt, handler, owner=scope)
+  self.close_interceptors.push({ id, cb, })
+  scope.on_cleanup(() => {
+    cb.clear()
+    for i = 0; i < self.close_interceptors.length(); i = i + 1 {
+      if self.close_interceptors[i].id == id {
+        ignore(self.close_interceptors.remove(i))
+        break
+      }
+    }
+  })
+}
+
+///|
+fn AppCore::request_frame(self : AppCore) -> Bool {
+  if self.disposed {
+    return false
+  }
+  self.frame_requested = true
+  self.request_frame_count = self.request_frame_count + 1
+  match self.request_frame_hook.val {
+    Some(cb) => cb()
+    None => true
+  }
+}
+
+///|
+fn AppCore::emit_lifecycle_request(
+  self : AppCore,
+  req : WindowLifecycleRequest,
+) -> Bool {
+  if self.disposed {
+    return false
+  }
+  match self.lifecycle_hook.val {
+    Some(cb) => cb(req)
+    None => {
+      self.lifecycle_requests.push(req)
+      true
+    }
+  }
+}
+
+///|
+fn AppCore::request_open_window(
+  self : AppCore,
+  app_kind~ : Int32,
+  width~ : Double,
+  height~ : Double,
+  title~ : String,
+  flags~ : Int32,
+) -> Bool {
+  if self.disposed ||
+    app_kind < 0 ||
+    !is_valid_positive_size(width) ||
+    !is_valid_positive_size(height) {
+    return false
+  }
+  self.emit_lifecycle_request(
+    WindowLifecycleRequest::OpenWindow(app_kind~, width~, height~, title~, flags~),
+  )
+}
+
+///|
+fn AppCore::request_open_child_popup(
+  self : AppCore,
+  popup_id~ : Int32,
+  x~ : Double,
+  y~ : Double,
+  width~ : Double,
+  height~ : Double,
+  flags~ : Int32,
+) -> Bool {
+  if self.disposed ||
+    popup_id < 1 ||
+    !is_valid_finite_coord(x) ||
+    !is_valid_finite_coord(y) ||
+    !is_valid_positive_size(width) ||
+    !is_valid_positive_size(height) {
+    return false
+  }
+  self.emit_lifecycle_request(
+    WindowLifecycleRequest::OpenChildPopup(
+      popup_id~,
+      x~,
+      y~,
+      width~,
+      height~,
+      flags~,
+    ),
+  )
+}
+
+///|
+fn AppCore::request_update_child_popup_frame(
+  self : AppCore,
+  popup_id~ : Int32,
+  x~ : Double,
+  y~ : Double,
+  width~ : Double,
+  height~ : Double,
+  visible~ : Bool,
+) -> Bool {
+  if self.disposed ||
+    popup_id < 1 ||
+    !is_valid_finite_coord(x) ||
+    !is_valid_finite_coord(y) ||
+    !is_valid_positive_size(width) ||
+    !is_valid_positive_size(height) {
+    return false
+  }
+  self.emit_lifecycle_request(
+    WindowLifecycleRequest::UpdateChildPopupFrame(
+      popup_id~,
+      x~,
+      y~,
+      width~,
+      height~,
+      visible~,
+    ),
+  )
+}
+
+///|
+fn AppCore::request_set_window_title(self : AppCore, title : String) -> Bool {
+  if self.disposed {
+    return false
+  }
+  self.emit_lifecycle_request(WindowLifecycleRequest::SetWindowTitle(title~))
+}
+
+///|
+fn AppCore::request_close_window(self : AppCore, force~ : Bool) -> Bool {
+  if self.disposed {
+    return false
+  }
+  self.emit_lifecycle_request(WindowLifecycleRequest::CloseWindow(force~))
+}
+
+///|
 fn AppCore::register_probe_hook(
   self : AppCore,
   scope : @delta.OwnerScope,
@@ -920,6 +1133,96 @@ fn ViewCtx::on_workspace_action(
   handler : (Int32, Int32, Int32) -> Unit,
 ) -> Unit {
   self.core.register_workspace_hook(self.owner, handler)
+}
+
+///|
+/// Requests a frame wake for this window (`D-01`). In native hosts, invokes the
+/// thread-safe C `prism_request_frame` wake registry; in isomorphic hosts, records
+/// the frame request and returns `true` while live.
+pub fn ViewCtx::request_frame(self : ViewCtx) -> Bool {
+  self.core.request_frame()
+}
+
+///|
+/// Registers a scope-bound asynchronous close interceptor (`D-04`).
+/// When `HostEvent::CloseRequested` arrives, returning `false` vetoes the close
+/// and keeps the window alive; returning `true` allows the window to close.
+/// Automatically cleared when `scope` (defaulting to `self.owner`) disposes.
+pub fn ViewCtx::on_close_requested(
+  self : ViewCtx,
+  cb : () -> Bool,
+  scope? : @delta.OwnerScope,
+) -> Unit {
+  let owner = match scope {
+    Some(s) => s
+    None => self.owner
+  }
+  self.core.register_close_interceptor(owner, cb)
+}
+
+///|
+/// Requests the native host to asynchronously open a new top-level window (`D-04`).
+pub fn ViewCtx::request_open_window(
+  self : ViewCtx,
+  app_kind~ : Int32 = APP_KIND_CUSTOM,
+  width~ : Double = 800.0,
+  height~ : Double = 600.0,
+  title~ : String = "",
+  flags~ : Int32 = 0,
+) -> Bool {
+  self.core.request_open_window(app_kind~, width~, height~, title~, flags~)
+}
+
+///|
+/// Requests the native host to asynchronously open a child popup window (`D-04`).
+pub fn ViewCtx::request_open_child_popup(
+  self : ViewCtx,
+  popup_id~ : Int32,
+  x~ : Double,
+  y~ : Double,
+  width~ : Double,
+  height~ : Double,
+  flags~ : Int32 = 0,
+) -> Bool {
+  self.core.request_open_child_popup(popup_id~, x~, y~, width~, height~, flags~)
+}
+
+///|
+/// Requests the native host to asynchronously update an existing child popup's
+/// logical frame and visibility (`D-04`).
+pub fn ViewCtx::request_update_child_popup_frame(
+  self : ViewCtx,
+  popup_id~ : Int32,
+  x~ : Double,
+  y~ : Double,
+  width~ : Double,
+  height~ : Double,
+  visible~ : Bool = true,
+) -> Bool {
+  self.core.request_update_child_popup_frame(
+    popup_id~,
+    x~,
+    y~,
+    width~,
+    height~,
+    visible~,
+  )
+}
+
+///|
+/// Requests the native host to asynchronously update this window's OS title (`D-04`).
+pub fn ViewCtx::request_set_window_title(self : ViewCtx, title : String) -> Bool {
+  self.core.request_set_window_title(title)
+}
+
+///|
+/// Requests the native host to asynchronously close this window (e.g. after
+/// async drain following an intercepted `HostEvent::CloseRequested`, `D-04`).
+pub fn ViewCtx::request_close_window(
+  self : ViewCtx,
+  force~ : Bool = false,
+) -> Bool {
+  self.core.request_close_window(force~)
 }
 
 ///|
@@ -1275,6 +1578,7 @@ pub struct BoxBuilder {
   priv scene_node : @locus.SceneNodeId
   priv parent_a11y : @a11y.A11yNodeId
   priv a11y_node_ref : Ref[@a11y.A11yNodeId]
+  priv a11y_id_ref : Ref[String]
   priv delegated_scroll_parent : Bool
 }
 
@@ -1282,6 +1586,7 @@ pub struct BoxBuilder {
 /// Creates a Run-Once box element inside its own child `@delta.OwnerScope`.
 pub fn box(ctx : ViewCtx) -> BoxBuilder {
   let a11y_node_ref = Ref(@a11y.A11yNodeId::none())
+  let a11y_id_ref = Ref("")
   match ctx.core.rt.try_create_child_scope(owner=ctx.owner) {
     Some(scope) => {
       let scene_node = ctx.core.scene.create_node(
@@ -1302,6 +1607,7 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
         scene_node,
         parent_a11y: ctx.parent_a11y,
         a11y_node_ref,
+        a11y_id_ref,
         delegated_scroll_parent: ctx.delegated_scroll_parent,
       }
     }
@@ -1313,6 +1619,7 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
         scene_node: @locus.SceneNodeId::none(),
         parent_a11y: ctx.parent_a11y,
         a11y_node_ref,
+        a11y_id_ref,
         delegated_scroll_parent: ctx.delegated_scroll_parent,
       }
   }
@@ -1442,7 +1749,7 @@ pub fn BoxBuilder::a11y(
   on_action? : (@a11y.A11yAction) -> Bool,
 ) -> Unit {
   match self.scope {
-    Some(scope) if self.scene_node.is_valid() => {
+    Some(scope) if scope.is_alive() && self.scene_node.is_valid() => {
       if self.a11y_node_ref.val.is_valid() {
         ignore(self.core.a11y.unregister_node(self.a11y_node_ref.val))
       }
@@ -1456,6 +1763,7 @@ pub fn BoxBuilder::a11y(
           scene_node=self.scene_node,
           focus_node?,
           is_modal~,
+          identifier=self.a11y_id_ref.val,
         ),
         parent=self.parent_a11y,
         on_action?,
@@ -1468,6 +1776,20 @@ pub fn BoxBuilder::a11y(
     }
     _ => ()
   }
+}
+
+///|
+/// Sets a stable accessibility identifier (`a11y_id`) on this box's accessibility
+/// node. Works whether called before or after `.a11y(...)`; if called with a
+/// non-empty identifier before `.a11y(...)`, registers a default `Group` a11y node.
+pub fn BoxBuilder::a11y_id(self : BoxBuilder, id : String) -> BoxBuilder {
+  self.a11y_id_ref.val = id
+  if self.a11y_node_ref.val.is_valid() {
+    ignore(self.core.a11y.set_identifier(self.a11y_node_ref.val, id))
+  } else if id.length() > 0 {
+    self.a11y()
+  }
+  self
 }
 
 ///|
@@ -1542,6 +1864,8 @@ pub struct TextBuilder {
   priv scene_node : @locus.SceneNodeId
   priv parent_a11y : @a11y.A11yNodeId
   priv a11y_node_ref : Ref[@a11y.A11yNodeId]
+  priv a11y_id_ref : Ref[String]
+  priv a11y_effect : Ref[@delta.EffectHandle?]
   priv content_fn : @delta.ScopedCell[() -> String]
   priv text_style_ref : Ref[@layout.TextStyle]
   priv color_source : Ref[TextColorSource]
@@ -1615,6 +1939,8 @@ pub fn text(
     TextColorSource::Static(resolved_color),
   )
   let pointer_events_ref = Ref(@locus.PointerEvents::Auto)
+  let a11y_id_ref = Ref("")
+  let a11y_effect : Ref[@delta.EffectHandle?] = Ref(None)
   match ctx.core.rt.try_create_child_scope(owner=ctx.owner) {
     Some(scope) => {
       let content_fn = @delta.ScopedCell::new(
@@ -1623,6 +1949,7 @@ pub fn text(
         owner=scope,
       )
       scope.on_cleanup(() => {
+        a11y_effect.val = None
         color_source.val = TextColorSource::Static(resolved_color)
       })
       let scene_node = ctx.core.scene.create_node(
@@ -1655,6 +1982,8 @@ pub fn text(
         scene_node,
         parent_a11y: ctx.parent_a11y,
         a11y_node_ref: Ref(@a11y.A11yNodeId::none()),
+        a11y_id_ref,
+        a11y_effect,
         content_fn,
         text_style_ref,
         color_source,
@@ -1669,6 +1998,8 @@ pub fn text(
         scene_node: @locus.SceneNodeId::none(),
         parent_a11y: ctx.parent_a11y,
         a11y_node_ref: Ref(@a11y.A11yNodeId::none()),
+        a11y_id_ref,
+        a11y_effect: Ref(None),
         content_fn: @delta.ScopedCell::empty(ctx.core.rt, owner=ctx.owner),
         text_style_ref,
         color_source,
@@ -1787,11 +2118,23 @@ pub fn TextBuilder::a11y(
 ) -> Unit {
   match self.scope {
     Some(scope) if scope.is_alive() && self.scene_node.is_valid() => {
+      match self.a11y_effect.val {
+        Some(eff) => {
+          eff.dispose()
+          self.a11y_effect.val = None
+        }
+        None => ()
+      }
       if self.a11y_node_ref.val.is_valid() {
         ignore(self.core.a11y.unregister_node(self.a11y_node_ref.val))
       }
       let aid = self.core.a11y.register_node(
-        @a11y.A11yNodeOptions::new(role, name~, scene_node=self.scene_node),
+        @a11y.A11yNodeOptions::new(
+          role,
+          name~,
+          scene_node=self.scene_node,
+          identifier=self.a11y_id_ref.val,
+        ),
         parent=self.parent_a11y,
       )
       self.a11y_node_ref.val = aid
@@ -1800,25 +2143,39 @@ pub fn TextBuilder::a11y(
         scope.on_cleanup(() => ignore(a11y.unregister_node(aid)))
         if bind_value {
           let content_ref = self.content_fn
-          ignore(
-            scope.with_scope(() => {
-              @delta.autorun_with_options(
-                self.core.rt,
-                scheduler=self.core.scheduler,
-                _ctx => {
-                  match content_ref.get() {
-                    Some(f) => ignore(a11y.set_value(aid, f()))
-                    None => ()
-                  }
-                },
-              )
-            }),
-          )
+          let eff = scope.with_scope(() => {
+            @delta.autorun_with_options(
+              self.core.rt,
+              scheduler=self.core.scheduler,
+              _ctx => {
+                match content_ref.get() {
+                  Some(f) => ignore(a11y.set_value(aid, f()))
+                  None => ()
+                }
+              },
+            )
+          })
+          self.a11y_effect.val = Some(eff)
         }
       }
     }
     _ => ()
   }
+}
+
+///|
+/// Sets a stable accessibility identifier (`a11y_id`) on this text element's
+/// accessibility node. Works whether called before or after `.a11y(...)`; if
+/// called with a non-empty identifier before `.a11y(...)`, registers a default
+/// text accessibility node.
+pub fn TextBuilder::a11y_id(self : TextBuilder, id : String) -> TextBuilder {
+  self.a11y_id_ref.val = id
+  if self.a11y_node_ref.val.is_valid() {
+    ignore(self.core.a11y.set_identifier(self.a11y_node_ref.val, id))
+  } else if id.length() > 0 {
+    self.a11y()
+  }
+  self
 }
 
 ///|
@@ -1861,6 +2218,8 @@ pub struct ButtonBuilder {
   priv scene_node : @locus.SceneNodeId
   priv parent_a11y : @a11y.A11yNodeId
   priv a11y_node_ref : Ref[@a11y.A11yNodeId]
+  priv a11y_id_ref : Ref[String]
+  priv a11y_effect : Ref[@delta.EffectHandle?]
   priv a11y_action_mask_ref : Ref[Int32]
   priv focus_node_ref : Ref[@focus.FocusId]
   priv focus_key_listener_ref : Ref[@focus.KeyListenerId]
@@ -2006,6 +2365,8 @@ pub fn button(
   let radii_ref = Ref(@locus.CornerRadii::uniform(6.0))
   let stroke_ref : Ref[@locus.StrokeStyle?] = Ref(None)
   let disabled_effect : Ref[@delta.EffectHandle?] = Ref(None)
+  let a11y_id_ref = Ref("")
+  let a11y_effect : Ref[@delta.EffectHandle?] = Ref(None)
   let focus_node_ref = Ref(@focus.FocusId::none())
   let focus_key_listener_ref = Ref(@focus.KeyListenerId::none())
   match ctx.core.rt.try_create_child_scope(owner=ctx.owner) {
@@ -2034,6 +2395,7 @@ pub fn button(
       let cursors = ctx.core.cursors
       scope.on_cleanup(() => {
         disabled_effect.val = None
+        a11y_effect.val = None
         ignore(cursors.clear_cursor(scene_node))
       })
       ignore(ctx.core.scene.append_child(ctx.parent_scene, scene_node))
@@ -2128,6 +2490,8 @@ pub fn button(
         scene_node,
         parent_a11y: ctx.parent_a11y,
         a11y_node_ref: Ref(@a11y.A11yNodeId::none()),
+        a11y_id_ref,
+        a11y_effect,
         a11y_action_mask_ref: Ref(0),
         focus_node_ref,
         focus_key_listener_ref,
@@ -2163,6 +2527,8 @@ pub fn button(
         scene_node: @locus.SceneNodeId::none(),
         parent_a11y: ctx.parent_a11y,
         a11y_node_ref: Ref(@a11y.A11yNodeId::none()),
+        a11y_id_ref,
+        a11y_effect: Ref(None),
         a11y_action_mask_ref: Ref(0),
         focus_node_ref,
         focus_key_listener_ref,
@@ -2485,6 +2851,13 @@ pub fn ButtonBuilder::a11y(
 ) -> Unit {
   match self.scope {
     Some(scope) if scope.is_alive() && self.scene_node.is_valid() => {
+      match self.a11y_effect.val {
+        Some(eff) => {
+          eff.dispose()
+          self.a11y_effect.val = None
+        }
+        None => ()
+      }
       if self.a11y_node_ref.val.is_valid() {
         ignore(self.core.a11y.unregister_node(self.a11y_node_ref.val))
       }
@@ -2553,6 +2926,7 @@ pub fn ButtonBuilder::a11y(
           action_mask~,
           scene_node=self.scene_node,
           focus_node?=effective_focus_node,
+          identifier=self.a11y_id_ref.val,
         ),
         parent=self.parent_a11y,
         on_action=resolved_handler,
@@ -2564,25 +2938,42 @@ pub fn ButtonBuilder::a11y(
         scope.on_cleanup(() => ignore(a11y.unregister_node(aid)))
         if name is None {
           let lbl_ref = self.label_fn
-          ignore(
-            scope.with_scope(() => {
-              @delta.autorun_with_options(
-                self.core.rt,
-                scheduler=self.core.scheduler,
-                _ctx => {
-                  match lbl_ref.get() {
-                    Some(f) => ignore(a11y.set_name(aid, f()))
-                    None => ()
-                  }
-                },
-              )
-            }),
-          )
+          let eff = scope.with_scope(() => {
+            @delta.autorun_with_options(
+              self.core.rt,
+              scheduler=self.core.scheduler,
+              _ctx => {
+                match lbl_ref.get() {
+                  Some(f) => ignore(a11y.set_name(aid, f()))
+                  None => ()
+                }
+              },
+            )
+          })
+          self.a11y_effect.val = Some(eff)
         }
       }
     }
     _ => ()
   }
+}
+
+///|
+/// Sets a stable accessibility identifier (`a11y_id`) on this button's
+/// accessibility node. Works whether called before or after `.a11y(...)`; if
+/// called with a non-empty identifier before `.a11y(...)`, registers a default
+/// `Button` accessibility node.
+pub fn ButtonBuilder::a11y_id(
+  self : ButtonBuilder,
+  id : String,
+) -> ButtonBuilder {
+  self.a11y_id_ref.val = id
+  if self.a11y_node_ref.val.is_valid() {
+    ignore(self.core.a11y.set_identifier(self.a11y_node_ref.val, id))
+  } else if id.length() > 0 {
+    self.a11y()
+  }
+  self
 }
 
 ///|

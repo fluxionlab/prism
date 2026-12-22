@@ -7,6 +7,238 @@
 
 #include "moonbit.h"
 
+#if defined(_WIN32)
+/*
+ * Private Win32 kernel32 SRWLOCK / CONDITION_VARIABLE forward declarations
+ * (strictly confined to spine_stub.c, never in spine_abi.h, zero <windows.h>).
+ * Under MSVC LLP64: DWORD / ULONG -> unsigned long, BOOL -> int, INFINITE -> 0xFFFFFFFFUL.
+ */
+typedef struct prism_win_srwlock {
+  void *ptr;
+} prism_win_srwlock_t;
+
+typedef struct prism_win_condvar {
+  void *ptr;
+} prism_win_condvar_t;
+
+__declspec(dllimport) void __stdcall AcquireSRWLockExclusive(prism_win_srwlock_t *lock);
+__declspec(dllimport) void __stdcall ReleaseSRWLockExclusive(prism_win_srwlock_t *lock);
+__declspec(dllimport) int __stdcall SleepConditionVariableSRW(
+    prism_win_condvar_t *cond,
+    prism_win_srwlock_t *lock,
+    unsigned long timeout_ms,
+    unsigned long flags);
+__declspec(dllimport) void __stdcall WakeAllConditionVariable(prism_win_condvar_t *cond);
+
+#define PRISM_WIN_INFINITE 0xFFFFFFFFUL
+static prism_win_srwlock_t g_wake_lock = {NULL};
+static prism_win_condvar_t g_wake_cond = {NULL};
+
+static void prism_wake_lock(void) {
+  AcquireSRWLockExclusive(&g_wake_lock);
+}
+
+static void prism_wake_unlock(void) {
+  ReleaseSRWLockExclusive(&g_wake_lock);
+}
+
+static void prism_wake_cond_wait(void) {
+  (void)SleepConditionVariableSRW(&g_wake_cond, &g_wake_lock, PRISM_WIN_INFINITE, 0UL);
+}
+
+static void prism_wake_cond_broadcast(void) {
+  WakeAllConditionVariable(&g_wake_cond);
+}
+#else
+#include <pthread.h>
+
+static pthread_mutex_t g_wake_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_wake_cond = PTHREAD_COND_INITIALIZER;
+
+static void prism_wake_lock(void) {
+  (void)pthread_mutex_lock(&g_wake_lock);
+}
+
+static void prism_wake_unlock(void) {
+  (void)pthread_mutex_unlock(&g_wake_lock);
+}
+
+static void prism_wake_cond_wait(void) {
+  (void)pthread_cond_wait(&g_wake_cond, &g_wake_lock);
+}
+
+static void prism_wake_cond_broadcast(void) {
+  (void)pthread_cond_broadcast(&g_wake_cond);
+}
+#endif
+
+typedef struct prism_wake_slot {
+  uint64_t window_handle;
+  prism_wake_fn fn;
+  void *user_data;
+  int32_t active;
+  int32_t unregistering;
+  int32_t in_flight;
+} prism_wake_slot_t;
+
+/* Non-compacting slot table so integer slot indices remain stable across unlock/re-lock. */
+static prism_wake_slot_t *g_wake_slots = NULL;
+static size_t g_wake_slot_cap = 0;
+
+int32_t prism_register_wake(
+    uint64_t window_handle,
+    prism_wake_fn fn,
+    void *user_data) {
+  if (fn == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  prism_wake_lock();
+  size_t free_idx = g_wake_slot_cap;
+  for (size_t i = 0; i < g_wake_slot_cap; i++) {
+    prism_wake_slot_t *s = &g_wake_slots[i];
+    if (s->active || s->unregistering) {
+      if (s->window_handle == window_handle) {
+        prism_wake_unlock();
+        return PRISM_ERR_WINDOW_ALREADY_REGISTERED;
+      }
+    } else if (s->in_flight == 0 && free_idx == g_wake_slot_cap) {
+      free_idx = i;
+    }
+  }
+  if (free_idx == g_wake_slot_cap) {
+    size_t next_cap = (g_wake_slot_cap == 0) ? 16U : (g_wake_slot_cap * 2U);
+    prism_wake_slot_t *next =
+        (prism_wake_slot_t *)realloc(g_wake_slots, next_cap * sizeof(prism_wake_slot_t));
+    if (next == NULL) {
+      prism_wake_unlock();
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
+    memset(next + g_wake_slot_cap, 0, (next_cap - g_wake_slot_cap) * sizeof(prism_wake_slot_t));
+    g_wake_slots = next;
+    free_idx = g_wake_slot_cap;
+    g_wake_slot_cap = next_cap;
+  }
+  prism_wake_slot_t *dst = &g_wake_slots[free_idx];
+  dst->window_handle = window_handle;
+  dst->fn = fn;
+  dst->user_data = user_data;
+  dst->active = 1;
+  dst->unregistering = 0;
+  dst->in_flight = 0;
+  prism_wake_unlock();
+  return PRISM_OK;
+}
+
+int32_t prism_unregister_wake(
+    uint64_t window_handle,
+    void *expected_user_data) {
+  prism_wake_lock();
+  size_t found_idx = g_wake_slot_cap;
+  for (size_t i = 0; i < g_wake_slot_cap; i++) {
+    if (g_wake_slots[i].active && g_wake_slots[i].window_handle == window_handle) {
+      found_idx = i;
+      break;
+    }
+  }
+  if (found_idx == g_wake_slot_cap) {
+    prism_wake_unlock();
+    return PRISM_ERR_WINDOW_NOT_REGISTERED;
+  }
+  if (g_wake_slots[found_idx].user_data != expected_user_data) {
+    prism_wake_unlock();
+    return PRISM_ERR_INVALID_ARG;
+  }
+  g_wake_slots[found_idx].active = 0;
+  g_wake_slots[found_idx].unregistering = 1;
+  while (g_wake_slots[found_idx].in_flight > 0) {
+    prism_wake_cond_wait();
+  }
+  g_wake_slots[found_idx].window_handle = 0ULL;
+  g_wake_slots[found_idx].fn = NULL;
+  g_wake_slots[found_idx].user_data = NULL;
+  g_wake_slots[found_idx].active = 0;
+  g_wake_slots[found_idx].unregistering = 0;
+  g_wake_slots[found_idx].in_flight = 0;
+  prism_wake_cond_broadcast();
+  prism_wake_unlock();
+  return PRISM_OK;
+}
+
+int32_t prism_request_frame(uint64_t window_handle) {
+  size_t stack_idxs[16];
+  prism_wake_fn stack_fns[16];
+  void *stack_uds[16];
+  size_t *idxs = stack_idxs;
+  prism_wake_fn *fns = stack_fns;
+  void **uds = stack_uds;
+  size_t match_count = 0;
+
+  prism_wake_lock();
+  size_t needed = 0;
+  for (size_t i = 0; i < g_wake_slot_cap; i++) {
+    prism_wake_slot_t *s = &g_wake_slots[i];
+    if (s->active && s->fn != NULL &&
+        (window_handle == 0ULL || s->window_handle == 0ULL ||
+         s->window_handle == window_handle)) {
+      needed += 1U;
+    }
+  }
+  if (needed == 0U) {
+    prism_wake_unlock();
+    return 0;
+  }
+  if (needed > 16U) {
+    idxs = (size_t *)malloc(needed * sizeof(size_t));
+    fns = (prism_wake_fn *)malloc(needed * sizeof(prism_wake_fn));
+    uds = (void **)malloc(needed * sizeof(void *));
+    if (idxs == NULL || fns == NULL || uds == NULL) {
+      free(idxs);
+      free(fns);
+      free(uds);
+      prism_wake_unlock();
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
+  }
+  for (size_t i = 0; i < g_wake_slot_cap && match_count < needed; i++) {
+    prism_wake_slot_t *s = &g_wake_slots[i];
+    if (s->active && s->fn != NULL &&
+        (window_handle == 0ULL || s->window_handle == 0ULL ||
+         s->window_handle == window_handle)) {
+      s->in_flight += 1;
+      idxs[match_count] = i;
+      fns[match_count] = s->fn;
+      uds[match_count] = s->user_data;
+      match_count += 1U;
+    }
+  }
+  prism_wake_unlock();
+
+  for (size_t k = 0; k < match_count; k++) {
+    fns[k](uds[k], window_handle);
+  }
+
+  prism_wake_lock();
+  int need_broadcast = 0;
+  for (size_t k = 0; k < match_count; k++) {
+    prism_wake_slot_t *s = &g_wake_slots[idxs[k]];
+    s->in_flight -= 1;
+    if (s->in_flight == 0 && s->unregistering) {
+      need_broadcast = 1;
+    }
+  }
+  if (need_broadcast) {
+    prism_wake_cond_broadcast();
+  }
+  prism_wake_unlock();
+
+  if (idxs != stack_idxs) {
+    free(idxs);
+    free(fns);
+    free(uds);
+  }
+  return (int32_t)match_count;
+}
+
 static prism_host_vtable_t g_host_vtable;
 static int32_t g_has_host_vtable = 0;
 
@@ -24,6 +256,15 @@ static int32_t g_has_shell_vtable = 0;
 
 static prism_window_image_vtable_t g_image_vtable;
 static int32_t g_has_image_vtable = 0;
+
+static prism_window_overlay_vtable_t g_overlay_vtable;
+static int32_t g_has_overlay_vtable = 0;
+
+static prism_window_lifecycle_vtable_t g_lifecycle_vtable;
+static int32_t g_has_lifecycle_vtable = 0;
+
+static prism_window_native_slot_vtable_t g_native_slot_vtable;
+static int32_t g_has_native_slot_vtable = 0;
 
 static int32_t g_last_window_error = PRISM_OK;
 
@@ -301,6 +542,66 @@ void prism_spine_clear_window_image_vtable(void) {
   g_has_image_vtable = 0;
 }
 
+int32_t prism_spine_set_window_overlay_vtable(
+    const prism_window_overlay_vtable_t *vtable) {
+  if (vtable == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (vtable->abi_version != PRISM_WINDOW_OVERLAY_ABI_VERSION ||
+      vtable->struct_size != (uint32_t)sizeof(prism_window_overlay_vtable_t)) {
+    return PRISM_ERR_UNSUPPORTED_VERSION;
+  }
+  if (vtable->on_overlay_frame_commit == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  g_overlay_vtable = *vtable;
+  g_has_overlay_vtable = 1;
+  return PRISM_OK;
+}
+
+void prism_spine_clear_window_overlay_vtable(void) {
+  memset(&g_overlay_vtable, 0, sizeof(g_overlay_vtable));
+  g_has_overlay_vtable = 0;
+}
+
+int32_t prism_spine_set_window_lifecycle_vtable(
+    const prism_window_lifecycle_vtable_t *vtable) {
+  if (vtable == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (vtable->abi_version != PRISM_WINDOW_LIFECYCLE_ABI_VERSION ||
+      vtable->struct_size != (uint32_t)sizeof(prism_window_lifecycle_vtable_t)) {
+    return PRISM_ERR_UNSUPPORTED_VERSION;
+  }
+  g_lifecycle_vtable = *vtable;
+  g_has_lifecycle_vtable = 1;
+  return PRISM_OK;
+}
+
+void prism_spine_clear_window_lifecycle_vtable(void) {
+  memset(&g_lifecycle_vtable, 0, sizeof(g_lifecycle_vtable));
+  g_has_lifecycle_vtable = 0;
+}
+
+int32_t prism_spine_set_window_native_slot_vtable(
+    const prism_window_native_slot_vtable_t *vtable) {
+  if (vtable == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (vtable->abi_version != PRISM_WINDOW_NATIVE_SLOT_ABI_VERSION ||
+      vtable->struct_size != (uint32_t)sizeof(prism_window_native_slot_vtable_t)) {
+    return PRISM_ERR_UNSUPPORTED_VERSION;
+  }
+  g_native_slot_vtable = *vtable;
+  g_has_native_slot_vtable = 1;
+  return PRISM_OK;
+}
+
+void prism_spine_clear_window_native_slot_vtable(void) {
+  memset(&g_native_slot_vtable, 0, sizeof(g_native_slot_vtable));
+  g_has_native_slot_vtable = 0;
+}
+
 int32_t prism_spine_last_window_error(void) {
   return g_last_window_error;
 }
@@ -453,6 +754,120 @@ int32_t prism_stub_has_host_vtable(void) {
 
 int32_t prism_stub_has_window_vtable(void) {
   return g_has_window_vtable;
+}
+
+int32_t prism_stub_has_window_overlay_vtable(void) {
+  return (g_has_overlay_vtable && g_overlay_vtable.on_overlay_frame_commit != NULL) ? 1 : 0;
+}
+
+int32_t prism_stub_request_frame(uint64_t window_handle) {
+  return prism_request_frame(window_handle);
+}
+
+int32_t prism_stub_window_request_open_window(
+    uint64_t window_handle,
+    int32_t app_kind,
+    double width,
+    double height,
+    moonbit_string_t title,
+    int32_t flags) {
+  if (!g_has_lifecycle_vtable || g_lifecycle_vtable.request_open_window == NULL) {
+    return PRISM_ERR_NO_VTABLE;
+  }
+  if (app_kind < 0 || !isfinite(width) || !isfinite(height) ||
+      width <= 0.0 || height <= 0.0) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  int32_t title_len = (title != NULL) ? (int32_t)Moonbit_array_length(title) : 0;
+  return g_lifecycle_vtable.request_open_window(
+      g_lifecycle_vtable.user_data,
+      window_handle,
+      app_kind,
+      width,
+      height,
+      (const uint16_t *)title,
+      title_len,
+      (uint32_t)flags);
+}
+
+int32_t prism_stub_window_request_open_child_popup(
+    uint64_t window_handle,
+    int32_t popup_id,
+    double x,
+    double y,
+    double width,
+    double height,
+    int32_t flags) {
+  if (!g_has_lifecycle_vtable || g_lifecycle_vtable.request_open_child_popup == NULL) {
+    return PRISM_ERR_NO_VTABLE;
+  }
+  if (popup_id < 1 || !isfinite(x) || !isfinite(y) ||
+      !isfinite(width) || !isfinite(height) ||
+      width <= 0.0 || height <= 0.0) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  return g_lifecycle_vtable.request_open_child_popup(
+      g_lifecycle_vtable.user_data,
+      window_handle,
+      popup_id,
+      x,
+      y,
+      width,
+      height,
+      (uint32_t)flags);
+}
+
+int32_t prism_stub_window_request_update_child_popup_frame(
+    uint64_t window_handle,
+    int32_t popup_id,
+    double x,
+    double y,
+    double width,
+    double height,
+    int32_t visible) {
+  if (!g_has_lifecycle_vtable || g_lifecycle_vtable.request_update_child_popup_frame == NULL) {
+    return PRISM_ERR_NO_VTABLE;
+  }
+  if (popup_id < 1 || !isfinite(x) || !isfinite(y) ||
+      !isfinite(width) || !isfinite(height) ||
+      width <= 0.0 || height <= 0.0) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  return g_lifecycle_vtable.request_update_child_popup_frame(
+      g_lifecycle_vtable.user_data,
+      window_handle,
+      popup_id,
+      x,
+      y,
+      width,
+      height,
+      visible ? 1 : 0);
+}
+
+int32_t prism_stub_window_request_set_window_title(
+    uint64_t window_handle,
+    moonbit_string_t title) {
+  if (!g_has_lifecycle_vtable || g_lifecycle_vtable.request_set_window_title == NULL) {
+    return PRISM_ERR_NO_VTABLE;
+  }
+  int32_t title_len = (title != NULL) ? (int32_t)Moonbit_array_length(title) : 0;
+  return g_lifecycle_vtable.request_set_window_title(
+      g_lifecycle_vtable.user_data,
+      window_handle,
+      (const uint16_t *)title,
+      title_len);
+}
+
+int32_t prism_stub_window_request_close_window(
+    uint64_t window_handle,
+    int32_t force) {
+  if (!g_has_lifecycle_vtable || g_lifecycle_vtable.request_close_window == NULL) {
+    return PRISM_ERR_NO_VTABLE;
+  }
+  return g_lifecycle_vtable.request_close_window(
+      g_lifecycle_vtable.user_data,
+      window_handle,
+      force ? 1 : 0);
 }
 
 void prism_stub_store_last_window_error(int32_t err_code) {
@@ -683,6 +1098,34 @@ void prism_stub_window_emit_image_update(uint64_t window_handle, moonbit_bytes_t
   int32_t len = (update_bytes != NULL) ? (int32_t)Moonbit_array_length(update_bytes) : 0;
   g_image_vtable.on_image_update(
       g_image_vtable.user_data,
+      window_handle,
+      (const uint8_t *)update_bytes,
+      len);
+}
+
+void prism_stub_window_emit_overlay_frame_commit(
+    uint64_t window_handle,
+    moonbit_bytes_t commit_bytes) {
+  if (!g_has_overlay_vtable || g_overlay_vtable.on_overlay_frame_commit == NULL) {
+    return;
+  }
+  int32_t len = (commit_bytes != NULL) ? (int32_t)Moonbit_array_length(commit_bytes) : 0;
+  g_overlay_vtable.on_overlay_frame_commit(
+      g_overlay_vtable.user_data,
+      window_handle,
+      (const uint8_t *)commit_bytes,
+      len);
+}
+
+void prism_stub_window_emit_native_slot_update(
+    uint64_t window_handle,
+    moonbit_bytes_t update_bytes) {
+  if (!g_has_native_slot_vtable || g_native_slot_vtable.on_native_slot_update == NULL) {
+    return;
+  }
+  int32_t len = (update_bytes != NULL) ? (int32_t)Moonbit_array_length(update_bytes) : 0;
+  g_native_slot_vtable.on_native_slot_update(
+      g_native_slot_vtable.user_data,
       window_handle,
       (const uint8_t *)update_bytes,
       len);

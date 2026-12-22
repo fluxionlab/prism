@@ -122,6 +122,8 @@ pub const EVENT_TAG_CLIPBOARD_PASTE : Int32 = 22
 
 pub const EVENT_TAG_CLOSE : Int32 = 6
 
+pub const EVENT_TAG_CLOSE_REQUESTED : Int32 = 30
+
 pub const EVENT_TAG_DRAG_DROP : Int32 = 28
 
 pub const EVENT_TAG_DRAG_ENTER : Int32 = 25
@@ -129,6 +131,8 @@ pub const EVENT_TAG_DRAG_ENTER : Int32 = 25
 pub const EVENT_TAG_DRAG_LEAVE : Int32 = 27
 
 pub const EVENT_TAG_DRAG_OVER : Int32 = 26
+
+pub const EVENT_TAG_EXTERNAL_FOCUS_CHANGED : Int32 = 29
 
 pub const EVENT_TAG_IDLE_TICK : Int32 = 9
 
@@ -324,6 +328,32 @@ pub const MODIFIER_META : Int32 = 8
 
 pub const MODIFIER_SHIFT : Int32 = 1
 
+pub const NATIVE_SLOT_FLAGS_VALID_MASK : Int32 = 3
+
+pub const NATIVE_SLOT_FLAG_HAS_CLIP : Int32 = 2
+
+pub const NATIVE_SLOT_FLAG_VISIBLE : Int32 = 1
+
+pub const NATIVE_SLOT_ID_MIN : Int32 = 1
+
+pub const NATIVE_SLOT_KIND_EXTERNAL_VIEW : Int32 = 1
+
+pub const NATIVE_SLOT_KIND_MAX : Int32 = 2
+
+pub const NATIVE_SLOT_KIND_MIN : Int32 = 1
+
+pub const NATIVE_SLOT_KIND_VIDEO_SURFACE : Int32 = 2
+
+pub const NATIVE_SLOT_RECORD_BYTES : Int32 = 96
+
+pub const NATIVE_SLOT_UPDATE_FLAGS_VALID_MASK : Int32 = 1
+
+pub const NATIVE_SLOT_UPDATE_FLAG_FULL_RESET : Int32 = 1
+
+pub const NATIVE_SLOT_UPDATE_HEADER_BYTES : Int32 = 32
+
+pub const NATIVE_SLOT_UPDATE_MAGIC : UInt32 = 0x534D5250
+
 pub const PROBE_STEP_MAX : Int32 = 5
 
 pub const PROBE_STEP_MIN : Int32 = 1
@@ -372,7 +402,7 @@ pub const WORKSPACE_ACTION_TOGGLE_MENU_SAVE_ENABLED : Int32 = 11
 
 pub const WORKSPACE_ACTION_TOGGLE_TREE_NODE : Int32 = 4
 
-pub fn a11y_node_record_aligned_bytes(Int32, Int32, Int32) -> Int32
+pub fn a11y_node_record_aligned_bytes(Int32, Int32, Int32, identifier_utf16_len? : Int32) -> Int32
 
 pub fn a11y_update_upserts_offset(Int32) -> Int32
 
@@ -385,6 +415,8 @@ pub fn decode_host_event(Bytes) -> Result[HostEvent, ProtocolError]
 pub fn decode_image_update(Bytes) -> Result[ImageUpdateWire, ProtocolError]
 
 pub fn decode_menu_update(Bytes) -> Result[MenuUpdateWire, ProtocolError]
+
+pub fn decode_native_slot_update(Bytes) -> Result[NativeSlotUpdateWire, ProtocolError]
 
 pub fn decode_text_measure_query(Bytes) -> Result[TextMeasureQueryWire, ProtocolError]
 
@@ -404,6 +436,8 @@ pub fn encode_image_update(ImageUpdateWire) -> Result[Bytes, ProtocolError]
 
 pub fn encode_menu_update(MenuUpdateWire) -> Result[Bytes, ProtocolError]
 
+pub fn encode_native_slot_update(NativeSlotUpdateWire) -> Result[Bytes, ProtocolError]
+
 pub fn encode_text_measure_query(TextMeasureQueryWire) -> Result[Bytes, ProtocolError]
 
 pub fn encode_text_measure_result(TextMeasureResultWire) -> Result[Bytes, ProtocolError]
@@ -421,6 +455,8 @@ pub fn image_upsert_record_aligned_bytes(Int32) -> Int32
 pub fn menu_node_record_aligned_bytes(Int32, Int32, Int32) -> Int32
 
 pub fn menu_update_upserts_offset(Int32, Int32) -> Int32
+
+pub fn native_slot_update_upserts_offset(Int32) -> Int32
 
 // Errors
 
@@ -446,6 +482,7 @@ pub(all) struct A11yNodeRecordWire {
   children : Array[Int32]
   name : String
   value : String
+  identifier : String
 }
 
 #derive(Eq, @debug.Debug)
@@ -533,6 +570,8 @@ pub(all) enum HostEvent {
   DragOver(x~ : Double, y~ : Double, allowed_effects~ : Int32, data_kind~ : Int32, modifiers~ : Int32, text~ : String, paths~ : Array[String])
   DragLeave
   DragDrop(x~ : Double, y~ : Double, allowed_effects~ : Int32, data_kind~ : Int32, modifiers~ : Int32, text~ : String, paths~ : Array[String])
+  ExternalFocusChanged(slot_id~ : Int32, focused~ : Bool)
+  CloseRequested
 }
 
 #derive(Eq, @debug.Debug)
@@ -590,6 +629,37 @@ pub(all) struct MenuUpdateWire {
 pub fn MenuUpdateWire::is_full_reset(Self) -> Bool
 pub fn MenuUpdateWire::is_modal_active(Self) -> Bool
 pub fn MenuUpdateWire::new(seq~ : Int32, full_reset~ : Bool, modal_active~ : Bool, root_ids~ : Array[Int32], removed_ids~ : Array[Int32], upserts~ : Array[MenuNodeRecordWire]) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct NativeSlotRecordWire {
+  slot_id : Int32
+  kind : Int32
+  z_order : Int32
+  flags : Int32
+  x : Double
+  y : Double
+  width : Double
+  height : Double
+  clip_x : Double
+  clip_y : Double
+  clip_width : Double
+  clip_height : Double
+  corner_radius : Double
+}
+pub fn NativeSlotRecordWire::has_clip(Self) -> Bool
+pub fn NativeSlotRecordWire::is_visible(Self) -> Bool
+pub fn NativeSlotRecordWire::new(slot_id~ : Int32, kind~ : Int32, z_order? : Int32, visible~ : Bool, has_clip~ : Bool, x~ : Double, y~ : Double, width~ : Double, height~ : Double, clip_x? : Double, clip_y? : Double, clip_width? : Double, clip_height? : Double, corner_radius? : Double) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct NativeSlotUpdateWire {
+  seq : Int32
+  flags : Int32
+  removed_ids : Array[Int32]
+  upserts : Array[NativeSlotRecordWire]
+}
+pub fn NativeSlotUpdateWire::is_empty(Self) -> Bool
+pub fn NativeSlotUpdateWire::is_full_reset(Self) -> Bool
+pub fn NativeSlotUpdateWire::new(seq~ : Int32, full_reset~ : Bool, removed_ids~ : Array[Int32], upserts~ : Array[NativeSlotRecordWire]) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) enum ProtocolError {

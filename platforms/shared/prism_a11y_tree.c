@@ -24,6 +24,7 @@ static void free_node_buffers(prism_a11y_node_t *node) {
   free(node->children);
   free(node->name_utf16);
   free(node->value_utf16);
+  free(node->identifier_utf16);
   memset(node, 0, sizeof(*node));
 }
 
@@ -225,6 +226,31 @@ static int32_t upsert_node_record(
       return rc;
     }
   }
+  if (rec->identifier_utf16_len > 0) {
+    int32_t rc = ensure_u16_buf(
+        &node->identifier_utf16, &node->identifier_capacity, rec->identifier_utf16_len);
+    if (rc != PRISM_OK) {
+      if (is_new) {
+        free_node_buffers(node);
+        target->key = PRISM_A11Y_KEY_TOMBSTONE;
+        tree->live_count -= 1U;
+      }
+      return rc;
+    }
+    rc = prism_a11y_read_utf16le(
+        rec->identifier_utf16_le_bytes,
+        rec->identifier_utf16_len,
+        node->identifier_utf16,
+        node->identifier_capacity);
+    if (rc != PRISM_OK) {
+      if (is_new) {
+        free_node_buffers(node);
+        target->key = PRISM_A11Y_KEY_TOMBSTONE;
+        tree->live_count -= 1U;
+      }
+      return rc;
+    }
+  }
 
   node->node_id = rec->node_id;
   node->parent_id = rec->parent_id;
@@ -242,6 +268,7 @@ static int32_t upsert_node_record(
   node->child_count = rec->child_count;
   node->name_utf16_len = rec->name_utf16_len;
   node->value_utf16_len = rec->value_utf16_len;
+  node->identifier_utf16_len = rec->identifier_utf16_len;
 
   if (tree->hooks.on_node_upsert != NULL) {
     tree->hooks.on_node_upsert(tree->hooks.user_data, node, is_new);

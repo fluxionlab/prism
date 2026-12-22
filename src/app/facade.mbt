@@ -51,6 +51,7 @@ pub struct WindowConfig {
   appearance : WindowAppearance
   vsync_coalescing : Bool
   caret_blink_ms : Int32
+  split_overlay_plane : Bool
 }
 
 ///|
@@ -70,6 +71,7 @@ pub fn WindowConfig::new(
   appearance~ : WindowAppearance = WindowAppearance::System,
   vsync_coalescing~ : Bool = false,
   caret_blink_ms~ : Int32 = 0,
+  split_overlay_plane~ : Bool = false,
 ) -> WindowConfig {
   let clean_min_w = sanitize_window_dim(min_width, 1.0)
   let clean_min_h = sanitize_window_dim(min_height, 1.0)
@@ -100,6 +102,7 @@ pub fn WindowConfig::new(
     appearance,
     vsync_coalescing,
     caret_blink_ms: clean_blink,
+    split_overlay_plane,
   }
 }
 
@@ -119,6 +122,7 @@ pub fn WindowConfig::onscreen(
   appearance~ : WindowAppearance = WindowAppearance::System,
   vsync_coalescing~ : Bool = true,
   caret_blink_ms~ : Int32 = 530,
+  split_overlay_plane~ : Bool = false,
 ) -> WindowConfig {
   WindowConfig::new(
     width~,
@@ -134,6 +138,7 @@ pub fn WindowConfig::onscreen(
     appearance~,
     vsync_coalescing~,
     caret_blink_ms~,
+    split_overlay_plane~,
   )
 }
 
@@ -223,6 +228,7 @@ pub fn DesktopApp::open_window(
     height=cfg.height,
     scale_factor=cfg.scale_factor,
     platform=cfg.platform,
+    split_overlay_plane=cfg.split_overlay_plane,
   )
 }
 
@@ -243,6 +249,7 @@ pub fn DesktopApp::open_custom(
     height=cfg.height,
     scale_factor=cfg.scale_factor,
     platform=cfg.platform,
+    split_overlay_plane=cfg.split_overlay_plane,
   )
 }
 
@@ -317,6 +324,45 @@ pub fn DesktopApp::last_key_handled(
   handle : @wire.WindowHandle,
 ) -> Result[Bool, WindowError] {
   self.host.last_key_handled(handle)
+}
+
+///|
+/// Enables or disables dual-plane overlay separation on `handle`.
+pub fn DesktopApp::set_split_overlay_plane(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+  enabled : Bool,
+) -> Result[Unit, WindowError] {
+  self.host.set_split_overlay_plane(handle, enabled)
+}
+
+///|
+/// Returns `true` iff dual-plane overlay separation is currently enabled on `handle`.
+pub fn DesktopApp::split_overlay_plane(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+) -> Result[Bool, WindowError] {
+  self.host.split_overlay_plane(handle)
+}
+
+///|
+/// Non-reentrant overlay hit-test at logical coordinates `(x, y)` on `handle`.
+pub fn DesktopApp::hit_test_overlay(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+  x : Double,
+  y : Double,
+) -> Result[Bool, WindowError] {
+  self.host.hit_test_overlay(handle, x, y)
+}
+
+///|
+/// Returns the last decoded overlay `FrameCommit` applied on `handle`, if any.
+pub fn DesktopApp::last_overlay_frame(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+) -> @wire.DecodedFrameCommit? {
+  self.host.last_overlay_frame_of(handle)
 }
 
 ///|
@@ -833,6 +879,7 @@ pub fn text_editor(
   focused~ : Bool = false,
   a11y_name~ : String = "Text Editor",
   a11y_role~ : @a11y.A11yRole = @a11y.A11yRole::TextField,
+  a11y_id~ : String = "",
 ) -> MountedTextEditor {
   let state = @editor.TextEditorState::new(initial_text~, config~)
   let focus_id = ctx.register_focus_node(
@@ -875,6 +922,7 @@ pub fn text_editor(
       selection_end=view.state().selected_range().end,
       scene_node=view.scene_root(),
       focus_node=focus_id,
+      identifier=a11y_id,
     ),
     on_action=act => {
       match act {

@@ -70,12 +70,14 @@ pub(all) struct SessionDiagnostics {
   a11y_clean : Bool
   shell_clean : Bool
   images_clean : Bool
+  native_slots_clean : Bool
   tracked_scene_shaped_texts : Int32
   tracked_text_nodes : Int32
   registered_node_cursors : Int32
   registered_hooks : Int32
   registered_editors : Int32
   registered_images : Int32
+  registered_native_slots : Int32
   disposed : Bool
 }
 
@@ -92,12 +94,14 @@ pub fn SessionDiagnostics::is_window_strictly_clean(
   self.a11y_clean &&
   self.shell_clean &&
   self.images_clean &&
+  self.native_slots_clean &&
   self.tracked_scene_shaped_texts == 0 &&
   self.tracked_text_nodes == 0 &&
   self.registered_node_cursors == 0 &&
   self.registered_hooks == 0 &&
   self.registered_editors == 0 &&
-  self.registered_images == 0
+  self.registered_images == 0 &&
+  self.registered_native_slots == 0
 }
 
 ///|
@@ -251,9 +255,17 @@ fn decode_wire_key_event(
 }
 
 ///|
+/// Dedicated `@locus` render plane assigned to `OverlayLayer` subtrees when
+/// dual-plane overlay separation (`split_overlay_plane == true`) is enabled.
+/// Relative to `@locus.BASE_PLANE = 0`.
+pub const OVERLAY_PLANE : Int32 = 1
+
+///|
 priv struct PendingCommit {
   frame_seq : Int32
   candidate_scene_ids : Map[Int32, Unit]
+  mut base_acked : Bool
+  mut overlay_acked : Bool
 }
 
 ///|
@@ -290,6 +302,7 @@ fn encode_a11y_patch_to_wire(patch : @a11y.A11yPatch) -> Bytes {
       children,
       name: snap.name,
       value: snap.value,
+      identifier: snap.identifier,
     })
   }
   let wire_update = @wire.A11yUpdateWire::new(
@@ -334,6 +347,11 @@ pub struct AppSession {
   priv mut last_image_update : @wire.ImageUpdateWire?
   priv mut last_image_update_wire : Bytes?
   priv mut pending_image_update_wire : Bytes?
+  priv mut last_native_slot_update : @wire.NativeSlotUpdateWire?
+  priv mut last_native_slot_update_wire : Bytes?
+  priv mut pending_native_slot_update_wire : Bytes?
+  priv mut last_overlay_commit_wire : Bytes?
+  priv mut pending_overlay_commit_wire : Bytes?
 }
 
 ///|
@@ -347,6 +365,7 @@ pub fn AppSession::new_with_runtime(
   height~ : Double,
   scale_factor~ : Double = 1.0,
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
+  split_overlay_plane~ : Bool = false,
 ) -> AppSession {
   let safe_w = if width > 0.0 && !width.is_nan() && !width.is_inf() {
     width
@@ -413,6 +432,7 @@ pub fn AppSession::new_with_runtime(
     drop_router,
     cursors,
     images: ImageRegistry::new(),
+    native_slots: NativeSlotRegistry::new(rt),
     text_query,
     viewport_w,
     viewport_h,
@@ -430,8 +450,16 @@ pub fn AppSession::new_with_runtime(
     probe_hooks: [],
     workspace_hooks: [],
     pre_a11y_hooks: [],
+    close_interceptors: [],
+    request_frame_hook: Ref(None),
+    lifecycle_hook: Ref(None),
+    lifecycle_requests: [],
     snapshot_provider: Ref(None),
     captured_pointer_ids: [],
+    split_overlay_plane,
+    frame_requested: false,
+    request_frame_count: 0,
+    disposed: false,
     menu_bar_owner_gen: 0,
     clock_ms: 0L,
     active_pointer_id: 0,
@@ -470,6 +498,11 @@ pub fn AppSession::new_with_runtime(
     last_image_update: None,
     last_image_update_wire: None,
     pending_image_update_wire: None,
+    last_native_slot_update: None,
+    last_native_slot_update_wire: None,
+    pending_native_slot_update_wire: None,
+    last_overlay_commit_wire: None,
+    pending_overlay_commit_wire: None,
   }
 }
 
@@ -482,6 +515,7 @@ pub fn AppSession::new(
   height~ : Double,
   scale_factor~ : Double = 1.0,
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
+  split_overlay_plane~ : Bool = false,
 ) -> AppSession {
   let rt = @delta.Runtime::new()
   let scheduler = @delta.QueueScheduler::new()
@@ -493,6 +527,7 @@ pub fn AppSession::new(
     height~,
     scale_factor~,
     platform~,
+    split_overlay_plane~,
   )
 }
 
@@ -504,10 +539,20 @@ pub fn AppSession::new_by_kind(
   height~ : Double,
   scale_factor~ : Double = 1.0,
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
+  split_overlay_plane~ : Bool = false,
 ) -> AppSession? {
   match root_by_kind(app_kind) {
     Some(root) =>
-      Some(AppSession::new(root, width~, height~, scale_factor~, platform~))
+      Some(
+        AppSession::new(
+          root,
+          width~,
+          height~,
+          scale_factor~,
+          platform~,
+          split_overlay_plane~,
+        ),
+      )
     None => None
   }
 }
@@ -565,9 +610,11 @@ fn AppSession::collect_text_lifecycle_deltas(
 }
 
 ///|
-/// Explicitly confirms that the host has applied candidate `frame_seq`, advancing
-/// `host_confirmed_ids` to that candidate's active snapshot and clearing `pending_commit`.
-/// Never advances the baseline on invalid, stale, or mismatched `frame_seq`.
+/// Explicitly confirms that the host has applied candidate `frame_seq` on the
+/// base plane. In single-plane mode (`split_overlay_plane == false`), immediately
+/// advances `host_confirmed_ids` and clears `pending_commit`. In dual-plane mode,
+/// `host_confirmed_ids` advances only once BOTH `ack_frame` and `ack_overlay_frame`
+/// succeed for `frame_seq`.
 pub fn AppSession::ack_frame(
   self : AppSession,
   frame_seq : Int32,
@@ -578,7 +625,9 @@ pub fn AppSession::ack_frame(
   match self.pending_commit {
     None => Err(FrameAckError::NoPendingCommit)
     Some(pending) =>
-      if pending.frame_seq != frame_seq {
+      if pending.base_acked {
+        Err(FrameAckError::NoPendingCommit)
+      } else if pending.frame_seq != frame_seq {
         Err(
           FrameAckError::FrameSeqMismatch(
             expected=pending.frame_seq,
@@ -586,11 +635,51 @@ pub fn AppSession::ack_frame(
           ),
         )
       } else {
-        self.host_confirmed_ids.clear()
-        pending.candidate_scene_ids.each((raw_id, _) => {
-          self.host_confirmed_ids.set(raw_id, ())
-        })
-        self.pending_commit = None
+        pending.base_acked = true
+        if pending.base_acked && pending.overlay_acked {
+          self.host_confirmed_ids.clear()
+          pending.candidate_scene_ids.each((raw_id, _) => {
+            self.host_confirmed_ids.set(raw_id, ())
+          })
+          self.pending_commit = None
+        }
+        Ok(())
+      }
+  }
+}
+
+///|
+/// Explicitly confirms that the host has applied candidate `frame_seq` on the
+/// overlay plane (`split_overlay_plane == true`). Returns `Err(NoPendingCommit)`
+/// in single-plane mode or on duplicate confirmation.
+pub fn AppSession::ack_overlay_frame(
+  self : AppSession,
+  frame_seq : Int32,
+) -> Result[Unit, FrameAckError] {
+  if self.disposed {
+    return Err(FrameAckError::SessionDisposed)
+  }
+  match self.pending_commit {
+    None => Err(FrameAckError::NoPendingCommit)
+    Some(pending) =>
+      if pending.overlay_acked {
+        Err(FrameAckError::NoPendingCommit)
+      } else if pending.frame_seq != frame_seq {
+        Err(
+          FrameAckError::FrameSeqMismatch(
+            expected=pending.frame_seq,
+            actual=frame_seq,
+          ),
+        )
+      } else {
+        pending.overlay_acked = true
+        if pending.base_acked && pending.overlay_acked {
+          self.host_confirmed_ids.clear()
+          pending.candidate_scene_ids.each((raw_id, _) => {
+            self.host_confirmed_ids.set(raw_id, ())
+          })
+          self.pending_commit = None
+        }
         Ok(())
       }
   }
@@ -599,7 +688,8 @@ pub fn AppSession::ack_frame(
 ///|
 /// Explicitly rejects candidate `frame_seq`: keeps `host_confirmed_ids` at the
 /// last confirmed baseline, discards `pending_commit`, and marks the full viewport
-/// dirty so the next frame produces a complete resynchronization candidate.
+/// (and `OVERLAY_PLANE` when dual-plane is active) dirty so the next frame
+/// produces a complete resynchronization candidate.
 pub fn AppSession::reject_frame(
   self : AppSession,
   frame_seq : Int32,
@@ -620,9 +710,122 @@ pub fn AppSession::reject_frame(
       } else {
         self.pending_commit = None
         self.core.scene.mark_full_viewport_dirty()
+        if self.core.split_overlay_plane {
+          self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
+        }
         Ok(())
       }
   }
+}
+
+///|
+/// Explicitly rejects candidate `frame_seq` on the overlay plane: keeps
+/// `host_confirmed_ids` at the last confirmed baseline, discards `pending_commit`,
+/// and marks full viewport + `OVERLAY_PLANE` dirty for next-frame resync.
+/// Returns `Err(NoPendingCommit)` in single-plane mode or when overlay is already acked.
+pub fn AppSession::reject_overlay_frame(
+  self : AppSession,
+  frame_seq : Int32,
+) -> Result[Unit, FrameAckError] {
+  if self.disposed {
+    return Err(FrameAckError::SessionDisposed)
+  }
+  match self.pending_commit {
+    None => Err(FrameAckError::NoPendingCommit)
+    Some(pending) =>
+      if pending.overlay_acked {
+        Err(FrameAckError::NoPendingCommit)
+      } else if pending.frame_seq != frame_seq {
+        Err(
+          FrameAckError::FrameSeqMismatch(
+            expected=pending.frame_seq,
+            actual=frame_seq,
+          ),
+        )
+      } else {
+        self.pending_commit = None
+        self.core.scene.mark_full_viewport_dirty()
+        self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
+        Ok(())
+      }
+  }
+}
+
+///|
+/// Enables or disables dual-plane overlay separation (`BASE_PLANE = 0` vs
+/// `OVERLAY_PLANE = 1`), retroactively updating all live `OverlayLayer` roots
+/// and marking both planes dirty for full resynchronization on the next frame.
+pub fn AppSession::set_split_overlay_plane(
+  self : AppSession,
+  enabled : Bool,
+) -> Unit {
+  if self.disposed {
+    return
+  }
+  self.core.split_overlay_plane = enabled
+  let target : Int32? = if enabled { Some(OVERLAY_PLANE) } else { None }
+  for entry in self.core.overlay_layers {
+    if !entry.layer.is_disposed() {
+      ignore(self.core.scene.set_plane(entry.layer.root_scene(), target))
+    }
+  }
+  self.core.scene.mark_full_viewport_dirty()
+  self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
+}
+
+///|
+/// Returns `true` iff dual-plane overlay separation is currently enabled.
+pub fn AppSession::split_overlay_plane(self : AppSession) -> Bool {
+  self.core.split_overlay_plane
+}
+
+///|
+/// Non-reentrant overlay hit-test at logical coordinates `(x, y)`.
+/// Returns `true` when hitting an active overlay panel or intercepting
+/// `DismissScrim`/modal backdrop, and `false` on transparent pass-through areas,
+/// disposed sessions, or non-finite coordinates.
+pub fn AppSession::hit_test_overlay(
+  self : AppSession,
+  x : Double,
+  y : Double,
+) -> Bool {
+  if self.disposed || x.is_nan() || x.is_inf() || y.is_nan() || y.is_inf() {
+    return false
+  }
+  if self.core.split_overlay_plane {
+    @locus.hit_test_plane_xy(self.core.scene, OVERLAY_PLANE, x, y) is Some(_)
+  } else {
+    for entry in self.core.overlay_layers {
+      if !entry.layer.is_disposed() &&
+        @locus.hit_test_subtree_xy(
+          self.core.scene,
+          entry.layer.root_scene(),
+          x,
+          y,
+        )
+        is Some(_) {
+        return true
+      }
+    }
+    false
+  }
+}
+
+///|
+/// Returns the most recently encoded overlay `FrameCommit` wire buffer, if any.
+pub fn AppSession::last_overlay_commit_wire(self : AppSession) -> Bytes? {
+  self.last_overlay_commit_wire
+}
+
+///|
+/// Takes and clears the pending encoded overlay `FrameCommit` wire buffer emitted
+/// by the latest frame or teardown (`None` in single-plane mode).
+pub fn AppSession::take_pending_overlay_commit_wire(
+  self : AppSession,
+) -> Bytes? {
+  let out = self.pending_overlay_commit_wire
+  self.pending_overlay_commit_wire = None
+  out
 }
 
 ///|
@@ -635,6 +838,9 @@ pub fn AppSession::on_surface_lost(self : AppSession) -> Unit {
   }
   self.pending_commit = None
   self.core.scene.mark_full_viewport_dirty()
+  if self.core.split_overlay_plane {
+    self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
+  }
 }
 
 ///|
@@ -662,6 +868,9 @@ pub fn AppSession::render_frame_wire(
   if self.pending_commit is Some(_) {
     self.pending_commit = None
     self.core.scene.mark_full_viewport_dirty()
+    if self.core.split_overlay_plane {
+      self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
+    }
   }
   self.core.scheduler.flush()
   let w = self.core.viewport_w.peek()
@@ -693,44 +902,117 @@ pub fn AppSession::render_frame_wire(
   if self.pending_commit is Some(_) {
     self.pending_commit = None
     self.core.scene.mark_full_viewport_dirty()
+    if self.core.split_overlay_plane {
+      self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
+    }
   }
   self.core.scheduler.flush()
   let viewport = @locus.Rect::new(0.0, 0.0, w, h)
   if self.needs_initial_full_dirty {
     self.core.scene.mark_full_viewport_dirty()
+    if self.core.split_overlay_plane {
+      self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
+    }
     self.needs_initial_full_dirty = false
   }
   if self.core.images.take_scene_dirty_needed() {
     self.core.scene.mark_full_viewport_dirty()
-  }
-  let damage = self.core.scene.flush_frame(viewport~)
-  let mut recomputed_nodes = self.core.scene.last_flush_recomputed_nodes()
-  if patch_count > 0 || recomputed_nodes > 0 {
-    let sync_res = self.core.rt.batch(() => {
-      self.core.router.sync_hover(self.core.scene)
-    })
-    if sync_res.events().length() > 0 {
-      if self.pending_commit is Some(_) {
-        self.pending_commit = None
-        self.core.scene.mark_full_viewport_dirty()
-      }
-      self.core.scheduler.flush()
-      if self.core.images.take_scene_dirty_needed() {
-        self.core.scene.mark_full_viewport_dirty()
-      }
-      let extra_damage = self.core.scene.flush_frame(viewport~)
-      recomputed_nodes = recomputed_nodes +
-        self.core.scene.last_flush_recomputed_nodes()
-      for r in extra_damage {
-        damage.push(r)
-      }
+    if self.core.split_overlay_plane {
+      self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
     }
   }
-  let display_frame = @locus.build_display_list(
-    self.core.scene,
-    damage,
-    config=@locus.DisplayListConfig::with_pixel_snap(scale),
-  )
+  let split_overlay = self.core.split_overlay_plane
+  let mut recomputed_nodes = 0
+  let (display_frame, overlay_display_opt) = if !split_overlay {
+    let damage = self.core.scene.flush_frame(viewport~)
+    recomputed_nodes = self.core.scene.last_flush_recomputed_nodes()
+    if patch_count > 0 || recomputed_nodes > 0 {
+      let sync_res = self.core.rt.batch(() => {
+        self.core.router.sync_hover(self.core.scene)
+      })
+      if sync_res.events().length() > 0 {
+        if self.pending_commit is Some(_) {
+          self.pending_commit = None
+          self.core.scene.mark_full_viewport_dirty()
+        }
+        self.core.scheduler.flush()
+        if self.core.images.take_scene_dirty_needed() {
+          self.core.scene.mark_full_viewport_dirty()
+        }
+        let extra_damage = self.core.scene.flush_frame(viewport~)
+        recomputed_nodes = recomputed_nodes +
+          self.core.scene.last_flush_recomputed_nodes()
+        for r in extra_damage {
+          damage.push(r)
+        }
+      }
+    }
+    let df = @locus.build_display_list(
+      self.core.scene,
+      damage,
+      config=@locus.DisplayListConfig::with_pixel_snap(scale),
+    )
+    (df, None)
+  } else {
+    let plane_damages = self.core.scene.flush_frame_by_plane(viewport~)
+    let base_damage = match plane_damages.get(@locus.BASE_PLANE) {
+      Some(arr) => arr
+      None => []
+    }
+    let overlay_damage = match plane_damages.get(OVERLAY_PLANE) {
+      Some(arr) => arr
+      None => []
+    }
+    recomputed_nodes = self.core.scene.last_flush_recomputed_nodes()
+    if patch_count > 0 || recomputed_nodes > 0 {
+      let sync_res = self.core.rt.batch(() => {
+        self.core.router.sync_hover(self.core.scene)
+      })
+      if sync_res.events().length() > 0 {
+        if self.pending_commit is Some(_) {
+          self.pending_commit = None
+          self.core.scene.mark_full_viewport_dirty()
+          self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
+        }
+        self.core.scheduler.flush()
+        if self.core.images.take_scene_dirty_needed() {
+          self.core.scene.mark_full_viewport_dirty()
+          self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
+        }
+        let extra_planes = self.core.scene.flush_frame_by_plane(viewport~)
+        recomputed_nodes = recomputed_nodes +
+          self.core.scene.last_flush_recomputed_nodes()
+        match extra_planes.get(@locus.BASE_PLANE) {
+          Some(rects) =>
+            for r in rects {
+              base_damage.push(r)
+            }
+          None => ()
+        }
+        match extra_planes.get(OVERLAY_PLANE) {
+          Some(rects) =>
+            for r in rects {
+              overlay_damage.push(r)
+            }
+          None => ()
+        }
+      }
+    }
+    let cfg = @locus.DisplayListConfig::with_pixel_snap(scale)
+    let base_df = @locus.build_display_list_for_plane(
+      self.core.scene,
+      @locus.BASE_PLANE,
+      base_damage,
+      config=cfg,
+    )
+    let overlay_df = @locus.build_display_list_for_plane(
+      self.core.scene,
+      OVERLAY_PLANE,
+      overlay_damage,
+      config=cfg,
+    )
+    (base_df, Some(overlay_df))
+  }
   // Run pre-sync accessibility hooks (e.g. virtual row indices & tree metadata)
   // and synchronize live mounted editors' text & UTF-16 selection into A11yTree.
   for h in self.core.pre_a11y_hooks {
@@ -779,6 +1061,15 @@ pub fn AppSession::render_frame_wire(
     }
     None => self.pending_image_update_wire = None
   }
+  match self.core.native_slots.sync(scene=self.core.scene) {
+    Some(slot_update) => {
+      let slot_wire = @wire.encode_native_slot_update(slot_update).unwrap()
+      self.last_native_slot_update = Some(slot_update)
+      self.last_native_slot_update_wire = Some(slot_wire)
+      self.pending_native_slot_update_wire = Some(slot_wire)
+    }
+    None => self.pending_native_slot_update_wire = None
+  }
   let (acquired, retired) = self.collect_text_lifecycle_deltas()
   let cursor = self.resolve_cursor()
   self.current_cursor = cursor
@@ -789,6 +1080,8 @@ pub fn AppSession::render_frame_wire(
   self.pending_commit = Some({
     frame_seq: seq,
     candidate_scene_ids: candidate_snapshot,
+    base_acked: false,
+    overlay_acked: !split_overlay,
   })
   let display_view = self.wire_encoder.encode_view(display_frame)
   let commit_wire = @wire.encode_frame_commit_byte_view(
@@ -801,6 +1094,24 @@ pub fn AppSession::render_frame_wire(
     scene_retired_ids=retired,
     display_frame_view=display_view,
   ).unwrap()
+  match overlay_display_opt {
+    Some(overlay_df) => {
+      let overlay_view = self.wire_encoder.encode_view(overlay_df)
+      let overlay_wire = @wire.encode_frame_commit_byte_view(
+        frame_seq=seq,
+        is_noop=overlay_df.is_noop(),
+        has_damage=overlay_df.has_damage(),
+        has_ops=overlay_df.has_ops(),
+        cursor~,
+        scene_acquired_ids=[],
+        scene_retired_ids=[],
+        display_frame_view=overlay_view,
+      ).unwrap()
+      self.last_overlay_commit_wire = Some(overlay_wire)
+      self.pending_overlay_commit_wire = Some(overlay_wire)
+    }
+    None => self.pending_overlay_commit_wire = None
+  }
   let mut damage_area = 0.0
   for r in display_frame.damage_rects() {
     damage_area = damage_area + r.width() * r.height()
@@ -845,6 +1156,12 @@ pub fn AppSession::dispatch_event_only(
   self.last_key_handled = false
   match event {
     Close => return Some(self.destroy_wire(measurer))
+    CloseRequested =>
+      if self.evaluate_close_requested() {
+        return Some(self.destroy_wire(measurer))
+      } else {
+        return None
+      }
     SurfaceLost => {
       self.on_surface_lost()
       return None
@@ -944,6 +1261,9 @@ pub fn AppSession::dispatch_event_only(
           }
           if size_changed || scale_changed {
             self.core.scene.mark_full_viewport_dirty()
+            if self.core.split_overlay_plane {
+              self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
+            }
           }
         }
       TriggerClearLastNode => {
@@ -1173,7 +1493,26 @@ pub fn AppSession::dispatch_event_only(
           ),
         )
       }
-      IdleTick | Close | SurfaceLost => ()
+      ExternalFocusChanged(slot_id~, focused~) => {
+        ignore(slot_id)
+        if focused {
+          for ed in self.core.editors {
+            if ed.view.is_alive() {
+              if ed.view.state().has_marked_text() {
+                ignore(ed.view.cancel_composition())
+              }
+              ed.visuals_dirty = true
+            }
+          }
+          ignore(self.core.focus.clear_focus())
+          for ed in self.core.editors {
+            if ed.view.is_alive() {
+              ed.view.set_focused(false)
+            }
+          }
+        }
+      }
+      IdleTick | Close | CloseRequested | SurfaceLost => ()
     }
   })
   None
@@ -1239,6 +1578,7 @@ pub fn AppSession::destroy_wire(
     let next_a11y_seq = self.core.a11y.seq() + 1
     let next_menu_seq = self.core.menu_bar.seq() + 1
     self.disposed = true
+    self.core.disposed = true
     self.last_key_handled = false
     self.root_scope.dispose()
     if self.pending_commit is Some(_) {
@@ -1290,6 +1630,14 @@ pub fn AppSession::destroy_wire(
     self.last_image_update = Some(image_reset)
     self.last_image_update_wire = Some(image_reset_wire)
     self.pending_image_update_wire = Some(image_reset_wire)
+    let native_slot_reset = self.core.native_slots.dispose_reset_update()
+    self.core.native_slots.dispose()
+    let native_slot_reset_wire = @wire.encode_native_slot_update(
+      native_slot_reset,
+    ).unwrap()
+    self.last_native_slot_update = Some(native_slot_reset)
+    self.last_native_slot_update_wire = Some(native_slot_reset_wire)
+    self.pending_native_slot_update_wire = Some(native_slot_reset_wire)
     let retired : Array[Int32] = []
     self.host_confirmed_ids.each((raw_id, _) => retired.push(raw_id))
     self.host_confirmed_ids.clear()
@@ -1305,6 +1653,14 @@ pub fn AppSession::destroy_wire(
     self.core.probe_hooks.clear()
     self.core.workspace_hooks.clear()
     self.core.pre_a11y_hooks.clear()
+    for entry in self.core.close_interceptors {
+      entry.cb.clear()
+    }
+    self.core.close_interceptors.clear()
+    self.core.request_frame_hook.val = None
+    self.core.lifecycle_hook.val = None
+    self.core.lifecycle_requests.clear()
+    self.core.frame_requested = false
     self.core.captured_pointer_ids.clear()
     self.core.active_pointer_id = 0
     self.core.menu_bar_owner_gen = 0
@@ -1328,6 +1684,22 @@ pub fn AppSession::destroy_wire(
       scene_retired_ids=retired,
       display_frame_view=empty_display,
     ).unwrap()
+    if self.core.split_overlay_plane {
+      let overlay_teardown_wire = @wire.encode_frame_commit_byte_view(
+        frame_seq=seq,
+        is_noop=true,
+        has_damage=false,
+        has_ops=false,
+        cursor=@wire.CursorKind::Arrow,
+        scene_acquired_ids=[],
+        scene_retired_ids=[],
+        display_frame_view=empty_display,
+      ).unwrap()
+      self.last_overlay_commit_wire = Some(overlay_teardown_wire)
+      self.pending_overlay_commit_wire = Some(overlay_teardown_wire)
+    } else {
+      self.pending_overlay_commit_wire = None
+    }
     self.last_stats = {
       frame_seq: seq,
       layout_patches: 0,
@@ -1351,6 +1723,167 @@ pub fn AppSession::destroy_wire(
     return commit_wire
   }
   self.render_frame_wire(measurer)
+}
+
+///|
+/// Requests a frame wake for this session (`D-01`).
+pub fn AppSession::request_frame(self : AppSession) -> Bool {
+  if self.disposed {
+    return false
+  }
+  self.core.request_frame()
+}
+
+///|
+/// Attaches or clears the native wake delegate invoked by `request_frame`.
+pub fn AppSession::set_request_frame_handler(
+  self : AppSession,
+  handler : (() -> Bool)?,
+) -> Unit {
+  if !self.disposed {
+    self.core.request_frame_hook.val = handler
+  }
+}
+
+///|
+/// Returns and resets whether `request_frame()` was called since the last check.
+pub fn AppSession::take_frame_requested(self : AppSession) -> Bool {
+  let prev = self.core.frame_requested
+  self.core.frame_requested = false
+  prev
+}
+
+///|
+/// Returns total `request_frame()` invocations recorded on this session.
+pub fn AppSession::request_frame_count(self : AppSession) -> Int32 {
+  self.core.request_frame_count
+}
+
+///|
+/// Evaluates all live `on_close_requested` interceptors inside `@delta.Runtime::batch`.
+/// Returns `true` if no interceptor is registered or all live interceptors return `true`
+/// (approved); returns `false` if any live interceptor returns `false` (vetoed) or the
+/// session is already disposed.
+pub fn AppSession::evaluate_close_requested(self : AppSession) -> Bool {
+  if self.disposed {
+    return false
+  }
+  self.last_key_handled = false
+  let mut approved = true
+  self.core.rt.batch(() => {
+    let interceptors = self.core.close_interceptors.copy()
+    for entry in interceptors {
+      match entry.cb.get() {
+        Some(f) => if !f() { approved = false }
+        None => ()
+      }
+    }
+  })
+  approved
+}
+
+///|
+/// Attaches or clears the native lifecycle delegate invoked by deferred window
+/// lifecycle requests (`D-04`).
+pub fn AppSession::set_lifecycle_handler(
+  self : AppSession,
+  handler : ((WindowLifecycleRequest) -> Bool)?,
+) -> Unit {
+  if !self.disposed {
+    self.core.lifecycle_hook.val = handler
+  }
+}
+
+///|
+/// Drains and returns all queued `WindowLifecycleRequest`s recorded when no
+/// native lifecycle hook is installed.
+pub fn AppSession::drain_lifecycle_requests(
+  self : AppSession,
+) -> Array[WindowLifecycleRequest] {
+  let out = self.core.lifecycle_requests.copy()
+  self.core.lifecycle_requests.clear()
+  out
+}
+
+///|
+/// Requests the host to asynchronously open a new top-level window (`D-04`).
+pub fn AppSession::request_open_window(
+  self : AppSession,
+  app_kind~ : Int32 = APP_KIND_CUSTOM,
+  width~ : Double = 800.0,
+  height~ : Double = 600.0,
+  title~ : String = "",
+  flags~ : Int32 = 0,
+) -> Bool {
+  if self.disposed {
+    return false
+  }
+  self.core.request_open_window(app_kind~, width~, height~, title~, flags~)
+}
+
+///|
+/// Requests the host to asynchronously open a child popup window (`D-04`).
+pub fn AppSession::request_open_child_popup(
+  self : AppSession,
+  popup_id~ : Int32,
+  x~ : Double,
+  y~ : Double,
+  width~ : Double,
+  height~ : Double,
+  flags~ : Int32 = 0,
+) -> Bool {
+  if self.disposed {
+    return false
+  }
+  self.core.request_open_child_popup(popup_id~, x~, y~, width~, height~, flags~)
+}
+
+///|
+/// Requests the host to asynchronously update an existing child popup's frame (`D-04`).
+pub fn AppSession::request_update_child_popup_frame(
+  self : AppSession,
+  popup_id~ : Int32,
+  x~ : Double,
+  y~ : Double,
+  width~ : Double,
+  height~ : Double,
+  visible~ : Bool = true,
+) -> Bool {
+  if self.disposed {
+    return false
+  }
+  self.core.request_update_child_popup_frame(
+    popup_id~,
+    x~,
+    y~,
+    width~,
+    height~,
+    visible~,
+  )
+}
+
+///|
+/// Requests the host to asynchronously update this window's OS title (`D-04`).
+pub fn AppSession::request_set_window_title(
+  self : AppSession,
+  title : String,
+) -> Bool {
+  if self.disposed {
+    return false
+  }
+  self.core.request_set_window_title(title)
+}
+
+///|
+/// Requests the host to asynchronously close this window (`D-04`).
+pub fn AppSession::request_close_window(
+  self : AppSession,
+  force~ : Bool = false,
+) -> Bool {
+  if self.disposed {
+    return false
+  }
+  self.core.request_close_window(force~)
 }
 
 ///|
@@ -1470,6 +2003,7 @@ pub fn AppSession::diagnostics(self : AppSession) -> SessionDiagnostics {
     a11y_clean: self.core.a11y.diagnostics().is_clean(),
     shell_clean: self.shell_diagnostics().is_clean(),
     images_clean: self.core.images.is_clean(),
+    native_slots_clean: self.core.native_slots.is_clean(),
     tracked_scene_shaped_texts: tracked_scene_count,
     tracked_text_nodes: self.core.text_nodes.length(),
     registered_node_cursors: self.core.cursors.active_count(),
@@ -1478,12 +2012,14 @@ pub fn AppSession::diagnostics(self : AppSession) -> SessionDiagnostics {
     self.core.probe_hooks.length() +
     self.core.workspace_hooks.length() +
     self.core.pre_a11y_hooks.length() +
+    self.core.close_interceptors.length() +
     self.core.overlay_layers.length() +
     self.core.scroll_views.length() +
     self.core.tooltips.length() +
     self.core.captured_pointer_ids.length(),
     registered_editors: self.core.editors.length(),
     registered_images: self.core.images.live_count(),
+    registered_native_slots: self.core.native_slots.live_count(),
     disposed: self.disposed,
   }
 }
@@ -2006,5 +2542,46 @@ pub fn AppSession::take_pending_image_update_wire(self : AppSession) -> Bytes? {
 pub fn AppSession::request_image_full_reset(self : AppSession) -> Unit {
   if !self.disposed {
     self.core.images.request_full_reset()
+  }
+}
+
+///|
+/// Returns the number of currently live `native_slot` declarations registered in this window.
+pub fn AppSession::native_slot_count(self : AppSession) -> Int32 {
+  self.core.native_slots.live_count()
+}
+
+///|
+/// Returns the most recent non-empty `NativeSlotUpdateWire` produced by `render_frame_wire`
+/// or teardown, if any.
+pub fn AppSession::last_native_slot_update(
+  self : AppSession,
+) -> @wire.NativeSlotUpdateWire? {
+  self.last_native_slot_update
+}
+
+///|
+/// Returns the most recently encoded non-empty `"PRMS"` v1 `NativeSlotUpdateWire` bytes, if any.
+pub fn AppSession::last_native_slot_update_wire(self : AppSession) -> Bytes? {
+  self.last_native_slot_update_wire
+}
+
+///|
+/// Takes and clears the pending encoded `"PRMS"` v1 `NativeSlotUpdateWire` emitted by
+/// the latest frame or teardown (returns `None` when no native slot delta occurred).
+pub fn AppSession::take_pending_native_slot_update_wire(
+  self : AppSession,
+) -> Bytes? {
+  let out = self.pending_native_slot_update_wire
+  self.pending_native_slot_update_wire = None
+  out
+}
+
+///|
+/// Forces the next rendered frame to emit a `full_reset` `"PRMS"` native slot update
+/// re-syncing all currently live native surface slots.
+pub fn AppSession::request_native_slot_full_reset(self : AppSession) -> Unit {
+  if !self.disposed {
+    self.core.native_slots.request_full_reset()
   }
 }

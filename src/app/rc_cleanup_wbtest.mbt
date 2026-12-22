@@ -146,6 +146,7 @@ test "wb rc-cleanup: dead-scope builders never retain closures and AppCore/Deskt
       ctx.on_visual_only_trigger(() => ())
       ctx.on_probe_step(_step => ())
       ctx.on_workspace_action((_a, _b, _c) => ())
+      ctx.on_close_requested(() => true)
       ctx.core.register_pre_a11y_hook(ctx.scope(), () => ())
       let ol = overlay_layer(ctx).unwrap()
       let tip = @widgets.Tooltip::try_new(ol, owner=ctx.scope()).unwrap()
@@ -206,9 +207,14 @@ test "wb rc-cleanup: dead-scope builders never retain closures and AppCore/Deskt
     write=Some((_s : String) => true),
     read=Some(() => Some("clip")),
   )
+  host.app_session().set_request_frame_handler(Some(() => true))
+  host.app_session().set_lifecycle_handler(Some(_req => true))
   let core = captured_core.val.unwrap()
   assert_true(core.clipboard_write.val is Some(_))
   assert_true(core.clipboard_read.val is Some(_))
+  assert_true(core.request_frame_hook.val is Some(_))
+  assert_true(core.lifecycle_hook.val is Some(_))
+  assert_true(core.close_interceptors.length() == 1)
   assert_true(core.clear_hooks.length() == 1)
   assert_true(core.visual_hooks.length() == 1)
   assert_true(core.probe_hooks.length() == 1)
@@ -223,7 +229,11 @@ test "wb rc-cleanup: dead-scope builders never retain closures and AppCore/Deskt
   // All AppCore closure refs & hook entry arrays must be cleared after destroy_wire.
   assert_true(core.clipboard_write.val is None)
   assert_true(core.clipboard_read.val is None)
+  assert_true(core.request_frame_hook.val is None)
+  assert_true(core.lifecycle_hook.val is None)
   assert_true(core.snapshot_provider.val is None)
+  assert_eq(core.close_interceptors.length(), 0)
+  assert_eq(core.lifecycle_requests.length(), 0)
   assert_eq(core.clear_hooks.length(), 0)
   assert_eq(core.visual_hooks.length(), 0)
   assert_eq(core.probe_hooks.length(), 0)
@@ -240,4 +250,59 @@ test "wb rc-cleanup: dead-scope builders never retain closures and AppCore/Deskt
   ignore(captured_scene.val)
   ignore(captured_a11y.val)
   ignore(dead_scope_ref.val)
+}
+
+///|
+test "wb rc-cleanup: native_slot ScopedCell visible closure clears on OwnerScope::dispose and destroy_wire" {
+  let show_dyn_ref : Ref[@delta.Atom[Bool]?] = Ref(None)
+  let captured_core : Ref[AppCore?] = Ref(None)
+
+  let root : (ViewCtx) -> Unit = ctx => {
+    let show_dyn = ctx.atom(true)
+    show_dyn_ref.val = Some(show_dyn)
+    captured_core.val = Some(ctx.core)
+    box(ctx)
+    ..style(@layout.flex_column().with_size(@layout.px(320.0), @layout.px(200.0)))
+    ..children(col => {
+      native_slot(col, slot_id=1, visible=() => true)
+      ..style(@layout.block_style().with_size(@layout.px(100.0), @layout.px(50.0)))
+      .mount()
+      col.mount_dynamic(() => show_dyn.get(), dyn_ctx => {
+        native_slot(
+          dyn_ctx,
+          slot_id=2,
+          kind=NativeSlotKind::VideoSurface,
+          visible=() => true,
+        )
+        ..style(@layout.block_style().with_size(@layout.px(100.0), @layout.px(50.0)))
+        .mount()
+      })
+    })
+    .mount()
+  }
+
+  let host = VirtualHost::new(root, width=320.0, height=200.0)
+  let core = captured_core.val.unwrap()
+  assert_eq(core.native_slots.entries.length(), 2)
+  let cell1 = core.native_slots.entries.get(1).unwrap().visible_fn
+  let cell2 = core.native_slots.entries.get(2).unwrap().visible_fn
+  assert_true(cell1.get() is Some(_))
+  assert_true(cell2.get() is Some(_))
+
+  // Unmount dynamic child scope -> slot 2 removed and its ScopedCell cleared
+  show_dyn_ref.val.unwrap().set(false)
+  ignore(host.send_event(@wire.HostEvent::IdleTick).unwrap())
+  assert_eq(core.native_slots.entries.length(), 1)
+  assert_true(cell2.get() is None)
+  assert_false(cell2.is_alive())
+  assert_true(cell1.get() is Some(_))
+
+  // Close window -> destroy_wire clears slot 1 ScopedCell and empties registry
+  ignore(host.close().unwrap())
+  assert_eq(core.native_slots.entries.length(), 0)
+  assert_true(cell1.get() is None)
+  assert_false(cell1.is_alive())
+  assert_true(core.native_slots.is_clean())
+  let diag = host.diagnostics()
+  assert_true(diag.is_all_strictly_clean())
 }
