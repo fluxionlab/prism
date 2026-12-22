@@ -441,9 +441,16 @@ pub fn AppSession::new_with_runtime(
     probe_hooks: [],
     workspace_hooks: [],
     pre_a11y_hooks: [],
+    close_interceptors: [],
+    request_frame_hook: Ref(None),
+    lifecycle_hook: Ref(None),
+    lifecycle_requests: [],
     snapshot_provider: Ref(None),
     captured_pointer_ids: [],
     split_overlay_plane,
+    frame_requested: false,
+    request_frame_count: 0,
+    disposed: false,
     menu_bar_owner_gen: 0,
     clock_ms: 0L,
     active_pointer_id: 0,
@@ -1128,6 +1135,12 @@ pub fn AppSession::dispatch_event_only(
   self.last_key_handled = false
   match event {
     Close => return Some(self.destroy_wire(measurer))
+    CloseRequested =>
+      if self.evaluate_close_requested() {
+        return Some(self.destroy_wire(measurer))
+      } else {
+        return None
+      }
     SurfaceLost => {
       self.on_surface_lost()
       return None
@@ -1478,7 +1491,7 @@ pub fn AppSession::dispatch_event_only(
           }
         }
       }
-      IdleTick | Close | SurfaceLost => ()
+      IdleTick | Close | CloseRequested | SurfaceLost => ()
     }
   })
   None
@@ -1544,6 +1557,7 @@ pub fn AppSession::destroy_wire(
     let next_a11y_seq = self.core.a11y.seq() + 1
     let next_menu_seq = self.core.menu_bar.seq() + 1
     self.disposed = true
+    self.core.disposed = true
     self.last_key_handled = false
     self.root_scope.dispose()
     if self.pending_commit is Some(_) {
@@ -1610,6 +1624,14 @@ pub fn AppSession::destroy_wire(
     self.core.probe_hooks.clear()
     self.core.workspace_hooks.clear()
     self.core.pre_a11y_hooks.clear()
+    for entry in self.core.close_interceptors {
+      entry.cb.clear()
+    }
+    self.core.close_interceptors.clear()
+    self.core.request_frame_hook.val = None
+    self.core.lifecycle_hook.val = None
+    self.core.lifecycle_requests.clear()
+    self.core.frame_requested = false
     self.core.captured_pointer_ids.clear()
     self.core.active_pointer_id = 0
     self.core.menu_bar_owner_gen = 0
@@ -1672,6 +1694,167 @@ pub fn AppSession::destroy_wire(
     return commit_wire
   }
   self.render_frame_wire(measurer)
+}
+
+///|
+/// Requests a frame wake for this session (`D-01`).
+pub fn AppSession::request_frame(self : AppSession) -> Bool {
+  if self.disposed {
+    return false
+  }
+  self.core.request_frame()
+}
+
+///|
+/// Attaches or clears the native wake delegate invoked by `request_frame`.
+pub fn AppSession::set_request_frame_handler(
+  self : AppSession,
+  handler : (() -> Bool)?,
+) -> Unit {
+  if !self.disposed {
+    self.core.request_frame_hook.val = handler
+  }
+}
+
+///|
+/// Returns and resets whether `request_frame()` was called since the last check.
+pub fn AppSession::take_frame_requested(self : AppSession) -> Bool {
+  let prev = self.core.frame_requested
+  self.core.frame_requested = false
+  prev
+}
+
+///|
+/// Returns total `request_frame()` invocations recorded on this session.
+pub fn AppSession::request_frame_count(self : AppSession) -> Int32 {
+  self.core.request_frame_count
+}
+
+///|
+/// Evaluates all live `on_close_requested` interceptors inside `@delta.Runtime::batch`.
+/// Returns `true` if no interceptor is registered or all live interceptors return `true`
+/// (approved); returns `false` if any live interceptor returns `false` (vetoed) or the
+/// session is already disposed.
+pub fn AppSession::evaluate_close_requested(self : AppSession) -> Bool {
+  if self.disposed {
+    return false
+  }
+  self.last_key_handled = false
+  let mut approved = true
+  self.core.rt.batch(() => {
+    let interceptors = self.core.close_interceptors.copy()
+    for entry in interceptors {
+      match entry.cb.get() {
+        Some(f) => if !f() { approved = false }
+        None => ()
+      }
+    }
+  })
+  approved
+}
+
+///|
+/// Attaches or clears the native lifecycle delegate invoked by deferred window
+/// lifecycle requests (`D-04`).
+pub fn AppSession::set_lifecycle_handler(
+  self : AppSession,
+  handler : ((WindowLifecycleRequest) -> Bool)?,
+) -> Unit {
+  if !self.disposed {
+    self.core.lifecycle_hook.val = handler
+  }
+}
+
+///|
+/// Drains and returns all queued `WindowLifecycleRequest`s recorded when no
+/// native lifecycle hook is installed.
+pub fn AppSession::drain_lifecycle_requests(
+  self : AppSession,
+) -> Array[WindowLifecycleRequest] {
+  let out = self.core.lifecycle_requests.copy()
+  self.core.lifecycle_requests.clear()
+  out
+}
+
+///|
+/// Requests the host to asynchronously open a new top-level window (`D-04`).
+pub fn AppSession::request_open_window(
+  self : AppSession,
+  app_kind~ : Int32 = APP_KIND_CUSTOM,
+  width~ : Double = 800.0,
+  height~ : Double = 600.0,
+  title~ : String = "",
+  flags~ : Int32 = 0,
+) -> Bool {
+  if self.disposed {
+    return false
+  }
+  self.core.request_open_window(app_kind~, width~, height~, title~, flags~)
+}
+
+///|
+/// Requests the host to asynchronously open a child popup window (`D-04`).
+pub fn AppSession::request_open_child_popup(
+  self : AppSession,
+  popup_id~ : Int32,
+  x~ : Double,
+  y~ : Double,
+  width~ : Double,
+  height~ : Double,
+  flags~ : Int32 = 0,
+) -> Bool {
+  if self.disposed {
+    return false
+  }
+  self.core.request_open_child_popup(popup_id~, x~, y~, width~, height~, flags~)
+}
+
+///|
+/// Requests the host to asynchronously update an existing child popup's frame (`D-04`).
+pub fn AppSession::request_update_child_popup_frame(
+  self : AppSession,
+  popup_id~ : Int32,
+  x~ : Double,
+  y~ : Double,
+  width~ : Double,
+  height~ : Double,
+  visible~ : Bool = true,
+) -> Bool {
+  if self.disposed {
+    return false
+  }
+  self.core.request_update_child_popup_frame(
+    popup_id~,
+    x~,
+    y~,
+    width~,
+    height~,
+    visible~,
+  )
+}
+
+///|
+/// Requests the host to asynchronously update this window's OS title (`D-04`).
+pub fn AppSession::request_set_window_title(
+  self : AppSession,
+  title : String,
+) -> Bool {
+  if self.disposed {
+    return false
+  }
+  self.core.request_set_window_title(title)
+}
+
+///|
+/// Requests the host to asynchronously close this window (`D-04`).
+pub fn AppSession::request_close_window(
+  self : AppSession,
+  force~ : Bool = false,
+) -> Bool {
+  if self.disposed {
+    return false
+  }
+  self.core.request_close_window(force~)
 }
 
 ///|
@@ -1799,6 +1982,7 @@ pub fn AppSession::diagnostics(self : AppSession) -> SessionDiagnostics {
     self.core.probe_hooks.length() +
     self.core.workspace_hooks.length() +
     self.core.pre_a11y_hooks.length() +
+    self.core.close_interceptors.length() +
     self.core.overlay_layers.length() +
     self.core.scroll_views.length() +
     self.core.tooltips.length() +

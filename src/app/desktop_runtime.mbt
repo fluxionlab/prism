@@ -308,6 +308,15 @@ pub fn DesktopRuntime::dispatch_event_only(
             Ok(b) => Ok(Some(b))
             Err(e) => Err(e)
           }
+        CloseRequested =>
+          if session.evaluate_close_requested() {
+            match self.destroy_window_wire(handle, measurer) {
+              Ok(b) => Ok(Some(b))
+              Err(e) => Err(e)
+            }
+          } else {
+            Ok(None)
+          }
         _ => Ok(session.dispatch_event_only(event, measurer))
       }
   }
@@ -348,6 +357,12 @@ pub fn DesktopRuntime::dispatch_event(
     Ok((_, session)) =>
       match event {
         Close => self.destroy_window_wire(handle, measurer)
+        CloseRequested =>
+          if session.evaluate_close_requested() {
+            self.destroy_window_wire(handle, measurer)
+          } else {
+            Ok(session.render_frame_wire(measurer))
+          }
         _ => Ok(session.dispatch_event(event, measurer))
       }
   }
@@ -694,6 +709,187 @@ pub fn DesktopRuntime::set_window_text_layout_query(
       session.set_text_layout_query(query)
       Ok(())
     }
+  }
+}
+
+///|
+/// Requests a frame wake for `handle` (`D-01`). Returns `false` if `handle` is
+/// stale/closed or if the attached native wake hook reported zero matching slots.
+pub fn DesktopRuntime::request_frame(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Bool {
+  match self.resolve_live(handle) {
+    Ok((_, session)) => session.request_frame()
+    Err(_) => false
+  }
+}
+
+///|
+/// Attaches or clears the native wake delegate for `handle`.
+pub fn DesktopRuntime::set_window_request_frame_handler(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  handler : (() -> Bool)?,
+) -> Result[Unit, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => {
+      session.set_request_frame_handler(handler)
+      Ok(())
+    }
+  }
+}
+
+///|
+/// Returns and resets whether `request_frame()` was called on `handle`.
+pub fn DesktopRuntime::take_window_frame_requested(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[Bool, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.take_frame_requested())
+  }
+}
+
+///|
+/// Returns total `request_frame()` invocations recorded on `handle`.
+pub fn DesktopRuntime::window_request_frame_count(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[Int32, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.request_frame_count())
+  }
+}
+
+///|
+/// Attaches or clears the native lifecycle delegate for `handle` (`D-04`).
+pub fn DesktopRuntime::set_window_lifecycle_handler(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  handler : ((WindowLifecycleRequest) -> Bool)?,
+) -> Result[Unit, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => {
+      session.set_lifecycle_handler(handler)
+      Ok(())
+    }
+  }
+}
+
+///|
+/// Drains queued `WindowLifecycleRequest`s recorded for `handle`.
+pub fn DesktopRuntime::drain_window_lifecycle_requests(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[Array[WindowLifecycleRequest], WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.drain_lifecycle_requests())
+  }
+}
+
+///|
+/// Requests the host to asynchronously open a new top-level window from `handle` (`D-04`).
+pub fn DesktopRuntime::request_open_window(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  app_kind~ : Int32 = APP_KIND_CUSTOM,
+  width~ : Double = 800.0,
+  height~ : Double = 600.0,
+  title~ : String = "",
+  flags~ : Int32 = 0,
+) -> Result[Bool, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) =>
+      Ok(session.request_open_window(app_kind~, width~, height~, title~, flags~))
+  }
+}
+
+///|
+/// Requests the host to asynchronously open a child popup anchored to `handle` (`D-04`).
+pub fn DesktopRuntime::request_open_child_popup(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  popup_id~ : Int32,
+  x~ : Double,
+  y~ : Double,
+  width~ : Double,
+  height~ : Double,
+  flags~ : Int32 = 0,
+) -> Result[Bool, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) =>
+      Ok(
+        session.request_open_child_popup(
+          popup_id~,
+          x~,
+          y~,
+          width~,
+          height~,
+          flags~,
+        ),
+      )
+  }
+}
+
+///|
+/// Requests the host to asynchronously update a child popup's frame on `handle` (`D-04`).
+pub fn DesktopRuntime::request_update_child_popup_frame(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  popup_id~ : Int32,
+  x~ : Double,
+  y~ : Double,
+  width~ : Double,
+  height~ : Double,
+  visible~ : Bool = true,
+) -> Result[Bool, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) =>
+      Ok(
+        session.request_update_child_popup_frame(
+          popup_id~,
+          x~,
+          y~,
+          width~,
+          height~,
+          visible~,
+        ),
+      )
+  }
+}
+
+///|
+/// Requests the host to asynchronously update `handle`'s OS window title (`D-04`).
+pub fn DesktopRuntime::request_set_window_title(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  title : String,
+) -> Result[Bool, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.request_set_window_title(title))
+  }
+}
+
+///|
+/// Requests the host to asynchronously close `handle` (`D-04`).
+pub fn DesktopRuntime::request_close_window(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  force~ : Bool = false,
+) -> Result[Bool, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.request_close_window(force~))
   }
 }
 
@@ -1342,7 +1538,12 @@ pub fn MultiWindowVirtualHost::send_event_staged(
   let pool = self.pool_for(handle)
   match self.runtime.dispatch_event_wire(handle, encoded, pool) {
     Err(e) => Err(e)
-    Ok(commit_bytes) => self.stage_wire(handle, commit_bytes)
+    Ok(commit_bytes) =>
+      if !self.runtime.is_window_alive(handle) {
+        self.apply_teardown_wire(handle, commit_bytes)
+      } else {
+        self.stage_wire(handle, commit_bytes)
+      }
   }
 }
 
@@ -1474,9 +1675,16 @@ pub fn MultiWindowVirtualHost::send_event_only(
         Err(e) => Err(e)
         Ok(None) => Ok(None)
         Ok(Some(commit_bytes)) =>
-          match @wire.decode_frame_commit(commit_bytes) {
-            Ok(d) => Ok(Some(d))
-            Err(e) => Err(WindowError::Protocol(e))
+          if !self.runtime.is_window_alive(handle) {
+            match self.apply_teardown_wire(handle, commit_bytes) {
+              Ok(d) => Ok(Some(d))
+              Err(e) => Err(e)
+            }
+          } else {
+            match @wire.decode_frame_commit(commit_bytes) {
+              Ok(d) => Ok(Some(d))
+              Err(e) => Err(WindowError::Protocol(e))
+            }
           }
       }
     }
@@ -1556,6 +1764,9 @@ pub fn MultiWindowVirtualHost::send_event(
     Ok(d) => d
     Err(e) => return Err(e)
   }
+  if !self.runtime.is_window_alive(handle) {
+    return Ok(decoded)
+  }
   match self.ack_staged(handle, async_gpu=false) {
     Ok(_) => Ok(decoded)
     Err(e) => Err(e)
@@ -1595,19 +1806,11 @@ pub fn MultiWindowVirtualHost::trigger_surface_lost(
   self.runtime.on_surface_lost(handle)
 }
 
-///|
-/// Closes `handle`: cancels any unconfirmed staged candidate, tears down the
-/// window in `DesktopRuntime`, applies teardown `scene_retired_ids` to its pool,
-/// while preserving any active asynchronous `GpuFlightTicket`s until GPU completion.
-pub fn MultiWindowVirtualHost::close_window(
+fn MultiWindowVirtualHost::apply_teardown_wire(
   self : MultiWindowVirtualHost,
   handle : @wire.WindowHandle,
+  commit_bytes : Bytes,
 ) -> Result[@wire.DecodedFrameCommit, WindowError] {
-  let pool = self.pool_for(handle)
-  let commit_bytes = match self.runtime.destroy_window_wire(handle, pool) {
-    Ok(b) => b
-    Err(e) => return Err(e)
-  }
   let decoded = match @wire.decode_frame_commit(commit_bytes) {
     Ok(d) => d
     Err(e) => return Err(WindowError::Protocol(e))
@@ -1649,6 +1852,22 @@ pub fn MultiWindowVirtualHost::close_window(
     None => ()
   }
   Ok(decoded)
+}
+
+///|
+/// Closes `handle`: cancels any unconfirmed staged candidate, tears down the
+/// window in `DesktopRuntime`, applies teardown `scene_retired_ids` to its pool,
+/// while preserving any active asynchronous `GpuFlightTicket`s until GPU completion.
+pub fn MultiWindowVirtualHost::close_window(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+) -> Result[@wire.DecodedFrameCommit, WindowError] {
+  let pool = self.pool_for(handle)
+  let commit_bytes = match self.runtime.destroy_window_wire(handle, pool) {
+    Ok(b) => b
+    Err(e) => return Err(e)
+  }
+  self.apply_teardown_wire(handle, commit_bytes)
 }
 
 ///|
@@ -1918,4 +2137,22 @@ pub fn MultiWindowVirtualHost::last_overlay_frame_of(
     Some(rec) => rec.last_overlay_frame
     None => None
   }
+}
+
+///|
+/// Requests a frame wake for `handle` (`D-01`).
+pub fn MultiWindowVirtualHost::request_frame(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+) -> Bool {
+  self.runtime.request_frame(handle)
+}
+
+///|
+/// Drains queued `WindowLifecycleRequest`s recorded for `handle` (`D-04`).
+pub fn MultiWindowVirtualHost::drain_lifecycle_requests(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+) -> Result[Array[WindowLifecycleRequest], WindowError] {
+  self.runtime.drain_window_lifecycle_requests(handle)
 }

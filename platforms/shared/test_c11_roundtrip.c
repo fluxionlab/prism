@@ -4,6 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if !defined(_WIN32)
+#include <pthread.h>
+#endif
+
 #if defined(__APPLE__)
 #include <mach/mach.h>
 #elif defined(_WIN32)
@@ -8331,6 +8335,587 @@ static void test_m01_dual_plane_overlay_state_machine_hit_test_and_200_round_str
   CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "dual-plane runtime_clean == 1");
 }
 
+/* ---- M-02.1: Cross-thread wake registry, CloseRequested & lifecycle vtable tests ---- */
+
+typedef struct m02_wake_rec {
+  int32_t calls;
+  uint64_t last_handle;
+  int32_t check_reentrancy;
+  int32_t reentrancy_is_alive_rc;
+  int32_t reentrancy_render_rc;
+} m02_wake_rec_t;
+
+static void m02_simple_wake_cb(void *user_data, uint64_t window_handle) {
+  m02_wake_rec_t *rec = (m02_wake_rec_t *)user_data;
+  if (rec == NULL) return;
+  rec->calls += 1;
+  rec->last_handle = window_handle;
+  if (rec->check_reentrancy) {
+    rec->reentrancy_is_alive_rc = prism_bridge_window_is_alive(window_handle);
+    rec->reentrancy_render_rc = prism_bridge_window_render_frame(window_handle);
+  }
+}
+
+#if !defined(_WIN32)
+typedef struct m02_drain_state {
+  pthread_mutex_t mu;
+  pthread_cond_t entered_cond;
+  pthread_cond_t release_cond;
+  int32_t in_callback;
+  int32_t release_callback;
+  int32_t callback_finished;
+  int32_t unreg_started;
+  int32_t unreg_done;
+  int32_t unreg_rc;
+  uint64_t wh;
+} m02_drain_state_t;
+
+static void m02_blocking_wake_cb(void *user_data, uint64_t window_handle) {
+  (void)window_handle;
+  m02_drain_state_t *st = (m02_drain_state_t *)user_data;
+  pthread_mutex_lock(&st->mu);
+  st->in_callback = 1;
+  pthread_cond_broadcast(&st->entered_cond);
+  while (!st->release_callback) {
+    pthread_cond_wait(&st->release_cond, &st->mu);
+  }
+  st->callback_finished = 1;
+  pthread_mutex_unlock(&st->mu);
+}
+
+static void *m02_drain_caller_thread(void *arg) {
+  m02_drain_state_t *st = (m02_drain_state_t *)arg;
+  int32_t invoked = prism_bridge_request_frame(st->wh);
+  if (invoked != 1) {
+    fprintf(stderr, "FAIL: drain_caller expected invoked=1, got %d\n", invoked);
+  }
+  return NULL;
+}
+
+static void *m02_drain_unreg_thread(void *arg) {
+  m02_drain_state_t *st = (m02_drain_state_t *)arg;
+  pthread_mutex_lock(&st->mu);
+  st->unreg_started = 1;
+  pthread_cond_broadcast(&st->entered_cond);
+  pthread_mutex_unlock(&st->mu);
+
+  int32_t rc = prism_bridge_unregister_wake(st->wh, st);
+
+  pthread_mutex_lock(&st->mu);
+  st->unreg_rc = rc;
+  st->unreg_done = 1;
+  pthread_cond_broadcast(&st->entered_cond);
+  pthread_mutex_unlock(&st->mu);
+  return NULL;
+}
+
+typedef struct m02_stress_ctx {
+  pthread_mutex_t mu;
+  int64_t total_callbacks;
+  uint64_t handles[4];
+} m02_stress_ctx_t;
+
+static void m02_stress_wake_cb(void *user_data, uint64_t window_handle) {
+  (void)window_handle;
+  m02_stress_ctx_t *ctx = (m02_stress_ctx_t *)user_data;
+  pthread_mutex_lock(&ctx->mu);
+  ctx->total_callbacks += 1;
+  pthread_mutex_unlock(&ctx->mu);
+}
+
+static void *m02_stress_requester_thread(void *arg) {
+  m02_stress_ctx_t *ctx = (m02_stress_ctx_t *)arg;
+  for (int i = 0; i < 250; i++) {
+    uint64_t target = (i % 5 == 0) ? 0ULL : ctx->handles[i & 3];
+    int32_t n = prism_bridge_request_frame(target);
+    if (n < 0) {
+      fprintf(stderr, "FAIL: stress request_frame returned %d\n", n);
+    }
+  }
+  return NULL;
+}
+
+static void *m02_stress_churn_thread(void *arg) {
+  m02_stress_ctx_t *ctx = (m02_stress_ctx_t *)arg;
+  for (int i = 0; i < 60; i++) {
+    uint64_t h = ctx->handles[i & 3];
+    (void)prism_bridge_unregister_wake(h, ctx);
+    (void)prism_bridge_register_wake(h, m02_stress_wake_cb, ctx);
+  }
+  return NULL;
+}
+#endif
+
+static void test_m02_wake_registry_multithread_and_drain(void) {
+  uint64_t wh1 = prism_window_handle_pack(101, 1);
+  uint64_t wh2 = prism_window_handle_pack(102, 1);
+  m02_wake_rec_t rec1;
+  m02_wake_rec_t rec_global;
+  int32_t wrong_ud = 999;
+  memset(&rec1, 0, sizeof(rec1));
+  memset(&rec_global, 0, sizeof(rec_global));
+
+  CHECK_EQ_I32(prism_bridge_register_wake(wh1, NULL, &rec1), PRISM_ERR_INVALID_ARG, "wake NULL fn rejected");
+  CHECK_EQ_I32(prism_bridge_unregister_wake(wh1, &rec1), PRISM_ERR_WINDOW_NOT_REGISTERED, "wake unreg absent rejected");
+  CHECK_EQ_I32(prism_bridge_request_frame(wh1), 0, "wake empty returns 0");
+
+  CHECK_EQ_I32(prism_bridge_register_wake(wh1, m02_simple_wake_cb, &rec1), PRISM_OK, "register wake wh1");
+  CHECK_EQ_I32(prism_bridge_register_wake(wh1, m02_simple_wake_cb, &rec1), PRISM_ERR_WINDOW_ALREADY_REGISTERED, "duplicate wake wh1 rejected");
+  CHECK_EQ_I32(prism_bridge_register_wake(0ULL, m02_simple_wake_cb, &rec_global), PRISM_OK, "register global 0 wake");
+
+  /* Targeted wh1 wakes both wh1 and global 0ULL. */
+  CHECK_EQ_I32(prism_bridge_request_frame(wh1), 2, "request_frame(wh1) wakes wh1 + global");
+  CHECK_EQ_I32(rec1.calls, 1, "rec1 called once");
+  CHECK(rec1.last_handle == wh1, "rec1 received wh1");
+  CHECK_EQ_I32(rec_global.calls, 1, "global called once");
+  CHECK(rec_global.last_handle == wh1, "global received wh1");
+
+  /* Targeted wh2 wakes only global 0ULL. */
+  CHECK_EQ_I32(prism_bridge_request_frame(wh2), 1, "request_frame(wh2) wakes global only");
+  CHECK_EQ_I32(rec1.calls, 1, "rec1 not called for wh2");
+  CHECK_EQ_I32(rec_global.calls, 2, "global called for wh2");
+  CHECK(rec_global.last_handle == wh2, "global received wh2");
+
+  /* Broadcast 0ULL wakes all active slots. */
+  CHECK_EQ_I32(prism_bridge_request_frame(0ULL), 2, "request_frame(0) broadcasts to all");
+  CHECK_EQ_I32(rec1.calls, 2, "rec1 called on broadcast");
+  CHECK(rec1.last_handle == 0ULL, "rec1 received 0ULL");
+  CHECK_EQ_I32(rec_global.calls, 3, "global called on broadcast");
+  CHECK(rec_global.last_handle == 0ULL, "global received 0ULL");
+
+  /* expected_user_data mismatch must fail AND keep slot registered! */
+  CHECK_EQ_I32(prism_bridge_unregister_wake(wh1, &wrong_ud), PRISM_ERR_INVALID_ARG, "unreg wrong user_data rejected");
+  CHECK_EQ_I32(prism_bridge_request_frame(wh1), 2, "wh1 still active after mismatched unreg");
+  CHECK_EQ_I32(rec1.calls, 3, "rec1 still invoked after mismatched unreg");
+
+  CHECK_EQ_I32(prism_bridge_unregister_wake(wh1, &rec1), PRISM_OK, "unreg wh1 with matching user_data");
+  CHECK_EQ_I32(prism_bridge_request_frame(wh1), 1, "only global active after wh1 unreg");
+  CHECK_EQ_I32(rec1.calls, 3, "rec1 no longer invoked");
+
+  /* Re-register wh1 after unregister succeeds, then clean up all slots. */
+  CHECK_EQ_I32(prism_bridge_register_wake(wh1, m02_simple_wake_cb, &rec1), PRISM_OK, "re-register wh1");
+  CHECK_EQ_I32(prism_bridge_unregister_wake(wh1, &rec1), PRISM_OK, "unreg wh1 again");
+  CHECK_EQ_I32(prism_bridge_unregister_wake(0ULL, &rec_global), PRISM_OK, "unreg global 0");
+  CHECK_EQ_I32(prism_bridge_request_frame(0ULL), 0, "all wake slots cleaned");
+
+#if !defined(_WIN32)
+  /* Deterministic pthread in_flight drain verification. */
+  m02_drain_state_t dst;
+  memset(&dst, 0, sizeof(dst));
+  pthread_mutex_init(&dst.mu, NULL);
+  pthread_cond_init(&dst.entered_cond, NULL);
+  pthread_cond_init(&dst.release_cond, NULL);
+  dst.wh = prism_window_handle_pack(201, 1);
+
+  CHECK_EQ_I32(prism_bridge_register_wake(dst.wh, m02_blocking_wake_cb, &dst), PRISM_OK, "register blocking wake");
+
+  pthread_t t_call;
+  pthread_t t_unreg;
+  CHECK_EQ_I32(pthread_create(&t_call, NULL, m02_drain_caller_thread, &dst), 0, "spawn drain caller");
+
+  /* Wait until wake callback is actively running OUTSIDE internal wake lock. */
+  pthread_mutex_lock(&dst.mu);
+  while (!dst.in_callback) {
+    pthread_cond_wait(&dst.entered_cond, &dst.mu);
+  }
+  pthread_mutex_unlock(&dst.mu);
+
+  /* Spawn unregister thread which must wait until in_flight == 0. */
+  CHECK_EQ_I32(pthread_create(&t_unreg, NULL, m02_drain_unreg_thread, &dst), 0, "spawn drain unreg");
+  pthread_mutex_lock(&dst.mu);
+  while (!dst.unreg_started) {
+    pthread_cond_wait(&dst.entered_cond, &dst.mu);
+  }
+  pthread_mutex_unlock(&dst.mu);
+
+  /* Prove internal wake lock is NOT held while callback runs / unregister waits:
+   * another handle can register, wake, and unregister without deadlocking. */
+  uint64_t wh_other = prism_window_handle_pack(202, 1);
+  m02_wake_rec_t rec_other;
+  memset(&rec_other, 0, sizeof(rec_other));
+  CHECK_EQ_I32(prism_bridge_register_wake(wh_other, m02_simple_wake_cb, &rec_other), PRISM_OK, "other handle registers while drain waits");
+  CHECK_EQ_I32(prism_bridge_request_frame(wh_other), 1, "other handle wakes while drain waits");
+  CHECK_EQ_I32(rec_other.calls, 1, "other handle callback fired");
+  CHECK_EQ_I32(prism_bridge_unregister_wake(wh_other, &rec_other), PRISM_OK, "other handle unregisters while drain waits");
+
+  /* Unregister MUST still be blocked because in_flight == 1. */
+  pthread_mutex_lock(&dst.mu);
+  int32_t unreg_done_before_release = dst.unreg_done;
+  dst.release_callback = 1;
+  pthread_cond_broadcast(&dst.release_cond);
+  pthread_mutex_unlock(&dst.mu);
+  CHECK_EQ_I32(unreg_done_before_release, 0, "unregister_wake stayed blocked while in_flight > 0");
+
+  CHECK_EQ_I32(pthread_join(t_call, NULL), 0, "join drain caller");
+  CHECK_EQ_I32(pthread_join(t_unreg, NULL), 0, "join drain unreg");
+
+  CHECK_EQ_I32(dst.callback_finished, 1, "in-flight callback finished before unreg returned");
+  CHECK_EQ_I32(dst.unreg_done, 1, "unregister_wake completed after drain");
+  CHECK_EQ_I32(dst.unreg_rc, PRISM_OK, "unregister_wake returned PRISM_OK");
+  CHECK_EQ_I32(prism_bridge_request_frame(dst.wh), 0, "no callbacks fire after unregister");
+
+  pthread_cond_destroy(&dst.release_cond);
+  pthread_cond_destroy(&dst.entered_cond);
+  pthread_mutex_destroy(&dst.mu);
+
+  /* Multi-thread concurrent wake + churn stress test. */
+  m02_stress_ctx_t sctx;
+  memset(&sctx, 0, sizeof(sctx));
+  pthread_mutex_init(&sctx.mu, NULL);
+  for (int i = 0; i < 4; i++) {
+    sctx.handles[i] = prism_window_handle_pack(300 + i, 1);
+    CHECK_EQ_I32(prism_bridge_register_wake(sctx.handles[i], m02_stress_wake_cb, &sctx), PRISM_OK, "register stress slot");
+  }
+  CHECK_EQ_I32(prism_bridge_register_wake(0ULL, m02_stress_wake_cb, &sctx), PRISM_OK, "register stress global");
+
+  pthread_t req_threads[4];
+  pthread_t churn_thread;
+  for (int i = 0; i < 4; i++) {
+    CHECK_EQ_I32(pthread_create(&req_threads[i], NULL, m02_stress_requester_thread, &sctx), 0, "spawn stress req");
+  }
+  CHECK_EQ_I32(pthread_create(&churn_thread, NULL, m02_stress_churn_thread, &sctx), 0, "spawn stress churn");
+  for (int i = 0; i < 4; i++) {
+    CHECK_EQ_I32(pthread_join(req_threads[i], NULL), 0, "join stress req");
+  }
+  CHECK_EQ_I32(pthread_join(churn_thread, NULL), 0, "join stress churn");
+  CHECK(sctx.total_callbacks >= 1000, "concurrent stress delivered >= 1000 wakes");
+
+  for (int i = 0; i < 4; i++) {
+    (void)prism_bridge_unregister_wake(sctx.handles[i], &sctx);
+  }
+  CHECK_EQ_I32(prism_bridge_unregister_wake(0ULL, &sctx), PRISM_OK, "unreg stress global");
+  CHECK_EQ_I32(prism_bridge_request_frame(0ULL), 0, "stress wake table completely empty");
+  pthread_mutex_destroy(&sctx.mu);
+#endif
+}
+
+typedef struct m02_lifecycle_rec {
+  int32_t open_window_calls;
+  int32_t open_window_kind;
+  double open_window_w;
+  double open_window_h;
+  uint32_t open_window_flags;
+  int32_t open_window_title_len;
+  uint16_t open_window_title[64];
+
+  int32_t open_popup_calls;
+  int32_t open_popup_id;
+  double open_popup_x;
+  double open_popup_y;
+  double open_popup_w;
+  double open_popup_h;
+  uint32_t open_popup_flags;
+
+  int32_t update_popup_calls;
+  int32_t update_popup_id;
+  double update_popup_x;
+  double update_popup_y;
+  double update_popup_w;
+  double update_popup_h;
+  int32_t update_popup_visible;
+
+  int32_t set_title_calls;
+  int32_t set_title_len;
+  uint16_t set_title[64];
+
+  int32_t close_window_calls;
+  int32_t close_window_force;
+
+  int32_t reentrancy_checks_passed;
+  int32_t reentrancy_checks_total;
+} m02_lifecycle_rec_t;
+
+static void m02_check_lifecycle_reentrancy(m02_lifecycle_rec_t *r, uint64_t wh) {
+  r->reentrancy_checks_total += 3;
+  if (prism_bridge_window_is_alive(wh) == PRISM_ERR_REENTRANCY) {
+    r->reentrancy_checks_passed += 1;
+  }
+  if (prism_bridge_window_render_frame(wh) == PRISM_ERR_REENTRANCY) {
+    r->reentrancy_checks_passed += 1;
+  }
+  if (prism_bridge_window_destroy(wh) == PRISM_ERR_REENTRANCY) {
+    r->reentrancy_checks_passed += 1;
+  }
+}
+
+static int32_t m02_on_open_window(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t app_kind,
+    double width,
+    double height,
+    const uint16_t *title_utf16,
+    int32_t title_utf16_len,
+    uint32_t flags) {
+  m02_lifecycle_rec_t *r = (m02_lifecycle_rec_t *)user_data;
+  r->open_window_calls += 1;
+  r->open_window_kind = app_kind;
+  r->open_window_w = width;
+  r->open_window_h = height;
+  r->open_window_flags = flags;
+  int32_t n = (title_utf16_len < 64) ? title_utf16_len : 64;
+  r->open_window_title_len = title_utf16_len;
+  if (n > 0 && title_utf16 != NULL) {
+    memcpy(r->open_window_title, title_utf16, (size_t)n * sizeof(uint16_t));
+  }
+  m02_check_lifecycle_reentrancy(r, window_handle);
+  return PRISM_OK;
+}
+
+static int32_t m02_on_open_child_popup(
+    void *user_data,
+    uint64_t parent_window_handle,
+    int32_t popup_id,
+    double x,
+    double y,
+    double width,
+    double height,
+    uint32_t flags) {
+  m02_lifecycle_rec_t *r = (m02_lifecycle_rec_t *)user_data;
+  r->open_popup_calls += 1;
+  r->open_popup_id = popup_id;
+  r->open_popup_x = x;
+  r->open_popup_y = y;
+  r->open_popup_w = width;
+  r->open_popup_h = height;
+  r->open_popup_flags = flags;
+  m02_check_lifecycle_reentrancy(r, parent_window_handle);
+  return PRISM_OK;
+}
+
+static int32_t m02_on_update_child_popup_frame(
+    void *user_data,
+    uint64_t parent_window_handle,
+    int32_t popup_id,
+    double x,
+    double y,
+    double width,
+    double height,
+    int32_t visible) {
+  m02_lifecycle_rec_t *r = (m02_lifecycle_rec_t *)user_data;
+  r->update_popup_calls += 1;
+  r->update_popup_id = popup_id;
+  r->update_popup_x = x;
+  r->update_popup_y = y;
+  r->update_popup_w = width;
+  r->update_popup_h = height;
+  r->update_popup_visible = visible;
+  m02_check_lifecycle_reentrancy(r, parent_window_handle);
+  return PRISM_OK;
+}
+
+static int32_t m02_on_set_window_title(
+    void *user_data,
+    uint64_t window_handle,
+    const uint16_t *title_utf16,
+    int32_t title_utf16_len) {
+  m02_lifecycle_rec_t *r = (m02_lifecycle_rec_t *)user_data;
+  r->set_title_calls += 1;
+  int32_t n = (title_utf16_len < 64) ? title_utf16_len : 64;
+  r->set_title_len = title_utf16_len;
+  if (n > 0 && title_utf16 != NULL) {
+    memcpy(r->set_title, title_utf16, (size_t)n * sizeof(uint16_t));
+  }
+  m02_check_lifecycle_reentrancy(r, window_handle);
+  return PRISM_OK;
+}
+
+static int32_t m02_on_close_window(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t force) {
+  m02_lifecycle_rec_t *r = (m02_lifecycle_rec_t *)user_data;
+  r->close_window_calls += 1;
+  r->close_window_force = force;
+  m02_check_lifecycle_reentrancy(r, window_handle);
+  return PRISM_OK;
+}
+
+static void test_m02_close_requested_and_lifecycle_vtable(void) {
+  /* 1. CloseRequested wire codec positive & adversarial padding/length tests. */
+  prism_host_event_t ev_cr = prism_event_close_requested();
+  size_t need = 0;
+  CHECK_EQ_I32(prism_host_event_encoded_size(&ev_cr, &need), PRISM_OK, "CloseRequested encoded_size");
+  CHECK(need == (size_t)PRISM_HOST_EVENT_BYTES, "CloseRequested is fixed 56B");
+  uint8_t wire[PRISM_HOST_EVENT_BYTES];
+  CHECK_EQ_I32(prism_encode_host_event(&ev_cr, wire), PRISM_OK, "encode CloseRequested");
+  prism_host_event_t decoded;
+  int32_t err_off = -1;
+  CHECK_EQ_I32(prism_decode_host_event(wire, sizeof(wire), &decoded, &err_off), PRISM_OK, "decode CloseRequested");
+  CHECK_EQ_I32(decoded.tag, PRISM_EVENT_TAG_CLOSE_REQUESTED, "decoded tag == 30");
+
+  static const size_t pad_offsets[7] = {16, 20, 24, 28, 32, 40, 48};
+  for (size_t i = 0; i < 7; i++) {
+    uint8_t bad[PRISM_HOST_EVENT_BYTES];
+    memcpy(bad, wire, sizeof(bad));
+    bad[pad_offsets[i]] = 1;
+    CHECK_EQ_I32(prism_decode_host_event(bad, sizeof(bad), &decoded, &err_off), PRISM_ERR_NON_ZERO_PADDING, "CloseRequested non-zero pad rejected");
+    CHECK_EQ_I32(err_off, (int32_t)pad_offsets[i], "CloseRequested pad err_off matches");
+  }
+  uint8_t bad_len[PRISM_HOST_EVENT_BYTES];
+  memcpy(bad_len, wire, sizeof(bad_len));
+  bad_len[12] = 64;
+  CHECK_EQ_I32(prism_decode_host_event(bad_len, sizeof(bad_len), &decoded, &err_off), PRISM_ERR_LENGTH_MISMATCH, "CloseRequested length mismatch rejected");
+  CHECK_EQ_I32(prism_decode_host_event(wire, 48, &decoded, &err_off), PRISM_ERR_TRUNCATED_PAYLOAD, "CloseRequested truncated rejected");
+
+  /* 2. Lifecycle vtable validation checks, then restore router. */
+  CHECK_EQ_I32(prism_spine_set_window_lifecycle_vtable(NULL), PRISM_ERR_INVALID_ARG, "lifecycle vtable NULL rejected");
+  prism_window_lifecycle_vtable_t bad_lvt;
+  memset(&bad_lvt, 0, sizeof(bad_lvt));
+  bad_lvt.abi_version = 99U;
+  bad_lvt.struct_size = (uint32_t)sizeof(bad_lvt);
+  CHECK_EQ_I32(prism_spine_set_window_lifecycle_vtable(&bad_lvt), PRISM_ERR_UNSUPPORTED_VERSION, "lifecycle vtable bad version rejected");
+  bad_lvt.abi_version = PRISM_WINDOW_LIFECYCLE_ABI_VERSION;
+  bad_lvt.struct_size = 8U;
+  CHECK_EQ_I32(prism_spine_set_window_lifecycle_vtable(&bad_lvt), PRISM_ERR_UNSUPPORTED_VERSION, "lifecycle vtable bad size rejected");
+  CHECK_EQ_I32(prism_bridge_window_router_init(), PRISM_OK, "re-init router after vtable probe");
+  prism_bridge_window_router_reset_stats();
+
+  /* 3. End-to-end wake_lifecycle_probe_root: wake, all 5 lifecycle callbacks + reentrancy,
+   *    CloseRequested veto vs approval & g_routes unregistration. */
+  mw_win_ctx_t wctx;
+  mw_win_ctx_init(&wctx, 200);
+  prism_window_callbacks_t wcb = {&wctx, mw_cb_measure_text, mw_cb_release_layout_text, mw_cb_on_frame_commit};
+  uint64_t wh = PRISM_INVALID_WINDOW_HANDLE;
+  CHECK_EQ_I32(prism_bridge_window_create_wake_lifecycle_probe(400.0, 240.0, 1.0, &wcb, &wh), PRISM_OK, "create wake_lifecycle_probe");
+  CHECK_EQ_I32(prism_bridge_window_is_alive(wh), 1, "probe window is_alive == 1");
+  CHECK_EQ_I32(prism_bridge_window_is_alive(0ULL), 0, "handle 0 is_alive == 0");
+
+  m02_lifecycle_rec_t lrec;
+  memset(&lrec, 0, sizeof(lrec));
+  prism_window_lifecycle_callbacks_t lcb = {
+      &lrec,
+      m02_on_open_window,
+      m02_on_open_child_popup,
+      m02_on_update_child_popup_frame,
+      m02_on_set_window_title,
+      m02_on_close_window,
+  };
+  CHECK_EQ_I32(prism_bridge_window_set_lifecycle_callbacks(wh, &lcb), PRISM_OK, "attach lifecycle callbacks");
+
+  m02_wake_rec_t wrec;
+  memset(&wrec, 0, sizeof(wrec));
+  wrec.check_reentrancy = 1;
+  CHECK_EQ_I32(prism_bridge_register_wake(wh, m02_simple_wake_cb, &wrec), PRISM_OK, "register wake for probe window");
+
+  /* Frame 0 */
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "probe render frame 0");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "probe ack frame 0");
+
+  /* Trigger ViewCtx::request_frame() via MenuCommand 951 -> fires C wake callback with reentrancy guard! */
+  prism_host_event_t ev_wake = prism_event_menu_command(951, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_wake), PRISM_OK, "dispatch cmd 951 (request_frame)");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack cmd 951");
+  CHECK_EQ_I32(wrec.calls, 1, "ViewCtx::request_frame fired C wake callback");
+  CHECK(wrec.last_handle == wh, "C wake callback received probe window handle");
+  CHECK_EQ_I32(wrec.reentrancy_is_alive_rc, PRISM_ERR_REENTRANCY, "wake callback blocked reentrant is_alive");
+  CHECK_EQ_I32(wrec.reentrancy_render_rc, PRISM_ERR_REENTRANCY, "wake callback blocked reentrant render_frame");
+
+  /* Trigger all 5 lifecycle callbacks via MenuCommands 952..956. */
+  for (int32_t cmd = 952; cmd <= 956; cmd++) {
+    prism_host_event_t ev_cmd = prism_event_menu_command(cmd, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+    CHECK_EQ_I32(prism_bridge_window_dispatch_event_only(wh, &ev_cmd), PRISM_OK, "dispatch lifecycle cmd");
+  }
+  CHECK_EQ_I32(lrec.open_window_calls, 1, "request_open_window fired");
+  CHECK_EQ_I32(lrec.open_window_kind, PRISM_APP_KIND_CUSTOM, "open_window app_kind");
+  CHECK(lrec.open_window_w == 640.0 && lrec.open_window_h == 480.0, "open_window dims 640x480");
+  CHECK(lrec.open_window_flags == 3U, "open_window flags == 3");
+  /* "Child 窗口 🚀" in UTF-16: 'C','h','i','l','d',' ',0x7A97,0x53E3,' ',0xD83D,0xDE80 => 11 code units */
+  CHECK_EQ_I32(lrec.open_window_title_len, 11, "open_window UTF-16 title len == 11");
+  CHECK(lrec.open_window_title[6] == 0x7A97U && lrec.open_window_title[7] == 0x53E3U &&
+            lrec.open_window_title[9] == 0xD83DU && lrec.open_window_title[10] == 0xDE80U,
+        "open_window UTF-16 CJK + emoji surrogates exact");
+
+  CHECK_EQ_I32(lrec.open_popup_calls, 1, "request_open_child_popup fired");
+  CHECK_EQ_I32(lrec.open_popup_id, 77, "open_popup id == 77");
+  CHECK(lrec.open_popup_x == 12.5 && lrec.open_popup_y == 34.25 &&
+            lrec.open_popup_w == 200.0 && lrec.open_popup_h == 120.0,
+        "open_popup frame matches");
+  CHECK(lrec.open_popup_flags == 1U, "open_popup flags == 1");
+
+  CHECK_EQ_I32(lrec.update_popup_calls, 1, "request_update_child_popup_frame fired");
+  CHECK_EQ_I32(lrec.update_popup_id, 77, "update_popup id == 77");
+  CHECK(lrec.update_popup_x == 20.0 && lrec.update_popup_y == 40.0 &&
+            lrec.update_popup_w == 240.0 && lrec.update_popup_h == 150.0,
+        "update_popup frame matches");
+  CHECK_EQ_I32(lrec.update_popup_visible, 0, "update_popup visible == 0");
+
+  CHECK_EQ_I32(lrec.set_title_calls, 1, "request_set_window_title fired");
+  /* "Renamed 标题 ✨" in UTF-16: 8 ASCII + 0x6807,0x9898 + ' ' + 0x2728 => 12 code units */
+  CHECK_EQ_I32(lrec.set_title_len, 12, "set_title UTF-16 len == 12");
+  CHECK(lrec.set_title[8] == 0x6807U && lrec.set_title[9] == 0x9898U &&
+            lrec.set_title[11] == 0x2728U,
+        "set_title UTF-16 CJK + sparkle exact");
+
+  CHECK_EQ_I32(lrec.close_window_calls, 1, "request_close_window fired");
+  CHECK_EQ_I32(lrec.close_window_force, 1, "close_window force == 1");
+
+  /* All 5 lifecycle callbacks * 3 reentrancy checks = 15/15 blocked! */
+  CHECK_EQ_I32(lrec.reentrancy_checks_total, 15, "all 15 reentrancy probes ran");
+  CHECK_EQ_I32(lrec.reentrancy_checks_passed, 15, "all 15 reentrant calls returned PRISM_ERR_REENTRANCY");
+
+  /* 4. CloseRequested while allow_close == false (vetoed): window stays alive & route stays registered! */
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_cr), PRISM_OK, "vetoed CloseRequested dispatch");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "ack vetoed CloseRequested frame");
+  CHECK_EQ_I32(prism_bridge_window_is_alive(wh), 1, "vetoed window still alive");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 1, "vetoed active_count == 1");
+  prism_window_router_stats_t rstats_veto = prism_bridge_window_get_router_stats();
+  CHECK(rstats_veto.registered_windows == 1, "vetoed route kept registered");
+
+  /* Vetoed CloseRequested via dispatch_event_only: no frame emitted, stays alive & registered. */
+  int32_t commits_before_only = wctx.commit_calls;
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event_only(wh, &ev_cr), PRISM_OK, "vetoed CloseRequested dispatch_only");
+  CHECK_EQ_I32(wctx.commit_calls, commits_before_only, "vetoed dispatch_only emitted 0 commits");
+  CHECK_EQ_I32(prism_bridge_window_is_alive(wh), 1, "vetoed dispatch_only window still alive");
+  CHECK_EQ_I32(prism_bridge_window_get_router_stats().registered_windows, 1, "vetoed dispatch_only route kept");
+
+  /* 5. Toggle allow_close = true (MenuCommand 950), then dispatch CloseRequested -> approved! */
+  prism_host_event_t ev_allow = prism_event_menu_command(950, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event_only(wh, &ev_allow), PRISM_OK, "enable allow_close");
+  int32_t commits_before_close = wctx.commit_calls;
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_cr), PRISM_OK, "approved CloseRequested");
+  CHECK_EQ_I32(wctx.commit_calls, commits_before_close + 1, "approved CloseRequested emitted teardown commit");
+  CHECK_EQ_I32(prism_text_pool_commit_candidate_sync(&wctx.pool, &wctx.staged, NULL, NULL, NULL), PRISM_OK, "apply teardown commit");
+  wctx.has_staged = 0;
+
+  CHECK_EQ_I32(prism_bridge_window_is_alive(wh), 0, "approved CloseRequested window is_alive == 0");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "approved CloseRequested active_count == 0");
+  prism_window_router_stats_t rstats_after = prism_bridge_window_get_router_stats();
+  CHECK(rstats_after.registered_windows == 0, "approved CloseRequested unregistered g_routes");
+  CHECK(rstats_after.dropped_commit_callbacks == 0 && rstats_after.dropped_lifecycle_callbacks == 0,
+        "approved CloseRequested had zero dropped callbacks");
+
+  prism_session_diagnostics_t diag;
+  memset(&diag, 0, sizeof(diag));
+  CHECK_EQ_I32(prism_bridge_window_get_diagnostics(wh, &diag), PRISM_OK, "post-CloseRequested diag");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "post-CloseRequested is_strictly_clean == 1");
+  CHECK_EQ_I32(wctx.pool.active_count, 0, "post-CloseRequested text_pool active == 0");
+  CHECK_EQ_I32(wctx.pool.violation_count, 0, "post-CloseRequested text_pool violations == 0");
+  CHECK_EQ_I32(prism_bridge_unregister_wake(wh, &wrec), PRISM_OK, "unregister probe wake");
+  mw_win_ctx_deinit(&wctx);
+
+  /* 6. CloseRequested approved via dispatch_event_only (window without close interceptors). */
+  mw_win_ctx_t wctx2;
+  mw_win_ctx_init(&wctx2, 201);
+  prism_window_callbacks_t wcb2 = {&wctx2, mw_cb_measure_text, mw_cb_release_layout_text, mw_cb_on_frame_commit};
+  uint64_t wh2 = PRISM_INVALID_WINDOW_HANDLE;
+  CHECK_EQ_I32(prism_bridge_window_create(PRISM_APP_KIND_COUNTER, 320.0, 200.0, 1.0, &wcb2, &wh2), PRISM_OK, "create counter for dispatch_only CloseRequested");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh2), PRISM_OK, "counter frame 0");
+  CHECK_EQ_I32(mw_commit_and_ack(wh2, &wctx2, NULL), PRISM_OK, "counter ack frame 0");
+  int32_t c2_before = wctx2.commit_calls;
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event_only(wh2, &ev_cr), PRISM_OK, "dispatch_only approved CloseRequested");
+  CHECK_EQ_I32(wctx2.commit_calls, c2_before + 1, "dispatch_only CloseRequested emitted teardown commit");
+  CHECK_EQ_I32(prism_text_pool_commit_candidate_sync(&wctx2.pool, &wctx2.staged, NULL, NULL, NULL), PRISM_OK, "apply dispatch_only teardown");
+  wctx2.has_staged = 0;
+  CHECK_EQ_I32(prism_bridge_window_is_alive(wh2), 0, "dispatch_only CloseRequested is_alive == 0");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "dispatch_only CloseRequested active_count == 0");
+  CHECK(prism_bridge_window_get_router_stats().registered_windows == 0, "dispatch_only CloseRequested unregistered g_routes");
+  CHECK_EQ_I32(prism_bridge_window_get_diagnostics(wh2, &diag), PRISM_OK, "dispatch_only CloseRequested diag");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "dispatch_only CloseRequested is_strictly_clean == 1");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "runtime_is_clean == 1");
+  mw_win_ctx_deinit(&wctx2);
+}
+
 int main(void) {
   test_runtime_and_vtable_boundaries();
   test_utf16_embedded_nul_and_emoji_roundtrip();
@@ -8374,6 +8959,8 @@ int main(void) {
   test_m02_1_clock_timers_and_last_key_handled_bridge();
   test_m01_external_focus_changed_wire_and_editor_blur();
   test_m01_dual_plane_overlay_state_machine_hit_test_and_200_round_stress();
+  test_m02_wake_registry_multithread_and_drain();
+  test_m02_close_requested_and_lifecycle_vtable();
   test_m02_c11_endurance_200_rounds_and_rss_steady_state();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
@@ -8410,7 +8997,7 @@ int main(void) {
     fprintf(stderr, "C11_ROUNDTRIP_FAILED failures=%d\n", g_failures);
     return 1;
   }
-  printf("C11_ROUNDTRIP_PASS tests=43 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0\n",
+  printf("C11_ROUNDTRIP_PASS tests=45 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0\n",
          (long long)rc.moonbit_init_calls,
          (long long)rc.bytes_alloc_count,
          (long long)rc.bytes_decref_count);

@@ -822,6 +822,17 @@ pub fn encode_host_event(event : HostEvent) -> Result[Bytes, ProtocolError] {
       write_f64_le(buf, 0.0)
       write_f64_le(buf, 0.0)
     }
+    CloseRequested => {
+      write_i32_le(buf, EVENT_TAG_CLOSE_REQUESTED)
+      write_i32_le(buf, HOST_EVENT_BYTES)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+    }
   }
   Ok(buf.to_bytes())
 }
@@ -908,7 +919,8 @@ pub fn decode_host_event(bytes : Bytes) -> Result[HostEvent, ProtocolError] {
   } else if (tag >= EVENT_TAG_POINTER_MOVE && tag <= EVENT_TAG_CLIPBOARD_PASTE) ||
     tag == EVENT_TAG_MENU_COMMAND ||
     tag == EVENT_TAG_DRAG_LEAVE ||
-    tag == EVENT_TAG_EXTERNAL_FOCUS_CHANGED {
+    tag == EVENT_TAG_EXTERNAL_FOCUS_CHANGED ||
+    tag == EVENT_TAG_CLOSE_REQUESTED {
     if declared_len != HOST_EVENT_BYTES {
       return Err(
         ProtocolError::LengthMismatch(
@@ -1621,6 +1633,30 @@ pub fn decode_host_event(bytes : Bytes) -> Result[HostEvent, ProtocolError] {
           focused=button_tag != 0,
         ),
       )
+    }
+    30 => {
+      if check_zero_i32_at(bytes, 16) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 20) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 24) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 28) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 32) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 40) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 48) is Err(e) {
+        return Err(e)
+      }
+      Ok(HostEvent::CloseRequested)
     }
     _ => Err(ProtocolError::InvalidEnumTag(offset=8, tag~))
   }

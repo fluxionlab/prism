@@ -208,6 +208,10 @@ pub const EVENT_TAG_DRAG_DROP : Int32 = 28
 pub const EVENT_TAG_EXTERNAL_FOCUS_CHANGED : Int32 = 29
 
 ///|
+/// Event tag: host requested asynchronous window close (`on_close_requested` interceptable; fixed 56B).
+pub const EVENT_TAG_CLOSE_REQUESTED : Int32 = 30
+
+///|
 /// Menu command invocation source: activated via OS menu item.
 pub const MENU_COMMAND_SOURCE_MENU : Int32 = 1
 
@@ -953,6 +957,7 @@ pub(all) enum HostEvent {
     paths~ : Array[String],
   )
   ExternalFocusChanged(slot_id~ : Int32, focused~ : Bool)
+  CloseRequested
 }
 
 ///|

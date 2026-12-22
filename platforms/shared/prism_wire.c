@@ -450,6 +450,13 @@ prism_host_event_t prism_event_external_focus_changed(
   return ev;
 }
 
+prism_host_event_t prism_event_close_requested(void) {
+  prism_host_event_t ev;
+  memset(&ev, 0, sizeof(ev));
+  ev.tag = PRISM_EVENT_TAG_CLOSE_REQUESTED;
+  return ev;
+}
+
 static int is_var_utf16_event_tag(int32_t tag) {
   return tag == PRISM_EVENT_TAG_KEY_EVENT ||
          tag == PRISM_EVENT_TAG_IME_SET_MARKED_TEXT ||
@@ -609,7 +616,8 @@ int32_t prism_host_event_encoded_size(
        ev->tag <= PRISM_EVENT_TAG_CLIPBOARD_PASTE) ||
       ev->tag == PRISM_EVENT_TAG_MENU_COMMAND ||
       ev->tag == PRISM_EVENT_TAG_DRAG_LEAVE ||
-      ev->tag == PRISM_EVENT_TAG_EXTERNAL_FOCUS_CHANGED) {
+      ev->tag == PRISM_EVENT_TAG_EXTERNAL_FOCUS_CHANGED ||
+      ev->tag == PRISM_EVENT_TAG_CLOSE_REQUESTED) {
     *out_size = (size_t)PRISM_HOST_EVENT_BYTES;
     return PRISM_OK;
   }
@@ -685,6 +693,7 @@ int32_t prism_encode_host_event_ex(
       break;
 
     case PRISM_EVENT_TAG_CLOSE:
+    case PRISM_EVENT_TAG_CLOSE_REQUESTED:
     case PRISM_EVENT_TAG_TRIGGER_CLEAR_LAST_NODE:
     case PRISM_EVENT_TAG_TRIGGER_VISUAL_ONLY_UPDATE:
     case PRISM_EVENT_TAG_IDLE_TICK:
@@ -1105,7 +1114,8 @@ int32_t prism_decode_host_event(
               tag <= PRISM_EVENT_TAG_CLIPBOARD_PASTE) ||
              tag == PRISM_EVENT_TAG_MENU_COMMAND ||
              tag == PRISM_EVENT_TAG_DRAG_LEAVE ||
-             tag == PRISM_EVENT_TAG_EXTERNAL_FOCUS_CHANGED) {
+             tag == PRISM_EVENT_TAG_EXTERNAL_FOCUS_CHANGED ||
+             tag == PRISM_EVENT_TAG_CLOSE_REQUESTED) {
     if (declared_len != PRISM_HOST_EVENT_BYTES) {
       set_err_off(out_err_offset, 12);
       return PRISM_ERR_LENGTH_MISMATCH;
@@ -1211,6 +1221,7 @@ int32_t prism_decode_host_event(
     }
 
     case PRISM_EVENT_TAG_CLOSE:
+    case PRISM_EVENT_TAG_CLOSE_REQUESTED:
     case PRISM_EVENT_TAG_TRIGGER_CLEAR_LAST_NODE:
     case PRISM_EVENT_TAG_TRIGGER_VISUAL_ONLY_UPDATE:
     case PRISM_EVENT_TAG_IDLE_TICK:

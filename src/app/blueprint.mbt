@@ -17,6 +17,47 @@ priv struct WorkspaceHookEntry {
 }
 
 ///|
+priv struct CloseInterceptorEntry {
+  id : Int32
+  cb : @delta.ScopedCell[() -> Bool]
+}
+
+///|
+/// Deferred native window lifecycle request emitted by business logic on the UI
+/// thread (`D-04`). In isomorphic memory hosts (`VirtualHost` / `DesktopRuntime`
+/// without a native hook), requests are recorded in a drainable queue; in native
+/// hosts (`spine_native`), requests are forwarded synchronously under
+/// `in_host_callback` reentrancy protection to `prism_window_lifecycle_vtable_t`.
+#derive(Eq, Debug)
+pub(all) enum WindowLifecycleRequest {
+  OpenWindow(
+    app_kind~ : Int32,
+    width~ : Double,
+    height~ : Double,
+    title~ : String,
+    flags~ : Int32,
+  )
+  OpenChildPopup(
+    popup_id~ : Int32,
+    x~ : Double,
+    y~ : Double,
+    width~ : Double,
+    height~ : Double,
+    flags~ : Int32,
+  )
+  UpdateChildPopupFrame(
+    popup_id~ : Int32,
+    x~ : Double,
+    y~ : Double,
+    width~ : Double,
+    height~ : Double,
+    visible~ : Bool,
+  )
+  SetWindowTitle(title~ : String)
+  CloseWindow(force~ : Bool)
+}
+
+///|
 /// Delegating `@layout.TextLayoutQuery` wrapper held by `AppCore` so
 /// `TextEditorView::new` can bind during `root(ctx)` construction before a
 /// host-specific query provider (such as `ShapedTextPool` or native CoreText /
@@ -124,9 +165,16 @@ priv struct AppCore {
   probe_hooks : Array[ProbeHookEntry]
   workspace_hooks : Array[WorkspaceHookEntry]
   pre_a11y_hooks : Array[HookEntry]
+  close_interceptors : Array[CloseInterceptorEntry]
+  request_frame_hook : Ref[(() -> Bool)?]
+  lifecycle_hook : Ref[((WindowLifecycleRequest) -> Bool)?]
+  lifecycle_requests : Array[WindowLifecycleRequest]
   snapshot_provider : Ref[(() -> WorkspaceSnapshot)?]
   captured_pointer_ids : Array[Int32]
   mut split_overlay_plane : Bool
+  mut frame_requested : Bool
+  mut request_frame_count : Int32
+  mut disposed : Bool
   mut menu_bar_owner_gen : Int32
   mut clock_ms : Int64
   mut active_pointer_id : Int32
@@ -813,6 +861,166 @@ fn AppCore::register_visual_hook(
 }
 
 ///|
+fn is_valid_finite_coord(v : Double) -> Bool {
+  !v.is_nan() && !v.is_inf()
+}
+
+///|
+fn is_valid_positive_size(v : Double) -> Bool {
+  !v.is_nan() && !v.is_inf() && v > 0.0
+}
+
+///|
+fn AppCore::register_close_interceptor(
+  self : AppCore,
+  scope : @delta.OwnerScope,
+  handler : () -> Bool,
+) -> Unit {
+  if !scope.is_alive() || self.disposed {
+    return
+  }
+  let id = self.next_hook_id
+  self.next_hook_id = id + 1
+  let cb = @delta.ScopedCell::new(self.rt, handler, owner=scope)
+  self.close_interceptors.push({ id, cb, })
+  scope.on_cleanup(() => {
+    cb.clear()
+    for i = 0; i < self.close_interceptors.length(); i = i + 1 {
+      if self.close_interceptors[i].id == id {
+        ignore(self.close_interceptors.remove(i))
+        break
+      }
+    }
+  })
+}
+
+///|
+fn AppCore::request_frame(self : AppCore) -> Bool {
+  if self.disposed {
+    return false
+  }
+  self.frame_requested = true
+  self.request_frame_count = self.request_frame_count + 1
+  match self.request_frame_hook.val {
+    Some(cb) => cb()
+    None => true
+  }
+}
+
+///|
+fn AppCore::emit_lifecycle_request(
+  self : AppCore,
+  req : WindowLifecycleRequest,
+) -> Bool {
+  if self.disposed {
+    return false
+  }
+  match self.lifecycle_hook.val {
+    Some(cb) => cb(req)
+    None => {
+      self.lifecycle_requests.push(req)
+      true
+    }
+  }
+}
+
+///|
+fn AppCore::request_open_window(
+  self : AppCore,
+  app_kind~ : Int32,
+  width~ : Double,
+  height~ : Double,
+  title~ : String,
+  flags~ : Int32,
+) -> Bool {
+  if self.disposed ||
+    app_kind < 0 ||
+    !is_valid_positive_size(width) ||
+    !is_valid_positive_size(height) {
+    return false
+  }
+  self.emit_lifecycle_request(
+    WindowLifecycleRequest::OpenWindow(app_kind~, width~, height~, title~, flags~),
+  )
+}
+
+///|
+fn AppCore::request_open_child_popup(
+  self : AppCore,
+  popup_id~ : Int32,
+  x~ : Double,
+  y~ : Double,
+  width~ : Double,
+  height~ : Double,
+  flags~ : Int32,
+) -> Bool {
+  if self.disposed ||
+    popup_id < 1 ||
+    !is_valid_finite_coord(x) ||
+    !is_valid_finite_coord(y) ||
+    !is_valid_positive_size(width) ||
+    !is_valid_positive_size(height) {
+    return false
+  }
+  self.emit_lifecycle_request(
+    WindowLifecycleRequest::OpenChildPopup(
+      popup_id~,
+      x~,
+      y~,
+      width~,
+      height~,
+      flags~,
+    ),
+  )
+}
+
+///|
+fn AppCore::request_update_child_popup_frame(
+  self : AppCore,
+  popup_id~ : Int32,
+  x~ : Double,
+  y~ : Double,
+  width~ : Double,
+  height~ : Double,
+  visible~ : Bool,
+) -> Bool {
+  if self.disposed ||
+    popup_id < 1 ||
+    !is_valid_finite_coord(x) ||
+    !is_valid_finite_coord(y) ||
+    !is_valid_positive_size(width) ||
+    !is_valid_positive_size(height) {
+    return false
+  }
+  self.emit_lifecycle_request(
+    WindowLifecycleRequest::UpdateChildPopupFrame(
+      popup_id~,
+      x~,
+      y~,
+      width~,
+      height~,
+      visible~,
+    ),
+  )
+}
+
+///|
+fn AppCore::request_set_window_title(self : AppCore, title : String) -> Bool {
+  if self.disposed {
+    return false
+  }
+  self.emit_lifecycle_request(WindowLifecycleRequest::SetWindowTitle(title~))
+}
+
+///|
+fn AppCore::request_close_window(self : AppCore, force~ : Bool) -> Bool {
+  if self.disposed {
+    return false
+  }
+  self.emit_lifecycle_request(WindowLifecycleRequest::CloseWindow(force~))
+}
+
+///|
 fn AppCore::register_probe_hook(
   self : AppCore,
   scope : @delta.OwnerScope,
@@ -924,6 +1132,96 @@ fn ViewCtx::on_workspace_action(
   handler : (Int32, Int32, Int32) -> Unit,
 ) -> Unit {
   self.core.register_workspace_hook(self.owner, handler)
+}
+
+///|
+/// Requests a frame wake for this window (`D-01`). In native hosts, invokes the
+/// thread-safe C `prism_request_frame` wake registry; in isomorphic hosts, records
+/// the frame request and returns `true` while live.
+pub fn ViewCtx::request_frame(self : ViewCtx) -> Bool {
+  self.core.request_frame()
+}
+
+///|
+/// Registers a scope-bound asynchronous close interceptor (`D-04`).
+/// When `HostEvent::CloseRequested` arrives, returning `false` vetoes the close
+/// and keeps the window alive; returning `true` allows the window to close.
+/// Automatically cleared when `scope` (defaulting to `self.owner`) disposes.
+pub fn ViewCtx::on_close_requested(
+  self : ViewCtx,
+  cb : () -> Bool,
+  scope? : @delta.OwnerScope,
+) -> Unit {
+  let owner = match scope {
+    Some(s) => s
+    None => self.owner
+  }
+  self.core.register_close_interceptor(owner, cb)
+}
+
+///|
+/// Requests the native host to asynchronously open a new top-level window (`D-04`).
+pub fn ViewCtx::request_open_window(
+  self : ViewCtx,
+  app_kind~ : Int32 = APP_KIND_CUSTOM,
+  width~ : Double = 800.0,
+  height~ : Double = 600.0,
+  title~ : String = "",
+  flags~ : Int32 = 0,
+) -> Bool {
+  self.core.request_open_window(app_kind~, width~, height~, title~, flags~)
+}
+
+///|
+/// Requests the native host to asynchronously open a child popup window (`D-04`).
+pub fn ViewCtx::request_open_child_popup(
+  self : ViewCtx,
+  popup_id~ : Int32,
+  x~ : Double,
+  y~ : Double,
+  width~ : Double,
+  height~ : Double,
+  flags~ : Int32 = 0,
+) -> Bool {
+  self.core.request_open_child_popup(popup_id~, x~, y~, width~, height~, flags~)
+}
+
+///|
+/// Requests the native host to asynchronously update an existing child popup's
+/// logical frame and visibility (`D-04`).
+pub fn ViewCtx::request_update_child_popup_frame(
+  self : ViewCtx,
+  popup_id~ : Int32,
+  x~ : Double,
+  y~ : Double,
+  width~ : Double,
+  height~ : Double,
+  visible~ : Bool = true,
+) -> Bool {
+  self.core.request_update_child_popup_frame(
+    popup_id~,
+    x~,
+    y~,
+    width~,
+    height~,
+    visible~,
+  )
+}
+
+///|
+/// Requests the native host to asynchronously update this window's OS title (`D-04`).
+pub fn ViewCtx::request_set_window_title(self : ViewCtx, title : String) -> Bool {
+  self.core.request_set_window_title(title)
+}
+
+///|
+/// Requests the native host to asynchronously close this window (e.g. after
+/// async drain following an intercepted `HostEvent::CloseRequested`, `D-04`).
+pub fn ViewCtx::request_close_window(
+  self : ViewCtx,
+  force~ : Bool = false,
+) -> Bool {
+  self.core.request_close_window(force~)
 }
 
 ///|

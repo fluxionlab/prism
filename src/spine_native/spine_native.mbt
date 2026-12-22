@@ -95,6 +95,55 @@ extern "C" fn stub_has_window_vtable() -> Int32 = "prism_stub_has_window_vtable"
 extern "C" fn stub_has_window_overlay_vtable() -> Int32 = "prism_stub_has_window_overlay_vtable"
 
 ///|
+extern "C" fn stub_request_frame(window_handle : UInt64) -> Int32 = "prism_stub_request_frame"
+
+///|
+#borrow(title)
+extern "C" fn stub_window_request_open_window(
+  window_handle : UInt64,
+  app_kind : Int32,
+  width : Double,
+  height : Double,
+  title : String,
+  flags : Int32,
+) -> Int32 = "prism_stub_window_request_open_window"
+
+///|
+extern "C" fn stub_window_request_open_child_popup(
+  window_handle : UInt64,
+  popup_id : Int32,
+  x : Double,
+  y : Double,
+  width : Double,
+  height : Double,
+  flags : Int32,
+) -> Int32 = "prism_stub_window_request_open_child_popup"
+
+///|
+extern "C" fn stub_window_request_update_child_popup_frame(
+  window_handle : UInt64,
+  popup_id : Int32,
+  x : Double,
+  y : Double,
+  width : Double,
+  height : Double,
+  visible : Int32,
+) -> Int32 = "prism_stub_window_request_update_child_popup_frame"
+
+///|
+#borrow(title)
+extern "C" fn stub_window_request_set_window_title(
+  window_handle : UInt64,
+  title : String,
+) -> Int32 = "prism_stub_window_request_set_window_title"
+
+///|
+extern "C" fn stub_window_request_close_window(
+  window_handle : UInt64,
+  force : Int32,
+) -> Int32 = "prism_stub_window_request_close_window"
+
+///|
 extern "C" fn stub_store_last_window_error(err_code : Int32) -> Unit = "prism_stub_store_last_window_error"
 
 ///|
@@ -1770,6 +1819,50 @@ pub fn spine_active_session_count() -> Int32 {
 }
 
 ///|
+fn window_request_frame_guarded(window_handle : UInt64) -> Bool {
+  let prev = registry.in_host_callback
+  registry.in_host_callback = true
+  let rc = stub_request_frame(window_handle)
+  registry.in_host_callback = prev
+  rc > 0
+}
+
+///|
+fn window_lifecycle_request_guarded(
+  window_handle : UInt64,
+  req : @app.WindowLifecycleRequest,
+) -> Bool {
+  let prev = registry.in_host_callback
+  registry.in_host_callback = true
+  let rc = match req {
+    OpenWindow(app_kind~, width~, height~, title~, flags~) =>
+      stub_window_request_open_window(
+        window_handle, app_kind, width, height, title, flags,
+      )
+    OpenChildPopup(popup_id~, x~, y~, width~, height~, flags~) =>
+      stub_window_request_open_child_popup(
+        window_handle, popup_id, x, y, width, height, flags,
+      )
+    UpdateChildPopupFrame(popup_id~, x~, y~, width~, height~, visible~) =>
+      stub_window_request_update_child_popup_frame(
+        window_handle,
+        popup_id,
+        x,
+        y,
+        width,
+        height,
+        bool_to_i32(visible),
+      )
+    SetWindowTitle(title~) =>
+      stub_window_request_set_window_title(window_handle, title)
+    CloseWindow(force~) =>
+      stub_window_request_close_window(window_handle, bool_to_i32(force))
+  }
+  registry.in_host_callback = prev
+  rc == STATUS_OK
+}
+
+///|
 fn attach_window_handle(handle : @wire.WindowHandle) -> UInt64 {
   let raw = handle.to_u64()
   let measurer = WindowTextMeasurer::new(raw)
@@ -1782,8 +1875,111 @@ fn attach_window_handle(handle : @wire.WindowHandle) -> UInt64 {
       read=Some(() => window_clipboard_read_guarded(raw, handle)),
     ),
   )
+  ignore(
+    registry.desktop.set_window_request_frame_handler(
+      handle,
+      Some(() => window_request_frame_guarded(raw)),
+    ),
+  )
+  ignore(
+    registry.desktop.set_window_lifecycle_handler(
+      handle,
+      Some(req => window_lifecycle_request_guarded(raw, req)),
+    ),
+  )
   stub_store_last_window_error(STATUS_OK)
   raw
+}
+
+///|
+/// Probe root exercising `ViewCtx::on_close_requested`, `ViewCtx::request_frame`,
+/// and all 5 `prism_window_lifecycle_vtable_t` callbacks via MenuBar commands
+/// (`950..956`) for end-to-end C11 ABI verification (`M-02.1`).
+fn wake_lifecycle_probe_root(ctx : @app.ViewCtx) -> Unit {
+  let allow_close = ctx.atom(false)
+  let close_attempts = ctx.atom(0)
+  let wake_count = ctx.atom(0)
+
+  ctx.on_close_requested(() => {
+    close_attempts.set(close_attempts.peek() + 1)
+    allow_close.peek()
+  })
+
+  ctx.set_menu_bar((bar, scope) => {
+    let menu = bar.add_submenu("WakeLifecycleProbe", scope~)
+    let add_cmd = (raw_id : Int32, title : String, action : () -> Unit) => {
+      let cid = match @shell.MenuCommandId::from_raw(raw_id) {
+        Some(id) => id
+        None => bar.allocate_command_id()
+      }
+      ignore(bar.add_action(title, cid, parent=menu, on_command=action, scope~))
+    }
+    add_cmd(950, "ToggleAllowClose", () => {
+      allow_close.set(!allow_close.peek())
+    })
+    add_cmd(951, "RequestFrame", () => {
+      if ctx.request_frame() {
+        wake_count.set(wake_count.peek() + 1)
+      }
+    })
+    add_cmd(952, "OpenWindow", () => {
+      ignore(
+        ctx.request_open_window(
+          app_kind=@app.APP_KIND_CUSTOM,
+          width=640.0,
+          height=480.0,
+          title="Child 窗口 🚀",
+          flags=3,
+        ),
+      )
+    })
+    add_cmd(953, "OpenPopup", () => {
+      ignore(
+        ctx.request_open_child_popup(
+          popup_id=77,
+          x=12.5,
+          y=34.25,
+          width=200.0,
+          height=120.0,
+          flags=1,
+        ),
+      )
+    })
+    add_cmd(954, "UpdatePopup", () => {
+      ignore(
+        ctx.request_update_child_popup_frame(
+          popup_id=77,
+          x=20.0,
+          y=40.0,
+          width=240.0,
+          height=150.0,
+          visible=false,
+        ),
+      )
+    })
+    add_cmd(955, "SetTitle", () => {
+      ignore(ctx.request_set_window_title("Renamed 标题 ✨"))
+    })
+    add_cmd(956, "RequestClose", () => {
+      ignore(ctx.request_close_window(force=true))
+    })
+  })
+
+  @app.box(ctx)
+  ..style(
+    @layout.flex_column()
+    .with_size(
+      @layout.px(ctx.viewport_width()),
+      @layout.px(ctx.viewport_height()),
+    )
+    .with_padding(@layout.edges_uniform(12.0))
+    .with_row_gap(@layout.lp_px(8.0)),
+  )
+  ..children(body => {
+    @app.text(body, () => "CloseAttempts=" + close_attempts.get().to_string()).mount()
+    @app.text(body, () => "WakeCount=" + wake_count.get().to_string()).mount()
+  })
+  .mount()
 }
 
 ///|
@@ -1910,23 +2106,45 @@ pub fn window_create_utf16_probe(
       height~,
       scale_factor~,
     ) {
-    Ok(handle) => {
-      let raw = handle.to_u64()
-      let measurer = WindowTextMeasurer::new(raw)
-      registry.window_measurers.set(raw, measurer)
-      ignore(
-        registry.desktop.set_window_text_layout_query(handle, Some(measurer)),
-      )
-      ignore(
-        registry.desktop.set_window_clipboard_handlers(
-          handle,
-          write=Some(text => window_clipboard_write_guarded(raw, text)),
-          read=Some(() => window_clipboard_read_guarded(raw, handle)),
-        ),
-      )
-      stub_store_last_window_error(STATUS_OK)
-      raw
+    Ok(handle) => attach_window_handle(handle)
+    Err(err) => {
+      stub_store_last_window_error(window_error_to_code(err))
+      0UL
     }
+  }
+}
+
+///|
+/// Creates a wake/close-interception/lifecycle-vtable probe window (`M-02.1`).
+/// Returns packed 64-bit `WindowHandle` or `0UL`.
+#export_name("prism_window_create_wake_lifecycle_probe")
+pub fn window_create_wake_lifecycle_probe(
+  width : Double,
+  height : Double,
+  scale_factor : Double,
+) -> UInt64 {
+  if registry.in_host_callback {
+    stub_store_last_window_error(ERR_REENTRANCY)
+    return 0UL
+  }
+  if !is_valid_positive_double(width) ||
+    !is_valid_positive_double(height) ||
+    !is_valid_positive_double(scale_factor) {
+    stub_store_last_window_error(ERR_INVALID_ARG)
+    return 0UL
+  }
+  if stub_has_window_vtable() == 0 {
+    stub_store_last_window_error(ERR_NO_VTABLE)
+    return 0UL
+  }
+  match
+    registry.desktop.create_window(
+      wake_lifecycle_probe_root,
+      width~,
+      height~,
+      scale_factor~,
+    ) {
+    Ok(handle) => attach_window_handle(handle)
     Err(err) => {
       stub_store_last_window_error(window_error_to_code(err))
       0UL
@@ -3161,6 +3379,20 @@ pub fn window_last_key_handled(window_handle : UInt64) -> Int32 {
   match registry.desktop.last_key_handled(handle) {
     Ok(handled) => bool_to_i32(handled)
     Err(err) => window_error_to_code(err)
+  }
+}
+
+///|
+/// Returns `1` iff `window_handle` refers to a currently live window, `0` if
+/// closed, stale, or invalid, or `PRISM_ERR_REENTRANCY` if called reentrantly.
+#export_name("prism_window_is_alive")
+pub fn window_is_alive(window_handle : UInt64) -> Int32 {
+  if registry.in_host_callback {
+    return ERR_REENTRANCY
+  }
+  match @wire.WindowHandle::from_u64(window_handle) {
+    Some(h) => bool_to_i32(registry.desktop.is_window_alive(h))
+    None => 0
   }
 }
 

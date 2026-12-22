@@ -53,6 +53,15 @@ typedef struct prism_window_overlay_callbacks {
   prism_window_on_overlay_frame_commit_fn on_overlay_frame_commit;
 } prism_window_overlay_callbacks_t;
 
+typedef struct prism_window_lifecycle_callbacks {
+  void *user_data;
+  prism_window_request_open_window_fn request_open_window;
+  prism_window_request_open_child_popup_fn request_open_child_popup;
+  prism_window_request_update_child_popup_frame_fn request_update_child_popup_frame;
+  prism_window_request_set_window_title_fn request_set_window_title;
+  prism_window_request_close_window_fn request_close_window;
+} prism_window_lifecycle_callbacks_t;
+
 typedef struct prism_window_router_stats {
   int64_t registered_windows;
   int64_t dropped_measure_callbacks;
@@ -63,6 +72,7 @@ typedef struct prism_window_router_stats {
   int64_t dropped_menu_callbacks;
   int64_t dropped_image_callbacks;
   int64_t dropped_overlay_callbacks;
+  int64_t dropped_lifecycle_callbacks;
 } prism_window_router_stats_t;
 
 /*
@@ -233,6 +243,32 @@ int32_t prism_bridge_window_create_clock_probe_with_platform(
     int32_t platform_tag,
     const prism_window_callbacks_t *callbacks,
     uint64_t *out_handle);
+
+/* Creates a generational wake/close-interception/lifecycle probe window. */
+int32_t prism_bridge_window_create_wake_lifecycle_probe(
+    double width,
+    double height,
+    double scale_factor,
+    const prism_window_callbacks_t *callbacks,
+    uint64_t *out_handle);
+
+/* ---- Thread-safe cross-thread wake registry wrappers (D-01, safe from any thread) ---- */
+int32_t prism_bridge_register_wake(
+    uint64_t window_handle,
+    prism_wake_fn fn,
+    void *user_data);
+int32_t prism_bridge_unregister_wake(
+    uint64_t window_handle,
+    void *expected_user_data);
+int32_t prism_bridge_request_frame(uint64_t window_handle);
+
+/* ---- Deferred lifecycle callbacks & window liveness query (D-04) ---- */
+int32_t prism_bridge_window_set_lifecycle_callbacks(
+    uint64_t window_handle,
+    const prism_window_lifecycle_callbacks_t *callbacks);
+
+/* Returns 1 iff `window_handle` is live, 0 if closed/stale/invalid, or PRISM_ERR_REENTRANCY. */
+int32_t prism_bridge_window_is_alive(uint64_t window_handle);
 
 /*
  * Renders one candidate `FrameCommit` for `window_handle`. Does NOT advance

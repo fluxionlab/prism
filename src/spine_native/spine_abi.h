@@ -15,6 +15,12 @@ extern "C" {
 #define PRISM_WINDOW_SHELL_ABI_VERSION 1U
 #define PRISM_WINDOW_IMAGE_ABI_VERSION 1U
 #define PRISM_WINDOW_OVERLAY_ABI_VERSION 1U
+#define PRISM_WINDOW_LIFECYCLE_ABI_VERSION 1U
+
+/* Child popup behavior flags for prism_window_lifecycle_vtable_t (D-04) */
+#define PRISM_POPUP_FLAG_NONE 0U
+#define PRISM_POPUP_FLAG_NON_ACTIVATING 1U
+#define PRISM_POPUP_FLAG_BORDERLESS 2U
 
 /* Built-in business root kinds matching src/app/roots.mbt and src/app/facade.mbt */
 #define PRISM_APP_KIND_COUNTER 0
@@ -387,6 +393,84 @@ typedef struct prism_window_overlay_vtable {
   prism_window_on_overlay_frame_commit_fn on_overlay_frame_commit;
 } prism_window_overlay_vtable_t;
 
+/*
+ * Optional per-window deferred lifecycle request callback table (ABI v1, D-04).
+ * All callbacks execute on the UI thread under `in_host_callback` reentrancy
+ * protection; hosts MUST NOT synchronously re-enter MoonBit inside callbacks
+ * (any reentrant MoonBit call returns `PRISM_ERR_REENTRANCY`) and instead
+ * enqueue/defer OS window or child popup creation/resize/close mutations.
+ * Borrowed UTF-16 slices (`title_utf16`) are valid ONLY for the duration of
+ * the callback.
+ */
+typedef int32_t (*prism_window_request_open_window_fn)(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t app_kind,
+    double width,
+    double height,
+    const uint16_t *title_utf16,
+    int32_t title_utf16_len,
+    uint32_t flags);
+
+typedef int32_t (*prism_window_request_open_child_popup_fn)(
+    void *user_data,
+    uint64_t parent_window_handle,
+    int32_t popup_id,
+    double x,
+    double y,
+    double width,
+    double height,
+    uint32_t flags);
+
+typedef int32_t (*prism_window_request_update_child_popup_frame_fn)(
+    void *user_data,
+    uint64_t parent_window_handle,
+    int32_t popup_id,
+    double x,
+    double y,
+    double width,
+    double height,
+    int32_t visible);
+
+typedef int32_t (*prism_window_request_set_window_title_fn)(
+    void *user_data,
+    uint64_t window_handle,
+    const uint16_t *title_utf16,
+    int32_t title_utf16_len);
+
+typedef int32_t (*prism_window_request_close_window_fn)(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t force);
+
+typedef struct prism_window_lifecycle_vtable {
+  uint32_t abi_version;
+  uint32_t struct_size;
+  void *user_data;
+  prism_window_request_open_window_fn request_open_window;
+  prism_window_request_open_child_popup_fn request_open_child_popup;
+  prism_window_request_update_child_popup_frame_fn request_update_child_popup_frame;
+  prism_window_request_set_window_title_fn request_set_window_title;
+  prism_window_request_close_window_fn request_close_window;
+} prism_window_lifecycle_vtable_t;
+
+/*
+ * Thread-safe cross-thread wake callback registered by native hosts to wake
+ * the UI thread run loop (`D-01`). Invoked AFTER releasing internal wake lock
+ * and NEVER touches MoonBit Perceus RC.
+ * `window_handle` is a 64-bit generational handle or `0ULL` for global broadcast.
+ */
+typedef void (*prism_wake_fn)(void *user_data, uint64_t window_handle);
+
+int32_t prism_register_wake(
+    uint64_t window_handle,
+    prism_wake_fn fn,
+    void *user_data);
+int32_t prism_unregister_wake(
+    uint64_t window_handle,
+    void *expected_user_data);
+int32_t prism_request_frame(uint64_t window_handle);
+
 typedef struct prism_session_diagnostics {
   int32_t delta_clean;
   int32_t layout_clean;
@@ -566,6 +650,9 @@ void prism_spine_clear_window_image_vtable(void);
 int32_t prism_spine_set_window_overlay_vtable(
     const prism_window_overlay_vtable_t *vtable);
 void prism_spine_clear_window_overlay_vtable(void);
+int32_t prism_spine_set_window_lifecycle_vtable(
+    const prism_window_lifecycle_vtable_t *vtable);
+void prism_spine_clear_window_lifecycle_vtable(void);
 int32_t prism_spine_last_window_error(void);
 int32_t prism_spine_read_last_diagnostics(prism_session_diagnostics_t *out_diag);
 int32_t prism_spine_read_last_frame_stats(prism_frame_stats_t *out_stats);

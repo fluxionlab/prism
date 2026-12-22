@@ -862,6 +862,32 @@ pub fn VirtualHost::render_frame(
 }
 
 ///|
+/// Requests a frame wake for this virtual host's session (`D-01`).
+pub fn VirtualHost::request_frame(self : VirtualHost) -> Bool {
+  self.session.request_frame()
+}
+
+///|
+/// Returns and resets whether `request_frame()` was called on this virtual host.
+pub fn VirtualHost::take_frame_requested(self : VirtualHost) -> Bool {
+  self.session.take_frame_requested()
+}
+
+///|
+/// Returns total `request_frame()` invocations recorded on this virtual host.
+pub fn VirtualHost::request_frame_count(self : VirtualHost) -> Int32 {
+  self.session.request_frame_count()
+}
+
+///|
+/// Drains queued `WindowLifecycleRequest`s recorded on this virtual host (`D-04`).
+pub fn VirtualHost::drain_lifecycle_requests(
+  self : VirtualHost,
+) -> Array[WindowLifecycleRequest] {
+  self.session.drain_lifecycle_requests()
+}
+
+///|
 /// Returns the window's current monotonic clock timestamp (in milliseconds).
 pub fn VirtualHost::clock_ms(self : VirtualHost) -> Int64 {
   self.session.clock_ms()
