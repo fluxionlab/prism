@@ -113,7 +113,7 @@ print(json.dumps(body))
     -H "Content-Type: application/json" \
     -H "Connect-Protocol-Version: 1" \
     -H "x-antigravity-csrf-token: ${ANTIGRAVITY_CSRF_TOKEN}" \
-    -d "$PAYLOAD")
+    --data-binary @- <<< "$PAYLOAD")
   CID=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("conversation",{}).get("id","") or d.get("id",""))' "$RESP")
   [[ -n "$CID" ]] || { echo "error: CreateConversation returned no id: $RESP" >&2; exit 7; }
   curl -sS --fail --max-time 10 -X POST \
@@ -166,7 +166,7 @@ title, model, proj, prompt = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 body = {
     "title": title,
     "model": model,
-    "tags": ["loop-supervisor", "prism-v2"],
+    "tags": ["loop-supervisor", "prism"],
     "prompt": [{"text": prompt}],
 }
 if proj:
@@ -179,7 +179,7 @@ print(json.dumps(body, ensure_ascii=False))
     -H "Content-Type: application/json" \
     -H "Connect-Protocol-Version: 1" \
     -H "x-antigravity-csrf-token: ${ANTIGRAVITY_CSRF_TOKEN}" \
-    -d "$PAYLOAD")
+    --data-binary @- <<< "$PAYLOAD")
 
   CID=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("conversation",{}).get("id","") or d.get("id",""))' "$RESP")
   [[ -n "$CID" ]] || { echo "error: failed to parse conversationId from response: $RESP" >&2; exit 7; }
