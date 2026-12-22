@@ -1,0 +1,44 @@
+git_head=28452f227b64cd86f8b4ec50e197c1492c566ff6
+git_branch=prism-native-slots-wake-and-a11y-id
+moon_version=moon 0.1.20261207 (454d7df 2026-12-07)
+node_version=v26.13.0
+clang_version=Apple clang version 21.0.0 (clang-2100.4.1.1)
+--- check-docs ---
+DOCS_CHECK_PASS docs=4 links=77 scanned_files=154 root_pub=1 app_leaks=0
+check_docs_sec=0
+--- check-rc-cleanup ---
+RC_CLEANUP_SELF_TEST_PASS cases=24 negative_rejected=19 positive_passed=5 temp_cleaned=1
+RC_CLEANUP_PASS files=39 audited_structs=25 closure_enums=2 violations=0 unknown=0
+  [OK:subsystem-dispose] src/a11y/tree.mbt:160 A11yTree (action_handlers)
+  [OK:subsystem-dispose] src/app/blueprint.mbt:98 AppCore (clipboard_write, clipboard_read, snapshot_provider, clear_hooks, visual_hooks, probe_hooks, workspace_hooks, pre_a11y_hooks)
+  [OK:scope-on-cleanup] src/app/blueprint.mbt:1857 ButtonBuilder (label_fn, disabled_fn, normal_color_fn, click_handler)
+  [OK:runtime-registry-teardown] src/app/desktop_runtime.mbt:46 DesktopRuntime (custom_roots)
+  [OK:scope-on-cleanup] src/app/blueprint.mbt:1538 TextBuilder (content_fn, color_source)
+  [OK:container-owned-entry] src/app/blueprint.mbt:2 HookEntry (AppCore.clear_hooks, AppCore.visual_hooks, AppCore.pre_a11y_hooks)
+  [OK:container-owned-entry] src/app/blueprint.mbt:8 ProbeHookEntry (AppCore.probe_hooks)
+  [OK:container-owned-entry] src/app/blueprint.mbt:14 WorkspaceHookEntry (AppCore.workspace_hooks)
+  [OK:subsystem-dispose] src/focus/manager.mbt:159 FocusManager (focus_listeners, key_listeners, shortcuts, list_bindings)
+  [OK:ephemeral-local-only] src/focus/manager.mbt:2616 MatchedShortcut (callback)
+  [OK:container-owned-entry] src/focus/manager.mbt:57 FocusListenerEntry (FocusManager.focus_listeners)
+  [OK:container-owned-entry] src/focus/manager.mbt:63 KeyListenerEntry (FocusManager.key_listeners)
+  [OK:container-owned-entry] src/focus/manager.mbt:81 ListBindingEntry (FocusManager.list_bindings)
+  [OK:container-owned-entry] src/focus/manager.mbt:71 ShortcutEntry (FocusManager.shortcuts)
+  [OK:subsystem-dispose] src/shell/dnd.mbt:357 DropRouter (targets)
+  [OK:subsystem-dispose] src/shell/menu.mbt:193 MenuBar (handlers)
+  [OK:container-owned-entry] src/shell/dnd.mbt:324 DropTargetEntry (DropRouter.targets)
+  [OK:scope-on-cleanup] src/virtual/virtual_list.mbt:210 VirtualList (key_of, estimate_height, render_row, on_error)
+  [OK:scope-on-cleanup] src/virtual/virtual_tree.mbt:304 VirtualTree (estimate_height, on_error, collapse_all_fn)
+  [OK:scope-on-cleanup] src/widgets/context_menu.mbt:243 ContextMenu (on_select, on_open, on_close, binding_disposers)
+  [OK:scope-on-cleanup] src/widgets/overlay.mbt:359 OverlayLayer (on_track_text_node, child_disposers, viewport_listeners, tooltip_tickers, tooltip_pending_checks)
+  [OK:scope-on-cleanup] src/widgets/popover.mbt:78 Popover (on_open, on_close, binding_disposers)
+  [OK:scope-on-cleanup] src/widgets/scroll_view.mbt:221 ScrollView (on_scroll, on_cursor_change)
+  [OK:scope-on-cleanup] src/widgets/split_pane.mbt:192 SplitPane (on_change)
+  [OK:scope-on-cleanup] src/widgets/tooltip.mbt:121 Tooltip (clock, on_open, on_close, binding_disposers)
+check_rc_sec=0
+--- moon test slice (wire+a11y) ---
+Total tests: 32, passed: 32, failed: 0.
+moon_test_wire_a11y_sec=2
+--- spine_native symbol audit slice ---
+archive=
+
+symbol_audit_sec=10

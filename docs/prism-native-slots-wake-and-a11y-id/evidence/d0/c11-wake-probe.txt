@@ -1,0 +1,10 @@
+C11 Wake Registry Minimal Experiment (Design Round 0)
+=====================================================
+Compiler: Apple clang version 21.0.0 (-std=c11 -Wall -Wextra -Werror)
+Pattern verified:
+  - #if defined(_WIN32): forward-declared kernel32 SRWLOCK / CONDITION_VARIABLE
+    (AcquireSRWLockExclusive, ReleaseSRWLockExclusive, SleepConditionVariableSRW,
+     WakeAllConditionVariable) with static zero-init {0}, zero #include <windows.h>.
+  - #else: <pthread.h> with PTHREAD_MUTEX_INITIALIZER / PTHREAD_COND_INITIALIZER.
+Compile result: C11_WAKE_PROBE_OK (exit 0, 0 warnings)
+Header ban grep (scripts/test-native-hosts.sh regex): NO_OS_HEADER_OK (0 matches)

@@ -1,0 +1,3 @@
+archive=/Users/draco/Work/fluxionlab/prism/prism-native-slots-wake-and-a11y-id/_build/native/release/build/fluxionlab/prism/spine_native/spine_native.a
+moonbit_init=1 exported=48/48
+symbol_audit_sec=0
