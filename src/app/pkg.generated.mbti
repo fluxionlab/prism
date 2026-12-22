@@ -111,7 +111,7 @@ pub fn static_text(ViewCtx, String, text_style? : @text.TextStyle, color? : @mat
 
 pub fn text(ViewCtx, () -> String, text_style? : @text.TextStyle, color? : @math.Color) -> TextBuilder
 
-pub fn text_editor(ViewCtx, initial_text? : String, config? : @editor.EditorConfig, style? : @editor.EditorViewStyle, focus_key? : String, focus_parent? : @focus.FocusId, tab_index? : Int32, focused? : Bool, a11y_name? : String, a11y_role? : @a11y.A11yRole) -> MountedTextEditor
+pub fn text_editor(ViewCtx, initial_text? : String, config? : @editor.EditorConfig, style? : @editor.EditorViewStyle, focus_key? : String, focus_parent? : @focus.FocusId, tab_index? : Int32, focused? : Bool, a11y_name? : String, a11y_role? : @a11y.A11yRole, a11y_id? : String) -> MountedTextEditor
 
 pub fn toggle_banner_root(ViewCtx) -> Unit
 
@@ -226,6 +226,7 @@ pub struct BoxBuilder {
   // private fields
 }
 pub fn BoxBuilder::a11y(Self, role? : @a11y.A11yRole, name? : String, value? : String, state_flags? : Int32, action_mask? : Int32, focus_node? : @focus.FocusId, is_modal? : Bool, on_action? : (@a11y.A11yAction) -> Bool) -> Unit
+pub fn BoxBuilder::a11y_id(Self, String) -> Self
 pub fn BoxBuilder::a11y_node(Self) -> @a11y.A11yNodeId
 pub fn BoxBuilder::background(Self, @math.Color, radii? : @math.CornerRadii, stroke? : @primitive.StrokeStyle?) -> Unit
 pub fn BoxBuilder::bind_background(Self, () -> @math.Color, radii? : @math.CornerRadii, stroke? : @primitive.StrokeStyle?) -> Unit
@@ -245,6 +246,7 @@ pub struct ButtonBuilder {
   // private fields
 }
 pub fn ButtonBuilder::a11y(Self, name? : String, focus_node? : @focus.FocusId, state_flags? : Int32, extra_actions? : Int32, on_action? : (@a11y.A11yAction) -> Bool) -> Unit
+pub fn ButtonBuilder::a11y_id(Self, String) -> Self
 pub fn ButtonBuilder::a11y_node(Self) -> @a11y.A11yNodeId
 pub fn ButtonBuilder::bind_disabled(Self, () -> Bool) -> Unit
 pub fn ButtonBuilder::bind_normal_color(Self, () -> @math.Color) -> Unit
@@ -590,6 +592,7 @@ pub struct TextBuilder {
   // private fields
 }
 pub fn TextBuilder::a11y(Self, role? : @a11y.A11yRole, name? : String, bind_value? : Bool) -> Unit
+pub fn TextBuilder::a11y_id(Self, String) -> Self
 pub fn TextBuilder::a11y_node(Self) -> @a11y.A11yNodeId
 pub fn TextBuilder::bind_color(Self, () -> @math.Color) -> Unit
 pub fn TextBuilder::bind_style(Self, () -> @style.BoxStyle) -> Unit

@@ -1086,6 +1086,8 @@ EOF
       "UiaRaiseAutomationEvent",
       "UiaDisconnectProvider",
       "UIA_AutomationFocusChangedEventId",
+      "UIA_AutomationIdPropertyId",
+      "identifier_utf16",
       "UIA_E_ELEMENTNOTAVAILABLE",
       "ClientToScreen",
       "InterlockedIncrement",
@@ -1229,6 +1231,8 @@ EOF
       "test_m02_2_windows_monotonic_clock_tooltip_smooth_scroll_and_idle_convergence",
       "test_m02_2_windows_altgr_shortcut_suppresses_wm_char_and_unbound_passes_through",
       "test_m02_2_windows_external_root_and_initial_window_config_passthrough",
+      "UIA_AutomationIdPropertyId",
+      "test_m04_windows_a11y_automation_id_roundtrip_unicode_update_and_teardown",
     ];
     for (const sym of requiredTests) {
       if (!testSrc.includes(sym)) {

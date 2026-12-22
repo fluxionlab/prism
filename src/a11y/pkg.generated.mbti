@@ -132,8 +132,9 @@ pub(all) struct A11yNodeOptions {
   focus_node : @focus.FocusId?
   bounds : @math.Rect
   is_modal : Bool
+  identifier : String
 }
-pub fn A11yNodeOptions::new(A11yRole, name? : String, value? : String, state_flags? : Int32, action_mask? : Int32, selection_start? : Int32, selection_end? : Int32, row_count? : Int32, row_index? : Int32, col_count? : Int32, col_index? : Int32, tree_level? : Int32, scene_node? : @math.SceneNodeId, focus_node? : @focus.FocusId, bounds? : @math.Rect, is_modal? : Bool) -> Self
+pub fn A11yNodeOptions::new(A11yRole, name? : String, value? : String, state_flags? : Int32, action_mask? : Int32, selection_start? : Int32, selection_end? : Int32, row_count? : Int32, row_index? : Int32, col_count? : Int32, col_index? : Int32, tree_level? : Int32, scene_node? : @math.SceneNodeId, focus_node? : @focus.FocusId, bounds? : @math.Rect, is_modal? : Bool, identifier? : String) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) struct A11yNodeSnapshot {
@@ -152,6 +153,7 @@ pub(all) struct A11yNodeSnapshot {
   children : Array[A11yNodeId]
   name : String
   value : String
+  identifier : String
   bounds : @math.Rect
 }
 pub fn A11yNodeSnapshot::is_checked(Self) -> Bool
@@ -230,6 +232,7 @@ pub fn A11yTree::set_expanded(Self, A11yNodeId, Bool) -> Bool
 pub fn A11yTree::set_focus_node(Self, A11yNodeId, @focus.FocusId?) -> Bool
 pub fn A11yTree::set_focused(Self, A11yNodeId?) -> Bool
 pub fn A11yTree::set_hidden(Self, A11yNodeId, Bool) -> Bool
+pub fn A11yTree::set_identifier(Self, A11yNodeId, String) -> Bool
 pub fn A11yTree::set_modal(Self, A11yNodeId, Bool) -> Bool
 pub fn A11yTree::set_name(Self, A11yNodeId, String) -> Bool
 pub fn A11yTree::set_on_action(Self, A11yNodeId, ((A11yAction) -> Bool)?) -> Bool

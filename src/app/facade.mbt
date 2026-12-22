@@ -879,6 +879,7 @@ pub fn text_editor(
   focused~ : Bool = false,
   a11y_name~ : String = "Text Editor",
   a11y_role~ : @a11y.A11yRole = @a11y.A11yRole::TextField,
+  a11y_id~ : String = "",
 ) -> MountedTextEditor {
   let state = @editor.TextEditorState::new(initial_text~, config~)
   let focus_id = ctx.register_focus_node(
@@ -921,6 +922,7 @@ pub fn text_editor(
       selection_end=view.state().selected_range().end,
       scene_node=view.scene_root(),
       focus_node=focus_id,
+      identifier=a11y_id,
     ),
     on_action=act => {
       match act {

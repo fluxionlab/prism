@@ -302,6 +302,7 @@ fn encode_a11y_patch_to_wire(patch : @a11y.A11yPatch) -> Bytes {
       children,
       name: snap.name,
       value: snap.value,
+      identifier: snap.identifier,
     })
   }
   let wire_update = @wire.A11yUpdateWire::new(

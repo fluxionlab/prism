@@ -39,6 +39,9 @@ typedef struct prism_a11y_node {
   uint16_t *value_utf16;
   int32_t value_utf16_len;
   int32_t value_capacity;
+  uint16_t *identifier_utf16;
+  int32_t identifier_utf16_len;
+  int32_t identifier_capacity;
 } prism_a11y_node_t;
 
 typedef void (*prism_a11y_on_tree_reset_fn)(void *user_data);

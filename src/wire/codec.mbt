@@ -2364,6 +2364,10 @@ fn validate_a11y_node_record(
   if value_u16 > A11Y_MAX_UTF16_LEN {
     return Err(ProtocolError::InvalidValue(offset=rec_off + 56))
   }
+  let identifier_u16 = rec.identifier.length()
+  if identifier_u16 > A11Y_MAX_UTF16_LEN {
+    return Err(ProtocolError::InvalidValue(offset=rec_off + 60))
+  }
   if rec.selection_start > value_u16 {
     return Err(ProtocolError::InvalidValue(offset=rec_off + 20))
   }
@@ -2435,7 +2439,8 @@ pub fn encode_a11y_update(
     let raw_rec64 = A11Y_NODE_HEADER_BYTES.to_int64() +
       rec.children.length().to_int64() * 4L +
       rec.name.length().to_int64() * 2L +
-      rec.value.length().to_int64() * 2L
+      rec.value.length().to_int64() * 2L +
+      rec.identifier.length().to_int64() * 2L
     let aligned_rec64 = ((raw_rec64 + 7L) / 8L) * 8L
     cursor64 = cursor64 + aligned_rec64
     if cursor64 > 2147483647L {
@@ -2468,6 +2473,7 @@ pub fn encode_a11y_update(
     let child_count = rec.children.length()
     let name_u16 = rec.name.length()
     let value_u16 = rec.value.length()
+    let identifier_u16 = rec.identifier.length()
     // 96-byte fixed node header (`16 × i32 [0..63]` + `4 × f64 [64..95]`)
     write_i32_le(buf, rec.node_id)
     write_i32_le(buf, rec.parent_id)
@@ -2484,21 +2490,23 @@ pub fn encode_a11y_update(
     write_i32_le(buf, child_count)
     write_i32_le(buf, name_u16)
     write_i32_le(buf, value_u16)
-    write_i32_le(buf, 0) // reserved = 0 at offset +60
+    write_i32_le(buf, identifier_u16) // offset +60: identifier UTF-16 code units
     write_f64_le(buf, rec.bounds_x)
     write_f64_le(buf, rec.bounds_y)
     write_f64_le(buf, rec.bounds_width)
     write_f64_le(buf, rec.bounds_height)
-    // Variable-length payload: child_ids, name UTF-16 LE, value UTF-16 LE, zero pad
+    // Variable-length payload: child_ids, name UTF-16 LE, value UTF-16 LE, identifier UTF-16 LE, zero pad
     for c = 0; c < child_count; c = c + 1 {
       write_i32_le(buf, rec.children[c])
     }
     write_utf16le_raw(buf, rec.name)
     write_utf16le_raw(buf, rec.value)
+    write_utf16le_raw(buf, rec.identifier)
     let raw_bytes = A11Y_NODE_HEADER_BYTES +
       child_count * 4 +
       name_u16 * 2 +
-      value_u16 * 2
+      value_u16 * 2 +
+      identifier_u16 * 2
     let aligned_bytes = ((raw_bytes + 7) / WIRE_ALIGNMENT) * WIRE_ALIGNMENT
     for _p = raw_bytes; _p < aligned_bytes; _p = _p + 1 {
       buf.write_byte(b'\x00')
@@ -2635,8 +2643,14 @@ pub fn decode_a11y_update(
     if value_u16 > A11Y_MAX_UTF16_LEN {
       return Err(ProtocolError::InvalidValue(offset=rec_off + 56))
     }
-    if check_zero_i32_at(bytes, rec_off + 60) is Err(e) {
-      return Err(e)
+    let identifier_u16 = read_i32_le_at(bytes, rec_off + 60)
+    if identifier_u16 < 0 {
+      return Err(
+        ProtocolError::NegativeCount(offset=rec_off + 60, value=identifier_u16),
+      )
+    }
+    if identifier_u16 > A11Y_MAX_UTF16_LEN {
+      return Err(ProtocolError::InvalidValue(offset=rec_off + 60))
     }
     let bounds_x = read_u64_le_at(bytes, rec_off + 64).reinterpret_as_double()
     let bounds_y = read_u64_le_at(bytes, rec_off + 72).reinterpret_as_double()
@@ -2645,7 +2659,8 @@ pub fn decode_a11y_update(
     let raw_rec64 = A11Y_NODE_HEADER_BYTES.to_int64() +
       child_count.to_int64() * 4L +
       name_u16.to_int64() * 2L +
-      value_u16.to_int64() * 2L
+      value_u16.to_int64() * 2L +
+      identifier_u16.to_int64() * 2L
     let aligned_rec64 = ((raw_rec64 + 7L) / 8L) * 8L
     if rec_off.to_int64() + aligned_rec64 > total_bytes.to_int64() {
       return Err(ProtocolError::TruncatedPayload(offset=total_bytes))
@@ -2664,6 +2679,8 @@ pub fn decode_a11y_update(
     payload_pos = payload_pos + name_u16 * 2
     let value = read_utf16le_slice(bytes, payload_pos, value_u16)
     payload_pos = payload_pos + value_u16 * 2
+    let identifier = read_utf16le_slice(bytes, payload_pos, identifier_u16)
+    payload_pos = payload_pos + identifier_u16 * 2
     let rec_end = rec_off + aligned_rec64.to_int()
     for p = payload_pos; p < rec_end; p = p + 1 {
       if bytes[p] != b'\x00' {
@@ -2690,6 +2707,7 @@ pub fn decode_a11y_update(
       children,
       name,
       value,
+      identifier,
     }
     if validate_a11y_node_record(rec, rec_off) is Err(e) {
       return Err(e)

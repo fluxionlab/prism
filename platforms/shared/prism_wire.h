@@ -700,10 +700,12 @@ typedef struct prism_a11y_node_record_view {
   int32_t child_count;
   int32_t name_utf16_len;
   int32_t value_utf16_len;
+  int32_t identifier_utf16_len;
   prism_rect_t bounds;
   const uint8_t *children_le_bytes;
   const uint8_t *name_utf16_le_bytes;
   const uint8_t *value_utf16_le_bytes;
+  const uint8_t *identifier_utf16_le_bytes;
 } prism_a11y_node_record_view_t;
 
 typedef struct prism_a11y_upsert_cursor {
@@ -717,11 +719,18 @@ typedef struct prism_a11y_upsert_cursor {
 /* Computes 8-byte aligned offset where upsert records start for `remove_count`. */
 int32_t prism_a11y_update_upserts_offset(int32_t remove_count);
 
-/* Computes 8-byte aligned byte length of one A11yNodeRecord. */
+/* Computes 8-byte aligned byte length of one A11yNodeRecord (empty identifier). */
 int32_t prism_a11y_node_record_aligned_bytes(
     int32_t child_count,
     int32_t name_utf16_len,
     int32_t value_utf16_len);
+
+/* Computes 8-byte aligned byte length of one A11yNodeRecord including identifier UTF-16 length. */
+int32_t prism_a11y_node_record_aligned_bytes_ex(
+    int32_t child_count,
+    int32_t name_utf16_len,
+    int32_t value_utf16_len,
+    int32_t identifier_utf16_len);
 
 /*
  * Strictly validates and decodes an 8-byte aligned little-endian A11yUpdate

@@ -586,6 +586,16 @@ class PrismUiaNodeProvider final
         return S_OK;
       }
 
+      case UIA_AutomationIdPropertyId: {
+        BSTR b = bstr_from_utf16(node->identifier_utf16, node->identifier_utf16_len);
+        if (b == nullptr) {
+          return E_OUTOFMEMORY;
+        }
+        pRetVal->vt = VT_BSTR;
+        pRetVal->bstrVal = b;
+        return S_OK;
+      }
+
       case UIA_IsEnabledPropertyId:
         pRetVal->vt = VT_BOOL;
         pRetVal->boolVal =

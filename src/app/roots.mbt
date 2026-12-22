@@ -55,6 +55,7 @@ pub fn counter_app_root(ctx : ViewCtx) -> Unit {
   ignore(
     box(ctx)
     ..a11y(role=@a11y.A11yRole::Group, name="Counter App")
+    .a11y_id("counter.root")
     ..bind_style(() => {
       @layout.flex_column()
       .with_size(
@@ -88,7 +89,8 @@ pub fn counter_app_root(ctx : ViewCtx) -> Unit {
             color=@locus.Color::from_rgb8(15, 23, 42),
           )
           ..style(@layout.block_style().with_height(@layout.px(28.0)))
-          ..a11y(role=@a11y.A11yRole::Group, name="Counter", bind_value=true),
+          ..a11y(role=@a11y.A11yRole::Group, name="Counter", bind_value=true)
+          .a11y_id("counter.value"),
         )
         let inc_btn = button(body, () => "Increment", text_style=btn_text_style)
           ..style(
@@ -108,6 +110,7 @@ pub fn counter_app_root(ctx : ViewCtx) -> Unit {
           ..radii(@locus.CornerRadii::uniform(6.0))
           ..on_click(() => count.update(n => n + 1))
           ..a11y(focus_node=inc_focus)
+          .a11y_id("counter.increment")
         ignore(focus.set_scene_node(inc_focus, Some(inc_btn.scene_node())))
         let theme_btn = button(body, () => "Theme", text_style=btn_text_style)
           ..style(

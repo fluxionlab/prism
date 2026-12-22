@@ -3876,8 +3876,17 @@ static void test_a11y_wire_codec_and_adversarial_packets(void) {
   test_wr_i32_le(mut + 40 + 16, 32);
   CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len, &err_off), PRISM_ERR_INVALID_FLAGS, "action_mask 32 rejected");
   memcpy(mut, actx.last_update_copy, actx.last_update_len);
-  test_wr_i32_le(mut + 40 + 60, 1);
-  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len, &err_off), PRISM_ERR_NON_ZERO_PADDING, "reserved@+60 rejected");
+  /* +60 is now identifier_u16: verify negative, over-limit, and truncated identifier payload rejection */
+  test_wr_i32_le(mut + 40 + 60, -1);
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len, &err_off), PRISM_ERR_NEGATIVE_COUNT, "negative identifier_u16@+60 rejected");
+  CHECK_EQ_I32(err_off, 100, "negative identifier_u16 err_off == 100");
+  memcpy(mut, actx.last_update_copy, actx.last_update_len);
+  test_wr_i32_le(mut + 40 + 60, PRISM_A11Y_MAX_UTF16_LEN + 1);
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len, &err_off), PRISM_ERR_INVALID_VALUE, "over-limit identifier_u16@+60 rejected");
+  CHECK_EQ_I32(err_off, 100, "over-limit identifier_u16 err_off == 100");
+  memcpy(mut, actx.last_update_copy, actx.last_update_len);
+  test_wr_i32_le(mut + 40 + 60, 512);
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len, &err_off), PRISM_ERR_TRUNCATED_PAYLOAD, "truncated identifier payload rejected");
   memcpy(mut, actx.last_update_copy, actx.last_update_len);
   test_wr_u64_le(mut + 40 + 64, 0x7FF8000000000000ULL); /* NaN */
   CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len, &err_off), PRISM_ERR_NON_FINITE_FLOAT, "NaN bounds.x rejected");
@@ -6692,6 +6701,18 @@ static void test_wire_overflow_and_negative_bounds(void) {
       prism_a11y_node_record_aligned_bytes(INT32_MAX, 0, 0),
       -1,
       "a11y node(INT32_MAX) rejected");
+  CHECK_EQ_I32(
+      prism_a11y_node_record_aligned_bytes_ex(0, 0, 0, -1),
+      -1,
+      "a11y node_ex(id=-1) rejected");
+  CHECK_EQ_I32(
+      prism_a11y_node_record_aligned_bytes_ex(0, 0, 0, INT32_MAX),
+      -1,
+      "a11y node_ex(id=INT32_MAX) rejected");
+  CHECK_EQ_I32(
+      prism_a11y_node_record_aligned_bytes_ex(0, 2, 1, 10),
+      128,
+      "a11y node_ex(0,2,1,10) == align8(96+4+2+20) == 128");
 
   /* Caller check: prism_menu_upsert_next rejects negative/overflowing record counts instead of rewinding */
   uint8_t raw_rec[PRISM_MENU_NODE_HEADER_BYTES];
@@ -9374,6 +9395,207 @@ static void test_m03_native_slot_roundtrip_reentrancy_and_200_round_stress(void)
   mw_win_ctx_deinit(&wctx);
 }
 
+/* ---- Test 48 (M-04 / D-05): PRMA v1 +60 identifier_u16 UTF-16 roundtrip, dynamic updates & adversarial checks ---- */
+
+static size_t build_prma_single_node_pkt(
+    uint8_t *buf,
+    size_t cap,
+    int32_t seq,
+    int32_t flags,
+    int32_t node_id,
+    int32_t parent_id,
+    int32_t role_tag,
+    const uint16_t *name_u16,
+    int32_t name_len,
+    const uint16_t *val_u16,
+    int32_t val_len,
+    const uint16_t *id_u16,
+    int32_t id_len) {
+  int32_t aligned = prism_a11y_node_record_aligned_bytes_ex(0, name_len, val_len, id_len);
+  size_t total = (size_t)PRISM_A11Y_UPDATE_HEADER_BYTES + (size_t)aligned;
+  if (aligned < PRISM_A11Y_NODE_HEADER_BYTES || total > cap) {
+    return 0U;
+  }
+  memset(buf, 0, total);
+  test_wr_i32_le(buf + 0, (int32_t)PRISM_A11Y_UPDATE_MAGIC);
+  test_wr_i32_le(buf + 4, PRISM_PROTOCOL_VERSION);
+  test_wr_i32_le(buf + 8, (int32_t)total);
+  test_wr_i32_le(buf + 12, seq);
+  test_wr_i32_le(buf + 16, 1); /* root_id */
+  test_wr_i32_le(buf + 20, 0); /* focused_id */
+  test_wr_i32_le(buf + 24, 0); /* active_modal_id */
+  test_wr_i32_le(buf + 28, flags);
+  test_wr_i32_le(buf + 32, 1); /* upsert_count */
+  test_wr_i32_le(buf + 36, 0); /* remove_count */
+
+  uint8_t *rec = buf + PRISM_A11Y_UPDATE_HEADER_BYTES;
+  test_wr_i32_le(rec + 0, node_id);
+  test_wr_i32_le(rec + 4, parent_id);
+  test_wr_i32_le(rec + 8, role_tag);
+  test_wr_i32_le(rec + 12, 0);
+  test_wr_i32_le(rec + 16, PRISM_A11Y_ACTION_MASK_PRESS);
+  test_wr_i32_le(rec + 20, 0);
+  test_wr_i32_le(rec + 24, 0);
+  test_wr_i32_le(rec + 28, 0);
+  test_wr_i32_le(rec + 32, -1);
+  test_wr_i32_le(rec + 36, 0);
+  test_wr_i32_le(rec + 40, -1);
+  test_wr_i32_le(rec + 44, -1);
+  test_wr_i32_le(rec + 48, 0); /* child_count */
+  test_wr_i32_le(rec + 52, name_len);
+  test_wr_i32_le(rec + 56, val_len);
+  test_wr_i32_le(rec + 60, id_len);
+  double bx = 10.0, by = 20.0, bw = 100.0, bh = 32.0;
+  uint64_t ux = 0, uy = 0, uw = 0, uh = 0;
+  memcpy(&ux, &bx, sizeof(ux));
+  memcpy(&uy, &by, sizeof(uy));
+  memcpy(&uw, &bw, sizeof(uw));
+  memcpy(&uh, &bh, sizeof(uh));
+  test_wr_u64_le(rec + 64, ux);
+  test_wr_u64_le(rec + 72, uy);
+  test_wr_u64_le(rec + 80, uw);
+  test_wr_u64_le(rec + 88, uh);
+
+  uint8_t *p = rec + PRISM_A11Y_NODE_HEADER_BYTES;
+  for (int32_t i = 0; i < name_len; i++) {
+    p[0] = (uint8_t)(name_u16[i] & 0xFFU);
+    p[1] = (uint8_t)((name_u16[i] >> 8) & 0xFFU);
+    p += 2;
+  }
+  for (int32_t i = 0; i < val_len; i++) {
+    p[0] = (uint8_t)(val_u16[i] & 0xFFU);
+    p[1] = (uint8_t)((val_u16[i] >> 8) & 0xFFU);
+    p += 2;
+  }
+  for (int32_t i = 0; i < id_len; i++) {
+    p[0] = (uint8_t)(id_u16[i] & 0xFFU);
+    p[1] = (uint8_t)((id_u16[i] >> 8) & 0xFFU);
+    p += 2;
+  }
+  return total;
+}
+
+static void test_m04_a11y_identifier_prma_roundtrip_unicode_and_adversarial(void) {
+  /* 1. Real MoonBit APP_KIND_COUNTER end-to-end PRMA -> C11 mirror tree check */
+  mw_win_ctx_t wctx;
+  mw_win_ctx_init(&wctx, 1);
+  test_a11y_ctx_t actx;
+  test_a11y_ctx_init(&actx);
+  prism_window_callbacks_t cbs = mw_make_callbacks(&wctx);
+  uint64_t wh = 0ULL;
+  CHECK_EQ_I32(
+      prism_bridge_window_create(PRISM_APP_KIND_COUNTER, 420.0, 320.0, 1.0, &cbs, &wh),
+      PRISM_OK,
+      "m04 create counter");
+  actx.expected_handle = wh;
+  prism_window_a11y_callbacks_t acbs = { &actx, test_cb_on_a11y_update };
+  CHECK_EQ_I32(prism_bridge_window_set_a11y_callbacks(wh, &acbs), PRISM_OK, "m04 set a11y cbs");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "m04 render counter frame 0");
+  CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "m04 ack counter frame 0");
+
+  const prism_a11y_node_t *root_n = prism_a11y_tree_find(&actx.tree, actx.tree.root_id);
+  CHECK(root_n != NULL && root_n->identifier_utf16_len == 0, "m04 root Window has empty identifier");
+  const prism_a11y_node_t *app_box = prism_a11y_tree_find_exposed_by_role_and_name(
+      &actx.tree, PRISM_A11Y_ROLE_GROUP, "Counter App");
+  CHECK(app_box != NULL &&
+            prism_a11y_utf16_equals_ascii(
+                app_box->identifier_utf16, app_box->identifier_utf16_len, "counter.root") == 1,
+        "m04 BoxBuilder a11y_id == counter.root");
+  const prism_a11y_node_t *cnt_txt = prism_a11y_tree_find_exposed_by_role_and_name(
+      &actx.tree, PRISM_A11Y_ROLE_GROUP, "Counter");
+  CHECK(cnt_txt != NULL &&
+            prism_a11y_utf16_equals_ascii(
+                cnt_txt->identifier_utf16, cnt_txt->identifier_utf16_len, "counter.value") == 1,
+        "m04 TextBuilder a11y_id == counter.value");
+  const prism_a11y_node_t *inc_btn = prism_a11y_tree_find_exposed_by_role_and_name(
+      &actx.tree, PRISM_A11Y_ROLE_BUTTON, "Increment");
+  CHECK(inc_btn != NULL &&
+            prism_a11y_utf16_equals_ascii(
+                inc_btn->identifier_utf16, inc_btn->identifier_utf16_len, "counter.increment") == 1,
+        "m04 ButtonBuilder a11y_id == counter.increment");
+  const prism_a11y_node_t *theme_btn = prism_a11y_tree_find_exposed_by_role_and_name(
+      &actx.tree, PRISM_A11Y_ROLE_BUTTON, "Theme");
+  CHECK(theme_btn != NULL && theme_btn->identifier_utf16_len == 0,
+        "m04 untagged Theme button has empty identifier");
+
+  CHECK_EQ_I32(prism_bridge_window_destroy(wh), PRISM_OK, "m04 destroy counter");
+  CHECK_EQ_I32(mw_apply_teardown_staged(&wctx), PRISM_OK, "m04 teardown counter");
+  CHECK_EQ_I32(prism_a11y_tree_live_count(&actx.tree), 0, "m04 counter tree cleared on destroy");
+  test_a11y_ctx_deinit(&actx);
+  mw_win_ctx_deinit(&wctx);
+
+  /* 2. Synthetic PRMA v1 UTF-16 identifier roundtrip (CJK + Emoji surrogate pair + embedded NUL), dynamic updates & adversarial rejections */
+  prism_a11y_tree_t tree;
+  prism_a11y_tree_init(&tree, NULL);
+  uint8_t pkt[512];
+  const uint16_t name_ok[2] = { 0x004FU, 0x004BU }; /* "OK" */
+  const uint16_t id_uni[9] = {
+      0x0069U, 0x0064U, 0x002DU, /* "id-" */
+      0x4E2DU, 0x6587U,          /* "中文" */
+      0xD83DU, 0xDE80U,          /* "🚀" surrogate pair */
+      0x0000U, 0x0021U           /* embedded NUL + "!" */
+  };
+  size_t pkt_len = build_prma_single_node_pkt(
+      pkt, sizeof(pkt), 1, PRISM_A11Y_UPDATE_FLAG_FULL_RESET,
+      1, 0, PRISM_A11Y_ROLE_WINDOW,
+      name_ok, 2, NULL, 0, id_uni, 9);
+  CHECK(pkt_len == 40U + 120U, "m04 align8(96 + 4 + 0 + 18) == 120, total == 160");
+
+  /* Verify low-level cursor view decodes identifier_utf16_len & slice directly */
+  prism_a11y_update_view_t view;
+  int32_t err_off = -1;
+  CHECK_EQ_I32(prism_decode_a11y_update(pkt, pkt_len, &view, &err_off), PRISM_OK, "m04 decode unicode PRMA ok");
+  prism_a11y_upsert_cursor_t cur;
+  prism_a11y_upsert_cursor_init(&cur, &view);
+  prism_a11y_node_record_view_t rec;
+  CHECK_EQ_I32(prism_a11y_upsert_next(&cur, &rec), 1, "m04 cursor yields node");
+  CHECK_EQ_I32(rec.identifier_utf16_len, 9, "m04 rec.identifier_utf16_len == 9");
+  CHECK(rec.identifier_utf16_le_bytes != NULL, "m04 rec.identifier_utf16_le_bytes non-NULL");
+  CHECK_EQ_I32(prism_a11y_upsert_next(&cur, &rec), 0, "m04 cursor EOF");
+
+  /* Apply to mirror tree and verify exact UTF-16 code units */
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&tree, pkt, pkt_len, &err_off), PRISM_OK, "m04 apply unicode PRMA");
+  const prism_a11y_node_t *n = prism_a11y_tree_find(&tree, 1);
+  CHECK(n != NULL && n->identifier_utf16_len == 9 &&
+            memcmp(n->identifier_utf16, id_uni, sizeof(id_uni)) == 0,
+        "m04 mirror tree preserves CJK + surrogate + embedded NUL identifier");
+
+  /* Adversarial: non-zero trailing pad byte after identifier (raw=118 -> pad at 40+118=158, 40+119=159) */
+  pkt[158] = 0x7FU;
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&tree, pkt, pkt_len, &err_off), PRISM_ERR_NON_ZERO_PADDING,
+               "m04 non-zero trailing pad after identifier rejected");
+  CHECK_EQ_I32(err_off, 158, "m04 pad err_off == 158");
+  pkt[158] = 0x00U;
+
+  /* Dynamic update: shrink identifier to empty "" and verify length == 0 */
+  size_t empty_len = build_prma_single_node_pkt(
+      pkt, sizeof(pkt), 2, 0,
+      1, 0, PRISM_A11Y_ROLE_WINDOW,
+      name_ok, 2, NULL, 0, NULL, 0);
+  CHECK(empty_len == 40U + 104U, "m04 empty identifier record == 104B");
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&tree, pkt, empty_len, &err_off), PRISM_OK, "m04 clear identifier to empty");
+  n = prism_a11y_tree_find(&tree, 1);
+  CHECK(n != NULL && n->identifier_utf16_len == 0, "m04 cleared identifier len == 0");
+
+  /* Dynamic update: grow identifier to longer ASCII string (reusing/reallocating buffer cleanly) */
+  const uint16_t id_long[20] = {
+      'm', 'a', 'i', 'n', '.', 'w', 'i', 'n', 'd', 'o',
+      'w', '.', 'r', 'o', 'o', 't', '.', 'v', '0', '2'
+  };
+  size_t long_len = build_prma_single_node_pkt(
+      pkt, sizeof(pkt), 3, 0,
+      1, 0, PRISM_A11Y_ROLE_WINDOW,
+      name_ok, 2, NULL, 0, id_long, 20);
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&tree, pkt, long_len, &err_off), PRISM_OK, "m04 grow identifier");
+  n = prism_a11y_tree_find(&tree, 1);
+  CHECK(n != NULL &&
+            prism_a11y_utf16_equals_ascii(n->identifier_utf16, n->identifier_utf16_len, "main.window.root.v02") == 1,
+        "m04 grown identifier exact match");
+
+  prism_a11y_tree_destroy(&tree);
+  CHECK_EQ_I32(prism_a11y_tree_live_count(&tree), 0, "m04 destroyed tree live_count == 0");
+}
+
 int main(void) {
   test_runtime_and_vtable_boundaries();
   test_utf16_embedded_nul_and_emoji_roundtrip();
@@ -9421,6 +9643,7 @@ int main(void) {
   test_m02_close_requested_and_lifecycle_vtable();
   test_m03_prms_decoder_and_slot_tree_transactional();
   test_m03_native_slot_roundtrip_reentrancy_and_200_round_stress();
+  test_m04_a11y_identifier_prma_roundtrip_unicode_and_adversarial();
   test_m02_c11_endurance_200_rounds_and_rss_steady_state();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
@@ -9457,7 +9680,7 @@ int main(void) {
     fprintf(stderr, "C11_ROUNDTRIP_FAILED failures=%d\n", g_failures);
     return 1;
   }
-  printf("C11_ROUNDTRIP_PASS tests=47 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0 slot_live=0\n",
+  printf("C11_ROUNDTRIP_PASS tests=48 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0 slot_live=0\n",
          (long long)rc.moonbit_init_calls,
          (long long)rc.bytes_alloc_count,
          (long long)rc.bytes_decref_count);

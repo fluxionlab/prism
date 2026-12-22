@@ -1269,6 +1269,13 @@ test "A11yUpdateWire roundtrip across empty reset, odd/even removals, all 13 rol
       children: kids,
       name: names[r - 1],
       value: val,
+      identifier: if r == 4 {
+        "btn.primary"
+      } else if r == 5 {
+        "tf-中文-🚀\u{0000}x"
+      } else {
+        ""
+      },
     }
     records.push(rec)
   }
@@ -1316,6 +1323,7 @@ test "A11yUpdateWire strictly rejects truncated, unaligned, malformed, non-zero 
     children: [3],
     name: "N", // 1 UTF-16 unit = 2B
     value: "V", // 1 UTF-16 unit = 2B -> raw = 96 + 4 + 2 + 2 = 104 (0 pad), wait let's make 1 child + "N" + "" -> raw = 102 -> pad at +102, +103!
+    identifier: "",
   }
   let rec_padded : @wire.A11yNodeRecordWire = { ..rec, selection_end: 0, value: "" }
   // 1 removal (odd) -> 4B pad at offset 44; upsert starts at offset 48; raw = 96+4+2 = 102 -> aligned = 104, pad at 48+102=150, 48+103=151.
@@ -1417,10 +1425,22 @@ test "A11yUpdateWire strictly rejects truncated, unaligned, malformed, non-zero 
     @wire.decode_a11y_update(patch_u32_le(bytes, 48 + 32, 0xFFFFFFFEU)),
     Err(@wire.ProtocolError::InvalidValue(offset=80)),
   )
-  // Non-zero reserved word at +60 (offset 108)
+  // Negative identifier_u16 (-1) at +60 (offset 108)
   assert_eq(
-    @wire.decode_a11y_update(patch_u32_le(bytes, 48 + 60, 1U)),
-    Err(@wire.ProtocolError::NonZeroPadding(offset=108)),
+    @wire.decode_a11y_update(patch_u32_le(bytes, 48 + 60, 0xFFFFFFFFU)),
+    Err(@wire.ProtocolError::NegativeCount(offset=108, value=-1)),
+  )
+  // Over-limit identifier_u16 (> A11Y_MAX_UTF16_LEN) at +60 (offset 108)
+  assert_eq(
+    @wire.decode_a11y_update(
+      patch_u32_le(bytes, 48 + 60, (@wire.A11Y_MAX_UTF16_LEN + 1).reinterpret_as_uint()),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=108)),
+  )
+  // Truncated identifier payload: claiming identifier_u16 = 4 overflows record/packet length
+  assert_eq(
+    @wire.decode_a11y_update(patch_u32_le(bytes, 48 + 60, 4U)),
+    Err(@wire.ProtocolError::TruncatedPayload(offset=152)),
   )
   // NaN in bounds_x (+64 = 112) and +Inf in bounds_width (+80 = 128)
   assert_eq(
@@ -1508,6 +1528,101 @@ test "A11yUpdateWire strictly rejects truncated, unaligned, malformed, non-zero 
   assert_eq(
     @wire.decode_a11y_update(slack_pkt),
     Err(@wire.ProtocolError::TrailingBytes(offset=40)),
+  )
+}
+
+///|
+test "A11yUpdate PRMA v1 identifier_u16 (+60) UTF-16 roundtrip, backward compat, and padding validation" {
+  // 1. Empty identifier keeps exact v1 byte layout with +60 == 0.
+  let base_rec : @wire.A11yNodeRecordWire = {
+    node_id: 2,
+    parent_id: 1,
+    role_tag: @wire.A11Y_ROLE_BUTTON,
+    state_flags: 0,
+    action_mask: @wire.A11Y_ACTION_MASK_PRESS,
+    selection_start: 0,
+    selection_end: 0,
+    row_count: 0,
+    row_index: -1,
+    col_count: 0,
+    col_index: -1,
+    tree_level: -1,
+    bounds_x: 12.0,
+    bounds_y: 24.0,
+    bounds_width: 100.0,
+    bounds_height: 36.0,
+    children: [],
+    name: "OK",
+    value: "",
+    identifier: "",
+  }
+  let empty_id_upd = @wire.A11yUpdateWire::new(
+    seq=1,
+    root_id=1,
+    focused_id=0,
+    active_modal_id=0,
+    full_reset=true,
+    focus_changed=false,
+    modal_changed=false,
+    removed_ids=[],
+    upserts=[base_rec],
+  )
+  let empty_bytes = @wire.encode_a11y_update(empty_id_upd).unwrap()
+  assert_eq(
+    @wire.a11y_node_record_aligned_bytes(0, 2, 0),
+    104,
+  )
+  assert_eq(empty_bytes.length(), 40 + 104)
+  // Header offset 40 + 60 = 100 must be 0 for empty identifier.
+  assert_eq(empty_bytes[100], b'\x00')
+  assert_eq(empty_bytes[101], b'\x00')
+  assert_eq(empty_bytes[102], b'\x00')
+  assert_eq(empty_bytes[103], b'\x00')
+  assert_eq(@wire.decode_a11y_update(empty_bytes), Ok(empty_id_upd))
+
+  // 2. Non-empty UTF-16 identifier: ASCII + CJK + Emoji surrogate pair + embedded NUL.
+  let id_str = "id-中文-🚀\u{0000}!" // UTF-16 length = 3 + 2 + 1 + 2 + 1 + 1 = 10 units = 20B
+  assert_eq(id_str.length(), 10)
+  let rec_with_id : @wire.A11yNodeRecordWire = {
+    ..base_rec,
+    name: "Save", // 4 u16 = 8B
+    value: "V", // 1 u16 = 2B
+    identifier: id_str, // 10 u16 = 20B -> raw = 96 + 0 + 8 + 2 + 20 = 126 -> aligned = 128 (2B zero pad at 166, 167)
+  }
+  assert_eq(
+    @wire.a11y_node_record_aligned_bytes(0, 4, 1, identifier_utf16_len=10),
+    128,
+  )
+  let id_upd = @wire.A11yUpdateWire::new(
+    seq=2,
+    root_id=1,
+    focused_id=2,
+    active_modal_id=0,
+    full_reset=false,
+    focus_changed=true,
+    modal_changed=false,
+    removed_ids=[],
+    upserts=[rec_with_id],
+  )
+  let id_bytes = @wire.encode_a11y_update(id_upd).unwrap()
+  assert_eq(id_bytes.length(), 40 + 128)
+  // +60 word (offset 100) carries identifier_u16 = 10.
+  assert_eq(id_bytes[100], b'\x0A')
+  assert_eq(@wire.decode_a11y_update(id_bytes), Ok(id_upd))
+
+  // 3. Corrupting trailing zero pad after identifier payload is rejected.
+  assert_eq(
+    @wire.decode_a11y_update(patch_byte(id_bytes, 40 + 126, b'\x01')),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=166)),
+  )
+  assert_eq(
+    @wire.decode_a11y_update(patch_byte(id_bytes, 40 + 127, b'\xFF')),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=167)),
+  )
+  // 4. Truncating packet cuts into identifier payload -> TruncatedPayload.
+  assert_eq(
+    @wire.decode_a11y_update(id_bytes[0:40 + 120].to_owned()),
+    Err(@wire.ProtocolError::TruncatedPayload(offset=160)),
   )
 }
 

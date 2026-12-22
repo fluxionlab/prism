@@ -2720,22 +2720,33 @@ int32_t prism_a11y_update_upserts_offset(int32_t remove_count) {
   return (int32_t)off;
 }
 
-int32_t prism_a11y_node_record_aligned_bytes(
+int32_t prism_a11y_node_record_aligned_bytes_ex(
     int32_t child_count,
     int32_t name_utf16_len,
-    int32_t value_utf16_len) {
-  if (child_count < 0 || name_utf16_len < 0 || value_utf16_len < 0) {
+    int32_t value_utf16_len,
+    int32_t identifier_utf16_len) {
+  if (child_count < 0 || name_utf16_len < 0 || value_utf16_len < 0 ||
+      identifier_utf16_len < 0) {
     return -1;
   }
   int64_t raw = (int64_t)PRISM_A11Y_NODE_HEADER_BYTES +
                 (int64_t)child_count * 4 +
                 (int64_t)name_utf16_len * 2 +
-                (int64_t)value_utf16_len * 2;
+                (int64_t)value_utf16_len * 2 +
+                (int64_t)identifier_utf16_len * 2;
   int64_t aligned = ((raw + 7) / (int64_t)PRISM_WIRE_ALIGNMENT) * (int64_t)PRISM_WIRE_ALIGNMENT;
   if (aligned > (int64_t)INT32_MAX) {
     return -1;
   }
   return (int32_t)aligned;
+}
+
+int32_t prism_a11y_node_record_aligned_bytes(
+    int32_t child_count,
+    int32_t name_utf16_len,
+    int32_t value_utf16_len) {
+  return prism_a11y_node_record_aligned_bytes_ex(
+      child_count, name_utf16_len, value_utf16_len, 0);
 }
 
 int32_t prism_decode_a11y_update(
@@ -2872,7 +2883,7 @@ int32_t prism_decode_a11y_update(
     int32_t child_count = read_i32_le(bytes + rec_off + 48);
     int32_t name_u16 = read_i32_le(bytes + rec_off + 52);
     int32_t value_u16 = read_i32_le(bytes + rec_off + 56);
-    int32_t reserved = read_i32_le(bytes + rec_off + 60);
+    int32_t identifier_u16 = read_i32_le(bytes + rec_off + 60);
 
     if (child_count < 0) {
       set_err_off(out_err_offset, rec_off + 48);
@@ -2894,9 +2905,13 @@ int32_t prism_decode_a11y_update(
       set_err_off(out_err_offset, rec_off + 56);
       return PRISM_ERR_INVALID_VALUE;
     }
-    if (reserved != 0) {
+    if (identifier_u16 < 0) {
       set_err_off(out_err_offset, rec_off + 60);
-      return PRISM_ERR_NON_ZERO_PADDING;
+      return PRISM_ERR_NEGATIVE_COUNT;
+    }
+    if (identifier_u16 > PRISM_A11Y_MAX_UTF16_LEN) {
+      set_err_off(out_err_offset, rec_off + 60);
+      return PRISM_ERR_INVALID_VALUE;
     }
 
     double bx = read_f64_le(bytes + rec_off + 64);
@@ -2907,7 +2922,8 @@ int32_t prism_decode_a11y_update(
     int64_t raw_rec64 = (int64_t)PRISM_A11Y_NODE_HEADER_BYTES +
                         (int64_t)child_count * 4 +
                         (int64_t)name_u16 * 2 +
-                        (int64_t)value_u16 * 2;
+                        (int64_t)value_u16 * 2 +
+                        (int64_t)identifier_u16 * 2;
     int64_t aligned_rec64 = ((raw_rec64 + 7) / 8) * 8;
     if ((int64_t)rec_off + aligned_rec64 > (int64_t)total_bytes) {
       set_err_off(out_err_offset, total_bytes);
@@ -2925,6 +2941,7 @@ int32_t prism_decode_a11y_update(
     }
     payload_pos += name_u16 * 2;
     payload_pos += value_u16 * 2;
+    payload_pos += identifier_u16 * 2;
     int32_t rec_end = rec_off + (int32_t)aligned_rec64;
     for (int32_t p = payload_pos; p < rec_end; p++) {
       if (bytes[p] != 0) {
@@ -3093,13 +3110,17 @@ int32_t prism_a11y_upsert_next(
   out_rec->child_count = read_i32_le(p + 48);
   out_rec->name_utf16_len = read_i32_le(p + 52);
   out_rec->value_utf16_len = read_i32_le(p + 56);
+  out_rec->identifier_utf16_len = read_i32_le(p + 60);
   out_rec->bounds.x = read_f64_le(p + 64);
   out_rec->bounds.y = read_f64_le(p + 72);
   out_rec->bounds.width = read_f64_le(p + 80);
   out_rec->bounds.height = read_f64_le(p + 88);
 
-  int32_t aligned = prism_a11y_node_record_aligned_bytes(
-      out_rec->child_count, out_rec->name_utf16_len, out_rec->value_utf16_len);
+  int32_t aligned = prism_a11y_node_record_aligned_bytes_ex(
+      out_rec->child_count,
+      out_rec->name_utf16_len,
+      out_rec->value_utf16_len,
+      out_rec->identifier_utf16_len);
   if (aligned < PRISM_A11Y_NODE_HEADER_BYTES ||
       (int64_t)rec_off + (int64_t)aligned > (int64_t)cursor->total_bytes) {
     return PRISM_ERR_TRUNCATED_PAYLOAD;
@@ -3110,6 +3131,8 @@ int32_t prism_a11y_upsert_next(
   out_rec->name_utf16_le_bytes = (out_rec->name_utf16_len > 0) ? payload : NULL;
   payload += (size_t)out_rec->name_utf16_len * 2U;
   out_rec->value_utf16_le_bytes = (out_rec->value_utf16_len > 0) ? payload : NULL;
+  payload += (size_t)out_rec->value_utf16_len * 2U;
+  out_rec->identifier_utf16_le_bytes = (out_rec->identifier_utf16_len > 0) ? payload : NULL;
 
   cursor->offset = rec_off + aligned;
   cursor->index += 1;

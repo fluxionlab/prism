@@ -402,7 +402,7 @@ pub const WORKSPACE_ACTION_TOGGLE_MENU_SAVE_ENABLED : Int32 = 11
 
 pub const WORKSPACE_ACTION_TOGGLE_TREE_NODE : Int32 = 4
 
-pub fn a11y_node_record_aligned_bytes(Int32, Int32, Int32) -> Int32
+pub fn a11y_node_record_aligned_bytes(Int32, Int32, Int32, identifier_utf16_len? : Int32) -> Int32
 
 pub fn a11y_update_upserts_offset(Int32) -> Int32
 
@@ -482,6 +482,7 @@ pub(all) struct A11yNodeRecordWire {
   children : Array[Int32]
   name : String
   value : String
+  identifier : String
 }
 
 #derive(Eq, @debug.Debug)

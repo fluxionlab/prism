@@ -437,7 +437,7 @@ pub const A11Y_UPDATE_HEADER_BYTES : Int32 = 40
 pub const A11Y_NODE_HEADER_BYTES : Int32 = 96
 
 ///|
-/// Maximum UTF-16 code-unit length for `name` or `value` inside `A11yNodeRecordWire`.
+/// Maximum UTF-16 code-unit length for `name`, `value`, or `identifier` inside `A11yNodeRecordWire`.
 pub const A11Y_MAX_UTF16_LEN : Int32 = 1048576
 
 ///|
@@ -587,11 +587,13 @@ pub fn a11y_node_record_aligned_bytes(
   child_count : Int32,
   name_utf16_len : Int32,
   value_utf16_len : Int32,
+  identifier_utf16_len? : Int32 = 0,
 ) -> Int32 {
   let cc = if child_count < 0 { 0 } else { child_count }
   let nl = if name_utf16_len < 0 { 0 } else { name_utf16_len }
   let vl = if value_utf16_len < 0 { 0 } else { value_utf16_len }
-  let raw = A11Y_NODE_HEADER_BYTES + cc * 4 + nl * 2 + vl * 2
+  let il = if identifier_utf16_len < 0 { 0 } else { identifier_utf16_len }
+  let raw = A11Y_NODE_HEADER_BYTES + cc * 4 + nl * 2 + vl * 2 + il * 2
   ((raw + 7) / WIRE_ALIGNMENT) * WIRE_ALIGNMENT
 }
 
@@ -1086,8 +1088,9 @@ pub(all) struct TextMeasureResultWire {
 
 ///|
 /// Wire representation of a single accessibility node upsert record inside `A11yUpdateWire`.
-/// Fixed header is 96 bytes (`16 × i32 [0..63]` + `4 × f64 [64..95]`), followed by
-/// `child_count × i32`, `name` UTF-16 LE, `value` UTF-16 LE, and `0..7` zero-pad bytes.
+/// Fixed header is 96 bytes (`16 × i32 [0..63]` + `4 × f64 [64..95]`), with offset `+60`
+/// carrying `identifier_u16`, followed by `child_count × i32`, `name` UTF-16 LE,
+/// `value` UTF-16 LE, `identifier` UTF-16 LE, and `0..7` zero-pad bytes.
 #derive(Eq, Debug)
 pub(all) struct A11yNodeRecordWire {
   node_id : Int32
@@ -1109,6 +1112,7 @@ pub(all) struct A11yNodeRecordWire {
   children : Array[Int32]
   name : String
   value : String
+  identifier : String
 }
 
 ///|

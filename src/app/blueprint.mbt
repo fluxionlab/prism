@@ -1578,6 +1578,7 @@ pub struct BoxBuilder {
   priv scene_node : @locus.SceneNodeId
   priv parent_a11y : @a11y.A11yNodeId
   priv a11y_node_ref : Ref[@a11y.A11yNodeId]
+  priv a11y_id_ref : Ref[String]
   priv delegated_scroll_parent : Bool
 }
 
@@ -1585,6 +1586,7 @@ pub struct BoxBuilder {
 /// Creates a Run-Once box element inside its own child `@delta.OwnerScope`.
 pub fn box(ctx : ViewCtx) -> BoxBuilder {
   let a11y_node_ref = Ref(@a11y.A11yNodeId::none())
+  let a11y_id_ref = Ref("")
   match ctx.core.rt.try_create_child_scope(owner=ctx.owner) {
     Some(scope) => {
       let scene_node = ctx.core.scene.create_node(
@@ -1605,6 +1607,7 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
         scene_node,
         parent_a11y: ctx.parent_a11y,
         a11y_node_ref,
+        a11y_id_ref,
         delegated_scroll_parent: ctx.delegated_scroll_parent,
       }
     }
@@ -1616,6 +1619,7 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
         scene_node: @locus.SceneNodeId::none(),
         parent_a11y: ctx.parent_a11y,
         a11y_node_ref,
+        a11y_id_ref,
         delegated_scroll_parent: ctx.delegated_scroll_parent,
       }
   }
@@ -1745,7 +1749,7 @@ pub fn BoxBuilder::a11y(
   on_action? : (@a11y.A11yAction) -> Bool,
 ) -> Unit {
   match self.scope {
-    Some(scope) if self.scene_node.is_valid() => {
+    Some(scope) if scope.is_alive() && self.scene_node.is_valid() => {
       if self.a11y_node_ref.val.is_valid() {
         ignore(self.core.a11y.unregister_node(self.a11y_node_ref.val))
       }
@@ -1759,6 +1763,7 @@ pub fn BoxBuilder::a11y(
           scene_node=self.scene_node,
           focus_node?,
           is_modal~,
+          identifier=self.a11y_id_ref.val,
         ),
         parent=self.parent_a11y,
         on_action?,
@@ -1771,6 +1776,20 @@ pub fn BoxBuilder::a11y(
     }
     _ => ()
   }
+}
+
+///|
+/// Sets a stable accessibility identifier (`a11y_id`) on this box's accessibility
+/// node. Works whether called before or after `.a11y(...)`; if called with a
+/// non-empty identifier before `.a11y(...)`, registers a default `Group` a11y node.
+pub fn BoxBuilder::a11y_id(self : BoxBuilder, id : String) -> BoxBuilder {
+  self.a11y_id_ref.val = id
+  if self.a11y_node_ref.val.is_valid() {
+    ignore(self.core.a11y.set_identifier(self.a11y_node_ref.val, id))
+  } else if id.length() > 0 {
+    self.a11y()
+  }
+  self
 }
 
 ///|
@@ -1845,6 +1864,8 @@ pub struct TextBuilder {
   priv scene_node : @locus.SceneNodeId
   priv parent_a11y : @a11y.A11yNodeId
   priv a11y_node_ref : Ref[@a11y.A11yNodeId]
+  priv a11y_id_ref : Ref[String]
+  priv a11y_effect : Ref[@delta.EffectHandle?]
   priv content_fn : @delta.ScopedCell[() -> String]
   priv text_style_ref : Ref[@layout.TextStyle]
   priv color_source : Ref[TextColorSource]
@@ -1918,6 +1939,8 @@ pub fn text(
     TextColorSource::Static(resolved_color),
   )
   let pointer_events_ref = Ref(@locus.PointerEvents::Auto)
+  let a11y_id_ref = Ref("")
+  let a11y_effect : Ref[@delta.EffectHandle?] = Ref(None)
   match ctx.core.rt.try_create_child_scope(owner=ctx.owner) {
     Some(scope) => {
       let content_fn = @delta.ScopedCell::new(
@@ -1926,6 +1949,7 @@ pub fn text(
         owner=scope,
       )
       scope.on_cleanup(() => {
+        a11y_effect.val = None
         color_source.val = TextColorSource::Static(resolved_color)
       })
       let scene_node = ctx.core.scene.create_node(
@@ -1958,6 +1982,8 @@ pub fn text(
         scene_node,
         parent_a11y: ctx.parent_a11y,
         a11y_node_ref: Ref(@a11y.A11yNodeId::none()),
+        a11y_id_ref,
+        a11y_effect,
         content_fn,
         text_style_ref,
         color_source,
@@ -1972,6 +1998,8 @@ pub fn text(
         scene_node: @locus.SceneNodeId::none(),
         parent_a11y: ctx.parent_a11y,
         a11y_node_ref: Ref(@a11y.A11yNodeId::none()),
+        a11y_id_ref,
+        a11y_effect: Ref(None),
         content_fn: @delta.ScopedCell::empty(ctx.core.rt, owner=ctx.owner),
         text_style_ref,
         color_source,
@@ -2090,11 +2118,23 @@ pub fn TextBuilder::a11y(
 ) -> Unit {
   match self.scope {
     Some(scope) if scope.is_alive() && self.scene_node.is_valid() => {
+      match self.a11y_effect.val {
+        Some(eff) => {
+          eff.dispose()
+          self.a11y_effect.val = None
+        }
+        None => ()
+      }
       if self.a11y_node_ref.val.is_valid() {
         ignore(self.core.a11y.unregister_node(self.a11y_node_ref.val))
       }
       let aid = self.core.a11y.register_node(
-        @a11y.A11yNodeOptions::new(role, name~, scene_node=self.scene_node),
+        @a11y.A11yNodeOptions::new(
+          role,
+          name~,
+          scene_node=self.scene_node,
+          identifier=self.a11y_id_ref.val,
+        ),
         parent=self.parent_a11y,
       )
       self.a11y_node_ref.val = aid
@@ -2103,25 +2143,39 @@ pub fn TextBuilder::a11y(
         scope.on_cleanup(() => ignore(a11y.unregister_node(aid)))
         if bind_value {
           let content_ref = self.content_fn
-          ignore(
-            scope.with_scope(() => {
-              @delta.autorun_with_options(
-                self.core.rt,
-                scheduler=self.core.scheduler,
-                _ctx => {
-                  match content_ref.get() {
-                    Some(f) => ignore(a11y.set_value(aid, f()))
-                    None => ()
-                  }
-                },
-              )
-            }),
-          )
+          let eff = scope.with_scope(() => {
+            @delta.autorun_with_options(
+              self.core.rt,
+              scheduler=self.core.scheduler,
+              _ctx => {
+                match content_ref.get() {
+                  Some(f) => ignore(a11y.set_value(aid, f()))
+                  None => ()
+                }
+              },
+            )
+          })
+          self.a11y_effect.val = Some(eff)
         }
       }
     }
     _ => ()
   }
+}
+
+///|
+/// Sets a stable accessibility identifier (`a11y_id`) on this text element's
+/// accessibility node. Works whether called before or after `.a11y(...)`; if
+/// called with a non-empty identifier before `.a11y(...)`, registers a default
+/// text accessibility node.
+pub fn TextBuilder::a11y_id(self : TextBuilder, id : String) -> TextBuilder {
+  self.a11y_id_ref.val = id
+  if self.a11y_node_ref.val.is_valid() {
+    ignore(self.core.a11y.set_identifier(self.a11y_node_ref.val, id))
+  } else if id.length() > 0 {
+    self.a11y()
+  }
+  self
 }
 
 ///|
@@ -2164,6 +2218,8 @@ pub struct ButtonBuilder {
   priv scene_node : @locus.SceneNodeId
   priv parent_a11y : @a11y.A11yNodeId
   priv a11y_node_ref : Ref[@a11y.A11yNodeId]
+  priv a11y_id_ref : Ref[String]
+  priv a11y_effect : Ref[@delta.EffectHandle?]
   priv a11y_action_mask_ref : Ref[Int32]
   priv focus_node_ref : Ref[@focus.FocusId]
   priv focus_key_listener_ref : Ref[@focus.KeyListenerId]
@@ -2309,6 +2365,8 @@ pub fn button(
   let radii_ref = Ref(@locus.CornerRadii::uniform(6.0))
   let stroke_ref : Ref[@locus.StrokeStyle?] = Ref(None)
   let disabled_effect : Ref[@delta.EffectHandle?] = Ref(None)
+  let a11y_id_ref = Ref("")
+  let a11y_effect : Ref[@delta.EffectHandle?] = Ref(None)
   let focus_node_ref = Ref(@focus.FocusId::none())
   let focus_key_listener_ref = Ref(@focus.KeyListenerId::none())
   match ctx.core.rt.try_create_child_scope(owner=ctx.owner) {
@@ -2337,6 +2395,7 @@ pub fn button(
       let cursors = ctx.core.cursors
       scope.on_cleanup(() => {
         disabled_effect.val = None
+        a11y_effect.val = None
         ignore(cursors.clear_cursor(scene_node))
       })
       ignore(ctx.core.scene.append_child(ctx.parent_scene, scene_node))
@@ -2431,6 +2490,8 @@ pub fn button(
         scene_node,
         parent_a11y: ctx.parent_a11y,
         a11y_node_ref: Ref(@a11y.A11yNodeId::none()),
+        a11y_id_ref,
+        a11y_effect,
         a11y_action_mask_ref: Ref(0),
         focus_node_ref,
         focus_key_listener_ref,
@@ -2466,6 +2527,8 @@ pub fn button(
         scene_node: @locus.SceneNodeId::none(),
         parent_a11y: ctx.parent_a11y,
         a11y_node_ref: Ref(@a11y.A11yNodeId::none()),
+        a11y_id_ref,
+        a11y_effect: Ref(None),
         a11y_action_mask_ref: Ref(0),
         focus_node_ref,
         focus_key_listener_ref,
@@ -2788,6 +2851,13 @@ pub fn ButtonBuilder::a11y(
 ) -> Unit {
   match self.scope {
     Some(scope) if scope.is_alive() && self.scene_node.is_valid() => {
+      match self.a11y_effect.val {
+        Some(eff) => {
+          eff.dispose()
+          self.a11y_effect.val = None
+        }
+        None => ()
+      }
       if self.a11y_node_ref.val.is_valid() {
         ignore(self.core.a11y.unregister_node(self.a11y_node_ref.val))
       }
@@ -2856,6 +2926,7 @@ pub fn ButtonBuilder::a11y(
           action_mask~,
           scene_node=self.scene_node,
           focus_node?=effective_focus_node,
+          identifier=self.a11y_id_ref.val,
         ),
         parent=self.parent_a11y,
         on_action=resolved_handler,
@@ -2867,25 +2938,42 @@ pub fn ButtonBuilder::a11y(
         scope.on_cleanup(() => ignore(a11y.unregister_node(aid)))
         if name is None {
           let lbl_ref = self.label_fn
-          ignore(
-            scope.with_scope(() => {
-              @delta.autorun_with_options(
-                self.core.rt,
-                scheduler=self.core.scheduler,
-                _ctx => {
-                  match lbl_ref.get() {
-                    Some(f) => ignore(a11y.set_name(aid, f()))
-                    None => ()
-                  }
-                },
-              )
-            }),
-          )
+          let eff = scope.with_scope(() => {
+            @delta.autorun_with_options(
+              self.core.rt,
+              scheduler=self.core.scheduler,
+              _ctx => {
+                match lbl_ref.get() {
+                  Some(f) => ignore(a11y.set_name(aid, f()))
+                  None => ()
+                }
+              },
+            )
+          })
+          self.a11y_effect.val = Some(eff)
         }
       }
     }
     _ => ()
   }
+}
+
+///|
+/// Sets a stable accessibility identifier (`a11y_id`) on this button's
+/// accessibility node. Works whether called before or after `.a11y(...)`; if
+/// called with a non-empty identifier before `.a11y(...)`, registers a default
+/// `Button` accessibility node.
+pub fn ButtonBuilder::a11y_id(
+  self : ButtonBuilder,
+  id : String,
+) -> ButtonBuilder {
+  self.a11y_id_ref.val = id
+  if self.a11y_node_ref.val.is_valid() {
+    ignore(self.core.a11y.set_identifier(self.a11y_node_ref.val, id))
+  } else if id.length() > 0 {
+    self.a11y()
+  }
+  self
 }
 
 ///|
