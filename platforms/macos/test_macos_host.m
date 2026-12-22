@@ -11260,6 +11260,249 @@ static void test_m01_macos_dual_plane_defer_reject_resize_dpi_surface_loss_and_t
   printf("  [ok] m01_macos_dual_plane_defer_reject_resize_dpi_surface_loss_and_teardown (defer/reject/async_gpu/2x/surface_loss/churn50=OK, clip_live=0)\n");
 }
 
+static void test_m01_def01_macos_split_overlay_toggle_resize_dpi_and_stale_clear(
+    prism_macos_backend_t backend,
+    const char *label) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.enable_split_overlay_plane = 1;
+    cfg.enable_native_slots = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+    cfg.scale_factor = 1.0;
+    cfg.requested_backend = backend;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "def01 host create");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "def01 frame 0");
+
+    /* Open Layer 2 red overlay (menu cmd 970) and verify initial 1x red pixels. */
+    prism_host_event_t ev_toggle_ov = prism_event_menu_command(970, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_toggle_ov), PRISM_OK, "def01 open overlay");
+
+    int32_t pw = 0, ph = 0;
+    prism_macos_host_get_physical_size(host, &pw, &ph);
+    CHECK_EQ_I32(pw, 480, "def01 init pw == 480");
+    CHECK_EQ_I32(ph, 360, "def01 init ph == 360");
+    size_t bytes1 = (size_t)pw * (size_t)ph * 4U;
+    uint8_t *ov1 = (uint8_t *)malloc(bytes1);
+    CHECK(ov1 != NULL, "def01 alloc ov1");
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov1, bytes1), PRISM_OK,
+                 "def01 read init overlay");
+    uint8_t px[4];
+    sample_pixel(ov1, pw, ph, 70, 120, px);
+    CHECK(color_near(px, 209, 0, 5, 6), "def01 init overlay red at (70,120)");
+    free(ov1);
+
+    /* Path A: disable split overlay -> live resize (600x420) + 2x DPI -> re-enable split overlay. */
+    CHECK_EQ_I32(prism_macos_host_set_split_overlay_plane(host, 0), PRISM_OK,
+                 "def01 disable split overlay");
+    uint8_t dummy_px[16];
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, dummy_px, sizeof(dummy_px)),
+                 PRISM_ERR_INVALID_ARG,
+                 "def01 read_overlay_pixels rejected while split_overlay_plane == 0");
+
+    CHECK_EQ_I32(prism_macos_host_live_resize_to(host, 600.0, 420.0), PRISM_OK,
+                 "def01 live resize while split disabled");
+    CHECK_EQ_I32(prism_macos_host_trigger_backing_scale_change(host, 2.0), PRISM_OK,
+                 "def01 2x DPI while split disabled");
+
+    prism_macos_host_get_physical_size(host, &pw, &ph);
+    CHECK_EQ_I32(pw, 1200, "def01 2x pw == 1200");
+    CHECK_EQ_I32(ph, 840, "def01 2x ph == 840");
+
+    CHECK_EQ_I32(prism_macos_host_set_split_overlay_plane(host, 1), PRISM_OK,
+                 "def01 re-enable split overlay after resize+2x");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK,
+                 "def01 render after re-enable 1200x840");
+
+    size_t bytes2 = (size_t)pw * (size_t)ph * 4U;
+    uint8_t *ov2 = (uint8_t *)malloc(bytes2);
+    CHECK(ov2 != NULL, "def01 alloc ov2");
+    memset(ov2, 0xAB, bytes2);
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov2, bytes2), PRISM_OK,
+                 "def01 read 1200x840 overlay pixels");
+    sample_pixel(ov2, pw, ph, 140, 240, px);
+    CHECK(color_near(px, 209, 0, 5, 6),
+          "def01 re-enabled 1200x840 overlay backing red at (140,240)");
+    sample_pixel(ov2, pw, ph, 340, 240, px);
+    CHECK(px[0] == 0 && px[1] == 0 && px[2] == 0 && px[3] == 0,
+          "def01 re-enabled 1200x840 transparent at (340,240)");
+    free(ov2);
+
+    /* Path B: disable split overlay -> close overlay -> PRISM_EVENT_TAG_RESIZE -> re-enable: ZERO stale pixels. */
+    CHECK_EQ_I32(prism_macos_host_set_split_overlay_plane(host, 0), PRISM_OK,
+                 "def01 disable before resize+close");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_toggle_ov), PRISM_OK,
+                 "def01 close overlay while disabled");
+    prism_host_event_t ev_res = prism_event_resize(520.0, 380.0, 1.0);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_res), PRISM_OK,
+                 "def01 PRISM_EVENT_TAG_RESIZE 520x380@1x while disabled");
+    prism_macos_host_get_physical_size(host, &pw, &ph);
+    CHECK_EQ_I32(pw, 520, "def01 resized pw == 520");
+    CHECK_EQ_I32(ph, 380, "def01 resized ph == 380");
+
+    CHECK_EQ_I32(prism_macos_host_set_split_overlay_plane(host, 1), PRISM_OK,
+                 "def01 re-enable after PRISM_EVENT_TAG_RESIZE");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK,
+                 "def01 render closed overlay after re-enable");
+    size_t bytes3 = (size_t)pw * (size_t)ph * 4U;
+    uint8_t *ov3 = (uint8_t *)malloc(bytes3);
+    CHECK(ov3 != NULL, "def01 alloc ov3");
+    memset(ov3, 0xCD, bytes3);
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov3, bytes3), PRISM_OK,
+                 "def01 read 520x380 closed overlay");
+    sample_pixel(ov3, pw, ph, 70, 120, px);
+    CHECK(px[0] == 0 && px[1] == 0 && px[2] == 0 && px[3] == 0,
+          "def01 zero stale red pixels after disable+close+resize+re-enable");
+
+    /* Path C: open overlay -> disable -> surface_loss -> re-enable -> recover_surface. */
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_toggle_ov), PRISM_OK,
+                 "def01 reopen overlay before surface loss");
+    CHECK_EQ_I32(prism_macos_host_set_split_overlay_plane(host, 0), PRISM_OK,
+                 "def01 disable before surface loss");
+    CHECK_EQ_I32(prism_macos_host_inject_surface_loss(host), PRISM_OK,
+                 "def01 inject surface loss while disabled");
+    CHECK_EQ_I32(prism_macos_host_set_split_overlay_plane(host, 1), PRISM_OK,
+                 "def01 re-enable while surface lost");
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov3, bytes3), PRISM_ERR_INVALID_ARG,
+                 "def01 read_overlay_pixels rejected while surface lost");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_ERR_MACOS_SURFACE_LOST,
+                 "def01 render fails cleanly while surface lost");
+    CHECK_EQ_I32(prism_macos_host_recover_surface(host), PRISM_OK,
+                 "def01 recover_surface rebuilds base+overlay");
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov3, bytes3), PRISM_OK,
+                 "def01 read recovered 520x380 overlay");
+    sample_pixel(ov3, pw, ph, 70, 120, px);
+    CHECK(color_near(px, 209, 0, 5, 6), "def01 recovered overlay red at (70,120)");
+    sample_pixel(ov3, pw, ph, 170, 120, px);
+    CHECK(px[0] == 0 && px[1] == 0 && px[2] == 0 && px[3] == 0,
+          "def01 recovered overlay transparent at (170,120)");
+    free(ov3);
+
+    prism_session_diagnostics_t diag;
+    prism_macos_host_stats_t fstats;
+    size_t leaked = prism_macos_host_destroy(host, &diag, &fstats);
+    CHECK_EQ_I32((int32_t)leaked, 0, "def01 destroy zero leaks");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "def01 strictly clean");
+    CHECK_EQ_I32(fstats.pool_violation_count, 0, "def01 zero pool violations");
+    CHECK_EQ_I32(fstats.reentrancy_errors, 0, "def01 zero reentrancy errors");
+    CHECK_EQ_I32(fstats.ct_live_count, 0, "def01 ct_live==0");
+  }
+  CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0,
+               "def01 global slot clip views == 0");
+  printf("  [ok] m01_def01_macos_split_overlay_toggle_resize_dpi_and_stale_clear [%s] (1->0->resize/2x/loss->1=OK, stale=0, clip_live=0)\n",
+         label);
+}
+
+static void test_m01_def02_macos_overlay_only_failure_atomic_scene_held_and_async_gpu_resync(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.enable_split_overlay_plane = 1;
+    cfg.enable_native_slots = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+    cfg.scale_factor = 1.0;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "def02 host create");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "def02 frame 0");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "Base=0 Ov=0 Cl=0") > 0,
+          "def02 initial base text confirmed");
+
+    /* Open red overlay so both Layer 0 ("Base=0 Ov=0 Cl=0") and Layer 2 ("Ov") are live. */
+    prism_host_event_t ev_toggle_ov = prism_event_menu_command(970, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_toggle_ov), PRISM_OK, "def02 open overlay");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "Ov") > 0,
+          "def02 initial overlay text confirmed");
+
+    /* Subcase 1: async_gpu_flight_mode == 1, base has scene_retired, ONLY overlay raster fails. */
+    prism_macos_host_set_async_gpu_flight(host, 1);
+    CHECK_EQ_I32(prism_macos_host_set_fail_next_overlay_raster_for_test(host, 1), PRISM_OK,
+                 "def02 arm overlay-only failure (async)");
+    int32_t fail_rc = prism_macos_host_send_window_mouse_down(
+        host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+    CHECK_EQ_I32(fail_rc, PRISM_ERR_MACOS_SURFACE_LOST,
+                 "def02 async overlay-only failure returns SURFACE_LOST");
+
+    prism_macos_host_stats_t st_fail = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_fail.has_staged_commit, 0, "def02 async base staged cleared on overlay fail");
+    CHECK_EQ_I32(st_fail.has_staged_overlay_commit, 0, "def02 async overlay staged cleared");
+    CHECK_EQ_I32(st_fail.active_gpu_flights, 0,
+                 "def02 async zero leaked base gpu_flights on overlay fail");
+    CHECK(st_fail.overlay_rejected_frames >= 1, "def02 async overlay_rejected_frames >= 1");
+    CHECK_EQ_I32(st_fail.pool_violation_count, 0, "def02 async zero pool violations on fail");
+
+    /* Resync frame re-emits scene_retired: MUST succeed with ZERO PRISM_ERR_POOL_VIOLATION! */
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK,
+                 "def02 async resync frame succeeds");
+    prism_macos_host_stats_t st_resync = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_resync.pool_violation_count, 0,
+                 "def02 async zero pool violations after resync");
+    CHECK(st_resync.active_gpu_flights > 0, "def02 async resync queued gpu flights");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "Base=0 Ov=1 Cl=0") > 0,
+          "def02 async resync committed Base=0 Ov=1 Cl=0");
+    CHECK_EQ_I32(prism_macos_host_finish_gpu_flights(host), PRISM_OK,
+                 "def02 async finish gpu flights");
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_up(
+        host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "def02 async mouse up");
+    CHECK_EQ_I32(prism_macos_host_finish_gpu_flights(host), PRISM_OK,
+                 "def02 async finish mouse-up gpu flights");
+
+    /* Subcase 2: async_gpu_flight_mode == 0 (sync), base has scene_retired, ONLY overlay fails. */
+    prism_macos_host_set_async_gpu_flight(host, 0);
+    CHECK_EQ_I32(prism_macos_host_set_fail_next_overlay_raster_for_test(host, 1), PRISM_OK,
+                 "def02 arm overlay-only failure (sync)");
+    fail_rc = prism_macos_host_send_window_mouse_down(
+        host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+    CHECK_EQ_I32(fail_rc, PRISM_ERR_MACOS_SURFACE_LOST,
+                 "def02 sync overlay-only failure returns SURFACE_LOST");
+    prism_macos_host_stats_t st_sync_fail = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_sync_fail.has_staged_commit, 0, "def02 sync base staged cleared");
+    CHECK_EQ_I32(st_sync_fail.has_staged_overlay_commit, 0, "def02 sync overlay staged cleared");
+    CHECK_EQ_I32(st_sync_fail.pool_violation_count, 0, "def02 sync zero pool violations on fail");
+
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK,
+                 "def02 sync resync frame succeeds");
+    prism_macos_host_stats_t st_sync_resync = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_sync_resync.pool_violation_count, 0,
+                 "def02 sync zero pool violations after resync");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "Base=0 Ov=2 Cl=0") > 0,
+          "def02 sync resync committed Base=0 Ov=2 Cl=0");
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_up(
+        host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "def02 sync mouse up");
+
+    /* Verify overlay pixels intact after both resyncs. */
+    int32_t pw = 0, ph = 0;
+    prism_macos_host_get_physical_size(host, &pw, &ph);
+    size_t pbytes = (size_t)pw * (size_t)ph * 4U;
+    uint8_t *ov_px = (uint8_t *)malloc(pbytes);
+    CHECK(ov_px != NULL, "def02 alloc ov_px");
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov_px, pbytes), PRISM_OK,
+                 "def02 read overlay pixels after resync");
+    uint8_t px[4];
+    sample_pixel(ov_px, pw, ph, 70, 120, px);
+    CHECK(color_near(px, 209, 0, 5, 6), "def02 overlay red at (70,120) after resync");
+    free(ov_px);
+
+    prism_session_diagnostics_t diag;
+    prism_macos_host_stats_t fstats;
+    size_t leaked = prism_macos_host_destroy(host, &diag, &fstats);
+    CHECK_EQ_I32((int32_t)leaked, 0, "def02 destroy zero text pool leaks");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "def02 strictly clean");
+    CHECK_EQ_I32(fstats.pool_violation_count, 0, "def02 final zero pool violations");
+    CHECK_EQ_I32(fstats.reentrancy_errors, 0, "def02 final zero reentrancy errors");
+    CHECK_EQ_I32(fstats.ct_live_count, 0, "def02 ct_live==0");
+  }
+  CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0,
+               "def02 global slot clip views == 0");
+  printf("  [ok] m01_def02_macos_overlay_only_failure_atomic_scene_held_and_async_gpu_resync (async/sync overlay-fail->resync->destroy: violations=0, leaked=0)\n");
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -11363,6 +11606,9 @@ int main(void) {
     test_m01_macos_sandwich_pixels_hittest_passthrough_and_clip_containers(PRISM_MACOS_BACKEND_CG, "CG-fallback");
     test_m01_macos_focus_kvo_descendant_pullback_and_no_oscillation();
     test_m01_macos_dual_plane_defer_reject_resize_dpi_surface_loss_and_teardown();
+    test_m01_def01_macos_split_overlay_toggle_resize_dpi_and_stale_clear(PRISM_MACOS_BACKEND_AUTO, "AUTO/Metal");
+    test_m01_def01_macos_split_overlay_toggle_resize_dpi_and_stale_clear(PRISM_MACOS_BACKEND_CG, "CG-fallback");
+    test_m01_def02_macos_overlay_only_failure_atomic_scene_held_and_async_gpu_resync();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();

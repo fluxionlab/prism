@@ -159,6 +159,7 @@ struct prism_macos_host {
   int32_t consecutive_surface_recovery_failures;
   int32_t fail_surface_recovery_for_test;
   int32_t disable_display_link_for_test;
+  int32_t fail_next_overlay_raster_for_test;
 
   /* Monotonic millisecond clock & active timer/animation driver state (REQ-04, D-04) */
   int32_t use_clock_override;
@@ -186,6 +187,8 @@ struct prism_macos_host {
   CGContextRef overlay_backing_cg;
   uint8_t *overlay_backing_pixels;
   size_t overlay_backing_bytes;
+  int32_t overlay_phys_width;
+  int32_t overlay_phys_height;
   id<MTLTexture> overlay_mtl_texture;
   CAMetalLayer *overlay_mtl_layer;
   id<MTLTexture> overlay_mtl_present_texture;
@@ -241,6 +244,7 @@ static int32_t macos_find_external_slot_for_responder(
 static void macos_sync_sandwich_subview_frames(prism_macos_host_t *host);
 static void macos_sync_native_slots_post_frame(prism_macos_host_t *host);
 static void macos_free_overlay_backing(prism_macos_host_t *host);
+static int macos_overlay_backing_matches_host(const prism_macos_host_t *host);
 static int32_t allocate_overlay_backing_surface(prism_macos_host_t *host);
 static void macos_present_overlay_metal_layer(prism_macos_host_t *host);
 static void macos_clear_staged_overlay_buffer(prism_macos_host_t *host);
@@ -2200,7 +2204,8 @@ static int32_t macos_extract_drag_payload(
   (void)dirtyRect;
   prism_macos_host_t *h = self.host;
   if (h == NULL || h->session_closed || h->session_destroyed ||
-      h->overlay_backing_cg == NULL || !h->surface_valid || !h->split_overlay_plane) {
+      !h->surface_valid || !h->split_overlay_plane ||
+      !macos_overlay_backing_matches_host(h)) {
     return;
   }
   if (!h->in_headless_composite_capture &&
@@ -2636,11 +2641,14 @@ static int32_t allocate_backing_surface(
   }
 
   fill_backing_with_bg(host);
+  macos_sync_sandwich_subview_frames(host);
   if (host->split_overlay_plane != 0) {
     int32_t ov_rc = allocate_overlay_backing_surface(host);
     if (ov_rc != PRISM_OK) {
       return ov_rc;
     }
+  } else {
+    macos_free_overlay_backing(host);
   }
   return PRISM_OK;
 }
@@ -2667,6 +2675,37 @@ static void macos_free_overlay_backing(prism_macos_host_t *host) {
   free(host->overlay_backing_pixels);
   host->overlay_backing_pixels = NULL;
   host->overlay_backing_bytes = 0;
+  host->overlay_phys_width = 0;
+  host->overlay_phys_height = 0;
+}
+
+static int macos_overlay_backing_matches_host(const prism_macos_host_t *host) {
+  if (host == NULL || host->phys_width <= 0 || host->phys_height <= 0) {
+    return 0;
+  }
+  size_t expected_bytes = (size_t)host->phys_width * (size_t)host->phys_height * 4U;
+  if (host->overlay_backing_cg == NULL || host->overlay_backing_pixels == NULL ||
+      host->overlay_phys_width != host->phys_width ||
+      host->overlay_phys_height != host->phys_height ||
+      host->overlay_backing_bytes != expected_bytes) {
+    return 0;
+  }
+  if (host->active_backend == PRISM_MACOS_BACKEND_METAL) {
+    if (host->overlay_mtl_texture == nil ||
+        host->overlay_mtl_texture.width != (NSUInteger)host->phys_width ||
+        host->overlay_mtl_texture.height != (NSUInteger)host->phys_height) {
+      return 0;
+    }
+    if (host->overlay_mtl_present_texture != nil &&
+        (host->overlay_mtl_present_texture.width != (NSUInteger)host->phys_width ||
+         host->overlay_mtl_present_texture.height != (NSUInteger)host->phys_height)) {
+      return 0;
+    }
+    if (host->overlay_bgra_pixels != NULL && host->overlay_bgra_bytes != expected_bytes) {
+      return 0;
+    }
+  }
+  return 1;
 }
 
 static int32_t allocate_overlay_backing_surface(prism_macos_host_t *host) {
@@ -2706,32 +2745,35 @@ static int32_t allocate_overlay_backing_surface(prism_macos_host_t *host) {
     desc.storageMode = MTLStorageModeShared;
     desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
     new_tex = [host->mtl_device newTextureWithDescriptor:desc];
-    if (new_tex != nil) {
-      MTLRegion full_reg = MTLRegionMake2D(0, 0, (NSUInteger)pw, (NSUInteger)ph);
-      [new_tex replaceRegion:full_reg
-                 mipmapLevel:0
-                   withBytes:new_pixels
-                 bytesPerRow:(NSUInteger)(pw * 4)];
-      if (host->window_mode == PRISM_MACOS_WINDOW_MODE_ONSCREEN) {
-        MTLTextureDescriptor *pdesc =
-            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-                                                               width:(NSUInteger)pw
-                                                              height:(NSUInteger)ph
-                                                           mipmapped:NO];
-        pdesc.storageMode = MTLStorageModeShared;
-        pdesc.usage = MTLTextureUsageShaderRead;
-        new_present_tex = [host->mtl_device newTextureWithDescriptor:pdesc];
-        if (new_present_tex != nil) {
-          new_bgra = (uint8_t *)calloc(1, bytes);
-          if (new_bgra == NULL) {
-            [new_present_tex setPurgeableState:MTLPurgeableStateEmpty];
-            new_present_tex = nil;
-          } else {
-            [new_present_tex replaceRegion:full_reg
-                               mipmapLevel:0
-                                 withBytes:new_bgra
-                               bytesPerRow:(NSUInteger)(pw * 4)];
-          }
+    if (new_tex == nil) {
+      CGContextRelease(new_cg);
+      free(new_pixels);
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
+    MTLRegion full_reg = MTLRegionMake2D(0, 0, (NSUInteger)pw, (NSUInteger)ph);
+    [new_tex replaceRegion:full_reg
+               mipmapLevel:0
+                 withBytes:new_pixels
+               bytesPerRow:(NSUInteger)(pw * 4)];
+    if (host->window_mode == PRISM_MACOS_WINDOW_MODE_ONSCREEN) {
+      MTLTextureDescriptor *pdesc =
+          [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                             width:(NSUInteger)pw
+                                                            height:(NSUInteger)ph
+                                                         mipmapped:NO];
+      pdesc.storageMode = MTLStorageModeShared;
+      pdesc.usage = MTLTextureUsageShaderRead;
+      new_present_tex = [host->mtl_device newTextureWithDescriptor:pdesc];
+      if (new_present_tex != nil) {
+        new_bgra = (uint8_t *)calloc(1, bytes);
+        if (new_bgra == NULL) {
+          [new_present_tex setPurgeableState:MTLPurgeableStateEmpty];
+          new_present_tex = nil;
+        } else {
+          [new_present_tex replaceRegion:full_reg
+                             mipmapLevel:0
+                               withBytes:new_bgra
+                             bytesPerRow:(NSUInteger)(pw * 4)];
         }
       }
     }
@@ -2740,6 +2782,8 @@ static int32_t allocate_overlay_backing_surface(prism_macos_host_t *host) {
   macos_free_overlay_backing(host);
   host->overlay_backing_pixels = new_pixels;
   host->overlay_backing_bytes = bytes;
+  host->overlay_phys_width = pw;
+  host->overlay_phys_height = ph;
   host->overlay_backing_cg = new_cg;
   host->overlay_mtl_texture = new_tex;
   host->overlay_mtl_present_texture = new_present_tex;
@@ -3901,8 +3945,16 @@ static int32_t rasterize_commit_to_plane(
     int is_overlay) {
   CGContextRef target_cg = is_overlay ? host->overlay_backing_cg : host->backing_cg;
   uint8_t *target_pixels = is_overlay ? host->overlay_backing_pixels : host->backing_pixels;
-  /* Detect lost GPU/backing surface BEFORE noop fast-path so mid-flight frames fail cleanly. */
-  if (!host->surface_valid || target_cg == NULL || target_pixels == NULL) {
+  /* Detect lost or dimension-mismatched GPU/backing surface BEFORE noop fast-path. */
+  if (is_overlay) {
+    if (!host->surface_valid || !macos_overlay_backing_matches_host(host)) {
+      return PRISM_ERR_MACOS_SURFACE_LOST;
+    }
+    if (host->fail_next_overlay_raster_for_test) {
+      host->fail_next_overlay_raster_for_test = 0;
+      return PRISM_ERR_MACOS_SURFACE_LOST;
+    }
+  } else if (!host->surface_valid || target_cg == NULL || target_pixels == NULL) {
     return PRISM_ERR_MACOS_SURFACE_LOST;
   }
 
@@ -5032,6 +5084,47 @@ static void macos_window_on_native_slot_update(
   host->in_host_callback -= 1;
 }
 
+static int32_t reserve_gpu_flight_slots(
+    prism_macos_host_t *host,
+    size_t additional) {
+  if (host == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (additional == 0) {
+    return PRISM_OK;
+  }
+  if (host->gpu_flight_count > SIZE_MAX - additional) {
+    return PRISM_ERR_OUT_OF_MEMORY;
+  }
+  size_t needed = host->gpu_flight_count + additional;
+  if (needed <= host->gpu_flight_cap) {
+    return PRISM_OK;
+  }
+  size_t next_cap = (host->gpu_flight_cap == 0) ? 4 : host->gpu_flight_cap;
+  while (next_cap < needed) {
+    if (next_cap > SIZE_MAX / 2) {
+      next_cap = needed;
+      break;
+    }
+    next_cap *= 2;
+  }
+  prism_gpu_flight_ticket_t *next = (prism_gpu_flight_ticket_t *)malloc(
+      next_cap * sizeof(prism_gpu_flight_ticket_t));
+  if (next == NULL) {
+    return PRISM_ERR_OUT_OF_MEMORY;
+  }
+  if (host->gpu_flight_count > 0 && host->gpu_flights != NULL) {
+    memcpy(
+        next,
+        host->gpu_flights,
+        host->gpu_flight_count * sizeof(prism_gpu_flight_ticket_t));
+  }
+  free(host->gpu_flights);
+  host->gpu_flights = next;
+  host->gpu_flight_cap = next_cap;
+  return PRISM_OK;
+}
+
 static int32_t push_gpu_flight_ticket(
     prism_macos_host_t *host,
     const prism_gpu_flight_ticket_t *ticket) {
@@ -5039,22 +5132,9 @@ static int32_t push_gpu_flight_ticket(
     free(ticket->drawn_ids);
     return PRISM_OK;
   }
-  if (host->gpu_flight_count == host->gpu_flight_cap) {
-    size_t next_cap = (host->gpu_flight_cap == 0) ? 4 : (host->gpu_flight_cap * 2);
-    prism_gpu_flight_ticket_t *next = (prism_gpu_flight_ticket_t *)malloc(
-        next_cap * sizeof(prism_gpu_flight_ticket_t));
-    if (next == NULL) {
-      return PRISM_ERR_OUT_OF_MEMORY;
-    }
-    if (host->gpu_flight_count > 0 && host->gpu_flights != NULL) {
-      memcpy(
-          next,
-          host->gpu_flights,
-          host->gpu_flight_count * sizeof(prism_gpu_flight_ticket_t));
-    }
-    free(host->gpu_flights);
-    host->gpu_flights = next;
-    host->gpu_flight_cap = next_cap;
+  int32_t rrc = reserve_gpu_flight_slots(host, 1U);
+  if (rrc != PRISM_OK) {
+    return rrc;
   }
   host->gpu_flights[host->gpu_flight_count++] = *ticket;
   return PRISM_OK;
@@ -5381,6 +5461,11 @@ static void macos_sync_sandwich_subview_frames(prism_macos_host_t *host) {
   }
   if (host->overlay_view != nil) {
     [host->overlay_view setFrame:bounds];
+  }
+  if (host->overlay_mtl_layer != nil && host->phys_width > 0 && host->phys_height > 0) {
+    host->overlay_mtl_layer.contentsScale = (CGFloat)host->scale_factor;
+    host->overlay_mtl_layer.drawableSize =
+        CGSizeMake((CGFloat)host->phys_width, (CGFloat)host->phys_height);
   }
 }
 
@@ -6564,6 +6649,10 @@ int32_t prism_macos_host_commit_pending_frame(prism_macos_host_t *host) {
     if (had_overlay) {
       ov_dec_rc = prism_decode_frame_commit(
           host->staged_overlay_commit_bytes, host->staged_overlay_commit_len, &ov_view, &err_off);
+      if (ov_dec_rc == PRISM_OK &&
+          (ov_view.scene_acquired_count != 0 || ov_view.scene_retired_count != 0)) {
+        ov_dec_rc = PRISM_ERR_INVALID_VALUE;
+      }
     }
     if (dec_rc != PRISM_OK || ov_dec_rc != PRISM_OK) {
       if (dec_rc != PRISM_OK) host->stats.decode_errors += 1;
@@ -6580,6 +6669,66 @@ int32_t prism_macos_host_commit_pending_frame(prism_macos_host_t *host) {
       (void)prism_bridge_window_reject_frame(host->window_handle, frame_seq);
       host->stats.rejected_frames += 1;
       return (dec_rc != PRISM_OK) ? dec_rc : ov_dec_rc;
+    }
+
+    /*
+     * Pre-reserve async GPU flight queue slots BEFORE touching text_pool.scene_held
+     * so pushing tickets after commit cannot fail and diverge from MoonBit baseline (DEF-02).
+     */
+    if (host->async_gpu_flight_mode) {
+      int32_t res_rc = reserve_gpu_flight_slots(host, had_overlay ? 2U : 1U);
+      if (res_rc != PRISM_OK) {
+        (void)prism_text_pool_cancel_candidate(&host->text_pool, &host->staged_commit);
+        host->has_staged_commit = 0;
+        macos_clear_staged_buffer(host);
+        if (had_overlay) {
+          (void)prism_text_pool_cancel_candidate(&host->text_pool, &host->staged_overlay_commit);
+          host->has_staged_overlay_commit = 0;
+          macos_clear_staged_overlay_buffer(host);
+          host->stats.overlay_rejected_frames += 1;
+        }
+        (void)prism_bridge_window_reject_frame(host->window_handle, frame_seq);
+        host->stats.rejected_frames += 1;
+        return res_rc;
+      }
+    }
+
+    /*
+     * Atomic dual-plane commit order (DEF-02):
+     * Overlay commits carry empty scene_acquired/scene_retired, so rasterizing &
+     * committing overlay FIRST leaves host->text_pool.scene_held and host->gpu_flights
+     * strictly untouched at the prior confirmed baseline if overlay fails.
+     */
+    prism_gpu_flight_ticket_t ov_ticket;
+    memset(&ov_ticket, 0, sizeof(ov_ticket));
+    prism_gpu_flight_ticket_t *ov_ticket_ptr =
+        (had_overlay && host->async_gpu_flight_mode) ? &ov_ticket : NULL;
+
+    if (had_overlay) {
+      int32_t ov_commit_rc = prism_text_pool_commit_candidate_async(
+          &host->text_pool,
+          &host->staged_overlay_commit,
+          &ov_view,
+          macos_pool_overlay_rasterize_adapter,
+          host,
+          ov_ticket_ptr);
+      host->has_staged_overlay_commit = 0;
+      macos_clear_staged_overlay_buffer(host);
+
+      if (ov_commit_rc != PRISM_OK) {
+        if (ov_commit_rc == PRISM_ERR_MACOS_SURFACE_LOST) {
+          host->stats.surface_loss_rejects += 1;
+        } else {
+          host->stats.overlay_raster_errors += 1;
+        }
+        (void)prism_text_pool_cancel_candidate(&host->text_pool, &host->staged_commit);
+        host->has_staged_commit = 0;
+        macos_clear_staged_buffer(host);
+        (void)prism_bridge_window_reject_overlay_frame(host->window_handle, ov_frame_seq);
+        host->stats.overlay_rejected_frames += 1;
+        host->stats.rejected_frames += 1;
+        return ov_commit_rc;
+      }
     }
 
     prism_gpu_flight_ticket_t ticket;
@@ -6602,71 +6751,23 @@ int32_t prism_macos_host_commit_pending_frame(prism_macos_host_t *host) {
       } else {
         host->stats.raster_errors += 1;
       }
+      if (ov_ticket_ptr != NULL) {
+        (void)prism_text_pool_finish_gpu_flight(&host->text_pool, &ov_ticket);
+      }
       if (had_overlay) {
-        (void)prism_text_pool_cancel_candidate(&host->text_pool, &host->staged_overlay_commit);
-        host->has_staged_overlay_commit = 0;
-        macos_clear_staged_overlay_buffer(host);
         host->stats.overlay_rejected_frames += 1;
       }
-      /* Rollback already preserved scene_held; explicitly reject frame so MoonBit keeps baseline. */
+      /* Rollback preserved scene_held & gpu_flights at baseline; reject so MoonBit resyncs. */
       (void)prism_bridge_window_reject_frame(host->window_handle, frame_seq);
       host->stats.rejected_frames += 1;
       return commit_rc;
     }
 
     if (ticket_ptr != NULL) {
-      int32_t qrc = push_gpu_flight_ticket(host, &ticket);
-      if (qrc != PRISM_OK) {
-        (void)prism_text_pool_finish_gpu_flight(&host->text_pool, &ticket);
-        if (had_overlay) {
-          (void)prism_text_pool_cancel_candidate(&host->text_pool, &host->staged_overlay_commit);
-          host->has_staged_overlay_commit = 0;
-          macos_clear_staged_overlay_buffer(host);
-          host->stats.overlay_rejected_frames += 1;
-        }
-        (void)prism_bridge_window_reject_frame(host->window_handle, frame_seq);
-        host->stats.rejected_frames += 1;
-        return qrc;
-      }
+      (void)push_gpu_flight_ticket(host, &ticket);
     }
-
-    if (had_overlay) {
-      prism_gpu_flight_ticket_t ov_ticket;
-      memset(&ov_ticket, 0, sizeof(ov_ticket));
-      prism_gpu_flight_ticket_t *ov_ticket_ptr = host->async_gpu_flight_mode ? &ov_ticket : NULL;
-
-      int32_t ov_commit_rc = prism_text_pool_commit_candidate_async(
-          &host->text_pool,
-          &host->staged_overlay_commit,
-          &ov_view,
-          macos_pool_overlay_rasterize_adapter,
-          host,
-          ov_ticket_ptr);
-      host->has_staged_overlay_commit = 0;
-      macos_clear_staged_overlay_buffer(host);
-
-      if (ov_commit_rc != PRISM_OK) {
-        if (ov_commit_rc == PRISM_ERR_MACOS_SURFACE_LOST) {
-          host->stats.surface_loss_rejects += 1;
-        } else {
-          host->stats.overlay_raster_errors += 1;
-        }
-        (void)prism_bridge_window_reject_overlay_frame(host->window_handle, ov_frame_seq);
-        host->stats.overlay_rejected_frames += 1;
-        host->stats.rejected_frames += 1;
-        return ov_commit_rc;
-      }
-
-      if (ov_ticket_ptr != NULL) {
-        int32_t oqrc = push_gpu_flight_ticket(host, &ov_ticket);
-        if (oqrc != PRISM_OK) {
-          (void)prism_text_pool_finish_gpu_flight(&host->text_pool, &ov_ticket);
-          (void)prism_bridge_window_reject_overlay_frame(host->window_handle, ov_frame_seq);
-          host->stats.overlay_rejected_frames += 1;
-          host->stats.rejected_frames += 1;
-          return oqrc;
-        }
-      }
+    if (ov_ticket_ptr != NULL) {
+      (void)push_gpu_flight_ticket(host, &ov_ticket);
     }
 
     macos_apply_cursor(host, view.cursor_kind);
@@ -6837,6 +6938,16 @@ int32_t prism_macos_host_set_disable_display_link_for_test(
     return PRISM_ERR_INVALID_ARG;
   }
   host->disable_display_link_for_test = (disabled != 0) ? 1 : 0;
+  return PRISM_OK;
+}
+
+int32_t prism_macos_host_set_fail_next_overlay_raster_for_test(
+    prism_macos_host_t *host,
+    int32_t fail_enabled) {
+  if (host == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  host->fail_next_overlay_raster_for_test = (fail_enabled != 0) ? 1 : 0;
   return PRISM_OK;
 }
 
@@ -8734,11 +8845,16 @@ int32_t prism_macos_host_set_split_overlay_plane(
       if (ov_rc != PRISM_OK) {
         return ov_rc;
       }
-      if (host->overlay_backing_cg == NULL) {
-        int32_t alloc_rc = allocate_overlay_backing_surface(host);
-        if (alloc_rc != PRISM_OK) {
-          return alloc_rc;
+      macos_sync_sandwich_subview_frames(host);
+      if (host->surface_valid) {
+        if (!host->split_overlay_plane || !macos_overlay_backing_matches_host(host)) {
+          int32_t alloc_rc = allocate_overlay_backing_surface(host);
+          if (alloc_rc != PRISM_OK) {
+            return alloc_rc;
+          }
         }
+      } else {
+        macos_free_overlay_backing(host);
       }
       if (!host->overlay_callback_registered) {
         prism_window_overlay_callbacks_t ovcbs;
@@ -8747,6 +8863,9 @@ int32_t prism_macos_host_set_split_overlay_plane(
         ovcbs.on_overlay_frame_commit = macos_window_on_overlay_frame_commit;
         int32_t cb_rc = prism_bridge_window_set_overlay_callbacks(host->window_handle, &ovcbs);
         if (cb_rc != PRISM_OK) {
+          if (!host->split_overlay_plane) {
+            macos_free_overlay_backing(host);
+          }
           return cb_rc;
         }
         host->overlay_callback_registered = 1;
@@ -8755,6 +8874,9 @@ int32_t prism_macos_host_set_split_overlay_plane(
       if (br_rc != PRISM_OK) {
         if (br_rc == PRISM_ERR_REENTRANCY) {
           host->stats.reentrancy_errors += 1;
+        }
+        if (!host->split_overlay_plane) {
+          macos_free_overlay_backing(host);
         }
         return br_rc;
       }
@@ -8777,6 +8899,7 @@ int32_t prism_macos_host_set_split_overlay_plane(
       host->has_staged_overlay_commit = 0;
       macos_clear_staged_overlay_buffer(host);
     }
+    macos_free_overlay_backing(host);
     host->split_overlay_plane = 0;
     if (host->overlay_view != nil) {
       [host->overlay_view setHidden:YES];
@@ -8832,7 +8955,7 @@ int32_t prism_macos_host_read_overlay_pixels(
     uint8_t *out_rgba,
     size_t out_bytes) {
   if (host == NULL || out_rgba == NULL || !host->surface_valid ||
-      !host->split_overlay_plane || host->overlay_backing_pixels == NULL) {
+      !host->split_overlay_plane || !macos_overlay_backing_matches_host(host)) {
     return PRISM_ERR_INVALID_ARG;
   }
   if (out_bytes < host->overlay_backing_bytes) {

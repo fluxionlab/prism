@@ -439,6 +439,9 @@ int32_t prism_macos_host_set_fail_surface_recovery_for_test(
 int32_t prism_macos_host_set_disable_display_link_for_test(
     prism_macos_host_t *host,
     int32_t disabled);
+int32_t prism_macos_host_set_fail_next_overlay_raster_for_test(
+    prism_macos_host_t *host,
+    int32_t fail_enabled);
 
 /*
  * Genuine AppKit Live Resize & `windowDidChangeBackingProperties:` drivers (`D-05`, `N-03`).
