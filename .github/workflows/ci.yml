@@ -43,7 +43,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: fluxionlab/locus
-          ref: ${{ inputs.upstream_main && 'main' || '51ecabf64e1aa16a222e028e22092f531191ebab' }}
+          ref: ${{ inputs.upstream_main && 'main' || 'd160a940a47f9b01c1176d46c8dadd35060de174' }}
           path: .deps/locus
           token: ${{ secrets.FLUXIONLAB_READ_TOKEN || github.token }}
       - name: Checkout fluxionlab/headless into .deps/headless

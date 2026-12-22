@@ -37,7 +37,7 @@ FluxionLab 将跨平台 UI 技术栈按物理渲染与交互机制划分为三�
 当前已固定并验证四个只读上游 Wave 1 权威提交（见 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 与 [`src/upstream_contract_test.mbt`](../src/upstream_contract_test.mbt)）：
 - `fluxionlab/delta`：`7a803b7c2da4c4f4e5f927fd14d47aaf78712b8e`
 - `fluxionlab/layout`：`4639a577273d97fd9635fa73a875f631819d268f`
-- `fluxionlab/locus`：`51ecabf64e1aa16a222e028e22092f531191ebab`
+- `fluxionlab/locus`：`d160a940a47f9b01c1176d46c8dadd35060de174`
 - `fluxionlab/headless`：`c0b970aba56d39059986fb3fc1bf9ca65e6ab001`
 
 ### 2.1 `@delta` 显式父子作用域、帧级批处理与 `Scoped*` 回调收口

@@ -117,7 +117,7 @@ ${范围}，深度求证其中指出的所有问题，如果问题存在就进�
 
 | id | 优先级 | 状态 | 类型 | 任务名 | 依赖 | 隔离 | 范围 |
 |---|---|---|---|---|---|---|---|
-| Q-01 | P0 | 已终止 | 编排 | prism-native-slots-wake-and-a11y-id | 无 | worktree | 阅读本文 Q-01 正文 |
+| Q-01 | P0 | 修复中 | 编排 | prism-native-slots-wake-and-a11y-id | 无 | worktree | 阅读本文 Q-01 正文 |
 | Q-02 | P0 | 未修复 | 编排 | prism-macos-multiwindow-sandwich-and-video-host | Q-01 | worktree | 阅读本文 Q-02 正文 |
 
 ---
@@ -165,7 +165,7 @@ ${范围}，深度求证其中指出的所有问题，如果问题存在就进�
    - 在 `src/wire/` 与 `platforms/shared/` 新增 8 字节对齐小端 `"PRMS"` v1（`NativeSlotUpdate`，magic `0x534D5250`）编解码器与 C11 镜像表（`prism_native_slot_tree.{h,c}`），并通过可选 vtable `prism_window_native_slot_vtable_t`（`on_native_slot_update`）在 `window_render_frame` / `window_dispatch_event_wire` 中下发（严守 `in_host_callback` 非重入保护）。
 
 3. **双平面浮层分离（`Base` vs `Overlay`）与 O(1)/O(K) 浮层点击穿透查询接缝**：
-   - 为解决单画布宿主中「原生子视图（如 CEF `NSView`）盖住同画布内自绘浮层（`OverlayLayer`：`Popover`、`ContextMenu`、HUD、模态遮罩）」的合成遮挡问题，支持可选的 **双平面帧提交模式**（`DesktopRuntime` / `AppSession` 可按窗口配置开启 `split_overlay_plane : Bool`，默认 `false` 保持 100% 既有单画布行为兼容）：
+   - 直接复用上游 `fluxionlab/locus`（`d160a940a47f9b01c1176d46c8dadd35060de174`）已就绪的一等渲染平面分区与子树/平面命中原语（`@locus.{BASE_PLANE, SceneGraph::set_plane, SceneGraph::flush_frame_by_plane, SceneGraph::mark_plane_full_viewport_dirty, build_display_list_for_plane, build_display_list_with_stats_for_plane, hit_test_subtree, hit_test_subtree_xy, hit_test_plane, hit_test_plane_xy}`），解决单画布宿主中「原生子视图（如 CEF `NSView`）盖住同画布内自绘浮层（`OverlayLayer`：`Popover`、`ContextMenu`、HUD、模态遮罩）」的合成遮挡问题，支持可选的 **双平面帧提交模式**（`DesktopRuntime` / `AppSession` 可按窗口配置开启 `split_overlay_plane : Bool`，默认 `false` 保持 100% 既有单画布行为兼容）：
      - 当 `split_overlay_plane == true` 时，主画布 `"PRMF"` `on_frame_commit` 仅光栅化 `OverlayLayer` 根子树之外的常规基底图元，而 `OverlayLayer` 根子树单独增量生成一份标准 `"PRMF"` `FrameCommit` 经可选回调 `on_overlay_frame_commit` 下发（共享同一四方文本句柄池与图片池引用计数，两平面都确认/拒绝后统一推进句柄退休，严防文本或图片提前释放！）。
      - 同时暴露非重入查询接口 `prism_window_hit_test_overlay(uint64_t window_handle, double logical_x, double logical_y) -> int32_t`（返回 `1` 表示该点命中活跃浮层面板或启用了拦截背景的 `DismissScrim`/模态遮罩，返回 `0` 表示浮层透明空白区应直接穿透到底层原生子视图），以及 `HostEvent::ExternalFocusChanged(slot_id, focused)`（供原生宿主在用户点击外部子视图使 `firstResponder` 移入外部控件时，通知 `Prism` `FocusManager` 与当前 `TextEditorView` 干净失焦并停止光标闪烁）。
 
