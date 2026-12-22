@@ -126,6 +126,7 @@ priv struct AppCore {
   pre_a11y_hooks : Array[HookEntry]
   snapshot_provider : Ref[(() -> WorkspaceSnapshot)?]
   captured_pointer_ids : Array[Int32]
+  mut split_overlay_plane : Bool
   mut menu_bar_owner_gen : Int32
   mut clock_ms : Int64
   mut active_pointer_id : Int32
@@ -592,6 +593,9 @@ fn AppCore::register_overlay_layer(
     return
   }
   layer.set_clock_ms(self.clock_ms)
+  if self.split_overlay_plane {
+    ignore(self.scene.set_plane(layer.root_scene(), Some(OVERLAY_PLANE)))
+  }
   let id = self.next_hook_id
   self.next_hook_id = id + 1
   self.overlay_layers.push({ id, layer, })

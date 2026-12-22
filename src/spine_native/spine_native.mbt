@@ -92,6 +92,9 @@ extern "C" fn stub_has_host_vtable() -> Int32 = "prism_stub_has_host_vtable"
 extern "C" fn stub_has_window_vtable() -> Int32 = "prism_stub_has_window_vtable"
 
 ///|
+extern "C" fn stub_has_window_overlay_vtable() -> Int32 = "prism_stub_has_window_overlay_vtable"
+
+///|
 extern "C" fn stub_store_last_window_error(err_code : Int32) -> Unit = "prism_stub_store_last_window_error"
 
 ///|
@@ -182,6 +185,13 @@ extern "C" fn stub_window_emit_image_update(
   window_handle : UInt64,
   update_bytes : Bytes,
 ) -> Unit = "prism_stub_window_emit_image_update"
+
+///|
+#borrow(commit_bytes)
+extern "C" fn stub_window_emit_overlay_frame_commit(
+  window_handle : UInt64,
+  commit_bytes : Bytes,
+) -> Unit = "prism_stub_window_emit_overlay_frame_commit"
 
 ///|
 #borrow(out_rect_doubles)
@@ -709,6 +719,22 @@ fn emit_window_image_guarded(
       let prev = registry.in_host_callback
       registry.in_host_callback = true
       stub_window_emit_image_update(window_handle, image_bytes)
+      registry.in_host_callback = prev
+    }
+    _ => ()
+  }
+}
+
+///|
+fn emit_window_overlay_commit_guarded(
+  window_handle : UInt64,
+  handle : @wire.WindowHandle,
+) -> Unit {
+  match registry.desktop.take_pending_overlay_commit_wire(handle) {
+    Ok(Some(overlay_bytes)) => {
+      let prev = registry.in_host_callback
+      registry.in_host_callback = true
+      stub_window_emit_overlay_frame_commit(window_handle, overlay_bytes)
       registry.in_host_callback = prev
     }
     _ => ()
@@ -2177,10 +2203,19 @@ pub fn window_render_frame(window_handle : UInt64) -> Int32 {
     Some(m) => m
     None => return ERR_STALE_WINDOW
   }
+  match registry.desktop.split_overlay_plane(handle) {
+    Ok(true) =>
+      if stub_has_window_overlay_vtable() == 0 {
+        return ERR_NO_VTABLE
+      }
+    Ok(false) => ()
+    Err(err) => return window_error_to_code(err)
+  }
   match registry.desktop.render_frame_wire(handle, measurer) {
     Ok(commit_bytes) => {
       emit_window_image_guarded(window_handle, handle)
       emit_window_commit_guarded(window_handle, commit_bytes)
+      emit_window_overlay_commit_guarded(window_handle, handle)
       emit_window_a11y_guarded(window_handle, handle)
       emit_window_menu_guarded(window_handle, handle)
       STATUS_OK
@@ -2215,6 +2250,14 @@ pub fn window_dispatch_event_only_wire(
     Some(m) => m
     None => return ERR_STALE_WINDOW
   }
+  match registry.desktop.split_overlay_plane(handle) {
+    Ok(true) =>
+      if stub_has_window_overlay_vtable() == 0 {
+        return ERR_NO_VTABLE
+      }
+    Ok(false) => ()
+    Err(err) => return window_error_to_code(err)
+  }
   match
     registry.desktop.dispatch_event_wire_only(handle, event_bytes, measurer) {
     Ok(None) => STATUS_OK
@@ -2224,6 +2267,7 @@ pub fn window_dispatch_event_only_wire(
       }
       emit_window_image_guarded(window_handle, handle)
       emit_window_commit_guarded(window_handle, teardown_bytes)
+      emit_window_overlay_commit_guarded(window_handle, handle)
       emit_window_a11y_guarded(window_handle, handle)
       emit_window_menu_guarded(window_handle, handle)
       STATUS_OK
@@ -2256,6 +2300,14 @@ pub fn window_dispatch_event_wire(
     Some(m) => m
     None => return ERR_STALE_WINDOW
   }
+  match registry.desktop.split_overlay_plane(handle) {
+    Ok(true) =>
+      if stub_has_window_overlay_vtable() == 0 {
+        return ERR_NO_VTABLE
+      }
+    Ok(false) => ()
+    Err(err) => return window_error_to_code(err)
+  }
   match registry.desktop.dispatch_event_wire(handle, event_bytes, measurer) {
     Ok(commit_bytes) => {
       if !registry.desktop.is_window_alive(handle) {
@@ -2263,10 +2315,105 @@ pub fn window_dispatch_event_wire(
       }
       emit_window_image_guarded(window_handle, handle)
       emit_window_commit_guarded(window_handle, commit_bytes)
+      emit_window_overlay_commit_guarded(window_handle, handle)
       emit_window_a11y_guarded(window_handle, handle)
       emit_window_menu_guarded(window_handle, handle)
       STATUS_OK
     }
+    Err(err) => window_error_to_code(err)
+  }
+}
+
+///|
+/// Enables (`enabled != 0`) or disables (`enabled == 0`) dual-plane overlay
+/// separation (`BASE_PLANE` vs `OVERLAY_PLANE`) for `window_handle`.
+/// Enabling requires an installed global overlay vtable (`ERR_NO_VTABLE`).
+#export_name("prism_window_set_split_overlay_plane")
+pub fn window_set_split_overlay_plane(
+  window_handle : UInt64,
+  enabled : Int32,
+) -> Int32 {
+  if registry.in_host_callback {
+    return ERR_REENTRANCY
+  }
+  let enable = enabled != 0
+  if enable && stub_has_window_overlay_vtable() == 0 {
+    return ERR_NO_VTABLE
+  }
+  let handle = match @wire.WindowHandle::from_u64(window_handle) {
+    Some(h) => h
+    None => return ERR_STALE_WINDOW
+  }
+  match registry.desktop.set_split_overlay_plane(handle, enable) {
+    Ok(_) => STATUS_OK
+    Err(err) => window_error_to_code(err)
+  }
+}
+
+///|
+/// Explicitly confirms candidate `frame_seq` for `window_handle` on the overlay
+/// plane (`split_overlay_plane == true`).
+#export_name("prism_window_ack_overlay_frame")
+pub fn window_ack_overlay_frame(
+  window_handle : UInt64,
+  frame_seq : Int32,
+) -> Int32 {
+  if registry.in_host_callback {
+    return ERR_REENTRANCY
+  }
+  let handle = match @wire.WindowHandle::from_u64(window_handle) {
+    Some(h) => h
+    None => return ERR_STALE_WINDOW
+  }
+  match registry.desktop.ack_overlay_frame(handle, frame_seq) {
+    Ok(_) => STATUS_OK
+    Err(err) => window_error_to_code(err)
+  }
+}
+
+///|
+/// Explicitly rejects candidate `frame_seq` for `window_handle` on the overlay
+/// plane, discarding `pending_commit`, preserving `host_confirmed_ids`, and
+/// marking both planes dirty for next-frame resynchronization.
+#export_name("prism_window_reject_overlay_frame")
+pub fn window_reject_overlay_frame(
+  window_handle : UInt64,
+  frame_seq : Int32,
+) -> Int32 {
+  if registry.in_host_callback {
+    return ERR_REENTRANCY
+  }
+  let handle = match @wire.WindowHandle::from_u64(window_handle) {
+    Some(h) => h
+    None => return ERR_STALE_WINDOW
+  }
+  match registry.desktop.reject_overlay_frame(handle, frame_seq) {
+    Ok(_) => STATUS_OK
+    Err(err) => window_error_to_code(err)
+  }
+}
+
+///|
+/// Non-reentrant overlay hit-test at logical coordinates `(logical_x, logical_y)`.
+/// Returns `1` when hitting an active overlay panel or intercepting backdrop,
+/// `0` on transparent pass-through areas or non-finite coordinates, or negative
+/// `PRISM_ERR_*` (`ERR_REENTRANCY`, `ERR_STALE_WINDOW`).
+#export_name("prism_window_hit_test_overlay")
+pub fn window_hit_test_overlay(
+  window_handle : UInt64,
+  logical_x : Double,
+  logical_y : Double,
+) -> Int32 {
+  if registry.in_host_callback {
+    return ERR_REENTRANCY
+  }
+  let handle = match @wire.WindowHandle::from_u64(window_handle) {
+    Some(h) => h
+    None => return ERR_STALE_WINDOW
+  }
+  match registry.desktop.hit_test_overlay(handle, logical_x, logical_y) {
+    Ok(true) => 1
+    Ok(false) => 0
     Err(err) => window_error_to_code(err)
   }
 }
@@ -2346,6 +2493,7 @@ pub fn window_destroy(window_handle : UInt64) -> Int32 {
       registry.window_measurers.remove(window_handle)
       emit_window_image_guarded(window_handle, handle)
       emit_window_commit_guarded(window_handle, commit_bytes)
+      emit_window_overlay_commit_guarded(window_handle, handle)
       emit_window_a11y_guarded(window_handle, handle)
       emit_window_menu_guarded(window_handle, handle)
       STATUS_OK

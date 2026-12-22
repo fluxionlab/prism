@@ -35,6 +35,8 @@ pub const APP_KIND_TOGGLE_BANNER : Int32 = 1
 
 pub const APP_KIND_WORKSPACE : Int32 = 4
 
+pub const OVERLAY_PLANE : Int32 = 1
+
 pub const WORKSPACE_CMD_DISMISS_MODAL : Int32 = 108
 
 pub const WORKSPACE_CMD_EXPORT_CSV : Int32 = 103
@@ -127,6 +129,7 @@ pub struct AppSession {
 }
 pub fn AppSession::a11y_tree(Self) -> @a11y.A11yTree
 pub fn AppSession::ack_frame(Self, Int32) -> Result[Unit, FrameAckError]
+pub fn AppSession::ack_overlay_frame(Self, Int32) -> Result[Unit, FrameAckError]
 pub fn AppSession::active_shaped_text_count(Self) -> Int32
 pub fn AppSession::advance_clock(Self, Int64) -> Bool
 pub fn AppSession::clipboard_text(Self) -> String
@@ -145,6 +148,7 @@ pub fn AppSession::focus_manager(Self) -> @focus.FocusManager
 pub fn AppSession::has_active_timers_or_animations(Self) -> Bool
 pub fn AppSession::has_image(Self, @primitive.ImageId) -> Bool
 pub fn AppSession::has_pending_commit(Self) -> Bool
+pub fn AppSession::hit_test_overlay(Self, Double, Double) -> Bool
 pub fn AppSession::image_count(Self) -> Int32
 pub fn AppSession::is_disposed(Self) -> Bool
 pub fn AppSession::last_a11y_patch(Self) -> @a11y.A11yPatch?
@@ -154,12 +158,13 @@ pub fn AppSession::last_image_update_wire(Self) -> Bytes?
 pub fn AppSession::last_key_handled(Self) -> Bool
 pub fn AppSession::last_menu_patch(Self) -> @shell.MenuPatch?
 pub fn AppSession::last_menu_update_wire(Self) -> Bytes?
+pub fn AppSession::last_overlay_commit_wire(Self) -> Bytes?
 pub fn AppSession::last_stats(Self) -> FrameStats
 pub fn AppSession::layout_engine(Self) -> @layout.LayoutEngine
 pub fn AppSession::menu_bar(Self) -> @shell.MenuBar
-pub fn AppSession::new((ViewCtx) -> Unit, width~ : Double, height~ : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Self
-pub fn AppSession::new_by_kind(Int32, width~ : Double, height~ : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Self?
-pub fn AppSession::new_with_runtime(@core.Runtime, @core.QueueScheduler, (ViewCtx) -> Unit, width~ : Double, height~ : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Self
+pub fn AppSession::new((ViewCtx) -> Unit, width~ : Double, height~ : Double, scale_factor? : Double, platform? : @focus.PlatformKind, split_overlay_plane? : Bool) -> Self
+pub fn AppSession::new_by_kind(Int32, width~ : Double, height~ : Double, scale_factor? : Double, platform? : @focus.PlatformKind, split_overlay_plane? : Bool) -> Self?
+pub fn AppSession::new_with_runtime(@core.Runtime, @core.QueueScheduler, (ViewCtx) -> Unit, width~ : Double, height~ : Double, scale_factor? : Double, platform? : @focus.PlatformKind, split_overlay_plane? : Bool) -> Self
 pub fn AppSession::on_surface_lost(Self) -> Unit
 pub fn AppSession::pending_frame_seq(Self) -> Int32?
 pub fn AppSession::platform(Self) -> @focus.PlatformKind
@@ -173,6 +178,7 @@ pub fn AppSession::register_image_encoded(Self, Bytes, id? : @primitive.ImageId)
 pub fn AppSession::register_image_file(Self, String, id? : @primitive.ImageId) -> Result[@primitive.ImageId, ImageError]
 pub fn AppSession::register_image_rgba8(Self, width~ : Int32, height~ : Int32, Bytes, stride? : Int32, id? : @primitive.ImageId) -> Result[@primitive.ImageId, ImageError]
 pub fn AppSession::reject_frame(Self, Int32) -> Result[Unit, FrameAckError]
+pub fn AppSession::reject_overlay_frame(Self, Int32) -> Result[Unit, FrameAckError]
 pub fn AppSession::release_image(Self, @primitive.ImageId) -> Bool
 pub fn AppSession::render_frame_wire(Self, &@text.TextMeasurer) -> Bytes
 pub fn AppSession::request_a11y_full_reset(Self) -> Unit
@@ -183,11 +189,14 @@ pub fn AppSession::scene_graph(Self) -> @scene.SceneGraph
 pub fn AppSession::set_clipboard_handlers(Self, write~ : ((String) -> Bool)?, read~ : (() -> String?)?) -> Unit
 pub fn AppSession::set_clipboard_text(Self, String) -> Unit
 pub fn AppSession::set_platform(Self, @focus.PlatformKind) -> Unit
+pub fn AppSession::set_split_overlay_plane(Self, Bool) -> Unit
 pub fn AppSession::set_text_layout_query(Self, &@text.TextLayoutQuery?) -> Unit
 pub fn AppSession::shell_diagnostics(Self) -> @shell.ShellDiagnostics
+pub fn AppSession::split_overlay_plane(Self) -> Bool
 pub fn AppSession::take_pending_a11y_update_wire(Self) -> Bytes?
 pub fn AppSession::take_pending_image_update_wire(Self) -> Bytes?
 pub fn AppSession::take_pending_menu_update_wire(Self) -> Bytes?
+pub fn AppSession::take_pending_overlay_commit_wire(Self) -> Bytes?
 pub fn AppSession::update_image_encoded(Self, @primitive.ImageId, Bytes) -> Result[Unit, ImageError]
 pub fn AppSession::update_image_file(Self, @primitive.ImageId, String) -> Result[Unit, ImageError]
 pub fn AppSession::update_image_rgba8(Self, @primitive.ImageId, width~ : Int32, height~ : Int32, Bytes, stride? : Int32) -> Result[Unit, ImageError]
@@ -248,12 +257,14 @@ pub fn DesktopApp::dispatch_event(Self, @wire.WindowHandle, @wire.HostEvent) -> 
 pub fn DesktopApp::dispatch_event_only(Self, @wire.WindowHandle, @wire.HostEvent) -> Result[@wire.DecodedFrameCommit?, WindowError]
 pub fn DesktopApp::has_active_timers_or_animations(Self, @wire.WindowHandle) -> Result[Bool, WindowError]
 pub fn DesktopApp::has_image(Self, @wire.WindowHandle, @primitive.ImageId) -> Result[Bool, WindowError]
+pub fn DesktopApp::hit_test_overlay(Self, @wire.WindowHandle, Double, Double) -> Result[Bool, WindowError]
 pub fn DesktopApp::host(Self) -> MultiWindowVirtualHost
 pub fn DesktopApp::image_count(Self, @wire.WindowHandle) -> Result[Int32, WindowError]
 pub fn DesktopApp::is_runtime_clean(Self) -> Bool
 pub fn DesktopApp::last_drawn_texts(Self, @wire.WindowHandle) -> Array[String]
 pub fn DesktopApp::last_frame(Self, @wire.WindowHandle) -> @wire.DecodedFrameCommit?
 pub fn DesktopApp::last_key_handled(Self, @wire.WindowHandle) -> Result[Bool, WindowError]
+pub fn DesktopApp::last_overlay_frame(Self, @wire.WindowHandle) -> @wire.DecodedFrameCommit?
 pub fn DesktopApp::last_stats(Self, @wire.WindowHandle) -> Result[FrameStats, WindowError]
 pub fn DesktopApp::new(platform? : @focus.PlatformKind) -> Self
 pub fn DesktopApp::open_custom(Self, kind? : Int32, config? : WindowConfig) -> Result[@wire.WindowHandle, WindowError]
@@ -270,6 +281,8 @@ pub fn DesktopApp::render_frame(Self, @wire.WindowHandle) -> Result[@wire.Decode
 pub fn DesktopApp::runtime(Self) -> DesktopRuntime
 pub fn DesktopApp::send_a11y_action(Self, @wire.WindowHandle, @a11y.A11yNodeId, @a11y.A11yAction) -> Result[@wire.DecodedFrameCommit, WindowError]
 pub fn DesktopApp::send_menu_command(Self, @wire.WindowHandle, @shell.MenuCommandId, source? : @shell.MenuCommandSource) -> Result[@wire.DecodedFrameCommit, WindowError]
+pub fn DesktopApp::set_split_overlay_plane(Self, @wire.WindowHandle, Bool) -> Result[Unit, WindowError]
+pub fn DesktopApp::split_overlay_plane(Self, @wire.WindowHandle) -> Result[Bool, WindowError]
 pub fn DesktopApp::unregister_root(Self, Int32) -> Bool
 pub fn DesktopApp::update_image_encoded(Self, @wire.WindowHandle, @primitive.ImageId, Bytes) -> Result[Unit, WindowError]
 pub fn DesktopApp::update_image_file(Self, @wire.WindowHandle, @primitive.ImageId, String) -> Result[Unit, WindowError]
@@ -281,12 +294,13 @@ pub struct DesktopRuntime {
   // private fields
 }
 pub fn DesktopRuntime::ack_frame(Self, @wire.WindowHandle, Int32) -> Result[Unit, WindowError]
+pub fn DesktopRuntime::ack_overlay_frame(Self, @wire.WindowHandle, Int32) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::active_window_count(Self) -> Int32
 pub fn DesktopRuntime::advance_clock(Self, @wire.WindowHandle, Int64) -> Result[Bool, WindowError]
 pub fn DesktopRuntime::clear_roots(Self) -> Unit
 pub fn DesktopRuntime::clock_ms(Self, @wire.WindowHandle) -> Result[Int64, WindowError]
-pub fn DesktopRuntime::create_window(Self, (ViewCtx) -> Unit, width~ : Double, height~ : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Result[@wire.WindowHandle, WindowError]
-pub fn DesktopRuntime::create_window_by_kind(Self, Int32, width~ : Double, height~ : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Result[@wire.WindowHandle, WindowError]
+pub fn DesktopRuntime::create_window(Self, (ViewCtx) -> Unit, width~ : Double, height~ : Double, scale_factor? : Double, platform? : @focus.PlatformKind, split_overlay_plane? : Bool) -> Result[@wire.WindowHandle, WindowError]
+pub fn DesktopRuntime::create_window_by_kind(Self, Int32, width~ : Double, height~ : Double, scale_factor? : Double, platform? : @focus.PlatformKind, split_overlay_plane? : Bool) -> Result[@wire.WindowHandle, WindowError]
 pub fn DesktopRuntime::destroy_window_wire(Self, @wire.WindowHandle, &@text.TextMeasurer) -> Result[Bytes, WindowError]
 pub fn DesktopRuntime::dispatch_event(Self, @wire.WindowHandle, @wire.HostEvent, &@text.TextMeasurer) -> Result[Bytes, WindowError]
 pub fn DesktopRuntime::dispatch_event_only(Self, @wire.WindowHandle, @wire.HostEvent, &@text.TextMeasurer) -> Result[Bytes?, WindowError]
@@ -295,6 +309,7 @@ pub fn DesktopRuntime::dispatch_event_wire_only(Self, @wire.WindowHandle, Bytes,
 pub fn DesktopRuntime::has_active_timers_or_animations(Self, @wire.WindowHandle) -> Result[Bool, WindowError]
 pub fn DesktopRuntime::has_image(Self, @wire.WindowHandle, @primitive.ImageId) -> Result[Bool, WindowError]
 pub fn DesktopRuntime::has_root(Self, Int32) -> Bool
+pub fn DesktopRuntime::hit_test_overlay(Self, @wire.WindowHandle, Double, Double) -> Result[Bool, WindowError]
 pub fn DesktopRuntime::image_count(Self, @wire.WindowHandle) -> Result[Int32, WindowError]
 pub fn DesktopRuntime::is_runtime_clean(Self) -> Bool
 pub fn DesktopRuntime::is_window_alive(Self, @wire.WindowHandle) -> Bool
@@ -313,18 +328,22 @@ pub fn DesktopRuntime::register_image_file(Self, @wire.WindowHandle, String, id?
 pub fn DesktopRuntime::register_image_rgba8(Self, @wire.WindowHandle, width~ : Int32, height~ : Int32, Bytes, stride? : Int32, id? : @primitive.ImageId) -> Result[@primitive.ImageId, WindowError]
 pub fn DesktopRuntime::register_root(Self, Int32, (ViewCtx) -> Unit) -> Unit
 pub fn DesktopRuntime::reject_frame(Self, @wire.WindowHandle, Int32) -> Result[Unit, WindowError]
+pub fn DesktopRuntime::reject_overlay_frame(Self, @wire.WindowHandle, Int32) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::release_image(Self, @wire.WindowHandle, @primitive.ImageId) -> Result[Bool, WindowError]
 pub fn DesktopRuntime::render_frame_wire(Self, @wire.WindowHandle, &@text.TextMeasurer) -> Result[Bytes, WindowError]
 pub fn DesktopRuntime::request_a11y_full_reset(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::request_image_full_reset(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::request_menu_full_reset(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::runtime_diagnostics(Self) -> @core.RetainedDiagnostics
+pub fn DesktopRuntime::set_split_overlay_plane(Self, @wire.WindowHandle, Bool) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::set_window_clipboard_handlers(Self, @wire.WindowHandle, write~ : ((String) -> Bool)?, read~ : (() -> String?)?) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::set_window_platform(Self, @wire.WindowHandle, @focus.PlatformKind) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::set_window_text_layout_query(Self, @wire.WindowHandle, &@text.TextLayoutQuery?) -> Result[Unit, WindowError]
+pub fn DesktopRuntime::split_overlay_plane(Self, @wire.WindowHandle) -> Result[Bool, WindowError]
 pub fn DesktopRuntime::take_pending_a11y_update_wire(Self, @wire.WindowHandle) -> Result[Bytes?, WindowError]
 pub fn DesktopRuntime::take_pending_image_update_wire(Self, @wire.WindowHandle) -> Result[Bytes?, WindowError]
 pub fn DesktopRuntime::take_pending_menu_update_wire(Self, @wire.WindowHandle) -> Result[Bytes?, WindowError]
+pub fn DesktopRuntime::take_pending_overlay_commit_wire(Self, @wire.WindowHandle) -> Result[Bytes?, WindowError]
 pub fn DesktopRuntime::unregister_root(Self, Int32) -> Bool
 pub fn DesktopRuntime::update_image_encoded(Self, @wire.WindowHandle, @primitive.ImageId, Bytes) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::update_image_file(Self, @wire.WindowHandle, @primitive.ImageId, String) -> Result[Unit, WindowError]
@@ -428,6 +447,7 @@ pub fn MultiWindowVirtualHost::cursor_of(Self, @wire.WindowHandle) -> @wire.Curs
 pub fn MultiWindowVirtualHost::finish_gpu_flight(Self, @wire.WindowHandle, GpuFlightTicket) -> Bool
 pub fn MultiWindowVirtualHost::has_active_timers_or_animations(Self, @wire.WindowHandle) -> Result[Bool, WindowError]
 pub fn MultiWindowVirtualHost::has_image(Self, @wire.WindowHandle, @primitive.ImageId) -> Result[Bool, WindowError]
+pub fn MultiWindowVirtualHost::hit_test_overlay(Self, @wire.WindowHandle, Double, Double) -> Result[Bool, WindowError]
 pub fn MultiWindowVirtualHost::host_has_image_of(Self, @wire.WindowHandle, @primitive.ImageId) -> Bool
 pub fn MultiWindowVirtualHost::host_image_count_of(Self, @wire.WindowHandle) -> Int32
 pub fn MultiWindowVirtualHost::host_image_source_of(Self, @wire.WindowHandle, @primitive.ImageId) -> @wire.ImageSourceWire?
@@ -436,9 +456,10 @@ pub fn MultiWindowVirtualHost::last_drawn_texts_of(Self, @wire.WindowHandle) -> 
 pub fn MultiWindowVirtualHost::last_frame_of(Self, @wire.WindowHandle) -> @wire.DecodedFrameCommit?
 pub fn MultiWindowVirtualHost::last_image_update_of(Self, @wire.WindowHandle) -> @wire.ImageUpdateWire?
 pub fn MultiWindowVirtualHost::last_key_handled(Self, @wire.WindowHandle) -> Result[Bool, WindowError]
+pub fn MultiWindowVirtualHost::last_overlay_frame_of(Self, @wire.WindowHandle) -> @wire.DecodedFrameCommit?
 pub fn MultiWindowVirtualHost::new() -> Self
-pub fn MultiWindowVirtualHost::open_window(Self, (ViewCtx) -> Unit, width? : Double, height? : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Result[@wire.WindowHandle, WindowError]
-pub fn MultiWindowVirtualHost::open_window_by_kind(Self, Int32, width? : Double, height? : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Result[@wire.WindowHandle, WindowError]
+pub fn MultiWindowVirtualHost::open_window(Self, (ViewCtx) -> Unit, width? : Double, height? : Double, scale_factor? : Double, platform? : @focus.PlatformKind, split_overlay_plane? : Bool) -> Result[@wire.WindowHandle, WindowError]
+pub fn MultiWindowVirtualHost::open_window_by_kind(Self, Int32, width? : Double, height? : Double, scale_factor? : Double, platform? : @focus.PlatformKind, split_overlay_plane? : Bool) -> Result[@wire.WindowHandle, WindowError]
 pub fn MultiWindowVirtualHost::pool_of(Self, @wire.WindowHandle) -> ShapedTextPool?
 pub fn MultiWindowVirtualHost::register_image_encoded(Self, @wire.WindowHandle, Bytes, id? : @primitive.ImageId) -> Result[@primitive.ImageId, WindowError]
 pub fn MultiWindowVirtualHost::register_image_file(Self, @wire.WindowHandle, String, id? : @primitive.ImageId) -> Result[@primitive.ImageId, WindowError]
@@ -452,6 +473,8 @@ pub fn MultiWindowVirtualHost::runtime(Self) -> DesktopRuntime
 pub fn MultiWindowVirtualHost::send_event(Self, @wire.WindowHandle, @wire.HostEvent) -> Result[@wire.DecodedFrameCommit, WindowError]
 pub fn MultiWindowVirtualHost::send_event_only(Self, @wire.WindowHandle, @wire.HostEvent) -> Result[@wire.DecodedFrameCommit?, WindowError]
 pub fn MultiWindowVirtualHost::send_event_staged(Self, @wire.WindowHandle, @wire.HostEvent) -> Result[@wire.DecodedFrameCommit, WindowError]
+pub fn MultiWindowVirtualHost::set_split_overlay_plane(Self, @wire.WindowHandle, Bool) -> Result[Unit, WindowError]
+pub fn MultiWindowVirtualHost::split_overlay_plane(Self, @wire.WindowHandle) -> Result[Bool, WindowError]
 pub fn MultiWindowVirtualHost::trigger_surface_lost(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
 pub fn MultiWindowVirtualHost::unregister_root(Self, Int32) -> Bool
 pub fn MultiWindowVirtualHost::update_image_encoded(Self, @wire.WindowHandle, @primitive.ImageId, Bytes) -> Result[Unit, WindowError]
@@ -599,6 +622,7 @@ pub fn VirtualHost::diagnostics(Self) -> VirtualHostDiagnostics
 pub fn VirtualHost::drop_router(Self) -> @shell.DropRouter
 pub fn VirtualHost::has_active_timers_or_animations(Self) -> Bool
 pub fn VirtualHost::has_image(Self, @primitive.ImageId) -> Bool
+pub fn VirtualHost::hit_test_overlay(Self, Double, Double) -> Bool
 pub fn VirtualHost::host_has_image(Self, @primitive.ImageId) -> Bool
 pub fn VirtualHost::host_image_count(Self) -> Int32
 pub fn VirtualHost::host_image_source(Self, @primitive.ImageId) -> @wire.ImageSourceWire?
@@ -612,10 +636,11 @@ pub fn VirtualHost::last_image_update_wire(Self) -> Bytes?
 pub fn VirtualHost::last_key_handled(Self) -> Bool
 pub fn VirtualHost::last_menu_patch(Self) -> @shell.MenuPatch?
 pub fn VirtualHost::last_menu_update_wire(Self) -> Bytes?
+pub fn VirtualHost::last_overlay_frame(Self) -> @wire.DecodedFrameCommit?
 pub fn VirtualHost::last_stats(Self) -> FrameStats
 pub fn VirtualHost::menu_bar(Self) -> @shell.MenuBar
-pub fn VirtualHost::new((ViewCtx) -> Unit, width? : Double, height? : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Self
-pub fn VirtualHost::new_by_kind(Int32, width? : Double, height? : Double, scale_factor? : Double, platform? : @focus.PlatformKind) -> Self?
+pub fn VirtualHost::new((ViewCtx) -> Unit, width? : Double, height? : Double, scale_factor? : Double, platform? : @focus.PlatformKind, split_overlay_plane? : Bool) -> Self
+pub fn VirtualHost::new_by_kind(Int32, width? : Double, height? : Double, scale_factor? : Double, platform? : @focus.PlatformKind, split_overlay_plane? : Bool) -> Self?
 pub fn VirtualHost::platform(Self) -> @focus.PlatformKind
 pub fn VirtualHost::query_drag_feedback(Self) -> @shell.DragFeedback
 pub fn VirtualHost::query_ime_rect_for_range(Self, Int32, Int32) -> (@math.Rect, Int32, Int32)?
@@ -633,7 +658,9 @@ pub fn VirtualHost::send_menu_command(Self, @shell.MenuCommandId, source? : @she
 pub fn VirtualHost::send_raw_event_wire(Self, Bytes) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError]
 pub fn VirtualHost::set_clipboard_text(Self, String) -> Unit
 pub fn VirtualHost::set_platform(Self, @focus.PlatformKind) -> Unit
+pub fn VirtualHost::set_split_overlay_plane(Self, Bool) -> Unit
 pub fn VirtualHost::skipped_noop_frames(Self) -> Int32
+pub fn VirtualHost::split_overlay_plane(Self) -> Bool
 pub fn VirtualHost::text_pool(Self) -> ShapedTextPool
 pub fn VirtualHost::update_image_encoded(Self, @primitive.ImageId, Bytes) -> Result[Unit, ImageError]
 pub fn VirtualHost::update_image_file(Self, @primitive.ImageId, String) -> Result[Unit, ImageError]
@@ -670,10 +697,11 @@ pub struct WindowConfig {
   appearance : WindowAppearance
   vsync_coalescing : Bool
   caret_blink_ms : Int32
+  split_overlay_plane : Bool
 }
 pub fn WindowConfig::default() -> Self
-pub fn WindowConfig::new(width? : Double, height? : Double, scale_factor? : Double, platform? : @focus.PlatformKind, window_mode? : WindowMode, title? : String, min_width? : Double, min_height? : Double, max_width? : Double, max_height? : Double, appearance? : WindowAppearance, vsync_coalescing? : Bool, caret_blink_ms? : Int32) -> Self
-pub fn WindowConfig::onscreen(width? : Double, height? : Double, scale_factor? : Double, platform? : @focus.PlatformKind, title? : String, min_width? : Double, min_height? : Double, max_width? : Double, max_height? : Double, appearance? : WindowAppearance, vsync_coalescing? : Bool, caret_blink_ms? : Int32) -> Self
+pub fn WindowConfig::new(width? : Double, height? : Double, scale_factor? : Double, platform? : @focus.PlatformKind, window_mode? : WindowMode, title? : String, min_width? : Double, min_height? : Double, max_width? : Double, max_height? : Double, appearance? : WindowAppearance, vsync_coalescing? : Bool, caret_blink_ms? : Int32, split_overlay_plane? : Bool) -> Self
+pub fn WindowConfig::onscreen(width? : Double, height? : Double, scale_factor? : Double, platform? : @focus.PlatformKind, title? : String, min_width? : Double, min_height? : Double, max_width? : Double, max_height? : Double, appearance? : WindowAppearance, vsync_coalescing? : Bool, caret_blink_ms? : Int32, split_overlay_plane? : Bool) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) enum WindowError {

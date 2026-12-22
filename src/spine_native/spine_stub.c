@@ -25,6 +25,9 @@ static int32_t g_has_shell_vtable = 0;
 static prism_window_image_vtable_t g_image_vtable;
 static int32_t g_has_image_vtable = 0;
 
+static prism_window_overlay_vtable_t g_overlay_vtable;
+static int32_t g_has_overlay_vtable = 0;
+
 static int32_t g_last_window_error = PRISM_OK;
 
 static prism_session_diagnostics_t g_last_diag;
@@ -301,6 +304,28 @@ void prism_spine_clear_window_image_vtable(void) {
   g_has_image_vtable = 0;
 }
 
+int32_t prism_spine_set_window_overlay_vtable(
+    const prism_window_overlay_vtable_t *vtable) {
+  if (vtable == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (vtable->abi_version != PRISM_WINDOW_OVERLAY_ABI_VERSION ||
+      vtable->struct_size != (uint32_t)sizeof(prism_window_overlay_vtable_t)) {
+    return PRISM_ERR_UNSUPPORTED_VERSION;
+  }
+  if (vtable->on_overlay_frame_commit == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  g_overlay_vtable = *vtable;
+  g_has_overlay_vtable = 1;
+  return PRISM_OK;
+}
+
+void prism_spine_clear_window_overlay_vtable(void) {
+  memset(&g_overlay_vtable, 0, sizeof(g_overlay_vtable));
+  g_has_overlay_vtable = 0;
+}
+
 int32_t prism_spine_last_window_error(void) {
   return g_last_window_error;
 }
@@ -453,6 +478,10 @@ int32_t prism_stub_has_host_vtable(void) {
 
 int32_t prism_stub_has_window_vtable(void) {
   return g_has_window_vtable;
+}
+
+int32_t prism_stub_has_window_overlay_vtable(void) {
+  return (g_has_overlay_vtable && g_overlay_vtable.on_overlay_frame_commit != NULL) ? 1 : 0;
 }
 
 void prism_stub_store_last_window_error(int32_t err_code) {
@@ -685,6 +714,20 @@ void prism_stub_window_emit_image_update(uint64_t window_handle, moonbit_bytes_t
       g_image_vtable.user_data,
       window_handle,
       (const uint8_t *)update_bytes,
+      len);
+}
+
+void prism_stub_window_emit_overlay_frame_commit(
+    uint64_t window_handle,
+    moonbit_bytes_t commit_bytes) {
+  if (!g_has_overlay_vtable || g_overlay_vtable.on_overlay_frame_commit == NULL) {
+    return;
+  }
+  int32_t len = (commit_bytes != NULL) ? (int32_t)Moonbit_array_length(commit_bytes) : 0;
+  g_overlay_vtable.on_overlay_frame_commit(
+      g_overlay_vtable.user_data,
+      window_handle,
+      (const uint8_t *)commit_bytes,
       len);
 }
 

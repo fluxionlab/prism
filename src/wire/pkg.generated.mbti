@@ -130,6 +130,8 @@ pub const EVENT_TAG_DRAG_LEAVE : Int32 = 27
 
 pub const EVENT_TAG_DRAG_OVER : Int32 = 26
 
+pub const EVENT_TAG_EXTERNAL_FOCUS_CHANGED : Int32 = 29
+
 pub const EVENT_TAG_IDLE_TICK : Int32 = 9
 
 pub const EVENT_TAG_IME_CANCEL_COMPOSITION : Int32 = 19
@@ -533,6 +535,7 @@ pub(all) enum HostEvent {
   DragOver(x~ : Double, y~ : Double, allowed_effects~ : Int32, data_kind~ : Int32, modifiers~ : Int32, text~ : String, paths~ : Array[String])
   DragLeave
   DragDrop(x~ : Double, y~ : Double, allowed_effects~ : Int32, data_kind~ : Int32, modifiers~ : Int32, text~ : String, paths~ : Array[String])
+  ExternalFocusChanged(slot_id~ : Int32, focused~ : Bool)
 }
 
 #derive(Eq, @debug.Debug)

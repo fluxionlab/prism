@@ -44,6 +44,8 @@ pub fn spine_render_frame(Int32) -> Int32
 
 pub fn window_ack_frame(UInt64, Int32) -> Int32
 
+pub fn window_ack_overlay_frame(UInt64, Int32) -> Int32
+
 pub fn window_active_count() -> Int32
 
 pub fn window_advance_clock(UInt64, Int64) -> Int32
@@ -72,6 +74,8 @@ pub fn window_dispatch_event_wire(UInt64, Bytes) -> Int32
 
 pub fn window_has_active_timers(UInt64) -> Int32
 
+pub fn window_hit_test_overlay(UInt64, Double, Double) -> Int32
+
 pub fn window_last_key_handled(UInt64) -> Int32
 
 pub fn window_query_diagnostics(UInt64) -> Int32
@@ -96,6 +100,8 @@ pub fn window_register_image_rgba8(UInt64, Int32, Int32, Int32, Int32, Bytes) ->
 
 pub fn window_reject_frame(UInt64, Int32) -> Int32
 
+pub fn window_reject_overlay_frame(UInt64, Int32) -> Int32
+
 pub fn window_release_image(UInt64, Int32) -> Int32
 
 pub fn window_render_frame(UInt64) -> Int32
@@ -107,6 +113,8 @@ pub fn window_request_image_full_reset(UInt64) -> Int32
 pub fn window_request_menu_full_reset(UInt64) -> Int32
 
 pub fn window_set_platform(UInt64, Int32) -> Int32
+
+pub fn window_set_split_overlay_plane(UInt64, Int32) -> Int32
 
 pub fn window_surface_lost(UInt64) -> Int32
 

@@ -251,9 +251,17 @@ fn decode_wire_key_event(
 }
 
 ///|
+/// Dedicated `@locus` render plane assigned to `OverlayLayer` subtrees when
+/// dual-plane overlay separation (`split_overlay_plane == true`) is enabled.
+/// Relative to `@locus.BASE_PLANE = 0`.
+pub const OVERLAY_PLANE : Int32 = 1
+
+///|
 priv struct PendingCommit {
   frame_seq : Int32
   candidate_scene_ids : Map[Int32, Unit]
+  mut base_acked : Bool
+  mut overlay_acked : Bool
 }
 
 ///|
@@ -334,6 +342,8 @@ pub struct AppSession {
   priv mut last_image_update : @wire.ImageUpdateWire?
   priv mut last_image_update_wire : Bytes?
   priv mut pending_image_update_wire : Bytes?
+  priv mut last_overlay_commit_wire : Bytes?
+  priv mut pending_overlay_commit_wire : Bytes?
 }
 
 ///|
@@ -347,6 +357,7 @@ pub fn AppSession::new_with_runtime(
   height~ : Double,
   scale_factor~ : Double = 1.0,
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
+  split_overlay_plane~ : Bool = false,
 ) -> AppSession {
   let safe_w = if width > 0.0 && !width.is_nan() && !width.is_inf() {
     width
@@ -432,6 +443,7 @@ pub fn AppSession::new_with_runtime(
     pre_a11y_hooks: [],
     snapshot_provider: Ref(None),
     captured_pointer_ids: [],
+    split_overlay_plane,
     menu_bar_owner_gen: 0,
     clock_ms: 0L,
     active_pointer_id: 0,
@@ -470,6 +482,8 @@ pub fn AppSession::new_with_runtime(
     last_image_update: None,
     last_image_update_wire: None,
     pending_image_update_wire: None,
+    last_overlay_commit_wire: None,
+    pending_overlay_commit_wire: None,
   }
 }
 
@@ -482,6 +496,7 @@ pub fn AppSession::new(
   height~ : Double,
   scale_factor~ : Double = 1.0,
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
+  split_overlay_plane~ : Bool = false,
 ) -> AppSession {
   let rt = @delta.Runtime::new()
   let scheduler = @delta.QueueScheduler::new()
@@ -493,6 +508,7 @@ pub fn AppSession::new(
     height~,
     scale_factor~,
     platform~,
+    split_overlay_plane~,
   )
 }
 
@@ -504,10 +520,20 @@ pub fn AppSession::new_by_kind(
   height~ : Double,
   scale_factor~ : Double = 1.0,
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
+  split_overlay_plane~ : Bool = false,
 ) -> AppSession? {
   match root_by_kind(app_kind) {
     Some(root) =>
-      Some(AppSession::new(root, width~, height~, scale_factor~, platform~))
+      Some(
+        AppSession::new(
+          root,
+          width~,
+          height~,
+          scale_factor~,
+          platform~,
+          split_overlay_plane~,
+        ),
+      )
     None => None
   }
 }
@@ -565,9 +591,11 @@ fn AppSession::collect_text_lifecycle_deltas(
 }
 
 ///|
-/// Explicitly confirms that the host has applied candidate `frame_seq`, advancing
-/// `host_confirmed_ids` to that candidate's active snapshot and clearing `pending_commit`.
-/// Never advances the baseline on invalid, stale, or mismatched `frame_seq`.
+/// Explicitly confirms that the host has applied candidate `frame_seq` on the
+/// base plane. In single-plane mode (`split_overlay_plane == false`), immediately
+/// advances `host_confirmed_ids` and clears `pending_commit`. In dual-plane mode,
+/// `host_confirmed_ids` advances only once BOTH `ack_frame` and `ack_overlay_frame`
+/// succeed for `frame_seq`.
 pub fn AppSession::ack_frame(
   self : AppSession,
   frame_seq : Int32,
@@ -578,7 +606,9 @@ pub fn AppSession::ack_frame(
   match self.pending_commit {
     None => Err(FrameAckError::NoPendingCommit)
     Some(pending) =>
-      if pending.frame_seq != frame_seq {
+      if pending.base_acked {
+        Err(FrameAckError::NoPendingCommit)
+      } else if pending.frame_seq != frame_seq {
         Err(
           FrameAckError::FrameSeqMismatch(
             expected=pending.frame_seq,
@@ -586,11 +616,51 @@ pub fn AppSession::ack_frame(
           ),
         )
       } else {
-        self.host_confirmed_ids.clear()
-        pending.candidate_scene_ids.each((raw_id, _) => {
-          self.host_confirmed_ids.set(raw_id, ())
-        })
-        self.pending_commit = None
+        pending.base_acked = true
+        if pending.base_acked && pending.overlay_acked {
+          self.host_confirmed_ids.clear()
+          pending.candidate_scene_ids.each((raw_id, _) => {
+            self.host_confirmed_ids.set(raw_id, ())
+          })
+          self.pending_commit = None
+        }
+        Ok(())
+      }
+  }
+}
+
+///|
+/// Explicitly confirms that the host has applied candidate `frame_seq` on the
+/// overlay plane (`split_overlay_plane == true`). Returns `Err(NoPendingCommit)`
+/// in single-plane mode or on duplicate confirmation.
+pub fn AppSession::ack_overlay_frame(
+  self : AppSession,
+  frame_seq : Int32,
+) -> Result[Unit, FrameAckError] {
+  if self.disposed {
+    return Err(FrameAckError::SessionDisposed)
+  }
+  match self.pending_commit {
+    None => Err(FrameAckError::NoPendingCommit)
+    Some(pending) =>
+      if pending.overlay_acked {
+        Err(FrameAckError::NoPendingCommit)
+      } else if pending.frame_seq != frame_seq {
+        Err(
+          FrameAckError::FrameSeqMismatch(
+            expected=pending.frame_seq,
+            actual=frame_seq,
+          ),
+        )
+      } else {
+        pending.overlay_acked = true
+        if pending.base_acked && pending.overlay_acked {
+          self.host_confirmed_ids.clear()
+          pending.candidate_scene_ids.each((raw_id, _) => {
+            self.host_confirmed_ids.set(raw_id, ())
+          })
+          self.pending_commit = None
+        }
         Ok(())
       }
   }
@@ -599,7 +669,8 @@ pub fn AppSession::ack_frame(
 ///|
 /// Explicitly rejects candidate `frame_seq`: keeps `host_confirmed_ids` at the
 /// last confirmed baseline, discards `pending_commit`, and marks the full viewport
-/// dirty so the next frame produces a complete resynchronization candidate.
+/// (and `OVERLAY_PLANE` when dual-plane is active) dirty so the next frame
+/// produces a complete resynchronization candidate.
 pub fn AppSession::reject_frame(
   self : AppSession,
   frame_seq : Int32,
@@ -620,9 +691,122 @@ pub fn AppSession::reject_frame(
       } else {
         self.pending_commit = None
         self.core.scene.mark_full_viewport_dirty()
+        if self.core.split_overlay_plane {
+          self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
+        }
         Ok(())
       }
   }
+}
+
+///|
+/// Explicitly rejects candidate `frame_seq` on the overlay plane: keeps
+/// `host_confirmed_ids` at the last confirmed baseline, discards `pending_commit`,
+/// and marks full viewport + `OVERLAY_PLANE` dirty for next-frame resync.
+/// Returns `Err(NoPendingCommit)` in single-plane mode or when overlay is already acked.
+pub fn AppSession::reject_overlay_frame(
+  self : AppSession,
+  frame_seq : Int32,
+) -> Result[Unit, FrameAckError] {
+  if self.disposed {
+    return Err(FrameAckError::SessionDisposed)
+  }
+  match self.pending_commit {
+    None => Err(FrameAckError::NoPendingCommit)
+    Some(pending) =>
+      if pending.overlay_acked {
+        Err(FrameAckError::NoPendingCommit)
+      } else if pending.frame_seq != frame_seq {
+        Err(
+          FrameAckError::FrameSeqMismatch(
+            expected=pending.frame_seq,
+            actual=frame_seq,
+          ),
+        )
+      } else {
+        self.pending_commit = None
+        self.core.scene.mark_full_viewport_dirty()
+        self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
+        Ok(())
+      }
+  }
+}
+
+///|
+/// Enables or disables dual-plane overlay separation (`BASE_PLANE = 0` vs
+/// `OVERLAY_PLANE = 1`), retroactively updating all live `OverlayLayer` roots
+/// and marking both planes dirty for full resynchronization on the next frame.
+pub fn AppSession::set_split_overlay_plane(
+  self : AppSession,
+  enabled : Bool,
+) -> Unit {
+  if self.disposed {
+    return
+  }
+  self.core.split_overlay_plane = enabled
+  let target : Int32? = if enabled { Some(OVERLAY_PLANE) } else { None }
+  for entry in self.core.overlay_layers {
+    if !entry.layer.is_disposed() {
+      ignore(self.core.scene.set_plane(entry.layer.root_scene(), target))
+    }
+  }
+  self.core.scene.mark_full_viewport_dirty()
+  self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
+}
+
+///|
+/// Returns `true` iff dual-plane overlay separation is currently enabled.
+pub fn AppSession::split_overlay_plane(self : AppSession) -> Bool {
+  self.core.split_overlay_plane
+}
+
+///|
+/// Non-reentrant overlay hit-test at logical coordinates `(x, y)`.
+/// Returns `true` when hitting an active overlay panel or intercepting
+/// `DismissScrim`/modal backdrop, and `false` on transparent pass-through areas,
+/// disposed sessions, or non-finite coordinates.
+pub fn AppSession::hit_test_overlay(
+  self : AppSession,
+  x : Double,
+  y : Double,
+) -> Bool {
+  if self.disposed || x.is_nan() || x.is_inf() || y.is_nan() || y.is_inf() {
+    return false
+  }
+  if self.core.split_overlay_plane {
+    @locus.hit_test_plane_xy(self.core.scene, OVERLAY_PLANE, x, y) is Some(_)
+  } else {
+    for entry in self.core.overlay_layers {
+      if !entry.layer.is_disposed() &&
+        @locus.hit_test_subtree_xy(
+          self.core.scene,
+          entry.layer.root_scene(),
+          x,
+          y,
+        )
+        is Some(_) {
+        return true
+      }
+    }
+    false
+  }
+}
+
+///|
+/// Returns the most recently encoded overlay `FrameCommit` wire buffer, if any.
+pub fn AppSession::last_overlay_commit_wire(self : AppSession) -> Bytes? {
+  self.last_overlay_commit_wire
+}
+
+///|
+/// Takes and clears the pending encoded overlay `FrameCommit` wire buffer emitted
+/// by the latest frame or teardown (`None` in single-plane mode).
+pub fn AppSession::take_pending_overlay_commit_wire(
+  self : AppSession,
+) -> Bytes? {
+  let out = self.pending_overlay_commit_wire
+  self.pending_overlay_commit_wire = None
+  out
 }
 
 ///|
@@ -635,6 +819,9 @@ pub fn AppSession::on_surface_lost(self : AppSession) -> Unit {
   }
   self.pending_commit = None
   self.core.scene.mark_full_viewport_dirty()
+  if self.core.split_overlay_plane {
+    self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
+  }
 }
 
 ///|
@@ -662,6 +849,9 @@ pub fn AppSession::render_frame_wire(
   if self.pending_commit is Some(_) {
     self.pending_commit = None
     self.core.scene.mark_full_viewport_dirty()
+    if self.core.split_overlay_plane {
+      self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
+    }
   }
   self.core.scheduler.flush()
   let w = self.core.viewport_w.peek()
@@ -693,44 +883,117 @@ pub fn AppSession::render_frame_wire(
   if self.pending_commit is Some(_) {
     self.pending_commit = None
     self.core.scene.mark_full_viewport_dirty()
+    if self.core.split_overlay_plane {
+      self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
+    }
   }
   self.core.scheduler.flush()
   let viewport = @locus.Rect::new(0.0, 0.0, w, h)
   if self.needs_initial_full_dirty {
     self.core.scene.mark_full_viewport_dirty()
+    if self.core.split_overlay_plane {
+      self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
+    }
     self.needs_initial_full_dirty = false
   }
   if self.core.images.take_scene_dirty_needed() {
     self.core.scene.mark_full_viewport_dirty()
-  }
-  let damage = self.core.scene.flush_frame(viewport~)
-  let mut recomputed_nodes = self.core.scene.last_flush_recomputed_nodes()
-  if patch_count > 0 || recomputed_nodes > 0 {
-    let sync_res = self.core.rt.batch(() => {
-      self.core.router.sync_hover(self.core.scene)
-    })
-    if sync_res.events().length() > 0 {
-      if self.pending_commit is Some(_) {
-        self.pending_commit = None
-        self.core.scene.mark_full_viewport_dirty()
-      }
-      self.core.scheduler.flush()
-      if self.core.images.take_scene_dirty_needed() {
-        self.core.scene.mark_full_viewport_dirty()
-      }
-      let extra_damage = self.core.scene.flush_frame(viewport~)
-      recomputed_nodes = recomputed_nodes +
-        self.core.scene.last_flush_recomputed_nodes()
-      for r in extra_damage {
-        damage.push(r)
-      }
+    if self.core.split_overlay_plane {
+      self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
     }
   }
-  let display_frame = @locus.build_display_list(
-    self.core.scene,
-    damage,
-    config=@locus.DisplayListConfig::with_pixel_snap(scale),
-  )
+  let split_overlay = self.core.split_overlay_plane
+  let mut recomputed_nodes = 0
+  let (display_frame, overlay_display_opt) = if !split_overlay {
+    let damage = self.core.scene.flush_frame(viewport~)
+    recomputed_nodes = self.core.scene.last_flush_recomputed_nodes()
+    if patch_count > 0 || recomputed_nodes > 0 {
+      let sync_res = self.core.rt.batch(() => {
+        self.core.router.sync_hover(self.core.scene)
+      })
+      if sync_res.events().length() > 0 {
+        if self.pending_commit is Some(_) {
+          self.pending_commit = None
+          self.core.scene.mark_full_viewport_dirty()
+        }
+        self.core.scheduler.flush()
+        if self.core.images.take_scene_dirty_needed() {
+          self.core.scene.mark_full_viewport_dirty()
+        }
+        let extra_damage = self.core.scene.flush_frame(viewport~)
+        recomputed_nodes = recomputed_nodes +
+          self.core.scene.last_flush_recomputed_nodes()
+        for r in extra_damage {
+          damage.push(r)
+        }
+      }
+    }
+    let df = @locus.build_display_list(
+      self.core.scene,
+      damage,
+      config=@locus.DisplayListConfig::with_pixel_snap(scale),
+    )
+    (df, None)
+  } else {
+    let plane_damages = self.core.scene.flush_frame_by_plane(viewport~)
+    let base_damage = match plane_damages.get(@locus.BASE_PLANE) {
+      Some(arr) => arr
+      None => []
+    }
+    let overlay_damage = match plane_damages.get(OVERLAY_PLANE) {
+      Some(arr) => arr
+      None => []
+    }
+    recomputed_nodes = self.core.scene.last_flush_recomputed_nodes()
+    if patch_count > 0 || recomputed_nodes > 0 {
+      let sync_res = self.core.rt.batch(() => {
+        self.core.router.sync_hover(self.core.scene)
+      })
+      if sync_res.events().length() > 0 {
+        if self.pending_commit is Some(_) {
+          self.pending_commit = None
+          self.core.scene.mark_full_viewport_dirty()
+          self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
+        }
+        self.core.scheduler.flush()
+        if self.core.images.take_scene_dirty_needed() {
+          self.core.scene.mark_full_viewport_dirty()
+          self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
+        }
+        let extra_planes = self.core.scene.flush_frame_by_plane(viewport~)
+        recomputed_nodes = recomputed_nodes +
+          self.core.scene.last_flush_recomputed_nodes()
+        match extra_planes.get(@locus.BASE_PLANE) {
+          Some(rects) =>
+            for r in rects {
+              base_damage.push(r)
+            }
+          None => ()
+        }
+        match extra_planes.get(OVERLAY_PLANE) {
+          Some(rects) =>
+            for r in rects {
+              overlay_damage.push(r)
+            }
+          None => ()
+        }
+      }
+    }
+    let cfg = @locus.DisplayListConfig::with_pixel_snap(scale)
+    let base_df = @locus.build_display_list_for_plane(
+      self.core.scene,
+      @locus.BASE_PLANE,
+      base_damage,
+      config=cfg,
+    )
+    let overlay_df = @locus.build_display_list_for_plane(
+      self.core.scene,
+      OVERLAY_PLANE,
+      overlay_damage,
+      config=cfg,
+    )
+    (base_df, Some(overlay_df))
+  }
   // Run pre-sync accessibility hooks (e.g. virtual row indices & tree metadata)
   // and synchronize live mounted editors' text & UTF-16 selection into A11yTree.
   for h in self.core.pre_a11y_hooks {
@@ -789,6 +1052,8 @@ pub fn AppSession::render_frame_wire(
   self.pending_commit = Some({
     frame_seq: seq,
     candidate_scene_ids: candidate_snapshot,
+    base_acked: false,
+    overlay_acked: !split_overlay,
   })
   let display_view = self.wire_encoder.encode_view(display_frame)
   let commit_wire = @wire.encode_frame_commit_byte_view(
@@ -801,6 +1066,24 @@ pub fn AppSession::render_frame_wire(
     scene_retired_ids=retired,
     display_frame_view=display_view,
   ).unwrap()
+  match overlay_display_opt {
+    Some(overlay_df) => {
+      let overlay_view = self.wire_encoder.encode_view(overlay_df)
+      let overlay_wire = @wire.encode_frame_commit_byte_view(
+        frame_seq=seq,
+        is_noop=overlay_df.is_noop(),
+        has_damage=overlay_df.has_damage(),
+        has_ops=overlay_df.has_ops(),
+        cursor~,
+        scene_acquired_ids=[],
+        scene_retired_ids=[],
+        display_frame_view=overlay_view,
+      ).unwrap()
+      self.last_overlay_commit_wire = Some(overlay_wire)
+      self.pending_overlay_commit_wire = Some(overlay_wire)
+    }
+    None => self.pending_overlay_commit_wire = None
+  }
   let mut damage_area = 0.0
   for r in display_frame.damage_rects() {
     damage_area = damage_area + r.width() * r.height()
@@ -944,6 +1227,9 @@ pub fn AppSession::dispatch_event_only(
           }
           if size_changed || scale_changed {
             self.core.scene.mark_full_viewport_dirty()
+            if self.core.split_overlay_plane {
+              self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
+            }
           }
         }
       TriggerClearLastNode => {
@@ -1173,6 +1459,25 @@ pub fn AppSession::dispatch_event_only(
           ),
         )
       }
+      ExternalFocusChanged(slot_id~, focused~) => {
+        ignore(slot_id)
+        if focused {
+          for ed in self.core.editors {
+            if ed.view.is_alive() {
+              if ed.view.state().has_marked_text() {
+                ignore(ed.view.cancel_composition())
+              }
+              ed.visuals_dirty = true
+            }
+          }
+          ignore(self.core.focus.clear_focus())
+          for ed in self.core.editors {
+            if ed.view.is_alive() {
+              ed.view.set_focused(false)
+            }
+          }
+        }
+      }
       IdleTick | Close | SurfaceLost => ()
     }
   })
@@ -1328,6 +1633,22 @@ pub fn AppSession::destroy_wire(
       scene_retired_ids=retired,
       display_frame_view=empty_display,
     ).unwrap()
+    if self.core.split_overlay_plane {
+      let overlay_teardown_wire = @wire.encode_frame_commit_byte_view(
+        frame_seq=seq,
+        is_noop=true,
+        has_damage=false,
+        has_ops=false,
+        cursor=@wire.CursorKind::Arrow,
+        scene_acquired_ids=[],
+        scene_retired_ids=[],
+        display_frame_view=empty_display,
+      ).unwrap()
+      self.last_overlay_commit_wire = Some(overlay_teardown_wire)
+      self.pending_overlay_commit_wire = Some(overlay_teardown_wire)
+    } else {
+      self.pending_overlay_commit_wire = None
+    }
     self.last_stats = {
       frame_seq: seq,
       layout_patches: 0,

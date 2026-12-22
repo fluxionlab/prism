@@ -63,6 +63,10 @@ extern int32_t prism_window_dispatch_event_only_wire(
     moonbit_bytes_t event_bytes);
 extern int32_t prism_window_ack_frame(uint64_t window_handle, int32_t frame_seq);
 extern int32_t prism_window_reject_frame(uint64_t window_handle, int32_t frame_seq);
+extern int32_t prism_window_set_split_overlay_plane(uint64_t window_handle, int32_t enabled);
+extern int32_t prism_window_ack_overlay_frame(uint64_t window_handle, int32_t frame_seq);
+extern int32_t prism_window_reject_overlay_frame(uint64_t window_handle, int32_t frame_seq);
+extern int32_t prism_window_hit_test_overlay(uint64_t window_handle, double logical_x, double logical_y);
 extern int32_t prism_window_surface_lost(uint64_t window_handle);
 extern int32_t prism_window_destroy(uint64_t window_handle);
 extern int32_t prism_window_query_diagnostics(uint64_t window_handle);
@@ -150,13 +154,16 @@ typedef struct window_route_entry {
   prism_window_shell_callbacks_t shell;
   int32_t has_image;
   prism_window_image_callbacks_t image;
+  int32_t has_overlay;
+  int32_t split_overlay_plane;
+  prism_window_overlay_callbacks_t overlay;
 } window_route_entry_t;
 
 static window_route_entry_t *g_routes = NULL;
 static size_t g_route_count = 0;
 static size_t g_route_capacity = 0;
 static int32_t g_window_router_initialized = 0;
-static prism_window_router_stats_t g_router_stats = {0, 0, 0, 0, 0, 0, 0, 0};
+static prism_window_router_stats_t g_router_stats = {0, 0, 0, 0, 0, 0, 0, 0, 0};
 
 static window_route_entry_t *find_route(uint64_t window_handle) {
   if (window_handle == PRISM_INVALID_WINDOW_HANDLE) {
@@ -291,6 +298,24 @@ static void router_on_image_update(
       window_handle,
       update_bytes,
       update_len);
+}
+
+static void router_on_overlay_frame_commit(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *commit_bytes,
+    int32_t commit_len) {
+  (void)user_data;
+  window_route_entry_t *entry = find_route(window_handle);
+  if (entry == NULL || !entry->has_overlay || entry->overlay.on_overlay_frame_commit == NULL) {
+    g_router_stats.dropped_overlay_callbacks += 1;
+    return;
+  }
+  entry->overlay.on_overlay_frame_commit(
+      entry->overlay.user_data,
+      window_handle,
+      commit_bytes,
+      commit_len);
 }
 
 static int32_t router_caret_rect(
@@ -620,6 +645,16 @@ int32_t prism_bridge_window_router_init(void) {
   imgvt.user_data = NULL;
   imgvt.on_image_update = router_on_image_update;
   rc = prism_spine_set_window_image_vtable(&imgvt);
+  if (rc != PRISM_OK) {
+    return rc;
+  }
+  prism_window_overlay_vtable_t ovvt;
+  memset(&ovvt, 0, sizeof(ovvt));
+  ovvt.abi_version = PRISM_WINDOW_OVERLAY_ABI_VERSION;
+  ovvt.struct_size = (uint32_t)sizeof(prism_window_overlay_vtable_t);
+  ovvt.user_data = NULL;
+  ovvt.on_overlay_frame_commit = router_on_overlay_frame_commit;
+  rc = prism_spine_set_window_overlay_vtable(&ovvt);
   if (rc == PRISM_OK) {
     g_window_router_initialized = 1;
   }
@@ -634,6 +669,7 @@ void prism_bridge_window_router_reset_stats(void) {
   g_router_stats.dropped_a11y_callbacks = 0;
   g_router_stats.dropped_menu_callbacks = 0;
   g_router_stats.dropped_image_callbacks = 0;
+  g_router_stats.dropped_overlay_callbacks = 0;
   g_router_stats.registered_windows = (int64_t)g_route_count;
 }
 
@@ -974,6 +1010,11 @@ int32_t prism_bridge_window_render_frame(uint64_t window_handle) {
   if (init_rc != PRISM_OK) {
     return init_rc;
   }
+  window_route_entry_t *entry = find_route(window_handle);
+  if (entry != NULL && entry->split_overlay_plane &&
+      (!entry->has_overlay || entry->overlay.on_overlay_frame_commit == NULL)) {
+    return PRISM_ERR_NO_VTABLE;
+  }
   int32_t rc = prism_window_render_frame(window_handle);
   if (rc == PRISM_ERR_STALE_WINDOW) {
     g_router_stats.stale_handle_rejects += 1;
@@ -992,6 +1033,11 @@ static int32_t dispatch_window_raw_event_bytes_internal(
   }
   if (raw_len > (size_t)INT32_MAX || (raw_len > 0 && raw_bytes == NULL)) {
     return PRISM_ERR_INVALID_ARG;
+  }
+  window_route_entry_t *entry = find_route(window_handle);
+  if (entry != NULL && entry->split_overlay_plane &&
+      (!entry->has_overlay || entry->overlay.on_overlay_frame_commit == NULL)) {
+    return PRISM_ERR_NO_VTABLE;
   }
   moonbit_bytes_t mb = moonbit_make_bytes_raw((int32_t)raw_len);
   if (mb == NULL) {
@@ -1092,6 +1138,97 @@ int32_t prism_bridge_window_reject_frame(uint64_t window_handle, int32_t frame_s
     return init_rc;
   }
   int32_t rc = prism_window_reject_frame(window_handle, frame_seq);
+  if (rc == PRISM_ERR_STALE_WINDOW) {
+    g_router_stats.stale_handle_rejects += 1;
+  }
+  return rc;
+}
+
+int32_t prism_bridge_window_set_overlay_callbacks(
+    uint64_t window_handle,
+    const prism_window_overlay_callbacks_t *callbacks) {
+  if (!prism_window_handle_is_valid(window_handle)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  int32_t init_rc = ensure_window_router_init();
+  if (init_rc != PRISM_OK) {
+    return init_rc;
+  }
+  window_route_entry_t *entry = find_route(window_handle);
+  if (entry == NULL) {
+    return PRISM_ERR_WINDOW_NOT_REGISTERED;
+  }
+  if (callbacks == NULL) {
+    entry->has_overlay = 0;
+    memset(&entry->overlay, 0, sizeof(entry->overlay));
+  } else {
+    if (callbacks->on_overlay_frame_commit == NULL) {
+      return PRISM_ERR_INVALID_ARG;
+    }
+    entry->overlay = *callbacks;
+    entry->has_overlay = 1;
+  }
+  return PRISM_OK;
+}
+
+int32_t prism_bridge_window_set_split_overlay_plane(
+    uint64_t window_handle,
+    int32_t enabled) {
+  int32_t init_rc = ensure_window_router_init();
+  if (init_rc != PRISM_OK) {
+    return init_rc;
+  }
+  window_route_entry_t *entry = find_route(window_handle);
+  if (enabled != 0 && entry != NULL &&
+      (!entry->has_overlay || entry->overlay.on_overlay_frame_commit == NULL)) {
+    return PRISM_ERR_NO_VTABLE;
+  }
+  int32_t rc = prism_window_set_split_overlay_plane(window_handle, enabled);
+  if (rc == PRISM_OK && entry != NULL) {
+    entry->split_overlay_plane = (enabled != 0) ? 1 : 0;
+  } else if (rc == PRISM_ERR_STALE_WINDOW) {
+    g_router_stats.stale_handle_rejects += 1;
+  }
+  return rc;
+}
+
+int32_t prism_bridge_window_ack_overlay_frame(
+    uint64_t window_handle,
+    int32_t frame_seq) {
+  int32_t init_rc = ensure_window_router_init();
+  if (init_rc != PRISM_OK) {
+    return init_rc;
+  }
+  int32_t rc = prism_window_ack_overlay_frame(window_handle, frame_seq);
+  if (rc == PRISM_ERR_STALE_WINDOW) {
+    g_router_stats.stale_handle_rejects += 1;
+  }
+  return rc;
+}
+
+int32_t prism_bridge_window_reject_overlay_frame(
+    uint64_t window_handle,
+    int32_t frame_seq) {
+  int32_t init_rc = ensure_window_router_init();
+  if (init_rc != PRISM_OK) {
+    return init_rc;
+  }
+  int32_t rc = prism_window_reject_overlay_frame(window_handle, frame_seq);
+  if (rc == PRISM_ERR_STALE_WINDOW) {
+    g_router_stats.stale_handle_rejects += 1;
+  }
+  return rc;
+}
+
+int32_t prism_bridge_window_hit_test_overlay(
+    uint64_t window_handle,
+    double logical_x,
+    double logical_y) {
+  int32_t init_rc = ensure_window_router_init();
+  if (init_rc != PRISM_OK) {
+    return init_rc;
+  }
+  int32_t rc = prism_window_hit_test_overlay(window_handle, logical_x, logical_y);
   if (rc == PRISM_ERR_STALE_WINDOW) {
     g_router_stats.stale_handle_rejects += 1;
   }

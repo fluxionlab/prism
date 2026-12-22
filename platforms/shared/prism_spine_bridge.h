@@ -48,6 +48,11 @@ typedef struct prism_window_image_callbacks {
   prism_window_on_image_update_fn on_image_update;
 } prism_window_image_callbacks_t;
 
+typedef struct prism_window_overlay_callbacks {
+  void *user_data;
+  prism_window_on_overlay_frame_commit_fn on_overlay_frame_commit;
+} prism_window_overlay_callbacks_t;
+
 typedef struct prism_window_router_stats {
   int64_t registered_windows;
   int64_t dropped_measure_callbacks;
@@ -57,6 +62,7 @@ typedef struct prism_window_router_stats {
   int64_t dropped_a11y_callbacks;
   int64_t dropped_menu_callbacks;
   int64_t dropped_image_callbacks;
+  int64_t dropped_overlay_callbacks;
 } prism_window_router_stats_t;
 
 /*
@@ -277,6 +283,46 @@ int32_t prism_bridge_window_ack_frame(uint64_t window_handle, int32_t frame_seq)
 
 /* Explicitly rejects candidate `frame_seq` for `window_handle` and marks full viewport dirty. */
 int32_t prism_bridge_window_reject_frame(uint64_t window_handle, int32_t frame_seq);
+
+/* ---- Dual-plane overlay separation callbacks, ack/reject & hit-test API (D-03) ---- */
+
+/*
+ * Attaches or clears (when `callbacks == NULL`) per-window overlay FrameCommit
+ * (`OVERLAY_PLANE`) delivery for a registered `window_handle`.
+ */
+int32_t prism_bridge_window_set_overlay_callbacks(
+    uint64_t window_handle,
+    const prism_window_overlay_callbacks_t *callbacks);
+
+/*
+ * Enables (`enabled != 0`) or disables (`enabled == 0`) dual-plane overlay
+ * separation (`BASE_PLANE` vs `OVERLAY_PLANE`) on `window_handle`.
+ * Enabling requires a non-NULL `on_overlay_frame_commit` callback registered
+ * for `window_handle` (otherwise returns `PRISM_ERR_NO_VTABLE`).
+ */
+int32_t prism_bridge_window_set_split_overlay_plane(
+    uint64_t window_handle,
+    int32_t enabled);
+
+/* Explicitly confirms candidate `frame_seq` on the overlay plane for `window_handle`. */
+int32_t prism_bridge_window_ack_overlay_frame(
+    uint64_t window_handle,
+    int32_t frame_seq);
+
+/* Explicitly rejects candidate `frame_seq` on the overlay plane for `window_handle`. */
+int32_t prism_bridge_window_reject_overlay_frame(
+    uint64_t window_handle,
+    int32_t frame_seq);
+
+/*
+ * Non-reentrant overlay hit-test at logical coordinates `(logical_x, logical_y)`.
+ * Returns 1 when hitting an active overlay panel or intercepting backdrop, 0 on
+ * transparent pass-through areas or non-finite coordinates, or negative `PRISM_ERR_*`.
+ */
+int32_t prism_bridge_window_hit_test_overlay(
+    uint64_t window_handle,
+    double logical_x,
+    double logical_y);
 
 /* Invokes `AppSession::on_surface_lost()` on `window_handle` without immediately emitting a frame. */
 int32_t prism_bridge_window_surface_lost(uint64_t window_handle);

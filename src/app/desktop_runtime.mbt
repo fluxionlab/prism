@@ -21,6 +21,7 @@ priv struct WindowSlot {
   mut pending_teardown_a11y_wire : Bytes?
   mut pending_teardown_menu_wire : Bytes?
   mut pending_teardown_image_wire : Bytes?
+  mut pending_teardown_overlay_wire : Bytes?
 }
 
 ///|
@@ -149,6 +150,7 @@ pub fn DesktopRuntime::create_window(
   height~ : Double,
   scale_factor~ : Double = 1.0,
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
+  split_overlay_plane~ : Bool = false,
 ) -> Result[@wire.WindowHandle, WindowError] {
   if !is_valid_positive_dim(width) ||
     !is_valid_positive_dim(height) ||
@@ -163,6 +165,7 @@ pub fn DesktopRuntime::create_window(
     height~,
     scale_factor~,
     platform~,
+    split_overlay_plane~,
   )
   let handle = if self.free_slots.length() > 0 {
     let idx = self.free_slots.pop().unwrap()
@@ -171,6 +174,7 @@ pub fn DesktopRuntime::create_window(
     slot.pending_teardown_a11y_wire = None
     slot.pending_teardown_menu_wire = None
     slot.pending_teardown_image_wire = None
+    slot.pending_teardown_overlay_wire = None
     @wire.WindowHandle::new(window_id=idx + 1, host_generation=slot.generation)
   } else {
     let idx = self.slots.length()
@@ -183,6 +187,7 @@ pub fn DesktopRuntime::create_window(
       pending_teardown_a11y_wire: None,
       pending_teardown_menu_wire: None,
       pending_teardown_image_wire: None,
+      pending_teardown_overlay_wire: None,
     })
     @wire.WindowHandle::new(window_id=idx + 1, host_generation=1)
   }
@@ -199,10 +204,18 @@ pub fn DesktopRuntime::create_window_by_kind(
   height~ : Double,
   scale_factor~ : Double = 1.0,
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
+  split_overlay_plane~ : Bool = false,
 ) -> Result[@wire.WindowHandle, WindowError] {
   match self.resolve_root(app_kind) {
     Some(root) =>
-      self.create_window(root, width~, height~, scale_factor~, platform~)
+      self.create_window(
+        root,
+        width~,
+        height~,
+        scale_factor~,
+        platform~,
+        split_overlay_plane~,
+      )
     None => Err(WindowError::InvalidAppKind(app_kind))
   }
 }
@@ -396,6 +409,115 @@ pub fn DesktopRuntime::reject_frame(
 }
 
 ///|
+/// Enables or disables dual-plane overlay separation (`BASE_PLANE` vs
+/// `OVERLAY_PLANE`) for `handle`.
+pub fn DesktopRuntime::set_split_overlay_plane(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  enabled : Bool,
+) -> Result[Unit, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => {
+      session.set_split_overlay_plane(enabled)
+      Ok(())
+    }
+  }
+}
+
+///|
+/// Returns `true` iff dual-plane overlay separation is currently enabled on `handle`.
+pub fn DesktopRuntime::split_overlay_plane(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[Bool, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.split_overlay_plane())
+  }
+}
+
+///|
+/// Explicitly confirms candidate `frame_seq` on the overlay plane for `handle`.
+pub fn DesktopRuntime::ack_overlay_frame(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  frame_seq : Int32,
+) -> Result[Unit, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) =>
+      match session.ack_overlay_frame(frame_seq) {
+        Ok(_) => Ok(())
+        Err(e) => Err(WindowError::FrameAck(e))
+      }
+  }
+}
+
+///|
+/// Explicitly rejects candidate `frame_seq` on the overlay plane for `handle`.
+pub fn DesktopRuntime::reject_overlay_frame(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  frame_seq : Int32,
+) -> Result[Unit, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) =>
+      match session.reject_overlay_frame(frame_seq) {
+        Ok(_) => Ok(())
+        Err(e) => Err(WindowError::FrameAck(e))
+      }
+  }
+}
+
+///|
+/// Non-reentrant overlay hit-test at logical coordinates `(x, y)` for `handle`.
+pub fn DesktopRuntime::hit_test_overlay(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  x : Double,
+  y : Double,
+) -> Result[Bool, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.hit_test_overlay(x, y))
+  }
+}
+
+///|
+/// Takes and clears the pending encoded overlay `FrameCommit` wire bytes emitted
+/// by the latest frame or teardown for `handle`.
+pub fn DesktopRuntime::take_pending_overlay_commit_wire(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[Bytes?, WindowError] {
+  if !handle.is_valid() {
+    return Err(WindowError::StaleWindowHandle)
+  }
+  let idx = handle.window_id - 1
+  if idx < 0 || idx >= self.slots.length() {
+    return Err(WindowError::StaleWindowHandle)
+  }
+  let slot = self.slots[idx]
+  if slot.generation == handle.host_generation {
+    match slot.session {
+      Some(session) if !session.is_disposed() =>
+        return Ok(session.take_pending_overlay_commit_wire())
+      _ => ()
+    }
+  }
+  match slot.last_destroyed_handle {
+    Some(dh) if dh == handle => {
+      let out = slot.pending_teardown_overlay_wire
+      slot.pending_teardown_overlay_wire = None
+      Ok(out)
+    }
+    _ => Err(WindowError::StaleWindowHandle)
+  }
+}
+
+///|
 /// Invokes the single authoritative `AppSession::on_surface_lost()` state
 /// transition on `handle` (without immediately emitting a frame).
 pub fn DesktopRuntime::on_surface_lost(
@@ -427,6 +549,7 @@ pub fn DesktopRuntime::destroy_window_wire(
       let teardown_a11y = session.take_pending_a11y_update_wire()
       let teardown_menu = session.take_pending_menu_update_wire()
       let teardown_image = session.take_pending_image_update_wire()
+      let teardown_overlay = session.take_pending_overlay_commit_wire()
       let diag = session.diagnostics()
       let stats = session.last_stats()
       let slot = self.slots[idx]
@@ -437,6 +560,7 @@ pub fn DesktopRuntime::destroy_window_wire(
       slot.pending_teardown_a11y_wire = teardown_a11y
       slot.pending_teardown_menu_wire = teardown_menu
       slot.pending_teardown_image_wire = teardown_image
+      slot.pending_teardown_overlay_wire = teardown_overlay
       slot.generation = bump_generation(slot.generation)
       self.free_slots.push(idx)
       self.active_count = self.active_count - 1
@@ -970,11 +1094,13 @@ priv struct VirtualWindowRecord {
   host_images : Map[Int32, @wire.ImageSourceWire]
   mut last_image_update : @wire.ImageUpdateWire?
   mut staged : (StagedCandidate, @wire.DecodedFrameCommit)?
+  mut staged_overlay : (StagedCandidate, @wire.DecodedFrameCommit)?
   mut backing_draw_count : Int32
   mut skipped_noop_frames : Int32
   mut clear_only_frames : Int32
   mut current_cursor : @wire.CursorKind
   mut last_frame : @wire.DecodedFrameCommit?
+  mut last_overlay_frame : @wire.DecodedFrameCommit?
 }
 
 ///|
@@ -1053,6 +1179,13 @@ fn MultiWindowVirtualHost::stage_wire(
         Ok(d) => d
         Err(e) => return Err(WindowError::Protocol(e))
       }
+      match rec.staged_overlay {
+        Some((prev_ov_staged, _)) => {
+          rec.pool.cancel_candidate(prev_ov_staged)
+          rec.staged_overlay = None
+        }
+        None => ()
+      }
       match rec.staged {
         Some((prev_staged, _)) => {
           rec.pool.cancel_candidate(prev_staged)
@@ -1062,6 +1195,18 @@ fn MultiWindowVirtualHost::stage_wire(
       }
       let staged = rec.pool.stage_candidate(decoded)
       rec.staged = Some((staged, decoded))
+      match self.runtime.take_pending_overlay_commit_wire(handle) {
+        Ok(Some(ov_bytes)) =>
+          match @wire.decode_frame_commit(ov_bytes) {
+            Ok(decoded_ov) => {
+              let staged_ov = rec.pool.stage_candidate(decoded_ov)
+              rec.staged_overlay = Some((staged_ov, decoded_ov))
+            }
+            Err(e) => return Err(WindowError::Protocol(e))
+          }
+        Ok(None) => rec.staged_overlay = None
+        Err(_) => rec.staged_overlay = None
+      }
       Ok(decoded)
     }
     None => Err(WindowError::StaleWindowHandle)
@@ -1078,9 +1223,17 @@ pub fn MultiWindowVirtualHost::open_window(
   height~ : Double = 300.0,
   scale_factor~ : Double = 1.0,
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
+  split_overlay_plane~ : Bool = false,
 ) -> Result[@wire.WindowHandle, WindowError] {
   let handle = match
-    self.runtime.create_window(root, width~, height~, scale_factor~, platform~) {
+    self.runtime.create_window(
+      root,
+      width~,
+      height~,
+      scale_factor~,
+      platform~,
+      split_overlay_plane~,
+    ) {
     Ok(h) => h
     Err(e) => return Err(e)
   }
@@ -1089,11 +1242,13 @@ pub fn MultiWindowVirtualHost::open_window(
     host_images: Map([]),
     last_image_update: None,
     staged: None,
+    staged_overlay: None,
     backing_draw_count: 0,
     skipped_noop_frames: 0,
     clear_only_frames: 0,
     current_cursor: @wire.CursorKind::Arrow,
     last_frame: None,
+    last_overlay_frame: None,
   }
   self.windows.set(handle.to_u64(), rec)
   ignore(self.runtime.set_window_text_layout_query(handle, Some(rec.pool)))
@@ -1137,10 +1292,18 @@ pub fn MultiWindowVirtualHost::open_window_by_kind(
   height~ : Double = 300.0,
   scale_factor~ : Double = 1.0,
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
+  split_overlay_plane~ : Bool = false,
 ) -> Result[@wire.WindowHandle, WindowError] {
   match self.runtime.resolve_root(app_kind) {
     Some(root) =>
-      self.open_window(root, width~, height~, scale_factor~, platform~)
+      self.open_window(
+        root,
+        width~,
+        height~,
+        scale_factor~,
+        platform~,
+        split_overlay_plane~,
+      )
     None => Err(WindowError::InvalidAppKind(app_kind))
   }
 }
@@ -1203,8 +1366,33 @@ pub fn MultiWindowVirtualHost::ack_staged(
         None => Err(WindowError::FrameAck(FrameAckError::NoPendingCommit))
         Some((staged, decoded)) => {
           rec.staged = None
+          let ov_opt = rec.staged_overlay
+          rec.staged_overlay = None
+          let mut ov_drawn_ids : Array[Int32] = []
+          match ov_opt {
+            Some((staged_ov, decoded_ov)) => {
+              if async_gpu {
+                let ov_ticket = rec.pool.commit_candidate_async(
+                  staged_ov, decoded_ov,
+                )
+                ov_drawn_ids = ov_ticket.drawn_ids
+              } else {
+                rec.pool.commit_candidate_sync(staged_ov, decoded_ov)
+              }
+              match self.runtime.ack_overlay_frame(handle, decoded_ov.frame_seq) {
+                Err(e) => return Err(e)
+                Ok(_) => ()
+              }
+              rec.last_overlay_frame = Some(decoded_ov)
+            }
+            None => ()
+          }
           let ticket_opt = if async_gpu {
-            Some(rec.pool.commit_candidate_async(staged, decoded))
+            let base_ticket = rec.pool.commit_candidate_async(staged, decoded)
+            for id in ov_drawn_ids {
+              base_ticket.drawn_ids.push(id)
+            }
+            Some(base_ticket)
           } else {
             rec.pool.commit_candidate_sync(staged, decoded)
             None
@@ -1246,6 +1434,13 @@ pub fn MultiWindowVirtualHost::reject_staged(
         None => Err(WindowError::FrameAck(FrameAckError::NoPendingCommit))
         Some((staged, decoded)) => {
           rec.staged = None
+          match rec.staged_overlay {
+            Some((staged_ov, _)) => {
+              rec.staged_overlay = None
+              rec.pool.cancel_candidate(staged_ov)
+            }
+            None => ()
+          }
           rec.pool.cancel_candidate(staged)
           self.runtime.reject_frame(handle, decoded.frame_seq)
         }
@@ -1379,7 +1574,14 @@ pub fn MultiWindowVirtualHost::trigger_surface_lost(
     return Err(WindowError::StaleWindowHandle)
   }
   match self.windows.get(handle.to_u64()) {
-    Some(rec) =>
+    Some(rec) => {
+      match rec.staged_overlay {
+        Some((staged_ov, _)) => {
+          rec.staged_overlay = None
+          rec.pool.cancel_candidate(staged_ov)
+        }
+        None => ()
+      }
       match rec.staged {
         Some((staged, _)) => {
           rec.staged = None
@@ -1387,6 +1589,7 @@ pub fn MultiWindowVirtualHost::trigger_surface_lost(
         }
         None => ()
       }
+    }
     None => ()
   }
   self.runtime.on_surface_lost(handle)
@@ -1414,12 +1617,30 @@ pub fn MultiWindowVirtualHost::close_window(
       if self.sync_pending_images(handle, rec) is Err(e) {
         return Err(e)
       }
+      match rec.staged_overlay {
+        Some((staged_ov, _)) => {
+          rec.staged_overlay = None
+          rec.pool.cancel_candidate(staged_ov)
+        }
+        None => ()
+      }
       match rec.staged {
         Some((staged, _)) => {
           rec.staged = None
           rec.pool.cancel_candidate(staged)
         }
         None => ()
+      }
+      match self.runtime.take_pending_overlay_commit_wire(handle) {
+        Ok(Some(ov_bytes)) =>
+          match @wire.decode_frame_commit(ov_bytes) {
+            Ok(decoded_ov) => {
+              rec.pool.apply_commit(decoded_ov)
+              rec.last_overlay_frame = Some(decoded_ov)
+            }
+            Err(e) => return Err(WindowError::Protocol(e))
+          }
+        _ => ()
       }
       rec.pool.apply_commit(decoded)
       rec.current_cursor = decoded.cursor
@@ -1653,6 +1874,48 @@ pub fn MultiWindowVirtualHost::last_image_update_of(
 ) -> @wire.ImageUpdateWire? {
   match self.windows.get(handle.to_u64()) {
     Some(rec) => rec.last_image_update
+    None => None
+  }
+}
+
+///|
+/// Enables or disables dual-plane overlay separation on `handle`.
+pub fn MultiWindowVirtualHost::set_split_overlay_plane(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+  enabled : Bool,
+) -> Result[Unit, WindowError] {
+  self.runtime.set_split_overlay_plane(handle, enabled)
+}
+
+///|
+/// Returns `true` iff dual-plane overlay separation is currently enabled on `handle`.
+pub fn MultiWindowVirtualHost::split_overlay_plane(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+) -> Result[Bool, WindowError] {
+  self.runtime.split_overlay_plane(handle)
+}
+
+///|
+/// Non-reentrant overlay hit-test at logical coordinates `(x, y)` on `handle`.
+pub fn MultiWindowVirtualHost::hit_test_overlay(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+  x : Double,
+  y : Double,
+) -> Result[Bool, WindowError] {
+  self.runtime.hit_test_overlay(handle, x, y)
+}
+
+///|
+/// Returns the last decoded overlay `FrameCommit` applied on `handle`, if any.
+pub fn MultiWindowVirtualHost::last_overlay_frame_of(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+) -> @wire.DecodedFrameCommit? {
+  match self.windows.get(handle.to_u64()) {
+    Some(rec) => rec.last_overlay_frame
     None => None
   }
 }

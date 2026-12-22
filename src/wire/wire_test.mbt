@@ -709,10 +709,10 @@ test "EVENT_TAG_SURFACE_LOST (10) and EVENT_TAG_PROBE_STEP (11) strict positive 
       Err(@wire.ProtocolError::NonZeroPadding(offset=off)),
     )
   }
-  // Tag 29 (first unassigned tag above 28) remains invalid.
+  // Tag 30 (first unassigned tag above 29) remains invalid.
   assert_eq(
-    @wire.decode_host_event(patch_u32_le(valid_probe, 8, 29U)),
-    Err(@wire.ProtocolError::InvalidEnumTag(offset=8, tag=29)),
+    @wire.decode_host_event(patch_u32_le(valid_probe, 8, 30U)),
+    Err(@wire.ProtocolError::InvalidEnumTag(offset=8, tag=30)),
   )
 }
 
@@ -2895,5 +2895,66 @@ test "FrameCommit zero-copy encode_frame_commit_view, encode_frame_commit_byte_v
       display_frame_view=short_bytes[:],
     ),
     Err(@wire.ProtocolError::InvalidValue(offset=28)),
+  )
+}
+
+///|
+test "M-01.1: HostEvent::ExternalFocusChanged wire roundtrip and malformed rejection" {
+  let ev_gain = @wire.HostEvent::ExternalFocusChanged(slot_id=7, focused=true)
+  let bytes_gain = @wire.encode_host_event(ev_gain).unwrap()
+  assert_eq(bytes_gain.length(), @wire.HOST_EVENT_BYTES)
+  assert_eq(bytes_gain.length() % @wire.WIRE_ALIGNMENT, 0)
+  assert_eq(@wire.decode_host_event(bytes_gain), Ok(ev_gain))
+
+  let ev_loss = @wire.HostEvent::ExternalFocusChanged(slot_id=0, focused=false)
+  let bytes_loss = @wire.encode_host_event(ev_loss).unwrap()
+  assert_eq(bytes_loss.length(), @wire.HOST_EVENT_BYTES)
+  assert_eq(@wire.decode_host_event(bytes_loss), Ok(ev_loss))
+
+  // Encode-side rejection: negative slot_id
+  assert_eq(
+    @wire.encode_host_event(
+      @wire.HostEvent::ExternalFocusChanged(slot_id=-1, focused=true),
+    ),
+    Err(@wire.ProtocolError::InvalidValue(offset=16)),
+  )
+
+  // Decode-side rejections: negative slot_id, invalid focused tag, non-zero padding, length mismatch
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(bytes_gain, 16, 0xFFFFFFFFU)),
+    Err(@wire.ProtocolError::InvalidValue(offset=16)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(bytes_gain, 20, 2U)),
+    Err(@wire.ProtocolError::InvalidValue(offset=20)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(bytes_gain, 24, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=24)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(bytes_gain, 28, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=28)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(bytes_gain, 32, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=32)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(bytes_gain, 40, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=40)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(bytes_gain, 48, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=48)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(bytes_gain, 12, 64U)),
+    Err(
+      @wire.ProtocolError::LengthMismatch(
+        expected=@wire.HOST_EVENT_BYTES,
+        actual=64,
+      ),
+    ),
   )
 }

@@ -695,6 +695,7 @@ pub struct VirtualHost {
   priv mut clear_only_frames : Int32
   priv mut current_cursor : @wire.CursorKind
   priv mut last_frame : @wire.DecodedFrameCommit?
+  priv mut last_overlay_frame : @wire.DecodedFrameCommit?
 }
 
 ///|
@@ -706,6 +707,7 @@ pub fn VirtualHost::new(
   height~ : Double = 300.0,
   scale_factor~ : Double = 1.0,
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
+  split_overlay_plane~ : Bool = false,
 ) -> VirtualHost {
   let session = AppSession::new(
     root,
@@ -713,6 +715,7 @@ pub fn VirtualHost::new(
     height~,
     scale_factor~,
     platform~,
+    split_overlay_plane~,
   )
   let pool = ShapedTextPool::new()
   session.set_text_layout_query(Some(pool))
@@ -725,6 +728,7 @@ pub fn VirtualHost::new(
     clear_only_frames: 0,
     current_cursor: @wire.CursorKind::Arrow,
     last_frame: None,
+    last_overlay_frame: None,
   }
   ignore(host.apply_commit_wire(host.session.render_frame_wire(host.pool)))
   host
@@ -738,10 +742,20 @@ pub fn VirtualHost::new_by_kind(
   height~ : Double = 300.0,
   scale_factor~ : Double = 1.0,
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
+  split_overlay_plane~ : Bool = false,
 ) -> VirtualHost? {
   match root_by_kind(app_kind) {
     Some(root) =>
-      Some(VirtualHost::new(root, width~, height~, scale_factor~, platform~))
+      Some(
+        VirtualHost::new(
+          root,
+          width~,
+          height~,
+          scale_factor~,
+          platform~,
+          split_overlay_plane~,
+        ),
+      )
     None => None
   }
 }
@@ -763,9 +777,29 @@ fn VirtualHost::apply_commit_wire(
   match @wire.decode_frame_commit(commit_bytes) {
     Err(e) => Err(e)
     Ok(decoded) => {
-      self.pool.apply_commit(decoded)
-      if !self.session.is_disposed() {
-        ignore(self.session.ack_frame(decoded.frame_seq))
+      match self.session.take_pending_overlay_commit_wire() {
+        Some(overlay_bytes) =>
+          match @wire.decode_frame_commit(overlay_bytes) {
+            Err(e) => return Err(e)
+            Ok(decoded_ov) => {
+              let staged_base = self.pool.stage_candidate(decoded)
+              let staged_ov = self.pool.stage_candidate(decoded_ov)
+              self.pool.commit_candidate_sync(staged_ov, decoded_ov)
+              self.pool.commit_candidate_sync(staged_base, decoded)
+              if !self.session.is_disposed() {
+                ignore(self.session.ack_overlay_frame(decoded_ov.frame_seq))
+                ignore(self.session.ack_frame(decoded.frame_seq))
+              }
+              self.last_overlay_frame = Some(decoded_ov)
+            }
+          }
+        None => {
+          self.pool.apply_commit(decoded)
+          if !self.session.is_disposed() {
+            ignore(self.session.ack_frame(decoded.frame_seq))
+          }
+          self.last_overlay_frame = None
+        }
       }
       if decoded.is_noop() {
         self.skipped_noop_frames = self.skipped_noop_frames + 1
@@ -858,6 +892,39 @@ pub fn VirtualHost::last_key_handled(self : VirtualHost) -> Bool {
 /// Returns the last decoded `FrameCommit`, if any.
 pub fn VirtualHost::last_frame(self : VirtualHost) -> @wire.DecodedFrameCommit? {
   self.last_frame
+}
+
+///|
+/// Returns the last decoded overlay `FrameCommit` (when `split_overlay_plane == true`), if any.
+pub fn VirtualHost::last_overlay_frame(
+  self : VirtualHost,
+) -> @wire.DecodedFrameCommit? {
+  self.last_overlay_frame
+}
+
+///|
+/// Enables or disables dual-plane overlay separation on this host's session.
+pub fn VirtualHost::set_split_overlay_plane(
+  self : VirtualHost,
+  enabled : Bool,
+) -> Unit {
+  self.session.set_split_overlay_plane(enabled)
+}
+
+///|
+/// Returns `true` iff dual-plane overlay separation is currently enabled.
+pub fn VirtualHost::split_overlay_plane(self : VirtualHost) -> Bool {
+  self.session.split_overlay_plane()
+}
+
+///|
+/// Non-reentrant overlay hit-test at logical coordinates `(x, y)`.
+pub fn VirtualHost::hit_test_overlay(
+  self : VirtualHost,
+  x : Double,
+  y : Double,
+) -> Bool {
+  self.session.hit_test_overlay(x, y)
 }
 
 ///|

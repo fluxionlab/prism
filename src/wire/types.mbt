@@ -204,6 +204,10 @@ pub const EVENT_TAG_DRAG_LEAVE : Int32 = 27
 pub const EVENT_TAG_DRAG_DROP : Int32 = 28
 
 ///|
+/// Event tag: external native child surface gained or lost OS keyboard focus (`slot_id`, `focused`; fixed 56B).
+pub const EVENT_TAG_EXTERNAL_FOCUS_CHANGED : Int32 = 29
+
+///|
 /// Menu command invocation source: activated via OS menu item.
 pub const MENU_COMMAND_SOURCE_MENU : Int32 = 1
 
@@ -948,6 +952,7 @@ pub(all) enum HostEvent {
     text~ : String,
     paths~ : Array[String],
   )
+  ExternalFocusChanged(slot_id~ : Int32, focused~ : Bool)
 }
 
 ///|
