@@ -133,12 +133,18 @@ ${范围}，深度求证其中指出的所有问题，如果问题存在就进�
     3. 凡在 `src/` 新增持有闭包的结构体字段或容器（如 `native_slot` 的 `visible : () -> Bool`、`on_close_requested` 拦截闭包等），必须使用 `@delta.Scoped*` 或在 `OwnerScope::on_cleanup` 与 `AppSession::destroy_wire` 两处显式清零（`= None` / `.clear()`），确保 `bash scripts/check-rc-cleanup.sh` 静态闭包审计保持 `0` 违例、`0` 未知；
     4. 新增 C 共享源文件（如 `platforms/shared/prism_native_slot_tree.c`）必须同步加入 `scripts/build-macos-app.sh`、`scripts/build-windows-app.sh`、`scripts/test-native-hosts.sh`、`scripts/test-external-app.sh` 与 `scripts/verify-clean-clone.sh` 的全部显式 `SHARED_SRCS` 列表；新增 macOS 系统框架（`-framework CoreVideo -framework AVFoundation -framework IOSurface`）必须同步加入 `scripts/build-macos-app.sh`、`scripts/test-native-hosts.sh`、`scripts/test-external-app.sh` 与 `scripts/verify-clean-clone.sh` 的全部 4 处 macOS 编译链接参数。
   - 每个实现步与每个里程碑均须运行 `bash scripts/ci.sh`、`bash scripts/check-docs.sh`、`bash scripts/check-rc-cleanup.sh`、`bash scripts/test-external-app.sh` 与 `bash scripts/verify-clean-clone.sh` 全绿（零编译警告）。
-- **准入分类与价值判断（无人值守必填项）**：
-  - **准入分类**：全部为 **A 类**（由 `native`/`js`/`wasm-gc` 三后端同构单测、C11 协议编解码与边界模糊校验、macOS AppKit/Metal 像素回读与 `NSEvent` 命中测试、Windows C++ 宿主编译与门禁、外部独立多包 `moon.mod` 打包启动烟测、200 轮 Perceus RC 零泄漏压测及 GitHub Actions 三平台 CI 客观判定）。
-  - **残余容忍**：`0`（Perceus RC 泄漏、`PRISM_ERR_REENTRANCY` 重入违例、线协议未对齐/越界、浮层被原生子视图遮挡、浮层空白区吞没底层子视图点击、跨线程唤醒竞态或三平台 CI 失败容忍度均为 `0`）。
-  - **抽样策略**：全量测试套件 100% 执行，禁止抽样跳过。
+- **准入分类与价值判断（无人值守必填项，适配按性质拆分 `A + B` 类）**：
+  - **准入分类（按主张的逻辑性质分别归类，同一任务兼有 A 类与 B 类，零 C 类）**：
+    - **A 类（具体功能行为、协议编解码、跨线程唤醒并发交错、AppKit/Metal 像素回读与命中测试）**：由 `native`/`js`/`wasm-gc` 三后端同构单测、C11 协议编解码与边界模糊测试、macOS `NSEvent` 命中与像素回读测试、Windows 宿主编译测试、200 轮动态增删压测及 GitHub Actions 三平台 CI 直接判定。
+    - **B 类（随代码演化的全仓结构不变量与导出集合完备性——优先复用/扩展既有 `scripts/` 门禁并输出非零分母计数，严禁另造一次性冗余脚本）**：
+      1. *公开文档、零私有路径、根包 `root_pub == 1` 与 `src/app` `app_leaks == 0`*：复用 `scripts/check-docs.sh`，**人口结构性权威来源**为受控公开文档、全量 `src/**/pkg.generated.mbti` 及 `src/`、`scripts/`、`platforms/`、`.github/` 跟踪文件全集；
+      2. *全仓 Perceus RC 闭包字段双路径对称清零*：复用 `scripts/check-rc-cleanup.sh`，**人口结构性权威来源**为 `src/**/*.mbt` 中全部持有函数/闭包类型的结构体字段与容器全集（核验 `OwnerScope::on_cleanup` 与 `AppSession::destroy_wire` 均显式清理，无法归类即判 `unknown` 失败）；
+      3. *唯一根 `foreign_library` 归档 C-ABI 导出符号全集（`Q-01.6` 扩展）*：复用并扩展 `scripts/gen-external-wrapper.mjs` + `scripts/audit-native-symbols.mjs`，**人口结构性权威来源**为 `src/spine_native/spine_native.mbt` 与全部 `--extra-export-pkg` 包目录下非测试 `.mbt` 的 `#export_name` 声明全集，对照归档 `nm -g` / `dumpbin -symbols` 实际导出表核验 `moonbit_init == 1` 且 `exported == N/N`（`N > 0`，未知语法/类型直接报错退出）。
+  - **信任基允许范围**：MoonBit `1.0` 编译器与标准库、`clang`/`cl.exe`/`nm`/`dumpbin.exe` 工具链、平台有文档的 OS API 语义，以及本仓已在三平台 CI 运行且经正反对照验证的 `scripts/{ci,check-docs,check-rc-cleanup,test-native-hosts,test-external-app,verify-clean-clone}.sh` 门禁。
+  - **残余容忍**：`0`（`unknown = 0`、Perceus RC 泄漏、`PRISM_ERR_REENTRANCY` 重入违例、线协议未对齐/越界、浮层遮挡/误吞点击、跨线程唤醒竞态、符号漏导出或三平台 CI 失败容忍度均为 `0`）。
+  - **全查/抽样策略**：确定性门禁与全量测试套件 100% 全查执行，禁止抽样跳过。
   - **付费验证上限**：`0 美元`。
-  - **范围判定与降级分支**：`Q-01` 专注跨平台同构核心、8 字节对齐二进制协议、C-ABI 契约、C11 共享层、Windows 兼容解码与 `gen-external-wrapper.mjs` 自定义导出转发；`Q-02` 在 `Q-01` 契约之上交付 macOS AppKit 三层 `NSView` 三明治、无边框子 `NSPanel`、硬件 `CVPixelBuffer`/`IOSurface` 视频槽、应用级多窗口控制器与外部扩展 `.app` 打包脚本；核心不变量无降级分支。
+  - **范围判定与降级分支**：`Q-01` 专注跨平台同构核心、8 字节对齐二进制协议、C-ABI 契约、C11 共享层、Windows 兼容解码与 `gen-external-wrapper.mjs` / `audit-native-symbols.mjs` 自定义导出转发审计；`Q-02` 在 `Q-01` 契约之上交付 macOS AppKit 三层 `NSView` 三明治（含每槽位裁剪子容器）、非激活无边框子 `NSPanel`、硬件 `CVPixelBuffer`/`IOSurface` 视频槽、应用级多窗口控制器与外部扩展 `.app` 打包脚本；核心不变量无降级分支。
 
 ---
 
