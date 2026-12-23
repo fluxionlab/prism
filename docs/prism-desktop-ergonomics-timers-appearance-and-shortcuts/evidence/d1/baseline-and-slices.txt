@@ -1,0 +1,70 @@
+=== git rev ===
+c7bc45e0a83dd6a4e436c4b1ef4564e9cefcf5ed
+=== check-docs ===
+DOCS_CHECK_PASS docs=4 links=81 scanned_files=164 root_pub=1 app_leaks=0
+real 0.05
+user 0.04
+sys 0.01
+=== check-rc-cleanup ===
+RC_CLEANUP_SELF_TEST_PASS cases=24 negative_rejected=19 positive_passed=5 temp_cleaned=1
+RC_CLEANUP_PASS files=40 audited_structs=29 closure_enums=2 violations=0 unknown=0
+  [OK:subsystem-dispose] src/a11y/tree.mbt:162 A11yTree (action_handlers)
+  [OK:subsystem-dispose] src/app/blueprint.mbt:145 AppCore (clipboard_write, clipboard_read, request_frame_hook, lifecycle_hook, snapshot_provider, clear_hooks, visual_hooks, probe_hooks, workspace_hooks, pre_a11y_hooks, close_interceptors, child_popup_dismiss_handlers)
+  [OK:scope-on-cleanup] src/app/blueprint.mbt:2261 ButtonBuilder (label_fn, disabled_fn, normal_color_fn, click_handler)
+  [OK:runtime-registry-teardown] src/app/desktop_runtime.mbt:48 DesktopRuntime (custom_roots)
+  [OK:subsystem-dispose] src/app/native_slots.mbt:46 NativeSlotRegistry (entries)
+  [OK:scope-on-cleanup] src/app/blueprint.mbt:1907 TextBuilder (content_fn, color_source)
+  [OK:container-owned-entry] src/app/blueprint.mbt:26 ChildPopupDismissEntry (AppCore.child_popup_dismiss_handlers)
+  [OK:container-owned-entry] src/app/blueprint.mbt:20 CloseInterceptorEntry (AppCore.close_interceptors)
+  [OK:container-owned-entry] src/app/blueprint.mbt:2 HookEntry (AppCore.clear_hooks, AppCore.visual_hooks, AppCore.pre_a11y_hooks)
+  [OK:container-owned-entry] src/app/blueprint.mbt:8 ProbeHookEntry (AppCore.probe_hooks)
+  [OK:container-owned-entry] src/app/native_slots.mbt:30 RegisteredNativeSlot (NativeSlotRegistry.entries)
+  [OK:container-owned-entry] src/app/blueprint.mbt:14 WorkspaceHookEntry (AppCore.workspace_hooks)
+  [OK:subsystem-dispose] src/focus/manager.mbt:159 FocusManager (focus_listeners, key_listeners, shortcuts, list_bindings)
+  [OK:ephemeral-local-only] src/focus/manager.mbt:2616 MatchedShortcut (callback)
+  [OK:container-owned-entry] src/focus/manager.mbt:57 FocusListenerEntry (FocusManager.focus_listeners)
+  [OK:container-owned-entry] src/focus/manager.mbt:63 KeyListenerEntry (FocusManager.key_listeners)
+  [OK:container-owned-entry] src/focus/manager.mbt:81 ListBindingEntry (FocusManager.list_bindings)
+  [OK:container-owned-entry] src/focus/manager.mbt:71 ShortcutEntry (FocusManager.shortcuts)
+  [OK:subsystem-dispose] src/shell/dnd.mbt:357 DropRouter (targets)
+  [OK:subsystem-dispose] src/shell/menu.mbt:193 MenuBar (handlers)
+  [OK:container-owned-entry] src/shell/dnd.mbt:324 DropTargetEntry (DropRouter.targets)
+  [OK:scope-on-cleanup] src/virtual/virtual_list.mbt:210 VirtualList (key_of, estimate_height, render_row, on_error)
+  [OK:scope-on-cleanup] src/virtual/virtual_tree.mbt:304 VirtualTree (estimate_height, on_error, collapse_all_fn)
+  [OK:scope-on-cleanup] src/widgets/context_menu.mbt:243 ContextMenu (on_select, on_open, on_close, binding_disposers)
+  [OK:scope-on-cleanup] src/widgets/overlay.mbt:359 OverlayLayer (on_track_text_node, child_disposers, viewport_listeners, tooltip_tickers, tooltip_pending_checks)
+  [OK:scope-on-cleanup] src/widgets/popover.mbt:78 Popover (on_open, on_close, binding_disposers)
+  [OK:scope-on-cleanup] src/widgets/scroll_view.mbt:221 ScrollView (on_scroll, on_cursor_change)
+  [OK:scope-on-cleanup] src/widgets/split_pane.mbt:192 SplitPane (on_change)
+  [OK:scope-on-cleanup] src/widgets/tooltip.mbt:121 Tooltip (clock, on_open, on_close, binding_disposers)
+real 0.33
+user 0.44
+sys 0.04
+=== 5-pkg native slice (editor/virtual/widgets/wire/app) ===
+ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+Total tests: 199, passed: 199, failed: 0.
+real 9.00
+user 14.50
+sys 1.44
+=== 11-pkg native all ===
+ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+Total tests: 251, passed: 251, failed: 0.
+real 6.68
+user 12.07
+sys 1.21
+=== 4-pkg js test slice (editor/virtual/widgets/wire) ===
+Total tests: 127, passed: 127, failed: 0.
+real 0.90
+user 3.11
+sys 0.78
+=== 4-pkg wasm-gc test slice (editor/virtual/widgets/wire) ===
+Total tests: 127, passed: 127, failed: 0.
+real 0.89
+user 3.02
+sys 0.74
+=== spine_native symbol audit ===
+Finished. moon: no work to do
+moonbit_init=1 exported=57/57
+real 0.08
+user 0.06
+sys 0.09

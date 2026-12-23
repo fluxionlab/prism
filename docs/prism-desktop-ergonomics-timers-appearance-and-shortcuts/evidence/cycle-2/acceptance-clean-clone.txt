@@ -1,0 +1,32 @@
+# Cycle 2 Independent Acceptance Summary (Isolated Clean Clone)
+
+- Verified commit: `311a29512324e0524b2be50607001003a51f6256`
+- Clone working tree before checks: clean (`0` dirty entries)
+- Design diff against `approved-d1`: no new design changes since Cycle 1 (`D-07`, `M-01` completed, `R-03` retired only); no frozen items modified.
+
+## Gate Results (Independent Clean Clone)
+
+1. `moon fmt --check ./src README.mbt.md`: PASS (`exit 0`, `FMT_OK`)
+2. `bash scripts/update-mbti.sh && git diff --exit-code -- 'src/**/pkg.generated.mbti'`: PASS (`exit 0`, `MBTI_OK`, zero drift)
+3. `bash scripts/check-docs.sh`: PASS (`DOCS_CHECK_PASS docs=4 links=81 scanned_files=166 root_pub=1 app_leaks=0`)
+4. `bash scripts/check-rc-cleanup.sh --self-test && bash scripts/check-rc-cleanup.sh`:
+   - `RC_CLEANUP_SELF_TEST_PASS cases=24 negative_rejected=19 positive_passed=5 temp_cleaned=1`
+   - `RC_CLEANUP_PASS files=41 audited_structs=31 closure_enums=2 violations=0 unknown=0`
+   - Newly audited: `[OK:scope-on-cleanup] src/app/timers.mbt:82 Debouncer (callback)`, `[OK:container-owned-entry] src/app/timers.mbt:37 UserTimerEntry (AppCore.user_timers)`, `[OK:subsystem-dispose] src/app/blueprint.mbt:145 AppCore (..., user_timers)`
+5. `moon test --target native --deny-warn` (all 11 packages): PASS (`Total tests: 260, passed: 260, failed: 0`, including `ENDURANCE_200_ISO_PASS ... runtime_clean=true` and 6 new `F-03` tests in `src/app/timers_test.mbt` + `src/app/rc_cleanup_wbtest.mbt`)
+6. `moon test --target js --deny-warn ./src/app`: PASS (`Total tests: 80, passed: 80, failed: 0`, including `ENDURANCE_200_ISO_PASS ... runtime_clean=true`)
+7. `moon test --target wasm-gc --deny-warn ./src/app`: PASS (`Total tests: 80, passed: 80, failed: 0`, including `ENDURANCE_200_ISO_PASS ... runtime_clean=true`)
+8. `PRISM_C11=required PRISM_MACOS=required bash scripts/test-native-hosts.sh`: PASS (`exit 0`)
+   - Archive symbol audit: `moonbit_init=1 exported=57/57`
+   - C11 roundtrip: `C11_ROUNDTRIP_PASS tests=49 moonbit_init=1 bytes_rc=9487/9487 active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0 slot_live=0`
+   - C11 250-round endurance: `ENDURANCE_200_C11_PASS rounds=250 ... tail_slope_kb_r=0.00 runtime_clean=1`
+   - macOS host suite: `MACOS_HOST_PASS tests=101 moonbit_init=1 bytes_rc=8560/8560 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_live=0 video_slots_live=0 video_pools_live=0 video_buffers_live=0 runtime_clean=1`
+     - `[ok] m02_1_f03_macos_user_timers_debouncer_scope_unmount_and_idle_pump (wait_skipped=13, idle_vsync=0)`
+     - `[ok] m01_1_f02_perform_key_equiv_shift_punctuation_and_dedup (sync & vsync_coalescing)`
+     - `ENDURANCE_200_MACOS_PASS ... ct_live=0 image_live=0 cg_image_live=0 a11y_live=0 menu_live=0 runtime_clean=1`
+     - `VIDEO_ENDURANCE_200_PASS ... runtime_clean=1`
+   - `prism_demo_app` smoke (AUTO/Metal + CG-fallback/dark): PASS (`moonbit_init=1`, `runtime_clean=1`)
+   - Windows static & protocol boundary checks: `WINDOWS_STATIC_OK` (verifying `test_m02_1_f03_windows_user_timers_debouncer_scope_unmount_and_idle_pump` registered and called in `main()`, plus code audit confirming MSVC `-std:c++17 -W4 -WX` clean types and symmetrical `win_refresh_active_timers` / `win_sync_vsync_timer` coverage)
+   - External consumer multi-package integration (`test-external-app.sh` + `build-macos-app.sh`): `EXTERNAL_APP_INTEGRATION_PASS os=Darwin moonbit_init=1 exported=57/57 extra_exports=moonbit_init=1 exported=60/60`
+9. Read-only upstreams `.deps/{delta,layout,locus,headless}`: zero pollution (`0` modified/untracked files in both clean clone and workspace).
+10. Private path hygiene scan: `0` leaked machine-private paths in `docs/prism-desktop-ergonomics-timers-appearance-and-shortcuts/` (excluding rule description text in task/design) and modified code.

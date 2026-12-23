@@ -1,0 +1,7 @@
+PASS LeftBracket vk=0x21 -> '[' (0x005b)
+PASS RightBracket vk=0x1e -> ']' (0x005d)
+PASS Equal vk=0x18 -> '=' (0x003d)
+PASS Minus vk=0x1b -> '-' (0x002d)
+PASS Semicolon vk=0x29 -> ';' (0x003b)
+PASS Slash vk=0x2c -> '/' (0x002f)
+CARBON_SLICE_SUMMARY pass=6 fail=0

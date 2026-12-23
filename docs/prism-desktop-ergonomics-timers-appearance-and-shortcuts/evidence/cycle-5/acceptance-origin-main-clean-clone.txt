@@ -1,0 +1,56 @@
+# Cycle 5 Independent Acceptance Evidence (origin/main clean clone)
+Verified-Commit: 8e49699a73af45cd4307ca2dc762ec0e34c3712d
+Branch-Head: 98044a3e230998d6f1e06c02fc5af8646d29116c
+
+## 1. origin/main Clean Clone verify-clean-clone.sh Key Lines
+=== ORIGIN_MAIN_SHA=8e49699a73af45cd4307ca2dc762ec0e34c3712d ===
+=== OUTER_HEAD=8e49699a73af45cd4307ca2dc762ec0e34c3712d ===
+==> [clean-clone 1/6] Creating isolated clean clone at /tmp/prism-origin-main-inner.1372 (HEAD=8e49699)...
+==> [clean-clone 2/6] Running README quick-start gates (ensure-deps.sh, check-docs.sh, check-rc-cleanup.sh, ci.sh)...
+DOCS_CHECK_PASS docs=4 links=81 scanned_files=167 root_pub=1 app_leaks=0
+RC_CLEANUP_SELF_TEST_PASS cases=24 negative_rejected=19 positive_passed=5 temp_cleaned=1
+RC_CLEANUP_PASS files=41 audited_structs=31 closure_enums=2 violations=0 unknown=0
+DOCS_CHECK_PASS docs=4 links=81 scanned_files=167 root_pub=1 app_leaks=0
+RC_CLEANUP_SELF_TEST_PASS cases=24 negative_rejected=19 positive_passed=5 temp_cleaned=1
+RC_CLEANUP_PASS files=41 audited_structs=31 closure_enums=2 violations=0 unknown=0
+ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+Total tests: 269, passed: 269, failed: 0.
+ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+Total tests: 265, passed: 265, failed: 0.
+ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+Total tests: 265, passed: 265, failed: 0.
+==> [native-hosts] Archive symbol audit OK: moonbit_init=1 exported=57/57
+  [ok] m03_2_f04_system_appearance_wire_and_v1_v2_lifecycle_compat (tag=32 56B, v1/v2 compat, 9/9 reentrancy)
+ENDURANCE_200_C11_PASS rounds=250 layout_hits=204557/785697 (26%) scene_recomp=419869 max_scene=845 blink4k_samples=7 blink4k_max_area=35.0 commit_bytes=45671440 shaped=101299/101299 lin_grad=250 rad_grad=250 path_fill=500 path_stroke=500 clip_path=250 box_shadow=750 image_ops=250 images=250/250 overlay_text_checks=750 rss_mb=[r0:28.94,r25:29.55,r50:29.59,r100:29.61,r150:29.62,r200:29.62,r250:30.05] drift_mb=0.50 slope_kb_r=2.28 tail_slope_kb_r=4.32 image_live=0 a11y_live=0 menu_live=0 text_live=0 runtime_clean=1
+C11_ROUNDTRIP_PASS tests=50 moonbit_init=1 bytes_rc=9494/9494 active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0 slot_live=0
+ENDURANCE_200_MACOS_PASS rounds=200 layout_hits=178006/630626 (28%) scene_recomp=383552 max_scene=845 blink4k_max_area=28.0 commit_bytes=47082272 ct_shaped=80892/80892 ct_retain_anomalies=0 grad_draws=4424 path_draws=8048 clip_paths=2012 shadow_draws=600 image_draws=2012 cg_images=200/200 overlay_text_checks=600 rss_mb=[r0:234.03,r25:240.52,r50:241.05,r100:241.72,r150:203.98,r200:204.59] drift_mb=-35.92 slope_kb_r=-210.19 ct_live=0 image_live=0 cg_image_live=0 a11y_live=0 menu_live=0 runtime_clean=1
+VIDEO_ENDURANCE_200_PASS rounds=200 frames=400 pool_recreates=350 video_slots_live=0 video_pools_live=0 video_buffers_live=0 video_layers_live=0 cg_image_live=0 runtime_clean=1 rss_delta_kb=12992
+  [ok] m01_1_f02_perform_key_equiv_shift_punctuation_and_dedup (sync, dedup=1, menu_accel=1, ct_live=0)
+  [ok] m01_1_f02_perform_key_equiv_shift_punctuation_and_dedup (vsync_coalescing, dedup=1, menu_accel=1, ct_live=0)
+  [ok] m02_1_f03_macos_user_timers_debouncer_scope_unmount_and_idle_pump (wait_skipped=13, idle_vsync=0)
+  [ok] m03_2_f04_macos_appearance_hot_switch_multiwindow_and_effective_appearance
+MACOS_HOST_PASS tests=102 moonbit_init=1 bytes_rc=9104/9104 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_live=0 video_slots_live=0 video_pools_live=0 video_buffers_live=0 runtime_clean=1
+MACOS_DEMO_SMOKE_PASS frames=3 backing_draws=3 total_backing_draws=5 blink_ticks=3 timed_out=0 backend=1 metal_layer=1 metal_presents=5 cg_draws=0 dl_api=1 dl_ticks=3 fb_ticks=0 appearance=0 moonbit_init=1 bytes_rc=5/5 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_draws=1 image_live=0 runtime_clean=1
+MACOS_DEMO_SMOKE_PASS frames=3 backing_draws=2 total_backing_draws=4 blink_ticks=4 timed_out=0 backend=2 metal_layer=0 metal_presents=0 cg_draws=3 dl_api=1 dl_ticks=3 fb_ticks=0 appearance=2 moonbit_init=1 bytes_rc=6/6 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_draws=1 image_live=0 runtime_clean=1
+==> [native-hosts] Windows static & protocol boundary checks passed (WINDOWS_STATIC_OK).
+==> [build-macos-app] Archive symbol audit OK: moonbit_init=1 exported=57/57
+MACOS_DEMO_SMOKE_PASS frames=3 backing_draws=2 total_backing_draws=3 blink_ticks=4 timed_out=0 backend=1 metal_layer=1 metal_presents=3 cg_draws=0 dl_api=1 dl_ticks=3 fb_ticks=0 appearance=2 moonbit_init=1 bytes_rc=5/5 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_draws=3 image_live=0 runtime_clean=1
+==> [build-macos-app] Archive symbol audit OK: moonbit_init=1 exported=60/60
+MACOS_DEMO_SMOKE_PASS frames=2 backing_draws=1 total_backing_draws=2 blink_ticks=3 timed_out=0 backend=1 metal_layer=1 metal_presents=2 cg_draws=0 dl_api=1 dl_ticks=2 fb_ticks=0 appearance=2 moonbit_init=1 bytes_rc=4/4 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_draws=3 image_live=0 runtime_clean=1
+==> [build-macos-app] Archive symbol audit OK: moonbit_init=1 exported=60/60
+EXTERNAL_APP_INTEGRATION_PASS os=Darwin moonbit_init=1 exported=57/57 extra_exports=moonbit_init=1 exported=60/60
+==> [clean-clone 3/6] Swapping src/spine_native/app_entry.mbt with standalone custom business root...
+==> [clean-clone 4/6] Building release native archive and auditing symbol table...
+==> [clean-clone 4/6] Symbol audit OK: moonbit_init=1 exported=57/57 (/private/tmp/prism-origin-main-inner.1372/_build/native/release/build/fluxionlab/prism/spine_native/spine_native.a)
+==> [clean-clone 5/6] Compiling & running C11 custom-root roundtrip verification (prism_window_create_app + PRISM_APP_KIND_CUSTOM + built-in isolation)...
+CUSTOM_ROOT_C11_PASS marker=1 clicks=0->1 badge=1 builtin_isolated=1 bytes_rc=2/2 runtime_clean=1
+==> [clean-clone 6/6] Compiling & running macOS native host custom-root launch, click & pixel readback verification...
+CUSTOM_ROOT_MACOS_PASS backend=1 changed_pixels=13784 ct_live=0 ct_retain_anomalies=0 image_live=0 cg_image_live=0 a11y_live=0 menu_live=0 runtime_clean=1
+CLEAN_CLONE_VERIFY_PASS moonbit_init=1 exported=57/57 c11=pass macos=pass
+=== VERIFY_ORIGIN_MAIN_CLEAN_CLONE_EXIT=0 ===
+
+## 2. GitHub PR #18 & Run 51366965160 Status
+{"headRefOid":"98044a3e230998d6f1e06c02fc5af8646d29116c","mergeCommit":{"oid":"8e49699a73af45cd4307ca2dc762ec0e34c3712d"},"mergedAt":"2026-12-23T15:36:44Z","number":18,"state":"MERGED","statusCheckRollup":[{"__typename":"CheckRun","completedAt":"2026-12-23T15:23:56Z","conclusion":"SUCCESS","detailsUrl":"https://github.com/fluxionlab/prism/actions/runs/51366965160/job/158701582273","name":"check (ubuntu-latest)","startedAt":"2026-12-23T15:19:08Z","status":"COMPLETED","workflowName":"CI"},{"__typename":"CheckRun","completedAt":"2026-12-23T15:36:18Z","conclusion":"SUCCESS","detailsUrl":"https://github.com/fluxionlab/prism/actions/runs/51366965160/job/158701582705","name":"check (macos-latest)","startedAt":"2026-12-23T15:29:04Z","status":"COMPLETED","workflowName":"CI"},{"__typename":"CheckRun","completedAt":"2026-12-23T15:25:04Z","conclusion":"SUCCESS","detailsUrl":"https://github.com/fluxionlab/prism/actions/runs/51366965160/job/158701582961","name":"check (windows-latest)","startedAt":"2026-12-23T15:19:03Z","status":"COMPLETED","workflowName":"CI"}],"url":"https://github.com/fluxionlab/prism/pull/18"}
+
+## 3. Main Push CI Run 51370836995 Snapshot
+{"branch":"main","conclusion":"","id":51370836995,"jobs":[{"conclusion":"success","name":"check (windows-latest)","status":"completed"},{"conclusion":"","name":"check (macos-latest)","status":"queued"},{"conclusion":"success","name":"check (ubuntu-latest)","status":"completed"}],"sha":"8e49699a73af45cd4307ca2dc762ec0e34c3712d","status":"queued"}

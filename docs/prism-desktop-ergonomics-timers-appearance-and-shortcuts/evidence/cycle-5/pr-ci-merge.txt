@@ -1,0 +1,10 @@
+=== PR CHECKS BEFORE MERGE (HEAD=98044a3e230998d6f1e06c02fc5af8646d29116c) ===
+[{"bucket":"pass","link":"https://github.com/fluxionlab/prism/actions/runs/51366965160/job/158701582705","name":"check (macos-latest)","state":"SUCCESS","workflow":"CI"},{"bucket":"pass","link":"https://github.com/fluxionlab/prism/actions/runs/51366965160/job/158701582273","name":"check (ubuntu-latest)","state":"SUCCESS","workflow":"CI"},{"bucket":"pass","link":"https://github.com/fluxionlab/prism/actions/runs/51366965160/job/158701582961","name":"check (windows-latest)","state":"SUCCESS","workflow":"CI"}]
+
+=== PR VIEW AFTER MERGE ===
+{"headRefOid":"98044a3e230998d6f1e06c02fc5af8646d29116c","mergeCommit":{"oid":"8e49699a73af45cd4307ca2dc762ec0e34c3712d"},"mergedAt":"2026-12-23T15:36:44Z","number":18,"state":"MERGED","url":"https://github.com/fluxionlab/prism/pull/18"}
+
+=== ORIGIN/MAIN VERIFICATION ===
+origin/main=8e49699a73af45cd4307ca2dc762ec0e34c3712d
+HEAD=98044a3e230998d6f1e06c02fc5af8646d29116c
+HEAD_IN_ORIGIN_MAIN=1

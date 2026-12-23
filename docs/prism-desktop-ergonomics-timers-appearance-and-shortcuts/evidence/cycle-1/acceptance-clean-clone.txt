@@ -1,0 +1,31 @@
+# Cycle 1 Independent Acceptance Summary (Isolated Clean Clone)
+
+- Verified commit: `f5944c375bed2cfc21588a5c49424c3a4dbcc276`
+- Clone working tree before checks: clean (`0` dirty entries)
+- Design diff against `approved-d1`: only added `D-07` (local test probe key change `Ctrl+A` -> `Ctrl+Q` in `platforms/macos/test_macos_host.m:8436`); no frozen items modified.
+
+## Gate Results (Independent Clean Clone)
+
+1. `moon fmt --check ./src README.mbt.md`: PASS (`exit 0`)
+2. `bash scripts/update-mbti.sh && git diff --exit-code -- 'src/**/pkg.generated.mbti'`: PASS (`exit 0`, zero drift)
+3. `bash scripts/check-docs.sh`: PASS (`DOCS_CHECK_PASS docs=4 links=81 scanned_files=164 root_pub=1 app_leaks=0`)
+4. `bash scripts/check-rc-cleanup.sh --self-test && bash scripts/check-rc-cleanup.sh`:
+   - `RC_CLEANUP_SELF_TEST_PASS cases=24 negative_rejected=19 positive_passed=5 temp_cleaned=1`
+   - `RC_CLEANUP_PASS files=40 audited_structs=29 closure_enums=2 violations=0 unknown=0`
+5. `moon test --target native --deny-warn` (all 11 packages): PASS (`Total tests: 253, passed: 253, failed: 0`, including `ENDURANCE_200_ISO_PASS ... runtime_clean=true`)
+6. `moon test --target js --deny-warn ./src/editor ./src/app`: PASS (`Total tests: 107, passed: 107, failed: 0`)
+7. `moon test --target wasm-gc --deny-warn ./src/editor ./src/app`: PASS (`Total tests: 107, passed: 107, failed: 0`)
+8. `PRISM_C11=required PRISM_MACOS=required bash scripts/test-native-hosts.sh`: PASS (`exit 0`)
+   - Archive symbol audit: `moonbit_init=1 exported=57/57`
+   - C11 roundtrip: `C11_ROUNDTRIP_PASS tests=49 moonbit_init=1 bytes_rc=9487/9487 active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0 slot_live=0`
+   - C11 250-round endurance: `ENDURANCE_200_C11_PASS rounds=250 ... tail_slope_kb_r=0.00 runtime_clean=1`
+   - macOS host suite: `MACOS_HOST_PASS tests=100 moonbit_init=1 bytes_rc=8542/8542 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_live=0 video_slots_live=0 video_pools_live=0 video_buffers_live=0 runtime_clean=1`
+     - `[ok] m01_1_f02_perform_key_equiv_shift_punctuation_and_dedup (sync, dedup=1, menu_accel=1, ct_live=0)`
+     - `[ok] m01_1_f02_perform_key_equiv_shift_punctuation_and_dedup (vsync_coalescing, dedup=1, menu_accel=1, ct_live=0)`
+     - `ENDURANCE_200_MACOS_PASS ... ct_live=0 image_live=0 cg_image_live=0 a11y_live=0 menu_live=0 runtime_clean=1`
+     - `VIDEO_ENDURANCE_200_PASS ... runtime_clean=1`
+   - `prism_demo_app` smoke (AUTO/Metal + CG-fallback/dark): PASS (`moonbit_init=1`, `runtime_clean=1`)
+   - Windows static & protocol boundary checks: `WINDOWS_STATIC_OK`
+   - External consumer multi-package integration (`test-external-app.sh` + `build-macos-app.sh` with `-framework Carbon`): `EXTERNAL_APP_INTEGRATION_PASS os=Darwin moonbit_init=1 exported=57/57 extra_exports=moonbit_init=1 exported=60/60`
+9. Read-only upstreams `.deps/{delta,layout,locus,headless}`: zero pollution (`0` modified/untracked files in both clean clone and workspace).
+10. Private path hygiene scan: `0` leaked machine-private paths in `docs/prism-desktop-ergonomics-timers-appearance-and-shortcuts/` and modified code.
