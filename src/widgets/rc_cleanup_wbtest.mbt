@@ -5,6 +5,9 @@ test "wb rc-cleanup: OverlayLayer, ContextMenu, Popover, Tooltip, SplitPane, and
   let layout = @layout.LayoutEngine::new(rt)
   let scene = @locus.SceneGraph::new(rt)
   let router = @locus.PointerRouter::new(rt)
+  let focus = @focus.FocusManager::new(rt)
+  let root_focus = focus.register_node(focusable=true, scope=root_scope)
+  let external_key_scope = rt.create_scope()
 
   let layer = OverlayLayer::try_new(
     rt,
@@ -23,6 +26,13 @@ test "wb rc-cleanup: OverlayLayer, ContextMenu, Popover, Tooltip, SplitPane, and
     on_open=Some((_r, _p) => ()),
     on_close=Some(_reason => ()),
   ).unwrap()
+  let key_lid = menu.bind_key_navigation(
+    focus,
+    target=root_focus,
+    scope=external_key_scope,
+  )
+  assert_true(key_lid.is_valid())
+  assert_eq(focus.diagnostics().active_key_listeners, 1)
 
   let popover = Popover::try_new(
     layer,
@@ -90,6 +100,7 @@ test "wb rc-cleanup: OverlayLayer, ContextMenu, Popover, Tooltip, SplitPane, and
   assert_false(menu.on_close.is_alive())
   assert_true(menu.on_close.call(Disposed) is None)
   assert_true(menu.binding_disposers.is_empty())
+  assert_eq(focus.diagnostics().active_key_listeners, 0)
   assert_true(popover.on_open.get() is None)
   assert_false(popover.on_close.is_alive())
   assert_true(popover.on_close.call(Disposed) is None)
@@ -105,8 +116,11 @@ test "wb rc-cleanup: OverlayLayer, ContextMenu, Popover, Tooltip, SplitPane, and
   assert_false(scroll.on_cursor_change.is_alive())
   assert_true(scroll.on_cursor_change.call(@wire.CursorKind::Arrow) is None)
 
+  external_key_scope.dispose()
+  focus.dispose()
   router.dispose()
   scene.dispose()
+  assert_true(focus.diagnostics().is_clean())
   assert_true(layout.diagnostics().is_clean())
   assert_true(scene.diagnostics().is_strictly_clean())
   assert_true(router.diagnostics().is_strictly_clean())

@@ -1085,6 +1085,20 @@ pub fn[T, K : Hash + Eq] VirtualTree::scroll_by(
 }
 
 ///|
+/// Scrolls vertically by the minimum amount needed so that visible row
+/// `visible_index` (in `0 ..< visible_count()`) is completely inside the
+/// viewport.
+pub fn[T, K : Hash + Eq] VirtualTree::scroll_index_into_view(
+  self : VirtualTree[T, K],
+  visible_index : Int32,
+) -> Bool {
+  if !self.is_live() {
+    return false
+  }
+  self.inner_list.scroll_index_into_view(visible_index)
+}
+
+///|
 pub fn[T, K : Hash + Eq] VirtualTree::set_viewport_size(
   self : VirtualTree[T, K],
   width : Double,

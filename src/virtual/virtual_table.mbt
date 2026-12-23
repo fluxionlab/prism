@@ -901,6 +901,20 @@ pub fn[T, K : Hash + Eq] VirtualTable::scroll_by(
 }
 
 ///|
+/// Scrolls the table body vertically by the minimum amount needed so that row
+/// `index` is completely visible inside `body_viewport_height()`, leaving the
+/// header pinned.
+pub fn[T, K : Hash + Eq] VirtualTable::scroll_index_into_view(
+  self : VirtualTable[T, K],
+  index : Int32,
+) -> Bool {
+  if !self.is_live() {
+    return false
+  }
+  self.body_list.scroll_index_into_view(index)
+}
+
+///|
 /// Updates the outer table viewport dimensions and synchronizes header and body.
 pub fn[T, K : Hash + Eq] VirtualTable::set_viewport_size(
   self : VirtualTable[T, K],

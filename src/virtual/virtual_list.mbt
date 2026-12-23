@@ -1472,6 +1472,45 @@ pub fn[T, K : Hash + Eq] VirtualList::scroll_by(
 }
 
 ///|
+/// Scrolls vertically by the minimum amount needed so that row `index` is
+/// completely inside the viewport.
+///
+/// - Returns `false` without changing `scroll_y` when disposed, `index` is
+///   out of bounds, or `viewport_height <= 0.0`.
+/// - Keeps `scroll_y` unchanged (zero jitter) and returns `true` when the row
+///   already lies completely within `[scroll_y, scroll_y + viewport_height]`.
+/// - Aligns the row's top edge to the viewport top when above the viewport or
+///   when the row is taller than the viewport (`row_height > viewport_height`).
+/// - Aligns the row's bottom edge to the viewport bottom when below the
+///   viewport.
+pub fn[T, K : Hash + Eq] VirtualList::scroll_index_into_view(
+  self : VirtualList[T, K],
+  index : Int32,
+) -> Bool {
+  if !self.is_live() || index < 0 || index >= self.keys.length() {
+    return false
+  }
+  let vh = self.viewport_height
+  if !(vh > 0.0) {
+    return false
+  }
+  let h = match self.heights.height_at(index) {
+    Some(v) => v
+    None => return false
+  }
+  let top = self.heights.offset_of(index)
+  let cur = self.scroll_y
+  if top >= cur && top + h <= cur + vh {
+    return true
+  }
+  let target = if top < cur || h > vh { top } else { top + h - vh }
+  if target != cur {
+    ignore(self.set_scroll_y(target))
+  }
+  true
+}
+
+///|
 /// Updates viewport dimensions, clip rect, and layout style, then reconciles.
 pub fn[T, K : Hash + Eq] VirtualList::set_viewport_size(
   self : VirtualList[T, K],

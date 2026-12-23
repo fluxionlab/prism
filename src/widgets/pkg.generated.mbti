@@ -10,6 +10,7 @@ import {
   "fluxionlab/locus/math",
   "fluxionlab/locus/primitive",
   "fluxionlab/locus/scene",
+  "fluxionlab/prism/focus",
   "fluxionlab/prism/wire",
   "moonbitlang/core/debug",
 }
@@ -44,11 +45,15 @@ pub struct ContextMenu {
   // private fields
 }
 pub fn ContextMenu::backdrop_policy(Self) -> BackdropPolicy
+pub fn ContextMenu::bind_key_navigation(Self, @focus.FocusManager, target? : @focus.FocusId, scope? : @core.OwnerScope) -> @focus.KeyListenerId
 pub fn ContextMenu::bind_right_click_trigger(Self, @math.SceneNodeId, (@input.PointerEvent) -> Array[ContextMenuItem], placement? : OverlayPlacement, scope? : @core.OwnerScope) -> @input.ListenerHandle
 pub fn ContextMenu::close(Self) -> Bool
 pub fn ContextMenu::current_placement(Self) -> OverlayPlacement?
 pub fn ContextMenu::current_rect(Self) -> @math.Rect?
 pub fn ContextMenu::dispose(Self) -> Unit
+pub fn ContextMenu::handle_key_context(Self, @focus.KeyEventContext) -> Bool
+pub fn ContextMenu::handle_key_event(Self, @focus.KeyEvent) -> Bool
+pub fn ContextMenu::highlighted_item_id(Self) -> String?
 pub fn ContextMenu::hovered_item_id(Self) -> String?
 pub fn ContextMenu::is_disposed(Self) -> Bool
 pub fn ContextMenu::is_open(Self) -> Bool
@@ -64,6 +69,7 @@ pub fn ContextMenu::open_for_node(Self, @math.SceneNodeId, Array[ContextMenuItem
 pub fn ContextMenu::panel_scene(Self) -> @math.SceneNodeId?
 pub fn ContextMenu::scope(Self) -> @core.OwnerScope
 pub fn ContextMenu::scrim_scene(Self) -> @math.SceneNodeId?
+pub fn ContextMenu::set_highlighted_item(Self, String?) -> Bool
 pub fn ContextMenu::stats(Self) -> ContextMenuStats
 pub fn ContextMenu::try_new(OverlayLayer, owner~ : @core.OwnerScope, config? : ContextMenuConfig, on_select? : ((String) -> Unit)?, on_open? : ((@math.Rect, OverlayPlacement) -> Unit)?, on_close? : ((OverlayDismissReason) -> Unit)?) -> Result[Self, WidgetError]
 

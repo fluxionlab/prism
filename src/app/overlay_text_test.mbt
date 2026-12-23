@@ -448,3 +448,183 @@ test "M-02.1 custom VirtualHost app: OverlayLayer + ContextMenu (shortcuts/check
   assert_eq(diag.pool_violations, 0)
   assert_eq(host.text_pool().active_count(), 0)
 }
+
+///|
+test "M-03.1 E-02 VirtualHost ContextMenu keyboard navigation via HostEvent::KeyEvent and strictly clean teardown" {
+  let menu_ref : Ref[@widgets.ContextMenu?] = Ref(None)
+  let selected : Array[String] = []
+  let close_reasons : Array[@widgets.OverlayDismissReason] = []
+  let host = @app.VirtualHost::new(
+    ctx => {
+      let layer = @app.overlay_layer(ctx).unwrap()
+      let root_focus = ctx.register_focus_node(focusable=true, key="menu-root")
+      ignore(ctx.focus_manager().focus(root_focus))
+
+      let panel = @app.box(ctx)
+        ..style(
+          @layout.block_style().with_size(
+            @layout.px(400.0),
+            @layout.px(300.0),
+          ),
+        )
+        ..background(@locus.Color::from_rgb8(244, 246, 250))
+        .handle()
+
+      let menu = @widgets.ContextMenu::try_new(
+        layer,
+        owner=ctx.scope(),
+        config=@widgets.ContextMenuConfig::new(
+          width=180.0,
+          item_height=28.0,
+          close_on_select=true,
+        ),
+        on_select=Some(id => selected.push(id)),
+        on_close=Some(reason => close_reasons.push(reason)),
+      ).unwrap()
+      menu_ref.val = Some(menu)
+
+      let items = [
+        @widgets.ContextMenuItem::action("rename", "Rename"),
+        @widgets.ContextMenuItem::separator(),
+        @widgets.ContextMenuItem::action(
+          "locked",
+          "Locked Action",
+          disabled=true,
+        ),
+        @widgets.ContextMenuItem::action("delete", "Delete"),
+      ]
+      ignore(
+        menu.bind_right_click_trigger(
+          panel.scene_node(),
+          _ev => items,
+          scope=ctx.scope(),
+        ),
+      )
+      ignore(
+        menu.bind_key_navigation(
+          ctx.focus_manager(),
+          target=root_focus,
+          scope=ctx.scope(),
+        ),
+      )
+    },
+    width=400.0,
+    height=300.0,
+  )
+  ignore(host.render_frame().unwrap())
+  let menu = menu_ref.val.unwrap()
+  assert_false(menu.is_open())
+
+  // Right-click opens menu, then ArrowDown -> ArrowDown (skips separator + disabled) -> Enter activates "delete".
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::PointerDown(
+        pointer_id=0,
+        x=120.0,
+        y=100.0,
+        button=@locus.MouseButton::Right,
+        click_count=1,
+        modifiers=0,
+      ),
+    )
+    .unwrap(),
+  )
+  assert_true(menu.is_open())
+  assert_eq(menu.highlighted_item_id(), None)
+
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_ARROW_DOWN,
+        key_arg=0,
+        modifiers=0,
+        text="",
+      ),
+    )
+    .unwrap(),
+  )
+  assert_true(host.last_key_handled())
+  assert_eq(menu.highlighted_item_id(), Some("rename"))
+
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_ARROW_DOWN,
+        key_arg=0,
+        modifiers=0,
+        text="",
+      ),
+    )
+    .unwrap(),
+  )
+  assert_true(host.last_key_handled())
+  assert_eq(menu.highlighted_item_id(), Some("delete"))
+
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_ENTER,
+        key_arg=0,
+        modifiers=0,
+        text="",
+      ),
+    )
+    .unwrap(),
+  )
+  assert_true(host.last_key_handled())
+  assert_false(menu.is_open())
+  assert_eq(selected, ["delete"])
+  assert_eq(close_reasons, [@widgets.OverlayDismissReason::ItemSelected])
+
+  // Re-open via right-click and dismiss with Escape.
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::PointerDown(
+        pointer_id=0,
+        x=120.0,
+        y=100.0,
+        button=@locus.MouseButton::Right,
+        click_count=1,
+        modifiers=0,
+      ),
+    )
+    .unwrap(),
+  )
+  assert_true(menu.is_open())
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_ESCAPE,
+        key_arg=0,
+        modifiers=0,
+        text="",
+      ),
+    )
+    .unwrap(),
+  )
+  assert_true(host.last_key_handled())
+  assert_false(menu.is_open())
+  assert_eq(
+    close_reasons,
+    [
+      @widgets.OverlayDismissReason::ItemSelected,
+      @widgets.OverlayDismissReason::Programmatic,
+    ],
+  )
+
+  ignore(host.send_event(@wire.HostEvent::Close).unwrap())
+  let diag = host.diagnostics()
+  assert_true(diag.is_all_strictly_clean())
+  assert_eq(diag.pool_active_count, 0)
+  assert_eq(diag.pool_violations, 0)
+}

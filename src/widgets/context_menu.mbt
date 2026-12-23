@@ -218,6 +218,14 @@ pub(all) struct ContextMenuStats {
 }
 
 ///|
+priv struct ActiveMenuItem {
+  id : String
+  node : @locus.SceneNodeId
+  disabled : Bool
+  base_visual : @locus.NodeVisual
+}
+
+///|
 priv struct ActiveContextMenu {
   open_scope : @delta.OwnerScope
   scrim_scene : @locus.SceneNodeId
@@ -227,7 +235,10 @@ priv struct ActiveContextMenu {
   item_label_scenes : Map[String, @locus.SceneNodeId]
   item_shortcut_scenes : Map[String, @locus.SceneNodeId]
   item_check_scenes : Map[String, @locus.SceneNodeId]
+  action_items : Array[ActiveMenuItem]
+  action_index_by_id : Map[String, Int32]
   mut hovered_item_id : String?
+  mut highlighted_item_id : String?
   rect : @locus.Rect
   placement : OverlayPlacement
 }
@@ -559,6 +570,8 @@ fn ContextMenu::open_at_coords(
   let item_label_scenes : Map[String, @locus.SceneNodeId] = Map([])
   let item_shortcut_scenes : Map[String, @locus.SceneNodeId] = Map([])
   let item_check_scenes : Map[String, @locus.SceneNodeId] = Map([])
+  let action_items : Array[ActiveMenuItem] = []
+  let action_index_by_id : Map[String, Int32] = Map([])
   let active : ActiveContextMenu = {
     open_scope,
     scrim_scene,
@@ -568,7 +581,10 @@ fn ContextMenu::open_at_coords(
     item_label_scenes,
     item_shortcut_scenes,
     item_check_scenes,
+    action_items,
+    action_index_by_id,
     hovered_item_id: None,
+    highlighted_item_id: None,
     rect: placed.rect,
     placement: placed.resolved_placement,
   }
@@ -609,6 +625,9 @@ fn ContextMenu::open_at_coords(
         ignore(self.layer.scene.append_child(panel_scene, item_node))
         item_scenes.push(item_node)
         item_by_id.set(id, item_node)
+        let action_idx = action_items.length()
+        action_items.push({ id, node: item_node, disabled, base_visual: item_vis })
+        action_index_by_id.set(id, action_idx)
 
         match layout_pair {
           Some((eng, panel_layout)) => {
@@ -749,22 +768,7 @@ fn ContextMenu::open_at_coords(
               @locus.PointerEventKind::Enter,
               _ => {
                 active.hovered_item_id = Some(id)
-                if self.layer.scene.contains(item_node) {
-                  let hover_fill = if cfg.hover_color.is_transparent() {
-                    @locus.Paint::none()
-                  } else {
-                    @locus.Paint::solid(cfg.hover_color)
-                  }
-                  ignore(
-                    self.layer.scene.set_visual(
-                      item_node,
-                      @locus.NodeVisual::from_box(
-                        @locus.BoxVisual::new(fill=hover_fill),
-                        pointer_events=@locus.PointerEvents::Auto,
-                      ),
-                    ),
-                  )
-                }
+                ignore(self.set_highlighted_internal(active, Some(id)))
               },
               scope=open_scope,
             ),
@@ -777,8 +781,8 @@ fn ContextMenu::open_at_coords(
                 if active.hovered_item_id == Some(id) {
                   active.hovered_item_id = None
                 }
-                if self.layer.scene.contains(item_node) {
-                  ignore(self.layer.scene.set_visual(item_node, item_vis))
+                if active.highlighted_item_id == Some(id) {
+                  ignore(self.set_highlighted_internal(active, None))
                 }
               },
               scope=open_scope,
@@ -798,12 +802,7 @@ fn ContextMenu::open_at_coords(
                 self.disabled_click_count = self.disabled_click_count + 1
                 return
               }
-              self.select_count = self.select_count + 1
-              self.last_selected_id = Some(id)
-              if cfg.close_on_select {
-                ignore(self.close_internal(ItemSelected, false))
-              }
-              ignore(self.on_select.call(id))
+              self.activate_item(id)
             },
             scope=open_scope,
           ),
@@ -1030,6 +1029,379 @@ pub fn ContextMenu::item_scenes(
     Some(a) => a.item_scenes.copy()
     None => []
   }
+}
+
+///|
+fn ContextMenu::apply_item_highlight_visual(
+  self : ContextMenu,
+  active : ActiveContextMenu,
+  id : String,
+  highlighted : Bool,
+) -> Unit {
+  let idx = match active.action_index_by_id.get(id) {
+    Some(i) => i
+    None => return
+  }
+  if idx < 0 || idx >= active.action_items.length() {
+    return
+  }
+  let item = active.action_items[idx]
+  if !self.layer.scene.contains(item.node) {
+    return
+  }
+  if highlighted && !item.disabled {
+    let hover_fill = if self.config.hover_color.is_transparent() {
+      @locus.Paint::none()
+    } else {
+      @locus.Paint::solid(self.config.hover_color)
+    }
+    ignore(
+      self.layer.scene.set_visual(
+        item.node,
+        @locus.NodeVisual::from_box(
+          @locus.BoxVisual::new(fill=hover_fill),
+          pointer_events=@locus.PointerEvents::Auto,
+        ),
+      ),
+    )
+  } else {
+    ignore(self.layer.scene.set_visual(item.node, item.base_visual))
+  }
+}
+
+///|
+fn ContextMenu::set_highlighted_internal(
+  self : ContextMenu,
+  active : ActiveContextMenu,
+  target_id : String?,
+) -> Bool {
+  match target_id {
+    Some(id) =>
+      match active.action_index_by_id.get(id) {
+        Some(idx) if idx >= 0 &&
+          idx < active.action_items.length() &&
+          !active.action_items[idx].disabled => ()
+        _ => return false
+      }
+    None => ()
+  }
+  let prev_id = active.highlighted_item_id
+  if prev_id == target_id {
+    match target_id {
+      Some(id) => self.apply_item_highlight_visual(active, id, true)
+      None => ()
+    }
+    return true
+  }
+  match prev_id {
+    Some(pid) => self.apply_item_highlight_visual(active, pid, false)
+    None => ()
+  }
+  active.highlighted_item_id = target_id
+  match target_id {
+    Some(nid) => self.apply_item_highlight_visual(active, nid, true)
+    None => ()
+  }
+  true
+}
+
+///|
+fn ContextMenu::activate_item(self : ContextMenu, id : String) -> Unit {
+  self.select_count = self.select_count + 1
+  self.last_selected_id = Some(id)
+  if self.config.close_on_select {
+    ignore(self.close_internal(ItemSelected, false))
+  }
+  ignore(self.on_select.call(id))
+}
+
+///|
+fn find_first_enabled_item_id(items : Array[ActiveMenuItem]) -> String? {
+  for i = 0; i < items.length(); i = i + 1 {
+    if !items[i].disabled {
+      return Some(items[i].id)
+    }
+  }
+  None
+}
+
+///|
+fn find_last_enabled_item_id(items : Array[ActiveMenuItem]) -> String? {
+  for i = items.length() - 1; i >= 0; i = i - 1 {
+    if !items[i].disabled {
+      return Some(items[i].id)
+    }
+  }
+  None
+}
+
+///|
+fn find_stepped_enabled_item_id(
+  items : Array[ActiveMenuItem],
+  index_by_id : Map[String, Int32],
+  current : String?,
+  delta : Int32,
+) -> String? {
+  let len = items.length()
+  if len == 0 {
+    return None
+  }
+  let cur_idx : Int32 = match current {
+    Some(cid) =>
+      match index_by_id.get(cid) {
+        Some(idx) if idx >= 0 && idx < len => idx
+        _ => -1
+      }
+    None => -1
+  }
+  if cur_idx < 0 {
+    return if delta >= 0 {
+      find_first_enabled_item_id(items)
+    } else {
+      find_last_enabled_item_id(items)
+    }
+  }
+  let mut idx = cur_idx
+  for step = 0; step < len; step = step + 1 {
+    idx = (idx + delta % len + len) % len
+    if !items[idx].disabled {
+      return Some(items[idx].id)
+    }
+  }
+  None
+}
+
+///|
+fn resolve_focus_navigation_target(
+  focus : @focus.FocusManager,
+  target : @focus.FocusId?,
+) -> @focus.FocusId? {
+  match target {
+    Some(tid) => if focus.is_alive(tid) { Some(tid) } else { None }
+    None =>
+      match focus.active_domain_root() {
+        Some(root) if focus.is_alive(root) => Some(root)
+        _ =>
+          match focus.focused() {
+            Some(f) if focus.is_alive(f) => {
+              let mut cur = f
+              while true {
+                match focus.parent(cur) {
+                  Some(p) if focus.is_alive(p) => cur = p
+                  _ => break
+                }
+              }
+              Some(cur)
+            }
+            _ => {
+              let roots = focus.root_children()
+              if !roots.is_empty() && focus.is_alive(roots[0]) {
+                Some(roots[0])
+              } else {
+                None
+              }
+            }
+          }
+      }
+  }
+}
+
+///|
+/// Returns the currently highlighted action item ID (coordinated across
+/// keyboard navigation and pointer hover), or `None` when closed or cleared.
+pub fn ContextMenu::highlighted_item_id(self : ContextMenu) -> String? {
+  match self.active {
+    Some(a) => a.highlighted_item_id
+    None => None
+  }
+}
+
+///|
+/// Sets or clears the currently highlighted action item on an open menu.
+///
+/// Returns `true` if the menu is open and `id` is either `None` (clears
+/// highlight) or an enabled action item ID; returns `false` without changing
+/// highlight when closed, disposed, unknown, or targeting a disabled item.
+pub fn ContextMenu::set_highlighted_item(
+  self : ContextMenu,
+  id : String?,
+) -> Bool {
+  if self.is_disposed() {
+    return false
+  }
+  match self.active {
+    Some(active) => self.set_highlighted_internal(active, id)
+    None => false
+  }
+}
+
+///|
+/// Handles keyboard navigation on an open `ContextMenu`:
+/// - `ArrowDown` / `ArrowUp` (Down/Repeat): cycles highlight across enabled
+///   items, skipping separators and disabled items;
+/// - `Home` / `End` (Down/Repeat): jumps to the first/last enabled item;
+/// - `Enter` / `Space` (Down): activates the currently highlighted item and
+///   closes if `config.close_on_select` is `true`;
+/// - `Escape` (Down): dismisses the menu with `OverlayDismissReason::Programmatic`.
+///
+/// Returns `true` iff the menu is open and handled/consumed the key event.
+pub fn ContextMenu::handle_key_event(
+  self : ContextMenu,
+  event : @focus.KeyEvent,
+) -> Bool {
+  if self.is_disposed() {
+    return false
+  }
+  let active = match self.active {
+    Some(a) => a
+    None => return false
+  }
+  if !event.modifiers().is_empty() {
+    return false
+  }
+  match event.key() {
+    @focus.KeyCode::ArrowDown => {
+      if !event.is_down_or_repeat() {
+        return false
+      }
+      match
+        find_stepped_enabled_item_id(
+          active.action_items,
+          active.action_index_by_id,
+          active.highlighted_item_id,
+          1,
+        ) {
+        Some(next_id) =>
+          ignore(self.set_highlighted_internal(active, Some(next_id)))
+        None => ()
+      }
+      true
+    }
+    @focus.KeyCode::ArrowUp => {
+      if !event.is_down_or_repeat() {
+        return false
+      }
+      match
+        find_stepped_enabled_item_id(
+          active.action_items,
+          active.action_index_by_id,
+          active.highlighted_item_id,
+          -1,
+        ) {
+        Some(prev_id) =>
+          ignore(self.set_highlighted_internal(active, Some(prev_id)))
+        None => ()
+      }
+      true
+    }
+    @focus.KeyCode::Home => {
+      if !event.is_down_or_repeat() {
+        return false
+      }
+      match find_first_enabled_item_id(active.action_items) {
+        Some(first_id) =>
+          ignore(self.set_highlighted_internal(active, Some(first_id)))
+        None => ()
+      }
+      true
+    }
+    @focus.KeyCode::End => {
+      if !event.is_down_or_repeat() {
+        return false
+      }
+      match find_last_enabled_item_id(active.action_items) {
+        Some(last_id) =>
+          ignore(self.set_highlighted_internal(active, Some(last_id)))
+        None => ()
+      }
+      true
+    }
+    @focus.KeyCode::Enter | @focus.KeyCode::Space => {
+      if event.kind() != @focus.KeyEventKind::Down {
+        return false
+      }
+      match active.highlighted_item_id {
+        Some(id) =>
+          match active.action_index_by_id.get(id) {
+            Some(idx) if idx >= 0 &&
+              idx < active.action_items.length() &&
+              !active.action_items[idx].disabled => self.activate_item(id)
+            _ => ()
+          }
+        None => ()
+      }
+      true
+    }
+    @focus.KeyCode::Escape => {
+      if event.kind() != @focus.KeyEventKind::Down {
+        return false
+      }
+      ignore(self.close_internal(Programmatic, false))
+      true
+    }
+    _ => false
+  }
+}
+
+///|
+/// Handles a bubbling `@focus.KeyEventContext` for this `ContextMenu`.
+/// When handled, calls `consume()`, `prevent_default()`, and
+/// `stop_propagation()` on `ctx` and returns `true`.
+pub fn ContextMenu::handle_key_context(
+  self : ContextMenu,
+  ctx : @focus.KeyEventContext,
+) -> Bool {
+  if self.handle_key_event(ctx.event()) {
+    ctx.consume()
+    ctx.prevent_default()
+    ctx.stop_propagation()
+    true
+  } else {
+    false
+  }
+}
+
+///|
+/// Binds keyboard navigation for this `ContextMenu` onto `focus` via
+/// `FocusManager::on_key`, automatically cleaning up when either `scope` or
+/// this `ContextMenu` is disposed.
+///
+/// When `target` is omitted, resolves the active domain root, the root ancestor
+/// of the currently focused node, or the first root focus child.
+pub fn ContextMenu::bind_key_navigation(
+  self : ContextMenu,
+  focus : @focus.FocusManager,
+  target? : @focus.FocusId,
+  scope? : @delta.OwnerScope,
+) -> @focus.KeyListenerId {
+  if self.is_disposed() {
+    return @focus.KeyListenerId::none()
+  }
+  let target_node = match resolve_focus_navigation_target(focus, target) {
+    Some(id) => id
+    None => return @focus.KeyListenerId::none()
+  }
+  let owner = scope.unwrap_or(self.scope)
+  let binding_scope = match self.layer.rt.try_create_child_scope(owner~) {
+    Some(s) => s
+    None => return @focus.KeyListenerId::none()
+  }
+  let bid = self.next_binding_id
+  self.next_binding_id = bid + 1
+  if scope is Some(_) {
+    self.binding_disposers.set(bid, () => binding_scope.dispose())
+  }
+  binding_scope.on_cleanup(() => self.binding_disposers.remove(bid))
+  let lid = focus.on_key(
+    target_node,
+    kctx => ignore(self.handle_key_context(kctx)),
+    scope=binding_scope,
+  )
+  if !lid.is_valid() {
+    binding_scope.dispose()
+    return @focus.KeyListenerId::none()
+  }
+  lid
 }
 
 ///|
