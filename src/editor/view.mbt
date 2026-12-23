@@ -2011,6 +2011,16 @@ pub fn TextEditorView::delete_to_line_start(self : TextEditorView) -> Bool {
 }
 
 ///|
+pub fn TextEditorView::delete_to_line_end(self : TextEditorView) -> Bool {
+  if !self.alive {
+    return false
+  }
+  let changed = self.state.delete_to_line_end()
+  self.after_state_mutation()
+  changed
+}
+
+///|
 pub fn TextEditorView::set_caret(self : TextEditorView, offset : Int32) -> Unit {
   if !self.alive {
     return

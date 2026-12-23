@@ -1182,3 +1182,268 @@ test "REQ-02 monotonic clock: 500ms delayed Tooltip, smooth_scroll=true converge
   ignore(manual_host.close().unwrap())
   assert_true(manual_host.diagnostics().is_all_strictly_clean())
 }
+
+///|
+test "REQ-01 (F-01): macOS Cocoa Ctrl+A/Ctrl+E/Ctrl+K line editing and Windows Ctrl+A non-regression" {
+  // Part A: macOS platform — Ctrl+A, Ctrl+Shift+A, Ctrl+E, Ctrl+Shift+E, Ctrl+K, Ctrl+Shift+K, undo/redo.
+  let mac_ed_ref : Ref[@editor.TextEditorView?] = Ref(None)
+  let mac_host = @app.VirtualHost::new(
+    width=480.0,
+    height=200.0,
+    platform=@focus.PlatformKind::MacOS,
+    ctx => {
+      let ed = @app.text_editor(
+        ctx,
+        initial_text="first\nhello world\nthird",
+        config=@editor.EditorConfig::new(single_line=false),
+        focused=true,
+        a11y_name="Mac Cocoa Editor",
+      )
+      mac_ed_ref.val = Some(ed.view)
+    },
+  )
+  let mac_ed = mac_ed_ref.val.unwrap()
+  // Place caret in the middle of line 2 ("hello |world", offset 6 + 6 = 12).
+  mac_ed.set_caret(12)
+
+  // Ctrl+A -> move to logical line start (offset 6), consumed, no character inserted even if text is non-empty.
+  ignore(
+    mac_host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_CHAR,
+        key_arg='a'.to_int(),
+        modifiers=@wire.MODIFIER_CTRL,
+        text="a",
+      ),
+    )
+    .unwrap(),
+  )
+  assert_true(mac_host.last_key_handled())
+  assert_eq(mac_ed.state().committed_text(), "first\nhello world\nthird")
+  assert_eq(mac_ed.state().caret_offset(), 6)
+  assert_true(mac_ed.state().selection().is_collapsed())
+
+  // Ctrl+Shift+E -> extend selection to logical line end (6..17).
+  ignore(
+    mac_host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_CHAR,
+        key_arg='E'.to_int(),
+        modifiers=@wire.MODIFIER_CTRL | @wire.MODIFIER_SHIFT,
+        text="E",
+      ),
+    )
+    .unwrap(),
+  )
+  assert_true(mac_host.last_key_handled())
+  assert_eq(mac_ed.state().selection().anchor, 6)
+  assert_eq(mac_ed.state().selection().focus, 17)
+
+  // Ctrl+E -> collapse to logical line end (17).
+  ignore(
+    mac_host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_CHAR,
+        key_arg='e'.to_int(),
+        modifiers=@wire.MODIFIER_CTRL,
+        text="",
+      ),
+    )
+    .unwrap(),
+  )
+  assert_true(mac_host.last_key_handled())
+  assert_eq(mac_ed.state().caret_offset(), 17)
+  assert_true(mac_ed.state().selection().is_collapsed())
+
+  // Ctrl+Shift+A -> extend selection back to logical line start (anchor=17, focus=6).
+  ignore(
+    mac_host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_CHAR,
+        key_arg='A'.to_int(),
+        modifiers=@wire.MODIFIER_CTRL | @wire.MODIFIER_SHIFT,
+        text="",
+      ),
+    )
+    .unwrap(),
+  )
+  assert_true(mac_host.last_key_handled())
+  assert_eq(mac_ed.state().selection().anchor, 17)
+  assert_eq(mac_ed.state().selection().focus, 6)
+
+  // Collapse caret at offset 11 ("hello| world"), then Ctrl+Shift+K must NOT delete to line end and must NOT insert 'K'.
+  mac_ed.set_caret(11)
+  ignore(
+    mac_host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_CHAR,
+        key_arg='K'.to_int(),
+        modifiers=@wire.MODIFIER_CTRL | @wire.MODIFIER_SHIFT,
+        text="K",
+      ),
+    )
+    .unwrap(),
+  )
+  assert_false(mac_host.last_key_handled())
+  assert_eq(mac_ed.state().committed_text(), "first\nhello world\nthird")
+  assert_eq(mac_ed.state().caret_offset(), 11)
+
+  // Ctrl+K -> deletes " world" to end of line 2 atomically, consumed, no text inserted.
+  ignore(
+    mac_host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_CHAR,
+        key_arg='k'.to_int(),
+        modifiers=@wire.MODIFIER_CTRL,
+        text="k",
+      ),
+    )
+    .unwrap(),
+  )
+  assert_true(mac_host.last_key_handled())
+  assert_eq(mac_ed.state().committed_text(), "first\nhello\nthird")
+  assert_eq(mac_ed.state().caret_offset(), 11)
+
+  // Second Ctrl+K at logical line end -> consumed without deleting '\n' or inserting 'k'.
+  ignore(
+    mac_host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_CHAR,
+        key_arg='k'.to_int(),
+        modifiers=@wire.MODIFIER_CTRL,
+        text="",
+      ),
+    )
+    .unwrap(),
+  )
+  assert_true(mac_host.last_key_handled())
+  assert_eq(mac_ed.state().committed_text(), "first\nhello\nthird")
+
+  // Cmd+Z undoes Ctrl+K in one atomic step; Cmd+Shift+Z redoes it.
+  ignore(
+    mac_host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_CHAR,
+        key_arg='z'.to_int(),
+        modifiers=@wire.MODIFIER_META,
+        text="",
+      ),
+    )
+    .unwrap(),
+  )
+  assert_eq(mac_ed.state().committed_text(), "first\nhello world\nthird")
+  assert_eq(mac_ed.state().caret_offset(), 11)
+
+  // Ctrl+Alt+K / Ctrl+Meta+K must NOT trigger macOS Cocoa Ctrl+K delete_to_line_end.
+  ignore(
+    mac_host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_CHAR,
+        key_arg='k'.to_int(),
+        modifiers=@wire.MODIFIER_CTRL | @wire.MODIFIER_META,
+        text="",
+      ),
+    )
+    .unwrap(),
+  )
+  assert_false(mac_host.last_key_handled())
+  assert_eq(mac_ed.state().committed_text(), "first\nhello world\nthird")
+
+  mac_ed_ref.val = None
+  ignore(mac_host.close().unwrap())
+  assert_true(mac_host.diagnostics().is_all_strictly_clean())
+
+  // Part B: Windows platform — Ctrl+A remains Select All; Ctrl+E / Ctrl+K do NOT trigger macOS Cocoa editing.
+  let win_ed_ref : Ref[@editor.TextEditorView?] = Ref(None)
+  let win_host = @app.VirtualHost::new(
+    width=480.0,
+    height=200.0,
+    platform=@focus.PlatformKind::Windows,
+    ctx => {
+      let ed = @app.text_editor(
+        ctx,
+        initial_text="first\nhello world\nthird",
+        config=@editor.EditorConfig::new(single_line=false),
+        focused=true,
+        a11y_name="Win Editor",
+      )
+      win_ed_ref.val = Some(ed.view)
+    },
+  )
+  let win_ed = win_ed_ref.val.unwrap()
+  win_ed.set_caret(11)
+
+  // Windows Ctrl+A -> selects entire document (0..23), NOT line start.
+  ignore(
+    win_host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_CHAR,
+        key_arg='a'.to_int(),
+        modifiers=@wire.MODIFIER_CTRL,
+        text="",
+      ),
+    )
+    .unwrap(),
+  )
+  assert_true(win_host.last_key_handled())
+  assert_eq(win_ed.state().selected_range(), @editor.TextRange::new(0, 23))
+
+  // Windows Ctrl+K and Ctrl+E do NOT delete or move caret.
+  win_ed.set_caret(11)
+  ignore(
+    win_host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_CHAR,
+        key_arg='k'.to_int(),
+        modifiers=@wire.MODIFIER_CTRL,
+        text="",
+      ),
+    )
+    .unwrap(),
+  )
+  assert_false(win_host.last_key_handled())
+  assert_eq(win_ed.state().committed_text(), "first\nhello world\nthird")
+  assert_eq(win_ed.state().caret_offset(), 11)
+
+  ignore(
+    win_host
+    .send_event(
+      @wire.HostEvent::KeyEvent(
+        key_kind=@wire.KEY_KIND_DOWN,
+        key_code_tag=@wire.KEY_CODE_CHAR,
+        key_arg='e'.to_int(),
+        modifiers=@wire.MODIFIER_CTRL,
+        text="",
+      ),
+    )
+    .unwrap(),
+  )
+  assert_false(win_host.last_key_handled())
+  assert_eq(win_ed.state().caret_offset(), 11)
+
+  win_ed_ref.val = None
+  ignore(win_host.close().unwrap())
+  assert_true(win_host.diagnostics().is_all_strictly_clean())
+}

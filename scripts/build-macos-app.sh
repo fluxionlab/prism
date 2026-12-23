@@ -553,6 +553,7 @@ COMMON_FLAGS=(
 )
 LINK_FRAMEWORKS=(
   -framework Cocoa
+  -framework Carbon
   -framework CoreText
   -framework CoreGraphics
   -framework CoreFoundation

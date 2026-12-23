@@ -543,6 +543,7 @@ OBJC_EOF
 
   clang -fobjc-arc "${MACOS_OBJS[@]}" "$ARCHIVE_PATH" \
     -framework Cocoa \
+    -framework Carbon \
     -framework CoreText \
     -framework CoreGraphics \
     -framework CoreFoundation \

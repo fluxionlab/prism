@@ -445,6 +445,32 @@ fn AppCore::handle_editor_key_event(
     return
   }
 
+  // macOS Cocoa line-editing shortcuts (`Ctrl+A` / `Ctrl+E` / `Ctrl+K`)
+  if platform == @focus.PlatformKind::MacOS &&
+    mods.ctrl() &&
+    !mods.meta() &&
+    !mods.alt() {
+    if key == @focus.KeyCode::char("a") {
+      ignore(view.move_line_start(extend_selection=mods.shift()))
+      self.mark_editor_visuals_dirty(ed_id)
+      ctx.consume()
+      ctx.stop_propagation()
+      return
+    } else if key == @focus.KeyCode::char("e") {
+      ignore(view.move_line_end(extend_selection=mods.shift()))
+      self.mark_editor_visuals_dirty(ed_id)
+      ctx.consume()
+      ctx.stop_propagation()
+      return
+    } else if key == @focus.KeyCode::char("k") && !mods.shift() {
+      ignore(view.delete_to_line_end())
+      self.mark_editor_visuals_dirty(ed_id)
+      ctx.consume()
+      ctx.stop_propagation()
+      return
+    }
+  }
+
   let is_mac_cmd = platform == @focus.PlatformKind::MacOS &&
     mods.meta() &&
     !mods.ctrl() &&

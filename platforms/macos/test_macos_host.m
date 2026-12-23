@@ -8433,8 +8433,10 @@ static void test_m01_2_macos_keydown_ime_input_context_and_option_chars(void) {
       "m01_2 setMarkedText('ni') ok");
   CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 1, "m01_2 hasMarkedText == 1");
   int32_t routed_before_marked_key = prism_macos_host_get_stats(host).ns_ime_keydown_routed_count;
+  /* Use unbound Ctrl+Q (`Ctrl+A` is bound to macOS Cocoa `move_line_start` per REQ-01/D-07). */
+  const uint16_t k_q[1] = {'q'};
   CHECK_EQ_I32(
-      prism_macos_host_send_ns_key_down(host, 0x00, k_a, 1, k_a, 1, PRISM_MODIFIER_CTRL, 0),
+      prism_macos_host_send_ns_key_down(host, 0x0C, k_q, 1, k_q, 1, PRISM_MODIFIER_CTRL, 0),
       PRISM_OK,
       "m01_2 keyDown while has_marked_text==1 ok");
   CHECK_EQ_I32(prism_macos_host_get_stats(host).ns_ime_keydown_routed_count, routed_before_marked_key + 1,
@@ -13927,6 +13929,344 @@ static void test_m04_macos_app_dual_window_video_popup_sandwich_headless_matrix(
   printf("  [ok] m04_macos_app_dual_window_video_popup_sandwich_headless_matrix (overlap_dismiss+video+wake+close+destroy=OK, live=0)\n");
 }
 
+static void run_f02_shortcut_suite_for_mode(int32_t vsync_coalescing, const char *label) {
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(4), PRISM_OK, "f02: configure shortcut probe mode 4");
+
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_CUSTOM);
+  cfg.logical_width = 480.0;
+  cfg.logical_height = 240.0;
+  cfg.scale_factor = 1.0;
+  cfg.use_isolated_pasteboard = 1;
+  cfg.vsync_coalescing = vsync_coalescing;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "f02: create shortcut probe host");
+  if (host == NULL) {
+    (void)prism_bridge_probe_configure_external_app(0);
+    return;
+  }
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "f02: initial render");
+
+  @autoreleasepool {
+    NSWindow *win = prism_macos_host_get_nswindow(host);
+    NSView *view = prism_macos_host_get_nsview(host);
+    int32_t dummy_rendered = 0;
+
+    /* Helper macro to flush frame when vsync_coalescing == 1 so drawn text reflects updated atoms. */
+    #define F02_SYNC_FRAME()                                                              \
+      do {                                                                                \
+        if (vsync_coalescing) {                                                           \
+          CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &dummy_rendered), PRISM_OK,      \
+                       "f02: tick_vsync flush");                                          \
+        }                                                                                 \
+      } while (0)
+
+    /* 1. Focus-priority standard edit shortcuts: Cmd+A + Cmd+C must go to editor, NOT Edit->Copy menu! */
+    NSEvent *evCmdA = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                       location:NSMakePoint(0.0, 0.0)
+                                  modifierFlags:NSEventModifierFlagCommand
+                                      timestamp:10.0
+                                   windowNumber:[win windowNumber]
+                                        context:nil
+                                     characters:@"a"
+                    charactersIgnoringModifiers:@"a"
+                                      isARepeat:NO
+                                        keyCode:0x00];
+    CHECK([win performKeyEquivalent:evCmdA] == YES, "f02: Cmd+A handled by focused editor");
+    NSEvent *evCmdC = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                       location:NSMakePoint(0.0, 0.0)
+                                  modifierFlags:NSEventModifierFlagCommand
+                                      timestamp:11.0
+                                   windowNumber:[win windowNumber]
+                                        context:nil
+                                     characters:@"c"
+                    charactersIgnoringModifiers:@"c"
+                                      isARepeat:NO
+                                        keyCode:0x08];
+    CHECK([win performKeyEquivalent:evCmdC] == YES, "f02: Cmd+C handled by focused editor");
+    F02_SYNC_FRAME();
+    prism_macos_host_stats_t st = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st.menu_commands_dispatched, 0, "f02: Cmd+C did NOT trigger Edit->Copy menu while editor focused");
+    CHECK(st.editor_priority_shortcuts_handled >= 2, "f02: editor_priority_shortcuts_handled >= 2");
+    uint16_t pb_buf[64];
+    int32_t pb_len = 0;
+    CHECK_EQ_I32(prism_macos_host_pasteboard_read_utf16(host, pb_buf, 64, &pb_len), PRISM_OK, "f02: read pasteboard");
+    CHECK(u16_equals_ascii(pb_buf, pb_len, "hello world\nsecond line"), "f02: Cmd+C copied editor text");
+
+    /* 2. App-declared NSMenu priority: Cmd+S triggers File->Save via ACCELERATOR and returns YES. */
+    int32_t keys_before_menu = st.ns_key_events_handled;
+    NSEvent *evCmdS = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                       location:NSMakePoint(0.0, 0.0)
+                                  modifierFlags:NSEventModifierFlagCommand
+                                      timestamp:12.0
+                                   windowNumber:[win windowNumber]
+                                        context:nil
+                                     characters:@"s"
+                    charactersIgnoringModifiers:@"s"
+                                      isARepeat:NO
+                                        keyCode:0x01];
+    CHECK([win performKeyEquivalent:evCmdS] == YES, "f02: Cmd+S handled by NSMenu");
+    F02_SYNC_FRAME();
+    st = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st.menu_commands_dispatched, 1, "f02: Cmd+S dispatched via NSMenu");
+    CHECK_EQ_I32(st.menu_commands_via_accelerator, 1, "f02: Cmd+S reported ACCELERATOR");
+    CHECK_EQ_I32(st.ns_key_events_handled, keys_before_menu, "f02: Cmd+S did not fall through to KeyEvent");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "SHORTCUT_HITS=0 MENU_HITS=1 LAST=menu-save") > 0,
+          "f02: MoonBit received menu-save");
+
+    /* 3. Non-menu Cmd+1..9 shortcuts via [win performKeyEquivalent:] / [view performKeyEquivalent:] return YES. */
+    const uint16_t digit_vk[9] = {0x12, 0x13, 0x14, 0x15, 0x17, 0x16, 0x1A, 0x1C, 0x19};
+    int32_t expected_hits = 0;
+    for (int d = 0; d < 9; d++) {
+      NSString *ds = [NSString stringWithFormat:@"%d", d + 1];
+      NSEvent *evD = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                      location:NSMakePoint(0.0, 0.0)
+                                 modifierFlags:NSEventModifierFlagCommand
+                                     timestamp:(20.0 + (double)d)
+                                  windowNumber:[win windowNumber]
+                                       context:nil
+                                    characters:ds
+                   charactersIgnoringModifiers:ds
+                                     isARepeat:NO
+                                       keyCode:digit_vk[d]];
+      BOOL ok = (d % 2 == 0) ? [win performKeyEquivalent:evD] : [view performKeyEquivalent:evD];
+      CHECK(ok == YES, "f02: non-menu Cmd+1..9 performKeyEquivalent: returns YES");
+      expected_hits += 1;
+      F02_SYNC_FRAME();
+      char expect_txt[64];
+      snprintf(expect_txt, sizeof(expect_txt), "SHORTCUT_HITS=%d MENU_HITS=1 LAST=cmd-%d",
+               expected_hits, d + 1);
+      CHECK(prism_macos_host_find_drawn_text_id_ascii(host, expect_txt) > 0,
+            "f02: MoonBit FocusManager handled Cmd+1..9");
+    }
+
+    /* 4. Shift-punctuation base-key normalization: BOTH live Carbon UCKeyTranslate (pass=0) and ANSI fallback (pass=1). */
+    const struct {
+      uint16_t vk;
+      const char *shifted_str;
+      int32_t expected_base;
+      NSEventModifierFlags ns_mods;
+      int32_t expected_prism_mods;
+      const char *label_name;
+    } punct_cases[7] = {
+        {0x21, "{", '[', NSEventModifierFlagCommand | NSEventModifierFlagShift,
+         PRISM_MODIFIER_META | PRISM_MODIFIER_SHIFT, "cmd-shift-["},
+        {0x1E, "}", ']', NSEventModifierFlagCommand | NSEventModifierFlagShift,
+         PRISM_MODIFIER_META | PRISM_MODIFIER_SHIFT, "cmd-shift-]"},
+        {0x18, "+", '=', NSEventModifierFlagCommand | NSEventModifierFlagShift,
+         PRISM_MODIFIER_META | PRISM_MODIFIER_SHIFT, "cmd-shift-="},
+        {0x1B, "_", '-', NSEventModifierFlagCommand | NSEventModifierFlagShift,
+         PRISM_MODIFIER_META | PRISM_MODIFIER_SHIFT, "cmd-shift--"},
+        {0x29, ":", ';', NSEventModifierFlagCommand | NSEventModifierFlagShift,
+         PRISM_MODIFIER_META | PRISM_MODIFIER_SHIFT, "cmd-shift-;"},
+        {0x2C, "?", '/', NSEventModifierFlagCommand | NSEventModifierFlagShift,
+         PRISM_MODIFIER_META | PRISM_MODIFIER_SHIFT, "cmd-shift-/"},
+        {0x21, "{", '[', NSEventModifierFlagControl | NSEventModifierFlagShift,
+         PRISM_MODIFIER_CTRL | PRISM_MODIFIER_SHIFT, "ctrl-shift-["},
+    };
+    for (int pass = 0; pass < 2; pass++) {
+      CHECK_EQ_I32(prism_macos_host_set_disable_keyboard_layout_for_test(host, pass), PRISM_OK,
+                   "f02: toggle keyboard layout fallback");
+      for (int i = 0; i < 7; i++) {
+        NSString *s = [NSString stringWithUTF8String:punct_cases[i].shifted_str];
+        NSEvent *evP = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                        location:NSMakePoint(0.0, 0.0)
+                                   modifierFlags:punct_cases[i].ns_mods
+                                       timestamp:(40.0 + (double)(pass * 10 + i))
+                                    windowNumber:[win windowNumber]
+                                         context:nil
+                                      characters:s
+                     charactersIgnoringModifiers:s
+                                       isARepeat:NO
+                                         keyCode:punct_cases[i].vk];
+        CHECK([win performKeyEquivalent:evP] == YES,
+              "f02: Shift-punctuation shortcut performKeyEquivalent: returns YES");
+        expected_hits += 1;
+        F02_SYNC_FRAME();
+        st = prism_macos_host_get_stats(host);
+        CHECK_EQ_I32(st.last_key_event_tag, PRISM_KEY_CODE_CHAR, "f02: normalized tag == CHAR");
+        CHECK_EQ_I32(st.last_key_event_arg, punct_cases[i].expected_base,
+                     "f02: normalized arg == unshifted base scalar");
+        CHECK_EQ_I32(st.last_key_event_mods, punct_cases[i].expected_prism_mods,
+                     "f02: mods preserved PRISM_MODIFIER_SHIFT");
+        CHECK_EQ_I32(st.last_key_event_text_len, 0, "f02: shortcut has empty text payload");
+        char expect_txt[96];
+        snprintf(expect_txt, sizeof(expect_txt), "SHORTCUT_HITS=%d MENU_HITS=1 LAST=%s",
+                 expected_hits, punct_cases[i].label_name);
+        CHECK(prism_macos_host_find_drawn_text_id_ascii(host, expect_txt) > 0,
+              "f02: MoonBit matched normalized Shift-punctuation shortcut");
+      }
+    }
+    CHECK_EQ_I32(prism_macos_host_set_disable_keyboard_layout_for_test(host, 0), PRISM_OK,
+                 "f02: restore live keyboard layout");
+
+    /* 5. Unconsumed Cmd+H returns NO, does NOT double-dispatch in NSWindow super OR follow-up keyDown:. */
+    st = prism_macos_host_get_stats(host);
+    int32_t keys_before_h = st.ns_key_events_handled;
+    int32_t dedup_before_h = st.key_equiv_dedup_suppressed_count;
+    NSEvent *evCmdH = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                       location:NSMakePoint(0.0, 0.0)
+                                  modifierFlags:NSEventModifierFlagCommand
+                                      timestamp:100.0
+                                   windowNumber:[win windowNumber]
+                                        context:nil
+                                     characters:@"h"
+                    charactersIgnoringModifiers:@"h"
+                                      isARepeat:NO
+                                        keyCode:0x04];
+    CHECK([win performKeyEquivalent:evCmdH] == NO,
+          "f02: unconsumed Cmd+H performKeyEquivalent: returns NO (does not swallow system Cmd+H)");
+    st = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st.ns_key_events_handled, keys_before_h + 1,
+                 "f02: [win performKeyEquivalent:Cmd+H] dispatched to MoonBit exactly ONCE (no NSWindow super double-dispatch)");
+    CHECK_EQ_I32(prism_bridge_window_last_key_handled(prism_macos_host_get_window_handle(host)), 0,
+                 "f02: Cmd+H last_key_handled == 0");
+
+    /* Follow-up keyDown: with same event (and even a cloned NSEvent with identical fields) must NOT re-dispatch. */
+    NSEvent *evCmdHFollow = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                             location:NSMakePoint(0.0, 0.0)
+                                        modifierFlags:NSEventModifierFlagCommand
+                                            timestamp:100.0
+                                         windowNumber:[win windowNumber]
+                                              context:nil
+                                           characters:@"h"
+                          charactersIgnoringModifiers:@"h"
+                                            isARepeat:NO
+                                              keyCode:0x04];
+    [view keyDown:evCmdHFollow];
+    st = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st.ns_key_events_handled, keys_before_h + 1,
+                 "f02: follow-up keyDown: after performKeyEquivalent: NO did NOT double-dispatch");
+    CHECK_EQ_I32(st.key_equiv_dedup_suppressed_count, dedup_before_h + 1,
+                 "f02: dedup counter incremented exactly once");
+
+    /* Subsequent new Cmd+H press (new timestamp) still dispatches cleanly once. */
+    NSEvent *evCmdH2 = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                        location:NSMakePoint(0.0, 0.0)
+                                   modifierFlags:NSEventModifierFlagCommand
+                                       timestamp:101.0
+                                    windowNumber:[win windowNumber]
+                                         context:nil
+                                      characters:@"h"
+                     charactersIgnoringModifiers:@"h"
+                                       isARepeat:NO
+                                         keyCode:0x04];
+    CHECK([win performKeyEquivalent:evCmdH2] == NO, "f02: second Cmd+H returns NO");
+    st = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st.ns_key_events_handled, keys_before_h + 2, "f02: second Cmd+H dispatched once");
+    NSEvent *evCmdH2Up = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                          location:NSMakePoint(0.0, 0.0)
+                                     modifierFlags:NSEventModifierFlagCommand
+                                         timestamp:101.1
+                                      windowNumber:[win windowNumber]
+                                           context:nil
+                                        characters:@"h"
+                       charactersIgnoringModifiers:@"h"
+                                         isARepeat:NO
+                                           keyCode:0x04];
+    [view keyUp:evCmdH2Up];
+
+    /* 6. Real macOS NSEvent Ctrl+A / Ctrl+E / Ctrl+K (F-01) + normal printable Shift+[ ("{") without Cmd/Ctrl! */
+    /* After Step 1's Cmd+A, focus is at EOF on line 2 ("second line"). Ctrl+A moves to line 2 start (12),
+     * Ctrl+E moves to line 2 end (23), Ctrl+A returns to line 2 start (12), and Ctrl+K deletes line 2 ("second line")
+     * leaving "hello world\n". */
+    NSEvent *evCtrlA = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                        location:NSMakePoint(0.0, 0.0)
+                                   modifierFlags:NSEventModifierFlagControl
+                                       timestamp:110.0
+                                    windowNumber:[win windowNumber]
+                                         context:nil
+                                      characters:@"\x01"
+                     charactersIgnoringModifiers:@"a"
+                                       isARepeat:NO
+                                         keyCode:0x00];
+    CHECK([win performKeyEquivalent:evCtrlA] == YES, "f01+f02: Ctrl+A consumed via performKeyEquivalent:");
+    NSEvent *evCtrlE = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                        location:NSMakePoint(0.0, 0.0)
+                                   modifierFlags:NSEventModifierFlagControl
+                                       timestamp:110.5
+                                    windowNumber:[win windowNumber]
+                                         context:nil
+                                      characters:@"\x05"
+                     charactersIgnoringModifiers:@"e"
+                                       isARepeat:NO
+                                         keyCode:0x0E];
+    CHECK([win performKeyEquivalent:evCtrlE] == YES, "f01+f02: Ctrl+E consumed via performKeyEquivalent:");
+    int32_t sel_loc = -1, sel_len = -1;
+    CHECK_EQ_I32(prism_macos_host_ime_selected_range(host, &sel_loc, &sel_len), 1, "f01+f02: sel after Ctrl+E");
+    CHECK_EQ_I32(sel_loc, 23, "f01+f02: Ctrl+E moved caret to end of line 2 (23)");
+    CHECK_EQ_I32(sel_len, 0, "f01+f02: Ctrl+E collapsed selection");
+    CHECK([win performKeyEquivalent:evCtrlA] == YES, "f01+f02: second Ctrl+A consumed");
+    CHECK_EQ_I32(prism_macos_host_ime_selected_range(host, &sel_loc, &sel_len), 1, "f01+f02: sel after second Ctrl+A");
+    CHECK_EQ_I32(sel_loc, 12, "f01+f02: Ctrl+A moved caret to start of line 2 (12)");
+    NSEvent *evCtrlK = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                        location:NSMakePoint(0.0, 0.0)
+                                   modifierFlags:NSEventModifierFlagControl
+                                       timestamp:111.0
+                                    windowNumber:[win windowNumber]
+                                         context:nil
+                                      characters:@"\x0B"
+                     charactersIgnoringModifiers:@"k"
+                                       isARepeat:NO
+                                         keyCode:0x28];
+    CHECK([win performKeyEquivalent:evCtrlK] == YES, "f01+f02: Ctrl+K delete_to_line_end consumed");
+    F02_SYNC_FRAME();
+    uint16_t sub_buf[64];
+    int32_t act_start = 0, act_len = 0, sub_len = 0;
+    CHECK_EQ_I32(
+        prism_macos_host_ime_attributed_substring(host, 0, 64, &act_start, &act_len, sub_buf, 64, &sub_len),
+        PRISM_OK, "f01+f02: read editor text after Ctrl+A + Ctrl+K");
+    CHECK(u16_equals_ascii(sub_buf, sub_len, "hello world\n"),
+          "f01+f02: Ctrl+A + Ctrl+K deleted line 2 while preserving 'hello world\\n'");
+
+    /* Now type normal Shift+[ ("{") without Cmd/Ctrl -> inserts '{' cleanly! */
+    int32_t keys_before_brace = prism_macos_host_get_stats(host).ns_key_events_handled;
+    NSEvent *evShiftLBracket = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                                location:NSMakePoint(0.0, 0.0)
+                                           modifierFlags:NSEventModifierFlagShift
+                                               timestamp:120.0
+                                            windowNumber:[win windowNumber]
+                                                 context:nil
+                                              characters:@"{"
+                             charactersIgnoringModifiers:@"{"
+                                               isARepeat:NO
+                                                 keyCode:0x21];
+    CHECK([win performKeyEquivalent:evShiftLBracket] == NO,
+          "f02: normal Shift+[ (no Cmd/Ctrl) returns NO from performKeyEquivalent:");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).ns_key_events_handled, keys_before_brace,
+                 "f02: normal Shift+[ did NOT dispatch during performKeyEquivalent:");
+    [view keyDown:evShiftLBracket];
+    F02_SYNC_FRAME();
+    CHECK_EQ_I32(
+        prism_macos_host_ime_attributed_substring(host, 0, 64, &act_start, &act_len, sub_buf, 64, &sub_len),
+        PRISM_OK, "f02: read editor text after Shift+[");
+    CHECK(u16_equals_ascii(sub_buf, sub_len, "hello world\n{"),
+          "f02: normal Shift+[ inserted '{' into focused editor without degradation");
+
+    #undef F02_SYNC_FRAME
+  }
+
+  prism_session_diagnostics_t diag;
+  prism_macos_host_stats_t final_st;
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &diag, &final_st), 0, "f02: destroy clean");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "f02: runtime strictly clean");
+  CHECK_EQ_I32(prism_macos_menu_live_object_count(), 0, "f02: menu_live == 0");
+  CHECK_EQ_I32(prism_macos_text_global_live_count(), 0, "f02: ct_live == 0");
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(0), PRISM_OK, "f02: restore external fixture");
+  printf("  [ok] m01_1_f02_perform_key_equiv_shift_punctuation_and_dedup (%s, dedup=%d, menu_accel=%d, ct_live=%d)\n",
+         label,
+         final_st.key_equiv_dedup_suppressed_count,
+         final_st.menu_commands_via_accelerator,
+         prism_macos_text_global_live_count());
+}
+
+static void test_m01_1_f02_perform_key_equiv_shift_punctuation_dedup_and_cocoa_editing(void) {
+  g_tests_run += 1;
+  run_f02_shortcut_suite_for_mode(0, "sync");
+  run_f02_shortcut_suite_for_mode(1, "vsync_coalescing");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "f02: shared runtime strictly clean");
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -14051,6 +14391,8 @@ int main(void) {
     test_m04_macos_app_close_requested_veto_approve_and_non_last_window();
     test_m04_macos_app_deferred_lifecycle_mixed_open_popup_close_and_hooks();
     test_m04_macos_app_dual_window_video_popup_sandwich_headless_matrix();
+    /* M-01.1 (REQ-01/REQ-02, D-01/D-02, R-03): macOS performKeyEquivalent receipt, dedup, Carbon Shift-punctuation normalization & Cocoa editing */
+    test_m01_1_f02_perform_key_equiv_shift_punctuation_dedup_and_cocoa_editing();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();

@@ -77,6 +77,9 @@ NSMenuItem *prism_macos_menu_item_for_command(
 BOOL prism_macos_menu_perform_key_equivalent(
     prism_macos_menu_t *menu,
     NSEvent *event);
+BOOL prism_macos_menu_perform_app_key_equivalent(
+    prism_macos_menu_t *menu,
+    NSEvent *event);
 const prism_menu_tree_t *prism_macos_menu_get_tree(const prism_macos_menu_t *menu);
 prism_macos_menu_stats_t prism_macos_menu_get_stats(const prism_macos_menu_t *menu);
 

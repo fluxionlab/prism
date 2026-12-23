@@ -847,6 +847,30 @@ pub fn TextEditorState::delete_to_line_start(self : TextEditorState) -> Bool {
 }
 
 ///|
+/// Deletes the current selection, or forward from the caret to the end of
+/// the current logical line (macOS `Ctrl+K`), recording an atomic Undo step.
+/// Returns `false` when collapsed at the end of the logical line.
+pub fn TextEditorState::delete_to_line_end(self : TextEditorState) -> Bool {
+  if self.finalize_composition_for_edit() {
+    return false
+  }
+  if !self.selection.is_collapsed() {
+    return self.apply_committed_edit(
+      self.selection.start(),
+      self.selection.end(),
+      "",
+      EditCoalesceKind::Atomic,
+    )
+  }
+  let pos = self.selection.focus
+  let end = line_end_offset(self.committed_text, pos)
+  if pos >= end {
+    return false
+  }
+  self.apply_committed_edit(pos, end, "", EditCoalesceKind::Atomic)
+}
+
+///|
 /// Undoes the most recent edit group, restoring exact text and selection.
 pub fn TextEditorState::undo(self : TextEditorState) -> Bool {
   if !self.undo.can_undo() {

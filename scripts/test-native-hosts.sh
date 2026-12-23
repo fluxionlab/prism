@@ -295,6 +295,7 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
   )
   MACOS_LINK_FRAMEWORKS=(
     -framework Cocoa
+    -framework Carbon
     -framework CoreText
     -framework CoreGraphics
     -framework CoreFoundation

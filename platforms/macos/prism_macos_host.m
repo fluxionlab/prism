@@ -4,6 +4,7 @@
 #import "prism_macos_text.h"
 #import "prism_macos_video.h"
 
+#import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <ImageIO/ImageIO.h>
@@ -193,7 +194,16 @@ struct prism_macos_host {
   int32_t consecutive_surface_recovery_failures;
   int32_t fail_surface_recovery_for_test;
   int32_t disable_display_link_for_test;
+  int32_t disable_keyboard_layout_for_test;
   int32_t fail_next_overlay_raster_for_test;
+
+  /* Anti-double-dispatch token for unconsumed performKeyEquivalent: -> keyDown: (F-02, D-02) */
+  int32_t key_equiv_dedup_valid;
+  NSInteger key_equiv_dedup_window_number;
+  NSTimeInterval key_equiv_dedup_timestamp;
+  uint16_t key_equiv_dedup_keycode;
+  int32_t key_equiv_dedup_mods;
+  int32_t key_equiv_dedup_is_repeat;
 
   /* Monotonic millisecond clock & active timer/animation driver state (REQ-04, D-04) */
   int32_t use_clock_override;
@@ -535,6 +545,177 @@ static int macos_map_special_keycode(uint16_t kc, int32_t *out_tag, int32_t *out
   }
 }
 
+static int32_t macos_ansi_unshifted_scalar_for_keycode(uint16_t kc) {
+  switch (kc) {
+    case 0x00: return 'a';
+    case 0x01: return 's';
+    case 0x02: return 'd';
+    case 0x03: return 'f';
+    case 0x04: return 'h';
+    case 0x05: return 'g';
+    case 0x06: return 'z';
+    case 0x07: return 'x';
+    case 0x08: return 'c';
+    case 0x09: return 'v';
+    case 0x0B: return 'b';
+    case 0x0C: return 'q';
+    case 0x0D: return 'w';
+    case 0x0E: return 'e';
+    case 0x0F: return 'r';
+    case 0x10: return 'y';
+    case 0x11: return 't';
+    case 0x12: return '1';
+    case 0x13: return '2';
+    case 0x14: return '3';
+    case 0x15: return '4';
+    case 0x16: return '6';
+    case 0x17: return '5';
+    case 0x18: return '=';
+    case 0x19: return '9';
+    case 0x1A: return '7';
+    case 0x1B: return '-';
+    case 0x1C: return '8';
+    case 0x1D: return '0';
+    case 0x1E: return ']';
+    case 0x1F: return 'o';
+    case 0x20: return 'u';
+    case 0x21: return '[';
+    case 0x22: return 'i';
+    case 0x23: return 'p';
+    case 0x25: return 'l';
+    case 0x26: return 'j';
+    case 0x27: return '\'';
+    case 0x28: return 'k';
+    case 0x29: return ';';
+    case 0x2A: return '\\';
+    case 0x2B: return ',';
+    case 0x2C: return '/';
+    case 0x2D: return 'n';
+    case 0x2E: return 'm';
+    case 0x2F: return '.';
+    case 0x32: return '`';
+    default: return 0;
+  }
+}
+
+static int32_t macos_translate_keycode_from_input_source(
+    TISInputSourceRef source,
+    uint16_t kc) {
+  if (source == NULL) {
+    return 0;
+  }
+  CFDataRef layout_data =
+      (CFDataRef)TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
+  if (layout_data == NULL || CFDataGetLength(layout_data) <= 0) {
+    return 0;
+  }
+  const UCKeyboardLayout *layout = (const UCKeyboardLayout *)CFDataGetBytePtr(layout_data);
+  if (layout == NULL) {
+    return 0;
+  }
+  UInt32 dead_key_state = 0;
+  UniChar chars[4];
+  UniCharCount actual_len = 0;
+  OSStatus st = UCKeyTranslate(
+      layout,
+      kc,
+      kUCKeyActionDown,
+      0, /* modifierKeyState = 0: strip Shift / Cmd / Ctrl / Option */
+      LMGetKbdType(),
+      kUCKeyTranslateNoDeadKeysBit,
+      &dead_key_state,
+      4,
+      &actual_len,
+      chars);
+  if (st != noErr || actual_len < 1) {
+    return 0;
+  }
+  UniChar u0 = chars[0];
+  if (u0 >= 0xD800U && u0 <= 0xDBFFU) {
+    if (actual_len >= 2 && chars[1] >= 0xDC00U && chars[1] <= 0xDFFFU) {
+      return 0x10000 +
+             (((int32_t)(u0 - 0xD800U)) << 10) +
+             (int32_t)(chars[1] - 0xDC00U);
+    }
+    return 0;
+  }
+  if (u0 < 0x0020U || u0 == 0x007FU || (u0 >= 0xDC00U && u0 <= 0xDFFFU)) {
+    return 0;
+  }
+  if (u0 >= 'A' && u0 <= 'Z') {
+    u0 = (UniChar)(u0 - 'A' + 'a');
+  }
+  return (int32_t)u0;
+}
+
+static int32_t macos_unshifted_base_scalar_for_keycode(
+    const prism_macos_host_t *host,
+    uint16_t kc) {
+  int32_t scalar = 0;
+  if (host == NULL || !host->disable_keyboard_layout_for_test) {
+    TISInputSourceRef source = TISCopyCurrentKeyboardLayoutInputSource();
+    if (source != NULL) {
+      scalar = macos_translate_keycode_from_input_source(source, kc);
+      CFRelease(source);
+    }
+    if (scalar == 0) {
+      TISInputSourceRef ascii_source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
+      if (ascii_source != NULL) {
+        scalar = macos_translate_keycode_from_input_source(ascii_source, kc);
+        CFRelease(ascii_source);
+      }
+    }
+  }
+  if (scalar == 0) {
+    scalar = macos_ansi_unshifted_scalar_for_keycode(kc);
+  }
+  return scalar;
+}
+
+static void macos_clear_key_equiv_dedup(prism_macos_host_t *host) {
+  if (host == NULL) {
+    return;
+  }
+  host->key_equiv_dedup_valid = 0;
+  host->key_equiv_dedup_window_number = 0;
+  host->key_equiv_dedup_timestamp = 0.0;
+  host->key_equiv_dedup_keycode = 0;
+  host->key_equiv_dedup_mods = 0;
+  host->key_equiv_dedup_is_repeat = 0;
+}
+
+static void macos_record_key_equiv_dedup(
+    prism_macos_host_t *host,
+    NSEvent *event,
+    int32_t mods) {
+  if (host == NULL || event == nil) {
+    return;
+  }
+  host->key_equiv_dedup_valid = 1;
+  host->key_equiv_dedup_window_number = [event windowNumber];
+  host->key_equiv_dedup_timestamp = [event timestamp];
+  host->key_equiv_dedup_keycode = [event keyCode];
+  host->key_equiv_dedup_mods = mods;
+  host->key_equiv_dedup_is_repeat = [event isARepeat] ? 1 : 0;
+}
+
+static int macos_consume_matching_key_equiv_dedup(
+    prism_macos_host_t *host,
+    NSEvent *event,
+    int32_t mods) {
+  if (host == NULL || event == nil || !host->key_equiv_dedup_valid) {
+    return 0;
+  }
+  int matched =
+      (host->key_equiv_dedup_window_number == [event windowNumber]) &&
+      (host->key_equiv_dedup_timestamp == [event timestamp]) &&
+      (host->key_equiv_dedup_keycode == [event keyCode]) &&
+      (host->key_equiv_dedup_mods == mods) &&
+      (host->key_equiv_dedup_is_repeat == ([event isARepeat] ? 1 : 0));
+  macos_clear_key_equiv_dedup(host);
+  return matched;
+}
+
 static int macos_is_printable_ns_text(NSString *str) {
   if (str == nil || [str length] == 0) {
     return 0;
@@ -579,9 +760,25 @@ static int32_t macos_dispatch_ns_key_event(
   if (!matched) {
     matched = macos_map_special_keycode(kc, &tag, &arg);
   }
+  int has_shortcut_mod =
+      (mods & (PRISM_MODIFIER_CTRL | PRISM_MODIFIER_META)) != 0;
+
   /* 3. Otherwise treat as character key if we have a valid scalar. */
   if (!matched) {
-    int32_t scalar = macos_decode_first_unicode_scalar(chars_ign);
+    int32_t scalar = 0;
+    /*
+     * F-02 (D-02): When a shortcut modifier (Cmd or Ctrl) is combined with Shift,
+     * AppKit's `charactersIgnoringModifiers` still applies Shift to punctuation
+     * (e.g. `Cmd+Shift+[` -> "{"). Query the unshifted base key via Carbon
+     * `UCKeyTranslate` (falling back to ANSI virtual keycodes when layout data
+     * is unavailable) while keeping `mods.shift() == true`.
+     */
+    if (has_shortcut_mod && (mods & PRISM_MODIFIER_SHIFT) != 0) {
+      scalar = macos_unshifted_base_scalar_for_keycode(host, kc);
+    }
+    if (scalar == 0) {
+      scalar = macos_decode_first_unicode_scalar(chars_ign);
+    }
     if (scalar == 0) {
       scalar = macos_decode_first_unicode_scalar(chars);
     }
@@ -599,8 +796,6 @@ static int32_t macos_dispatch_ns_key_event(
   uint16_t *heap_buf = NULL;
   const uint16_t *text_ptr = NULL;
   int32_t text_len = 0;
-  int has_shortcut_mod =
-      (mods & (PRISM_MODIFIER_CTRL | PRISM_MODIFIER_META)) != 0;
 
   if (!has_shortcut_mod && key_kind != PRISM_KEY_KIND_UP) {
     if (tag == PRISM_KEY_CODE_SPACE) {
@@ -792,6 +987,7 @@ static void ensure_ns_app_initialized(int is_onscreen) {
 @interface PrismHostWindow : NSWindow
 @property(nonatomic, assign) BOOL hasOverrideBackingScale;
 @property(nonatomic, assign) CGFloat overrideBackingScaleFactor;
+@property(nonatomic, assign) NSInteger performKeyEquivalentDepth;
 @end
 
 @implementation PrismHostWindow
@@ -819,7 +1015,12 @@ static void ensure_ns_app_initialized(int is_onscreen) {
   if (cv != nil && [cv performKeyEquivalent:event]) {
     return YES;
   }
-  return [super performKeyEquivalent:event];
+  self.performKeyEquivalentDepth += 1;
+  BOOL handled = [super performKeyEquivalent:event];
+  if (self.performKeyEquivalentDepth > 0) {
+    self.performKeyEquivalentDepth -= 1;
+  }
+  return handled;
 }
 
 @end
@@ -1353,6 +1554,7 @@ static void record_mouse_button_telemetry(
 - (void)mouseDown:(NSEvent *)event {
   prism_macos_host_t *h = self.host;
   if (h == NULL) return;
+  macos_clear_key_equiv_dedup(h);
   if (h->window != nil && [h->window firstResponder] != self && !h->in_focus_sync) {
     macos_pull_focus_to_base_view_silent(h);
   }
@@ -1487,10 +1689,60 @@ static void record_mouse_button_telemetry(
 }
 
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
+  NSWindow *win = [self window];
+  if ([win isKindOfClass:[PrismHostWindow class]] &&
+      ((PrismHostWindow *)win).performKeyEquivalentDepth > 0) {
+    return NO;
+  }
   prism_macos_host_t *h = self.host;
-  if (h != NULL && prism_macos_host_should_route_standard_edit_shortcut(h, event)) {
+  if (h == NULL || event == nil || h->session_closed || h->session_destroyed ||
+      h->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return [super performKeyEquivalent:event];
+  }
+  /* Segment 1: Focus-priority 7 standard edit shortcuts when an editor is focused. */
+  if (prism_macos_host_should_route_standard_edit_shortcut(h, event)) {
+    macos_clear_key_equiv_dedup(h);
     prism_macos_host_dispatch_editor_priority_shortcut(h, event);
     return YES;
+  }
+  if ([event type] == NSEventTypeKeyDown && !h->in_host_callback) {
+    int32_t mods = modifiers_from_ns_flags([event modifierFlags]);
+    int has_shortcut_mod =
+        (mods & (PRISM_MODIFIER_META | PRISM_MODIFIER_CTRL)) != 0;
+    if (has_shortcut_mod) {
+      /* Segment 2: App-declared NSMenu items take priority (excluding system App menu Hide/Quit). */
+      if (h->menu != NULL && prism_macos_menu_perform_app_key_equivalent(h->menu, event)) {
+        macos_clear_key_equiv_dedup(h);
+        return YES;
+      }
+      /* Segment 3: Dispatch non-menu Cmd/Ctrl shortcuts to MoonBit and honor last_key_handled. */
+      int skip_for_ime_ctrl = 0;
+      if ((mods & PRISM_MODIFIER_META) == 0) {
+        prism_interaction_state_t istate;
+        memset(&istate, 0, sizeof(istate));
+        if (prism_bridge_window_query_interaction_state(h->window_handle, &istate) == PRISM_OK &&
+            istate.has_focused_editor != 0 && istate.has_marked_text != 0) {
+          skip_for_ime_ctrl = 1;
+        }
+      }
+      if (!skip_for_ime_ctrl) {
+        macos_clear_key_equiv_dedup(h);
+        int32_t kind = [event isARepeat] ? PRISM_KEY_KIND_REPEAT : PRISM_KEY_KIND_DOWN;
+        int32_t rc = macos_dispatch_ns_key_event(h, event, kind);
+        int32_t handled_rc = PRISM_ERR_STALE_WINDOW;
+        if (!h->session_closed && !h->session_destroyed &&
+            h->window_handle != PRISM_INVALID_WINDOW_HANDLE) {
+          handled_rc = prism_bridge_window_last_key_handled(h->window_handle);
+        }
+        if (handled_rc == 1 || (rc == PRISM_OK && h->session_closed)) {
+          macos_clear_key_equiv_dedup(h);
+          return YES;
+        }
+        if (rc == PRISM_OK) {
+          macos_record_key_equiv_dedup(h, event, mods);
+        }
+      }
+    }
   }
   return [super performKeyEquivalent:event];
 }
@@ -1498,8 +1750,13 @@ static void record_mouse_button_telemetry(
 - (void)keyDown:(NSEvent *)event {
   prism_macos_host_t *h = self.host;
   if (h == NULL || event == NULL) return;
-  int32_t kind = [event isARepeat] ? PRISM_KEY_KIND_REPEAT : PRISM_KEY_KIND_DOWN;
   int32_t mods = modifiers_from_ns_flags([event modifierFlags]);
+  if (macos_consume_matching_key_equiv_dedup(h, event, mods)) {
+    h->stats.key_equiv_dedup_suppressed_count += 1;
+    h->last_ns_event_rc = PRISM_OK;
+    return;
+  }
+  int32_t kind = [event isARepeat] ? PRISM_KEY_KIND_REPEAT : PRISM_KEY_KIND_DOWN;
 
   int route_to_ime = 0;
   if (!h->session_closed && !h->session_destroyed &&
@@ -1567,6 +1824,7 @@ static void record_mouse_button_telemetry(
 - (void)keyUp:(NSEvent *)event {
   prism_macos_host_t *h = self.host;
   if (h == NULL) return;
+  macos_clear_key_equiv_dedup(h);
   (void)macos_dispatch_ns_key_event(h, event, PRISM_KEY_KIND_UP);
 }
 
@@ -7955,6 +8213,16 @@ int32_t prism_macos_host_set_disable_display_link_for_test(
     return PRISM_ERR_INVALID_ARG;
   }
   host->disable_display_link_for_test = (disabled != 0) ? 1 : 0;
+  return PRISM_OK;
+}
+
+int32_t prism_macos_host_set_disable_keyboard_layout_for_test(
+    prism_macos_host_t *host,
+    int32_t disabled) {
+  if (host == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  host->disable_keyboard_layout_for_test = (disabled != 0) ? 1 : 0;
   return PRISM_OK;
 }
 

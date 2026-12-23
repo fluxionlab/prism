@@ -2689,3 +2689,104 @@ test "REQ-09: TextEditorView delete_to_line_start and move_page_up/move_page_dow
   assert_true(page_ed.diagnostics().is_clean())
   cleanup_full_stack(rt, layout, scene, router, measurer)
 }
+
+///|
+test "REQ-01 (F-01): TextEditorState and TextEditorView delete_to_line_end with multiline, CRLF, UTF-16 clusters, selection, IME and atomic undo/redo" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let measurer = @layout.VirtualTextMeasurer::new()
+  let scope = rt.create_scope()
+
+  // 1. State-level: empty buffer, single-line, CRLF, UTF-16 surrogate pair, IME composition + deferred external sync.
+  let empty_st = @editor.TextEditorState::new(initial_text="")
+  assert_false(empty_st.delete_to_line_end())
+  assert_eq(empty_st.committed_text(), "")
+
+  let crlf_st = @editor.TextEditorState::new(initial_text="hi😀!\r\nsecond\r\n")
+  // Caret right after "hi" (offset 2): deletes "😀!" up to '\r', never touching "\r\n".
+  crlf_st.set_caret(2)
+  assert_true(crlf_st.delete_to_line_end())
+  assert_eq(crlf_st.committed_text(), "hi\r\nsecond\r\n")
+  assert_eq(crlf_st.caret_offset(), 2)
+  // Already at logical line end before '\r\n' -> returns false (must NOT delete newline).
+  assert_false(crlf_st.delete_to_line_end())
+  assert_eq(crlf_st.committed_text(), "hi\r\nsecond\r\n")
+  // Single-step atomic undo & redo restore exact UTF-16 text and caret.
+  assert_true(crlf_st.undo())
+  assert_eq(crlf_st.committed_text(), "hi😀!\r\nsecond\r\n")
+  assert_eq(crlf_st.caret_offset(), 2)
+  assert_true(crlf_st.redo())
+  assert_eq(crlf_st.committed_text(), "hi\r\nsecond\r\n")
+  assert_eq(crlf_st.caret_offset(), 2)
+
+  // IME composition active WITHOUT deferred external sync: finalizes composition, then deletes to line end.
+  let ime_st = @editor.TextEditorState::new(initial_text="abc tail")
+  ime_st.set_caret(3)
+  ime_st.set_marked_text("XY", 2, 2)
+  assert_true(ime_st.has_marked_text())
+  assert_true(ime_st.delete_to_line_end())
+  assert_false(ime_st.has_marked_text())
+  assert_eq(ime_st.committed_text(), "abcXY")
+  assert_eq(ime_st.caret_offset(), 5)
+
+  // IME composition active WITH deferred authoritative external sync: finalize_composition_for_edit returns true -> delete_to_line_end returns false and lands external buffer.
+  let ime_sync_st = @editor.TextEditorState::new(initial_text="old tail")
+  ime_sync_st.set_caret(3)
+  ime_sync_st.set_marked_text("Z", 1, 1)
+  assert_eq(
+    ime_sync_st.apply_external_text(
+      "authoritative",
+      ime_sync_st.edit_version() + 1L,
+    ),
+    @editor.ExternalSyncResult::DeferredDuringComposition,
+  )
+  assert_false(ime_sync_st.delete_to_line_end())
+  assert_false(ime_sync_st.has_marked_text())
+  assert_eq(ime_sync_st.committed_text(), "authoritative")
+
+  // 2. View-level: multiline delete_to_line_end, line-end no-op, selection deletion, undo/redo, and disposed view safety.
+  let ed = @editor.TextEditorView::new(
+    rt,
+    layout,
+    scene,
+    router,
+    measurer,
+    state=@editor.TextEditorState::new(initial_text="alpha\nbeta gamma\ndelta"),
+    scope~,
+  )
+  // Place caret right after "beta " (offset 6 + 5 = 11).
+  ed.set_caret(11)
+  assert_true(ed.delete_to_line_end())
+  assert_eq(ed.state().committed_text(), "alpha\nbeta \ndelta")
+  assert_eq(ed.state().caret_offset(), 11)
+  // Collapsed at end of line 2 -> no-op, must NOT delete '\n'.
+  assert_false(ed.delete_to_line_end())
+  assert_eq(ed.state().committed_text(), "alpha\nbeta \ndelta")
+  // Single-step atomic undo & redo.
+  assert_true(ed.undo())
+  assert_eq(ed.state().committed_text(), "alpha\nbeta gamma\ndelta")
+  assert_eq(ed.state().caret_offset(), 11)
+  assert_true(ed.redo())
+  assert_eq(ed.state().committed_text(), "alpha\nbeta \ndelta")
+  // Non-empty selection (including backward selection anchor > focus) -> deletes selection atomically.
+  ed.set_selection(9, 2)
+  assert_true(ed.delete_to_line_end())
+  assert_eq(ed.state().committed_text(), "ala \ndelta")
+  assert_eq(ed.state().caret_offset(), 2)
+  assert_true(ed.undo())
+  assert_eq(ed.state().committed_text(), "alpha\nbeta \ndelta")
+  assert_eq(ed.state().selection().anchor, 9)
+  assert_eq(ed.state().selection().focus, 2)
+
+  // Move to EOF on last line -> no-op.
+  ed.set_caret(ed.state().committed_text().length())
+  assert_false(ed.delete_to_line_end())
+
+  scope.dispose()
+  // Disposed view safely returns false.
+  assert_false(ed.delete_to_line_end())
+  assert_true(ed.diagnostics().is_clean())
+  cleanup_full_stack(rt, layout, scene, router, measurer)
+}

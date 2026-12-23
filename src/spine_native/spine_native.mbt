@@ -1344,6 +1344,135 @@ fn external_probe_root_v2(ctx : @app.ViewCtx) -> Unit {
 }
 
 ///|
+/// macOS `performKeyEquivalent:`, `Shift` punctuation base-key normalization,
+/// `NSMenu` priority, 7-edit-shortcut priority, and Cocoa `Ctrl+A/E/K` probe root.
+fn shortcut_probe_root(ctx : @app.ViewCtx) -> Unit {
+  let shortcut_hits = ctx.atom(0)
+  let menu_hits = ctx.atom(0)
+  let last_shortcut = ctx.atom("none")
+
+  let register_hit = fn(
+    key : String,
+    mods : @focus.ShortcutModifiers,
+    label : String,
+  ) -> Unit {
+    ignore(
+      ctx.register_shortcut(
+        @focus.ShortcutCombo::new(@focus.KeyCode::char(key), modifiers=mods),
+        sc => {
+          shortcut_hits.set(shortcut_hits.peek() + 1)
+          last_shortcut.set(label)
+          sc.consume()
+        },
+      ),
+    )
+  }
+
+  let cmd_only = @focus.ShortcutModifiers::new(meta=true)
+  let cmd_shift = @focus.ShortcutModifiers::new(meta=true, shift=true)
+  let ctrl_shift = @focus.ShortcutModifiers::new(ctrl=true, shift=true)
+
+  // Non-menu Cmd+1..9 shortcuts.
+  let digits = ["1", "2", "3", "4", "5", "6", "7", "8", "9"]
+  for d in digits {
+    register_hit(d, cmd_only, "cmd-" + d)
+  }
+
+  // Non-menu Shift-punctuation shortcuts normalized to unshifted base keys.
+  register_hit("[", cmd_shift, "cmd-shift-[")
+  register_hit("]", cmd_shift, "cmd-shift-]")
+  register_hit("=", cmd_shift, "cmd-shift-=")
+  register_hit("-", cmd_shift, "cmd-shift--")
+  register_hit(";", cmd_shift, "cmd-shift-;")
+  register_hit("/", cmd_shift, "cmd-shift-/")
+  register_hit("[", ctrl_shift, "ctrl-shift-[")
+
+  // Deliberately NO Cmd+H shortcut (remains unconsumed so performKeyEquivalent: returns NO).
+
+  // Menu bar with Cmd+S (priority over non-menu) and Cmd+C (yields to focused editor).
+  ctx.set_menu_bar((bar, scope) => {
+    let file_menu = bar.add_submenu("File", scope~)
+    let save_cmd = @shell.MenuCommandId::from_raw(941).unwrap()
+    ignore(
+      bar.add_action(
+        "Save",
+        save_cmd,
+        parent=file_menu,
+        shortcut=@focus.ShortcutCombo::new(
+          @focus.KeyCode::char("s"),
+          modifiers=cmd_only,
+        ),
+        on_command=() => {
+          menu_hits.set(menu_hits.peek() + 1)
+          last_shortcut.set("menu-save")
+        },
+        scope~,
+      ),
+    )
+    let edit_menu = bar.add_submenu("Edit", scope~)
+    let copy_cmd = @shell.MenuCommandId::from_raw(942).unwrap()
+    ignore(
+      bar.add_action(
+        "Copy",
+        copy_cmd,
+        parent=edit_menu,
+        shortcut=@focus.ShortcutCombo::new(
+          @focus.KeyCode::char("c"),
+          modifiers=cmd_only,
+        ),
+        on_command=() => {
+          menu_hits.set(menu_hits.peek() + 1)
+          last_shortcut.set("menu-copy")
+        },
+        scope~,
+      ),
+    )
+  })
+
+  @app.box(ctx)
+  ..style(
+    @layout.flex_column()
+    .with_size(
+      @layout.px(ctx.viewport_width()),
+      @layout.px(ctx.viewport_height()),
+    )
+    .with_padding(@layout.edges_uniform(12.0))
+    .with_row_gap(@layout.lp_px(8.0)),
+  )
+  ..children(body => {
+    @app.text_editor(
+      body,
+      initial_text="hello world\nsecond line",
+      config=@editor.EditorConfig::new(single_line=false),
+      style=@editor.EditorViewStyle::new(
+        box_style=@layout.flex_column()
+          .with_size(@layout.px(320.0), @layout.px(64.0))
+          .with_padding(@layout.edges_xy(6.0, 4.0)),
+        text_style=@layout.TextStyle::new(font_size=14.0),
+        caret_width=2.0,
+      ),
+      focused=true,
+      a11y_name="Shortcut Probe Editor",
+    )
+    .mount()
+    @app.button(body, () => "Other Focus Target")
+    ..style(@layout.block_style().with_size(@layout.px(160.0), @layout.px(28.0)))
+    .mount()
+    @app.text(body, () => {
+      "SHORTCUT_HITS=" +
+      shortcut_hits.get().to_string() +
+      " MENU_HITS=" +
+      menu_hits.get().to_string() +
+      " LAST=" +
+      last_shortcut.get()
+    })
+    ..style(@layout.block_style().with_height(@layout.px(24.0)))
+    .mount()
+  })
+  .mount()
+}
+
+///|
 /// Monotonic clock, delayed Tooltip, AltGr shortcut vs editor input, and
 /// auto-sized smooth ScrollView probe root for C11 / macOS / Windows regression tests.
 fn clock_probe_root(ctx : @app.ViewCtx) -> Unit {
@@ -3970,7 +4099,8 @@ pub fn query_initial_window_config() -> Int32 {
 /// `clear_registered_app_root`, `set_initial_window_config`, and
 /// `clear_initial_window_config` from native C11 / macOS / Windows harnesses.
 /// Modes: `0 = clear all`, `1 = v1 root + onscreen dark config`,
-/// `2 = v2 root + headless light empty-title config`, `3 = v1 root + no config`.
+/// `2 = v2 root + headless light empty-title config`, `3 = v1 root + no config`,
+/// `4 = shortcut/performKeyEquivalent probe root + no config`.
 #export_name("prism_probe_configure_external_app")
 pub fn probe_configure_external_app(mode : Int32) -> Int32 {
   if registry.in_host_callback {
@@ -4021,6 +4151,10 @@ pub fn probe_configure_external_app(mode : Int32) -> Int32 {
     STATUS_OK
   } else if mode == 3 {
     register_app_root(external_probe_root_v1)
+    clear_initial_window_config()
+    STATUS_OK
+  } else if mode == 4 {
+    register_app_root(shortcut_probe_root)
     clear_initial_window_config()
     STATUS_OK
   } else {
