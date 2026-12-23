@@ -569,13 +569,22 @@ int32_t prism_spine_set_window_lifecycle_vtable(
   if (vtable == NULL) {
     return PRISM_ERR_INVALID_ARG;
   }
-  if (vtable->abi_version != PRISM_WINDOW_LIFECYCLE_ABI_VERSION ||
-      vtable->struct_size != (uint32_t)sizeof(prism_window_lifecycle_vtable_t)) {
-    return PRISM_ERR_UNSUPPORTED_VERSION;
+  if (vtable->abi_version == PRISM_WINDOW_LIFECYCLE_ABI_VERSION &&
+      vtable->struct_size == (uint32_t)sizeof(prism_window_lifecycle_vtable_t)) {
+    g_lifecycle_vtable = *vtable;
+    g_has_lifecycle_vtable = 1;
+    return PRISM_OK;
   }
-  g_lifecycle_vtable = *vtable;
-  g_has_lifecycle_vtable = 1;
-  return PRISM_OK;
+  if (vtable->abi_version == PRISM_WINDOW_LIFECYCLE_ABI_VERSION_V1 &&
+      vtable->struct_size ==
+          (uint32_t)offsetof(prism_window_lifecycle_vtable_t, request_set_window_appearance)) {
+    memset(&g_lifecycle_vtable, 0, sizeof(g_lifecycle_vtable));
+    memcpy(&g_lifecycle_vtable, vtable, (size_t)vtable->struct_size);
+    g_lifecycle_vtable.request_set_window_appearance = NULL;
+    g_has_lifecycle_vtable = 1;
+    return PRISM_OK;
+  }
+  return PRISM_ERR_UNSUPPORTED_VERSION;
 }
 
 void prism_spine_clear_window_lifecycle_vtable(void) {
@@ -868,6 +877,23 @@ int32_t prism_stub_window_request_close_window(
       g_lifecycle_vtable.user_data,
       window_handle,
       force ? 1 : 0);
+}
+
+int32_t prism_stub_window_request_set_window_appearance(
+    uint64_t window_handle,
+    int32_t appearance_tag) {
+  if (!g_has_lifecycle_vtable || g_lifecycle_vtable.request_set_window_appearance == NULL) {
+    return PRISM_ERR_NO_VTABLE;
+  }
+  if (appearance_tag != PRISM_WINDOW_APPEARANCE_SYSTEM &&
+      appearance_tag != PRISM_WINDOW_APPEARANCE_LIGHT &&
+      appearance_tag != PRISM_WINDOW_APPEARANCE_DARK) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  return g_lifecycle_vtable.request_set_window_appearance(
+      g_lifecycle_vtable.user_data,
+      window_handle,
+      appearance_tag);
 }
 
 void prism_stub_store_last_window_error(int32_t err_code) {

@@ -42,7 +42,8 @@ typedef enum prism_macos_deferred_lifecycle_kind {
   PRISM_MACOS_DEFERRED_OPEN_CHILD_POPUP = 2,
   PRISM_MACOS_DEFERRED_UPDATE_CHILD_POPUP_FRAME = 3,
   PRISM_MACOS_DEFERRED_SET_WINDOW_TITLE = 4,
-  PRISM_MACOS_DEFERRED_CLOSE_WINDOW = 5
+  PRISM_MACOS_DEFERRED_CLOSE_WINDOW = 5,
+  PRISM_MACOS_DEFERRED_SET_WINDOW_APPEARANCE = 6
 } prism_macos_deferred_lifecycle_kind_t;
 
 typedef struct prism_macos_deferred_lifecycle_item {
@@ -56,6 +57,7 @@ typedef struct prism_macos_deferred_lifecycle_item {
   uint32_t flags;
   int32_t visible;
   int32_t force;
+  int32_t appearance;
   char *title_utf8;
 } prism_macos_deferred_lifecycle_item_t;
 
@@ -268,6 +270,10 @@ struct prism_macos_host {
   id child_popup_local_monitor;
   int32_t in_popup_monitor_dispatch;
 
+  /* System effective appearance dedup state (M-03.2 F-04) */
+  int32_t has_sent_system_dark;
+  int32_t last_sent_system_dark;
+
   /* Telemetry */
   prism_macos_host_stats_t stats;
   int32_t last_ns_event_rc;
@@ -313,6 +319,7 @@ static void macos_present_overlay_metal_layer(prism_macos_host_t *host);
 static void macos_clear_staged_overlay_buffer(prism_macos_host_t *host);
 static int32_t macos_tick_vsync_with_recovery(prism_macos_host_t *host, int32_t *out_rendered);
 static void macos_apply_appearance(prism_macos_host_t *host, prism_macos_appearance_t appearance);
+static void macos_sync_system_appearance(prism_macos_host_t *host);
 static void macos_apply_size_constraints(prism_macos_host_t *host);
 static void macos_present_metal_layer(prism_macos_host_t *host);
 static void macos_check_smoke_exit(prism_macos_host_t *host);
@@ -1487,6 +1494,18 @@ static void record_mouse_button_telemetry(
     }
   }
   return [super accessibilityHitTest:point];
+}
+
+- (void)viewDidChangeEffectiveAppearance {
+  [super viewDidChangeEffectiveAppearance];
+  prism_macos_host_t *h = self.host;
+  if (h == NULL || h->session_closed || h->session_destroyed ||
+      h->window_handle == PRISM_INVALID_WINDOW_HANDLE ||
+      h->in_host_callback > 0) {
+    return;
+  }
+  h->stats.effective_appearance_change_count += 1;
+  macos_sync_system_appearance(h);
 }
 
 - (void)updateTrackingAreas {
@@ -5817,6 +5836,37 @@ static int32_t macos_window_request_close_window(
   return rc;
 }
 
+static int32_t macos_window_request_set_window_appearance(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t appearance_tag) {
+  prism_macos_host_t *host = (prism_macos_host_t *)user_data;
+  if (host == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (host->window_handle != PRISM_INVALID_WINDOW_HANDLE &&
+      window_handle != host->window_handle) {
+    host->stats.wrong_handle_callbacks += 1;
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  if (host->session_closed || host->session_destroyed) {
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  if (appearance_tag != PRISM_WINDOW_APPEARANCE_SYSTEM &&
+      appearance_tag != PRISM_WINDOW_APPEARANCE_LIGHT &&
+      appearance_tag != PRISM_WINDOW_APPEARANCE_DARK) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  host->in_host_callback += 1;
+  prism_macos_deferred_lifecycle_item_t item;
+  memset(&item, 0, sizeof(item));
+  item.kind = PRISM_MACOS_DEFERRED_SET_WINDOW_APPEARANCE;
+  item.appearance = appearance_tag;
+  int32_t rc = macos_enqueue_deferred_lifecycle(host, &item);
+  host->in_host_callback -= 1;
+  return rc;
+}
+
 static NSRect macos_logical_rect_to_screen(const prism_macos_host_t *host, prism_rect_t r) {
   if (host == NULL || host->window == nil) {
     return NSZeroRect;
@@ -6239,6 +6289,10 @@ static void macos_drain_deferred_lifecycle(prism_macos_host_t *host) {
           } else {
             (void)prism_macos_host_request_close(host);
           }
+          break;
+        case PRISM_MACOS_DEFERRED_SET_WINDOW_APPEARANCE:
+          (void)prism_macos_host_set_appearance(
+              host, (prism_macos_appearance_t)it->appearance);
           break;
       }
       free(it->title_utf8);
@@ -7147,6 +7201,56 @@ static void macos_run_loop_vsync_step(prism_macos_host_t *host) {
   }
 }
 
+static int32_t macos_appearance_is_dark(NSAppearance *appearance) {
+  if (appearance == nil) {
+    return 0;
+  }
+  NSAppearanceName best = [appearance bestMatchFromAppearancesWithNames:@[
+    NSAppearanceNameAqua,
+    NSAppearanceNameDarkAqua
+  ]];
+  return (best != nil && [best isEqualToString:NSAppearanceNameDarkAqua]) ? 1 : 0;
+}
+
+static int32_t macos_detect_system_is_dark(const prism_macos_host_t *host) {
+  /*
+   * Query system/application effective appearance so per-window overrides
+   * (`Light` / `Dark`) NEVER pollute `system_is_dark()`. In `SYSTEM` mode,
+   * `[NSApp effectiveAppearance]` and `[host->view effectiveAppearance]` agree.
+   */
+  NSAppearance *sys_app = (NSApp != nil) ? [NSApp effectiveAppearance] : nil;
+  if (sys_app != nil) {
+    return macos_appearance_is_dark(sys_app);
+  }
+  if (host != NULL && host->appearance == PRISM_MACOS_APPEARANCE_SYSTEM &&
+      host->view != nil) {
+    return macos_appearance_is_dark([host->view effectiveAppearance]);
+  }
+  return 0;
+}
+
+static void macos_sync_system_appearance(prism_macos_host_t *host) {
+  if (host == NULL || host->session_closed || host->session_destroyed ||
+      host->window_handle == PRISM_INVALID_WINDOW_HANDLE ||
+      host->in_host_callback > 0) {
+    return;
+  }
+  int32_t is_dark = macos_detect_system_is_dark(host);
+  if (host->has_sent_system_dark && host->last_sent_system_dark == is_dark) {
+    return;
+  }
+  host->has_sent_system_dark = 1;
+  host->last_sent_system_dark = is_dark;
+  host->stats.system_appearance_is_dark = is_dark;
+  host->stats.system_appearance_events_sent += 1;
+  prism_host_event_t ev = prism_event_system_appearance_changed(is_dark);
+  if (host->stats.commit_calls == 0) {
+    (void)prism_bridge_window_dispatch_event_only(host->window_handle, &ev);
+  } else {
+    (void)macos_dispatch_input_event(host, &ev);
+  }
+}
+
 static void macos_apply_appearance(
     prism_macos_host_t *host,
     prism_macos_appearance_t appearance) {
@@ -7164,6 +7268,7 @@ static void macos_apply_appearance(
     [host->window setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]];
   } else {
     [host->window setAppearance:nil];
+    macos_sync_system_appearance(host);
   }
 }
 
@@ -7862,6 +7967,7 @@ prism_macos_host_t *prism_macos_host_create(const prism_macos_host_config_t *con
     lcbs.request_update_child_popup_frame = macos_window_request_update_child_popup_frame;
     lcbs.request_set_window_title = macos_window_request_set_window_title;
     lcbs.request_close_window = macos_window_request_close_window;
+    lcbs.request_set_window_appearance = macos_window_request_set_window_appearance;
     (void)prism_bridge_window_set_lifecycle_callbacks(handle, &lcbs);
 
     if (config->enable_split_overlay_plane != 0) {
@@ -7878,6 +7984,7 @@ prism_macos_host_t *prism_macos_host_create(const prism_macos_host_config_t *con
 
     macos_sync_focused_editor_and_blink(host);
     macos_refresh_active_timers(host);
+    macos_sync_system_appearance(host);
     return host;
   }
 }
@@ -8561,6 +8668,17 @@ int32_t prism_macos_host_set_appearance(
   }
   @autoreleasepool {
     macos_apply_appearance(host, appearance);
+    return PRISM_OK;
+  }
+}
+
+int32_t prism_macos_host_trigger_effective_appearance_change_for_test(
+    prism_macos_host_t *host) {
+  if (host == NULL || host->view == nil) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  @autoreleasepool {
+    [host->view viewDidChangeEffectiveAppearance];
     return PRISM_OK;
   }
 }

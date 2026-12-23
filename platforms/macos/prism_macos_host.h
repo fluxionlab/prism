@@ -293,6 +293,10 @@ typedef struct prism_macos_host_stats {
   int32_t close_requested_events_sent;
   int32_t close_requested_vetoed_count;
   int32_t close_requested_approved_count;
+  /* System appearance bidirectional sync telemetry (M-03.2 F-04) */
+  int32_t system_appearance_is_dark;
+  int32_t system_appearance_events_sent;
+  int32_t effective_appearance_change_count;
 } prism_macos_host_stats_t;
 
 typedef struct prism_macos_host prism_macos_host_t;
@@ -432,6 +436,8 @@ int32_t prism_macos_host_get_size_constraints(
 int32_t prism_macos_host_set_appearance(
     prism_macos_host_t *host,
     prism_macos_appearance_t appearance);
+int32_t prism_macos_host_trigger_effective_appearance_change_for_test(
+    prism_macos_host_t *host);
 int32_t prism_macos_host_set_vsync_coalescing(
     prism_macos_host_t *host,
     int32_t enabled);

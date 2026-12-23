@@ -15,7 +15,8 @@ extern "C" {
 #define PRISM_WINDOW_SHELL_ABI_VERSION 1U
 #define PRISM_WINDOW_IMAGE_ABI_VERSION 1U
 #define PRISM_WINDOW_OVERLAY_ABI_VERSION 1U
-#define PRISM_WINDOW_LIFECYCLE_ABI_VERSION 1U
+#define PRISM_WINDOW_LIFECYCLE_ABI_VERSION_V1 1U
+#define PRISM_WINDOW_LIFECYCLE_ABI_VERSION 2U
 #define PRISM_WINDOW_NATIVE_SLOT_ABI_VERSION 1U
 
 /* Child popup behavior flags for prism_window_lifecycle_vtable_t (D-04) */
@@ -444,6 +445,11 @@ typedef int32_t (*prism_window_request_close_window_fn)(
     uint64_t window_handle,
     int32_t force);
 
+typedef int32_t (*prism_window_request_set_window_appearance_fn)(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t appearance_tag);
+
 typedef struct prism_window_lifecycle_vtable {
   uint32_t abi_version;
   uint32_t struct_size;
@@ -453,6 +459,7 @@ typedef struct prism_window_lifecycle_vtable {
   prism_window_request_update_child_popup_frame_fn request_update_child_popup_frame;
   prism_window_request_set_window_title_fn request_set_window_title;
   prism_window_request_close_window_fn request_close_window;
+  prism_window_request_set_window_appearance_fn request_set_window_appearance;
 } prism_window_lifecycle_vtable_t;
 
 /*

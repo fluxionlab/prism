@@ -152,6 +152,7 @@ pub fn DesktopRuntime::create_window(
   scale_factor~ : Double = 1.0,
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
   split_overlay_plane~ : Bool = false,
+  appearance~ : WindowAppearance = WindowAppearance::System,
 ) -> Result[@wire.WindowHandle, WindowError] {
   if !is_valid_positive_dim(width) ||
     !is_valid_positive_dim(height) ||
@@ -167,6 +168,7 @@ pub fn DesktopRuntime::create_window(
     scale_factor~,
     platform~,
     split_overlay_plane~,
+    appearance~,
   )
   let handle = if self.free_slots.length() > 0 {
     let idx = self.free_slots.pop().unwrap()
@@ -208,6 +210,7 @@ pub fn DesktopRuntime::create_window_by_kind(
   scale_factor~ : Double = 1.0,
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
   split_overlay_plane~ : Bool = false,
+  appearance~ : WindowAppearance = WindowAppearance::System,
 ) -> Result[@wire.WindowHandle, WindowError] {
   match self.resolve_root(app_kind) {
     Some(root) =>
@@ -218,6 +221,7 @@ pub fn DesktopRuntime::create_window_by_kind(
         scale_factor~,
         platform~,
         split_overlay_plane~,
+        appearance~,
       )
     None => Err(WindowError::InvalidAppKind(app_kind))
   }
@@ -899,6 +903,55 @@ pub fn DesktopRuntime::request_close_window(
 }
 
 ///|
+/// Requests the host to switch `handle`'s preferred chrome appearance at runtime (`F-04`).
+pub fn DesktopRuntime::request_set_appearance(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  appearance : WindowAppearance,
+) -> Result[Bool, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.request_set_appearance(appearance))
+  }
+}
+
+///|
+/// Returns `handle`'s current `WindowAppearance`.
+pub fn DesktopRuntime::window_appearance(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[WindowAppearance, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.window_appearance())
+  }
+}
+
+///|
+/// Returns `handle`'s host OS effective dark-mode state.
+pub fn DesktopRuntime::system_is_dark(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[Bool, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.system_is_dark())
+  }
+}
+
+///|
+/// Returns `handle`'s effective dark-mode state (`Light -> false`, `Dark -> true`, `System -> system_is_dark`).
+pub fn DesktopRuntime::effective_is_dark(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[Bool, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.effective_is_dark())
+  }
+}
+
+///|
 /// Attaches or clears clipboard write/read delegates on `handle`.
 pub fn DesktopRuntime::set_window_clipboard_handlers(
   self : DesktopRuntime,
@@ -1472,6 +1525,7 @@ pub fn MultiWindowVirtualHost::open_window(
   scale_factor~ : Double = 1.0,
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
   split_overlay_plane~ : Bool = false,
+  appearance~ : WindowAppearance = WindowAppearance::System,
 ) -> Result[@wire.WindowHandle, WindowError] {
   let handle = match
     self.runtime.create_window(
@@ -1481,6 +1535,7 @@ pub fn MultiWindowVirtualHost::open_window(
       scale_factor~,
       platform~,
       split_overlay_plane~,
+      appearance~,
     ) {
     Ok(h) => h
     Err(e) => return Err(e)
@@ -1541,6 +1596,7 @@ pub fn MultiWindowVirtualHost::open_window_by_kind(
   scale_factor~ : Double = 1.0,
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
   split_overlay_plane~ : Bool = false,
+  appearance~ : WindowAppearance = WindowAppearance::System,
 ) -> Result[@wire.WindowHandle, WindowError] {
   match self.runtime.resolve_root(app_kind) {
     Some(root) =>
@@ -1551,6 +1607,7 @@ pub fn MultiWindowVirtualHost::open_window_by_kind(
         scale_factor~,
         platform~,
         split_overlay_plane~,
+        appearance~,
       )
     None => Err(WindowError::InvalidAppKind(app_kind))
   }
@@ -2207,4 +2264,52 @@ pub fn MultiWindowVirtualHost::drain_lifecycle_requests(
   handle : @wire.WindowHandle,
 ) -> Result[Array[WindowLifecycleRequest], WindowError] {
   self.runtime.drain_window_lifecycle_requests(handle)
+}
+
+///|
+/// Requests a runtime appearance switch for `handle` (`F-04`).
+pub fn MultiWindowVirtualHost::request_set_appearance(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+  appearance : WindowAppearance,
+) -> Result[Bool, WindowError] {
+  self.runtime.request_set_appearance(handle, appearance)
+}
+
+///|
+/// Returns `handle`'s current `WindowAppearance`.
+pub fn MultiWindowVirtualHost::window_appearance(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+) -> Result[WindowAppearance, WindowError] {
+  self.runtime.window_appearance(handle)
+}
+
+///|
+/// Returns `handle`'s host OS effective dark-mode state.
+pub fn MultiWindowVirtualHost::system_is_dark(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+) -> Result[Bool, WindowError] {
+  self.runtime.system_is_dark(handle)
+}
+
+///|
+/// Returns `handle`'s effective dark-mode state.
+pub fn MultiWindowVirtualHost::effective_is_dark(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+) -> Result[Bool, WindowError] {
+  self.runtime.effective_is_dark(handle)
+}
+
+///|
+/// Injects a deterministic `HostEvent::SystemAppearanceChanged` wire event to `handle`
+/// and commits the resulting frame (`F-04`).
+pub fn MultiWindowVirtualHost::set_system_dark(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+  dark : Bool,
+) -> Result[@wire.DecodedFrameCommit, WindowError] {
+  self.send_event(handle, @wire.HostEvent::SystemAppearanceChanged(dark~))
 }

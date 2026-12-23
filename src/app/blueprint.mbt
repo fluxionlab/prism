@@ -61,6 +61,7 @@ pub(all) enum WindowLifecycleRequest {
   )
   SetWindowTitle(title~ : String)
   CloseWindow(force~ : Bool)
+  SetWindowAppearance(appearance~ : WindowAppearance)
 }
 
 ///|
@@ -159,6 +160,8 @@ priv struct AppCore {
   viewport_w : @delta.Atom[Double]
   viewport_h : @delta.Atom[Double]
   scale_factor : @delta.Atom[Double]
+  system_dark : @delta.Atom[Bool]
+  window_appearance : @delta.Atom[WindowAppearance]
   text_nodes : Map[@layout.LayoutNodeId, Unit]
   editors : Array[RegisteredEditor]
   overlay_layers : Array[RegisteredOverlayLayer]
@@ -1086,6 +1089,42 @@ fn AppCore::request_close_window(self : AppCore, force~ : Bool) -> Bool {
 }
 
 ///|
+fn AppCore::request_set_appearance(
+  self : AppCore,
+  appearance : WindowAppearance,
+) -> Bool {
+  if self.disposed {
+    return false
+  }
+  let ok = self.emit_lifecycle_request(
+    WindowLifecycleRequest::SetWindowAppearance(appearance~),
+  )
+  if ok && self.window_appearance.peek() != appearance {
+    self.window_appearance.set(appearance)
+  }
+  ok
+}
+
+///|
+fn AppCore::window_appearance(self : AppCore) -> WindowAppearance {
+  self.window_appearance.get()
+}
+
+///|
+fn AppCore::system_is_dark(self : AppCore) -> Bool {
+  self.system_dark.get()
+}
+
+///|
+fn AppCore::effective_is_dark(self : AppCore) -> Bool {
+  match self.window_appearance.get() {
+    Light => false
+    Dark => true
+    System => self.system_dark.get()
+  }
+}
+
+///|
 fn AppCore::register_probe_hook(
   self : AppCore,
   scope : @delta.OwnerScope,
@@ -1303,6 +1342,39 @@ pub fn ViewCtx::request_close_window(
   force~ : Bool = false,
 ) -> Bool {
   self.core.request_close_window(force~)
+}
+
+///|
+/// Requests the native host to switch this window's preferred chrome appearance
+/// (`System`, `Light`, or `Dark`) at runtime (`F-04`, `D-04`).
+/// Updates this window's reactive `window_appearance()` / `effective_is_dark()`
+/// without mutating `system_is_dark()`.
+pub fn ViewCtx::request_set_appearance(
+  self : ViewCtx,
+  appearance : WindowAppearance,
+) -> Bool {
+  self.core.request_set_appearance(appearance)
+}
+
+///|
+/// Reactive read of this window's requested `WindowAppearance` (`System`, `Light`, or `Dark`).
+pub fn ViewCtx::window_appearance(self : ViewCtx) -> WindowAppearance {
+  self.core.window_appearance()
+}
+
+///|
+/// Reactive read of the host operating system's effective dark-mode state,
+/// updated via `HostEvent::SystemAppearanceChanged` and never polluted by
+/// per-window `Light`/`Dark` overrides.
+pub fn ViewCtx::system_is_dark(self : ViewCtx) -> Bool {
+  self.core.system_is_dark()
+}
+
+///|
+/// Reactive read of this window's effective dark-mode state:
+/// `Light -> false`, `Dark -> true`, `System -> system_is_dark()`.
+pub fn ViewCtx::effective_is_dark(self : ViewCtx) -> Bool {
+  self.core.effective_is_dark()
 }
 
 ///|

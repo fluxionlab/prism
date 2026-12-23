@@ -68,6 +68,7 @@ extern "C" {
 #define PRISM_EVENT_TAG_EXTERNAL_FOCUS_CHANGED 29
 #define PRISM_EVENT_TAG_CLOSE_REQUESTED 30
 #define PRISM_EVENT_TAG_CHILD_POPUP_DISMISS_REQUESTED 31
+#define PRISM_EVENT_TAG_SYSTEM_APPEARANCE_CHANGED 32
 
 /* Native menu & drag-and-drop wire constants matching src/wire/types.mbt (D-02) */
 #define PRISM_MENU_UPDATE_MAGIC 0x4D4D5250U /* "PRMM" LE */
@@ -430,6 +431,7 @@ prism_host_event_t prism_event_drag_drop(double x, double y, int32_t allowed_eff
 prism_host_event_t prism_event_external_focus_changed(int32_t slot_id, int32_t focused);
 prism_host_event_t prism_event_close_requested(void);
 prism_host_event_t prism_event_child_popup_dismiss_requested(int32_t popup_id);
+prism_host_event_t prism_event_system_appearance_changed(int32_t dark);
 
 /* Computes aligned wire size for a variable-length UTF-16 HostEvent packet. */
 int32_t prism_host_event_aligned_bytes(int32_t utf16_len);

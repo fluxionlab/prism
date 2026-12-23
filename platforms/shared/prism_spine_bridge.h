@@ -60,6 +60,7 @@ typedef struct prism_window_lifecycle_callbacks {
   prism_window_request_update_child_popup_frame_fn request_update_child_popup_frame;
   prism_window_request_set_window_title_fn request_set_window_title;
   prism_window_request_close_window_fn request_close_window;
+  prism_window_request_set_window_appearance_fn request_set_window_appearance;
 } prism_window_lifecycle_callbacks_t;
 
 typedef struct prism_window_native_slot_callbacks {

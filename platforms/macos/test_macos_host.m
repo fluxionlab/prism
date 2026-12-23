@@ -14473,6 +14473,154 @@ static void test_m01_1_f02_perform_key_equiv_shift_punctuation_dedup_and_cocoa_e
   CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "f02: shared runtime strictly clean");
 }
 
+static void test_m03_2_f04_macos_appearance_hot_switch_multiwindow_and_effective_appearance(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    [NSApplication sharedApplication];
+    NSAppearance *prev_app_appearance = [NSApp appearance];
+    [NSApp setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameAqua]];
+
+    CHECK_EQ_I32(prism_bridge_probe_configure_external_app(5), PRISM_OK,
+                 "m03_2 f04 configure appearance_probe_root (mode 5)");
+
+    /* Part A: Single-window appearance hot-switch, system isolation, dedup & viewDidChangeEffectiveAppearance. */
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_CUSTOM);
+    cfg.logical_width = 320.0;
+    cfg.logical_height = 200.0;
+    cfg.scale_factor = 1.0;
+    cfg.vsync_coalescing = 0;
+    cfg.caret_blink_interval_ms = 0;
+    cfg.use_isolated_pasteboard = 1;
+    cfg.appearance = PRISM_MACOS_APPEARANCE_SYSTEM;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "m03_2 f04 single host created");
+    if (host == NULL) {
+      [NSApp setAppearance:prev_app_appearance];
+      (void)prism_bridge_probe_configure_external_app(0);
+      return;
+    }
+
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m03_2 f04 frame 0");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "F04_APP=SYS SYS=0 EFF=0 OK=0") > 0,
+          "m03_2 f04 initial Frame 0 synced to system Light");
+    prism_macos_host_stats_t st0 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st0.system_appearance_is_dark, 0, "m03_2 f04 initial sys dark == 0");
+    CHECK_EQ_I32(st0.system_appearance_events_sent, 1, "m03_2 f04 initial sys sync sent once");
+
+    /* 1. OS switches to DarkAqua + viewDidChangeEffectiveAppearance fires -> reactive SYS=1 EFF=1. */
+    [NSApp setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]];
+    CHECK_EQ_I32(prism_macos_host_trigger_effective_appearance_change_for_test(host), PRISM_OK,
+                 "m03_2 f04 trigger viewDidChangeEffectiveAppearance (Dark)");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "F04_APP=SYS SYS=1 EFF=1 OK=0") > 0,
+          "m03_2 f04 viewDidChangeEffectiveAppearance updated to Dark");
+    prism_macos_host_stats_t st1 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st1.system_appearance_is_dark, 1, "m03_2 f04 sys dark == 1");
+    CHECK(st1.effective_appearance_change_count >= 1, "m03_2 f04 effective_appearance_change_count >= 1");
+    int32_t sent_after_dark = st1.system_appearance_events_sent;
+
+    /* 2. Redundant viewDidChangeEffectiveAppearance with unchanged system Dark is deduplicated. */
+    CHECK_EQ_I32(prism_macos_host_trigger_effective_appearance_change_for_test(host), PRISM_OK,
+                 "m03_2 f04 redundant viewDidChangeEffectiveAppearance");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).system_appearance_events_sent, sent_after_dark,
+                 "m03_2 f04 redundant system dark deduplicated");
+
+    /* 3. MoonBit request_set_appearance(Light) via cmd 931 -> deferred lifecycle switches NSWindow
+     *    to Aqua WITHOUT polluting system_is_dark (SYS stays 1, EFF becomes 0). */
+    prism_host_event_t ev_light = prism_event_menu_command(931, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_light), PRISM_OK, "m03_2 f04 cmd Light");
+    CHECK_EQ_I32((int32_t)prism_macos_host_get_stats(host).active_appearance,
+                 (int32_t)PRISM_MACOS_APPEARANCE_LIGHT,
+                 "m03_2 f04 NSWindow appearance switched to LIGHT");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).system_appearance_is_dark, 1,
+                 "m03_2 f04 per-window Light override did not pollute system_is_dark");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "F04_APP=LIGHT SYS=1 EFF=0 OK=1") > 0,
+          "m03_2 f04 reactive text shows LIGHT override with SYS=1 EFF=0");
+
+    /* 4. While overridden to Light, OS switches to Aqua -> viewDidChangeEffectiveAppearance updates SYS=0,
+     *    then OS switches back to DarkAqua (without direct callback), then MoonBit switches back to SYSTEM
+     *    (cmd 930) -> macos_apply_appearance(SYSTEM) explicitly syncs system Dark so EFF immediately == 1! */
+    [NSApp setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameAqua]];
+    CHECK_EQ_I32(prism_macos_host_trigger_effective_appearance_change_for_test(host), PRISM_OK,
+                 "m03_2 f04 OS switches to Light while window overridden");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "F04_APP=LIGHT SYS=0 EFF=0 OK=1") > 0,
+          "m03_2 f04 background system update to Light tracked while overridden");
+
+    [NSApp setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]];
+    prism_host_event_t ev_sys = prism_event_menu_command(930, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_sys), PRISM_OK, "m03_2 f04 cmd System");
+    CHECK_EQ_I32((int32_t)prism_macos_host_get_stats(host).active_appearance,
+                 (int32_t)PRISM_MACOS_APPEARANCE_SYSTEM,
+                 "m03_2 f04 NSWindow appearance restored to SYSTEM");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "F04_APP=SYS SYS=1 EFF=1 OK=2") > 0,
+          "m03_2 f04 switching back to SYSTEM immediately synced live OS Dark");
+
+    prism_session_diagnostics_t diag;
+    memset(&diag, 0, sizeof(diag));
+    size_t leaked = prism_macos_host_destroy(host, &diag, NULL);
+    CHECK(leaked == 0U, "m03_2 f04 single host zero leaked texts");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "m03_2 f04 single host strictly clean");
+
+    /* Part B: Multi-window (prism_macos_app_t) independent per-window appearance hot-switch. */
+    [NSApp setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameAqua]];
+    prism_macos_app_config_t app_cfg = prism_macos_app_default_config();
+    app_cfg.window_mode = PRISM_MACOS_WINDOW_MODE_HEADLESS;
+    app_cfg.vsync_coalescing = 0;
+    app_cfg.appearance = PRISM_MACOS_APPEARANCE_SYSTEM;
+    prism_macos_app_t *app = prism_macos_app_create(&app_cfg);
+    CHECK(app != NULL, "m03_2 f04 multiwindow app created");
+    if (app != NULL) {
+      prism_macos_host_config_t wcfg = prism_macos_host_default_config(PRISM_APP_KIND_CUSTOM);
+      wcfg.logical_width = 320.0;
+      wcfg.logical_height = 200.0;
+      wcfg.vsync_coalescing = 0;
+      wcfg.use_isolated_pasteboard = 1;
+      prism_macos_host_t *w1 = prism_macos_app_create_window(app, &wcfg);
+      CHECK(w1 != NULL, "m03_2 f04 app window 1 created");
+      if (w1 != NULL) {
+        CHECK_EQ_I32(prism_macos_host_render_frame(w1), PRISM_OK, "m03_2 f04 w1 frame 0");
+        /* Open second window via deferred lifecycle cmd 933. */
+        prism_host_event_t ev_open = prism_event_menu_command(933, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+        CHECK_EQ_I32(prism_macos_host_dispatch_event(w1, &ev_open), PRISM_OK, "m03_2 f04 open child window");
+        CHECK_EQ_I32(prism_macos_app_window_count(app), 2, "m03_2 f04 app now has 2 windows");
+        prism_macos_host_t *w2 = prism_macos_app_window_at(app, 1);
+        CHECK(w2 != NULL && w2 != w1, "m03_2 f04 w2 handle distinct");
+        if (w2 != NULL) {
+          /* w1 -> Dark (cmd 932), w2 -> Light (cmd 931). */
+          prism_host_event_t ev_dark = prism_event_menu_command(932, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+          CHECK_EQ_I32(prism_macos_host_dispatch_event(w1, &ev_dark), PRISM_OK, "m03_2 f04 w1 -> Dark");
+          CHECK_EQ_I32(prism_macos_host_dispatch_event(w2, &ev_light), PRISM_OK, "m03_2 f04 w2 -> Light");
+          CHECK_EQ_I32((int32_t)prism_macos_host_get_stats(w1).active_appearance,
+                       (int32_t)PRISM_MACOS_APPEARANCE_DARK, "m03_2 f04 w1 is DARK");
+          CHECK_EQ_I32((int32_t)prism_macos_host_get_stats(w2).active_appearance,
+                       (int32_t)PRISM_MACOS_APPEARANCE_LIGHT, "m03_2 f04 w2 is LIGHT");
+          CHECK(prism_macos_host_find_drawn_text_id_ascii(w1, "F04_APP=DARK SYS=0 EFF=1 OK=1") > 0,
+                "m03_2 f04 w1 text DARK SYS=0 EFF=1");
+          CHECK(prism_macos_host_find_drawn_text_id_ascii(w2, "F04_APP=LIGHT SYS=0 EFF=0 OK=1") > 0,
+                "m03_2 f04 w2 text LIGHT SYS=0 EFF=0");
+
+          /* OS switches to DarkAqua; w2 switches back to SYSTEM (cmd 930) while w1 stays DARK. */
+          [NSApp setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]];
+          CHECK_EQ_I32(prism_macos_host_dispatch_event(w2, &ev_sys), PRISM_OK, "m03_2 f04 w2 -> System");
+          CHECK_EQ_I32((int32_t)prism_macos_host_get_stats(w2).active_appearance,
+                       (int32_t)PRISM_MACOS_APPEARANCE_SYSTEM, "m03_2 f04 w2 restored SYSTEM");
+          CHECK(prism_macos_host_find_drawn_text_id_ascii(w2, "F04_APP=SYS SYS=1 EFF=1 OK=2") > 0,
+                "m03_2 f04 w2 synced OS Dark on SYSTEM");
+          CHECK_EQ_I32((int32_t)prism_macos_host_get_stats(w1).active_appearance,
+                       (int32_t)PRISM_MACOS_APPEARANCE_DARK, "m03_2 f04 w1 stayed DARK");
+        }
+      }
+      CHECK(prism_macos_app_destroy(app) == 0U, "m03_2 f04 destroy multiwindow app zero leaks");
+    }
+
+    [NSApp setAppearance:prev_app_appearance];
+    CHECK_EQ_I32(prism_bridge_probe_configure_external_app(0), PRISM_OK,
+                 "m03_2 f04 reset external probe");
+    CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m03_2 f04 shared runtime strictly clean");
+    printf("  [ok] m03_2_f04_macos_appearance_hot_switch_multiwindow_and_effective_appearance\n");
+  }
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -14601,6 +14749,8 @@ int main(void) {
     test_m01_1_f02_perform_key_equiv_shift_punctuation_dedup_and_cocoa_editing();
     /* M-02.1 (REQ-03, D-03, R-04): macOS ViewCtx user timers, Debouncer, scope unmount cleanup & 0Hz idle pump */
     test_m02_1_f03_macos_user_timers_debouncer_scope_unmount_and_idle_pump();
+    /* M-03.2 (REQ-04, D-04, R-05): macOS appearance hot-switch, multi-window isolation & viewDidChangeEffectiveAppearance */
+    test_m03_2_f04_macos_appearance_hot_switch_multiwindow_and_effective_appearance();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();

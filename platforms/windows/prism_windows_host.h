@@ -276,6 +276,12 @@ typedef struct prism_windows_host_stats {
   int32_t vsync_skipped_idle_ticks;
   int64_t last_synced_clock_ms;
   int32_t wm_char_altgr_suppressed_count;
+  /* System appearance & lifecycle callback telemetry (M-03.2 F-04) */
+  int32_t system_appearance_is_dark;
+  int32_t system_appearance_events_sent;
+  int32_t wm_settingchange_count;
+  int32_t lifecycle_appearance_requests;
+  int32_t lifecycle_drained_count;
 } prism_windows_host_stats_t;
 
 typedef struct prism_windows_host prism_windows_host_t;
@@ -365,6 +371,13 @@ int32_t prism_windows_host_get_size_constraints(
 int32_t prism_windows_host_set_appearance(
     prism_windows_host_t *host,
     prism_windows_appearance_t appearance);
+int32_t prism_windows_host_set_system_dark_override_for_test(
+    prism_windows_host_t *host,
+    int32_t enabled,
+    int32_t is_dark);
+int32_t prism_windows_host_send_win32_setting_change(
+    prism_windows_host_t *host,
+    const char *section_ascii);
 int32_t prism_windows_host_set_vsync_coalescing(
     prism_windows_host_t *host,
     int32_t enabled);

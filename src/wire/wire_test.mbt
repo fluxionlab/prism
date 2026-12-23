@@ -709,10 +709,10 @@ test "EVENT_TAG_SURFACE_LOST (10) and EVENT_TAG_PROBE_STEP (11) strict positive 
       Err(@wire.ProtocolError::NonZeroPadding(offset=off)),
     )
   }
-  // Tag 32 (first unassigned tag above 31) remains invalid.
+  // Tag 33 (first unassigned tag above 32) remains invalid.
   assert_eq(
-    @wire.decode_host_event(patch_u32_le(valid_probe, 8, 32U)),
-    Err(@wire.ProtocolError::InvalidEnumTag(offset=8, tag=32)),
+    @wire.decode_host_event(patch_u32_le(valid_probe, 8, 33U)),
+    Err(@wire.ProtocolError::InvalidEnumTag(offset=8, tag=33)),
   )
 }
 
@@ -3508,5 +3508,60 @@ test "M-03.1: NativeSlotUpdate PRMS v1 roundtrip and exhaustive malformed reject
   assert_eq(
     @wire.decode_native_slot_update(neg_w_wire),
     Err(@wire.ProtocolError::InvalidValue(offset=80)),
+  )
+}
+
+///|
+test "M-03.2 F-04: SystemAppearanceChanged (tag 32, 56B) positive roundtrip and strict negative validation" {
+  // 1. Positive roundtrip for dark=false and dark=true.
+  let light_ev = @wire.HostEvent::SystemAppearanceChanged(dark=false)
+  let dark_ev = @wire.HostEvent::SystemAppearanceChanged(dark=true)
+  let light_bytes = @wire.encode_host_event(light_ev).unwrap()
+  let dark_bytes = @wire.encode_host_event(dark_ev).unwrap()
+  assert_eq(light_bytes.length(), @wire.HOST_EVENT_BYTES)
+  assert_eq(dark_bytes.length(), @wire.HOST_EVENT_BYTES)
+  assert_eq(light_bytes.length() % @wire.WIRE_ALIGNMENT, 0)
+  assert_eq(dark_bytes.length() % @wire.WIRE_ALIGNMENT, 0)
+  assert_eq(light_bytes[8], b'\x20') // tag == 32
+  assert_eq(light_bytes[16], b'\x00')
+  assert_eq(dark_bytes[16], b'\x01')
+  assert_eq(@wire.decode_host_event(light_bytes), Ok(light_ev))
+  assert_eq(@wire.decode_host_event(dark_bytes), Ok(dark_ev))
+
+  // 2. Reject invalid arg0 values (must be strictly 0 or 1).
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(dark_bytes, 16, 2U)),
+    Err(@wire.ProtocolError::InvalidValue(offset=16)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(dark_bytes, 16, 0xFFFFFFFFU)),
+    Err(@wire.ProtocolError::InvalidValue(offset=16)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(dark_bytes, 16, 255U)),
+    Err(@wire.ProtocolError::InvalidValue(offset=16)),
+  )
+
+  // 3. Reject non-zero padding in all reserved header/body slots (20, 24, 28, 32, 40, 48).
+  let pad_offsets : Array[Int32] = [20, 24, 28, 32, 40, 48]
+  for off in pad_offsets {
+    assert_eq(
+      @wire.decode_host_event(patch_byte(dark_bytes, off, b'\x01')),
+      Err(@wire.ProtocolError::NonZeroPadding(offset=off)),
+    )
+  }
+
+  // 4. Reject declared length mismatch, truncated payload, and trailing bytes.
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(dark_bytes, 12, 64U)),
+    Err(@wire.ProtocolError::LengthMismatch(expected=56, actual=64)),
+  )
+  assert_eq(
+    @wire.decode_host_event(dark_bytes[:48].to_owned()),
+    Err(@wire.ProtocolError::TruncatedPayload(offset=48)),
+  )
+  assert_eq(
+    @wire.decode_host_event(append_zero_bytes(dark_bytes, 8)),
+    Err(@wire.ProtocolError::TrailingBytes(offset=56)),
   )
 }

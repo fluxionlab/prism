@@ -144,6 +144,12 @@ extern "C" fn stub_window_request_close_window(
 ) -> Int32 = "prism_stub_window_request_close_window"
 
 ///|
+extern "C" fn stub_window_request_set_window_appearance(
+  window_handle : UInt64,
+  appearance_tag : Int32,
+) -> Int32 = "prism_stub_window_request_set_window_appearance"
+
+///|
 extern "C" fn stub_store_last_window_error(err_code : Int32) -> Unit = "prism_stub_store_last_window_error"
 
 ///|
@@ -1344,6 +1350,89 @@ fn external_probe_root_v2(ctx : @app.ViewCtx) -> Unit {
 }
 
 ///|
+/// Runtime window appearance hot-switch and reactive `system_is_dark()` /
+/// `effective_is_dark()` / `window_appearance()` probe root (`M-03.2 F-04`).
+fn appearance_probe_root(ctx : @app.ViewCtx) -> Unit {
+  let req_ok = ctx.atom(0)
+
+  ctx.set_menu_bar((bar, scope) => {
+    let menu = bar.add_submenu("AppearanceProbe", scope~)
+    let add_cmd = (raw_id : Int32, title : String, action : () -> Unit) => {
+      let cid = match @shell.MenuCommandId::from_raw(raw_id) {
+        Some(id) => id
+        None => bar.allocate_command_id()
+      }
+      ignore(bar.add_action(title, cid, parent=menu, on_command=action, scope~))
+    }
+    add_cmd(930, "SetAppearanceSystem", () => {
+      if ctx.request_set_appearance(@app.WindowAppearance::System) {
+        req_ok.set(req_ok.peek() + 1)
+      }
+    })
+    add_cmd(931, "SetAppearanceLight", () => {
+      if ctx.request_set_appearance(@app.WindowAppearance::Light) {
+        req_ok.set(req_ok.peek() + 1)
+      }
+    })
+    add_cmd(932, "SetAppearanceDark", () => {
+      if ctx.request_set_appearance(@app.WindowAppearance::Dark) {
+        req_ok.set(req_ok.peek() + 1)
+      }
+    })
+    add_cmd(933, "OpenChildAppearanceWin", () => {
+      ignore(
+        ctx.request_open_window(
+          app_kind=@app.APP_KIND_CUSTOM,
+          width=320.0,
+          height=200.0,
+          title="ChildAppearanceWin",
+          flags=0,
+        ),
+      )
+    })
+  })
+
+  @app.box(ctx)
+  ..style(
+    @layout.flex_column()
+    .with_size(
+      @layout.px(ctx.viewport_width()),
+      @layout.px(ctx.viewport_height()),
+    )
+    .with_padding(@layout.edges_uniform(12.0)),
+  )
+  ..bind_background(() => {
+    if ctx.effective_is_dark() {
+      @locus.Color::from_rgb8(20, 24, 32)
+    } else {
+      @locus.Color::from_rgb8(240, 244, 248)
+    }
+  })
+  ..children(body => {
+    @app.text(body, () => {
+      let mode = match ctx.window_appearance() {
+        @app.WindowAppearance::System => "SYS"
+        @app.WindowAppearance::Light => "LIGHT"
+        @app.WindowAppearance::Dark => "DARK"
+      }
+      let sys = if ctx.system_is_dark() { "1" } else { "0" }
+      let eff = if ctx.effective_is_dark() { "1" } else { "0" }
+      "F04_APP=" +
+      mode +
+      " SYS=" +
+      sys +
+      " EFF=" +
+      eff +
+      " OK=" +
+      req_ok.get().to_string()
+    })
+    ..style(@layout.block_style().with_height(@layout.px(24.0)))
+    .mount()
+  })
+  .mount()
+}
+
+///|
 /// macOS `performKeyEquivalent:`, `Shift` punctuation base-key normalization,
 /// `NSMenu` priority, 7-edit-shortcut priority, and Cocoa `Ctrl+A/E/K` probe root.
 fn shortcut_probe_root(ctx : @app.ViewCtx) -> Unit {
@@ -2113,6 +2202,11 @@ fn window_lifecycle_request_guarded(
       stub_window_request_set_window_title(window_handle, title)
     CloseWindow(force~) =>
       stub_window_request_close_window(window_handle, bool_to_i32(force))
+    SetWindowAppearance(appearance~) =>
+      stub_window_request_set_window_appearance(
+        window_handle,
+        encode_window_appearance_tag(appearance),
+      )
   }
   registry.in_host_callback = prev
   rc == STATUS_OK
@@ -2218,6 +2312,9 @@ fn wake_lifecycle_probe_root(ctx : @app.ViewCtx) -> Unit {
     })
     add_cmd(956, "RequestClose", () => {
       ignore(ctx.request_close_window(force=true))
+    })
+    add_cmd(957, "SetAppearanceDark", () => {
+      ignore(ctx.request_set_appearance(@app.WindowAppearance::Dark))
     })
   })
 
@@ -2850,12 +2947,17 @@ pub fn window_create_app(
     stub_store_last_window_error(ERR_NO_VTABLE)
     return 0UL
   }
+  let initial_appearance = match registry.initial_window_config {
+    Some(cfg) => cfg.appearance
+    None => @app.WindowAppearance::System
+  }
   let create_res = if registry.desktop.has_root(@app.APP_KIND_CUSTOM) {
     registry.desktop.create_window_by_kind(
       @app.APP_KIND_CUSTOM,
       width~,
       height~,
       scale_factor~,
+      appearance=initial_appearance,
     )
   } else {
     registry.desktop.create_window(
@@ -2863,6 +2965,7 @@ pub fn window_create_app(
       width~,
       height~,
       scale_factor~,
+      appearance=initial_appearance,
     )
   }
   match create_res {
@@ -3104,6 +3207,10 @@ pub fn window_create_app_with_platform(
     stub_store_last_window_error(ERR_NO_VTABLE)
     return 0UL
   }
+  let initial_appearance = match registry.initial_window_config {
+    Some(cfg) => cfg.appearance
+    None => @app.WindowAppearance::System
+  }
   let create_res = if registry.desktop.has_root(@app.APP_KIND_CUSTOM) {
     registry.desktop.create_window_by_kind(
       @app.APP_KIND_CUSTOM,
@@ -3111,6 +3218,7 @@ pub fn window_create_app_with_platform(
       height~,
       scale_factor~,
       platform~,
+      appearance=initial_appearance,
     )
   } else {
     registry.desktop.create_window(
@@ -3119,6 +3227,7 @@ pub fn window_create_app_with_platform(
       height~,
       scale_factor~,
       platform~,
+      appearance=initial_appearance,
     )
   }
   match create_res {
@@ -4259,6 +4368,10 @@ pub fn probe_configure_external_app(mode : Int32) -> Int32 {
     STATUS_OK
   } else if mode == 4 {
     register_app_root(shortcut_probe_root)
+    clear_initial_window_config()
+    STATUS_OK
+  } else if mode == 5 {
+    register_app_root(appearance_probe_root)
     clear_initial_window_config()
     STATUS_OK
   } else {

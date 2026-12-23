@@ -231,6 +231,15 @@ struct prism_windows_host {
   int32_t has_cached_final_diag;
   prism_session_diagnostics_t cached_final_diag;
 
+  /* System appearance sync & deferred lifecycle state (M-03.2 F-04) */
+  int32_t has_sent_system_dark;
+  int32_t last_sent_system_dark;
+  int32_t use_system_dark_override;
+  int32_t system_dark_override;
+  int32_t has_pending_appearance;
+  prism_windows_appearance_t pending_appearance;
+  int32_t in_lifecycle_drain;
+
   /* Telemetry */
   prism_windows_host_stats_t stats;
 };
@@ -270,6 +279,8 @@ static void win_run_loop_vsync_step(prism_windows_host_t *host);
 static void win_apply_appearance(
     prism_windows_host_t *host,
     prism_windows_appearance_t appearance);
+static void win_sync_system_appearance(prism_windows_host_t *host);
+static void win_drain_pending_lifecycle(prism_windows_host_t *host);
 static void teardown_graphics_device_and_backing(prism_windows_host_t *host);
 
 static void sanitize_win_constraints(
@@ -869,6 +880,48 @@ static LRESULT CALLBACK prism_win_wndproc(
         win_stop_run_loop(host);
       }
       return 0;
+
+    case WM_SETTINGCHANGE: {
+      const wchar_t *section = reinterpret_cast<const wchar_t *>(lparam);
+      int match_immersive = 0;
+      if (section == nullptr) {
+        match_immersive = 1;
+      } else {
+        static const char kImmersive[] = "ImmersiveColorSet";
+        size_t i = 0;
+        match_immersive = 1;
+        for (; kImmersive[i] != '\0'; i++) {
+          wchar_t wc = section[i];
+          if (wc == L'\0') {
+            match_immersive = 0;
+            break;
+          }
+          wchar_t lo_w = (wc >= L'A' && wc <= L'Z') ? static_cast<wchar_t>(wc + 32) : wc;
+          char c = kImmersive[i];
+          wchar_t lo_c = (c >= 'A' && c <= 'Z')
+                             ? static_cast<wchar_t>(c + 32)
+                             : static_cast<wchar_t>(c);
+          if (lo_w != lo_c) {
+            match_immersive = 0;
+            break;
+          }
+        }
+        if (match_immersive && section[i] != L'\0') {
+          match_immersive = 0;
+        }
+      }
+      if (match_immersive) {
+        host->stats.wm_settingchange_count += 1;
+        if (!host->session_closed && !host->session_destroyed &&
+            host->window_handle != PRISM_INVALID_WINDOW_HANDLE) {
+          if (host->appearance == PRISM_WINDOWS_APPEARANCE_SYSTEM) {
+            win_apply_appearance(host, PRISM_WINDOWS_APPEARANCE_SYSTEM);
+          }
+          win_sync_system_appearance(host);
+        }
+      }
+      return 0;
+    }
 
     case WM_ERASEBKGND:
       if (host->window_mode == PRISM_WINDOWS_WINDOW_MODE_ONSCREEN) {
@@ -2031,6 +2084,66 @@ static int32_t win_present_onscreen(
   return PRISM_OK;
 }
 
+static int32_t win_detect_system_is_dark(const prism_windows_host_t *host) {
+  if (host != nullptr && host->use_system_dark_override) {
+    return host->system_dark_override ? 1 : 0;
+  }
+  DWORD apps_use_light = 1;
+  DWORD cb = sizeof(apps_use_light);
+  LSTATUS st = RegGetValueW(
+      HKEY_CURRENT_USER,
+      L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+      L"AppsUseLightTheme",
+      RRF_RT_REG_DWORD,
+      nullptr,
+      &apps_use_light,
+      &cb);
+  if (st == ERROR_SUCCESS && apps_use_light == 0) {
+    return 1;
+  }
+  return 0;
+}
+
+static void win_sync_system_appearance(prism_windows_host_t *host) {
+  if (host == nullptr || host->session_closed || host->session_destroyed ||
+      host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return;
+  }
+  int32_t is_dark = win_detect_system_is_dark(host);
+  if (host->has_sent_system_dark && host->last_sent_system_dark == is_dark) {
+    return;
+  }
+  host->has_sent_system_dark = 1;
+  host->last_sent_system_dark = is_dark;
+  host->stats.system_appearance_is_dark = is_dark;
+  host->stats.system_appearance_events_sent += 1;
+  prism_host_event_t ev = prism_event_system_appearance_changed(is_dark);
+  if (host->stats.commit_calls == 0) {
+    (void)prism_bridge_window_dispatch_event_only(host->window_handle, &ev);
+  } else {
+    (void)win_dispatch_input_event(host, &ev);
+  }
+}
+
+static void win_drain_pending_lifecycle(prism_windows_host_t *host) {
+  if (host == nullptr || host->session_closed || host->session_destroyed ||
+      host->hwnd == nullptr || host->in_lifecycle_drain) {
+    return;
+  }
+  host->in_lifecycle_drain = 1;
+  while (host->has_pending_appearance &&
+         !host->session_closed && !host->session_destroyed) {
+    prism_windows_appearance_t next_app = host->pending_appearance;
+    host->has_pending_appearance = 0;
+    win_apply_appearance(host, next_app);
+    if (next_app == PRISM_WINDOWS_APPEARANCE_SYSTEM) {
+      win_sync_system_appearance(host);
+    }
+    host->stats.lifecycle_drained_count += 1;
+  }
+  host->in_lifecycle_drain = 0;
+}
+
 static void win_apply_appearance(
     prism_windows_host_t *host,
     prism_windows_appearance_t appearance) {
@@ -2046,19 +2159,7 @@ static void win_apply_appearance(
   if (appearance == PRISM_WINDOWS_APPEARANCE_DARK) {
     use_dark = TRUE;
   } else if (appearance == PRISM_WINDOWS_APPEARANCE_SYSTEM) {
-    DWORD apps_use_light = 1;
-    DWORD cb = sizeof(apps_use_light);
-    LSTATUS st = RegGetValueW(
-        HKEY_CURRENT_USER,
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-        L"AppsUseLightTheme",
-        RRF_RT_REG_DWORD,
-        nullptr,
-        &apps_use_light,
-        &cb);
-    if (st == ERROR_SUCCESS && apps_use_light == 0) {
-      use_dark = TRUE;
-    }
+    use_dark = win_detect_system_is_dark(host) ? TRUE : FALSE;
   }
   HRESULT hr = DwmSetWindowAttribute(
       host->hwnd,
@@ -5927,6 +6028,33 @@ static int32_t apply_teardown_staged(prism_windows_host_t *host) {
   return rc;
 }
 
+static int32_t win_window_request_set_window_appearance(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t appearance_tag) {
+  prism_windows_host_t *host = static_cast<prism_windows_host_t *>(user_data);
+  if (host == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (host->window_handle != PRISM_INVALID_WINDOW_HANDLE &&
+      window_handle != host->window_handle) {
+    host->stats.wrong_handle_callbacks += 1;
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  if (host->session_closed || host->session_destroyed) {
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  if (appearance_tag != PRISM_WINDOW_APPEARANCE_SYSTEM &&
+      appearance_tag != PRISM_WINDOW_APPEARANCE_LIGHT &&
+      appearance_tag != PRISM_WINDOW_APPEARANCE_DARK) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  host->pending_appearance = static_cast<prism_windows_appearance_t>(appearance_tag);
+  host->has_pending_appearance = 1;
+  host->stats.lifecycle_appearance_requests += 1;
+  return PRISM_OK;
+}
+
 static void win_sync_post_dispatch_state(prism_windows_host_t *host) {
   if (host == nullptr || host->session_closed || host->session_destroyed ||
       host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
@@ -5964,6 +6092,7 @@ static void win_sync_post_dispatch_state(prism_windows_host_t *host) {
     win_update_ime_candidate_window_with_state(host, &ist);
   }
   win_refresh_active_timers(host);
+  win_drain_pending_lifecycle(host);
 }
 
 static int32_t win_handle_live_size_or_scale_change(
@@ -6260,8 +6389,8 @@ prism_windows_host_t *prism_windows_host_create(const prism_windows_host_config_
   host->window_has_focus = 1;
   host->stats.window_has_focus = 1;
 
+  win_apply_appearance(host, host->appearance);
   if (host->window_mode == PRISM_WINDOWS_WINDOW_MODE_ONSCREEN) {
-    win_apply_appearance(host, host->appearance);
     win_create_dxgi_swapchain(host);
   }
 
@@ -6383,8 +6512,19 @@ prism_windows_host_t *prism_windows_host_create(const prism_windows_host_config_
     prism_windows_host_destroy(host, nullptr, nullptr);
     return nullptr;
   }
+
+  prism_window_lifecycle_callbacks_t lcbs;
+  std::memset(&lcbs, 0, sizeof(lcbs));
+  lcbs.user_data = host;
+  lcbs.request_set_window_appearance = win_window_request_set_window_appearance;
+  if (prism_bridge_window_set_lifecycle_callbacks(handle, &lcbs) != PRISM_OK) {
+    prism_windows_host_destroy(host, nullptr, nullptr);
+    return nullptr;
+  }
+
   win_sync_focused_editor_and_blink(host);
   win_refresh_active_timers(host);
+  win_sync_system_appearance(host);
   return host;
 }
 
@@ -6906,6 +7046,43 @@ int32_t prism_windows_host_set_appearance(
     return PRISM_ERR_INVALID_ARG;
   }
   win_apply_appearance(host, appearance);
+  if (appearance == PRISM_WINDOWS_APPEARANCE_SYSTEM) {
+    win_sync_system_appearance(host);
+  }
+  return PRISM_OK;
+}
+
+int32_t prism_windows_host_set_system_dark_override_for_test(
+    prism_windows_host_t *host,
+    int32_t enabled,
+    int32_t is_dark) {
+  if (host == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  host->use_system_dark_override = (enabled != 0) ? 1 : 0;
+  host->system_dark_override = (is_dark != 0) ? 1 : 0;
+  return PRISM_OK;
+}
+
+int32_t prism_windows_host_send_win32_setting_change(
+    prism_windows_host_t *host,
+    const char *section_ascii) {
+  if (host == nullptr || host->hwnd == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (section_ascii == nullptr) {
+    (void)SendMessageW(host->hwnd, WM_SETTINGCHANGE, 0, 0);
+    return PRISM_OK;
+  }
+  std::wstring section_w;
+  if (!win_utf8_to_wide(section_ascii, &section_w)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  (void)SendMessageW(
+      host->hwnd,
+      WM_SETTINGCHANGE,
+      0,
+      reinterpret_cast<LPARAM>(section_w.c_str()));
   return PRISM_OK;
 }
 

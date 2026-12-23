@@ -216,6 +216,10 @@ pub const EVENT_TAG_CLOSE_REQUESTED : Int32 = 30
 pub const EVENT_TAG_CHILD_POPUP_DISMISS_REQUESTED : Int32 = 31
 
 ///|
+/// Event tag: host OS system effective appearance changed (`arg0`: `0` = light, `1` = dark; fixed 56B).
+pub const EVENT_TAG_SYSTEM_APPEARANCE_CHANGED : Int32 = 32
+
+///|
 /// Menu command invocation source: activated via OS menu item.
 pub const MENU_COMMAND_SOURCE_MENU : Int32 = 1
 
@@ -965,6 +969,7 @@ pub(all) enum HostEvent {
   ExternalFocusChanged(slot_id~ : Int32, focused~ : Bool)
   CloseRequested
   ChildPopupDismissRequested(popup_id~ : Int32)
+  SystemAppearanceChanged(dark~ : Bool)
 }
 
 ///|

@@ -712,6 +712,7 @@ pub fn VirtualHost::new(
   scale_factor~ : Double = 1.0,
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
   split_overlay_plane~ : Bool = false,
+  appearance~ : WindowAppearance = WindowAppearance::System,
 ) -> VirtualHost {
   let session = AppSession::new(
     root,
@@ -720,6 +721,7 @@ pub fn VirtualHost::new(
     scale_factor~,
     platform~,
     split_overlay_plane~,
+    appearance~,
   )
   let pool = ShapedTextPool::new()
   session.set_text_layout_query(Some(pool))
@@ -748,6 +750,7 @@ pub fn VirtualHost::new_by_kind(
   scale_factor~ : Double = 1.0,
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
   split_overlay_plane~ : Bool = false,
+  appearance~ : WindowAppearance = WindowAppearance::System,
 ) -> VirtualHost? {
   match root_by_kind(app_kind) {
     Some(root) =>
@@ -759,6 +762,7 @@ pub fn VirtualHost::new_by_kind(
           scale_factor~,
           platform~,
           split_overlay_plane~,
+          appearance~,
         ),
       )
     None => None
@@ -902,6 +906,43 @@ pub fn VirtualHost::drain_lifecycle_requests(
   self : VirtualHost,
 ) -> Array[WindowLifecycleRequest] {
   self.session.drain_lifecycle_requests()
+}
+
+///|
+/// Requests a runtime appearance switch on this virtual host (`F-04`).
+pub fn VirtualHost::request_set_appearance(
+  self : VirtualHost,
+  appearance : WindowAppearance,
+) -> Bool {
+  self.session.request_set_appearance(appearance)
+}
+
+///|
+/// Returns this virtual host's current `WindowAppearance`.
+pub fn VirtualHost::window_appearance(self : VirtualHost) -> WindowAppearance {
+  self.session.window_appearance()
+}
+
+///|
+/// Returns this virtual host's OS effective dark-mode state.
+pub fn VirtualHost::system_is_dark(self : VirtualHost) -> Bool {
+  self.session.system_is_dark()
+}
+
+///|
+/// Returns this virtual host's effective dark-mode state.
+pub fn VirtualHost::effective_is_dark(self : VirtualHost) -> Bool {
+  self.session.effective_is_dark()
+}
+
+///|
+/// Injects a deterministic `HostEvent::SystemAppearanceChanged` wire event
+/// and commits the resulting frame (`F-04`).
+pub fn VirtualHost::set_system_dark(
+  self : VirtualHost,
+  dark : Bool,
+) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError] {
+  self.send_event(@wire.HostEvent::SystemAppearanceChanged(dark~))
 }
 
 ///|

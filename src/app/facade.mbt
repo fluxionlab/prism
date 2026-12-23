@@ -229,6 +229,7 @@ pub fn DesktopApp::open_window(
     scale_factor=cfg.scale_factor,
     platform=cfg.platform,
     split_overlay_plane=cfg.split_overlay_plane,
+    appearance=cfg.appearance,
   )
 }
 
@@ -250,6 +251,7 @@ pub fn DesktopApp::open_custom(
     scale_factor=cfg.scale_factor,
     platform=cfg.platform,
     split_overlay_plane=cfg.split_overlay_plane,
+    appearance=cfg.appearance,
   )
 }
 
@@ -363,6 +365,53 @@ pub fn DesktopApp::last_overlay_frame(
   handle : @wire.WindowHandle,
 ) -> @wire.DecodedFrameCommit? {
   self.host.last_overlay_frame_of(handle)
+}
+
+///|
+/// Requests a runtime appearance switch on `handle` (`F-04`).
+pub fn DesktopApp::request_set_appearance(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+  appearance : WindowAppearance,
+) -> Result[Bool, WindowError] {
+  self.host.request_set_appearance(handle, appearance)
+}
+
+///|
+/// Returns `handle`'s current `WindowAppearance`.
+pub fn DesktopApp::window_appearance(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+) -> Result[WindowAppearance, WindowError] {
+  self.host.window_appearance(handle)
+}
+
+///|
+/// Returns `handle`'s host OS effective dark-mode state.
+pub fn DesktopApp::system_is_dark(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+) -> Result[Bool, WindowError] {
+  self.host.system_is_dark(handle)
+}
+
+///|
+/// Returns `handle`'s effective dark-mode state.
+pub fn DesktopApp::effective_is_dark(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+) -> Result[Bool, WindowError] {
+  self.host.effective_is_dark(handle)
+}
+
+///|
+/// Injects a deterministic `HostEvent::SystemAppearanceChanged` wire event to `handle`.
+pub fn DesktopApp::set_system_dark(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+  dark : Bool,
+) -> Result[@wire.DecodedFrameCommit, WindowError] {
+  self.host.set_system_dark(handle, dark)
 }
 
 ///|

@@ -11868,6 +11868,134 @@ static void test_m04_windows_a11y_automation_id_roundtrip_unicode_update_and_tea
       "(counter/unicode/clear/hidden/teardown=OK)\n");
 }
 
+static void test_m03_2_f04_windows_appearance_hot_switch_wm_settingchange_and_dedup(void) {
+  g_tests_run += 1;
+
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(5), PRISM_OK,
+               "m03_2 f04 win configure appearance_probe_root (mode 5)");
+
+  /* Part A: Single-window HEADLESS + ONSCREEN appearance hot-switch & WM_SETTINGCHANGE sync. */
+  prism_windows_host_config_t cfg = prism_windows_host_onscreen_config(PRISM_APP_KIND_CUSTOM);
+  cfg.logical_width = 320.0;
+  cfg.logical_height = 200.0;
+  cfg.scale_factor = 1.0;
+  cfg.vsync_coalescing = 0;
+  cfg.caret_blink_interval_ms = 0;
+  cfg.appearance = PRISM_WINDOWS_APPEARANCE_SYSTEM;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "m03_2 f04 win host created");
+  if (host == nullptr) {
+    (void)prism_bridge_probe_configure_external_app(0);
+    return;
+  }
+
+  /* Force deterministic system Light (0) before Frame 0 via WM_SETTINGCHANGE if needed. */
+  CHECK_EQ_I32(prism_windows_host_set_system_dark_override_for_test(host, 1, 0), PRISM_OK,
+               "m03_2 f04 win override sys light");
+  CHECK_EQ_I32(prism_windows_host_send_win32_setting_change(host, "ImmersiveColorSet"), PRISM_OK,
+               "m03_2 f04 win sync initial light");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "m03_2 f04 win frame 0");
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(host, "F04_APP=SYS SYS=0 EFF=0 OK=0") > 0,
+        "m03_2 f04 win initial Frame 0 synced to system Light");
+
+  /* 1. OS switches to Dark via WM_SETTINGCHANGE("ImmersiveColorSet") -> SYS=1 EFF=1. */
+  CHECK_EQ_I32(prism_windows_host_set_system_dark_override_for_test(host, 1, 1), PRISM_OK,
+               "m03_2 f04 win override sys dark");
+  CHECK_EQ_I32(prism_windows_host_send_win32_setting_change(host, "ImmersiveColorSet"), PRISM_OK,
+               "m03_2 f04 win WM_SETTINGCHANGE Dark");
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(host, "F04_APP=SYS SYS=1 EFF=1 OK=0") > 0,
+        "m03_2 f04 win WM_SETTINGCHANGE updated to Dark");
+  prism_windows_host_stats_t st1 = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st1.system_appearance_is_dark, 1, "m03_2 f04 win sys dark == 1");
+  int32_t sent_after_dark = st1.system_appearance_events_sent;
+  int32_t sc_after_dark = st1.wm_settingchange_count;
+
+  /* 2. Unrelated WM_SETTINGCHANGE("Environment") ignored; redundant ImmersiveColorSet deduplicated. */
+  CHECK_EQ_I32(prism_windows_host_send_win32_setting_change(host, "Environment"), PRISM_OK,
+               "m03_2 f04 win unrelated WM_SETTINGCHANGE");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).wm_settingchange_count, sc_after_dark,
+               "m03_2 f04 win unrelated WM_SETTINGCHANGE ignored");
+  CHECK_EQ_I32(prism_windows_host_send_win32_setting_change(host, "ImmersiveColorSet"), PRISM_OK,
+               "m03_2 f04 win redundant ImmersiveColorSet");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).system_appearance_events_sent, sent_after_dark,
+               "m03_2 f04 win redundant ImmersiveColorSet deduplicated");
+
+  /* 3. MoonBit request_set_appearance(Light) via cmd 931 -> deferred lifecycle callback applies LIGHT
+   *    WITHOUT polluting system_is_dark (SYS stays 1, EFF becomes 0). */
+  prism_host_event_t ev_light = prism_event_menu_command(931, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &ev_light), PRISM_OK, "m03_2 f04 win cmd Light");
+  prism_windows_host_stats_t st_light = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(static_cast<int32_t>(st_light.active_appearance),
+               static_cast<int32_t>(PRISM_WINDOWS_APPEARANCE_LIGHT),
+               "m03_2 f04 win active_appearance == LIGHT");
+  if (st_light.dwm_dark_mode_applied == 1) {
+    CHECK_EQ_I32(st_light.dwm_dark_mode_value, 0, "m03_2 f04 win DWM dark mode == 0 on LIGHT");
+  }
+  CHECK_EQ_I32(st_light.system_appearance_is_dark, 1, "m03_2 f04 win Light override preserved sys dark");
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(host, "F04_APP=LIGHT SYS=1 EFF=0 OK=1") > 0,
+        "m03_2 f04 win reactive text shows LIGHT override with SYS=1 EFF=0");
+
+  /* 4. While overridden to Light, OS flips to Light (WM_SETTINGCHANGE) then Dark (no WM_SETTINGCHANGE yet),
+   *    then MoonBit requests SYSTEM (cmd 930) -> deferred lifecycle switches back to SYSTEM and syncs OS Dark! */
+  CHECK_EQ_I32(prism_windows_host_set_system_dark_override_for_test(host, 1, 0), PRISM_OK,
+               "m03_2 f04 win background sys Light");
+  CHECK_EQ_I32(prism_windows_host_send_win32_setting_change(host, "ImmersiveColorSet"), PRISM_OK,
+               "m03_2 f04 win background WM_SETTINGCHANGE Light");
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(host, "F04_APP=LIGHT SYS=0 EFF=0 OK=1") > 0,
+        "m03_2 f04 win background sys Light tracked while overridden");
+
+  CHECK_EQ_I32(prism_windows_host_set_system_dark_override_for_test(host, 1, 1), PRISM_OK,
+               "m03_2 f04 win background sys Dark");
+  prism_host_event_t ev_sys = prism_event_menu_command(930, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &ev_sys), PRISM_OK, "m03_2 f04 win cmd System");
+  prism_windows_host_stats_t st_sys = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(static_cast<int32_t>(st_sys.active_appearance),
+               static_cast<int32_t>(PRISM_WINDOWS_APPEARANCE_SYSTEM),
+               "m03_2 f04 win active_appearance restored SYSTEM");
+  if (st_sys.dwm_dark_mode_applied == 1) {
+    CHECK_EQ_I32(st_sys.dwm_dark_mode_value, 1, "m03_2 f04 win DWM dark mode == 1 on SYSTEM Dark");
+  }
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(host, "F04_APP=SYS SYS=1 EFF=1 OK=2") > 0,
+        "m03_2 f04 win switching back to SYSTEM immediately synced OS Dark");
+
+  /* Part B: Concurrent headless second window verifies HEADLESS initialization & multi-window isolation. */
+  prism_windows_host_config_t hcfg = prism_windows_host_default_config(PRISM_APP_KIND_CUSTOM);
+  hcfg.logical_width = 320.0;
+  hcfg.logical_height = 200.0;
+  hcfg.vsync_coalescing = 0;
+  hcfg.appearance = PRISM_WINDOWS_APPEARANCE_SYSTEM;
+  prism_windows_host_t *w2 = prism_windows_host_create(&hcfg);
+  CHECK(w2 != nullptr, "m03_2 f04 win headless w2 created");
+  if (w2 != nullptr) {
+    CHECK_EQ_I32(prism_windows_host_set_system_dark_override_for_test(w2, 1, 0), PRISM_OK,
+                 "m03_2 f04 win w2 sys light");
+    CHECK_EQ_I32(prism_windows_host_send_win32_setting_change(w2, "ImmersiveColorSet"), PRISM_OK,
+                 "m03_2 f04 win w2 sync light");
+    CHECK_EQ_I32(prism_windows_host_render_frame(w2), PRISM_OK, "m03_2 f04 win w2 frame 0");
+    prism_host_event_t ev_dark = prism_event_menu_command(932, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+    CHECK_EQ_I32(prism_windows_host_dispatch_event(w2, &ev_dark), PRISM_OK, "m03_2 f04 win w2 cmd Dark");
+    CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_get_stats(w2).active_appearance),
+                 static_cast<int32_t>(PRISM_WINDOWS_APPEARANCE_DARK),
+                 "m03_2 f04 win w2 switched to DARK");
+    CHECK(prism_windows_host_find_drawn_text_id_ascii(w2, "F04_APP=DARK SYS=0 EFF=1 OK=1") > 0,
+          "m03_2 f04 win w2 text DARK SYS=0 EFF=1");
+    prism_session_diagnostics_t d2 = {};
+    CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(w2, &d2, nullptr)), 0,
+                 "m03_2 f04 win destroy w2 zero leaks");
+    CHECK_EQ_I32(d2.is_strictly_clean, 1, "m03_2 f04 win w2 strictly clean");
+  }
+
+  prism_session_diagnostics_t diag = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &diag, nullptr)), 0,
+               "m03_2 f04 win destroy host zero leaks");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "m03_2 f04 win host strictly clean");
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(0), PRISM_OK,
+               "m03_2 f04 win reset external probe");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m03_2 f04 win shared runtime strictly clean");
+  std::printf("  [ok] m03_2_f04_windows_appearance_hot_switch_wm_settingchange_and_dedup\n");
+}
+
 int main(void) {
   std::printf("==> Running Windows headless/offscreen native host pixel & lifecycle tests...\n");
   test_counter_app_full_pixel_sequence(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
@@ -11967,6 +12095,8 @@ int main(void) {
   test_m04_windows_a11y_automation_id_roundtrip_unicode_update_and_teardown();
   /* M-02.1 (REQ-03, D-03, R-04): Windows ViewCtx user timers, Debouncer, scope unmount cleanup & 0Hz idle pump */
   test_m02_1_f03_windows_user_timers_debouncer_scope_unmount_and_idle_pump();
+  /* M-03.2 (REQ-04, D-04, R-05): Windows appearance hot-switch, WM_SETTINGCHANGE sync & dedup */
+  test_m03_2_f04_windows_appearance_hot_switch_wm_settingchange_and_dedup();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
   if (rc.moonbit_init_calls != 1) {

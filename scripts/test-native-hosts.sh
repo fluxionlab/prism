@@ -1031,6 +1031,13 @@ EOF
       "prism_windows_host_apply_initial_window_config",
       "prism_windows_host_set_clock_override_ms",
       "suppress_next_altgr_char",
+      /* M-03.2 F-04 Windows appearance lifecycle hot-switch & WM_SETTINGCHANGE system dark sync */
+      "WM_SETTINGCHANGE",
+      "ImmersiveColorSet",
+      "prism_bridge_window_set_lifecycle_callbacks",
+      "win_window_request_set_window_appearance",
+      "win_sync_system_appearance",
+      "prism_event_system_appearance_changed",
     ];
     for (const sym of requiredHost) {
       if (!hostSrc.includes(sym)) {
@@ -1244,6 +1251,7 @@ EOF
       "UIA_AutomationIdPropertyId",
       "test_m04_windows_a11y_automation_id_roundtrip_unicode_update_and_teardown",
       "test_m02_1_f03_windows_user_timers_debouncer_scope_unmount_and_idle_pump",
+      "test_m03_2_f04_windows_appearance_hot_switch_wm_settingchange_and_dedup",
     ];
     for (const sym of requiredTests) {
       if (!testSrc.includes(sym)) {
