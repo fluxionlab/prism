@@ -1479,6 +1479,21 @@ fn clock_probe_root(ctx : @app.ViewCtx) -> Unit {
   let shortcut_hits = ctx.atom(0)
   let menu_hits = ctx.atom(0)
   let show_extra_rows = ctx.atom(false)
+  let f03_status_visible = ctx.atom(false)
+  let f03_child_mounted = ctx.atom(false)
+  let f03_to_hits = ctx.atom(0)
+  let f03_iv_hits = ctx.atom(0)
+  let f03_db_hits = ctx.atom(0)
+  let f03_child_hits = ctx.atom(0)
+  let f03_last_timeout : Ref[@app.TimerHandle?] = Ref(None)
+  let f03_last_interval : Ref[@app.TimerHandle?] = Ref(None)
+  let f03_debouncer = ctx.debouncer(delay_ms=150L, () => {
+    f03_db_hits.set(f03_db_hits.peek() + 1)
+  })
+  ctx.scope().on_cleanup(() => {
+    f03_last_timeout.val = None
+    f03_last_interval.val = None
+  })
 
   // Explicit Ctrl+Alt+k shortcut (AltGr chord consumed by FocusManager).
   ignore(
@@ -1494,7 +1509,7 @@ fn clock_probe_root(ctx : @app.ViewCtx) -> Unit {
     ),
   )
 
-  // Explicit MenuBar shortcut Ctrl+Shift+m.
+  // Explicit MenuBar shortcut Ctrl+Shift+m plus F-03 user timer probe commands (920..928).
   ctx.set_menu_bar((bar, scope) => {
     let tools = bar.add_submenu("ClockProbe", scope~)
     let cmd_id = match @shell.MenuCommandId::from_raw(910) {
@@ -1514,6 +1529,63 @@ fn clock_probe_root(ctx : @app.ViewCtx) -> Unit {
         scope~,
       ),
     )
+    fn add_probe_cmd(raw : Int32, label : String, cb : () -> Unit) -> Unit {
+      let id = match @shell.MenuCommandId::from_raw(raw) {
+        Some(v) => v
+        None => bar.allocate_command_id()
+      }
+      ignore(bar.add_action(label, id, parent=tools, on_command=cb, scope~))
+    }
+    add_probe_cmd(920, "F03ArmTimeout200", () => {
+      f03_status_visible.set(true)
+      f03_last_timeout.val = Some(
+        ctx.set_timeout(delay_ms=200L, () => {
+          f03_to_hits.set(f03_to_hits.peek() + 1)
+        }),
+      )
+    })
+    add_probe_cmd(921, "F03CancelTimeout", () => {
+      match f03_last_timeout.val {
+        Some(h) => ignore(h.cancel())
+        None => ()
+      }
+    })
+    add_probe_cmd(922, "F03ArmInterval100", () => {
+      f03_status_visible.set(true)
+      f03_last_interval.val = Some(
+        ctx.set_interval(interval_ms=100L, () => {
+          f03_iv_hits.set(f03_iv_hits.peek() + 1)
+        }),
+      )
+    })
+    add_probe_cmd(923, "F03CancelInterval", () => {
+      match f03_last_interval.val {
+        Some(h) => ignore(h.cancel())
+        None => ()
+      }
+    })
+    add_probe_cmd(924, "F03TriggerDebouncer", () => {
+      f03_status_visible.set(true)
+      ignore(f03_debouncer.trigger())
+    })
+    add_probe_cmd(925, "F03CancelDebouncer", () => {
+      ignore(f03_debouncer.cancel())
+    })
+    add_probe_cmd(926, "F03MountChildTimers", () => {
+      f03_status_visible.set(true)
+      f03_child_mounted.set(true)
+    })
+    add_probe_cmd(927, "F03UnmountChildTimers", () => {
+      f03_child_mounted.set(false)
+    })
+    add_probe_cmd(928, "F03ArmLiveTimeout120", () => {
+      f03_status_visible.set(true)
+      f03_last_timeout.val = Some(
+        ctx.set_timeout(delay_ms=120L, () => {
+          f03_to_hits.set(f03_to_hits.peek() + 1)
+        }),
+      )
+    })
   })
 
   let layer = @app.overlay_layer(ctx).unwrap()
@@ -1617,6 +1689,38 @@ fn clock_probe_root(ctx : @app.ViewCtx) -> Unit {
     })
     ..style(@layout.block_style().with_height(@layout.px(24.0)))
     .mount()
+
+    body.mount_dynamic(() => f03_status_visible.get(), status_ctx => {
+      @app.text(status_ctx, () => {
+        "F03_TO=" +
+        f03_to_hits.get().to_string() +
+        " IV=" +
+        f03_iv_hits.get().to_string() +
+        " DB=" +
+        f03_db_hits.get().to_string() +
+        " CHILD=" +
+        f03_child_hits.get().to_string()
+      })
+      ..style(@layout.block_style().with_height(@layout.px(24.0)))
+      .mount()
+    })
+
+    body.mount_dynamic(() => f03_child_mounted.get(), child_ctx => {
+      ignore(
+        child_ctx.set_timeout(delay_ms=120L, () => {
+          f03_child_hits.set(f03_child_hits.peek() + 1)
+        }),
+      )
+      ignore(
+        child_ctx.set_interval(interval_ms=60L, () => {
+          f03_child_hits.set(f03_child_hits.peek() + 10)
+        }),
+      )
+      let child_db = child_ctx.debouncer(delay_ms=180L, () => {
+        f03_child_hits.set(f03_child_hits.peek() + 100)
+      })
+      ignore(child_db.trigger())
+    })
   })
   .mount()
 }

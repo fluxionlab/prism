@@ -452,6 +452,8 @@ pub fn AppSession::new_with_runtime(
     pre_a11y_hooks: [],
     close_interceptors: [],
     child_popup_dismiss_handlers: [],
+    user_timers: [],
+    user_timer_scopes: Map([]),
     request_frame_hook: Ref(None),
     lifecycle_hook: Ref(None),
     lifecycle_requests: [],
@@ -463,6 +465,8 @@ pub fn AppSession::new_with_runtime(
     disposed: false,
     menu_bar_owner_gen: 0,
     clock_ms: 0L,
+    next_user_timer_id: 1L,
+    next_user_timer_seq: 1L,
     active_pointer_id: 0,
     next_hook_id: 1,
   }
@@ -1669,6 +1673,12 @@ pub fn AppSession::destroy_wire(
       entry.cb.clear()
     }
     self.core.child_popup_dismiss_handlers.clear()
+    for entry in self.core.user_timers {
+      entry.active = false
+      entry.callback.clear()
+    }
+    self.core.user_timers.clear()
+    self.core.user_timer_scopes.clear()
     self.core.request_frame_hook.val = None
     self.core.lifecycle_hook.val = None
     self.core.lifecycle_requests.clear()
@@ -1906,8 +1916,9 @@ pub fn AppSession::clock_ms(self : AppSession) -> Int64 {
 
 ///|
 /// Monotonically advances the window clock to `now_ms` (ignoring backward
-/// timestamps), ticks all registered `OverlayLayer`/`Tooltip` timers, and
-/// steps all registered `ScrollView`s with pending smooth scrolling.
+/// timestamps), ticks all registered `OverlayLayer`/`Tooltip` timers,
+/// steps all registered `ScrollView`s with pending smooth scrolling, and
+/// executes due `ViewCtx` user timers/debouncers in `(due_ms, seq)` order.
 /// Returns `true` iff any timer or animation produced a state change.
 pub fn AppSession::advance_clock(self : AppSession, now_ms : Int64) -> Bool {
   if self.disposed {
@@ -1917,8 +1928,9 @@ pub fn AppSession::advance_clock(self : AppSession, now_ms : Int64) -> Bool {
 }
 
 ///|
-/// Returns `true` iff any registered `Tooltip` has a pending hover delay or
-/// any registered `ScrollView` has an unconverged smooth-scroll target.
+/// Returns `true` iff any registered `OverlayLayer`/`Tooltip` has a pending
+/// timer, any registered `ScrollView` has an unconverged smooth-scroll target,
+/// or any `ViewCtx` user timer/debouncer is currently active.
 pub fn AppSession::has_active_timers_or_animations(self : AppSession) -> Bool {
   if self.disposed {
     return false
@@ -2026,6 +2038,7 @@ pub fn AppSession::diagnostics(self : AppSession) -> SessionDiagnostics {
     self.core.pre_a11y_hooks.length() +
     self.core.close_interceptors.length() +
     self.core.child_popup_dismiss_handlers.length() +
+    self.core.user_timers.length() +
     self.core.overlay_layers.length() +
     self.core.scroll_views.length() +
     self.core.tooltips.length() +

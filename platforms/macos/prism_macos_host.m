@@ -7877,6 +7877,7 @@ prism_macos_host_t *prism_macos_host_create(const prism_macos_host_config_t *con
     }
 
     macos_sync_focused_editor_and_blink(host);
+    macos_refresh_active_timers(host);
     return host;
   }
 }
@@ -8609,6 +8610,7 @@ int32_t prism_macos_host_tick_vsync(
   }
   macos_refresh_active_timers(host);
   if (!host->needs_frame) {
+    macos_sync_vsync_driver(host);
     host->stats.vsync_skipped_idle_ticks += 1;
     return PRISM_OK;
   }

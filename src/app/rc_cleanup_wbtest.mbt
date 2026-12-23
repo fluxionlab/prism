@@ -309,3 +309,61 @@ test "wb rc-cleanup: native_slot ScopedCell visible closure clears on OwnerScope
   let diag = host.diagnostics()
   assert_true(diag.is_all_strictly_clean())
 }
+
+///|
+test "wb rc-cleanup: user timers and Debouncer ScopedAction clear on OwnerScope::dispose and destroy_wire" {
+  let show_dyn_ref : Ref[@delta.Atom[Bool]?] = Ref(None)
+  let captured_core : Ref[AppCore?] = Ref(None)
+  let root_db_ref : Ref[Debouncer?] = Ref(None)
+  let dyn_db_ref : Ref[Debouncer?] = Ref(None)
+
+  let root : (ViewCtx) -> Unit = ctx => {
+    let show_dyn = ctx.atom(true)
+    show_dyn_ref.val = Some(show_dyn)
+    captured_core.val = Some(ctx.core)
+    ignore(ctx.set_timeout(delay_ms=500L, () => ()))
+    let root_db = ctx.debouncer(delay_ms=300L, () => ())
+    ignore(root_db.trigger())
+    root_db_ref.val = Some(root_db)
+    box(ctx)
+    ..style(@layout.flex_column().with_size(@layout.px(320.0), @layout.px(200.0)))
+    ..children(col => {
+      col.mount_dynamic(() => show_dyn.get(), dyn_ctx => {
+        ignore(dyn_ctx.set_timeout(delay_ms=200L, () => ()))
+        ignore(dyn_ctx.set_interval(interval_ms=100L, () => ()))
+        let dyn_db = dyn_ctx.debouncer(delay_ms=150L, () => ())
+        ignore(dyn_db.trigger())
+        dyn_db_ref.val = Some(dyn_db)
+      })
+    })
+    .mount()
+  }
+
+  let host = VirtualHost::new(root, width=320.0, height=200.0)
+  let core = captured_core.val.unwrap()
+  assert_eq(core.user_timers.length(), 5)
+  assert_eq(core.user_timer_scopes.length(), 2)
+  let root_db = root_db_ref.val.unwrap()
+  let dyn_db = dyn_db_ref.val.unwrap()
+  assert_true(root_db.callback.is_alive())
+  assert_true(dyn_db.callback.is_alive())
+
+  // Unmount dynamic child scope -> all 3 child timers removed and dyn_db ScopedAction cleared.
+  show_dyn_ref.val.unwrap().set(false)
+  ignore(host.send_event(@wire.HostEvent::IdleTick).unwrap())
+  assert_eq(core.user_timers.length(), 2)
+  assert_eq(core.user_timer_scopes.length(), 1)
+  assert_false(dyn_db.callback.is_alive())
+  assert_false(dyn_db.callback.run())
+  assert_true(root_db.callback.is_alive())
+
+  // Close window -> destroy_wire clears all remaining user timers and root_db ScopedAction.
+  root_db_ref.val = None
+  dyn_db_ref.val = None
+  ignore(host.close().unwrap())
+  assert_eq(core.user_timers.length(), 0)
+  assert_eq(core.user_timer_scopes.length(), 0)
+  assert_false(root_db.callback.is_alive())
+  assert_false(root_db.callback.run())
+  assert_true(host.diagnostics().is_all_strictly_clean())
+}

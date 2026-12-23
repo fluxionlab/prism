@@ -6384,6 +6384,7 @@ prism_windows_host_t *prism_windows_host_create(const prism_windows_host_config_
     return nullptr;
   }
   win_sync_focused_editor_and_blink(host);
+  win_refresh_active_timers(host);
   return host;
 }
 
@@ -6951,6 +6952,7 @@ int32_t prism_windows_host_tick_vsync(
   }
   win_refresh_active_timers(host);
   if (!host->needs_frame) {
+    win_sync_vsync_timer(host);
     host->stats.vsync_skipped_idle_ticks += 1;
     return PRISM_OK;
   }

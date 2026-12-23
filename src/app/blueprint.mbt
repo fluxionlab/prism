@@ -174,6 +174,8 @@ priv struct AppCore {
   pre_a11y_hooks : Array[HookEntry]
   close_interceptors : Array[CloseInterceptorEntry]
   child_popup_dismiss_handlers : Array[ChildPopupDismissEntry]
+  user_timers : Array[UserTimerEntry]
+  user_timer_scopes : Map[@delta.ScopeId, Unit]
   request_frame_hook : Ref[(() -> Bool)?]
   lifecycle_hook : Ref[((WindowLifecycleRequest) -> Bool)?]
   lifecycle_requests : Array[WindowLifecycleRequest]
@@ -185,6 +187,8 @@ priv struct AppCore {
   mut disposed : Bool
   mut menu_bar_owner_gen : Int32
   mut clock_ms : Int64
+  mut next_user_timer_id : Int64
+  mut next_user_timer_seq : Int64
   mut active_pointer_id : Int32
   mut next_hook_id : Int32
 }
@@ -756,7 +760,7 @@ fn AppCore::has_active_timers_or_animations(self : AppCore) -> Bool {
       return true
     }
   }
-  false
+  self.has_active_user_timers()
 }
 
 ///|
@@ -790,6 +794,9 @@ fn AppCore::step_timers_and_animations_at_current_clock(self : AppCore) -> Bool 
         changed = true
       }
     }
+  }
+  if self.step_user_timers(effective_now) {
+    changed = true
   }
   changed
 }

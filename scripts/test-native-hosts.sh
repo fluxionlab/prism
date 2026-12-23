@@ -1243,6 +1243,7 @@ EOF
       "test_m02_2_windows_external_root_and_initial_window_config_passthrough",
       "UIA_AutomationIdPropertyId",
       "test_m04_windows_a11y_automation_id_roundtrip_unicode_update_and_teardown",
+      "test_m02_1_f03_windows_user_timers_debouncer_scope_unmount_and_idle_pump",
     ];
     for (const sym of requiredTests) {
       if (!testSrc.includes(sym)) {

@@ -10368,6 +10368,212 @@ static void test_m02_2_macos_monotonic_clock_tooltip_smooth_scroll_and_idle_conv
          smooth_frames);
 }
 
+/* ---- M-02.1 (REQ-03, D-03, R-04): macOS ViewCtx user timers, Debouncer, scope unmount & 0Hz idle pump ---- */
+
+static void test_m02_1_f03_macos_user_timers_debouncer_scope_unmount_and_idle_pump(void) {
+  g_tests_run += 1;
+
+  /* Part A: Deterministic clock_probe (HEADLESS, vsync_coalescing=1) covering timeout, cancel, interval,
+   * debouncer reset/cancel, dynamic OwnerScope unmount cleanup, and armed teardown zero-leak. */
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_CUSTOM);
+  cfg.use_clock_probe = 1;
+  cfg.logical_width = 360.0;
+  cfg.logical_height = 340.0;
+  cfg.scale_factor = 1.0;
+  cfg.vsync_coalescing = 1;
+  cfg.caret_blink_interval_ms = 0;
+  cfg.use_isolated_pasteboard = 1;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "m02_1 f03 macos deterministic host created");
+  if (host == NULL) return;
+
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 0), PRISM_OK, "m02_1 f03 clock = 0");
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m02_1 f03 frame 0");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 0, "m02_1 f03 initial timers == 0");
+
+  int32_t rendered = 0;
+  /* 1. Arm 200ms user timeout at t=10000 via event callback -> immediately wakes timer flag. */
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 10000), PRISM_OK, "m02_1 f03 clock = 10000");
+  prism_host_event_t ev_to_arm = prism_event_menu_command(920, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_to_arm), PRISM_OK, "m02_1 f03 dispatch arm timeout");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 1, "m02_1 f03 timeout armed immediately after event");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 flush arm timeout");
+  CHECK_EQ_I32(rendered, 1, "m02_1 f03 status row mounted");
+  CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "F03_TO=0 IV=0 DB=0 CHILD=0") > 0,
+        "m02_1 f03 initial status text rendered");
+
+  /* Waiting window (10016..10199): 0 commits, skipped ticks accounted. */
+  prism_macos_host_stats_t st_wait0 = prism_macos_host_get_stats(host);
+  int32_t f03_wait_skipped = 0;
+  for (int64_t t = 10016; t < 10200; t += 16) {
+    CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, t), PRISM_OK, "m02_1 f03 wait clock");
+    rendered = -1;
+    CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 wait tick");
+    CHECK_EQ_I32(rendered, 0, "m02_1 f03 wait tick skipped render");
+    f03_wait_skipped += 1;
+  }
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 10199), PRISM_OK, "m02_1 f03 clock = 10199");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 10199ms tick");
+  CHECK_EQ_I32(rendered, 0, "m02_1 f03 10199ms skipped render");
+  f03_wait_skipped += 1;
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).commit_calls, st_wait0.commit_calls,
+               "m02_1 f03 zero commits during timeout wait");
+
+  /* Exact 200ms deadline (10200): fires once & stops pump (has_active_timers == 0). */
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 10200), PRISM_OK, "m02_1 f03 clock = 10200");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 deadline tick");
+  CHECK_EQ_I32(rendered, 1, "m02_1 f03 deadline rendered");
+  CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "F03_TO=1 IV=0 DB=0 CHILD=0") > 0,
+        "m02_1 f03 timeout incremented F03_TO=1");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 0, "m02_1 f03 timers == 0 after timeout");
+
+  /* 2. Cancel timeout before deadline -> immediately has_active_timers == 0, never fires. */
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 10300), PRISM_OK, "m02_1 f03 clock = 10300");
+  CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_to_arm), PRISM_OK, "m02_1 f03 arm cancelable timeout");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 1, "m02_1 f03 cancelable timeout armed");
+  prism_host_event_t ev_to_cancel = prism_event_menu_command(921, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_to_cancel), PRISM_OK, "m02_1 f03 cancel timeout");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 0, "m02_1 f03 cancel cleared active timers");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 flush cancel");
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 10600), PRISM_OK, "m02_1 f03 clock = 10600");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 past cancelled deadline");
+  CHECK_EQ_I32(rendered, 0, "m02_1 f03 cancelled timeout skipped render");
+
+  /* 3. Interval (100ms): fires twice at 10700 and 10800, then cancel stops pump. */
+  prism_host_event_t ev_iv_arm = prism_event_menu_command(922, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  prism_host_event_t ev_iv_cancel = prism_event_menu_command(923, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_iv_arm), PRISM_OK, "m02_1 f03 arm interval");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 1, "m02_1 f03 interval armed");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 flush interval arm");
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 10700), PRISM_OK, "m02_1 f03 clock = 10700");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 interval tick 1");
+  CHECK_EQ_I32(rendered, 1, "m02_1 f03 interval tick 1 rendered");
+  CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "F03_TO=1 IV=1 DB=0 CHILD=0") > 0, "m02_1 f03 IV=1");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 1, "m02_1 f03 interval stays active");
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 10800), PRISM_OK, "m02_1 f03 clock = 10800");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 interval tick 2");
+  CHECK_EQ_I32(rendered, 1, "m02_1 f03 interval tick 2 rendered");
+  CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "F03_TO=1 IV=2 DB=0 CHILD=0") > 0, "m02_1 f03 IV=2");
+  CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_iv_cancel), PRISM_OK, "m02_1 f03 cancel interval");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 0, "m02_1 f03 interval cancel stopped pump");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 flush interval cancel");
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 11000), PRISM_OK, "m02_1 f03 clock = 11000");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 post-cancel interval tick");
+  CHECK_EQ_I32(rendered, 0, "m02_1 f03 cancelled interval skipped render");
+
+  /* 4. Debouncer (150ms): trigger at 11000, re-trigger at 11100 resets deadline to 11250; then cancel test. */
+  prism_host_event_t ev_db_trig = prism_event_menu_command(924, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  prism_host_event_t ev_db_cancel = prism_event_menu_command(925, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_db_trig), PRISM_OK, "m02_1 f03 trigger debouncer 1");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 1, "m02_1 f03 debouncer armed");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 flush debouncer 1");
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 11100), PRISM_OK, "m02_1 f03 clock = 11100");
+  CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_db_trig), PRISM_OK, "m02_1 f03 retrigger debouncer");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 flush retrigger");
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 11150), PRISM_OK, "m02_1 f03 old deadline 11150");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 tick old deadline");
+  CHECK_EQ_I32(rendered, 0, "m02_1 f03 debouncer did not fire at old deadline");
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 11250), PRISM_OK, "m02_1 f03 reset deadline 11250");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 tick reset deadline");
+  CHECK_EQ_I32(rendered, 1, "m02_1 f03 debouncer fired at reset deadline");
+  CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "F03_TO=1 IV=2 DB=1 CHILD=0") > 0, "m02_1 f03 DB=1");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 0, "m02_1 f03 debouncer converged to 0");
+  CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_db_trig), PRISM_OK, "m02_1 f03 trigger debouncer 2");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 1, "m02_1 f03 debouncer 2 armed");
+  CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_db_cancel), PRISM_OK, "m02_1 f03 cancel debouncer 2");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 0, "m02_1 f03 debouncer cancel stopped pump");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 flush debouncer cancel");
+
+  /* 5. Dynamic child OwnerScope mount/unmount automatically cleans up child timeout/interval/debouncer. */
+  prism_host_event_t ev_child_mount = prism_event_menu_command(926, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  prism_host_event_t ev_child_unmount = prism_event_menu_command(927, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_child_mount), PRISM_OK, "m02_1 f03 mount child timers");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 render mount child timers");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 1, "m02_1 f03 child timers active after mount");
+  CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_child_unmount), PRISM_OK, "m02_1 f03 unmount child timers");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 render unmount child timers");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 0, "m02_1 f03 child unmount cleared timers");
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 12500), PRISM_OK, "m02_1 f03 clock = 12500");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 tick after child unmount");
+  CHECK_EQ_I32(rendered, 0, "m02_1 f03 unmounted child timers never fired");
+
+  /* Trigger a fresh 120ms timeout to redraw the status line and verify CHILD remained 0. */
+  prism_host_event_t ev_verify_child = prism_event_menu_command(928, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_verify_child), PRISM_OK,
+               "m02_1 f03 arm post-unmount verify timeout");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 flush post-unmount arm");
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 12620), PRISM_OK, "m02_1 f03 clock = 12620");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 fire post-unmount verify");
+  CHECK_EQ_I32(rendered, 1, "m02_1 f03 post-unmount verify rendered");
+  CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "F03_TO=2 IV=2 DB=1 CHILD=0") > 0,
+        "m02_1 f03 CHILD remained 0 after unmount and F03_TO=2");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 0,
+               "m02_1 f03 timers converged to 0 after post-unmount verify");
+
+  /* 6. Destroy host while a fresh user timer is still armed -> strictly clean teardown. */
+  CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_to_arm), PRISM_OK, "m02_1 f03 arm timer before destroy");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 1, "m02_1 f03 timer armed before destroy");
+  prism_session_diagnostics_t d1;
+  prism_macos_host_stats_t f1;
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &d1, &f1), 0, "m02_1 f03 destroy armed host");
+  CHECK_EQ_I32(d1.is_strictly_clean, 1, "m02_1 f03 armed host strictly clean");
+
+  /* Part B: Real AppKit run_loop (ONSCREEN, CADisplayLink or fallback timer) -> 120ms user timeout wakes,
+   * fires, renders, and converges to 0Hz idle stop-pump! */
+  prism_macos_host_config_t live_cfg = prism_macos_host_onscreen_config(PRISM_APP_KIND_CUSTOM);
+  live_cfg.use_clock_probe = 1;
+  live_cfg.logical_width = 360.0;
+  live_cfg.logical_height = 340.0;
+  live_cfg.scale_factor = 1.0;
+  live_cfg.vsync_coalescing = 1;
+  live_cfg.caret_blink_interval_ms = 0;
+  live_cfg.use_isolated_pasteboard = 1;
+
+  prism_macos_host_t *live_host = prism_macos_host_create(&live_cfg);
+  CHECK(live_host != NULL, "m02_1 f03 live host created");
+  if (live_host != NULL) {
+    CHECK_EQ_I32(prism_macos_host_render_frame(live_host), PRISM_OK, "m02_1 f03 live frame 0");
+    prism_host_event_t ev_live_to = prism_event_menu_command(928, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event_only(live_host, &ev_live_to), PRISM_OK,
+                 "m02_1 f03 live arm 120ms timeout");
+    CHECK_EQ_I32(prism_macos_host_get_stats(live_host).has_active_timers, 1,
+                 "m02_1 f03 live timeout armed");
+    CHECK_EQ_I32(prism_macos_host_run_loop(live_host, 0, 450), PRISM_OK,
+                 "m02_1 f03 live 450ms run_loop for 120ms user timeout");
+    prism_macos_host_stats_t st_live = prism_macos_host_get_stats(live_host);
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(live_host, "F03_TO=1 IV=0 DB=0 CHILD=0") > 0,
+          "m02_1 f03 live user timeout fired and rendered in run_loop");
+    CHECK_EQ_I32(st_live.has_active_timers, 0, "m02_1 f03 live timers converged to 0");
+    CHECK(st_live.vsync_skipped_idle_ticks >= 1,
+          "m02_1 f03 live loop skipped empty renders while waiting");
+
+    /* Subsequent 150ms idle run_loop must execute 0 VSync ticks and 0 commits (0Hz idle). */
+    prism_macos_host_stats_t st_idle0 = prism_macos_host_get_stats(live_host);
+    CHECK_EQ_I32(prism_macos_host_run_loop(live_host, 0, 150), PRISM_OK, "m02_1 f03 live 150ms idle run_loop");
+    prism_macos_host_stats_t st_idle1 = prism_macos_host_get_stats(live_host);
+    CHECK_EQ_I32(st_idle1.vsync_ticks_fired, st_idle0.vsync_ticks_fired,
+                 "m02_1 f03 0Hz idle: 0 vsync_ticks_fired");
+    CHECK_EQ_I32(st_idle1.display_link_ticks, st_idle0.display_link_ticks,
+                 "m02_1 f03 0Hz idle: 0 display_link_ticks");
+    CHECK_EQ_I32(st_idle1.fallback_timer_ticks, st_idle0.fallback_timer_ticks,
+                 "m02_1 f03 0Hz idle: 0 fallback_timer_ticks");
+    CHECK_EQ_I32(st_idle1.commit_calls, st_idle0.commit_calls, "m02_1 f03 0Hz idle: 0 commits");
+
+    prism_session_diagnostics_t d2;
+    prism_macos_host_stats_t f2;
+    CHECK_EQ_I32((int32_t)prism_macos_host_destroy(live_host, &d2, &f2), 0, "m02_1 f03 destroy live host");
+    CHECK_EQ_I32(d2.is_strictly_clean, 1, "m02_1 f03 live host strictly clean");
+  }
+
+  CHECK_EQ_I32(prism_macos_text_global_live_count(), 0, "m02_1 f03 ct_live == 0");
+  CHECK_EQ_I32(prism_macos_host_global_image_live_count(), 0, "m02_1 f03 image_live == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m02_1 f03 runtime_clean == 1");
+  printf("  [ok] m02_1_f03_macos_user_timers_debouncer_scope_unmount_and_idle_pump "
+         "(wait_skipped=%d, idle_vsync=0)\n",
+         f03_wait_skipped);
+}
+
 static void test_m02_2_macos_external_root_and_initial_window_config_passthrough(void) {
   g_tests_run += 1;
 
@@ -14393,6 +14599,8 @@ int main(void) {
     test_m04_macos_app_dual_window_video_popup_sandwich_headless_matrix();
     /* M-01.1 (REQ-01/REQ-02, D-01/D-02, R-03): macOS performKeyEquivalent receipt, dedup, Carbon Shift-punctuation normalization & Cocoa editing */
     test_m01_1_f02_perform_key_equiv_shift_punctuation_dedup_and_cocoa_editing();
+    /* M-02.1 (REQ-03, D-03, R-04): macOS ViewCtx user timers, Debouncer, scope unmount cleanup & 0Hz idle pump */
+    test_m02_1_f03_macos_user_timers_debouncer_scope_unmount_and_idle_pump();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();

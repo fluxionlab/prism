@@ -266,6 +266,15 @@ pub fn ButtonBuilder::scene_node(Self) -> @math.SceneNodeId
 pub fn ButtonBuilder::style(Self, @style.BoxStyle) -> Unit
 pub fn ButtonBuilder::text_color(Self, @math.Color) -> Unit
 
+pub struct Debouncer {
+  // private fields
+}
+pub fn Debouncer::cancel(Self) -> Bool
+pub fn Debouncer::delay_ms(Self) -> Int64
+pub fn Debouncer::is_pending(Self) -> Bool
+pub fn Debouncer::set_delay_ms(Self, Int64) -> Unit
+pub fn Debouncer::trigger(Self) -> Bool
+
 pub struct DesktopApp {
   // private fields
 }
@@ -605,6 +614,13 @@ pub fn TextBuilder::scene_node(Self) -> @math.SceneNodeId
 pub fn TextBuilder::style(Self, @style.BoxStyle) -> Unit
 pub fn TextBuilder::text_style(Self, @text.TextStyle) -> Unit
 
+pub struct TimerHandle {
+  // private fields
+}
+pub fn TimerHandle::cancel(Self) -> Bool
+pub fn TimerHandle::id(Self) -> Int64
+pub fn TimerHandle::is_active(Self) -> Bool
+
 pub struct ViewCtx {
   // private fields
 }
@@ -617,6 +633,7 @@ pub fn ViewCtx::clock_ms(Self) -> Int64
 pub fn ViewCtx::component(Self, (Self) -> Unit) -> Unit
 pub fn[T : Eq] ViewCtx::computed(Self, () -> T) -> @core.Computed[T]
 pub fn ViewCtx::cursor_registry(Self) -> @widgets.CursorRegistry
+pub fn ViewCtx::debouncer(Self, delay_ms~ : Int64, () -> Unit, scope? : @core.OwnerScope) -> Debouncer
 pub fn ViewCtx::drop_router(Self) -> @shell.DropRouter
 pub fn ViewCtx::focus_manager(Self) -> @focus.FocusManager
 pub fn ViewCtx::has_image(Self, @primitive.ImageId) -> Bool
@@ -651,7 +668,9 @@ pub fn ViewCtx::scale_factor(Self) -> Double
 pub fn ViewCtx::scene_graph(Self) -> @scene.SceneGraph
 pub fn ViewCtx::scheduler(Self) -> @core.QueueScheduler
 pub fn ViewCtx::scope(Self) -> @core.OwnerScope
+pub fn ViewCtx::set_interval(Self, interval_ms~ : Int64, () -> Unit, scope? : @core.OwnerScope) -> TimerHandle
 pub fn ViewCtx::set_menu_bar(Self, (@shell.MenuBar, @core.OwnerScope) -> Unit, scope? : @core.OwnerScope) -> Unit
+pub fn ViewCtx::set_timeout(Self, delay_ms~ : Int64, () -> Unit, scope? : @core.OwnerScope) -> TimerHandle
 pub fn ViewCtx::text_layout_query(Self) -> &@text.TextLayoutQuery
 pub fn ViewCtx::track_text_node(Self, @geom.LayoutNodeId, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::update_image_encoded(Self, @primitive.ImageId, Bytes) -> Result[Unit, ImageError]
