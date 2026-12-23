@@ -2392,8 +2392,11 @@ static void win_check_smoke_exit(prism_windows_host_t *host) {
     int32_t frames_done = host->stats.commit_calls - host->run_loop_start_commit_calls;
     int32_t draws_done = host->stats.backing_draw_count - host->run_loop_start_backing_draws;
     int32_t blinks_done = host->stats.caret_blink_ticks - host->run_loop_start_blink_ticks;
+    int32_t min_total_draws =
+        (win_smoke_expects_blink(host) && host->smoke_target_frames >= 3) ? 3 : 1;
     int blink_ok = (!win_smoke_expects_blink(host) ||
-                    (blinks_done >= 1 && draws_done >= 1));
+                    (blinks_done >= 1 && draws_done >= 1 &&
+                     host->stats.backing_draw_count >= min_total_draws));
     if (frames_done >= host->smoke_target_frames && blink_ok) {
       win_stop_run_loop(host);
     }
@@ -7229,8 +7232,11 @@ int32_t prism_windows_host_run_loop(
     int32_t frames_done = host->stats.commit_calls - host->run_loop_start_commit_calls;
     int32_t draws_done = host->stats.backing_draw_count - host->run_loop_start_backing_draws;
     int32_t blinks_done = host->stats.caret_blink_ticks - host->run_loop_start_blink_ticks;
+    int32_t min_total_draws =
+        (win_smoke_expects_blink(host) && smoke_exit_after_frames >= 3) ? 3 : 1;
     int blink_ok = (!win_smoke_expects_blink(host) ||
-                    (blinks_done >= 1 && draws_done >= 1));
+                    (blinks_done >= 1 && draws_done >= 1 &&
+                     host->stats.backing_draw_count >= min_total_draws));
     if (frames_done >= smoke_exit_after_frames && blink_ok) {
       already_done = 1;
     }
