@@ -219,6 +219,7 @@ typedef struct prism_macos_host_stats {
   int32_t last_key_event_mods;
   int32_t last_key_event_text_len;
   uint16_t last_key_event_first_utf16;
+  int32_t key_equiv_dedup_suppressed_count;
   int32_t ime_first_rect_sync_flushes;
   /* RunLoop SURFACE_LOST auto-recovery & idle/focus timer telemetry (REQ-05, REQ-07) */
   int32_t surface_auto_recovery_attempts;
@@ -292,6 +293,10 @@ typedef struct prism_macos_host_stats {
   int32_t close_requested_events_sent;
   int32_t close_requested_vetoed_count;
   int32_t close_requested_approved_count;
+  /* System appearance bidirectional sync telemetry (M-03.2 F-04) */
+  int32_t system_appearance_is_dark;
+  int32_t system_appearance_events_sent;
+  int32_t effective_appearance_change_count;
 } prism_macos_host_stats_t;
 
 typedef struct prism_macos_host prism_macos_host_t;
@@ -431,6 +436,8 @@ int32_t prism_macos_host_get_size_constraints(
 int32_t prism_macos_host_set_appearance(
     prism_macos_host_t *host,
     prism_macos_appearance_t appearance);
+int32_t prism_macos_host_trigger_effective_appearance_change_for_test(
+    prism_macos_host_t *host);
 int32_t prism_macos_host_set_vsync_coalescing(
     prism_macos_host_t *host,
     int32_t enabled);
@@ -504,6 +511,9 @@ int32_t prism_macos_host_set_fail_surface_recovery_for_test(
     prism_macos_host_t *host,
     int32_t fail_enabled);
 int32_t prism_macos_host_set_disable_display_link_for_test(
+    prism_macos_host_t *host,
+    int32_t disabled);
+int32_t prism_macos_host_set_disable_keyboard_layout_for_test(
     prism_macos_host_t *host,
     int32_t disabled);
 int32_t prism_macos_host_set_fail_next_overlay_raster_for_test(

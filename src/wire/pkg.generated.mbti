@@ -170,6 +170,8 @@ pub const EVENT_TAG_RESIZE : Int32 = 5
 
 pub const EVENT_TAG_SURFACE_LOST : Int32 = 10
 
+pub const EVENT_TAG_SYSTEM_APPEARANCE_CHANGED : Int32 = 32
+
 pub const EVENT_TAG_TRIGGER_CLEAR_LAST_NODE : Int32 = 7
 
 pub const EVENT_TAG_TRIGGER_VISUAL_ONLY_UPDATE : Int32 = 8
@@ -575,6 +577,7 @@ pub(all) enum HostEvent {
   ExternalFocusChanged(slot_id~ : Int32, focused~ : Bool)
   CloseRequested
   ChildPopupDismissRequested(popup_id~ : Int32)
+  SystemAppearanceChanged(dark~ : Bool)
 }
 
 #derive(Eq, @debug.Debug)

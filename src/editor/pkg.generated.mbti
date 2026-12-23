@@ -165,6 +165,7 @@ pub fn TextEditorState::copy(Self) -> String?
 pub fn TextEditorState::cut(Self) -> String?
 pub fn TextEditorState::delete_backward(Self) -> Bool
 pub fn TextEditorState::delete_forward(Self) -> Bool
+pub fn TextEditorState::delete_to_line_end(Self) -> Bool
 pub fn TextEditorState::delete_to_line_start(Self) -> Bool
 pub fn TextEditorState::delete_word_backward(Self) -> Bool
 pub fn TextEditorState::delete_word_forward(Self) -> Bool
@@ -226,6 +227,7 @@ pub fn TextEditorView::copy(Self) -> String?
 pub fn TextEditorView::cut(Self) -> String?
 pub fn TextEditorView::delete_backward(Self) -> Bool
 pub fn TextEditorView::delete_forward(Self) -> Bool
+pub fn TextEditorView::delete_to_line_end(Self) -> Bool
 pub fn TextEditorView::delete_to_line_start(Self) -> Bool
 pub fn TextEditorView::delete_word_backward(Self) -> Bool
 pub fn TextEditorView::delete_word_forward(Self) -> Bool

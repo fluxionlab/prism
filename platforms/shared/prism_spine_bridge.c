@@ -484,6 +484,25 @@ static int32_t router_request_close_window(
       force);
 }
 
+static int32_t router_request_set_window_appearance(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t appearance_tag) {
+  (void)user_data;
+  window_route_entry_t *entry = find_route(window_handle);
+  if (entry == NULL) {
+    g_router_stats.dropped_lifecycle_callbacks += 1;
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  if (!entry->has_lifecycle || entry->lifecycle.request_set_window_appearance == NULL) {
+    return PRISM_ERR_NO_VTABLE;
+  }
+  return entry->lifecycle.request_set_window_appearance(
+      entry->lifecycle.user_data,
+      window_handle,
+      appearance_tag);
+}
+
 static int32_t router_caret_rect(
     void *user_data,
     uint64_t window_handle,
@@ -834,6 +853,7 @@ int32_t prism_bridge_window_router_init(void) {
   lvt.request_update_child_popup_frame = router_request_update_child_popup_frame;
   lvt.request_set_window_title = router_request_set_window_title;
   lvt.request_close_window = router_request_close_window;
+  lvt.request_set_window_appearance = router_request_set_window_appearance;
   rc = prism_spine_set_window_lifecycle_vtable(&lvt);
   if (rc != PRISM_OK) {
     return rc;

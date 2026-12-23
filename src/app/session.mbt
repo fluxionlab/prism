@@ -366,6 +366,7 @@ pub fn AppSession::new_with_runtime(
   scale_factor~ : Double = 1.0,
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
   split_overlay_plane~ : Bool = false,
+  appearance~ : WindowAppearance = WindowAppearance::System,
 ) -> AppSession {
   let safe_w = if width > 0.0 && !width.is_nan() && !width.is_inf() {
     width
@@ -398,10 +399,19 @@ pub fn AppSession::new_with_runtime(
   let cursors = @widgets.CursorRegistry::new()
   let text_query = DelegatingTextLayoutQuery::new()
   let root_scope = rt.create_scope()
-  let (viewport_w, viewport_h, scale_atom, root_layout) = root_scope.with_scope(() => {
+  let (
+    viewport_w,
+    viewport_h,
+    scale_atom,
+    system_dark_atom,
+    window_appearance_atom,
+    root_layout,
+  ) = root_scope.with_scope(() => {
       let vw = @delta.atom(rt, safe_w)
       let vh = @delta.atom(rt, safe_h)
       let sf = @delta.atom(rt, safe_scale)
+      let sd = @delta.atom(rt, false)
+      let wa = @delta.atom(rt, appearance)
       let rl = layout.create_node(
         style=@layout.flex_column().with_size(
           @layout.px(safe_w),
@@ -417,7 +427,7 @@ pub fn AppSession::new_with_runtime(
           )
         }),
       )
-      (vw, vh, sf, rl)
+      (vw, vh, sf, sd, wa, rl)
     },
   )
   let core : AppCore = {
@@ -437,6 +447,8 @@ pub fn AppSession::new_with_runtime(
     viewport_w,
     viewport_h,
     scale_factor: scale_atom,
+    system_dark: system_dark_atom,
+    window_appearance: window_appearance_atom,
     text_nodes: Map([]),
     editors: [],
     overlay_layers: [],
@@ -452,6 +464,8 @@ pub fn AppSession::new_with_runtime(
     pre_a11y_hooks: [],
     close_interceptors: [],
     child_popup_dismiss_handlers: [],
+    user_timers: [],
+    user_timer_scopes: Map([]),
     request_frame_hook: Ref(None),
     lifecycle_hook: Ref(None),
     lifecycle_requests: [],
@@ -463,6 +477,8 @@ pub fn AppSession::new_with_runtime(
     disposed: false,
     menu_bar_owner_gen: 0,
     clock_ms: 0L,
+    next_user_timer_id: 1L,
+    next_user_timer_seq: 1L,
     active_pointer_id: 0,
     next_hook_id: 1,
   }
@@ -517,6 +533,7 @@ pub fn AppSession::new(
   scale_factor~ : Double = 1.0,
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
   split_overlay_plane~ : Bool = false,
+  appearance~ : WindowAppearance = WindowAppearance::System,
 ) -> AppSession {
   let rt = @delta.Runtime::new()
   let scheduler = @delta.QueueScheduler::new()
@@ -529,6 +546,7 @@ pub fn AppSession::new(
     scale_factor~,
     platform~,
     split_overlay_plane~,
+    appearance~,
   )
 }
 
@@ -541,6 +559,7 @@ pub fn AppSession::new_by_kind(
   scale_factor~ : Double = 1.0,
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
   split_overlay_plane~ : Bool = false,
+  appearance~ : WindowAppearance = WindowAppearance::System,
 ) -> AppSession? {
   match root_by_kind(app_kind) {
     Some(root) =>
@@ -552,6 +571,7 @@ pub fn AppSession::new_by_kind(
           scale_factor~,
           platform~,
           split_overlay_plane~,
+          appearance~,
         ),
       )
     None => None
@@ -1520,6 +1540,10 @@ pub fn AppSession::dispatch_event_only(
             ignore(entry.cb.call(popup_id))
           }
         }
+      SystemAppearanceChanged(dark~) =>
+        if self.core.system_dark.peek() != dark {
+          self.core.system_dark.set(dark)
+        }
       IdleTick | Close | CloseRequested | SurfaceLost => ()
     }
   })
@@ -1669,6 +1693,12 @@ pub fn AppSession::destroy_wire(
       entry.cb.clear()
     }
     self.core.child_popup_dismiss_handlers.clear()
+    for entry in self.core.user_timers {
+      entry.active = false
+      entry.callback.clear()
+    }
+    self.core.user_timers.clear()
+    self.core.user_timer_scopes.clear()
     self.core.request_frame_hook.val = None
     self.core.lifecycle_hook.val = None
     self.core.lifecycle_requests.clear()
@@ -1899,6 +1929,48 @@ pub fn AppSession::request_close_window(
 }
 
 ///|
+/// Requests the host to switch this window's preferred chrome appearance at runtime (`F-04`).
+pub fn AppSession::request_set_appearance(
+  self : AppSession,
+  appearance : WindowAppearance,
+) -> Bool {
+  if self.disposed {
+    return false
+  }
+  self.core.request_set_appearance(appearance)
+}
+
+///|
+/// Returns this window's current `WindowAppearance` (`System` if disposed).
+pub fn AppSession::window_appearance(self : AppSession) -> WindowAppearance {
+  if self.disposed {
+    WindowAppearance::System
+  } else {
+    self.core.window_appearance()
+  }
+}
+
+///|
+/// Returns the host OS's effective dark-mode state (`false` if disposed).
+pub fn AppSession::system_is_dark(self : AppSession) -> Bool {
+  if self.disposed {
+    false
+  } else {
+    self.core.system_is_dark()
+  }
+}
+
+///|
+/// Returns this window's effective dark-mode state (`false` if disposed).
+pub fn AppSession::effective_is_dark(self : AppSession) -> Bool {
+  if self.disposed {
+    false
+  } else {
+    self.core.effective_is_dark()
+  }
+}
+
+///|
 /// Returns the window's current monotonic clock timestamp (in milliseconds).
 pub fn AppSession::clock_ms(self : AppSession) -> Int64 {
   self.core.clock_ms
@@ -1906,8 +1978,9 @@ pub fn AppSession::clock_ms(self : AppSession) -> Int64 {
 
 ///|
 /// Monotonically advances the window clock to `now_ms` (ignoring backward
-/// timestamps), ticks all registered `OverlayLayer`/`Tooltip` timers, and
-/// steps all registered `ScrollView`s with pending smooth scrolling.
+/// timestamps), ticks all registered `OverlayLayer`/`Tooltip` timers,
+/// steps all registered `ScrollView`s with pending smooth scrolling, and
+/// executes due `ViewCtx` user timers/debouncers in `(due_ms, seq)` order.
 /// Returns `true` iff any timer or animation produced a state change.
 pub fn AppSession::advance_clock(self : AppSession, now_ms : Int64) -> Bool {
   if self.disposed {
@@ -1917,8 +1990,9 @@ pub fn AppSession::advance_clock(self : AppSession, now_ms : Int64) -> Bool {
 }
 
 ///|
-/// Returns `true` iff any registered `Tooltip` has a pending hover delay or
-/// any registered `ScrollView` has an unconverged smooth-scroll target.
+/// Returns `true` iff any registered `OverlayLayer`/`Tooltip` has a pending
+/// timer, any registered `ScrollView` has an unconverged smooth-scroll target,
+/// or any `ViewCtx` user timer/debouncer is currently active.
 pub fn AppSession::has_active_timers_or_animations(self : AppSession) -> Bool {
   if self.disposed {
     return false
@@ -2026,6 +2100,7 @@ pub fn AppSession::diagnostics(self : AppSession) -> SessionDiagnostics {
     self.core.pre_a11y_hooks.length() +
     self.core.close_interceptors.length() +
     self.core.child_popup_dismiss_handlers.length() +
+    self.core.user_timers.length() +
     self.core.overlay_layers.length() +
     self.core.scroll_views.length() +
     self.core.tooltips.length() +

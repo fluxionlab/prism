@@ -917,3 +917,101 @@ test "REQ-06: VirtualTable inherits pinned_keys dead-key pruning across Splice, 
   owner.dispose()
   assert_all_clean(rt, layout, scene, router, measurer)
 }
+
+
+///|
+test "M-03.1 E-01 VirtualTable::scroll_index_into_view uses body_viewport_height with variable heights, oversized row, zero body viewport, bounds, and disposed safety" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let measurer = @layout.VirtualTextMeasurer::new()
+  let owner = rt.create_scope()
+
+  // viewport_height = 148, header_height = 28 => body_viewport_height() = 120.
+  // Row heights:
+  // 0..4: 24 each -> offsets 0, 24, 48, 72, 96 (row 4 ends at 120, exact bottom of body viewport)
+  // 5: [120, 144) h=24 (outside body viewport 120 even though < outer viewport 148!)
+  // 6: [144, 304) h=160 (oversized > body_viewport_height 120)
+  // 7: [304, 344) h=40
+  let initial : Array[TableItem] = [
+    make_table_item(0, "R0", 0, "OK", height=24.0),
+    make_table_item(1, "R1", 1, "OK", height=24.0),
+    make_table_item(2, "R2", 2, "OK", height=24.0),
+    make_table_item(3, "R3", 3, "OK", height=24.0),
+    make_table_item(4, "R4", 4, "OK", height=24.0),
+    make_table_item(5, "R5", 5, "OK", height=24.0),
+    make_table_item(6, "R6-tall", 6, "OK", height=160.0),
+    make_table_item(7, "R7", 7, "OK", height=40.0),
+  ]
+  let items = owner.with_scope(() => @delta.rx_list(rt, initial))
+  let cols = [
+    @virtual.TableColumn::new(id="id", title="ID", width=80.0),
+    @virtual.TableColumn::new(id="name", title="Name", width=160.0),
+  ]
+  let table = @virtual.VirtualTable::try_new(
+    rt,
+    layout,
+    scene,
+    items,
+    columns=cols,
+    owner~,
+    config=@virtual.VirtualTableConfig::new(
+      viewport_width=240.0,
+      viewport_height=148.0,
+      header_height=28.0,
+      default_row_height=24.0,
+      overscan=1,
+    ),
+    key_of=r => r.id,
+    estimate_height=Some(r => r.height),
+    render_cell=cell_ctx => ignore(cell_ctx.key),
+  ).unwrap()
+  assert_eq(table.body_viewport_height(), 120.0)
+
+  // 1) Row 4 ([96, 120)) is completely inside body viewport [0, 120] -> zero jitter.
+  assert_true(table.scroll_index_into_view(4))
+  assert_eq(table.scroll_y(), 0.0)
+
+  // 2) Row 5 ([120, 144)) MUST scroll using body_viewport_height (120), NOT outer viewport (148)!
+  assert_true(table.scroll_index_into_view(5))
+  assert_eq(table.scroll_y(), 24.0) // 144 - 120 = 24
+
+  // 3) Row 1 ([24, 48)) is now exact top of [24, 144] -> zero jitter.
+  assert_true(table.scroll_index_into_view(1))
+  assert_eq(table.scroll_y(), 24.0)
+
+  // 4) Row 0 ([0, 24)) is above body viewport -> top-aligned to 0.
+  assert_true(table.scroll_index_into_view(0))
+  assert_eq(table.scroll_y(), 0.0)
+
+  // 5) Oversized row 6 ([144, 304), h=160 > 120) -> top-aligned to 144.
+  assert_true(table.scroll_index_into_view(6))
+  assert_eq(table.scroll_y(), 144.0)
+
+  // 6) Dynamic FenwickHeights update on row 0 (+16 -> 40) shifts row 7 to [320, 360).
+  assert_true(table.update_row_height(0, 40.0))
+  assert_eq(table.row_offset(7), 320.0)
+  assert_true(table.scroll_index_into_view(7))
+  assert_eq(table.scroll_y(), 240.0) // 360 - 120 = 240
+  assert_true(table.mounted_row_info(7) is Some(_))
+
+  // 7) Out-of-bounds indices do not alter scroll_y.
+  assert_false(table.scroll_index_into_view(-1))
+  assert_false(table.scroll_index_into_view(8))
+  assert_eq(table.scroll_y(), 240.0)
+
+  // 8) When viewport_height <= header_height (body_viewport_height == 0), return false safely.
+  table.set_viewport_size(240.0, 28.0)
+  assert_eq(table.body_viewport_height(), 0.0)
+  let saved_scroll = table.scroll_y()
+  assert_false(table.scroll_index_into_view(0))
+  assert_eq(table.scroll_y(), saved_scroll)
+
+  // 9) Disposed table returns false without modifying scroll_y.
+  table.dispose()
+  assert_false(table.scroll_index_into_view(0))
+
+  owner.dispose()
+  assert_all_clean(rt, layout, scene, router, measurer)
+}

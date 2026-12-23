@@ -1749,3 +1749,127 @@ test "REQ-06: VirtualList prunes stale pinned_keys across Splice, SetAt, Replace
   owner.dispose()
   assert_all_clean(rt, layout, scene, router, measurer)
 }
+
+
+///|
+test "M-03.1 E-01 VirtualList::scroll_index_into_view: in-view zero jitter, above/below alignment, variable heights, oversized row, bounds, zero viewport, and disposed safety" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let measurer = @layout.VirtualTextMeasurer::new()
+  let owner = rt.create_scope()
+
+  // Variable heights via FenwickHeights:
+  // idx 0: [0, 30)      h=30
+  // idx 1: [30, 80)     h=50
+  // idx 2: [80, 100)    h=20
+  // idx 3: [100, 140)   h=40
+  // idx 4: [140, 290)   h=150 (oversized > viewport_height 100)
+  // idx 5: [290, 320)   h=30
+  // idx 6: [320, 380)   h=60
+  let initial : Array[TestRow] = [
+    make_row(0, "r0", 30.0),
+    make_row(1, "r1", 50.0),
+    make_row(2, "r2", 20.0),
+    make_row(3, "r3", 40.0),
+    make_row(4, "r4-tall", 150.0),
+    make_row(5, "r5", 30.0),
+    make_row(6, "r6", 60.0),
+  ]
+  let items = owner.with_scope(() => @delta.rx_list(rt, initial))
+  let list = @virtual.VirtualList::try_new(
+    rt,
+    layout,
+    scene,
+    items,
+    owner~,
+    config=@virtual.VirtualListConfig::new(
+      viewport_width=200.0,
+      viewport_height=100.0,
+      default_row_height=24.0,
+      overscan=1,
+    ),
+    key_of=r => r.id,
+    estimate_height=Some(r => r.height),
+    render_row=_ => (),
+  ).unwrap()
+
+  // 1) Out-of-bounds indices return false without touching scroll_y.
+  assert_eq(list.scroll_y(), 0.0)
+  assert_false(list.scroll_index_into_view(-1))
+  assert_false(list.scroll_index_into_view(7))
+  assert_false(list.scroll_index_into_view(100))
+  assert_eq(list.scroll_y(), 0.0)
+
+  // 2) Rows completely inside [0, 100] (exact top, middle, exact bottom) cause zero jitter.
+  assert_true(list.scroll_index_into_view(0))
+  assert_eq(list.scroll_y(), 0.0)
+  assert_true(list.scroll_index_into_view(1))
+  assert_eq(list.scroll_y(), 0.0)
+  assert_true(list.scroll_index_into_view(2))
+  assert_eq(list.scroll_y(), 0.0)
+
+  // 3) Row below viewport (idx 3: [100, 140)) aligns bottom to viewport bottom -> scroll_y = 40.
+  assert_true(list.scroll_index_into_view(3))
+  assert_eq(list.scroll_y(), 40.0)
+  // Calling again when already fully visible [40, 140] produces zero jitter.
+  assert_true(list.scroll_index_into_view(3))
+  assert_eq(list.scroll_y(), 40.0)
+  assert_true(list.scroll_index_into_view(2))
+  assert_eq(list.scroll_y(), 40.0)
+
+  // 4) Partially clipped at top (idx 1: [30, 80) when scroll_y=40) aligns top -> scroll_y = 30.
+  assert_true(list.scroll_index_into_view(1))
+  assert_eq(list.scroll_y(), 30.0)
+
+  // 5) Partially clipped at bottom (idx 3: [100, 140) when scroll_y=30 -> bottom 140 > 130) aligns bottom -> 40.
+  assert_true(list.scroll_index_into_view(3))
+  assert_eq(list.scroll_y(), 40.0)
+
+  // 6) Oversized row (idx 4: [140, 290), h=150 > vh=100) aligns top -> scroll_y = 140.
+  assert_true(list.scroll_index_into_view(4))
+  assert_eq(list.scroll_y(), 140.0)
+  // Repeated call stays pinned at top with zero jitter.
+  assert_true(list.scroll_index_into_view(4))
+  assert_eq(list.scroll_y(), 140.0)
+
+  // 7) Jump below oversized row to last row (idx 6: [320, 380)) -> bottom-aligned at 280.
+  assert_true(list.scroll_index_into_view(6))
+  assert_eq(list.scroll_y(), 280.0)
+  assert_true(list.mounted_row_info(6) is Some(_))
+
+  // 8) Oversized row approached from below (scroll_y=280, idx 4 top=140 < 280) aligns top -> 140.
+  assert_true(list.scroll_index_into_view(4))
+  assert_eq(list.scroll_y(), 140.0)
+
+  // 9) Live FenwickHeights mutation updates prefix sum before scroll_index_into_view.
+  // Change idx 0 from 30 -> 50 (+20), so idx 5 shifts from [290, 320) to [310, 340).
+  assert_true(list.update_row_height(0, 50.0))
+  assert_eq(list.row_offset(5), 310.0)
+  assert_true(list.scroll_index_into_view(5))
+  assert_eq(list.scroll_y(), 240.0) // 310 + 30 - 100 = 240
+
+  // 10) Scroll back to idx 0 (completely above viewport) -> aligns top at 0.
+  assert_true(list.scroll_index_into_view(0))
+  assert_eq(list.scroll_y(), 0.0)
+
+  // 11) Zero viewport height safely returns false without altering scroll_y.
+  ignore(list.set_scroll_y(45.0))
+  list.set_viewport_size(200.0, 0.0)
+  assert_false(list.scroll_index_into_view(0))
+  assert_eq(list.scroll_y(), 45.0)
+  list.set_viewport_size(200.0, 100.0)
+
+  // 12) Empty list returns false safely.
+  items.clear()
+  assert_false(list.scroll_index_into_view(0))
+  assert_eq(list.scroll_y(), 0.0)
+
+  // 13) Disposed VirtualList returns false safely.
+  list.dispose()
+  assert_false(list.scroll_index_into_view(0))
+
+  owner.dispose()
+  assert_all_clean(rt, layout, scene, router, measurer)
+}

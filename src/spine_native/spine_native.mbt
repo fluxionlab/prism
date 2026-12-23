@@ -144,6 +144,12 @@ extern "C" fn stub_window_request_close_window(
 ) -> Int32 = "prism_stub_window_request_close_window"
 
 ///|
+extern "C" fn stub_window_request_set_window_appearance(
+  window_handle : UInt64,
+  appearance_tag : Int32,
+) -> Int32 = "prism_stub_window_request_set_window_appearance"
+
+///|
 extern "C" fn stub_store_last_window_error(err_code : Int32) -> Unit = "prism_stub_store_last_window_error"
 
 ///|
@@ -1344,12 +1350,239 @@ fn external_probe_root_v2(ctx : @app.ViewCtx) -> Unit {
 }
 
 ///|
+/// Runtime window appearance hot-switch and reactive `system_is_dark()` /
+/// `effective_is_dark()` / `window_appearance()` probe root (`M-03.2 F-04`).
+fn appearance_probe_root(ctx : @app.ViewCtx) -> Unit {
+  let req_ok = ctx.atom(0)
+
+  ctx.set_menu_bar((bar, scope) => {
+    let menu = bar.add_submenu("AppearanceProbe", scope~)
+    let add_cmd = (raw_id : Int32, title : String, action : () -> Unit) => {
+      let cid = match @shell.MenuCommandId::from_raw(raw_id) {
+        Some(id) => id
+        None => bar.allocate_command_id()
+      }
+      ignore(bar.add_action(title, cid, parent=menu, on_command=action, scope~))
+    }
+    add_cmd(930, "SetAppearanceSystem", () => {
+      if ctx.request_set_appearance(@app.WindowAppearance::System) {
+        req_ok.set(req_ok.peek() + 1)
+      }
+    })
+    add_cmd(931, "SetAppearanceLight", () => {
+      if ctx.request_set_appearance(@app.WindowAppearance::Light) {
+        req_ok.set(req_ok.peek() + 1)
+      }
+    })
+    add_cmd(932, "SetAppearanceDark", () => {
+      if ctx.request_set_appearance(@app.WindowAppearance::Dark) {
+        req_ok.set(req_ok.peek() + 1)
+      }
+    })
+    add_cmd(933, "OpenChildAppearanceWin", () => {
+      ignore(
+        ctx.request_open_window(
+          app_kind=@app.APP_KIND_CUSTOM,
+          width=320.0,
+          height=200.0,
+          title="ChildAppearanceWin",
+          flags=0,
+        ),
+      )
+    })
+  })
+
+  @app.box(ctx)
+  ..style(
+    @layout.flex_column()
+    .with_size(
+      @layout.px(ctx.viewport_width()),
+      @layout.px(ctx.viewport_height()),
+    )
+    .with_padding(@layout.edges_uniform(12.0)),
+  )
+  ..bind_background(() => {
+    if ctx.effective_is_dark() {
+      @locus.Color::from_rgb8(20, 24, 32)
+    } else {
+      @locus.Color::from_rgb8(240, 244, 248)
+    }
+  })
+  ..children(body => {
+    @app.text(body, () => {
+      let mode = match ctx.window_appearance() {
+        @app.WindowAppearance::System => "SYS"
+        @app.WindowAppearance::Light => "LIGHT"
+        @app.WindowAppearance::Dark => "DARK"
+      }
+      let sys = if ctx.system_is_dark() { "1" } else { "0" }
+      let eff = if ctx.effective_is_dark() { "1" } else { "0" }
+      "F04_APP=" +
+      mode +
+      " SYS=" +
+      sys +
+      " EFF=" +
+      eff +
+      " OK=" +
+      req_ok.get().to_string()
+    })
+    ..style(@layout.block_style().with_height(@layout.px(24.0)))
+    .mount()
+  })
+  .mount()
+}
+
+///|
+/// macOS `performKeyEquivalent:`, `Shift` punctuation base-key normalization,
+/// `NSMenu` priority, 7-edit-shortcut priority, and Cocoa `Ctrl+A/E/K` probe root.
+fn shortcut_probe_root(ctx : @app.ViewCtx) -> Unit {
+  let shortcut_hits = ctx.atom(0)
+  let menu_hits = ctx.atom(0)
+  let last_shortcut = ctx.atom("none")
+
+  let register_hit = fn(
+    key : String,
+    mods : @focus.ShortcutModifiers,
+    label : String,
+  ) -> Unit {
+    ignore(
+      ctx.register_shortcut(
+        @focus.ShortcutCombo::new(@focus.KeyCode::char(key), modifiers=mods),
+        sc => {
+          shortcut_hits.set(shortcut_hits.peek() + 1)
+          last_shortcut.set(label)
+          sc.consume()
+        },
+      ),
+    )
+  }
+
+  let cmd_only = @focus.ShortcutModifiers::new(meta=true)
+  let cmd_shift = @focus.ShortcutModifiers::new(meta=true, shift=true)
+  let ctrl_shift = @focus.ShortcutModifiers::new(ctrl=true, shift=true)
+
+  // Non-menu Cmd+1..9 shortcuts.
+  let digits = ["1", "2", "3", "4", "5", "6", "7", "8", "9"]
+  for d in digits {
+    register_hit(d, cmd_only, "cmd-" + d)
+  }
+
+  // Non-menu Shift-punctuation shortcuts normalized to unshifted base keys.
+  register_hit("[", cmd_shift, "cmd-shift-[")
+  register_hit("]", cmd_shift, "cmd-shift-]")
+  register_hit("=", cmd_shift, "cmd-shift-=")
+  register_hit("-", cmd_shift, "cmd-shift--")
+  register_hit(";", cmd_shift, "cmd-shift-;")
+  register_hit("/", cmd_shift, "cmd-shift-/")
+  register_hit("[", ctrl_shift, "ctrl-shift-[")
+
+  // Deliberately NO Cmd+H shortcut (remains unconsumed so performKeyEquivalent: returns NO).
+
+  // Menu bar with Cmd+S (priority over non-menu) and Cmd+C (yields to focused editor).
+  ctx.set_menu_bar((bar, scope) => {
+    let file_menu = bar.add_submenu("File", scope~)
+    let save_cmd = @shell.MenuCommandId::from_raw(941).unwrap()
+    ignore(
+      bar.add_action(
+        "Save",
+        save_cmd,
+        parent=file_menu,
+        shortcut=@focus.ShortcutCombo::new(
+          @focus.KeyCode::char("s"),
+          modifiers=cmd_only,
+        ),
+        on_command=() => {
+          menu_hits.set(menu_hits.peek() + 1)
+          last_shortcut.set("menu-save")
+        },
+        scope~,
+      ),
+    )
+    let edit_menu = bar.add_submenu("Edit", scope~)
+    let copy_cmd = @shell.MenuCommandId::from_raw(942).unwrap()
+    ignore(
+      bar.add_action(
+        "Copy",
+        copy_cmd,
+        parent=edit_menu,
+        shortcut=@focus.ShortcutCombo::new(
+          @focus.KeyCode::char("c"),
+          modifiers=cmd_only,
+        ),
+        on_command=() => {
+          menu_hits.set(menu_hits.peek() + 1)
+          last_shortcut.set("menu-copy")
+        },
+        scope~,
+      ),
+    )
+  })
+
+  @app.box(ctx)
+  ..style(
+    @layout.flex_column()
+    .with_size(
+      @layout.px(ctx.viewport_width()),
+      @layout.px(ctx.viewport_height()),
+    )
+    .with_padding(@layout.edges_uniform(12.0))
+    .with_row_gap(@layout.lp_px(8.0)),
+  )
+  ..children(body => {
+    @app.text_editor(
+      body,
+      initial_text="hello world\nsecond line",
+      config=@editor.EditorConfig::new(single_line=false),
+      style=@editor.EditorViewStyle::new(
+        box_style=@layout.flex_column()
+          .with_size(@layout.px(320.0), @layout.px(64.0))
+          .with_padding(@layout.edges_xy(6.0, 4.0)),
+        text_style=@layout.TextStyle::new(font_size=14.0),
+        caret_width=2.0,
+      ),
+      focused=true,
+      a11y_name="Shortcut Probe Editor",
+    )
+    .mount()
+    @app.button(body, () => "Other Focus Target")
+    ..style(@layout.block_style().with_size(@layout.px(160.0), @layout.px(28.0)))
+    .mount()
+    @app.text(body, () => {
+      "SHORTCUT_HITS=" +
+      shortcut_hits.get().to_string() +
+      " MENU_HITS=" +
+      menu_hits.get().to_string() +
+      " LAST=" +
+      last_shortcut.get()
+    })
+    ..style(@layout.block_style().with_height(@layout.px(24.0)))
+    .mount()
+  })
+  .mount()
+}
+
+///|
 /// Monotonic clock, delayed Tooltip, AltGr shortcut vs editor input, and
 /// auto-sized smooth ScrollView probe root for C11 / macOS / Windows regression tests.
 fn clock_probe_root(ctx : @app.ViewCtx) -> Unit {
   let shortcut_hits = ctx.atom(0)
   let menu_hits = ctx.atom(0)
   let show_extra_rows = ctx.atom(false)
+  let f03_status_visible = ctx.atom(false)
+  let f03_child_mounted = ctx.atom(false)
+  let f03_to_hits = ctx.atom(0)
+  let f03_iv_hits = ctx.atom(0)
+  let f03_db_hits = ctx.atom(0)
+  let f03_child_hits = ctx.atom(0)
+  let f03_last_timeout : Ref[@app.TimerHandle?] = Ref(None)
+  let f03_last_interval : Ref[@app.TimerHandle?] = Ref(None)
+  let f03_debouncer = ctx.debouncer(delay_ms=150L, () => {
+    f03_db_hits.set(f03_db_hits.peek() + 1)
+  })
+  ctx.scope().on_cleanup(() => {
+    f03_last_timeout.val = None
+    f03_last_interval.val = None
+  })
 
   // Explicit Ctrl+Alt+k shortcut (AltGr chord consumed by FocusManager).
   ignore(
@@ -1365,7 +1598,7 @@ fn clock_probe_root(ctx : @app.ViewCtx) -> Unit {
     ),
   )
 
-  // Explicit MenuBar shortcut Ctrl+Shift+m.
+  // Explicit MenuBar shortcut Ctrl+Shift+m plus F-03 user timer probe commands (920..928).
   ctx.set_menu_bar((bar, scope) => {
     let tools = bar.add_submenu("ClockProbe", scope~)
     let cmd_id = match @shell.MenuCommandId::from_raw(910) {
@@ -1385,6 +1618,63 @@ fn clock_probe_root(ctx : @app.ViewCtx) -> Unit {
         scope~,
       ),
     )
+    fn add_probe_cmd(raw : Int32, label : String, cb : () -> Unit) -> Unit {
+      let id = match @shell.MenuCommandId::from_raw(raw) {
+        Some(v) => v
+        None => bar.allocate_command_id()
+      }
+      ignore(bar.add_action(label, id, parent=tools, on_command=cb, scope~))
+    }
+    add_probe_cmd(920, "F03ArmTimeout200", () => {
+      f03_status_visible.set(true)
+      f03_last_timeout.val = Some(
+        ctx.set_timeout(delay_ms=200L, () => {
+          f03_to_hits.set(f03_to_hits.peek() + 1)
+        }),
+      )
+    })
+    add_probe_cmd(921, "F03CancelTimeout", () => {
+      match f03_last_timeout.val {
+        Some(h) => ignore(h.cancel())
+        None => ()
+      }
+    })
+    add_probe_cmd(922, "F03ArmInterval100", () => {
+      f03_status_visible.set(true)
+      f03_last_interval.val = Some(
+        ctx.set_interval(interval_ms=100L, () => {
+          f03_iv_hits.set(f03_iv_hits.peek() + 1)
+        }),
+      )
+    })
+    add_probe_cmd(923, "F03CancelInterval", () => {
+      match f03_last_interval.val {
+        Some(h) => ignore(h.cancel())
+        None => ()
+      }
+    })
+    add_probe_cmd(924, "F03TriggerDebouncer", () => {
+      f03_status_visible.set(true)
+      ignore(f03_debouncer.trigger())
+    })
+    add_probe_cmd(925, "F03CancelDebouncer", () => {
+      ignore(f03_debouncer.cancel())
+    })
+    add_probe_cmd(926, "F03MountChildTimers", () => {
+      f03_status_visible.set(true)
+      f03_child_mounted.set(true)
+    })
+    add_probe_cmd(927, "F03UnmountChildTimers", () => {
+      f03_child_mounted.set(false)
+    })
+    add_probe_cmd(928, "F03ArmLiveTimeout120", () => {
+      f03_status_visible.set(true)
+      f03_last_timeout.val = Some(
+        ctx.set_timeout(delay_ms=120L, () => {
+          f03_to_hits.set(f03_to_hits.peek() + 1)
+        }),
+      )
+    })
   })
 
   let layer = @app.overlay_layer(ctx).unwrap()
@@ -1488,6 +1778,38 @@ fn clock_probe_root(ctx : @app.ViewCtx) -> Unit {
     })
     ..style(@layout.block_style().with_height(@layout.px(24.0)))
     .mount()
+
+    body.mount_dynamic(() => f03_status_visible.get(), status_ctx => {
+      @app.text(status_ctx, () => {
+        "F03_TO=" +
+        f03_to_hits.get().to_string() +
+        " IV=" +
+        f03_iv_hits.get().to_string() +
+        " DB=" +
+        f03_db_hits.get().to_string() +
+        " CHILD=" +
+        f03_child_hits.get().to_string()
+      })
+      ..style(@layout.block_style().with_height(@layout.px(24.0)))
+      .mount()
+    })
+
+    body.mount_dynamic(() => f03_child_mounted.get(), child_ctx => {
+      ignore(
+        child_ctx.set_timeout(delay_ms=120L, () => {
+          f03_child_hits.set(f03_child_hits.peek() + 1)
+        }),
+      )
+      ignore(
+        child_ctx.set_interval(interval_ms=60L, () => {
+          f03_child_hits.set(f03_child_hits.peek() + 10)
+        }),
+      )
+      let child_db = child_ctx.debouncer(delay_ms=180L, () => {
+        f03_child_hits.set(f03_child_hits.peek() + 100)
+      })
+      ignore(child_db.trigger())
+    })
   })
   .mount()
 }
@@ -1880,6 +2202,11 @@ fn window_lifecycle_request_guarded(
       stub_window_request_set_window_title(window_handle, title)
     CloseWindow(force~) =>
       stub_window_request_close_window(window_handle, bool_to_i32(force))
+    SetWindowAppearance(appearance~) =>
+      stub_window_request_set_window_appearance(
+        window_handle,
+        encode_window_appearance_tag(appearance),
+      )
   }
   registry.in_host_callback = prev
   rc == STATUS_OK
@@ -1985,6 +2312,9 @@ fn wake_lifecycle_probe_root(ctx : @app.ViewCtx) -> Unit {
     })
     add_cmd(956, "RequestClose", () => {
       ignore(ctx.request_close_window(force=true))
+    })
+    add_cmd(957, "SetAppearanceDark", () => {
+      ignore(ctx.request_set_appearance(@app.WindowAppearance::Dark))
     })
   })
 
@@ -2617,12 +2947,17 @@ pub fn window_create_app(
     stub_store_last_window_error(ERR_NO_VTABLE)
     return 0UL
   }
+  let initial_appearance = match registry.initial_window_config {
+    Some(cfg) => cfg.appearance
+    None => @app.WindowAppearance::System
+  }
   let create_res = if registry.desktop.has_root(@app.APP_KIND_CUSTOM) {
     registry.desktop.create_window_by_kind(
       @app.APP_KIND_CUSTOM,
       width~,
       height~,
       scale_factor~,
+      appearance=initial_appearance,
     )
   } else {
     registry.desktop.create_window(
@@ -2630,6 +2965,7 @@ pub fn window_create_app(
       width~,
       height~,
       scale_factor~,
+      appearance=initial_appearance,
     )
   }
   match create_res {
@@ -2871,6 +3207,10 @@ pub fn window_create_app_with_platform(
     stub_store_last_window_error(ERR_NO_VTABLE)
     return 0UL
   }
+  let initial_appearance = match registry.initial_window_config {
+    Some(cfg) => cfg.appearance
+    None => @app.WindowAppearance::System
+  }
   let create_res = if registry.desktop.has_root(@app.APP_KIND_CUSTOM) {
     registry.desktop.create_window_by_kind(
       @app.APP_KIND_CUSTOM,
@@ -2878,6 +3218,7 @@ pub fn window_create_app_with_platform(
       height~,
       scale_factor~,
       platform~,
+      appearance=initial_appearance,
     )
   } else {
     registry.desktop.create_window(
@@ -2886,6 +3227,7 @@ pub fn window_create_app_with_platform(
       height~,
       scale_factor~,
       platform~,
+      appearance=initial_appearance,
     )
   }
   match create_res {
@@ -3970,7 +4312,8 @@ pub fn query_initial_window_config() -> Int32 {
 /// `clear_registered_app_root`, `set_initial_window_config`, and
 /// `clear_initial_window_config` from native C11 / macOS / Windows harnesses.
 /// Modes: `0 = clear all`, `1 = v1 root + onscreen dark config`,
-/// `2 = v2 root + headless light empty-title config`, `3 = v1 root + no config`.
+/// `2 = v2 root + headless light empty-title config`, `3 = v1 root + no config`,
+/// `4 = shortcut/performKeyEquivalent probe root + no config`.
 #export_name("prism_probe_configure_external_app")
 pub fn probe_configure_external_app(mode : Int32) -> Int32 {
   if registry.in_host_callback {
@@ -4021,6 +4364,14 @@ pub fn probe_configure_external_app(mode : Int32) -> Int32 {
     STATUS_OK
   } else if mode == 3 {
     register_app_root(external_probe_root_v1)
+    clear_initial_window_config()
+    STATUS_OK
+  } else if mode == 4 {
+    register_app_root(shortcut_probe_root)
+    clear_initial_window_config()
+    STATUS_OK
+  } else if mode == 5 {
+    register_app_root(appearance_probe_root)
     clear_initial_window_config()
     STATUS_OK
   } else {

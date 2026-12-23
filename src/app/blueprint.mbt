@@ -61,6 +61,7 @@ pub(all) enum WindowLifecycleRequest {
   )
   SetWindowTitle(title~ : String)
   CloseWindow(force~ : Bool)
+  SetWindowAppearance(appearance~ : WindowAppearance)
 }
 
 ///|
@@ -159,6 +160,8 @@ priv struct AppCore {
   viewport_w : @delta.Atom[Double]
   viewport_h : @delta.Atom[Double]
   scale_factor : @delta.Atom[Double]
+  system_dark : @delta.Atom[Bool]
+  window_appearance : @delta.Atom[WindowAppearance]
   text_nodes : Map[@layout.LayoutNodeId, Unit]
   editors : Array[RegisteredEditor]
   overlay_layers : Array[RegisteredOverlayLayer]
@@ -174,6 +177,8 @@ priv struct AppCore {
   pre_a11y_hooks : Array[HookEntry]
   close_interceptors : Array[CloseInterceptorEntry]
   child_popup_dismiss_handlers : Array[ChildPopupDismissEntry]
+  user_timers : Array[UserTimerEntry]
+  user_timer_scopes : Map[@delta.ScopeId, Unit]
   request_frame_hook : Ref[(() -> Bool)?]
   lifecycle_hook : Ref[((WindowLifecycleRequest) -> Bool)?]
   lifecycle_requests : Array[WindowLifecycleRequest]
@@ -185,6 +190,8 @@ priv struct AppCore {
   mut disposed : Bool
   mut menu_bar_owner_gen : Int32
   mut clock_ms : Int64
+  mut next_user_timer_id : Int64
+  mut next_user_timer_seq : Int64
   mut active_pointer_id : Int32
   mut next_hook_id : Int32
 }
@@ -443,6 +450,32 @@ fn AppCore::handle_editor_key_event(
     ctx.consume()
     ctx.stop_propagation()
     return
+  }
+
+  // macOS Cocoa line-editing shortcuts (`Ctrl+A` / `Ctrl+E` / `Ctrl+K`)
+  if platform == @focus.PlatformKind::MacOS &&
+    mods.ctrl() &&
+    !mods.meta() &&
+    !mods.alt() {
+    if key == @focus.KeyCode::char("a") {
+      ignore(view.move_line_start(extend_selection=mods.shift()))
+      self.mark_editor_visuals_dirty(ed_id)
+      ctx.consume()
+      ctx.stop_propagation()
+      return
+    } else if key == @focus.KeyCode::char("e") {
+      ignore(view.move_line_end(extend_selection=mods.shift()))
+      self.mark_editor_visuals_dirty(ed_id)
+      ctx.consume()
+      ctx.stop_propagation()
+      return
+    } else if key == @focus.KeyCode::char("k") && !mods.shift() {
+      ignore(view.delete_to_line_end())
+      self.mark_editor_visuals_dirty(ed_id)
+      ctx.consume()
+      ctx.stop_propagation()
+      return
+    }
   }
 
   let is_mac_cmd = platform == @focus.PlatformKind::MacOS &&
@@ -730,7 +763,7 @@ fn AppCore::has_active_timers_or_animations(self : AppCore) -> Bool {
       return true
     }
   }
-  false
+  self.has_active_user_timers()
 }
 
 ///|
@@ -764,6 +797,9 @@ fn AppCore::step_timers_and_animations_at_current_clock(self : AppCore) -> Bool 
         changed = true
       }
     }
+  }
+  if self.step_user_timers(effective_now) {
+    changed = true
   }
   changed
 }
@@ -1053,6 +1089,42 @@ fn AppCore::request_close_window(self : AppCore, force~ : Bool) -> Bool {
 }
 
 ///|
+fn AppCore::request_set_appearance(
+  self : AppCore,
+  appearance : WindowAppearance,
+) -> Bool {
+  if self.disposed {
+    return false
+  }
+  let ok = self.emit_lifecycle_request(
+    WindowLifecycleRequest::SetWindowAppearance(appearance~),
+  )
+  if ok && self.window_appearance.peek() != appearance {
+    self.window_appearance.set(appearance)
+  }
+  ok
+}
+
+///|
+fn AppCore::window_appearance(self : AppCore) -> WindowAppearance {
+  self.window_appearance.get()
+}
+
+///|
+fn AppCore::system_is_dark(self : AppCore) -> Bool {
+  self.system_dark.get()
+}
+
+///|
+fn AppCore::effective_is_dark(self : AppCore) -> Bool {
+  match self.window_appearance.get() {
+    Light => false
+    Dark => true
+    System => self.system_dark.get()
+  }
+}
+
+///|
 fn AppCore::register_probe_hook(
   self : AppCore,
   scope : @delta.OwnerScope,
@@ -1270,6 +1342,39 @@ pub fn ViewCtx::request_close_window(
   force~ : Bool = false,
 ) -> Bool {
   self.core.request_close_window(force~)
+}
+
+///|
+/// Requests the native host to switch this window's preferred chrome appearance
+/// (`System`, `Light`, or `Dark`) at runtime (`F-04`, `D-04`).
+/// Updates this window's reactive `window_appearance()` / `effective_is_dark()`
+/// without mutating `system_is_dark()`.
+pub fn ViewCtx::request_set_appearance(
+  self : ViewCtx,
+  appearance : WindowAppearance,
+) -> Bool {
+  self.core.request_set_appearance(appearance)
+}
+
+///|
+/// Reactive read of this window's requested `WindowAppearance` (`System`, `Light`, or `Dark`).
+pub fn ViewCtx::window_appearance(self : ViewCtx) -> WindowAppearance {
+  self.core.window_appearance()
+}
+
+///|
+/// Reactive read of the host operating system's effective dark-mode state,
+/// updated via `HostEvent::SystemAppearanceChanged` and never polluted by
+/// per-window `Light`/`Dark` overrides.
+pub fn ViewCtx::system_is_dark(self : ViewCtx) -> Bool {
+  self.core.system_is_dark()
+}
+
+///|
+/// Reactive read of this window's effective dark-mode state:
+/// `Light -> false`, `Dark -> true`, `System -> system_is_dark()`.
+pub fn ViewCtx::effective_is_dark(self : ViewCtx) -> Bool {
+  self.core.effective_is_dark()
 }
 
 ///|

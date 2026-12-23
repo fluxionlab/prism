@@ -8647,6 +8647,9 @@ typedef struct m02_lifecycle_rec {
   int32_t close_window_calls;
   int32_t close_window_force;
 
+  int32_t set_appearance_calls;
+  int32_t set_appearance_tag;
+
   int32_t reentrancy_checks_passed;
   int32_t reentrancy_checks_total;
 } m02_lifecycle_rec_t;
@@ -8757,6 +8760,17 @@ static int32_t m02_on_close_window(
   return PRISM_OK;
 }
 
+static int32_t m02_on_set_window_appearance(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t appearance_tag) {
+  m02_lifecycle_rec_t *r = (m02_lifecycle_rec_t *)user_data;
+  r->set_appearance_calls += 1;
+  r->set_appearance_tag = appearance_tag;
+  m02_check_lifecycle_reentrancy(r, window_handle);
+  return PRISM_OK;
+}
+
 static void test_m02_close_requested_and_lifecycle_vtable(void) {
   /* 1. CloseRequested wire codec positive & adversarial padding/length tests. */
   prism_host_event_t ev_cr = prism_event_close_requested();
@@ -8816,6 +8830,7 @@ static void test_m02_close_requested_and_lifecycle_vtable(void) {
       m02_on_update_child_popup_frame,
       m02_on_set_window_title,
       m02_on_close_window,
+      m02_on_set_window_appearance,
   };
   CHECK_EQ_I32(prism_bridge_window_set_lifecycle_callbacks(wh, &lcb), PRISM_OK, "attach lifecycle callbacks");
 
@@ -8837,8 +8852,8 @@ static void test_m02_close_requested_and_lifecycle_vtable(void) {
   CHECK_EQ_I32(wrec.reentrancy_is_alive_rc, PRISM_ERR_REENTRANCY, "wake callback blocked reentrant is_alive");
   CHECK_EQ_I32(wrec.reentrancy_render_rc, PRISM_ERR_REENTRANCY, "wake callback blocked reentrant render_frame");
 
-  /* Trigger all 5 lifecycle callbacks via MenuCommands 952..956. */
-  for (int32_t cmd = 952; cmd <= 956; cmd++) {
+  /* Trigger all 6 lifecycle callbacks via MenuCommands 952..957. */
+  for (int32_t cmd = 952; cmd <= 957; cmd++) {
     prism_host_event_t ev_cmd = prism_event_menu_command(cmd, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
     CHECK_EQ_I32(prism_bridge_window_dispatch_event_only(wh, &ev_cmd), PRISM_OK, "dispatch lifecycle cmd");
   }
@@ -8876,9 +8891,12 @@ static void test_m02_close_requested_and_lifecycle_vtable(void) {
   CHECK_EQ_I32(lrec.close_window_calls, 1, "request_close_window fired");
   CHECK_EQ_I32(lrec.close_window_force, 1, "close_window force == 1");
 
-  /* All 5 lifecycle callbacks * 3 reentrancy checks = 15/15 blocked! */
-  CHECK_EQ_I32(lrec.reentrancy_checks_total, 15, "all 15 reentrancy probes ran");
-  CHECK_EQ_I32(lrec.reentrancy_checks_passed, 15, "all 15 reentrant calls returned PRISM_ERR_REENTRANCY");
+  CHECK_EQ_I32(lrec.set_appearance_calls, 1, "request_set_window_appearance fired");
+  CHECK_EQ_I32(lrec.set_appearance_tag, PRISM_WINDOW_APPEARANCE_DARK, "set_appearance tag == DARK");
+
+  /* All 6 lifecycle callbacks * 3 reentrancy checks = 18/18 blocked! */
+  CHECK_EQ_I32(lrec.reentrancy_checks_total, 18, "all 18 reentrancy probes ran");
+  CHECK_EQ_I32(lrec.reentrancy_checks_passed, 18, "all 18 reentrant calls returned PRISM_ERR_REENTRANCY");
 
   /* 4. CloseRequested while allow_close == false (vetoed): window stays alive & route stays registered! */
   CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh, &ev_cr), PRISM_OK, "vetoed CloseRequested dispatch");
@@ -9661,6 +9679,7 @@ static void test_m02_child_popup_dismiss_requested_wire_and_callback(void) {
       m02_on_update_child_popup_frame,
       m02_on_set_window_title,
       m02_on_close_window,
+      m02_on_set_window_appearance,
   };
   CHECK_EQ_I32(prism_bridge_window_set_lifecycle_callbacks(wh, &lcb), PRISM_OK, "attach lifecycle callbacks on sandwich_probe");
   CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "sandwich_probe frame 0");
@@ -9683,6 +9702,186 @@ static void test_m02_child_popup_dismiss_requested_wire_and_callback(void) {
   mw_win_ctx_deinit(&wctx);
   CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "runtime clean after ChildPopupDismissRequested test");
   printf("  [ok] m02_child_popup_dismiss_requested_wire_and_callback (tag=31 56B, popup_id<=0 rejected, on_child_popup_dismiss->visible=0)\n");
+}
+
+/* ---- M-03.2 F-04: SystemAppearanceChanged wire + SetWindowAppearance + v1/v2 vtable compat ---- */
+
+typedef struct m03_lifecycle_vtable_v1 {
+  uint32_t abi_version;
+  uint32_t struct_size;
+  void *user_data;
+  prism_window_request_open_window_fn request_open_window;
+  prism_window_request_open_child_popup_fn request_open_child_popup;
+  prism_window_request_update_child_popup_frame_fn request_update_child_popup_frame;
+  prism_window_request_set_window_title_fn request_set_window_title;
+  prism_window_request_close_window_fn request_close_window;
+} m03_lifecycle_vtable_v1_t;
+
+static void test_m03_2_f04_system_appearance_wire_and_v1_v2_lifecycle_compat(void) {
+  /* 1. Positive wire roundtrip for SystemAppearanceChanged (tag 32, fixed 56B). */
+  prism_host_event_t ev_light = prism_event_system_appearance_changed(0);
+  prism_host_event_t ev_dark = prism_event_system_appearance_changed(1);
+  size_t need = 0;
+  CHECK_EQ_I32(prism_host_event_encoded_size(&ev_light, &need), PRISM_OK, "SystemAppearanceChanged light encoded_size");
+  CHECK(need == (size_t)PRISM_HOST_EVENT_BYTES, "SystemAppearanceChanged is fixed 56B");
+
+  uint8_t wire_light[PRISM_HOST_EVENT_BYTES];
+  uint8_t wire_dark[PRISM_HOST_EVENT_BYTES];
+  CHECK_EQ_I32(prism_encode_host_event(&ev_light, wire_light), PRISM_OK, "encode SystemAppearanceChanged(0)");
+  CHECK_EQ_I32(prism_encode_host_event(&ev_dark, wire_dark), PRISM_OK, "encode SystemAppearanceChanged(1)");
+
+  prism_host_event_t dec;
+  int32_t err_off = -1;
+  CHECK_EQ_I32(prism_decode_host_event(wire_light, sizeof(wire_light), &dec, &err_off), PRISM_OK, "decode SystemAppearanceChanged(0)");
+  CHECK_EQ_I32(dec.tag, PRISM_EVENT_TAG_SYSTEM_APPEARANCE_CHANGED, "decoded tag == 32");
+  CHECK_EQ_I32(dec.pointer_id, 0, "decoded light arg0 == 0");
+
+  CHECK_EQ_I32(prism_decode_host_event(wire_dark, sizeof(wire_dark), &dec, &err_off), PRISM_OK, "decode SystemAppearanceChanged(1)");
+  CHECK_EQ_I32(dec.tag, PRISM_EVENT_TAG_SYSTEM_APPEARANCE_CHANGED, "decoded dark tag == 32");
+  CHECK_EQ_I32(dec.pointer_id, 1, "decoded dark arg0 == 1");
+
+  /* 2. Negative wire validation: invalid arg0 (!=0 && !=1), non-zero padding, length mismatch, truncation. */
+  prism_host_event_t bad_ev = ev_dark;
+  bad_ev.pointer_id = 2;
+  CHECK_EQ_I32(prism_encode_host_event(&bad_ev, wire_dark), PRISM_ERR_INVALID_VALUE, "encode arg0=2 rejected");
+  bad_ev.pointer_id = -1;
+  CHECK_EQ_I32(prism_encode_host_event(&bad_ev, wire_dark), PRISM_ERR_INVALID_VALUE, "encode arg0=-1 rejected");
+  CHECK_EQ_I32(prism_encode_host_event(&ev_dark, wire_dark), PRISM_OK, "re-encode valid SystemAppearanceChanged(1)");
+
+  uint8_t bad_arg[PRISM_HOST_EVENT_BYTES];
+  memcpy(bad_arg, wire_dark, sizeof(bad_arg));
+  bad_arg[16] = 2;
+  CHECK_EQ_I32(prism_decode_host_event(bad_arg, sizeof(bad_arg), &dec, &err_off), PRISM_ERR_INVALID_VALUE, "decode arg0=2 rejected");
+  CHECK_EQ_I32(err_off, 16, "decode arg0=2 err_off == 16");
+
+  static const size_t pad_offsets[6] = {20, 24, 28, 32, 40, 48};
+  for (size_t i = 0; i < 6; i++) {
+    uint8_t bad[PRISM_HOST_EVENT_BYTES];
+    memcpy(bad, wire_dark, sizeof(bad));
+    bad[pad_offsets[i]] = 1;
+    CHECK_EQ_I32(prism_decode_host_event(bad, sizeof(bad), &dec, &err_off), PRISM_ERR_NON_ZERO_PADDING, "SystemAppearanceChanged non-zero pad rejected");
+    CHECK_EQ_I32(err_off, (int32_t)pad_offsets[i], "SystemAppearanceChanged pad err_off matches");
+  }
+  uint8_t bad_len[PRISM_HOST_EVENT_BYTES];
+  memcpy(bad_len, wire_dark, sizeof(bad_len));
+  bad_len[12] = 64;
+  CHECK_EQ_I32(prism_decode_host_event(bad_len, sizeof(bad_len), &dec, &err_off), PRISM_ERR_LENGTH_MISMATCH, "SystemAppearanceChanged len mismatch rejected");
+  CHECK_EQ_I32(prism_decode_host_event(wire_dark, 48, &dec, &err_off), PRISM_ERR_TRUNCATED_PAYLOAD, "SystemAppearanceChanged truncated rejected");
+
+  /* 3. Lifecycle vtable v1 backward compatibility vs v2 strict size validation. */
+  m02_lifecycle_rec_t v1_rec;
+  memset(&v1_rec, 0, sizeof(v1_rec));
+  m03_lifecycle_vtable_v1_t v1_vt;
+  memset(&v1_vt, 0, sizeof(v1_vt));
+  v1_vt.abi_version = PRISM_WINDOW_LIFECYCLE_ABI_VERSION_V1;
+  v1_vt.struct_size = (uint32_t)sizeof(m03_lifecycle_vtable_v1_t);
+  v1_vt.user_data = &v1_rec;
+  v1_vt.request_set_window_title = m02_on_set_window_title;
+  CHECK_EQ_I32(
+      prism_spine_set_window_lifecycle_vtable((const prism_window_lifecycle_vtable_t *)&v1_vt),
+      PRISM_OK,
+      "v1 lifecycle vtable accepted for backward compatibility");
+
+  /* Mismatched v1 version + v2 size MUST be rejected; v2 version + v1 size MUST be rejected. */
+  prism_window_lifecycle_vtable_t bad_mix;
+  memset(&bad_mix, 0, sizeof(bad_mix));
+  bad_mix.abi_version = PRISM_WINDOW_LIFECYCLE_ABI_VERSION_V1;
+  bad_mix.struct_size = (uint32_t)sizeof(prism_window_lifecycle_vtable_t);
+  CHECK_EQ_I32(prism_spine_set_window_lifecycle_vtable(&bad_mix), PRISM_ERR_UNSUPPORTED_VERSION, "v1 version with v2 size rejected");
+  bad_mix.abi_version = PRISM_WINDOW_LIFECYCLE_ABI_VERSION;
+  bad_mix.struct_size = (uint32_t)sizeof(m03_lifecycle_vtable_v1_t);
+  CHECK_EQ_I32(prism_spine_set_window_lifecycle_vtable(&bad_mix), PRISM_ERR_UNSUPPORTED_VERSION, "v2 version with v1 size rejected");
+
+  /* Re-install v1 vtable and verify SetTitle succeeds while SetAppearance safely returns NO_VTABLE without crashing. */
+  CHECK_EQ_I32(
+      prism_spine_set_window_lifecycle_vtable((const prism_window_lifecycle_vtable_t *)&v1_vt),
+      PRISM_OK,
+      "re-install v1 lifecycle vtable");
+  mw_win_ctx_t wctx;
+  mw_win_ctx_init(&wctx, 200);
+  prism_window_callbacks_t wcb = {&wctx, mw_cb_measure_text, mw_cb_release_layout_text, mw_cb_on_frame_commit};
+  uint64_t wh = PRISM_INVALID_WINDOW_HANDLE;
+  CHECK_EQ_I32(prism_bridge_window_create_wake_lifecycle_probe(400.0, 240.0, 1.0, &wcb, &wh), PRISM_OK, "create wake probe for v1 compat");
+  /* Re-install v1 vtable right after create (create calls ensure_window_router_init). */
+  CHECK_EQ_I32(
+      prism_spine_set_window_lifecycle_vtable((const prism_window_lifecycle_vtable_t *)&v1_vt),
+      PRISM_OK,
+      "force v1 vtable active");
+  prism_host_event_t ev_title = prism_event_menu_command(955, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  prism_host_event_t ev_app_dark = prism_event_menu_command(957, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event_only(wh, &ev_title), PRISM_OK, "v1 dispatch SetTitle");
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event_only(wh, &ev_app_dark), PRISM_OK, "v1 dispatch SetAppearance safely ignored");
+  CHECK_EQ_I32(v1_rec.set_title_calls, 1, "v1 SetTitle fired");
+  CHECK_EQ_I32(v1_rec.set_appearance_calls, 0, "v1 SetAppearance NULL safely not called");
+  CHECK_EQ_I32(prism_bridge_window_destroy(wh), PRISM_OK, "destroy v1 probe");
+  CHECK_EQ_I32(prism_text_pool_commit_candidate_sync(&wctx.pool, &wctx.staged, NULL, NULL, NULL), PRISM_OK, "apply v1 probe teardown");
+  wctx.has_staged = 0;
+
+  /* Restore v2 router and verify full appearance_probe_root bidirectional sync (mode 5). */
+  CHECK_EQ_I32(prism_bridge_window_router_init(), PRISM_OK, "restore v2 lifecycle router");
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(5), PRISM_OK, "configure appearance_probe_root (mode 5)");
+
+  uint64_t awh = PRISM_INVALID_WINDOW_HANDLE;
+  CHECK_EQ_I32(
+      prism_bridge_window_create_app_with_platform(360.0, 200.0, 1.0, PRISM_PLATFORM_MACOS, &wcb, &awh),
+      PRISM_OK,
+      "create appearance_probe window");
+  m02_lifecycle_rec_t arec;
+  memset(&arec, 0, sizeof(arec));
+  prism_window_lifecycle_callbacks_t alcb = {
+      &arec,
+      m02_on_open_window,
+      m02_on_open_child_popup,
+      m02_on_update_child_popup_frame,
+      m02_on_set_window_title,
+      m02_on_close_window,
+      m02_on_set_window_appearance,
+  };
+  CHECK_EQ_I32(prism_bridge_window_set_lifecycle_callbacks(awh, &alcb), PRISM_OK, "attach v2 lifecycle on appearance_probe");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(awh), PRISM_OK, "appearance_probe frame 0");
+  CHECK_EQ_I32(mw_commit_and_ack(awh, &wctx, NULL), PRISM_OK, "appearance_probe ack frame 0");
+
+  /* Dispatch SystemAppearanceChanged(dark=1) -> non-noop reactive update. */
+  prism_frame_commit_view_t cview;
+  memset(&cview, 0, sizeof(cview));
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(awh, &ev_dark), PRISM_OK, "dispatch SystemAppearanceChanged(1)");
+  CHECK_EQ_I32(
+      prism_decode_frame_commit(wctx.last_commit_copy, wctx.last_commit_len, &cview, &err_off),
+      PRISM_OK,
+      "decode SystemAppearanceChanged(1) commit");
+  CHECK_EQ_I32(mw_commit_and_ack(awh, &wctx, NULL), PRISM_OK, "ack SystemAppearanceChanged(1)");
+  CHECK_EQ_I32(prism_frame_commit_is_noop(&cview), 0, "SystemAppearanceChanged(1) triggered reactive frame");
+
+  /* Trigger SetAppearanceLight (cmd 931), SetAppearanceDark (cmd 932), SetAppearanceSystem (cmd 930). */
+  prism_host_event_t ev_set_light = prism_event_menu_command(931, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  prism_host_event_t ev_set_dark = prism_event_menu_command(932, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  prism_host_event_t ev_set_sys = prism_event_menu_command(930, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(awh, &ev_set_light), PRISM_OK, "dispatch cmd 931 (Light)");
+  CHECK_EQ_I32(mw_commit_and_ack(awh, &wctx, NULL), PRISM_OK, "ack cmd 931");
+  CHECK_EQ_I32(arec.set_appearance_calls, 1, "set_appearance called (Light)");
+  CHECK_EQ_I32(arec.set_appearance_tag, PRISM_WINDOW_APPEARANCE_LIGHT, "set_appearance tag == LIGHT");
+
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(awh, &ev_set_dark), PRISM_OK, "dispatch cmd 932 (Dark)");
+  CHECK_EQ_I32(mw_commit_and_ack(awh, &wctx, NULL), PRISM_OK, "ack cmd 932");
+  CHECK_EQ_I32(arec.set_appearance_calls, 2, "set_appearance called (Dark)");
+  CHECK_EQ_I32(arec.set_appearance_tag, PRISM_WINDOW_APPEARANCE_DARK, "set_appearance tag == DARK");
+
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(awh, &ev_set_sys), PRISM_OK, "dispatch cmd 930 (System)");
+  CHECK_EQ_I32(mw_commit_and_ack(awh, &wctx, NULL), PRISM_OK, "ack cmd 930");
+  CHECK_EQ_I32(arec.set_appearance_calls, 3, "set_appearance called (System)");
+  CHECK_EQ_I32(arec.set_appearance_tag, PRISM_WINDOW_APPEARANCE_SYSTEM, "set_appearance tag == SYSTEM");
+  CHECK_EQ_I32(arec.reentrancy_checks_total, 9, "9 reentrancy checks ran inside set_window_appearance");
+  CHECK_EQ_I32(arec.reentrancy_checks_passed, 9, "all 9 reentrant calls blocked");
+
+  CHECK_EQ_I32(prism_bridge_window_destroy(awh), PRISM_OK, "destroy appearance_probe");
+  CHECK_EQ_I32(prism_text_pool_commit_candidate_sync(&wctx.pool, &wctx.staged, NULL, NULL, NULL), PRISM_OK, "apply appearance_probe teardown");
+  wctx.has_staged = 0;
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(0), PRISM_OK, "reset external probe");
+  CHECK(wctx.pool.active_count == 0U, "appearance_probe text_pool active == 0");
+  CHECK_EQ_I32(wctx.pool.violation_count, 0, "appearance_probe text_pool violations == 0");
+  mw_win_ctx_deinit(&wctx);
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "runtime clean after F-04 C11 test");
+  printf("  [ok] m03_2_f04_system_appearance_wire_and_v1_v2_lifecycle_compat (tag=32 56B, v1/v2 compat, 9/9 reentrancy)\n");
 }
 
 int main(void) {
@@ -9731,6 +9930,7 @@ int main(void) {
   test_m02_wake_registry_multithread_and_drain();
   test_m02_close_requested_and_lifecycle_vtable();
   test_m02_child_popup_dismiss_requested_wire_and_callback();
+  test_m03_2_f04_system_appearance_wire_and_v1_v2_lifecycle_compat();
   test_m03_prms_decoder_and_slot_tree_transactional();
   test_m03_native_slot_roundtrip_reentrancy_and_200_round_stress();
   test_m04_a11y_identifier_prma_roundtrip_unicode_and_adversarial();
@@ -9770,7 +9970,7 @@ int main(void) {
     fprintf(stderr, "C11_ROUNDTRIP_FAILED failures=%d\n", g_failures);
     return 1;
   }
-  printf("C11_ROUNDTRIP_PASS tests=49 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0 slot_live=0\n",
+  printf("C11_ROUNDTRIP_PASS tests=50 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0 slot_live=0\n",
          (long long)rc.moonbit_init_calls,
          (long long)rc.bytes_alloc_count,
          (long long)rc.bytes_decref_count);

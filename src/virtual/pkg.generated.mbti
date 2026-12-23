@@ -175,6 +175,7 @@ pub fn[T, K : Hash + Eq] VirtualList::reconcile(Self[T, K]) -> Unit
 pub fn[T, K] VirtualList::row_height(Self[T, K], Int32) -> Double?
 pub fn[T, K] VirtualList::row_offset(Self[T, K], Int32) -> Double
 pub fn[T, K : Hash + Eq] VirtualList::scroll_by(Self[T, K], Double) -> Double
+pub fn[T, K : Hash + Eq] VirtualList::scroll_index_into_view(Self[T, K], Int32) -> Bool
 pub fn[T, K] VirtualList::scroll_x(Self[T, K]) -> Double
 pub fn[T, K] VirtualList::scroll_y(Self[T, K]) -> Double
 pub fn[T, K : Hash + Eq] VirtualList::set_content_width(Self[T, K], Double?) -> Unit
@@ -295,6 +296,7 @@ pub fn[T, K] VirtualTable::root_scene(Self[T, K]) -> @math.SceneNodeId
 pub fn[T, K] VirtualTable::row_height(Self[T, K], Int32) -> Double?
 pub fn[T, K] VirtualTable::row_offset(Self[T, K], Int32) -> Double
 pub fn[T, K : Hash + Eq] VirtualTable::scroll_by(Self[T, K], Double) -> Double
+pub fn[T, K : Hash + Eq] VirtualTable::scroll_index_into_view(Self[T, K], Int32) -> Bool
 pub fn[T, K] VirtualTable::scroll_x(Self[T, K]) -> Double
 pub fn[T, K] VirtualTable::scroll_y(Self[T, K]) -> Double
 pub fn[T, K : Hash + Eq] VirtualTable::set_column_width(Self[T, K], Int32, Double) -> Bool
@@ -386,6 +388,7 @@ pub fn[T, K] VirtualTree::root_keys(Self[T, K]) -> Array[K]
 pub fn[T, K] VirtualTree::row_height(Self[T, K], Int32) -> Double?
 pub fn[T, K] VirtualTree::row_offset(Self[T, K], Int32) -> Double
 pub fn[T, K : Hash + Eq] VirtualTree::scroll_by(Self[T, K], Double) -> Double
+pub fn[T, K : Hash + Eq] VirtualTree::scroll_index_into_view(Self[T, K], Int32) -> Bool
 pub fn[T, K] VirtualTree::scroll_x(Self[T, K]) -> Double
 pub fn[T, K] VirtualTree::scroll_y(Self[T, K]) -> Double
 pub fn[T, K : Hash + Eq] VirtualTree::set_content_width(Self[T, K], Double?) -> Unit

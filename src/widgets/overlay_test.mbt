@@ -2107,3 +2107,437 @@ test "REQ-02 OverlayLayer monotonic clock & tooltip timer registry (with explici
   scene.dispose()
   assert_all_widgets_clean(rt, layout, scene, router, cursors)
 }
+
+
+///|
+fn box_fill_color(
+  scene : @locus.SceneGraph,
+  node : @locus.SceneNodeId,
+) -> @locus.Color? {
+  match scene.visual(node) {
+    Some(vis) =>
+      match vis.kind() {
+        @locus.VisualKind::Box(b) =>
+          match b.fill() {
+            @locus.Paint::Solid(c) => Some(c)
+            _ => None
+          }
+        _ => None
+      }
+    None => None
+  }
+}
+
+///|
+test "M-03.1 E-02 ContextMenu keyboard navigation, highlight query, pointer hover coordination, Enter/Space/Escape, and degenerate menus" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let cursors = @widgets.CursorRegistry::new()
+
+  let root_scope = rt.create_scope()
+  let vp = @locus.Rect::new(0.0, 0.0, 800.0, 600.0)
+  let layer = @widgets.OverlayLayer::try_new(
+    rt,
+    scene,
+    router,
+    owner=root_scope,
+    viewport=vp,
+    cursors~,
+    layout~,
+  ).unwrap()
+
+  let hover_col = @locus.Color::from_rgb8(210, 230, 255)
+  let item_col = @locus.Color::from_rgb8(245, 246, 248)
+  let selected : Array[String] = []
+  let close_reasons : Array[@widgets.OverlayDismissReason] = []
+  let menu = @widgets.ContextMenu::try_new(
+    layer,
+    owner=root_scope,
+    config=@widgets.ContextMenuConfig::new(
+      width=180.0,
+      item_height=28.0,
+      separator_height=9.0,
+      item_color=item_col,
+      hover_color=hover_col,
+      close_on_select=true,
+    ),
+    on_select=Some(id => selected.push(id)),
+    on_close=Some(reason => close_reasons.push(reason)),
+  ).unwrap()
+
+  let items = [
+    @widgets.ContextMenuItem::action("dis-top", "Disabled Top", disabled=true),
+    @widgets.ContextMenuItem::separator(),
+    @widgets.ContextMenuItem::action("cut", "Cut"),
+    @widgets.ContextMenuItem::action("dis-mid", "Disabled Mid", disabled=true),
+    @widgets.ContextMenuItem::separator(),
+    @widgets.ContextMenuItem::action("copy", "Copy"),
+    @widgets.ContextMenuItem::action("paste", "Paste"),
+    @widgets.ContextMenuItem::action("dis-end", "Disabled End", disabled=true),
+  ]
+
+  // 1) Closed menu ignores key events and set_highlighted_item.
+  assert_eq(menu.highlighted_item_id(), None)
+  assert_false(menu.set_highlighted_item(Some("cut")))
+  assert_false(menu.set_highlighted_item(None))
+  assert_false(menu.handle_key_event(@focus.KeyEvent::down(@focus.KeyCode::ArrowDown)))
+  assert_false(menu.handle_key_event(@focus.KeyEvent::down(@focus.KeyCode::Escape)))
+
+  // 2) Open menu: ArrowDown / ArrowUp skip leading/middle/trailing disabled items & separators and wrap cleanly.
+  assert_true(menu.open_at_point(@locus.Vec2::new(60.0, 60.0), items) is Some(_))
+  assert_eq(menu.highlighted_item_id(), None)
+  assert_eq(menu.hovered_item_id(), None)
+
+  // KeyUp and modifier combinations are not consumed.
+  assert_false(menu.handle_key_event(@focus.KeyEvent::up(@focus.KeyCode::ArrowDown)))
+  assert_false(
+    menu.handle_key_event(
+      @focus.KeyEvent::down(
+        @focus.KeyCode::ArrowDown,
+        modifiers=@locus.KeyModifiers::new(meta=true),
+      ),
+    ),
+  )
+  assert_false(
+    menu.handle_key_event(
+      @focus.KeyEvent::down(
+        @focus.KeyCode::Enter,
+        modifiers=@locus.KeyModifiers::new(ctrl=true),
+      ),
+    ),
+  )
+  assert_false(
+    menu.handle_key_event(@focus.KeyEvent::down(@focus.KeyCode::Char("a"))),
+  )
+  assert_eq(menu.highlighted_item_id(), None)
+
+  // Enter/Space with no highlight does not trigger on_select or close.
+  assert_true(menu.handle_key_event(@focus.KeyEvent::down(@focus.KeyCode::Enter)))
+  assert_true(menu.handle_key_event(@focus.KeyEvent::down(@focus.KeyCode::Space)))
+  assert_eq(selected, [])
+  assert_true(menu.is_open())
+
+  // ArrowDown from None -> first enabled ("cut").
+  assert_true(menu.handle_key_event(@focus.KeyEvent::down(@focus.KeyCode::ArrowDown)))
+  assert_eq(menu.highlighted_item_id(), Some("cut"))
+  let cut_node = menu.item_scene("cut").unwrap()
+  let copy_node = menu.item_scene("copy").unwrap()
+  let paste_node = menu.item_scene("paste").unwrap()
+  assert_eq(box_fill_color(scene, cut_node), Some(hover_col))
+  assert_eq(box_fill_color(scene, copy_node), Some(item_col))
+
+  // Repeat ArrowDown skips "dis-mid" + separator -> "copy".
+  assert_true(menu.handle_key_event(@focus.KeyEvent::repeat(@focus.KeyCode::ArrowDown)))
+  assert_eq(menu.highlighted_item_id(), Some("copy"))
+  assert_eq(box_fill_color(scene, cut_node), Some(item_col))
+  assert_eq(box_fill_color(scene, copy_node), Some(hover_col))
+
+  // ArrowDown -> "paste", then ArrowDown wraps past "dis-end" & "dis-top" -> "cut".
+  assert_true(menu.handle_key_event(@focus.KeyEvent::down(@focus.KeyCode::ArrowDown)))
+  assert_eq(menu.highlighted_item_id(), Some("paste"))
+  assert_true(menu.handle_key_event(@focus.KeyEvent::down(@focus.KeyCode::ArrowDown)))
+  assert_eq(menu.highlighted_item_id(), Some("cut"))
+
+  // ArrowUp from "cut" wraps backward -> "paste", then -> "copy", then -> "cut".
+  assert_true(menu.handle_key_event(@focus.KeyEvent::down(@focus.KeyCode::ArrowUp)))
+  assert_eq(menu.highlighted_item_id(), Some("paste"))
+  assert_true(menu.handle_key_event(@focus.KeyEvent::repeat(@focus.KeyCode::ArrowUp)))
+  assert_eq(menu.highlighted_item_id(), Some("copy"))
+
+  // Home -> "cut", End -> "paste".
+  assert_true(menu.handle_key_event(@focus.KeyEvent::down(@focus.KeyCode::Home)))
+  assert_eq(menu.highlighted_item_id(), Some("cut"))
+  assert_true(menu.handle_key_event(@focus.KeyEvent::down(@focus.KeyCode::End)))
+  assert_eq(menu.highlighted_item_id(), Some("paste"))
+
+  // set_highlighted_item rejects unknown/disabled without disturbing existing highlight.
+  assert_false(menu.set_highlighted_item(Some("missing")))
+  assert_false(menu.set_highlighted_item(Some("dis-mid")))
+  assert_eq(menu.highlighted_item_id(), Some("paste"))
+  assert_true(menu.set_highlighted_item(None))
+  assert_eq(menu.highlighted_item_id(), None)
+  assert_eq(box_fill_color(scene, paste_node), Some(item_col))
+
+  // ArrowUp from None jumps directly to last enabled ("paste").
+  assert_true(menu.handle_key_event(@focus.KeyEvent::down(@focus.KeyCode::ArrowUp)))
+  assert_eq(menu.highlighted_item_id(), Some("paste"))
+
+  // 3) Bidirectional coordination between pointer hover and keyboard highlight.
+  let cut_rect = @widgets.anchor_world_rect(scene, cut_node).unwrap()
+  let copy_rect = @widgets.anchor_world_rect(scene, copy_node).unwrap()
+  ignore(router.dispatch(scene, @locus.PointerInput::move_to(cut_rect.center())))
+  assert_eq(menu.hovered_item_id(), Some("cut"))
+  assert_eq(menu.highlighted_item_id(), Some("cut"))
+  assert_eq(box_fill_color(scene, cut_node), Some(hover_col))
+  assert_eq(box_fill_color(scene, paste_node), Some(item_col))
+
+  // Move keyboard highlight away while pointer still rests on "cut".
+  assert_true(menu.handle_key_event(@focus.KeyEvent::down(@focus.KeyCode::ArrowDown)))
+  assert_eq(menu.highlighted_item_id(), Some("copy"))
+  assert_eq(box_fill_color(scene, cut_node), Some(item_col))
+  assert_eq(box_fill_color(scene, copy_node), Some(hover_col))
+
+  // Moving pointer out of "cut" clears hovered_item_id without clobbering keyboard highlight on "copy"!
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(@locus.Vec2::new(5.0, 5.0)),
+    ),
+  )
+  assert_eq(menu.hovered_item_id(), None)
+  assert_eq(menu.highlighted_item_id(), Some("copy"))
+  assert_eq(box_fill_color(scene, copy_node), Some(hover_col))
+
+  // Hovering "copy" then leaving clears both hover and highlight.
+  ignore(router.dispatch(scene, @locus.PointerInput::move_to(copy_rect.center())))
+  assert_eq(menu.hovered_item_id(), Some("copy"))
+  assert_eq(menu.highlighted_item_id(), Some("copy"))
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(@locus.Vec2::new(5.0, 5.0)),
+    ),
+  )
+  assert_eq(menu.hovered_item_id(), None)
+  assert_eq(menu.highlighted_item_id(), None)
+  assert_eq(box_fill_color(scene, copy_node), Some(item_col))
+
+  // 4) Enter activates highlighted item and closes when close_on_select=true.
+  assert_true(menu.set_highlighted_item(Some("copy")))
+  assert_false(menu.handle_key_event(@focus.KeyEvent::repeat(@focus.KeyCode::Enter)))
+  assert_true(menu.handle_key_event(@focus.KeyEvent::down(@focus.KeyCode::Enter)))
+  assert_false(menu.is_open())
+  assert_eq(menu.highlighted_item_id(), None)
+  assert_eq(selected, ["copy"])
+  assert_eq(menu.last_selected_id(), Some("copy"))
+  assert_eq(close_reasons, [@widgets.OverlayDismissReason::ItemSelected])
+
+  // 5) Escape closes open menu with OverlayDismissReason::Programmatic.
+  assert_true(menu.open_at_point(@locus.Vec2::new(60.0, 60.0), items) is Some(_))
+  assert_true(menu.handle_key_event(@focus.KeyEvent::down(@focus.KeyCode::ArrowDown)))
+  assert_eq(menu.highlighted_item_id(), Some("cut"))
+  assert_true(menu.handle_key_event(@focus.KeyEvent::down(@focus.KeyCode::Escape)))
+  assert_false(menu.is_open())
+  assert_eq(menu.highlighted_item_id(), None)
+  assert_eq(
+    close_reasons,
+    [
+      @widgets.OverlayDismissReason::ItemSelected,
+      @widgets.OverlayDismissReason::Programmatic,
+    ],
+  )
+
+  // 6) close_on_select=false keeps menu open on Space activation.
+  let stay_selected : Array[String] = []
+  let stay_menu = @widgets.ContextMenu::try_new(
+    layer,
+    owner=root_scope,
+    config=@widgets.ContextMenuConfig::new(close_on_select=false),
+    on_select=Some(id => stay_selected.push(id)),
+  ).unwrap()
+  assert_true(
+    stay_menu.open_at_point(
+      @locus.Vec2::new(100.0, 100.0),
+      [@widgets.ContextMenuItem::action("only", "Only Action")],
+    )
+    is Some(_),
+  )
+  assert_true(stay_menu.handle_key_event(@focus.KeyEvent::down(@focus.KeyCode::ArrowDown)))
+  assert_eq(stay_menu.highlighted_item_id(), Some("only"))
+  assert_true(stay_menu.handle_key_event(@focus.KeyEvent::down(@focus.KeyCode::ArrowUp)))
+  assert_eq(stay_menu.highlighted_item_id(), Some("only"))
+  assert_true(stay_menu.handle_key_event(@focus.KeyEvent::down(@focus.KeyCode::Space)))
+  assert_true(stay_menu.is_open())
+  assert_eq(stay_menu.highlighted_item_id(), Some("only"))
+  assert_eq(stay_selected, ["only"])
+  assert_true(stay_menu.close())
+
+  // 7) Empty menu and all-disabled/separator-only menus handle navigation safely without crashing.
+  for degenerate in [
+    [],
+    [@widgets.ContextMenuItem::separator()],
+    [
+      @widgets.ContextMenuItem::action("d1", "Disabled 1", disabled=true),
+      @widgets.ContextMenuItem::separator(),
+      @widgets.ContextMenuItem::action("d2", "Disabled 2", disabled=true),
+    ],
+  ] {
+    assert_true(
+      menu.open_at_point(@locus.Vec2::new(80.0, 80.0), degenerate) is Some(_),
+    )
+    assert_true(menu.handle_key_event(@focus.KeyEvent::down(@focus.KeyCode::ArrowDown)))
+    assert_true(menu.handle_key_event(@focus.KeyEvent::down(@focus.KeyCode::ArrowUp)))
+    assert_true(menu.handle_key_event(@focus.KeyEvent::down(@focus.KeyCode::Home)))
+    assert_true(menu.handle_key_event(@focus.KeyEvent::down(@focus.KeyCode::End)))
+    assert_true(menu.handle_key_event(@focus.KeyEvent::down(@focus.KeyCode::Enter)))
+    assert_true(menu.handle_key_event(@focus.KeyEvent::down(@focus.KeyCode::Space)))
+    assert_eq(menu.highlighted_item_id(), None)
+    assert_true(menu.handle_key_event(@focus.KeyEvent::down(@focus.KeyCode::Escape)))
+    assert_false(menu.is_open())
+  }
+  assert_eq(selected, ["copy"])
+
+  root_scope.dispose()
+  router.dispose()
+  scene.dispose()
+  assert_all_widgets_clean(rt, layout, scene, router, cursors)
+}
+
+///|
+test "M-03.1 E-02 ContextMenu::bind_key_navigation integrates with FocusManager bubbling, target resolution, and zero-leak cleanup" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let cursors = @widgets.CursorRegistry::new()
+  let focus = @focus.FocusManager::new(rt)
+
+  let root_scope = rt.create_scope()
+  let vp = @locus.Rect::new(0.0, 0.0, 800.0, 600.0)
+  let layer = @widgets.OverlayLayer::try_new(
+    rt,
+    scene,
+    router,
+    owner=root_scope,
+    viewport=vp,
+    cursors~,
+    layout~,
+  ).unwrap()
+
+  let selected : Array[String] = []
+  let menu = @widgets.ContextMenu::try_new(
+    layer,
+    owner=root_scope,
+    on_select=Some(id => selected.push(id)),
+  ).unwrap()
+
+  // Binding against an empty FocusManager (no nodes) safely returns none with 0 listeners.
+  assert_true(menu.bind_key_navigation(focus, scope=root_scope).is_none())
+  assert_eq(focus.diagnostics().active_key_listeners, 0)
+
+  let root_node = focus.register_node(focusable=true, scope=root_scope)
+  let child_node = focus.register_node(
+    parent=root_node,
+    focusable=true,
+    scope=root_scope,
+  )
+  assert_true(focus.focus(child_node))
+
+  let root_fallthrough : Ref[Int32] = { val: 0 }
+  let child_binding_scope = rt.try_create_child_scope(owner=root_scope).unwrap()
+  // Bind without explicit target -> resolves root ancestor of focused node.
+  let lid = menu.bind_key_navigation(focus, scope=child_binding_scope)
+  assert_true(lid.is_valid())
+  assert_eq(focus.diagnostics().active_key_listeners, 1)
+
+  // Listener registered after bind_key_navigation on root_node observes whether propagation was stopped.
+  ignore(
+    focus.on_key(
+      root_node,
+      kctx => {
+        if !kctx.is_consumed() {
+          root_fallthrough.val += 1
+        }
+      },
+      scope=root_scope,
+    ),
+  )
+
+  // Menu closed: key event passes through untouched.
+  let closed_res = focus.dispatch_key(
+    @focus.KeyEvent::down(@focus.KeyCode::ArrowDown),
+  )
+  assert_false(closed_res.handled)
+  assert_eq(root_fallthrough.val, 1)
+
+  // Menu open: ArrowDown + ArrowDown + Enter handled & consumed, blocking fallthrough.
+  assert_true(
+    menu.open_at_point(
+      @locus.Vec2::new(50.0, 50.0),
+      [
+        @widgets.ContextMenuItem::action("a", "Alpha"),
+        @widgets.ContextMenuItem::separator(),
+        @widgets.ContextMenuItem::action("b", "Beta"),
+      ],
+    )
+    is Some(_),
+  )
+  let d1 = focus.dispatch_key(@focus.KeyEvent::down(@focus.KeyCode::ArrowDown))
+  assert_true(d1.handled)
+  assert_true(d1.propagation_stopped)
+  assert_eq(menu.highlighted_item_id(), Some("a"))
+  let d2 = focus.dispatch_key(@focus.KeyEvent::down(@focus.KeyCode::ArrowDown))
+  assert_true(d2.handled)
+  assert_eq(menu.highlighted_item_id(), Some("b"))
+  let d3 = focus.dispatch_key(@focus.KeyEvent::down(@focus.KeyCode::Enter))
+  assert_true(d3.handled)
+  assert_false(menu.is_open())
+  assert_eq(selected, ["b"])
+  assert_eq(root_fallthrough.val, 1)
+
+  // Disposing binding scope automatically unregisters the key listener.
+  child_binding_scope.dispose()
+  assert_eq(focus.diagnostics().active_key_listeners, 1) // only the root_fallthrough listener remains
+
+  // Disposing ContextMenu before an outer binding scope also cleans up its key listener.
+  let menu_scope = rt.try_create_child_scope(owner=root_scope).unwrap()
+  let menu2 = @widgets.ContextMenu::try_new(layer, owner=menu_scope).unwrap()
+  let lid2 = menu2.bind_key_navigation(
+    focus,
+    target=root_node,
+    scope=root_scope,
+  )
+  assert_true(lid2.is_valid())
+  assert_eq(focus.diagnostics().active_key_listeners, 2)
+  menu_scope.dispose()
+  assert_eq(focus.diagnostics().active_key_listeners, 1)
+
+  // Unfocused manager falls back to root_children[0], and active trap resolves active_domain_root.
+  ignore(focus.clear_focus())
+  let fallback_scope = rt.try_create_child_scope(owner=root_scope).unwrap()
+  let lid_root_fallback = menu.bind_key_navigation(focus, scope=fallback_scope)
+  assert_true(lid_root_fallback.is_valid())
+  fallback_scope.dispose()
+
+  let trap_container = focus.register_node(focusable=true, scope=root_scope)
+  let trap_child = focus.register_node(
+    parent=trap_container,
+    focusable=true,
+    scope=root_scope,
+  )
+  let trap_id = focus.push_trap(
+    trap_container,
+    initial_focus=trap_child,
+    scope=root_scope,
+  )
+  assert_true(trap_id.is_valid())
+  let trap_bind_scope = rt.try_create_child_scope(owner=root_scope).unwrap()
+  let lid_trap = menu.bind_key_navigation(focus, scope=trap_bind_scope)
+  assert_true(lid_trap.is_valid())
+  assert_true(
+    menu.open_at_point(
+      @locus.Vec2::new(40.0, 40.0),
+      [@widgets.ContextMenuItem::action("trap-act", "Trap Action")],
+    )
+    is Some(_),
+  )
+  assert_true(
+    focus.dispatch_key(@focus.KeyEvent::down(@focus.KeyCode::ArrowDown)).handled,
+  )
+  assert_eq(menu.highlighted_item_id(), Some("trap-act"))
+  assert_true(
+    focus.dispatch_key(@focus.KeyEvent::down(@focus.KeyCode::Escape)).handled,
+  )
+  assert_false(menu.is_open())
+  trap_bind_scope.dispose()
+  ignore(focus.pop_trap(trap_id))
+
+  root_scope.dispose()
+  focus.dispose()
+  router.dispose()
+  scene.dispose()
+  assert_true(focus.diagnostics().is_clean())
+  assert_all_widgets_clean(rt, layout, scene, router, cursors)
+}

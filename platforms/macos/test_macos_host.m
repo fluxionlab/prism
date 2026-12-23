@@ -8433,8 +8433,10 @@ static void test_m01_2_macos_keydown_ime_input_context_and_option_chars(void) {
       "m01_2 setMarkedText('ni') ok");
   CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 1, "m01_2 hasMarkedText == 1");
   int32_t routed_before_marked_key = prism_macos_host_get_stats(host).ns_ime_keydown_routed_count;
+  /* Use unbound Ctrl+Q (`Ctrl+A` is bound to macOS Cocoa `move_line_start` per REQ-01/D-07). */
+  const uint16_t k_q[1] = {'q'};
   CHECK_EQ_I32(
-      prism_macos_host_send_ns_key_down(host, 0x00, k_a, 1, k_a, 1, PRISM_MODIFIER_CTRL, 0),
+      prism_macos_host_send_ns_key_down(host, 0x0C, k_q, 1, k_q, 1, PRISM_MODIFIER_CTRL, 0),
       PRISM_OK,
       "m01_2 keyDown while has_marked_text==1 ok");
   CHECK_EQ_I32(prism_macos_host_get_stats(host).ns_ime_keydown_routed_count, routed_before_marked_key + 1,
@@ -10364,6 +10366,212 @@ static void test_m02_2_macos_monotonic_clock_tooltip_smooth_scroll_and_idle_conv
          "(wait_skipped=%d, smooth_frames=%d, idle_vsync=0)\n",
          wait_ticks,
          smooth_frames);
+}
+
+/* ---- M-02.1 (REQ-03, D-03, R-04): macOS ViewCtx user timers, Debouncer, scope unmount & 0Hz idle pump ---- */
+
+static void test_m02_1_f03_macos_user_timers_debouncer_scope_unmount_and_idle_pump(void) {
+  g_tests_run += 1;
+
+  /* Part A: Deterministic clock_probe (HEADLESS, vsync_coalescing=1) covering timeout, cancel, interval,
+   * debouncer reset/cancel, dynamic OwnerScope unmount cleanup, and armed teardown zero-leak. */
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_CUSTOM);
+  cfg.use_clock_probe = 1;
+  cfg.logical_width = 360.0;
+  cfg.logical_height = 340.0;
+  cfg.scale_factor = 1.0;
+  cfg.vsync_coalescing = 1;
+  cfg.caret_blink_interval_ms = 0;
+  cfg.use_isolated_pasteboard = 1;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "m02_1 f03 macos deterministic host created");
+  if (host == NULL) return;
+
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 0), PRISM_OK, "m02_1 f03 clock = 0");
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m02_1 f03 frame 0");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 0, "m02_1 f03 initial timers == 0");
+
+  int32_t rendered = 0;
+  /* 1. Arm 200ms user timeout at t=10000 via event callback -> immediately wakes timer flag. */
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 10000), PRISM_OK, "m02_1 f03 clock = 10000");
+  prism_host_event_t ev_to_arm = prism_event_menu_command(920, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_to_arm), PRISM_OK, "m02_1 f03 dispatch arm timeout");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 1, "m02_1 f03 timeout armed immediately after event");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 flush arm timeout");
+  CHECK_EQ_I32(rendered, 1, "m02_1 f03 status row mounted");
+  CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "F03_TO=0 IV=0 DB=0 CHILD=0") > 0,
+        "m02_1 f03 initial status text rendered");
+
+  /* Waiting window (10016..10199): 0 commits, skipped ticks accounted. */
+  prism_macos_host_stats_t st_wait0 = prism_macos_host_get_stats(host);
+  int32_t f03_wait_skipped = 0;
+  for (int64_t t = 10016; t < 10200; t += 16) {
+    CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, t), PRISM_OK, "m02_1 f03 wait clock");
+    rendered = -1;
+    CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 wait tick");
+    CHECK_EQ_I32(rendered, 0, "m02_1 f03 wait tick skipped render");
+    f03_wait_skipped += 1;
+  }
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 10199), PRISM_OK, "m02_1 f03 clock = 10199");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 10199ms tick");
+  CHECK_EQ_I32(rendered, 0, "m02_1 f03 10199ms skipped render");
+  f03_wait_skipped += 1;
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).commit_calls, st_wait0.commit_calls,
+               "m02_1 f03 zero commits during timeout wait");
+
+  /* Exact 200ms deadline (10200): fires once & stops pump (has_active_timers == 0). */
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 10200), PRISM_OK, "m02_1 f03 clock = 10200");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 deadline tick");
+  CHECK_EQ_I32(rendered, 1, "m02_1 f03 deadline rendered");
+  CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "F03_TO=1 IV=0 DB=0 CHILD=0") > 0,
+        "m02_1 f03 timeout incremented F03_TO=1");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 0, "m02_1 f03 timers == 0 after timeout");
+
+  /* 2. Cancel timeout before deadline -> immediately has_active_timers == 0, never fires. */
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 10300), PRISM_OK, "m02_1 f03 clock = 10300");
+  CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_to_arm), PRISM_OK, "m02_1 f03 arm cancelable timeout");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 1, "m02_1 f03 cancelable timeout armed");
+  prism_host_event_t ev_to_cancel = prism_event_menu_command(921, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_to_cancel), PRISM_OK, "m02_1 f03 cancel timeout");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 0, "m02_1 f03 cancel cleared active timers");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 flush cancel");
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 10600), PRISM_OK, "m02_1 f03 clock = 10600");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 past cancelled deadline");
+  CHECK_EQ_I32(rendered, 0, "m02_1 f03 cancelled timeout skipped render");
+
+  /* 3. Interval (100ms): fires twice at 10700 and 10800, then cancel stops pump. */
+  prism_host_event_t ev_iv_arm = prism_event_menu_command(922, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  prism_host_event_t ev_iv_cancel = prism_event_menu_command(923, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_iv_arm), PRISM_OK, "m02_1 f03 arm interval");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 1, "m02_1 f03 interval armed");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 flush interval arm");
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 10700), PRISM_OK, "m02_1 f03 clock = 10700");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 interval tick 1");
+  CHECK_EQ_I32(rendered, 1, "m02_1 f03 interval tick 1 rendered");
+  CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "F03_TO=1 IV=1 DB=0 CHILD=0") > 0, "m02_1 f03 IV=1");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 1, "m02_1 f03 interval stays active");
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 10800), PRISM_OK, "m02_1 f03 clock = 10800");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 interval tick 2");
+  CHECK_EQ_I32(rendered, 1, "m02_1 f03 interval tick 2 rendered");
+  CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "F03_TO=1 IV=2 DB=0 CHILD=0") > 0, "m02_1 f03 IV=2");
+  CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_iv_cancel), PRISM_OK, "m02_1 f03 cancel interval");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 0, "m02_1 f03 interval cancel stopped pump");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 flush interval cancel");
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 11000), PRISM_OK, "m02_1 f03 clock = 11000");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 post-cancel interval tick");
+  CHECK_EQ_I32(rendered, 0, "m02_1 f03 cancelled interval skipped render");
+
+  /* 4. Debouncer (150ms): trigger at 11000, re-trigger at 11100 resets deadline to 11250; then cancel test. */
+  prism_host_event_t ev_db_trig = prism_event_menu_command(924, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  prism_host_event_t ev_db_cancel = prism_event_menu_command(925, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_db_trig), PRISM_OK, "m02_1 f03 trigger debouncer 1");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 1, "m02_1 f03 debouncer armed");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 flush debouncer 1");
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 11100), PRISM_OK, "m02_1 f03 clock = 11100");
+  CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_db_trig), PRISM_OK, "m02_1 f03 retrigger debouncer");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 flush retrigger");
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 11150), PRISM_OK, "m02_1 f03 old deadline 11150");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 tick old deadline");
+  CHECK_EQ_I32(rendered, 0, "m02_1 f03 debouncer did not fire at old deadline");
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 11250), PRISM_OK, "m02_1 f03 reset deadline 11250");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 tick reset deadline");
+  CHECK_EQ_I32(rendered, 1, "m02_1 f03 debouncer fired at reset deadline");
+  CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "F03_TO=1 IV=2 DB=1 CHILD=0") > 0, "m02_1 f03 DB=1");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 0, "m02_1 f03 debouncer converged to 0");
+  CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_db_trig), PRISM_OK, "m02_1 f03 trigger debouncer 2");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 1, "m02_1 f03 debouncer 2 armed");
+  CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_db_cancel), PRISM_OK, "m02_1 f03 cancel debouncer 2");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 0, "m02_1 f03 debouncer cancel stopped pump");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 flush debouncer cancel");
+
+  /* 5. Dynamic child OwnerScope mount/unmount automatically cleans up child timeout/interval/debouncer. */
+  prism_host_event_t ev_child_mount = prism_event_menu_command(926, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  prism_host_event_t ev_child_unmount = prism_event_menu_command(927, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_child_mount), PRISM_OK, "m02_1 f03 mount child timers");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 render mount child timers");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 1, "m02_1 f03 child timers active after mount");
+  CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_child_unmount), PRISM_OK, "m02_1 f03 unmount child timers");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 render unmount child timers");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 0, "m02_1 f03 child unmount cleared timers");
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 12500), PRISM_OK, "m02_1 f03 clock = 12500");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 tick after child unmount");
+  CHECK_EQ_I32(rendered, 0, "m02_1 f03 unmounted child timers never fired");
+
+  /* Trigger a fresh 120ms timeout to redraw the status line and verify CHILD remained 0. */
+  prism_host_event_t ev_verify_child = prism_event_menu_command(928, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_verify_child), PRISM_OK,
+               "m02_1 f03 arm post-unmount verify timeout");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 flush post-unmount arm");
+  CHECK_EQ_I32(prism_macos_host_set_clock_override_ms(host, 1, 12620), PRISM_OK, "m02_1 f03 clock = 12620");
+  CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK, "m02_1 f03 fire post-unmount verify");
+  CHECK_EQ_I32(rendered, 1, "m02_1 f03 post-unmount verify rendered");
+  CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "F03_TO=2 IV=2 DB=1 CHILD=0") > 0,
+        "m02_1 f03 CHILD remained 0 after unmount and F03_TO=2");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 0,
+               "m02_1 f03 timers converged to 0 after post-unmount verify");
+
+  /* 6. Destroy host while a fresh user timer is still armed -> strictly clean teardown. */
+  CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_to_arm), PRISM_OK, "m02_1 f03 arm timer before destroy");
+  CHECK_EQ_I32(prism_macos_host_get_stats(host).has_active_timers, 1, "m02_1 f03 timer armed before destroy");
+  prism_session_diagnostics_t d1;
+  prism_macos_host_stats_t f1;
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &d1, &f1), 0, "m02_1 f03 destroy armed host");
+  CHECK_EQ_I32(d1.is_strictly_clean, 1, "m02_1 f03 armed host strictly clean");
+
+  /* Part B: Real AppKit run_loop (ONSCREEN, CADisplayLink or fallback timer) -> 120ms user timeout wakes,
+   * fires, renders, and converges to 0Hz idle stop-pump! */
+  prism_macos_host_config_t live_cfg = prism_macos_host_onscreen_config(PRISM_APP_KIND_CUSTOM);
+  live_cfg.use_clock_probe = 1;
+  live_cfg.logical_width = 360.0;
+  live_cfg.logical_height = 340.0;
+  live_cfg.scale_factor = 1.0;
+  live_cfg.vsync_coalescing = 1;
+  live_cfg.caret_blink_interval_ms = 0;
+  live_cfg.use_isolated_pasteboard = 1;
+
+  prism_macos_host_t *live_host = prism_macos_host_create(&live_cfg);
+  CHECK(live_host != NULL, "m02_1 f03 live host created");
+  if (live_host != NULL) {
+    CHECK_EQ_I32(prism_macos_host_render_frame(live_host), PRISM_OK, "m02_1 f03 live frame 0");
+    prism_host_event_t ev_live_to = prism_event_menu_command(928, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event_only(live_host, &ev_live_to), PRISM_OK,
+                 "m02_1 f03 live arm 120ms timeout");
+    CHECK_EQ_I32(prism_macos_host_get_stats(live_host).has_active_timers, 1,
+                 "m02_1 f03 live timeout armed");
+    CHECK_EQ_I32(prism_macos_host_run_loop(live_host, 0, 450), PRISM_OK,
+                 "m02_1 f03 live 450ms run_loop for 120ms user timeout");
+    prism_macos_host_stats_t st_live = prism_macos_host_get_stats(live_host);
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(live_host, "F03_TO=1 IV=0 DB=0 CHILD=0") > 0,
+          "m02_1 f03 live user timeout fired and rendered in run_loop");
+    CHECK_EQ_I32(st_live.has_active_timers, 0, "m02_1 f03 live timers converged to 0");
+    CHECK(st_live.vsync_skipped_idle_ticks >= 1,
+          "m02_1 f03 live loop skipped empty renders while waiting");
+
+    /* Subsequent 150ms idle run_loop must execute 0 VSync ticks and 0 commits (0Hz idle). */
+    prism_macos_host_stats_t st_idle0 = prism_macos_host_get_stats(live_host);
+    CHECK_EQ_I32(prism_macos_host_run_loop(live_host, 0, 150), PRISM_OK, "m02_1 f03 live 150ms idle run_loop");
+    prism_macos_host_stats_t st_idle1 = prism_macos_host_get_stats(live_host);
+    CHECK_EQ_I32(st_idle1.vsync_ticks_fired, st_idle0.vsync_ticks_fired,
+                 "m02_1 f03 0Hz idle: 0 vsync_ticks_fired");
+    CHECK_EQ_I32(st_idle1.display_link_ticks, st_idle0.display_link_ticks,
+                 "m02_1 f03 0Hz idle: 0 display_link_ticks");
+    CHECK_EQ_I32(st_idle1.fallback_timer_ticks, st_idle0.fallback_timer_ticks,
+                 "m02_1 f03 0Hz idle: 0 fallback_timer_ticks");
+    CHECK_EQ_I32(st_idle1.commit_calls, st_idle0.commit_calls, "m02_1 f03 0Hz idle: 0 commits");
+
+    prism_session_diagnostics_t d2;
+    prism_macos_host_stats_t f2;
+    CHECK_EQ_I32((int32_t)prism_macos_host_destroy(live_host, &d2, &f2), 0, "m02_1 f03 destroy live host");
+    CHECK_EQ_I32(d2.is_strictly_clean, 1, "m02_1 f03 live host strictly clean");
+  }
+
+  CHECK_EQ_I32(prism_macos_text_global_live_count(), 0, "m02_1 f03 ct_live == 0");
+  CHECK_EQ_I32(prism_macos_host_global_image_live_count(), 0, "m02_1 f03 image_live == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m02_1 f03 runtime_clean == 1");
+  printf("  [ok] m02_1_f03_macos_user_timers_debouncer_scope_unmount_and_idle_pump "
+         "(wait_skipped=%d, idle_vsync=0)\n",
+         f03_wait_skipped);
 }
 
 static void test_m02_2_macos_external_root_and_initial_window_config_passthrough(void) {
@@ -13927,6 +14135,492 @@ static void test_m04_macos_app_dual_window_video_popup_sandwich_headless_matrix(
   printf("  [ok] m04_macos_app_dual_window_video_popup_sandwich_headless_matrix (overlap_dismiss+video+wake+close+destroy=OK, live=0)\n");
 }
 
+static void run_f02_shortcut_suite_for_mode(int32_t vsync_coalescing, const char *label) {
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(4), PRISM_OK, "f02: configure shortcut probe mode 4");
+
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_CUSTOM);
+  cfg.logical_width = 480.0;
+  cfg.logical_height = 240.0;
+  cfg.scale_factor = 1.0;
+  cfg.use_isolated_pasteboard = 1;
+  cfg.vsync_coalescing = vsync_coalescing;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "f02: create shortcut probe host");
+  if (host == NULL) {
+    (void)prism_bridge_probe_configure_external_app(0);
+    return;
+  }
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "f02: initial render");
+
+  @autoreleasepool {
+    NSWindow *win = prism_macos_host_get_nswindow(host);
+    NSView *view = prism_macos_host_get_nsview(host);
+    int32_t dummy_rendered = 0;
+
+    /* Helper macro to flush frame when vsync_coalescing == 1 so drawn text reflects updated atoms. */
+    #define F02_SYNC_FRAME()                                                              \
+      do {                                                                                \
+        if (vsync_coalescing) {                                                           \
+          CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &dummy_rendered), PRISM_OK,      \
+                       "f02: tick_vsync flush");                                          \
+        }                                                                                 \
+      } while (0)
+
+    /* 1. Focus-priority standard edit shortcuts: Cmd+A + Cmd+C must go to editor, NOT Edit->Copy menu! */
+    NSEvent *evCmdA = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                       location:NSMakePoint(0.0, 0.0)
+                                  modifierFlags:NSEventModifierFlagCommand
+                                      timestamp:10.0
+                                   windowNumber:[win windowNumber]
+                                        context:nil
+                                     characters:@"a"
+                    charactersIgnoringModifiers:@"a"
+                                      isARepeat:NO
+                                        keyCode:0x00];
+    CHECK([win performKeyEquivalent:evCmdA] == YES, "f02: Cmd+A handled by focused editor");
+    NSEvent *evCmdC = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                       location:NSMakePoint(0.0, 0.0)
+                                  modifierFlags:NSEventModifierFlagCommand
+                                      timestamp:11.0
+                                   windowNumber:[win windowNumber]
+                                        context:nil
+                                     characters:@"c"
+                    charactersIgnoringModifiers:@"c"
+                                      isARepeat:NO
+                                        keyCode:0x08];
+    CHECK([win performKeyEquivalent:evCmdC] == YES, "f02: Cmd+C handled by focused editor");
+    F02_SYNC_FRAME();
+    prism_macos_host_stats_t st = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st.menu_commands_dispatched, 0, "f02: Cmd+C did NOT trigger Edit->Copy menu while editor focused");
+    CHECK(st.editor_priority_shortcuts_handled >= 2, "f02: editor_priority_shortcuts_handled >= 2");
+    uint16_t pb_buf[64];
+    int32_t pb_len = 0;
+    CHECK_EQ_I32(prism_macos_host_pasteboard_read_utf16(host, pb_buf, 64, &pb_len), PRISM_OK, "f02: read pasteboard");
+    CHECK(u16_equals_ascii(pb_buf, pb_len, "hello world\nsecond line"), "f02: Cmd+C copied editor text");
+
+    /* 2. App-declared NSMenu priority: Cmd+S triggers File->Save via ACCELERATOR and returns YES. */
+    int32_t keys_before_menu = st.ns_key_events_handled;
+    NSEvent *evCmdS = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                       location:NSMakePoint(0.0, 0.0)
+                                  modifierFlags:NSEventModifierFlagCommand
+                                      timestamp:12.0
+                                   windowNumber:[win windowNumber]
+                                        context:nil
+                                     characters:@"s"
+                    charactersIgnoringModifiers:@"s"
+                                      isARepeat:NO
+                                        keyCode:0x01];
+    CHECK([win performKeyEquivalent:evCmdS] == YES, "f02: Cmd+S handled by NSMenu");
+    F02_SYNC_FRAME();
+    st = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st.menu_commands_dispatched, 1, "f02: Cmd+S dispatched via NSMenu");
+    CHECK_EQ_I32(st.menu_commands_via_accelerator, 1, "f02: Cmd+S reported ACCELERATOR");
+    CHECK_EQ_I32(st.ns_key_events_handled, keys_before_menu, "f02: Cmd+S did not fall through to KeyEvent");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "SHORTCUT_HITS=0 MENU_HITS=1 LAST=menu-save") > 0,
+          "f02: MoonBit received menu-save");
+
+    /* 3. Non-menu Cmd+1..9 shortcuts via [win performKeyEquivalent:] / [view performKeyEquivalent:] return YES. */
+    const uint16_t digit_vk[9] = {0x12, 0x13, 0x14, 0x15, 0x17, 0x16, 0x1A, 0x1C, 0x19};
+    int32_t expected_hits = 0;
+    for (int d = 0; d < 9; d++) {
+      NSString *ds = [NSString stringWithFormat:@"%d", d + 1];
+      NSEvent *evD = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                      location:NSMakePoint(0.0, 0.0)
+                                 modifierFlags:NSEventModifierFlagCommand
+                                     timestamp:(20.0 + (double)d)
+                                  windowNumber:[win windowNumber]
+                                       context:nil
+                                    characters:ds
+                   charactersIgnoringModifiers:ds
+                                     isARepeat:NO
+                                       keyCode:digit_vk[d]];
+      BOOL ok = (d % 2 == 0) ? [win performKeyEquivalent:evD] : [view performKeyEquivalent:evD];
+      CHECK(ok == YES, "f02: non-menu Cmd+1..9 performKeyEquivalent: returns YES");
+      expected_hits += 1;
+      F02_SYNC_FRAME();
+      char expect_txt[64];
+      snprintf(expect_txt, sizeof(expect_txt), "SHORTCUT_HITS=%d MENU_HITS=1 LAST=cmd-%d",
+               expected_hits, d + 1);
+      CHECK(prism_macos_host_find_drawn_text_id_ascii(host, expect_txt) > 0,
+            "f02: MoonBit FocusManager handled Cmd+1..9");
+    }
+
+    /* 4. Shift-punctuation base-key normalization: BOTH live Carbon UCKeyTranslate (pass=0) and ANSI fallback (pass=1). */
+    const struct {
+      uint16_t vk;
+      const char *shifted_str;
+      int32_t expected_base;
+      NSEventModifierFlags ns_mods;
+      int32_t expected_prism_mods;
+      const char *label_name;
+    } punct_cases[7] = {
+        {0x21, "{", '[', NSEventModifierFlagCommand | NSEventModifierFlagShift,
+         PRISM_MODIFIER_META | PRISM_MODIFIER_SHIFT, "cmd-shift-["},
+        {0x1E, "}", ']', NSEventModifierFlagCommand | NSEventModifierFlagShift,
+         PRISM_MODIFIER_META | PRISM_MODIFIER_SHIFT, "cmd-shift-]"},
+        {0x18, "+", '=', NSEventModifierFlagCommand | NSEventModifierFlagShift,
+         PRISM_MODIFIER_META | PRISM_MODIFIER_SHIFT, "cmd-shift-="},
+        {0x1B, "_", '-', NSEventModifierFlagCommand | NSEventModifierFlagShift,
+         PRISM_MODIFIER_META | PRISM_MODIFIER_SHIFT, "cmd-shift--"},
+        {0x29, ":", ';', NSEventModifierFlagCommand | NSEventModifierFlagShift,
+         PRISM_MODIFIER_META | PRISM_MODIFIER_SHIFT, "cmd-shift-;"},
+        {0x2C, "?", '/', NSEventModifierFlagCommand | NSEventModifierFlagShift,
+         PRISM_MODIFIER_META | PRISM_MODIFIER_SHIFT, "cmd-shift-/"},
+        {0x21, "{", '[', NSEventModifierFlagControl | NSEventModifierFlagShift,
+         PRISM_MODIFIER_CTRL | PRISM_MODIFIER_SHIFT, "ctrl-shift-["},
+    };
+    for (int pass = 0; pass < 2; pass++) {
+      CHECK_EQ_I32(prism_macos_host_set_disable_keyboard_layout_for_test(host, pass), PRISM_OK,
+                   "f02: toggle keyboard layout fallback");
+      for (int i = 0; i < 7; i++) {
+        NSString *s = [NSString stringWithUTF8String:punct_cases[i].shifted_str];
+        NSEvent *evP = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                        location:NSMakePoint(0.0, 0.0)
+                                   modifierFlags:punct_cases[i].ns_mods
+                                       timestamp:(40.0 + (double)(pass * 10 + i))
+                                    windowNumber:[win windowNumber]
+                                         context:nil
+                                      characters:s
+                     charactersIgnoringModifiers:s
+                                       isARepeat:NO
+                                         keyCode:punct_cases[i].vk];
+        CHECK([win performKeyEquivalent:evP] == YES,
+              "f02: Shift-punctuation shortcut performKeyEquivalent: returns YES");
+        expected_hits += 1;
+        F02_SYNC_FRAME();
+        st = prism_macos_host_get_stats(host);
+        CHECK_EQ_I32(st.last_key_event_tag, PRISM_KEY_CODE_CHAR, "f02: normalized tag == CHAR");
+        CHECK_EQ_I32(st.last_key_event_arg, punct_cases[i].expected_base,
+                     "f02: normalized arg == unshifted base scalar");
+        CHECK_EQ_I32(st.last_key_event_mods, punct_cases[i].expected_prism_mods,
+                     "f02: mods preserved PRISM_MODIFIER_SHIFT");
+        CHECK_EQ_I32(st.last_key_event_text_len, 0, "f02: shortcut has empty text payload");
+        char expect_txt[96];
+        snprintf(expect_txt, sizeof(expect_txt), "SHORTCUT_HITS=%d MENU_HITS=1 LAST=%s",
+                 expected_hits, punct_cases[i].label_name);
+        CHECK(prism_macos_host_find_drawn_text_id_ascii(host, expect_txt) > 0,
+              "f02: MoonBit matched normalized Shift-punctuation shortcut");
+      }
+    }
+    CHECK_EQ_I32(prism_macos_host_set_disable_keyboard_layout_for_test(host, 0), PRISM_OK,
+                 "f02: restore live keyboard layout");
+
+    /* 5. Unconsumed Cmd+H returns NO, does NOT double-dispatch in NSWindow super OR follow-up keyDown:. */
+    st = prism_macos_host_get_stats(host);
+    int32_t keys_before_h = st.ns_key_events_handled;
+    int32_t dedup_before_h = st.key_equiv_dedup_suppressed_count;
+    NSEvent *evCmdH = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                       location:NSMakePoint(0.0, 0.0)
+                                  modifierFlags:NSEventModifierFlagCommand
+                                      timestamp:100.0
+                                   windowNumber:[win windowNumber]
+                                        context:nil
+                                     characters:@"h"
+                    charactersIgnoringModifiers:@"h"
+                                      isARepeat:NO
+                                        keyCode:0x04];
+    CHECK([win performKeyEquivalent:evCmdH] == NO,
+          "f02: unconsumed Cmd+H performKeyEquivalent: returns NO (does not swallow system Cmd+H)");
+    st = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st.ns_key_events_handled, keys_before_h + 1,
+                 "f02: [win performKeyEquivalent:Cmd+H] dispatched to MoonBit exactly ONCE (no NSWindow super double-dispatch)");
+    CHECK_EQ_I32(prism_bridge_window_last_key_handled(prism_macos_host_get_window_handle(host)), 0,
+                 "f02: Cmd+H last_key_handled == 0");
+
+    /* Follow-up keyDown: with same event (and even a cloned NSEvent with identical fields) must NOT re-dispatch. */
+    NSEvent *evCmdHFollow = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                             location:NSMakePoint(0.0, 0.0)
+                                        modifierFlags:NSEventModifierFlagCommand
+                                            timestamp:100.0
+                                         windowNumber:[win windowNumber]
+                                              context:nil
+                                           characters:@"h"
+                          charactersIgnoringModifiers:@"h"
+                                            isARepeat:NO
+                                              keyCode:0x04];
+    [view keyDown:evCmdHFollow];
+    st = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st.ns_key_events_handled, keys_before_h + 1,
+                 "f02: follow-up keyDown: after performKeyEquivalent: NO did NOT double-dispatch");
+    CHECK_EQ_I32(st.key_equiv_dedup_suppressed_count, dedup_before_h + 1,
+                 "f02: dedup counter incremented exactly once");
+
+    /* Subsequent new Cmd+H press (new timestamp) still dispatches cleanly once. */
+    NSEvent *evCmdH2 = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                        location:NSMakePoint(0.0, 0.0)
+                                   modifierFlags:NSEventModifierFlagCommand
+                                       timestamp:101.0
+                                    windowNumber:[win windowNumber]
+                                         context:nil
+                                      characters:@"h"
+                     charactersIgnoringModifiers:@"h"
+                                       isARepeat:NO
+                                         keyCode:0x04];
+    CHECK([win performKeyEquivalent:evCmdH2] == NO, "f02: second Cmd+H returns NO");
+    st = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st.ns_key_events_handled, keys_before_h + 2, "f02: second Cmd+H dispatched once");
+    NSEvent *evCmdH2Up = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                          location:NSMakePoint(0.0, 0.0)
+                                     modifierFlags:NSEventModifierFlagCommand
+                                         timestamp:101.1
+                                      windowNumber:[win windowNumber]
+                                           context:nil
+                                        characters:@"h"
+                       charactersIgnoringModifiers:@"h"
+                                         isARepeat:NO
+                                           keyCode:0x04];
+    [view keyUp:evCmdH2Up];
+
+    /* 6. Real macOS NSEvent Ctrl+A / Ctrl+E / Ctrl+K (F-01) + normal printable Shift+[ ("{") without Cmd/Ctrl! */
+    /* After Step 1's Cmd+A, focus is at EOF on line 2 ("second line"). Ctrl+A moves to line 2 start (12),
+     * Ctrl+E moves to line 2 end (23), Ctrl+A returns to line 2 start (12), and Ctrl+K deletes line 2 ("second line")
+     * leaving "hello world\n". */
+    NSEvent *evCtrlA = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                        location:NSMakePoint(0.0, 0.0)
+                                   modifierFlags:NSEventModifierFlagControl
+                                       timestamp:110.0
+                                    windowNumber:[win windowNumber]
+                                         context:nil
+                                      characters:@"\x01"
+                     charactersIgnoringModifiers:@"a"
+                                       isARepeat:NO
+                                         keyCode:0x00];
+    CHECK([win performKeyEquivalent:evCtrlA] == YES, "f01+f02: Ctrl+A consumed via performKeyEquivalent:");
+    NSEvent *evCtrlE = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                        location:NSMakePoint(0.0, 0.0)
+                                   modifierFlags:NSEventModifierFlagControl
+                                       timestamp:110.5
+                                    windowNumber:[win windowNumber]
+                                         context:nil
+                                      characters:@"\x05"
+                     charactersIgnoringModifiers:@"e"
+                                       isARepeat:NO
+                                         keyCode:0x0E];
+    CHECK([win performKeyEquivalent:evCtrlE] == YES, "f01+f02: Ctrl+E consumed via performKeyEquivalent:");
+    int32_t sel_loc = -1, sel_len = -1;
+    CHECK_EQ_I32(prism_macos_host_ime_selected_range(host, &sel_loc, &sel_len), 1, "f01+f02: sel after Ctrl+E");
+    CHECK_EQ_I32(sel_loc, 23, "f01+f02: Ctrl+E moved caret to end of line 2 (23)");
+    CHECK_EQ_I32(sel_len, 0, "f01+f02: Ctrl+E collapsed selection");
+    CHECK([win performKeyEquivalent:evCtrlA] == YES, "f01+f02: second Ctrl+A consumed");
+    CHECK_EQ_I32(prism_macos_host_ime_selected_range(host, &sel_loc, &sel_len), 1, "f01+f02: sel after second Ctrl+A");
+    CHECK_EQ_I32(sel_loc, 12, "f01+f02: Ctrl+A moved caret to start of line 2 (12)");
+    NSEvent *evCtrlK = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                        location:NSMakePoint(0.0, 0.0)
+                                   modifierFlags:NSEventModifierFlagControl
+                                       timestamp:111.0
+                                    windowNumber:[win windowNumber]
+                                         context:nil
+                                      characters:@"\x0B"
+                     charactersIgnoringModifiers:@"k"
+                                       isARepeat:NO
+                                         keyCode:0x28];
+    CHECK([win performKeyEquivalent:evCtrlK] == YES, "f01+f02: Ctrl+K delete_to_line_end consumed");
+    F02_SYNC_FRAME();
+    uint16_t sub_buf[64];
+    int32_t act_start = 0, act_len = 0, sub_len = 0;
+    CHECK_EQ_I32(
+        prism_macos_host_ime_attributed_substring(host, 0, 64, &act_start, &act_len, sub_buf, 64, &sub_len),
+        PRISM_OK, "f01+f02: read editor text after Ctrl+A + Ctrl+K");
+    CHECK(u16_equals_ascii(sub_buf, sub_len, "hello world\n"),
+          "f01+f02: Ctrl+A + Ctrl+K deleted line 2 while preserving 'hello world\\n'");
+
+    /* Now type normal Shift+[ ("{") without Cmd/Ctrl -> inserts '{' cleanly! */
+    int32_t keys_before_brace = prism_macos_host_get_stats(host).ns_key_events_handled;
+    NSEvent *evShiftLBracket = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                                location:NSMakePoint(0.0, 0.0)
+                                           modifierFlags:NSEventModifierFlagShift
+                                               timestamp:120.0
+                                            windowNumber:[win windowNumber]
+                                                 context:nil
+                                              characters:@"{"
+                             charactersIgnoringModifiers:@"{"
+                                               isARepeat:NO
+                                                 keyCode:0x21];
+    CHECK([win performKeyEquivalent:evShiftLBracket] == NO,
+          "f02: normal Shift+[ (no Cmd/Ctrl) returns NO from performKeyEquivalent:");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).ns_key_events_handled, keys_before_brace,
+                 "f02: normal Shift+[ did NOT dispatch during performKeyEquivalent:");
+    [view keyDown:evShiftLBracket];
+    F02_SYNC_FRAME();
+    CHECK_EQ_I32(
+        prism_macos_host_ime_attributed_substring(host, 0, 64, &act_start, &act_len, sub_buf, 64, &sub_len),
+        PRISM_OK, "f02: read editor text after Shift+[");
+    CHECK(u16_equals_ascii(sub_buf, sub_len, "hello world\n{"),
+          "f02: normal Shift+[ inserted '{' into focused editor without degradation");
+
+    #undef F02_SYNC_FRAME
+  }
+
+  prism_session_diagnostics_t diag;
+  prism_macos_host_stats_t final_st;
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &diag, &final_st), 0, "f02: destroy clean");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "f02: runtime strictly clean");
+  CHECK_EQ_I32(prism_macos_menu_live_object_count(), 0, "f02: menu_live == 0");
+  CHECK_EQ_I32(prism_macos_text_global_live_count(), 0, "f02: ct_live == 0");
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(0), PRISM_OK, "f02: restore external fixture");
+  printf("  [ok] m01_1_f02_perform_key_equiv_shift_punctuation_and_dedup (%s, dedup=%d, menu_accel=%d, ct_live=%d)\n",
+         label,
+         final_st.key_equiv_dedup_suppressed_count,
+         final_st.menu_commands_via_accelerator,
+         prism_macos_text_global_live_count());
+}
+
+static void test_m01_1_f02_perform_key_equiv_shift_punctuation_dedup_and_cocoa_editing(void) {
+  g_tests_run += 1;
+  run_f02_shortcut_suite_for_mode(0, "sync");
+  run_f02_shortcut_suite_for_mode(1, "vsync_coalescing");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "f02: shared runtime strictly clean");
+}
+
+static void test_m03_2_f04_macos_appearance_hot_switch_multiwindow_and_effective_appearance(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    [NSApplication sharedApplication];
+    NSAppearance *prev_app_appearance = [NSApp appearance];
+    [NSApp setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameAqua]];
+
+    CHECK_EQ_I32(prism_bridge_probe_configure_external_app(5), PRISM_OK,
+                 "m03_2 f04 configure appearance_probe_root (mode 5)");
+
+    /* Part A: Single-window appearance hot-switch, system isolation, dedup & viewDidChangeEffectiveAppearance. */
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_CUSTOM);
+    cfg.logical_width = 320.0;
+    cfg.logical_height = 200.0;
+    cfg.scale_factor = 1.0;
+    cfg.vsync_coalescing = 0;
+    cfg.caret_blink_interval_ms = 0;
+    cfg.use_isolated_pasteboard = 1;
+    cfg.appearance = PRISM_MACOS_APPEARANCE_SYSTEM;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "m03_2 f04 single host created");
+    if (host == NULL) {
+      [NSApp setAppearance:prev_app_appearance];
+      (void)prism_bridge_probe_configure_external_app(0);
+      return;
+    }
+
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m03_2 f04 frame 0");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "F04_APP=SYS SYS=0 EFF=0 OK=0") > 0,
+          "m03_2 f04 initial Frame 0 synced to system Light");
+    prism_macos_host_stats_t st0 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st0.system_appearance_is_dark, 0, "m03_2 f04 initial sys dark == 0");
+    CHECK_EQ_I32(st0.system_appearance_events_sent, 1, "m03_2 f04 initial sys sync sent once");
+
+    /* 1. OS switches to DarkAqua + viewDidChangeEffectiveAppearance fires -> reactive SYS=1 EFF=1. */
+    [NSApp setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]];
+    CHECK_EQ_I32(prism_macos_host_trigger_effective_appearance_change_for_test(host), PRISM_OK,
+                 "m03_2 f04 trigger viewDidChangeEffectiveAppearance (Dark)");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "F04_APP=SYS SYS=1 EFF=1 OK=0") > 0,
+          "m03_2 f04 viewDidChangeEffectiveAppearance updated to Dark");
+    prism_macos_host_stats_t st1 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st1.system_appearance_is_dark, 1, "m03_2 f04 sys dark == 1");
+    CHECK(st1.effective_appearance_change_count >= 1, "m03_2 f04 effective_appearance_change_count >= 1");
+    int32_t sent_after_dark = st1.system_appearance_events_sent;
+
+    /* 2. Redundant viewDidChangeEffectiveAppearance with unchanged system Dark is deduplicated. */
+    CHECK_EQ_I32(prism_macos_host_trigger_effective_appearance_change_for_test(host), PRISM_OK,
+                 "m03_2 f04 redundant viewDidChangeEffectiveAppearance");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).system_appearance_events_sent, sent_after_dark,
+                 "m03_2 f04 redundant system dark deduplicated");
+
+    /* 3. MoonBit request_set_appearance(Light) via cmd 931 -> deferred lifecycle switches NSWindow
+     *    to Aqua WITHOUT polluting system_is_dark (SYS stays 1, EFF becomes 0). */
+    prism_host_event_t ev_light = prism_event_menu_command(931, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_light), PRISM_OK, "m03_2 f04 cmd Light");
+    CHECK_EQ_I32((int32_t)prism_macos_host_get_stats(host).active_appearance,
+                 (int32_t)PRISM_MACOS_APPEARANCE_LIGHT,
+                 "m03_2 f04 NSWindow appearance switched to LIGHT");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).system_appearance_is_dark, 1,
+                 "m03_2 f04 per-window Light override did not pollute system_is_dark");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "F04_APP=LIGHT SYS=1 EFF=0 OK=1") > 0,
+          "m03_2 f04 reactive text shows LIGHT override with SYS=1 EFF=0");
+
+    /* 4. While overridden to Light, OS switches to Aqua -> viewDidChangeEffectiveAppearance updates SYS=0,
+     *    then OS switches back to DarkAqua (without direct callback), then MoonBit switches back to SYSTEM
+     *    (cmd 930) -> macos_apply_appearance(SYSTEM) explicitly syncs system Dark so EFF immediately == 1! */
+    [NSApp setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameAqua]];
+    CHECK_EQ_I32(prism_macos_host_trigger_effective_appearance_change_for_test(host), PRISM_OK,
+                 "m03_2 f04 OS switches to Light while window overridden");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "F04_APP=LIGHT SYS=0 EFF=0 OK=1") > 0,
+          "m03_2 f04 background system update to Light tracked while overridden");
+
+    [NSApp setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]];
+    prism_host_event_t ev_sys = prism_event_menu_command(930, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_sys), PRISM_OK, "m03_2 f04 cmd System");
+    CHECK_EQ_I32((int32_t)prism_macos_host_get_stats(host).active_appearance,
+                 (int32_t)PRISM_MACOS_APPEARANCE_SYSTEM,
+                 "m03_2 f04 NSWindow appearance restored to SYSTEM");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "F04_APP=SYS SYS=1 EFF=1 OK=2") > 0,
+          "m03_2 f04 switching back to SYSTEM immediately synced live OS Dark");
+
+    prism_session_diagnostics_t diag;
+    memset(&diag, 0, sizeof(diag));
+    size_t leaked = prism_macos_host_destroy(host, &diag, NULL);
+    CHECK(leaked == 0U, "m03_2 f04 single host zero leaked texts");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "m03_2 f04 single host strictly clean");
+
+    /* Part B: Multi-window (prism_macos_app_t) independent per-window appearance hot-switch. */
+    [NSApp setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameAqua]];
+    prism_macos_app_config_t app_cfg = prism_macos_app_default_config();
+    app_cfg.window_mode = PRISM_MACOS_WINDOW_MODE_HEADLESS;
+    app_cfg.vsync_coalescing = 0;
+    app_cfg.appearance = PRISM_MACOS_APPEARANCE_SYSTEM;
+    prism_macos_app_t *app = prism_macos_app_create(&app_cfg);
+    CHECK(app != NULL, "m03_2 f04 multiwindow app created");
+    if (app != NULL) {
+      prism_macos_host_config_t wcfg = prism_macos_host_default_config(PRISM_APP_KIND_CUSTOM);
+      wcfg.logical_width = 320.0;
+      wcfg.logical_height = 200.0;
+      wcfg.vsync_coalescing = 0;
+      wcfg.use_isolated_pasteboard = 1;
+      prism_macos_host_t *w1 = prism_macos_app_create_window(app, &wcfg);
+      CHECK(w1 != NULL, "m03_2 f04 app window 1 created");
+      if (w1 != NULL) {
+        CHECK_EQ_I32(prism_macos_host_render_frame(w1), PRISM_OK, "m03_2 f04 w1 frame 0");
+        /* Open second window via deferred lifecycle cmd 933. */
+        prism_host_event_t ev_open = prism_event_menu_command(933, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+        CHECK_EQ_I32(prism_macos_host_dispatch_event(w1, &ev_open), PRISM_OK, "m03_2 f04 open child window");
+        CHECK_EQ_I32(prism_macos_app_window_count(app), 2, "m03_2 f04 app now has 2 windows");
+        prism_macos_host_t *w2 = prism_macos_app_window_at(app, 1);
+        CHECK(w2 != NULL && w2 != w1, "m03_2 f04 w2 handle distinct");
+        if (w2 != NULL) {
+          /* w1 -> Dark (cmd 932), w2 -> Light (cmd 931). */
+          prism_host_event_t ev_dark = prism_event_menu_command(932, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+          CHECK_EQ_I32(prism_macos_host_dispatch_event(w1, &ev_dark), PRISM_OK, "m03_2 f04 w1 -> Dark");
+          CHECK_EQ_I32(prism_macos_host_dispatch_event(w2, &ev_light), PRISM_OK, "m03_2 f04 w2 -> Light");
+          CHECK_EQ_I32((int32_t)prism_macos_host_get_stats(w1).active_appearance,
+                       (int32_t)PRISM_MACOS_APPEARANCE_DARK, "m03_2 f04 w1 is DARK");
+          CHECK_EQ_I32((int32_t)prism_macos_host_get_stats(w2).active_appearance,
+                       (int32_t)PRISM_MACOS_APPEARANCE_LIGHT, "m03_2 f04 w2 is LIGHT");
+          CHECK(prism_macos_host_find_drawn_text_id_ascii(w1, "F04_APP=DARK SYS=0 EFF=1 OK=1") > 0,
+                "m03_2 f04 w1 text DARK SYS=0 EFF=1");
+          CHECK(prism_macos_host_find_drawn_text_id_ascii(w2, "F04_APP=LIGHT SYS=0 EFF=0 OK=1") > 0,
+                "m03_2 f04 w2 text LIGHT SYS=0 EFF=0");
+
+          /* OS switches to DarkAqua; w2 switches back to SYSTEM (cmd 930) while w1 stays DARK. */
+          [NSApp setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]];
+          CHECK_EQ_I32(prism_macos_host_dispatch_event(w2, &ev_sys), PRISM_OK, "m03_2 f04 w2 -> System");
+          CHECK_EQ_I32((int32_t)prism_macos_host_get_stats(w2).active_appearance,
+                       (int32_t)PRISM_MACOS_APPEARANCE_SYSTEM, "m03_2 f04 w2 restored SYSTEM");
+          CHECK(prism_macos_host_find_drawn_text_id_ascii(w2, "F04_APP=SYS SYS=1 EFF=1 OK=2") > 0,
+                "m03_2 f04 w2 synced OS Dark on SYSTEM");
+          CHECK_EQ_I32((int32_t)prism_macos_host_get_stats(w1).active_appearance,
+                       (int32_t)PRISM_MACOS_APPEARANCE_DARK, "m03_2 f04 w1 stayed DARK");
+        }
+      }
+      CHECK(prism_macos_app_destroy(app) == 0U, "m03_2 f04 destroy multiwindow app zero leaks");
+    }
+
+    [NSApp setAppearance:prev_app_appearance];
+    CHECK_EQ_I32(prism_bridge_probe_configure_external_app(0), PRISM_OK,
+                 "m03_2 f04 reset external probe");
+    CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m03_2 f04 shared runtime strictly clean");
+    printf("  [ok] m03_2_f04_macos_appearance_hot_switch_multiwindow_and_effective_appearance\n");
+  }
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -14051,6 +14745,12 @@ int main(void) {
     test_m04_macos_app_close_requested_veto_approve_and_non_last_window();
     test_m04_macos_app_deferred_lifecycle_mixed_open_popup_close_and_hooks();
     test_m04_macos_app_dual_window_video_popup_sandwich_headless_matrix();
+    /* M-01.1 (REQ-01/REQ-02, D-01/D-02, R-03): macOS performKeyEquivalent receipt, dedup, Carbon Shift-punctuation normalization & Cocoa editing */
+    test_m01_1_f02_perform_key_equiv_shift_punctuation_dedup_and_cocoa_editing();
+    /* M-02.1 (REQ-03, D-03, R-04): macOS ViewCtx user timers, Debouncer, scope unmount cleanup & 0Hz idle pump */
+    test_m02_1_f03_macos_user_timers_debouncer_scope_unmount_and_idle_pump();
+    /* M-03.2 (REQ-04, D-04, R-05): macOS appearance hot-switch, multi-window isolation & viewDidChangeEffectiveAppearance */
+    test_m03_2_f04_macos_appearance_hot_switch_multiwindow_and_effective_appearance();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();

@@ -3,6 +3,7 @@ import {
   "fluxionlab/headless",
   "fluxionlab/layout",
   "fluxionlab/locus",
+  "fluxionlab/prism/focus",
   "fluxionlab/prism/seam",
   "fluxionlab/prism/wire",
 }

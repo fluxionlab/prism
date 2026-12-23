@@ -1254,6 +1254,30 @@ BOOL prism_macos_menu_perform_key_equivalent(
   return [menu->main_menu performKeyEquivalent:event];
 }
 
+BOOL prism_macos_menu_perform_app_key_equivalent(
+    prism_macos_menu_t *menu,
+    NSEvent *event) {
+  if (menu == NULL || menu->main_menu == nil || event == nil ||
+      menu->host == NULL || prism_macos_host_is_closed_or_destroyed(menu->host) ||
+      menu->in_key_equivalent > 0) {
+    return NO;
+  }
+  if (prism_macos_host_should_route_standard_edit_shortcut(menu->host, event)) {
+    return NO;
+  }
+  NSArray<NSMenuItem *> *top_items = [[menu->main_menu itemArray] copy];
+  for (NSMenuItem *top in top_items) {
+    if (top == menu->app_menu_item) {
+      continue;
+    }
+    NSMenu *sub = [top submenu];
+    if (sub != nil && [sub performKeyEquivalent:event]) {
+      return YES;
+    }
+  }
+  return NO;
+}
+
 const prism_menu_tree_t *prism_macos_menu_get_tree(const prism_macos_menu_t *menu) {
   return (menu != NULL) ? &menu->tree : NULL;
 }

@@ -1591,3 +1591,147 @@ test "R-02 regression: TreeKeyProjection delegation preserves Option queries, ro
   owner.dispose()
   assert_all_clean(rt, layout, scene, router, measurer)
 }
+
+
+///|
+test "M-03.1 E-01 VirtualTree::scroll_index_into_view: visible_count bounds across expand/collapse, variable heights, oversized row, zero jitter, and disposed safety" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let measurer = @layout.VirtualTextMeasurer::new()
+  let owner = rt.create_scope()
+
+  let roots : Array[@virtual.TreeNodeInput[TreeItem, Int32]] = [
+    @virtual.TreeNodeInput::new(
+      key=1,
+      data=make_tree_item("Folder-A", height=25.0),
+      expanded=false,
+      children=[
+        @virtual.TreeNodeInput::new(
+          key=10,
+          data=make_tree_item("Child-10", height=35.0),
+        ),
+        @virtual.TreeNodeInput::new(
+          key=11,
+          data=make_tree_item("Child-11-Tall", height=130.0),
+        ),
+        @virtual.TreeNodeInput::new(
+          key=12,
+          data=make_tree_item("Child-12", height=30.0),
+        ),
+      ],
+    ),
+    @virtual.TreeNodeInput::new(
+      key=2,
+      data=make_tree_item("Root-2", height=25.0),
+    ),
+    @virtual.TreeNodeInput::new(
+      key=3,
+      data=make_tree_item("Root-3", height=25.0),
+    ),
+    @virtual.TreeNodeInput::new(
+      key=4,
+      data=make_tree_item("Root-4", height=25.0),
+    ),
+    @virtual.TreeNodeInput::new(
+      key=5,
+      data=make_tree_item("Root-5", height=40.0),
+    ),
+  ]
+
+  // Viewport height = 100.
+  let tree = @virtual.VirtualTree::try_new(
+    rt,
+    layout,
+    scene,
+    roots~,
+    owner~,
+    config=@virtual.VirtualTreeConfig::new(
+      viewport_width=240.0,
+      viewport_height=100.0,
+      default_row_height=25.0,
+      overscan=1,
+      indent_width=16.0,
+    ),
+    estimate_height=Some((item, _depth) => item.height),
+    render_row=_ => (),
+  ).unwrap()
+
+  // Collapsed: visible_count = 5 (keys 1,2,3,4,5), total_node_count = 8.
+  assert_eq(tree.total_node_count(), 8)
+  assert_eq(tree.visible_count(), 5)
+  // Index 5..7 are out of bounds of visible_count even though total_node_count == 8.
+  assert_false(tree.scroll_index_into_view(-1))
+  assert_false(tree.scroll_index_into_view(5))
+  assert_false(tree.scroll_index_into_view(7))
+  assert_eq(tree.scroll_y(), 0.0)
+
+  // Rows 0..3 ([0, 100)) are fully visible -> zero jitter.
+  assert_true(tree.scroll_index_into_view(0))
+  assert_true(tree.scroll_index_into_view(3))
+  assert_eq(tree.scroll_y(), 0.0)
+
+  // Row 4 (key 5, [100, 140)) below viewport -> aligns bottom to 40.
+  assert_true(tree.scroll_index_into_view(4))
+  assert_eq(tree.scroll_y(), 40.0)
+
+  // Expand Folder-A -> visible_count becomes 8:
+  // 0: key 1  [0, 25)     h=25
+  // 1: key 10 [25, 60)    h=35
+  // 2: key 11 [60, 190)   h=130 (oversized > 100)
+  // 3: key 12 [190, 220)  h=30
+  // 4: key 2  [220, 245)  h=25
+  // 5: key 3  [245, 270)  h=25
+  // 6: key 4  [270, 295)  h=25
+  // 7: key 5  [295, 335)  h=40
+  assert_eq(tree.expand(1), Ok(true))
+  assert_eq(tree.visible_count(), 8)
+  let idx_c11 = tree.visible_index_of(11).unwrap()
+  let idx_c12 = tree.visible_index_of(12).unwrap()
+  let idx_r5 = tree.visible_index_of(5).unwrap()
+  assert_eq(idx_c11, 2)
+  assert_eq(idx_c12, 3)
+  assert_eq(idx_r5, 7)
+
+  // Scroll to oversized child 11 -> top-aligned at 60.
+  assert_true(tree.scroll_index_into_view(idx_c11))
+  assert_eq(tree.scroll_y(), 60.0)
+
+  // Scroll to bottom-most key 5 ([295, 335)) -> bottom-aligned at 235.
+  assert_true(tree.scroll_index_into_view(idx_r5))
+  assert_eq(tree.scroll_y(), 235.0)
+  assert_true(tree.mounted_row_info(5) is Some(_))
+
+  // Scroll back up to child 12 ([190, 220)) -> top-aligned at 190.
+  assert_true(tree.scroll_index_into_view(idx_c12))
+  assert_eq(tree.scroll_y(), 190.0)
+  // Zero jitter when already visible.
+  assert_true(tree.scroll_index_into_view(idx_c12))
+  assert_eq(tree.scroll_y(), 190.0)
+
+  // Update height dynamically via FenwickHeights and scroll to key 5 again.
+  assert_true(tree.update_row_height(0, 45.0)) // +20 -> key 5 is [315, 355)
+  assert_true(tree.scroll_index_into_view(idx_r5))
+  assert_eq(tree.scroll_y(), 255.0)
+
+  // Collapse Folder-A -> visible_count shrinks back to 5; old index 7 is now out of bounds!
+  assert_eq(tree.collapse(1), Ok(true))
+  assert_eq(tree.visible_count(), 5)
+  let scroll_after_collapse = tree.scroll_y()
+  assert_false(tree.scroll_index_into_view(7))
+  assert_false(tree.scroll_index_into_view(5))
+  assert_eq(tree.scroll_y(), scroll_after_collapse)
+
+  // Zero viewport height returns false safely.
+  tree.set_viewport_size(240.0, 0.0)
+  assert_false(tree.scroll_index_into_view(0))
+  assert_eq(tree.scroll_y(), scroll_after_collapse)
+
+  // Disposed tree returns false safely.
+  tree.dispose()
+  assert_false(tree.scroll_index_into_view(0))
+
+  owner.dispose()
+  assert_all_clean(rt, layout, scene, router, measurer)
+}

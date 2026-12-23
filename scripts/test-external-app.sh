@@ -1490,6 +1490,7 @@ MACOS_EOF
   echo "==> [external-app] Compiling & running macOS real host behavior/pixel verifier..."
   clang -fobjc-arc "${MACOS_VOBJS[@]}" "$WRAP_ARCHIVE" \
     -framework Cocoa \
+    -framework Carbon \
     -framework CoreText \
     -framework CoreGraphics \
     -framework CoreFoundation \
