@@ -833,6 +833,20 @@ pub fn encode_host_event(event : HostEvent) -> Result[Bytes, ProtocolError] {
       write_f64_le(buf, 0.0)
       write_f64_le(buf, 0.0)
     }
+    ChildPopupDismissRequested(popup_id~) => {
+      if popup_id < 1 {
+        return Err(ProtocolError::InvalidValue(offset=16))
+      }
+      write_i32_le(buf, EVENT_TAG_CHILD_POPUP_DISMISS_REQUESTED)
+      write_i32_le(buf, HOST_EVENT_BYTES)
+      write_i32_le(buf, popup_id)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_i32_le(buf, 0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+      write_f64_le(buf, 0.0)
+    }
   }
   Ok(buf.to_bytes())
 }
@@ -920,7 +934,8 @@ pub fn decode_host_event(bytes : Bytes) -> Result[HostEvent, ProtocolError] {
     tag == EVENT_TAG_MENU_COMMAND ||
     tag == EVENT_TAG_DRAG_LEAVE ||
     tag == EVENT_TAG_EXTERNAL_FOCUS_CHANGED ||
-    tag == EVENT_TAG_CLOSE_REQUESTED {
+    tag == EVENT_TAG_CLOSE_REQUESTED ||
+    tag == EVENT_TAG_CHILD_POPUP_DISMISS_REQUESTED {
     if declared_len != HOST_EVENT_BYTES {
       return Err(
         ProtocolError::LengthMismatch(
@@ -1657,6 +1672,30 @@ pub fn decode_host_event(bytes : Bytes) -> Result[HostEvent, ProtocolError] {
         return Err(e)
       }
       Ok(HostEvent::CloseRequested)
+    }
+    31 => {
+      if pointer_id < 1 {
+        return Err(ProtocolError::InvalidValue(offset=16))
+      }
+      if check_zero_i32_at(bytes, 20) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 24) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_i32_at(bytes, 28) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 32) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 40) is Err(e) {
+        return Err(e)
+      }
+      if check_zero_u64_at(bytes, 48) is Err(e) {
+        return Err(e)
+      }
+      Ok(HostEvent::ChildPopupDismissRequested(popup_id=pointer_id))
     }
     _ => Err(ProtocolError::InvalidEnumTag(offset=8, tag~))
   }

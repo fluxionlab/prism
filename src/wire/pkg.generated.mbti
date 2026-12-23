@@ -118,6 +118,8 @@ pub const EVENT_TAG_A11Y_ACTION : Int32 = 23
 
 pub const EVENT_TAG_CARET_BLINK_TICK : Int32 = 14
 
+pub const EVENT_TAG_CHILD_POPUP_DISMISS_REQUESTED : Int32 = 31
+
 pub const EVENT_TAG_CLIPBOARD_PASTE : Int32 = 22
 
 pub const EVENT_TAG_CLOSE : Int32 = 6
@@ -572,6 +574,7 @@ pub(all) enum HostEvent {
   DragDrop(x~ : Double, y~ : Double, allowed_effects~ : Int32, data_kind~ : Int32, modifiers~ : Int32, text~ : String, paths~ : Array[String])
   ExternalFocusChanged(slot_id~ : Int32, focused~ : Bool)
   CloseRequested
+  ChildPopupDismissRequested(popup_id~ : Int32)
 }
 
 #derive(Eq, @debug.Debug)

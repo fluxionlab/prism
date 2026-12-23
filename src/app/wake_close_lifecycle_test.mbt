@@ -380,3 +380,87 @@ test "M-02.1: WindowLifecycleRequest queue, hook forwarding, validation, and pos
   assert_eq(forwarded.length(), 1)
   assert_true(host.diagnostics().is_all_strictly_clean())
 }
+
+///|
+test "M-02.1: HostEvent::ChildPopupDismissRequested routes to ViewCtx::on_child_popup_dismiss with scope cleanup" {
+  let root_dismissed : Array[Int32] = []
+  let child_dismissed : Array[Int32] = []
+  let show_child_ref : Ref[@delta.Atom[Bool]?] = Ref(None)
+  let host = @app.VirtualHost::new(
+    ctx => {
+      let show_child = ctx.atom(true)
+      show_child_ref.val = Some(show_child)
+      ctx.on_child_popup_dismiss(popup_id => {
+        root_dismissed.push(popup_id)
+        ignore(
+          ctx.request_update_child_popup_frame(
+            popup_id~,
+            x=20.0,
+            y=300.0,
+            width=200.0,
+            height=120.0,
+            visible=false,
+          ),
+        )
+      })
+      ctx.mount_dynamic(() => show_child.get(), child_ctx => {
+        child_ctx.on_child_popup_dismiss(popup_id => {
+          child_dismissed.push(popup_id)
+        })
+        @app.static_text(child_ctx, "ChildPopupListener").mount()
+      })
+    },
+    width=400.0,
+    height=300.0,
+  )
+
+  ignore(
+    host.send_event(@wire.HostEvent::ChildPopupDismissRequested(popup_id=1)).unwrap(),
+  )
+  assert_eq(root_dismissed, [1])
+  assert_eq(child_dismissed, [1])
+  let reqs1 = host.drain_lifecycle_requests()
+  assert_eq(reqs1.length(), 1)
+  assert_eq(
+    reqs1[0],
+    @app.WindowLifecycleRequest::UpdateChildPopupFrame(
+      popup_id=1,
+      x=20.0,
+      y=300.0,
+      width=200.0,
+      height=120.0,
+      visible=false,
+    ),
+  )
+
+  // Unmount dynamic child scope -> only root listener remains active.
+  show_child_ref.val.unwrap().set(false)
+  ignore(host.send_event(@wire.HostEvent::IdleTick).unwrap())
+  ignore(
+    host.send_event(@wire.HostEvent::ChildPopupDismissRequested(popup_id=2)).unwrap(),
+  )
+  assert_eq(root_dismissed, [1, 2])
+  assert_eq(child_dismissed, [1])
+  let reqs2 = host.drain_lifecycle_requests()
+  assert_eq(reqs2.length(), 1)
+  assert_eq(
+    reqs2[0],
+    @app.WindowLifecycleRequest::UpdateChildPopupFrame(
+      popup_id=2,
+      x=20.0,
+      y=300.0,
+      width=200.0,
+      height=120.0,
+      visible=false,
+    ),
+  )
+
+  // Wire rejection of popup_id <= 0 via dispatch_event_wire_only / encode
+  assert_eq(
+    @wire.encode_host_event(@wire.HostEvent::ChildPopupDismissRequested(popup_id=0)),
+    Err(@wire.ProtocolError::InvalidValue(offset=16)),
+  )
+
+  ignore(host.close().unwrap())
+  assert_true(host.diagnostics().is_all_strictly_clean())
+}

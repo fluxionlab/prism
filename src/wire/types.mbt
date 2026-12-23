@@ -212,6 +212,10 @@ pub const EVENT_TAG_EXTERNAL_FOCUS_CHANGED : Int32 = 29
 pub const EVENT_TAG_CLOSE_REQUESTED : Int32 = 30
 
 ///|
+/// Event tag: host requested dismissal of an active native child popup on outside click (`popup_id >= 1`; fixed 56B).
+pub const EVENT_TAG_CHILD_POPUP_DISMISS_REQUESTED : Int32 = 31
+
+///|
 /// Menu command invocation source: activated via OS menu item.
 pub const MENU_COMMAND_SOURCE_MENU : Int32 = 1
 
@@ -960,6 +964,7 @@ pub(all) enum HostEvent {
   )
   ExternalFocusChanged(slot_id~ : Int32, focused~ : Bool)
   CloseRequested
+  ChildPopupDismissRequested(popup_id~ : Int32)
 }
 
 ///|

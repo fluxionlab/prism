@@ -23,6 +23,12 @@ priv struct CloseInterceptorEntry {
 }
 
 ///|
+priv struct ChildPopupDismissEntry {
+  id : Int32
+  cb : @delta.ScopedCallback[Int32, Unit]
+}
+
+///|
 /// Deferred native window lifecycle request emitted by business logic on the UI
 /// thread (`D-04`). In isomorphic memory hosts (`VirtualHost` / `DesktopRuntime`
 /// without a native hook), requests are recorded in a drainable queue; in native
@@ -167,6 +173,7 @@ priv struct AppCore {
   workspace_hooks : Array[WorkspaceHookEntry]
   pre_a11y_hooks : Array[HookEntry]
   close_interceptors : Array[CloseInterceptorEntry]
+  child_popup_dismiss_handlers : Array[ChildPopupDismissEntry]
   request_frame_hook : Ref[(() -> Bool)?]
   lifecycle_hook : Ref[((WindowLifecycleRequest) -> Bool)?]
   lifecycle_requests : Array[WindowLifecycleRequest]
@@ -896,6 +903,30 @@ fn AppCore::register_close_interceptor(
 }
 
 ///|
+fn AppCore::register_child_popup_dismiss_handler(
+  self : AppCore,
+  scope : @delta.OwnerScope,
+  handler : (Int32) -> Unit,
+) -> Unit {
+  if !scope.is_alive() || self.disposed {
+    return
+  }
+  let id = self.next_hook_id
+  self.next_hook_id = id + 1
+  let cb = @delta.ScopedCallback::new(self.rt, handler, owner=scope)
+  self.child_popup_dismiss_handlers.push({ id, cb, })
+  scope.on_cleanup(() => {
+    cb.clear()
+    for i = 0; i < self.child_popup_dismiss_handlers.length(); i = i + 1 {
+      if self.child_popup_dismiss_handlers[i].id == id {
+        ignore(self.child_popup_dismiss_handlers.remove(i))
+        break
+      }
+    }
+  })
+}
+
+///|
 fn AppCore::request_frame(self : AppCore) -> Bool {
   if self.disposed {
     return false
@@ -1158,6 +1189,22 @@ pub fn ViewCtx::on_close_requested(
     None => self.owner
   }
   self.core.register_close_interceptor(owner, cb)
+}
+
+///|
+/// Registers a scope-bound listener invoked when the native host reports an
+/// outside click requesting dismissal of an active child popup (`D-03`).
+/// Automatically cleared when `scope` (defaulting to `self.owner`) disposes.
+pub fn ViewCtx::on_child_popup_dismiss(
+  self : ViewCtx,
+  cb : (Int32) -> Unit,
+  scope? : @delta.OwnerScope,
+) -> Unit {
+  let owner = match scope {
+    Some(s) => s
+    None => self.owner
+  }
+  self.core.register_child_popup_dismiss_handler(owner, cb)
 }
 
 ///|

@@ -624,6 +624,7 @@ pub fn ViewCtx::image_count(Self) -> Int32
 pub fn ViewCtx::layout_engine(Self) -> @layout.LayoutEngine
 pub fn ViewCtx::menu_bar(Self) -> @shell.MenuBar
 pub fn ViewCtx::mount_dynamic(Self, () -> Bool, (Self) -> Unit) -> Unit
+pub fn ViewCtx::on_child_popup_dismiss(Self, (Int32) -> Unit, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::on_close_requested(Self, () -> Bool, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::parent_a11y(Self) -> @a11y.A11yNodeId
 pub fn ViewCtx::pointer_router(Self) -> @input.PointerRouter

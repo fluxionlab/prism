@@ -38,6 +38,11 @@ Optional options:
   --headless-dir <dir>      Path to fluxionlab/headless checkout
   --extra-member <dir>          Additional local moon.work member directory (repeatable)
   --extra-export-pkg <pkg:dir>  Additional MoonBit package whose #export_name symbols are forwarded (repeatable)
+  --principal-class <name>      Info.plist NSPrincipalClass (default: NSApplication)
+  --extra-native-src <file>     Additional native source (.c/.m/.mm/.cc/.cpp) to compile & link (repeatable)
+  --extra-cflags <flags>        Extra compiler flags for --extra-native-src (repeatable)
+  --extra-ldflags <flags>       Extra linker flags for final executable (repeatable)
+  --custom-main                 Skip built-in prism_demo_app.m (requires >=1 --extra-native-src)
   --keep-temp                   Preserve temporary build workspace for inspection
   -h, --help                Show this help message
 EOF
@@ -59,6 +64,11 @@ LOCUS_DIR_ARG=""
 HEADLESS_DIR_ARG=""
 EXTRA_MEMBERS=()
 EXTRA_EXPORT_PKGS=()
+PRINCIPAL_CLASS="NSApplication"
+EXTRA_NATIVE_SRCS=()
+EXTRA_CFLAGS_RAW=()
+EXTRA_LDFLAGS_RAW=()
+CUSTOM_MAIN=0
 KEEP_TEMP=0
 
 require_value() {
@@ -154,6 +164,30 @@ while [[ $# -gt 0 ]]; do
       EXTRA_EXPORT_PKGS+=("$2")
       shift 2
       ;;
+    --principal-class)
+      require_value "$@"
+      PRINCIPAL_CLASS="$2"
+      shift 2
+      ;;
+    --extra-native-src)
+      require_value "$@"
+      EXTRA_NATIVE_SRCS+=("$2")
+      shift 2
+      ;;
+    --extra-cflags)
+      require_value "$@"
+      EXTRA_CFLAGS_RAW+=("$2")
+      shift 2
+      ;;
+    --extra-ldflags)
+      require_value "$@"
+      EXTRA_LDFLAGS_RAW+=("$2")
+      shift 2
+      ;;
+    --custom-main)
+      CUSTOM_MAIN=1
+      shift
+      ;;
     --keep-temp)
       KEEP_TEMP=1
       shift
@@ -205,6 +239,36 @@ if [[ ! "$APP_VERSION" =~ ^[A-Za-z0-9._-]+$ ]]; then
   echo "error: invalid --version '$APP_VERSION'" >&2
   exit 2
 fi
+if [[ ! "$PRINCIPAL_CLASS" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+  echo "error: invalid --principal-class '$PRINCIPAL_CLASS' (expected valid Objective-C class identifier)" >&2
+  exit 2
+fi
+if [[ "$CUSTOM_MAIN" -eq 1 && "${#EXTRA_NATIVE_SRCS[@]}" -eq 0 ]]; then
+  echo "error: --custom-main requires at least one --extra-native-src" >&2
+  exit 2
+fi
+
+RESOLVED_EXTRA_NATIVE_SRCS=()
+NEEDS_CXX=0
+for raw_src in ${EXTRA_NATIVE_SRCS[@]+"${EXTRA_NATIVE_SRCS[@]}"}; do
+  if [[ ! -f "$raw_src" || ! -r "$raw_src" ]]; then
+    echo "error: --extra-native-src file not found or unreadable: $raw_src" >&2
+    exit 1
+  fi
+  case "$raw_src" in
+    *.c|*.m)
+      ;;
+    *.mm|*.cc|*.cpp)
+      NEEDS_CXX=1
+      ;;
+    *)
+      echo "error: unsupported --extra-native-src extension '$raw_src' (supported: .c, .m, .mm, .cc, .cpp)" >&2
+      exit 2
+      ;;
+  esac
+  src_dir="$(cd "$(dirname "$raw_src")" && pwd -P)"
+  RESOLVED_EXTRA_NATIVE_SRCS+=("$src_dir/$(basename "$raw_src")")
+done
 
 for tool in moon node clang nm plutil; do
   if ! command -v "$tool" >/dev/null 2>&1; then
@@ -212,6 +276,10 @@ for tool in moon node clang nm plutil; do
     exit 1
   fi
 done
+if [[ "$NEEDS_CXX" -eq 1 ]] && ! command -v clang++ >/dev/null 2>&1; then
+  echo "error: required tool 'clang++' not found in PATH for C++/ObjC++ --extra-native-src" >&2
+  exit 1
+fi
 
 PRISM_ROOT="$(cd "$PRISM_ROOT" && pwd -P)"
 APP_DIR="$(cd "$APP_DIR" && pwd -P)"
@@ -249,6 +317,89 @@ WORK_DIR="$TMP_BUILD_DIR/work"
 OBJ_DIR="$TMP_BUILD_DIR/objs"
 STAGE_DIR="$TMP_BUILD_DIR/stage"
 mkdir -p "$WORK_DIR" "$OBJ_DIR" "$STAGE_DIR"
+
+split_shell_flags() {
+  local opt_name="$1"
+  local raw="$2"
+  local out_file="$3"
+  node -e '
+    const fs = require("fs");
+    const [optName, raw, outFile] = process.argv.slice(1);
+    const tokens = [];
+    let cur = "";
+    let inToken = false;
+    let quote = null;
+    for (let i = 0; i < raw.length; i++) {
+      const ch = raw[i];
+      if (quote === "\x27") {
+        if (ch === "\x27") {
+          quote = null;
+        } else {
+          cur += ch;
+        }
+        continue;
+      }
+      if (quote === "\"") {
+        if (ch === "\"") {
+          quote = null;
+        } else if (ch === "\\" && i + 1 < raw.length && /["\\$`]/.test(raw[i + 1])) {
+          cur += raw[++i];
+        } else {
+          cur += ch;
+        }
+        continue;
+      }
+      if (/\s/.test(ch)) {
+        if (inToken) {
+          tokens.push(cur);
+          cur = "";
+          inToken = false;
+        }
+        continue;
+      }
+      inToken = true;
+      if (ch === "\x27" || ch === "\"") {
+        quote = ch;
+      } else if (ch === "\\") {
+        if (i + 1 >= raw.length) {
+          console.error(`error: trailing backslash in ${optName}: ${raw}`);
+          process.exit(2);
+        }
+        cur += raw[++i];
+      } else {
+        cur += ch;
+      }
+    }
+    if (quote !== null) {
+      console.error(`error: unterminated quote in ${optName}: ${raw}`);
+      process.exit(2);
+    }
+    if (inToken) {
+      tokens.push(cur);
+    }
+    if (tokens.length === 0 || tokens.some((t) => t.length === 0)) {
+      console.error(`error: ${optName} must contain only non-empty flags`);
+      process.exit(2);
+    }
+    fs.writeFileSync(outFile, tokens.join("\0") + "\0");
+  ' -- "$opt_name" "$raw" "$out_file"
+}
+
+EXTRA_CFLAGS=()
+EXTRA_LDFLAGS=()
+FLAG_TOK_FILE="$TMP_BUILD_DIR/flag_tokens.bin"
+for raw_flag in ${EXTRA_CFLAGS_RAW[@]+"${EXTRA_CFLAGS_RAW[@]}"}; do
+  split_shell_flags "--extra-cflags" "$raw_flag" "$FLAG_TOK_FILE"
+  while IFS= read -r -d '' tok; do
+    EXTRA_CFLAGS+=("$tok")
+  done <"$FLAG_TOK_FILE"
+done
+for raw_flag in ${EXTRA_LDFLAGS_RAW[@]+"${EXTRA_LDFLAGS_RAW[@]}"}; do
+  split_shell_flags "--extra-ldflags" "$raw_flag" "$FLAG_TOK_FILE"
+  while IFS= read -r -d '' tok; do
+    EXTRA_LDFLAGS+=("$tok")
+  done <"$FLAG_TOK_FILE"
+done
 
 GEN_ARGS=(
   --prism-root "$PRISM_ROOT"
@@ -373,9 +524,13 @@ MACOS_SRCS=(
   "$PRISM_ROOT/platforms/macos/prism_macos_text.m"
   "$PRISM_ROOT/platforms/macos/prism_macos_a11y.m"
   "$PRISM_ROOT/platforms/macos/prism_macos_menu.m"
+  "$PRISM_ROOT/platforms/macos/prism_macos_video.m"
   "$PRISM_ROOT/platforms/macos/prism_macos_host.m"
-  "$PRISM_ROOT/platforms/macos/prism_demo_app.m"
+  "$PRISM_ROOT/platforms/macos/prism_macos_app.m"
 )
+if [[ "$CUSTOM_MAIN" -eq 0 ]]; then
+  MACOS_SRCS+=("$PRISM_ROOT/platforms/macos/prism_demo_app.m")
+fi
 for src in "${SHARED_SRCS[@]}" "${MACOS_SRCS[@]}"; do
   if [[ ! -s "$src" ]]; then
     echo "error: missing required Prism host source file: $src" >&2
@@ -401,6 +556,9 @@ LINK_FRAMEWORKS=(
   -framework CoreText
   -framework CoreGraphics
   -framework CoreFoundation
+  -framework CoreVideo
+  -framework AVFoundation
+  -framework IOSurface
   -framework ImageIO
   -framework QuartzCore
   -framework Metal
@@ -420,6 +578,31 @@ for src in "${MACOS_SRCS[@]}"; do
   OBJS+=("$obj")
 done
 
+EXTRA_SRC_IDX=0
+for src in ${RESOLVED_EXTRA_NATIVE_SRCS[@]+"${RESOLVED_EXTRA_NATIVE_SRCS[@]}"}; do
+  base="$(basename "$src")"
+  safe_stem="$(printf '%s' "${base%.*}" | tr -cs 'A-Za-z0-9._-' '_' | sed 's/^_*//;s/_*$//')"
+  [[ -z "$safe_stem" ]] && safe_stem="src"
+  prefix="$(printf 'extra_%03d' "$EXTRA_SRC_IDX")"
+  obj="$OBJ_DIR/${prefix}_${safe_stem}.o"
+  case "$src" in
+    *.c)
+      clang -std=c11 "${COMMON_FLAGS[@]}" ${EXTRA_CFLAGS[@]+"${EXTRA_CFLAGS[@]}"} -c "$src" -o "$obj"
+      ;;
+    *.m)
+      clang -fobjc-arc "${COMMON_FLAGS[@]}" ${EXTRA_CFLAGS[@]+"${EXTRA_CFLAGS[@]}"} -c "$src" -o "$obj"
+      ;;
+    *.mm)
+      clang++ -std=c++17 -fobjc-arc "${COMMON_FLAGS[@]}" ${EXTRA_CFLAGS[@]+"${EXTRA_CFLAGS[@]}"} -c "$src" -o "$obj"
+      ;;
+    *.cc|*.cpp)
+      clang++ -std=c++17 "${COMMON_FLAGS[@]}" ${EXTRA_CFLAGS[@]+"${EXTRA_CFLAGS[@]}"} -c "$src" -o "$obj"
+      ;;
+  esac
+  OBJS+=("$obj")
+  EXTRA_SRC_IDX=$((EXTRA_SRC_IDX + 1))
+done
+
 STAGED_BUNDLE="$STAGE_DIR/$APP_NAME.app"
 STAGED_CONTENTS="$STAGED_BUNDLE/Contents"
 STAGED_MACOS_DIR="$STAGED_CONTENTS/MacOS"
@@ -428,8 +611,16 @@ STAGED_EXEC="$STAGED_MACOS_DIR/$EXECUTABLE_NAME"
 STAGED_PLIST="$STAGED_CONTENTS/Info.plist"
 mkdir -p "$STAGED_MACOS_DIR" "$STAGED_RESOURCES_DIR"
 
+LINK_CXX_FLAGS=()
+if [[ "$NEEDS_CXX" -eq 1 ]]; then
+  LINK_CXX_FLAGS+=(-lc++)
+fi
+
 echo "==> [build-macos-app] Linking standalone executable..."
-clang -fobjc-arc "${OBJS[@]}" "$ARCHIVE_PATH" "${LINK_FRAMEWORKS[@]}" -o "$STAGED_EXEC"
+clang -fobjc-arc "${OBJS[@]}" "$ARCHIVE_PATH" "${LINK_FRAMEWORKS[@]}" \
+  ${LINK_CXX_FLAGS[@]+"${LINK_CXX_FLAGS[@]}"} \
+  ${EXTRA_LDFLAGS[@]+"${EXTRA_LDFLAGS[@]}"} \
+  -o "$STAGED_EXEC"
 chmod +x "$STAGED_EXEC"
 
 BIN_NM="$TMP_BUILD_DIR/binary_nm.txt"
@@ -440,7 +631,7 @@ echo "==> [build-macos-app] Final binary symbol audit OK: $BIN_AUDIT"
 
 node -e '
   const fs = require("fs");
-  const [plistPath, appName, execName, bundleId, version] = process.argv.slice(1);
+  const [plistPath, appName, execName, bundleId, version, principalClass] = process.argv.slice(1);
   const esc = (s) =>
     String(s)
       .replace(/&/g, "&amp;")
@@ -475,12 +666,12 @@ node -e '
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSPrincipalClass</key>
-  <string>NSApplication</string>
+  <string>${esc(principalClass)}</string>
 </dict>
 </plist>
 `;
   fs.writeFileSync(plistPath, plist, "utf8");
-' "$STAGED_PLIST" "$APP_NAME" "$EXECUTABLE_NAME" "$BUNDLE_ID" "$APP_VERSION"
+' -- "$STAGED_PLIST" "$APP_NAME" "$EXECUTABLE_NAME" "$BUNDLE_ID" "$APP_VERSION" "$PRINCIPAL_CLASS"
 
 printf 'APPL????' >"$STAGED_CONTENTS/PkgInfo"
 plutil -lint "$STAGED_PLIST" >/dev/null

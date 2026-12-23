@@ -64,6 +64,8 @@ pub fn window_create_native_slot_probe(Double, Double, Double) -> UInt64
 
 pub fn window_create_platform_probe_with_platform(Double, Double, Double, Int32) -> UInt64
 
+pub fn window_create_sandwich_probe(Double, Double, Double) -> UInt64
+
 pub fn window_create_utf16_probe(Double, Double, Double) -> UInt64
 
 pub fn window_create_wake_lifecycle_probe(Double, Double, Double) -> UInt64

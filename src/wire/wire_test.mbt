@@ -709,10 +709,10 @@ test "EVENT_TAG_SURFACE_LOST (10) and EVENT_TAG_PROBE_STEP (11) strict positive 
       Err(@wire.ProtocolError::NonZeroPadding(offset=off)),
     )
   }
-  // Tag 31 (first unassigned tag above 30) remains invalid.
+  // Tag 32 (first unassigned tag above 31) remains invalid.
   assert_eq(
-    @wire.decode_host_event(patch_u32_le(valid_probe, 8, 31U)),
-    Err(@wire.ProtocolError::InvalidEnumTag(offset=8, tag=31)),
+    @wire.decode_host_event(patch_u32_le(valid_probe, 8, 32U)),
+    Err(@wire.ProtocolError::InvalidEnumTag(offset=8, tag=32)),
   )
 }
 
@@ -3087,6 +3087,84 @@ test "M-02.1: HostEvent::CloseRequested wire roundtrip and malformed rejection" 
     @wire.decode_host_event(patch_u32_le(bytes, 16, 1U)),
     Err(@wire.ProtocolError::NonZeroPadding(offset=16)),
   )
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(bytes, 20, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=20)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(bytes, 24, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=24)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(bytes, 28, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=28)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(bytes, 32, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=32)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(bytes, 40, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=40)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(bytes, 48, 1U)),
+    Err(@wire.ProtocolError::NonZeroPadding(offset=48)),
+  )
+
+  // Length mismatch, truncated payload, and trailing bytes rejections
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(bytes, 12, 64U)),
+    Err(
+      @wire.ProtocolError::LengthMismatch(
+        expected=@wire.HOST_EVENT_BYTES,
+        actual=64,
+      ),
+    ),
+  )
+  let truncated = bytes[:48].to_owned()
+  assert_eq(
+    @wire.decode_host_event(truncated),
+    Err(@wire.ProtocolError::TruncatedPayload(offset=48)),
+  )
+  let trailing = Bytes::from_array(
+    bytes.to_array() + [b'\x00', b'\x00', b'\x00', b'\x00', b'\x00', b'\x00', b'\x00', b'\x00'],
+  )
+  assert_eq(
+    @wire.decode_host_event(trailing),
+    Err(@wire.ProtocolError::TrailingBytes(offset=@wire.HOST_EVENT_BYTES)),
+  )
+}
+
+///|
+test "M-02.1: HostEvent::ChildPopupDismissRequested wire roundtrip and malformed rejection" {
+  let ev = @wire.HostEvent::ChildPopupDismissRequested(popup_id=7)
+  let bytes = @wire.encode_host_event(ev).unwrap()
+  assert_eq(bytes.length(), @wire.HOST_EVENT_BYTES)
+  assert_eq(bytes.length() % @wire.WIRE_ALIGNMENT, 0)
+  assert_eq(@wire.decode_host_event(bytes), Ok(ev))
+
+  // Reject popup_id <= 0 on encode
+  assert_eq(
+    @wire.encode_host_event(@wire.HostEvent::ChildPopupDismissRequested(popup_id=0)),
+    Err(@wire.ProtocolError::InvalidValue(offset=16)),
+  )
+  assert_eq(
+    @wire.encode_host_event(@wire.HostEvent::ChildPopupDismissRequested(popup_id=-3)),
+    Err(@wire.ProtocolError::InvalidValue(offset=16)),
+  )
+
+  // Reject popup_id <= 0 on decode
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(bytes, 16, 0U)),
+    Err(@wire.ProtocolError::InvalidValue(offset=16)),
+  )
+  assert_eq(
+    @wire.decode_host_event(patch_u32_le(bytes, 16, 0xFFFF_FFFFU)),
+    Err(@wire.ProtocolError::InvalidValue(offset=16)),
+  )
+
+  // Non-zero padding rejection at every reserved slot (20, 24, 28, 32, 40, 48)
   assert_eq(
     @wire.decode_host_event(patch_u32_le(bytes, 20, 1U)),
     Err(@wire.ProtocolError::NonZeroPadding(offset=20)),

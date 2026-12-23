@@ -457,6 +457,14 @@ prism_host_event_t prism_event_close_requested(void) {
   return ev;
 }
 
+prism_host_event_t prism_event_child_popup_dismiss_requested(int32_t popup_id) {
+  prism_host_event_t ev;
+  memset(&ev, 0, sizeof(ev));
+  ev.tag = PRISM_EVENT_TAG_CHILD_POPUP_DISMISS_REQUESTED;
+  ev.pointer_id = popup_id;
+  return ev;
+}
+
 static int is_var_utf16_event_tag(int32_t tag) {
   return tag == PRISM_EVENT_TAG_KEY_EVENT ||
          tag == PRISM_EVENT_TAG_IME_SET_MARKED_TEXT ||
@@ -617,7 +625,8 @@ int32_t prism_host_event_encoded_size(
       ev->tag == PRISM_EVENT_TAG_MENU_COMMAND ||
       ev->tag == PRISM_EVENT_TAG_DRAG_LEAVE ||
       ev->tag == PRISM_EVENT_TAG_EXTERNAL_FOCUS_CHANGED ||
-      ev->tag == PRISM_EVENT_TAG_CLOSE_REQUESTED) {
+      ev->tag == PRISM_EVENT_TAG_CLOSE_REQUESTED ||
+      ev->tag == PRISM_EVENT_TAG_CHILD_POPUP_DISMISS_REQUESTED) {
     *out_size = (size_t)PRISM_HOST_EVENT_BYTES;
     return PRISM_OK;
   }
@@ -852,6 +861,13 @@ int32_t prism_encode_host_event_ex(
       }
       write_i32_le(out_buf + 16, ev->pointer_id);
       write_i32_le(out_buf + 20, ev->button);
+      break;
+
+    case PRISM_EVENT_TAG_CHILD_POPUP_DISMISS_REQUESTED:
+      if (ev->pointer_id < 1) {
+        return PRISM_ERR_INVALID_VALUE;
+      }
+      write_i32_le(out_buf + 16, ev->pointer_id);
       break;
 
     case PRISM_EVENT_TAG_DRAG_ENTER:
@@ -1115,7 +1131,8 @@ int32_t prism_decode_host_event(
              tag == PRISM_EVENT_TAG_MENU_COMMAND ||
              tag == PRISM_EVENT_TAG_DRAG_LEAVE ||
              tag == PRISM_EVENT_TAG_EXTERNAL_FOCUS_CHANGED ||
-             tag == PRISM_EVENT_TAG_CLOSE_REQUESTED) {
+             tag == PRISM_EVENT_TAG_CLOSE_REQUESTED ||
+             tag == PRISM_EVENT_TAG_CHILD_POPUP_DISMISS_REQUESTED) {
     if (declared_len != PRISM_HOST_EVENT_BYTES) {
       set_err_off(out_err_offset, 12);
       return PRISM_ERR_LENGTH_MISMATCH;
@@ -1557,6 +1574,18 @@ int32_t prism_decode_host_event(
       if ((rc = check_zero_u64_field(bytes, 48, out_err_offset)) != PRISM_OK) return rc;
       out_ev->pointer_id = pointer_id;
       out_ev->button = button;
+      return PRISM_OK;
+    }
+
+    case PRISM_EVENT_TAG_CHILD_POPUP_DISMISS_REQUESTED: {
+      if (pointer_id < 1) { set_err_off(out_err_offset, 16); return PRISM_ERR_INVALID_VALUE; }
+      if ((rc = check_zero_i32_field(bytes, 20, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_i32_field(bytes, 24, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_i32_field(bytes, 28, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_u64_field(bytes, 32, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_u64_field(bytes, 40, out_err_offset)) != PRISM_OK) return rc;
+      if ((rc = check_zero_u64_field(bytes, 48, out_err_offset)) != PRISM_OK) return rc;
+      out_ev->pointer_id = pointer_id;
       return PRISM_OK;
     }
 

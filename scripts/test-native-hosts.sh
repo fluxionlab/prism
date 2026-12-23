@@ -262,7 +262,9 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
     "$ROOT_DIR/platforms/macos/prism_macos_text.m"
     "$ROOT_DIR/platforms/macos/prism_macos_a11y.m"
     "$ROOT_DIR/platforms/macos/prism_macos_menu.m"
+    "$ROOT_DIR/platforms/macos/prism_macos_video.m"
     "$ROOT_DIR/platforms/macos/prism_macos_host.m"
+    "$ROOT_DIR/platforms/macos/prism_macos_app.m"
   )
   MACOS_TEST_SRC="$ROOT_DIR/platforms/macos/test_macos_host.m"
   MACOS_DEMO_SRC="$ROOT_DIR/platforms/macos/prism_demo_app.m"
@@ -296,6 +298,9 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
     -framework CoreText
     -framework CoreGraphics
     -framework CoreFoundation
+    -framework CoreVideo
+    -framework AVFoundation
+    -framework IOSurface
     -framework ImageIO
     -framework QuartzCore
     -framework Metal
@@ -327,13 +332,17 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
   "$MACOS_BIN" | tee "$MACOS_OUT"
   if ! grep -Fq "MACOS_HOST_PASS" "$MACOS_OUT" ||
      ! grep -Fq "ENDURANCE_200_MACOS_PASS" "$MACOS_OUT" ||
+     ! grep -Fq "VIDEO_ENDURANCE_200_PASS" "$MACOS_OUT" ||
      ! grep -Fq "menu_live=0" "$MACOS_OUT" ||
      ! grep -Fq "a11y_live=0" "$MACOS_OUT" ||
      ! grep -Fq "ct_live=0" "$MACOS_OUT" ||
      ! grep -Fq "ct_retain_anomalies=0" "$MACOS_OUT" ||
      ! grep -Fq "image_live=0" "$MACOS_OUT" ||
+     ! grep -Fq "video_slots_live=0" "$MACOS_OUT" ||
+     ! grep -Fq "video_pools_live=0" "$MACOS_OUT" ||
+     ! grep -Fq "video_buffers_live=0" "$MACOS_OUT" ||
      ! grep -Fq "runtime_clean=1" "$MACOS_OUT"; then
-    echo "error: macOS native host suite did not report MACOS_HOST_PASS and ENDURANCE_200_MACOS_PASS with menu_live=0, a11y_live=0, ct_live=0, ct_retain_anomalies=0, image_live=0, runtime_clean=1" >&2
+    echo "error: macOS native host suite did not report MACOS_HOST_PASS, ENDURANCE_200_MACOS_PASS, and VIDEO_ENDURANCE_200_PASS with zero live leaks and runtime_clean=1" >&2
     exit 1
   fi
 

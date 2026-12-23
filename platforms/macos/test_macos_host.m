@@ -1,15 +1,22 @@
+#import <CoreVideo/CoreVideo.h>
+#import <IOSurface/IOSurface.h>
 #import <QuartzCore/QuartzCore.h>
 #import <mach/mach.h>
 #import <math.h>
+#import <pthread.h>
+#import <stdatomic.h>
 #import <stdint.h>
 #import <stdio.h>
 #import <stdlib.h>
 #import <string.h>
+#import <unistd.h>
 
 #import "prism_macos_a11y.h"
+#import "prism_macos_app.h"
 #import "prism_macos_host.h"
 #import "prism_macos_menu.h"
 #import "prism_macos_text.h"
+#import "prism_macos_video.h"
 #import "prism_spine_bridge.h"
 #import "prism_wire.h"
 
@@ -10669,6 +10676,3257 @@ static void test_m04_macos_a11y_identifier_roundtrip_unicode_update_and_teardown
   printf("  [ok] m04_macos_a11y_identifier_roundtrip_unicode_update_and_teardown (counter/unicode/clear/hidden/teardown=OK)\n");
 }
 
+/* ---- Q-02 M-01.1: Three-layer flipped NSView sandwich, PRMS slots, overlay hitTest & KVO focus ---- */
+
+@interface PrismTestClickCountView : NSView
+@property(nonatomic, assign) int32_t mouseDownCount;
+@property(nonatomic, assign) int32_t mouseUpCount;
+@property(nonatomic, assign) NSPoint lastLocalPoint;
+@property(nonatomic, assign) BOOL focusOnMouseDown;
+@property(nonatomic, assign) CGFloat fillR;
+@property(nonatomic, assign) CGFloat fillG;
+@property(nonatomic, assign) CGFloat fillB;
+@end
+
+@implementation PrismTestClickCountView
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+  self = [super initWithFrame:frameRect];
+  if (self != nil) {
+    _mouseDownCount = 0;
+    _mouseUpCount = 0;
+    _lastLocalPoint = NSZeroPoint;
+    _focusOnMouseDown = YES;
+    _fillR = 0.0;
+    _fillG = 0.0;
+    _fillB = 211.0 / 255.0;
+  }
+  return self;
+}
+
+- (BOOL)isFlipped {
+  return YES;
+}
+
+- (BOOL)acceptsFirstResponder {
+  return YES;
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+  (void)dirtyRect;
+  NSColor *c = [NSColor colorWithSRGBRed:self.fillR green:self.fillG blue:self.fillB alpha:1.0];
+  [c setFill];
+  NSRectFill([self bounds]);
+}
+
+- (void)mouseDown:(NSEvent *)event {
+  self.mouseDownCount += 1;
+  self.lastLocalPoint = [self convertPoint:[event locationInWindow] fromView:nil];
+  if (self.focusOnMouseDown && [self window] != nil) {
+    [[self window] makeFirstResponder:self];
+  }
+}
+
+- (void)mouseUp:(NSEvent *)event {
+  (void)event;
+  self.mouseUpCount += 1;
+}
+
+@end
+
+@interface PrismTestDescendantResponderView : NSView
+@end
+
+@implementation PrismTestDescendantResponderView
+
+- (BOOL)isFlipped {
+  return YES;
+}
+
+- (BOOL)acceptsFirstResponder {
+  return YES;
+}
+
+@end
+
+typedef struct m01_slot_observer_log {
+  int32_t event_count;
+  int32_t query_ok_count;
+  int32_t reentrancy_failures;
+  int32_t saw_slot1;
+  int32_t saw_slot2;
+  int32_t removed_count;
+  prism_macos_slot_change_t last_slot1;
+  prism_macos_slot_change_t last_slot2;
+} m01_slot_observer_log_t;
+
+static void m01_test_slot_observer(
+    void *user_data,
+    prism_macos_host_t *host,
+    const prism_macos_slot_change_t *change) {
+  m01_slot_observer_log_t *log = (m01_slot_observer_log_t *)user_data;
+  if (log == NULL || change == NULL) {
+    return;
+  }
+  log->event_count += 1;
+  if (change->removed) {
+    log->removed_count += 1;
+  }
+  if (change->slot_id == 1 && !change->removed) {
+    log->saw_slot1 += 1;
+    log->last_slot1 = *change;
+  } else if (change->slot_id == 2 && !change->removed) {
+    log->saw_slot2 += 1;
+    log->last_slot2 = *change;
+  }
+  /* Prove observer executes strictly AFTER frame ack (in_host_callback == 0): query succeeds. */
+  prism_interaction_state_t istate;
+  int32_t qrc = prism_macos_host_query_interaction_state(host, &istate);
+  if (qrc == PRISM_OK) {
+    log->query_ok_count += 1;
+  } else if (qrc == PRISM_ERR_REENTRANCY) {
+    log->reentrancy_failures += 1;
+  }
+}
+
+static void test_m01_macos_sandwich_pixels_hittest_passthrough_and_clip_containers(
+    prism_macos_backend_t backend,
+    const char *label) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.enable_split_overlay_plane = 1;
+    cfg.enable_native_slots = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+    cfg.scale_factor = 1.0;
+    cfg.requested_backend = backend;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "m01 sandwich host create");
+
+    m01_slot_observer_log_t obs_log;
+    memset(&obs_log, 0, sizeof(obs_log));
+    prism_macos_host_set_slot_observer(host, m01_test_slot_observer, &obs_log);
+
+    /* Render Frame 0 and verify 3-layer flipped NSView hierarchy & PRMS post-frame sync. */
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m01 frame 0");
+    prism_macos_host_stats_t st0 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st0.split_overlay_plane_enabled, 1, "m01 split_overlay enabled");
+    CHECK_EQ_I32(st0.native_slots_enabled, 1, "m01 native_slots enabled");
+    CHECK_EQ_I32(st0.reentrancy_errors, 0, "m01 zero reentrancy errors");
+    CHECK_EQ_I32(st0.native_slot_live_count, 2, "m01 2 initial PRMS slots");
+    CHECK(st0.native_slot_sync_calls >= 1, "m01 post-frame slot sync executed");
+    CHECK_EQ_I32(obs_log.reentrancy_failures, 0, "m01 slot observer zero reentrancy");
+    CHECK(obs_log.query_ok_count == obs_log.event_count && obs_log.saw_slot1 >= 1 && obs_log.saw_slot2 >= 1,
+          "m01 slot observer received slot 1 & 2 post-frame with live queries");
+    CHECK(fabs(obs_log.last_slot1.bounds.x - 20.0) < 0.5 &&
+          fabs(obs_log.last_slot1.bounds.y - 70.0) < 0.5 &&
+          fabs(obs_log.last_slot1.bounds.width - 200.0) < 0.5 &&
+          fabs(obs_log.last_slot1.bounds.height - 100.0) < 0.5,
+          "m01 slot 1 geometry exact (20,70,200,100)");
+    CHECK_EQ_I32(obs_log.last_slot1.has_clip, 0, "m01 slot 1 unclipped");
+    CHECK_EQ_I32(obs_log.last_slot2.has_clip, 1, "m01 slot 2 clipped inside ScrollView");
+    CHECK(fabs(obs_log.last_slot2.clip_rect.height - 60.0) < 0.5,
+          "m01 slot 2 partial clip height == 60");
+
+    NSView *base_view = prism_macos_host_get_nsview(host);
+    NSView *slot_container = prism_macos_host_get_slot_container_view(host);
+    NSView *overlay_view = prism_macos_host_get_overlay_view(host);
+    CHECK(base_view != nil && slot_container != nil && overlay_view != nil,
+          "m01 layer 0/1/2 views exist");
+    CHECK([base_view isFlipped] && [slot_container isFlipped] && [overlay_view isFlipped],
+          "m01 all 3 layers are flipped");
+    CHECK(![overlay_view isOpaque] && [overlay_view layer] != nil && ![overlay_view layer].opaque,
+          "m01 Layer 2 overlay view & layer are non-opaque");
+    NSArray<NSView *> *base_subs = [base_view subviews];
+    NSUInteger idx_slots = [base_subs indexOfObject:slot_container];
+    NSUInteger idx_overlay = [base_subs indexOfObject:overlay_view];
+    CHECK(idx_slots != NSNotFound && idx_overlay != NSNotFound && idx_overlay > idx_slots,
+          "m01 Layer 2 PrismOverlayHostView strictly NSWindowAbove Layer 1 PrismNativeSlotContainerView");
+
+    NSView *clip1 = prism_macos_host_get_slot_clip_view(host, 1);
+    NSView *clip2 = prism_macos_host_get_slot_clip_view(host, 2);
+    CHECK(clip1 != nil && clip2 != nil, "m01 slot clip views 1 & 2 created");
+    CHECK([clip1 isFlipped] && [clip1 wantsLayer] && [clip1 layer].masksToBounds,
+          "m01 slot 1 clip view flipped & masksToBounds");
+    CHECK(fabs((double)[clip1 layer].cornerRadius - 8.0) < 0.1,
+          "m01 slot 1 clip view cornerRadius == 8.0");
+    CHECK(fabs((double)[clip2 frame].size.height - 60.0) < 0.5 &&
+          fabs((double)[clip2 layer].cornerRadius - 12.0) < 0.1,
+          "m01 slot 2 clip view partial height 60 & cornerRadius 12");
+
+    /* Attach custom click-counting blue NSView to slot 1 and verify its layer is NOT mutated. */
+    PrismTestClickCountView *ext1 =
+        [[PrismTestClickCountView alloc] initWithFrame:NSMakeRect(0, 0, 10, 10)];
+    CHECK_EQ_I32(prism_macos_host_attach_external_view(host, 1, ext1), PRISM_OK,
+                 "m01 attach ext1 to slot 1");
+    CHECK(fabs((double)[ext1 frame].origin.x) < 0.5 &&
+          fabs((double)[ext1 frame].origin.y) < 0.5 &&
+          fabs((double)[ext1 frame].size.width - 200.0) < 0.5 &&
+          fabs((double)[ext1 frame].size.height - 100.0) < 0.5,
+          "m01 ext1 fills clip1 local (0,0,200,100)");
+    CHECK(![ext1 wantsLayer] || [ext1 layer] == nil || [ext1 layer].cornerRadius == 0.0,
+          "m01 ext1.layer never mutated by host");
+
+    PrismTestClickCountView *ext2 =
+        [[PrismTestClickCountView alloc] initWithFrame:NSMakeRect(0, 0, 10, 10)];
+    ext2.fillR = 0.0;
+    ext2.fillG = 180.0 / 255.0;
+    ext2.fillB = 220.0 / 255.0;
+    CHECK_EQ_I32(prism_macos_host_attach_external_view(host, 2, ext2), PRISM_OK,
+                 "m01 attach ext2 to slot 2");
+    CHECK(fabs((double)[ext2 frame].origin.x) < 0.5 &&
+          fabs((double)[ext2 frame].origin.y) < 0.5 &&
+          fabs((double)[ext2 frame].size.width - 160.0) < 0.5 &&
+          fabs((double)[ext2 frame].size.height - 100.0) < 0.5,
+          "m01 ext2 keeps full 160x100 inside clipped 160x60 clip2");
+
+    /* 0Hz idle check on Layer 2 when overlay is closed. */
+    int32_t ov_draws_before_idle = st0.overlay_backing_draw_count;
+    int32_t ov_noops_before_idle = st0.overlay_skipped_noop_frames;
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m01 idle frame");
+    prism_macos_host_stats_t st_idle = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_idle.overlay_backing_draw_count, ov_draws_before_idle,
+                 "m01 overlay 0Hz idle draw count unchanged");
+    CHECK_EQ_I32(st_idle.overlay_skipped_noop_frames, ov_noops_before_idle + 1,
+                 "m01 overlay skipped noop incremented");
+
+    /* Overlay CLOSED: hitTest reaches ext1 inside slot 1, and baseView in blank area. */
+    CHECK(prism_macos_host_hit_test_logical(host, 70.0, 120.0) == ext1,
+          "m01 closed overlay: (70,120) hits ext1");
+    CHECK(prism_macos_host_hit_test_logical(host, 170.0, 120.0) == ext1,
+          "m01 closed overlay: (170,120) hits ext1");
+    CHECK(prism_macos_host_hit_test_logical(host, 300.0, 300.0) == base_view,
+          "m01 closed overlay: blank (300,300) penetrates Layer 1 to base_view");
+
+    int32_t pw = 0, ph = 0;
+    prism_macos_host_get_physical_size(host, &pw, &ph);
+    size_t pbytes = (size_t)pw * (size_t)ph * 4U;
+    uint8_t *comp = (uint8_t *)malloc(pbytes);
+    uint8_t *ov_px = (uint8_t *)malloc(pbytes);
+    CHECK(comp != NULL && ov_px != NULL, "m01 alloc pixel buffers");
+
+    CHECK_EQ_I32(prism_macos_host_capture_composited_sandwich_pixels(host, comp, pbytes),
+                 PRISM_OK, "m01 capture closed sandwich");
+    uint8_t px_left[4], px_right[4], px_base[4];
+    sample_pixel(comp, pw, ph, 70, 120, px_left);
+    sample_pixel(comp, pw, ph, 170, 120, px_right);
+    sample_pixel(comp, pw, ph, 300, 300, px_base);
+    CHECK(color_near(px_left, 0, 0, 211, 20), "m01 closed sandwich (70,120) is Layer 1 blue");
+    CHECK(color_near(px_right, 0, 0, 211, 20), "m01 closed sandwich (170,120) is Layer 1 blue");
+    CHECK(color_near(px_base, 25, 194, 4, 20), "m01 closed sandwich (300,300) is Layer 0 green");
+    prism_macos_host_stats_t st_cap = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_cap.cg_draw_rect_frames, 0, "m01 headless capture preserves cg_draw_rect_frames==0");
+    CHECK_EQ_I32(st_cap.overlay_cg_draw_rect_frames, 0,
+                 "m01 headless capture preserves overlay_cg_draw_rect_frames==0");
+
+    /* Open Layer 2 red overlay (menu cmd 970) covering left half (20..120, 70..170) of slot 1. */
+    prism_host_event_t ev_toggle_ov = prism_event_menu_command(970, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_toggle_ov), PRISM_OK, "m01 open overlay");
+
+    /* Verify Layer 2 transparent backing directly via read_overlay_pixels. */
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov_px, pbytes), PRISM_OK,
+                 "m01 read overlay pixels");
+    sample_pixel(ov_px, pw, ph, 70, 120, px_left);
+    sample_pixel(ov_px, pw, ph, 170, 120, px_right);
+    sample_pixel(ov_px, pw, ph, 300, 300, px_base);
+    CHECK(color_near(px_left, 209, 0, 5, 6), "m01 overlay backing (70,120) is opaque red");
+    CHECK(px_right[0] == 0 && px_right[1] == 0 && px_right[2] == 0 && px_right[3] == 0,
+          "m01 overlay backing (170,120) is fully transparent (0,0,0,0)");
+    CHECK(px_base[0] == 0 && px_base[1] == 0 && px_base[2] == 0 && px_base[3] == 0,
+          "m01 overlay backing (300,300) is fully transparent (0,0,0,0)");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "Ov") > 0,
+          "m01 shared text_pool drew 'Ov' on Layer 2");
+
+    /* Verify real AppKit 3-layer composited pixels: Red over Blue, Blue outside Red, Green outside Slot. */
+    CHECK_EQ_I32(prism_macos_host_capture_composited_sandwich_pixels(host, comp, pbytes),
+                 PRISM_OK, "m01 capture open sandwich");
+    sample_pixel(comp, pw, ph, 70, 120, px_left);
+    sample_pixel(comp, pw, ph, 170, 120, px_right);
+    sample_pixel(comp, pw, ph, 300, 300, px_base);
+    CHECK(color_near(px_left, 209, 0, 5, 22),
+          "m01 open sandwich overlap (70,120) displays Layer 2 RED over Layer 1 blue");
+    CHECK(color_near(px_right, 0, 0, 211, 22),
+          "m01 open sandwich uncovered slot (170,120) displays Layer 1 BLUE");
+    CHECK(color_near(px_base, 25, 194, 4, 22),
+          "m01 open sandwich blank (300,300) displays Layer 0 GREEN");
+
+    /* Hit-test & click routing: overlap hits overlay_view, transparent slot hits ext1, blank hits baseView. */
+    CHECK(prism_macos_host_hit_test_logical(host, 70.0, 120.0) == overlay_view,
+          "m01 open overlay: (70,120) hits Layer 2 overlay_view");
+    CHECK(prism_macos_host_hit_test_logical(host, 170.0, 120.0) == ext1,
+          "m01 open overlay: transparent (170,120) penetrates Layer 2 to Layer 1 ext1");
+    CHECK(prism_macos_host_hit_test_logical(host, 300.0, 300.0) == base_view,
+          "m01 open overlay: transparent (300,300) penetrates Layer 2 & 1 to Layer 0 base_view");
+
+    /* Click inside red overlay -> intercepted by overlay, forwarded to MoonBit, ext1 untouched! */
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m01 click on overlay down");
+    CHECK_EQ_I32(ext1.mouseDownCount, 0, "m01 overlay click did NOT leak to ext1");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "Base=0 Ov=1 Cl=0") > 0,
+          "m01 overlay click forwarded to MoonBit (Ov=1)");
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_up(host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m01 click on overlay up");
+
+    /* Editor starts focused; clicking transparent right half of slot 1 hits ext1 & blurs editor via KVO! */
+    prism_interaction_state_t istate;
+    CHECK_EQ_I32(prism_macos_host_query_interaction_state(host, &istate), PRISM_OK, "m01 query istate before ext click");
+    CHECK_EQ_I32(istate.has_focused_editor, 1, "m01 editor initially focused");
+
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(host, 170.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m01 click on ext1 down");
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_up(host, 170.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m01 click on ext1 up");
+    CHECK_EQ_I32(ext1.mouseDownCount, 1, "m01 transparent area click reached ext1 (mouseDownCount==1)");
+    CHECK_EQ_I32(prism_macos_host_query_interaction_state(host, &istate), PRISM_OK, "m01 query istate after ext click");
+    CHECK_EQ_I32(istate.has_focused_editor, 0, "m01 ExternalFocusChanged blurred internal editor");
+    prism_macos_host_stats_t st_ext_focus = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_ext_focus.active_external_slot_id, 1, "m01 active_external_slot_id == 1");
+    CHECK_EQ_I32(st_ext_focus.external_focus_enter_count, 1, "m01 external_focus_enter_count == 1");
+
+    /* CaretBlinkTick while blurred produces a noop frame (caret stopped blinking). */
+    int32_t draws_before_blink = st_ext_focus.backing_draw_count;
+    CHECK_EQ_I32(prism_macos_host_send_caret_blink_tick(host), PRISM_OK, "m01 blink tick while blurred");
+    prism_macos_host_stats_t st_after_blink = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_after_blink.backing_draw_count, draws_before_blink,
+                 "m01 blurred editor caret blink stopped (0 backing draws)");
+
+    /* Click Layer 0 base button at (350, 30) -> pulls firstResponder back to baseView & increments Base! */
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(host, 350.0, 30.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m01 click base button down");
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_up(host, 350.0, 30.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m01 click base button up");
+    CHECK([prism_macos_host_get_nswindow(host) firstResponder] == base_view,
+          "m01 Layer 0 click pulled firstResponder back to baseView");
+    prism_macos_host_stats_t st_pull = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_pull.active_external_slot_id, 0, "m01 active_external_slot_id reset to 0");
+    CHECK(st_pull.focus_pullback_count >= 1, "m01 focus_pullback_count >= 1");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "Base=1 Ov=1 Cl=0") > 0,
+          "m01 base button click registered (Base=1)");
+
+    /* ScrollView slot 2 full / out / partial clipping & slot 1 shift / visibility toggle. */
+    prism_host_event_t ev_s2_full = prism_event_menu_command(975, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_s2_full), PRISM_OK, "m01 scroll slot 2 full");
+    CHECK(![clip2 isHidden] && fabs((double)[clip2 frame].size.height - 100.0) < 0.5,
+          "m01 slot 2 fully visible (height 100)");
+
+    prism_host_event_t ev_s2_out = prism_event_menu_command(976, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_s2_out), PRISM_OK, "m01 scroll slot 2 out");
+    CHECK([clip2 isHidden], "m01 slot 2 hidden when scrolled completely out of ScrollView");
+
+    prism_host_event_t ev_s2_part = prism_event_menu_command(974, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_s2_part), PRISM_OK, "m01 scroll slot 2 partial");
+    CHECK(![clip2 isHidden] && fabs((double)[clip2 frame].size.height - 60.0) < 0.5,
+          "m01 slot 2 restored partial clip (height 60)");
+
+    prism_host_event_t ev_shift1 = prism_event_menu_command(973, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_shift1), PRISM_OK, "m01 shift slot 1");
+    CHECK(fabs((double)[clip1 frame].origin.x - 30.0) < 0.5 &&
+          fabs((double)[clip1 frame].size.width - 210.0) < 0.5 &&
+          fabs((double)[ext1 frame].size.width - 210.0) < 0.5,
+          "m01 shifted slot 1 clip & ext1 frames updated post-frame");
+
+    prism_host_event_t ev_vis1 = prism_event_menu_command(972, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_vis1), PRISM_OK, "m01 hide slot 1");
+    CHECK([clip1 isHidden], "m01 slot 1 hidden on visible=false");
+    CHECK(prism_macos_host_hit_test_logical(host, 170.0, 120.0) == base_view,
+          "m01 hidden slot 1 penetrates to base_view");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_vis1), PRISM_OK, "m01 show slot 1");
+    CHECK(![clip1 isHidden], "m01 slot 1 visible again");
+
+    /* Close Layer 2 overlay -> overlay backing clears to (0,0,0,0) and composited pixel returns to blue. */
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_toggle_ov), PRISM_OK, "m01 close overlay");
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov_px, pbytes), PRISM_OK,
+                 "m01 read cleared overlay pixels");
+    sample_pixel(ov_px, pw, ph, 70, 120, px_left);
+    CHECK(px_left[0] == 0 && px_left[1] == 0 && px_left[2] == 0 && px_left[3] == 0,
+          "m01 closed overlay backing cleared to (0,0,0,0)");
+    CHECK_EQ_I32(prism_macos_host_capture_composited_sandwich_pixels(host, comp, pbytes),
+                 PRISM_OK, "m01 capture re-closed sandwich");
+    sample_pixel(comp, pw, ph, 70, 120, px_left);
+    CHECK(color_near(px_left, 0, 0, 211, 22), "m01 re-closed sandwich (70,120) back to Layer 1 blue");
+
+    free(comp);
+    free(ov_px);
+
+    CHECK_EQ_I32(prism_macos_host_detach_external_view(host, 1), PRISM_OK, "m01 detach ext1");
+    CHECK_EQ_I32(prism_macos_host_detach_external_view(host, 2), PRISM_OK, "m01 detach ext2");
+
+    prism_session_diagnostics_t diag;
+    prism_macos_host_stats_t fstats;
+    size_t leaked = prism_macos_host_destroy(host, &diag, &fstats);
+    CHECK_EQ_I32((int32_t)leaked, 0, "m01 destroy zero text pool leaks");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "m01 strictly clean");
+    CHECK_EQ_I32(fstats.reentrancy_errors, 0, "m01 zero reentrancy errors on exit");
+    CHECK_EQ_I32(fstats.ct_live_count, 0, "m01 ct_live==0");
+    CHECK_EQ_I32(fstats.image_live_count, 0, "m01 image_live==0");
+  }
+  CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0,
+               "m01 global slot clip views == 0 after autoreleasepool drain");
+  printf("  [ok] m01_macos_sandwich_pixels_hittest_passthrough_and_clip_containers [%s] (overlap=red, uncovered=blue, base=green, clips=OK, clip_live=0)\n",
+         label);
+}
+
+static void test_m01_macos_focus_kvo_descendant_pullback_and_no_oscillation(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.enable_split_overlay_plane = 1;
+    cfg.enable_native_slots = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+    cfg.scale_factor = 1.0;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "m01 focus host create");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m01 focus frame 0");
+
+    NSWindow *win = prism_macos_host_get_nswindow(host);
+    NSView *base_view = prism_macos_host_get_nsview(host);
+    PrismTestClickCountView *ext =
+        [[PrismTestClickCountView alloc] initWithFrame:NSMakeRect(0, 0, 200, 100)];
+    PrismTestDescendantResponderView *desc =
+        [[PrismTestDescendantResponderView alloc] initWithFrame:NSMakeRect(10, 10, 80, 40)];
+    [ext addSubview:desc];
+    CHECK_EQ_I32(prism_macos_host_attach_external_view(host, 1, ext), PRISM_OK, "m01 focus attach ext");
+
+    /* Start active IME marked text in internal editor before focusing descendant external NSView. */
+    uint16_t marked_u16[5] = {'n', 'i', 'h', 'a', 'o'};
+    CHECK_EQ_I32(prism_macos_host_ime_set_marked_text(host, marked_u16, 5, 5, 0, -1, 0),
+                 PRISM_OK, "m01 set marked text");
+    prism_interaction_state_t istate;
+    CHECK_EQ_I32(prism_macos_host_query_interaction_state(host, &istate), PRISM_OK, "m01 query before desc focus");
+    CHECK_EQ_I32(istate.has_focused_editor, 1, "m01 editor focused before desc");
+    CHECK_EQ_I32(istate.has_marked_text, 1, "m01 editor has marked text before desc");
+
+    /* Focus descendant subview inside Layer 1 external view -> KVO detects slot 1 & cancels IME! */
+    CHECK([win makeFirstResponder:desc], "m01 makeFirstResponder descendant");
+    CHECK_EQ_I32(prism_macos_host_query_interaction_state(host, &istate), PRISM_OK, "m01 query after desc focus");
+    CHECK_EQ_I32(istate.has_focused_editor, 0, "m01 descendant focus blurred internal editor");
+    CHECK_EQ_I32(istate.has_marked_text, 0, "m01 descendant focus cancelled uncommitted marked text");
+    prism_macos_host_stats_t st1 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st1.active_external_slot_id, 1, "m01 desc focus active_external_slot_id==1");
+    CHECK_EQ_I32(st1.external_focus_enter_count, 1, "m01 desc focus enter==1");
+
+    /* Path 2: MoonBit programmatically focuses internal editor (cmd 971) -> auto pullback, zero KVO ping-pong! */
+    prism_host_event_t ev_focus_ed = prism_event_menu_command(971, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_focus_ed), PRISM_OK, "m01 cmd FocusEditor");
+    CHECK([win firstResponder] == base_view, "m01 MoonBit FocusEditor auto-pulled firstResponder to baseView");
+    prism_macos_host_stats_t st2 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st2.active_external_slot_id, 0, "m01 pullback cleared active_external_slot_id");
+    CHECK_EQ_I32(st2.focus_pullback_count, 1, "m01 pullback count == 1");
+    CHECK_EQ_I32(st2.external_focus_enter_count, 1, "m01 no KVO enter oscillation after pullback");
+    CHECK_EQ_I32(prism_macos_host_query_interaction_state(host, &istate), PRISM_OK, "m01 query after pullback");
+    CHECK_EQ_I32(istate.has_focused_editor, 1, "m01 editor stays focused after pullback");
+
+    /* Path 3: Focus ext again, then explicit prism_macos_host_focus_base_view -> zero oscillation. */
+    CHECK([win makeFirstResponder:ext], "m01 makeFirstResponder ext");
+    prism_macos_host_stats_t st3 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st3.active_external_slot_id, 1, "m01 ext focus active_external_slot_id==1");
+    CHECK_EQ_I32(st3.external_focus_enter_count, 2, "m01 ext focus enter==2");
+
+    CHECK_EQ_I32(prism_macos_host_focus_base_view(host), PRISM_OK, "m01 explicit focus_base_view");
+    CHECK([win firstResponder] == base_view, "m01 explicit focus_base_view restored baseView");
+    prism_macos_host_stats_t st4 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st4.active_external_slot_id, 0, "m01 explicit pullback cleared active slot");
+    CHECK_EQ_I32(st4.focus_pullback_count, 2, "m01 explicit pullback count == 2");
+    CHECK_EQ_I32(st4.external_focus_enter_count, 2, "m01 zero oscillation on explicit pullback");
+
+    /* Detaching focused external view also pulls focus safely back to baseView. */
+    CHECK([win makeFirstResponder:ext], "m01 makeFirstResponder ext before detach");
+    CHECK_EQ_I32(prism_macos_host_detach_external_view(host, 1), PRISM_OK, "m01 detach focused ext");
+    CHECK([win firstResponder] == base_view, "m01 detach pulled firstResponder back to baseView");
+
+    prism_session_diagnostics_t diag;
+    prism_macos_host_stats_t fstats;
+    CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &diag, &fstats), 0, "m01 focus destroy");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "m01 focus strictly clean");
+    CHECK_EQ_I32(fstats.reentrancy_errors, 0, "m01 focus zero reentrancy");
+  }
+  CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0,
+               "m01 focus clip views == 0");
+  printf("  [ok] m01_macos_focus_kvo_descendant_pullback_and_no_oscillation (desc=OK, ime_cancel=OK, pullbacks=3, osc=0)\n");
+}
+
+static void test_m01_macos_dual_plane_defer_reject_resize_dpi_surface_loss_and_teardown(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    /* Start in default single-plane mode (enable_split_overlay_plane == 0) then upgrade mid-session. */
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+    cfg.scale_factor = 1.0;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "m01 lifecycle host create");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m01 single-plane frame 0");
+    prism_macos_host_stats_t st0 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st0.split_overlay_plane_enabled, 0, "m01 default split_overlay_plane == 0");
+    CHECK_EQ_I32(st0.overlay_commit_calls, 0, "m01 single-plane 0 overlay commits");
+
+    /* Dynamically enable dual-plane via ensure_slot_view (verifies D-02 §1 auto-sandwich activation). */
+    NSView *clip1 = prism_macos_host_ensure_slot_view(host, 1);
+    CHECK(clip1 != nil, "m01 ensure_slot_view(1) returned clip view");
+    prism_macos_host_stats_t st_en = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_en.split_overlay_plane_enabled, 1, "m01 ensure_slot_view enabled split overlay");
+    CHECK_EQ_I32(st_en.native_slots_enabled, 1, "m01 ensure_slot_view enabled native slots");
+
+    /* Open red overlay and render frame. */
+    prism_host_event_t ev_toggle_ov = prism_event_menu_command(970, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_toggle_ov), PRISM_OK, "m01 open overlay");
+
+    /* 1. defer_frame_commit + reject_pending_frame lockstep on both planes. */
+    prism_macos_host_set_defer_commit(host, 1);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_toggle_ov), PRISM_OK, "m01 deferred close overlay");
+    prism_macos_host_stats_t st_def = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_def.has_staged_commit, 1, "m01 deferred base staged");
+    CHECK_EQ_I32(st_def.has_staged_overlay_commit, 1, "m01 deferred overlay staged");
+
+    CHECK_EQ_I32(prism_macos_host_reject_pending_frame(host), PRISM_OK, "m01 reject dual-plane pending");
+    prism_macos_host_stats_t st_rej = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_rej.has_staged_commit, 0, "m01 rejected base cleared");
+    CHECK_EQ_I32(st_rej.has_staged_overlay_commit, 0, "m01 rejected overlay cleared");
+    CHECK(st_rej.overlay_rejected_frames >= 1, "m01 overlay_rejected_frames incremented");
+
+    /* Overlay pixel is still red before resync; resync now clears it. */
+    int32_t pw = 0, ph = 0;
+    prism_macos_host_get_physical_size(host, &pw, &ph);
+    size_t pbytes = (size_t)pw * (size_t)ph * 4U;
+    uint8_t *ov_px = (uint8_t *)malloc(pbytes);
+    CHECK(ov_px != NULL, "m01 alloc ov_px");
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov_px, pbytes), PRISM_OK, "m01 read pre-resync");
+    uint8_t px[4];
+    sample_pixel(ov_px, pw, ph, 70, 120, px);
+    CHECK(color_near(px, 209, 0, 5, 6), "m01 rejected overlay preserved prior red pixels");
+
+    prism_macos_host_set_defer_commit(host, 0);
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m01 resync frame after reject");
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov_px, pbytes), PRISM_OK, "m01 read post-resync");
+    sample_pixel(ov_px, pw, ph, 70, 120, px);
+    CHECK(px[3] == 0, "m01 resync cleared overlay after reject");
+    free(ov_px);
+
+    /* 2. async_gpu_flight_mode with overlay text ('Ov'). */
+    prism_macos_host_set_async_gpu_flight(host, 1);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_toggle_ov), PRISM_OK, "m01 reopen overlay async gpu");
+    prism_macos_host_stats_t st_gpu = prism_macos_host_get_stats(host);
+    CHECK(st_gpu.active_gpu_flights > 0, "m01 async_gpu_flight tracked active flights");
+    CHECK_EQ_I32(prism_macos_host_finish_gpu_flights(host), PRISM_OK, "m01 finish gpu flights");
+    prism_macos_host_set_async_gpu_flight(host, 0);
+
+    /* 3. Live resize + Retina 2x DPI hot-switch updates BOTH base & overlay backings. */
+    CHECK_EQ_I32(prism_macos_host_live_resize_to(host, 500.0, 380.0), PRISM_OK, "m01 live resize dual-plane");
+    CHECK_EQ_I32(prism_macos_host_trigger_backing_scale_change(host, 2.0), PRISM_OK, "m01 2x DPI dual-plane");
+    prism_macos_host_get_physical_size(host, &pw, &ph);
+    CHECK_EQ_I32(pw, 1000, "m01 2x phys width == 1000");
+    CHECK_EQ_I32(ph, 760, "m01 2x phys height == 760");
+    size_t pbytes2 = (size_t)pw * (size_t)ph * 4U;
+    uint8_t *ov_px2 = (uint8_t *)malloc(pbytes2);
+    CHECK(ov_px2 != NULL, "m01 alloc 2x ov_px");
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov_px2, pbytes2), PRISM_OK, "m01 read 2x overlay");
+    sample_pixel(ov_px2, pw, ph, 140, 240, px);
+    CHECK(color_near(px, 209, 0, 5, 6), "m01 2x overlay backing red at (140,240)");
+
+    /* 4. Surface loss + recovery rebuilds BOTH backings and restores red overlay. */
+    CHECK_EQ_I32(prism_macos_host_inject_surface_loss(host), PRISM_OK, "m01 inject surface loss");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_ERR_MACOS_SURFACE_LOST,
+                 "m01 render during surface loss fails cleanly");
+    CHECK_EQ_I32(prism_macos_host_recover_surface(host), PRISM_OK, "m01 recover dual-plane surface");
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov_px2, pbytes2), PRISM_OK,
+                 "m01 read recovered 2x overlay");
+    sample_pixel(ov_px2, pw, ph, 140, 240, px);
+    CHECK(color_near(px, 209, 0, 5, 6), "m01 recovered 2x overlay backing red at (140,240)");
+    free(ov_px2);
+
+    /* 5. Dynamic slot churn (50 mount/unmount cycles) keeps clip views bounded with zero leaks. */
+    prism_host_event_t ev_stress = prism_event_menu_command(977, PRISM_MENU_COMMAND_SOURCE_MENU);
+    for (int i = 0; i < 50; i++) {
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_stress), PRISM_OK, "m01 mount dyn slot");
+      prism_macos_host_stats_t st_m = prism_macos_host_get_stats(host);
+      CHECK(st_m.slot_clip_views_live <= 3, "m01 dyn slot clip views bounded <= 3");
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_stress), PRISM_OK, "m01 unmount dyn slot");
+    }
+    prism_macos_host_stats_t st_after_churn = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_after_churn.slot_clip_views_live, 2, "m01 clip views back to 2 after churn");
+
+    prism_session_diagnostics_t diag;
+    prism_macos_host_stats_t fstats;
+    size_t leaked = prism_macos_host_destroy(host, &diag, &fstats);
+    CHECK_EQ_I32((int32_t)leaked, 0, "m01 lifecycle destroy zero leaks");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "m01 lifecycle strictly clean");
+    CHECK_EQ_I32(fstats.pool_violation_count, 0, "m01 zero text pool violations");
+    CHECK_EQ_I32(fstats.reentrancy_errors, 0, "m01 zero reentrancy errors");
+    CHECK_EQ_I32(fstats.ct_live_count, 0, "m01 ct_live==0");
+  }
+  CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0,
+               "m01 lifecycle global slot clip views == 0");
+  printf("  [ok] m01_macos_dual_plane_defer_reject_resize_dpi_surface_loss_and_teardown (defer/reject/async_gpu/2x/surface_loss/churn50=OK, clip_live=0)\n");
+}
+
+static void test_m01_def01_macos_split_overlay_toggle_resize_dpi_and_stale_clear(
+    prism_macos_backend_t backend,
+    const char *label) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.enable_split_overlay_plane = 1;
+    cfg.enable_native_slots = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+    cfg.scale_factor = 1.0;
+    cfg.requested_backend = backend;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "def01 host create");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "def01 frame 0");
+
+    /* Open Layer 2 red overlay (menu cmd 970) and verify initial 1x red pixels. */
+    prism_host_event_t ev_toggle_ov = prism_event_menu_command(970, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_toggle_ov), PRISM_OK, "def01 open overlay");
+
+    int32_t pw = 0, ph = 0;
+    prism_macos_host_get_physical_size(host, &pw, &ph);
+    CHECK_EQ_I32(pw, 480, "def01 init pw == 480");
+    CHECK_EQ_I32(ph, 360, "def01 init ph == 360");
+    size_t bytes1 = (size_t)pw * (size_t)ph * 4U;
+    uint8_t *ov1 = (uint8_t *)malloc(bytes1);
+    CHECK(ov1 != NULL, "def01 alloc ov1");
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov1, bytes1), PRISM_OK,
+                 "def01 read init overlay");
+    uint8_t px[4];
+    sample_pixel(ov1, pw, ph, 70, 120, px);
+    CHECK(color_near(px, 209, 0, 5, 6), "def01 init overlay red at (70,120)");
+    free(ov1);
+
+    /* Path A: disable split overlay -> live resize (600x420) + 2x DPI -> re-enable split overlay. */
+    CHECK_EQ_I32(prism_macos_host_set_split_overlay_plane(host, 0), PRISM_OK,
+                 "def01 disable split overlay");
+    uint8_t dummy_px[16];
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, dummy_px, sizeof(dummy_px)),
+                 PRISM_ERR_INVALID_ARG,
+                 "def01 read_overlay_pixels rejected while split_overlay_plane == 0");
+
+    CHECK_EQ_I32(prism_macos_host_live_resize_to(host, 600.0, 420.0), PRISM_OK,
+                 "def01 live resize while split disabled");
+    CHECK_EQ_I32(prism_macos_host_trigger_backing_scale_change(host, 2.0), PRISM_OK,
+                 "def01 2x DPI while split disabled");
+
+    prism_macos_host_get_physical_size(host, &pw, &ph);
+    CHECK_EQ_I32(pw, 1200, "def01 2x pw == 1200");
+    CHECK_EQ_I32(ph, 840, "def01 2x ph == 840");
+
+    CHECK_EQ_I32(prism_macos_host_set_split_overlay_plane(host, 1), PRISM_OK,
+                 "def01 re-enable split overlay after resize+2x");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK,
+                 "def01 render after re-enable 1200x840");
+
+    size_t bytes2 = (size_t)pw * (size_t)ph * 4U;
+    uint8_t *ov2 = (uint8_t *)malloc(bytes2);
+    CHECK(ov2 != NULL, "def01 alloc ov2");
+    memset(ov2, 0xAB, bytes2);
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov2, bytes2), PRISM_OK,
+                 "def01 read 1200x840 overlay pixels");
+    sample_pixel(ov2, pw, ph, 140, 240, px);
+    CHECK(color_near(px, 209, 0, 5, 6),
+          "def01 re-enabled 1200x840 overlay backing red at (140,240)");
+    sample_pixel(ov2, pw, ph, 340, 240, px);
+    CHECK(px[0] == 0 && px[1] == 0 && px[2] == 0 && px[3] == 0,
+          "def01 re-enabled 1200x840 transparent at (340,240)");
+    free(ov2);
+
+    /* Path B: disable split overlay -> close overlay -> PRISM_EVENT_TAG_RESIZE -> re-enable: ZERO stale pixels. */
+    CHECK_EQ_I32(prism_macos_host_set_split_overlay_plane(host, 0), PRISM_OK,
+                 "def01 disable before resize+close");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_toggle_ov), PRISM_OK,
+                 "def01 close overlay while disabled");
+    prism_host_event_t ev_res = prism_event_resize(520.0, 380.0, 1.0);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_res), PRISM_OK,
+                 "def01 PRISM_EVENT_TAG_RESIZE 520x380@1x while disabled");
+    prism_macos_host_get_physical_size(host, &pw, &ph);
+    CHECK_EQ_I32(pw, 520, "def01 resized pw == 520");
+    CHECK_EQ_I32(ph, 380, "def01 resized ph == 380");
+
+    CHECK_EQ_I32(prism_macos_host_set_split_overlay_plane(host, 1), PRISM_OK,
+                 "def01 re-enable after PRISM_EVENT_TAG_RESIZE");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK,
+                 "def01 render closed overlay after re-enable");
+    size_t bytes3 = (size_t)pw * (size_t)ph * 4U;
+    uint8_t *ov3 = (uint8_t *)malloc(bytes3);
+    CHECK(ov3 != NULL, "def01 alloc ov3");
+    memset(ov3, 0xCD, bytes3);
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov3, bytes3), PRISM_OK,
+                 "def01 read 520x380 closed overlay");
+    sample_pixel(ov3, pw, ph, 70, 120, px);
+    CHECK(px[0] == 0 && px[1] == 0 && px[2] == 0 && px[3] == 0,
+          "def01 zero stale red pixels after disable+close+resize+re-enable");
+
+    /* Path C: open overlay -> disable -> surface_loss -> re-enable -> recover_surface. */
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_toggle_ov), PRISM_OK,
+                 "def01 reopen overlay before surface loss");
+    CHECK_EQ_I32(prism_macos_host_set_split_overlay_plane(host, 0), PRISM_OK,
+                 "def01 disable before surface loss");
+    CHECK_EQ_I32(prism_macos_host_inject_surface_loss(host), PRISM_OK,
+                 "def01 inject surface loss while disabled");
+    CHECK_EQ_I32(prism_macos_host_set_split_overlay_plane(host, 1), PRISM_OK,
+                 "def01 re-enable while surface lost");
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov3, bytes3), PRISM_ERR_INVALID_ARG,
+                 "def01 read_overlay_pixels rejected while surface lost");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_ERR_MACOS_SURFACE_LOST,
+                 "def01 render fails cleanly while surface lost");
+    CHECK_EQ_I32(prism_macos_host_recover_surface(host), PRISM_OK,
+                 "def01 recover_surface rebuilds base+overlay");
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov3, bytes3), PRISM_OK,
+                 "def01 read recovered 520x380 overlay");
+    sample_pixel(ov3, pw, ph, 70, 120, px);
+    CHECK(color_near(px, 209, 0, 5, 6), "def01 recovered overlay red at (70,120)");
+    sample_pixel(ov3, pw, ph, 170, 120, px);
+    CHECK(px[0] == 0 && px[1] == 0 && px[2] == 0 && px[3] == 0,
+          "def01 recovered overlay transparent at (170,120)");
+    free(ov3);
+
+    prism_session_diagnostics_t diag;
+    prism_macos_host_stats_t fstats;
+    size_t leaked = prism_macos_host_destroy(host, &diag, &fstats);
+    CHECK_EQ_I32((int32_t)leaked, 0, "def01 destroy zero leaks");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "def01 strictly clean");
+    CHECK_EQ_I32(fstats.pool_violation_count, 0, "def01 zero pool violations");
+    CHECK_EQ_I32(fstats.reentrancy_errors, 0, "def01 zero reentrancy errors");
+    CHECK_EQ_I32(fstats.ct_live_count, 0, "def01 ct_live==0");
+  }
+  CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0,
+               "def01 global slot clip views == 0");
+  printf("  [ok] m01_def01_macos_split_overlay_toggle_resize_dpi_and_stale_clear [%s] (1->0->resize/2x/loss->1=OK, stale=0, clip_live=0)\n",
+         label);
+}
+
+static void test_m01_def02_macos_overlay_only_failure_atomic_scene_held_and_async_gpu_resync(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.enable_split_overlay_plane = 1;
+    cfg.enable_native_slots = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+    cfg.scale_factor = 1.0;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "def02 host create");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "def02 frame 0");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "Base=0 Ov=0 Cl=0") > 0,
+          "def02 initial base text confirmed");
+
+    /* Open red overlay so both Layer 0 ("Base=0 Ov=0 Cl=0") and Layer 2 ("Ov") are live. */
+    prism_host_event_t ev_toggle_ov = prism_event_menu_command(970, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_toggle_ov), PRISM_OK, "def02 open overlay");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "Ov") > 0,
+          "def02 initial overlay text confirmed");
+
+    /* Subcase 1: async_gpu_flight_mode == 1, base has scene_retired, ONLY overlay raster fails. */
+    prism_macos_host_set_async_gpu_flight(host, 1);
+    CHECK_EQ_I32(prism_macos_host_set_fail_next_overlay_raster_for_test(host, 1), PRISM_OK,
+                 "def02 arm overlay-only failure (async)");
+    int32_t fail_rc = prism_macos_host_send_window_mouse_down(
+        host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+    CHECK_EQ_I32(fail_rc, PRISM_ERR_MACOS_SURFACE_LOST,
+                 "def02 async overlay-only failure returns SURFACE_LOST");
+
+    prism_macos_host_stats_t st_fail = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_fail.has_staged_commit, 0, "def02 async base staged cleared on overlay fail");
+    CHECK_EQ_I32(st_fail.has_staged_overlay_commit, 0, "def02 async overlay staged cleared");
+    CHECK_EQ_I32(st_fail.active_gpu_flights, 0,
+                 "def02 async zero leaked base gpu_flights on overlay fail");
+    CHECK(st_fail.overlay_rejected_frames >= 1, "def02 async overlay_rejected_frames >= 1");
+    CHECK_EQ_I32(st_fail.pool_violation_count, 0, "def02 async zero pool violations on fail");
+
+    /* Resync frame re-emits scene_retired: MUST succeed with ZERO PRISM_ERR_POOL_VIOLATION! */
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK,
+                 "def02 async resync frame succeeds");
+    prism_macos_host_stats_t st_resync = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_resync.pool_violation_count, 0,
+                 "def02 async zero pool violations after resync");
+    CHECK(st_resync.active_gpu_flights > 0, "def02 async resync queued gpu flights");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "Base=0 Ov=1 Cl=0") > 0,
+          "def02 async resync committed Base=0 Ov=1 Cl=0");
+    CHECK_EQ_I32(prism_macos_host_finish_gpu_flights(host), PRISM_OK,
+                 "def02 async finish gpu flights");
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_up(
+        host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "def02 async mouse up");
+    CHECK_EQ_I32(prism_macos_host_finish_gpu_flights(host), PRISM_OK,
+                 "def02 async finish mouse-up gpu flights");
+
+    /* Subcase 2: async_gpu_flight_mode == 0 (sync), base has scene_retired, ONLY overlay fails. */
+    prism_macos_host_set_async_gpu_flight(host, 0);
+    CHECK_EQ_I32(prism_macos_host_set_fail_next_overlay_raster_for_test(host, 1), PRISM_OK,
+                 "def02 arm overlay-only failure (sync)");
+    fail_rc = prism_macos_host_send_window_mouse_down(
+        host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+    CHECK_EQ_I32(fail_rc, PRISM_ERR_MACOS_SURFACE_LOST,
+                 "def02 sync overlay-only failure returns SURFACE_LOST");
+    prism_macos_host_stats_t st_sync_fail = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_sync_fail.has_staged_commit, 0, "def02 sync base staged cleared");
+    CHECK_EQ_I32(st_sync_fail.has_staged_overlay_commit, 0, "def02 sync overlay staged cleared");
+    CHECK_EQ_I32(st_sync_fail.pool_violation_count, 0, "def02 sync zero pool violations on fail");
+
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK,
+                 "def02 sync resync frame succeeds");
+    prism_macos_host_stats_t st_sync_resync = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_sync_resync.pool_violation_count, 0,
+                 "def02 sync zero pool violations after resync");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "Base=0 Ov=2 Cl=0") > 0,
+          "def02 sync resync committed Base=0 Ov=2 Cl=0");
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_up(
+        host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0), PRISM_OK, "def02 sync mouse up");
+
+    /* Verify overlay pixels intact after both resyncs. */
+    int32_t pw = 0, ph = 0;
+    prism_macos_host_get_physical_size(host, &pw, &ph);
+    size_t pbytes = (size_t)pw * (size_t)ph * 4U;
+    uint8_t *ov_px = (uint8_t *)malloc(pbytes);
+    CHECK(ov_px != NULL, "def02 alloc ov_px");
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov_px, pbytes), PRISM_OK,
+                 "def02 read overlay pixels after resync");
+    uint8_t px[4];
+    sample_pixel(ov_px, pw, ph, 70, 120, px);
+    CHECK(color_near(px, 209, 0, 5, 6), "def02 overlay red at (70,120) after resync");
+    free(ov_px);
+
+    prism_session_diagnostics_t diag;
+    prism_macos_host_stats_t fstats;
+    size_t leaked = prism_macos_host_destroy(host, &diag, &fstats);
+    CHECK_EQ_I32((int32_t)leaked, 0, "def02 destroy zero text pool leaks");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "def02 strictly clean");
+    CHECK_EQ_I32(fstats.pool_violation_count, 0, "def02 final zero pool violations");
+    CHECK_EQ_I32(fstats.reentrancy_errors, 0, "def02 final zero reentrancy errors");
+    CHECK_EQ_I32(fstats.ct_live_count, 0, "def02 ct_live==0");
+  }
+  CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0,
+               "def02 global slot clip views == 0");
+  printf("  [ok] m01_def02_macos_overlay_only_failure_atomic_scene_held_and_async_gpu_resync (async/sync overlay-fail->resync->destroy: violations=0, leaked=0)\n");
+}
+
+static void test_m01_def03_macos_deferred_split_overlay_toggle_lockstep_and_resync(
+    int32_t async_gpu,
+    const char *label) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.enable_split_overlay_plane = 1;
+    cfg.enable_native_slots = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+    cfg.scale_factor = 1.0;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "def03 host create");
+    prism_macos_host_set_async_gpu_flight(host, async_gpu);
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "def03 frame 0");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "Base=0 Ov=0 Cl=0") > 0,
+          "def03 initial base text confirmed");
+
+    /* Open red overlay so both Layer 0 ("Base=0 Ov=0 Cl=0") and Layer 2 ("Ov") are active. */
+    prism_host_event_t ev_toggle_ov = prism_event_menu_command(970, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_toggle_ov), PRISM_OK,
+                 "def03 open overlay");
+
+    /*
+     * Combo A (exact DEF-03): defer_frame_commit == 1, dual-plane staged candidate with
+     * scene_retired (has_staged_commit == 1 && has_staged_overlay_commit == 1) ->
+     * set_split_overlay_plane(0) -> commit_pending_frame -> next render_frame.
+     */
+    prism_macos_host_set_defer_commit(host, 1);
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(
+                     host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "def03 combo A deferred overlay click");
+    prism_macos_host_stats_t st_a0 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_a0.has_staged_commit, 1, "def03 combo A base staged");
+    CHECK_EQ_I32(st_a0.has_staged_overlay_commit, 1, "def03 combo A overlay staged");
+
+    CHECK_EQ_I32(prism_macos_host_set_split_overlay_plane(host, 0), PRISM_OK,
+                 "def03 combo A disable split overlay while dual-plane staged");
+    prism_macos_host_stats_t st_a1 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_a1.has_staged_commit, 0,
+                 "def03 combo A paired-rejected base staged commit");
+    CHECK_EQ_I32(st_a1.has_staged_overlay_commit, 0,
+                 "def03 combo A paired-rejected overlay staged commit");
+    CHECK_EQ_I32(prism_macos_host_commit_pending_frame(host), PRISM_ERR_NO_PENDING_COMMIT,
+                 "def03 combo A commit_pending_frame returns NO_PENDING_COMMIT");
+
+    prism_macos_host_set_defer_commit(host, 0);
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK,
+                 "def03 combo A resync render_frame succeeds with 0 pool violations");
+    prism_macos_host_stats_t st_a2 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_a2.pool_violation_count, 0, "def03 combo A pool_violation_count == 0");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "Base=0 Ov=1 Cl=0") > 0,
+          "def03 combo A resync committed Base=0 Ov=1 Cl=0");
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_up(
+                     host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "def03 combo A mouse up");
+
+    /*
+     * Combo B: single-plane deferred candidate (has_staged_commit == 1 &&
+     * has_staged_overlay_commit == 0, with scene_retired) -> set_split_overlay_plane(0).
+     */
+    prism_macos_host_set_defer_commit(host, 1);
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(
+                     host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "def03 combo B deferred single-plane click");
+    prism_macos_host_stats_t st_b0 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_b0.has_staged_commit, 1, "def03 combo B base staged");
+    CHECK_EQ_I32(st_b0.has_staged_overlay_commit, 0, "def03 combo B overlay not staged");
+
+    CHECK_EQ_I32(prism_macos_host_set_split_overlay_plane(host, 0), PRISM_OK,
+                 "def03 combo B idempotent disable split overlay");
+    prism_macos_host_stats_t st_b1 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_b1.has_staged_commit, 0, "def03 combo B base staged cleared");
+    CHECK_EQ_I32(prism_macos_host_commit_pending_frame(host), PRISM_ERR_NO_PENDING_COMMIT,
+                 "def03 combo B commit_pending_frame returns NO_PENDING_COMMIT");
+
+    prism_macos_host_set_defer_commit(host, 0);
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK,
+                 "def03 combo B resync render_frame succeeds");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).pool_violation_count, 0,
+                 "def03 combo B pool_violation_count == 0");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "Base=0 Ov=2 Cl=0") > 0,
+          "def03 combo B resync committed Base=0 Ov=2 Cl=0");
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_up(
+                     host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "def03 combo B mouse up");
+
+    /*
+     * Combo C: single-plane deferred candidate (has_staged_commit == 1 &&
+     * has_staged_overlay_commit == 0, with scene_retired) -> set_split_overlay_plane(1).
+     */
+    prism_macos_host_set_defer_commit(host, 1);
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(
+                     host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "def03 combo C deferred single-plane click");
+    prism_macos_host_stats_t st_c0 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_c0.has_staged_commit, 1, "def03 combo C base staged");
+    CHECK_EQ_I32(st_c0.has_staged_overlay_commit, 0, "def03 combo C overlay not staged");
+
+    CHECK_EQ_I32(prism_macos_host_set_split_overlay_plane(host, 1), PRISM_OK,
+                 "def03 combo C enable split overlay while single-plane staged");
+    prism_macos_host_stats_t st_c1 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_c1.has_staged_commit, 0, "def03 combo C base staged cleared");
+    CHECK_EQ_I32(st_c1.has_staged_overlay_commit, 0, "def03 combo C overlay staged cleared");
+    CHECK_EQ_I32(prism_macos_host_commit_pending_frame(host), PRISM_ERR_NO_PENDING_COMMIT,
+                 "def03 combo C commit_pending_frame returns NO_PENDING_COMMIT");
+
+    prism_macos_host_set_defer_commit(host, 0);
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK,
+                 "def03 combo C resync dual-plane render_frame succeeds");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).pool_violation_count, 0,
+                 "def03 combo C pool_violation_count == 0");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "Base=0 Ov=3 Cl=0") > 0,
+          "def03 combo C resync committed Base=0 Ov=3 Cl=0");
+
+    int32_t pw = 0, ph = 0;
+    prism_macos_host_get_physical_size(host, &pw, &ph);
+    size_t pbytes = (size_t)pw * (size_t)ph * 4U;
+    uint8_t *ov_px = (uint8_t *)malloc(pbytes);
+    CHECK(ov_px != NULL, "def03 alloc ov_px");
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov_px, pbytes), PRISM_OK,
+                 "def03 combo C read overlay pixels");
+    uint8_t px[4];
+    sample_pixel(ov_px, pw, ph, 70, 120, px);
+    CHECK(color_near(px, 209, 0, 5, 6), "def03 combo C overlay red at (70,120)");
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_up(
+                     host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "def03 combo C mouse up");
+
+    /*
+     * Combo D: single-plane deferred candidate -> implicit enable via ensure_slot_view(host, 1).
+     */
+    CHECK_EQ_I32(prism_macos_host_set_split_overlay_plane(host, 0), PRISM_OK,
+                 "def03 combo D switch to single-plane");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK,
+                 "def03 combo D render single-plane baseline");
+
+    prism_macos_host_set_defer_commit(host, 1);
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(
+                     host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "def03 combo D deferred click");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).has_staged_commit, 1,
+                 "def03 combo D base staged");
+    NSView *clip1 = prism_macos_host_ensure_slot_view(host, 1);
+    CHECK(clip1 != nil, "def03 combo D ensure_slot_view(1) succeeded");
+    prism_macos_host_stats_t st_d1 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_d1.split_overlay_plane_enabled, 1,
+                 "def03 combo D ensure_slot_view enabled split overlay");
+    CHECK_EQ_I32(st_d1.has_staged_commit, 0,
+                 "def03 combo D ensure_slot_view paired-rejected base staged commit");
+    CHECK_EQ_I32(prism_macos_host_commit_pending_frame(host), PRISM_ERR_NO_PENDING_COMMIT,
+                 "def03 combo D commit_pending_frame returns NO_PENDING_COMMIT");
+
+    prism_macos_host_set_defer_commit(host, 0);
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK,
+                 "def03 combo D resync render_frame succeeds");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).pool_violation_count, 0,
+                 "def03 combo D pool_violation_count == 0");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "Base=0 Ov=4 Cl=0") > 0,
+          "def03 combo D resync committed Base=0 Ov=4 Cl=0");
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov_px, pbytes), PRISM_OK,
+                 "def03 combo D read overlay pixels");
+    sample_pixel(ov_px, pw, ph, 70, 120, px);
+    CHECK(color_near(px, 209, 0, 5, 6), "def03 combo D overlay red at (70,120)");
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_up(
+                     host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "def03 combo D mouse up");
+
+    /*
+     * Combo E: dual-plane deferred candidate (1 -> 1 idempotent set_split_overlay_plane(1)).
+     */
+    prism_macos_host_set_defer_commit(host, 1);
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(
+                     host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "def03 combo E deferred dual-plane click");
+    prism_macos_host_stats_t st_e0 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_e0.has_staged_commit, 1, "def03 combo E base staged");
+    CHECK_EQ_I32(st_e0.has_staged_overlay_commit, 1, "def03 combo E overlay staged");
+    CHECK_EQ_I32(prism_macos_host_set_split_overlay_plane(host, 1), PRISM_OK,
+                 "def03 combo E idempotent enable split overlay");
+    prism_macos_host_stats_t st_e1 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_e1.has_staged_commit, 0, "def03 combo E base staged cleared");
+    CHECK_EQ_I32(st_e1.has_staged_overlay_commit, 0, "def03 combo E overlay staged cleared");
+    CHECK_EQ_I32(prism_macos_host_commit_pending_frame(host), PRISM_ERR_NO_PENDING_COMMIT,
+                 "def03 combo E commit_pending_frame returns NO_PENDING_COMMIT");
+    prism_macos_host_set_defer_commit(host, 0);
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK,
+                 "def03 combo E resync render_frame succeeds");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).pool_violation_count, 0,
+                 "def03 combo E pool_violation_count == 0");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "Base=0 Ov=5 Cl=0") > 0,
+          "def03 combo E resync committed Base=0 Ov=5 Cl=0");
+    CHECK_EQ_I32(prism_macos_host_read_overlay_pixels(host, ov_px, pbytes), PRISM_OK,
+                 "def03 combo E read overlay pixels");
+    sample_pixel(ov_px, pw, ph, 70, 120, px);
+    CHECK(color_near(px, 209, 0, 5, 6), "def03 combo E overlay red at (70,120)");
+    free(ov_px);
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_up(
+                     host, 70.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "def03 combo E mouse up");
+
+    if (async_gpu) {
+      CHECK_EQ_I32(prism_macos_host_finish_gpu_flights(host), PRISM_OK,
+                   "def03 finish all async gpu flights");
+      CHECK_EQ_I32(prism_macos_host_get_stats(host).active_gpu_flights, 0,
+                   "def03 active_gpu_flights == 0");
+    }
+
+    prism_session_diagnostics_t diag;
+    prism_macos_host_stats_t fstats;
+    size_t leaked = prism_macos_host_destroy(host, &diag, &fstats);
+    CHECK_EQ_I32((int32_t)leaked, 0, "def03 destroy zero text pool leaks");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "def03 strictly clean");
+    CHECK_EQ_I32(fstats.pool_violation_count, 0, "def03 final zero pool violations");
+    CHECK_EQ_I32(fstats.reentrancy_errors, 0, "def03 final zero reentrancy errors");
+    CHECK_EQ_I32(fstats.ct_live_count, 0, "def03 ct_live==0");
+    CHECK_EQ_I32(fstats.image_live_count, 0, "def03 image_live==0");
+  }
+  CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0,
+               "def03 global slot clip views == 0");
+  printf("  [ok] m01_def03_macos_deferred_split_overlay_toggle_lockstep_and_resync [%s] (1->0/0->0/0->1/ensure_slot_view: violations=0, leaked=0)\n",
+         label);
+}
+
+/* ---- Q-02 M-02.1: Non-activating child NSPanel, IME preservation, outside-click & deferred lifecycle ---- */
+
+typedef struct m02_dismiss_obs_rec {
+  int32_t count;
+  int32_t ids[16];
+} m02_dismiss_obs_rec_t;
+
+static void m02_test_dismiss_observer(
+    void *user_data,
+    prism_macos_host_t *host,
+    int32_t popup_id) {
+  (void)host;
+  m02_dismiss_obs_rec_t *r = (m02_dismiss_obs_rec_t *)user_data;
+  if (r->count < 16) {
+    r->ids[r->count] = popup_id;
+  }
+  r->count += 1;
+}
+
+typedef struct m02_delegate_rec {
+  int32_t open_calls;
+  int32_t open_app_kind;
+  double open_w;
+  double open_h;
+  uint32_t open_flags;
+  char open_title[128];
+  int32_t open_is_alive_rc;
+  int32_t close_calls;
+  int32_t close_force;
+  int32_t close_is_alive_rc;
+  int32_t close_window_on_callback;
+} m02_delegate_rec_t;
+
+static int32_t m02_delegate_on_open_window(
+    void *user_data,
+    prism_macos_host_t *parent_host,
+    int32_t app_kind,
+    double width,
+    double height,
+    const char *title_utf8,
+    uint32_t flags) {
+  m02_delegate_rec_t *r = (m02_delegate_rec_t *)user_data;
+  r->open_calls += 1;
+  r->open_app_kind = app_kind;
+  r->open_w = width;
+  r->open_h = height;
+  r->open_flags = flags;
+  if (title_utf8 != NULL) {
+    snprintf(r->open_title, sizeof(r->open_title), "%s", title_utf8);
+  }
+  r->open_is_alive_rc =
+      prism_bridge_window_is_alive(prism_macos_host_get_window_handle(parent_host));
+  return PRISM_OK;
+}
+
+static int32_t m02_delegate_on_close_window(
+    void *user_data,
+    prism_macos_host_t *host,
+    int32_t force) {
+  m02_delegate_rec_t *r = (m02_delegate_rec_t *)user_data;
+  r->close_calls += 1;
+  r->close_force = force;
+  r->close_is_alive_rc =
+      prism_bridge_window_is_alive(prism_macos_host_get_window_handle(host));
+  if (r->close_window_on_callback) {
+    (void)prism_macos_host_close_window(host, NULL);
+  }
+  return PRISM_OK;
+}
+
+static void test_m02_macos_child_nspanel_coords_ime_preservation_and_headless_guarantee(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.enable_split_overlay_plane = 1;
+    cfg.enable_native_slots = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+    cfg.scale_factor = 1.0;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "m02_1 create host");
+    CHECK_EQ_I32(prism_macos_host_set_window_origin(host, 200.0, 300.0), PRISM_OK, "m02_1 set origin");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m02_1 render frame 0");
+
+    NSWindow *parent_win = prism_macos_host_get_nswindow(host);
+    NSView *base_view = prism_macos_host_get_nsview(host);
+    CHECK(parent_win != nil && base_view != nil, "m02_1 parent window and base view live");
+    [parent_win makeFirstResponder:base_view];
+    CHECK([parent_win firstResponder] == base_view, "m02_1 baseView is initial firstResponder");
+
+    /* Start CJK IME markedText composition in parent editor ("你好"). */
+    const uint16_t cjk_marked[2] = { 0x4F60, 0x597D };
+    CHECK_EQ_I32(prism_macos_host_ime_set_marked_text(host, cjk_marked, 2, 2, 0, -1, 0), PRISM_OK,
+                 "m02_1 set CJK markedText");
+    CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 1, "m02_1 hasMarkedText == 1 before popup");
+    int32_t mloc = -1, mlen = -1;
+    CHECK_EQ_I32(prism_macos_host_ime_marked_range(host, &mloc, &mlen), 1, "m02_1 markedRange before");
+    CHECK_EQ_I32(mlen, 2, "m02_1 markedRange length == 2");
+
+    /* Open child popup 1 via MenuCommand 979 (x=20, y=300, w=200, h=120 => extends 60pt below 360pt parent!). */
+    NSApplicationActivationPolicy policy_before = [NSApp activationPolicy];
+    prism_host_event_t ev_open1 = prism_event_menu_command(979, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_open1), PRISM_OK, "m02_1 dispatch OpenChildPopup(1)");
+
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 1), 1, "m02_1 popup 1 visible");
+    NSPanel *panel = prism_macos_host_get_child_popup_panel(host, 1);
+    NSView *pcontent = prism_macos_host_get_child_popup_content_view(host, 1);
+    CHECK(panel != nil && pcontent != nil, "m02_1 panel and contentView created");
+    CHECK(([panel styleMask] & (NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable)) == 0,
+          "m02_1 panel borderless (no title/chrome bits)");
+    CHECK(([panel styleMask] & NSWindowStyleMaskNonactivatingPanel) != 0, "m02_1 panel nonactivating");
+    CHECK([panel becomesKeyOnlyIfNeeded] == YES, "m02_1 becomesKeyOnlyIfNeeded == YES");
+    CHECK([panel isOpaque] == NO, "m02_1 panel opaque == NO");
+    CHECK([[panel backgroundColor] isEqual:[NSColor clearColor]], "m02_1 panel clearColor bg");
+    CHECK([panel hasShadow] == YES, "m02_1 panel hasShadow == YES");
+    CHECK([panel isReleasedWhenClosed] == NO, "m02_1 panel releasedWhenClosed == NO");
+    CHECK([panel canBecomeKeyWindow] == NO, "m02_1 panel cannot steal keyWindow");
+    CHECK([panel isKeyWindow] == NO, "m02_1 panel is not keyWindow");
+    CHECK([pcontent isFlipped] == YES, "m02_1 contentView isFlipped == YES");
+    CHECK([pcontent isOpaque] == NO, "m02_1 contentView isOpaque == NO");
+    CHECK([[parent_win childWindows] containsObject:panel], "m02_1 panel attached as child window");
+
+    /* HEADLESS zero-onscreen & zero-activation guarantee. */
+    CHECK([parent_win isVisible] == NO, "m02_1 headless parent stays offscreen");
+    CHECK([panel isVisible] == NO, "m02_1 headless panel stays offscreen");
+    CHECK([NSApp activationPolicy] == policy_before,
+          "m02_1 headless popup did not mutate app activation policy");
+
+    /* Mount an arbitrary content subview inside child popup transparent contentView. */
+    PrismTestClickCountView *popup_inner =
+        [[PrismTestClickCountView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 200.0, 120.0)];
+    [pcontent addSubview:popup_inner];
+    CHECK([popup_inner superview] == pcontent, "m02_1 custom view mounted in child popup contentView");
+
+    /* Exact screen coordinate conversion & extending below parent window bottom edge. */
+    prism_rect_t parent_screen, popup_screen;
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(host, &parent_screen), PRISM_OK,
+                 "m02_1 parent content screen rect");
+    CHECK_EQ_I32(prism_macos_host_get_child_popup_screen_rect(host, 1, &popup_screen), PRISM_OK,
+                 "m02_1 popup 1 screen rect");
+    CHECK(fabs(popup_screen.x - (parent_screen.x + 20.0)) < 1e-3, "m02_1 popup x == parent.x + 20");
+    CHECK(fabs(popup_screen.y - (parent_screen.y - 60.0)) < 1e-3, "m02_1 popup y == parent.y - 60 (below bottom)");
+    CHECK(popup_screen.y < parent_screen.y, "m02_1 popup extends below parent bottom edge");
+    CHECK(fabs(popup_screen.width - 200.0) < 1e-3 && fabs(popup_screen.height - 120.0) < 1e-3,
+          "m02_1 popup size 200x120");
+
+    /* Parent editor firstResponder & CJK IME markedText MUST be completely preserved! */
+    CHECK([parent_win firstResponder] == base_view, "m02_1 firstResponder still baseView after popup open");
+    CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 1, "m02_1 IME markedText preserved after popup open");
+    int32_t mloc2 = -1, mlen2 = -1;
+    CHECK_EQ_I32(prism_macos_host_ime_marked_range(host, &mloc2, &mlen2), 1, "m02_1 markedRange after open");
+    CHECK_EQ_I32(mloc2, mloc, "m02_1 markedRange location unchanged");
+    CHECK_EQ_I32(mlen2, 2, "m02_1 markedRange length still 2");
+
+    /* Update child popup 1 frame (MenuCommand 983: x=40, y=320, w=220, h=130, visible=true) while IME active. */
+    prism_host_event_t ev_upd1 = prism_event_menu_command(983, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_upd1), PRISM_OK, "m02_1 dispatch UpdateChildPopup1");
+    CHECK_EQ_I32(prism_macos_host_get_child_popup_screen_rect(host, 1, &popup_screen), PRISM_OK,
+                 "m02_1 updated popup 1 screen rect");
+    CHECK(fabs(popup_screen.x - (parent_screen.x + 40.0)) < 1e-3, "m02_1 updated x == parent.x + 40");
+    CHECK(fabs(popup_screen.y - (parent_screen.y - 90.0)) < 1e-3, "m02_1 updated y == parent.y - 90");
+    CHECK(fabs(popup_screen.width - 220.0) < 1e-3 && fabs(popup_screen.height - 130.0) < 1e-3,
+          "m02_1 updated size 220x130");
+    CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 1, "m02_1 IME markedText preserved after update");
+    CHECK([parent_win firstResponder] == base_view, "m02_1 firstResponder preserved after update");
+
+    /* Commit CJK IME composition while popup is open. */
+    const uint16_t cjk_commit[4] = { 0x4F60, 0x597D, 0x4E16, 0x754C };
+    CHECK_EQ_I32(prism_macos_host_ime_insert_text(host, cjk_commit, 4, -1, 0), PRISM_OK,
+                 "m02_1 commit CJK IME while popup open");
+    CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 0, "m02_1 IME committed cleanly");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 1), 1, "m02_1 popup still visible after IME commit");
+
+    /* Hide via 980, re-show via 983, repeat open via 979: panel reused with child_popups_live == 1. */
+    prism_host_event_t ev_close1 = prism_event_menu_command(980, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_close1), PRISM_OK, "m02_1 hide popup 1");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 1), 0, "m02_1 popup 1 hidden");
+    CHECK(![[parent_win childWindows] containsObject:panel], "m02_1 hidden panel detached from childWindows");
+    prism_macos_host_stats_t st_hidden = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_hidden.child_popups_visible, 0, "m02_1 visible == 0 when hidden");
+    CHECK_EQ_I32(st_hidden.child_popup_outside_monitor_active, 0, "m02_1 monitor removed when 0 visible");
+
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_open1), PRISM_OK, "m02_1 repeat open popup 1");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 1), 1, "m02_1 popup 1 re-opened");
+    CHECK(prism_macos_host_get_child_popup_panel(host, 1) == panel, "m02_1 panel reused without leak");
+    prism_macos_host_stats_t st_reopen = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_reopen.child_popups_live, 1, "m02_1 child_popups_live == 1 after repeat open");
+    CHECK_EQ_I32(st_reopen.child_popup_outside_monitor_active, 1, "m02_1 monitor active when reopened");
+
+    panel = nil;
+    pcontent = nil;
+    popup_inner = nil;
+    prism_session_diagnostics_t diag;
+    prism_macos_host_stats_t fstats;
+    size_t leaked = prism_macos_host_destroy(host, &diag, &fstats);
+    CHECK_EQ_I32((int32_t)leaked, 0, "m02_1 zero text pool leaks");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "m02_1 strictly clean");
+    CHECK_EQ_I32(fstats.reentrancy_errors, 0, "m02_1 zero reentrancy errors");
+    CHECK_EQ_I32(fstats.child_popups_live, 0, "m02_1 child_popups_live == 0");
+    CHECK_EQ_I32(fstats.child_popups_visible, 0, "m02_1 child_popups_visible == 0");
+    CHECK_EQ_I32(fstats.child_popup_outside_monitor_active, 0, "m02_1 monitor inactive at teardown");
+    CHECK_EQ_I32(fstats.ct_live_count, 0, "m02_1 ct_live == 0");
+  }
+  CHECK_EQ_I32(prism_macos_host_global_child_popup_live_count(), 0, "m02_1 global child_popups == 0");
+  CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0, "m02_1 global clip views == 0");
+  printf("  [ok] m02_macos_child_nspanel_coords_ime_preservation_and_headless_guarantee (below_bottom=1, ime_preserved=1, headless_vis=0, popups_live=0)\n");
+}
+
+static void test_m02_macos_child_nspanel_outside_click_anchor_layer1_and_outside_parent(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.enable_split_overlay_plane = 1;
+    cfg.enable_native_slots = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+    cfg.scale_factor = 1.0;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "m02_2 create host");
+    CHECK_EQ_I32(prism_macos_host_set_window_origin(host, 240.0, 320.0), PRISM_OK, "m02_2 set origin");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m02_2 render frame 0");
+    int32_t pop0_id = prism_macos_host_find_drawn_text_id_ascii(host, "PopD=0 Last=0");
+    CHECK(pop0_id > 0, "m02_2 initial PopD=0 Last=0");
+    int32_t base0_id = prism_macos_host_find_drawn_text_id_ascii(host, "Base=0 Ov=0 Cl=0");
+    CHECK(base0_id > 0, "m02_2 initial Base=0 Ov=0 Cl=0");
+
+    /* Attach Layer 1 external click-counting NSView to slot 1 (20, 70, 200, 100). */
+    PrismTestClickCountView *ext_view = [[PrismTestClickCountView alloc] initWithFrame:NSZeroRect];
+    CHECK_EQ_I32(prism_macos_host_attach_external_view(host, 1, ext_view), PRISM_OK,
+                 "m02_2 attach Layer 1 external view");
+
+    m02_dismiss_obs_rec_t obs;
+    memset(&obs, 0, sizeof(obs));
+    prism_macos_host_set_child_popup_dismiss_observer(host, m02_test_dismiss_observer, &obs);
+
+    /* Register anchor rect covering editor/address bar (12, 12, 240, 36) BEFORE opening popup 1. */
+    CHECK_EQ_I32(prism_macos_host_set_child_popup_anchor_rect(host, 1, 12.0, 12.0, 240.0, 36.0),
+                 PRISM_OK, "m02_2 set anchor rect for popup 1");
+    CHECK_EQ_I32(prism_macos_host_set_child_popup_anchor_rect(host, 0, 0.0, 0.0, 10.0, 10.0),
+                 PRISM_ERR_INVALID_ARG, "m02_2 reject popup_id=0 anchor");
+
+    prism_host_event_t ev_open1 = prism_event_menu_command(979, PRISM_MENU_COMMAND_SOURCE_MENU);
+    prism_host_event_t ev_open2 = prism_event_menu_command(982, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_open1), PRISM_OK, "m02_2 open popup 1");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 1), 1, "m02_2 popup 1 visible");
+
+    prism_rect_t parent_screen, popup1_screen;
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(host, &parent_screen), PRISM_OK,
+                 "m02_2 parent screen rect");
+    CHECK_EQ_I32(prism_macos_host_get_child_popup_screen_rect(host, 1, &popup1_screen), PRISM_OK,
+                 "m02_2 popup 1 screen rect");
+
+    /* 1. Click INSIDE child NSPanel -> exempt (NOT dismissed). */
+    CHECK_EQ_I32(prism_macos_host_send_screen_mouse_down(
+                     host, popup1_screen.x + 50.0, popup1_screen.y + 40.0,
+                     PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m02_2 click inside popup 1");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 1), 1, "m02_2 inside popup click exempt");
+    CHECK_EQ_I32(obs.count, 0, "m02_2 observer count == 0 after inside-popup click");
+
+    /* 2. Click INSIDE registered anchor rect (logical 60, 24) -> exempt (NOT dismissed). */
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(host, 60.0, 24.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m02_2 click inside anchor rect");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 1), 1, "m02_2 anchor rect click exempt");
+    CHECK_EQ_I32(obs.count, 0, "m02_2 observer count == 0 after anchor click");
+
+    /* 3. Click on Layer 1 external NSView (logical 150, 120) -> dismisses popup 1 via ChildPopupDismissRequested(1)
+     *    WITHOUT faking PointerDown to Layer 0, while Layer 1 external NSView still receives its real click! */
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(host, 150.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m02_2 click on Layer 1 external view");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 1), 0, "m02_2 Layer 1 click dismissed popup 1");
+    CHECK_EQ_I32(obs.count, 1, "m02_2 observer fired once on Layer 1 click");
+    CHECK_EQ_I32(obs.ids[0], 1, "m02_2 observer popup_id == 1");
+    CHECK_EQ_I32(ext_view.mouseDownCount, 1, "m02_2 Layer 1 external NSView received its real click");
+    /* Clicking ext_view also focused it (triggering ExternalFocusChanged frame), so verify PopD=0 was retired
+     * and Base=0 Ov=0 Cl=0 stayed intact (zero fake PointerDown to Layer 0). */
+    prism_text_holder_counts_t ph;
+    CHECK(prism_macos_host_get_text_holders(host, pop0_id, &ph) == 0,
+          "m02_2 PopD=0 Last=0 retired (updated to PopD=1 Last=1)");
+    prism_text_holder_counts_t bh;
+    CHECK(prism_macos_host_get_text_holders(host, base0_id, &bh) == 1 && bh.scene_held == 1,
+          "m02_2 Base=0 Ov=0 Cl=0 still live (zero fake PointerDown to Layer 0)");
+    /* Second Layer 1 click while ext_view already focused (no KVO focus change): PopD=2 Last=1 is in last_drawn. */
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_open1), PRISM_OK, "m02_2 reopen popup 1 for 2nd Layer 1 click");
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(host, 150.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m02_2 2nd click on Layer 1 external view");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 1), 0, "m02_2 2nd Layer 1 click dismissed popup 1");
+    CHECK_EQ_I32(ext_view.mouseDownCount, 2, "m02_2 Layer 1 external NSView click count == 2");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "PopD=2 Last=1") > 0, "m02_2 MoonBit rendered PopD=2 Last=1");
+
+    /* 4. Re-open popup 1, CLEAR anchor rect (w<=0), click former anchor (60, 24) -> NOW dismissed! */
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_open1), PRISM_OK, "m02_2 reopen popup 1");
+    CHECK_EQ_I32(prism_macos_host_set_child_popup_anchor_rect(host, 1, 0.0, 0.0, 0.0, 0.0), PRISM_OK,
+                 "m02_2 clear anchor rect");
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(host, 60.0, 24.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m02_2 click former anchor after clear");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 1), 0, "m02_2 cleared anchor click dismissed popup 1");
+    CHECK_EQ_I32(obs.count, 3, "m02_2 observer count == 3 after cleared-anchor click");
+
+    /* 5. Multi-popup (1 & 2) + click OUTSIDE parent window -> BOTH dismissed in ascending order (1, 2),
+     *    ZERO PointerDown sent to Layer 0! */
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_open1), PRISM_OK, "m02_2 open popup 1 (multi)");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_open2), PRISM_OK, "m02_2 open popup 2 (multi)");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 1), 1, "m02_2 multi popup 1 visible");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 2), 1, "m02_2 multi popup 2 visible");
+    CHECK_EQ_I32(prism_macos_host_send_screen_mouse_down(
+                     host, parent_screen.x - 100.0, parent_screen.y - 100.0,
+                     PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m02_2 click outside parent window");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 1), 0, "m02_2 outside-parent dismissed popup 1");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 2), 0, "m02_2 outside-parent dismissed popup 2");
+    CHECK_EQ_I32(obs.count, 5, "m02_2 observer fired for both popups");
+    CHECK_EQ_I32(obs.ids[3], 1, "m02_2 multi dismiss order[0] == 1");
+    CHECK_EQ_I32(obs.ids[4], 2, "m02_2 multi dismiss order[1] == 2");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "PopD=5 Last=2") > 0, "m02_2 PopD=5 Last=2");
+    CHECK(prism_macos_host_get_text_holders(host, base0_id, &bh) == 1 && bh.scene_held == 1,
+          "m02_2 outside-parent click sent zero PointerDown to Layer 0");
+    prism_macos_host_stats_t st_after_multi = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_after_multi.child_popup_outside_monitor_active, 0,
+                 "m02_2 monitor removed when all popups dismissed");
+
+    /* 6. Selective anchor exemption with 2 popups + right-click outside dismiss. */
+    CHECK_EQ_I32(prism_macos_host_set_child_popup_anchor_rect(host, 1, 12.0, 12.0, 240.0, 36.0), PRISM_OK,
+                 "m02_2 set anchor only for popup 1");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_open1), PRISM_OK, "m02_2 reopen popup 1 selective");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_open2), PRISM_OK, "m02_2 reopen popup 2 selective");
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(host, 60.0, 24.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m02_2 click inside popup 1 anchor only");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 1), 1, "m02_2 popup 1 kept via its anchor");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 2), 0, "m02_2 popup 2 dismissed (no anchor)");
+    CHECK_EQ_I32(prism_macos_host_send_screen_mouse_down(
+                     host, parent_screen.x - 50.0, parent_screen.y + 10.0,
+                     PRISM_MOUSE_BUTTON_RIGHT, 1, 0),
+                 PRISM_OK, "m02_2 right-click outside parent window");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 1), 0, "m02_2 right-click outside dismissed popup 1");
+
+    prism_session_diagnostics_t diag;
+    prism_macos_host_stats_t fstats;
+    size_t leaked = prism_macos_host_destroy(host, &diag, &fstats);
+    CHECK_EQ_I32((int32_t)leaked, 0, "m02_2 zero text pool leaks");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "m02_2 strictly clean");
+    CHECK_EQ_I32(fstats.reentrancy_errors, 0, "m02_2 zero reentrancy errors");
+    CHECK_EQ_I32(fstats.child_popups_live, 0, "m02_2 child_popups_live == 0");
+    CHECK_EQ_I32(fstats.child_popups_global_live, 0, "m02_2 child_popups_global_live == 0");
+    CHECK_EQ_I32(fstats.ct_live_count, 0, "m02_2 ct_live == 0");
+  }
+  CHECK_EQ_I32(prism_macos_host_global_child_popup_live_count(), 0, "m02_2 global child_popups == 0");
+  CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0, "m02_2 global clip views == 0");
+  printf("  [ok] m02_macos_child_nspanel_outside_click_anchor_layer1_and_outside_parent (anchor=exempt, clear=dismiss, layer1=dismiss+ext_click, outside_parent=dismiss_both, base_clicks=0)\n");
+}
+
+static void test_m02_macos_child_nspanel_parent_move_resize_2x_dpi_and_destroy_sync(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.enable_split_overlay_plane = 1;
+    cfg.enable_native_slots = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+    cfg.scale_factor = 1.0;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "m02_3 create host");
+    CHECK_EQ_I32(prism_macos_host_set_window_origin(host, 200.0, 300.0), PRISM_OK, "m02_3 initial origin");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m02_3 render frame 0");
+
+    prism_host_event_t ev_open1 = prism_event_menu_command(979, PRISM_MENU_COMMAND_SOURCE_MENU);
+    prism_host_event_t ev_open2 = prism_event_menu_command(982, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_open1), PRISM_OK, "m02_3 open popup 1");
+
+    prism_rect_t p0, pop0;
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(host, &p0), PRISM_OK, "m02_3 parent rect 0");
+    CHECK_EQ_I32(prism_macos_host_get_child_popup_screen_rect(host, 1, &pop0), PRISM_OK, "m02_3 popup rect 0");
+    CHECK(fabs(pop0.x - (p0.x + 20.0)) < 1e-3 && fabs(pop0.y - (p0.y - 60.0)) < 1e-3, "m02_3 initial popup coords");
+
+    /* 1. Move parent window -> child popup follows accurately. */
+    CHECK_EQ_I32(prism_macos_host_set_window_origin(host, 350.0, 420.0), PRISM_OK, "m02_3 move parent");
+    prism_rect_t p1, pop1;
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(host, &p1), PRISM_OK, "m02_3 parent rect 1");
+    CHECK_EQ_I32(prism_macos_host_get_child_popup_screen_rect(host, 1, &pop1), PRISM_OK, "m02_3 popup rect 1");
+    CHECK(fabs(pop1.x - (p1.x + 20.0)) < 1e-3 && fabs(pop1.y - (p1.y - 60.0)) < 1e-3,
+          "m02_3 popup followed parent move exactly");
+    CHECK(prism_macos_host_get_stats(host).child_popup_parent_sync_count >= 1,
+          "m02_3 parent_sync_count incremented on move");
+
+    /* 2. Live resize parent to 600x500 -> flipped Y recomputed: 500 - 300 - 120 = +80. */
+    CHECK_EQ_I32(prism_macos_host_begin_live_resize(host), PRISM_OK, "m02_3 begin live resize");
+    CHECK_EQ_I32(prism_macos_host_live_resize_to(host, 600.0, 500.0), PRISM_OK, "m02_3 live resize 600x500");
+    CHECK_EQ_I32(prism_macos_host_end_live_resize(host), PRISM_OK, "m02_3 end live resize");
+    prism_rect_t p2, pop2;
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(host, &p2), PRISM_OK, "m02_3 parent rect 2");
+    CHECK_EQ_I32(prism_macos_host_get_child_popup_screen_rect(host, 1, &pop2), PRISM_OK, "m02_3 popup rect 2");
+    CHECK(fabs(pop2.x - (p2.x + 20.0)) < 1e-3 && fabs(pop2.y - (p2.y + 80.0)) < 1e-3,
+          "m02_3 popup recomputed flipped Y on live resize 600x500");
+
+    /* 3. Programmatic PRISM_EVENT_TAG_RESIZE to 520x340@1x -> flipped Y: 340 - 300 - 120 = -80. */
+    prism_host_event_t ev_res = prism_event_resize(520.0, 340.0, 1.0);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_res), PRISM_OK, "m02_3 programmatic resize 520x340");
+    prism_rect_t p3, pop3;
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(host, &p3), PRISM_OK, "m02_3 parent rect 3");
+    CHECK_EQ_I32(prism_macos_host_get_child_popup_screen_rect(host, 1, &pop3), PRISM_OK, "m02_3 popup rect 3");
+    CHECK(fabs(pop3.x - (p3.x + 20.0)) < 1e-3 && fabs(pop3.y - (p3.y - 80.0)) < 1e-3,
+          "m02_3 popup recomputed flipped Y on programmatic resize 520x340");
+
+    /* 4. 2x Retina backing scale hot switch -> panel scale updates to 2.0 while logical screen rect stays exact! */
+    CHECK_EQ_I32(prism_macos_host_trigger_backing_scale_change(host, 2.0), PRISM_OK, "m02_3 trigger 2x Retina");
+    NSPanel *panel1 = prism_macos_host_get_child_popup_panel(host, 1);
+    NSView *cv1 = prism_macos_host_get_child_popup_content_view(host, 1);
+    CHECK(panel1 != nil && cv1 != nil, "m02_3 panel1 live at 2x");
+    CHECK(fabs((double)[panel1 backingScaleFactor] - 2.0) < 1e-3, "m02_3 panel backingScaleFactor == 2.0");
+    CHECK(cv1.layer != nil && fabs((double)cv1.layer.contentsScale - 2.0) < 1e-3,
+          "m02_3 contentView layer contentsScale == 2.0");
+    prism_rect_t p4, pop4;
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(host, &p4), PRISM_OK, "m02_3 parent rect 4");
+    CHECK_EQ_I32(prism_macos_host_get_child_popup_screen_rect(host, 1, &pop4), PRISM_OK, "m02_3 popup rect 4");
+    CHECK(fabs(pop4.x - (p4.x + 20.0)) < 1e-3 && fabs(pop4.y - (p4.y - 80.0)) < 1e-3 &&
+              fabs(pop4.width - 200.0) < 1e-3 && fabs(pop4.height - 120.0) < 1e-3,
+          "m02_3 popup logical screen rect invariant at 2x Retina");
+    panel1 = nil;
+    cv1 = nil;
+
+    /* 5. Explicit single popup destroy clears live & global counts immediately. */
+    CHECK_EQ_I32(prism_macos_host_destroy_child_popup(host, 1), PRISM_OK, "m02_3 destroy popup 1");
+    CHECK_EQ_I32(prism_macos_host_destroy_child_popup(host, 1), PRISM_ERR_NOT_AVAILABLE,
+                 "m02_3 second destroy returns NOT_AVAILABLE");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).child_popups_live, 0, "m02_3 child_popups_live == 0");
+    CHECK_EQ_I32(prism_macos_host_global_child_popup_live_count(), 0, "m02_3 global live == 0 after single destroy");
+
+    /* 6. Open 2 popups and dispatch PRISM_EVENT_TAG_CLOSE -> immediate teardown of both popups & monitor. */
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_open1), PRISM_OK, "m02_3 reopen popup 1 before close");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_open2), PRISM_OK, "m02_3 open popup 2 before close");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).child_popups_live, 2, "m02_3 2 popups live before CLOSE");
+    prism_host_event_t ev_close = prism_event_close();
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_close), PRISM_OK, "m02_3 dispatch CLOSE");
+    prism_macos_host_stats_t st_closed = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_closed.child_popups_live, 0, "m02_3 CLOSE tore down all popups");
+    CHECK_EQ_I32(st_closed.child_popup_outside_monitor_active, 0, "m02_3 CLOSE removed local monitor");
+    CHECK_EQ_I32(prism_macos_host_global_child_popup_live_count(), 0, "m02_3 global live == 0 on CLOSE");
+
+    prism_session_diagnostics_t diag;
+    prism_macos_host_stats_t fstats;
+    size_t leaked = prism_macos_host_destroy(host, &diag, &fstats);
+    CHECK_EQ_I32((int32_t)leaked, 0, "m02_3 zero text pool leaks");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "m02_3 strictly clean");
+    CHECK_EQ_I32(fstats.reentrancy_errors, 0, "m02_3 zero reentrancy errors");
+    CHECK_EQ_I32(fstats.ct_live_count, 0, "m02_3 ct_live == 0");
+  }
+  CHECK_EQ_I32(prism_macos_host_global_child_popup_live_count(), 0, "m02_3 final global child_popups == 0");
+  printf("  [ok] m02_macos_child_nspanel_parent_move_resize_2x_dpi_and_destroy_sync (move+live_resize+prog_resize+2x_dpi+CLOSE=OK, popups_live=0)\n");
+}
+
+static void test_m02_macos_deferred_lifecycle_delegate_queue_and_teardown_discard(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    /* Part A: Normal deferred drain + host->app delegate + fallback + mid-drain close discard. */
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+    cfg.scale_factor = 1.0;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "m02_4A create host");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m02_4A frame 0");
+
+    m02_delegate_rec_t drec;
+    memset(&drec, 0, sizeof(drec));
+    prism_macos_host_lifecycle_delegate_t del;
+    del.user_data = &drec;
+    del.on_open_window = m02_delegate_on_open_window;
+    del.on_close_window = m02_delegate_on_close_window;
+    prism_macos_host_set_lifecycle_delegate(host, &del);
+
+    prism_host_event_t ev_title = prism_event_menu_command(984, PRISM_MENU_COMMAND_SOURCE_MENU);
+    prism_host_event_t ev_openw = prism_event_menu_command(985, PRISM_MENU_COMMAND_SOURCE_MENU);
+    prism_host_event_t ev_closew = prism_event_menu_command(986, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_title), PRISM_OK, "m02_4A SetTitleProbe");
+    char title_buf[128];
+    CHECK_EQ_I32(prism_macos_host_get_title(host, title_buf, sizeof(title_buf)), PRISM_OK, "m02_4A get title");
+    CHECK(strcmp(title_buf, "SandwichTitle \xE7\xAA\x97\xE5\x8F\xA3") == 0, "m02_4A UTF-16 title drained to NSWindow");
+
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_openw), PRISM_OK, "m02_4A OpenWindowProbe");
+    CHECK_EQ_I32(drec.open_calls, 1, "m02_4A delegate on_open_window called");
+    CHECK_EQ_I32(drec.open_app_kind, PRISM_APP_KIND_COUNTER, "m02_4A open_window app_kind");
+    CHECK(fabs(drec.open_w - 500.0) < 1e-3 && fabs(drec.open_h - 320.0) < 1e-3, "m02_4A open_window dims 500x320");
+    CHECK(drec.open_flags == 2U, "m02_4A open_window flags == 2");
+    CHECK(strcmp(drec.open_title, "ChildWin \xF0\x9F\x9A\x80") == 0, "m02_4A open_window emoji title");
+    CHECK_EQ_I32(drec.open_is_alive_rc, 1, "m02_4A delegate ran strictly outside in_host_callback");
+
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_closew), PRISM_OK, "m02_4A CloseWindowProbe via delegate");
+    CHECK_EQ_I32(drec.close_calls, 1, "m02_4A delegate on_close_window called");
+    CHECK_EQ_I32(drec.close_force, 0, "m02_4A close_window force == 0");
+    CHECK_EQ_I32(drec.close_is_alive_rc, 1, "m02_4A close delegate ran outside in_host_callback");
+
+    /* Clear delegate -> default fallback triggers prism_macos_host_request_close. */
+    prism_macos_host_set_lifecycle_delegate(host, NULL);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_closew), PRISM_OK, "m02_4A fallback close_window");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).window_close_requested, 1,
+                 "m02_4A fallback set window_close_requested == 1");
+
+    /* Mid-drain close discards remaining queued items (BatchCloseAndOpenPopup: close + open_popup(3) + set_title). */
+    drec.close_window_on_callback = 1;
+    prism_macos_host_set_lifecycle_delegate(host, &del);
+    prism_host_event_t ev_batch = prism_event_menu_command(987, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_batch), PRISM_OK, "m02_4A BatchCloseAndOpenPopup");
+    prism_session_diagnostics_t diagA;
+    prism_macos_host_stats_t fstatsA;
+    size_t leakedA = prism_macos_host_destroy(host, &diagA, &fstatsA);
+    CHECK_EQ_I32((int32_t)leakedA, 0, "m02_4A zero text pool leaks");
+    CHECK_EQ_I32(diagA.is_strictly_clean, 1, "m02_4A strictly clean");
+    CHECK(fstatsA.lifecycle_discarded_on_teardown >= 2, "m02_4A trailing queued items discarded on mid-drain close");
+    CHECK_EQ_I32(fstatsA.child_popups_live, 0, "m02_4A discarded popup 3 never created");
+    CHECK_EQ_I32(fstatsA.reentrancy_errors, 0, "m02_4A zero reentrancy errors");
+
+    /* Part B (N-05): Items enqueued under defer_frame_commit==1 and host destroyed BEFORE drain/commit. */
+    prism_macos_host_t *hostB = prism_macos_host_create(&cfg);
+    CHECK(hostB != NULL, "m02_4B create hostB");
+    CHECK_EQ_I32(prism_macos_host_render_frame(hostB), PRISM_OK, "m02_4B frame 0");
+    prism_macos_host_set_defer_commit(hostB, 1);
+    prism_host_event_t ev_open1 = prism_event_menu_command(979, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event_only(hostB, &ev_open1), PRISM_OK, "m02_4B enqueue popup 1");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event_only(hostB, &ev_title), PRISM_OK, "m02_4B enqueue set_title");
+    prism_macos_host_stats_t stB_pend = prism_macos_host_get_stats(hostB);
+    CHECK_EQ_I32(stB_pend.lifecycle_pending_count, 2, "m02_4B 2 deferred items pending before drain");
+    CHECK_EQ_I32(stB_pend.child_popups_live, 0, "m02_4B popup not created before drain");
+
+    prism_session_diagnostics_t diagB;
+    prism_macos_host_stats_t fstatsB;
+    size_t leakedB = prism_macos_host_destroy(hostB, &diagB, &fstatsB);
+    CHECK_EQ_I32((int32_t)leakedB, 0, "m02_4B zero text pool leaks");
+    CHECK_EQ_I32(diagB.is_strictly_clean, 1, "m02_4B strictly clean");
+    CHECK_EQ_I32(fstatsB.lifecycle_pending_count, 0, "m02_4B pending queue emptied");
+    CHECK_EQ_I32(fstatsB.lifecycle_discarded_on_teardown, 2, "m02_4B discarded == 2 on undrained teardown");
+    CHECK_EQ_I32(fstatsB.child_popups_live, 0, "m02_4B child_popups_live == 0");
+    CHECK_EQ_I32(fstatsB.reentrancy_errors, 0, "m02_4B zero reentrancy errors");
+
+    /* Part C (N-05): VSync coalescing (dispatch_event_only) with defer_frame_commit==0 drains & dismisses cleanly. */
+    prism_macos_host_config_t cfgC = cfg;
+    cfgC.vsync_coalescing = 1;
+    prism_macos_host_t *hostC = prism_macos_host_create(&cfgC);
+    CHECK(hostC != NULL, "m02_4C create hostC");
+    CHECK_EQ_I32(prism_macos_host_render_frame(hostC), PRISM_OK, "m02_4C frame 0");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event_only(hostC, &ev_open1), PRISM_OK,
+                 "m02_4C dispatch_event_only OpenChildPopup");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(hostC, 1), 1,
+                 "m02_4C popup 1 drained & visible in VSync coalescing mode");
+    prism_rect_t pC;
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(hostC, &pC), PRISM_OK, "m02_4C parent screen rect");
+    CHECK_EQ_I32(prism_macos_host_send_screen_mouse_down(
+                     hostC, pC.x - 80.0, pC.y - 80.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m02_4C outside click in VSync coalescing mode");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(hostC, 1), 0,
+                 "m02_4C popup 1 dismissed in VSync coalescing mode");
+    prism_session_diagnostics_t diagC;
+    prism_macos_host_stats_t fstatsC;
+    size_t leakedC = prism_macos_host_destroy(hostC, &diagC, &fstatsC);
+    CHECK_EQ_I32((int32_t)leakedC, 0, "m02_4C zero text pool leaks");
+    CHECK_EQ_I32(diagC.is_strictly_clean, 1, "m02_4C strictly clean");
+    CHECK_EQ_I32(fstatsC.reentrancy_errors, 0, "m02_4C zero reentrancy errors");
+    CHECK_EQ_I32(fstatsC.child_popups_live, 0, "m02_4C child_popups_live == 0");
+
+    /* Part D (N-05): Multi-popup outside click while defer_frame_commit==1 + approved CloseRequested teardown. */
+    prism_macos_host_t *hostD = prism_macos_host_create(&cfg);
+    CHECK(hostD != NULL, "m02_4D create hostD");
+    CHECK_EQ_I32(prism_macos_host_render_frame(hostD), PRISM_OK, "m02_4D frame 0");
+    prism_host_event_t ev_open2 = prism_event_menu_command(982, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(hostD, &ev_open1), PRISM_OK, "m02_4D open popup 1");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(hostD, &ev_open2), PRISM_OK, "m02_4D open popup 2");
+    prism_macos_host_set_defer_commit(hostD, 1);
+    /* Stage a pending frame first (has_staged_commit == 1), then fire multi-popup outside click! */
+    CHECK_EQ_I32(prism_macos_host_render_frame(hostD), PRISM_OK, "m02_4D stage pending frame");
+    CHECK_EQ_I32(prism_macos_host_get_stats(hostD).has_staged_commit, 1, "m02_4D has_staged_commit == 1");
+    prism_rect_t pD;
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(hostD, &pD), PRISM_OK, "m02_4D parent rect");
+    CHECK_EQ_I32(prism_macos_host_send_screen_mouse_down(
+                     hostD, pD.x - 100.0, pD.y - 100.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m02_4D outside click with 2 popups while defer_commit+staged");
+    /* Commit staged frame -> drains both queued dismiss updates with ZERO pool violations! */
+    CHECK_EQ_I32(prism_macos_host_commit_pending_frame(hostD), PRISM_OK, "m02_4D commit staged frame");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(hostD, 1), 0, "m02_4D popup 1 dismissed after commit");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(hostD, 2), 0, "m02_4D popup 2 dismissed after commit");
+    CHECK_EQ_I32(prism_macos_host_get_stats(hostD).pool_violation_count, 0, "m02_4D zero pool violations");
+    /* Re-open both popups, enable allow_close (978), dispatch CloseRequested -> tears down popups cleanly. */
+    prism_macos_host_set_defer_commit(hostD, 0);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(hostD, &ev_open1), PRISM_OK, "m02_4D reopen popup 1");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(hostD, &ev_open2), PRISM_OK, "m02_4D reopen popup 2");
+    prism_host_event_t ev_allow = prism_event_menu_command(978, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(hostD, &ev_allow), PRISM_OK, "m02_4D allow_close=true");
+    prism_host_event_t ev_cr = prism_event_close_requested();
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(hostD, &ev_cr), PRISM_OK, "m02_4D approved CloseRequested");
+    CHECK_EQ_I32(prism_macos_host_get_stats(hostD).child_popups_live, 0, "m02_4D CloseRequested tore down popups");
+    CHECK_EQ_I32(prism_macos_host_global_child_popup_live_count(), 0, "m02_4D global popups == 0 on CloseRequested");
+    prism_session_diagnostics_t diagD;
+    prism_macos_host_stats_t fstatsD;
+    size_t leakedD = prism_macos_host_destroy(hostD, &diagD, &fstatsD);
+    CHECK_EQ_I32((int32_t)leakedD, 0, "m02_4D zero text pool leaks");
+    CHECK_EQ_I32(diagD.is_strictly_clean, 1, "m02_4D strictly clean");
+    CHECK_EQ_I32(fstatsD.pool_violation_count, 0, "m02_4D final zero pool violations");
+    CHECK_EQ_I32(fstatsD.reentrancy_errors, 0, "m02_4D final zero reentrancy errors");
+  }
+  CHECK_EQ_I32(prism_macos_host_global_child_popup_live_count(), 0, "m02_4 final global child_popups == 0");
+  printf("  [ok] m02_macos_deferred_lifecycle_delegate_queue_and_teardown_discard (delegate=OK, fallback=OK, mid_drain_discard=OK, undrained_destroy=OK, vsync_coalesce=OK, defer_multi_dismiss+close_req=OK)\n");
+}
+
+/* ---- Q-02 M-03.1 (REQ-03, D-04, R-03): Hardware VideoSurface slot tests ---- */
+
+static void m03_fill_nv12_solid_padded(
+    uint8_t *y_buf,
+    int32_t y_stride,
+    uint8_t *uv_buf,
+    int32_t uv_stride,
+    int32_t width,
+    int32_t height,
+    uint8_t y_val,
+    uint8_t u_val,
+    uint8_t v_val) {
+  memset(y_buf, 0xEE, (size_t)y_stride * (size_t)height);
+  memset(uv_buf, 0xEE, (size_t)uv_stride * (size_t)(height / 2));
+  for (int32_t r = 0; r < height; r++) {
+    memset(y_buf + (size_t)r * (size_t)y_stride, y_val, (size_t)width);
+  }
+  for (int32_t r = 0; r < height / 2; r++) {
+    uint8_t *row = uv_buf + (size_t)r * (size_t)uv_stride;
+    for (int32_t c = 0; c < width; c += 2) {
+      row[c] = u_val;
+      row[c + 1] = v_val;
+    }
+  }
+}
+
+static void m03_rgb_to_nv12_bt709(
+    uint8_t r,
+    uint8_t g,
+    uint8_t b,
+    int32_t full_range,
+    uint8_t *out_y,
+    uint8_t *out_u,
+    uint8_t *out_v) {
+  double rf = (double)r / 255.0;
+  double gf = (double)g / 255.0;
+  double bf = (double)b / 255.0;
+  double yf = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
+  double cb = (bf - yf) / 1.8556;
+  double cr = (rf - yf) / 1.5748;
+  double y_enc = full_range ? (yf * 255.0) : (16.0 + yf * 219.0);
+  double u_enc = full_range ? (128.0 + cb * 255.0) : (128.0 + cb * 224.0);
+  double v_enc = full_range ? (128.0 + cr * 255.0) : (128.0 + cr * 224.0);
+  if (y_enc < 0.0) y_enc = 0.0;
+  if (y_enc > 255.0) y_enc = 255.0;
+  if (u_enc < 0.0) u_enc = 0.0;
+  if (u_enc > 255.0) u_enc = 255.0;
+  if (v_enc < 0.0) v_enc = 0.0;
+  if (v_enc > 255.0) v_enc = 255.0;
+  *out_y = (uint8_t)llround(y_enc);
+  *out_u = (uint8_t)llround(u_enc);
+  *out_v = (uint8_t)llround(v_enc);
+}
+
+static CVPixelBufferRef m03_create_iosurface_bgra_pixel_buffer(
+    int32_t width,
+    int32_t height,
+    uint8_t r,
+    uint8_t g,
+    uint8_t b,
+    uint8_t a,
+    int with_iosurface) {
+  NSMutableDictionary *attrs = [NSMutableDictionary dictionary];
+  if (with_iosurface) {
+    attrs[(id)kCVPixelBufferIOSurfacePropertiesKey] = @{};
+    attrs[(id)kCVPixelBufferMetalCompatibilityKey] = @YES;
+  }
+  CVPixelBufferRef pb = NULL;
+  CVReturn cvr = CVPixelBufferCreate(
+      kCFAllocatorDefault,
+      (size_t)width,
+      (size_t)height,
+      kCVPixelFormatType_32BGRA,
+      (__bridge CFDictionaryRef)attrs,
+      &pb);
+  if (cvr != kCVReturnSuccess || pb == NULL) {
+    return NULL;
+  }
+  if (CVPixelBufferLockBaseAddress(pb, 0) == kCVReturnSuccess) {
+    uint8_t *base = (uint8_t *)CVPixelBufferGetBaseAddress(pb);
+    size_t bpr = CVPixelBufferGetBytesPerRow(pb);
+    for (int32_t y = 0; y < height; y++) {
+      uint8_t *row = base + (size_t)y * bpr;
+      for (int32_t x = 0; x < width; x++) {
+        row[(size_t)x * 4u + 0u] = b;
+        row[(size_t)x * 4u + 1u] = g;
+        row[(size_t)x * 4u + 2u] = r;
+        row[(size_t)x * 4u + 3u] = a;
+      }
+    }
+    CVPixelBufferUnlockBaseAddress(pb, 0);
+  }
+  return pb;
+}
+
+static CVPixelBufferRef m03_create_iosurface_nv12_pixel_buffer(
+    int32_t width,
+    int32_t height,
+    int32_t full_range,
+    uint8_t y_val,
+    uint8_t u_val,
+    uint8_t v_val) {
+  OSType fmt = full_range
+                   ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+                   : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+  NSDictionary *attrs = @{
+    (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
+    (id)kCVPixelBufferMetalCompatibilityKey: @YES,
+  };
+  CVPixelBufferRef pb = NULL;
+  CVReturn cvr = CVPixelBufferCreate(
+      kCFAllocatorDefault,
+      (size_t)width,
+      (size_t)height,
+      fmt,
+      (__bridge CFDictionaryRef)attrs,
+      &pb);
+  if (cvr != kCVReturnSuccess || pb == NULL) {
+    return NULL;
+  }
+  if (CVPixelBufferLockBaseAddress(pb, 0) == kCVReturnSuccess) {
+    uint8_t *yp = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pb, 0);
+    size_t ys = CVPixelBufferGetBytesPerRowOfPlane(pb, 0);
+    uint8_t *uvp = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pb, 1);
+    size_t uvs = CVPixelBufferGetBytesPerRowOfPlane(pb, 1);
+    for (int32_t r = 0; r < height; r++) {
+      memset(yp + (size_t)r * ys, y_val, (size_t)width);
+    }
+    for (int32_t r = 0; r < height / 2; r++) {
+      uint8_t *row = uvp + (size_t)r * uvs;
+      for (int32_t c = 0; c < width; c += 2) {
+        row[c] = u_val;
+        row[c + 1] = v_val;
+      }
+    }
+    CVPixelBufferUnlockBaseAddress(pb, 0);
+  }
+  return pb;
+}
+
+static void test_m03_macos_video_nv12_colors_420v_vs_420f_checkerboard_and_stride_padding(void) {
+  g_tests_run += 1;
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg.use_sandwich_probe = 1;
+  cfg.enable_split_overlay_plane = 1;
+  cfg.enable_native_slots = 1;
+  cfg.logical_width = 480.0;
+  cfg.logical_height = 240.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = PRISM_MACOS_BACKEND_AUTO;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "m03_colors: create sandwich host");
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m03_colors: initial render");
+  prism_macos_host_stats_t st0 = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st0.nswindow_is_visible, 0, "m03_colors: HEADLESS window must stay invisible");
+  CHECK_EQ_I32(st0.image_cg_alloc_count, 0, "m03_colors: initial cg_image allocs == 0");
+
+  /* 1. Pure Red ('420f') with padded strides + sentinel 0xEE in padding columns. */
+  const int32_t fw = 160;
+  const int32_t fh = 100;
+  const int32_t y_stride = fw + 32;
+  const int32_t uv_stride = fw + 48;
+  uint8_t *y_buf = (uint8_t *)malloc((size_t)y_stride * (size_t)fh);
+  uint8_t *uv_buf = (uint8_t *)malloc((size_t)uv_stride * (size_t)(fh / 2));
+  CHECK(y_buf != NULL && uv_buf != NULL, "m03_colors: alloc nv12 planes");
+
+  uint8_t ry = 0, ru = 0, rv = 0;
+  m03_rgb_to_nv12_bt709(255, 0, 0, 1, &ry, &ru, &rv);
+  m03_fill_nv12_solid_padded(y_buf, y_stride, uv_buf, uv_stride, fw, fh, ry, ru, rv);
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(host, 2, fw, fh, y_buf, y_stride, uv_buf, uv_stride, 1),
+      PRISM_OK,
+      "m03_colors: submit pure red 420f");
+
+  prism_macos_video_slot_info_t info;
+  CHECK_EQ_I32(prism_macos_host_get_video_slot_info(host, 2, &info), PRISM_OK, "m03_colors: info red");
+  CHECK_EQ_I32(info.active, 1, "m03_colors: slot 2 active");
+  CHECK_EQ_I32(info.full_range, 1, "m03_colors: full_range == 1");
+  CHECK(info.pixel_format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, "m03_colors: pixel format 420f");
+  CHECK_EQ_I32(info.has_iosurface, 1, "m03_colors: IOSurface-backed");
+  CHECK_EQ_I32(info.using_metal, 1, "m03_colors: Metal active on AUTO");
+  CHECK_EQ_I32(info.render_width, 160, "m03_colors: slot 2 render_width == 160");
+  CHECK_EQ_I32(info.render_height, 100, "m03_colors: slot 2 render_height == 100");
+  CHECK_EQ_I32(info.pool_recreates, 1, "m03_colors: first pool created");
+
+  uint8_t *rgba = (uint8_t *)calloc(1, (size_t)160 * (size_t)100 * 4u);
+  CHECK(rgba != NULL, "m03_colors: alloc readback");
+  int32_t rw = 0, rh = 0;
+  CHECK_EQ_I32(
+      prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+      PRISM_OK,
+      "m03_colors: read red pixels");
+  CHECK_EQ_I32(rw, 160, "m03_colors: read rw == 160");
+  CHECK_EQ_I32(rh, 100, "m03_colors: read rh == 100");
+  const uint8_t *px_center = &rgba[(50 * rw + 80) * 4];
+  const uint8_t *px_right_edge = &rgba[(50 * rw + 158) * 4];
+  CHECK(px_center[0] >= 245 && px_center[1] <= 10 && px_center[2] <= 10 && px_center[3] == 255,
+        "m03_colors: pure red center pixel accurate");
+  CHECK(px_right_edge[0] >= 245 && px_right_edge[1] <= 10 && px_right_edge[2] <= 10,
+        "m03_colors: padded stride did not bleed sentinel 0xEE into right edge");
+
+  /* 2. Pure Green ('420v') — switches pool from 420f to 420v cleanly. */
+  uint8_t gy = 0, gu = 0, gv = 0;
+  m03_rgb_to_nv12_bt709(0, 255, 0, 0, &gy, &gu, &gv);
+  m03_fill_nv12_solid_padded(y_buf, y_stride, uv_buf, uv_stride, fw, fh, gy, gu, gv);
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(host, 2, fw, fh, y_buf, y_stride, uv_buf, uv_stride, 0),
+      PRISM_OK,
+      "m03_colors: submit pure green 420v");
+  CHECK_EQ_I32(prism_macos_host_get_video_slot_info(host, 2, &info), PRISM_OK, "m03_colors: info green");
+  CHECK_EQ_I32(info.full_range, 0, "m03_colors: full_range == 0");
+  CHECK(info.pixel_format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, "m03_colors: pixel format 420v");
+  CHECK_EQ_I32(info.pool_recreates, 2, "m03_colors: pool recreated on 420f -> 420v switch");
+  CHECK_EQ_I32(prism_macos_video_global_pool_live_count(), 1, "m03_colors: old pool released on switch");
+
+  CHECK_EQ_I32(
+      prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+      PRISM_OK,
+      "m03_colors: read green pixels");
+  px_center = &rgba[(50 * rw + 80) * 4];
+  CHECK(px_center[0] <= 10 && px_center[1] >= 245 && px_center[2] <= 10 && px_center[3] == 255,
+        "m03_colors: pure green 420v pixel accurate");
+
+  /* 3. Asymmetric 4-quadrant checkerboard (TL=Red, TR=Green, BL=Blue, BR=White) verifies upright orientation. */
+  uint8_t qy[4], qu[4], qv[4];
+  m03_rgb_to_nv12_bt709(255, 0, 0, 0, &qy[0], &qu[0], &qv[0]);
+  m03_rgb_to_nv12_bt709(0, 255, 0, 0, &qy[1], &qu[1], &qv[1]);
+  m03_rgb_to_nv12_bt709(0, 0, 255, 0, &qy[2], &qu[2], &qv[2]);
+  m03_rgb_to_nv12_bt709(255, 255, 255, 0, &qy[3], &qu[3], &qv[3]);
+  for (int32_t r = 0; r < fh; r++) {
+    uint8_t *row = y_buf + (size_t)r * (size_t)y_stride;
+    int bot = (r >= fh / 2) ? 2 : 0;
+    for (int32_t c = 0; c < fw; c++) {
+      int right = (c >= fw / 2) ? 1 : 0;
+      row[c] = qy[bot + right];
+    }
+  }
+  for (int32_t r = 0; r < fh / 2; r++) {
+    uint8_t *row = uv_buf + (size_t)r * (size_t)uv_stride;
+    int bot = (r >= fh / 4) ? 2 : 0;
+    for (int32_t c = 0; c < fw; c += 2) {
+      int right = (c >= fw / 2) ? 1 : 0;
+      row[c] = qu[bot + right];
+      row[c + 1] = qv[bot + right];
+    }
+  }
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(host, 2, fw, fh, y_buf, y_stride, uv_buf, uv_stride, 0),
+      PRISM_OK,
+      "m03_colors: submit checkerboard 420v");
+  CHECK_EQ_I32(
+      prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+      PRISM_OK,
+      "m03_colors: read checkerboard pixels");
+  const uint8_t *px_tl = &rgba[(20 * rw + 30) * 4];
+  const uint8_t *px_tr = &rgba[(20 * rw + 120) * 4];
+  const uint8_t *px_bl = &rgba[(75 * rw + 30) * 4];
+  const uint8_t *px_br = &rgba[(75 * rw + 120) * 4];
+  CHECK(px_tl[0] >= 245 && px_tl[1] <= 10 && px_tl[2] <= 10, "m03_colors: checkerboard TL red");
+  CHECK(px_tr[0] <= 10 && px_tr[1] >= 245 && px_tr[2] <= 10, "m03_colors: checkerboard TR green");
+  CHECK(px_bl[0] <= 10 && px_bl[1] <= 10 && px_bl[2] >= 245, "m03_colors: checkerboard BL blue");
+  CHECK(px_br[0] >= 245 && px_br[1] >= 245 && px_br[2] >= 245, "m03_colors: checkerboard BR white");
+
+  /* 4. Exact '420v' vs '420f' luminance difference proof (N-02) on identical input bytes. */
+  /* Black level Y=16, U=128, V=128 -> '420v' produces ~0, '420f' produces ~16. */
+  m03_fill_nv12_solid_padded(y_buf, y_stride, uv_buf, uv_stride, fw, fh, 16, 128, 128);
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(host, 2, fw, fh, y_buf, y_stride, uv_buf, uv_stride, 0),
+      PRISM_OK,
+      "m03_colors: submit Y=16 420v");
+  CHECK_EQ_I32(
+      prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+      PRISM_OK,
+      "m03_colors: read Y=16 420v");
+  int32_t y16_video_r = rgba[(50 * rw + 80) * 4 + 0];
+
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(host, 2, fw, fh, y_buf, y_stride, uv_buf, uv_stride, 1),
+      PRISM_OK,
+      "m03_colors: submit Y=16 420f");
+  CHECK_EQ_I32(
+      prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+      PRISM_OK,
+      "m03_colors: read Y=16 420f");
+  int32_t y16_full_r = rgba[(50 * rw + 80) * 4 + 0];
+  CHECK(y16_video_r <= 2, "m03_colors: Y=16 under 420v maps to video black (<=2)");
+  CHECK(y16_full_r >= 14 && y16_full_r <= 18, "m03_colors: Y=16 under 420f maps to full-range ~16");
+  CHECK(y16_full_r - y16_video_r >= 12, "m03_colors: 420f vs 420v Y=16 separation >= 12");
+
+  /* White level Y=235, U=128, V=128 -> '420v' produces ~255, '420f' produces ~235. */
+  m03_fill_nv12_solid_padded(y_buf, y_stride, uv_buf, uv_stride, fw, fh, 235, 128, 128);
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(host, 2, fw, fh, y_buf, y_stride, uv_buf, uv_stride, 0),
+      PRISM_OK,
+      "m03_colors: submit Y=235 420v");
+  CHECK_EQ_I32(
+      prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+      PRISM_OK,
+      "m03_colors: read Y=235 420v");
+  int32_t y235_video_r = rgba[(50 * rw + 80) * 4 + 0];
+
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(host, 2, fw, fh, y_buf, y_stride, uv_buf, uv_stride, 1),
+      PRISM_OK,
+      "m03_colors: submit Y=235 420f");
+  CHECK_EQ_I32(
+      prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+      PRISM_OK,
+      "m03_colors: read Y=235 420f");
+  int32_t y235_full_r = rgba[(50 * rw + 80) * 4 + 0];
+  CHECK(y235_video_r >= 253, "m03_colors: Y=235 under 420v maps to video white (>=253)");
+  CHECK(y235_full_r >= 233 && y235_full_r <= 237, "m03_colors: Y=235 under 420f maps to full-range ~235");
+  CHECK(y235_video_r - y235_full_r >= 16, "m03_colors: 420v vs 420f Y=235 separation >= 16");
+
+  /* Zero CPU CoreGraphics bitmap copy guarantee throughout all video submissions. */
+  prism_macos_host_stats_t st1 = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st1.image_cg_alloc_count, 0, "m03_colors: zero CGImage allocations during video submits");
+  CHECK_EQ_I32(prism_macos_host_global_cg_image_live_count(), 0, "m03_colors: global cg_image_live == 0");
+  CHECK_EQ_I32(st1.reentrancy_errors, 0, "m03_colors: zero reentrancy errors");
+  CHECK_EQ_I32(st1.nswindow_is_visible, 0, "m03_colors: HEADLESS remained invisible");
+
+  free(rgba);
+  free(y_buf);
+  free(uv_buf);
+
+  prism_session_diagnostics_t diag;
+  size_t leaked = prism_macos_host_destroy(host, &diag, NULL);
+  CHECK_EQ_I32((int32_t)leaked, 0, "m03_colors: text pool leaked == 0");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "m03_colors: is_strictly_clean == 1");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m03_colors: runtime_is_clean == 1");
+  CHECK_EQ_I32(prism_macos_video_global_slot_live_count(), 0, "m03_colors: video_slots_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_pool_live_count(), 0, "m03_colors: video_pools_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_buffer_live_count(), 0, "m03_colors: video_buffers_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_layer_live_count(), 0, "m03_colors: video_layers_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_metal_tex_cache_live_count(), 0, "m03_colors: metal_tex_cache_live == 0");
+  printf("  [ok] m03_macos_video_nv12_colors_420v_vs_420f_checkerboard_and_stride_padding (y16=%d/%d y235=%d/%d cg_alloc=0 live=0)\n",
+         y16_video_r, y16_full_r, y235_video_r, y235_full_r);
+}
+
+static void test_m03_macos_video_contents_gravity_clip_overlay_and_cvpixelbuffer_bgra(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg.use_sandwich_probe = 1;
+  cfg.enable_split_overlay_plane = 1;
+  cfg.enable_native_slots = 1;
+  cfg.logical_width = 480.0;
+  cfg.logical_height = 240.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = PRISM_MACOS_BACKEND_AUTO;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "m03_grav: create host");
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m03_grav: render frame 0");
+
+  /* Default gravity must be RESIZE_ASPECT (kCAGravityResizeAspect). */
+  prism_macos_video_gravity_t grav = PRISM_MACOS_VIDEO_GRAVITY_RESIZE;
+  CHECK_EQ_I32(prism_macos_host_get_video_contents_gravity(host, 2, &grav), PRISM_OK, "m03_grav: query default");
+  CHECK_EQ_I32((int32_t)grav, (int32_t)PRISM_MACOS_VIDEO_GRAVITY_RESIZE_ASPECT, "m03_grav: default RESIZE_ASPECT");
+
+  /* Submit wide 160x40 (aspect 4.0) NV12 tri-stripe [Blue | Green | Red] into 160x100 (aspect 1.6) slot 2. */
+  const int32_t fw = 160;
+  const int32_t fh = 40;
+  uint8_t *y_buf = (uint8_t *)malloc((size_t)fw * (size_t)fh);
+  uint8_t *uv_buf = (uint8_t *)malloc((size_t)fw * (size_t)(fh / 2));
+  CHECK(y_buf != NULL && uv_buf != NULL, "m03_grav: alloc stripe planes");
+  uint8_t by = 0, bu = 0, bv = 0, gy = 0, gu = 0, gv = 0, ry = 0, ru = 0, rv = 0;
+  m03_rgb_to_nv12_bt709(0, 0, 255, 1, &by, &bu, &bv);
+  m03_rgb_to_nv12_bt709(0, 255, 0, 1, &gy, &gu, &gv);
+  m03_rgb_to_nv12_bt709(255, 0, 0, 1, &ry, &ru, &rv);
+  for (int32_t r = 0; r < fh; r++) {
+    uint8_t *row = y_buf + (size_t)r * (size_t)fw;
+    for (int32_t c = 0; c < fw; c++) {
+      row[c] = (c < 40) ? by : ((c < 120) ? gy : ry);
+    }
+  }
+  for (int32_t r = 0; r < fh / 2; r++) {
+    uint8_t *row = uv_buf + (size_t)r * (size_t)fw;
+    for (int32_t c = 0; c < fw; c += 2) {
+      if (c < 40) {
+        row[c] = bu; row[c + 1] = bv;
+      } else if (c < 120) {
+        row[c] = gu; row[c + 1] = gv;
+      } else {
+        row[c] = ru; row[c + 1] = rv;
+      }
+    }
+  }
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(host, 2, fw, fh, y_buf, fw, uv_buf, fw, 1),
+      PRISM_OK,
+      "m03_grav: submit 160x40 tri-stripe");
+
+  CALayer *vlayer = prism_macos_host_get_video_slot_layer(host, 2);
+  CHECK(vlayer != nil, "m03_grav: video layer attached");
+  CHECK([vlayer.contentsGravity isEqualToString:kCAGravityResizeAspect],
+        "m03_grav: default CALayer contentsGravity == kCAGravityResizeAspect");
+
+  uint8_t *rgba = (uint8_t *)calloc(1, 160u * 100u * 4u);
+  CHECK(rgba != NULL, "m03_grav: alloc readback");
+  int32_t rw = 0, rh = 0;
+
+  /* Mode 1: RESIZE_ASPECT -> letterbox bars at top (y=5) & bottom (y=94) are transparent (0,0,0,0),
+   * while center band (y=50) preserves full left Blue / mid Green / right Red stripes. */
+  CHECK_EQ_I32(prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+               PRISM_OK, "m03_grav: read RESIZE_ASPECT");
+  CHECK_EQ_I32(rw, 160, "m03_grav: rw == 160");
+  CHECK_EQ_I32(rh, 100, "m03_grav: rh == 100");
+  CHECK_EQ_I32(rgba[(5 * rw + 80) * 4 + 3], 0, "m03_grav: RESIZE_ASPECT top letterbox transparent");
+  CHECK_EQ_I32(rgba[(94 * rw + 80) * 4 + 3], 0, "m03_grav: RESIZE_ASPECT bottom letterbox transparent");
+  CHECK(rgba[(50 * rw + 10) * 4 + 2] >= 240 && rgba[(50 * rw + 10) * 4 + 3] == 255,
+        "m03_grav: RESIZE_ASPECT left stripe blue");
+  CHECK(rgba[(50 * rw + 80) * 4 + 1] >= 240 && rgba[(50 * rw + 80) * 4 + 3] == 255,
+        "m03_grav: RESIZE_ASPECT center stripe green");
+  CHECK(rgba[(50 * rw + 150) * 4 + 0] >= 240 && rgba[(50 * rw + 150) * 4 + 3] == 255,
+        "m03_grav: RESIZE_ASPECT right stripe red");
+
+  /* Mode 2: RESIZE_ASPECT_FILL -> fills top/bottom (opaque) & center-crops left/right into Green stripe! */
+  CHECK_EQ_I32(
+      prism_macos_host_set_video_contents_gravity(host, 2, PRISM_MACOS_VIDEO_GRAVITY_RESIZE_ASPECT_FILL),
+      PRISM_OK,
+      "m03_grav: set RESIZE_ASPECT_FILL");
+  CHECK([vlayer.contentsGravity isEqualToString:kCAGravityResizeAspectFill],
+        "m03_grav: CALayer contentsGravity == kCAGravityResizeAspectFill");
+  CHECK_EQ_I32(prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+               PRISM_OK, "m03_grav: read RESIZE_ASPECT_FILL");
+  CHECK(rgba[(5 * rw + 80) * 4 + 1] >= 240 && rgba[(5 * rw + 80) * 4 + 3] == 255,
+        "m03_grav: RESIZE_ASPECT_FILL top edge filled green");
+  CHECK(rgba[(50 * rw + 10) * 4 + 1] >= 240 && rgba[(50 * rw + 10) * 4 + 2] <= 15,
+        "m03_grav: RESIZE_ASPECT_FILL cropped left blue stripe away -> green");
+  CHECK(rgba[(50 * rw + 150) * 4 + 1] >= 240 && rgba[(50 * rw + 150) * 4 + 0] <= 15,
+        "m03_grav: RESIZE_ASPECT_FILL cropped right red stripe away -> green");
+
+  /* Mode 3: RESIZE -> fills top/bottom AND preserves uncropped left Blue / mid Green / right Red! */
+  CHECK_EQ_I32(
+      prism_macos_host_set_video_contents_gravity(host, 2, PRISM_MACOS_VIDEO_GRAVITY_RESIZE),
+      PRISM_OK,
+      "m03_grav: set RESIZE");
+  CHECK([vlayer.contentsGravity isEqualToString:kCAGravityResize],
+        "m03_grav: CALayer contentsGravity == kCAGravityResize");
+  CHECK_EQ_I32(prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+               PRISM_OK, "m03_grav: read RESIZE");
+  CHECK(rgba[(5 * rw + 10) * 4 + 2] >= 240 && rgba[(5 * rw + 10) * 4 + 3] == 255,
+        "m03_grav: RESIZE top-left stretched blue");
+  CHECK(rgba[(94 * rw + 150) * 4 + 0] >= 240 && rgba[(94 * rw + 150) * 4 + 3] == 255,
+        "m03_grav: RESIZE bottom-right stretched red");
+
+  /* Direct CVPixelBufferRef submission: BGRA ('BGRA') and NV12 ('420v'). */
+  CVPixelBufferRef bgra_pb = m03_create_iosurface_bgra_pixel_buffer(80, 50, 24, 96, 220, 255, 1);
+  CHECK(bgra_pb != NULL, "m03_grav: create BGRA IOSurface CVPixelBuffer");
+  CHECK_EQ_I32(prism_macos_host_submit_video_cvpixelbuffer(host, 2, bgra_pb),
+               PRISM_OK, "m03_grav: submit BGRA CVPixelBufferRef");
+  CVPixelBufferRelease(bgra_pb);
+  prism_macos_video_slot_info_t info;
+  CHECK_EQ_I32(prism_macos_host_get_video_slot_info(host, 2, &info), PRISM_OK, "m03_grav: info BGRA");
+  CHECK(info.pixel_format == kCVPixelFormatType_32BGRA, "m03_grav: pixel_format == BGRA");
+  CHECK_EQ_I32(prism_macos_video_global_pool_live_count(), 0,
+               "m03_grav: unused NV12 pool released on BGRA CVPixelBuffer switch");
+  CHECK_EQ_I32(prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+               PRISM_OK, "m03_grav: read BGRA pixels");
+  CHECK(abs((int)rgba[(50 * rw + 80) * 4 + 0] - 24) <= 2 &&
+            abs((int)rgba[(50 * rw + 80) * 4 + 1] - 96) <= 2 &&
+            abs((int)rgba[(50 * rw + 80) * 4 + 2] - 220) <= 2,
+        "m03_grav: BGRA CVPixelBufferRef RGB accurate (no R/B channel swap)");
+
+  CVPixelBufferRef nv12_pb = m03_create_iosurface_nv12_pixel_buffer(80, 50, 0, gy, gu, gv);
+  CHECK(nv12_pb != NULL, "m03_grav: create NV12 420v CVPixelBuffer");
+  CHECK_EQ_I32(prism_macos_host_submit_video_cvpixelbuffer(host, 2, nv12_pb),
+               PRISM_OK, "m03_grav: submit NV12 420v CVPixelBufferRef");
+  CVPixelBufferRelease(nv12_pb);
+
+  /* Verify Layer 1 ScrollView clip container & cornerRadius=12.0 + scroll out/in visibility. */
+  NSView *clip2 = prism_macos_host_get_slot_clip_view(host, 2);
+  NSView *vview2 = prism_macos_host_get_video_slot_view(host, 2);
+  CHECK(clip2 != nil && vview2 != nil && [vview2 superview] == clip2,
+        "m03_grav: video view mounted inside Layer 1 PrismSlotClipView");
+  CHECK([clip2 layer].masksToBounds == YES && fabs([clip2 layer].cornerRadius - 12.0) < 0.01,
+        "m03_grav: inherits clip container masksToBounds & cornerRadius=12.0");
+  /* ScrollSlot2Out (cmd 976) hides slot 2; ScrollSlot2Full (cmd 975) restores it. */
+  prism_host_event_t ev_out = prism_event_menu_command(976, PRISM_MENU_COMMAND_SOURCE_MENU);
+  CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_out), PRISM_OK, "m03_grav: scroll slot 2 out");
+  CHECK([clip2 isHidden] == YES, "m03_grav: slot 2 clip container hidden when scrolled out");
+  prism_host_event_t ev_in = prism_event_menu_command(975, PRISM_MENU_COMMAND_SOURCE_MENU);
+  CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_in), PRISM_OK, "m03_grav: scroll slot 2 full");
+  CHECK([clip2 isHidden] == NO, "m03_grav: slot 2 clip container restored on scroll in");
+
+  /* Verify Layer 2 transparent overlay composites ABOVE Layer 1 VideoSurface (slot 1 overlaps Popover). */
+  uint8_t g_y = 0, g_u = 0, g_v = 0;
+  m03_rgb_to_nv12_bt709(0, 255, 0, 1, &g_y, &g_u, &g_v);
+  m03_fill_nv12_solid_padded(y_buf, fw, uv_buf, fw, fw, fh, g_y, g_u, g_v);
+  CHECK_EQ_I32(
+      prism_macos_host_set_video_contents_gravity(host, 1, PRISM_MACOS_VIDEO_GRAVITY_RESIZE),
+      PRISM_OK,
+      "m03_grav: set slot 1 gravity RESIZE");
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(host, 1, fw, fh, y_buf, fw, uv_buf, fw, 1),
+      PRISM_OK,
+      "m03_grav: submit pure green video to slot 1");
+  /* Open Layer 2 red Popover (20,70,100,100) over left half of slot 1 (20,70,200,100). */
+  prism_host_event_t ev_ov = prism_event_menu_command(970, PRISM_MENU_COMMAND_SOURCE_MENU);
+  CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_ov), PRISM_OK, "m03_grav: open Layer 2 overlay");
+
+  NSView *base_view = prism_macos_host_get_nsview(host);
+  NSView *slot_cont = prism_macos_host_get_slot_container_view(host);
+  NSView *ov_view = prism_macos_host_get_overlay_view(host);
+  NSUInteger idx_slots = [[base_view subviews] indexOfObject:slot_cont];
+  NSUInteger idx_ov = [[base_view subviews] indexOfObject:ov_view];
+  CHECK(idx_slots != NSNotFound && idx_ov != NSNotFound && idx_ov > idx_slots,
+        "m03_grav: Layer 2 overlay strictly above Layer 1 VideoSurface container");
+  /* Passive video view passes hitTest through to Layer 0 when outside Layer 2 overlay. */
+  CHECK(prism_macos_host_hit_test_logical(host, 60.0, 120.0) == ov_view,
+        "m03_grav: overlap point hits Layer 2 overlay");
+  CHECK(prism_macos_host_hit_test_logical(host, 160.0, 120.0) == base_view,
+        "m03_grav: uncovered passive VideoSurface passes hitTest through to Layer 0");
+
+  uint8_t *comp = (uint8_t *)calloc(1, 480u * 240u * 4u);
+  CHECK(comp != NULL, "m03_grav: alloc composite buffer");
+  CHECK_EQ_I32(
+      prism_macos_host_capture_composited_sandwich_pixels(host, comp, 480u * 240u * 4u),
+      PRISM_OK,
+      "m03_grav: capture composited sandwich pixels");
+  const uint8_t *px_ov = &comp[(120 * 480 + 60) * 4];
+  const uint8_t *px_vid = &comp[(120 * 480 + 160) * 4];
+  const uint8_t *px_base = &comp[(120 * 480 + 5) * 4];
+  CHECK(abs((int)px_ov[0] - 209) <= 8 && px_ov[1] <= 12 && abs((int)px_ov[2] - 5) <= 8,
+        "m03_grav: Layer 2 red overlay covers Layer 1 VideoSurface");
+  CHECK(px_vid[0] <= 10 && px_vid[1] >= 245 && px_vid[2] <= 10,
+        "m03_grav: uncovered right half of Layer 1 VideoSurface shows GPU green video");
+  CHECK(abs((int)px_base[0] - 25) <= 8 && abs((int)px_base[1] - 194) <= 8 &&
+            abs((int)px_base[2] - 4) <= 8,
+        "m03_grav: outside slot shows Layer 0 base color");
+
+  free(comp);
+  free(rgba);
+  free(y_buf);
+  free(uv_buf);
+  vlayer = nil;
+  clip2 = nil;
+  vview2 = nil;
+  base_view = nil;
+  slot_cont = nil;
+  ov_view = nil;
+
+  prism_session_diagnostics_t diag;
+  size_t leaked = prism_macos_host_destroy(host, &diag, NULL);
+  CHECK_EQ_I32((int32_t)leaked, 0, "m03_grav: leaked == 0");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "m03_grav: is_strictly_clean == 1");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m03_grav: runtime_is_clean == 1");
+  CHECK_EQ_I32(prism_macos_video_global_slot_live_count(), 0, "m03_grav: video_slots_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_pool_live_count(), 0, "m03_grav: video_pools_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_buffer_live_count(), 0, "m03_grav: video_buffers_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_layer_live_count(), 0, "m03_grav: video_layers_live == 0");
+  printf("  [ok] m03_macos_video_contents_gravity_clip_overlay_and_cvpixelbuffer_bgra (aspect/fill/resize=OK, bgra+420v=OK, clip12+layer2_overlay=OK, live=0)\n");
+  }
+}
+
+static void test_m03_macos_video_iosurface_fallback_dpi_resize_defer_and_invalid_args(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+  uint8_t y_small[64 * 48];
+  uint8_t uv_small[64 * 24];
+  uint8_t gy = 0, gu = 0, gv = 0;
+  m03_rgb_to_nv12_bt709(0, 255, 0, 0, &gy, &gu, &gv);
+  m03_fill_nv12_solid_padded(y_small, 64, uv_small, 64, 64, 48, gy, gu, gv);
+
+  /* 1. CG backend -> automatic Metal-unavailable IOSurface CALayer.contents fallback path. */
+  prism_macos_host_config_t cg_cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+  cg_cfg.use_sandwich_probe = 1;
+  cg_cfg.enable_split_overlay_plane = 1;
+  cg_cfg.enable_native_slots = 1;
+  cg_cfg.logical_width = 480.0;
+  cg_cfg.logical_height = 240.0;
+  cg_cfg.requested_backend = PRISM_MACOS_BACKEND_CG;
+  prism_macos_host_t *cg_host = prism_macos_host_create(&cg_cfg);
+  CHECK(cg_host != NULL, "m03_mat: create CG host");
+  CHECK_EQ_I32(prism_macos_host_render_frame(cg_host), PRISM_OK, "m03_mat: CG render 0");
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(cg_host, 2, 64, 48, y_small, 64, uv_small, 64, 0),
+      PRISM_OK,
+      "m03_mat: CG host NV12 submit via IOSurface fallback");
+  prism_macos_video_slot_info_t info;
+  CHECK_EQ_I32(prism_macos_host_get_video_slot_info(cg_host, 2, &info), PRISM_OK, "m03_mat: CG info");
+  CHECK_EQ_I32(info.using_metal, 0, "m03_mat: CG host uses IOSurface fallback (using_metal == 0)");
+  CHECK_EQ_I32(info.has_iosurface, 1, "m03_mat: CG host has_iosurface == 1");
+  CALayer *cg_layer = prism_macos_host_get_video_slot_layer(cg_host, 2);
+  CHECK(cg_layer != nil && cg_layer.contents != nil, "m03_mat: CG fallback CALayer.contents populated");
+  CHECK(CFGetTypeID((__bridge CFTypeRef)cg_layer.contents) == IOSurfaceGetTypeID(),
+        "m03_mat: CG fallback CALayer.contents is a real IOSurfaceRef");
+  CHECK([cg_layer.contentsGravity isEqualToString:kCAGravityResizeAspect],
+        "m03_mat: CG fallback default contentsGravity == kCAGravityResizeAspect");
+  CHECK_EQ_I32(
+      prism_macos_host_set_video_contents_gravity(cg_host, 2, PRISM_MACOS_VIDEO_GRAVITY_RESIZE_ASPECT_FILL),
+      PRISM_OK,
+      "m03_mat: CG fallback update contentsGravity");
+  CHECK([cg_layer.contentsGravity isEqualToString:kCAGravityResizeAspectFill],
+        "m03_mat: CG fallback updated contentsGravity == kCAGravityResizeAspectFill");
+  prism_macos_host_stats_t cg_st = prism_macos_host_get_stats(cg_host);
+  CHECK(cg_st.video_iosurface_fallback_frames >= 1, "m03_mat: fallback frame counter incremented");
+  CHECK_EQ_I32(cg_st.image_cg_alloc_count, 0, "m03_mat: zero CGImage allocs on fallback path");
+  cg_layer = nil;
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(cg_host, NULL, NULL), 0, "m03_mat: CG destroy clean");
+  CHECK_EQ_I32(prism_macos_video_global_slot_live_count(), 0, "m03_mat: CG post-destroy slots == 0");
+  CHECK_EQ_I32(prism_macos_video_global_buffer_live_count(), 0, "m03_mat: CG post-destroy buffers == 0");
+
+  /* 2. AUTO host: forced IOSurface fallback toggle 0 -> 1 -> 0, 1x -> 2x -> 1x DPI & surface loss recovery. */
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg.use_sandwich_probe = 1;
+  cfg.enable_split_overlay_plane = 1;
+  cfg.enable_native_slots = 1;
+  cfg.logical_width = 480.0;
+  cfg.logical_height = 240.0;
+  cfg.scale_factor = 1.0;
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "m03_mat: create AUTO host");
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m03_mat: AUTO render 0");
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(host, 2, 64, 48, y_small, 64, uv_small, 64, 0),
+      PRISM_OK,
+      "m03_mat: AUTO initial Metal submit");
+  CHECK_EQ_I32(prism_macos_host_get_video_slot_info(host, 2, &info), PRISM_OK, "m03_mat: AUTO info 1");
+  CHECK_EQ_I32(info.using_metal, 1, "m03_mat: initially Metal");
+
+  CHECK_EQ_I32(prism_macos_host_set_video_force_iosurface_fallback_for_test(host, 1),
+               PRISM_OK, "m03_mat: force fallback = 1");
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(host, 2, 64, 48, y_small, 64, uv_small, 64, 1),
+      PRISM_OK,
+      "m03_mat: submit under forced fallback");
+  CHECK_EQ_I32(prism_macos_host_get_video_slot_info(host, 2, &info), PRISM_OK, "m03_mat: forced fallback info");
+  CHECK_EQ_I32(info.using_metal, 0, "m03_mat: forced fallback using_metal == 0");
+  CHECK_EQ_I32(prism_macos_video_global_layer_live_count(), 1, "m03_mat: Metal->fallback layer swap no leak");
+
+  CHECK_EQ_I32(prism_macos_host_set_video_force_iosurface_fallback_for_test(host, 0),
+               PRISM_OK, "m03_mat: force fallback = 0");
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(host, 2, 64, 48, y_small, 64, uv_small, 64, 0),
+      PRISM_OK,
+      "m03_mat: submit back to Metal");
+  CHECK_EQ_I32(prism_macos_host_get_video_slot_info(host, 2, &info), PRISM_OK, "m03_mat: back to Metal info");
+  CHECK_EQ_I32(info.using_metal, 1, "m03_mat: restored using_metal == 1");
+  CHECK_EQ_I32(prism_macos_video_global_layer_live_count(), 1, "m03_mat: fallback->Metal layer swap no leak");
+
+  /* 1x -> 2x -> 1x DPI hot switch rescales render dimensions & CAMetalLayer contentsScale/drawableSize. */
+  CHECK_EQ_I32(prism_macos_host_trigger_backing_scale_change(host, 2.0), PRISM_OK, "m03_mat: DPI -> 2x");
+  CHECK_EQ_I32(prism_macos_host_get_video_slot_info(host, 2, &info), PRISM_OK, "m03_mat: info @ 2x");
+  CHECK_EQ_I32(info.render_width, 320, "m03_mat: 2x DPI render_width == 320");
+  CHECK_EQ_I32(info.render_height, 200, "m03_mat: 2x DPI render_height == 200");
+  CALayer *ml = prism_macos_host_get_video_slot_layer(host, 2);
+  CHECK(ml != nil && fabs(ml.contentsScale - 2.0) < 0.01, "m03_mat: layer contentsScale == 2.0");
+  uint8_t *rgba2x = (uint8_t *)calloc(1, 320u * 200u * 4u);
+  CHECK(rgba2x != NULL, "m03_mat: alloc 2x readback");
+  int32_t rw = 0, rh = 0;
+  CHECK_EQ_I32(prism_macos_host_read_video_slot_pixels(host, 2, rgba2x, 320u * 200u * 4u, &rw, &rh),
+               PRISM_OK, "m03_mat: read pixels @ 2x");
+  CHECK_EQ_I32(rw, 320, "m03_mat: 2x rw == 320");
+  CHECK_EQ_I32(rh, 200, "m03_mat: 2x rh == 200");
+  CHECK(rgba2x[(100 * rw + 160) * 4 + 1] >= 245 && rgba2x[(100 * rw + 160) * 4 + 0] <= 10,
+        "m03_mat: 2x pixel green accurate");
+  free(rgba2x);
+
+  /* Surface loss + recovery + split_overlay_plane toggle keeps video slot alive and functional. */
+  ml = nil;
+  CHECK_EQ_I32(prism_macos_host_inject_surface_loss(host), PRISM_OK, "m03_mat: inject surface loss");
+  CHECK_EQ_I32(prism_macos_host_recover_surface(host), PRISM_OK, "m03_mat: recover surface");
+  CHECK_EQ_I32(prism_macos_host_set_split_overlay_plane(host, 0), PRISM_OK, "m03_mat: split overlay 1->0");
+  CHECK_EQ_I32(prism_macos_host_set_split_overlay_plane(host, 1), PRISM_OK, "m03_mat: split overlay 0->1");
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m03_mat: render after split toggle");
+  CHECK_EQ_I32(prism_macos_host_trigger_backing_scale_change(host, 1.0), PRISM_OK, "m03_mat: DPI -> 1x");
+  CHECK_EQ_I32(prism_macos_host_get_video_slot_info(host, 2, &info), PRISM_OK, "m03_mat: info @ 1x");
+  CHECK_EQ_I32(info.render_width, 160, "m03_mat: restored 1x render_width == 160");
+
+  /* Invalid arguments & boundary rejection matrix. */
+  CHECK_EQ_I32(prism_macos_host_submit_video_nv12(NULL, 2, 64, 48, y_small, 64, uv_small, 64, 0),
+               PRISM_ERR_INVALID_ARG, "m03_mat: reject NULL host");
+  CHECK_EQ_I32(prism_macos_host_submit_video_nv12(host, 0, 64, 48, y_small, 64, uv_small, 64, 0),
+               PRISM_ERR_INVALID_ARG, "m03_mat: reject slot_id == 0");
+  CHECK_EQ_I32(prism_macos_host_submit_video_nv12(host, -3, 64, 48, y_small, 64, uv_small, 64, 0),
+               PRISM_ERR_INVALID_ARG, "m03_mat: reject negative slot_id");
+  CHECK_EQ_I32(prism_macos_host_submit_video_nv12(host, 2, 63, 48, y_small, 64, uv_small, 64, 0),
+               PRISM_ERR_INVALID_ARG, "m03_mat: reject odd width");
+  CHECK_EQ_I32(prism_macos_host_submit_video_nv12(host, 2, 64, 47, y_small, 64, uv_small, 64, 0),
+               PRISM_ERR_INVALID_ARG, "m03_mat: reject odd height");
+  CHECK_EQ_I32(prism_macos_host_submit_video_nv12(host, 2, 0, 48, y_small, 64, uv_small, 64, 0),
+               PRISM_ERR_INVALID_ARG, "m03_mat: reject zero width");
+  CHECK_EQ_I32(prism_macos_host_submit_video_nv12(host, 2, 64, 48, NULL, 64, uv_small, 64, 0),
+               PRISM_ERR_INVALID_ARG, "m03_mat: reject NULL y_plane");
+  CHECK_EQ_I32(prism_macos_host_submit_video_nv12(host, 2, 64, 48, y_small, 64, NULL, 64, 0),
+               PRISM_ERR_INVALID_ARG, "m03_mat: reject NULL uv_plane");
+  CHECK_EQ_I32(prism_macos_host_submit_video_nv12(host, 2, 64, 48, y_small, 32, uv_small, 64, 0),
+               PRISM_ERR_INVALID_ARG, "m03_mat: reject y_stride < width");
+  CHECK_EQ_I32(prism_macos_host_submit_video_nv12(host, 2, 64, 48, y_small, 64, uv_small, 32, 0),
+               PRISM_ERR_INVALID_ARG, "m03_mat: reject uv_stride < width");
+  CHECK_EQ_I32(prism_macos_host_submit_video_cvpixelbuffer(host, 2, NULL),
+               PRISM_ERR_INVALID_ARG, "m03_mat: reject NULL CVPixelBufferRef");
+  CHECK_EQ_I32(prism_macos_host_set_video_contents_gravity(host, 2, (prism_macos_video_gravity_t)99),
+               PRISM_ERR_INVALID_ARG, "m03_mat: reject invalid gravity enum");
+  CHECK_EQ_I32(prism_macos_host_get_video_contents_gravity(host, 2, NULL),
+               PRISM_ERR_INVALID_ARG, "m03_mat: reject NULL out_gravity");
+  uint8_t tiny[16];
+  CHECK_EQ_I32(prism_macos_host_read_video_slot_pixels(host, 2, tiny, sizeof(tiny), &rw, &rh),
+               PRISM_ERR_BUFFER_TOO_SMALL, "m03_mat: reject too-small pixel buffer");
+  CHECK_EQ_I32(prism_macos_host_read_video_slot_pixels(host, 777, tiny, sizeof(tiny), &rw, &rh),
+               PRISM_ERR_NOT_AVAILABLE, "m03_mat: reject empty slot readback");
+
+  /* Reject non-IOSurface CVPixelBufferRef and unsupported pixel format (24RGB). */
+  CVPixelBufferRef non_io_pb = m03_create_iosurface_bgra_pixel_buffer(32, 32, 10, 20, 30, 255, 0);
+  if (non_io_pb != NULL) {
+    if (CVPixelBufferGetIOSurface(non_io_pb) == NULL) {
+      CHECK_EQ_I32(prism_macos_host_submit_video_cvpixelbuffer(host, 2, non_io_pb),
+                   PRISM_ERR_INVALID_ARG, "m03_mat: reject non-IOSurface CVPixelBufferRef");
+    }
+    CVPixelBufferRelease(non_io_pb);
+  }
+  CVPixelBufferRef rgb24_pb = NULL;
+  NSDictionary *io_attrs = @{(id)kCVPixelBufferIOSurfacePropertiesKey: @{}};
+  if (CVPixelBufferCreate(kCFAllocatorDefault, 32, 32, kCVPixelFormatType_24RGB,
+                          (__bridge CFDictionaryRef)io_attrs, &rgb24_pb) == kCVReturnSuccess &&
+      rgb24_pb != NULL) {
+    CHECK_EQ_I32(prism_macos_host_submit_video_cvpixelbuffer(host, 2, rgb24_pb),
+                 PRISM_ERR_INVALID_ARG, "m03_mat: reject unsupported 24RGB pixel format");
+    CVPixelBufferRelease(rgb24_pb);
+  }
+
+  /* Post-CLOSE immediate teardown & subsequent submit rejection. */
+  prism_host_event_t ev_close = prism_event_close();
+  CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_close), PRISM_OK, "m03_mat: dispatch CLOSE");
+  CHECK_EQ_I32(prism_macos_video_global_slot_live_count(), 0, "m03_mat: CLOSE immediately clears video slots");
+  CHECK_EQ_I32(prism_macos_video_global_pool_live_count(), 0, "m03_mat: CLOSE immediately clears video pools");
+  CHECK_EQ_I32(prism_macos_video_global_buffer_live_count(), 0, "m03_mat: CLOSE immediately clears video buffers");
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(host, 2, 64, 48, y_small, 64, uv_small, 64, 0),
+      PRISM_ERR_STALE_WINDOW,
+      "m03_mat: post-CLOSE submit returns PRISM_ERR_STALE_WINDOW");
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, NULL, NULL), 0, "m03_mat: AUTO destroy clean");
+
+  /* 3. Unrendered direct destroy (submit before render_frame) & deferred staged destroy. */
+  prism_macos_host_t *unrendered = prism_macos_host_create(&cfg);
+  CHECK(unrendered != NULL, "m03_mat: create unrendered host");
+  CHECK_EQ_I32(
+      prism_macos_host_set_video_contents_gravity(unrendered, 2, PRISM_MACOS_VIDEO_GRAVITY_RESIZE),
+      PRISM_OK, "m03_mat: set gravity before submit");
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(unrendered, 2, 64, 48, y_small, 64, uv_small, 64, 0),
+      PRISM_OK, "m03_mat: submit before any render_frame");
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(unrendered, NULL, NULL), 0, "m03_mat: unrendered destroy clean");
+
+  prism_macos_host_t *deferred = prism_macos_host_create(&cfg);
+  CHECK(deferred != NULL, "m03_mat: create deferred host");
+  prism_macos_host_set_defer_commit(deferred, 1);
+  CHECK_EQ_I32(prism_macos_host_render_frame(deferred), PRISM_OK, "m03_mat: deferred staged frame");
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(deferred, 2, 64, 48, y_small, 64, uv_small, 64, 1),
+      PRISM_OK, "m03_mat: submit during deferred staged frame");
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(deferred, NULL, NULL), 0, "m03_mat: deferred destroy clean");
+
+  CHECK_EQ_I32(prism_macos_video_global_slot_live_count(), 0, "m03_mat: all video_slots_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_pool_live_count(), 0, "m03_mat: all video_pools_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_buffer_live_count(), 0, "m03_mat: all video_buffers_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_layer_live_count(), 0, "m03_mat: all video_layers_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_metal_tex_cache_live_count(), 0, "m03_mat: all metal_tex_cache_live == 0");
+  CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0, "m03_mat: all clip views == 0");
+  printf("  [ok] m03_macos_video_iosurface_fallback_dpi_resize_defer_and_invalid_args (cg_fallback+toggle+2x_dpi+loss+split_toggle+unrendered+deferred+CLOSE+invalid=OK)\n");
+  }
+}
+
+static void test_m03_macos_video_endurance_200_rounds_dynamic_slots_and_zero_leak(void) {
+  g_tests_run += 1;
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg.use_sandwich_probe = 1;
+  cfg.enable_split_overlay_plane = 1;
+  cfg.enable_native_slots = 1;
+  cfg.logical_width = 480.0;
+  cfg.logical_height = 240.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = PRISM_MACOS_BACKEND_AUTO;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "m03_endur: create host");
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m03_endur: render frame 0");
+
+  const int32_t max_w = 160;
+  const int32_t max_h = 100;
+  uint8_t *y_buf = (uint8_t *)malloc((size_t)max_w * (size_t)max_h);
+  uint8_t *uv_buf = (uint8_t *)malloc((size_t)max_w * (size_t)(max_h / 2));
+  uint8_t *read_buf = (uint8_t *)calloc(1, (size_t)max_w * (size_t)max_h * 4u);
+  CHECK(y_buf != NULL && uv_buf != NULL && read_buf != NULL, "m03_endur: alloc buffers");
+
+  uint64_t rss_warmup = 0;
+  uint64_t rss_final = 0;
+  int32_t total_frames = 0;
+
+  for (int32_t round = 1; round <= 200; round++) {
+    @autoreleasepool {
+      /* Alternate resolutions & 420v/420f on persistent VideoSurface slot 2. */
+      int32_t full_range = (round & 1);
+      int32_t w2 = ((round % 3) == 0) ? 160 : (((round % 3) == 1) ? 128 : 64);
+      int32_t h2 = ((round % 3) == 0) ? 100 : (((round % 3) == 1) ? 64 : 48);
+      uint8_t yv = 0, uv = 0, vv = 0;
+      if ((round % 2) == 0) {
+        m03_rgb_to_nv12_bt709(255, 0, 0, full_range, &yv, &uv, &vv);
+      } else {
+        m03_rgb_to_nv12_bt709(0, 255, 0, full_range, &yv, &uv, &vv);
+      }
+      m03_fill_nv12_solid_padded(y_buf, w2, uv_buf, w2, w2, h2, yv, uv, vv);
+      CHECK_EQ_I32(
+          prism_macos_host_submit_video_nv12(host, 2, w2, h2, y_buf, w2, uv_buf, w2, full_range),
+          PRISM_OK,
+          "m03_endur: submit slot 2 NV12");
+      total_frames += 1;
+
+      /* Dynamically mount slot_id = 100 + round via StepStressSlot (cmd 977). */
+      prism_host_event_t ev_step = prism_event_menu_command(977, PRISM_MENU_COMMAND_SOURCE_MENU);
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_step), PRISM_OK, "m03_endur: mount dynamic slot");
+      int32_t dyn_slot_id = 100 + round;
+      if ((round % 4) == 0) {
+        CVPixelBufferRef pb = m03_create_iosurface_bgra_pixel_buffer(80, 30, 12, 180, 240, 255, 1);
+        CHECK(pb != NULL, "m03_endur: create dynamic BGRA CVPixelBuffer");
+        CHECK_EQ_I32(prism_macos_host_submit_video_cvpixelbuffer(host, dyn_slot_id, pb),
+                     PRISM_OK, "m03_endur: submit dynamic BGRA");
+        CVPixelBufferRelease(pb);
+      } else {
+        m03_fill_nv12_solid_padded(y_buf, 80, uv_buf, 80, 80, 30, yv, uv, vv);
+        CHECK_EQ_I32(
+            prism_macos_host_submit_video_nv12(host, dyn_slot_id, 80, 30, y_buf, 80, uv_buf, 80, full_range),
+            PRISM_OK,
+            "m03_endur: submit dynamic NV12");
+      }
+      total_frames += 1;
+
+      if ((round % 50) == 0) {
+        int32_t rw = 0, rh = 0;
+        CHECK_EQ_I32(
+            prism_macos_host_read_video_slot_pixels(host, 2, read_buf, (size_t)max_w * (size_t)max_h * 4u, &rw, &rh),
+            PRISM_OK,
+            "m03_endur: periodic slot 2 readback");
+        CHECK(read_buf[(50 * rw + 80) * 4 + 0] >= 245 && read_buf[(50 * rw + 80) * 4 + 1] <= 10,
+              "m03_endur: periodic even-round red pixel accurate");
+      }
+
+      /* Dynamically unmount slot_id = 100 + round -> must immediately release video slot, pool, buffer & clip view. */
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_step), PRISM_OK, "m03_endur: unmount dynamic slot");
+      CHECK_EQ_I32(prism_macos_video_global_slot_live_count(), 1,
+                   "m03_endur: unmounted dynamic video slot immediately freed");
+      CHECK_EQ_I32(prism_macos_video_global_buffer_live_count(), 1,
+                   "m03_endur: unmounted dynamic video buffer immediately freed");
+      CHECK_EQ_I32(prism_macos_video_global_pool_live_count(), 1,
+                   "m03_endur: unmounted dynamic video pool immediately freed");
+      CHECK_EQ_I32(prism_macos_video_global_layer_live_count(), 1,
+                   "m03_endur: unmounted dynamic video layer immediately freed");
+
+      if (round == 20) {
+        rss_warmup = macos_sample_process_rss_bytes();
+      }
+    }
+  }
+  rss_final = macos_sample_process_rss_bytes();
+
+  prism_macos_host_stats_t pre_st = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(pre_st.image_cg_alloc_count, 0, "m03_endur: zero CGImage allocations across 200 rounds");
+  CHECK_EQ_I32(pre_st.reentrancy_errors, 0, "m03_endur: zero reentrancy errors across 200 rounds");
+  CHECK_EQ_I32(pre_st.nswindow_is_visible, 0, "m03_endur: HEADLESS stayed invisible across 200 rounds");
+  int32_t pool_recreates = pre_st.video_pool_recreates;
+
+  free(read_buf);
+  free(y_buf);
+  free(uv_buf);
+
+  prism_session_diagnostics_t diag;
+  prism_macos_host_stats_t final_st;
+  size_t leaked = prism_macos_host_destroy(host, &diag, &final_st);
+  CHECK_EQ_I32((int32_t)leaked, 0, "m03_endur: text pool leaked == 0");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "m03_endur: is_strictly_clean == 1");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m03_endur: runtime_is_clean == 1");
+  CHECK_EQ_I32(prism_macos_video_global_slot_live_count(), 0, "m03_endur: video_slots_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_pool_live_count(), 0, "m03_endur: video_pools_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_buffer_live_count(), 0, "m03_endur: video_buffers_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_layer_live_count(), 0, "m03_endur: video_layers_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_metal_tex_cache_live_count(), 0, "m03_endur: metal_tex_cache_live == 0");
+  CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0, "m03_endur: slot_clip_views_global_live == 0");
+  CHECK_EQ_I32(prism_macos_host_global_child_popup_live_count(), 0, "m03_endur: child_popups_global_live == 0");
+  CHECK_EQ_I32(prism_macos_text_global_live_count(), 0, "m03_endur: ct_live == 0");
+  CHECK_EQ_I32(prism_macos_text_global_retain_anomalies(), 0, "m03_endur: ct_retain_anomalies == 0");
+  CHECK_EQ_I32(prism_macos_host_global_image_live_count(), 0, "m03_endur: image_live == 0");
+  CHECK_EQ_I32(prism_macos_host_global_cg_image_live_count(), 0, "m03_endur: cg_image_live == 0");
+  CHECK_EQ_I32(prism_macos_a11y_live_element_count(), 0, "m03_endur: a11y_live == 0");
+  CHECK_EQ_I32(prism_macos_menu_live_object_count(), 0, "m03_endur: menu_live == 0");
+
+  long long rss_delta_kb =
+      (rss_final >= rss_warmup) ? (long long)((rss_final - rss_warmup) / 1024ULL)
+                                : -(long long)((rss_warmup - rss_final) / 1024ULL);
+  /* Bounded RSS steady state (< 64 MiB growth over 180 post-warmup rounds of GPU video frames). */
+  CHECK(rss_delta_kb < 65536LL, "m03_endur: RSS growth bounded (< 64 MiB)");
+  printf("VIDEO_ENDURANCE_200_PASS rounds=200 frames=%d pool_recreates=%d video_slots_live=0 video_pools_live=0 video_buffers_live=0 video_layers_live=0 cg_image_live=0 runtime_clean=1 rss_delta_kb=%lld\n",
+         total_frames,
+         pool_recreates,
+         rss_delta_kb);
+}
+
+/* ---- Q-02 M-04.1 (DEF-04): Dual overlapping top-level windows outside-click ownership ---- */
+
+static void test_m04_def04_macos_overlapping_windows_outside_click_ownership(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.enable_split_overlay_plane = 1;
+    cfg.enable_native_slots = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+    cfg.scale_factor = 1.0;
+
+    prism_macos_host_t *hostA = prism_macos_host_create(&cfg);
+    prism_macos_host_t *hostB = prism_macos_host_create(&cfg);
+    CHECK(hostA != NULL && hostB != NULL, "def04: create hostA and hostB");
+
+    /* Place hostA and hostB at the SAME screen origin so their frames and anchor/popup rects overlap. */
+    CHECK_EQ_I32(prism_macos_host_set_window_origin(hostA, 200.0, 260.0), PRISM_OK, "def04: origin hostA");
+    CHECK_EQ_I32(prism_macos_host_set_window_origin(hostB, 200.0, 200.0), PRISM_OK, "def04: origin hostB");
+    CHECK_EQ_I32(prism_macos_host_render_frame(hostA), PRISM_OK, "def04: render hostA");
+    CHECK_EQ_I32(prism_macos_host_render_frame(hostB), PRISM_OK, "def04: render hostB");
+
+    m02_dismiss_obs_rec_t obsA;
+    memset(&obsA, 0, sizeof(obsA));
+    prism_macos_host_set_child_popup_dismiss_observer(hostA, m02_test_dismiss_observer, &obsA);
+
+    /* Register anchor rect on hostA covering logical (12, 12, 240, 36) and open child popup 1 (20, 300, 200, 120). */
+    CHECK_EQ_I32(prism_macos_host_set_child_popup_anchor_rect(hostA, 1, 12.0, 12.0, 240.0, 36.0),
+                 PRISM_OK, "def04: set hostA anchor rect");
+    prism_host_event_t ev_open1 = prism_event_menu_command(979, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(hostA, &ev_open1), PRISM_OK, "def04: open hostA popup 1");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(hostA, 1), 1, "def04: hostA popup 1 visible");
+
+    prism_rect_t screenA, screenB, popupA_screen;
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(hostA, &screenA), PRISM_OK, "def04: rect A");
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(hostB, &screenB), PRISM_OK, "def04: rect B");
+    CHECK_EQ_I32(prism_macos_host_get_child_popup_screen_rect(hostA, 1, &popupA_screen), PRISM_OK,
+                 "def04: popup A screen rect");
+
+    /* 1. Sanity: clicking hostA's own anchor rect (ev_win == hostA->window) MUST stay exempt. */
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(hostA, 60.0, 24.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "def04: click hostA own anchor");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(hostA, 1), 1,
+                 "def04: hostA own anchor click remains exempt");
+    CHECK_EQ_I32(obsA.count, 0, "def04: observer count == 0 after own anchor click");
+
+    /* 2. Sanity: clicking hostA's own child NSPanel (ev_win == rec.panel) MUST stay exempt. */
+    CHECK_EQ_I32(prism_macos_host_send_screen_mouse_down(
+                     hostA, popupA_screen.x + 50.0, popupA_screen.y + 40.0,
+                     PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "def04: click hostA own popup");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(hostA, 1), 1,
+                 "def04: hostA own popup click remains exempt");
+    CHECK_EQ_I32(obsA.count, 0, "def04: observer count == 0 after own popup click");
+
+    /*
+     * 3. Click on hostB (ev_win == hostB->window) at a screen coordinate that overlaps
+     *    hostA's registered anchor rect!
+     *    hostA anchor logical (60, 24) => screen (screenA.x + 60, screenA.y + 360 - 24).
+     *    Convert that screen point into hostB logical coordinates so [event window] == hostB->window.
+     */
+    double anchor_sx = screenA.x + 60.0;
+    double anchor_sy = screenA.y + (360.0 - 24.0);
+    /* Position hostB so (anchor_sx, anchor_sy) is strictly inside hostB's content area. */
+    CHECK_EQ_I32(prism_macos_host_set_window_origin(hostB, 200.0, 260.0), PRISM_OK,
+                 "def04: align hostB over hostA anchor");
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(hostB, &screenB), PRISM_OK,
+                 "def04: updated rect B over anchor");
+    double b_lx_anchor = anchor_sx - screenB.x;
+    double b_ly_anchor = 360.0 - (anchor_sy - screenB.y);
+    CHECK(b_lx_anchor >= 0.0 && b_lx_anchor <= 480.0 && b_ly_anchor >= 0.0 && b_ly_anchor <= 360.0,
+          "def04: anchor overlap point inside hostB");
+
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(
+                     hostB, b_lx_anchor, b_ly_anchor, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "def04: click hostB overlapping hostA anchor");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(hostA, 1), 0,
+                 "def04: clicking hostB over hostA anchor MUST dismiss hostA popup 1");
+    CHECK_EQ_I32(obsA.count, 1, "def04: observer fired once on hostB click over anchor");
+
+    /*
+     * 4. Re-open hostA popup 1, position hostB so its content overlaps hostA's child NSPanel
+     *    screen rect, and click hostB (ev_win == hostB->window) at a point inside popupA_screen!
+     */
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(hostA, &ev_open1), PRISM_OK, "def04: reopen hostA popup 1");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(hostA, 1), 1, "def04: hostA popup 1 reopened");
+    CHECK_EQ_I32(prism_macos_host_get_child_popup_screen_rect(hostA, 1, &popupA_screen), PRISM_OK,
+                 "def04: popup A screen rect 2");
+    CHECK_EQ_I32(prism_macos_host_set_window_origin(hostB, popupA_screen.x - 10.0, popupA_screen.y - 10.0),
+                 PRISM_OK, "def04: align hostB over hostA popup");
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(hostB, &screenB), PRISM_OK,
+                 "def04: updated rect B over popup");
+    double pop_sx = popupA_screen.x + 50.0;
+    double pop_sy = popupA_screen.y + 40.0;
+    double b_lx_pop = pop_sx - screenB.x;
+    double b_ly_pop = 360.0 - (pop_sy - screenB.y);
+    CHECK(b_lx_pop >= 0.0 && b_lx_pop <= 480.0 && b_ly_pop >= 0.0 && b_ly_pop <= 360.0,
+          "def04: popup overlap point inside hostB");
+
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(
+                     hostB, b_lx_pop, b_ly_pop, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "def04: click hostB overlapping hostA popup");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(hostA, 1), 0,
+                 "def04: clicking hostB over hostA popup MUST dismiss hostA popup 1");
+    CHECK_EQ_I32(obsA.count, 2, "def04: observer fired twice after hostB click over popup");
+
+    prism_session_diagnostics_t diagA, diagB;
+    prism_macos_host_stats_t fstatsA, fstatsB;
+    CHECK_EQ_I32((int32_t)prism_macos_host_destroy(hostB, &diagB, &fstatsB), 0, "def04: destroy hostB clean");
+    CHECK_EQ_I32((int32_t)prism_macos_host_destroy(hostA, &diagA, &fstatsA), 0, "def04: destroy hostA clean");
+    CHECK_EQ_I32(diagA.is_strictly_clean, 1, "def04: runtime strictly clean after both windows destroyed");
+    CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "def04: bridge runtime clean");
+  }
+  CHECK_EQ_I32(prism_macos_host_global_child_popup_live_count(), 0, "def04: global child_popups == 0");
+  printf("  [ok] m04_def04_macos_overlapping_windows_outside_click_ownership (anchor_overlap_dismiss=1, popup_overlap_dismiss=1)\n");
+}
+
+/* ---- Q-02 M-04.1 (REQ-04, D-05): prism_macos_app_t multi-window, pthread wake, CloseRequested & hooks ---- */
+
+typedef struct m04_wake_burst_ctx {
+  uint64_t target_handle;
+  int32_t delay_ms;
+  int32_t burst_count;
+  _Atomic int32_t calls_completed;
+} m04_wake_burst_ctx_t;
+
+static void *m04_wake_burst_thread(void *arg) {
+  m04_wake_burst_ctx_t *ctx = (m04_wake_burst_ctx_t *)arg;
+  if (ctx->delay_ms > 0) {
+    usleep((useconds_t)(ctx->delay_ms * 1000));
+  }
+  for (int32_t i = 0; i < ctx->burst_count; i++) {
+    (void)prism_bridge_request_frame(ctx->target_handle);
+    atomic_fetch_add(&ctx->calls_completed, 1);
+  }
+  return NULL;
+}
+
+typedef struct m04_wake_hammer_ctx {
+  uint64_t target_handle;
+  _Atomic int32_t *stop_flag;
+  _Atomic int32_t calls_completed;
+} m04_wake_hammer_ctx_t;
+
+static void *m04_wake_hammer_thread(void *arg) {
+  m04_wake_hammer_ctx_t *ctx = (m04_wake_hammer_ctx_t *)arg;
+  while (atomic_load_explicit(ctx->stop_flag, memory_order_acquire) == 0) {
+    (void)prism_bridge_request_frame(ctx->target_handle);
+    atomic_fetch_add(&ctx->calls_completed, 1);
+  }
+  return NULL;
+}
+
+typedef struct m04_tick_obs {
+  int32_t pre_count;
+  int32_t post_count;
+  int32_t order_errors;
+  int32_t in_bracket;
+  prism_macos_host_t *stop_when_host_commits_gt;
+  int32_t stop_commit_threshold;
+} m04_tick_obs_t;
+
+static void m04_pre_tick_cb(void *ud, prism_macos_app_t *app) {
+  (void)app;
+  m04_tick_obs_t *o = (m04_tick_obs_t *)ud;
+  if (o->in_bracket != 0) {
+    o->order_errors += 1;
+  }
+  o->in_bracket = 1;
+  o->pre_count += 1;
+}
+
+static void m04_post_tick_cb(void *ud, prism_macos_app_t *app) {
+  m04_tick_obs_t *o = (m04_tick_obs_t *)ud;
+  if (o->in_bracket != 1) {
+    o->order_errors += 1;
+  }
+  o->in_bracket = 0;
+  o->post_count += 1;
+  if (o->stop_when_host_commits_gt != NULL &&
+      !prism_macos_host_is_closed_or_destroyed(o->stop_when_host_commits_gt)) {
+    prism_macos_host_stats_t st = prism_macos_host_get_stats(o->stop_when_host_commits_gt);
+    if (st.commit_calls > o->stop_commit_threshold) {
+      (void)prism_macos_app_stop(app);
+    }
+  }
+}
+
+typedef struct m04_terminate_obs {
+  prism_macos_terminate_reply_t next_reply;
+  int32_t calls;
+} m04_terminate_obs_t;
+
+static prism_macos_terminate_reply_t m04_terminate_cb(void *ud, prism_macos_app_t *app) {
+  (void)app;
+  m04_terminate_obs_t *o = (m04_terminate_obs_t *)ud;
+  o->calls += 1;
+  return o->next_reply;
+}
+
+static void test_m04_macos_app_pthread_wake_0hz_idle_targeted_and_close_race(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_app_config_t acfg = prism_macos_app_default_config();
+    CHECK_EQ_I32(acfg.window_mode, PRISM_MACOS_WINDOW_MODE_HEADLESS, "m04_wake: default HEADLESS");
+    prism_macos_app_t *app = prism_macos_app_create(&acfg);
+    CHECK(app != NULL, "m04_wake: create app");
+    CHECK_EQ_I32(prism_macos_app_global_live_count(), 1, "m04_wake: app global live == 1");
+
+    prism_macos_host_config_t wcfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    wcfg.logical_width = 400.0;
+    wcfg.logical_height = 300.0;
+    prism_macos_host_t *winA = prism_macos_app_create_window(app, &wcfg);
+    prism_macos_host_t *winB = prism_macos_app_create_window(app, &wcfg);
+    CHECK(winA != NULL && winB != NULL, "m04_wake: created winA & winB");
+    CHECK_EQ_I32(prism_macos_app_window_count(app), 2, "m04_wake: window_count == 2");
+    CHECK_EQ_I32(prism_macos_host_render_frame(winA), PRISM_OK, "m04_wake: winA frame 0");
+    CHECK_EQ_I32(prism_macos_host_render_frame(winB), PRISM_OK, "m04_wake: winB frame 0");
+
+    /* Confirm both windows are at 0Hz idle and strictly invisible (HEADLESS). */
+    prism_macos_host_stats_t stA0 = prism_macos_host_get_stats(winA);
+    prism_macos_host_stats_t stB0 = prism_macos_host_get_stats(winB);
+    CHECK_EQ_I32(stA0.nswindow_is_visible, 0, "m04_wake: winA HEADLESS invisible");
+    CHECK_EQ_I32(stB0.nswindow_is_visible, 0, "m04_wake: winB HEADLESS invisible");
+    CHECK_EQ_I32(stA0.has_active_timers, 0, "m04_wake: winA 0Hz idle");
+    CHECK_EQ_I32(stB0.has_active_timers, 0, "m04_wake: winB 0Hz idle");
+
+    m04_tick_obs_t tobs;
+    memset(&tobs, 0, sizeof(tobs));
+    tobs.stop_when_host_commits_gt = winA;
+    tobs.stop_commit_threshold = stA0.commit_calls;
+    prism_macos_app_set_pump_hooks(app, m04_pre_tick_cb, m04_post_tick_cb, &tobs);
+
+    /* 1. Background pthread bursts prism_request_frame(handleA) while RunLoop sleeps at 0Hz. */
+    m04_wake_burst_ctx_t burstA;
+    memset(&burstA, 0, sizeof(burstA));
+    burstA.target_handle = prism_macos_host_get_window_handle(winA);
+    burstA.delay_ms = 20;
+    burstA.burst_count = 12;
+    atomic_init(&burstA.calls_completed, 0);
+
+    pthread_t thA;
+    CHECK_EQ_I32(pthread_create(&thA, NULL, m04_wake_burst_thread, &burstA), 0,
+                 "m04_wake: spawn background pthread A");
+    CHECK_EQ_I32(prism_macos_app_run(app, 2000), PRISM_OK, "m04_wake: app_run returned cleanly");
+    CHECK_EQ_I32(pthread_join(thA, NULL), 0, "m04_wake: join pthread A");
+
+    prism_macos_host_stats_t stA1 = prism_macos_host_get_stats(winA);
+    prism_macos_host_stats_t stB1 = prism_macos_host_get_stats(winB);
+    prism_macos_app_stats_t ast1 = prism_macos_app_get_stats(app);
+    CHECK_EQ_I32(ast1.run_loop_timed_out, 0, "m04_wake: exited via wake, not timeout");
+    CHECK(stA1.commit_calls > stA0.commit_calls, "m04_wake: winA rendered woken frame from 0Hz idle");
+    CHECK_EQ_I32(stB1.commit_calls, stB0.commit_calls, "m04_wake: winB stayed untouched (targeted wake)");
+    CHECK(ast1.wake_signals_received >= 12, "m04_wake: received all 12 pthread wake signals");
+    CHECK(ast1.wake_source_fires >= 1, "m04_wake: CFRunLoopSource fired >= 1");
+    CHECK(ast1.wake_frames_rendered >= 1, "m04_wake: wake_frames_rendered >= 1");
+    CHECK_EQ_I32(stA1.nswindow_is_visible, 0, "m04_wake: winA stayed invisible");
+    CHECK_EQ_I32(stB1.nswindow_is_visible, 0, "m04_wake: winB stayed invisible");
+    CHECK(tobs.pre_count >= 1 && tobs.pre_count == tobs.post_count, "m04_wake: RunLoop pre/post strictly paired");
+    CHECK_EQ_I32(tobs.order_errors, 0, "m04_wake: RunLoop pre/post order clean");
+    CHECK_EQ_I32(ast1.pre_tick_calls, ast1.post_tick_calls, "m04_wake: stats pre/post equal");
+
+    /* 2. Broadcast wake (handle == 0ULL) from background pthread via pump_once wakes BOTH windows. */
+    tobs.stop_when_host_commits_gt = NULL;
+    m04_wake_burst_ctx_t burstAll;
+    memset(&burstAll, 0, sizeof(burstAll));
+    burstAll.target_handle = 0ULL;
+    burstAll.delay_ms = 10;
+    burstAll.burst_count = 3;
+    atomic_init(&burstAll.calls_completed, 0);
+    pthread_t thAll;
+    CHECK_EQ_I32(pthread_create(&thAll, NULL, m04_wake_burst_thread, &burstAll), 0,
+                 "m04_wake: spawn broadcast pthread");
+    int32_t broadcast_rendered = 0;
+    for (int attempt = 0; attempt < 20 && broadcast_rendered < 2; attempt++) {
+      int32_t r = 0;
+      CHECK_EQ_I32(prism_macos_app_pump_once(app, 50, &r), PRISM_OK, "m04_wake: pump_once broadcast");
+      broadcast_rendered += r;
+    }
+    CHECK_EQ_I32(pthread_join(thAll, NULL), 0, "m04_wake: join broadcast pthread");
+    CHECK(broadcast_rendered >= 2, "m04_wake: broadcast wake rendered both windows");
+    CHECK(prism_macos_host_get_stats(winA).commit_calls > stA1.commit_calls, "m04_wake: winA got broadcast");
+    CHECK(prism_macos_host_get_stats(winB).commit_calls > stB1.commit_calls, "m04_wake: winB got broadcast");
+
+    /* 3. Concurrent wake-during-close race: 2 pthreads hammer prism_request_frame(handleA) while winA closes & app destroys. */
+    _Atomic int32_t stop_hammer = 0;
+    m04_wake_hammer_ctx_t h1 = { prism_macos_host_get_window_handle(winA), &stop_hammer, 0 };
+    m04_wake_hammer_ctx_t h2 = { prism_macos_host_get_window_handle(winB), &stop_hammer, 0 };
+    pthread_t thH1, thH2;
+    CHECK_EQ_I32(pthread_create(&thH1, NULL, m04_wake_hammer_thread, &h1), 0, "m04_wake: spawn hammer 1");
+    CHECK_EQ_I32(pthread_create(&thH2, NULL, m04_wake_hammer_thread, &h2), 0, "m04_wake: spawn hammer 2");
+    usleep(5000);
+    /* Close winA while thH1 is actively hammering handleA (must unregister_wake & drain before free!). */
+    CHECK_EQ_I32(prism_macos_app_close_window(app, winA, 1), 1, "m04_wake: close winA under concurrent wake");
+    CHECK_EQ_I32(prism_macos_app_window_count(app), 1, "m04_wake: window_count == 1 after closing winA");
+    int32_t r_race = 0;
+    CHECK_EQ_I32(prism_macos_app_pump_once(app, 10, &r_race), PRISM_OK, "m04_wake: pump_once under hammer 2");
+    /* Destroy entire app while thH2 is still hammering handleB! */
+    size_t leaked = prism_macos_app_destroy(app);
+    atomic_store_explicit(&stop_hammer, 1, memory_order_release);
+    CHECK_EQ_I32(pthread_join(thH1, NULL), 0, "m04_wake: join hammer 1");
+    CHECK_EQ_I32(pthread_join(thH2, NULL), 0, "m04_wake: join hammer 2");
+    CHECK_EQ_I32((int32_t)leaked, 0, "m04_wake: app destroy leaked == 0");
+    CHECK(atomic_load(&h1.calls_completed) > 0 && atomic_load(&h2.calls_completed) > 0,
+          "m04_wake: hammer threads executed concurrent wake calls");
+    CHECK_EQ_I32(tobs.pre_count, tobs.post_count, "m04_wake: final pre == post");
+    CHECK_EQ_I32(tobs.order_errors, 0, "m04_wake: final order_errors == 0");
+  }
+  CHECK_EQ_I32(prism_macos_app_global_live_count(), 0, "m04_wake: app global live == 0");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "m04_wake: active windows == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m04_wake: runtime clean");
+  printf("  [ok] m04_macos_app_pthread_wake_0hz_idle_targeted_and_close_race (targeted=OK, broadcast=OK, close_race=OK, headless_vis=0)\n");
+}
+
+static void test_m04_macos_app_close_requested_veto_approve_and_non_last_window(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_app_config_t acfg = prism_macos_app_default_config();
+    acfg.enable_close_interception = 1;
+    acfg.exit_on_last_window_closed = 1;
+    prism_macos_app_t *app = prism_macos_app_create(&acfg);
+    CHECK(app != NULL, "m04_close: create app");
+
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.enable_split_overlay_plane = 1;
+    cfg.enable_native_slots = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+
+    prism_macos_host_t *winA = prism_macos_app_create_window(app, &cfg);
+    prism_macos_host_t *winB = prism_macos_app_create_window(app, &cfg);
+    CHECK(winA != NULL && winB != NULL, "m04_close: created winA & winB");
+    CHECK_EQ_I32(prism_macos_host_render_frame(winA), PRISM_OK, "m04_close: render winA");
+    CHECK_EQ_I32(prism_macos_host_render_frame(winB), PRISM_OK, "m04_close: render winB");
+
+    /* Exercise keyWindow menu bar switching between winA and winB. */
+    CHECK_EQ_I32(prism_macos_host_trigger_become_key(winA), PRISM_OK, "m04_close: winA become key");
+    NSMenu *menuA = prism_macos_host_get_main_menu(winA);
+    NSMenu *menuB = prism_macos_host_get_main_menu(winB);
+    CHECK(menuA != nil && menuB != nil && menuA != menuB, "m04_close: distinct per-window menus");
+    CHECK([NSApp mainMenu] == menuA, "m04_close: NSApp.mainMenu switched to winA");
+    CHECK_EQ_I32(prism_macos_host_trigger_resign_key(winA), PRISM_OK, "m04_close: winA resign key");
+    CHECK_EQ_I32(prism_macos_host_trigger_become_key(winB), PRISM_OK, "m04_close: winB become key");
+    CHECK([NSApp mainMenu] == menuB, "m04_close: NSApp.mainMenu switched to winB");
+    menuA = nil;
+    menuB = nil;
+
+    /* Populate BOTH windows with active Layer 1 external view, VideoSurface NV12, Layer 2 overlay, and child NSPanel. */
+    PrismTestClickCountView *extA = [[PrismTestClickCountView alloc] initWithFrame:NSZeroRect];
+    PrismTestClickCountView *extB = [[PrismTestClickCountView alloc] initWithFrame:NSZeroRect];
+    CHECK_EQ_I32(prism_macos_host_attach_external_view(winA, 1, extA), PRISM_OK, "m04_close: extA");
+    CHECK_EQ_I32(prism_macos_host_attach_external_view(winB, 1, extB), PRISM_OK, "m04_close: extB");
+
+    uint8_t y_buf[64 * 48];
+    uint8_t uv_buf[64 * 24];
+    m03_fill_nv12_solid_padded(y_buf, 64, uv_buf, 64, 64, 48, 81, 90, 240);
+    CHECK_EQ_I32(prism_macos_host_submit_video_nv12(winA, 2, 64, 48, y_buf, 64, uv_buf, 64, 0),
+                 PRISM_OK, "m04_close: video winA");
+    CHECK_EQ_I32(prism_macos_host_submit_video_nv12(winB, 2, 64, 48, y_buf, 64, uv_buf, 64, 1),
+                 PRISM_OK, "m04_close: video winB");
+
+    prism_host_event_t ev_ov = prism_event_menu_command(970, PRISM_MENU_COMMAND_SOURCE_MENU);
+    prism_host_event_t ev_pop = prism_event_menu_command(979, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(winA, &ev_ov), PRISM_OK, "m04_close: overlay winA");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(winA, &ev_pop), PRISM_OK, "m04_close: popup winA");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(winB, &ev_ov), PRISM_OK, "m04_close: overlay winB");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(winB, &ev_pop), PRISM_OK, "m04_close: popup winB");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(winA, 1), 1, "m04_close: winA popup visible");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(winB, 1), 1, "m04_close: winB popup visible");
+
+    /* 1. First close attempt on winA via windowShouldClose: -> MoonBit vetoes (returns NO / 0)! */
+    CHECK_EQ_I32(prism_macos_host_trigger_window_should_close(winA), 0,
+                 "m04_close: 1st windowShouldClose: vetoed (NO)");
+    CHECK_EQ_I32(prism_macos_app_close_window(app, winA, 0), 0,
+                 "m04_close: 2nd app_close_window(force=0) vetoed (0)");
+    CHECK_EQ_I32(prism_macos_app_window_count(app), 2, "m04_close: window_count still 2 after vetoes");
+    CHECK_EQ_I32(prism_macos_host_is_closed_or_destroyed(winA), 0, "m04_close: winA still alive");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(winA, "Base=0 Ov=0 Cl=2") > 0,
+          "m04_close: winA MoonBit recorded Cl=2 veto attempts");
+    prism_macos_app_stats_t ast = prism_macos_app_get_stats(app);
+    CHECK_EQ_I32(ast.close_vetoed_count, 2, "m04_close: app stats close_vetoed_count == 2");
+
+    /* 2. Approve winA close (978) and close via real AppKit [winA performClose:nil] INSIDE app_run!
+     *    Because winB is still open, app_run MUST NOT exit early (must keep running until timer stops it). */
+    prism_host_event_t ev_allow = prism_event_menu_command(978, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(winA, &ev_allow), PRISM_OK, "m04_close: allow_close winA");
+
+    __block int32_t saw_still_running_after_winA_closed = 0;
+    NSWindow *nsWinA = prism_macos_host_get_nswindow(winA);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15 * NSEC_PER_MSEC)),
+                   dispatch_get_main_queue(), ^{
+      [nsWinA performClose:nil];
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60 * NSEC_PER_MSEC)),
+                   dispatch_get_main_queue(), ^{
+      if (prism_macos_app_window_count(app) == 1) {
+        saw_still_running_after_winA_closed = 1;
+      }
+      (void)prism_macos_app_stop(app);
+    });
+
+    CHECK_EQ_I32(prism_macos_app_run(app, 1500), PRISM_OK, "m04_close: app_run with non-last close");
+    nsWinA = nil;
+    extA = nil;
+    CHECK_EQ_I32(saw_still_running_after_winA_closed, 1,
+                 "m04_close: closing non-last window did NOT terminate RunLoop prematurely");
+    CHECK_EQ_I32(prism_macos_app_window_count(app), 1, "m04_close: window_count == 1 (only winB)");
+    CHECK(prism_macos_app_window_at(app, 0) == winB, "m04_close: remaining window is winB");
+    ast = prism_macos_app_get_stats(app);
+    CHECK_EQ_I32(ast.run_loop_exited_on_last_window, 0, "m04_close: did not exit on last window yet");
+    CHECK_EQ_I32(ast.run_loop_timed_out, 0, "m04_close: did not time out");
+    CHECK_EQ_I32(prism_macos_host_global_child_popup_live_count(), 1, "m04_close: winA popup torn down");
+    CHECK_EQ_I32(prism_macos_video_global_slot_live_count(), 1, "m04_close: winA video slot torn down");
+
+    /* 3. Now put winB in defer_frame_commit=1 with staged dual-plane overlay commit, approve close,
+     *    and close winB via real [winB performClose:nil] inside app_run -> exits cleanly on last window! */
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(winB, &ev_allow), PRISM_OK, "m04_close: allow_close winB");
+    prism_macos_host_set_defer_commit(winB, 1);
+    prism_host_event_t ev_shift = prism_event_menu_command(973, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(winB, &ev_shift), PRISM_OK, "m04_close: stage dual-plane winB");
+    CHECK_EQ_I32(prism_macos_host_get_stats(winB).has_staged_commit, 1, "m04_close: winB has staged base");
+
+    NSWindow *nsWinB = prism_macos_host_get_nswindow(winB);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15 * NSEC_PER_MSEC)),
+                   dispatch_get_main_queue(), ^{
+      [nsWinB performClose:nil];
+    });
+    CHECK_EQ_I32(prism_macos_app_run(app, 2000), PRISM_OK, "m04_close: app_run exits on last window");
+    nsWinB = nil;
+    extB = nil;
+
+    ast = prism_macos_app_get_stats(app);
+    CHECK_EQ_I32(ast.window_count, 0, "m04_close: window_count == 0");
+    CHECK_EQ_I32(ast.run_loop_exited_on_last_window, 1, "m04_close: exited cleanly on last window");
+    CHECK_EQ_I32(ast.run_loop_timed_out, 0, "m04_close: did not time out on last window");
+    CHECK_EQ_I32(ast.total_windows_closed, 2, "m04_close: total_windows_closed == 2");
+    CHECK_EQ_I32(ast.close_approved_count, 2, "m04_close: close_approved_count == 2");
+    CHECK_EQ_I32(ast.pre_tick_calls, ast.post_tick_calls, "m04_close: pre_tick == post_tick");
+    CHECK_EQ_I32(prism_macos_host_global_child_popup_live_count(), 0, "m04_close: global popups == 0");
+    CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0, "m04_close: global clips == 0");
+    CHECK_EQ_I32(prism_macos_video_global_slot_live_count(), 0, "m04_close: global video slots == 0");
+    CHECK_EQ_I32(prism_macos_video_global_pool_live_count(), 0, "m04_close: global video pools == 0");
+    CHECK_EQ_I32(prism_macos_video_global_buffer_live_count(), 0, "m04_close: global video buffers == 0");
+
+    size_t leaked = prism_macos_app_destroy(app);
+    CHECK_EQ_I32((int32_t)leaked, 0, "m04_close: zero leaked text pool entries");
+  }
+  CHECK_EQ_I32(prism_macos_app_global_live_count(), 0, "m04_close: app live == 0");
+  CHECK_EQ_I32(prism_macos_text_global_live_count(), 0, "m04_close: ct_live == 0");
+  CHECK_EQ_I32(prism_macos_menu_live_object_count(), 0, "m04_close: menu_live == 0");
+  CHECK_EQ_I32(prism_macos_a11y_live_element_count(), 0, "m04_close: a11y_live == 0");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "m04_close: active windows == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m04_close: runtime strictly clean");
+  printf("  [ok] m04_macos_app_close_requested_veto_approve_and_non_last_window (veto=2, non_last_keep_run=1, defer_last_exit=1, menu_switch=1, live=0)\n");
+}
+
+static void test_m04_macos_app_deferred_lifecycle_mixed_open_popup_close_and_hooks(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_app_config_t acfg = prism_macos_app_default_config();
+    acfg.enable_close_interception = 1;
+    prism_macos_app_t *app = prism_macos_app_create(&acfg);
+    CHECK(app != NULL, "m04_life: create app");
+
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.enable_split_overlay_plane = 1;
+    cfg.enable_native_slots = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+
+    prism_macos_host_t *parent = prism_macos_app_create_window(app, &cfg);
+    CHECK(parent != NULL, "m04_life: create parent");
+    CHECK_EQ_I32(prism_macos_host_render_frame(parent), PRISM_OK, "m04_life: render parent");
+
+    /* 1. Mixed MoonBit deferred lifecycle: open_window (985) + open_child_popup (979) + set_title (984).
+     *    Proves app delegates open_window/close_window WITHOUT clobbering host's child NSPanel/title queue! */
+    prism_host_event_t ev_open_win = prism_event_menu_command(985, PRISM_MENU_COMMAND_SOURCE_MENU);
+    prism_host_event_t ev_open_pop = prism_event_menu_command(979, PRISM_MENU_COMMAND_SOURCE_MENU);
+    prism_host_event_t ev_title = prism_event_menu_command(984, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(parent, &ev_open_win), PRISM_OK, "m04_life: cmd 985 OpenWindow");
+    CHECK_EQ_I32(prism_macos_app_window_count(app), 2, "m04_life: child window opened via delegate");
+    prism_macos_host_t *child = prism_macos_app_window_at(app, 1);
+    CHECK(child != NULL && child != parent, "m04_life: child window retrievable");
+    char child_title[128] = {0};
+    CHECK_EQ_I32(prism_macos_host_get_title(child, child_title, sizeof(child_title)), PRISM_OK,
+                 "m04_life: read child title");
+    CHECK(strcmp(child_title, "ChildWin 🚀") == 0, "m04_life: child title == ChildWin 🚀");
+    CHECK_EQ_I32(prism_macos_host_get_stats(child).nswindow_is_visible, 0,
+                 "m04_life: opened child window stays HEADLESS invisible");
+
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(parent, &ev_open_pop), PRISM_OK, "m04_life: cmd 979 OpenPopup");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(parent, 1), 1,
+                 "m04_life: child NSPanel still works alongside app delegate");
+
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(parent, &ev_title), PRISM_OK, "m04_life: cmd 984 SetTitle");
+    char parent_title[128] = {0};
+    CHECK_EQ_I32(prism_macos_host_get_title(parent, parent_title, sizeof(parent_title)), PRISM_OK,
+                 "m04_life: read parent title");
+    CHECK(strcmp(parent_title, "SandwichTitle 窗口") == 0, "m04_life: parent renamed via deferred queue");
+
+    /* 2. MoonBit request_close_window(force=false) (cmd 986) -> vetoed by CloseRequested interceptor! */
+    prism_host_event_t ev_close_soft = prism_event_menu_command(986, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(parent, &ev_close_soft), PRISM_OK,
+                 "m04_life: cmd 986 CloseWindow(force=false)");
+    CHECK_EQ_I32(prism_macos_app_window_count(app), 2, "m04_life: soft close vetoed, still 2 windows");
+    CHECK_EQ_I32(prism_macos_app_get_stats(app).close_vetoed_count, 1, "m04_life: close_vetoed_count == 1");
+
+    /* 3. MoonBit BatchCloseAndOpenPopup (cmd 987): force=true close + queued popup 3 + title!
+     *    Must NOT UAF host inside macos_drain_deferred_lifecycle, must discard popup 3 & title,
+     *    decrement live window_count to 1, and reap parent cleanly on pump_once. */
+    prism_host_event_t ev_batch = prism_event_menu_command(987, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(parent, &ev_batch), PRISM_OK,
+                 "m04_life: cmd 987 BatchCloseAndOpenPopup");
+    CHECK_EQ_I32(prism_macos_app_window_count(app), 1, "m04_life: parent closed, child remains");
+    CHECK(prism_macos_app_window_at(app, 0) == child, "m04_life: remaining window is child");
+
+    m04_tick_obs_t tobs;
+    memset(&tobs, 0, sizeof(tobs));
+    prism_macos_app_set_pump_hooks(app, m04_pre_tick_cb, m04_post_tick_cb, &tobs);
+    int32_t rendered = 0;
+    CHECK_EQ_I32(prism_macos_app_pump_once(app, 0, &rendered), PRISM_OK, "m04_life: pump_once reap parent");
+    CHECK_EQ_I32(tobs.pre_count, 1, "m04_life: pump_once fired pre_tick once");
+    CHECK_EQ_I32(tobs.post_count, 1, "m04_life: pump_once fired post_tick once");
+    CHECK_EQ_I32(tobs.order_errors, 0, "m04_life: pump_once pre->post order exact");
+    CHECK_EQ_I32(prism_macos_host_global_child_popup_live_count(), 0,
+                 "m04_life: parent popup 1 torn down & popup 3 discarded");
+
+    /* 4. applicationShouldTerminate: hook (CANCEL -> LATER -> NOW stopping active RunLoop). */
+    m04_terminate_obs_t term_obs = { PRISM_MACOS_TERMINATE_CANCEL, 0 };
+    prism_macos_app_set_terminate_hook(app, m04_terminate_cb, &term_obs);
+    CHECK_EQ_I32((int32_t)prism_macos_app_trigger_should_terminate(app),
+                 (int32_t)PRISM_MACOS_TERMINATE_CANCEL,
+                 "m04_life: terminate hook CANCEL");
+    term_obs.next_reply = PRISM_MACOS_TERMINATE_LATER;
+    CHECK_EQ_I32((int32_t)prism_macos_app_trigger_should_terminate(app),
+                 (int32_t)PRISM_MACOS_TERMINATE_LATER,
+                 "m04_life: terminate hook LATER");
+    term_obs.next_reply = PRISM_MACOS_TERMINATE_NOW;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15 * NSEC_PER_MSEC)),
+                   dispatch_get_main_queue(), ^{
+      (void)prism_macos_app_trigger_should_terminate(app);
+    });
+    CHECK_EQ_I32(prism_macos_app_run(app, 1500), PRISM_OK, "m04_life: terminate NOW stops app_run");
+    prism_macos_app_stats_t ast = prism_macos_app_get_stats(app);
+    CHECK_EQ_I32(ast.run_loop_timed_out, 0, "m04_life: terminate NOW exited before timeout");
+    CHECK_EQ_I32(ast.terminate_hook_calls, 3, "m04_life: terminate hook called 3 times");
+    CHECK_EQ_I32(ast.terminate_cancelled_count, 1, "m04_life: terminate cancelled == 1");
+    CHECK_EQ_I32(ast.terminate_allowed_count, 1, "m04_life: terminate allowed == 1");
+    CHECK_EQ_I32(ast.lifecycle_open_window_calls, 1, "m04_life: lifecycle_open_window_calls == 1");
+    CHECK_EQ_I32(ast.lifecycle_close_window_calls, 2, "m04_life: lifecycle_close_window_calls == 2");
+    CHECK_EQ_I32(tobs.pre_count, tobs.post_count, "m04_life: pre == post across pump_once & run");
+
+    /* 5. Non-owning attach_window + direct-destroy without manual detach (zero UAF) + detach_window + single-window run_loop. */
+    prism_macos_host_config_t ext_cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    prism_macos_host_t *ext_direct = prism_macos_host_create(&ext_cfg);
+    CHECK(ext_direct != NULL, "m04_life: create non-owning direct-destroy host");
+    CHECK_EQ_I32(prism_macos_app_attach_window(app, ext_direct, 0), PRISM_OK, "m04_life: attach direct-destroy");
+    CHECK_EQ_I32(prism_macos_app_window_count(app), 2, "m04_life: window_count == 2 with direct-destroy");
+    /* Caller directly destroys non-owning host without detaching first: app must clean up entry without UAF! */
+    CHECK_EQ_I32((int32_t)prism_macos_host_destroy(ext_direct, NULL, NULL), 0, "m04_life: direct destroy non-owning");
+    CHECK_EQ_I32(prism_macos_app_window_count(app), 1, "m04_life: app automatically detached destroyed non-owning host");
+
+    prism_macos_host_t *ext_host = prism_macos_host_create(&ext_cfg);
+    CHECK(ext_host != NULL, "m04_life: create external host");
+    CHECK_EQ_I32(prism_macos_app_attach_window(app, ext_host, 0), PRISM_OK, "m04_life: attach non-owning");
+    CHECK_EQ_I32(prism_macos_app_attach_window(app, ext_host, 0),
+                 PRISM_ERR_WINDOW_ALREADY_REGISTERED, "m04_life: duplicate attach rejected");
+    CHECK_EQ_I32(prism_macos_app_window_count(app), 2, "m04_life: window_count == 2 with attached");
+    CHECK_EQ_I32(prism_macos_app_detach_window(app, ext_host), PRISM_OK, "m04_life: detach non-owning");
+    CHECK_EQ_I32(prism_macos_app_window_count(app), 1, "m04_life: window_count == 1 after detach");
+
+    /* Destroy app (must destroy owned child, NOT detached ext_host). */
+    CHECK_EQ_I32((int32_t)prism_macos_app_destroy(app), 0, "m04_life: destroy app zero leaks");
+
+    /* Verify single-window prism_macos_host_run_loop remains 100% compatible after app teardown. */
+    CHECK_EQ_I32(prism_macos_host_run_loop(ext_host, 1, 500), PRISM_OK,
+                 "m04_life: single-window run_loop 100% compatible");
+    prism_session_diagnostics_t diag;
+    CHECK_EQ_I32((int32_t)prism_macos_host_destroy(ext_host, &diag, NULL), 0, "m04_life: destroy ext_host");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "m04_life: ext_host strictly clean");
+  }
+  CHECK_EQ_I32(prism_macos_app_global_live_count(), 0, "m04_life: app live == 0");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "m04_life: active windows == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m04_life: runtime strictly clean");
+  printf("  [ok] m04_macos_app_deferred_lifecycle_mixed_open_popup_close_and_hooks (open+popup+title+veto+batch_close+terminate+single_run_loop=OK)\n");
+}
+
+static void test_m04_macos_app_dual_window_video_popup_sandwich_headless_matrix(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_app_config_t acfg = prism_macos_app_default_config();
+    acfg.enable_split_overlay_plane = 1;
+    acfg.enable_native_slots = 1;
+    prism_macos_app_t *app = prism_macos_app_create(&acfg);
+    CHECK(app != NULL, "m04_mat: create app");
+
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.enable_split_overlay_plane = 1;
+    cfg.enable_native_slots = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+
+    prism_macos_host_t *winA = prism_macos_app_create_window(app, &cfg);
+    prism_macos_host_t *winB = prism_macos_app_create_window(app, &cfg);
+    CHECK(winA != NULL && winB != NULL, "m04_mat: created winA & winB");
+    CHECK_EQ_I32(prism_macos_host_set_window_origin(winA, 220.0, 260.0), PRISM_OK, "m04_mat: origin A");
+    CHECK_EQ_I32(prism_macos_host_set_window_origin(winB, 220.0, 260.0), PRISM_OK, "m04_mat: origin B");
+    CHECK_EQ_I32(prism_macos_host_render_frame(winA), PRISM_OK, "m04_mat: render A");
+    CHECK_EQ_I32(prism_macos_host_render_frame(winB), PRISM_OK, "m04_mat: render B");
+
+    /* Mount external view, video NV12 (420v on A, 420f on B), overlay & child popup on both windows. */
+    PrismTestClickCountView *extA = [[PrismTestClickCountView alloc] initWithFrame:NSZeroRect];
+    PrismTestClickCountView *extB = [[PrismTestClickCountView alloc] initWithFrame:NSZeroRect];
+    CHECK_EQ_I32(prism_macos_host_attach_external_view(winA, 1, extA), PRISM_OK, "m04_mat: extA");
+    CHECK_EQ_I32(prism_macos_host_attach_external_view(winB, 1, extB), PRISM_OK, "m04_mat: extB");
+
+    uint8_t y_buf[64 * 48];
+    uint8_t uv_buf[64 * 24];
+    m03_fill_nv12_solid_padded(y_buf, 64, uv_buf, 64, 64, 48, 149, 43, 21);
+    CHECK_EQ_I32(prism_macos_host_submit_video_nv12(winA, 2, 64, 48, y_buf, 64, uv_buf, 64, 0),
+                 PRISM_OK, "m04_mat: video A 420v");
+    CHECK_EQ_I32(prism_macos_host_submit_video_nv12(winB, 2, 64, 48, y_buf, 64, uv_buf, 64, 1),
+                 PRISM_OK, "m04_mat: video B 420f");
+
+    prism_host_event_t ev_pop = prism_event_menu_command(979, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_set_child_popup_anchor_rect(winA, 1, 12.0, 12.0, 240.0, 36.0),
+                 PRISM_OK, "m04_mat: anchor A");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(winA, &ev_pop), PRISM_OK, "m04_mat: open popup A");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(winB, &ev_pop), PRISM_OK, "m04_mat: open popup B");
+
+    /* DEF-04 inside prism_macos_app_t: clicking winB over winA's anchor dismisses winA's popup! */
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(winB, 60.0, 24.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m04_mat: click winB over winA anchor");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(winA, 1), 0,
+                 "m04_mat: winA popup dismissed by winB overlap click");
+
+    /* Background pthread wakes winB while winA closes via approved CloseRequested. */
+    prism_host_event_t ev_allow = prism_event_menu_command(978, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(winA, &ev_allow), PRISM_OK, "m04_mat: allow close A");
+    int32_t b_commits_before = prism_macos_host_get_stats(winB).commit_calls;
+
+    m04_wake_burst_ctx_t wakeB = { prism_macos_host_get_window_handle(winB), 5, 5, 0 };
+    pthread_t thB;
+    CHECK_EQ_I32(pthread_create(&thB, NULL, m04_wake_burst_thread, &wakeB), 0, "m04_mat: spawn wakeB");
+    CHECK_EQ_I32(prism_macos_app_close_window(app, winA, 0), 1, "m04_mat: approved close A");
+    int32_t rendered = 0;
+    for (int i = 0; i < 10 && prism_macos_host_get_stats(winB).commit_calls == b_commits_before; i++) {
+      int32_t r = 0;
+      CHECK_EQ_I32(prism_macos_app_pump_once(app, 30, &r), PRISM_OK, "m04_mat: pump_once for winB");
+      rendered += r;
+    }
+    CHECK_EQ_I32(pthread_join(thB, NULL), 0, "m04_mat: join wakeB");
+    CHECK(rendered >= 1, "m04_mat: pump_once rendered >= 1 frame for winB");
+    CHECK(prism_macos_host_get_stats(winB).commit_calls > b_commits_before,
+          "m04_mat: winB received pthread wake while winA closed");
+    CHECK_EQ_I32(prism_macos_host_get_stats(winB).nswindow_is_visible, 0,
+                 "m04_mat: winB stayed HEADLESS invisible");
+
+    extA = nil;
+    extB = nil;
+    /* Destroy app with winB still open (and active video/popup/slot/menu/a11y) -> strict zero leaks. */
+    CHECK_EQ_I32((int32_t)prism_macos_app_destroy(app), 0, "m04_mat: app destroy with live winB zero leaks");
+  }
+  CHECK_EQ_I32(prism_macos_app_global_live_count(), 0, "m04_mat: app live == 0");
+  CHECK_EQ_I32(prism_macos_host_global_child_popup_live_count(), 0, "m04_mat: popups == 0");
+  CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0, "m04_mat: clips == 0");
+  CHECK_EQ_I32(prism_macos_video_global_slot_live_count(), 0, "m04_mat: video slots == 0");
+  CHECK_EQ_I32(prism_macos_video_global_pool_live_count(), 0, "m04_mat: video pools == 0");
+  CHECK_EQ_I32(prism_macos_video_global_buffer_live_count(), 0, "m04_mat: video buffers == 0");
+  CHECK_EQ_I32(prism_macos_video_global_layer_live_count(), 0, "m04_mat: video layers == 0");
+  CHECK_EQ_I32(prism_macos_text_global_live_count(), 0, "m04_mat: ct_live == 0");
+  CHECK_EQ_I32(prism_macos_menu_live_object_count(), 0, "m04_mat: menu_live == 0");
+  CHECK_EQ_I32(prism_macos_a11y_live_element_count(), 0, "m04_mat: a11y_live == 0");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "m04_mat: active windows == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m04_mat: runtime strictly clean");
+  printf("  [ok] m04_macos_app_dual_window_video_popup_sandwich_headless_matrix (overlap_dismiss+video+wake+close+destroy=OK, live=0)\n");
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -10767,6 +14025,32 @@ int main(void) {
     test_m02_2_macos_external_root_and_initial_window_config_passthrough();
     /* M-04 (R-05 / D-05): macOS NSAccessibility accessibilityIdentifier end-to-end, UTF-16 & teardown */
     test_m04_macos_a11y_identifier_roundtrip_unicode_update_and_teardown();
+    /* Q-02 M-01.1: macOS 3-layer flipped NSView sandwich, PRMS slots, overlay hitTest & KVO focus */
+    test_m01_macos_sandwich_pixels_hittest_passthrough_and_clip_containers(PRISM_MACOS_BACKEND_AUTO, "AUTO/Metal");
+    test_m01_macos_sandwich_pixels_hittest_passthrough_and_clip_containers(PRISM_MACOS_BACKEND_CG, "CG-fallback");
+    test_m01_macos_focus_kvo_descendant_pullback_and_no_oscillation();
+    test_m01_macos_dual_plane_defer_reject_resize_dpi_surface_loss_and_teardown();
+    test_m01_def01_macos_split_overlay_toggle_resize_dpi_and_stale_clear(PRISM_MACOS_BACKEND_AUTO, "AUTO/Metal");
+    test_m01_def01_macos_split_overlay_toggle_resize_dpi_and_stale_clear(PRISM_MACOS_BACKEND_CG, "CG-fallback");
+    test_m01_def02_macos_overlay_only_failure_atomic_scene_held_and_async_gpu_resync();
+    test_m01_def03_macos_deferred_split_overlay_toggle_lockstep_and_resync(0, "sync");
+    test_m01_def03_macos_deferred_split_overlay_toggle_lockstep_and_resync(1, "async_gpu");
+    /* Q-02 M-02.1 (REQ-02, D-03, R-02): Non-activating child NSPanel & deferred lifecycle queue */
+    test_m02_macos_child_nspanel_coords_ime_preservation_and_headless_guarantee();
+    test_m02_macos_child_nspanel_outside_click_anchor_layer1_and_outside_parent();
+    test_m02_macos_child_nspanel_parent_move_resize_2x_dpi_and_destroy_sync();
+    test_m02_macos_deferred_lifecycle_delegate_queue_and_teardown_discard();
+    /* Q-02 M-03.1 (REQ-03, D-04, R-03): Hardware VideoSurface slots, NV12 420v/420f, contentsGravity & 200-round endurance */
+    test_m03_macos_video_nv12_colors_420v_vs_420f_checkerboard_and_stride_padding();
+    test_m03_macos_video_contents_gravity_clip_overlay_and_cvpixelbuffer_bgra();
+    test_m03_macos_video_iosurface_fallback_dpi_resize_defer_and_invalid_args();
+    test_m03_macos_video_endurance_200_rounds_dynamic_slots_and_zero_leak();
+    /* Q-02 M-04.1 (REQ-04, D-05, DEF-04): Multi-window controller, pthread wake, CloseRequested & overlapping window ownership */
+    test_m04_def04_macos_overlapping_windows_outside_click_ownership();
+    test_m04_macos_app_pthread_wake_0hz_idle_targeted_and_close_race();
+    test_m04_macos_app_close_requested_veto_approve_and_non_last_window();
+    test_m04_macos_app_deferred_lifecycle_mixed_open_popup_close_and_hooks();
+    test_m04_macos_app_dual_window_video_popup_sandwich_headless_matrix();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();
@@ -10775,6 +14059,14 @@ int main(void) {
     int32_t ct_retain_anomalies = prism_macos_text_global_retain_anomalies();
     int32_t image_live =
         prism_macos_host_global_image_live_count() + prism_macos_host_global_cg_image_live_count();
+    int32_t slot_clip_live = prism_macos_host_global_slot_clip_view_live_count();
+    int32_t child_popup_live = prism_macos_host_global_child_popup_live_count();
+    int32_t video_slots_live = prism_macos_video_global_slot_live_count();
+    int32_t video_pools_live = prism_macos_video_global_pool_live_count();
+    int32_t video_buffers_live = prism_macos_video_global_buffer_live_count();
+    int32_t video_layers_live = prism_macos_video_global_layer_live_count();
+    int32_t video_tex_cache_live = prism_macos_video_global_metal_tex_cache_live_count();
+    int32_t app_live = prism_macos_app_global_live_count();
     if (rc.moonbit_init_calls != 1) {
       fprintf(stderr, "FAIL: expected moonbit_init_calls == 1, got %lld\n", (long long)rc.moonbit_init_calls);
       g_failures += 1;
@@ -10814,6 +14106,29 @@ int main(void) {
       fprintf(stderr, "FAIL: leaked macOS image pool/CGImageRef objects = %d\n", image_live);
       g_failures += 1;
     }
+    if (slot_clip_live != 0) {
+      fprintf(stderr, "FAIL: leaked macOS Layer 1 slot clip views = %d\n", slot_clip_live);
+      g_failures += 1;
+    }
+    if (child_popup_live != 0) {
+      fprintf(stderr, "FAIL: leaked macOS child NSPanel popups = %d\n", child_popup_live);
+      g_failures += 1;
+    }
+    if (video_slots_live != 0 || video_pools_live != 0 || video_buffers_live != 0 ||
+        video_layers_live != 0 || video_tex_cache_live != 0) {
+      fprintf(stderr,
+              "FAIL: leaked macOS video resources slots=%d pools=%d buffers=%d layers=%d tex_cache=%d\n",
+              video_slots_live,
+              video_pools_live,
+              video_buffers_live,
+              video_layers_live,
+              video_tex_cache_live);
+      g_failures += 1;
+    }
+    if (app_live != 0) {
+      fprintf(stderr, "FAIL: leaked macOS app controllers = %d\n", app_live);
+      g_failures += 1;
+    }
     if (prism_bridge_runtime_is_clean() != 1) {
       fprintf(stderr, "FAIL: shared DesktopRuntime not clean at exit\n");
       g_failures += 1;
@@ -10826,11 +14141,12 @@ int main(void) {
     }
 
     if (g_failures != 0) {
-      fprintf(stderr, "MACOS_HOST_FAIL failures=%d tests=%d menu_live=%d a11y_live=%d ct_live=%d image_live=%d\n",
-              g_failures, g_tests_run, menu_live, a11y_live, ct_live, image_live);
+      fprintf(stderr, "MACOS_HOST_FAIL failures=%d tests=%d menu_live=%d a11y_live=%d ct_live=%d image_live=%d video_slots_live=%d video_pools_live=%d video_buffers_live=%d\n",
+              g_failures, g_tests_run, menu_live, a11y_live, ct_live, image_live,
+              video_slots_live, video_pools_live, video_buffers_live);
       return 1;
     }
-    printf("MACOS_HOST_PASS tests=%d moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=%d active_windows=%d menu_live=%d a11y_live=%d ct_live=%d ct_retain_anomalies=%d image_live=%d runtime_clean=%d\n",
+    printf("MACOS_HOST_PASS tests=%d moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=%d active_windows=%d menu_live=%d a11y_live=%d ct_live=%d ct_retain_anomalies=%d image_live=%d video_slots_live=%d video_pools_live=%d video_buffers_live=%d runtime_clean=%d\n",
            g_tests_run,
            (long long)rc.moonbit_init_calls,
            (long long)rc.bytes_alloc_count,
@@ -10842,6 +14158,9 @@ int main(void) {
            ct_live,
            ct_retain_anomalies,
            image_live,
+           video_slots_live,
+           video_pools_live,
+           video_buffers_live,
            prism_bridge_runtime_is_clean());
     return 0;
   }

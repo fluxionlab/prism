@@ -266,6 +266,14 @@ int32_t prism_bridge_window_create_native_slot_probe(
     const prism_window_callbacks_t *callbacks,
     uint64_t *out_handle);
 
+/* Creates a generational sandwich/overlay/focus/video probe window (D-06). */
+int32_t prism_bridge_window_create_sandwich_probe(
+    double width,
+    double height,
+    double scale_factor,
+    const prism_window_callbacks_t *callbacks,
+    uint64_t *out_handle);
+
 /* ---- Thread-safe cross-thread wake registry wrappers (D-01, safe from any thread) ---- */
 int32_t prism_bridge_register_wake(
     uint64_t window_handle,

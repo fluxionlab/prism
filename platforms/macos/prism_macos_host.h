@@ -5,9 +5,15 @@
 #include <stdint.h>
 
 #include "prism_image_pool.h"
+#include "prism_native_slot_tree.h"
 #include "prism_spine_bridge.h"
 #include "prism_text_pool.h"
 #include "prism_wire.h"
+
+#ifdef __OBJC__
+@class NSPanel;
+@class NSView;
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -35,9 +41,12 @@ typedef enum prism_macos_appearance {
 
 typedef struct prism_macos_host_config {
   int32_t app_kind;        /* PRISM_APP_KIND_COUNTER (0) .. PRISM_APP_KIND_WORKSPACE (4), or PRISM_APP_KIND_CUSTOM (100) */
-  int32_t use_utf16_probe; /* 1 to mount `"A\0😀"` probe session instead of app_kind */
-  int32_t use_image_probe; /* 1 to mount image pipeline probe session instead of app_kind */
-  int32_t use_clock_probe; /* 1 to mount clock/Tooltip/AltGr/ScrollView probe session */
+  int32_t use_utf16_probe;    /* 1 to mount `"A\0😀"` probe session instead of app_kind */
+  int32_t use_image_probe;    /* 1 to mount image pipeline probe session instead of app_kind */
+  int32_t use_clock_probe;    /* 1 to mount clock/Tooltip/AltGr/ScrollView probe session */
+  int32_t use_sandwich_probe; /* 1 to mount sandwich/overlay/focus/video probe session */
+  int32_t enable_split_overlay_plane; /* 0 = single-plane default; 1 = Layer 0/1/2 dual-plane sandwich */
+  int32_t enable_native_slots;        /* 0 = disabled default; 1 = mount Layer 1 PRMS slot containers */
   double logical_width;
   double logical_height;
   double scale_factor;
@@ -57,6 +66,7 @@ typedef struct prism_macos_host_config {
   double max_logical_width;              /* <= 0 -> 16384.0 */
   double max_logical_height;             /* <= 0 -> 16384.0 */
   int32_t caret_blink_interval_ms;       /* <= 0 -> disabled (default in headless); e.g. 530 onscreen */
+  int32_t enable_close_interception;     /* 0 = legacy immediate close; 1 = windowShouldClose: -> CloseRequested */
 } prism_macos_host_config_t;
 
 typedef struct prism_macos_host_stats {
@@ -225,9 +235,117 @@ typedef struct prism_macos_host_stats {
   int32_t clock_advance_changes;
   int32_t vsync_skipped_idle_ticks;
   int64_t last_synced_clock_ms;
+  /* Dual-plane overlay, Layer 1 PRMS slot container & focus coordination telemetry (D-02) */
+  int32_t split_overlay_plane_enabled;
+  int32_t overlay_commit_calls;
+  int32_t overlay_backing_draw_count;
+  int32_t overlay_skipped_noop_frames;
+  int32_t overlay_clear_only_frames;
+  int32_t overlay_rejected_frames;
+  int32_t overlay_decode_errors;
+  int32_t overlay_raster_errors;
+  int32_t overlay_metal_layer_attached;
+  int32_t overlay_metal_present_frames;
+  int32_t overlay_cg_draw_rect_frames;
+  int32_t has_staged_overlay_commit;
+  int32_t native_slots_enabled;
+  int32_t native_slot_update_calls;
+  int32_t native_slot_decode_errors;
+  int32_t native_slot_sync_calls;
+  int32_t native_slot_live_count;
+  int32_t native_slot_visible_count;
+  int32_t slot_clip_views_live;
+  int32_t slot_clip_views_global_live;
+  int32_t reentrancy_errors;
+  int32_t active_external_slot_id;
+  int32_t external_focus_enter_count;
+  int32_t external_focus_leave_count;
+  int32_t focus_pullback_count;
+  /* Deferred lifecycle queue & non-activating child NSPanel telemetry (D-03) */
+  int32_t lifecycle_enqueued_count;
+  int32_t lifecycle_drained_count;
+  int32_t lifecycle_discarded_on_teardown;
+  int32_t lifecycle_pending_count;
+  int32_t child_popups_live;
+  int32_t child_popups_global_live;
+  int32_t child_popups_visible;
+  int32_t child_popup_open_count;
+  int32_t child_popup_update_count;
+  int32_t child_popup_dismiss_dispatched;
+  int32_t child_popup_outside_monitor_active;
+  int32_t child_popup_parent_sync_count;
+  /* Hardware video surface slot telemetry (REQ-03, D-04) */
+  int32_t video_slots_live;
+  int32_t video_slots_global_live;
+  int32_t video_pools_live;
+  int32_t video_pools_global_live;
+  int32_t video_buffers_live;
+  int32_t video_buffers_global_live;
+  int32_t video_layers_live;
+  int32_t video_layers_global_live;
+  int32_t video_frames_submitted;
+  int32_t video_metal_frames_rendered;
+  int32_t video_iosurface_fallback_frames;
+  int32_t video_pool_recreates;
+  /* Close interception telemetry (REQ-04, D-05) */
+  int32_t close_interception_enabled;
+  int32_t close_requested_events_sent;
+  int32_t close_requested_vetoed_count;
+  int32_t close_requested_approved_count;
 } prism_macos_host_stats_t;
 
 typedef struct prism_macos_host prism_macos_host_t;
+
+typedef struct prism_macos_slot_change {
+  int32_t slot_id;
+  int32_t kind;
+  int32_t z_order;
+  int32_t visible;
+  int32_t has_clip;
+  int32_t removed;
+  prism_rect_t bounds;
+  prism_rect_t clip_rect;
+  double corner_radius;
+} prism_macos_slot_change_t;
+
+typedef void (*prism_macos_slot_observer_fn)(
+    void *user_data,
+    prism_macos_host_t *host,
+    const prism_macos_slot_change_t *change);
+
+typedef struct prism_macos_host_lifecycle_delegate {
+  void *user_data;
+  int32_t (*on_open_window)(
+      void *user_data,
+      prism_macos_host_t *parent_host,
+      int32_t app_kind,
+      double width,
+      double height,
+      const char *title_utf8,
+      uint32_t flags);
+  int32_t (*on_close_window)(
+      void *user_data,
+      prism_macos_host_t *host,
+      int32_t force);
+} prism_macos_host_lifecycle_delegate_t;
+
+typedef struct prism_macos_host_app_callbacks {
+  void *user_data;
+  void (*on_window_session_closed)(void *user_data, prism_macos_host_t *host);
+  void (*on_window_will_destroy)(void *user_data, prism_macos_host_t *host);
+  void (*on_window_close_vetoed)(void *user_data, prism_macos_host_t *host);
+  void (*on_window_close_approved)(void *user_data, prism_macos_host_t *host);
+  void (*on_window_became_key)(void *user_data, prism_macos_host_t *host);
+  void (*on_window_did_vsync_tick)(
+      void *user_data,
+      prism_macos_host_t *host,
+      int32_t from_display_link);
+} prism_macos_host_app_callbacks_t;
+
+typedef void (*prism_macos_child_popup_dismiss_observer_fn)(
+    void *user_data,
+    prism_macos_host_t *host,
+    int32_t popup_id);
 
 /* Returns sensible headless defaults: 400x300 @ 1x, AUTO backend, opaque white background. */
 prism_macos_host_config_t prism_macos_host_default_config(int32_t app_kind);
@@ -388,6 +506,9 @@ int32_t prism_macos_host_set_fail_surface_recovery_for_test(
 int32_t prism_macos_host_set_disable_display_link_for_test(
     prism_macos_host_t *host,
     int32_t disabled);
+int32_t prism_macos_host_set_fail_next_overlay_raster_for_test(
+    prism_macos_host_t *host,
+    int32_t fail_enabled);
 
 /*
  * Genuine AppKit Live Resize & `windowDidChangeBackingProperties:` drivers (`D-05`, `N-03`).
@@ -635,6 +756,203 @@ int32_t prism_macos_host_read_pixels(
     const prism_macos_host_t *host,
     uint8_t *out_rgba,
     size_t out_bytes);
+
+/* ---- Three-layer flipped NSView sandwich, PRMS slots & focus coordination (D-02) ---- */
+
+/* Enables (`enabled != 0`) or disables (`enabled == 0`) dual-plane overlay separation. */
+int32_t prism_macos_host_set_split_overlay_plane(
+    prism_macos_host_t *host,
+    int32_t enabled);
+
+/* Registers an optional post-frame C observer for slot visibility/geometry/removal changes. */
+void prism_macos_host_set_slot_observer(
+    prism_macos_host_t *host,
+    prism_macos_slot_observer_fn observer,
+    void *user_data);
+
+/* Pulls NSWindow firstResponder back to Layer 0 PrismHostView with anti-oscillation guard. */
+int32_t prism_macos_host_focus_base_view(prism_macos_host_t *host);
+
+/* Reads back Layer 2 transparent overlay backing RGBA8 pixels (`phys_w * phys_h * 4` bytes). */
+int32_t prism_macos_host_read_overlay_pixels(
+    const prism_macos_host_t *host,
+    uint8_t *out_rgba,
+    size_t out_bytes);
+
+/*
+ * Composites Layer 0 PrismHostView + Layer 1 PrismNativeSlotContainerView external views +
+ * Layer 2 PrismOverlayHostView via real AppKit `[baseView cacheDisplayInRect:toBitmapImageRep:]`
+ * into an sRGB RGBA8 buffer (`phys_w * phys_h * 4` bytes) without altering headless draw stats.
+ */
+int32_t prism_macos_host_capture_composited_sandwich_pixels(
+    prism_macos_host_t *host,
+    uint8_t *out_rgba,
+    size_t out_bytes);
+
+/* Returns read-only pointer to the window's decoded `"PRMS"` native slot mirror tree. */
+const prism_native_slot_tree_t *prism_macos_host_get_native_slot_tree(
+    const prism_macos_host_t *host);
+
+/* Returns global atomic live count of allocated Layer 1 per-slot clip container views. */
+int32_t prism_macos_host_global_slot_clip_view_live_count(void);
+
+/* ---- Single-authority deferred lifecycle delegate & non-activating child NSPanel API (D-03) ---- */
+
+/* Attaches or clears (`delegate == NULL`) the host->app delegate for open_window / close_window. */
+void prism_macos_host_set_lifecycle_delegate(
+    prism_macos_host_t *host,
+    const prism_macos_host_lifecycle_delegate_t *delegate);
+
+/* Controls windowShouldClose: -> HostEvent::CloseRequested interception (REQ-04, D-05). */
+int32_t prism_macos_host_set_close_interception(
+    prism_macos_host_t *host,
+    int32_t enabled);
+
+/*
+ * Invokes `[delegate windowShouldClose:window]` on `host`.
+ * Returns 1 if close was approved, 0 if vetoed by MoonBit, or negative PRISM_ERR_*.
+ */
+int32_t prism_macos_host_trigger_window_should_close(prism_macos_host_t *host);
+
+/* Internal host <-> prism_macos_app integration entrypoints (REQ-04, D-05). */
+void prism_macos_host_ensure_ns_app(int32_t is_onscreen);
+void prism_macos_host_set_app_callbacks(
+    prism_macos_host_t *host,
+    const prism_macos_host_app_callbacks_t *callbacks);
+void prism_macos_host_attach_app_run_loop(prism_macos_host_t *host);
+void prism_macos_host_detach_app_run_loop(prism_macos_host_t *host);
+void prism_macos_host_mark_needs_frame(prism_macos_host_t *host);
+int32_t prism_macos_host_tick_vsync_with_recovery(
+    prism_macos_host_t *host,
+    int32_t *out_rendered);
+int32_t prism_macos_host_is_closed_or_destroyed(const prism_macos_host_t *host);
+int32_t prism_macos_host_is_in_callback(const prism_macos_host_t *host);
+int32_t prism_macos_host_is_in_lifecycle_drain(const prism_macos_host_t *host);
+int32_t prism_macos_host_is_in_window_close_delegate(const prism_macos_host_t *host);
+int32_t prism_macos_host_needs_frame_or_timers(const prism_macos_host_t *host);
+
+/* Attaches or clears an optional C observer invoked on outside clicks requesting popup dismiss. */
+void prism_macos_host_set_child_popup_dismiss_observer(
+    prism_macos_host_t *host,
+    prism_macos_child_popup_dismiss_observer_fn observer,
+    void *user_data);
+
+/* Drains queued deferred lifecycle requests (no-op if called inside `in_host_callback`). */
+int32_t prism_macos_host_drain_deferred_lifecycle(prism_macos_host_t *host);
+
+/*
+ * Registers or clears (`width <= 0 || height <= 0`) a parent-window flipped logical anchor rect
+ * for `popup_id`. Clicks inside the anchor rect or inside any visible child popup are exempt
+ * from outside-click dismissal.
+ */
+int32_t prism_macos_host_set_child_popup_anchor_rect(
+    prism_macos_host_t *host,
+    int32_t popup_id,
+    double x,
+    double y,
+    double width,
+    double height);
+
+/* Queries the macOS global bottom-left screen rectangle of child popup `popup_id`. */
+int32_t prism_macos_host_get_child_popup_screen_rect(
+    const prism_macos_host_t *host,
+    int32_t popup_id,
+    prism_rect_t *out_rect);
+
+/* Returns 1 iff child popup `popup_id` is currently open & logically visible, else 0. */
+int32_t prism_macos_host_child_popup_is_visible(
+    const prism_macos_host_t *host,
+    int32_t popup_id);
+
+/* Explicitly detaches, closes, and removes child popup `popup_id` from `host`. */
+int32_t prism_macos_host_destroy_child_popup(
+    prism_macos_host_t *host,
+    int32_t popup_id);
+
+/* Returns global atomic live count of allocated `PrismChildPopupPanel` instances. */
+int32_t prism_macos_host_global_child_popup_live_count(void);
+
+/*
+ * Constructs a genuine AppKit `NSEvent` at global bottom-left screen coordinates `(screen_x, screen_y)`
+ * and routes it through `[NSApp sendEvent:]` so the production local mouse event monitor executes.
+ */
+int32_t prism_macos_host_send_screen_mouse_down(
+    prism_macos_host_t *host,
+    double screen_x,
+    double screen_y,
+    int32_t button,
+    int32_t click_count,
+    int32_t modifiers);
+
+#ifdef __OBJC__
+/* Returns the flipped transparent content NSView of child popup `popup_id` (or nil). */
+NSView *prism_macos_host_get_child_popup_content_view(
+    const prism_macos_host_t *host,
+    int32_t popup_id);
+
+/* Returns the non-activating borderless child NSPanel for `popup_id` (or nil). */
+NSPanel *prism_macos_host_get_child_popup_panel(
+    const prism_macos_host_t *host,
+    int32_t popup_id);
+
+/* Ensures the Layer 1 flipped clip container NSView for `slot_id` exists and returns it. */
+NSView *prism_macos_host_ensure_slot_view(
+    prism_macos_host_t *host,
+    int32_t slot_id);
+
+/* Attaches an external NSView into `slot_id`'s Layer 1 clip container (never mutating `view.layer`). */
+int32_t prism_macos_host_attach_external_view(
+    prism_macos_host_t *host,
+    int32_t slot_id,
+    NSView *view);
+
+/* Detaches any external NSView from `slot_id`'s Layer 1 clip container. */
+int32_t prism_macos_host_detach_external_view(
+    prism_macos_host_t *host,
+    int32_t slot_id);
+
+/* Inspection & real sandwich hit-test / mouse routing helpers for tests & host extensions. */
+NSView *prism_macos_host_get_slot_container_view(const prism_macos_host_t *host);
+NSView *prism_macos_host_get_overlay_view(const prism_macos_host_t *host);
+NSView *prism_macos_host_get_slot_clip_view(
+    const prism_macos_host_t *host,
+    int32_t slot_id);
+NSView *prism_macos_host_hit_test_logical(
+    const prism_macos_host_t *host,
+    double logical_x,
+    double logical_y);
+int32_t prism_macos_host_send_window_mouse_down(
+    prism_macos_host_t *host,
+    double logical_x,
+    double logical_y,
+    int32_t button,
+    int32_t click_count,
+    int32_t modifiers);
+int32_t prism_macos_host_send_window_mouse_up(
+    prism_macos_host_t *host,
+    double logical_x,
+    double logical_y,
+    int32_t button,
+    int32_t click_count,
+    int32_t modifiers);
+#else
+void *prism_macos_host_get_child_popup_content_view(
+    const prism_macos_host_t *host,
+    int32_t popup_id);
+void *prism_macos_host_get_child_popup_panel(
+    const prism_macos_host_t *host,
+    int32_t popup_id);
+void *prism_macos_host_ensure_slot_view(
+    prism_macos_host_t *host,
+    int32_t slot_id);
+int32_t prism_macos_host_attach_external_view(
+    prism_macos_host_t *host,
+    int32_t slot_id,
+    void *view);
+int32_t prism_macos_host_detach_external_view(
+    prism_macos_host_t *host,
+    int32_t slot_id);
+#endif
 
 /*
  * Directly rasterizes a validated `prism_frame_commit_view_t` onto the host's
