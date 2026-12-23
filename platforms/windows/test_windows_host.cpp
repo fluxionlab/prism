@@ -11983,13 +11983,15 @@ static void test_m03_2_f04_windows_appearance_hot_switch_wm_settingchange_and_de
     prism_session_diagnostics_t d2 = {};
     CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(w2, &d2, nullptr)), 0,
                  "m03_2 f04 win destroy w2 zero leaks");
-    CHECK_EQ_I32(d2.is_strictly_clean, 1, "m03_2 f04 win w2 strictly clean");
+    CHECK_EQ_I32(d2.is_window_strictly_clean, 1, "m03_2 f04 win w2 window strictly clean");
+    CHECK_EQ_I32(d2.delta_clean, 0, "m03_2 f04 win shared delta still alive for host");
   }
 
   prism_session_diagnostics_t diag = {};
   CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &diag, nullptr)), 0,
                "m03_2 f04 win destroy host zero leaks");
-  CHECK_EQ_I32(diag.is_strictly_clean, 1, "m03_2 f04 win host strictly clean");
+  CHECK_EQ_I32(diag.is_window_strictly_clean, 1, "m03_2 f04 win host window strictly clean");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "m03_2 f04 win host & runtime strictly clean");
   CHECK_EQ_I32(prism_bridge_probe_configure_external_app(0), PRISM_OK,
                "m03_2 f04 win reset external probe");
   CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m03_2 f04 win shared runtime strictly clean");
