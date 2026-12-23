@@ -1149,6 +1149,11 @@ if [[ "$HOST_OS" == "Darwin" ]]; then
     exit 1
   fi
   plutil -lint "$APP_PLIST" >/dev/null
+  DEFAULT_PRINCIPAL="$(plutil -extract NSPrincipalClass raw "$APP_PLIST")"
+  if [[ "$DEFAULT_PRINCIPAL" != "NSApplication" ]]; then
+    echo "error: expected default Info.plist NSPrincipalClass='NSApplication', got '$DEFAULT_PRINCIPAL'" >&2
+    exit 1
+  fi
 
   echo "==> [external-app] Running packaged .app onscreen smoke test (WindowConfig passthrough + 3 images + zero leaks)..."
   MACOS_SMOKE_LOG="$TMP_ROOT/macos_app_smoke.log"
@@ -2729,6 +2734,355 @@ else
         process.exit(1);
       }
     ' "$MACOS_EXTRA_OUT/AcmeExtraExportsApp.app/Contents/MacOS/AcmeExtraExportsApp"
+
+    echo "==> [external-app] Packaging standalone macOS .app with --principal-class, --extra-native-src (.mm/.m/.cc/.cpp/.c), --extra-cflags, --extra-ldflags & --custom-main..."
+    CUSTOM_INC_DIR="$TMP_ROOT/custom inc dir"
+    CUSTOM_SRC_A="$TMP_ROOT/ext_native_a"
+    CUSTOM_SRC_B="$TMP_ROOT/ext_native_b"
+    mkdir -p "$CUSTOM_INC_DIR" "$CUSTOM_SRC_A" "$CUSTOM_SRC_B"
+
+    cat >"$CUSTOM_INC_DIR/acme_custom_cfg.h" <<'HDR_EOF'
+#ifndef ACME_CUSTOM_CFG_H
+#define ACME_CUSTOM_CFG_H
+#define ACME_HEADER_MAGIC 42
+#endif
+HDR_EOF
+
+    cat >"$CUSTOM_SRC_A/helper.cc" <<'CC_EOF'
+#include <stdexcept>
+#include <string>
+#include <vector>
+#include "acme_custom_cfg.h"
+
+extern "C" int acme_helper_cc_value(void) {
+  std::vector<int> vals = {ACME_CUSTOM_BUILD_TAG, ACME_EXTRA_FLAG, ACME_HEADER_MAGIC};
+  int sum = 0;
+  for (int v : vals) sum += v;
+  std::string caught;
+  try {
+    throw std::runtime_error("cxx_rt_ok");
+  } catch (const std::exception &e) {
+    caught = e.what();
+  }
+  return (caught == "cxx_rt_ok") ? (sum + 100) : -1;
+}
+CC_EOF
+
+    cat >"$CUSTOM_SRC_B/helper.c" <<'C_EOF'
+#include "acme_custom_cfg.h"
+
+int acme_helper_c_value(void) {
+  return ACME_HEADER_MAGIC + 7;
+}
+C_EOF
+
+    cat >"$CUSTOM_SRC_B/extra_cpp.cpp" <<'CPP_EOF'
+#include <memory>
+
+extern "C" int acme_extra_cpp_value(void) {
+  auto ptr = std::make_unique<int>(300);
+  return *ptr;
+}
+CPP_EOF
+
+    cat >"$CUSTOM_SRC_A/custom_bridge.mm" <<'MM_EOF'
+#import <Cocoa/Cocoa.h>
+#include <Security/Security.h>
+#include <zlib.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "acme_custom_cfg.h"
+#include "prism_macos_a11y.h"
+#include "prism_macos_app.h"
+#include "prism_macos_host.h"
+#include "prism_macos_menu.h"
+#include "prism_macos_text.h"
+#include "prism_macos_video.h"
+#include "prism_spine_bridge.h"
+
+@interface AcmeCustomApplication : NSApplication
+@end
+
+@implementation AcmeCustomApplication
+@end
+
+extern "C" {
+int acme_helper_cc_value(void);
+int acme_helper_c_value(void);
+int acme_extra_cpp_value(void);
+int32_t ext_app_ping(int32_t x);
+int acme_run_custom_objc_cpp_smoke(void);
+}
+
+static void must_mm(int cond, const char *msg) {
+  if (!cond) {
+    fprintf(stderr, "FAIL[ext-macos-custom]: %s\n", msg);
+    exit(1);
+  }
+}
+
+extern "C" int acme_run_custom_objc_cpp_smoke(void) {
+  int32_t ping_res = 0;
+  size_t leaked = 0;
+  @autoreleasepool {
+    /* 1. Verify custom NSPrincipalClass from Info.plist & runtime class instantiation. */
+    id plistPrincipal = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"NSPrincipalClass"];
+    must_mm([plistPrincipal isKindOfClass:[NSString class]] &&
+                [(NSString *)plistPrincipal isEqualToString:@"AcmeCustomApplication"],
+            "Info.plist NSPrincipalClass == AcmeCustomApplication");
+    Class cls = NSClassFromString(@"AcmeCustomApplication");
+    must_mm(cls == [AcmeCustomApplication class], "NSClassFromString(AcmeCustomApplication) matches");
+    NSApplication *sharedApp = [AcmeCustomApplication sharedApplication];
+    must_mm([sharedApp isKindOfClass:[AcmeCustomApplication class]],
+            "sharedApplication is AcmeCustomApplication");
+
+    /* 2. Verify --extra-cflags, --extra-ldflags (-framework Security -lz), C++17 & same-basename objs. */
+    std::string tag = "prism-cxx17";
+    must_mm(tag.size() == 11U, "std::string functional");
+    must_mm(acme_helper_cc_value() == (2026 + 7 + 42 + 100), "helper.cc value matches");
+    must_mm(acme_helper_c_value() == (42 + 7), "same-basename helper.c value matches");
+    must_mm(acme_extra_cpp_value() == 300, "extra_cpp.cpp value matches");
+    const char *zver = zlibVersion();
+    must_mm(zver != NULL && zver[0] != '\0', "-lz zlibVersion() linked");
+    uint8_t rand_bytes[8] = {0};
+    must_mm(SecRandomCopyBytes(kSecRandomDefault, sizeof(rand_bytes), rand_bytes) == errSecSuccess,
+            "-framework Security SecRandomCopyBytes linked");
+
+    /* 3. Verify MoonBit --extra-export-pkg + HEADLESS prism_macos_app_t + NV12 GPU video slot. */
+    prism_bridge_runtime_init();
+    ping_res = ext_app_ping(21);
+    must_mm(ping_res == 70, "ext_app_ping(21) == 70");
+
+    prism_macos_app_config_t app_cfg = prism_macos_app_default_config();
+    app_cfg.window_mode = PRISM_MACOS_WINDOW_MODE_HEADLESS;
+    app_cfg.enable_split_overlay_plane = 1;
+    app_cfg.enable_native_slots = 1;
+    prism_macos_app_t *app = prism_macos_app_create(&app_cfg);
+    must_mm(app != NULL, "create HEADLESS prism_macos_app_t");
+
+    prism_macos_host_config_t host_cfg = prism_macos_host_default_config(PRISM_APP_KIND_CUSTOM);
+    host_cfg.window_mode = PRISM_MACOS_WINDOW_MODE_HEADLESS;
+    host_cfg.enable_split_overlay_plane = 1;
+    host_cfg.enable_native_slots = 1;
+    host_cfg.use_isolated_pasteboard = 1;
+    prism_macos_host_t *host = prism_macos_app_create_window(app, &host_cfg);
+    must_mm(host != NULL, "create HEADLESS managed window");
+    must_mm(prism_macos_host_get_stats(host).nswindow_is_visible == 0,
+            "HEADLESS window never visible onscreen");
+    must_mm(prism_macos_host_render_frame(host) == PRISM_OK, "render Frame 0");
+
+    const int32_t vw = 16;
+    const int32_t vh = 16;
+    std::vector<uint8_t> y_plane((size_t)(vw * vh), 76U);
+    std::vector<uint8_t> uv_plane((size_t)(vw * (vh / 2)), 0U);
+    for (size_t i = 0; i < uv_plane.size(); i += 2) {
+      uv_plane[i] = 85U;      /* Cb */
+      uv_plane[i + 1] = 255U; /* Cr -> vivid red */
+    }
+    must_mm(prism_macos_host_submit_video_nv12(
+                host, 1, vw, vh, y_plane.data(), vw, uv_plane.data(), vw, 1) == PRISM_OK,
+            "submit NV12 420f video frame");
+    prism_macos_video_slot_info_t vinfo;
+    memset(&vinfo, 0, sizeof(vinfo));
+    must_mm(prism_macos_host_get_video_slot_info(host, 1, &vinfo) == PRISM_OK,
+            "get video slot info");
+    must_mm(vinfo.active == 1 && vinfo.has_iosurface == 1 && vinfo.full_range == 1,
+            "video slot active with IOSurface full-range NV12");
+    if (vinfo.using_metal == 1 && vinfo.render_width > 0 && vinfo.render_height > 0) {
+      std::vector<uint8_t> vrgba((size_t)vinfo.render_width * (size_t)vinfo.render_height * 4U, 0U);
+      int32_t rw = 0, rh = 0;
+      must_mm(prism_macos_host_read_video_slot_pixels(
+                  host, 1, vrgba.data(), vrgba.size(), &rw, &rh) == PRISM_OK,
+              "read Metal NV12 video slot pixels");
+      size_t center = ((size_t)(rh / 2) * (size_t)rw + (size_t)(rw / 2)) * 4U;
+      must_mm(vrgba[center + 0] >= 180U && vrgba[center + 1] <= 60U && vrgba[center + 2] <= 60U,
+              "Metal NV12 420f video slot rendered vivid red");
+    }
+    int32_t rendered = 0;
+    must_mm(prism_macos_app_pump_once(app, 5, &rendered) == PRISM_OK, "app pump_once");
+    must_mm(prism_macos_host_get_stats(host).nswindow_is_visible == 0,
+            "HEADLESS window still offscreen");
+    must_mm(prism_macos_host_clear_video_slot(host, 1) == PRISM_OK, "clear video slot");
+
+    leaked = prism_macos_app_destroy(app);
+  }
+
+  must_mm(leaked == 0, "text pool leaked == 0");
+  must_mm(prism_macos_app_global_live_count() == 0, "app_live == 0");
+  must_mm(prism_macos_video_global_slot_live_count() == 0, "video_slots_live == 0");
+  must_mm(prism_macos_video_global_pool_live_count() == 0, "video_pools_live == 0");
+  must_mm(prism_macos_video_global_buffer_live_count() == 0, "video_buffers_live == 0");
+  must_mm(prism_macos_text_global_live_count() == 0, "ct_live == 0");
+  must_mm(prism_macos_text_global_retain_anomalies() == 0, "ct_retain_anomalies == 0");
+  must_mm(prism_macos_menu_live_object_count() == 0, "menu_live == 0");
+  must_mm(prism_macos_a11y_live_element_count() == 0, "a11y_live == 0");
+  must_mm(prism_macos_host_global_image_live_count() == 0, "image_live == 0");
+  must_mm(prism_macos_host_global_cg_image_live_count() == 0, "cg_image_live == 0");
+  must_mm(prism_bridge_window_active_count() == 0, "active_windows == 0");
+  must_mm(prism_bridge_runtime_is_clean() == 1, "runtime_clean == 1");
+  prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
+  must_mm(rc.moonbit_init_calls == 1, "moonbit_init_calls == 1");
+  must_mm(rc.live_bytes_count == 0 && rc.bytes_alloc_count == rc.bytes_decref_count,
+          "bytes_rc balanced");
+
+  printf(
+      "EXTERNAL_MACOS_CUSTOM_APP_PASS principal_class=AcmeCustomApplication ping=%d "
+      "cxx=1 custom_main=1 extra_cflags=1 extra_ldflags=1 video_live=0 app_live=0 "
+      "moonbit_init=1 bytes_rc=%lld/%lld runtime_clean=1\n",
+      ping_res,
+      (long long)rc.bytes_alloc_count,
+      (long long)rc.bytes_decref_count);
+  return 0;
+}
+MM_EOF
+
+    cat >"$CUSTOM_SRC_B/custom_main.m" <<'MAIN_EOF'
+#include <stdio.h>
+
+extern int acme_run_custom_objc_cpp_smoke(void);
+
+int main(int argc, char **argv) {
+  (void)argc;
+  (void)argv;
+  return acme_run_custom_objc_cpp_smoke();
+}
+MAIN_EOF
+
+    MACOS_CUSTOM_OUT="$TMP_ROOT/macos_custom_bundle_out"
+    BUILD_MACOS_CUSTOM_LOG="$TMP_ROOT/build_macos_custom_app.log"
+    TMPDIR="$EXT_TMP_BASE" bash "$ROOT_DIR/scripts/build-macos-app.sh" \
+      --app-dir "$APP_DIR" \
+      --entry-pkg acme/ext_consumer/entry \
+      --init-fn init_external_app \
+      --extra-member "$EXTRA_PLUGIN_DIR" \
+      --extra-export-pkg "acme/ext_consumer/ext_bridge:${EXTRA_BRIDGE_DIR}" \
+      --extra-export-pkg "acme/ext_plugin/native_ext:${EXTRA_PLUGIN_PKG_DIR}" \
+      --principal-class AcmeCustomApplication \
+      --extra-native-src "$CUSTOM_SRC_A/helper.cc" \
+      --extra-native-src "$CUSTOM_SRC_B/helper.c" \
+      --extra-native-src "$CUSTOM_SRC_B/extra_cpp.cpp" \
+      --extra-native-src "$CUSTOM_SRC_A/custom_bridge.mm" \
+      --extra-native-src "$CUSTOM_SRC_B/custom_main.m" \
+      --extra-cflags "-DACME_CUSTOM_BUILD_TAG=2026 -DACME_EXTRA_FLAG=7" \
+      --extra-cflags "-I\"$CUSTOM_INC_DIR\"" \
+      --extra-ldflags "-framework Security -lz" \
+      --custom-main \
+      --app-name "AcmeCustomNativeApp" \
+      --bundle-id "com.acme.external.customnative" \
+      --out-dir "$MACOS_CUSTOM_OUT" | tee "$BUILD_MACOS_CUSTOM_LOG"
+
+    if ! grep -Fq "MACOS_APP_BUNDLE_OK" "$BUILD_MACOS_CUSTOM_LOG" || \
+       ! grep -Fq "exported=${EXPECTED_EXTRA_EXPORTS}/${EXPECTED_EXTRA_EXPORTS}" "$BUILD_MACOS_CUSTOM_LOG" || \
+       ! grep -Fq "moonbit_init=1" "$BUILD_MACOS_CUSTOM_LOG"; then
+      echo "error: build-macos-app.sh custom native build did not report expected audit output" >&2
+      exit 1
+    fi
+
+    CUSTOM_BUNDLE="$MACOS_CUSTOM_OUT/AcmeCustomNativeApp.app"
+    CUSTOM_EXEC="$CUSTOM_BUNDLE/Contents/MacOS/AcmeCustomNativeApp"
+    CUSTOM_PLIST="$CUSTOM_BUNDLE/Contents/Info.plist"
+    if [[ ! -x "$CUSTOM_EXEC" || ! -s "$CUSTOM_PLIST" ]]; then
+      echo "error: missing custom packaged .app executable or Info.plist under $CUSTOM_BUNDLE" >&2
+      exit 1
+    fi
+    plutil -lint "$CUSTOM_PLIST" >/dev/null
+    EXTRACTED_PRINCIPAL="$(plutil -extract NSPrincipalClass raw "$CUSTOM_PLIST")"
+    if [[ "$EXTRACTED_PRINCIPAL" != "AcmeCustomApplication" ]]; then
+      echo "error: expected Info.plist NSPrincipalClass='AcmeCustomApplication', got '$EXTRACTED_PRINCIPAL'" >&2
+      exit 1
+    fi
+
+    CUSTOM_BIN_NM="$TMP_ROOT/custom_binary_nm.txt"
+    nm -g "$CUSTOM_EXEC" >"$CUSTOM_BIN_NM"
+    CUSTOM_BIN_AUDIT="$(node "$AUDIT_SCRIPT" --mode nm --init-only --symbols-file "$CUSTOM_BIN_NM")"
+    if [[ "$CUSTOM_BIN_AUDIT" != "moonbit_init=1" ]]; then
+      echo "error: custom packaged binary expected moonbit_init=1, got '$CUSTOM_BIN_AUDIT'" >&2
+      exit 1
+    fi
+
+    echo "==> [external-app] Executing custom-main + NSPrincipalClass + .mm/.cc/.cpp/.c/.m .app binary (HEADLESS)..."
+    CUSTOM_RUN_LOG="$TMP_ROOT/macos_custom_app_run.log"
+    node -e '
+      const { spawnSync } = require("child_process");
+      const fs = require("fs");
+      const r = spawnSync(process.argv[1], [], {
+        timeout: 30000,
+        encoding: "utf8",
+      });
+      if (r.stdout) process.stdout.write(r.stdout);
+      if (r.stderr) process.stderr.write(r.stderr);
+      fs.writeFileSync(process.argv[2], (r.stdout || "") + (r.stderr || ""), "utf8");
+      if (r.error || r.status !== 0 || !(r.stdout || "").includes("EXTERNAL_MACOS_CUSTOM_APP_PASS")) {
+        console.error("error: custom packaged macOS .app run failed");
+        process.exit(1);
+      }
+    ' "$CUSTOM_EXEC" "$CUSTOM_RUN_LOG"
+
+    echo "==> [external-app] Running negative fail-fast validation checks for scripts/build-macos-app.sh..."
+    MACOS_NEG_OUT="$TMP_ROOT/macos_neg_out"
+    BAD_EXT_SRC="$TMP_ROOT/unsupported_native.txt"
+    printf 'not a native source\n' >"$BAD_EXT_SRC"
+
+    expect_macos_build_fail() {
+      local label="$1"
+      local expected_msg="$2"
+      shift 2
+      local neg_log="$TMP_ROOT/neg_${label}.log"
+      set +e
+      TMPDIR="$EXT_TMP_BASE" bash "$ROOT_DIR/scripts/build-macos-app.sh" "$@" >"$neg_log" 2>&1
+      local rc=$?
+      set -e
+      if [[ "$rc" -eq 0 ]]; then
+        echo "error: negative test '${label}' unexpectedly succeeded" >&2
+        cat "$neg_log" >&2 || true
+        exit 1
+      fi
+      if ! grep -Fq -- "$expected_msg" "$neg_log"; then
+        echo "error: negative test '${label}' exited $rc without expected message '${expected_msg}'" >&2
+        cat "$neg_log" >&2 || true
+        exit 1
+      fi
+      echo "  [neg-ok] ${label} (exit=${rc})"
+    }
+
+    expect_macos_build_fail "invalid_principal_digit" "invalid --principal-class" \
+      --app-dir "$APP_DIR" --entry-pkg acme/ext_consumer/entry --init-fn init_external_app \
+      --app-name "NegApp" --out-dir "$MACOS_NEG_OUT" --principal-class "123Invalid"
+
+    expect_macos_build_fail "invalid_principal_dash" "invalid --principal-class" \
+      --app-dir "$APP_DIR" --entry-pkg acme/ext_consumer/entry --init-fn init_external_app \
+      --app-name "NegApp" --out-dir "$MACOS_NEG_OUT" --principal-class "Bad-Class"
+
+    expect_macos_build_fail "custom_main_without_src" "--custom-main requires" \
+      --app-dir "$APP_DIR" --entry-pkg acme/ext_consumer/entry --init-fn init_external_app \
+      --app-name "NegApp" --out-dir "$MACOS_NEG_OUT" --custom-main
+
+    expect_macos_build_fail "missing_extra_native_src" "not found or unreadable" \
+      --app-dir "$APP_DIR" --entry-pkg acme/ext_consumer/entry --init-fn init_external_app \
+      --app-name "NegApp" --out-dir "$MACOS_NEG_OUT" --extra-native-src "$TMP_ROOT/does_not_exist.mm"
+
+    expect_macos_build_fail "dir_as_extra_native_src" "not found or unreadable" \
+      --app-dir "$APP_DIR" --entry-pkg acme/ext_consumer/entry --init-fn init_external_app \
+      --app-name "NegApp" --out-dir "$MACOS_NEG_OUT" --extra-native-src "$TMP_ROOT"
+
+    expect_macos_build_fail "unsupported_extra_native_ext" "unsupported --extra-native-src extension" \
+      --app-dir "$APP_DIR" --entry-pkg acme/ext_consumer/entry --init-fn init_external_app \
+      --app-name "NegApp" --out-dir "$MACOS_NEG_OUT" --extra-native-src "$BAD_EXT_SRC"
+
+    expect_macos_build_fail "unterminated_extra_cflags_quote" "unterminated quote" \
+      --app-dir "$APP_DIR" --entry-pkg acme/ext_consumer/entry --init-fn init_external_app \
+      --app-name "NegApp" --out-dir "$MACOS_NEG_OUT" --extra-cflags "-DFOO='bar"
+
+    expect_macos_build_fail "whitespace_extra_ldflags" "must contain only non-empty flags" \
+      --app-dir "$APP_DIR" --entry-pkg acme/ext_consumer/entry --init-fn init_external_app \
+      --app-name "NegApp" --out-dir "$MACOS_NEG_OUT" --extra-ldflags "   "
+    echo "EXTERNAL_MACOS_BUILD_NEG_PASS cases=8"
   fi
 fi
 
