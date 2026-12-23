@@ -532,6 +532,7 @@ OBJC_EOF
     "$CLONE_DIR/platforms/macos/prism_macos_text.m" \
     "$CLONE_DIR/platforms/macos/prism_macos_a11y.m" \
     "$CLONE_DIR/platforms/macos/prism_macos_menu.m" \
+    "$CLONE_DIR/platforms/macos/prism_macos_video.m" \
     "$CLONE_DIR/platforms/macos/prism_macos_host.m" \
     "$MACOS_DRIVER"; do
     obj="$MACOS_OBJ_DIR/$(basename "${src%.m}.o")"
@@ -544,6 +545,9 @@ OBJC_EOF
     -framework CoreText \
     -framework CoreGraphics \
     -framework CoreFoundation \
+    -framework CoreVideo \
+    -framework AVFoundation \
+    -framework IOSurface \
     -framework ImageIO \
     -framework QuartzCore \
     -framework Metal \

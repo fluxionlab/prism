@@ -1,3 +1,5 @@
+#import <CoreVideo/CoreVideo.h>
+#import <IOSurface/IOSurface.h>
 #import <QuartzCore/QuartzCore.h>
 #import <mach/mach.h>
 #import <math.h>
@@ -10,6 +12,7 @@
 #import "prism_macos_host.h"
 #import "prism_macos_menu.h"
 #import "prism_macos_text.h"
+#import "prism_macos_video.h"
 #import "prism_spine_bridge.h"
 #import "prism_wire.h"
 
@@ -12339,6 +12342,905 @@ static void test_m02_macos_deferred_lifecycle_delegate_queue_and_teardown_discar
   printf("  [ok] m02_macos_deferred_lifecycle_delegate_queue_and_teardown_discard (delegate=OK, fallback=OK, mid_drain_discard=OK, undrained_destroy=OK, vsync_coalesce=OK, defer_multi_dismiss+close_req=OK)\n");
 }
 
+/* ---- Q-02 M-03.1 (REQ-03, D-04, R-03): Hardware VideoSurface slot tests ---- */
+
+static void m03_fill_nv12_solid_padded(
+    uint8_t *y_buf,
+    int32_t y_stride,
+    uint8_t *uv_buf,
+    int32_t uv_stride,
+    int32_t width,
+    int32_t height,
+    uint8_t y_val,
+    uint8_t u_val,
+    uint8_t v_val) {
+  memset(y_buf, 0xEE, (size_t)y_stride * (size_t)height);
+  memset(uv_buf, 0xEE, (size_t)uv_stride * (size_t)(height / 2));
+  for (int32_t r = 0; r < height; r++) {
+    memset(y_buf + (size_t)r * (size_t)y_stride, y_val, (size_t)width);
+  }
+  for (int32_t r = 0; r < height / 2; r++) {
+    uint8_t *row = uv_buf + (size_t)r * (size_t)uv_stride;
+    for (int32_t c = 0; c < width; c += 2) {
+      row[c] = u_val;
+      row[c + 1] = v_val;
+    }
+  }
+}
+
+static void m03_rgb_to_nv12_bt709(
+    uint8_t r,
+    uint8_t g,
+    uint8_t b,
+    int32_t full_range,
+    uint8_t *out_y,
+    uint8_t *out_u,
+    uint8_t *out_v) {
+  double rf = (double)r / 255.0;
+  double gf = (double)g / 255.0;
+  double bf = (double)b / 255.0;
+  double yf = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
+  double cb = (bf - yf) / 1.8556;
+  double cr = (rf - yf) / 1.5748;
+  double y_enc = full_range ? (yf * 255.0) : (16.0 + yf * 219.0);
+  double u_enc = full_range ? (128.0 + cb * 255.0) : (128.0 + cb * 224.0);
+  double v_enc = full_range ? (128.0 + cr * 255.0) : (128.0 + cr * 224.0);
+  if (y_enc < 0.0) y_enc = 0.0;
+  if (y_enc > 255.0) y_enc = 255.0;
+  if (u_enc < 0.0) u_enc = 0.0;
+  if (u_enc > 255.0) u_enc = 255.0;
+  if (v_enc < 0.0) v_enc = 0.0;
+  if (v_enc > 255.0) v_enc = 255.0;
+  *out_y = (uint8_t)llround(y_enc);
+  *out_u = (uint8_t)llround(u_enc);
+  *out_v = (uint8_t)llround(v_enc);
+}
+
+static CVPixelBufferRef m03_create_iosurface_bgra_pixel_buffer(
+    int32_t width,
+    int32_t height,
+    uint8_t r,
+    uint8_t g,
+    uint8_t b,
+    uint8_t a,
+    int with_iosurface) {
+  NSMutableDictionary *attrs = [NSMutableDictionary dictionary];
+  if (with_iosurface) {
+    attrs[(id)kCVPixelBufferIOSurfacePropertiesKey] = @{};
+    attrs[(id)kCVPixelBufferMetalCompatibilityKey] = @YES;
+  }
+  CVPixelBufferRef pb = NULL;
+  CVReturn cvr = CVPixelBufferCreate(
+      kCFAllocatorDefault,
+      (size_t)width,
+      (size_t)height,
+      kCVPixelFormatType_32BGRA,
+      (__bridge CFDictionaryRef)attrs,
+      &pb);
+  if (cvr != kCVReturnSuccess || pb == NULL) {
+    return NULL;
+  }
+  if (CVPixelBufferLockBaseAddress(pb, 0) == kCVReturnSuccess) {
+    uint8_t *base = (uint8_t *)CVPixelBufferGetBaseAddress(pb);
+    size_t bpr = CVPixelBufferGetBytesPerRow(pb);
+    for (int32_t y = 0; y < height; y++) {
+      uint8_t *row = base + (size_t)y * bpr;
+      for (int32_t x = 0; x < width; x++) {
+        row[(size_t)x * 4u + 0u] = b;
+        row[(size_t)x * 4u + 1u] = g;
+        row[(size_t)x * 4u + 2u] = r;
+        row[(size_t)x * 4u + 3u] = a;
+      }
+    }
+    CVPixelBufferUnlockBaseAddress(pb, 0);
+  }
+  return pb;
+}
+
+static CVPixelBufferRef m03_create_iosurface_nv12_pixel_buffer(
+    int32_t width,
+    int32_t height,
+    int32_t full_range,
+    uint8_t y_val,
+    uint8_t u_val,
+    uint8_t v_val) {
+  OSType fmt = full_range
+                   ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+                   : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+  NSDictionary *attrs = @{
+    (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
+    (id)kCVPixelBufferMetalCompatibilityKey: @YES,
+  };
+  CVPixelBufferRef pb = NULL;
+  CVReturn cvr = CVPixelBufferCreate(
+      kCFAllocatorDefault,
+      (size_t)width,
+      (size_t)height,
+      fmt,
+      (__bridge CFDictionaryRef)attrs,
+      &pb);
+  if (cvr != kCVReturnSuccess || pb == NULL) {
+    return NULL;
+  }
+  if (CVPixelBufferLockBaseAddress(pb, 0) == kCVReturnSuccess) {
+    uint8_t *yp = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pb, 0);
+    size_t ys = CVPixelBufferGetBytesPerRowOfPlane(pb, 0);
+    uint8_t *uvp = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pb, 1);
+    size_t uvs = CVPixelBufferGetBytesPerRowOfPlane(pb, 1);
+    for (int32_t r = 0; r < height; r++) {
+      memset(yp + (size_t)r * ys, y_val, (size_t)width);
+    }
+    for (int32_t r = 0; r < height / 2; r++) {
+      uint8_t *row = uvp + (size_t)r * uvs;
+      for (int32_t c = 0; c < width; c += 2) {
+        row[c] = u_val;
+        row[c + 1] = v_val;
+      }
+    }
+    CVPixelBufferUnlockBaseAddress(pb, 0);
+  }
+  return pb;
+}
+
+static void test_m03_macos_video_nv12_colors_420v_vs_420f_checkerboard_and_stride_padding(void) {
+  g_tests_run += 1;
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg.use_sandwich_probe = 1;
+  cfg.enable_split_overlay_plane = 1;
+  cfg.enable_native_slots = 1;
+  cfg.logical_width = 480.0;
+  cfg.logical_height = 240.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = PRISM_MACOS_BACKEND_AUTO;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "m03_colors: create sandwich host");
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m03_colors: initial render");
+  prism_macos_host_stats_t st0 = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st0.nswindow_is_visible, 0, "m03_colors: HEADLESS window must stay invisible");
+  CHECK_EQ_I32(st0.image_cg_alloc_count, 0, "m03_colors: initial cg_image allocs == 0");
+
+  /* 1. Pure Red ('420f') with padded strides + sentinel 0xEE in padding columns. */
+  const int32_t fw = 160;
+  const int32_t fh = 100;
+  const int32_t y_stride = fw + 32;
+  const int32_t uv_stride = fw + 48;
+  uint8_t *y_buf = (uint8_t *)malloc((size_t)y_stride * (size_t)fh);
+  uint8_t *uv_buf = (uint8_t *)malloc((size_t)uv_stride * (size_t)(fh / 2));
+  CHECK(y_buf != NULL && uv_buf != NULL, "m03_colors: alloc nv12 planes");
+
+  uint8_t ry = 0, ru = 0, rv = 0;
+  m03_rgb_to_nv12_bt709(255, 0, 0, 1, &ry, &ru, &rv);
+  m03_fill_nv12_solid_padded(y_buf, y_stride, uv_buf, uv_stride, fw, fh, ry, ru, rv);
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(host, 2, fw, fh, y_buf, y_stride, uv_buf, uv_stride, 1),
+      PRISM_OK,
+      "m03_colors: submit pure red 420f");
+
+  prism_macos_video_slot_info_t info;
+  CHECK_EQ_I32(prism_macos_host_get_video_slot_info(host, 2, &info), PRISM_OK, "m03_colors: info red");
+  CHECK_EQ_I32(info.active, 1, "m03_colors: slot 2 active");
+  CHECK_EQ_I32(info.full_range, 1, "m03_colors: full_range == 1");
+  CHECK(info.pixel_format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, "m03_colors: pixel format 420f");
+  CHECK_EQ_I32(info.has_iosurface, 1, "m03_colors: IOSurface-backed");
+  CHECK_EQ_I32(info.using_metal, 1, "m03_colors: Metal active on AUTO");
+  CHECK_EQ_I32(info.render_width, 160, "m03_colors: slot 2 render_width == 160");
+  CHECK_EQ_I32(info.render_height, 100, "m03_colors: slot 2 render_height == 100");
+  CHECK_EQ_I32(info.pool_recreates, 1, "m03_colors: first pool created");
+
+  uint8_t *rgba = (uint8_t *)calloc(1, (size_t)160 * (size_t)100 * 4u);
+  CHECK(rgba != NULL, "m03_colors: alloc readback");
+  int32_t rw = 0, rh = 0;
+  CHECK_EQ_I32(
+      prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+      PRISM_OK,
+      "m03_colors: read red pixels");
+  CHECK_EQ_I32(rw, 160, "m03_colors: read rw == 160");
+  CHECK_EQ_I32(rh, 100, "m03_colors: read rh == 100");
+  const uint8_t *px_center = &rgba[(50 * rw + 80) * 4];
+  const uint8_t *px_right_edge = &rgba[(50 * rw + 158) * 4];
+  CHECK(px_center[0] >= 245 && px_center[1] <= 10 && px_center[2] <= 10 && px_center[3] == 255,
+        "m03_colors: pure red center pixel accurate");
+  CHECK(px_right_edge[0] >= 245 && px_right_edge[1] <= 10 && px_right_edge[2] <= 10,
+        "m03_colors: padded stride did not bleed sentinel 0xEE into right edge");
+
+  /* 2. Pure Green ('420v') — switches pool from 420f to 420v cleanly. */
+  uint8_t gy = 0, gu = 0, gv = 0;
+  m03_rgb_to_nv12_bt709(0, 255, 0, 0, &gy, &gu, &gv);
+  m03_fill_nv12_solid_padded(y_buf, y_stride, uv_buf, uv_stride, fw, fh, gy, gu, gv);
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(host, 2, fw, fh, y_buf, y_stride, uv_buf, uv_stride, 0),
+      PRISM_OK,
+      "m03_colors: submit pure green 420v");
+  CHECK_EQ_I32(prism_macos_host_get_video_slot_info(host, 2, &info), PRISM_OK, "m03_colors: info green");
+  CHECK_EQ_I32(info.full_range, 0, "m03_colors: full_range == 0");
+  CHECK(info.pixel_format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, "m03_colors: pixel format 420v");
+  CHECK_EQ_I32(info.pool_recreates, 2, "m03_colors: pool recreated on 420f -> 420v switch");
+  CHECK_EQ_I32(prism_macos_video_global_pool_live_count(), 1, "m03_colors: old pool released on switch");
+
+  CHECK_EQ_I32(
+      prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+      PRISM_OK,
+      "m03_colors: read green pixels");
+  px_center = &rgba[(50 * rw + 80) * 4];
+  CHECK(px_center[0] <= 10 && px_center[1] >= 245 && px_center[2] <= 10 && px_center[3] == 255,
+        "m03_colors: pure green 420v pixel accurate");
+
+  /* 3. Asymmetric 4-quadrant checkerboard (TL=Red, TR=Green, BL=Blue, BR=White) verifies upright orientation. */
+  uint8_t qy[4], qu[4], qv[4];
+  m03_rgb_to_nv12_bt709(255, 0, 0, 0, &qy[0], &qu[0], &qv[0]);
+  m03_rgb_to_nv12_bt709(0, 255, 0, 0, &qy[1], &qu[1], &qv[1]);
+  m03_rgb_to_nv12_bt709(0, 0, 255, 0, &qy[2], &qu[2], &qv[2]);
+  m03_rgb_to_nv12_bt709(255, 255, 255, 0, &qy[3], &qu[3], &qv[3]);
+  for (int32_t r = 0; r < fh; r++) {
+    uint8_t *row = y_buf + (size_t)r * (size_t)y_stride;
+    int bot = (r >= fh / 2) ? 2 : 0;
+    for (int32_t c = 0; c < fw; c++) {
+      int right = (c >= fw / 2) ? 1 : 0;
+      row[c] = qy[bot + right];
+    }
+  }
+  for (int32_t r = 0; r < fh / 2; r++) {
+    uint8_t *row = uv_buf + (size_t)r * (size_t)uv_stride;
+    int bot = (r >= fh / 4) ? 2 : 0;
+    for (int32_t c = 0; c < fw; c += 2) {
+      int right = (c >= fw / 2) ? 1 : 0;
+      row[c] = qu[bot + right];
+      row[c + 1] = qv[bot + right];
+    }
+  }
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(host, 2, fw, fh, y_buf, y_stride, uv_buf, uv_stride, 0),
+      PRISM_OK,
+      "m03_colors: submit checkerboard 420v");
+  CHECK_EQ_I32(
+      prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+      PRISM_OK,
+      "m03_colors: read checkerboard pixels");
+  const uint8_t *px_tl = &rgba[(20 * rw + 30) * 4];
+  const uint8_t *px_tr = &rgba[(20 * rw + 120) * 4];
+  const uint8_t *px_bl = &rgba[(75 * rw + 30) * 4];
+  const uint8_t *px_br = &rgba[(75 * rw + 120) * 4];
+  CHECK(px_tl[0] >= 245 && px_tl[1] <= 10 && px_tl[2] <= 10, "m03_colors: checkerboard TL red");
+  CHECK(px_tr[0] <= 10 && px_tr[1] >= 245 && px_tr[2] <= 10, "m03_colors: checkerboard TR green");
+  CHECK(px_bl[0] <= 10 && px_bl[1] <= 10 && px_bl[2] >= 245, "m03_colors: checkerboard BL blue");
+  CHECK(px_br[0] >= 245 && px_br[1] >= 245 && px_br[2] >= 245, "m03_colors: checkerboard BR white");
+
+  /* 4. Exact '420v' vs '420f' luminance difference proof (N-02) on identical input bytes. */
+  /* Black level Y=16, U=128, V=128 -> '420v' produces ~0, '420f' produces ~16. */
+  m03_fill_nv12_solid_padded(y_buf, y_stride, uv_buf, uv_stride, fw, fh, 16, 128, 128);
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(host, 2, fw, fh, y_buf, y_stride, uv_buf, uv_stride, 0),
+      PRISM_OK,
+      "m03_colors: submit Y=16 420v");
+  CHECK_EQ_I32(
+      prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+      PRISM_OK,
+      "m03_colors: read Y=16 420v");
+  int32_t y16_video_r = rgba[(50 * rw + 80) * 4 + 0];
+
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(host, 2, fw, fh, y_buf, y_stride, uv_buf, uv_stride, 1),
+      PRISM_OK,
+      "m03_colors: submit Y=16 420f");
+  CHECK_EQ_I32(
+      prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+      PRISM_OK,
+      "m03_colors: read Y=16 420f");
+  int32_t y16_full_r = rgba[(50 * rw + 80) * 4 + 0];
+  CHECK(y16_video_r <= 2, "m03_colors: Y=16 under 420v maps to video black (<=2)");
+  CHECK(y16_full_r >= 14 && y16_full_r <= 18, "m03_colors: Y=16 under 420f maps to full-range ~16");
+  CHECK(y16_full_r - y16_video_r >= 12, "m03_colors: 420f vs 420v Y=16 separation >= 12");
+
+  /* White level Y=235, U=128, V=128 -> '420v' produces ~255, '420f' produces ~235. */
+  m03_fill_nv12_solid_padded(y_buf, y_stride, uv_buf, uv_stride, fw, fh, 235, 128, 128);
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(host, 2, fw, fh, y_buf, y_stride, uv_buf, uv_stride, 0),
+      PRISM_OK,
+      "m03_colors: submit Y=235 420v");
+  CHECK_EQ_I32(
+      prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+      PRISM_OK,
+      "m03_colors: read Y=235 420v");
+  int32_t y235_video_r = rgba[(50 * rw + 80) * 4 + 0];
+
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(host, 2, fw, fh, y_buf, y_stride, uv_buf, uv_stride, 1),
+      PRISM_OK,
+      "m03_colors: submit Y=235 420f");
+  CHECK_EQ_I32(
+      prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+      PRISM_OK,
+      "m03_colors: read Y=235 420f");
+  int32_t y235_full_r = rgba[(50 * rw + 80) * 4 + 0];
+  CHECK(y235_video_r >= 253, "m03_colors: Y=235 under 420v maps to video white (>=253)");
+  CHECK(y235_full_r >= 233 && y235_full_r <= 237, "m03_colors: Y=235 under 420f maps to full-range ~235");
+  CHECK(y235_video_r - y235_full_r >= 16, "m03_colors: 420v vs 420f Y=235 separation >= 16");
+
+  /* Zero CPU CoreGraphics bitmap copy guarantee throughout all video submissions. */
+  prism_macos_host_stats_t st1 = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(st1.image_cg_alloc_count, 0, "m03_colors: zero CGImage allocations during video submits");
+  CHECK_EQ_I32(prism_macos_host_global_cg_image_live_count(), 0, "m03_colors: global cg_image_live == 0");
+  CHECK_EQ_I32(st1.reentrancy_errors, 0, "m03_colors: zero reentrancy errors");
+  CHECK_EQ_I32(st1.nswindow_is_visible, 0, "m03_colors: HEADLESS remained invisible");
+
+  free(rgba);
+  free(y_buf);
+  free(uv_buf);
+
+  prism_session_diagnostics_t diag;
+  size_t leaked = prism_macos_host_destroy(host, &diag, NULL);
+  CHECK_EQ_I32((int32_t)leaked, 0, "m03_colors: text pool leaked == 0");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "m03_colors: is_strictly_clean == 1");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m03_colors: runtime_is_clean == 1");
+  CHECK_EQ_I32(prism_macos_video_global_slot_live_count(), 0, "m03_colors: video_slots_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_pool_live_count(), 0, "m03_colors: video_pools_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_buffer_live_count(), 0, "m03_colors: video_buffers_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_layer_live_count(), 0, "m03_colors: video_layers_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_metal_tex_cache_live_count(), 0, "m03_colors: metal_tex_cache_live == 0");
+  printf("  [ok] m03_macos_video_nv12_colors_420v_vs_420f_checkerboard_and_stride_padding (y16=%d/%d y235=%d/%d cg_alloc=0 live=0)\n",
+         y16_video_r, y16_full_r, y235_video_r, y235_full_r);
+}
+
+static void test_m03_macos_video_contents_gravity_clip_overlay_and_cvpixelbuffer_bgra(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg.use_sandwich_probe = 1;
+  cfg.enable_split_overlay_plane = 1;
+  cfg.enable_native_slots = 1;
+  cfg.logical_width = 480.0;
+  cfg.logical_height = 240.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = PRISM_MACOS_BACKEND_AUTO;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "m03_grav: create host");
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m03_grav: render frame 0");
+
+  /* Default gravity must be RESIZE_ASPECT (kCAGravityResizeAspect). */
+  prism_macos_video_gravity_t grav = PRISM_MACOS_VIDEO_GRAVITY_RESIZE;
+  CHECK_EQ_I32(prism_macos_host_get_video_contents_gravity(host, 2, &grav), PRISM_OK, "m03_grav: query default");
+  CHECK_EQ_I32((int32_t)grav, (int32_t)PRISM_MACOS_VIDEO_GRAVITY_RESIZE_ASPECT, "m03_grav: default RESIZE_ASPECT");
+
+  /* Submit wide 160x40 (aspect 4.0) NV12 tri-stripe [Blue | Green | Red] into 160x100 (aspect 1.6) slot 2. */
+  const int32_t fw = 160;
+  const int32_t fh = 40;
+  uint8_t *y_buf = (uint8_t *)malloc((size_t)fw * (size_t)fh);
+  uint8_t *uv_buf = (uint8_t *)malloc((size_t)fw * (size_t)(fh / 2));
+  CHECK(y_buf != NULL && uv_buf != NULL, "m03_grav: alloc stripe planes");
+  uint8_t by = 0, bu = 0, bv = 0, gy = 0, gu = 0, gv = 0, ry = 0, ru = 0, rv = 0;
+  m03_rgb_to_nv12_bt709(0, 0, 255, 1, &by, &bu, &bv);
+  m03_rgb_to_nv12_bt709(0, 255, 0, 1, &gy, &gu, &gv);
+  m03_rgb_to_nv12_bt709(255, 0, 0, 1, &ry, &ru, &rv);
+  for (int32_t r = 0; r < fh; r++) {
+    uint8_t *row = y_buf + (size_t)r * (size_t)fw;
+    for (int32_t c = 0; c < fw; c++) {
+      row[c] = (c < 40) ? by : ((c < 120) ? gy : ry);
+    }
+  }
+  for (int32_t r = 0; r < fh / 2; r++) {
+    uint8_t *row = uv_buf + (size_t)r * (size_t)fw;
+    for (int32_t c = 0; c < fw; c += 2) {
+      if (c < 40) {
+        row[c] = bu; row[c + 1] = bv;
+      } else if (c < 120) {
+        row[c] = gu; row[c + 1] = gv;
+      } else {
+        row[c] = ru; row[c + 1] = rv;
+      }
+    }
+  }
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(host, 2, fw, fh, y_buf, fw, uv_buf, fw, 1),
+      PRISM_OK,
+      "m03_grav: submit 160x40 tri-stripe");
+
+  CALayer *vlayer = prism_macos_host_get_video_slot_layer(host, 2);
+  CHECK(vlayer != nil, "m03_grav: video layer attached");
+  CHECK([vlayer.contentsGravity isEqualToString:kCAGravityResizeAspect],
+        "m03_grav: default CALayer contentsGravity == kCAGravityResizeAspect");
+
+  uint8_t *rgba = (uint8_t *)calloc(1, 160u * 100u * 4u);
+  CHECK(rgba != NULL, "m03_grav: alloc readback");
+  int32_t rw = 0, rh = 0;
+
+  /* Mode 1: RESIZE_ASPECT -> letterbox bars at top (y=5) & bottom (y=94) are transparent (0,0,0,0),
+   * while center band (y=50) preserves full left Blue / mid Green / right Red stripes. */
+  CHECK_EQ_I32(prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+               PRISM_OK, "m03_grav: read RESIZE_ASPECT");
+  CHECK_EQ_I32(rw, 160, "m03_grav: rw == 160");
+  CHECK_EQ_I32(rh, 100, "m03_grav: rh == 100");
+  CHECK_EQ_I32(rgba[(5 * rw + 80) * 4 + 3], 0, "m03_grav: RESIZE_ASPECT top letterbox transparent");
+  CHECK_EQ_I32(rgba[(94 * rw + 80) * 4 + 3], 0, "m03_grav: RESIZE_ASPECT bottom letterbox transparent");
+  CHECK(rgba[(50 * rw + 10) * 4 + 2] >= 240 && rgba[(50 * rw + 10) * 4 + 3] == 255,
+        "m03_grav: RESIZE_ASPECT left stripe blue");
+  CHECK(rgba[(50 * rw + 80) * 4 + 1] >= 240 && rgba[(50 * rw + 80) * 4 + 3] == 255,
+        "m03_grav: RESIZE_ASPECT center stripe green");
+  CHECK(rgba[(50 * rw + 150) * 4 + 0] >= 240 && rgba[(50 * rw + 150) * 4 + 3] == 255,
+        "m03_grav: RESIZE_ASPECT right stripe red");
+
+  /* Mode 2: RESIZE_ASPECT_FILL -> fills top/bottom (opaque) & center-crops left/right into Green stripe! */
+  CHECK_EQ_I32(
+      prism_macos_host_set_video_contents_gravity(host, 2, PRISM_MACOS_VIDEO_GRAVITY_RESIZE_ASPECT_FILL),
+      PRISM_OK,
+      "m03_grav: set RESIZE_ASPECT_FILL");
+  CHECK([vlayer.contentsGravity isEqualToString:kCAGravityResizeAspectFill],
+        "m03_grav: CALayer contentsGravity == kCAGravityResizeAspectFill");
+  CHECK_EQ_I32(prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+               PRISM_OK, "m03_grav: read RESIZE_ASPECT_FILL");
+  CHECK(rgba[(5 * rw + 80) * 4 + 1] >= 240 && rgba[(5 * rw + 80) * 4 + 3] == 255,
+        "m03_grav: RESIZE_ASPECT_FILL top edge filled green");
+  CHECK(rgba[(50 * rw + 10) * 4 + 1] >= 240 && rgba[(50 * rw + 10) * 4 + 2] <= 15,
+        "m03_grav: RESIZE_ASPECT_FILL cropped left blue stripe away -> green");
+  CHECK(rgba[(50 * rw + 150) * 4 + 1] >= 240 && rgba[(50 * rw + 150) * 4 + 0] <= 15,
+        "m03_grav: RESIZE_ASPECT_FILL cropped right red stripe away -> green");
+
+  /* Mode 3: RESIZE -> fills top/bottom AND preserves uncropped left Blue / mid Green / right Red! */
+  CHECK_EQ_I32(
+      prism_macos_host_set_video_contents_gravity(host, 2, PRISM_MACOS_VIDEO_GRAVITY_RESIZE),
+      PRISM_OK,
+      "m03_grav: set RESIZE");
+  CHECK([vlayer.contentsGravity isEqualToString:kCAGravityResize],
+        "m03_grav: CALayer contentsGravity == kCAGravityResize");
+  CHECK_EQ_I32(prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+               PRISM_OK, "m03_grav: read RESIZE");
+  CHECK(rgba[(5 * rw + 10) * 4 + 2] >= 240 && rgba[(5 * rw + 10) * 4 + 3] == 255,
+        "m03_grav: RESIZE top-left stretched blue");
+  CHECK(rgba[(94 * rw + 150) * 4 + 0] >= 240 && rgba[(94 * rw + 150) * 4 + 3] == 255,
+        "m03_grav: RESIZE bottom-right stretched red");
+
+  /* Direct CVPixelBufferRef submission: BGRA ('BGRA') and NV12 ('420v'). */
+  CVPixelBufferRef bgra_pb = m03_create_iosurface_bgra_pixel_buffer(80, 50, 24, 96, 220, 255, 1);
+  CHECK(bgra_pb != NULL, "m03_grav: create BGRA IOSurface CVPixelBuffer");
+  CHECK_EQ_I32(prism_macos_host_submit_video_cvpixelbuffer(host, 2, bgra_pb),
+               PRISM_OK, "m03_grav: submit BGRA CVPixelBufferRef");
+  CVPixelBufferRelease(bgra_pb);
+  prism_macos_video_slot_info_t info;
+  CHECK_EQ_I32(prism_macos_host_get_video_slot_info(host, 2, &info), PRISM_OK, "m03_grav: info BGRA");
+  CHECK(info.pixel_format == kCVPixelFormatType_32BGRA, "m03_grav: pixel_format == BGRA");
+  CHECK_EQ_I32(prism_macos_video_global_pool_live_count(), 0,
+               "m03_grav: unused NV12 pool released on BGRA CVPixelBuffer switch");
+  CHECK_EQ_I32(prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+               PRISM_OK, "m03_grav: read BGRA pixels");
+  CHECK(abs((int)rgba[(50 * rw + 80) * 4 + 0] - 24) <= 2 &&
+            abs((int)rgba[(50 * rw + 80) * 4 + 1] - 96) <= 2 &&
+            abs((int)rgba[(50 * rw + 80) * 4 + 2] - 220) <= 2,
+        "m03_grav: BGRA CVPixelBufferRef RGB accurate (no R/B channel swap)");
+
+  CVPixelBufferRef nv12_pb = m03_create_iosurface_nv12_pixel_buffer(80, 50, 0, gy, gu, gv);
+  CHECK(nv12_pb != NULL, "m03_grav: create NV12 420v CVPixelBuffer");
+  CHECK_EQ_I32(prism_macos_host_submit_video_cvpixelbuffer(host, 2, nv12_pb),
+               PRISM_OK, "m03_grav: submit NV12 420v CVPixelBufferRef");
+  CVPixelBufferRelease(nv12_pb);
+
+  /* Verify Layer 1 ScrollView clip container & cornerRadius=12.0 + scroll out/in visibility. */
+  NSView *clip2 = prism_macos_host_get_slot_clip_view(host, 2);
+  NSView *vview2 = prism_macos_host_get_video_slot_view(host, 2);
+  CHECK(clip2 != nil && vview2 != nil && [vview2 superview] == clip2,
+        "m03_grav: video view mounted inside Layer 1 PrismSlotClipView");
+  CHECK([clip2 layer].masksToBounds == YES && fabs([clip2 layer].cornerRadius - 12.0) < 0.01,
+        "m03_grav: inherits clip container masksToBounds & cornerRadius=12.0");
+  /* ScrollSlot2Out (cmd 976) hides slot 2; ScrollSlot2Full (cmd 975) restores it. */
+  prism_host_event_t ev_out = prism_event_menu_command(976, PRISM_MENU_COMMAND_SOURCE_MENU);
+  CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_out), PRISM_OK, "m03_grav: scroll slot 2 out");
+  CHECK([clip2 isHidden] == YES, "m03_grav: slot 2 clip container hidden when scrolled out");
+  prism_host_event_t ev_in = prism_event_menu_command(975, PRISM_MENU_COMMAND_SOURCE_MENU);
+  CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_in), PRISM_OK, "m03_grav: scroll slot 2 full");
+  CHECK([clip2 isHidden] == NO, "m03_grav: slot 2 clip container restored on scroll in");
+
+  /* Verify Layer 2 transparent overlay composites ABOVE Layer 1 VideoSurface (slot 1 overlaps Popover). */
+  uint8_t g_y = 0, g_u = 0, g_v = 0;
+  m03_rgb_to_nv12_bt709(0, 255, 0, 1, &g_y, &g_u, &g_v);
+  m03_fill_nv12_solid_padded(y_buf, fw, uv_buf, fw, fw, fh, g_y, g_u, g_v);
+  CHECK_EQ_I32(
+      prism_macos_host_set_video_contents_gravity(host, 1, PRISM_MACOS_VIDEO_GRAVITY_RESIZE),
+      PRISM_OK,
+      "m03_grav: set slot 1 gravity RESIZE");
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(host, 1, fw, fh, y_buf, fw, uv_buf, fw, 1),
+      PRISM_OK,
+      "m03_grav: submit pure green video to slot 1");
+  /* Open Layer 2 red Popover (20,70,100,100) over left half of slot 1 (20,70,200,100). */
+  prism_host_event_t ev_ov = prism_event_menu_command(970, PRISM_MENU_COMMAND_SOURCE_MENU);
+  CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_ov), PRISM_OK, "m03_grav: open Layer 2 overlay");
+
+  NSView *base_view = prism_macos_host_get_nsview(host);
+  NSView *slot_cont = prism_macos_host_get_slot_container_view(host);
+  NSView *ov_view = prism_macos_host_get_overlay_view(host);
+  NSUInteger idx_slots = [[base_view subviews] indexOfObject:slot_cont];
+  NSUInteger idx_ov = [[base_view subviews] indexOfObject:ov_view];
+  CHECK(idx_slots != NSNotFound && idx_ov != NSNotFound && idx_ov > idx_slots,
+        "m03_grav: Layer 2 overlay strictly above Layer 1 VideoSurface container");
+  /* Passive video view passes hitTest through to Layer 0 when outside Layer 2 overlay. */
+  CHECK(prism_macos_host_hit_test_logical(host, 60.0, 120.0) == ov_view,
+        "m03_grav: overlap point hits Layer 2 overlay");
+  CHECK(prism_macos_host_hit_test_logical(host, 160.0, 120.0) == base_view,
+        "m03_grav: uncovered passive VideoSurface passes hitTest through to Layer 0");
+
+  uint8_t *comp = (uint8_t *)calloc(1, 480u * 240u * 4u);
+  CHECK(comp != NULL, "m03_grav: alloc composite buffer");
+  CHECK_EQ_I32(
+      prism_macos_host_capture_composited_sandwich_pixels(host, comp, 480u * 240u * 4u),
+      PRISM_OK,
+      "m03_grav: capture composited sandwich pixels");
+  const uint8_t *px_ov = &comp[(120 * 480 + 60) * 4];
+  const uint8_t *px_vid = &comp[(120 * 480 + 160) * 4];
+  const uint8_t *px_base = &comp[(120 * 480 + 5) * 4];
+  CHECK(abs((int)px_ov[0] - 209) <= 8 && px_ov[1] <= 12 && abs((int)px_ov[2] - 5) <= 8,
+        "m03_grav: Layer 2 red overlay covers Layer 1 VideoSurface");
+  CHECK(px_vid[0] <= 10 && px_vid[1] >= 245 && px_vid[2] <= 10,
+        "m03_grav: uncovered right half of Layer 1 VideoSurface shows GPU green video");
+  CHECK(abs((int)px_base[0] - 25) <= 8 && abs((int)px_base[1] - 194) <= 8 &&
+            abs((int)px_base[2] - 4) <= 8,
+        "m03_grav: outside slot shows Layer 0 base color");
+
+  free(comp);
+  free(rgba);
+  free(y_buf);
+  free(uv_buf);
+  vlayer = nil;
+  clip2 = nil;
+  vview2 = nil;
+  base_view = nil;
+  slot_cont = nil;
+  ov_view = nil;
+
+  prism_session_diagnostics_t diag;
+  size_t leaked = prism_macos_host_destroy(host, &diag, NULL);
+  CHECK_EQ_I32((int32_t)leaked, 0, "m03_grav: leaked == 0");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "m03_grav: is_strictly_clean == 1");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m03_grav: runtime_is_clean == 1");
+  CHECK_EQ_I32(prism_macos_video_global_slot_live_count(), 0, "m03_grav: video_slots_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_pool_live_count(), 0, "m03_grav: video_pools_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_buffer_live_count(), 0, "m03_grav: video_buffers_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_layer_live_count(), 0, "m03_grav: video_layers_live == 0");
+  printf("  [ok] m03_macos_video_contents_gravity_clip_overlay_and_cvpixelbuffer_bgra (aspect/fill/resize=OK, bgra+420v=OK, clip12+layer2_overlay=OK, live=0)\n");
+  }
+}
+
+static void test_m03_macos_video_iosurface_fallback_dpi_resize_defer_and_invalid_args(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+  uint8_t y_small[64 * 48];
+  uint8_t uv_small[64 * 24];
+  uint8_t gy = 0, gu = 0, gv = 0;
+  m03_rgb_to_nv12_bt709(0, 255, 0, 0, &gy, &gu, &gv);
+  m03_fill_nv12_solid_padded(y_small, 64, uv_small, 64, 64, 48, gy, gu, gv);
+
+  /* 1. CG backend -> automatic Metal-unavailable IOSurface CALayer.contents fallback path. */
+  prism_macos_host_config_t cg_cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+  cg_cfg.use_sandwich_probe = 1;
+  cg_cfg.enable_split_overlay_plane = 1;
+  cg_cfg.enable_native_slots = 1;
+  cg_cfg.logical_width = 480.0;
+  cg_cfg.logical_height = 240.0;
+  cg_cfg.requested_backend = PRISM_MACOS_BACKEND_CG;
+  prism_macos_host_t *cg_host = prism_macos_host_create(&cg_cfg);
+  CHECK(cg_host != NULL, "m03_mat: create CG host");
+  CHECK_EQ_I32(prism_macos_host_render_frame(cg_host), PRISM_OK, "m03_mat: CG render 0");
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(cg_host, 2, 64, 48, y_small, 64, uv_small, 64, 0),
+      PRISM_OK,
+      "m03_mat: CG host NV12 submit via IOSurface fallback");
+  prism_macos_video_slot_info_t info;
+  CHECK_EQ_I32(prism_macos_host_get_video_slot_info(cg_host, 2, &info), PRISM_OK, "m03_mat: CG info");
+  CHECK_EQ_I32(info.using_metal, 0, "m03_mat: CG host uses IOSurface fallback (using_metal == 0)");
+  CHECK_EQ_I32(info.has_iosurface, 1, "m03_mat: CG host has_iosurface == 1");
+  CALayer *cg_layer = prism_macos_host_get_video_slot_layer(cg_host, 2);
+  CHECK(cg_layer != nil && cg_layer.contents != nil, "m03_mat: CG fallback CALayer.contents populated");
+  CHECK(CFGetTypeID((__bridge CFTypeRef)cg_layer.contents) == IOSurfaceGetTypeID(),
+        "m03_mat: CG fallback CALayer.contents is a real IOSurfaceRef");
+  CHECK([cg_layer.contentsGravity isEqualToString:kCAGravityResizeAspect],
+        "m03_mat: CG fallback default contentsGravity == kCAGravityResizeAspect");
+  CHECK_EQ_I32(
+      prism_macos_host_set_video_contents_gravity(cg_host, 2, PRISM_MACOS_VIDEO_GRAVITY_RESIZE_ASPECT_FILL),
+      PRISM_OK,
+      "m03_mat: CG fallback update contentsGravity");
+  CHECK([cg_layer.contentsGravity isEqualToString:kCAGravityResizeAspectFill],
+        "m03_mat: CG fallback updated contentsGravity == kCAGravityResizeAspectFill");
+  prism_macos_host_stats_t cg_st = prism_macos_host_get_stats(cg_host);
+  CHECK(cg_st.video_iosurface_fallback_frames >= 1, "m03_mat: fallback frame counter incremented");
+  CHECK_EQ_I32(cg_st.image_cg_alloc_count, 0, "m03_mat: zero CGImage allocs on fallback path");
+  cg_layer = nil;
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(cg_host, NULL, NULL), 0, "m03_mat: CG destroy clean");
+  CHECK_EQ_I32(prism_macos_video_global_slot_live_count(), 0, "m03_mat: CG post-destroy slots == 0");
+  CHECK_EQ_I32(prism_macos_video_global_buffer_live_count(), 0, "m03_mat: CG post-destroy buffers == 0");
+
+  /* 2. AUTO host: forced IOSurface fallback toggle 0 -> 1 -> 0, 1x -> 2x -> 1x DPI & surface loss recovery. */
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg.use_sandwich_probe = 1;
+  cfg.enable_split_overlay_plane = 1;
+  cfg.enable_native_slots = 1;
+  cfg.logical_width = 480.0;
+  cfg.logical_height = 240.0;
+  cfg.scale_factor = 1.0;
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "m03_mat: create AUTO host");
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m03_mat: AUTO render 0");
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(host, 2, 64, 48, y_small, 64, uv_small, 64, 0),
+      PRISM_OK,
+      "m03_mat: AUTO initial Metal submit");
+  CHECK_EQ_I32(prism_macos_host_get_video_slot_info(host, 2, &info), PRISM_OK, "m03_mat: AUTO info 1");
+  CHECK_EQ_I32(info.using_metal, 1, "m03_mat: initially Metal");
+
+  CHECK_EQ_I32(prism_macos_host_set_video_force_iosurface_fallback_for_test(host, 1),
+               PRISM_OK, "m03_mat: force fallback = 1");
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(host, 2, 64, 48, y_small, 64, uv_small, 64, 1),
+      PRISM_OK,
+      "m03_mat: submit under forced fallback");
+  CHECK_EQ_I32(prism_macos_host_get_video_slot_info(host, 2, &info), PRISM_OK, "m03_mat: forced fallback info");
+  CHECK_EQ_I32(info.using_metal, 0, "m03_mat: forced fallback using_metal == 0");
+  CHECK_EQ_I32(prism_macos_video_global_layer_live_count(), 1, "m03_mat: Metal->fallback layer swap no leak");
+
+  CHECK_EQ_I32(prism_macos_host_set_video_force_iosurface_fallback_for_test(host, 0),
+               PRISM_OK, "m03_mat: force fallback = 0");
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(host, 2, 64, 48, y_small, 64, uv_small, 64, 0),
+      PRISM_OK,
+      "m03_mat: submit back to Metal");
+  CHECK_EQ_I32(prism_macos_host_get_video_slot_info(host, 2, &info), PRISM_OK, "m03_mat: back to Metal info");
+  CHECK_EQ_I32(info.using_metal, 1, "m03_mat: restored using_metal == 1");
+  CHECK_EQ_I32(prism_macos_video_global_layer_live_count(), 1, "m03_mat: fallback->Metal layer swap no leak");
+
+  /* 1x -> 2x -> 1x DPI hot switch rescales render dimensions & CAMetalLayer contentsScale/drawableSize. */
+  CHECK_EQ_I32(prism_macos_host_trigger_backing_scale_change(host, 2.0), PRISM_OK, "m03_mat: DPI -> 2x");
+  CHECK_EQ_I32(prism_macos_host_get_video_slot_info(host, 2, &info), PRISM_OK, "m03_mat: info @ 2x");
+  CHECK_EQ_I32(info.render_width, 320, "m03_mat: 2x DPI render_width == 320");
+  CHECK_EQ_I32(info.render_height, 200, "m03_mat: 2x DPI render_height == 200");
+  CALayer *ml = prism_macos_host_get_video_slot_layer(host, 2);
+  CHECK(ml != nil && fabs(ml.contentsScale - 2.0) < 0.01, "m03_mat: layer contentsScale == 2.0");
+  uint8_t *rgba2x = (uint8_t *)calloc(1, 320u * 200u * 4u);
+  CHECK(rgba2x != NULL, "m03_mat: alloc 2x readback");
+  int32_t rw = 0, rh = 0;
+  CHECK_EQ_I32(prism_macos_host_read_video_slot_pixels(host, 2, rgba2x, 320u * 200u * 4u, &rw, &rh),
+               PRISM_OK, "m03_mat: read pixels @ 2x");
+  CHECK_EQ_I32(rw, 320, "m03_mat: 2x rw == 320");
+  CHECK_EQ_I32(rh, 200, "m03_mat: 2x rh == 200");
+  CHECK(rgba2x[(100 * rw + 160) * 4 + 1] >= 245 && rgba2x[(100 * rw + 160) * 4 + 0] <= 10,
+        "m03_mat: 2x pixel green accurate");
+  free(rgba2x);
+
+  /* Surface loss + recovery + split_overlay_plane toggle keeps video slot alive and functional. */
+  ml = nil;
+  CHECK_EQ_I32(prism_macos_host_inject_surface_loss(host), PRISM_OK, "m03_mat: inject surface loss");
+  CHECK_EQ_I32(prism_macos_host_recover_surface(host), PRISM_OK, "m03_mat: recover surface");
+  CHECK_EQ_I32(prism_macos_host_set_split_overlay_plane(host, 0), PRISM_OK, "m03_mat: split overlay 1->0");
+  CHECK_EQ_I32(prism_macos_host_set_split_overlay_plane(host, 1), PRISM_OK, "m03_mat: split overlay 0->1");
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m03_mat: render after split toggle");
+  CHECK_EQ_I32(prism_macos_host_trigger_backing_scale_change(host, 1.0), PRISM_OK, "m03_mat: DPI -> 1x");
+  CHECK_EQ_I32(prism_macos_host_get_video_slot_info(host, 2, &info), PRISM_OK, "m03_mat: info @ 1x");
+  CHECK_EQ_I32(info.render_width, 160, "m03_mat: restored 1x render_width == 160");
+
+  /* Invalid arguments & boundary rejection matrix. */
+  CHECK_EQ_I32(prism_macos_host_submit_video_nv12(NULL, 2, 64, 48, y_small, 64, uv_small, 64, 0),
+               PRISM_ERR_INVALID_ARG, "m03_mat: reject NULL host");
+  CHECK_EQ_I32(prism_macos_host_submit_video_nv12(host, 0, 64, 48, y_small, 64, uv_small, 64, 0),
+               PRISM_ERR_INVALID_ARG, "m03_mat: reject slot_id == 0");
+  CHECK_EQ_I32(prism_macos_host_submit_video_nv12(host, -3, 64, 48, y_small, 64, uv_small, 64, 0),
+               PRISM_ERR_INVALID_ARG, "m03_mat: reject negative slot_id");
+  CHECK_EQ_I32(prism_macos_host_submit_video_nv12(host, 2, 63, 48, y_small, 64, uv_small, 64, 0),
+               PRISM_ERR_INVALID_ARG, "m03_mat: reject odd width");
+  CHECK_EQ_I32(prism_macos_host_submit_video_nv12(host, 2, 64, 47, y_small, 64, uv_small, 64, 0),
+               PRISM_ERR_INVALID_ARG, "m03_mat: reject odd height");
+  CHECK_EQ_I32(prism_macos_host_submit_video_nv12(host, 2, 0, 48, y_small, 64, uv_small, 64, 0),
+               PRISM_ERR_INVALID_ARG, "m03_mat: reject zero width");
+  CHECK_EQ_I32(prism_macos_host_submit_video_nv12(host, 2, 64, 48, NULL, 64, uv_small, 64, 0),
+               PRISM_ERR_INVALID_ARG, "m03_mat: reject NULL y_plane");
+  CHECK_EQ_I32(prism_macos_host_submit_video_nv12(host, 2, 64, 48, y_small, 64, NULL, 64, 0),
+               PRISM_ERR_INVALID_ARG, "m03_mat: reject NULL uv_plane");
+  CHECK_EQ_I32(prism_macos_host_submit_video_nv12(host, 2, 64, 48, y_small, 32, uv_small, 64, 0),
+               PRISM_ERR_INVALID_ARG, "m03_mat: reject y_stride < width");
+  CHECK_EQ_I32(prism_macos_host_submit_video_nv12(host, 2, 64, 48, y_small, 64, uv_small, 32, 0),
+               PRISM_ERR_INVALID_ARG, "m03_mat: reject uv_stride < width");
+  CHECK_EQ_I32(prism_macos_host_submit_video_cvpixelbuffer(host, 2, NULL),
+               PRISM_ERR_INVALID_ARG, "m03_mat: reject NULL CVPixelBufferRef");
+  CHECK_EQ_I32(prism_macos_host_set_video_contents_gravity(host, 2, (prism_macos_video_gravity_t)99),
+               PRISM_ERR_INVALID_ARG, "m03_mat: reject invalid gravity enum");
+  CHECK_EQ_I32(prism_macos_host_get_video_contents_gravity(host, 2, NULL),
+               PRISM_ERR_INVALID_ARG, "m03_mat: reject NULL out_gravity");
+  uint8_t tiny[16];
+  CHECK_EQ_I32(prism_macos_host_read_video_slot_pixels(host, 2, tiny, sizeof(tiny), &rw, &rh),
+               PRISM_ERR_BUFFER_TOO_SMALL, "m03_mat: reject too-small pixel buffer");
+  CHECK_EQ_I32(prism_macos_host_read_video_slot_pixels(host, 777, tiny, sizeof(tiny), &rw, &rh),
+               PRISM_ERR_NOT_AVAILABLE, "m03_mat: reject empty slot readback");
+
+  /* Reject non-IOSurface CVPixelBufferRef and unsupported pixel format (24RGB). */
+  CVPixelBufferRef non_io_pb = m03_create_iosurface_bgra_pixel_buffer(32, 32, 10, 20, 30, 255, 0);
+  if (non_io_pb != NULL) {
+    if (CVPixelBufferGetIOSurface(non_io_pb) == NULL) {
+      CHECK_EQ_I32(prism_macos_host_submit_video_cvpixelbuffer(host, 2, non_io_pb),
+                   PRISM_ERR_INVALID_ARG, "m03_mat: reject non-IOSurface CVPixelBufferRef");
+    }
+    CVPixelBufferRelease(non_io_pb);
+  }
+  CVPixelBufferRef rgb24_pb = NULL;
+  NSDictionary *io_attrs = @{(id)kCVPixelBufferIOSurfacePropertiesKey: @{}};
+  if (CVPixelBufferCreate(kCFAllocatorDefault, 32, 32, kCVPixelFormatType_24RGB,
+                          (__bridge CFDictionaryRef)io_attrs, &rgb24_pb) == kCVReturnSuccess &&
+      rgb24_pb != NULL) {
+    CHECK_EQ_I32(prism_macos_host_submit_video_cvpixelbuffer(host, 2, rgb24_pb),
+                 PRISM_ERR_INVALID_ARG, "m03_mat: reject unsupported 24RGB pixel format");
+    CVPixelBufferRelease(rgb24_pb);
+  }
+
+  /* Post-CLOSE immediate teardown & subsequent submit rejection. */
+  prism_host_event_t ev_close = prism_event_close();
+  CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_close), PRISM_OK, "m03_mat: dispatch CLOSE");
+  CHECK_EQ_I32(prism_macos_video_global_slot_live_count(), 0, "m03_mat: CLOSE immediately clears video slots");
+  CHECK_EQ_I32(prism_macos_video_global_pool_live_count(), 0, "m03_mat: CLOSE immediately clears video pools");
+  CHECK_EQ_I32(prism_macos_video_global_buffer_live_count(), 0, "m03_mat: CLOSE immediately clears video buffers");
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(host, 2, 64, 48, y_small, 64, uv_small, 64, 0),
+      PRISM_ERR_STALE_WINDOW,
+      "m03_mat: post-CLOSE submit returns PRISM_ERR_STALE_WINDOW");
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, NULL, NULL), 0, "m03_mat: AUTO destroy clean");
+
+  /* 3. Unrendered direct destroy (submit before render_frame) & deferred staged destroy. */
+  prism_macos_host_t *unrendered = prism_macos_host_create(&cfg);
+  CHECK(unrendered != NULL, "m03_mat: create unrendered host");
+  CHECK_EQ_I32(
+      prism_macos_host_set_video_contents_gravity(unrendered, 2, PRISM_MACOS_VIDEO_GRAVITY_RESIZE),
+      PRISM_OK, "m03_mat: set gravity before submit");
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(unrendered, 2, 64, 48, y_small, 64, uv_small, 64, 0),
+      PRISM_OK, "m03_mat: submit before any render_frame");
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(unrendered, NULL, NULL), 0, "m03_mat: unrendered destroy clean");
+
+  prism_macos_host_t *deferred = prism_macos_host_create(&cfg);
+  CHECK(deferred != NULL, "m03_mat: create deferred host");
+  prism_macos_host_set_defer_commit(deferred, 1);
+  CHECK_EQ_I32(prism_macos_host_render_frame(deferred), PRISM_OK, "m03_mat: deferred staged frame");
+  CHECK_EQ_I32(
+      prism_macos_host_submit_video_nv12(deferred, 2, 64, 48, y_small, 64, uv_small, 64, 1),
+      PRISM_OK, "m03_mat: submit during deferred staged frame");
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(deferred, NULL, NULL), 0, "m03_mat: deferred destroy clean");
+
+  CHECK_EQ_I32(prism_macos_video_global_slot_live_count(), 0, "m03_mat: all video_slots_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_pool_live_count(), 0, "m03_mat: all video_pools_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_buffer_live_count(), 0, "m03_mat: all video_buffers_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_layer_live_count(), 0, "m03_mat: all video_layers_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_metal_tex_cache_live_count(), 0, "m03_mat: all metal_tex_cache_live == 0");
+  CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0, "m03_mat: all clip views == 0");
+  printf("  [ok] m03_macos_video_iosurface_fallback_dpi_resize_defer_and_invalid_args (cg_fallback+toggle+2x_dpi+loss+split_toggle+unrendered+deferred+CLOSE+invalid=OK)\n");
+  }
+}
+
+static void test_m03_macos_video_endurance_200_rounds_dynamic_slots_and_zero_leak(void) {
+  g_tests_run += 1;
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg.use_sandwich_probe = 1;
+  cfg.enable_split_overlay_plane = 1;
+  cfg.enable_native_slots = 1;
+  cfg.logical_width = 480.0;
+  cfg.logical_height = 240.0;
+  cfg.scale_factor = 1.0;
+  cfg.requested_backend = PRISM_MACOS_BACKEND_AUTO;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "m03_endur: create host");
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m03_endur: render frame 0");
+
+  const int32_t max_w = 160;
+  const int32_t max_h = 100;
+  uint8_t *y_buf = (uint8_t *)malloc((size_t)max_w * (size_t)max_h);
+  uint8_t *uv_buf = (uint8_t *)malloc((size_t)max_w * (size_t)(max_h / 2));
+  uint8_t *read_buf = (uint8_t *)calloc(1, (size_t)max_w * (size_t)max_h * 4u);
+  CHECK(y_buf != NULL && uv_buf != NULL && read_buf != NULL, "m03_endur: alloc buffers");
+
+  uint64_t rss_warmup = 0;
+  uint64_t rss_final = 0;
+  int32_t total_frames = 0;
+
+  for (int32_t round = 1; round <= 200; round++) {
+    @autoreleasepool {
+      /* Alternate resolutions & 420v/420f on persistent VideoSurface slot 2. */
+      int32_t full_range = (round & 1);
+      int32_t w2 = ((round % 3) == 0) ? 160 : (((round % 3) == 1) ? 128 : 64);
+      int32_t h2 = ((round % 3) == 0) ? 100 : (((round % 3) == 1) ? 64 : 48);
+      uint8_t yv = 0, uv = 0, vv = 0;
+      if ((round % 2) == 0) {
+        m03_rgb_to_nv12_bt709(255, 0, 0, full_range, &yv, &uv, &vv);
+      } else {
+        m03_rgb_to_nv12_bt709(0, 255, 0, full_range, &yv, &uv, &vv);
+      }
+      m03_fill_nv12_solid_padded(y_buf, w2, uv_buf, w2, w2, h2, yv, uv, vv);
+      CHECK_EQ_I32(
+          prism_macos_host_submit_video_nv12(host, 2, w2, h2, y_buf, w2, uv_buf, w2, full_range),
+          PRISM_OK,
+          "m03_endur: submit slot 2 NV12");
+      total_frames += 1;
+
+      /* Dynamically mount slot_id = 100 + round via StepStressSlot (cmd 977). */
+      prism_host_event_t ev_step = prism_event_menu_command(977, PRISM_MENU_COMMAND_SOURCE_MENU);
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_step), PRISM_OK, "m03_endur: mount dynamic slot");
+      int32_t dyn_slot_id = 100 + round;
+      if ((round % 4) == 0) {
+        CVPixelBufferRef pb = m03_create_iosurface_bgra_pixel_buffer(80, 30, 12, 180, 240, 255, 1);
+        CHECK(pb != NULL, "m03_endur: create dynamic BGRA CVPixelBuffer");
+        CHECK_EQ_I32(prism_macos_host_submit_video_cvpixelbuffer(host, dyn_slot_id, pb),
+                     PRISM_OK, "m03_endur: submit dynamic BGRA");
+        CVPixelBufferRelease(pb);
+      } else {
+        m03_fill_nv12_solid_padded(y_buf, 80, uv_buf, 80, 80, 30, yv, uv, vv);
+        CHECK_EQ_I32(
+            prism_macos_host_submit_video_nv12(host, dyn_slot_id, 80, 30, y_buf, 80, uv_buf, 80, full_range),
+            PRISM_OK,
+            "m03_endur: submit dynamic NV12");
+      }
+      total_frames += 1;
+
+      if ((round % 50) == 0) {
+        int32_t rw = 0, rh = 0;
+        CHECK_EQ_I32(
+            prism_macos_host_read_video_slot_pixels(host, 2, read_buf, (size_t)max_w * (size_t)max_h * 4u, &rw, &rh),
+            PRISM_OK,
+            "m03_endur: periodic slot 2 readback");
+        CHECK(read_buf[(50 * rw + 80) * 4 + 0] >= 245 && read_buf[(50 * rw + 80) * 4 + 1] <= 10,
+              "m03_endur: periodic even-round red pixel accurate");
+      }
+
+      /* Dynamically unmount slot_id = 100 + round -> must immediately release video slot, pool, buffer & clip view. */
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_step), PRISM_OK, "m03_endur: unmount dynamic slot");
+      CHECK_EQ_I32(prism_macos_video_global_slot_live_count(), 1,
+                   "m03_endur: unmounted dynamic video slot immediately freed");
+      CHECK_EQ_I32(prism_macos_video_global_buffer_live_count(), 1,
+                   "m03_endur: unmounted dynamic video buffer immediately freed");
+      CHECK_EQ_I32(prism_macos_video_global_pool_live_count(), 1,
+                   "m03_endur: unmounted dynamic video pool immediately freed");
+      CHECK_EQ_I32(prism_macos_video_global_layer_live_count(), 1,
+                   "m03_endur: unmounted dynamic video layer immediately freed");
+
+      if (round == 20) {
+        rss_warmup = macos_sample_process_rss_bytes();
+      }
+    }
+  }
+  rss_final = macos_sample_process_rss_bytes();
+
+  prism_macos_host_stats_t pre_st = prism_macos_host_get_stats(host);
+  CHECK_EQ_I32(pre_st.image_cg_alloc_count, 0, "m03_endur: zero CGImage allocations across 200 rounds");
+  CHECK_EQ_I32(pre_st.reentrancy_errors, 0, "m03_endur: zero reentrancy errors across 200 rounds");
+  CHECK_EQ_I32(pre_st.nswindow_is_visible, 0, "m03_endur: HEADLESS stayed invisible across 200 rounds");
+  int32_t pool_recreates = pre_st.video_pool_recreates;
+
+  free(read_buf);
+  free(y_buf);
+  free(uv_buf);
+
+  prism_session_diagnostics_t diag;
+  prism_macos_host_stats_t final_st;
+  size_t leaked = prism_macos_host_destroy(host, &diag, &final_st);
+  CHECK_EQ_I32((int32_t)leaked, 0, "m03_endur: text pool leaked == 0");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "m03_endur: is_strictly_clean == 1");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m03_endur: runtime_is_clean == 1");
+  CHECK_EQ_I32(prism_macos_video_global_slot_live_count(), 0, "m03_endur: video_slots_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_pool_live_count(), 0, "m03_endur: video_pools_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_buffer_live_count(), 0, "m03_endur: video_buffers_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_layer_live_count(), 0, "m03_endur: video_layers_live == 0");
+  CHECK_EQ_I32(prism_macos_video_global_metal_tex_cache_live_count(), 0, "m03_endur: metal_tex_cache_live == 0");
+  CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0, "m03_endur: slot_clip_views_global_live == 0");
+  CHECK_EQ_I32(prism_macos_host_global_child_popup_live_count(), 0, "m03_endur: child_popups_global_live == 0");
+  CHECK_EQ_I32(prism_macos_text_global_live_count(), 0, "m03_endur: ct_live == 0");
+  CHECK_EQ_I32(prism_macos_text_global_retain_anomalies(), 0, "m03_endur: ct_retain_anomalies == 0");
+  CHECK_EQ_I32(prism_macos_host_global_image_live_count(), 0, "m03_endur: image_live == 0");
+  CHECK_EQ_I32(prism_macos_host_global_cg_image_live_count(), 0, "m03_endur: cg_image_live == 0");
+  CHECK_EQ_I32(prism_macos_a11y_live_element_count(), 0, "m03_endur: a11y_live == 0");
+  CHECK_EQ_I32(prism_macos_menu_live_object_count(), 0, "m03_endur: menu_live == 0");
+
+  long long rss_delta_kb =
+      (rss_final >= rss_warmup) ? (long long)((rss_final - rss_warmup) / 1024ULL)
+                                : -(long long)((rss_warmup - rss_final) / 1024ULL);
+  /* Bounded RSS steady state (< 64 MiB growth over 180 post-warmup rounds of GPU video frames). */
+  CHECK(rss_delta_kb < 65536LL, "m03_endur: RSS growth bounded (< 64 MiB)");
+  printf("VIDEO_ENDURANCE_200_PASS rounds=200 frames=%d pool_recreates=%d video_slots_live=0 video_pools_live=0 video_buffers_live=0 video_layers_live=0 cg_image_live=0 runtime_clean=1 rss_delta_kb=%lld\n",
+         total_frames,
+         pool_recreates,
+         rss_delta_kb);
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -12452,6 +13354,11 @@ int main(void) {
     test_m02_macos_child_nspanel_outside_click_anchor_layer1_and_outside_parent();
     test_m02_macos_child_nspanel_parent_move_resize_2x_dpi_and_destroy_sync();
     test_m02_macos_deferred_lifecycle_delegate_queue_and_teardown_discard();
+    /* Q-02 M-03.1 (REQ-03, D-04, R-03): Hardware VideoSurface slots, NV12 420v/420f, contentsGravity & 200-round endurance */
+    test_m03_macos_video_nv12_colors_420v_vs_420f_checkerboard_and_stride_padding();
+    test_m03_macos_video_contents_gravity_clip_overlay_and_cvpixelbuffer_bgra();
+    test_m03_macos_video_iosurface_fallback_dpi_resize_defer_and_invalid_args();
+    test_m03_macos_video_endurance_200_rounds_dynamic_slots_and_zero_leak();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();
@@ -12462,6 +13369,11 @@ int main(void) {
         prism_macos_host_global_image_live_count() + prism_macos_host_global_cg_image_live_count();
     int32_t slot_clip_live = prism_macos_host_global_slot_clip_view_live_count();
     int32_t child_popup_live = prism_macos_host_global_child_popup_live_count();
+    int32_t video_slots_live = prism_macos_video_global_slot_live_count();
+    int32_t video_pools_live = prism_macos_video_global_pool_live_count();
+    int32_t video_buffers_live = prism_macos_video_global_buffer_live_count();
+    int32_t video_layers_live = prism_macos_video_global_layer_live_count();
+    int32_t video_tex_cache_live = prism_macos_video_global_metal_tex_cache_live_count();
     if (rc.moonbit_init_calls != 1) {
       fprintf(stderr, "FAIL: expected moonbit_init_calls == 1, got %lld\n", (long long)rc.moonbit_init_calls);
       g_failures += 1;
@@ -12509,6 +13421,17 @@ int main(void) {
       fprintf(stderr, "FAIL: leaked macOS child NSPanel popups = %d\n", child_popup_live);
       g_failures += 1;
     }
+    if (video_slots_live != 0 || video_pools_live != 0 || video_buffers_live != 0 ||
+        video_layers_live != 0 || video_tex_cache_live != 0) {
+      fprintf(stderr,
+              "FAIL: leaked macOS video resources slots=%d pools=%d buffers=%d layers=%d tex_cache=%d\n",
+              video_slots_live,
+              video_pools_live,
+              video_buffers_live,
+              video_layers_live,
+              video_tex_cache_live);
+      g_failures += 1;
+    }
     if (prism_bridge_runtime_is_clean() != 1) {
       fprintf(stderr, "FAIL: shared DesktopRuntime not clean at exit\n");
       g_failures += 1;
@@ -12521,11 +13444,12 @@ int main(void) {
     }
 
     if (g_failures != 0) {
-      fprintf(stderr, "MACOS_HOST_FAIL failures=%d tests=%d menu_live=%d a11y_live=%d ct_live=%d image_live=%d\n",
-              g_failures, g_tests_run, menu_live, a11y_live, ct_live, image_live);
+      fprintf(stderr, "MACOS_HOST_FAIL failures=%d tests=%d menu_live=%d a11y_live=%d ct_live=%d image_live=%d video_slots_live=%d video_pools_live=%d video_buffers_live=%d\n",
+              g_failures, g_tests_run, menu_live, a11y_live, ct_live, image_live,
+              video_slots_live, video_pools_live, video_buffers_live);
       return 1;
     }
-    printf("MACOS_HOST_PASS tests=%d moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=%d active_windows=%d menu_live=%d a11y_live=%d ct_live=%d ct_retain_anomalies=%d image_live=%d runtime_clean=%d\n",
+    printf("MACOS_HOST_PASS tests=%d moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=%d active_windows=%d menu_live=%d a11y_live=%d ct_live=%d ct_retain_anomalies=%d image_live=%d video_slots_live=%d video_pools_live=%d video_buffers_live=%d runtime_clean=%d\n",
            g_tests_run,
            (long long)rc.moonbit_init_calls,
            (long long)rc.bytes_alloc_count,
@@ -12537,6 +13461,9 @@ int main(void) {
            ct_live,
            ct_retain_anomalies,
            image_live,
+           video_slots_live,
+           video_pools_live,
+           video_buffers_live,
            prism_bridge_runtime_is_clean());
     return 0;
   }

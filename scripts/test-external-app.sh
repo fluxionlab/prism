@@ -1472,6 +1472,7 @@ MACOS_EOF
     "$ROOT_DIR/platforms/macos/prism_macos_text.m" \
     "$ROOT_DIR/platforms/macos/prism_macos_a11y.m" \
     "$ROOT_DIR/platforms/macos/prism_macos_menu.m" \
+    "$ROOT_DIR/platforms/macos/prism_macos_video.m" \
     "$ROOT_DIR/platforms/macos/prism_macos_host.m" \
     "$MACOS_VERIFIER_SRC"; do
     obj="$MACOS_VOBJ_DIR/$(basename "${src%.m}.o")"
@@ -1486,6 +1487,9 @@ MACOS_EOF
     -framework CoreText \
     -framework CoreGraphics \
     -framework CoreFoundation \
+    -framework CoreVideo \
+    -framework AVFoundation \
+    -framework IOSurface \
     -framework ImageIO \
     -framework QuartzCore \
     -framework Metal \

@@ -273,6 +273,19 @@ typedef struct prism_macos_host_stats {
   int32_t child_popup_dismiss_dispatched;
   int32_t child_popup_outside_monitor_active;
   int32_t child_popup_parent_sync_count;
+  /* Hardware video surface slot telemetry (REQ-03, D-04) */
+  int32_t video_slots_live;
+  int32_t video_slots_global_live;
+  int32_t video_pools_live;
+  int32_t video_pools_global_live;
+  int32_t video_buffers_live;
+  int32_t video_buffers_global_live;
+  int32_t video_layers_live;
+  int32_t video_layers_global_live;
+  int32_t video_frames_submitted;
+  int32_t video_metal_frames_rendered;
+  int32_t video_iosurface_fallback_frames;
+  int32_t video_pool_recreates;
 } prism_macos_host_stats_t;
 
 typedef struct prism_macos_host prism_macos_host_t;

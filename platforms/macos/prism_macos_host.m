@@ -2,6 +2,7 @@
 #import "prism_macos_a11y.h"
 #import "prism_macos_menu.h"
 #import "prism_macos_text.h"
+#import "prism_macos_video.h"
 
 #import <Cocoa/Cocoa.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -111,6 +112,9 @@ struct prism_macos_host {
 
   /* Q-07 macOS native NSMenu incremental mirror & AppKit sync (D-05, N-04) */
   prism_macos_menu_t *menu;
+
+  /* Hardware-accelerated VideoSurface slot manager (REQ-03, D-04) */
+  prism_macos_video_t *video;
 
   /* Two-phase candidate staging (strictly respects N-02 callback reentrancy guard) */
   int32_t defer_frame_commit;
@@ -2180,6 +2184,7 @@ static int32_t macos_extract_drag_payload(
 @property(nonatomic, assign) double lastReportedCornerRadius;
 @property(nonatomic, strong, nullable) PrismSlotClipView *clipView;
 @property(nonatomic, strong, nullable) NSView *externalView;
+@property(nonatomic, strong, nullable) NSView *videoView;
 @end
 
 @implementation PrismSlotRecord
@@ -2799,6 +2804,7 @@ static int32_t allocate_backing_surface(
 
   fill_backing_with_bg(host);
   macos_sync_sandwich_subview_frames(host);
+  prism_macos_video_on_scale_changed(host->video, host->scale_factor);
   if (host->split_overlay_plane != 0) {
     int32_t ov_rc = allocate_overlay_backing_surface(host);
     if (ov_rc != PRISM_OK) {
@@ -6433,12 +6439,21 @@ static void macos_apply_slot_geometry_to_record(
           (CGFloat)(bounds.x - clip_rect.x), (CGFloat)(bounds.y - clip_rect.y),
           (CGFloat)bounds.width, (CGFloat)bounds.height)];
     }
+    if (rec.videoView != nil) {
+      [rec.videoView setFrame:NSMakeRect(
+          (CGFloat)(bounds.x - clip_rect.x), (CGFloat)(bounds.y - clip_rect.y),
+          (CGFloat)bounds.width, (CGFloat)bounds.height)];
+    }
   } else {
     [clip setFrame:NSMakeRect(
         (CGFloat)bounds.x, (CGFloat)bounds.y,
         (CGFloat)bounds.width, (CGFloat)bounds.height)];
     if (rec.externalView != nil) {
       [rec.externalView setFrame:NSMakeRect(
+          0.0, 0.0, (CGFloat)bounds.width, (CGFloat)bounds.height)];
+    }
+    if (rec.videoView != nil) {
+      [rec.videoView setFrame:NSMakeRect(
           0.0, 0.0, (CGFloat)bounds.width, (CGFloat)bounds.height)];
     }
   }
@@ -6482,6 +6497,8 @@ static void macos_slot_sync_visitor(const prism_native_slot_node_t *node, void *
   }
 
   macos_apply_slot_geometry_to_record(rec, node);
+  prism_macos_video_on_slot_geometry_changed(
+      host->video, node->slot_id, rec.bounds, host->scale_factor, rec.visible);
 
   int changed =
       (!rec.hasReported ||
@@ -6540,8 +6557,9 @@ static void macos_sync_native_slots_post_frame(prism_macos_host_t *host) {
           rec.hasReported = 0;
           if (was_reported) {
             [removed_ids addObject:key];
+            prism_macos_video_on_slot_removed(host->video, [key intValue]);
           }
-          if (rec.externalView == nil) {
+          if (rec.externalView == nil && rec.videoView == nil) {
             [rec.clipView removeFromSuperview];
             rec.clipView = nil;
             [host->slot_records removeObjectForKey:key];
@@ -6838,6 +6856,7 @@ static void teardown_appkit_and_backing(prism_macos_host_t *host) {
   macos_invalidate_run_loop_timers(host, 1);
   macos_discard_deferred_lifecycle_queue(host);
   macos_teardown_child_popups(host);
+  prism_macos_video_teardown(host->video);
   if (host->first_responder_observer != nil) {
     if (host->window != nil) {
       [host->window removeObserver:host->first_responder_observer
@@ -7222,7 +7241,21 @@ prism_macos_host_t *prism_macos_host_create(const prism_macos_host_config_t *con
       return NULL;
     }
 
+    host->video = prism_macos_video_create(host);
+    if (host->video == NULL) {
+      prism_macos_menu_destroy(host->menu);
+      host->menu = NULL;
+      prism_macos_a11y_destroy(host->a11y);
+      host->a11y = NULL;
+      prism_image_pool_deinit(&host->image_pool);
+      prism_text_pool_deinit(&host->text_pool);
+      free(host);
+      return NULL;
+    }
+
     if (allocate_backing_surface(host, init_w, init_h, init_scale) != PRISM_OK) {
+      prism_macos_video_destroy(host->video);
+      host->video = NULL;
       prism_macos_menu_destroy(host->menu);
       host->menu = NULL;
       prism_macos_a11y_destroy(host->a11y);
@@ -7950,6 +7983,7 @@ int32_t prism_macos_host_dispatch_event(
       macos_invalidate_run_loop_timers(host, 1);
       macos_discard_deferred_lifecycle_queue(host);
       macos_teardown_child_popups(host);
+      prism_macos_video_teardown(host->video);
       prism_macos_a11y_teardown_tree(host->a11y);
       prism_macos_menu_teardown(host->menu);
       (void)apply_teardown_staged(host);
@@ -8015,6 +8049,7 @@ int32_t prism_macos_host_dispatch_event_only(
       macos_invalidate_run_loop_timers(host, 1);
       macos_discard_deferred_lifecycle_queue(host);
       macos_teardown_child_popups(host);
+      prism_macos_video_teardown(host->video);
       prism_macos_a11y_teardown_tree(host->a11y);
       prism_macos_menu_teardown(host->menu);
       (void)apply_teardown_staged(host);
@@ -9536,6 +9571,19 @@ prism_macos_host_stats_t prism_macos_host_get_stats(const prism_macos_host_t *ho
   st.child_popups_global_live = atomic_load(&g_prism_macos_child_popup_live);
   st.child_popups_visible = pop_vis;
   st.child_popup_outside_monitor_active = (host->child_popup_local_monitor != nil) ? 1 : 0;
+  prism_macos_video_stats_t vst = prism_macos_video_get_stats(host->video);
+  st.video_slots_live = vst.slots_live;
+  st.video_slots_global_live = prism_macos_video_global_slot_live_count();
+  st.video_pools_live = vst.pools_live;
+  st.video_pools_global_live = prism_macos_video_global_pool_live_count();
+  st.video_buffers_live = vst.buffers_live;
+  st.video_buffers_global_live = prism_macos_video_global_buffer_live_count();
+  st.video_layers_live = vst.layers_live;
+  st.video_layers_global_live = prism_macos_video_global_layer_live_count();
+  st.video_frames_submitted = vst.frames_submitted;
+  st.video_metal_frames_rendered = vst.metal_frames_rendered;
+  st.video_iosurface_fallback_frames = vst.iosurface_fallback_frames;
+  st.video_pool_recreates = vst.pool_recreates;
   return st;
 }
 
@@ -10064,7 +10112,8 @@ int32_t prism_macos_host_detach_external_view(
       [rec.externalView removeFromSuperview];
       rec.externalView = nil;
     }
-    if (prism_native_slot_tree_find(&host->native_slot_tree, slot_id) == NULL) {
+    if (rec.videoView == nil &&
+        prism_native_slot_tree_find(&host->native_slot_tree, slot_id) == NULL) {
       if (rec.clipView != nil) {
         [rec.clipView removeFromSuperview];
         rec.clipView = nil;
@@ -10072,6 +10121,169 @@ int32_t prism_macos_host_detach_external_view(
       [host->slot_records removeObjectForKey:key];
     }
     return PRISM_OK;
+  }
+}
+
+/* ---- Host-level hooks consumed by `prism_macos_video.m` (REQ-03, D-04) ---- */
+
+prism_macos_video_t *prism_macos_host_get_video(const prism_macos_host_t *host) {
+  return (host != NULL) ? host->video : NULL;
+}
+
+int32_t prism_macos_host_is_in_callback(const prism_macos_host_t *host) {
+  return (host != NULL && host->in_host_callback != 0) ? 1 : 0;
+}
+
+int32_t prism_macos_host_is_in_headless_composite_capture(const prism_macos_host_t *host) {
+  return (host != NULL && host->in_headless_composite_capture != 0) ? 1 : 0;
+}
+
+prism_macos_window_mode_t prism_macos_host_get_window_mode(const prism_macos_host_t *host) {
+  return (host != NULL) ? host->window_mode : PRISM_MACOS_WINDOW_MODE_HEADLESS;
+}
+
+prism_macos_backend_t prism_macos_host_get_active_backend(const prism_macos_host_t *host) {
+  return (host != NULL) ? host->active_backend : PRISM_MACOS_BACKEND_CG;
+}
+
+prism_macos_backend_t prism_macos_host_get_requested_backend(const prism_macos_host_t *host) {
+  return (host != NULL) ? host->requested_backend : PRISM_MACOS_BACKEND_CG;
+}
+
+int32_t prism_macos_host_is_in_live_resize(const prism_macos_host_t *host) {
+  if (host == NULL) {
+    return 0;
+  }
+  return (host->in_live_resize || (host->view != nil && [host->view inLiveResize])) ? 1 : 0;
+}
+
+void prism_macos_host_note_reentrancy_error(prism_macos_host_t *host) {
+  if (host != NULL) {
+    host->stats.reentrancy_errors += 1;
+  }
+}
+
+int32_t prism_macos_host_get_slot_logical_bounds(
+    const prism_macos_host_t *host,
+    int32_t slot_id,
+    prism_rect_t *out_bounds,
+    int32_t *out_visible) {
+  if (host == NULL || slot_id < 1) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  const prism_native_slot_node_t *node =
+      prism_native_slot_tree_find(&host->native_slot_tree, slot_id);
+  if (node == NULL) {
+    return PRISM_ERR_NOT_AVAILABLE;
+  }
+  if (out_bounds != NULL) {
+    *out_bounds = node->bounds;
+  }
+  if (out_visible != NULL) {
+    int32_t vis = prism_native_slot_node_is_visible(node) ? 1 : 0;
+    int32_t has_clip = prism_native_slot_node_has_clip(node) ? 1 : 0;
+    *out_visible = (vis && node->bounds.width > 0.0 && node->bounds.height > 0.0 &&
+                    (!has_clip || (node->clip_rect.width > 0.0 && node->clip_rect.height > 0.0)))
+                       ? 1
+                       : 0;
+  }
+  return PRISM_OK;
+}
+
+id prism_macos_host_get_mtl_device(const prism_macos_host_t *host) {
+  if (host == NULL) {
+    return nil;
+  }
+  return host->mtl_device;
+}
+
+id prism_macos_host_get_mtl_command_queue(prism_macos_host_t *host) {
+  if (host == NULL || host->mtl_device == nil) {
+    return nil;
+  }
+  if (host->mtl_command_queue == nil) {
+    host->mtl_command_queue = [host->mtl_device newCommandQueue];
+  }
+  return host->mtl_command_queue;
+}
+
+int32_t prism_macos_host_attach_video_subview(
+    prism_macos_host_t *host,
+    int32_t slot_id,
+    NSView *video_view) {
+  if (host == NULL || slot_id < 1 || video_view == nil ||
+      host->session_closed || host->session_destroyed) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  @autoreleasepool {
+    NSView *clip_raw = prism_macos_host_ensure_slot_view(host, slot_id);
+    if (clip_raw == nil) {
+      return PRISM_ERR_NOT_AVAILABLE;
+    }
+    PrismSlotRecord *rec = [host->slot_records objectForKey:@(slot_id)];
+    if (rec == nil || rec.clipView == nil) {
+      return PRISM_ERR_NOT_AVAILABLE;
+    }
+    if (rec.videoView != nil && rec.videoView != video_view) {
+      [rec.videoView removeFromSuperview];
+      rec.videoView = nil;
+    }
+    if ([video_view superview] != rec.clipView) {
+      [video_view removeFromSuperview];
+      if (rec.externalView != nil && [rec.externalView superview] == rec.clipView) {
+        [rec.clipView addSubview:video_view
+                      positioned:NSWindowBelow
+                      relativeTo:rec.externalView];
+      } else {
+        [rec.clipView addSubview:video_view];
+      }
+    }
+    rec.videoView = video_view;
+    const prism_native_slot_node_t *node =
+        prism_native_slot_tree_find(&host->native_slot_tree, slot_id);
+    if (node != NULL) {
+      macos_apply_slot_geometry_to_record(rec, node);
+    } else {
+      NSRect cb = [rec.clipView bounds];
+      [video_view setFrame:NSMakeRect(0.0, 0.0, cb.size.width, cb.size.height)];
+    }
+    return PRISM_OK;
+  }
+}
+
+void prism_macos_host_detach_video_subview(
+    prism_macos_host_t *host,
+    int32_t slot_id,
+    NSView *video_view) {
+  if (host == NULL || slot_id < 1) {
+    return;
+  }
+  @autoreleasepool {
+    if (video_view != nil) {
+      [video_view removeFromSuperview];
+    }
+    if (host->slot_records == nil) {
+      return;
+    }
+    NSNumber *key = @(slot_id);
+    PrismSlotRecord *rec = [host->slot_records objectForKey:key];
+    if (rec == nil) {
+      return;
+    }
+    if (rec.videoView == video_view || video_view == nil) {
+      if (rec.videoView != nil) {
+        [rec.videoView removeFromSuperview];
+        rec.videoView = nil;
+      }
+    }
+    if (rec.externalView == nil && rec.videoView == nil &&
+        prism_native_slot_tree_find(&host->native_slot_tree, slot_id) == NULL) {
+      if (rec.clipView != nil) {
+        [rec.clipView removeFromSuperview];
+        rec.clipView = nil;
+      }
+      [host->slot_records removeObjectForKey:key];
+    }
   }
 }
 
@@ -10638,6 +10850,8 @@ size_t prism_macos_host_destroy(
     host->a11y = NULL;
     prism_macos_menu_destroy(host->menu);
     host->menu = NULL;
+    prism_macos_video_destroy(host->video);
+    host->video = NULL;
 
     /* Free ticket arrays without silently calling end_gpu_flight so leaks are accurately reported. */
     for (size_t i = 0; i < host->gpu_flight_count; i++) {

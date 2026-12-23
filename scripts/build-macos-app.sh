@@ -373,6 +373,7 @@ MACOS_SRCS=(
   "$PRISM_ROOT/platforms/macos/prism_macos_text.m"
   "$PRISM_ROOT/platforms/macos/prism_macos_a11y.m"
   "$PRISM_ROOT/platforms/macos/prism_macos_menu.m"
+  "$PRISM_ROOT/platforms/macos/prism_macos_video.m"
   "$PRISM_ROOT/platforms/macos/prism_macos_host.m"
   "$PRISM_ROOT/platforms/macos/prism_demo_app.m"
 )
@@ -401,6 +402,9 @@ LINK_FRAMEWORKS=(
   -framework CoreText
   -framework CoreGraphics
   -framework CoreFoundation
+  -framework CoreVideo
+  -framework AVFoundation
+  -framework IOSurface
   -framework ImageIO
   -framework QuartzCore
   -framework Metal
