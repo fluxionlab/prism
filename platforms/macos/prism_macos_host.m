@@ -62,6 +62,7 @@ struct prism_macos_host {
   uint64_t window_handle;
   int32_t session_closed;
   int32_t session_destroyed;
+  int32_t session_finalized;
   int32_t has_cached_final_diag;
   prism_session_diagnostics_t cached_final_diag;
 
@@ -179,6 +180,9 @@ struct prism_macos_host {
   NSTimer *caret_blink_timer;
   NSTimer *smoke_timeout_timer;
   int32_t in_run_loop;
+  int32_t in_app_run_loop;
+  int32_t enable_close_interception;
+  int32_t in_window_close_delegate;
   int32_t window_close_requested;
   int32_t run_loop_timed_out;
   int32_t smoke_target_frames;
@@ -246,6 +250,7 @@ struct prism_macos_host {
   size_t lifecycle_queue_cap;
   int32_t in_lifecycle_drain;
   prism_macos_host_lifecycle_delegate_t lifecycle_delegate;
+  prism_macos_host_app_callbacks_t app_callbacks;
   prism_macos_child_popup_dismiss_observer_fn child_popup_dismiss_observer_fn;
   void *child_popup_dismiss_observer_user_data;
   NSMutableDictionary<NSNumber *, PrismChildPopupRecord *> *child_popups;
@@ -303,6 +308,7 @@ static void macos_present_metal_layer(prism_macos_host_t *host);
 static void macos_check_smoke_exit(prism_macos_host_t *host);
 static void macos_run_loop_vsync_step(prism_macos_host_t *host);
 static int32_t apply_teardown_staged(prism_macos_host_t *host);
+static void macos_finalize_closed_session(prism_macos_host_t *host);
 static void teardown_appkit_and_backing(prism_macos_host_t *host);
 static void macos_apply_cursor(prism_macos_host_t *host, int32_t cursor_kind);
 static int32_t modifiers_from_ns_flags(NSEventModifierFlags flags);
@@ -835,6 +841,9 @@ static void ensure_ns_app_initialized(int is_onscreen) {
   prism_macos_host_t *h = self.host;
   if (h == NULL) return;
   h->stats.display_link_ticks += 1;
+  if (h->app_callbacks.on_window_did_vsync_tick != NULL) {
+    h->app_callbacks.on_window_did_vsync_tick(h->app_callbacks.user_data, h, 1);
+  }
   macos_run_loop_vsync_step(h);
 }
 
@@ -843,6 +852,9 @@ static void ensure_ns_app_initialized(int is_onscreen) {
   prism_macos_host_t *h = self.host;
   if (h == NULL) return;
   h->stats.fallback_timer_ticks += 1;
+  if (h->app_callbacks.on_window_did_vsync_tick != NULL) {
+    h->app_callbacks.on_window_did_vsync_tick(h->app_callbacks.user_data, h, 0);
+  }
   macos_run_loop_vsync_step(h);
 }
 
@@ -971,6 +983,9 @@ static void ensure_ns_app_initialized(int is_onscreen) {
   }
   macos_sync_focused_editor_and_blink(h);
   macos_sync_vsync_driver(h);
+  if (h->app_callbacks.on_window_became_key != NULL) {
+    h->app_callbacks.on_window_became_key(h->app_callbacks.user_data, h);
+  }
 }
 
 - (NSSize)windowWillResize:(NSWindow *)sender toSize:(NSSize)frameSize {
@@ -993,7 +1008,56 @@ static void ensure_ns_app_initialized(int is_onscreen) {
 - (BOOL)windowShouldClose:(NSWindow *)sender {
   (void)sender;
   prism_macos_host_t *h = self.host;
-  if (h != NULL) {
+  if (h == NULL) {
+    return YES;
+  }
+  h->in_window_close_delegate += 1;
+  BOOL should_close = YES;
+  if (h->enable_close_interception != 0) {
+    if (h->session_closed || h->session_destroyed ||
+        h->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+      h->window_close_requested = 1;
+      h->stats.window_close_requested = 1;
+      macos_finalize_closed_session(h);
+      if (h->in_run_loop) {
+        macos_stop_run_loop_and_wake(h);
+      }
+      should_close = YES;
+    } else if (h->in_host_callback > 0) {
+      h->stats.reentrancy_errors += 1;
+      should_close = NO;
+    } else {
+      prism_host_event_t ev = prism_event_close_requested();
+      h->stats.close_requested_events_sent += 1;
+      int32_t rc;
+      if (h->defer_frame_commit || h->has_staged_commit) {
+        rc = prism_macos_host_dispatch_event_only(h, &ev);
+      } else {
+        rc = prism_macos_host_dispatch_event(h, &ev);
+      }
+      (void)rc;
+      if (!h->session_closed && !h->session_destroyed) {
+        /* MoonBit close interceptor vetoed close: keep window alive and interactive. */
+        h->stats.close_requested_vetoed_count += 1;
+        if (h->app_callbacks.on_window_close_vetoed != NULL) {
+          h->app_callbacks.on_window_close_vetoed(h->app_callbacks.user_data, h);
+        }
+        should_close = NO;
+      } else {
+        /* MoonBit approved close and macos_finalize_closed_session already ran cleanly. */
+        h->stats.close_requested_approved_count += 1;
+        if (h->app_callbacks.on_window_close_approved != NULL) {
+          h->app_callbacks.on_window_close_approved(h->app_callbacks.user_data, h);
+        }
+        h->window_close_requested = 1;
+        h->stats.window_close_requested = 1;
+        if (h->in_run_loop) {
+          macos_stop_run_loop_and_wake(h);
+        }
+        should_close = YES;
+      }
+    }
+  } else {
     if (h->menu != NULL) {
       prism_macos_menu_note_window_resigned_key(h->menu);
     }
@@ -1003,23 +1067,33 @@ static void ensure_ns_app_initialized(int is_onscreen) {
     if (h->in_run_loop) {
       macos_stop_run_loop_and_wake(h);
     }
+    should_close = YES;
   }
-  return YES;
+  h->in_window_close_delegate -= 1;
+  return should_close;
 }
 
 - (void)windowWillClose:(NSNotification *)notification {
   (void)notification;
   prism_macos_host_t *h = self.host;
   if (h != NULL) {
+    h->in_window_close_delegate += 1;
     if (h->menu != NULL) {
       prism_macos_menu_note_window_resigned_key(h->menu);
     }
     h->window_close_requested = 1;
     h->stats.window_close_requested = 1;
     macos_invalidate_run_loop_timers(h, 1);
+    if ((h->in_app_run_loop || h->app_callbacks.on_window_session_closed != NULL) &&
+        !h->session_closed && !h->session_destroyed &&
+        h->window_handle != PRISM_INVALID_WINDOW_HANDLE && h->in_host_callback == 0) {
+      (void)prism_bridge_window_destroy(h->window_handle);
+      macos_finalize_closed_session(h);
+    }
     if (h->in_run_loop) {
       macos_stop_run_loop_and_wake(h);
     }
+    h->in_window_close_delegate -= 1;
   }
 }
 
@@ -5522,12 +5596,13 @@ static void macos_handle_child_popup_outside_mouse_event(
     screen_pt = [event locationInWindow];
   }
 
-  /* Clicks inside ANY visible child NSPanel are exempt from outside-click dismissal. */
+  /* Clicks inside ANY visible child NSPanel of THIS host are exempt (DEF-04 window ownership). */
   for (PrismChildPopupRecord *rec in [host->child_popups allValues]) {
     if (!rec.visible || rec.panel == nil) {
       continue;
     }
-    if (NSPointInRect(screen_pt, [rec.panel frame])) {
+    if ((ev_win == nil || ev_win == rec.panel) &&
+        NSPointInRect(screen_pt, [rec.panel frame])) {
       return;
     }
   }
@@ -5550,7 +5625,8 @@ static void macos_handle_child_popup_outside_mouse_event(
         (double)anchor_logical.size.height
       };
       NSRect anchor_screen = macos_logical_rect_to_screen(host, ar);
-      if (NSPointInRect(screen_pt, anchor_screen)) {
+      if ((ev_win == nil || ev_win == host->window) &&
+          NSPointInRect(screen_pt, anchor_screen)) {
         continue;
       }
     }
@@ -5977,22 +6053,79 @@ static int32_t apply_teardown_staged(prism_macos_host_t *host) {
     return PRISM_OK;
   }
   int32_t rc = PRISM_OK;
-  if (host->has_staged_commit) {
-    rc = prism_text_pool_commit_candidate_sync(
-        &host->text_pool, &host->staged_commit, NULL, NULL, NULL);
-    host->has_staged_commit = 0;
-    macos_clear_staged_buffer(host);
-  }
+  /* Cancel any lingering overlay candidate first so base teardown sees zero stale candidate_held. */
   if (host->has_staged_overlay_commit) {
-    int32_t ov_rc = prism_text_pool_commit_candidate_sync(
-        &host->text_pool, &host->staged_overlay_commit, NULL, NULL, NULL);
+    int32_t ov_rc =
+        prism_text_pool_cancel_candidate(&host->text_pool, &host->staged_overlay_commit);
     host->has_staged_overlay_commit = 0;
     macos_clear_staged_overlay_buffer(host);
-    if (rc == PRISM_OK) {
+    if (ov_rc != PRISM_OK) {
       rc = ov_rc;
     }
   }
+  if (host->has_staged_commit) {
+    int32_t base_rc = prism_text_pool_commit_candidate_sync(
+        &host->text_pool, &host->staged_commit, NULL, NULL, NULL);
+    host->has_staged_commit = 0;
+    macos_clear_staged_buffer(host);
+    if (rc == PRISM_OK) {
+      rc = base_rc;
+    }
+  }
   return rc;
+}
+
+static void macos_finalize_closed_session(prism_macos_host_t *host) {
+  if (host == NULL || host->session_finalized) {
+    return;
+  }
+  host->session_finalized = 1;
+  host->session_closed = 1;
+  host->session_destroyed = 1;
+  host->has_active_timers = 0;
+  host->stats.has_active_timers = 0;
+  macos_invalidate_run_loop_timers(host, 1);
+  macos_discard_deferred_lifecycle_queue(host);
+  macos_teardown_child_popups(host);
+  prism_macos_video_teardown(host->video);
+  if (host->first_responder_observer != nil) {
+    if (host->window != nil) {
+      [host->window removeObserver:host->first_responder_observer
+                        forKeyPath:@"firstResponder"
+                           context:kPrismFirstResponderKVOContext];
+    }
+    host->first_responder_observer.host = NULL;
+    host->first_responder_observer = nil;
+  }
+  host->active_external_slot_id = 0;
+  host->in_focus_sync = 0;
+  if (host->slot_records != nil) {
+    for (PrismSlotRecord *rec in [host->slot_records allValues]) {
+      if (rec.externalView != nil) {
+        [rec.externalView removeFromSuperview];
+        rec.externalView = nil;
+      }
+      if (rec.clipView != nil) {
+        [rec.clipView removeFromSuperview];
+        rec.clipView = nil;
+      }
+    }
+    [host->slot_records removeAllObjects];
+    host->slot_records = nil;
+  }
+  prism_native_slot_tree_clear(&host->native_slot_tree);
+  host->native_slots_dirty = 0;
+  prism_macos_a11y_teardown_tree(host->a11y);
+  prism_macos_menu_teardown(host->menu);
+  (void)apply_teardown_staged(host);
+  if (host->window_handle != PRISM_INVALID_WINDOW_HANDLE &&
+      prism_bridge_window_get_diagnostics(host->window_handle, &host->cached_final_diag) ==
+          PRISM_OK) {
+    host->has_cached_final_diag = 1;
+  }
+  if (host->app_callbacks.on_window_session_closed != NULL) {
+    host->app_callbacks.on_window_session_closed(host->app_callbacks.user_data, host);
+  }
 }
 
 static void macos_stop_run_loop_and_wake(prism_macos_host_t *host) {
@@ -6110,7 +6243,7 @@ static int32_t macos_smoke_expects_blink(const prism_macos_host_t *host) {
 }
 
 static int32_t macos_needs_vsync_driver(const prism_macos_host_t *host) {
-  if (host == NULL || !host->in_run_loop || host->session_closed ||
+  if (host == NULL || (!host->in_run_loop && !host->in_app_run_loop) || host->session_closed ||
       host->session_destroyed || host->window_close_requested ||
       host->stats.surface_recovery_halted) {
     return 0;
@@ -6736,10 +6869,12 @@ static void macos_run_loop_vsync_step(prism_macos_host_t *host) {
     return;
   }
   if (host->window_close_requested) {
-    macos_stop_run_loop_and_wake(host);
+    if (host->in_run_loop) {
+      macos_stop_run_loop_and_wake(host);
+    }
     return;
   }
-  if (host->smoke_target_frames > 0 && !macos_smoke_expects_blink(host) &&
+  if (host->in_run_loop && host->smoke_target_frames > 0 && !macos_smoke_expects_blink(host) &&
       !host->stats.surface_recovery_halted) {
     int32_t frames_done = host->stats.commit_calls - host->run_loop_start_commit_calls;
     if (frames_done < host->smoke_target_frames && !host->needs_frame) {
@@ -6749,7 +6884,9 @@ static void macos_run_loop_vsync_step(prism_macos_host_t *host) {
   int32_t rendered = 0;
   (void)macos_tick_vsync_with_recovery(host, &rendered);
   macos_sync_vsync_driver(host);
-  macos_check_smoke_exit(host);
+  if (host->in_run_loop) {
+    macos_check_smoke_exit(host);
+  }
 }
 
 static void macos_apply_appearance(
@@ -6990,6 +7127,7 @@ prism_macos_host_config_t prism_macos_host_default_config(int32_t app_kind) {
   cfg.max_logical_width = 16384.0;
   cfg.max_logical_height = 16384.0;
   cfg.caret_blink_interval_ms = 0;
+  cfg.enable_close_interception = 0;
   return cfg;
 }
 
@@ -7199,6 +7337,8 @@ prism_macos_host_t *prism_macos_host_create(const prism_macos_host_config_t *con
     host->caret_blink_interval_ms =
         (config->caret_blink_interval_ms > 0) ? config->caret_blink_interval_ms : 0;
     host->caret_blink_timer_interval_ms = 0;
+    host->enable_close_interception = (config->enable_close_interception != 0) ? 1 : 0;
+    host->stats.close_interception_enabled = host->enable_close_interception;
     host->window_has_focus = 1;
     host->has_focused_editor = 0;
     host->clock_base_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
@@ -7976,21 +8116,7 @@ int32_t prism_macos_host_dispatch_event(
         (event->tag == PRISM_EVENT_TAG_CLOSE ||
          (event->tag == PRISM_EVENT_TAG_CLOSE_REQUESTED &&
           prism_bridge_window_is_alive(host->window_handle) == 0))) {
-      host->session_closed = 1;
-      host->session_destroyed = 1;
-      host->has_active_timers = 0;
-      host->stats.has_active_timers = 0;
-      macos_invalidate_run_loop_timers(host, 1);
-      macos_discard_deferred_lifecycle_queue(host);
-      macos_teardown_child_popups(host);
-      prism_macos_video_teardown(host->video);
-      prism_macos_a11y_teardown_tree(host->a11y);
-      prism_macos_menu_teardown(host->menu);
-      (void)apply_teardown_staged(host);
-      if (prism_bridge_window_get_diagnostics(host->window_handle, &host->cached_final_diag) ==
-          PRISM_OK) {
-        host->has_cached_final_diag = 1;
-      }
+      macos_finalize_closed_session(host);
       return PRISM_OK;
     }
     if (rc == PRISM_OK && !host->defer_frame_commit) {
@@ -8042,21 +8168,7 @@ int32_t prism_macos_host_dispatch_event_only(
     if (rc == PRISM_OK &&
         event->tag == PRISM_EVENT_TAG_CLOSE_REQUESTED &&
         prism_bridge_window_is_alive(host->window_handle) == 0) {
-      host->session_closed = 1;
-      host->session_destroyed = 1;
-      host->has_active_timers = 0;
-      host->stats.has_active_timers = 0;
-      macos_invalidate_run_loop_timers(host, 1);
-      macos_discard_deferred_lifecycle_queue(host);
-      macos_teardown_child_popups(host);
-      prism_macos_video_teardown(host->video);
-      prism_macos_a11y_teardown_tree(host->a11y);
-      prism_macos_menu_teardown(host->menu);
-      (void)apply_teardown_staged(host);
-      if (prism_bridge_window_get_diagnostics(host->window_handle, &host->cached_final_diag) ==
-          PRISM_OK) {
-        host->has_cached_final_diag = 1;
-      }
+      macos_finalize_closed_session(host);
       return PRISM_OK;
     }
     if (rc == PRISM_OK && !host->session_closed && !host->session_destroyed) {
@@ -8270,7 +8382,7 @@ int32_t prism_macos_host_run_loop(
     return PRISM_ERR_INVALID_ARG;
   }
   @autoreleasepool {
-    if (host->in_run_loop) {
+    if (host->in_run_loop || host->in_app_run_loop) {
       return PRISM_ERR_REENTRANCY;
     }
     host->in_run_loop = 1;
@@ -9584,6 +9696,7 @@ prism_macos_host_stats_t prism_macos_host_get_stats(const prism_macos_host_t *ho
   st.video_metal_frames_rendered = vst.metal_frames_rendered;
   st.video_iosurface_fallback_frames = vst.iosurface_fallback_frames;
   st.video_pool_recreates = vst.pool_recreates;
+  st.close_interception_enabled = host->enable_close_interception;
   return st;
 }
 
@@ -10376,6 +10489,135 @@ void prism_macos_host_set_lifecycle_delegate(
   }
 }
 
+int32_t prism_macos_host_set_close_interception(
+    prism_macos_host_t *host,
+    int32_t enabled) {
+  if (host == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  host->enable_close_interception = (enabled != 0) ? 1 : 0;
+  host->stats.close_interception_enabled = host->enable_close_interception;
+  return PRISM_OK;
+}
+
+int32_t prism_macos_host_trigger_window_should_close(prism_macos_host_t *host) {
+  if (host == NULL || host->window == nil) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  @autoreleasepool {
+    id<NSWindowDelegate> del = [host->window delegate];
+    if (del != nil && [del respondsToSelector:@selector(windowShouldClose:)]) {
+      return [del windowShouldClose:host->window] ? 1 : 0;
+    }
+    return 1;
+  }
+}
+
+void prism_macos_host_ensure_ns_app(int32_t is_onscreen) {
+  ensure_ns_app_initialized(is_onscreen != 0 ? 1 : 0);
+  if (is_onscreen != 0) {
+    ensure_ns_app_regular_primed();
+  }
+}
+
+void prism_macos_host_set_app_callbacks(
+    prism_macos_host_t *host,
+    const prism_macos_host_app_callbacks_t *callbacks) {
+  if (host == NULL) {
+    return;
+  }
+  if (callbacks == NULL) {
+    memset(&host->app_callbacks, 0, sizeof(host->app_callbacks));
+  } else {
+    host->app_callbacks = *callbacks;
+  }
+}
+
+void prism_macos_host_attach_app_run_loop(prism_macos_host_t *host) {
+  if (host == NULL || host->session_closed || host->session_destroyed ||
+      host->window == nil || host->view == nil || host->run_loop_driver == nil ||
+      host->in_run_loop || host->in_app_run_loop) {
+    return;
+  }
+  @autoreleasepool {
+    host->in_app_run_loop = 1;
+    host->stats.display_link_available = 0;
+#if defined(__MAC_14_0)
+    if (@available(macOS 14.0, *)) {
+      if (!host->disable_display_link_for_test &&
+          [host->view respondsToSelector:@selector(displayLinkWithTarget:selector:)]) {
+        CADisplayLink *dl = [host->view displayLinkWithTarget:host->run_loop_driver
+                                                     selector:@selector(onDisplayLink:)];
+        if (dl != nil) {
+          dl.paused = YES;
+          [dl addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+          host->display_link = dl;
+          host->stats.display_link_available = 1;
+        }
+      }
+    }
+#endif
+    macos_sync_focused_editor_and_blink(host);
+    macos_refresh_active_timers(host);
+    macos_sync_vsync_driver(host);
+  }
+}
+
+void prism_macos_host_detach_app_run_loop(prism_macos_host_t *host) {
+  if (host == NULL) {
+    return;
+  }
+  @autoreleasepool {
+    if (host->in_app_run_loop) {
+      macos_invalidate_run_loop_timers(host, 0);
+      host->in_app_run_loop = 0;
+    }
+  }
+}
+
+void prism_macos_host_mark_needs_frame(prism_macos_host_t *host) {
+  if (host == NULL || host->session_closed || host->session_destroyed) {
+    return;
+  }
+  host->needs_frame = 1;
+  if (host->in_run_loop || host->in_app_run_loop) {
+    macos_sync_vsync_driver(host);
+  }
+}
+
+int32_t prism_macos_host_tick_vsync_with_recovery(
+    prism_macos_host_t *host,
+    int32_t *out_rendered) {
+  if (out_rendered != NULL) {
+    *out_rendered = 0;
+  }
+  if (host == NULL || host->session_closed || host->session_destroyed ||
+      host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  @autoreleasepool {
+    int32_t rc = macos_tick_vsync_with_recovery(host, out_rendered);
+    macos_sync_vsync_driver(host);
+    return rc;
+  }
+}
+
+int32_t prism_macos_host_is_in_lifecycle_drain(const prism_macos_host_t *host) {
+  return (host != NULL && host->in_lifecycle_drain != 0) ? 1 : 0;
+}
+
+int32_t prism_macos_host_is_in_window_close_delegate(const prism_macos_host_t *host) {
+  return (host != NULL && host->in_window_close_delegate != 0) ? 1 : 0;
+}
+
+int32_t prism_macos_host_needs_frame_or_timers(const prism_macos_host_t *host) {
+  if (host == NULL || host->session_closed || host->session_destroyed ||
+      host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return 0;
+  }
+  return (host->needs_frame != 0 || host->has_active_timers != 0) ? 1 : 0;
+}
+
 void prism_macos_host_set_child_popup_dismiss_observer(
     prism_macos_host_t *host,
     prism_macos_child_popup_dismiss_observer_fn observer,
@@ -10789,16 +11031,8 @@ int32_t prism_macos_host_close_window(
   @autoreleasepool {
     int32_t rc = PRISM_OK;
     if (!host->session_destroyed && host->window_handle != PRISM_INVALID_WINDOW_HANDLE) {
-      host->session_closed = 1;
-      host->session_destroyed = 1;
-      host->has_active_timers = 0;
-      host->stats.has_active_timers = 0;
       rc = prism_bridge_window_destroy(host->window_handle);
-      (void)apply_teardown_staged(host);
-      if (prism_bridge_window_get_diagnostics(host->window_handle, &host->cached_final_diag) ==
-          PRISM_OK) {
-        host->has_cached_final_diag = 1;
-      }
+      macos_finalize_closed_session(host);
     }
     if (out_diag != NULL) {
       if (host->has_cached_final_diag) {
@@ -10822,6 +11056,12 @@ size_t prism_macos_host_destroy(
     return 0;
   }
   @autoreleasepool {
+    if (host->app_callbacks.on_window_will_destroy != NULL) {
+      void (*will_destroy)(void *, prism_macos_host_t *) = host->app_callbacks.on_window_will_destroy;
+      void *ud = host->app_callbacks.user_data;
+      memset(&host->app_callbacks, 0, sizeof(host->app_callbacks));
+      will_destroy(ud, host);
+    }
     (void)prism_macos_host_close_window(host, out_final_diag);
 
     if (host->has_staged_commit) {

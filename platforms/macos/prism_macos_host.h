@@ -66,6 +66,7 @@ typedef struct prism_macos_host_config {
   double max_logical_width;              /* <= 0 -> 16384.0 */
   double max_logical_height;             /* <= 0 -> 16384.0 */
   int32_t caret_blink_interval_ms;       /* <= 0 -> disabled (default in headless); e.g. 530 onscreen */
+  int32_t enable_close_interception;     /* 0 = legacy immediate close; 1 = windowShouldClose: -> CloseRequested */
 } prism_macos_host_config_t;
 
 typedef struct prism_macos_host_stats {
@@ -286,6 +287,11 @@ typedef struct prism_macos_host_stats {
   int32_t video_metal_frames_rendered;
   int32_t video_iosurface_fallback_frames;
   int32_t video_pool_recreates;
+  /* Close interception telemetry (REQ-04, D-05) */
+  int32_t close_interception_enabled;
+  int32_t close_requested_events_sent;
+  int32_t close_requested_vetoed_count;
+  int32_t close_requested_approved_count;
 } prism_macos_host_stats_t;
 
 typedef struct prism_macos_host prism_macos_host_t;
@@ -322,6 +328,19 @@ typedef struct prism_macos_host_lifecycle_delegate {
       prism_macos_host_t *host,
       int32_t force);
 } prism_macos_host_lifecycle_delegate_t;
+
+typedef struct prism_macos_host_app_callbacks {
+  void *user_data;
+  void (*on_window_session_closed)(void *user_data, prism_macos_host_t *host);
+  void (*on_window_will_destroy)(void *user_data, prism_macos_host_t *host);
+  void (*on_window_close_vetoed)(void *user_data, prism_macos_host_t *host);
+  void (*on_window_close_approved)(void *user_data, prism_macos_host_t *host);
+  void (*on_window_became_key)(void *user_data, prism_macos_host_t *host);
+  void (*on_window_did_vsync_tick)(
+      void *user_data,
+      prism_macos_host_t *host,
+      int32_t from_display_link);
+} prism_macos_host_app_callbacks_t;
 
 typedef void (*prism_macos_child_popup_dismiss_observer_fn)(
     void *user_data,
@@ -783,6 +802,34 @@ int32_t prism_macos_host_global_slot_clip_view_live_count(void);
 void prism_macos_host_set_lifecycle_delegate(
     prism_macos_host_t *host,
     const prism_macos_host_lifecycle_delegate_t *delegate);
+
+/* Controls windowShouldClose: -> HostEvent::CloseRequested interception (REQ-04, D-05). */
+int32_t prism_macos_host_set_close_interception(
+    prism_macos_host_t *host,
+    int32_t enabled);
+
+/*
+ * Invokes `[delegate windowShouldClose:window]` on `host`.
+ * Returns 1 if close was approved, 0 if vetoed by MoonBit, or negative PRISM_ERR_*.
+ */
+int32_t prism_macos_host_trigger_window_should_close(prism_macos_host_t *host);
+
+/* Internal host <-> prism_macos_app integration entrypoints (REQ-04, D-05). */
+void prism_macos_host_ensure_ns_app(int32_t is_onscreen);
+void prism_macos_host_set_app_callbacks(
+    prism_macos_host_t *host,
+    const prism_macos_host_app_callbacks_t *callbacks);
+void prism_macos_host_attach_app_run_loop(prism_macos_host_t *host);
+void prism_macos_host_detach_app_run_loop(prism_macos_host_t *host);
+void prism_macos_host_mark_needs_frame(prism_macos_host_t *host);
+int32_t prism_macos_host_tick_vsync_with_recovery(
+    prism_macos_host_t *host,
+    int32_t *out_rendered);
+int32_t prism_macos_host_is_closed_or_destroyed(const prism_macos_host_t *host);
+int32_t prism_macos_host_is_in_callback(const prism_macos_host_t *host);
+int32_t prism_macos_host_is_in_lifecycle_drain(const prism_macos_host_t *host);
+int32_t prism_macos_host_is_in_window_close_delegate(const prism_macos_host_t *host);
+int32_t prism_macos_host_needs_frame_or_timers(const prism_macos_host_t *host);
 
 /* Attaches or clears an optional C observer invoked on outside clicks requesting popup dismiss. */
 void prism_macos_host_set_child_popup_dismiss_observer(

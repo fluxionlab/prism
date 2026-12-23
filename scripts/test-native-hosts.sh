@@ -264,6 +264,7 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
     "$ROOT_DIR/platforms/macos/prism_macos_menu.m"
     "$ROOT_DIR/platforms/macos/prism_macos_video.m"
     "$ROOT_DIR/platforms/macos/prism_macos_host.m"
+    "$ROOT_DIR/platforms/macos/prism_macos_app.m"
   )
   MACOS_TEST_SRC="$ROOT_DIR/platforms/macos/test_macos_host.m"
   MACOS_DEMO_SRC="$ROOT_DIR/platforms/macos/prism_demo_app.m"

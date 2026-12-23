@@ -1474,6 +1474,7 @@ MACOS_EOF
     "$ROOT_DIR/platforms/macos/prism_macos_menu.m" \
     "$ROOT_DIR/platforms/macos/prism_macos_video.m" \
     "$ROOT_DIR/platforms/macos/prism_macos_host.m" \
+    "$ROOT_DIR/platforms/macos/prism_macos_app.m" \
     "$MACOS_VERIFIER_SRC"; do
     obj="$MACOS_VOBJ_DIR/$(basename "${src%.m}.o")"
     clang -fobjc-arc "${MACOS_VFLAGS[@]}" -c "$src" -o "$obj"

@@ -375,6 +375,7 @@ MACOS_SRCS=(
   "$PRISM_ROOT/platforms/macos/prism_macos_menu.m"
   "$PRISM_ROOT/platforms/macos/prism_macos_video.m"
   "$PRISM_ROOT/platforms/macos/prism_macos_host.m"
+  "$PRISM_ROOT/platforms/macos/prism_macos_app.m"
   "$PRISM_ROOT/platforms/macos/prism_demo_app.m"
 )
 for src in "${SHARED_SRCS[@]}" "${MACOS_SRCS[@]}"; do

@@ -3,12 +3,16 @@
 #import <QuartzCore/QuartzCore.h>
 #import <mach/mach.h>
 #import <math.h>
+#import <pthread.h>
+#import <stdatomic.h>
 #import <stdint.h>
 #import <stdio.h>
 #import <stdlib.h>
 #import <string.h>
+#import <unistd.h>
 
 #import "prism_macos_a11y.h"
+#import "prism_macos_app.h"
 #import "prism_macos_host.h"
 #import "prism_macos_menu.h"
 #import "prism_macos_text.h"
@@ -13241,6 +13245,688 @@ static void test_m03_macos_video_endurance_200_rounds_dynamic_slots_and_zero_lea
          rss_delta_kb);
 }
 
+/* ---- Q-02 M-04.1 (DEF-04): Dual overlapping top-level windows outside-click ownership ---- */
+
+static void test_m04_def04_macos_overlapping_windows_outside_click_ownership(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.enable_split_overlay_plane = 1;
+    cfg.enable_native_slots = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+    cfg.scale_factor = 1.0;
+
+    prism_macos_host_t *hostA = prism_macos_host_create(&cfg);
+    prism_macos_host_t *hostB = prism_macos_host_create(&cfg);
+    CHECK(hostA != NULL && hostB != NULL, "def04: create hostA and hostB");
+
+    /* Place hostA and hostB at the SAME screen origin so their frames and anchor/popup rects overlap. */
+    CHECK_EQ_I32(prism_macos_host_set_window_origin(hostA, 200.0, 260.0), PRISM_OK, "def04: origin hostA");
+    CHECK_EQ_I32(prism_macos_host_set_window_origin(hostB, 200.0, 200.0), PRISM_OK, "def04: origin hostB");
+    CHECK_EQ_I32(prism_macos_host_render_frame(hostA), PRISM_OK, "def04: render hostA");
+    CHECK_EQ_I32(prism_macos_host_render_frame(hostB), PRISM_OK, "def04: render hostB");
+
+    m02_dismiss_obs_rec_t obsA;
+    memset(&obsA, 0, sizeof(obsA));
+    prism_macos_host_set_child_popup_dismiss_observer(hostA, m02_test_dismiss_observer, &obsA);
+
+    /* Register anchor rect on hostA covering logical (12, 12, 240, 36) and open child popup 1 (20, 300, 200, 120). */
+    CHECK_EQ_I32(prism_macos_host_set_child_popup_anchor_rect(hostA, 1, 12.0, 12.0, 240.0, 36.0),
+                 PRISM_OK, "def04: set hostA anchor rect");
+    prism_host_event_t ev_open1 = prism_event_menu_command(979, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(hostA, &ev_open1), PRISM_OK, "def04: open hostA popup 1");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(hostA, 1), 1, "def04: hostA popup 1 visible");
+
+    prism_rect_t screenA, screenB, popupA_screen;
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(hostA, &screenA), PRISM_OK, "def04: rect A");
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(hostB, &screenB), PRISM_OK, "def04: rect B");
+    CHECK_EQ_I32(prism_macos_host_get_child_popup_screen_rect(hostA, 1, &popupA_screen), PRISM_OK,
+                 "def04: popup A screen rect");
+
+    /* 1. Sanity: clicking hostA's own anchor rect (ev_win == hostA->window) MUST stay exempt. */
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(hostA, 60.0, 24.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "def04: click hostA own anchor");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(hostA, 1), 1,
+                 "def04: hostA own anchor click remains exempt");
+    CHECK_EQ_I32(obsA.count, 0, "def04: observer count == 0 after own anchor click");
+
+    /* 2. Sanity: clicking hostA's own child NSPanel (ev_win == rec.panel) MUST stay exempt. */
+    CHECK_EQ_I32(prism_macos_host_send_screen_mouse_down(
+                     hostA, popupA_screen.x + 50.0, popupA_screen.y + 40.0,
+                     PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "def04: click hostA own popup");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(hostA, 1), 1,
+                 "def04: hostA own popup click remains exempt");
+    CHECK_EQ_I32(obsA.count, 0, "def04: observer count == 0 after own popup click");
+
+    /*
+     * 3. Click on hostB (ev_win == hostB->window) at a screen coordinate that overlaps
+     *    hostA's registered anchor rect!
+     *    hostA anchor logical (60, 24) => screen (screenA.x + 60, screenA.y + 360 - 24).
+     *    Convert that screen point into hostB logical coordinates so [event window] == hostB->window.
+     */
+    double anchor_sx = screenA.x + 60.0;
+    double anchor_sy = screenA.y + (360.0 - 24.0);
+    /* Position hostB so (anchor_sx, anchor_sy) is strictly inside hostB's content area. */
+    CHECK_EQ_I32(prism_macos_host_set_window_origin(hostB, 200.0, 260.0), PRISM_OK,
+                 "def04: align hostB over hostA anchor");
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(hostB, &screenB), PRISM_OK,
+                 "def04: updated rect B over anchor");
+    double b_lx_anchor = anchor_sx - screenB.x;
+    double b_ly_anchor = 360.0 - (anchor_sy - screenB.y);
+    CHECK(b_lx_anchor >= 0.0 && b_lx_anchor <= 480.0 && b_ly_anchor >= 0.0 && b_ly_anchor <= 360.0,
+          "def04: anchor overlap point inside hostB");
+
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(
+                     hostB, b_lx_anchor, b_ly_anchor, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "def04: click hostB overlapping hostA anchor");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(hostA, 1), 0,
+                 "def04: clicking hostB over hostA anchor MUST dismiss hostA popup 1");
+    CHECK_EQ_I32(obsA.count, 1, "def04: observer fired once on hostB click over anchor");
+
+    /*
+     * 4. Re-open hostA popup 1, position hostB so its content overlaps hostA's child NSPanel
+     *    screen rect, and click hostB (ev_win == hostB->window) at a point inside popupA_screen!
+     */
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(hostA, &ev_open1), PRISM_OK, "def04: reopen hostA popup 1");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(hostA, 1), 1, "def04: hostA popup 1 reopened");
+    CHECK_EQ_I32(prism_macos_host_get_child_popup_screen_rect(hostA, 1, &popupA_screen), PRISM_OK,
+                 "def04: popup A screen rect 2");
+    CHECK_EQ_I32(prism_macos_host_set_window_origin(hostB, popupA_screen.x - 10.0, popupA_screen.y - 10.0),
+                 PRISM_OK, "def04: align hostB over hostA popup");
+    CHECK_EQ_I32(prism_macos_host_get_window_content_screen_rect(hostB, &screenB), PRISM_OK,
+                 "def04: updated rect B over popup");
+    double pop_sx = popupA_screen.x + 50.0;
+    double pop_sy = popupA_screen.y + 40.0;
+    double b_lx_pop = pop_sx - screenB.x;
+    double b_ly_pop = 360.0 - (pop_sy - screenB.y);
+    CHECK(b_lx_pop >= 0.0 && b_lx_pop <= 480.0 && b_ly_pop >= 0.0 && b_ly_pop <= 360.0,
+          "def04: popup overlap point inside hostB");
+
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(
+                     hostB, b_lx_pop, b_ly_pop, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "def04: click hostB overlapping hostA popup");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(hostA, 1), 0,
+                 "def04: clicking hostB over hostA popup MUST dismiss hostA popup 1");
+    CHECK_EQ_I32(obsA.count, 2, "def04: observer fired twice after hostB click over popup");
+
+    prism_session_diagnostics_t diagA, diagB;
+    prism_macos_host_stats_t fstatsA, fstatsB;
+    CHECK_EQ_I32((int32_t)prism_macos_host_destroy(hostB, &diagB, &fstatsB), 0, "def04: destroy hostB clean");
+    CHECK_EQ_I32((int32_t)prism_macos_host_destroy(hostA, &diagA, &fstatsA), 0, "def04: destroy hostA clean");
+    CHECK_EQ_I32(diagA.is_strictly_clean, 1, "def04: runtime strictly clean after both windows destroyed");
+    CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "def04: bridge runtime clean");
+  }
+  CHECK_EQ_I32(prism_macos_host_global_child_popup_live_count(), 0, "def04: global child_popups == 0");
+  printf("  [ok] m04_def04_macos_overlapping_windows_outside_click_ownership (anchor_overlap_dismiss=1, popup_overlap_dismiss=1)\n");
+}
+
+/* ---- Q-02 M-04.1 (REQ-04, D-05): prism_macos_app_t multi-window, pthread wake, CloseRequested & hooks ---- */
+
+typedef struct m04_wake_burst_ctx {
+  uint64_t target_handle;
+  int32_t delay_ms;
+  int32_t burst_count;
+  _Atomic int32_t calls_completed;
+} m04_wake_burst_ctx_t;
+
+static void *m04_wake_burst_thread(void *arg) {
+  m04_wake_burst_ctx_t *ctx = (m04_wake_burst_ctx_t *)arg;
+  if (ctx->delay_ms > 0) {
+    usleep((useconds_t)(ctx->delay_ms * 1000));
+  }
+  for (int32_t i = 0; i < ctx->burst_count; i++) {
+    (void)prism_bridge_request_frame(ctx->target_handle);
+    atomic_fetch_add(&ctx->calls_completed, 1);
+  }
+  return NULL;
+}
+
+typedef struct m04_wake_hammer_ctx {
+  uint64_t target_handle;
+  _Atomic int32_t *stop_flag;
+  _Atomic int32_t calls_completed;
+} m04_wake_hammer_ctx_t;
+
+static void *m04_wake_hammer_thread(void *arg) {
+  m04_wake_hammer_ctx_t *ctx = (m04_wake_hammer_ctx_t *)arg;
+  while (atomic_load_explicit(ctx->stop_flag, memory_order_acquire) == 0) {
+    (void)prism_bridge_request_frame(ctx->target_handle);
+    atomic_fetch_add(&ctx->calls_completed, 1);
+  }
+  return NULL;
+}
+
+typedef struct m04_tick_obs {
+  int32_t pre_count;
+  int32_t post_count;
+  int32_t order_errors;
+  int32_t in_bracket;
+  prism_macos_host_t *stop_when_host_commits_gt;
+  int32_t stop_commit_threshold;
+} m04_tick_obs_t;
+
+static void m04_pre_tick_cb(void *ud, prism_macos_app_t *app) {
+  (void)app;
+  m04_tick_obs_t *o = (m04_tick_obs_t *)ud;
+  if (o->in_bracket != 0) {
+    o->order_errors += 1;
+  }
+  o->in_bracket = 1;
+  o->pre_count += 1;
+}
+
+static void m04_post_tick_cb(void *ud, prism_macos_app_t *app) {
+  m04_tick_obs_t *o = (m04_tick_obs_t *)ud;
+  if (o->in_bracket != 1) {
+    o->order_errors += 1;
+  }
+  o->in_bracket = 0;
+  o->post_count += 1;
+  if (o->stop_when_host_commits_gt != NULL &&
+      !prism_macos_host_is_closed_or_destroyed(o->stop_when_host_commits_gt)) {
+    prism_macos_host_stats_t st = prism_macos_host_get_stats(o->stop_when_host_commits_gt);
+    if (st.commit_calls > o->stop_commit_threshold) {
+      (void)prism_macos_app_stop(app);
+    }
+  }
+}
+
+typedef struct m04_terminate_obs {
+  prism_macos_terminate_reply_t next_reply;
+  int32_t calls;
+} m04_terminate_obs_t;
+
+static prism_macos_terminate_reply_t m04_terminate_cb(void *ud, prism_macos_app_t *app) {
+  (void)app;
+  m04_terminate_obs_t *o = (m04_terminate_obs_t *)ud;
+  o->calls += 1;
+  return o->next_reply;
+}
+
+static void test_m04_macos_app_pthread_wake_0hz_idle_targeted_and_close_race(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_app_config_t acfg = prism_macos_app_default_config();
+    CHECK_EQ_I32(acfg.window_mode, PRISM_MACOS_WINDOW_MODE_HEADLESS, "m04_wake: default HEADLESS");
+    prism_macos_app_t *app = prism_macos_app_create(&acfg);
+    CHECK(app != NULL, "m04_wake: create app");
+    CHECK_EQ_I32(prism_macos_app_global_live_count(), 1, "m04_wake: app global live == 1");
+
+    prism_macos_host_config_t wcfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    wcfg.logical_width = 400.0;
+    wcfg.logical_height = 300.0;
+    prism_macos_host_t *winA = prism_macos_app_create_window(app, &wcfg);
+    prism_macos_host_t *winB = prism_macos_app_create_window(app, &wcfg);
+    CHECK(winA != NULL && winB != NULL, "m04_wake: created winA & winB");
+    CHECK_EQ_I32(prism_macos_app_window_count(app), 2, "m04_wake: window_count == 2");
+    CHECK_EQ_I32(prism_macos_host_render_frame(winA), PRISM_OK, "m04_wake: winA frame 0");
+    CHECK_EQ_I32(prism_macos_host_render_frame(winB), PRISM_OK, "m04_wake: winB frame 0");
+
+    /* Confirm both windows are at 0Hz idle and strictly invisible (HEADLESS). */
+    prism_macos_host_stats_t stA0 = prism_macos_host_get_stats(winA);
+    prism_macos_host_stats_t stB0 = prism_macos_host_get_stats(winB);
+    CHECK_EQ_I32(stA0.nswindow_is_visible, 0, "m04_wake: winA HEADLESS invisible");
+    CHECK_EQ_I32(stB0.nswindow_is_visible, 0, "m04_wake: winB HEADLESS invisible");
+    CHECK_EQ_I32(stA0.has_active_timers, 0, "m04_wake: winA 0Hz idle");
+    CHECK_EQ_I32(stB0.has_active_timers, 0, "m04_wake: winB 0Hz idle");
+
+    m04_tick_obs_t tobs;
+    memset(&tobs, 0, sizeof(tobs));
+    tobs.stop_when_host_commits_gt = winA;
+    tobs.stop_commit_threshold = stA0.commit_calls;
+    prism_macos_app_set_pump_hooks(app, m04_pre_tick_cb, m04_post_tick_cb, &tobs);
+
+    /* 1. Background pthread bursts prism_request_frame(handleA) while RunLoop sleeps at 0Hz. */
+    m04_wake_burst_ctx_t burstA;
+    memset(&burstA, 0, sizeof(burstA));
+    burstA.target_handle = prism_macos_host_get_window_handle(winA);
+    burstA.delay_ms = 20;
+    burstA.burst_count = 12;
+    atomic_init(&burstA.calls_completed, 0);
+
+    pthread_t thA;
+    CHECK_EQ_I32(pthread_create(&thA, NULL, m04_wake_burst_thread, &burstA), 0,
+                 "m04_wake: spawn background pthread A");
+    CHECK_EQ_I32(prism_macos_app_run(app, 2000), PRISM_OK, "m04_wake: app_run returned cleanly");
+    CHECK_EQ_I32(pthread_join(thA, NULL), 0, "m04_wake: join pthread A");
+
+    prism_macos_host_stats_t stA1 = prism_macos_host_get_stats(winA);
+    prism_macos_host_stats_t stB1 = prism_macos_host_get_stats(winB);
+    prism_macos_app_stats_t ast1 = prism_macos_app_get_stats(app);
+    CHECK_EQ_I32(ast1.run_loop_timed_out, 0, "m04_wake: exited via wake, not timeout");
+    CHECK(stA1.commit_calls > stA0.commit_calls, "m04_wake: winA rendered woken frame from 0Hz idle");
+    CHECK_EQ_I32(stB1.commit_calls, stB0.commit_calls, "m04_wake: winB stayed untouched (targeted wake)");
+    CHECK(ast1.wake_signals_received >= 12, "m04_wake: received all 12 pthread wake signals");
+    CHECK(ast1.wake_source_fires >= 1, "m04_wake: CFRunLoopSource fired >= 1");
+    CHECK(ast1.wake_frames_rendered >= 1, "m04_wake: wake_frames_rendered >= 1");
+    CHECK_EQ_I32(stA1.nswindow_is_visible, 0, "m04_wake: winA stayed invisible");
+    CHECK_EQ_I32(stB1.nswindow_is_visible, 0, "m04_wake: winB stayed invisible");
+    CHECK(tobs.pre_count >= 1 && tobs.pre_count == tobs.post_count, "m04_wake: RunLoop pre/post strictly paired");
+    CHECK_EQ_I32(tobs.order_errors, 0, "m04_wake: RunLoop pre/post order clean");
+    CHECK_EQ_I32(ast1.pre_tick_calls, ast1.post_tick_calls, "m04_wake: stats pre/post equal");
+
+    /* 2. Broadcast wake (handle == 0ULL) from background pthread via pump_once wakes BOTH windows. */
+    tobs.stop_when_host_commits_gt = NULL;
+    m04_wake_burst_ctx_t burstAll;
+    memset(&burstAll, 0, sizeof(burstAll));
+    burstAll.target_handle = 0ULL;
+    burstAll.delay_ms = 10;
+    burstAll.burst_count = 3;
+    atomic_init(&burstAll.calls_completed, 0);
+    pthread_t thAll;
+    CHECK_EQ_I32(pthread_create(&thAll, NULL, m04_wake_burst_thread, &burstAll), 0,
+                 "m04_wake: spawn broadcast pthread");
+    int32_t broadcast_rendered = 0;
+    for (int attempt = 0; attempt < 20 && broadcast_rendered < 2; attempt++) {
+      int32_t r = 0;
+      CHECK_EQ_I32(prism_macos_app_pump_once(app, 50, &r), PRISM_OK, "m04_wake: pump_once broadcast");
+      broadcast_rendered += r;
+    }
+    CHECK_EQ_I32(pthread_join(thAll, NULL), 0, "m04_wake: join broadcast pthread");
+    CHECK(broadcast_rendered >= 2, "m04_wake: broadcast wake rendered both windows");
+    CHECK(prism_macos_host_get_stats(winA).commit_calls > stA1.commit_calls, "m04_wake: winA got broadcast");
+    CHECK(prism_macos_host_get_stats(winB).commit_calls > stB1.commit_calls, "m04_wake: winB got broadcast");
+
+    /* 3. Concurrent wake-during-close race: 2 pthreads hammer prism_request_frame(handleA) while winA closes & app destroys. */
+    _Atomic int32_t stop_hammer = 0;
+    m04_wake_hammer_ctx_t h1 = { prism_macos_host_get_window_handle(winA), &stop_hammer, 0 };
+    m04_wake_hammer_ctx_t h2 = { prism_macos_host_get_window_handle(winB), &stop_hammer, 0 };
+    pthread_t thH1, thH2;
+    CHECK_EQ_I32(pthread_create(&thH1, NULL, m04_wake_hammer_thread, &h1), 0, "m04_wake: spawn hammer 1");
+    CHECK_EQ_I32(pthread_create(&thH2, NULL, m04_wake_hammer_thread, &h2), 0, "m04_wake: spawn hammer 2");
+    usleep(5000);
+    /* Close winA while thH1 is actively hammering handleA (must unregister_wake & drain before free!). */
+    CHECK_EQ_I32(prism_macos_app_close_window(app, winA, 1), 1, "m04_wake: close winA under concurrent wake");
+    CHECK_EQ_I32(prism_macos_app_window_count(app), 1, "m04_wake: window_count == 1 after closing winA");
+    int32_t r_race = 0;
+    CHECK_EQ_I32(prism_macos_app_pump_once(app, 10, &r_race), PRISM_OK, "m04_wake: pump_once under hammer 2");
+    /* Destroy entire app while thH2 is still hammering handleB! */
+    size_t leaked = prism_macos_app_destroy(app);
+    atomic_store_explicit(&stop_hammer, 1, memory_order_release);
+    CHECK_EQ_I32(pthread_join(thH1, NULL), 0, "m04_wake: join hammer 1");
+    CHECK_EQ_I32(pthread_join(thH2, NULL), 0, "m04_wake: join hammer 2");
+    CHECK_EQ_I32((int32_t)leaked, 0, "m04_wake: app destroy leaked == 0");
+    CHECK(atomic_load(&h1.calls_completed) > 0 && atomic_load(&h2.calls_completed) > 0,
+          "m04_wake: hammer threads executed concurrent wake calls");
+    CHECK_EQ_I32(tobs.pre_count, tobs.post_count, "m04_wake: final pre == post");
+    CHECK_EQ_I32(tobs.order_errors, 0, "m04_wake: final order_errors == 0");
+  }
+  CHECK_EQ_I32(prism_macos_app_global_live_count(), 0, "m04_wake: app global live == 0");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "m04_wake: active windows == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m04_wake: runtime clean");
+  printf("  [ok] m04_macos_app_pthread_wake_0hz_idle_targeted_and_close_race (targeted=OK, broadcast=OK, close_race=OK, headless_vis=0)\n");
+}
+
+static void test_m04_macos_app_close_requested_veto_approve_and_non_last_window(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_app_config_t acfg = prism_macos_app_default_config();
+    acfg.enable_close_interception = 1;
+    acfg.exit_on_last_window_closed = 1;
+    prism_macos_app_t *app = prism_macos_app_create(&acfg);
+    CHECK(app != NULL, "m04_close: create app");
+
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.enable_split_overlay_plane = 1;
+    cfg.enable_native_slots = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+
+    prism_macos_host_t *winA = prism_macos_app_create_window(app, &cfg);
+    prism_macos_host_t *winB = prism_macos_app_create_window(app, &cfg);
+    CHECK(winA != NULL && winB != NULL, "m04_close: created winA & winB");
+    CHECK_EQ_I32(prism_macos_host_render_frame(winA), PRISM_OK, "m04_close: render winA");
+    CHECK_EQ_I32(prism_macos_host_render_frame(winB), PRISM_OK, "m04_close: render winB");
+
+    /* Exercise keyWindow menu bar switching between winA and winB. */
+    CHECK_EQ_I32(prism_macos_host_trigger_become_key(winA), PRISM_OK, "m04_close: winA become key");
+    NSMenu *menuA = prism_macos_host_get_main_menu(winA);
+    NSMenu *menuB = prism_macos_host_get_main_menu(winB);
+    CHECK(menuA != nil && menuB != nil && menuA != menuB, "m04_close: distinct per-window menus");
+    CHECK([NSApp mainMenu] == menuA, "m04_close: NSApp.mainMenu switched to winA");
+    CHECK_EQ_I32(prism_macos_host_trigger_resign_key(winA), PRISM_OK, "m04_close: winA resign key");
+    CHECK_EQ_I32(prism_macos_host_trigger_become_key(winB), PRISM_OK, "m04_close: winB become key");
+    CHECK([NSApp mainMenu] == menuB, "m04_close: NSApp.mainMenu switched to winB");
+    menuA = nil;
+    menuB = nil;
+
+    /* Populate BOTH windows with active Layer 1 external view, VideoSurface NV12, Layer 2 overlay, and child NSPanel. */
+    PrismTestClickCountView *extA = [[PrismTestClickCountView alloc] initWithFrame:NSZeroRect];
+    PrismTestClickCountView *extB = [[PrismTestClickCountView alloc] initWithFrame:NSZeroRect];
+    CHECK_EQ_I32(prism_macos_host_attach_external_view(winA, 1, extA), PRISM_OK, "m04_close: extA");
+    CHECK_EQ_I32(prism_macos_host_attach_external_view(winB, 1, extB), PRISM_OK, "m04_close: extB");
+
+    uint8_t y_buf[64 * 48];
+    uint8_t uv_buf[64 * 24];
+    m03_fill_nv12_solid_padded(y_buf, 64, uv_buf, 64, 64, 48, 81, 90, 240);
+    CHECK_EQ_I32(prism_macos_host_submit_video_nv12(winA, 2, 64, 48, y_buf, 64, uv_buf, 64, 0),
+                 PRISM_OK, "m04_close: video winA");
+    CHECK_EQ_I32(prism_macos_host_submit_video_nv12(winB, 2, 64, 48, y_buf, 64, uv_buf, 64, 1),
+                 PRISM_OK, "m04_close: video winB");
+
+    prism_host_event_t ev_ov = prism_event_menu_command(970, PRISM_MENU_COMMAND_SOURCE_MENU);
+    prism_host_event_t ev_pop = prism_event_menu_command(979, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(winA, &ev_ov), PRISM_OK, "m04_close: overlay winA");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(winA, &ev_pop), PRISM_OK, "m04_close: popup winA");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(winB, &ev_ov), PRISM_OK, "m04_close: overlay winB");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(winB, &ev_pop), PRISM_OK, "m04_close: popup winB");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(winA, 1), 1, "m04_close: winA popup visible");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(winB, 1), 1, "m04_close: winB popup visible");
+
+    /* 1. First close attempt on winA via windowShouldClose: -> MoonBit vetoes (returns NO / 0)! */
+    CHECK_EQ_I32(prism_macos_host_trigger_window_should_close(winA), 0,
+                 "m04_close: 1st windowShouldClose: vetoed (NO)");
+    CHECK_EQ_I32(prism_macos_app_close_window(app, winA, 0), 0,
+                 "m04_close: 2nd app_close_window(force=0) vetoed (0)");
+    CHECK_EQ_I32(prism_macos_app_window_count(app), 2, "m04_close: window_count still 2 after vetoes");
+    CHECK_EQ_I32(prism_macos_host_is_closed_or_destroyed(winA), 0, "m04_close: winA still alive");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(winA, "Base=0 Ov=0 Cl=2") > 0,
+          "m04_close: winA MoonBit recorded Cl=2 veto attempts");
+    prism_macos_app_stats_t ast = prism_macos_app_get_stats(app);
+    CHECK_EQ_I32(ast.close_vetoed_count, 2, "m04_close: app stats close_vetoed_count == 2");
+
+    /* 2. Approve winA close (978) and close via real AppKit [winA performClose:nil] INSIDE app_run!
+     *    Because winB is still open, app_run MUST NOT exit early (must keep running until timer stops it). */
+    prism_host_event_t ev_allow = prism_event_menu_command(978, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(winA, &ev_allow), PRISM_OK, "m04_close: allow_close winA");
+
+    __block int32_t saw_still_running_after_winA_closed = 0;
+    NSWindow *nsWinA = prism_macos_host_get_nswindow(winA);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15 * NSEC_PER_MSEC)),
+                   dispatch_get_main_queue(), ^{
+      [nsWinA performClose:nil];
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60 * NSEC_PER_MSEC)),
+                   dispatch_get_main_queue(), ^{
+      if (prism_macos_app_window_count(app) == 1) {
+        saw_still_running_after_winA_closed = 1;
+      }
+      (void)prism_macos_app_stop(app);
+    });
+
+    CHECK_EQ_I32(prism_macos_app_run(app, 1500), PRISM_OK, "m04_close: app_run with non-last close");
+    nsWinA = nil;
+    extA = nil;
+    CHECK_EQ_I32(saw_still_running_after_winA_closed, 1,
+                 "m04_close: closing non-last window did NOT terminate RunLoop prematurely");
+    CHECK_EQ_I32(prism_macos_app_window_count(app), 1, "m04_close: window_count == 1 (only winB)");
+    CHECK(prism_macos_app_window_at(app, 0) == winB, "m04_close: remaining window is winB");
+    ast = prism_macos_app_get_stats(app);
+    CHECK_EQ_I32(ast.run_loop_exited_on_last_window, 0, "m04_close: did not exit on last window yet");
+    CHECK_EQ_I32(ast.run_loop_timed_out, 0, "m04_close: did not time out");
+    CHECK_EQ_I32(prism_macos_host_global_child_popup_live_count(), 1, "m04_close: winA popup torn down");
+    CHECK_EQ_I32(prism_macos_video_global_slot_live_count(), 1, "m04_close: winA video slot torn down");
+
+    /* 3. Now put winB in defer_frame_commit=1 with staged dual-plane overlay commit, approve close,
+     *    and close winB via real [winB performClose:nil] inside app_run -> exits cleanly on last window! */
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(winB, &ev_allow), PRISM_OK, "m04_close: allow_close winB");
+    prism_macos_host_set_defer_commit(winB, 1);
+    prism_host_event_t ev_shift = prism_event_menu_command(973, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(winB, &ev_shift), PRISM_OK, "m04_close: stage dual-plane winB");
+    CHECK_EQ_I32(prism_macos_host_get_stats(winB).has_staged_commit, 1, "m04_close: winB has staged base");
+
+    NSWindow *nsWinB = prism_macos_host_get_nswindow(winB);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15 * NSEC_PER_MSEC)),
+                   dispatch_get_main_queue(), ^{
+      [nsWinB performClose:nil];
+    });
+    CHECK_EQ_I32(prism_macos_app_run(app, 2000), PRISM_OK, "m04_close: app_run exits on last window");
+    nsWinB = nil;
+    extB = nil;
+
+    ast = prism_macos_app_get_stats(app);
+    CHECK_EQ_I32(ast.window_count, 0, "m04_close: window_count == 0");
+    CHECK_EQ_I32(ast.run_loop_exited_on_last_window, 1, "m04_close: exited cleanly on last window");
+    CHECK_EQ_I32(ast.run_loop_timed_out, 0, "m04_close: did not time out on last window");
+    CHECK_EQ_I32(ast.total_windows_closed, 2, "m04_close: total_windows_closed == 2");
+    CHECK_EQ_I32(ast.close_approved_count, 2, "m04_close: close_approved_count == 2");
+    CHECK_EQ_I32(ast.pre_tick_calls, ast.post_tick_calls, "m04_close: pre_tick == post_tick");
+    CHECK_EQ_I32(prism_macos_host_global_child_popup_live_count(), 0, "m04_close: global popups == 0");
+    CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0, "m04_close: global clips == 0");
+    CHECK_EQ_I32(prism_macos_video_global_slot_live_count(), 0, "m04_close: global video slots == 0");
+    CHECK_EQ_I32(prism_macos_video_global_pool_live_count(), 0, "m04_close: global video pools == 0");
+    CHECK_EQ_I32(prism_macos_video_global_buffer_live_count(), 0, "m04_close: global video buffers == 0");
+
+    size_t leaked = prism_macos_app_destroy(app);
+    CHECK_EQ_I32((int32_t)leaked, 0, "m04_close: zero leaked text pool entries");
+  }
+  CHECK_EQ_I32(prism_macos_app_global_live_count(), 0, "m04_close: app live == 0");
+  CHECK_EQ_I32(prism_macos_text_global_live_count(), 0, "m04_close: ct_live == 0");
+  CHECK_EQ_I32(prism_macos_menu_live_object_count(), 0, "m04_close: menu_live == 0");
+  CHECK_EQ_I32(prism_macos_a11y_live_element_count(), 0, "m04_close: a11y_live == 0");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "m04_close: active windows == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m04_close: runtime strictly clean");
+  printf("  [ok] m04_macos_app_close_requested_veto_approve_and_non_last_window (veto=2, non_last_keep_run=1, defer_last_exit=1, menu_switch=1, live=0)\n");
+}
+
+static void test_m04_macos_app_deferred_lifecycle_mixed_open_popup_close_and_hooks(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_app_config_t acfg = prism_macos_app_default_config();
+    acfg.enable_close_interception = 1;
+    prism_macos_app_t *app = prism_macos_app_create(&acfg);
+    CHECK(app != NULL, "m04_life: create app");
+
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.enable_split_overlay_plane = 1;
+    cfg.enable_native_slots = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+
+    prism_macos_host_t *parent = prism_macos_app_create_window(app, &cfg);
+    CHECK(parent != NULL, "m04_life: create parent");
+    CHECK_EQ_I32(prism_macos_host_render_frame(parent), PRISM_OK, "m04_life: render parent");
+
+    /* 1. Mixed MoonBit deferred lifecycle: open_window (985) + open_child_popup (979) + set_title (984).
+     *    Proves app delegates open_window/close_window WITHOUT clobbering host's child NSPanel/title queue! */
+    prism_host_event_t ev_open_win = prism_event_menu_command(985, PRISM_MENU_COMMAND_SOURCE_MENU);
+    prism_host_event_t ev_open_pop = prism_event_menu_command(979, PRISM_MENU_COMMAND_SOURCE_MENU);
+    prism_host_event_t ev_title = prism_event_menu_command(984, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(parent, &ev_open_win), PRISM_OK, "m04_life: cmd 985 OpenWindow");
+    CHECK_EQ_I32(prism_macos_app_window_count(app), 2, "m04_life: child window opened via delegate");
+    prism_macos_host_t *child = prism_macos_app_window_at(app, 1);
+    CHECK(child != NULL && child != parent, "m04_life: child window retrievable");
+    char child_title[128] = {0};
+    CHECK_EQ_I32(prism_macos_host_get_title(child, child_title, sizeof(child_title)), PRISM_OK,
+                 "m04_life: read child title");
+    CHECK(strcmp(child_title, "ChildWin 🚀") == 0, "m04_life: child title == ChildWin 🚀");
+    CHECK_EQ_I32(prism_macos_host_get_stats(child).nswindow_is_visible, 0,
+                 "m04_life: opened child window stays HEADLESS invisible");
+
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(parent, &ev_open_pop), PRISM_OK, "m04_life: cmd 979 OpenPopup");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(parent, 1), 1,
+                 "m04_life: child NSPanel still works alongside app delegate");
+
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(parent, &ev_title), PRISM_OK, "m04_life: cmd 984 SetTitle");
+    char parent_title[128] = {0};
+    CHECK_EQ_I32(prism_macos_host_get_title(parent, parent_title, sizeof(parent_title)), PRISM_OK,
+                 "m04_life: read parent title");
+    CHECK(strcmp(parent_title, "SandwichTitle 窗口") == 0, "m04_life: parent renamed via deferred queue");
+
+    /* 2. MoonBit request_close_window(force=false) (cmd 986) -> vetoed by CloseRequested interceptor! */
+    prism_host_event_t ev_close_soft = prism_event_menu_command(986, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(parent, &ev_close_soft), PRISM_OK,
+                 "m04_life: cmd 986 CloseWindow(force=false)");
+    CHECK_EQ_I32(prism_macos_app_window_count(app), 2, "m04_life: soft close vetoed, still 2 windows");
+    CHECK_EQ_I32(prism_macos_app_get_stats(app).close_vetoed_count, 1, "m04_life: close_vetoed_count == 1");
+
+    /* 3. MoonBit BatchCloseAndOpenPopup (cmd 987): force=true close + queued popup 3 + title!
+     *    Must NOT UAF host inside macos_drain_deferred_lifecycle, must discard popup 3 & title,
+     *    decrement live window_count to 1, and reap parent cleanly on pump_once. */
+    prism_host_event_t ev_batch = prism_event_menu_command(987, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(parent, &ev_batch), PRISM_OK,
+                 "m04_life: cmd 987 BatchCloseAndOpenPopup");
+    CHECK_EQ_I32(prism_macos_app_window_count(app), 1, "m04_life: parent closed, child remains");
+    CHECK(prism_macos_app_window_at(app, 0) == child, "m04_life: remaining window is child");
+
+    m04_tick_obs_t tobs;
+    memset(&tobs, 0, sizeof(tobs));
+    prism_macos_app_set_pump_hooks(app, m04_pre_tick_cb, m04_post_tick_cb, &tobs);
+    int32_t rendered = 0;
+    CHECK_EQ_I32(prism_macos_app_pump_once(app, 0, &rendered), PRISM_OK, "m04_life: pump_once reap parent");
+    CHECK_EQ_I32(tobs.pre_count, 1, "m04_life: pump_once fired pre_tick once");
+    CHECK_EQ_I32(tobs.post_count, 1, "m04_life: pump_once fired post_tick once");
+    CHECK_EQ_I32(tobs.order_errors, 0, "m04_life: pump_once pre->post order exact");
+    CHECK_EQ_I32(prism_macos_host_global_child_popup_live_count(), 0,
+                 "m04_life: parent popup 1 torn down & popup 3 discarded");
+
+    /* 4. applicationShouldTerminate: hook (CANCEL -> LATER -> NOW stopping active RunLoop). */
+    m04_terminate_obs_t term_obs = { PRISM_MACOS_TERMINATE_CANCEL, 0 };
+    prism_macos_app_set_terminate_hook(app, m04_terminate_cb, &term_obs);
+    CHECK_EQ_I32((int32_t)prism_macos_app_trigger_should_terminate(app),
+                 (int32_t)PRISM_MACOS_TERMINATE_CANCEL,
+                 "m04_life: terminate hook CANCEL");
+    term_obs.next_reply = PRISM_MACOS_TERMINATE_LATER;
+    CHECK_EQ_I32((int32_t)prism_macos_app_trigger_should_terminate(app),
+                 (int32_t)PRISM_MACOS_TERMINATE_LATER,
+                 "m04_life: terminate hook LATER");
+    term_obs.next_reply = PRISM_MACOS_TERMINATE_NOW;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15 * NSEC_PER_MSEC)),
+                   dispatch_get_main_queue(), ^{
+      (void)prism_macos_app_trigger_should_terminate(app);
+    });
+    CHECK_EQ_I32(prism_macos_app_run(app, 1500), PRISM_OK, "m04_life: terminate NOW stops app_run");
+    prism_macos_app_stats_t ast = prism_macos_app_get_stats(app);
+    CHECK_EQ_I32(ast.run_loop_timed_out, 0, "m04_life: terminate NOW exited before timeout");
+    CHECK_EQ_I32(ast.terminate_hook_calls, 3, "m04_life: terminate hook called 3 times");
+    CHECK_EQ_I32(ast.terminate_cancelled_count, 1, "m04_life: terminate cancelled == 1");
+    CHECK_EQ_I32(ast.terminate_allowed_count, 1, "m04_life: terminate allowed == 1");
+    CHECK_EQ_I32(ast.lifecycle_open_window_calls, 1, "m04_life: lifecycle_open_window_calls == 1");
+    CHECK_EQ_I32(ast.lifecycle_close_window_calls, 2, "m04_life: lifecycle_close_window_calls == 2");
+    CHECK_EQ_I32(tobs.pre_count, tobs.post_count, "m04_life: pre == post across pump_once & run");
+
+    /* 5. Non-owning attach_window + direct-destroy without manual detach (zero UAF) + detach_window + single-window run_loop. */
+    prism_macos_host_config_t ext_cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    prism_macos_host_t *ext_direct = prism_macos_host_create(&ext_cfg);
+    CHECK(ext_direct != NULL, "m04_life: create non-owning direct-destroy host");
+    CHECK_EQ_I32(prism_macos_app_attach_window(app, ext_direct, 0), PRISM_OK, "m04_life: attach direct-destroy");
+    CHECK_EQ_I32(prism_macos_app_window_count(app), 2, "m04_life: window_count == 2 with direct-destroy");
+    /* Caller directly destroys non-owning host without detaching first: app must clean up entry without UAF! */
+    CHECK_EQ_I32((int32_t)prism_macos_host_destroy(ext_direct, NULL, NULL), 0, "m04_life: direct destroy non-owning");
+    CHECK_EQ_I32(prism_macos_app_window_count(app), 1, "m04_life: app automatically detached destroyed non-owning host");
+
+    prism_macos_host_t *ext_host = prism_macos_host_create(&ext_cfg);
+    CHECK(ext_host != NULL, "m04_life: create external host");
+    CHECK_EQ_I32(prism_macos_app_attach_window(app, ext_host, 0), PRISM_OK, "m04_life: attach non-owning");
+    CHECK_EQ_I32(prism_macos_app_attach_window(app, ext_host, 0),
+                 PRISM_ERR_WINDOW_ALREADY_REGISTERED, "m04_life: duplicate attach rejected");
+    CHECK_EQ_I32(prism_macos_app_window_count(app), 2, "m04_life: window_count == 2 with attached");
+    CHECK_EQ_I32(prism_macos_app_detach_window(app, ext_host), PRISM_OK, "m04_life: detach non-owning");
+    CHECK_EQ_I32(prism_macos_app_window_count(app), 1, "m04_life: window_count == 1 after detach");
+
+    /* Destroy app (must destroy owned child, NOT detached ext_host). */
+    CHECK_EQ_I32((int32_t)prism_macos_app_destroy(app), 0, "m04_life: destroy app zero leaks");
+
+    /* Verify single-window prism_macos_host_run_loop remains 100% compatible after app teardown. */
+    CHECK_EQ_I32(prism_macos_host_run_loop(ext_host, 1, 500), PRISM_OK,
+                 "m04_life: single-window run_loop 100% compatible");
+    prism_session_diagnostics_t diag;
+    CHECK_EQ_I32((int32_t)prism_macos_host_destroy(ext_host, &diag, NULL), 0, "m04_life: destroy ext_host");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "m04_life: ext_host strictly clean");
+  }
+  CHECK_EQ_I32(prism_macos_app_global_live_count(), 0, "m04_life: app live == 0");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "m04_life: active windows == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m04_life: runtime strictly clean");
+  printf("  [ok] m04_macos_app_deferred_lifecycle_mixed_open_popup_close_and_hooks (open+popup+title+veto+batch_close+terminate+single_run_loop=OK)\n");
+}
+
+static void test_m04_macos_app_dual_window_video_popup_sandwich_headless_matrix(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_app_config_t acfg = prism_macos_app_default_config();
+    acfg.enable_split_overlay_plane = 1;
+    acfg.enable_native_slots = 1;
+    prism_macos_app_t *app = prism_macos_app_create(&acfg);
+    CHECK(app != NULL, "m04_mat: create app");
+
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.enable_split_overlay_plane = 1;
+    cfg.enable_native_slots = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+
+    prism_macos_host_t *winA = prism_macos_app_create_window(app, &cfg);
+    prism_macos_host_t *winB = prism_macos_app_create_window(app, &cfg);
+    CHECK(winA != NULL && winB != NULL, "m04_mat: created winA & winB");
+    CHECK_EQ_I32(prism_macos_host_set_window_origin(winA, 220.0, 260.0), PRISM_OK, "m04_mat: origin A");
+    CHECK_EQ_I32(prism_macos_host_set_window_origin(winB, 220.0, 260.0), PRISM_OK, "m04_mat: origin B");
+    CHECK_EQ_I32(prism_macos_host_render_frame(winA), PRISM_OK, "m04_mat: render A");
+    CHECK_EQ_I32(prism_macos_host_render_frame(winB), PRISM_OK, "m04_mat: render B");
+
+    /* Mount external view, video NV12 (420v on A, 420f on B), overlay & child popup on both windows. */
+    PrismTestClickCountView *extA = [[PrismTestClickCountView alloc] initWithFrame:NSZeroRect];
+    PrismTestClickCountView *extB = [[PrismTestClickCountView alloc] initWithFrame:NSZeroRect];
+    CHECK_EQ_I32(prism_macos_host_attach_external_view(winA, 1, extA), PRISM_OK, "m04_mat: extA");
+    CHECK_EQ_I32(prism_macos_host_attach_external_view(winB, 1, extB), PRISM_OK, "m04_mat: extB");
+
+    uint8_t y_buf[64 * 48];
+    uint8_t uv_buf[64 * 24];
+    m03_fill_nv12_solid_padded(y_buf, 64, uv_buf, 64, 64, 48, 149, 43, 21);
+    CHECK_EQ_I32(prism_macos_host_submit_video_nv12(winA, 2, 64, 48, y_buf, 64, uv_buf, 64, 0),
+                 PRISM_OK, "m04_mat: video A 420v");
+    CHECK_EQ_I32(prism_macos_host_submit_video_nv12(winB, 2, 64, 48, y_buf, 64, uv_buf, 64, 1),
+                 PRISM_OK, "m04_mat: video B 420f");
+
+    prism_host_event_t ev_pop = prism_event_menu_command(979, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_set_child_popup_anchor_rect(winA, 1, 12.0, 12.0, 240.0, 36.0),
+                 PRISM_OK, "m04_mat: anchor A");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(winA, &ev_pop), PRISM_OK, "m04_mat: open popup A");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(winB, &ev_pop), PRISM_OK, "m04_mat: open popup B");
+
+    /* DEF-04 inside prism_macos_app_t: clicking winB over winA's anchor dismisses winA's popup! */
+    CHECK_EQ_I32(prism_macos_host_send_window_mouse_down(winB, 60.0, 24.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m04_mat: click winB over winA anchor");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(winA, 1), 0,
+                 "m04_mat: winA popup dismissed by winB overlap click");
+
+    /* Background pthread wakes winB while winA closes via approved CloseRequested. */
+    prism_host_event_t ev_allow = prism_event_menu_command(978, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(winA, &ev_allow), PRISM_OK, "m04_mat: allow close A");
+    int32_t b_commits_before = prism_macos_host_get_stats(winB).commit_calls;
+
+    m04_wake_burst_ctx_t wakeB = { prism_macos_host_get_window_handle(winB), 5, 5, 0 };
+    pthread_t thB;
+    CHECK_EQ_I32(pthread_create(&thB, NULL, m04_wake_burst_thread, &wakeB), 0, "m04_mat: spawn wakeB");
+    CHECK_EQ_I32(prism_macos_app_close_window(app, winA, 0), 1, "m04_mat: approved close A");
+    int32_t rendered = 0;
+    for (int i = 0; i < 10 && prism_macos_host_get_stats(winB).commit_calls == b_commits_before; i++) {
+      int32_t r = 0;
+      CHECK_EQ_I32(prism_macos_app_pump_once(app, 30, &r), PRISM_OK, "m04_mat: pump_once for winB");
+      rendered += r;
+    }
+    CHECK_EQ_I32(pthread_join(thB, NULL), 0, "m04_mat: join wakeB");
+    CHECK(rendered >= 1, "m04_mat: pump_once rendered >= 1 frame for winB");
+    CHECK(prism_macos_host_get_stats(winB).commit_calls > b_commits_before,
+          "m04_mat: winB received pthread wake while winA closed");
+    CHECK_EQ_I32(prism_macos_host_get_stats(winB).nswindow_is_visible, 0,
+                 "m04_mat: winB stayed HEADLESS invisible");
+
+    extA = nil;
+    extB = nil;
+    /* Destroy app with winB still open (and active video/popup/slot/menu/a11y) -> strict zero leaks. */
+    CHECK_EQ_I32((int32_t)prism_macos_app_destroy(app), 0, "m04_mat: app destroy with live winB zero leaks");
+  }
+  CHECK_EQ_I32(prism_macos_app_global_live_count(), 0, "m04_mat: app live == 0");
+  CHECK_EQ_I32(prism_macos_host_global_child_popup_live_count(), 0, "m04_mat: popups == 0");
+  CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0, "m04_mat: clips == 0");
+  CHECK_EQ_I32(prism_macos_video_global_slot_live_count(), 0, "m04_mat: video slots == 0");
+  CHECK_EQ_I32(prism_macos_video_global_pool_live_count(), 0, "m04_mat: video pools == 0");
+  CHECK_EQ_I32(prism_macos_video_global_buffer_live_count(), 0, "m04_mat: video buffers == 0");
+  CHECK_EQ_I32(prism_macos_video_global_layer_live_count(), 0, "m04_mat: video layers == 0");
+  CHECK_EQ_I32(prism_macos_text_global_live_count(), 0, "m04_mat: ct_live == 0");
+  CHECK_EQ_I32(prism_macos_menu_live_object_count(), 0, "m04_mat: menu_live == 0");
+  CHECK_EQ_I32(prism_macos_a11y_live_element_count(), 0, "m04_mat: a11y_live == 0");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "m04_mat: active windows == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m04_mat: runtime strictly clean");
+  printf("  [ok] m04_macos_app_dual_window_video_popup_sandwich_headless_matrix (overlap_dismiss+video+wake+close+destroy=OK, live=0)\n");
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -13359,6 +14045,12 @@ int main(void) {
     test_m03_macos_video_contents_gravity_clip_overlay_and_cvpixelbuffer_bgra();
     test_m03_macos_video_iosurface_fallback_dpi_resize_defer_and_invalid_args();
     test_m03_macos_video_endurance_200_rounds_dynamic_slots_and_zero_leak();
+    /* Q-02 M-04.1 (REQ-04, D-05, DEF-04): Multi-window controller, pthread wake, CloseRequested & overlapping window ownership */
+    test_m04_def04_macos_overlapping_windows_outside_click_ownership();
+    test_m04_macos_app_pthread_wake_0hz_idle_targeted_and_close_race();
+    test_m04_macos_app_close_requested_veto_approve_and_non_last_window();
+    test_m04_macos_app_deferred_lifecycle_mixed_open_popup_close_and_hooks();
+    test_m04_macos_app_dual_window_video_popup_sandwich_headless_matrix();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();
@@ -13374,6 +14066,7 @@ int main(void) {
     int32_t video_buffers_live = prism_macos_video_global_buffer_live_count();
     int32_t video_layers_live = prism_macos_video_global_layer_live_count();
     int32_t video_tex_cache_live = prism_macos_video_global_metal_tex_cache_live_count();
+    int32_t app_live = prism_macos_app_global_live_count();
     if (rc.moonbit_init_calls != 1) {
       fprintf(stderr, "FAIL: expected moonbit_init_calls == 1, got %lld\n", (long long)rc.moonbit_init_calls);
       g_failures += 1;
@@ -13430,6 +14123,10 @@ int main(void) {
               video_buffers_live,
               video_layers_live,
               video_tex_cache_live);
+      g_failures += 1;
+    }
+    if (app_live != 0) {
+      fprintf(stderr, "FAIL: leaked macOS app controllers = %d\n", app_live);
       g_failures += 1;
     }
     if (prism_bridge_runtime_is_clean() != 1) {
