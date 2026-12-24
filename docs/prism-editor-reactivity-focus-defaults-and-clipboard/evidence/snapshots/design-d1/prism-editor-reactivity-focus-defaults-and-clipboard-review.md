@@ -1,0 +1,22 @@
+# 设计评审账本
+
+跨轮追加，不覆盖。类别：blocking（阻塞）、note（注意事项）、out-of-scope（范围外）。状态：open、closed、rebutted、note。
+
+| id | 轮次 | 类别 | 攻击对象 | 后果或内容 | 状态 | 处置说明 |
+|---|---|---|---|---|---|---|
+| REV-01 | d0 | blocking | D-03 | FocusManager::dispatch_key Phase 2b 门控写为 !handled && !capture_stopped，而 Phase 2d 写为 !handled_by_shortcut && !capture_stopped && !ctx.is_propagation_stopped()；实查 src/focus/manager.mbt:2768-2785 与 types.mbt:343-345，ctx.consume() 仅置 handled=true 并不停止传播。若 Phase 2a 捕获监听器调用 consume() 而未调 stop_propagation()，按 D-03 原文会跳过 Phase 2b（目标用户监听器）却继续触发 Phase 2d（祖先冒泡监听器），直接违背 REQ-02 6 阶段契约并破坏 M-01->M-02 跨里程碑焦点接口。须将 Phase 2b 门控改为 !handled_by_shortcut && !capture_stopped（Phase 2c 改为 !handled_by_shortcut && !capture_stopped && !ctx.is_consumed() && !ctx.is_default_prevented() && !ctx.is_immediate_propagation_stopped()），并明确 Phase 2a 节点内 stop_immediate_propagation 与 stop_propagation 的截断边界。 | open | |
+| REV-02 | d0 | blocking | C-02 | 验收契约 C-02「A 类命令与预期」要求对 src/app/ 搜索 visuals_dirty 与 mark_editor_visuals_dirty 输出为空，但 REQ-03 与 D-04 第 4 条明确要求在 src/app/session.mbt（set_text_layout_query 与 Resize scale_changed）调用 ed.view.mark_visuals_dirty()，该合法调用必然匹配子串 visuals_dirty。这导致 C-02 契约判定器与 REQ-03 自相矛盾，任何合规实现在 M-02 验收都会被冻结契约误判失败。须将正则修正为仅匹配被禁止的私有字段与辅助函数（即 mark_editor_visuals_dirty、.visuals_dirty 成员访问与 visuals_dirty: 结构体字段定义，不命中 ed.view.mark_visuals_dirty()），并在 evidence/d1/ 跑一次正反对照（基线命中 28 行、合法调用命中 0 行）。 | open | |
+| REV-03 | d0 | blocking | D-04 | D-04 第 3 条仅将 after_state_mutation()、set_style()、set_focused(false)(had_composition) 纳入 visuals_dirty=true + sync_visuals_if_layout_ready()，遗漏了 src/editor/view.mbt 中 4 处指针交互路径的裸 self.sync_visuals() 调用：handle_pointer_down（L1711、L1775，其中 L1707 finalize_composition_for_edit 后 sync_text_to_layout 已标脏 layout_text）、handle_pointer_move（L1800、L1809）、handle_pointer_up（L1834、L1848）、handle_pointer_cancel（L1864）。直接保留裸调用会在指针点击定稿/拖选遇脏布局时违背 REQ-03 对旧 ShapedTextId 提前发起跨 C-FFI 查询，且在 patch_count==0 路径漏标 visuals_dirty，造成 M-01 完成后在 M-02 交互回归返工。须在 D-04 第 3 条将全部 4 个 handle_pointer_* 路径纳入统一 visuals_dirty=true + sync_visuals_if_layout_ready() 规则，消除 view.mbt 内除 compute_and_sync 外的所有裸 sync_visuals() 调用。 | open | |
+| REV-04 | d0 | blocking | M-01 | M-01.1 验收命令仅运行 ./src/focus ./src/editor ./src/widgets 三后端测试，未纳入直接下游消费包 ./src/app（立项实测 ./src/focus ./src/editor ./src/app 三后端全跑仅需 15s）。M-01 修改 FocusManager::dispatch_key 与 TextEditorView::after_state_mutation 后若破坏既有 src/app 测试（如 editor_interaction_test.mbt、controls_interaction_test.mbt、ENDURANCE_200_ISO_PASS），漏检将导致 M-01 在仓库非全绿状态下关闭并在 M-02 触发已完成里程碑返工（违背竖切可运行系统状态原则与概念 3）。须将 ./src/app 纳入 M-01.1 的三后端回归门禁。 | open | |
+| REV-05 | d0 | note | D-03 | 实施提示：src/focus/manager.mbt 中 remove_node_internal（L534）、remove_key_listener_internal（L2491）与 FocusManager::dispose（L2869）目前仅清理 node_key_listeners，新增 node_default_key_listener 后须在这 3 处同步清理，并在单测覆盖重复 set_default_key_handler 替换与旧 KeyListenerId off_key 不误删新槽位。 | note | |
+| REV-06 | d0 | note | D-02 | 实施提示：(1) handle_editor_key_event 入口允许 Down/Repeat，MountedTextEditor::on_submit 单行无修饰 Enter 建议对齐 ButtonBuilder::focusable 仅在 KeyEventKind::Down 触发，避免长按 Repeat 重复提交；(2) ViewCtx::register_editor 为公开 Unit 签名，内部新增私有 register_editor_with_id -> Int32 供 text_editor 构造 MountedTextEditor，死作用域下 6 个级联方法安全无操作；(3) 失焦与 PointerDown 同步 internal_text_change_seqs 触发回调前先更新 seen_view_*_seq 并遍历 editors.copy() 防重入。 | note | |
+
+## 评审结论 d0（独立评审）
+
+- **结论**：`需要修订`（`design-round` 已由 `0/3` 推进至 `1/3`，保持 `status: 立项中`）
+- **四项评审条件核验**：
+  1. **无未反驳阻塞问题**：未满足 — 本轮经逐行源码核验发现 4 项阻塞问题（`REV-01` 攻击 `D-03`、`REV-02` 攻击 `C-02`、`REV-03` 攻击 `D-04`、`REV-04` 攻击 `M-01`）与 2 项注意事项（`REV-05`、`REV-06`）。
+  2. **核心目标契约与编号要求完备性**：基本满足，除 `REV-02` 揭示的 `C-02` `grep` 正则与 `REQ-03`/`D-04` `mark_visuals_dirty()` 自相矛盾外，`C-01..C-03` 字段齐全、残余容忍均为 `0`（与 Task 价值判断一致），`REQ-01..REQ-06` 均已映射确立方式。
+  3. **真实切片运行、单位成本与估算分离**：满足 — 亲自复核 `evidence/d0/baseline-gates.txt`、`evidence/d0/baseline-tri-target-slice.txt`、前序任务实测成本（`docs/prism-desktop-ergonomics-timers-appearance-and-shortcuts/retro.md`）、`scripts/check-docs.sh` 及仓库零私有路径，估算 `C = 4` 与硬预算（`0 美元`）清晰分离；仅需在 `d1` 补跑修正后 `C-02` 正则的正反对照切片（`evidence/d1/`）。
+  4. **风险清单与首里程碑竖切**：基本满足 — 亲自核验 `@delta.Runtime::{create_custom_signal,dispose_signal,track_signal,notify_signal}`、`active_custom_signals`、`scripts/check-rc-cleanup.sh` 审计规则与混合 `pub`/`priv` 结构体语法均成立；补齐 `REV-04`（将 `./src/app` 纳入 `M-01.1` 三后端回归）后首里程碑可确保可运行全绿系统状态。
+- **下一步**：交主 agent 存 `design-d1` 快照，逐项修/驳 `REV-01..REV-04` 并在 `evidence/d1/` 补充 `C-02` 正则正反对照证据后重提 `d1` 独立评审。

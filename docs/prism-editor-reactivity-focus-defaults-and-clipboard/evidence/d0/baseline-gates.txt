@@ -1,0 +1,18 @@
+=== Baseline Revision & Toolchain ===
+HEAD=edac59d6b73b6ea14db23617ecd00a6a41a8c532
+delta=7a803b7 layout=4639a57 locus=d160a94 headless=c0b970a
+moon 0.1.20261207 (454d7df 2026-12-07)
+node=v26.13.0
+=== Static Population Probes ===
+state_mbt_delta_refs=0
+view_mbt_scoped_refs=0
+app_manual_visuals_dirty_sites=28
+focus_on_key_callers=7
+=== check-docs.sh ===
+DOCS_CHECK_PASS docs=4 links=81 scanned_files=167 root_pub=1 app_leaks=0
+=== check-rc-cleanup.sh --self-test ===
+RC_CLEANUP_SELF_TEST_PASS cases=24 negative_rejected=19 positive_passed=5 temp_cleaned=1
+=== check-rc-cleanup.sh ===
+RC_CLEANUP_PASS files=41 audited_structs=31 closure_enums=2 violations=0 unknown=0
+  [OK:subsystem-dispose] src/a11y/tree.mbt:162 A11yTree (action_handlers)
+  [OK:subsystem-dispose] src/app/blueprint.mbt:146 AppCore (clipboard_write, clipboard_read, request_frame_hook, lifecycle_hook, snapshot_provider, clear_hooks, visual_hooks, probe_hooks, workspace_hooks, pre_a11y_hooks, close_interceptors, child_popup_dismiss_handlers, user_timers)

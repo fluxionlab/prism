@@ -1,0 +1,28 @@
+=== moon fmt --check ===
+Finished. moon: ran 5 tasks, now up to date
+EXIT=0
+=== update-mbti.sh ===
+Finished. moon: ran 40 tasks, now up to date
+Finished. moon: ran 5 tasks, now up to date
+EXIT=0
+=== TARGET: native check ===
+Finished. moon: ran 41 tasks, now up to date
+EXIT=0
+=== TARGET: native test ===
+ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+Total tests: 171, passed: 171, failed: 0.
+EXIT=0
+=== TARGET: js check ===
+Finished. moon: ran 1 task, now up to date
+EXIT=0
+=== TARGET: js test ===
+ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+Total tests: 171, passed: 171, failed: 0.
+EXIT=0
+=== TARGET: wasm-gc check ===
+Finished. moon: ran 1 task, now up to date
+EXIT=0
+=== TARGET: wasm-gc test ===
+ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+Total tests: 171, passed: 171, failed: 0.
+EXIT=0

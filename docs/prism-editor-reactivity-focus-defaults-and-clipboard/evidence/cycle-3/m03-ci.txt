@@ -1,0 +1,261 @@
+==> [0/7] Ensuring local workspace dependencies (.deps/{delta,layout,locus,headless})...
+==> [1/7] Checking formatting (moon fmt --check ./src README.mbt.md)...
+Finished. moon: ran 5 tasks, now up to date
+==> [2/7] Updating & verifying package interfaces (.mbti)...
+Finished. moon: no work to do
+DOCS_CHECK_PASS docs=4 links=81 scanned_files=168 root_pub=1 app_leaks=0
+RC_CLEANUP_SELF_TEST_PASS cases=24 negative_rejected=19 positive_passed=5 temp_cleaned=1
+RC_CLEANUP_PASS files=41 audited_structs=32 closure_enums=2 violations=0 unknown=0
+  [OK:subsystem-dispose] src/a11y/tree.mbt:162 A11yTree (action_handlers)
+  [OK:subsystem-dispose] src/app/blueprint.mbt:151 AppCore (clipboard_write, clipboard_read, request_frame_hook, lifecycle_hook, snapshot_provider, editors, clear_hooks, visual_hooks, probe_hooks, workspace_hooks, pre_a11y_hooks, close_interceptors, child_popup_dismiss_handlers, user_timers)
+  [OK:scope-on-cleanup] src/app/blueprint.mbt:2607 ButtonBuilder (label_fn, disabled_fn, normal_color_fn, click_handler)
+  [OK:scope-on-cleanup] src/app/timers.mbt:82 Debouncer (callback)
+  [OK:runtime-registry-teardown] src/app/desktop_runtime.mbt:48 DesktopRuntime (custom_roots)
+  [OK:subsystem-dispose] src/app/native_slots.mbt:46 NativeSlotRegistry (entries)
+  [OK:scope-on-cleanup] src/app/blueprint.mbt:2253 TextBuilder (content_fn, color_source)
+  [OK:container-owned-entry] src/app/blueprint.mbt:26 ChildPopupDismissEntry (AppCore.child_popup_dismiss_handlers)
+  [OK:container-owned-entry] src/app/blueprint.mbt:20 CloseInterceptorEntry (AppCore.close_interceptors)
+  [OK:container-owned-entry] src/app/blueprint.mbt:2 HookEntry (AppCore.clear_hooks, AppCore.visual_hooks, AppCore.pre_a11y_hooks)
+  [OK:container-owned-entry] src/app/blueprint.mbt:8 ProbeHookEntry (AppCore.probe_hooks)
+  [OK:container-owned-entry] src/app/blueprint.mbt:119 RegisteredEditor (AppCore.editors)
+  [OK:container-owned-entry] src/app/native_slots.mbt:30 RegisteredNativeSlot (NativeSlotRegistry.entries)
+  [OK:container-owned-entry] src/app/timers.mbt:37 UserTimerEntry (AppCore.user_timers)
+  [OK:container-owned-entry] src/app/blueprint.mbt:14 WorkspaceHookEntry (AppCore.workspace_hooks)
+  [OK:subsystem-dispose] src/focus/manager.mbt:161 FocusManager (focus_listeners, key_listeners, shortcuts, list_bindings)
+  [OK:ephemeral-local-only] src/focus/manager.mbt:2690 MatchedShortcut (callback)
+  [OK:container-owned-entry] src/focus/manager.mbt:57 FocusListenerEntry (FocusManager.focus_listeners)
+  [OK:container-owned-entry] src/focus/manager.mbt:63 KeyListenerEntry (FocusManager.key_listeners)
+  [OK:container-owned-entry] src/focus/manager.mbt:83 ListBindingEntry (FocusManager.list_bindings)
+  [OK:container-owned-entry] src/focus/manager.mbt:73 ShortcutEntry (FocusManager.shortcuts)
+  [OK:subsystem-dispose] src/shell/dnd.mbt:357 DropRouter (targets)
+  [OK:subsystem-dispose] src/shell/menu.mbt:193 MenuBar (handlers)
+  [OK:container-owned-entry] src/shell/dnd.mbt:324 DropTargetEntry (DropRouter.targets)
+  [OK:scope-on-cleanup] src/virtual/virtual_list.mbt:210 VirtualList (key_of, estimate_height, render_row, on_error)
+  [OK:scope-on-cleanup] src/virtual/virtual_tree.mbt:304 VirtualTree (estimate_height, on_error, collapse_all_fn)
+  [OK:scope-on-cleanup] src/widgets/context_menu.mbt:254 ContextMenu (on_select, on_open, on_close, binding_disposers)
+  [OK:scope-on-cleanup] src/widgets/overlay.mbt:359 OverlayLayer (on_track_text_node, child_disposers, viewport_listeners, tooltip_tickers, tooltip_pending_checks)
+  [OK:scope-on-cleanup] src/widgets/popover.mbt:78 Popover (on_open, on_close, binding_disposers)
+  [OK:scope-on-cleanup] src/widgets/scroll_view.mbt:221 ScrollView (on_scroll, on_cursor_change)
+  [OK:scope-on-cleanup] src/widgets/split_pane.mbt:192 SplitPane (on_change)
+  [OK:scope-on-cleanup] src/widgets/tooltip.mbt:121 Tooltip (clock, on_open, on_close, binding_disposers)
+==> [3/7] Typechecking across targets (moon check --deny-warn)...
+Finished. moon: ran 42 tasks, now up to date
+Finished. moon: no work to do
+Finished. moon: no work to do
+==> [4/7] Running test suite on native backend (and building foreign_library archives)...
+ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+Total tests: 280, passed: 280, failed: 0.
+Finished. moon: no work to do
+Artifacts:
+  fluxionlab/prism/spine_native  native  <REPO>/_build/native/debug/build/fluxionlab/prism/spine_native/spine_native.a
+==> [5/7] Running isomorphic test suite on js backend...
+ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+Total tests: 276, passed: 276, failed: 0.
+==> [6/7] Running isomorphic test suite on wasm-gc backend...
+ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+Total tests: 276, passed: 276, failed: 0.
+==> [7/7] Checking native gate dispatch and running required C-ABI & desktop host tests...
+Native host gate self-tests passed.
+==> [native-hosts] Building release foreign_library archive (src/spine_native)...
+Finished. moon: no work to do
+==> [native-hosts] Discovered archive: <REPO>/_build/native/release/build/fluxionlab/prism/spine_native/spine_native.a
+==> [native-hosts] Archive symbol audit OK: moonbit_init=1 exported=57/57
+==> [native-hosts] Compiling C11 roundtrip suite with clang (-std=c11 -Wall -Wextra -Werror)...
+==> [native-hosts] Verifying C++17 extern "C" header compatibility with clang++...
+==> [native-hosts] Running C11 roundtrip test suite...
+[test] image_wire_prmi_decoder_and_adversarial
+[test] image_pool_upsert_atomic_and_register_dedup
+[test] image_prmi_roundtrip_order_scope_unmount_and_vsync_close
+[test] m02_1_external_root_and_initial_window_config
+[test] m02_1_clock_timers_and_last_key_handled_bridge
+  [ok] m02_child_popup_dismiss_requested_wire_and_callback (tag=31 56B, popup_id<=0 rejected, on_child_popup_dismiss->visible=0)
+  [ok] m03_2_f04_system_appearance_wire_and_v1_v2_lifecycle_compat (tag=32 56B, v1/v2 compat, 9/9 reentrancy)
+ENDURANCE_200_C11_PASS rounds=250 layout_hits=204557/785697 (26%) scene_recomp=419869 max_scene=845 blink4k_samples=7 blink4k_max_area=35.0 commit_bytes=45671440 shaped=101299/101299 lin_grad=250 rad_grad=250 path_fill=500 path_stroke=500 clip_path=250 box_shadow=750 image_ops=250 images=250/250 overlay_text_checks=750 rss_mb=[r0:29.22,r25:29.88,r50:29.92,r100:29.97,r150:29.97,r200:29.97,r250:30.08] drift_mb=0.20 slope_kb_r=0.92 tail_slope_kb_r=1.12 image_live=0 a11y_live=0 menu_live=0 text_live=0 runtime_clean=1
+C11_ROUNDTRIP_PASS tests=50 moonbit_init=1 bytes_rc=9494/9494 active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0 slot_live=0
+==> [native-hosts] Compiling macOS native host & demo app (clang -fobjc-arc -Wall -Wextra -Werror)...
+==> [native-hosts] Running macOS headless/offscreen native host pixel & lifecycle suite...
+==> Running macOS headless/offscreen native host pixel & lifecycle tests...
+  [ok] counter_app_root (AUTO/Metal, backend=MTLTexture, ct_alloc=4, ct_rel=4, ct_live=0, label_px=241)
+  [ok] counter_app_root (CG-fallback, backend=CGBitmapContext, ct_alloc=4, ct_rel=4, ct_live=0, label_px=241)
+  [ok] toggle_banner_root (Retina 2x 840x560, ct_alloc=3, ct_rel=3, ct_live=0, banner_px=2448)
+  [ok] utf16_probe ('A\0😀', non_white_px=378, emoji_chromatic_px=266, ct_live=0)
+  [ok] overlapping_damage_union_clip (r1=(255,127,127) overlap=(255,127,127) bbox_outside=(255,255,255))
+  [ok] resize_and_scale_change (1000x720, label_px=926, ct_live=0)
+  [ok] coretext_y_axis_upright (TTTT top=452>bot=264, LLLL bot=402>top=220, ct_live=0)
+  [ok] close_event_and_invalid_create_boundaries (ct_live_after_close=0, clean=1)
+  [ok] multiwindow_nswindow_isolation_aba (w1@1x + w2@2x + w3@1.5x gen=8->9, stale_rejects=6, clean=1)
+  [ok] live_resize_dpi_50_5px_seam (AUTO/Metal, seams=[1x:0,2x:0,1.25x:0], live_resizes=4, backing_changes=6, ct_live=0)
+  [ok] live_resize_dpi_50_5px_seam (CG-fallback, seams=[1x:0,2x:0,1.25x:0], live_resizes=4, backing_changes=6, ct_live=0)
+  [ok] goal3_shared_aba_user_tag_macos (s1=2 shared_b_px=481, aba_rel_delta=0, rebind_measures=0, ct_live=0)
+  [ok] goal3_frame_rejection_click_resync_macos (rejected=1, full_resync=1, clicks=2, ct_live=0)
+  [ok] goal3_surface_loss_cold_render_exact (AUTO/Metal, 525x375 787500 bytes memcmp==0, recoveries=2, ct_live=0)
+  [ok] goal3_surface_loss_cold_render_exact (CG-fallback, 525x375 787500 bytes memcmp==0, recoveries=2, ct_live=0)
+  [ok] goal3_async_gpu_early_close_deferred_cfrelease (ct_alloc=4, ct_rel=4, ct_live=0, violations=0)
+  [ok] m02_1_coretext_zero_reshape_layout_queries (measures=5, caret=20, sel=17, hit=8, ct_live=0)
+  [ok] m02_1_nstextinputclient_pasteboard_keys_scroll_drag_cursors (drawn_f0=91, ime=4, keys=5, scroll=2, ct_live=0)
+  [ok] m02_1_def04_ctrl_control_chars_do_not_hijack_special_keys (confirm=2, ct_live=0)
+  [ok] m02_2_workspace_deterministic_replay_parity (mounted=16, scopes=796, layout=286, scene=319, shaped=72, ct_live=0)
+  [ok] m02_2_ime_pixels_scroll_retina_reorder_offscreen_emoji_clipboard_undo [AUTO/Metal] (sub_1x=84, base_1x=56, sub_scroll=84, sub_2x=336, ct_live=0)
+  [ok] m02_2_ime_pixels_scroll_retina_reorder_offscreen_emoji_clipboard_undo [CG-fallback] (sub_1x=84, base_1x=56, sub_scroll=84, sub_2x=336, ct_live=0)
+  [ok] m02_2_4k_caret_blink_micro_damage_and_zero_remeasure (viewport=3840x2160, area_off=28.0, area_on=28.0, metal_px=45, caret_dark=12->40, ct_live=0)
+  [ok] m02_2_cross_edge_split_drag_focustrap_wheel_cursor_context_menu_and_exit (cursor_changes=13, hit_tests=2, ct_live=0)
+  [ok] m02_1_macos_a11y_counter_tree_coords_actions_pixels_and_focus_order (a11y_live=0, ct_live=0)
+  [ok] m02_1_macos_a11y_workspace_all_13_roles_5_actions_100k_bound_scroll_retina_and_modal (roles=13/13, peak_elems=118<=160, actions=11, rejected=2, a11y_live=0, ct_live=0)
+  [ok] m02_1_macos_a11y_multiwindow_isolation_and_full_reset (win_a=5, win_b=5, a11y_live=0)
+  [ok] m02_1_macos_native_menu_sync_shortcuts_popup_modal_and_rebuilds (cmds=8, rejected=4, rebuilds=8, live_pre=24, menu_live=0)
+  [ok] m02_1_macos_menu_multiwindow_isolation_n04 (menu_live=0, runtime_clean=1)
+  [ok] m02_1_macos_dnd_rounded_clip_scroll_pixels_payloads_and_modal [AUTO/Metal] (drag_evs=21, hl_files=5600, hl_text=6160, hl_hidden=6160, menu_live=0, ct_live=0)
+  [ok] m02_1_macos_dnd_rounded_clip_scroll_pixels_payloads_and_modal [CG-fallback] (drag_evs=21, hl_files=5600, hl_text=6160, hl_hidden=6160, menu_live=0, ct_live=0)
+  [ok] custom_app_root_entry_macos (non_black_px=600000, ct_live=0, menu_live=0, a11y_live=0)
+ENDURANCE_200_MACOS_PASS rounds=200 layout_hits=178006/630626 (28%) scene_recomp=383552 max_scene=845 blink4k_max_area=28.0 commit_bytes=47082272 ct_shaped=80892/80892 ct_retain_anomalies=0 grad_draws=4424 path_draws=8048 clip_paths=2012 shadow_draws=600 image_draws=2012 cg_images=200/200 overlay_text_checks=600 rss_mb=[r0:234.27,r25:240.80,r50:242.53,r100:243.28,r150:243.92,r200:215.08] drift_mb=-25.72 slope_kb_r=-150.49 ct_live=0 image_live=0 cg_image_live=0 a11y_live=0 menu_live=0 runtime_clean=1
+  [ok] m02_gradients (AUTO/Metal, lin=(247,7,0)->(0,253,1)->(0,5,251), rad=(253,0,2)->(0,0,255))
+  [ok] m02_gradients (CG-fallback, lin=(247,7,0)->(0,253,1)->(0,5,251), rad=(253,0,2)->(0,0,255))
+  [ok] m02_vector_path_and_clip (AUTO/Metal, nz_ctr=(230,26,26) eo_ctr=(255,255,255) clip_out=(255,255,255))
+  [ok] m02_vector_path_and_clip (CG-fallback, nz_ctr=(230,26,26) eo_ctr=(255,255,255) clip_out=(255,255,255))
+  [ok] m02_box_shadow (AUTO/Metal@1x, box_in=(127,127,255) sh_near=38 sh_mid=179 smooth=11 in_top=53 in_ctr=255)
+  [ok] m02_box_shadow (AUTO/Metal@2x, box_in=(127,127,255) sh_near=38 sh_mid=174 smooth=11 in_top=51 in_ctr=255)
+  [ok] m02_box_shadow (CG-fallback@1x, box_in=(127,127,255) sh_near=38 sh_mid=179 smooth=11 in_top=53 in_ctr=255)
+  [ok] m02_box_shadow (CG-fallback@2x, box_in=(127,127,255) sh_near=38 sh_mid=174 smooth=11 in_top=51 in_ctr=255)
+  [ok] m02_stroke_alignment (AUTO/Metal, Center/Inside/Outside Rect+RRect+Path verified)
+  [ok] m02_stroke_alignment (CG-fallback, Center/Inside/Outside Rect+RRect+Path verified)
+  [ok] m02_draw_image_and_pool (AUTO/Metal, cg_alloc=2 cg_rel=2 image_live=0)
+  [ok] m02_draw_image_and_pool (CG-fallback, cg_alloc=2 cg_rel=2 image_live=0)
+  [ok] m02_blend_modes (AUTO/Metal, norm=(255,0,255) mult=(0,0,255) scr=(153,0,153) add=(102,102,0))
+  [ok] m02_blend_modes (CG-fallback, norm=(255,0,255) mult=(0,0,255) scr=(153,0,153) add=(102,102,0))
+  [ok] m02_character_index_for_point (hits=[0,1,2,3,4,6,end=7], emoji_surrogate_safe=1, scrolled=2)
+  [ok] m02_def01_partial_damage_shadows (AUTO/Metal@1x, distant+transform+trail_only+inside_box+4K zero_artifact=1)
+  [ok] m02_def01_partial_damage_shadows (AUTO/Metal@2x, distant+transform+trail_only+inside_box+4K zero_artifact=1)
+  [ok] m02_def01_partial_damage_shadows (CG-fallback@1x, distant+transform+trail_only+inside_box+4K zero_artifact=1)
+  [ok] m02_def01_partial_damage_shadows (CG-fallback@2x, distant+transform+trail_only+inside_box+4K zero_artifact=1)
+  [ok] m01_macos_onscreen_window_shell (backend=1 metal_layer=1 presents=3 sync_tx=2)
+  [ok] m01_macos_onscreen_cg_fallback (draw_rect_frames=1 upright_parity=1)
+  [ok] m01_macos_vsync_100_mouse_move_coalescing (100 moves -> 1 commit, live_resize_sync=1)
+  [ok] m01_macos_run_loop_vsync_and_blink (dl_api=1 dl_ticks=3 fb_ticks=0 blink_ticks=3 frames=3 draws=3)
+  [ok] m01_macos_post_onscreen_headless_compatibility (visible=0 sync=1 clean=1)
+  [ok] m01_macos_workspace_phase2_showcase_pixels_and_interactions[AUTO/Metal] (grad+radial+bezier+clippath+image+shadows+tooltip+menu+editor_hv_dblclick clean=1)
+  [ok] m01_macos_workspace_phase2_showcase_pixels_and_interactions[CG-fallback] (grad+radial+bezier+clippath+image+shadows+tooltip+menu+editor_hv_dblclick clean=1)
+  [ok] p2_1_macos_other_mouse_side_buttons_back_forward_middle (back=2 forward=2 middle=4 drags=2 clean=1)
+  [ok] m01_2_macos_keydown_ime_input_context_and_option_chars (routed=10, dead_marked=1, ime=8, keys=9, ct_live=0)
+  [ok] m01_2_coretext_trailing_newline_empty_line_parity (lf_h=38.0 base_h=19.0 ct_live=0)
+  [ok] m01_2_macos_vsync_coalescing_ime_first_rect_zero_lag (flushes=3 dy=24.0 w1=10.9 w3=34.3)
+  [ok] m02_1_req06_macos_app_menu_slot0_and_key_window_gating (menu_live=0, runtime_clean=1)
+  [ok] m02_1_req06_macos_menu_command_source_and_f13_f24 (via_menu=1, via_accel=4, menu_live=0)
+  [ok] m02_1_req06_macos_focus_priority_standard_edit_shortcuts (editor_prio=8, menu_accel=11, menu_live=0)
+  [ok] m02_2_req05_macos_run_loop_surface_loss_auto_recovery (AUTO/Metal, entry=1 mid=1 cap=3/3 reset=1/2)
+  [ok] m02_2_req05_macos_run_loop_surface_loss_auto_recovery (CG-fallback, entry=1 mid=1 cap=3/3 reset=1/2)
+  [ok] m02_2_req07_macos_display_link_no_fallback (dl_api=1 dl_ticks=3 fb_ticks=0 | fallback_fb_ticks=3)
+  [ok] m02_2_req07_macos_caret_blink_idle_focus_and_resign_become_key (resumed_blinks=2, resumed_draws=3)
+  [ok] m01_2_macos_imageio_prmi_decode_update_scope_and_errors (AUTO/Metal, upserts=5, errors=4, cg_rel=5)
+  [ok] m01_2_macos_imageio_prmi_decode_update_scope_and_errors (CG-fallback, upserts=5, errors=4, cg_rel=5)
+  [ok] m01_2_macos_workspace_zero_manual_preregister_icon (AUTO/Metal, center=(236,36,164) outer=(67,56,202))
+  [ok] m01_2_macos_workspace_zero_manual_preregister_icon (CG-fallback, center=(236,36,164) outer=(67,56,202))
+  [ok] m02_2_macos_monotonic_clock_tooltip_smooth_scroll_and_idle_convergence (wait_skipped=31, smooth_frames=9, idle_vsync=0)
+  [ok] m02_2_macos_external_root_and_initial_window_config_passthrough (title/dark/constraints/CLI-override/smoke=OK)
+  [ok] m04_macos_a11y_identifier_roundtrip_unicode_update_and_teardown (counter/unicode/clear/hidden/teardown=OK)
+  [ok] m01_macos_sandwich_pixels_hittest_passthrough_and_clip_containers [AUTO/Metal] (overlap=red, uncovered=blue, base=green, clips=OK, clip_live=0)
+  [ok] m01_macos_sandwich_pixels_hittest_passthrough_and_clip_containers [CG-fallback] (overlap=red, uncovered=blue, base=green, clips=OK, clip_live=0)
+  [ok] m01_macos_focus_kvo_descendant_pullback_and_no_oscillation (desc=OK, ime_cancel=OK, pullbacks=3, osc=0)
+  [ok] m01_macos_dual_plane_defer_reject_resize_dpi_surface_loss_and_teardown (defer/reject/async_gpu/2x/surface_loss/churn50=OK, clip_live=0)
+  [ok] m01_def01_macos_split_overlay_toggle_resize_dpi_and_stale_clear [AUTO/Metal] (1->0->resize/2x/loss->1=OK, stale=0, clip_live=0)
+  [ok] m01_def01_macos_split_overlay_toggle_resize_dpi_and_stale_clear [CG-fallback] (1->0->resize/2x/loss->1=OK, stale=0, clip_live=0)
+  [ok] m01_def02_macos_overlay_only_failure_atomic_scene_held_and_async_gpu_resync (async/sync overlay-fail->resync->destroy: violations=0, leaked=0)
+  [ok] m01_def03_macos_deferred_split_overlay_toggle_lockstep_and_resync [sync] (1->0/0->0/0->1/ensure_slot_view: violations=0, leaked=0)
+  [ok] m01_def03_macos_deferred_split_overlay_toggle_lockstep_and_resync [async_gpu] (1->0/0->0/0->1/ensure_slot_view: violations=0, leaked=0)
+  [ok] m02_macos_child_nspanel_coords_ime_preservation_and_headless_guarantee (below_bottom=1, ime_preserved=1, headless_vis=0, popups_live=0)
+  [ok] m02_macos_child_nspanel_outside_click_anchor_layer1_and_outside_parent (anchor=exempt, clear=dismiss, layer1=dismiss+ext_click, outside_parent=dismiss_both, base_clicks=0)
+  [ok] m02_macos_child_nspanel_parent_move_resize_2x_dpi_and_destroy_sync (move+live_resize+prog_resize+2x_dpi+CLOSE=OK, popups_live=0)
+  [ok] m02_macos_deferred_lifecycle_delegate_queue_and_teardown_discard (delegate=OK, fallback=OK, mid_drain_discard=OK, undrained_destroy=OK, vsync_coalesce=OK, defer_multi_dismiss+close_req=OK)
+  [ok] m03_macos_video_nv12_colors_420v_vs_420f_checkerboard_and_stride_padding (y16=0/16 y235=255/235 cg_alloc=0 live=0)
+  [ok] m03_macos_video_contents_gravity_clip_overlay_and_cvpixelbuffer_bgra (aspect/fill/resize=OK, bgra+420v=OK, clip12+layer2_overlay=OK, live=0)
+  [ok] m03_macos_video_iosurface_fallback_dpi_resize_defer_and_invalid_args (cg_fallback+toggle+2x_dpi+loss+split_toggle+unrendered+deferred+CLOSE+invalid=OK)
+VIDEO_ENDURANCE_200_PASS rounds=200 frames=400 pool_recreates=350 video_slots_live=0 video_pools_live=0 video_buffers_live=0 video_layers_live=0 cg_image_live=0 runtime_clean=1 rss_delta_kb=13264
+  [ok] m04_def04_macos_overlapping_windows_outside_click_ownership (anchor_overlap_dismiss=1, popup_overlap_dismiss=1)
+  [ok] m04_macos_app_pthread_wake_0hz_idle_targeted_and_close_race (targeted=OK, broadcast=OK, close_race=OK, headless_vis=0)
+  [ok] m04_macos_app_close_requested_veto_approve_and_non_last_window (veto=2, non_last_keep_run=1, defer_last_exit=1, menu_switch=1, live=0)
+  [ok] m04_macos_app_deferred_lifecycle_mixed_open_popup_close_and_hooks (open+popup+title+veto+batch_close+terminate+single_run_loop=OK)
+  [ok] m04_macos_app_dual_window_video_popup_sandwich_headless_matrix (overlap_dismiss+video+wake+close+destroy=OK, live=0)
+  [ok] m01_1_f02_perform_key_equiv_shift_punctuation_and_dedup (sync, dedup=1, menu_accel=1, ct_live=0)
+  [ok] m01_1_f02_perform_key_equiv_shift_punctuation_and_dedup (vsync_coalescing, dedup=1, menu_accel=1, ct_live=0)
+  [ok] m02_1_f03_macos_user_timers_debouncer_scope_unmount_and_idle_pump (wait_skipped=13, idle_vsync=0)
+  [ok] m03_2_f04_macos_appearance_hot_switch_multiwindow_and_effective_appearance
+  [ok] m03_1_macos_editor_reactivity_focus_defaults_and_clipboard
+MACOS_HOST_PASS tests=103 moonbit_init=1 bytes_rc=9112/9112 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_live=0 video_slots_live=0 video_pools_live=0 video_buffers_live=0 runtime_clean=1
+==> [native-hosts] prism_demo_app moonbit_init defined symbol count: 1
+==> [native-hosts] Verifying prism_demo_app rejects invalid CLI arguments...
+==> [native-hosts] Running prism_demo_app smoke (AUTO/Metal): --smoke-exit-after-frames 3 --blink-ms 40
+MACOS_DEMO_SMOKE_PASS frames=3 backing_draws=3 total_backing_draws=5 blink_ticks=3 timed_out=0 backend=1 metal_layer=1 metal_presents=5 cg_draws=0 dl_api=1 dl_ticks=3 fb_ticks=0 appearance=0 moonbit_init=1 bytes_rc=5/5 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_draws=1 image_live=0 runtime_clean=1
+==> [native-hosts] Running prism_demo_app smoke (CG-fallback+dark): --backend cg --dark --width 900 --height 600 --smoke-exit-after-frames 3 --blink-ms 40
+MACOS_DEMO_SMOKE_PASS frames=3 backing_draws=3 total_backing_draws=5 blink_ticks=3 timed_out=0 backend=2 metal_layer=0 metal_presents=0 cg_draws=4 dl_api=1 dl_ticks=3 fb_ticks=0 appearance=2 moonbit_init=1 bytes_rc=5/5 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_draws=1 image_live=0 runtime_clean=1
+==> [native-hosts] Running non-Windows static & protocol checks for platforms/windows/...
+==> [native-hosts] Windows static & protocol boundary checks passed (WINDOWS_STATIC_OK).
+==> [native-hosts] Running out-of-repo multi-package moon.mod external consumer integration test...
+==> [external-app] Creating out-of-repo multi-package moon.mod consumer at /tmp/prism-ext-consumer-ODdPgR...
+EXTERNAL_CONSUMER_SCAFFOLD_OK pkgs=3
+==> [external-app] Generating thin root foreign_library wrapper for acme/ext_consumer...
+WRAPPER_GEN_OK exports=57 entry_pkg=acme/ext_consumer/entry mode=init-fn fn=init_external_app out_dir=/tmp/prism-ext-consumer-ODdPgR/wrap_work
+==> [external-app] Building external consumer release foreign_library archive...
+Finished. moon: ran 75 tasks, now up to date
+==> [external-app] External consumer archive audit OK: moonbit_init=1 exported=57/57
+==> [external-app] Compiling & running C11 ABI external consumer verifier (clang -std=c11 -Wall -Wextra -Werror)...
+EXTERNAL_APP_C11_PASS images=3 draw_image_ops=3 tooltip_500ms=1 editor_scroll_delta=48.0 menu_cmd=1 moonbit_init=1 bytes_rc=3/3 image_live=0 text_live=0 runtime_clean=1
+==> [external-app] Packaging standalone macOS .app via scripts/build-macos-app.sh...
+==> [build-macos-app] Generating thin root foreign_library wrapper...
+WRAPPER_GEN_OK exports=57 entry_pkg=acme/ext_consumer/entry mode=init-fn fn=init_external_app out_dir=/tmp/prism-macos-app-Bc3eAd/work
+==> [build-macos-app] Building single release foreign_library archive...
+Finished. moon: ran 75 tasks, now up to date
+==> [build-macos-app] Archive symbol audit OK: moonbit_init=1 exported=57/57
+==> [build-macos-app] Compiling macOS native host & launcher...
+==> [build-macos-app] Linking standalone executable...
+==> [build-macos-app] Final binary symbol audit OK: moonbit_init=1
+MACOS_APP_BUNDLE_OK bundle=/private/tmp/prism-ext-consumer-ODdPgR/macos_bundle_out/AcmeExternalApp.app executable=/private/tmp/prism-ext-consumer-ODdPgR/macos_bundle_out/AcmeExternalApp.app/Contents/MacOS/AcmeExternalApp moonbit_init=1 exported=57/57
+==> [external-app] Running packaged .app onscreen smoke test (WindowConfig passthrough + 3 images + zero leaks)...
+MACOS_DEMO_SMOKE_PASS frames=3 backing_draws=3 total_backing_draws=4 blink_ticks=3 timed_out=0 backend=1 metal_layer=1 metal_presents=4 cg_draws=0 dl_api=1 dl_ticks=3 fb_ticks=0 appearance=2 moonbit_init=1 bytes_rc=4/4 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_draws=3 image_live=0 runtime_clean=1
+sandbox_extension_issue_file_to_process failed for /tmp/prism-ext-consumer-ODdPgR/macos_bundle_out/AcmeExternalApp.app: 1 (Operation not permitted)
+==> [external-app] Compiling & running macOS real host behavior/pixel verifier...
+EXTERNAL_APP_MACOS_PASS images=3 pixels_ok=1 tooltip_500ms=1 editor_scroll_delta=48.0 ed_diff=24706 menu_cmd=1 moonbit_init=1 bytes_rc=5/5 image_live=0 cg_image_live=0 ct_live=0 menu_live=0 a11y_live=0 runtime_clean=1
+==> [external-app] Running --extra-export-pkg positive/negative contrast suite (6 categories)...
+EXTRA_EXPORT_CONTRAST_PASS categories=6
+==> [external-app] Running multi-file --extra-export-pkg + --extra-member E2E...
+WRAPPER_GEN_OK exports=60 entry_pkg=acme/ext_consumer/entry mode=init-fn fn=init_external_app out_dir=/tmp/prism-ext-consumer-ODdPgR/extra_wrap_work
+Finished. moon: ran 77 tasks, now up to date
+==> [external-app] Extra-export joint archive audit OK: moonbit_init=1 exported=60/60
+==> [external-app] Stripped-symbol negative audit rejection OK
+EXTERNAL_EXTRA_EXPORTS_C11_PASS ping=70 push_bytes=275 plugin_mix=250 init_cfg_after_ext=1 moonbit_init=1 runtime_clean=1
+==> [external-app] Packaging standalone macOS .app with --extra-export-pkg & --extra-member...
+==> [build-macos-app] Generating thin root foreign_library wrapper...
+WRAPPER_GEN_OK exports=60 entry_pkg=acme/ext_consumer/entry mode=init-fn fn=init_external_app out_dir=/tmp/prism-macos-app-LvxapX/work
+==> [build-macos-app] Building single release foreign_library archive...
+Finished. moon: ran 77 tasks, now up to date
+==> [build-macos-app] Archive symbol audit OK: moonbit_init=1 exported=60/60
+==> [build-macos-app] Compiling macOS native host & launcher...
+==> [build-macos-app] Linking standalone executable...
+==> [build-macos-app] Final binary symbol audit OK: moonbit_init=1
+MACOS_APP_BUNDLE_OK bundle=/private/tmp/prism-ext-consumer-ODdPgR/macos_extra_bundle_out/AcmeExtraExportsApp.app executable=/private/tmp/prism-ext-consumer-ODdPgR/macos_extra_bundle_out/AcmeExtraExportsApp.app/Contents/MacOS/AcmeExtraExportsApp moonbit_init=1 exported=60/60
+MACOS_DEMO_SMOKE_PASS frames=2 backing_draws=2 total_backing_draws=3 blink_ticks=2 timed_out=0 backend=1 metal_layer=1 metal_presents=3 cg_draws=0 dl_api=1 dl_ticks=2 fb_ticks=0 appearance=2 moonbit_init=1 bytes_rc=3/3 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_draws=3 image_live=0 runtime_clean=1
+sandbox_extension_issue_file_to_process failed for /tmp/prism-ext-consumer-ODdPgR/macos_extra_bundle_out/AcmeExtraExportsApp.app: 1 (Operation not permitted)
+==> [external-app] Packaging standalone macOS .app with --principal-class, --extra-native-src (.mm/.m/.cc/.cpp/.c), --extra-cflags, --extra-ldflags & --custom-main...
+==> [build-macos-app] Generating thin root foreign_library wrapper...
+WRAPPER_GEN_OK exports=60 entry_pkg=acme/ext_consumer/entry mode=init-fn fn=init_external_app out_dir=/tmp/prism-macos-app-uY1Ckq/work
+==> [build-macos-app] Building single release foreign_library archive...
+Finished. moon: ran 77 tasks, now up to date
+==> [build-macos-app] Archive symbol audit OK: moonbit_init=1 exported=60/60
+==> [build-macos-app] Compiling macOS native host & launcher...
+==> [build-macos-app] Linking standalone executable...
+==> [build-macos-app] Final binary symbol audit OK: moonbit_init=1
+MACOS_APP_BUNDLE_OK bundle=/private/tmp/prism-ext-consumer-ODdPgR/macos_custom_bundle_out/AcmeCustomNativeApp.app executable=/private/tmp/prism-ext-consumer-ODdPgR/macos_custom_bundle_out/AcmeCustomNativeApp.app/Contents/MacOS/AcmeCustomNativeApp moonbit_init=1 exported=60/60
+==> [external-app] Executing custom-main + NSPrincipalClass + .mm/.cc/.cpp/.c/.m .app binary (HEADLESS)...
+EXTERNAL_MACOS_CUSTOM_APP_PASS principal_class=AcmeCustomApplication ping=70 cxx=1 custom_main=1 extra_cflags=1 extra_ldflags=1 video_live=0 app_live=0 moonbit_init=1 bytes_rc=1/1 runtime_clean=1
+sandbox_extension_issue_file_to_process failed for /tmp/prism-ext-consumer-ODdPgR/macos_custom_bundle_out/AcmeCustomNativeApp.app: 1 (Operation not permitted)
+==> [external-app] Running negative fail-fast validation checks for scripts/build-macos-app.sh...
+  [neg-ok] invalid_principal_digit (exit=2)
+  [neg-ok] invalid_principal_dash (exit=2)
+  [neg-ok] custom_main_without_src (exit=2)
+  [neg-ok] missing_extra_native_src (exit=1)
+  [neg-ok] dir_as_extra_native_src (exit=1)
+  [neg-ok] unsupported_extra_native_ext (exit=2)
+  [neg-ok] unterminated_extra_cflags_quote (exit=2)
+  [neg-ok] whitespace_extra_ldflags (exit=2)
+EXTERNAL_MACOS_BUILD_NEG_PASS cases=8
+EXTERNAL_APP_INTEGRATION_PASS os=Darwin moonbit_init=1 exported=57/57 extra_exports=moonbit_init=1 exported=60/60
+==> [native-hosts] All requested native host checks passed.
+==> All prism CI gates passed.

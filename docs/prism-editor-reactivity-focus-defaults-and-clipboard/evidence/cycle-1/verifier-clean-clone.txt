@@ -1,0 +1,29 @@
+# Cycle 1 Independent Clean-Clone Verification (Commit 6166698)
+
+Verified commit: 6166698267866326594f73e4a7138bfbfda89d79
+Environment: independent temporary clean clone + scripts/ensure-deps.sh (read-only upstreams)
+
+## Gates & Static Checks
+- moon fmt --check ./src README.mbt.md: exit 0
+- bash scripts/update-mbti.sh && git diff --exit-code -- 'src/**/pkg.generated.mbti': exit 0 (0 drift)
+- bash scripts/check-rc-cleanup.sh --self-test: RC_CLEANUP_SELF_TEST_PASS cases=24 negative_rejected=19 positive_passed=5 temp_cleaned=1
+- bash scripts/check-rc-cleanup.sh: RC_CLEANUP_PASS files=41 audited_structs=31 closure_enums=2 violations=0 unknown=0
+- bash scripts/check-docs.sh: DOCS_CHECK_PASS docs=4 links=81 scanned_files=167 root_pub=1 app_leaks=0
+- grep -rn 'on_key_preview' src/: 0 hits
+- grep -rn '@delta|@core.Runtime|SignalId' src/editor/state.mbt: 0 hits
+- grep -rn 'Scoped' src/editor/view.mbt: 0 hits
+- private-path scan on docs/prism-editor-reactivity-focus-defaults-and-clipboard/: 0 hits
+
+## Tri-Target Check & Test (./src/focus ./src/editor ./src/widgets ./src/app)
+- native (--deny-warn): Total tests: 171, passed: 171, failed: 0
+  ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+- js (--deny-warn): Total tests: 171, passed: 171, failed: 0
+  ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+- wasm-gc (--deny-warn): Total tests: 171, passed: 171, failed: 0
+  ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+
+## Read-Only Upstream Cleanliness
+- .deps/delta dirty: 0
+- .deps/layout dirty: 0
+- .deps/locus dirty: 0
+- .deps/headless dirty: 0

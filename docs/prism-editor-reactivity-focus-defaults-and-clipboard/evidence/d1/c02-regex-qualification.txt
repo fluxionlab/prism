@@ -1,0 +1,14 @@
+=== C-02 Revised Forbidden Regex Qualification ===
+Pattern: (^|[^A-Za-z0-9_])(mark_editor_visuals_dirty(_by_focus)?|visuals_dirty)([^A-Za-z0-9_]|$)
+--- Positive control (baseline src/app/ hits) ---
+baseline_hits=28
+src/app/session.mbt:918:    if ed.view.is_alive() && (patch_count > 0 || ed.visuals_dirty) {
+src/app/session.mbt:919:      ed.visuals_dirty = false
+src/app/session.mbt:1267:              ed.visuals_dirty = true
+src/app/session.mbt:1385:            ed.visuals_dirty = true
+src/app/session.mbt:1394:            ed.visuals_dirty = true
+src/app/session.mbt:1402:            ed.visuals_dirty = true
+--- Negative control (legal R-03 API calls must match 0) ---
+legal_api_hits=0
+--- Positive sample control (forbidden patterns must match 4) ---
+forbidden_sample_hits=4
