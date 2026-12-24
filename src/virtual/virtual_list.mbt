@@ -241,6 +241,8 @@ pub struct VirtualList[T, K] {
   priv mut pending_item_updates : Map[K, Unit]
   priv mut pending_replace_all_items : Bool
   priv mut subscription : @delta.PatchSubscription?
+  priv mut viewport_size_effect : @delta.EffectHandle?
+  priv mut pending_scroll_into_view_key : K?
   priv mut last_error : VirtualListError[K]?
   priv mut total_mounts : Int32
   priv mut total_unmounts : Int32
@@ -416,6 +418,8 @@ pub fn[T, K : Hash + Eq] VirtualList::try_new(
     pending_item_updates: Map([]),
     pending_replace_all_items: false,
     subscription: None,
+    viewport_size_effect: None,
+    pending_scroll_into_view_key: None,
     last_error: None,
     total_mounts: 0,
     total_unmounts: 0,
@@ -441,6 +445,14 @@ pub fn[T, K : Hash + Eq] VirtualList::try_new(
       }
       None => ()
     }
+    match list.viewport_size_effect {
+      Some(eff) => {
+        eff.dispose()
+        list.viewport_size_effect = None
+      }
+      None => ()
+    }
+    list.pending_scroll_into_view_key = None
     list.key_of = None
     list.estimate_height = None
     list.render_row = None
@@ -913,6 +925,7 @@ fn[T, K : Hash + Eq] VirtualList::apply_replace_all(
   }
   self.heights.replace_all(next_heights)
   self.pending_replace_all_items = true
+  self.pending_scroll_into_view_key = None
 
   self.apply_anchor(anchor)
   Ok(())
@@ -926,6 +939,7 @@ fn[T, K : Hash + Eq] VirtualList::apply_clear(self : VirtualList[T, K]) -> Unit 
   self.pinned_keys.clear()
   self.heights.clear()
   self.scroll_y = 0.0
+  self.pending_scroll_into_view_key = None
 }
 
 ///|
@@ -1201,6 +1215,7 @@ pub fn[T, K : Hash + Eq] VirtualList::sync_measured_heights(
     }
   }
   if updates.is_empty() {
+    self.pending_scroll_into_view_key = None
     return 0
   }
   let anchor = self.capture_anchor()
@@ -1213,8 +1228,43 @@ pub fn[T, K : Hash + Eq] VirtualList::sync_measured_heights(
   }
   if changed > 0 {
     self.height_writebacks += changed
-    self.apply_anchor(anchor)
+    let mut applied_target = false
+    match self.pending_scroll_into_view_key {
+      Some(target_key) =>
+        match self.index_of_key(target_key) {
+          Some(target_idx) => {
+            let vh = self.viewport_height
+            if vh > 0.0 {
+              let h = self.heights
+                .height_at(target_idx)
+                .unwrap_or(self.default_row_height)
+              let top = self.heights.offset_of(target_idx)
+              let cur = self.scroll_y
+              let desired = if top < cur || h > vh {
+                top
+              } else if top + h > cur + vh {
+                top + h - vh
+              } else {
+                cur
+              }
+              let next_y = clamp_double(desired, 0.0, self.max_scroll_y())
+              if next_y != self.scroll_y {
+                self.scroll_y = next_y
+                self.anchor_adjustments += 1
+              }
+              applied_target = true
+            }
+          }
+          None => self.pending_scroll_into_view_key = None
+        }
+      None => ()
+    }
+    if !applied_target {
+      self.apply_anchor(anchor)
+    }
     self.reconcile()
+  } else {
+    self.pending_scroll_into_view_key = None
   }
   changed
 }
@@ -1281,6 +1331,8 @@ pub fn[T, K : Hash + Eq] VirtualList::sync_layout_from_root(
     }
     updated_row_heights += changed
   }
+
+  self.pending_scroll_into_view_key = None
 
   {
     passes,
@@ -1421,6 +1473,7 @@ pub fn[T, K : Hash + Eq] VirtualList::set_scroll_y(
   if !self.is_live() {
     return self.scroll_y
   }
+  self.pending_scroll_into_view_key = None
   let target = clamp_double(y, 0.0, self.max_scroll_y())
   self.scroll_y = target
   self.reconcile()
@@ -1453,6 +1506,7 @@ pub fn[T, K : Hash + Eq] VirtualList::set_scroll_offset(
   if !self.is_live() {
     return (self.scroll_x, self.scroll_y)
   }
+  self.pending_scroll_into_view_key = None
   self.scroll_x = clamp_double(x, 0.0, self.max_scroll_x())
   self.scroll_y = clamp_double(y, 0.0, self.max_scroll_y())
   self.reconcile()
@@ -1472,13 +1526,97 @@ pub fn[T, K : Hash + Eq] VirtualList::scroll_by(
 }
 
 ///|
+/// Clears any pending target recorded by `scroll_index_into_view` so subsequent
+/// height writebacks use default anchor preservation.
+pub fn[T, K] VirtualList::clear_pending_scroll_into_view(
+  self : VirtualList[T, K],
+) -> Unit {
+  self.pending_scroll_into_view_key = None
+}
+
+///|
+/// Computes the next target row index for a page-up (`direction < 0`) or
+/// page-down (`direction > 0`) navigation step from `current_index`, using
+/// `FenwickHeights` offsets and a stride of
+/// `max(1.0, viewport_height - default_row_height)`.
+///
+/// Returns `-1` when the list is empty; guarantees at least 1 row of forward
+/// or backward progress (when not already at the list boundary) even when a
+/// single row exceeds the page stride.
+pub fn[T, K] VirtualList::page_step_index(
+  self : VirtualList[T, K],
+  current_index : Int32,
+  direction : Int32,
+) -> Int32 {
+  let n = self.keys.length()
+  if n <= 0 {
+    return -1
+  }
+  let cur = if current_index < 0 {
+    0
+  } else if current_index >= n {
+    n - 1
+  } else {
+    current_index
+  }
+  if direction == 0 {
+    return cur
+  }
+  let raw_step = self.viewport_height - self.default_row_height
+  let step = if raw_step > 1.0 { raw_step } else { 1.0 }
+  let cur_offset = self.heights.offset_of(cur)
+  if direction > 0 {
+    if cur >= n - 1 {
+      return n - 1
+    }
+    let raw_idx = self.heights.find_index_at_offset(cur_offset + step)
+    let clamped = if raw_idx < 0 {
+      0
+    } else if raw_idx >= n {
+      n - 1
+    } else {
+      raw_idx
+    }
+    if clamped <= cur {
+      cur + 1
+    } else {
+      clamped
+    }
+  } else {
+    if cur <= 0 {
+      return 0
+    }
+    let target_offset = cur_offset - step
+    let raw_idx = if target_offset <= 0.0 {
+      0
+    } else {
+      self.heights.find_index_at_offset(target_offset)
+    }
+    let clamped = if raw_idx < 0 {
+      0
+    } else if raw_idx >= n {
+      n - 1
+    } else {
+      raw_idx
+    }
+    if clamped >= cur {
+      cur - 1
+    } else {
+      clamped
+    }
+  }
+}
+
+///|
 /// Scrolls vertically by the minimum amount needed so that row `index` is
 /// completely inside the viewport.
 ///
 /// - Returns `false` without changing `scroll_y` when disposed, `index` is
 ///   out of bounds, or `viewport_height <= 0.0`.
 /// - Keeps `scroll_y` unchanged (zero jitter) and returns `true` when the row
-///   already lies completely within `[scroll_y, scroll_y + viewport_height]`.
+///   already lies completely within `[scroll_y, scroll_y + viewport_height]`,
+///   while still recording the target key so same-frame height writebacks keep
+///   the row's bottom edge unclipped.
 /// - Aligns the row's top edge to the viewport top when above the viewport or
 ///   when the row is taller than the viewport (`row_height > viewport_height`).
 /// - Aligns the row's bottom edge to the viewport bottom when below the
@@ -1500,14 +1638,66 @@ pub fn[T, K : Hash + Eq] VirtualList::scroll_index_into_view(
   }
   let top = self.heights.offset_of(index)
   let cur = self.scroll_y
+  self.pending_scroll_into_view_key = self.key_at(index)
   if top >= cur && top + h <= cur + vh {
     return true
   }
   let target = if top < cur || h > vh { top } else { top + h - vh }
   if target != cur {
-    ignore(self.set_scroll_y(target))
+    let clamped = clamp_double(target, 0.0, self.max_scroll_y())
+    self.scroll_y = clamped
+    self.reconcile()
   }
   true
+}
+
+///|
+/// Reactively binds this `VirtualList`'s viewport `(width, height)` to a
+/// closure (for example `() => (split.pane_b_width(), split.pane_b_height())`).
+///
+/// The effect is owned by `self.scope()`, replaces and disposes any previous
+/// binding on rebind, and cleans up automatically on disposal.
+pub fn[T, K : Hash + Eq] VirtualList::bind_viewport_size(
+  self : VirtualList[T, K],
+  get_size : () -> (Double, Double),
+  scheduler? : &@delta.Scheduler,
+) -> Unit {
+  if !self.is_live() {
+    return
+  }
+  match self.viewport_size_effect {
+    Some(prev) => {
+      prev.dispose()
+      self.viewport_size_effect = None
+    }
+    None => ()
+  }
+  let eff = self.list_scope.with_scope(() => {
+    match scheduler {
+      Some(sched) =>
+        @delta.autorun_with_options(self.rt, scheduler=sched, _ctx => {
+          if !self.is_live() {
+            return
+          }
+          let (w, h) = get_size()
+          self.set_viewport_size(w, h)
+        })
+      None =>
+        @delta.autorun(self.rt, () => {
+          if !self.is_live() {
+            return
+          }
+          let (w, h) = get_size()
+          self.set_viewport_size(w, h)
+        })
+    }
+  })
+  if !self.is_live() {
+    eff.dispose()
+    self.viewport_size_effect = None
+  } else {
+    self.viewport_size_effect = Some(eff)
+  }
 }
 
 ///|
@@ -1577,7 +1767,24 @@ pub fn[T, K] VirtualList::dispose(self : VirtualList[T, K]) -> Unit {
     return
   }
   self.disposed = true
+  self.pending_scroll_into_view_key = None
   self.list_scope.dispose()
+}
+
+///|
+/// Returns the owned `@delta.OwnerScope` of this `VirtualList`.
+pub fn[T, K] VirtualList::scope(
+  self : VirtualList[T, K],
+) -> @delta.OwnerScope {
+  self.list_scope
+}
+
+///|
+/// Returns the configured maximum measured-height convergence passes (`0..=4`).
+pub fn[T, K] VirtualList::max_height_convergence_passes(
+  self : VirtualList[T, K],
+) -> Int32 {
+  self.max_height_convergence_passes
 }
 
 ///|

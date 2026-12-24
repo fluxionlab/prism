@@ -1171,6 +1171,7 @@ pub fn[T, K : Hash + Eq] virtual_list(
   render_row~ : (@virtual.VirtualRowCtx[T, K]) -> Unit,
   estimate_height~ : ((T) -> Double)? = None,
   wheel_scroll? : Bool,
+  viewport_size? : () -> (Double, Double),
   on_error~ : ((@virtual.VirtualListError[K]) -> Unit)? = None,
 ) -> Result[@virtual.VirtualList[T, K], @virtual.VirtualListError[K]] {
   let enable_wheel = match wheel_scroll {
@@ -1182,22 +1183,39 @@ pub fn[T, K : Hash + Eq] virtual_list(
   } else {
     None
   }
-  @virtual.VirtualList::try_new(
-    ctx.core.rt,
-    ctx.core.layout,
-    ctx.core.scene,
-    items,
-    owner=ctx.owner,
-    config~,
-    key_of~,
-    render_row~,
-    estimate_height~,
-    parent_layout=ctx.parent_layout,
-    parent_scene=ctx.parent_scene,
-    scheduler=ctx.core.scheduler,
-    router?,
-    on_error~,
-  )
+  match
+    @virtual.VirtualList::try_new(
+      ctx.core.rt,
+      ctx.core.layout,
+      ctx.core.scene,
+      items,
+      owner=ctx.owner,
+      config~,
+      key_of~,
+      render_row~,
+      estimate_height~,
+      parent_layout=ctx.parent_layout,
+      parent_scene=ctx.parent_scene,
+      scheduler=ctx.core.scheduler,
+      router?,
+      on_error~,
+    ) {
+    Ok(list) => {
+      ctx.core.register_virtual_container(
+        list.scope(),
+        max_passes=list.max_height_convergence_passes(),
+        () => list.sync_measured_heights(),
+        () => list.clear_pending_scroll_into_view(),
+      )
+      match viewport_size {
+        Some(get_size) =>
+          list.bind_viewport_size(get_size, scheduler=ctx.scheduler())
+        None => ()
+      }
+      Ok(list)
+    }
+    Err(err) => Err(err)
+  }
 }
 
 ///|
@@ -1216,6 +1234,7 @@ pub fn[T, K : Hash + Eq] virtual_table(
   render_header_cell~ : ((@virtual.TableHeaderCellCtx) -> Unit)? = None,
   estimate_height~ : ((T) -> Double)? = None,
   wheel_scroll? : Bool,
+  viewport_size? : () -> (Double, Double),
   on_error~ : ((@virtual.VirtualListError[K]) -> Unit)? = None,
 ) -> Result[@virtual.VirtualTable[T, K], @virtual.VirtualTableError[K]] {
   let enable_wheel = match wheel_scroll {
@@ -1227,24 +1246,41 @@ pub fn[T, K : Hash + Eq] virtual_table(
   } else {
     None
   }
-  @virtual.VirtualTable::try_new(
-    ctx.core.rt,
-    ctx.core.layout,
-    ctx.core.scene,
-    items,
-    columns~,
-    owner=ctx.owner,
-    config~,
-    key_of~,
-    render_cell~,
-    render_header_cell~,
-    estimate_height~,
-    parent_layout=ctx.parent_layout,
-    parent_scene=ctx.parent_scene,
-    scheduler=ctx.core.scheduler,
-    router?,
-    on_error~,
-  )
+  match
+    @virtual.VirtualTable::try_new(
+      ctx.core.rt,
+      ctx.core.layout,
+      ctx.core.scene,
+      items,
+      columns~,
+      owner=ctx.owner,
+      config~,
+      key_of~,
+      render_cell~,
+      render_header_cell~,
+      estimate_height~,
+      parent_layout=ctx.parent_layout,
+      parent_scene=ctx.parent_scene,
+      scheduler=ctx.core.scheduler,
+      router?,
+      on_error~,
+    ) {
+    Ok(table) => {
+      ctx.core.register_virtual_container(
+        table.scope(),
+        max_passes=table.max_height_convergence_passes(),
+        () => table.sync_measured_heights(),
+        () => table.clear_pending_scroll_into_view(),
+      )
+      match viewport_size {
+        Some(get_size) =>
+          table.bind_viewport_size(get_size, scheduler=ctx.scheduler())
+        None => ()
+      }
+      Ok(table)
+    }
+    Err(err) => Err(err)
+  }
 }
 
 ///|
@@ -1260,6 +1296,7 @@ pub fn[T, K : Hash + Eq] virtual_tree(
   render_row~ : (@virtual.TreeRowCtx[T, K]) -> Unit,
   estimate_height~ : ((T, Int32) -> Double)? = None,
   wheel_scroll? : Bool,
+  viewport_size? : () -> (Double, Double),
   on_error~ : ((@virtual.VirtualTreeError[K]) -> Unit)? = None,
 ) -> Result[@virtual.VirtualTree[T, K], @virtual.VirtualTreeError[K]] {
   let enable_wheel = match wheel_scroll {
@@ -1271,20 +1308,38 @@ pub fn[T, K : Hash + Eq] virtual_tree(
   } else {
     None
   }
-  @virtual.VirtualTree::try_new(
-    ctx.core.rt,
-    ctx.core.layout,
-    ctx.core.scene,
-    roots~,
-    owner=ctx.owner,
-    config~,
-    render_row~,
-    estimate_height~,
-    parent_layout=ctx.parent_layout,
-    parent_scene=ctx.parent_scene,
-    router?,
-    on_error~,
-  )
+  match
+    @virtual.VirtualTree::try_new(
+      ctx.core.rt,
+      ctx.core.layout,
+      ctx.core.scene,
+      roots~,
+      owner=ctx.owner,
+      config~,
+      render_row~,
+      estimate_height~,
+      parent_layout=ctx.parent_layout,
+      parent_scene=ctx.parent_scene,
+      scheduler=ctx.core.scheduler,
+      router?,
+      on_error~,
+    ) {
+    Ok(tree) => {
+      ctx.core.register_virtual_container(
+        tree.scope(),
+        max_passes=tree.max_height_convergence_passes(),
+        () => tree.sync_measured_heights(),
+        () => tree.clear_pending_scroll_into_view(),
+      )
+      match viewport_size {
+        Some(get_size) =>
+          tree.bind_viewport_size(get_size, scheduler=ctx.scheduler())
+        None => ()
+      }
+      Ok(tree)
+    }
+    Err(err) => Err(err)
+  }
 }
 
 ///|

@@ -148,6 +148,14 @@ priv struct RegisteredTooltip {
 }
 
 ///|
+priv struct RegisteredVirtualSync {
+  id : Int32
+  max_passes : Int32
+  sync_fn : @delta.ScopedCell[() -> Int32]
+  clear_target_fn : @delta.ScopedAction
+}
+
+///|
 priv struct AppCore {
   rt : @delta.Runtime
   scheduler : @delta.QueueScheduler
@@ -172,6 +180,7 @@ priv struct AppCore {
   overlay_layers : Array[RegisteredOverlayLayer]
   scroll_views : Array[RegisteredScrollView]
   tooltips : Array[RegisteredTooltip]
+  virtual_containers : Array[RegisteredVirtualSync]
   clipboard_write : Ref[((String) -> Bool)?]
   clipboard_read : Ref[(() -> String?)?]
   in_memory_clipboard : Ref[String]
@@ -931,6 +940,42 @@ fn AppCore::register_tooltip(
     for i = 0; i < self.tooltips.length(); i = i + 1 {
       if self.tooltips[i].id == id {
         ignore(self.tooltips.remove(i))
+        break
+      }
+    }
+  })
+}
+
+///|
+fn AppCore::register_virtual_container(
+  self : AppCore,
+  scope : @delta.OwnerScope,
+  max_passes~ : Int32,
+  sync_measured_heights : () -> Int32,
+  clear_pending_scroll_into_view : () -> Unit,
+) -> Unit {
+  if !scope.is_alive() || self.disposed {
+    return
+  }
+  let id = self.next_hook_id
+  self.next_hook_id = id + 1
+  let sync_fn = @delta.ScopedCell::new(
+    self.rt,
+    sync_measured_heights,
+    owner=scope,
+  )
+  let clear_target_fn = @delta.ScopedAction::new(
+    self.rt,
+    clear_pending_scroll_into_view,
+    owner=scope,
+  )
+  self.virtual_containers.push({ id, max_passes, sync_fn, clear_target_fn })
+  scope.on_cleanup(() => {
+    sync_fn.clear()
+    clear_target_fn.clear()
+    for i = 0; i < self.virtual_containers.length(); i = i + 1 {
+      if self.virtual_containers[i].id == id {
+        ignore(self.virtual_containers.remove(i))
         break
       }
     }

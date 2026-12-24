@@ -454,6 +454,7 @@ pub fn AppSession::new_with_runtime(
     overlay_layers: [],
     scroll_views: [],
     tooltips: [],
+    virtual_containers: [],
     clipboard_write: Ref(None),
     clipboard_read: Ref(None),
     in_memory_clipboard: Ref(""),
@@ -897,16 +898,72 @@ pub fn AppSession::render_frame_wire(
   let w = self.core.viewport_w.peek()
   let h = self.core.viewport_h.peek()
   let scale = self.core.scale_factor.peek()
-  let layout_result = self.core.layout.compute_incremental(
+  let space_w = @layout.AvailableSpace::definite(w)
+  let space_h = @layout.AvailableSpace::definite(h)
+  let pass0_result = self.core.layout.compute_incremental(
     self.root_layout,
-    @layout.AvailableSpace::definite(w),
-    @layout.AvailableSpace::definite(h),
+    space_w,
+    space_h,
     measurer,
     scale_factor=scale,
   )
-  let patch_count = layout_result.patches.length()
-  if patch_count > 0 {
-    self.apply_layout_patches(layout_result.patches)
+  let pass0_patches = pass0_result.patches.length()
+  if pass0_patches > 0 {
+    self.apply_layout_patches(pass0_result.patches)
+  }
+  let mut total_patches = pass0_patches
+  let mut total_upserts = pass0_result.stats.emitted_upserts
+  let mut total_removes = pass0_result.stats.emitted_removes
+  let mut total_visited = pass0_result.stats.visited_nodes
+  let mut total_cache_hits = pass0_result.stats.layout_cache_hits
+  let mut total_text_measures = pass0_result.stats.text_measure_calls
+  if pass0_patches > 0 && !self.core.virtual_containers.is_empty() {
+    for conv_pass = 0; conv_pass < 4; conv_pass = conv_pass + 1 {
+      let snapshot = self.core.virtual_containers.copy()
+      let mut eligible_count = 0
+      let mut total_changed = 0
+      for entry in snapshot {
+        if conv_pass < entry.max_passes {
+          match entry.sync_fn.get() {
+            Some(sync_cb) => {
+              eligible_count = eligible_count + 1
+              total_changed = total_changed + sync_cb()
+            }
+            None => ()
+          }
+        }
+      }
+      if eligible_count == 0 || total_changed <= 0 {
+        break
+      }
+      self.core.scheduler.flush()
+      let pass_result = self.core.layout.compute_incremental(
+        self.root_layout,
+        space_w,
+        space_h,
+        measurer,
+        scale_factor=scale,
+      )
+      let p = pass_result.patches.length()
+      total_patches = total_patches + p
+      total_upserts = total_upserts + pass_result.stats.emitted_upserts
+      total_removes = total_removes + pass_result.stats.emitted_removes
+      total_visited = total_visited + pass_result.stats.visited_nodes
+      total_cache_hits = total_cache_hits + pass_result.stats.layout_cache_hits
+      total_text_measures = total_text_measures +
+        pass_result.stats.text_measure_calls
+      if p > 0 {
+        self.apply_layout_patches(pass_result.patches)
+      }
+    }
+  }
+  if !self.core.virtual_containers.is_empty() {
+    let snapshot = self.core.virtual_containers.copy()
+    for entry in snapshot {
+      ignore(entry.clear_target_fn.run())
+    }
+  }
+  if total_patches > 0 {
     let scroll_views = self.core.scroll_views.copy()
     for entry in scroll_views {
       if !entry.scroll_view.is_disposed() {
@@ -915,7 +972,7 @@ pub fn AppSession::render_frame_wire(
     }
   }
   for ed in self.core.editors {
-    if ed.view.is_alive() && (patch_count > 0 || ed.view.needs_visual_sync()) {
+    if ed.view.is_alive() && (total_patches > 0 || ed.view.needs_visual_sync()) {
       ed.view.sync_visuals()
     }
   }
@@ -946,7 +1003,7 @@ pub fn AppSession::render_frame_wire(
   let (display_frame, overlay_display_opt) = if !split_overlay {
     let damage = self.core.scene.flush_frame(viewport~)
     recomputed_nodes = self.core.scene.last_flush_recomputed_nodes()
-    if patch_count > 0 || recomputed_nodes > 0 {
+    if total_patches > 0 || recomputed_nodes > 0 {
       let sync_res = self.core.rt.batch(() => {
         self.core.router.sync_hover(self.core.scene)
       })
@@ -984,7 +1041,7 @@ pub fn AppSession::render_frame_wire(
       None => []
     }
     recomputed_nodes = self.core.scene.last_flush_recomputed_nodes()
-    if patch_count > 0 || recomputed_nodes > 0 {
+    if total_patches > 0 || recomputed_nodes > 0 {
       let sync_res = self.core.rt.batch(() => {
         self.core.router.sync_hover(self.core.scene)
       })
@@ -1046,7 +1103,7 @@ pub fn AppSession::render_frame_wire(
       ignore(self.core.a11y.set_selection(ed.a11y_node, sel.start, sel.end))
     }
   }
-  let geometry_changed = patch_count > 0 || recomputed_nodes > 0
+  let geometry_changed = total_patches > 0 || recomputed_nodes > 0
   let a11y_patch = self.core.a11y.sync(
     scene=self.core.scene,
     focus=self.core.focus,
@@ -1138,12 +1195,12 @@ pub fn AppSession::render_frame_wire(
   }
   self.last_stats = {
     frame_seq: seq,
-    layout_patches: patch_count,
-    layout_upserts: layout_result.stats.emitted_upserts,
-    layout_removes: layout_result.stats.emitted_removes,
-    layout_visited_nodes: layout_result.stats.visited_nodes,
-    layout_cache_hits: layout_result.stats.layout_cache_hits,
-    text_measure_calls: layout_result.stats.text_measure_calls,
+    layout_patches: total_patches,
+    layout_upserts: total_upserts,
+    layout_removes: total_removes,
+    layout_visited_nodes: total_visited,
+    layout_cache_hits: total_cache_hits,
+    text_measure_calls: total_text_measures,
     scene_recomputed_nodes: recomputed_nodes,
     damage_rect_count: display_frame.damage_rect_count(),
     damage_area,
@@ -1716,6 +1773,11 @@ pub fn AppSession::destroy_wire(
     self.core.overlay_layers.clear()
     self.core.scroll_views.clear()
     self.core.tooltips.clear()
+    for entry in self.core.virtual_containers {
+      entry.sync_fn.clear()
+      entry.clear_target_fn.clear()
+    }
+    self.core.virtual_containers.clear()
     self.core.clear_hooks.clear()
     self.core.visual_hooks.clear()
     self.core.probe_hooks.clear()
@@ -2140,6 +2202,7 @@ pub fn AppSession::diagnostics(self : AppSession) -> SessionDiagnostics {
     self.core.overlay_layers.length() +
     self.core.scroll_views.length() +
     self.core.tooltips.length() +
+    self.core.virtual_containers.length() +
     self.core.captured_pointer_ids.length(),
     registered_editors: self.core.editors.length(),
     registered_images: self.core.images.live_count(),

@@ -305,6 +305,7 @@ pub struct VirtualTable[T, K] {
   priv mut column_resize_count : Int32
   priv mut column_resize_cell_updates : Int32
   priv wheel_hit_testable : Bool
+  priv mut viewport_size_effect : @delta.EffectHandle?
   priv mut disposed : Bool
 }
 
@@ -655,11 +656,19 @@ pub fn[T, K : Hash + Eq] VirtualTable::try_new(
     column_resize_count: 0,
     column_resize_cell_updates: 0,
     wheel_hit_testable,
+    viewport_size_effect: None,
     disposed: false,
   }
 
   table_scope.on_cleanup(() => {
     table.disposed = true
+    match table.viewport_size_effect {
+      Some(eff) => {
+        eff.dispose()
+        table.viewport_size_effect = None
+      }
+      None => ()
+    }
     table.mounted_row_cells.clear()
     table.mounted_row_cells = Map([])
     table.header_cell_layouts.clear()
@@ -915,6 +924,61 @@ pub fn[T, K : Hash + Eq] VirtualTable::scroll_index_into_view(
 }
 
 ///|
+/// Clears any pending target recorded by `scroll_index_into_view`.
+pub fn[T, K] VirtualTable::clear_pending_scroll_into_view(
+  self : VirtualTable[T, K],
+) -> Unit {
+  self.body_list.clear_pending_scroll_into_view()
+}
+
+///|
+/// Reactively binds this `VirtualTable`'s outer viewport `(width, height)` to a
+/// closure, routing through `VirtualTable::set_viewport_size` so `header_height`
+/// is deducted and header viewport/scroll offsets stay synchronized.
+pub fn[T, K : Hash + Eq] VirtualTable::bind_viewport_size(
+  self : VirtualTable[T, K],
+  get_size : () -> (Double, Double),
+  scheduler? : &@delta.Scheduler,
+) -> Unit {
+  if !self.is_live() {
+    return
+  }
+  match self.viewport_size_effect {
+    Some(prev) => {
+      prev.dispose()
+      self.viewport_size_effect = None
+    }
+    None => ()
+  }
+  let eff = self.table_scope.with_scope(() => {
+    match scheduler {
+      Some(sched) =>
+        @delta.autorun_with_options(self.rt, scheduler=sched, _ctx => {
+          if !self.is_live() {
+            return
+          }
+          let (w, h) = get_size()
+          self.set_viewport_size(w, h)
+        })
+      None =>
+        @delta.autorun(self.rt, () => {
+          if !self.is_live() {
+            return
+          }
+          let (w, h) = get_size()
+          self.set_viewport_size(w, h)
+        })
+    }
+  })
+  if !self.is_live() {
+    eff.dispose()
+    self.viewport_size_effect = None
+  } else {
+    self.viewport_size_effect = Some(eff)
+  }
+}
+
+///|
 /// Updates the outer table viewport dimensions and synchronizes header and body.
 pub fn[T, K : Hash + Eq] VirtualTable::set_viewport_size(
   self : VirtualTable[T, K],
@@ -991,11 +1055,16 @@ pub fn[T, K : Hash + Eq] VirtualTable::reconcile(
 }
 
 ///|
-/// Reads committed measured heights of mounted rows back into `FenwickHeights`.
+/// Reads committed measured heights of mounted rows back into `FenwickHeights`
+/// and keeps the table header horizontally synchronized when changes occur.
 pub fn[T, K : Hash + Eq] VirtualTable::sync_measured_heights(
   self : VirtualTable[T, K],
 ) -> Int32 {
-  self.body_list.sync_measured_heights()
+  let changed = self.body_list.sync_measured_heights()
+  if changed > 0 {
+    self.sync_header_scroll_x()
+  }
+  changed
 }
 
 ///|
@@ -1112,6 +1181,22 @@ pub fn[T, K] VirtualTable::dispose(self : VirtualTable[T, K]) -> Unit {
   }
   self.disposed = true
   self.table_scope.dispose()
+}
+
+///|
+/// Returns the owned `@delta.OwnerScope` of this `VirtualTable`.
+pub fn[T, K] VirtualTable::scope(
+  self : VirtualTable[T, K],
+) -> @delta.OwnerScope {
+  self.table_scope
+}
+
+///|
+/// Returns the configured maximum measured-height convergence passes (`0..=4`).
+pub fn[T, K] VirtualTable::max_height_convergence_passes(
+  self : VirtualTable[T, K],
+) -> Int32 {
+  self.body_list.max_height_convergence_passes()
 }
 
 ///|
