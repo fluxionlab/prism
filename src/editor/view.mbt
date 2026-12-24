@@ -260,6 +260,13 @@ pub struct TextEditorView {
   priv mut focus_node : @focus.FocusId
   priv mut focus_listener : @focus.FocusListenerId
   priv mut scroll_to_caret_pending : Bool
+  priv mut committed_text_sig : @delta.SignalId?
+  priv mut display_text_sig : @delta.SignalId?
+  priv mut last_notified_committed_text : String
+  priv mut last_notified_display_text : String
+  priv mut internal_user_committed_seq : Int64
+  priv mut internal_user_display_seq : Int64
+  priv mut visuals_dirty : Bool
 }
 
 ///|
@@ -306,6 +313,13 @@ fn make_rejected_view(
     focus_node: @focus.FocusId::none(),
     focus_listener: @focus.FocusListenerId::none(),
     scroll_to_caret_pending: true,
+    committed_text_sig: None,
+    display_text_sig: None,
+    last_notified_committed_text: state.committed_text(),
+    last_notified_display_text: state.display_text(),
+    internal_user_committed_seq: 0L,
+    internal_user_display_seq: 0L,
+    visuals_dirty: false,
   }
 }
 
@@ -340,6 +354,7 @@ pub fn TextEditorView::new(
     Detached => None
   }
   let initial_text = state.display_text()
+  let initial_committed_text = state.committed_text()
   let mut layout_box = @layout.LayoutNodeId::invalid()
   let mut layout_text = @layout.LayoutNodeId::invalid()
   let mut scene_root = @locus.SceneNodeId::none()
@@ -347,6 +362,8 @@ pub fn TextEditorView::new(
   let mut scene_text = @locus.SceneNodeId::none()
   let mut scene_ime_underline_layer = @locus.SceneNodeId::none()
   let mut scene_caret = @locus.SceneNodeId::none()
+  let mut committed_text_sig : @delta.SignalId? = None
+  let mut display_text_sig : @delta.SignalId? = None
   let initial_focused = match (focus_manager, focus_node) {
     (Some(fm), Some(fid)) =>
       if fm.is_alive(fid) {
@@ -433,6 +450,8 @@ pub fn TextEditorView::new(
         }
       None => ()
     }
+    committed_text_sig = Some(rt.create_custom_signal())
+    display_text_sig = Some(rt.create_custom_signal())
   })
   let scope_id : @delta.ScopeId? = match child_scope {
     Some(cs) => Some(cs.id())
@@ -472,6 +491,13 @@ pub fn TextEditorView::new(
     focus_node: @focus.FocusId::none(),
     focus_listener: @focus.FocusListenerId::none(),
     scroll_to_caret_pending: true,
+    committed_text_sig,
+    display_text_sig,
+    last_notified_committed_text: initial_committed_text,
+    last_notified_display_text: initial_text,
+    internal_user_committed_seq: 0L,
+    internal_user_display_seq: 0L,
+    visuals_dirty: true,
   }
   view.register_pointer_listeners()
   match (focus_manager, focus_node) {
@@ -555,6 +581,21 @@ fn TextEditorView::dispose_internal(
   self.visible_selection_count = 0
   self.ime_underline_nodes.clear()
   self.visible_ime_underline_count = 0
+  self.visuals_dirty = false
+  match self.committed_text_sig {
+    Some(sig) => {
+      self.committed_text_sig = None
+      self.rt.dispose_signal(sig)
+    }
+    None => ()
+  }
+  match self.display_text_sig {
+    Some(sig) => {
+      self.display_text_sig = None
+      self.rt.dispose_signal(sig)
+    }
+    None => ()
+  }
   if self.scene_root.is_valid() {
     ignore(self.scene.remove_node(self.scene_root))
   }
@@ -589,6 +630,105 @@ pub fn TextEditorView::is_valid(self : TextEditorView) -> Bool {
 ///|
 pub fn TextEditorView::is_alive(self : TextEditorView) -> Bool {
   self.alive
+}
+
+///|
+/// Reactively reads the editor's committed text, tracking the view's custom
+/// `@delta` signal when alive. Does not notify on IME composition previews
+/// until the text is actually committed.
+pub fn TextEditorView::committed_text(self : TextEditorView) -> String {
+  if self.alive {
+    match self.committed_text_sig {
+      Some(sig) => self.rt.track_signal(sig)
+      None => ()
+    }
+  }
+  self.state.committed_text()
+}
+
+///|
+/// Reactively reads the editor's display text (committed text with any active
+/// IME marked composition spliced in), tracking the view's custom `@delta`
+/// signal when alive.
+pub fn TextEditorView::display_text(self : TextEditorView) -> String {
+  if self.alive {
+    match self.display_text_sig {
+      Some(sig) => self.rt.track_signal(sig)
+      None => ()
+    }
+  }
+  self.state.display_text()
+}
+
+///|
+/// Returns monotonic counters incremented when internal view-owned user
+/// interactions (blur composition finalization or pointer-down composition
+/// commit, excluding deferred external sync overrides) mutate committed or
+/// display text.
+pub fn TextEditorView::internal_text_change_seqs(
+  self : TextEditorView,
+) -> (Int64, Int64) {
+  (self.internal_user_committed_seq, self.internal_user_display_seq)
+}
+
+///|
+/// Returns `true` when this alive view has pending visual overlay updates
+/// (caret, selection, or IME underlines) awaiting `sync_visuals()`.
+pub fn TextEditorView::needs_visual_sync(self : TextEditorView) -> Bool {
+  self.alive && self.visuals_dirty
+}
+
+///|
+/// Marks this alive view's visual overlays dirty so the next frame synchronizes
+/// caret, selection, and IME underline geometry even if layout emitted zero
+/// patches.
+pub fn TextEditorView::mark_visuals_dirty(self : TextEditorView) -> Unit {
+  if self.alive {
+    self.visuals_dirty = true
+  }
+}
+
+///|
+fn TextEditorView::notify_text_signals_if_changed(
+  self : TextEditorView,
+) -> Unit {
+  if !self.alive {
+    return
+  }
+  let cur_committed = self.state.committed_text()
+  let committed_changed = cur_committed != self.last_notified_committed_text
+  if committed_changed {
+    self.last_notified_committed_text = cur_committed
+  }
+  let cur_display = self.state.display_text()
+  let display_changed = cur_display != self.last_notified_display_text
+  if display_changed {
+    self.last_notified_display_text = cur_display
+  }
+  if committed_changed && display_changed {
+    self.rt.batch(() => {
+      match self.committed_text_sig {
+        Some(sig) => self.rt.notify_signal(sig)
+        None => ()
+      }
+      if self.alive {
+        match self.display_text_sig {
+          Some(sig) => self.rt.notify_signal(sig)
+          None => ()
+        }
+      }
+    })
+  } else if committed_changed {
+    match self.committed_text_sig {
+      Some(sig) => self.rt.notify_signal(sig)
+      None => ()
+    }
+  } else if display_changed {
+    match self.display_text_sig {
+      Some(sig) => self.rt.notify_signal(sig)
+      None => ()
+    }
+  }
 }
 
 ///|
@@ -882,12 +1022,35 @@ pub fn TextEditorView::set_focused(
     return
   }
   let had_composition = self.state.has_marked_text()
+  let before_committed = self.state.committed_text()
+  let before_display = self.state.display_text()
+  let pending_ver_before = self.state.pending_external_sync_version()
+  let ver_before = self.state.edit_version()
   self.focused = false
   self.release_active_capture()
   if had_composition {
     ignore(self.state.on_blur(policy=self.style.blur_policy))
+    let superseded_by_external = match pending_ver_before {
+      Some(pv) =>
+        match self.style.blur_policy {
+          BlurPolicy::CommitComposition => pv >= ver_before + 1L
+          BlurPolicy::CancelComposition =>
+            pv >= ver_before && self.state.committed_text() != before_committed
+        }
+      None => false
+    }
+    if !superseded_by_external {
+      if self.state.committed_text() != before_committed {
+        self.internal_user_committed_seq = self.internal_user_committed_seq + 1L
+      }
+      if self.state.display_text() != before_display {
+        self.internal_user_display_seq = self.internal_user_display_seq + 1L
+      }
+    }
     ignore(self.sync_text_to_layout())
-    self.sync_visuals()
+    self.visuals_dirty = true
+    self.sync_visuals_if_layout_ready()
+    self.notify_text_signals_if_changed()
   } else {
     ignore(self.apply_caret_scene_visibility())
   }
@@ -946,7 +1109,8 @@ pub fn TextEditorView::set_style(
     )
   }
   self.scroll_to_caret_pending = true
-  self.sync_visuals()
+  self.visuals_dirty = true
+  self.sync_visuals_if_layout_ready()
 }
 
 ///|
@@ -1289,6 +1453,49 @@ fn TextEditorView::sync_rect_pool(
 }
 
 ///|
+fn TextEditorView::hide_rect_pool(
+  self : TextEditorView,
+  pool : Array[@locus.SceneNodeId],
+) -> Unit {
+  for i = 0; i < pool.length(); i = i + 1 {
+    let node = pool[i]
+    if self.scene.visible(node) != Some(false) {
+      ignore(self.scene.set_visible(node, false))
+    }
+  }
+}
+
+///|
+fn TextEditorView::is_layout_ready_for_visuals(self : TextEditorView) -> Bool {
+  !self.layout.is_dirty(self.layout_text) &&
+  !self.layout.is_dirty(self.layout_box) &&
+  self.layout.committed_frame(self.layout_text) is Some(_) &&
+  self.layout.committed_frame(self.layout_box) is Some(_)
+}
+
+///|
+fn TextEditorView::sync_visuals_if_layout_ready(self : TextEditorView) -> Unit {
+  if !self.alive {
+    return
+  }
+  if self.is_layout_ready_for_visuals() {
+    self.sync_visuals()
+  } else {
+    ignore(self.apply_caret_scene_visibility())
+    if self.state.selected_range().is_empty() &&
+      self.visible_selection_count > 0 {
+      self.hide_rect_pool(self.selection_nodes)
+      self.visible_selection_count = 0
+    }
+    if self.state.composition() is None && self.visible_ime_underline_count > 0 {
+      self.hide_rect_pool(self.ime_underline_nodes)
+      self.visible_ime_underline_count = 0
+    }
+    self.visuals_dirty = true
+  }
+}
+
+///|
 /// Synchronizes `scene_caret`, `scene_selection_layer`, and
 /// `scene_ime_underline_layer` against the current `state` and `layout_text`'s
 /// committed shaped text frame, aligning all overlay geometry to `scene_text`'s
@@ -1306,11 +1513,18 @@ pub fn TextEditorView::sync_visuals(
     Some(override_q) => override_q
     None => self.query
   }
+  let layout_ready = self.is_layout_ready_for_visuals()
   let (ox, oy) = self.text_origin_in_root()
   // 1. Sync caret rect in `scene_root` coordinates.
   let caret_offset = self.state.caret_offset()
-  let caret_rect = match
-    self.layout.caret_rect(self.layout_text, caret_offset, q) {
+  let caret_query_res = self.layout.caret_rect(
+    self.layout_text,
+    caret_offset,
+    q,
+  )
+  let query_ready = self.state.display_text().is_empty() ||
+    caret_query_res is Some(_)
+  let caret_rect = match caret_query_res {
     Some(local_c) => {
       let h = if local_c.height() > 0.0 {
         local_c.height()
@@ -1436,6 +1650,11 @@ pub fn TextEditorView::sync_visuals(
     self.ime_underline_nodes,
     ime_specs,
   )
+  if layout_ready && query_ready {
+    self.visuals_dirty = false
+  } else {
+    self.visuals_dirty = true
+  }
 }
 
 ///|
@@ -1639,6 +1858,9 @@ fn TextEditorView::handle_pointer_down(
       }
     None => self.focused = true
   }
+  let had_composition = self.state.has_marked_text()
+  let before_committed = self.state.committed_text()
+  let before_display = self.state.display_text()
   // Single authoritative composition-finalization gate (DEF-08 / DEF-09):
   // if a higher-version deferred external sync supersedes the buffer (whether
   // different text or high-version same text), abort before applying pre-sync
@@ -1646,8 +1868,18 @@ fn TextEditorView::handle_pointer_down(
   if self.state.finalize_composition_for_edit() {
     ignore(self.sync_text_to_layout())
     self.caret_blink_on = true
-    self.sync_visuals()
+    self.visuals_dirty = true
+    self.sync_visuals_if_layout_ready()
+    self.notify_text_signals_if_changed()
     return
+  }
+  if had_composition {
+    if self.state.committed_text() != before_committed {
+      self.internal_user_committed_seq = self.internal_user_committed_seq + 1L
+    }
+    if self.state.display_text() != before_display {
+      self.internal_user_display_seq = self.internal_user_display_seq + 1L
+    }
   }
   self.drag_granularity = DragGranularity::Character
   self.drag_anchor_range = TextRange::empty(self.state.selection().anchor)
@@ -1712,7 +1944,11 @@ fn TextEditorView::handle_pointer_down(
   }
   self.caret_blink_on = true
   self.scroll_to_caret_pending = true
-  self.sync_visuals()
+  self.visuals_dirty = true
+  self.sync_visuals_if_layout_ready()
+  if had_composition {
+    self.notify_text_signals_if_changed()
+  }
 }
 
 ///|
@@ -1739,7 +1975,8 @@ fn TextEditorView::handle_pointer_move(
   if self.is_drag_state_stale() {
     self.release_active_capture()
     ignore(self.sync_text_to_layout())
-    self.sync_visuals()
+    self.visuals_dirty = true
+    self.sync_visuals_if_layout_ready()
     return
   }
   match self.hit_test_world_point(ev.world_pos()) {
@@ -1748,7 +1985,8 @@ fn TextEditorView::handle_pointer_move(
       ignore(self.sync_text_to_layout())
       self.caret_blink_on = true
       self.scroll_to_caret_pending = true
-      self.sync_visuals()
+      self.visuals_dirty = true
+      self.sync_visuals_if_layout_ready()
     }
     None => ()
   }
@@ -1777,7 +2015,8 @@ fn TextEditorView::handle_pointer_up(
       if self.is_drag_state_stale() {
         self.release_active_capture()
         ignore(self.sync_text_to_layout())
-        self.sync_visuals()
+        self.visuals_dirty = true
+        self.sync_visuals_if_layout_ready()
         return
       }
       if self.router.captured_node(pid) == Some(self.scene_root) {
@@ -1791,7 +2030,8 @@ fn TextEditorView::handle_pointer_up(
       }
       self.release_active_capture()
       self.scroll_to_caret_pending = true
-      self.sync_visuals()
+      self.visuals_dirty = true
+      self.sync_visuals_if_layout_ready()
     }
     _ => ()
   }
@@ -1809,7 +2049,8 @@ fn TextEditorView::handle_pointer_cancel(
   match self.dragging_pointer {
     Some(pid) if pid == ev.pointer_id() => {
       self.release_active_capture()
-      self.sync_visuals()
+      self.visuals_dirty = true
+      self.sync_visuals_if_layout_ready()
     }
     _ => ()
   }
@@ -1923,7 +2164,9 @@ fn TextEditorView::after_state_mutation(self : TextEditorView) -> Unit {
   ignore(self.sync_text_to_layout())
   self.caret_blink_on = true
   self.scroll_to_caret_pending = true
-  self.sync_visuals()
+  self.visuals_dirty = true
+  self.sync_visuals_if_layout_ready()
+  self.notify_text_signals_if_changed()
 }
 
 ///|
@@ -2275,10 +2518,14 @@ fn TextEditorView::estimate_page_lines(
   } else {
     root_h
   }
-  let line_h = match
-    self.layout.caret_rect(self.layout_text, self.state.caret_offset(), query) {
-    Some(r) if r.height() > 0.0 => r.height()
-    _ => fallback_line_height(self.style.text_style)
+  let line_h = if !self.layout.is_dirty(self.layout_text) {
+    match
+      self.layout.caret_rect(self.layout_text, self.state.caret_offset(), query) {
+      Some(r) if r.height() > 0.0 => r.height()
+      _ => fallback_line_height(self.style.text_style)
+    }
+  } else {
+    fallback_line_height(self.style.text_style)
   }
   let steps = (inner_h / line_h).floor().to_int()
   if steps < 1 {

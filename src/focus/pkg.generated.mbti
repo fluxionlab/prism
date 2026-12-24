@@ -107,7 +107,7 @@ pub fn FocusManager::node_scene_node(Self, FocusId) -> @math.SceneNodeId?
 pub fn FocusManager::off_focus_listener(Self, FocusListenerId) -> Bool
 pub fn FocusManager::off_key(Self, KeyListenerId) -> Bool
 pub fn FocusManager::on_focus_change(Self, (FocusChangeEvent) -> Unit, scope? : @core.OwnerScope) -> FocusListenerId
-pub fn FocusManager::on_key(Self, FocusId, (KeyEventContext) -> Unit, kind? : KeyEventKind, scope? : @core.OwnerScope) -> KeyListenerId
+pub fn FocusManager::on_key(Self, FocusId, (KeyEventContext) -> Unit, kind? : KeyEventKind, capture? : Bool, scope? : @core.OwnerScope) -> KeyListenerId
 pub fn FocusManager::on_node_focus(Self, FocusId, (FocusChangeKind) -> Unit, scope? : @core.OwnerScope) -> FocusListenerId
 pub fn FocusManager::parent(Self, FocusId) -> FocusId?
 pub fn FocusManager::platform(Self) -> PlatformKind
@@ -125,6 +125,7 @@ pub fn FocusManager::root_children(Self) -> Array[FocusId]
 pub fn FocusManager::roving_active_item(Self, RovingGroupId) -> FocusId?
 pub fn FocusManager::roving_items(Self, RovingGroupId) -> Array[FocusId]
 pub fn FocusManager::runtime(Self) -> @core.Runtime
+pub fn FocusManager::set_default_key_handler(Self, FocusId, (KeyEventContext) -> Unit, kind? : KeyEventKind, scope? : @core.OwnerScope) -> KeyListenerId
 pub fn FocusManager::set_enabled(Self, FocusId, Bool) -> Bool
 pub fn FocusManager::set_focusable(Self, FocusId, Bool) -> Bool
 pub fn FocusManager::set_key(Self, FocusId, String?) -> Bool

@@ -222,6 +222,7 @@ pub fn TextEditorView::cancel_composition(Self) -> Bool
 pub fn TextEditorView::caret_scene_rect(Self) -> @math.Rect?
 pub fn TextEditorView::caret_world_rect(Self, query? : &@text.TextLayoutQuery) -> @math.Rect?
 pub fn TextEditorView::commit_composition(Self, text? : String) -> Bool
+pub fn TextEditorView::committed_text(Self) -> String
 pub fn TextEditorView::compute_and_sync(Self, @style.AvailableSpace, @style.AvailableSpace, &@text.TextMeasurer, query? : &@text.TextLayoutQuery, scale_factor? : Double) -> @tree.ComputeResult
 pub fn TextEditorView::copy(Self) -> String?
 pub fn TextEditorView::cut(Self) -> String?
@@ -232,6 +233,7 @@ pub fn TextEditorView::delete_to_line_start(Self) -> Bool
 pub fn TextEditorView::delete_word_backward(Self) -> Bool
 pub fn TextEditorView::delete_word_forward(Self) -> Bool
 pub fn TextEditorView::diagnostics(Self) -> EditorViewDiagnostics
+pub fn TextEditorView::display_text(Self) -> String
 pub fn TextEditorView::dispose(Self) -> Unit
 pub fn TextEditorView::dragging_pointer_id(Self) -> Int32?
 pub fn TextEditorView::hit_test_world_point(Self, @math.Vec2, query? : &@text.TextLayoutQuery) -> @text.TextHitResult?
@@ -239,6 +241,7 @@ pub fn TextEditorView::ime_candidate_world_rect(Self, offset? : Int32, query? : 
 pub fn TextEditorView::ime_marked_world_rects(Self, query? : &@text.TextLayoutQuery) -> Array[@math.Rect]
 pub fn TextEditorView::insert_newline(Self) -> Bool
 pub fn TextEditorView::insert_text(Self, String, replacement_range? : TextRange) -> Bool
+pub fn TextEditorView::internal_text_change_seqs(Self) -> (Int64, Int64)
 pub fn TextEditorView::is_alive(Self) -> Bool
 pub fn TextEditorView::is_caret_blink_on(Self) -> Bool
 pub fn TextEditorView::is_caret_scene_visible(Self) -> Bool
@@ -247,6 +250,7 @@ pub fn TextEditorView::is_focused(Self) -> Bool
 pub fn TextEditorView::is_valid(Self) -> Bool
 pub fn TextEditorView::layout_box(Self) -> @geom.LayoutNodeId
 pub fn TextEditorView::layout_text(Self) -> @geom.LayoutNodeId
+pub fn TextEditorView::mark_visuals_dirty(Self) -> Unit
 pub fn TextEditorView::move_doc_end(Self, extend_selection? : Bool) -> Bool
 pub fn TextEditorView::move_doc_start(Self, extend_selection? : Bool) -> Bool
 pub fn TextEditorView::move_down(Self, extend_selection? : Bool, query? : &@text.TextLayoutQuery) -> Bool
@@ -259,6 +263,7 @@ pub fn TextEditorView::move_right(Self, extend_selection? : Bool) -> Bool
 pub fn TextEditorView::move_up(Self, extend_selection? : Bool, query? : &@text.TextLayoutQuery) -> Bool
 pub fn TextEditorView::move_word_left(Self, extend_selection? : Bool) -> Bool
 pub fn TextEditorView::move_word_right(Self, extend_selection? : Bool) -> Bool
+pub fn TextEditorView::needs_visual_sync(Self) -> Bool
 pub fn TextEditorView::new(@core.Runtime, @layout.LayoutEngine, @scene.SceneGraph, @input.PointerRouter, &@text.TextLayoutQuery, state? : TextEditorState, style? : EditorViewStyle, layout_parent? : @geom.LayoutNodeId, scene_parent? : @math.SceneNodeId, focus_manager? : @focus.FocusManager, focus_node? : @focus.FocusId, focused? : Bool, scope? : @core.OwnerScope) -> Self
 pub fn TextEditorView::paste(Self, String) -> Bool
 pub fn TextEditorView::redo(Self) -> Bool
