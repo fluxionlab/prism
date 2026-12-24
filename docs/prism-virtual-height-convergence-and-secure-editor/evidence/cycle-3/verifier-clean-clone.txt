@@ -1,0 +1,94 @@
+# Independent Verifier Clean-Clone Evidence (cycle 3 / M-03 / commit d99be75)
+commit=d99be751906c83d80cf463ef57bdb3e0cda45183
+exit_code=0
+
+=== CLEAN CLONE SETUP ===
+HEAD=d99be751906c83d80cf463ef57bdb3e0cda45183
+=== ENSURE DEPS ===
+=== FMT CHECK ===
+FMT_CHECK_PASS
+=== MBTI ZERO DRIFT ===
+MBTI_ZERO_DRIFT_PASS
+=== EXPORT NAME DIFF VS 30f65a7 ===
+EXPORT_NAME_DIFF_EMPTY
+BASE_EXPORT_COUNT=57
+HEAD_EXPORT_COUNT=57
+=== ENABLE_SECURE_EVENT_INPUT SCAN ===
+EnableSecureEventInput_count=0
+=== RC CLEANUP ===
+RC_CLEANUP_SELF_TEST_PASS cases=24 negative_rejected=19 positive_passed=5 temp_cleaned=1
+RC_CLEANUP_PASS files=41 audited_structs=33 closure_enums=2 violations=0 unknown=0
+  [OK:container-owned-entry] src/app/blueprint.mbt:26 ChildPopupDismissEntry (AppCore.child_popup_dismiss_handlers)
+  [OK:container-owned-entry] src/app/blueprint.mbt:20 CloseInterceptorEntry (AppCore.close_interceptors)
+  [OK:container-owned-entry] src/app/blueprint.mbt:2 HookEntry (AppCore.clear_hooks, AppCore.visual_hooks, AppCore.pre_a11y_hooks)
+  [OK:container-owned-entry] src/app/blueprint.mbt:8 ProbeHookEntry (AppCore.probe_hooks)
+  [OK:container-owned-entry] src/app/blueprint.mbt:119 RegisteredEditor (AppCore.editors)
+  [OK:container-owned-entry] src/app/blueprint.mbt:152 RegisteredVirtualSync (AppCore.virtual_containers)
+  [OK:container-owned-entry] src/app/blueprint.mbt:14 WorkspaceHookEntry (AppCore.workspace_hooks)
+=== CHECK DOCS ===
+DOCS_CHECK_PASS docs=4 links=81 scanned_files=173 root_pub=1 app_leaks=0
+=== FULL CI (PRISM_C11=required PRISM_MACOS=required) ===
+DOCS_CHECK_PASS docs=4 links=81 scanned_files=173 root_pub=1 app_leaks=0
+RC_CLEANUP_SELF_TEST_PASS cases=24 negative_rejected=19 positive_passed=5 temp_cleaned=1
+RC_CLEANUP_PASS files=41 audited_structs=33 closure_enums=2 violations=0 unknown=0
+  [OK:container-owned-entry] src/app/blueprint.mbt:26 ChildPopupDismissEntry (AppCore.child_popup_dismiss_handlers)
+  [OK:container-owned-entry] src/app/blueprint.mbt:20 CloseInterceptorEntry (AppCore.close_interceptors)
+  [OK:container-owned-entry] src/app/blueprint.mbt:2 HookEntry (AppCore.clear_hooks, AppCore.visual_hooks, AppCore.pre_a11y_hooks)
+  [OK:container-owned-entry] src/app/blueprint.mbt:8 ProbeHookEntry (AppCore.probe_hooks)
+  [OK:container-owned-entry] src/app/blueprint.mbt:119 RegisteredEditor (AppCore.editors)
+  [OK:container-owned-entry] src/app/blueprint.mbt:152 RegisteredVirtualSync (AppCore.virtual_containers)
+  [OK:container-owned-entry] src/app/blueprint.mbt:14 WorkspaceHookEntry (AppCore.workspace_hooks)
+ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+Total tests: 299, passed: 299, failed: 0.
+ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+Total tests: 293, passed: 293, failed: 0.
+ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+Total tests: 293, passed: 293, failed: 0.
+==> [native-hosts] Archive symbol audit OK: moonbit_init=1 exported=57/57
+[test] m03_1_f03_multiwindow_custom_kind_and_appearance_passthrough
+  [ok] m03_1_f03_multiwindow_custom_kind_and_appearance_passthrough (kinds=100/101/102, Dark/Light, create+with_platform=OK)
+C11_ROUNDTRIP_PASS tests=51 moonbit_init=1 bytes_rc=9494/9494 active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0 slot_live=0
+  [ok] m02_macos_a11y_secure_text_field_subrole (secure_subrole/toggle/role_guard/teardown=OK)
+  [ok] m03_1_f01_macos_coretext_narrow_wrap_and_split_pane_convergence (r2:85.0->48.0 r3:88.0->48.0 r5:77.0->43.0, zero_overlap=1, ct_live=0)
+  [ok] m03_1_f02_macos_secure_editor_e2e_coretext_a11y_and_toggle (zero_plaintext/SecureTextFieldSubrole/clipboard_block/toggle=OK, ct_live=0)
+  [ok] m03_1_f03_macos_multiwindow_custom_kind_and_appearance_passthrough (kinds=100/101/102, Dark/Light/cleanup=OK, ct_live=0)
+MACOS_HOST_PASS tests=107 moonbit_init=1 bytes_rc=9134/9134 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_live=0 video_slots_live=0 video_pools_live=0 video_buffers_live=0 runtime_clean=1
+MACOS_DEMO_SMOKE_PASS frames=3 backing_draws=3 total_backing_draws=5 blink_ticks=3 timed_out=0 backend=1 metal_layer=1 metal_presents=5 cg_draws=0 dl_api=1 dl_ticks=3 fb_ticks=0 appearance=0 moonbit_init=1 bytes_rc=5/5 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_draws=1 image_live=0 runtime_clean=1
+MACOS_DEMO_SMOKE_PASS frames=3 backing_draws=3 total_backing_draws=5 blink_ticks=3 timed_out=0 backend=2 metal_layer=0 metal_presents=0 cg_draws=4 dl_api=1 dl_ticks=3 fb_ticks=0 appearance=2 moonbit_init=1 bytes_rc=5/5 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_draws=1 image_live=0 runtime_clean=1
+==> [native-hosts] Windows static & protocol boundary checks passed (WINDOWS_STATIC_OK).
+EXTERNAL_APP_C11_PASS images=3 draw_image_ops=3 tooltip_500ms=1 editor_scroll_delta=48.0 menu_cmd=1 moonbit_init=1 bytes_rc=3/3 image_live=0 text_live=0 runtime_clean=1
+==> [build-macos-app] Archive symbol audit OK: moonbit_init=1 exported=57/57
+==> [build-macos-app] Final binary symbol audit OK: moonbit_init=1
+MACOS_DEMO_SMOKE_PASS frames=3 backing_draws=3 total_backing_draws=4 blink_ticks=3 timed_out=0 backend=1 metal_layer=1 metal_presents=4 cg_draws=0 dl_api=1 dl_ticks=3 fb_ticks=0 appearance=2 moonbit_init=1 bytes_rc=4/4 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_draws=3 image_live=0 runtime_clean=1
+EXTERNAL_APP_MACOS_PASS images=3 pixels_ok=1 tooltip_500ms=1 editor_scroll_delta=48.0 ed_diff=24706 menu_cmd=1 moonbit_init=1 bytes_rc=5/5 image_live=0 cg_image_live=0 ct_live=0 menu_live=0 a11y_live=0 runtime_clean=1
+EXTERNAL_EXTRA_EXPORTS_C11_PASS ping=70 push_bytes=275 plugin_mix=250 init_cfg_after_ext=1 moonbit_init=1 runtime_clean=1
+==> [build-macos-app] Archive symbol audit OK: moonbit_init=1 exported=60/60
+==> [build-macos-app] Final binary symbol audit OK: moonbit_init=1
+MACOS_DEMO_SMOKE_PASS frames=2 backing_draws=2 total_backing_draws=3 blink_ticks=2 timed_out=0 backend=1 metal_layer=1 metal_presents=3 cg_draws=0 dl_api=1 dl_ticks=2 fb_ticks=0 appearance=2 moonbit_init=1 bytes_rc=3/3 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_draws=3 image_live=0 runtime_clean=1
+==> [build-macos-app] Archive symbol audit OK: moonbit_init=1 exported=60/60
+==> [build-macos-app] Final binary symbol audit OK: moonbit_init=1
+EXTERNAL_MACOS_CUSTOM_APP_PASS principal_class=AcmeCustomApplication ping=70 cxx=1 custom_main=1 extra_cflags=1 extra_ldflags=1 video_live=0 app_live=0 moonbit_init=1 bytes_rc=1/1 runtime_clean=1
+EXTERNAL_MACOS_BUILD_NEG_PASS cases=8
+EXTERNAL_APP_INTEGRATION_PASS os=Darwin moonbit_init=1 exported=57/57 extra_exports=moonbit_init=1 exported=60/60
+=== STANDALONE EXTERNAL APP TEST ===
+EXTERNAL_APP_C11_PASS images=3 draw_image_ops=3 tooltip_500ms=1 editor_scroll_delta=48.0 menu_cmd=1 moonbit_init=1 bytes_rc=3/3 image_live=0 text_live=0 runtime_clean=1
+==> [build-macos-app] Archive symbol audit OK: moonbit_init=1 exported=57/57
+==> [build-macos-app] Final binary symbol audit OK: moonbit_init=1
+MACOS_DEMO_SMOKE_PASS frames=3 backing_draws=3 total_backing_draws=4 blink_ticks=3 timed_out=0 backend=1 metal_layer=1 metal_presents=4 cg_draws=0 dl_api=1 dl_ticks=3 fb_ticks=0 appearance=2 moonbit_init=1 bytes_rc=4/4 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_draws=3 image_live=0 runtime_clean=1
+EXTERNAL_APP_MACOS_PASS images=3 pixels_ok=1 tooltip_500ms=1 editor_scroll_delta=48.0 ed_diff=24706 menu_cmd=1 moonbit_init=1 bytes_rc=5/5 image_live=0 cg_image_live=0 ct_live=0 menu_live=0 a11y_live=0 runtime_clean=1
+EXTERNAL_EXTRA_EXPORTS_C11_PASS ping=70 push_bytes=275 plugin_mix=250 init_cfg_after_ext=1 moonbit_init=1 runtime_clean=1
+==> [build-macos-app] Archive symbol audit OK: moonbit_init=1 exported=60/60
+==> [build-macos-app] Final binary symbol audit OK: moonbit_init=1
+MACOS_DEMO_SMOKE_PASS frames=2 backing_draws=1 total_backing_draws=2 blink_ticks=3 timed_out=0 backend=1 metal_layer=1 metal_presents=2 cg_draws=0 dl_api=1 dl_ticks=2 fb_ticks=0 appearance=2 moonbit_init=1 bytes_rc=4/4 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_draws=3 image_live=0 runtime_clean=1
+==> [build-macos-app] Archive symbol audit OK: moonbit_init=1 exported=60/60
+==> [build-macos-app] Final binary symbol audit OK: moonbit_init=1
+EXTERNAL_MACOS_CUSTOM_APP_PASS principal_class=AcmeCustomApplication ping=70 cxx=1 custom_main=1 extra_cflags=1 extra_ldflags=1 video_live=0 app_live=0 moonbit_init=1 bytes_rc=1/1 runtime_clean=1
+EXTERNAL_MACOS_BUILD_NEG_PASS cases=8
+EXTERNAL_APP_INTEGRATION_PASS os=Darwin moonbit_init=1 exported=57/57 extra_exports=moonbit_init=1 exported=60/60
+=== UPSTREAM DIRTY CHECK ===
+dep_delta=7a803b7c2da4c4f4e5f927fd14d47aaf78712b8e dirty=0
+dep_layout=4639a577273d97fd9635fa73a875f631819d268f dirty=0
+dep_locus=d160a940a47f9b01c1176d46c8dadd35060de174 dirty=0
+dep_headless=c0b970aba56d39059986fb3fc1bf9ca65e6ab001 dirty=0
+=== CLONE GIT STATUS ===
+=== VERIFY_ALL_PASSED ===

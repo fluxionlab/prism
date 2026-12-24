@@ -1,0 +1,50 @@
+=== Verifier Cycle 1 Clean Clone Evidence ===
+Commit: 13c75738f6534a67d380a636aa9698eb97638c36
+Design diff vs approved-d0: (no differences)
+
+=== [1] moon fmt --check ./src README.mbt.md ===
+Finished. moon: ran 5 tasks, now up to date
+EXIT=0
+
+=== [2] bash scripts/update-mbti.sh && git diff --exit-code ===
+Finished. moon: ran 53 tasks, now up to date
+Finished. moon: ran 5 tasks, now up to date
+EXIT=0
+
+=== [3] moon check --deny-warn (native full + native/js/wasm-gc ./src/virtual ./src/app) ===
+Finished. moon: ran 113 tasks, now up to date
+Finished. moon: no work to do
+Finished. moon: ran 44 tasks, now up to date
+Finished. moon: ran 44 tasks, now up to date
+EXIT=0
+
+=== [4] moon test --target native ./src/virtual ./src/app ===
+ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+Total tests: 139, passed: 139, failed: 0.
+EXIT=0
+
+=== [5] moon test --target js ./src/virtual ./src/app ===
+ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+Total tests: 139, passed: 139, failed: 0.
+EXIT=0
+
+=== [6] moon test --target wasm-gc ./src/virtual ./src/app ===
+ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+Total tests: 139, passed: 139, failed: 0.
+EXIT=0
+
+=== [7] bash scripts/check-rc-cleanup.sh --self-test && bash scripts/check-rc-cleanup.sh ===
+RC_CLEANUP_SELF_TEST_PASS cases=24 negative_rejected=19 positive_passed=5 temp_cleaned=1
+RC_CLEANUP_PASS files=41 audited_structs=33 closure_enums=2 violations=0 unknown=0
+  [OK:container-owned-entry] src/app/blueprint.mbt:151 RegisteredVirtualSync (AppCore.virtual_containers)
+EXIT=0
+
+=== [8] bash scripts/check-docs.sh ===
+DOCS_CHECK_PASS docs=4 links=81 scanned_files=170 root_pub=1 app_leaks=0
+EXIT=0
+
+=== [9] Readonly Upstreams & Path Hygiene ===
+.deps/{delta,layout,locus,headless}: dirty=0/0/0/0
+src/spine_native diff lines: 0
+Private absolute paths in docs/prism-virtual-height-convergence-and-secure-editor/: 0
+Temp clean clone cleaned up: yes

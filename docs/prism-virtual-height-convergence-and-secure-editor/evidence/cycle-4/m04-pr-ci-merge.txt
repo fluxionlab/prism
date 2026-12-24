@@ -1,0 +1,83 @@
+=== PR #20 FINAL CHECKS (3/3 SUCCESS) ===
+[{"bucket":"pass","completedAt":"2026-12-24T18:14:56Z","link":"https://github.com/fluxionlab/prism/actions/runs/51639692901/job/159619022259","name":"check (macos-latest)","startedAt":"2026-12-24T18:06:29Z","state":"SUCCESS"},{"bucket":"pass","completedAt":"2026-12-24T18:04:57Z","link":"https://github.com/fluxionlab/prism/actions/runs/51639692901/job/159619022386","name":"check (ubuntu-latest)","startedAt":"2026-12-24T18:01:30Z","state":"SUCCESS"},{"bucket":"pass","completedAt":"2026-12-24T18:08:19Z","link":"https://github.com/fluxionlab/prism/actions/runs/51639692901/job/159619022306","name":"check (windows-latest)","startedAt":"2026-12-24T18:01:27Z","state":"SUCCESS"}]
+=== WINDOWS-LATEST KEY PASS EVIDENCE (run 51639692901 job 159619022306) ===
+check (windows-latest)	Run CI gates	2026-12-24T18:02:21.8872493Z DOCS_CHECK_PASS docs=4 links=81 scanned_files=173 root_pub=1 app_leaks=0
+check (windows-latest)	Run CI gates	2026-12-24T18:02:22.1545087Z RC_CLEANUP_SELF_TEST_PASS cases=24 negative_rejected=19 positive_passed=5 temp_cleaned=1
+check (windows-latest)	Run CI gates	2026-12-24T18:02:23.2171826Z RC_CLEANUP_PASS files=41 audited_structs=33 closure_enums=2 violations=0 unknown=0
+check (windows-latest)	Run CI gates	2026-12-24T18:03:13.7872332Z ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+check (windows-latest)	Run CI gates	2026-12-24T18:03:13.7932636Z Total tests: 299, passed: 299, failed: 0.
+check (windows-latest)	Run CI gates	2026-12-24T18:03:46.9237084Z ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+check (windows-latest)	Run CI gates	2026-12-24T18:03:47.2314409Z Total tests: 293, passed: 293, failed: 0.
+check (windows-latest)	Run CI gates	2026-12-24T18:04:01.4528710Z ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+check (windows-latest)	Run CI gates	2026-12-24T18:04:01.5767811Z Total tests: 293, passed: 293, failed: 0.
+check (windows-latest)	Run CI gates	2026-12-24T18:04:34.0747150Z ==> [native-hosts] Windows COFF archive symbol audit OK: moonbit_init=1 exported=57/57
+check (windows-latest)	Run CI gates	2026-12-24T18:04:49.1690557Z C11_ROUNDTRIP_PASS tests=51 moonbit_init=1 bytes_rc=9494/9494 active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0 slot_live=0
+check (windows-latest)	Run CI gates	2026-12-24T18:05:35.5406994Z   [ok] m02_windows_a11y_is_password_property (secure_true/masked_value/toggle_false/hidden/teardown=OK)
+check (windows-latest)	Run CI gates	2026-12-24T18:05:35.5408928Z WINDOWS_HOST_PASS tests=85 moonbit_init=1 bytes_rc=8582/8582 active_sessions=0 active_windows=0 hmenu_live=0 haccel_live=0 drop_target_live=0 uia_live=0 dw_live=0 image_live=0 solid_brush_live=0 swapchain_live=0 runtime_clean=1
+check (windows-latest)	Run CI gates	2026-12-24T18:05:38.4253290Z WINDOWS_DEMO_SMOKE_PASS frames=3 backing_draws=1 total_backing_draws=3 blink_ticks=1 timed_out=0 backend=1 dxgi_swapchain=1 dxgi_presents=3 dxgi_dirty_presents=2 gdi_presents=0 vsync_timer_ticks=3 appearance=0 dwm_dark_applied=1 moonbit_init=1 bytes_rc=5/5 active_sessions=0 active_windows=0 hmenu_live=0 haccel_live=0 drop_target_live=0 uia_live=0 dw_live=0 image_draws=1 image_live=0 solid_brush_live=0 swapchain_live=0 runtime_clean=1
+check (windows-latest)	Run CI gates	2026-12-24T18:05:38.8426586Z WINDOWS_DEMO_SMOKE_PASS frames=3 backing_draws=2 total_backing_draws=4 blink_ticks=2 timed_out=0 backend=3 dxgi_swapchain=0 dxgi_presents=0 dxgi_dirty_presents=0 gdi_presents=4 vsync_timer_ticks=3 appearance=2 dwm_dark_applied=1 moonbit_init=1 bytes_rc=6/6 active_sessions=0 active_windows=0 hmenu_live=0 haccel_live=0 drop_target_live=0 uia_live=0 dw_live=0 image_draws=1 image_live=0 solid_brush_live=0 swapchain_live=0 runtime_clean=1
+check (windows-latest)	Run CI gates	2026-12-24T18:06:40.8128780Z ==> [build-windows-app] Windows COFF archive symbol audit OK: moonbit_init=1 exported=57/57
+check (windows-latest)	Run CI gates	2026-12-24T18:06:47.8274389Z WINDOWS_DEMO_SMOKE_PASS frames=3 backing_draws=2 total_backing_draws=3 blink_ticks=2 timed_out=0 backend=1 dxgi_swapchain=1 dxgi_presents=3 dxgi_dirty_presents=2 gdi_presents=0 vsync_timer_ticks=3 appearance=2 dwm_dark_applied=1 moonbit_init=1 bytes_rc=5/5 active_sessions=0 active_windows=0 hmenu_live=0 haccel_live=0 drop_target_live=0 uia_live=0 dw_live=0 image_draws=3 image_live=0 solid_brush_live=0 swapchain_live=0 runtime_clean=1
+check (windows-latest)	Run CI gates	2026-12-24T18:07:59.7556335Z ==> [build-windows-app] Windows COFF archive symbol audit OK: moonbit_init=1 exported=60/60
+check (windows-latest)	Run CI gates	2026-12-24T18:08:06.5977004Z WINDOWS_DEMO_SMOKE_PASS frames=2 backing_draws=1 total_backing_draws=2 blink_ticks=1 timed_out=0 backend=1 dxgi_swapchain=1 dxgi_presents=2 dxgi_dirty_presents=1 gdi_presents=0 vsync_timer_ticks=2 appearance=2 dwm_dark_applied=1 moonbit_init=1 bytes_rc=4/4 active_sessions=0 active_windows=0 hmenu_live=0 haccel_live=0 drop_target_live=0 uia_live=0 dw_live=0 image_draws=3 image_live=0 solid_brush_live=0 swapchain_live=0 runtime_clean=1
+check (windows-latest)	Run CI gates	2026-12-24T18:08:06.6049600Z EXTERNAL_APP_INTEGRATION_PASS os=MINGW64_NT-10.0-26100 moonbit_init=1 exported=57/57 extra_exports=moonbit_init=1 exported=60/60
+check (windows-latest)	Run CI gates	2026-12-24T18:08:07.2118322Z ==> All prism CI gates passed.
+=== UBUNTU-LATEST KEY PASS EVIDENCE (run 51639692901 job 159619022386) ===
+check (ubuntu-latest)	Run CI gates	2026-12-24T18:01:45.5435764Z DOCS_CHECK_PASS docs=4 links=81 scanned_files=173 root_pub=1 app_leaks=0
+check (ubuntu-latest)	Run CI gates	2026-12-24T18:01:45.6148574Z RC_CLEANUP_SELF_TEST_PASS cases=24 negative_rejected=19 positive_passed=5 temp_cleaned=1
+check (ubuntu-latest)	Run CI gates	2026-12-24T18:01:46.1448142Z RC_CLEANUP_PASS files=41 audited_structs=33 closure_enums=2 violations=0 unknown=0
+check (ubuntu-latest)	Run CI gates	2026-12-24T18:02:14.5518675Z ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+check (ubuntu-latest)	Run CI gates	2026-12-24T18:02:14.5524325Z Total tests: 299, passed: 299, failed: 0.
+check (ubuntu-latest)	Run CI gates	2026-12-24T18:02:37.7659944Z ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+check (ubuntu-latest)	Run CI gates	2026-12-24T18:02:37.9891118Z Total tests: 293, passed: 293, failed: 0.
+check (ubuntu-latest)	Run CI gates	2026-12-24T18:02:47.7431507Z ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+check (ubuntu-latest)	Run CI gates	2026-12-24T18:02:47.8266964Z Total tests: 293, passed: 293, failed: 0.
+check (ubuntu-latest)	Run CI gates	2026-12-24T18:03:27.0543902Z ==> [native-hosts] Archive symbol audit OK: moonbit_init=1 exported=57/57
+check (ubuntu-latest)	Run CI gates	2026-12-24T18:03:34.4928487Z C11_ROUNDTRIP_PASS tests=51 moonbit_init=1 bytes_rc=9494/9494 active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0 slot_live=0
+check (ubuntu-latest)	Run CI gates	2026-12-24T18:03:34.6338289Z ==> [native-hosts] Windows static & protocol boundary checks passed (WINDOWS_STATIC_OK).
+check (ubuntu-latest)	Run CI gates	2026-12-24T18:04:52.5537429Z EXTERNAL_APP_INTEGRATION_PASS os=Linux moonbit_init=1 exported=57/57 extra_exports=moonbit_init=1 exported=60/60
+check (ubuntu-latest)	Run CI gates	2026-12-24T18:04:52.6574255Z ==> All prism CI gates passed.
+=== MACOS-LATEST KEY PASS EVIDENCE (run 51639692901 job 159619022259) ===
+check (macos-latest)	Run CI gates	2026-12-24T18:06:58.5382650Z DOCS_CHECK_PASS docs=4 links=81 scanned_files=173 root_pub=1 app_leaks=0
+check (macos-latest)	Run CI gates	2026-12-24T18:06:58.6613130Z RC_CLEANUP_SELF_TEST_PASS cases=24 negative_rejected=19 positive_passed=5 temp_cleaned=1
+check (macos-latest)	Run CI gates	2026-12-24T18:06:59.5163650Z RC_CLEANUP_PASS files=41 audited_structs=33 closure_enums=2 violations=0 unknown=0
+check (macos-latest)	Run CI gates	2026-12-24T18:07:48.5843360Z ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+check (macos-latest)	Run CI gates	2026-12-24T18:07:48.5857960Z Total tests: 299, passed: 299, failed: 0.
+check (macos-latest)	Run CI gates	2026-12-24T18:08:25.5036070Z ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+check (macos-latest)	Run CI gates	2026-12-24T18:08:25.7948850Z Total tests: 293, passed: 293, failed: 0.
+check (macos-latest)	Run CI gates	2026-12-24T18:08:40.3457790Z ENDURANCE_200_ISO_PASS rounds=200 layout_hits=179805/660455 (27%) scene_recomp=347810 max_scene=845 blink4k_max_area=35 commit_bytes=59513616 shaped=80960/80960 lin_grad=200 rad_grad=200 path_fill=400 path_stroke=400 clip_path=200 box_shadow=600 image_ops=200 overlay_text_checks=600 runtime_clean=true
+check (macos-latest)	Run CI gates	2026-12-24T18:08:40.4479560Z Total tests: 293, passed: 293, failed: 0.
+check (macos-latest)	Run CI gates	2026-12-24T18:09:19.6781180Z ==> [native-hosts] Archive symbol audit OK: moonbit_init=1 exported=57/57
+check (macos-latest)	Run CI gates	2026-12-24T18:09:29.8104700Z [test] m03_1_f03_multiwindow_custom_kind_and_appearance_passthrough
+check (macos-latest)	Run CI gates	2026-12-24T18:09:29.8105530Z   [ok] m03_1_f03_multiwindow_custom_kind_and_appearance_passthrough (kinds=100/101/102, Dark/Light, create+with_platform=OK)
+check (macos-latest)	Run CI gates	2026-12-24T18:09:29.8110970Z C11_ROUNDTRIP_PASS tests=51 moonbit_init=1 bytes_rc=9494/9494 active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0 slot_live=0
+check (macos-latest)	Run CI gates	2026-12-24T18:10:56.4125340Z   [ok] m03_1_f01_macos_coretext_narrow_wrap_and_split_pane_convergence (r2:85.0->48.0 r3:88.0->48.0 r5:77.0->43.0, zero_overlap=1, ct_live=0)
+check (macos-latest)	Run CI gates	2026-12-24T18:10:56.4129620Z   [ok] m03_1_f02_macos_secure_editor_e2e_coretext_a11y_and_toggle (zero_plaintext/SecureTextFieldSubrole/clipboard_block/toggle=OK, ct_live=0)
+check (macos-latest)	Run CI gates	2026-12-24T18:10:56.4130900Z   [ok] m03_1_f03_macos_multiwindow_custom_kind_and_appearance_passthrough (kinds=100/101/102, Dark/Light/cleanup=OK, ct_live=0)
+check (macos-latest)	Run CI gates	2026-12-24T18:10:56.4134490Z MACOS_HOST_PASS tests=107 moonbit_init=1 bytes_rc=9135/9135 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_live=0 video_slots_live=0 video_pools_live=0 video_buffers_live=0 runtime_clean=1
+check (macos-latest)	Run CI gates	2026-12-24T18:11:00.3898300Z MACOS_DEMO_SMOKE_PASS frames=3 backing_draws=3 total_backing_draws=5 blink_ticks=3 timed_out=0 backend=1 metal_layer=1 metal_presents=5 cg_draws=0 dl_api=1 dl_ticks=3 fb_ticks=0 appearance=0 moonbit_init=1 bytes_rc=5/5 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_draws=1 image_live=0 runtime_clean=1
+check (macos-latest)	Run CI gates	2026-12-24T18:11:01.1933710Z MACOS_DEMO_SMOKE_PASS frames=3 backing_draws=3 total_backing_draws=5 blink_ticks=3 timed_out=0 backend=2 metal_layer=0 metal_presents=0 cg_draws=4 dl_api=1 dl_ticks=3 fb_ticks=0 appearance=2 moonbit_init=1 bytes_rc=5/5 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_draws=1 image_live=0 runtime_clean=1
+check (macos-latest)	Run CI gates	2026-12-24T18:11:01.5515910Z ==> [native-hosts] Windows static & protocol boundary checks passed (WINDOWS_STATIC_OK).
+check (macos-latest)	Run CI gates	2026-12-24T18:12:14.3364270Z ==> [build-macos-app] Archive symbol audit OK: moonbit_init=1 exported=57/57
+check (macos-latest)	Run CI gates	2026-12-24T18:12:24.6392200Z ==> [build-macos-app] Final binary symbol audit OK: moonbit_init=1
+check (macos-latest)	Run CI gates	2026-12-24T18:12:25.5585230Z MACOS_DEMO_SMOKE_PASS frames=3 backing_draws=3 total_backing_draws=4 blink_ticks=3 timed_out=0 backend=1 metal_layer=1 metal_presents=4 cg_draws=0 dl_api=1 dl_ticks=3 fb_ticks=0 appearance=2 moonbit_init=1 bytes_rc=4/4 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_draws=3 image_live=0 runtime_clean=1
+check (macos-latest)	Run CI gates	2026-12-24T18:13:51.6112410Z ==> [build-macos-app] Archive symbol audit OK: moonbit_init=1 exported=60/60
+check (macos-latest)	Run CI gates	2026-12-24T18:14:02.0422820Z ==> [build-macos-app] Final binary symbol audit OK: moonbit_init=1
+check (macos-latest)	Run CI gates	2026-12-24T18:14:03.3169420Z MACOS_DEMO_SMOKE_PASS frames=2 backing_draws=1 total_backing_draws=2 blink_ticks=3 timed_out=0 backend=1 metal_layer=1 metal_presents=2 cg_draws=0 dl_api=1 dl_ticks=2 fb_ticks=0 appearance=2 moonbit_init=1 bytes_rc=4/4 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_draws=3 image_live=0 runtime_clean=1
+check (macos-latest)	Run CI gates	2026-12-24T18:14:34.8038380Z ==> [build-macos-app] Archive symbol audit OK: moonbit_init=1 exported=60/60
+check (macos-latest)	Run CI gates	2026-12-24T18:14:44.6921120Z ==> [build-macos-app] Final binary symbol audit OK: moonbit_init=1
+check (macos-latest)	Run CI gates	2026-12-24T18:14:46.2374110Z EXTERNAL_APP_INTEGRATION_PASS os=Darwin moonbit_init=1 exported=57/57 extra_exports=moonbit_init=1 exported=60/60
+check (macos-latest)	Run CI gates	2026-12-24T18:14:46.8960100Z ==> All prism CI gates passed.
+=== MERGE PR #20 (--merge, NO --delete-branch) ===
+=== FETCH ORIGIN & VERIFY MERGE COMMIT ===
+From github.com:fluxionlab/prism
+   30f65a7..915e706  main       -> origin/main
+ORIGIN_MAIN_SHA=915e706ebcbbfaa788b507124f5646dc0783f4e2
+915e706 Merge pull request #20 from fluxionlab/prism-virtual-height-convergence-and-secure-editor
+2b380ea fix(app): accumulate layout stats in ascending SolverStats Int64 order to avoid MSVC /O2 shuffle miscompilation
+809e9b4 fix(app): extract compute_layout_with_convergence helper to avoid MSVC -O2 long-lived stats miscompilation
+d99be75 feat(spine_native,macos): add multi-window custom app_kind registration, initial appearance passthrough, and real macOS E2E tests (M-03.1)
+cb07681 feat(editor,a11y,app): implement secure editor masking and dual-platform a11y secure roles (M-02.1)
+13c7573 feat(virtual,app): bounded multi-pass height convergence and reactive viewport binding (M-01.1)
+TASK_DOCS_EXCLUDED_FROM_ORIGIN_MAIN=OK
+{"headRefOid":"2b380ea9158ad9e1c9f063a14f7b2cde8c75c4c4","mergeCommit":{"oid":"915e706ebcbbfaa788b507124f5646dc0783f4e2"},"mergedAt":"2026-12-24T18:15:33Z","number":20,"state":"MERGED","url":"https://github.com/fluxionlab/prism/pull/20"}

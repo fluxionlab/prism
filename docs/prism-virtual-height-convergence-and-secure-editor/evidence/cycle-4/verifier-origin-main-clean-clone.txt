@@ -1,0 +1,92 @@
+=== CYCLE 4 VERIFIER INDEPENDENT FINAL AUDIT (origin/main CLEAN CLONE) ===
+verified_at_utc: 2026-12-24T18:21Z
+origin_main_sha: 915e706ebcbbfaa788b507124f5646dc0783f4e2
+branch_head_sha: 2b380ea9158ad9e1c9f063a14f7b2cde8c75c4c4
+baseline_sha: 30f65a7
+pr_number: 20
+pr_state: MERGED (mergedAt=2026-12-24T18:15:33Z, base=main, head=prism-virtual-height-convergence-and-secure-editor)
+
+=== 1. DESIGN DIFF AUDIT (diff approved-d0) ===
+status: PASS
+notes: Only authorized status-header updates and verifier-recorded R-03..R-06 retirements since approved-d0; zero frozen-item crossings or unauthorized design mutations.
+
+=== 2. REMOTE GITHUB ACTIONS 3-PLATFORM CI AUDIT (PR #20 / run 51639692901) ===
+- check (ubuntu-latest) [job 159619022386]: SUCCESS
+  - DOCS_CHECK_PASS docs=4 links=81 scanned_files=173 root_pub=1 app_leaks=0
+  - RC_CLEANUP_PASS files=41 audited_structs=33 closure_enums=2 violations=0 unknown=0
+  - ENDURANCE_200_ISO_PASS rounds=200 blink4k_max_area=35 runtime_clean=true (native/js/wasm-gc)
+  - Archive symbol audit OK: moonbit_init=1 exported=57/57
+  - C11_ROUNDTRIP_PASS tests=51 moonbit_init=1 bytes_rc=9494/9494 runtime_clean=1
+  - EXTERNAL_APP_INTEGRATION_PASS os=Linux moonbit_init=1 exported=57/57 extra_exports=moonbit_init=1 exported=60/60
+- check (windows-latest) [job 159619022306]: SUCCESS
+  - DOCS_CHECK_PASS docs=4 links=81 scanned_files=173 root_pub=1 app_leaks=0
+  - RC_CLEANUP_PASS files=41 audited_structs=33 closure_enums=2 violations=0 unknown=0
+  - ENDURANCE_200_ISO_PASS rounds=200 blink4k_max_area=35 runtime_clean=true (native/js/wasm-gc)
+  - Windows COFF archive symbol audit OK: moonbit_init=1 exported=57/57
+  - C11_ROUNDTRIP_PASS tests=51 moonbit_init=1 bytes_rc=9494/9494 runtime_clean=1
+  - [ok] m02_windows_a11y_is_password_property (secure_true/masked_value/toggle_false/hidden/teardown=OK)
+  - WINDOWS_HOST_PASS tests=85 moonbit_init=1 bytes_rc=8582/8582 hmenu_live=0 haccel_live=0 drop_target_live=0 uia_live=0 dw_live=0 image_live=0 solid_brush_live=0 swapchain_live=0 runtime_clean=1
+  - WINDOWS_DEMO_SMOKE_PASS (DXGI + GDI + external app) runtime_clean=1
+  - EXTERNAL_APP_INTEGRATION_PASS os=MINGW64_NT-10.0-26100 moonbit_init=1 exported=57/57 extra_exports=moonbit_init=1 exported=60/60
+- check (macos-latest) [job 159619022259]: SUCCESS
+  - DOCS_CHECK_PASS docs=4 links=81 scanned_files=173 root_pub=1 app_leaks=0
+  - RC_CLEANUP_PASS files=41 audited_structs=33 closure_enums=2 violations=0 unknown=0
+  - ENDURANCE_200_ISO_PASS rounds=200 blink4k_max_area=35 runtime_clean=true (native/js/wasm-gc)
+  - Archive symbol audit OK: moonbit_init=1 exported=57/57
+  - C11_ROUNDTRIP_PASS tests=51 moonbit_init=1 bytes_rc=9494/9494 runtime_clean=1
+  - [ok] m02_macos_a11y_secure_text_field_subrole (secure_subrole/toggle/role_guard/teardown=OK)
+  - [ok] m03_1_f01_macos_coretext_narrow_wrap_and_split_pane_convergence (r2:85.0->48.0 r3:88.0->48.0 r5:77.0->43.0, zero_overlap=1, ct_live=0)
+  - [ok] m03_1_f02_macos_secure_editor_e2e_coretext_a11y_and_toggle (zero_plaintext/SecureTextFieldSubrole/clipboard_block/toggle=OK, ct_live=0)
+  - [ok] m03_1_f03_macos_multiwindow_custom_kind_and_appearance_passthrough (kinds=100/101/102, Dark/Light/cleanup=OK, ct_live=0)
+  - MACOS_HOST_PASS tests=107 moonbit_init=1 bytes_rc=9135/9135 ct_live=0 ct_retain_anomalies=0 a11y_live=0 menu_live=0 image_live=0 runtime_clean=1
+  - MACOS_DEMO_SMOKE_PASS (Metal + CG-fallback + external app) runtime_clean=1
+  - EXTERNAL_APP_INTEGRATION_PASS os=Darwin moonbit_init=1 exported=57/57 extra_exports=moonbit_init=1 exported=60/60
+
+=== 3. INDEPENDENT CLEAN CLONE OF origin/main (915e706) VERIFICATION ===
+clone_location: <TMP_CLONE> (created via mktemp -d, cleaned up via EXIT trap)
+clone_head: 915e706ebcbbfaa788b507124f5646dc0783f4e2
+clone_dirty_after_checkout: 0
+task_dir_in_origin_main: NO
+enable_secure_event_input_count: 0
+export_name_diff_vs_30f65a7: BASE_EXPORTS=57 HEAD_EXPORTS=57 EXPORTS_EXACT_MATCH=YES
+c02_static_population:
+  - src/editor/view.mbt: 8/8 layout.set_text & last_synced_text sites use rendered_display_text()
+  - src/app/{facade,session}.mbt: 3/3 editor a11y sync sites use rendered_display_text() + set_secure()
+  - A11Y_STATE_SECURE=128 & A11Y_STATE_VALID_MASK=255 synchronized across a11y, wire, prism_wire.h
+diff_private_paths_30f65a7_to_915e706: 0
+task_docs_private_paths: 0
+fmt_check: FMT_CHECK_PASS
+mbti_zero_drift: MBTI_ZERO_DRIFT_PASS
+verify_clean_clone_cmd: PRISM_C11=required PRISM_MACOS=required bash scripts/verify-clean-clone.sh
+verify_clean_clone_exit: 0
+verify_clean_clone_duration: 2m44s
+key_outputs:
+  - DOCS_CHECK_PASS docs=4 links=81 scanned_files=173 root_pub=1 app_leaks=0
+  - RC_CLEANUP_SELF_TEST_PASS cases=24 negative_rejected=19 positive_passed=5 temp_cleaned=1
+  - RC_CLEANUP_PASS files=41 audited_structs=33 closure_enums=2 violations=0 unknown=0
+  - [OK:container-owned-entry] src/app/blueprint.mbt:152 RegisteredVirtualSync (AppCore.virtual_containers)
+  - native tests: Total tests: 299, passed: 299, failed: 0 (ENDURANCE_200_ISO_PASS blink4k_max_area=35 runtime_clean=true)
+  - js tests: Total tests: 293, passed: 293, failed: 0 (ENDURANCE_200_ISO_PASS blink4k_max_area=35 runtime_clean=true)
+  - wasm-gc tests: Total tests: 293, passed: 293, failed: 0 (ENDURANCE_200_ISO_PASS blink4k_max_area=35 runtime_clean=true)
+  - Archive symbol audit OK: moonbit_init=1 exported=57/57
+  - C11_ROUNDTRIP_PASS tests=51 moonbit_init=1 bytes_rc=9494/9494 active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0 slot_live=0
+  - MACOS_HOST_PASS tests=107 moonbit_init=1 bytes_rc=9134/9134 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_live=0 video_slots_live=0 video_pools_live=0 video_buffers_live=0 runtime_clean=1
+  - MACOS_DEMO_SMOKE_PASS (Metal + CG-fallback Dark) runtime_clean=1
+  - WINDOWS_STATIC_OK
+  - EXTERNAL_APP_INTEGRATION_PASS os=Darwin moonbit_init=1 exported=57/57 extra_exports=moonbit_init=1 exported=60/60
+  - CUSTOM_ROOT_C11_PASS marker=1 clicks=0->1 badge=1 builtin_isolated=1 bytes_rc=2/2 runtime_clean=1
+  - CUSTOM_ROOT_MACOS_PASS backend=1 changed_pixels=13784 ct_live=0 ct_retain_anomalies=0 image_live=0 cg_image_live=0 a11y_live=0 menu_live=0 runtime_clean=1
+  - CLEAN_CLONE_VERIFY_PASS moonbit_init=1 exported=57/57 c11=pass macos=pass
+
+=== 4. FOUR READONLY UPSTREAMS DIRTY CHECK ===
+.deps/delta: 7a803b7c2da4c4f4e5f927fd14d47aaf78712b8e dirty=0
+.deps/layout: 4639a577273d97fd9635fa73a875f631819d268f dirty=0
+.deps/locus: d160a940a47f9b01c1176d46c8dadd35060de174 dirty=0
+.deps/headless: c0b970aba56d39059986fb3fc1bf9ca65e6ab001 dirty=0
+
+=== 5. ADVERSARIAL CODE AUDIT (d99be75..915e706) ===
+- src/app/session.mbt: LayoutConvergenceTotals uses 6 Int64 value fields in ascending SolverStats field order (zero closures, zero RC risk), add_pass accumulates all 6 counters accurately across Pass 0 and bounded 4-pass convergence, preserves pass0_patches>0 fast-path guard, max_passes cap, and unconditional clear_target_fn.run() cleanup.
+- platforms/shared/test_c11_roundtrip.c: Diagnostic stderr print guarded by stats.layout_upserts < 1, C11 -Wall -Wextra -Werror clean.
+- Remote branch prism-virtual-height-convergence-and-secure-editor preserved (not deleted by --merge).
+
+FINAL_VERIFIER_VERDICT: 已完成

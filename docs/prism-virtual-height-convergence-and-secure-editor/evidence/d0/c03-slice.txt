@@ -1,0 +1,71 @@
+=== C-03 Real Slice (Baseline 30f65a7) ===
+Total tests: 4, passed: 4, failed: 0.
+elapsed_spine_native_test_ms=1711
+DOCS_CHECK_PASS docs=4 links=81 scanned_files=168 root_pub=1 app_leaks=0
+elapsed_check_docs_ms=88
+--- B-class population: #export_name count & list ---
+export_name_count=57
+#export_name("prism_probe_configure_external_app")
+#export_name("prism_query_initial_window_config")
+#export_name("prism_runtime_is_clean")
+#export_name("prism_spine_active_session_count")
+#export_name("prism_spine_create")
+#export_name("prism_spine_create_utf16_probe")
+#export_name("prism_spine_destroy")
+#export_name("prism_spine_dispatch_event_wire")
+#export_name("prism_spine_query_diagnostics")
+#export_name("prism_spine_query_last_stats")
+#export_name("prism_spine_render_frame")
+#export_name("prism_window_ack_frame")
+#export_name("prism_window_ack_overlay_frame")
+#export_name("prism_window_active_count")
+#export_name("prism_window_advance_clock")
+#export_name("prism_window_create")
+#export_name("prism_window_create_app")
+#export_name("prism_window_create_app_with_platform")
+#export_name("prism_window_create_clock_probe_with_platform")
+#export_name("prism_window_create_image_probe")
+#export_name("prism_window_create_native_slot_probe")
+#export_name("prism_window_create_platform_probe_with_platform")
+#export_name("prism_window_create_sandwich_probe")
+#export_name("prism_window_create_utf16_probe")
+#export_name("prism_window_create_wake_lifecycle_probe")
+#export_name("prism_window_create_with_platform")
+#export_name("prism_window_destroy")
+#export_name("prism_window_dispatch_event_only_wire")
+#export_name("prism_window_dispatch_event_wire")
+#export_name("prism_window_has_active_timers")
+#export_name("prism_window_hit_test_overlay")
+#export_name("prism_window_is_alive")
+#export_name("prism_window_last_key_handled")
+#export_name("prism_window_query_diagnostics")
+#export_name("prism_window_query_drag_feedback")
+#export_name("prism_window_query_ime_rect_for_range")
+#export_name("prism_window_query_ime_substring")
+#export_name("prism_window_query_interaction_state")
+#export_name("prism_window_query_last_stats")
+#export_name("prism_window_query_workspace_snapshot")
+#export_name("prism_window_register_image_encoded")
+#export_name("prism_window_register_image_file")
+#export_name("prism_window_register_image_rgba8")
+#export_name("prism_window_reject_frame")
+#export_name("prism_window_reject_overlay_frame")
+#export_name("prism_window_release_image")
+#export_name("prism_window_render_frame")
+#export_name("prism_window_request_a11y_full_reset")
+#export_name("prism_window_request_image_full_reset")
+#export_name("prism_window_request_menu_full_reset")
+#export_name("prism_window_request_native_slot_full_reset")
+#export_name("prism_window_set_platform")
+#export_name("prism_window_set_split_overlay_plane")
+#export_name("prism_window_surface_lost")
+#export_name("prism_window_update_image_encoded")
+#export_name("prism_window_update_image_file")
+#export_name("prism_window_update_image_rgba8")
+--- Gap check: register_app_root_for_kind ---
+for_kind_hits=0
+--- Upstream read-only clean check ---
+upstream_delta_dirty_files=0
+upstream_layout_dirty_files=0
+upstream_locus_dirty_files=0
+upstream_headless_dirty_files=0

@@ -1,0 +1,28 @@
+=== C-02 Real Slice (Baseline 30f65a7) ===
+Total tests: 76, passed: 76, failed: 0.
+elapsed_editor_a11y_wire_test_ms=1374
+--- B-class population 1: src/editor/view.mbt 8 layout/staleness sites ---
+309:    last_synced_text: state.display_text(),
+356:  let initial_text = state.display_text()
+1082:    let text = self.state.display_text()
+1124:  let display = self.state.display_text()
+1776:  self.state.display_text() != self.last_synced_text
+2445:    self.state.display_text() == self.last_synced_text
+2480:    self.state.display_text() == self.last_synced_text
+2555:    self.state.display_text() == self.last_synced_text
+2568:      Some(sid) if self.state.display_text() == self.last_synced_text =>
+2599:    self.state.display_text() == self.last_synced_text
+2612:      Some(sid) if self.state.display_text() == self.last_synced_text =>
+--- B-class population 2: src/app/ 3 editor a11y value sync sites ---
+src/app/facade.mbt:1120:      value=view.state().display_text(),
+src/app/facade.mbt:1152:        ignore(core.a11y.set_value(a11y_id, view.state().display_text()))
+src/app/session.mbt:1045:      ignore(self.core.a11y.set_value(ed.a11y_node, st.display_text()))
+--- B-class population 3: A11Y_STATE_VALID_MASK & SECURE ---
+src/a11y/types.mbt:39:pub const A11Y_STATE_VALID_MASK : Int32 = 127
+src/wire/types.mbt:557:pub const A11Y_STATE_VALID_MASK : Int32 = 127
+platforms/shared/prism_wire.h:186:#define PRISM_A11Y_STATE_VALID_MASK 127
+--- B-class population 4: EnableSecureEventInput (must be 0) ---
+EnableSecureEventInput_hits=0
+--- Platform a11y secure markers (baseline 0) ---
+macos_secure_subrole_hits=0
+windows_is_password_hits=0
