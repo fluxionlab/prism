@@ -636,3 +636,116 @@ test "REQ-02 / F-01: max_height_convergence_passes=0 performs zero extra converg
   ignore(host.close().unwrap())
   assert_true(host.diagnostics().is_all_strictly_clean())
 }
+
+///|
+test "@app.virtual_tree keeps imperative projection and inner_list synchronous before render_frame and converges tall rows in 1 frame" {
+  let tree_ref : Ref[@virtual.VirtualTree[String, Int32]?] = Ref(None)
+  let initial_roots = [
+    @virtual.TreeNodeInput::new(key=1, data="Folder A", expanded=false, children=[
+      @virtual.TreeNodeInput::new(key=11, data="Leaf 1"),
+      @virtual.TreeNodeInput::new(key=12, data="Leaf 2"),
+    ]),
+    @virtual.TreeNodeInput::new(key=2, data="Folder B", expanded=true, children=[
+      @virtual.TreeNodeInput::new(key=21, data="Item B1"),
+      @virtual.TreeNodeInput::new(key=22, data="Item B2"),
+      @virtual.TreeNodeInput::new(key=23, data="Item B3"),
+      @virtual.TreeNodeInput::new(
+        key=24,
+        data="Tall target bookmark note that wraps across multiple lines inside a narrow 220pt sidebar viewport so measured height exceeds default 28pt",
+      ),
+    ]),
+  ]
+
+  let host = @app.VirtualHost::new(
+    width=260.0,
+    height=140.0,
+    ctx => {
+      let vt = @app.virtual_tree(
+        ctx,
+        roots=initial_roots,
+        config=@virtual.VirtualTreeConfig::new(
+          viewport_width=220.0,
+          viewport_height=120.0,
+          default_row_height=28.0,
+          indent_width=14.0,
+          max_height_convergence_passes=2,
+        ),
+        estimate_height=Some((text, _depth) => {
+          if text.length() > 60 {
+            28.0
+          } else {
+            28.0
+          }
+        }),
+        render_row=rctx => {
+          let row_view = ctx.child_ctx(
+            layout_parent=rctx.content_layout,
+            scene_parent=rctx.content_scene,
+            scope=rctx.scope,
+          )
+          @app.text(row_view, () => rctx.data.get())
+          ..text_style(@layout.TextStyle::default().with_font_size(14.0))
+          ..style(@layout.block_style().with_width(@layout.percent(1.0)))
+          .mount()
+        },
+      ).unwrap()
+      tree_ref.val = Some(vt)
+      ctx.scope().on_cleanup(() => tree_ref.val = None)
+    },
+  )
+
+  let vt = tree_ref.val.unwrap()
+  assert_eq(vt.visible_count(), 6)
+
+  // Imperative expand / collapse / replace_roots / update_node_data MUST update
+  // visible_count and visible_index_of synchronously BEFORE render_frame().
+  assert_eq(vt.expand(1), Ok(true))
+  assert_eq(vt.visible_count(), 8)
+  assert_eq(vt.visible_index_of(24), Some(7))
+  assert_eq(vt.update_node_data(12, "Leaf 2 updated"), Ok(()))
+
+  // Live filter simulation: replace_roots -> immediate visible_count() without render_frame!
+  let filtered_roots = [
+    @virtual.TreeNodeInput::new(key=1, data="Folder A", expanded=true, children=[
+      @virtual.TreeNodeInput::new(key=12, data="Leaf 2 updated"),
+    ]),
+  ]
+  assert_eq(vt.replace_roots(filtered_roots), Ok(()))
+  assert_eq(vt.visible_count(), 2)
+  assert_eq(vt.visible_index_of(12), Some(1))
+
+  // Clear filter: replace_roots back to full expanded tree -> synchronous 8 rows
+  // and scroll_index_into_view on tall row 24 in the same handler!
+  let full_expanded = [
+    @virtual.TreeNodeInput::new(key=1, data="Folder A", expanded=true, children=[
+      @virtual.TreeNodeInput::new(key=11, data="Leaf 1"),
+      @virtual.TreeNodeInput::new(key=12, data="Leaf 2 updated"),
+    ]),
+    @virtual.TreeNodeInput::new(key=2, data="Folder B", expanded=true, children=[
+      @virtual.TreeNodeInput::new(key=21, data="Item B1"),
+      @virtual.TreeNodeInput::new(key=22, data="Item B2"),
+      @virtual.TreeNodeInput::new(key=23, data="Item B3"),
+      @virtual.TreeNodeInput::new(
+        key=24,
+        data="Tall target bookmark note that wraps across multiple lines inside a narrow 220pt sidebar viewport so measured height exceeds default 28pt",
+      ),
+    ]),
+  ]
+  assert_eq(vt.replace_roots(full_expanded), Ok(()))
+  assert_eq(vt.visible_count(), 8)
+  let target_idx = vt.visible_index_of(24).unwrap()
+  assert_eq(target_idx, 7)
+  assert_true(vt.scroll_index_into_view(target_idx))
+
+  // Single render_frame() converges the tall row height and keeps target row 24 unclipped!
+  ignore(host.render_frame().unwrap())
+  let tall_h = vt.row_height(target_idx).unwrap()
+  assert_true(tall_h > 28.0)
+  let top = vt.row_offset(target_idx)
+  assert_true(top >= vt.scroll_y() - 1.0e-3)
+  assert_true(top + tall_h <= vt.scroll_y() + vt.viewport_height() + 1.0e-3)
+
+  tree_ref.val = None
+  ignore(host.close().unwrap())
+  assert_true(host.diagnostics().is_all_strictly_clean())
+}

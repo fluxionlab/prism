@@ -237,8 +237,9 @@ test "REQ-01: bind_viewport_size with QueueScheduler, rebind disposal, VirtualTa
   sched.flush()
   assert_eq(table_old_runs.val, 1)
 
-  // VirtualTree::try_new(scheduler?) defers inner_list patch reconciliation until flush,
-  // and bind_viewport_size delegates cleanly.
+  // VirtualTree keeps its private projection <-> inner_list bridge synchronous
+  // so imperative expand/replace_roots/update_node_data immediately update
+  // visible_count/visible_index_of, while bind_viewport_size batches on scheduler.
   let tree = @virtual.VirtualTree::try_new(
     rt,
     layout,
@@ -255,14 +256,11 @@ test "REQ-01: bind_viewport_size with QueueScheduler, rebind disposal, VirtualTa
       viewport_height=120.0,
     ),
     render_row=_r => (),
-    scheduler=sched,
   ).unwrap()
   assert_eq(tree.visible_count(), 1)
   assert_eq(tree.expand(1), Ok(true))
-  // With QueueScheduler, inner_list receives RxList patches on flush.
-  assert_eq(tree.visible_count(), 1)
-  sched.flush()
   assert_eq(tree.visible_count(), 3)
+  assert_eq(tree.visible_index_of(3), Some(2))
 
   tree.bind_viewport_size(() => (w2_atom.get(), h2_atom.get()), scheduler=sched)
   assert_eq(tree.viewport_width(), 420.0)

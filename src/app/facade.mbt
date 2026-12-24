@@ -1374,7 +1374,6 @@ pub fn[T, K : Hash + Eq] virtual_tree(
       estimate_height~,
       parent_layout=ctx.parent_layout,
       parent_scene=ctx.parent_scene,
-      scheduler=ctx.core.scheduler,
       router?,
       on_error~,
     ) {
