@@ -367,3 +367,134 @@ test "wb rc-cleanup: user timers and Debouncer ScopedAction clear on OwnerScope:
   assert_false(root_db.callback.run())
   assert_true(host.diagnostics().is_all_strictly_clean())
 }
+
+///|
+test "wb rc-cleanup: MountedTextEditor RegisteredEditor Scoped* slots, bind_value effect, and dead-scope no-op cleanup" {
+  let show_dyn_ref : Ref[@delta.Atom[Bool]?] = Ref(None)
+  let model_ref : Ref[@delta.Atom[String]?] = Ref(None)
+  let captured_core : Ref[AppCore?] = Ref(None)
+  let dyn_mounted_ref : Ref[MountedTextEditor?] = Ref(None)
+  let dead_mounted_ref : Ref[MountedTextEditor?] = Ref(None)
+  let change_hits : Ref[Int32] = Ref(0)
+  let input_hits : Ref[Int32] = Ref(0)
+  let submit_hits : Ref[Int32] = Ref(0)
+
+  let root : (ViewCtx) -> Unit = ctx => {
+    let show_dyn = ctx.atom(true)
+    let model = ctx.atom("init")
+    show_dyn_ref.val = Some(show_dyn)
+    model_ref.val = Some(model)
+    captured_core.val = Some(ctx.core)
+
+    box(ctx)
+    ..style(@layout.flex_column().with_size(@layout.px(360.0), @layout.px(240.0)))
+    ..children(col => {
+      text_editor(col, initial_text="root")
+      ..bind_value(() => model.get())
+      ..on_change(_ => change_hits.val = change_hits.val + 1)
+      ..on_input(_ => input_hits.val = input_hits.val + 1)
+      ..on_submit(() => submit_hits.val = submit_hits.val + 1)
+      ..on_focus(_ => ())
+      ..on_key(_ => ())
+      .mount()
+
+      col.mount_dynamic(() => show_dyn.get(), dyn_ctx => {
+        let dyn_ed = text_editor(dyn_ctx, initial_text="dyn")
+          ..bind_value(() => model.get())
+          ..on_change(_ => change_hits.val = change_hits.val + 1)
+          ..on_input(_ => input_hits.val = input_hits.val + 1)
+          ..on_submit(() => submit_hits.val = submit_hits.val + 1)
+          ..on_focus(_ => ())
+          ..on_key(_ => ())
+          .handle()
+        dyn_mounted_ref.val = Some(dyn_ed)
+      })
+
+      // Dead-scope text_editor + all 6 cascade methods must be safe no-ops with 0 retained closures/signals.
+      let dead_scope = col
+        .runtime()
+        .try_create_child_scope(owner=col.scope())
+        .unwrap()
+      dead_scope.dispose()
+      let dead_ctx : ViewCtx = {
+        core: col.core,
+        owner: dead_scope,
+        parent_layout: col.parent_layout,
+        parent_scene: col.parent_scene,
+        parent_a11y: col.parent_a11y,
+        delegated_scroll_parent: false,
+      }
+      let dead_ed = text_editor(dead_ctx, initial_text="dead")
+        ..bind_value(() => model.get())
+        ..on_change(_ => change_hits.val = 999)
+        ..on_input(_ => input_hits.val = 999)
+        ..on_submit(() => submit_hits.val = 999)
+        ..on_focus(_ => ())
+        ..on_key(_ => ())
+        .handle()
+      dead_mounted_ref.val = Some(dead_ed)
+    })
+    .mount()
+  }
+
+  let host = VirtualHost::new(root, width=360.0, height=240.0)
+  let core = captured_core.val.unwrap()
+  let dyn_ed = dyn_mounted_ref.val.unwrap()
+  let dead_ed = dead_mounted_ref.val.unwrap()
+
+  // Dead-scope editor allocated zero signals and zero RegisteredEditor entries.
+  assert_false(dead_ed.view.is_alive())
+  assert_eq(dead_ed.editor_id, 0)
+  assert_eq(core.editors.length(), 2)
+  assert_eq(core.rt.diagnostics().active_custom_signals, 4)
+
+  let root_reg = core.editors[0]
+  let dyn_reg = core.editors[1]
+  assert_true(root_reg.on_change.is_alive())
+  assert_true(root_reg.on_input.is_alive())
+  assert_true(root_reg.on_submit.is_alive())
+  assert_true(root_reg.bind_value_effect.val is Some(_))
+  assert_true(dyn_reg.on_change.is_alive())
+  assert_true(dyn_reg.on_input.is_alive())
+  assert_true(dyn_reg.on_submit.is_alive())
+  assert_true(dyn_reg.bind_value_effect.val is Some(_))
+
+  // Unmount dynamic child scope -> dynamic RegisteredEditor slots cleared & removed, signals disposed.
+  show_dyn_ref.val.unwrap().set(false)
+  ignore(host.send_event(@wire.HostEvent::IdleTick).unwrap())
+  assert_eq(core.editors.length(), 1)
+  assert_eq(core.rt.diagnostics().active_custom_signals, 2)
+  assert_false(dyn_reg.on_change.is_alive())
+  assert_false(dyn_reg.on_input.is_alive())
+  assert_false(dyn_reg.on_submit.is_alive())
+  assert_true(dyn_reg.bind_value_effect.val is None)
+
+  // Post-dispose calls on previously live MountedTextEditor must not resurrect closures or effects.
+  dyn_ed
+  ..bind_value(() => "resurrected")
+  ..on_change(_ => change_hits.val = 888)
+  ..on_input(_ => input_hits.val = 888)
+  ..on_submit(() => submit_hits.val = 888)
+  ..on_focus(_ => ())
+  ..on_key(_ => ())
+  .mount()
+  assert_false(dyn_reg.on_change.is_alive())
+  assert_false(dyn_reg.on_input.is_alive())
+  assert_false(dyn_reg.on_submit.is_alive())
+  assert_true(dyn_reg.bind_value_effect.val is None)
+
+  // Close window -> destroy_wire clears root RegisteredEditor slots & disposes all custom signals.
+  dyn_mounted_ref.val = None
+  dead_mounted_ref.val = None
+  ignore(host.close().unwrap())
+  assert_eq(core.editors.length(), 0)
+  assert_false(root_reg.on_change.is_alive())
+  assert_false(root_reg.on_input.is_alive())
+  assert_false(root_reg.on_submit.is_alive())
+  assert_true(root_reg.bind_value_effect.val is None)
+  assert_eq(core.rt.diagnostics().active_custom_signals, 0)
+  assert_true(host.diagnostics().is_all_strictly_clean())
+  assert_eq(change_hits.val, 0)
+  assert_eq(input_hits.val, 0)
+  assert_eq(submit_hits.val, 0)
+}

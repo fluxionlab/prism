@@ -893,11 +893,164 @@ pub fn scroll_view(
 
 ///|
 /// Handle returned by `text_editor(...)` grouping the mounted `TextEditorView`,
-/// its `FocusManager` node ID, and its semantic `A11yNodeId`.
+/// its `FocusManager` node ID, and its semantic `A11yNodeId`, along with
+/// orthogonal `..` cascade builders for reactive binding and user interaction
+/// callbacks (`bind_value`, `on_change`, `on_input`, `on_submit`, `on_focus`,
+/// `on_key`).
 pub struct MountedTextEditor {
   view : @editor.TextEditorView
   focus_id : @focus.FocusId
   a11y_id : @a11y.A11yNodeId
+  priv core : AppCore
+  priv owner : @delta.OwnerScope
+  priv editor_id : Int32
+}
+
+///|
+/// Binds this editor's external text source reactively via `@delta.autorun`.
+///
+/// Invokes `view.apply_external_text(getter(), view.state().edit_version())`
+/// inside the editor's `OwnerScope`, preserving active IME compositions,
+/// caret/selection, and Undo history when the value is unchanged, and never
+/// triggering `on_change` or `on_input`. Calling `bind_value` again replaces
+/// the previous binding effect. Safe no-op on a dead scope or disposed session.
+pub fn MountedTextEditor::bind_value(
+  self : MountedTextEditor,
+  getter : () -> String,
+) -> Unit {
+  if !self.owner.is_alive() || !self.view.is_alive() || self.core.disposed {
+    return
+  }
+  match self.core.find_editor(self.editor_id) {
+    Some(ed) => {
+      match ed.bind_value_effect.val {
+        Some(prev) => {
+          prev.dispose()
+          ed.bind_value_effect.val = None
+        }
+        None => ()
+      }
+      let view = self.view
+      let eff = self.owner.with_scope(() => {
+        @delta.autorun_with_options(
+          self.core.rt,
+          scheduler=self.core.scheduler,
+          _ctx => {
+            if view.is_alive() {
+              ignore(
+                view.apply_external_text(getter(), view.state().edit_version()),
+              )
+            }
+          },
+        )
+      })
+      ed.bind_value_effect.val = Some(eff)
+    }
+    None => ()
+  }
+}
+
+///|
+/// Registers a callback invoked whenever user/host interaction changes the
+/// editor's `committed_text` (keyboard editing, IME commit/unmark, blur
+/// composition commit, pointer-down composition commit, clipboard paste, or
+/// accessibility `SetValue`). Never fires on programmatic `set_text`,
+/// `apply_external_text`, `bind_value`, or deferred external sync overwrite.
+pub fn MountedTextEditor::on_change(
+  self : MountedTextEditor,
+  handler : (String) -> Unit,
+) -> Unit {
+  if !self.owner.is_alive() || !self.view.is_alive() || self.core.disposed {
+    return
+  }
+  match self.core.find_editor(self.editor_id) {
+    Some(ed) => ignore(ed.on_change.set(handler))
+    None => ()
+  }
+}
+
+///|
+/// Registers a callback invoked whenever user/host interaction changes the
+/// editor's `display_text` (including intermediate IME composition updates).
+/// Never fires on programmatic `set_text`, `apply_external_text`, `bind_value`,
+/// or deferred external sync overwrite.
+pub fn MountedTextEditor::on_input(
+  self : MountedTextEditor,
+  handler : (String) -> Unit,
+) -> Unit {
+  if !self.owner.is_alive() || !self.view.is_alive() || self.core.disposed {
+    return
+  }
+  match self.core.find_editor(self.editor_id) {
+    Some(ed) => ignore(ed.on_input.set(handler))
+    None => ()
+  }
+}
+
+///|
+/// Registers a callback invoked when a single-line editor receives an
+/// unmodified `Enter` key press (`KeyEventKind::Down`) while no IME composition
+/// is active. When registered, consumes the `Enter` event and stops propagation.
+pub fn MountedTextEditor::on_submit(
+  self : MountedTextEditor,
+  handler : () -> Unit,
+) -> Unit {
+  if !self.owner.is_alive() || !self.view.is_alive() || self.core.disposed {
+    return
+  }
+  match self.core.find_editor(self.editor_id) {
+    Some(ed) => ignore(ed.on_submit.set(handler))
+    None => ()
+  }
+}
+
+///|
+/// Registers a focus-state listener receiving `true` on focus and `false` on
+/// blur, owned by this editor's `OwnerScope`.
+pub fn MountedTextEditor::on_focus(
+  self : MountedTextEditor,
+  handler : (Bool) -> Unit,
+) -> Unit {
+  if !self.owner.is_alive() ||
+    !self.view.is_alive() ||
+    !self.focus_id.is_valid() ||
+    self.core.disposed {
+    return
+  }
+  ignore(
+    self.core.focus.on_node_focus(
+      self.focus_id,
+      kind => handler(kind == @focus.FocusChangeKind::Focus),
+      scope=self.owner,
+    ),
+  )
+}
+
+///|
+/// Registers a user keyboard listener on this editor's `FocusId` (running in
+/// Phase 2b before the editor's Phase 2c default key handler, or Phase 2a when
+/// `capture=true`), owned by this editor's `OwnerScope`.
+pub fn MountedTextEditor::on_key(
+  self : MountedTextEditor,
+  handler : (@focus.KeyEventContext) -> Unit,
+  kind? : @focus.KeyEventKind,
+  capture? : Bool = false,
+) -> Unit {
+  if !self.owner.is_alive() ||
+    !self.view.is_alive() ||
+    !self.focus_id.is_valid() ||
+    self.core.disposed {
+    return
+  }
+  ignore(
+    self.core.focus.on_key(
+      self.focus_id,
+      handler,
+      kind?,
+      capture~,
+      scope=self.owner,
+    ),
+  )
 }
 
 ///|
@@ -958,7 +1111,7 @@ pub fn text_editor(
   if focused {
     ignore(ctx.core.focus.focus(focus_id))
   }
-  ctx.register_editor(focus_id, view)
+  let editor_id = ctx.register_editor_with_id(focus_id, view)
   let core = ctx.core
   let a11y_id = ctx.register_a11y(
     @a11y.A11yNodeOptions::new(
@@ -976,11 +1129,17 @@ pub fn text_editor(
     on_action=act => {
       match act {
         Focus => core.focus.focus(focus_id)
-        SetValue(next_text) => {
-          view.set_text(next_text)
-          core.mark_editor_visuals_dirty_by_focus(focus_id)
-          true
-        }
+        SetValue(next_text) =>
+          if view.is_alive() {
+            core.with_editor_user_edit(
+              editor_id,
+              check_deferred_sync=false,
+              () => view.set_text(next_text),
+            )
+            true
+          } else {
+            false
+          }
         _ => false
       }
     },
@@ -995,7 +1154,7 @@ pub fn text_editor(
       }
     })
   }
-  { view, focus_id, a11y_id, }
+  { view, focus_id, a11y_id, core, owner: ctx.owner, editor_id, }
 }
 
 ///|

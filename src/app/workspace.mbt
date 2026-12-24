@@ -1611,7 +1611,6 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
                     SetValue(new_text) =>
                       if editor.is_alive() {
                         editor.set_text(new_text)
-                        core.mark_editor_visuals_dirty_by_focus(row_focus)
                         row_saved_texts.set(
                           key,
                           editor.state().committed_text(),

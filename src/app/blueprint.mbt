@@ -121,7 +121,12 @@ priv struct RegisteredEditor {
   focus_node : @focus.FocusId
   view : @editor.TextEditorView
   mut a11y_node : @a11y.A11yNodeId
-  mut visuals_dirty : Bool
+  on_change : @delta.ScopedCallback[String, Unit]
+  on_input : @delta.ScopedCallback[String, Unit]
+  on_submit : @delta.ScopedAction
+  bind_value_effect : Ref[@delta.EffectHandle?]
+  mut seen_view_committed_seq : Int64
+  mut seen_view_display_seq : Int64
 }
 
 ///|
@@ -306,16 +311,30 @@ fn AppCore::set_node_cursor(
 }
 
 ///|
-fn AppCore::write_clipboard(self : AppCore, text : String) -> Unit {
-  self.in_memory_clipboard.val = text
+fn AppCore::write_clipboard(self : AppCore, text : String) -> Bool {
+  if self.disposed {
+    return false
+  }
   match self.clipboard_write.val {
-    Some(cb) => ignore(cb(text))
-    None => ()
+    Some(cb) =>
+      if cb(text) {
+        self.in_memory_clipboard.val = text
+        true
+      } else {
+        false
+      }
+    None => {
+      self.in_memory_clipboard.val = text
+      true
+    }
   }
 }
 
 ///|
 fn AppCore::read_clipboard(self : AppCore) -> String? {
+  if self.disposed {
+    return None
+  }
   match self.clipboard_read.val {
     Some(cb) =>
       match cb() {
@@ -330,13 +349,121 @@ fn AppCore::read_clipboard(self : AppCore) -> String? {
 }
 
 ///|
-fn AppCore::mark_editor_visuals_dirty(self : AppCore, id : Int32) -> Unit {
+fn AppCore::find_editor(self : AppCore, id : Int32) -> RegisteredEditor? {
+  if id <= 0 {
+    return None
+  }
   for ed in self.editors {
     if ed.id == id {
-      ed.visuals_dirty = true
-      return
+      return Some(ed)
     }
   }
+  None
+}
+
+///|
+fn AppCore::sync_editor_internal_text_changes(
+  self : AppCore,
+  ed_id : Int32,
+) -> Unit {
+  if self.disposed {
+    return
+  }
+  match self.find_editor(ed_id) {
+    Some(ed) => {
+      if !ed.view.is_alive() {
+        return
+      }
+      let (cseq, dseq) = ed.view.internal_text_change_seqs()
+      let c_changed = cseq != ed.seen_view_committed_seq
+      let d_changed = dseq != ed.seen_view_display_seq
+      if !c_changed && !d_changed {
+        return
+      }
+      ed.seen_view_committed_seq = cseq
+      ed.seen_view_display_seq = dseq
+      let after_display = ed.view.state().display_text()
+      let after_committed = ed.view.state().committed_text()
+      if d_changed {
+        ignore(ed.on_input.call(after_display))
+      }
+      if c_changed && !self.disposed && ed.view.is_alive() {
+        ignore(ed.on_change.call(after_committed))
+      }
+    }
+    None => ()
+  }
+}
+
+///|
+fn AppCore::sync_all_editors_internal_text_changes(self : AppCore) -> Unit {
+  if self.disposed || self.editors.is_empty() {
+    return
+  }
+  let eds = self.editors.copy()
+  for ed in eds {
+    self.sync_editor_internal_text_changes(ed.id)
+  }
+}
+
+///|
+fn[T] AppCore::with_editor_user_edit(
+  self : AppCore,
+  ed_id : Int32,
+  is_cancel~ : Bool = false,
+  check_deferred_sync~ : Bool = true,
+  action : () -> T,
+) -> T {
+  let ed = match self.find_editor(ed_id) {
+    Some(e) if e.view.is_alive() && !self.disposed => e
+    _ => return action()
+  }
+  let st = ed.view.state()
+  let before_committed = st.committed_text()
+  let before_display = st.display_text()
+  let had_marked = st.has_marked_text()
+  let pending_ver_before = st.pending_external_sync_version()
+  let ver_before = st.edit_version()
+  let res = action()
+  if self.disposed || !ed.view.is_alive() {
+    return res
+  }
+  let (cseq, dseq) = ed.view.internal_text_change_seqs()
+  ed.seen_view_committed_seq = cseq
+  ed.seen_view_display_seq = dseq
+  let after_st = ed.view.state()
+  let after_committed = after_st.committed_text()
+  let after_display = after_st.display_text()
+  let committed_changed = after_committed != before_committed
+  let display_changed = after_display != before_display
+  if !committed_changed && !display_changed {
+    return res
+  }
+  let superseded_by_external = if check_deferred_sync &&
+    had_marked &&
+    !after_st.has_marked_text() &&
+    after_st.pending_external_sync_version() is None {
+    match pending_ver_before {
+      Some(pv) =>
+        if is_cancel {
+          pv >= ver_before && committed_changed
+        } else {
+          pv >= ver_before + 1L
+        }
+      None => false
+    }
+  } else {
+    false
+  }
+  if !superseded_by_external {
+    if display_changed {
+      ignore(ed.on_input.call(after_display))
+    }
+    if committed_changed && !self.disposed && ed.view.is_alive() {
+      ignore(ed.on_change.call(after_committed))
+    }
+  }
+  res
 }
 
 ///|
@@ -394,48 +521,42 @@ fn AppCore::handle_editor_key_event(
   // Platform-aware shortcuts (`Cmd` on macOS, `Ctrl` on Windows)
   if @focus.ShortcutModifiers::primary().matches(platform, mods) {
     if key == @focus.KeyCode::char("z") {
-      ignore(view.undo())
-      self.mark_editor_visuals_dirty(ed_id)
+      self.with_editor_user_edit(ed_id, () => ignore(view.undo()))
       ctx.consume()
       ctx.stop_propagation()
       return
     } else if key == @focus.KeyCode::char("y") {
-      ignore(view.redo())
-      self.mark_editor_visuals_dirty(ed_id)
+      self.with_editor_user_edit(ed_id, () => ignore(view.redo()))
       ctx.consume()
       ctx.stop_propagation()
       return
     } else if key == @focus.KeyCode::char("a") {
-      view.select_all()
-      self.mark_editor_visuals_dirty(ed_id)
+      self.with_editor_user_edit(ed_id, () => view.select_all())
       ctx.consume()
       ctx.stop_propagation()
       return
     } else if key == @focus.KeyCode::char("c") {
       match view.copy() {
-        Some(copied) => self.write_clipboard(copied)
+        Some(copied) => ignore(self.write_clipboard(copied))
         None => ()
       }
       ctx.consume()
       ctx.stop_propagation()
       return
     } else if key == @focus.KeyCode::char("x") {
-      match view.cut() {
-        Some(cut_text) => {
-          self.write_clipboard(cut_text)
-          self.mark_editor_visuals_dirty(ed_id)
+      self.with_editor_user_edit(ed_id, () => {
+        match view.cut() {
+          Some(cut_text) => ignore(self.write_clipboard(cut_text))
+          None => ()
         }
-        None => ()
-      }
+      })
       ctx.consume()
       ctx.stop_propagation()
       return
     } else if key == @focus.KeyCode::char("v") {
       match self.read_clipboard() {
-        Some(pasted) => {
-          ignore(view.paste(pasted))
-          self.mark_editor_visuals_dirty(ed_id)
-        }
+        Some(pasted) =>
+          self.with_editor_user_edit(ed_id, () => ignore(view.paste(pasted)))
         None => ()
       }
       ctx.consume()
@@ -445,8 +566,7 @@ fn AppCore::handle_editor_key_event(
   }
   if @focus.ShortcutModifiers::primary(shift=true).matches(platform, mods) &&
     key == @focus.KeyCode::char("z") {
-    ignore(view.redo())
-    self.mark_editor_visuals_dirty(ed_id)
+    self.with_editor_user_edit(ed_id, () => ignore(view.redo()))
     ctx.consume()
     ctx.stop_propagation()
     return
@@ -458,20 +578,21 @@ fn AppCore::handle_editor_key_event(
     !mods.meta() &&
     !mods.alt() {
     if key == @focus.KeyCode::char("a") {
-      ignore(view.move_line_start(extend_selection=mods.shift()))
-      self.mark_editor_visuals_dirty(ed_id)
+      self.with_editor_user_edit(ed_id, () => {
+        ignore(view.move_line_start(extend_selection=mods.shift()))
+      })
       ctx.consume()
       ctx.stop_propagation()
       return
     } else if key == @focus.KeyCode::char("e") {
-      ignore(view.move_line_end(extend_selection=mods.shift()))
-      self.mark_editor_visuals_dirty(ed_id)
+      self.with_editor_user_edit(ed_id, () => {
+        ignore(view.move_line_end(extend_selection=mods.shift()))
+      })
       ctx.consume()
       ctx.stop_propagation()
       return
     } else if key == @focus.KeyCode::char("k") && !mods.shift() {
-      ignore(view.delete_to_line_end())
-      self.mark_editor_visuals_dirty(ed_id)
+      self.with_editor_user_edit(ed_id, () => ignore(view.delete_to_line_end()))
       ctx.consume()
       ctx.stop_propagation()
       return
@@ -493,93 +614,125 @@ fn AppCore::handle_editor_key_event(
   let mut handled = false
   match key {
     Backspace => {
-      if is_mac_cmd {
-        ignore(view.delete_to_line_start())
-      } else if word_mod {
-        ignore(view.delete_word_backward())
-      } else {
-        ignore(view.delete_backward())
-      }
+      self.with_editor_user_edit(ed_id, () => {
+        if is_mac_cmd {
+          ignore(view.delete_to_line_start())
+        } else if word_mod {
+          ignore(view.delete_word_backward())
+        } else {
+          ignore(view.delete_backward())
+        }
+      })
       handled = true
     }
     Delete => {
-      if word_mod {
-        ignore(view.delete_word_forward())
-      } else {
-        ignore(view.delete_forward())
-      }
+      self.with_editor_user_edit(ed_id, () => {
+        if word_mod {
+          ignore(view.delete_word_forward())
+        } else {
+          ignore(view.delete_forward())
+        }
+      })
       handled = true
     }
     ArrowLeft => {
-      if is_mac_cmd {
-        ignore(view.move_line_start(extend_selection=mods.shift()))
-      } else if word_mod {
-        ignore(view.move_word_left(extend_selection=mods.shift()))
-      } else {
-        ignore(view.move_left(extend_selection=mods.shift()))
-      }
+      self.with_editor_user_edit(ed_id, () => {
+        if is_mac_cmd {
+          ignore(view.move_line_start(extend_selection=mods.shift()))
+        } else if word_mod {
+          ignore(view.move_word_left(extend_selection=mods.shift()))
+        } else {
+          ignore(view.move_left(extend_selection=mods.shift()))
+        }
+      })
       handled = true
     }
     ArrowRight => {
-      if is_mac_cmd {
-        ignore(view.move_line_end(extend_selection=mods.shift()))
-      } else if word_mod {
-        ignore(view.move_word_right(extend_selection=mods.shift()))
-      } else {
-        ignore(view.move_right(extend_selection=mods.shift()))
-      }
+      self.with_editor_user_edit(ed_id, () => {
+        if is_mac_cmd {
+          ignore(view.move_line_end(extend_selection=mods.shift()))
+        } else if word_mod {
+          ignore(view.move_word_right(extend_selection=mods.shift()))
+        } else {
+          ignore(view.move_right(extend_selection=mods.shift()))
+        }
+      })
       handled = true
     }
     ArrowUp => {
-      if is_mac_cmd {
-        ignore(view.move_doc_start(extend_selection=mods.shift()))
-      } else {
-        ignore(view.move_up(extend_selection=mods.shift()))
-      }
+      self.with_editor_user_edit(ed_id, () => {
+        if is_mac_cmd {
+          ignore(view.move_doc_start(extend_selection=mods.shift()))
+        } else {
+          ignore(view.move_up(extend_selection=mods.shift()))
+        }
+      })
       handled = true
     }
     ArrowDown => {
-      if is_mac_cmd {
-        ignore(view.move_doc_end(extend_selection=mods.shift()))
-      } else {
-        ignore(view.move_down(extend_selection=mods.shift()))
-      }
+      self.with_editor_user_edit(ed_id, () => {
+        if is_mac_cmd {
+          ignore(view.move_doc_end(extend_selection=mods.shift()))
+        } else {
+          ignore(view.move_down(extend_selection=mods.shift()))
+        }
+      })
       handled = true
     }
     Home => {
-      if is_win_ctrl {
-        ignore(view.move_doc_start(extend_selection=mods.shift()))
-      } else {
-        ignore(view.move_line_start(extend_selection=mods.shift()))
-      }
+      self.with_editor_user_edit(ed_id, () => {
+        if is_win_ctrl {
+          ignore(view.move_doc_start(extend_selection=mods.shift()))
+        } else {
+          ignore(view.move_line_start(extend_selection=mods.shift()))
+        }
+      })
       handled = true
     }
     End => {
-      if is_win_ctrl {
-        ignore(view.move_doc_end(extend_selection=mods.shift()))
-      } else {
-        ignore(view.move_line_end(extend_selection=mods.shift()))
-      }
+      self.with_editor_user_edit(ed_id, () => {
+        if is_win_ctrl {
+          ignore(view.move_doc_end(extend_selection=mods.shift()))
+        } else {
+          ignore(view.move_line_end(extend_selection=mods.shift()))
+        }
+      })
       handled = true
     }
     PageUp =>
       if !mods.ctrl() && !mods.meta() && !mods.alt() {
-        ignore(view.move_page_up(extend_selection=mods.shift()))
+        self.with_editor_user_edit(ed_id, () => {
+          ignore(view.move_page_up(extend_selection=mods.shift()))
+        })
         handled = true
       }
     PageDown =>
       if !mods.ctrl() && !mods.meta() && !mods.alt() {
-        ignore(view.move_page_down(extend_selection=mods.shift()))
+        self.with_editor_user_edit(ed_id, () => {
+          ignore(view.move_page_down(extend_selection=mods.shift()))
+        })
         handled = true
       }
     Enter =>
       if !view.state().is_single_line() {
-        ignore(view.insert_newline())
+        self.with_editor_user_edit(ed_id, () => ignore(view.insert_newline()))
         handled = true
+      } else if ev.kind() == @focus.KeyEventKind::Down &&
+        !view.state().has_marked_text() &&
+        !mods.shift() &&
+        !mods.ctrl() &&
+        !mods.alt() &&
+        !mods.meta() {
+        match self.find_editor(ed_id) {
+          Some(ed) => if ed.on_submit.run() { handled = true }
+          None => ()
+        }
       }
     Escape =>
       if view.state().has_marked_text() {
-        ignore(view.cancel_composition())
+        self.with_editor_user_edit(ed_id, is_cancel=true, () => {
+          ignore(view.cancel_composition())
+        })
         handled = true
       }
     Space =>
@@ -592,7 +745,9 @@ fn AppCore::handle_editor_key_event(
           ev.text()
         }
         if is_printable_editor_text(resolved_text) {
-          ignore(view.insert_text(resolved_text))
+          self.with_editor_user_edit(ed_id, () => {
+            ignore(view.insert_text(resolved_text))
+          })
           handled = true
         }
       }
@@ -600,16 +755,88 @@ fn AppCore::handle_editor_key_event(
       if !mods.meta() &&
         (!mods.ctrl() || mods.alt()) &&
         is_printable_editor_text(ev.text()) {
-        ignore(view.insert_text(ev.text()))
+        self.with_editor_user_edit(ed_id, () => {
+          ignore(view.insert_text(ev.text()))
+        })
         handled = true
       }
     Tab | F(_) | Named(_) => ()
   }
   if handled {
-    self.mark_editor_visuals_dirty(ed_id)
     ctx.consume()
     ctx.stop_propagation()
   }
+}
+
+///|
+fn AppCore::register_editor_with_id(
+  self : AppCore,
+  focus_node : @focus.FocusId,
+  view : @editor.TextEditorView,
+  scope : @delta.OwnerScope,
+  a11y_node~ : @a11y.A11yNodeId = @a11y.A11yNodeId::none(),
+) -> Int32 {
+  if !scope.is_alive() || !view.is_alive() || self.disposed {
+    return 0
+  }
+  let id = self.next_hook_id
+  self.next_hook_id = id + 1
+  let on_change = @delta.ScopedCallback::empty(self.rt, owner=scope)
+  let on_input = @delta.ScopedCallback::empty(self.rt, owner=scope)
+  let on_submit = @delta.ScopedAction::empty(self.rt, owner=scope)
+  let bind_value_effect : Ref[@delta.EffectHandle?] = Ref(None)
+  let (init_cseq, init_dseq) = view.internal_text_change_seqs()
+  self.editors.push({
+    id,
+    focus_node,
+    view,
+    a11y_node,
+    on_change,
+    on_input,
+    on_submit,
+    bind_value_effect,
+    seen_view_committed_seq: init_cseq,
+    seen_view_display_seq: init_dseq,
+  })
+  self.track_text_node(view.layout_text(), scope)
+  self.set_node_cursor(view.scene_root(), @wire.CursorKind::IBeam, scope)
+  ignore(
+    self.focus.set_default_key_handler(
+      focus_node,
+      kctx => self.handle_editor_key_event(id, view, kctx),
+      scope~,
+    ),
+  )
+  ignore(
+    self.focus.on_node_focus(
+      focus_node,
+      kind => {
+        if kind == @focus.FocusChangeKind::Blur {
+          self.sync_editor_internal_text_changes(id)
+        }
+      },
+      scope~,
+    ),
+  )
+  scope.on_cleanup(() => {
+    on_change.clear()
+    on_input.clear()
+    on_submit.clear()
+    match bind_value_effect.val {
+      Some(eff) => {
+        eff.dispose()
+        bind_value_effect.val = None
+      }
+      None => ()
+    }
+    for i = 0; i < self.editors.length(); i = i + 1 {
+      if self.editors[i].id == id {
+        ignore(self.editors.remove(i))
+        break
+      }
+    }
+  })
+  id
 }
 
 ///|
@@ -620,29 +847,7 @@ fn AppCore::register_editor(
   scope : @delta.OwnerScope,
   a11y_node~ : @a11y.A11yNodeId = @a11y.A11yNodeId::none(),
 ) -> Unit {
-  if !scope.is_alive() || !view.is_alive() {
-    return
-  }
-  let id = self.next_hook_id
-  self.next_hook_id = id + 1
-  self.editors.push({ id, focus_node, view, a11y_node, visuals_dirty: true, })
-  self.track_text_node(view.layout_text(), scope)
-  self.set_node_cursor(view.scene_root(), @wire.CursorKind::IBeam, scope)
-  ignore(
-    self.focus.on_key(
-      focus_node,
-      kctx => self.handle_editor_key_event(id, view, kctx),
-      scope~,
-    ),
-  )
-  scope.on_cleanup(() => {
-    for i = 0; i < self.editors.length(); i = i + 1 {
-      if self.editors[i].id == id {
-        ignore(self.editors.remove(i))
-        break
-      }
-    }
-  })
+  ignore(self.register_editor_with_id(focus_node, view, scope, a11y_node~))
 }
 
 ///|
@@ -654,19 +859,6 @@ fn AppCore::set_editor_a11y_node(
   for ed in self.editors {
     if ed.focus_node == focus_node {
       ed.a11y_node = a11y_node
-      return
-    }
-  }
-}
-
-///|
-fn AppCore::mark_editor_visuals_dirty_by_focus(
-  self : AppCore,
-  focus_node : @focus.FocusId,
-) -> Unit {
-  for ed in self.editors {
-    if ed.focus_node == focus_node {
-      ed.visuals_dirty = true
       return
     }
   }
@@ -1580,6 +1772,55 @@ pub fn ViewCtx::register_editor(
     None => self.owner
   }
   self.core.register_editor(focus_node, view, owner)
+}
+
+///|
+fn ViewCtx::register_editor_with_id(
+  self : ViewCtx,
+  focus_node : @focus.FocusId,
+  view : @editor.TextEditorView,
+  scope? : @delta.OwnerScope,
+) -> Int32 {
+  let owner = match scope {
+    Some(s) => s
+    None => self.owner
+  }
+  self.core.register_editor_with_id(focus_node, view, owner)
+}
+
+///|
+/// Writes `text` to the window's system clipboard (or the in-memory clipboard
+/// buffer when running under `VirtualHost` or before a native host attaches its
+/// clipboard delegate).
+///
+/// Timing note: during initial `root(ctx)` mount, native hosts bind their
+/// `NSPasteboard` / `CF_UNICODETEXT` clipboard vtable after `AppSession::new`
+/// returns, so calls inside `root(ctx)` write to the in-memory clipboard buffer;
+/// calls inside interactive event callbacks (`on_click`, `on_key`, `on_submit`,
+/// etc.) route directly through the active host clipboard delegate.
+///
+/// Returns `false` if the window session is already disposed or if the active
+/// host clipboard write callback declines the write (in which case the
+/// in-memory clipboard buffer is left unchanged).
+pub fn ViewCtx::write_clipboard(self : ViewCtx, text : String) -> Bool {
+  self.core.write_clipboard(text)
+}
+
+///|
+/// Reads UTF-8 text from the window's system clipboard (or the in-memory
+/// clipboard buffer when running under `VirtualHost` or before a native host
+/// attaches its clipboard delegate).
+///
+/// Timing note: during initial `root(ctx)` mount, native hosts bind their
+/// `NSPasteboard` / `CF_UNICODETEXT` clipboard vtable after `AppSession::new`
+/// returns, so calls inside `root(ctx)` read from the in-memory clipboard
+/// buffer; calls inside interactive event callbacks read through the active
+/// host clipboard delegate.
+///
+/// Returns `None` if the window session is already disposed or if the host
+/// clipboard currently holds no readable text.
+pub fn ViewCtx::read_clipboard(self : ViewCtx) -> String? {
+  self.core.read_clipboard()
 }
 
 ///|
@@ -2927,7 +3168,7 @@ pub fn ButtonBuilder::focusable(
       if fid.is_valid() {
         let disabled_atom = self.disabled_state
         let click_ref = self.click_handler
-        let klid = self.core.focus.on_key(
+        let klid = self.core.focus.set_default_key_handler(
           fid,
           kctx => {
             let ev = kctx.event()

@@ -488,9 +488,16 @@ pub struct MountedTextEditor {
   view : @editor.TextEditorView
   focus_id : @focus.FocusId
   a11y_id : @a11y.A11yNodeId
+  // private fields
 }
+pub fn MountedTextEditor::bind_value(Self, () -> String) -> Unit
 pub fn MountedTextEditor::handle(Self) -> Self
 pub fn MountedTextEditor::mount(Self) -> Unit
+pub fn MountedTextEditor::on_change(Self, (String) -> Unit) -> Unit
+pub fn MountedTextEditor::on_focus(Self, (Bool) -> Unit) -> Unit
+pub fn MountedTextEditor::on_input(Self, (String) -> Unit) -> Unit
+pub fn MountedTextEditor::on_key(Self, (@focus.KeyEventContext) -> Unit, kind? : @focus.KeyEventKind, capture? : Bool) -> Unit
+pub fn MountedTextEditor::on_submit(Self, () -> Unit) -> Unit
 
 pub struct MultiWindowVirtualHost {
   // private fields
@@ -665,6 +672,7 @@ pub fn ViewCtx::on_close_requested(Self, () -> Bool, scope? : @core.OwnerScope) 
 pub fn ViewCtx::parent_a11y(Self) -> @a11y.A11yNodeId
 pub fn ViewCtx::pointer_router(Self) -> @input.PointerRouter
 pub fn ViewCtx::push_focus_trap(Self, @focus.FocusId, initial_focus? : @focus.FocusId, restore_on_pop? : Bool, block_global_shortcuts? : Bool, scope? : @core.OwnerScope) -> @focus.TrapId
+pub fn ViewCtx::read_clipboard(Self) -> String?
 pub fn ViewCtx::register_a11y(Self, @a11y.A11yNodeOptions, parent? : @a11y.A11yNodeId, index? : Int32, on_action? : (@a11y.A11yAction) -> Bool, scope? : @core.OwnerScope) -> @a11y.A11yNodeId
 pub fn ViewCtx::register_editor(Self, @focus.FocusId, @editor.TextEditorView, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::register_focus_node(Self, parent? : @focus.FocusId, focusable? : Bool, enabled? : Bool, visible? : Bool, tab_index? : Int32, key? : String, scene_node? : @math.SceneNodeId, scope? : @core.OwnerScope) -> @focus.FocusId
@@ -701,6 +709,7 @@ pub fn ViewCtx::viewport_height(Self) -> Double
 pub fn ViewCtx::viewport_width(Self) -> Double
 pub fn ViewCtx::window_appearance(Self) -> WindowAppearance
 pub fn ViewCtx::with_a11y_parent(Self, @a11y.A11yNodeId) -> Self
+pub fn ViewCtx::write_clipboard(Self, String) -> Bool
 
 pub struct VirtualHost {
   // private fields
