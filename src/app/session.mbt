@@ -866,40 +866,23 @@ pub fn AppSession::on_surface_lost(self : AppSession) -> Unit {
 }
 
 ///|
-/// Runs one incremental frame pass (`scheduler.flush -> layout.compute ->
-/// scene apply -> flush_frame -> hover sync -> display list -> FrameCommit wire`).
-pub fn AppSession::render_frame_wire(
+priv struct LayoutConvergenceTotals {
+  patches : Int32
+  upserts : Int32
+  removes : Int32
+  visited : Int32
+  cache_hits : Int32
+  text_measures : Int32
+}
+
+///|
+fn AppSession::compute_layout_with_convergence(
   self : AppSession,
+  space_w : @layout.AvailableSpace,
+  space_h : @layout.AvailableSpace,
   measurer : &@layout.TextMeasurer,
-) -> Bytes {
-  if self.disposed {
-    let empty_display = self.wire_encoder.encode_view(
-      @locus.DisplayFrame::empty(),
-    )
-    return @wire.encode_frame_commit_byte_view(
-      frame_seq=self.frame_seq,
-      is_noop=true,
-      has_damage=false,
-      has_ops=false,
-      cursor=@wire.CursorKind::Arrow,
-      scene_acquired_ids=[],
-      scene_retired_ids=[],
-      display_frame_view=empty_display,
-    ).unwrap()
-  }
-  if self.pending_commit is Some(_) {
-    self.pending_commit = None
-    self.core.scene.mark_full_viewport_dirty()
-    if self.core.split_overlay_plane {
-      self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
-    }
-  }
-  self.core.scheduler.flush()
-  let w = self.core.viewport_w.peek()
-  let h = self.core.viewport_h.peek()
-  let scale = self.core.scale_factor.peek()
-  let space_w = @layout.AvailableSpace::definite(w)
-  let space_h = @layout.AvailableSpace::definite(h)
+  scale : Double,
+) -> LayoutConvergenceTotals {
   let pass0_result = self.core.layout.compute_incremental(
     self.root_layout,
     space_w,
@@ -963,6 +946,55 @@ pub fn AppSession::render_frame_wire(
       ignore(entry.clear_target_fn.run())
     }
   }
+  {
+    patches: total_patches,
+    upserts: total_upserts,
+    removes: total_removes,
+    visited: total_visited,
+    cache_hits: total_cache_hits,
+    text_measures: total_text_measures,
+  }
+}
+
+///|
+/// Runs one incremental frame pass (`scheduler.flush -> layout.compute ->
+/// scene apply -> flush_frame -> hover sync -> display list -> FrameCommit wire`).
+pub fn AppSession::render_frame_wire(
+  self : AppSession,
+  measurer : &@layout.TextMeasurer,
+) -> Bytes {
+  if self.disposed {
+    let empty_display = self.wire_encoder.encode_view(
+      @locus.DisplayFrame::empty(),
+    )
+    return @wire.encode_frame_commit_byte_view(
+      frame_seq=self.frame_seq,
+      is_noop=true,
+      has_damage=false,
+      has_ops=false,
+      cursor=@wire.CursorKind::Arrow,
+      scene_acquired_ids=[],
+      scene_retired_ids=[],
+      display_frame_view=empty_display,
+    ).unwrap()
+  }
+  if self.pending_commit is Some(_) {
+    self.pending_commit = None
+    self.core.scene.mark_full_viewport_dirty()
+    if self.core.split_overlay_plane {
+      self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
+    }
+  }
+  self.core.scheduler.flush()
+  let w = self.core.viewport_w.peek()
+  let h = self.core.viewport_h.peek()
+  let scale = self.core.scale_factor.peek()
+  let space_w = @layout.AvailableSpace::definite(w)
+  let space_h = @layout.AvailableSpace::definite(h)
+  let layout_totals = self.compute_layout_with_convergence(
+    space_w, space_h, measurer, scale,
+  )
+  let total_patches = layout_totals.patches
   if total_patches > 0 {
     let scroll_views = self.core.scroll_views.copy()
     for entry in scroll_views {
@@ -1198,12 +1230,12 @@ pub fn AppSession::render_frame_wire(
   }
   self.last_stats = {
     frame_seq: seq,
-    layout_patches: total_patches,
-    layout_upserts: total_upserts,
-    layout_removes: total_removes,
-    layout_visited_nodes: total_visited,
-    layout_cache_hits: total_cache_hits,
-    text_measure_calls: total_text_measures,
+    layout_patches: layout_totals.patches,
+    layout_upserts: layout_totals.upserts,
+    layout_removes: layout_totals.removes,
+    layout_visited_nodes: layout_totals.visited,
+    layout_cache_hits: layout_totals.cache_hits,
+    text_measure_calls: layout_totals.text_measures,
     scene_recomputed_nodes: recomputed_nodes,
     damage_rect_count: display_frame.damage_rect_count(),
     damage_area,

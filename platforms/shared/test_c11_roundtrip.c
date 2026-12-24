@@ -2471,6 +2471,19 @@ static void test_goal3_shared_text_aba_and_user_tag_zero_remeasure(void) {
   prism_frame_stats_t stats;
   CHECK_EQ_I32(prism_bridge_window_get_last_stats(wh, &stats), PRISM_OK, "rebind stats ok");
   CHECK_EQ_I32(stats.text_measure_calls, 0, "stats.text_measure_calls == 0 on user_tag rebind");
+  if (stats.layout_upserts < 1) {
+    fprintf(stderr,
+            "  [diag] rebind stats: frame_seq=%d patches=%d upserts=%d removes=%d visited=%d hits=%d measures=%d ops=%d noop=%d\n",
+            stats.frame_seq,
+            stats.layout_patches,
+            stats.layout_upserts,
+            stats.layout_removes,
+            stats.layout_visited_nodes,
+            stats.layout_cache_hits,
+            stats.text_measure_calls,
+            stats.op_count,
+            stats.is_noop);
+  }
   CHECK(stats.layout_upserts >= 1, "stats.layout_upserts >= 1 on user_tag rebind");
   CHECK_EQ_I32(ctx.measure_calls, measures_before_rebind, "host measure_text calls delta == 0");
   CHECK(prism_text_pool_is_live(&ctx.pool, rebind_id), "Rebind-Text ID preserved & live");
