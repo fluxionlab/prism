@@ -1488,3 +1488,552 @@ test "REQ-03: FocusManager::bind_list attached and detached unbind/drop without 
     }
   }
 }
+
+///|
+test "REQ-02 (M-01.1): FocusManager 6-phase dispatch order, FocusTrap capture boundary, and combination matrix" {
+  let rt = @delta.Runtime::new()
+  let fm = @focus.FocusManager::new(rt, platform=@focus.PlatformKind::MacOS)
+  let scope = rt.create_scope()
+
+  let outer_root = fm.register_node(focusable=false, key="outer_root", scope~)
+  let parent = fm.register_node(
+    parent=outer_root,
+    focusable=false,
+    key="parent",
+    scope~,
+  )
+  let target = fm.register_node(parent~, key="target", scope~)
+  let sibling = fm.register_node(parent~, key="sibling", scope~)
+  assert_true(fm.focus(target))
+
+  // 1. Full 6-phase ordering:
+  //    Phase 1 (Shortcut pass_through) -> Phase 2a (Capture: outer_root -> parent -> target)
+  //    -> Phase 2b (Target User FIFO) -> Phase 2c (Target Default)
+  //    -> Phase 2d (Ancestor Bubble: parent -> outer_root) -> Phase 3 (Navigation Tab).
+  let log : Array[String] = []
+  let sid_pass = fm.register_shortcut(
+    @focus.ShortcutCombo::new(@focus.KeyCode::Tab),
+    ctx => {
+      log.push("1:shortcut_pass")
+      ctx.pass_through()
+    },
+    target=@focus.ShortcutScope::Global,
+    scope~,
+  )
+  // Register an ancestor default handler to prove it NEVER fires during Phase 2d.
+  let parent_def = fm.set_default_key_handler(
+    parent,
+    _ => log.push("BUG:parent_default"),
+    scope~,
+  )
+  let target_checks : Array[Bool] = []
+  let l_cap_root = fm.on_key(
+    outer_root,
+    ctx => {
+      target_checks.push(
+        ctx.target() == target && ctx.current_target() == outer_root,
+      )
+      log.push("2a:cap_root")
+    },
+    capture=true,
+    scope~,
+  )
+  let l_cap_parent = fm.on_key(
+    parent,
+    ctx => {
+      target_checks.push(
+        ctx.target() == target && ctx.current_target() == parent,
+      )
+      log.push("2a:cap_parent")
+    },
+    capture=true,
+    scope~,
+  )
+  let l_cap_target = fm.on_key(
+    target,
+    ctx => {
+      target_checks.push(
+        ctx.target() == target && ctx.current_target() == target,
+      )
+      log.push("2a:cap_target")
+    },
+    capture=true,
+    scope~,
+  )
+  // Register default BEFORE user listeners to prove Phase 2b always runs before Phase 2c.
+  let target_def = fm.set_default_key_handler(
+    target,
+    ctx => {
+      target_checks.push(
+        ctx.target() == target && ctx.current_target() == target,
+      )
+      log.push("2c:target_default")
+    },
+    scope~,
+  )
+  let l_user_1 = fm.on_key(
+    target,
+    ctx => {
+      target_checks.push(
+        ctx.target() == target && ctx.current_target() == target,
+      )
+      log.push("2b:target_user_1")
+    },
+    scope~,
+  )
+  let l_user_2 = fm.on_key(
+    target,
+    _ => log.push("2b:target_user_2"),
+    scope~,
+  )
+  let l_bub_parent = fm.on_key(
+    parent,
+    ctx => {
+      target_checks.push(
+        ctx.target() == target && ctx.current_target() == parent,
+      )
+      log.push("2d:bub_parent")
+    },
+    scope~,
+  )
+  let l_bub_root = fm.on_key(
+    outer_root,
+    ctx => {
+      target_checks.push(
+        ctx.target() == target && ctx.current_target() == outer_root,
+      )
+      log.push("2d:bub_root")
+    },
+    scope~,
+  )
+
+  let res_full = fm.dispatch_key(@focus.KeyEvent::down(@focus.KeyCode::Tab))
+  assert_eq(target_checks, [true, true, true, true, true, true, true])
+  assert_eq(log, [
+    "1:shortcut_pass",
+    "2a:cap_root",
+    "2a:cap_parent",
+    "2a:cap_target",
+    "2b:target_user_1",
+    "2b:target_user_2",
+    "2c:target_default",
+    "2d:bub_parent",
+    "2d:bub_root",
+  ])
+  assert_true(res_full.handled)
+  assert_true(res_full.navigation_applied)
+  assert_eq(res_full.focused_after, Some(sibling))
+  assert_true(fm.focus(target))
+
+  // 2. FocusTrap restricts Phase 2a capture start & Phase 2d bubble end to trap container.
+  let trap_id = fm.push_trap(parent, initial_focus=target, scope~)
+  log.clear()
+  let res_trap = fm.dispatch_key(@focus.KeyEvent::down(@focus.KeyCode::Enter))
+  assert_eq(log, [
+    "2a:cap_parent",
+    "2a:cap_target",
+    "2b:target_user_1",
+    "2b:target_user_2",
+    "2c:target_default",
+    "2d:bub_parent",
+  ])
+  assert_false(res_trap.handled)
+  assert_true(fm.pop_trap(trap_id))
+  assert_true(fm.focus(target))
+
+  // Clean up base listeners before testing control-flag matrix.
+  assert_true(fm.unregister_shortcut(sid_pass))
+  assert_true(fm.off_key(parent_def))
+  assert_true(fm.off_key(l_cap_root))
+  assert_true(fm.off_key(l_cap_parent))
+  assert_true(fm.off_key(l_cap_target))
+  assert_true(fm.off_key(target_def))
+  assert_true(fm.off_key(l_user_1))
+  assert_true(fm.off_key(l_user_2))
+  assert_true(fm.off_key(l_bub_parent))
+  assert_true(fm.off_key(l_bub_root))
+
+  // 3. Phase 2b prevent_default() skips Phase 2c & Phase 3, but allows remaining 2b & Phase 2d.
+  {
+    let trace : Array[String] = []
+    let saw_pd : Array[Bool] = []
+    let d = fm.set_default_key_handler(target, ctx => {
+      trace.push("2c:def")
+      ctx.consume()
+      ctx.stop_propagation()
+    })
+    let u1 = fm.on_key(target, ctx => {
+      trace.push("2b:u1_prevent")
+      ctx.prevent_default()
+    })
+    let u2 = fm.on_key(target, ctx => {
+      saw_pd.push(ctx.is_default_prevented())
+      trace.push("2b:u2")
+    })
+    let bp = fm.on_key(parent, ctx => {
+      saw_pd.push(ctx.is_default_prevented())
+      trace.push("2d:parent")
+    })
+    let r = fm.dispatch_key(@focus.KeyEvent::down(@focus.KeyCode::Tab))
+    assert_eq(trace, ["2b:u1_prevent", "2b:u2", "2d:parent"])
+    assert_eq(saw_pd, [true, true])
+    assert_true(r.default_prevented)
+    assert_false(r.handled)
+    assert_false(r.navigation_applied)
+    assert_eq(r.focused_after, Some(target))
+    assert_true(fm.off_key(d))
+    assert_true(fm.off_key(u1))
+    assert_true(fm.off_key(u2))
+    assert_true(fm.off_key(bp))
+  }
+
+  // 4. Phase 2b consume() skips Phase 2c & Phase 3, still runs remaining 2b & Phase 2d.
+  {
+    let trace : Array[String] = []
+    let saw_consumed : Array[Bool] = []
+    let d = fm.set_default_key_handler(target, _ => trace.push("2c:def"))
+    let u1 = fm.on_key(target, ctx => {
+      trace.push("2b:u1_consume")
+      ctx.consume()
+    })
+    let u2 = fm.on_key(target, ctx => {
+      saw_consumed.push(ctx.is_consumed())
+      trace.push("2b:u2")
+    })
+    let bp = fm.on_key(parent, ctx => {
+      saw_consumed.push(ctx.is_consumed())
+      trace.push("2d:parent")
+    })
+    let r = fm.dispatch_key(@focus.KeyEvent::down(@focus.KeyCode::Tab))
+    assert_eq(trace, ["2b:u1_consume", "2b:u2", "2d:parent"])
+    assert_eq(saw_consumed, [true, true])
+    assert_true(r.handled)
+    assert_false(r.propagation_stopped)
+    assert_false(r.navigation_applied)
+    assert_true(fm.off_key(d))
+    assert_true(fm.off_key(u1))
+    assert_true(fm.off_key(u2))
+    assert_true(fm.off_key(bp))
+  }
+
+  // 5. Phase 2b stop_propagation() ONLY: Phase 2c STILL runs; Phase 2d is skipped.
+  {
+    let trace : Array[String] = []
+    let d = fm.set_default_key_handler(target, ctx => {
+      trace.push("2c:def")
+      ctx.consume()
+    })
+    let u1 = fm.on_key(target, ctx => {
+      trace.push("2b:u1_stop_prop")
+      ctx.stop_propagation()
+    })
+    let u2 = fm.on_key(target, _ => trace.push("2b:u2"))
+    let bp = fm.on_key(parent, _ => trace.push("2d:parent"))
+    let r = fm.dispatch_key(@focus.KeyEvent::down(@focus.KeyCode::ArrowDown))
+    assert_eq(trace, ["2b:u1_stop_prop", "2b:u2", "2c:def"])
+    assert_true(r.handled)
+    assert_true(r.propagation_stopped)
+    assert_true(fm.off_key(d))
+    assert_true(fm.off_key(u1))
+    assert_true(fm.off_key(u2))
+    assert_true(fm.off_key(bp))
+  }
+
+  // 6. Phase 2b stop_immediate_propagation(): skips remaining 2b, skips 2c, skips 2d.
+  {
+    let trace : Array[String] = []
+    let d = fm.set_default_key_handler(target, _ => trace.push("2c:def"))
+    let u1 = fm.on_key(target, ctx => {
+      trace.push("2b:u1_stop_imm")
+      ctx.stop_immediate_propagation()
+    })
+    let u2 = fm.on_key(target, _ => trace.push("2b:u2"))
+    let bp = fm.on_key(parent, _ => trace.push("2d:parent"))
+    let r = fm.dispatch_key(@focus.KeyEvent::down(@focus.KeyCode::ArrowDown))
+    assert_eq(trace, ["2b:u1_stop_imm"])
+    assert_true(r.propagation_stopped)
+    assert_false(r.handled)
+    assert_true(fm.off_key(d))
+    assert_true(fm.off_key(u1))
+    assert_true(fm.off_key(u2))
+    assert_true(fm.off_key(bp))
+  }
+
+  // 7. Phase 2c consume() + stop_propagation(): suppresses Phase 2d ancestor bubble & Phase 3.
+  {
+    let trace : Array[String] = []
+    let d = fm.set_default_key_handler(target, ctx => {
+      trace.push("2c:def_consume_stop")
+      ctx.consume()
+      ctx.stop_propagation()
+    })
+    let u1 = fm.on_key(target, _ => trace.push("2b:u1"))
+    let bp = fm.on_key(parent, _ => trace.push("2d:parent"))
+    let r = fm.dispatch_key(@focus.KeyEvent::down(@focus.KeyCode::ArrowDown))
+    assert_eq(trace, ["2b:u1", "2c:def_consume_stop"])
+    assert_true(r.handled)
+    assert_true(r.propagation_stopped)
+    assert_true(fm.off_key(d))
+    assert_true(fm.off_key(u1))
+    assert_true(fm.off_key(bp))
+  }
+
+  // 8. Phase 2a capture control flags:
+  // 8a. Capture consume() (no stop_propagation): continues 2a -> 2b, skips 2c, continues 2d, skips 3.
+  {
+    let trace : Array[String] = []
+    let saw_consumed : Array[Bool] = []
+    let c1 = fm.on_key(
+      parent,
+      ctx => {
+        trace.push("2a:parent_consume")
+        ctx.consume()
+      },
+      capture=true,
+    )
+    let c2 = fm.on_key(
+      target,
+      ctx => {
+        saw_consumed.push(ctx.is_consumed())
+        trace.push("2a:target")
+      },
+      capture=true,
+    )
+    let u = fm.on_key(target, ctx => {
+      saw_consumed.push(ctx.is_consumed())
+      trace.push("2b:target")
+    })
+    let d = fm.set_default_key_handler(target, _ => trace.push("2c:def"))
+    let bp = fm.on_key(parent, _ => trace.push("2d:parent"))
+    let r = fm.dispatch_key(@focus.KeyEvent::down(@focus.KeyCode::Tab))
+    assert_eq(trace, ["2a:parent_consume", "2a:target", "2b:target", "2d:parent"])
+    assert_eq(saw_consumed, [true, true])
+    assert_true(r.handled)
+    assert_false(r.navigation_applied)
+    assert_true(fm.off_key(c1))
+    assert_true(fm.off_key(c2))
+    assert_true(fm.off_key(u))
+    assert_true(fm.off_key(d))
+    assert_true(fm.off_key(bp))
+  }
+
+  // 8b. Capture stop_propagation() on parent: finishes parent capture listeners, skips child capture & 2b/2c/2d.
+  {
+    let trace : Array[String] = []
+    let c1 = fm.on_key(
+      parent,
+      ctx => {
+        trace.push("2a:parent_1_stop")
+        ctx.stop_propagation()
+      },
+      capture=true,
+    )
+    let c2 = fm.on_key(
+      parent,
+      _ => trace.push("2a:parent_2"),
+      capture=true,
+    )
+    let ct = fm.on_key(target, _ => trace.push("2a:target"), capture=true)
+    let u = fm.on_key(target, _ => trace.push("2b:target"))
+    let d = fm.set_default_key_handler(target, _ => trace.push("2c:def"))
+    let bp = fm.on_key(parent, _ => trace.push("2d:parent"))
+    let r = fm.dispatch_key(@focus.KeyEvent::down(@focus.KeyCode::Enter))
+    assert_eq(trace, ["2a:parent_1_stop", "2a:parent_2"])
+    assert_true(r.propagation_stopped)
+    assert_true(fm.off_key(c1))
+    assert_true(fm.off_key(c2))
+    assert_true(fm.off_key(ct))
+    assert_true(fm.off_key(u))
+    assert_true(fm.off_key(d))
+    assert_true(fm.off_key(bp))
+  }
+
+  // 8c. Capture stop_immediate_propagation() on parent: aborts parent_2 and all later phases.
+  {
+    let trace : Array[String] = []
+    let c1 = fm.on_key(
+      parent,
+      ctx => {
+        trace.push("2a:parent_1_imm")
+        ctx.stop_immediate_propagation()
+      },
+      capture=true,
+    )
+    let c2 = fm.on_key(
+      parent,
+      _ => trace.push("2a:parent_2"),
+      capture=true,
+    )
+    let u = fm.on_key(target, _ => trace.push("2b:target"))
+    let d = fm.set_default_key_handler(target, _ => trace.push("2c:def"))
+    let r = fm.dispatch_key(@focus.KeyEvent::down(@focus.KeyCode::Enter))
+    assert_eq(trace, ["2a:parent_1_imm"])
+    assert_true(r.propagation_stopped)
+    assert_true(fm.off_key(c1))
+    assert_true(fm.off_key(c2))
+    assert_true(fm.off_key(u))
+    assert_true(fm.off_key(d))
+  }
+
+  // 9. Phase 1 shortcut consume skips 2a/2b/2c/2d/3; shortcut pass_through+prevent_default skips 2c & 3.
+  {
+    let trace : Array[String] = []
+    let s_consume = fm.register_shortcut(
+      @focus.ShortcutCombo::new(@focus.KeyCode::Escape),
+      _ => trace.push("1:consume"),
+    )
+    let c = fm.on_key(parent, _ => trace.push("2a"), capture=true)
+    let u = fm.on_key(target, _ => trace.push("2b"))
+    let d = fm.set_default_key_handler(target, _ => trace.push("2c"))
+    let r = fm.dispatch_key(@focus.KeyEvent::down(@focus.KeyCode::Escape))
+    assert_eq(trace, ["1:consume"])
+    assert_eq(r.consumed_by_shortcut, Some(s_consume))
+    assert_true(fm.unregister_shortcut(s_consume))
+
+    trace.clear()
+    let s_pd = fm.register_shortcut(
+      @focus.ShortcutCombo::new(@focus.KeyCode::Tab),
+      ctx => {
+        trace.push("1:pass_pd")
+        ctx.pass_through()
+        ctx.prevent_default()
+      },
+    )
+    let r2 = fm.dispatch_key(@focus.KeyEvent::down(@focus.KeyCode::Tab))
+    assert_eq(trace, ["1:pass_pd", "2a", "2b"])
+    assert_true(r2.default_prevented)
+    assert_false(r2.navigation_applied)
+    assert_true(fm.unregister_shortcut(s_pd))
+    assert_true(fm.off_key(c))
+    assert_true(fm.off_key(u))
+    assert_true(fm.off_key(d))
+  }
+
+  // 10. Default key handler kind filter (Down only ignores Repeat/Up).
+  {
+    let fired : Array[@focus.KeyEventKind] = []
+    let d = fm.set_default_key_handler(
+      target,
+      ctx => fired.push(ctx.event().kind()),
+      kind=@focus.KeyEventKind::Down,
+    )
+    ignore(fm.dispatch_key(@focus.KeyEvent::down(@focus.KeyCode::Enter)))
+    ignore(fm.dispatch_key(@focus.KeyEvent::repeat(@focus.KeyCode::Enter)))
+    ignore(fm.dispatch_key(@focus.KeyEvent::up(@focus.KeyCode::Enter)))
+    assert_eq(fired, [@focus.KeyEventKind::Down])
+    assert_true(fm.off_key(d))
+  }
+
+  scope.dispose()
+  assert_true(fm.diagnostics().is_clean())
+  assert_true(rt.diagnostics().is_clean())
+}
+
+///|
+test "REQ-02 (M-01.1): set_default_key_handler replacement, stale off_key safety, scope rejection, and full cleanup" {
+  let rt = @delta.Runtime::new()
+  let foreign_rt = @delta.Runtime::new()
+  let fm = @focus.FocusManager::new(rt)
+
+  // 1. Dead node rejects with zero allocation.
+  let dead_node = fm.register_node(key="dead")
+  assert_true(fm.unregister_node(dead_node))
+  assert_true(
+    fm.set_default_key_handler(dead_node, _ => ()).is_none(),
+  )
+  assert_eq(fm.diagnostics().active_key_listeners, 0)
+
+  // 2. Replacement: second set_default_key_handler replaces first; stale off_key(id1) does NOT remove id2.
+  let n1 = fm.register_node(key="n1")
+  assert_true(fm.focus(n1))
+  let calls : Array[String] = []
+  let id1 = fm.set_default_key_handler(n1, _ => calls.push("h1"))
+  assert_true(id1.is_valid())
+  assert_eq(fm.diagnostics().active_key_listeners, 1)
+
+  let id2 = fm.set_default_key_handler(n1, _ => calls.push("h2"))
+  assert_true(id2.is_valid())
+  assert_true(id1 != id2)
+  assert_eq(fm.diagnostics().active_key_listeners, 1)
+
+  // Stale off_key(id1) must return false and leave id2 intact!
+  assert_false(fm.off_key(id1))
+  assert_eq(fm.diagnostics().active_key_listeners, 1)
+  ignore(fm.dispatch_key(@focus.KeyEvent::down(@focus.KeyCode::Enter)))
+  assert_eq(calls, ["h2"])
+
+  // 3. Dead / foreign / DISPOSING scope rejection must NOT allocate or disturb existing id2!
+  let dead_scope = rt.create_scope()
+  dead_scope.dispose()
+  assert_true(
+    fm.set_default_key_handler(n1, _ => calls.push("dead"), scope=dead_scope).is_none(),
+  )
+  let foreign_scope = foreign_rt.create_scope()
+  assert_true(
+    fm.set_default_key_handler(n1, _ => calls.push("foreign"), scope=foreign_scope).is_none(),
+  )
+  foreign_scope.dispose()
+  let disposing_scope = rt.create_scope()
+  let mut rejected_during_dispose = false
+  disposing_scope.on_cleanup(() => {
+    rejected_during_dispose = fm
+      .set_default_key_handler(n1, _ => calls.push("disposing"), scope=disposing_scope)
+      .is_none()
+  })
+  disposing_scope.dispose()
+  assert_true(rejected_during_dispose)
+  // id2 is still live and active!
+  assert_eq(fm.diagnostics().active_key_listeners, 1)
+  calls.clear()
+  ignore(fm.dispatch_key(@focus.KeyEvent::down(@focus.KeyCode::Enter)))
+  assert_eq(calls, ["h2"])
+
+  // Valid off_key(id2) removes the slot.
+  assert_true(fm.off_key(id2))
+  assert_eq(fm.diagnostics().active_key_listeners, 0)
+  calls.clear()
+  ignore(fm.dispatch_key(@focus.KeyEvent::down(@focus.KeyCode::Enter)))
+  assert_eq(calls, [])
+
+  // 4. Scoped default handler replacement cleans up old child scope; scope.dispose() cleans new one.
+  let s1 = rt.create_scope()
+  let s2 = rt.create_scope()
+  let d_s1 = fm.set_default_key_handler(n1, _ => calls.push("s1"), scope=s1)
+  assert_eq(fm.diagnostics().active_child_scopes, 1)
+  let d_s2 = fm.set_default_key_handler(n1, _ => calls.push("s2"), scope=s2)
+  assert_eq(fm.diagnostics().active_key_listeners, 1)
+  assert_eq(fm.diagnostics().active_child_scopes, 1)
+  assert_false(fm.off_key(d_s1))
+  s1.dispose()
+  // Disposing s1 must not disturb d_s2!
+  assert_eq(fm.diagnostics().active_key_listeners, 1)
+  assert_eq(fm.diagnostics().active_child_scopes, 1)
+  s2.dispose()
+  assert_eq(fm.diagnostics().active_key_listeners, 0)
+  assert_eq(fm.diagnostics().active_child_scopes, 0)
+  assert_false(fm.off_key(d_s2))
+
+  // 5. Subtree unregister_node cleans up default key handler on descendant node.
+  let parent_sub = fm.register_node(focusable=false, key="sub")
+  let child_sub = fm.register_node(parent=parent_sub, key="child_sub")
+  let s3 = rt.create_scope()
+  let d_sub = fm.set_default_key_handler(child_sub, _ => (), scope=s3)
+  assert_true(d_sub.is_valid())
+  assert_eq(fm.diagnostics().active_key_listeners, 1)
+  assert_eq(fm.diagnostics().active_child_scopes, 1)
+  assert_true(fm.unregister_node(parent_sub))
+  assert_eq(fm.diagnostics().active_key_listeners, 0)
+  assert_eq(fm.diagnostics().active_child_scopes, 0)
+  s3.dispose()
+
+  // 6. FocusManager::dispose() cleans detached default handlers and capture listeners.
+  let d_det = fm.set_default_key_handler(n1, _ => ())
+  let c_det = fm.on_key(n1, _ => (), capture=true)
+  assert_true(d_det.is_valid())
+  assert_true(c_det.is_valid())
+  assert_eq(fm.diagnostics().active_key_listeners, 2)
+  fm.dispose()
+  assert_true(fm.diagnostics().is_clean())
+  assert_true(rt.diagnostics().is_clean())
+  assert_true(foreign_rt.diagnostics().is_clean())
+}

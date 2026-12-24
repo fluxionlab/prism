@@ -63,6 +63,8 @@ priv struct FocusListenerEntry {
 priv struct KeyListenerEntry {
   node : FocusId
   kind : KeyEventKind?
+  capture : Bool
+  is_default : Bool
   callback : (KeyEventContext) -> Unit
   mut scope_id : @delta.ScopeId?
 }
@@ -169,6 +171,7 @@ pub struct FocusManager {
   priv node_focus_listeners : Map[FocusId, Array[FocusListenerId]]
   priv key_listeners : SlotPool[KeyListenerEntry]
   priv node_key_listeners : Map[FocusId, Array[KeyListenerId]]
+  priv node_default_key_listener : Map[FocusId, KeyListenerId]
   priv shortcuts : SlotPool[ShortcutEntry]
   priv list_bindings : SlotPool[ListBindingEntry]
   priv mut next_shortcut_order : Int32
@@ -196,6 +199,7 @@ pub fn FocusManager::new(
     node_focus_listeners: Map([]),
     key_listeners: SlotPool::new(),
     node_key_listeners: Map([]),
+    node_default_key_listener: Map([]),
     shortcuts: SlotPool::new(),
     list_bindings: SlotPool::new(),
     next_shortcut_order: 1,
@@ -538,6 +542,11 @@ fn FocusManager::remove_node_internal(
           ignore(self.remove_key_listener_internal(copy[j], false))
         }
       }
+      None => ()
+    }
+    // Clean up default key listener attached to nid.
+    match self.node_default_key_listener.get(nid) {
+      Some(dlid) => ignore(self.remove_key_listener_internal(dlid, false))
       None => ()
     }
     // Clean up focus listeners attached to nid.
@@ -2428,13 +2437,17 @@ fn FocusManager::remove_focus_listener_internal(
 }
 
 ///|
-/// Registers a bubbling keyboard event listener on `node`.
+/// Registers a user keyboard event listener on `node`.
+/// Set `capture=true` to fire during Phase 2a (capture, domain root -> target);
+/// leave `capture=false` (default) to fire during Phase 2b (target user) or
+/// Phase 2d (ancestor bubble).
 /// Omit `kind` to receive all `KeyEventKind` phases (`Down`, `Repeat`, `Up`).
 pub fn FocusManager::on_key(
   self : FocusManager,
   node : FocusId,
   handler : (KeyEventContext) -> Unit,
   kind? : KeyEventKind,
+  capture? : Bool = false,
   scope? : @delta.OwnerScope,
 ) -> KeyListenerId {
   if !self.is_alive(node) {
@@ -2452,6 +2465,8 @@ pub fn FocusManager::on_key(
   let (index, gen) = self.key_listeners.alloc({
     node,
     kind,
+    capture,
+    is_default: false,
     callback: handler,
     scope_id,
   })
@@ -2460,6 +2475,59 @@ pub fn FocusManager::on_key(
     Some(bucket) => bucket.push(lid)
     None => self.node_key_listeners.set(node, [lid])
   }
+  match child_scope {
+    Some(cs) => {
+      self.active_child_scopes = self.active_child_scopes + 1
+      cs.on_cleanup(() => ignore(self.remove_key_listener_internal(lid, true)))
+    }
+    None => ()
+  }
+  lid
+}
+
+///|
+/// Registers the per-node built-in widget default keyboard handler for `node`,
+/// invoked during Phase 2c (after capture and target user listeners, before
+/// ancestor bubbling) only when the event was not consumed, default-prevented,
+/// or immediate-propagation-stopped.
+///
+/// Each node holds at most one default key handler slot; calling this again on
+/// the same live node replaces the previous slot. Rejects dead nodes or
+/// dead/foreign/`DISPOSING` scopes without allocating state or disturbing any
+/// existing handler.
+pub fn FocusManager::set_default_key_handler(
+  self : FocusManager,
+  node : FocusId,
+  handler : (KeyEventContext) -> Unit,
+  kind? : KeyEventKind,
+  scope? : @delta.OwnerScope,
+) -> KeyListenerId {
+  if !self.is_alive(node) {
+    return KeyListenerId::none()
+  }
+  let child_scope : @delta.OwnerScope? = match self.acquire_child_scope(scope) {
+    Attached(cs) => Some(cs)
+    Detached => None
+    Rejected => return KeyListenerId::none()
+  }
+  match self.node_default_key_listener.get(node) {
+    Some(old_id) => ignore(self.remove_key_listener_internal(old_id, false))
+    None => ()
+  }
+  let scope_id = match child_scope {
+    Some(cs) => Some(cs.id())
+    None => None
+  }
+  let (index, gen) = self.key_listeners.alloc({
+    node,
+    kind,
+    capture: false,
+    is_default: true,
+    callback: handler,
+    scope_id,
+  })
+  let lid : KeyListenerId = { index, gen }
+  self.node_default_key_listener.set(node, lid)
   match child_scope {
     Some(cs) => {
       self.active_child_scopes = self.active_child_scopes + 1
@@ -2488,14 +2556,20 @@ fn FocusManager::remove_key_listener_internal(
     None => return false
     Some(e) => e
   }
-  match self.node_key_listeners.get(entry.node) {
-    Some(bucket) => {
-      ignore(remove_key_listener_from_array(bucket, id))
-      if bucket.is_empty() {
-        self.node_key_listeners.remove(entry.node)
-      }
+  if entry.is_default {
+    if self.node_default_key_listener.get(entry.node) == Some(id) {
+      self.node_default_key_listener.remove(entry.node)
     }
-    None => ()
+  } else {
+    match self.node_key_listeners.get(entry.node) {
+      Some(bucket) => {
+        ignore(remove_key_listener_from_array(bucket, id))
+        if bucket.is_empty() {
+          self.node_key_listeners.remove(entry.node)
+        }
+      }
+      None => ()
+    }
   }
   match entry.scope_id {
     Some(sid) => {
@@ -2643,13 +2717,22 @@ fn compare_matched_shortcuts(
 }
 
 ///|
-/// Dispatches a keyboard event through the deterministic 3-phase pipeline:
-/// 1. Eligible shortcut resolution within the active `FocusTrap` domain
-///    ordered by `(priority desc, specificity desc, registration order asc)`;
-/// 2. Ancestor bubbling from the focused node up to the active domain root,
-///    strictly honoring `stop_immediate_propagation()` and `stop_propagation()`;
-/// 3. Built-in default keyboard navigation (`Tab`/`Shift+Tab` FocusRing and
-///    `RovingGroup` arrow/`Home`/`End` navigation) unless consumed or
+/// Dispatches a keyboard event through the deterministic 6-phase pipeline:
+/// 1. Phase 1 (Shortcuts): Eligible shortcut resolution within the active
+///    `FocusTrap` domain ordered by `(priority desc, specificity desc,
+///    registration order asc)`;
+/// 2. Phase 2a (Capture): Capture listeners (`capture=true`) from active domain
+///    root down to the focused target;
+/// 3. Phase 2b (Target User Listeners): User listeners (`capture=false`) on the
+///    focused target in FIFO order;
+/// 4. Phase 2c (Target Widget Default Action): Per-node default handler
+///    registered via `set_default_key_handler`, only when not consumed,
+///    default-prevented, or immediate-propagation-stopped;
+/// 5. Phase 2d (Ancestor Bubble): User listeners (`capture=false`) on active
+///    domain ancestors from parent up to domain root if propagation was not
+///    stopped;
+/// 6. Phase 3 (Window Navigation Default): Built-in `Tab`/`Shift+Tab` FocusRing
+///    and `RovingGroup` arrow/`Home`/`End` navigation unless consumed or
 ///    `prevent_default()` was called.
 pub fn FocusManager::dispatch_key(
   self : FocusManager,
@@ -2693,6 +2776,7 @@ pub fn FocusManager::dispatch_key(
     }
   }
 
+  let mut handled_by_shortcut = false
   let mut handled = false
   let mut consumed_by_shortcut : ShortcutId? = None
   let mut default_prevented = false
@@ -2737,17 +2821,24 @@ pub fn FocusManager::dispatch_key(
       }
       if ctx.is_consumed() {
         handled = true
+        handled_by_shortcut = true
         consumed_by_shortcut = Some(m.id)
         break
       }
     }
   }
 
-  // Phase 2: Bubbling to focused node & active-domain ancestors.
-  if !handled && path_len > 0 {
+  // Phase 2: Capture -> Target User -> Target Default -> Ancestor Bubble.
+  if !handled_by_shortcut && path_len > 0 {
     let target = bubble_path[0]
     let ctx = KeyEventContext::new(target, event)
-    for i = 0; i < path_len; i = i + 1 {
+    if default_prevented {
+      ctx.prevent_default()
+    }
+    let mut capture_stopped = false
+
+    // Phase 2a: Capture (domain_root -> ... -> target).
+    for i = path_len - 1; i >= 0; i = i - 1 {
       let cur_node = bubble_path[i]
       ctx.current_target = cur_node
       match self.node_key_listeners.get(cur_node) {
@@ -2757,6 +2848,55 @@ pub fn FocusManager::dispatch_key(
             let lid = snapshot[j]
             match self.key_listeners.get(lid.index, lid.gen) {
               Some(entry) => {
+                if !entry.capture || entry.is_default {
+                  continue
+                }
+                let kind_ok = match entry.kind {
+                  None => true
+                  Some(k) => k == event.kind
+                }
+                if !kind_ok {
+                  continue
+                }
+                (entry.callback)(ctx)
+                if ctx.is_consumed() {
+                  handled = true
+                }
+                if ctx.is_default_prevented() {
+                  default_prevented = true
+                }
+                if ctx.is_immediate_propagation_stopped() {
+                  propagation_stopped = true
+                  capture_stopped = true
+                  break
+                }
+              }
+              None => ()
+            }
+          }
+        }
+        None => ()
+      }
+      if capture_stopped || ctx.is_propagation_stopped() {
+        propagation_stopped = true
+        capture_stopped = true
+        break
+      }
+    }
+
+    // Phase 2b: Target User Listeners (capture == false && !is_default).
+    if !capture_stopped {
+      ctx.current_target = target
+      match self.node_key_listeners.get(target) {
+        Some(bucket) => {
+          let snapshot = bucket.copy()
+          for j = 0; j < snapshot.length(); j = j + 1 {
+            let lid = snapshot[j]
+            match self.key_listeners.get(lid.index, lid.gen) {
+              Some(entry) => {
+                if entry.capture || entry.is_default {
+                  continue
+                }
                 let kind_ok = match entry.kind {
                   None => true
                   Some(k) => k == event.kind
@@ -2784,7 +2924,87 @@ pub fn FocusManager::dispatch_key(
       }
       if ctx.is_propagation_stopped() {
         propagation_stopped = true
-        break
+      }
+    }
+
+    // Phase 2c: Target Widget Default Action.
+    if !capture_stopped &&
+      !ctx.is_consumed() &&
+      !ctx.is_default_prevented() &&
+      !ctx.is_immediate_propagation_stopped() {
+      ctx.current_target = target
+      match self.node_default_key_listener.get(target) {
+        Some(dlid) =>
+          match self.key_listeners.get(dlid.index, dlid.gen) {
+            Some(entry) => {
+              let kind_ok = match entry.kind {
+                None => true
+                Some(k) => k == event.kind
+              }
+              if kind_ok {
+                (entry.callback)(ctx)
+                if ctx.is_consumed() {
+                  handled = true
+                }
+                if ctx.is_default_prevented() {
+                  default_prevented = true
+                }
+                if ctx.is_propagation_stopped() ||
+                  ctx.is_immediate_propagation_stopped() {
+                  propagation_stopped = true
+                }
+              }
+            }
+            None => ()
+          }
+        None => ()
+      }
+    }
+
+    // Phase 2d: Ancestor Bubble (bubble_path[1 .. path_len - 1]).
+    if !capture_stopped && path_len > 1 && !ctx.is_propagation_stopped() {
+      for i = 1; i < path_len; i = i + 1 {
+        let cur_node = bubble_path[i]
+        ctx.current_target = cur_node
+        match self.node_key_listeners.get(cur_node) {
+          Some(bucket) => {
+            let snapshot = bucket.copy()
+            for j = 0; j < snapshot.length(); j = j + 1 {
+              let lid = snapshot[j]
+              match self.key_listeners.get(lid.index, lid.gen) {
+                Some(entry) => {
+                  if entry.capture || entry.is_default {
+                    continue
+                  }
+                  let kind_ok = match entry.kind {
+                    None => true
+                    Some(k) => k == event.kind
+                  }
+                  if !kind_ok {
+                    continue
+                  }
+                  (entry.callback)(ctx)
+                  if ctx.is_consumed() {
+                    handled = true
+                  }
+                  if ctx.is_default_prevented() {
+                    default_prevented = true
+                  }
+                  if ctx.is_immediate_propagation_stopped() {
+                    propagation_stopped = true
+                    break
+                  }
+                }
+                None => ()
+              }
+            }
+          }
+          None => ()
+        }
+        if ctx.is_propagation_stopped() {
+          propagation_stopped = true
+          break
+        }
       }
     }
   }
@@ -2867,6 +3087,7 @@ pub fn FocusManager::dispose(self : FocusManager) -> Unit {
 
   let removed_key_listeners = self.key_listeners.clear()
   self.node_key_listeners.clear()
+  self.node_default_key_listener.clear()
   for i = 0; i < removed_key_listeners.length(); i = i + 1 {
     match removed_key_listeners[i].scope_id {
       Some(sid) => {

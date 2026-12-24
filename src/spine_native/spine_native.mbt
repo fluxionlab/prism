@@ -1352,6 +1352,106 @@ fn external_probe_root_v2(ctx : @app.ViewCtx) -> Unit {
 ///|
 /// Runtime window appearance hot-switch and reactive `system_is_dark()` /
 /// `effective_is_dark()` / `window_appearance()` probe root (`M-03.2 F-04`).
+///|
+/// End-to-end macOS host probe for `MountedTextEditor` cascade builders
+/// (`bind_value`/`on_change`/`on_input`/`on_submit`/`on_key`),
+/// `TextEditorView::committed_text`/`display_text`, `FocusManager` Phase 2b/2c
+/// default key ordering, and `ViewCtx::write_clipboard`/`read_clipboard`.
+fn editor_reactivity_clipboard_probe_root(ctx : @app.ViewCtx) -> Unit {
+  let external_val = ctx.atom("init")
+  let change_cnt = ctx.atom(0)
+  let input_cnt = ctx.atom(0)
+  let submit_cnt = ctx.atom(0)
+  let arrow_blocked = ctx.atom(0)
+  let clip_status = ctx.atom("CLIP=none")
+
+  ctx.set_menu_bar((bar, scope) => {
+    let menu = bar.add_submenu("EditorProbe", scope~)
+    let add_cmd = (raw_id : Int32, title : String, action : () -> Unit) => {
+      let cid = match @shell.MenuCommandId::from_raw(raw_id) {
+        Some(id) => id
+        None => bar.allocate_command_id()
+      }
+      ignore(bar.add_action(title, cid, parent=menu, on_command=action, scope~))
+    }
+    add_cmd(940, "ExternalUpdate", () => external_val.set("prog"))
+    add_cmd(941, "WriteClipboard", () => {
+      let ok = ctx.write_clipboard("MACOS_CLIP_OK")
+      clip_status.set(if ok { "CLIP=W:1" } else { "CLIP=W:0" })
+    })
+    add_cmd(942, "ReadClipboard", () => {
+      match ctx.read_clipboard() {
+        Some(v) => clip_status.set("CLIP=R:" + v)
+        None => clip_status.set("CLIP=R:NONE")
+      }
+    })
+  })
+
+  @app.box(ctx)
+  ..style(
+    @layout.flex_column()
+    .with_size(
+      @layout.px(ctx.viewport_width()),
+      @layout.px(ctx.viewport_height()),
+    )
+    .with_padding(@layout.edges_uniform(12.0))
+    .with_row_gap(@layout.lp_px(8.0)),
+  )
+  ..background(@locus.Color::from_rgb8(248, 250, 252))
+  ..children(body => {
+    let ed = @app.text_editor(
+      body,
+      initial_text="init",
+      config=@editor.EditorConfig::new(single_line=true),
+      style=@editor.EditorViewStyle::new(
+        box_style=@layout.flex_column()
+          .with_size(@layout.px(360.0), @layout.px(36.0))
+          .with_padding(@layout.edges_xy(8.0, 6.0)),
+        text_style=@layout.TextStyle::new(font_size=14.0),
+        background_color=@locus.Color::from_rgb8(255, 255, 255),
+        text_color=@locus.Color::from_rgb8(18, 22, 30),
+        caret_width=2.0,
+      ),
+      focused=true,
+      a11y_name="Probe Editor",
+    )
+    ..bind_value(() => external_val.get())
+    ..on_change(_ => change_cnt.set(change_cnt.peek() + 1))
+    ..on_input(_ => input_cnt.set(input_cnt.peek() + 1))
+    ..on_submit(() => submit_cnt.set(submit_cnt.peek() + 1))
+    ..on_key(ev => {
+      if ev.event().key() == @focus.KeyCode::ArrowLeft {
+        arrow_blocked.set(arrow_blocked.peek() + 1)
+        ev.prevent_default()
+      }
+    })
+    .handle()
+
+    @app.text(body, () => {
+      "ED_STATE C=" +
+      ed.view.committed_text() +
+      " D=" +
+      ed.view.display_text() +
+      " CH=" +
+      change_cnt.get().to_string() +
+      " IN=" +
+      input_cnt.get().to_string() +
+      " SUB=" +
+      submit_cnt.get().to_string() +
+      " BLK=" +
+      arrow_blocked.get().to_string()
+    })
+    ..style(@layout.block_style().with_height(@layout.px(24.0)))
+    .mount()
+
+    @app.text(body, () => clip_status.get())
+    ..style(@layout.block_style().with_height(@layout.px(24.0)))
+    .mount()
+  })
+  .mount()
+}
+
+///|
 fn appearance_probe_root(ctx : @app.ViewCtx) -> Unit {
   let req_ok = ctx.atom(0)
 
@@ -4372,6 +4472,10 @@ pub fn probe_configure_external_app(mode : Int32) -> Int32 {
     STATUS_OK
   } else if mode == 5 {
     register_app_root(appearance_probe_root)
+    clear_initial_window_config()
+    STATUS_OK
+  } else if mode == 6 {
+    register_app_root(editor_reactivity_clipboard_probe_root)
     clear_initial_window_config()
     STATUS_OK
   } else {

@@ -14621,6 +14621,122 @@ static void test_m03_2_f04_macos_appearance_hot_switch_multiwindow_and_effective
   }
 }
 
+static void test_m03_1_macos_editor_reactivity_focus_defaults_and_clipboard(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    CHECK_EQ_I32(prism_bridge_probe_configure_external_app(6), PRISM_OK,
+                 "m03_1 configure editor_reactivity_clipboard_probe_root (mode 6)");
+
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_CUSTOM);
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 200.0;
+    cfg.scale_factor = 1.0;
+    cfg.vsync_coalescing = 0;
+    cfg.caret_blink_interval_ms = 0;
+    cfg.use_isolated_pasteboard = 1;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "m03_1 host created");
+    if (host == NULL) {
+      (void)prism_bridge_probe_configure_external_app(0);
+      return;
+    }
+
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m03_1 frame 0");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(
+              host, "ED_STATE C=init D=init CH=0 IN=0 SUB=0 BLK=0") > 0,
+          "m03_1 initial reactive committed_text/display_text and 0 spurious callbacks");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "CLIP=none") > 0,
+          "m03_1 initial clipboard status");
+
+    /* 1. Phase 2b user on_key intercepts ArrowLeft with prevent_default() before Phase 2c editor default. */
+    prism_host_event_t ev_left = prism_event_key(
+        PRISM_KEY_KIND_DOWN, PRISM_KEY_CODE_ARROW_LEFT, 0, 0, NULL, 0);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_left), PRISM_OK,
+                 "m03_1 dispatch ArrowLeft");
+    int32_t sel_loc = -1, sel_len = -1;
+    CHECK_EQ_I32(prism_macos_host_ime_selected_range(host, &sel_loc, &sel_len), 1,
+                 "m03_1 read selected range after intercepted ArrowLeft");
+    CHECK_EQ_I32(sel_loc, 4, "m03_1 ArrowLeft prevented editor caret move (stays at 4)");
+    CHECK_EQ_I32(sel_len, 0, "m03_1 selection length stays 0");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(
+              host, "ED_STATE C=init D=init CH=0 IN=0 SUB=0 BLK=1") > 0,
+          "m03_1 user on_key ran and blocked ArrowLeft");
+
+    /* 2. Unmodified Enter triggers MountedTextEditor::on_submit. */
+    prism_host_event_t ev_enter = prism_event_key(
+        PRISM_KEY_KIND_DOWN, PRISM_KEY_CODE_ENTER, 0, 0, NULL, 0);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_enter), PRISM_OK,
+                 "m03_1 dispatch Enter");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(
+              host, "ED_STATE C=init D=init CH=0 IN=0 SUB=1 BLK=1") > 0,
+          "m03_1 Enter triggered on_submit");
+
+    /* 3. Real NSTextInputClient setMarkedText updates display_text + on_input ONLY (not committed_text / on_change). */
+    const uint16_t u16_ni[2] = {'n', 'i'};
+    CHECK_EQ_I32(
+        prism_macos_host_ime_set_marked_text(
+            host, u16_ni, 2, 2, 0, PRISM_IME_NO_REPLACEMENT, 0),
+        PRISM_OK,
+        "m03_1 setMarkedText('ni')");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(
+              host, "ED_STATE C=init D=initni CH=0 IN=1 SUB=1 BLK=1") > 0,
+          "m03_1 IME marked text updated display_text and on_input only");
+
+    /* 4. Real NSTextInputClient insertText commits text and fires both on_change and on_input. */
+    const uint16_t u16_x[1] = {'X'};
+    CHECK_EQ_I32(
+        prism_macos_host_ime_insert_text(host, u16_x, 1, PRISM_IME_NO_REPLACEMENT, 0),
+        PRISM_OK,
+        "m03_1 insertText('X')");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(
+              host, "ED_STATE C=initX D=initX CH=1 IN=2 SUB=1 BLK=1") > 0,
+          "m03_1 IME insertText updated committed_text/display_text and fired on_change/on_input");
+
+    /* 5. Programmatic bind_value update updates reactive texts WITHOUT triggering on_change/on_input. */
+    prism_host_event_t ev_prog = prism_event_menu_command(
+        940, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_prog), PRISM_OK,
+                 "m03_1 programmatic bind_value update");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(
+              host, "ED_STATE C=prog D=prog CH=1 IN=2 SUB=1 BLK=1") > 0,
+          "m03_1 bind_value synced text without firing on_change/on_input");
+
+    /* 6. ViewCtx::write_clipboard / read_clipboard roundtrip through real isolated macOS NSPasteboard. */
+    prism_host_event_t ev_clip_w = prism_event_menu_command(
+        941, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_clip_w), PRISM_OK,
+                 "m03_1 ViewCtx::write_clipboard");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "CLIP=W:1") > 0,
+          "m03_1 ViewCtx::write_clipboard returned true");
+    uint16_t pb_buf[32];
+    int32_t pb_len = 0;
+    CHECK_EQ_I32(prism_macos_host_pasteboard_read_utf16(host, pb_buf, 32, &pb_len), PRISM_OK,
+                 "m03_1 read macOS NSPasteboard");
+    CHECK(u16_equals_ascii(pb_buf, pb_len, "MACOS_CLIP_OK"),
+          "m03_1 NSPasteboard contains MACOS_CLIP_OK");
+
+    prism_host_event_t ev_clip_r = prism_event_menu_command(
+        942, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_clip_r), PRISM_OK,
+                 "m03_1 ViewCtx::read_clipboard");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "CLIP=R:MACOS_CLIP_OK") > 0,
+          "m03_1 ViewCtx::read_clipboard read MACOS_CLIP_OK");
+
+    prism_session_diagnostics_t diag;
+    prism_macos_host_stats_t final_st;
+    CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &diag, &final_st), 0,
+                 "m03_1 destroy clean");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "m03_1 session strictly clean");
+    CHECK_EQ_I32(prism_macos_menu_live_object_count(), 0, "m03_1 menu_live == 0");
+    CHECK_EQ_I32(prism_macos_text_global_live_count(), 0, "m03_1 ct_live == 0");
+    CHECK_EQ_I32(prism_bridge_probe_configure_external_app(0), PRISM_OK,
+                 "m03_1 reset external probe");
+    CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m03_1 shared runtime strictly clean");
+    printf("  [ok] m03_1_macos_editor_reactivity_focus_defaults_and_clipboard\n");
+  }
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -14751,6 +14867,8 @@ int main(void) {
     test_m02_1_f03_macos_user_timers_debouncer_scope_unmount_and_idle_pump();
     /* M-03.2 (REQ-04, D-04, R-05): macOS appearance hot-switch, multi-window isolation & viewDidChangeEffectiveAppearance */
     test_m03_2_f04_macos_appearance_hot_switch_multiwindow_and_effective_appearance();
+    /* M-03.1 (REQ-01..REQ-04): macOS real host MountedTextEditor reactivity, Phase 2b/2c default key ordering & ViewCtx clipboard */
+    test_m03_1_macos_editor_reactivity_focus_defaults_and_clipboard();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();

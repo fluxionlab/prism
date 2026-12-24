@@ -915,8 +915,7 @@ pub fn AppSession::render_frame_wire(
     }
   }
   for ed in self.core.editors {
-    if ed.view.is_alive() && (patch_count > 0 || ed.visuals_dirty) {
-      ed.visuals_dirty = false
+    if ed.view.is_alive() && (patch_count > 0 || ed.view.needs_visual_sync()) {
       ed.view.sync_visuals()
     }
   }
@@ -1219,6 +1218,7 @@ pub fn AppSession::dispatch_event_only(
             ),
           ),
         )
+        self.core.sync_all_editors_internal_text_changes()
         self.core.sync_pointer_after_dispatch(pointer_id)
       }
       PointerUp(pointer_id~, x~, y~, button~, click_count~, modifiers~) => {
@@ -1264,7 +1264,9 @@ pub fn AppSession::dispatch_event_only(
               ignore(self.core.layout.invalidate_text_measurement(node_id))
             })
             for ed in self.core.editors {
-              ed.visuals_dirty = true
+              if ed.view.is_alive() {
+                ed.view.mark_visuals_dirty()
+              }
             }
           }
           if size_changed {
@@ -1371,18 +1373,33 @@ pub fn AppSession::dispatch_event_only(
           Some(ed) => {
             let sub_start = if sub_sel_start < 0 { 0 } else { sub_sel_start }
             let sub_end = saturating_range_end(sub_start, sub_sel_len)
-            if rep_start < 0 {
-              ed.view.set_marked_text(text, sub_start, sub_end)
-            } else {
-              let rep_end = saturating_range_end(rep_start, rep_len)
-              ed.view.set_marked_text(
-                text,
-                sub_start,
-                sub_end,
-                replacement_range=@editor.TextRange::new(rep_start, rep_end),
-              )
+            let is_cancel = match ed.view.state().composition() {
+              Some(c) =>
+                text.is_empty() &&
+                c.original_replaced_text.is_empty() &&
+                (
+                  rep_start < 0 ||
+                  (
+                    rep_start == c.marked_range().start &&
+                    saturating_range_end(rep_start, rep_len) ==
+                    c.marked_range().end
+                  )
+                )
+              None => false
             }
-            ed.visuals_dirty = true
+            self.core.with_editor_user_edit(ed.id, is_cancel~, () => {
+              if rep_start < 0 {
+                ed.view.set_marked_text(text, sub_start, sub_end)
+              } else {
+                let rep_end = saturating_range_end(rep_start, rep_len)
+                ed.view.set_marked_text(
+                  text,
+                  sub_start,
+                  sub_end,
+                  replacement_range=@editor.TextRange::new(rep_start, rep_end),
+                )
+              }
+            })
           }
           None => ()
         }
@@ -1390,43 +1407,48 @@ pub fn AppSession::dispatch_event_only(
         match self.core.focused_editor() {
           Some(ed) => {
             let safe_pos = if cursor_pos < 0 { 0 } else { cursor_pos }
-            ed.view.update_composition(text, safe_pos)
-            ed.visuals_dirty = true
+            let is_cancel = match ed.view.state().composition() {
+              Some(c) => text.is_empty() && c.original_replaced_text.is_empty()
+              None => false
+            }
+            self.core.with_editor_user_edit(ed.id, is_cancel~, () => {
+              ed.view.update_composition(text, safe_pos)
+            })
           }
           None => ()
         }
       ImeUnmarkText =>
         match self.core.focused_editor() {
-          Some(ed) => {
-            ignore(ed.view.unmark_text())
-            ed.visuals_dirty = true
-          }
+          Some(ed) =>
+            self.core.with_editor_user_edit(ed.id, () => {
+              ignore(ed.view.unmark_text())
+            })
           None => ()
         }
       ImeCancelComposition =>
         match self.core.focused_editor() {
-          Some(ed) => {
-            ignore(ed.view.cancel_composition())
-            ed.visuals_dirty = true
-          }
+          Some(ed) =>
+            self.core.with_editor_user_edit(ed.id, is_cancel=true, () => {
+              ignore(ed.view.cancel_composition())
+            })
           None => ()
         }
       ImeInsertText(text~, rep_start~, rep_len~) =>
         match self.core.focused_editor() {
-          Some(ed) => {
-            if rep_start < 0 {
-              ignore(ed.view.insert_text(text))
-            } else {
-              let rep_end = saturating_range_end(rep_start, rep_len)
-              ignore(
-                ed.view.insert_text(
-                  text,
-                  replacement_range=@editor.TextRange::new(rep_start, rep_end),
-                ),
-              )
-            }
-            ed.visuals_dirty = true
-          }
+          Some(ed) =>
+            self.core.with_editor_user_edit(ed.id, () => {
+              if rep_start < 0 {
+                ignore(ed.view.insert_text(text))
+              } else {
+                let rep_end = saturating_range_end(rep_start, rep_len)
+                ignore(
+                  ed.view.insert_text(
+                    text,
+                    replacement_range=@editor.TextRange::new(rep_start, rep_end),
+                  ),
+                )
+              }
+            })
           None => ()
         }
       WorkspaceAction(action~, arg0~, arg1~) => {
@@ -1437,10 +1459,10 @@ pub fn AppSession::dispatch_event_only(
       }
       ClipboardPaste(text~) =>
         match self.core.focused_editor() {
-          Some(ed) => {
-            ignore(ed.view.paste(text))
-            ed.visuals_dirty = true
-          }
+          Some(ed) =>
+            self.core.with_editor_user_edit(ed.id, () => {
+              ignore(ed.view.paste(text))
+            })
           None => ()
         }
       A11yAction(node_id~, action~, text~) =>
@@ -1517,20 +1539,22 @@ pub fn AppSession::dispatch_event_only(
       ExternalFocusChanged(slot_id~, focused~) => {
         ignore(slot_id)
         if focused {
-          for ed in self.core.editors {
-            if ed.view.is_alive() {
-              if ed.view.state().has_marked_text() {
+          let eds = self.core.editors.copy()
+          for ed in eds {
+            if ed.view.is_alive() && ed.view.state().has_marked_text() {
+              self.core.with_editor_user_edit(ed.id, is_cancel=true, () => {
                 ignore(ed.view.cancel_composition())
-              }
-              ed.visuals_dirty = true
+              })
             }
           }
           ignore(self.core.focus.clear_focus())
-          for ed in self.core.editors {
+          let eds2 = self.core.editors.copy()
+          for ed in eds2 {
             if ed.view.is_alive() {
               ed.view.set_focused(false)
             }
           }
+          self.core.sync_all_editors_internal_text_changes()
         }
       }
       ChildPopupDismissRequested(popup_id~) =>
@@ -1676,6 +1700,18 @@ pub fn AppSession::destroy_wire(
     retired.sort_by((a, b) => if a < b { -1 } else if a > b { 1 } else { 0 })
     self.core.text_nodes.clear()
     self.core.cursors.clear_all()
+    for ed in self.core.editors {
+      ed.on_change.clear()
+      ed.on_input.clear()
+      ed.on_submit.clear()
+      match ed.bind_value_effect.val {
+        Some(eff) => {
+          eff.dispose()
+          ed.bind_value_effect.val = None
+        }
+        None => ()
+      }
+    }
     self.core.editors.clear()
     self.core.overlay_layers.clear()
     self.core.scroll_views.clear()
@@ -2138,6 +2174,11 @@ pub fn AppSession::set_text_layout_query(
 ) -> Unit {
   if !self.disposed {
     self.core.text_query.inner = query
+    for ed in self.core.editors {
+      if ed.view.is_alive() {
+        ed.view.mark_visuals_dirty()
+      }
+    }
   }
 }
 

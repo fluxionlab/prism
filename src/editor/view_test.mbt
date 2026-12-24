@@ -2790,3 +2790,799 @@ test "REQ-01 (F-01): TextEditorState and TextEditorView delete_to_line_end with 
   assert_true(ed.diagnostics().is_clean())
   cleanup_full_stack(rt, layout, scene, router, measurer)
 }
+
+///|
+priv struct CountingTextQuery {
+  inner : @layout.VirtualTextMeasurer
+  mut caret_rect_calls : Int32
+  mut selection_rects_calls : Int32
+  mut hit_test_calls : Int32
+}
+
+///|
+fn CountingTextQuery::new(
+  inner : @layout.VirtualTextMeasurer,
+) -> CountingTextQuery {
+  { inner, caret_rect_calls: 0, selection_rects_calls: 0, hit_test_calls: 0 }
+}
+
+///|
+fn CountingTextQuery::reset(self : CountingTextQuery) -> Unit {
+  self.caret_rect_calls = 0
+  self.selection_rects_calls = 0
+  self.hit_test_calls = 0
+}
+
+///|
+impl @layout.TextLayoutQuery for CountingTextQuery with caret_rect(
+  self,
+  id,
+  offset,
+) {
+  self.caret_rect_calls = self.caret_rect_calls + 1
+  @layout.TextLayoutQuery::caret_rect(self.inner, id, offset)
+}
+
+///|
+impl @layout.TextLayoutQuery for CountingTextQuery with selection_rects(
+  self,
+  id,
+  start,
+  end,
+) {
+  self.selection_rects_calls = self.selection_rects_calls + 1
+  @layout.TextLayoutQuery::selection_rects(self.inner, id, start, end)
+}
+
+///|
+impl @layout.TextLayoutQuery for CountingTextQuery with hit_test_point(
+  self,
+  id,
+  point,
+) {
+  self.hit_test_calls = self.hit_test_calls + 1
+  @layout.TextLayoutQuery::hit_test_point(self.inner, id, point)
+}
+
+///|
+priv struct UnreadyTextQuery {}
+
+///|
+impl @layout.TextLayoutQuery for UnreadyTextQuery with caret_rect(
+  _self,
+  _id,
+  _offset,
+) {
+  None
+}
+
+///|
+impl @layout.TextLayoutQuery for UnreadyTextQuery with selection_rects(
+  _self,
+  _id,
+  _start,
+  _end,
+) {
+  []
+}
+
+///|
+impl @layout.TextLayoutQuery for UnreadyTextQuery with hit_test_point(
+  _self,
+  _id,
+  _point,
+) {
+  None
+}
+
+///|
+test "REQ-01 (R-01 / M-01.1): TextEditorView dual custom signals lifecycle across detached, scoped, rejected, and repeated dispose" {
+  // 1. Detached lifecycle: allocates 2 custom signals, dispose() returns active_custom_signals to 0.
+  {
+    let rt = @delta.Runtime::new()
+    let layout = @layout.LayoutEngine::new(rt)
+    let scene = @locus.scene_graph(rt)
+    let router = @locus.pointer_router(rt)
+    let measurer = @layout.VirtualTextMeasurer::new()
+    assert_eq(rt.diagnostics().active_custom_signals, 0)
+    let ed = @editor.TextEditorView::new(
+      rt,
+      layout,
+      scene,
+      router,
+      measurer,
+      state=@editor.TextEditorState::new(initial_text="detached"),
+      scene_parent=scene.root(),
+    )
+    assert_true(ed.is_valid())
+    assert_eq(rt.diagnostics().active_custom_signals, 2)
+    ed.dispose()
+    ed.dispose() // idempotent repeated dispose
+    assert_eq(rt.diagnostics().active_custom_signals, 0)
+    assert_eq(ed.committed_text(), "detached")
+    assert_eq(ed.display_text(), "detached")
+    assert_false(ed.needs_visual_sync())
+    ed.mark_visuals_dirty()
+    assert_false(ed.needs_visual_sync())
+    assert_true(ed.diagnostics().is_clean())
+    cleanup_full_stack(rt, layout, scene, router, measurer)
+  }
+
+  // 2. Scoped lifecycle: scope.dispose() AND early ed.dispose() + scope.dispose().
+  {
+    let rt = @delta.Runtime::new()
+    let layout = @layout.LayoutEngine::new(rt)
+    let scene = @locus.scene_graph(rt)
+    let router = @locus.pointer_router(rt)
+    let measurer = @layout.VirtualTextMeasurer::new()
+    let s1 = rt.create_scope()
+    let ed1 = @editor.TextEditorView::new(
+      rt,
+      layout,
+      scene,
+      router,
+      measurer,
+      scene_parent=scene.root(),
+      scope=s1,
+    )
+    assert_eq(rt.diagnostics().active_custom_signals, 2)
+    s1.dispose()
+    assert_eq(rt.diagnostics().active_custom_signals, 0)
+    assert_true(ed1.diagnostics().is_clean())
+
+    let s2 = rt.create_scope()
+    let ed2 = @editor.TextEditorView::new(
+      rt,
+      layout,
+      scene,
+      router,
+      measurer,
+      scene_parent=scene.root(),
+      scope=s2,
+    )
+    assert_eq(rt.diagnostics().active_custom_signals, 2)
+    ed2.dispose()
+    assert_eq(rt.diagnostics().active_custom_signals, 0)
+    s2.dispose()
+    assert_eq(rt.diagnostics().active_custom_signals, 0)
+    assert_true(ed2.diagnostics().is_clean())
+    cleanup_full_stack(rt, layout, scene, router, measurer)
+  }
+
+  // 3. Rejected lifecycle: dead scope, foreign-runtime scope, and DISPOSING scope allocate 0 signals.
+  {
+    let rt = @delta.Runtime::new()
+    let foreign_rt = @delta.Runtime::new()
+    let layout = @layout.LayoutEngine::new(rt)
+    let scene = @locus.scene_graph(rt)
+    let router = @locus.pointer_router(rt)
+    let measurer = @layout.VirtualTextMeasurer::new()
+
+    let dead_scope = rt.create_scope()
+    dead_scope.dispose()
+    let r_dead = @editor.TextEditorView::new(
+      rt,
+      layout,
+      scene,
+      router,
+      measurer,
+      scope=dead_scope,
+    )
+    assert_false(r_dead.is_valid())
+    assert_false(r_dead.needs_visual_sync())
+    assert_eq(rt.diagnostics().active_custom_signals, 0)
+
+    let foreign_scope = foreign_rt.create_scope()
+    let r_foreign = @editor.TextEditorView::new(
+      rt,
+      layout,
+      scene,
+      router,
+      measurer,
+      scope=foreign_scope,
+    )
+    assert_false(r_foreign.is_valid())
+    assert_eq(rt.diagnostics().active_custom_signals, 0)
+    foreign_scope.dispose()
+
+    let disposing_scope = rt.create_scope()
+    let mut rejected_invalid = false
+    let mut rejected_zero_sigs = false
+    disposing_scope.on_cleanup(() => {
+      let r_disp = @editor.TextEditorView::new(
+        rt,
+        layout,
+        scene,
+        router,
+        measurer,
+        scope=disposing_scope,
+      )
+      rejected_invalid = !r_disp.is_valid()
+      rejected_zero_sigs = rt.diagnostics().active_custom_signals == 0
+    })
+    disposing_scope.dispose()
+    assert_true(rejected_invalid)
+    assert_true(rejected_zero_sigs)
+    assert_eq(rt.diagnostics().active_custom_signals, 0)
+    assert_true(foreign_rt.diagnostics().is_clean())
+    cleanup_full_stack(rt, layout, scene, router, measurer)
+  }
+}
+
+///|
+test "REQ-01 (M-01.1): TextEditorView committed_text/display_text reactive notifications, IME isolation, and internal_text_change_seqs" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let measurer = @layout.VirtualTextMeasurer::new()
+  let scope = rt.create_scope()
+
+  let ed = @editor.TextEditorView::new(
+    rt,
+    layout,
+    scene,
+    router,
+    measurer,
+    state=@editor.TextEditorState::new(initial_text="hello"),
+    style=@editor.EditorViewStyle::new(
+      box_style=@layout.flex_column().with_size(
+        @layout.px(240.0),
+        @layout.px(40.0),
+      ),
+      blur_policy=@editor.BlurPolicy::CommitComposition,
+    ),
+    scene_parent=scene.root(),
+    scope~,
+  )
+  ignore(
+    ed.compute_and_sync(
+      @layout.AvailableSpace::definite(240.0),
+      @layout.AvailableSpace::definite(40.0),
+      measurer,
+    ),
+  )
+
+  let committed_log : Array[String] = []
+  let display_log : Array[String] = []
+  let mut both_runs : Int32 = 0
+  scope.with_scope(() => {
+    ignore(@delta.autorun(rt, () => committed_log.push(ed.committed_text())))
+    ignore(@delta.autorun(rt, () => display_log.push(ed.display_text())))
+    ignore(
+      @delta.autorun(rt, () => {
+        ignore(ed.committed_text())
+        ignore(ed.display_text())
+        both_runs = both_runs + 1
+      }),
+    )
+  })
+  assert_eq(committed_log, ["hello"])
+  assert_eq(display_log, ["hello"])
+  assert_eq(both_runs, 1)
+
+  // Non-text visual/selection operations must produce ZERO notifications.
+  ignore(ed.toggle_caret_blink())
+  ignore(ed.set_caret_visible(true))
+  ignore(ed.move_left())
+  ignore(ed.move_right())
+  ed.set_caret(2)
+  ed.set_selection(1, 4)
+  ed.select_all()
+  assert_eq(committed_log.length(), 1)
+  assert_eq(display_log.length(), 1)
+  assert_eq(both_runs, 1)
+
+  // Pointer drag selection without composition must produce ZERO notifications.
+  ignore(scene.flush_frame(viewport=@locus.Rect::new(0.0, 0.0, 240.0, 40.0)))
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::down(
+        @locus.Vec2::new(8.0, 10.0),
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(
+        @locus.Vec2::new(28.0, 10.0),
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::up(
+        @locus.Vec2::new(28.0, 10.0),
+        pointer_id=1,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  assert_eq(committed_log.length(), 1)
+  assert_eq(display_log.length(), 1)
+  assert_eq(ed.internal_text_change_seqs(), (0L, 0L))
+
+  // Atomic edit notifies both signals once (effect reading both runs once via batch).
+  ed.set_caret(5)
+  assert_true(ed.insert_text("!"))
+  assert_eq(committed_log, ["hello", "hello!"])
+  assert_eq(display_log, ["hello", "hello!"])
+  assert_eq(both_runs, 2)
+
+  // IME composition: display_text notifies, committed_text MUST NOT notify until commit!
+  ed.set_marked_text("ni", 0, 2)
+  assert_eq(committed_log, ["hello", "hello!"])
+  assert_eq(display_log, ["hello", "hello!", "hello!ni"])
+  assert_eq(both_runs, 3)
+
+  // Sub-selection move with identical marked text -> 0 notifications.
+  ed.set_marked_text("ni", 0, 1)
+  assert_eq(committed_log.length(), 2)
+  assert_eq(display_log.length(), 3)
+
+  // Update composition -> display_text notifies, committed_text still 0.
+  ed.update_composition("nihao", 5)
+  assert_eq(committed_log.length(), 2)
+  assert_eq(display_log, ["hello", "hello!", "hello!ni", "hello!nihao"])
+
+  // Cancel composition -> committed_text unchanged (0 notify), display_text reverts (1 notify).
+  assert_true(ed.cancel_composition())
+  assert_eq(committed_log.length(), 2)
+  assert_eq(display_log, [
+    "hello",
+    "hello!",
+    "hello!ni",
+    "hello!nihao",
+    "hello!",
+  ])
+
+  // Unmark composition -> committed_text notifies, display_text already equal (0 notify).
+  ed.set_marked_text("ok", 0, 2)
+  assert_eq(display_log.length(), 6)
+  assert_eq(committed_log.length(), 2)
+  assert_true(ed.unmark_text())
+  assert_eq(committed_log, ["hello", "hello!", "hello!ok"])
+  assert_eq(display_log.length(), 6)
+
+  // Programmatic external writes notify signals on actual change, NEVER increment internal_text_change_seqs.
+  assert_eq(
+    ed.apply_external_text("hello!ok", ed.state().edit_version()),
+    @editor.ExternalSyncResult::NoChange,
+  )
+  assert_eq(committed_log.length(), 3)
+  assert_eq(
+    ed.apply_external_text("ext", ed.state().edit_version()),
+    @editor.ExternalSyncResult::Applied,
+  )
+  assert_eq(committed_log, ["hello", "hello!", "hello!ok", "ext"])
+  assert_eq(display_log[display_log.length() - 1], "ext")
+  assert_eq(ed.internal_text_change_seqs(), (0L, 0L))
+
+  // Blur with CommitComposition (no deferred external sync): increments internal_user_committed_seq.
+  ed.set_focused(true)
+  ed.set_marked_text("X", 0, 1)
+  let seq_before_blur_commit = ed.internal_text_change_seqs()
+  ed.set_focused(false)
+  assert_eq(ed.committed_text(), "extX")
+  assert_eq(committed_log[committed_log.length() - 1], "extX")
+  assert_eq(
+    ed.internal_text_change_seqs(),
+    (seq_before_blur_commit.0 + 1L, seq_before_blur_commit.1),
+  )
+
+  // Blur with CommitComposition + higher-version deferred external sync:
+  // signals notify, internal_text_change_seqs MUST NOT increment!
+  ed.set_focused(true)
+  ed.set_marked_text("Y", 0, 1)
+  assert_eq(
+    ed.apply_external_text("auth-blur", ed.state().edit_version() + 1L),
+    @editor.ExternalSyncResult::DeferredDuringComposition,
+  )
+  let seq_before_ext_blur = ed.internal_text_change_seqs()
+  ed.set_focused(false)
+  assert_eq(ed.committed_text(), "auth-blur")
+  assert_eq(committed_log[committed_log.length() - 1], "auth-blur")
+  assert_eq(display_log[display_log.length() - 1], "auth-blur")
+  assert_eq(ed.internal_text_change_seqs(), seq_before_ext_blur)
+
+  // Pointer-down composition finalization (normal user click commit):
+  // increments internal_user_committed_seq and notifies committed_text_sig.
+  ed.set_focused(true)
+  ignore(ed.move_doc_end())
+  ignore(
+    ed.compute_and_sync(
+      @layout.AvailableSpace::definite(240.0),
+      @layout.AvailableSpace::definite(40.0),
+      measurer,
+    ),
+  )
+  ignore(scene.flush_frame(viewport=@locus.Rect::new(0.0, 0.0, 240.0, 40.0)))
+  ed.set_marked_text("Z", 0, 1)
+  let seq_before_click_commit = ed.internal_text_change_seqs()
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::down(
+        @locus.Vec2::new(6.0, 10.0),
+        pointer_id=2,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::up(
+        @locus.Vec2::new(6.0, 10.0),
+        pointer_id=2,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  assert_eq(ed.committed_text(), "auth-blurZ")
+  assert_eq(committed_log[committed_log.length() - 1], "auth-blurZ")
+  assert_eq(
+    ed.internal_text_change_seqs(),
+    (seq_before_click_commit.0 + 1L, seq_before_click_commit.1),
+  )
+
+  // Pointer-down composition finalization with higher-version deferred external sync:
+  // signals notify, internal_text_change_seqs MUST NOT increment, no drag capture!
+  ed.set_marked_text("W", 0, 1)
+  assert_eq(
+    ed.apply_external_text("auth-click", ed.state().edit_version() + 1L),
+    @editor.ExternalSyncResult::DeferredDuringComposition,
+  )
+  let seq_before_ext_click = ed.internal_text_change_seqs()
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::down(
+        @locus.Vec2::new(6.0, 10.0),
+        pointer_id=3,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  assert_eq(ed.committed_text(), "auth-click")
+  assert_eq(committed_log[committed_log.length() - 1], "auth-click")
+  assert_eq(display_log[display_log.length() - 1], "auth-click")
+  assert_eq(ed.internal_text_change_seqs(), seq_before_ext_click)
+  assert_false(ed.is_dragging())
+
+  // Programmatic set_text: same text -> 0 notifications; different text -> notifies both, 0 internal seq increment.
+  let c_before_set = committed_log.length()
+  let d_before_set = display_log.length()
+  let seq_before_set = ed.internal_text_change_seqs()
+  ed.set_text("auth-click")
+  assert_eq(committed_log.length(), c_before_set)
+  assert_eq(display_log.length(), d_before_set)
+  ed.set_text("reset-text")
+  assert_eq(committed_log.length(), c_before_set + 1)
+  assert_eq(display_log.length(), d_before_set + 1)
+  assert_eq(ed.internal_text_change_seqs(), seq_before_set)
+
+  // Blur with CancelComposition: display_text_seq increments; deferred external override does NOT increment.
+  let ed_cancel = @editor.TextEditorView::new(
+    rt,
+    layout,
+    scene,
+    router,
+    measurer,
+    state=@editor.TextEditorState::new(initial_text="base"),
+    style=@editor.EditorViewStyle::new(
+      box_style=@layout.flex_column().with_size(
+        @layout.px(240.0),
+        @layout.px(40.0),
+      ),
+      blur_policy=@editor.BlurPolicy::CancelComposition,
+    ),
+    scene_parent=scene.root(),
+    scope~,
+  )
+  ed_cancel.set_marked_text("tmp", 0, 3)
+  ed_cancel.set_focused(false)
+  assert_eq(ed_cancel.committed_text(), "base")
+  assert_eq(ed_cancel.display_text(), "base")
+  assert_eq(ed_cancel.internal_text_change_seqs(), (0L, 1L))
+
+  ed_cancel.set_focused(true)
+  ed_cancel.set_marked_text("tmp2", 0, 4)
+  assert_eq(
+    ed_cancel.apply_external_text("ext-cancel", ed_cancel.state().edit_version()),
+    @editor.ExternalSyncResult::DeferredDuringComposition,
+  )
+  ed_cancel.set_focused(false)
+  assert_eq(ed_cancel.committed_text(), "ext-cancel")
+  assert_eq(ed_cancel.display_text(), "ext-cancel")
+  assert_eq(ed_cancel.internal_text_change_seqs(), (0L, 1L))
+
+  scope.dispose()
+  assert_eq(rt.diagnostics().active_custom_signals, 0)
+  assert_true(ed.diagnostics().is_clean())
+  assert_true(ed_cancel.diagnostics().is_clean())
+  cleanup_full_stack(rt, layout, scene, router, measurer)
+}
+
+///|
+test "REQ-03 (R-02 / M-01.1): TextEditorView cohesive visuals_dirty skips premature TextLayoutQuery calls while dirty and clears on clean query" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let measurer = @layout.VirtualTextMeasurer::new()
+  let counting_q = CountingTextQuery::new(measurer)
+  let unready_q : UnreadyTextQuery = UnreadyTextQuery::{  }
+  let scope = rt.create_scope()
+
+  let ed = @editor.TextEditorView::new(
+    rt,
+    layout,
+    scene,
+    router,
+    counting_q,
+    state=@editor.TextEditorState::new(initial_text="Alpha"),
+    style=@editor.EditorViewStyle::new(
+      box_style=@layout.flex_column().with_size(
+        @layout.px(240.0),
+        @layout.px(40.0),
+      ),
+    ),
+    scene_parent=scene.root(),
+    scope~,
+  )
+
+  // 1. Before initial layout compute: visuals_dirty is true and ALL mutations execute ZERO TextLayoutQuery calls.
+  assert_true(ed.needs_visual_sync())
+  assert_true(ed.insert_text(" Beta"))
+  ed.set_selection(0, 5)
+  ed.set_marked_text("ni", 0, 2)
+  ed.set_style(
+    @editor.EditorViewStyle::new(
+      box_style=@layout.flex_column().with_size(
+        @layout.px(260.0),
+        @layout.px(44.0),
+      ),
+      caret_width=2.0,
+    ),
+  )
+  assert_eq(counting_q.caret_rect_calls, 0)
+  assert_eq(counting_q.selection_rects_calls, 0)
+  assert_true(ed.needs_visual_sync())
+
+  // 2. First compute_and_sync performs a single sync_visuals and clears visuals_dirty.
+  ignore(
+    ed.compute_and_sync(
+      @layout.AvailableSpace::definite(260.0),
+      @layout.AvailableSpace::definite(44.0),
+      measurer,
+    ),
+  )
+  assert_eq(counting_q.caret_rect_calls, 1)
+  assert_false(ed.needs_visual_sync())
+  assert_true(ed.visible_ime_underline_count() > 0)
+
+  // 3. Caret blink toggles perform ZERO queries and NEVER re-dirty visuals_dirty.
+  counting_q.reset()
+  ignore(ed.toggle_caret_blink())
+  ignore(ed.set_caret_visible(true))
+  assert_eq(counting_q.caret_rect_calls, 0)
+  assert_eq(counting_q.selection_rects_calls, 0)
+  assert_false(ed.needs_visual_sync())
+
+  // 4. Text mutation dirties layout_text -> ZERO premature queries, hides stale IME underlines immediately, keeps visuals_dirty=true.
+  counting_q.reset()
+  assert_true(ed.commit_composition(text="OK"))
+  assert_eq(counting_q.caret_rect_calls, 0)
+  assert_eq(counting_q.selection_rects_calls, 0)
+  assert_eq(ed.visible_ime_underline_count(), 0)
+  assert_eq(ed.visible_selection_rect_count(), 0)
+  assert_true(ed.needs_visual_sync())
+
+  // Layout compute + single sync_visuals updates visuals and clears visuals_dirty.
+  let res1 = layout.compute_incremental(
+    ed.layout_box(),
+    @layout.AvailableSpace::definite(260.0),
+    @layout.AvailableSpace::definite(44.0),
+    measurer,
+  )
+  ignore(@editor.apply_layout_patches(layout, scene, res1.patches))
+  ed.sync_visuals()
+  assert_eq(counting_q.caret_rect_calls, 1)
+  assert_false(ed.needs_visual_sync())
+
+  // 5. Same-frame A -> B -> A edit: ZERO premature queries during edits, visuals_dirty stays true even if layout emits 0 patches.
+  counting_q.reset()
+  assert_true(ed.insert_text("X"))
+  assert_true(ed.delete_backward())
+  assert_eq(counting_q.caret_rect_calls, 0)
+  assert_eq(counting_q.selection_rects_calls, 0)
+  assert_true(ed.needs_visual_sync())
+  let res_aba = layout.compute_incremental(
+    ed.layout_box(),
+    @layout.AvailableSpace::definite(260.0),
+    @layout.AvailableSpace::definite(44.0),
+    measurer,
+  )
+  ignore(@editor.apply_layout_patches(layout, scene, res_aba.patches))
+  assert_true(ed.needs_visual_sync())
+  ed.sync_visuals()
+  assert_eq(counting_q.caret_rect_calls, 1)
+  assert_false(ed.needs_visual_sync())
+
+  // 6. Clean-layout caret/selection/color-only style mutations sync immediately and leave visuals_dirty=false.
+  counting_q.reset()
+  ed.set_caret(2)
+  assert_eq(counting_q.caret_rect_calls, 1)
+  assert_false(ed.needs_visual_sync())
+  ed.select_all()
+  assert_true(ed.visible_selection_rect_count() > 0)
+  assert_false(ed.needs_visual_sync())
+  ed.set_style(
+    @editor.EditorViewStyle::new(
+      box_style=@layout.flex_column().with_size(
+        @layout.px(260.0),
+        @layout.px(44.0),
+      ),
+      caret_color=@locus.Color::from_rgba8(255, 0, 0, 255),
+    ),
+  )
+  assert_false(ed.needs_visual_sync())
+
+  // 7. Style change that dirties text_style skips premature query and keeps visuals_dirty=true.
+  counting_q.reset()
+  ed.set_style(
+    @editor.EditorViewStyle::new(
+      box_style=@layout.flex_column().with_size(
+        @layout.px(260.0),
+        @layout.px(44.0),
+      ),
+      text_style=@layout.TextStyle::default().with_font_size(20.0),
+    ),
+  )
+  assert_eq(counting_q.caret_rect_calls, 0)
+  assert_eq(counting_q.selection_rects_calls, 0)
+  assert_true(ed.needs_visual_sync())
+  ignore(
+    ed.compute_and_sync(
+      @layout.AvailableSpace::definite(260.0),
+      @layout.AvailableSpace::definite(44.0),
+      measurer,
+    ),
+  )
+  assert_false(ed.needs_visual_sync())
+
+  // 8. mark_visuals_dirty() + UnreadyTextQuery on non-empty text keeps visuals_dirty=true until real query succeeds.
+  ed.mark_visuals_dirty()
+  assert_true(ed.needs_visual_sync())
+  ed.sync_visuals(query=unready_q)
+  assert_true(ed.needs_visual_sync())
+  ed.sync_visuals(query=counting_q)
+  assert_false(ed.needs_visual_sync())
+
+  // 9. Pointer drag interrupted by dirty layout (stale drag move/up/cancel) executes ZERO premature sync_visuals queries.
+  ignore(scene.flush_frame(viewport=@locus.Rect::new(0.0, 0.0, 260.0, 44.0)))
+  let dbg_res = router.dispatch(
+    scene,
+    @locus.PointerInput::down(
+      @locus.Vec2::new(8.0, 10.0),
+      pointer_id=7,
+      button=@locus.MouseButton::Left,
+    ),
+  )
+  assert_eq(dbg_res.target(), Some(ed.scene_root()))
+  assert_true(ed.is_dragging())
+  counting_q.reset()
+  ed.set_text("MutatedDuringDrag")
+  assert_eq(counting_q.caret_rect_calls, 0)
+  assert_eq(counting_q.selection_rects_calls, 0)
+  assert_true(ed.needs_visual_sync())
+  // Start another drag after clean layout, then dirty layout via external sync and dispatch Move -> stale exit has 0 queries.
+  ignore(
+    ed.compute_and_sync(
+      @layout.AvailableSpace::definite(260.0),
+      @layout.AvailableSpace::definite(44.0),
+      measurer,
+    ),
+  )
+  ignore(scene.flush_frame(viewport=@locus.Rect::new(0.0, 0.0, 260.0, 44.0)))
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::down(
+        @locus.Vec2::new(8.0, 10.0),
+        pointer_id=8,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  assert_true(ed.is_dragging())
+  counting_q.reset()
+  assert_true(ed.insert_text("!"))
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::move_to(
+        @locus.Vec2::new(30.0, 10.0),
+        pointer_id=8,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  assert_false(ed.is_dragging())
+  assert_eq(counting_q.caret_rect_calls, 0)
+  assert_eq(counting_q.selection_rects_calls, 0)
+  assert_true(ed.needs_visual_sync())
+
+  // Cancel while layout is dirty: 0 premature queries, keeps visuals_dirty=true.
+  ignore(
+    ed.compute_and_sync(
+      @layout.AvailableSpace::definite(260.0),
+      @layout.AvailableSpace::definite(44.0),
+      measurer,
+    ),
+  )
+  ignore(scene.flush_frame(viewport=@locus.Rect::new(0.0, 0.0, 260.0, 44.0)))
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::down(
+        @locus.Vec2::new(8.0, 10.0),
+        pointer_id=9,
+        button=@locus.MouseButton::Left,
+      ),
+    ),
+  )
+  assert_true(ed.is_dragging())
+  counting_q.reset()
+  assert_true(ed.insert_text("?"))
+  ignore(
+    router.dispatch(
+      scene,
+      @locus.PointerInput::cancel(pointer_id=9),
+    ),
+  )
+  assert_false(ed.is_dragging())
+  assert_eq(counting_q.caret_rect_calls, 0)
+  assert_eq(counting_q.selection_rects_calls, 0)
+  assert_true(ed.needs_visual_sync())
+
+  // 10. Empty text on clean layout clears visuals_dirty even when caret_rect query returns None.
+  let ed_empty = @editor.TextEditorView::new(
+    rt,
+    layout,
+    scene,
+    router,
+    unready_q,
+    state=@editor.TextEditorState::new(initial_text=""),
+    style=@editor.EditorViewStyle::new(
+      box_style=@layout.flex_column().with_size(
+        @layout.px(120.0),
+        @layout.px(32.0),
+      ),
+    ),
+    scene_parent=scene.root(),
+    scope~,
+  )
+  ignore(
+    ed_empty.compute_and_sync(
+      @layout.AvailableSpace::definite(120.0),
+      @layout.AvailableSpace::definite(32.0),
+      measurer,
+      query=unready_q,
+    ),
+  )
+  assert_false(ed_empty.needs_visual_sync())
+
+  scope.dispose()
+  assert_true(ed.diagnostics().is_clean())
+  assert_true(ed_empty.diagnostics().is_clean())
+  cleanup_full_stack(rt, layout, scene, router, measurer)
+}
