@@ -454,6 +454,7 @@ pub fn AppSession::new_with_runtime(
     overlay_layers: [],
     scroll_views: [],
     tooltips: [],
+    virtual_containers: [],
     clipboard_write: Ref(None),
     clipboard_read: Ref(None),
     in_memory_clipboard: Ref(""),
@@ -865,6 +866,101 @@ pub fn AppSession::on_surface_lost(self : AppSession) -> Unit {
 }
 
 ///|
+priv struct LayoutConvergenceTotals {
+  mut visited : Int64
+  mut cache_hits : Int64
+  mut text_measures : Int64
+  mut removes : Int64
+  mut upserts : Int64
+  mut patches : Int64
+}
+
+///|
+fn LayoutConvergenceTotals::add_pass(
+  self : LayoutConvergenceTotals,
+  patches : Int32,
+  stats : @layout.SolverStats,
+) -> Unit {
+  self.visited = self.visited + stats.visited_nodes.to_int64()
+  self.cache_hits = self.cache_hits + stats.layout_cache_hits.to_int64()
+  self.text_measures = self.text_measures + stats.text_measure_calls.to_int64()
+  self.removes = self.removes + stats.emitted_removes.to_int64()
+  self.upserts = self.upserts + stats.emitted_upserts.to_int64()
+  self.patches = self.patches + patches.to_int64()
+}
+
+///|
+fn AppSession::compute_layout_with_convergence(
+  self : AppSession,
+  space_w : @layout.AvailableSpace,
+  space_h : @layout.AvailableSpace,
+  measurer : &@layout.TextMeasurer,
+  scale : Double,
+) -> LayoutConvergenceTotals {
+  let totals : LayoutConvergenceTotals = {
+    visited: 0L,
+    cache_hits: 0L,
+    text_measures: 0L,
+    removes: 0L,
+    upserts: 0L,
+    patches: 0L,
+  }
+  let pass0_result = self.core.layout.compute_incremental(
+    self.root_layout,
+    space_w,
+    space_h,
+    measurer,
+    scale_factor=scale,
+  )
+  let pass0_patches = pass0_result.patches.length()
+  if pass0_patches > 0 {
+    self.apply_layout_patches(pass0_result.patches)
+  }
+  totals.add_pass(pass0_patches, pass0_result.stats)
+  if pass0_patches > 0 && !self.core.virtual_containers.is_empty() {
+    for conv_pass = 0; conv_pass < 4; conv_pass = conv_pass + 1 {
+      let snapshot = self.core.virtual_containers.copy()
+      let mut eligible_count = 0
+      let mut total_changed = 0
+      for entry in snapshot {
+        if conv_pass < entry.max_passes {
+          match entry.sync_fn.get() {
+            Some(sync_cb) => {
+              eligible_count = eligible_count + 1
+              total_changed = total_changed + sync_cb()
+            }
+            None => ()
+          }
+        }
+      }
+      if eligible_count == 0 || total_changed <= 0 {
+        break
+      }
+      self.core.scheduler.flush()
+      let pass_result = self.core.layout.compute_incremental(
+        self.root_layout,
+        space_w,
+        space_h,
+        measurer,
+        scale_factor=scale,
+      )
+      let p = pass_result.patches.length()
+      totals.add_pass(p, pass_result.stats)
+      if p > 0 {
+        self.apply_layout_patches(pass_result.patches)
+      }
+    }
+  }
+  if !self.core.virtual_containers.is_empty() {
+    let snapshot = self.core.virtual_containers.copy()
+    for entry in snapshot {
+      ignore(entry.clear_target_fn.run())
+    }
+  }
+  totals
+}
+
+///|
 /// Runs one incremental frame pass (`scheduler.flush -> layout.compute ->
 /// scene apply -> flush_frame -> hover sync -> display list -> FrameCommit wire`).
 pub fn AppSession::render_frame_wire(
@@ -897,16 +993,13 @@ pub fn AppSession::render_frame_wire(
   let w = self.core.viewport_w.peek()
   let h = self.core.viewport_h.peek()
   let scale = self.core.scale_factor.peek()
-  let layout_result = self.core.layout.compute_incremental(
-    self.root_layout,
-    @layout.AvailableSpace::definite(w),
-    @layout.AvailableSpace::definite(h),
-    measurer,
-    scale_factor=scale,
+  let space_w = @layout.AvailableSpace::definite(w)
+  let space_h = @layout.AvailableSpace::definite(h)
+  let layout_totals = self.compute_layout_with_convergence(
+    space_w, space_h, measurer, scale,
   )
-  let patch_count = layout_result.patches.length()
-  if patch_count > 0 {
-    self.apply_layout_patches(layout_result.patches)
+  let total_patches = layout_totals.patches.to_int()
+  if total_patches > 0 {
     let scroll_views = self.core.scroll_views.copy()
     for entry in scroll_views {
       if !entry.scroll_view.is_disposed() {
@@ -915,7 +1008,7 @@ pub fn AppSession::render_frame_wire(
     }
   }
   for ed in self.core.editors {
-    if ed.view.is_alive() && (patch_count > 0 || ed.view.needs_visual_sync()) {
+    if ed.view.is_alive() && (total_patches > 0 || ed.view.needs_visual_sync()) {
       ed.view.sync_visuals()
     }
   }
@@ -946,7 +1039,7 @@ pub fn AppSession::render_frame_wire(
   let (display_frame, overlay_display_opt) = if !split_overlay {
     let damage = self.core.scene.flush_frame(viewport~)
     recomputed_nodes = self.core.scene.last_flush_recomputed_nodes()
-    if patch_count > 0 || recomputed_nodes > 0 {
+    if total_patches > 0 || recomputed_nodes > 0 {
       let sync_res = self.core.rt.batch(() => {
         self.core.router.sync_hover(self.core.scene)
       })
@@ -984,7 +1077,7 @@ pub fn AppSession::render_frame_wire(
       None => []
     }
     recomputed_nodes = self.core.scene.last_flush_recomputed_nodes()
-    if patch_count > 0 || recomputed_nodes > 0 {
+    if total_patches > 0 || recomputed_nodes > 0 {
       let sync_res = self.core.rt.batch(() => {
         self.core.router.sync_hover(self.core.scene)
       })
@@ -1042,11 +1135,14 @@ pub fn AppSession::render_frame_wire(
     if ed.a11y_node.is_valid() && ed.view.is_alive() {
       let st = ed.view.state()
       let sel = st.selected_range()
-      ignore(self.core.a11y.set_value(ed.a11y_node, st.display_text()))
+      ignore(
+        self.core.a11y.set_value(ed.a11y_node, ed.view.rendered_display_text()),
+      )
+      ignore(self.core.a11y.set_secure(ed.a11y_node, ed.view.is_secure()))
       ignore(self.core.a11y.set_selection(ed.a11y_node, sel.start, sel.end))
     }
   }
-  let geometry_changed = patch_count > 0 || recomputed_nodes > 0
+  let geometry_changed = total_patches > 0 || recomputed_nodes > 0
   let a11y_patch = self.core.a11y.sync(
     scene=self.core.scene,
     focus=self.core.focus,
@@ -1138,12 +1234,12 @@ pub fn AppSession::render_frame_wire(
   }
   self.last_stats = {
     frame_seq: seq,
-    layout_patches: patch_count,
-    layout_upserts: layout_result.stats.emitted_upserts,
-    layout_removes: layout_result.stats.emitted_removes,
-    layout_visited_nodes: layout_result.stats.visited_nodes,
-    layout_cache_hits: layout_result.stats.layout_cache_hits,
-    text_measure_calls: layout_result.stats.text_measure_calls,
+    layout_patches: layout_totals.patches.to_int(),
+    layout_upserts: layout_totals.upserts.to_int(),
+    layout_removes: layout_totals.removes.to_int(),
+    layout_visited_nodes: layout_totals.visited.to_int(),
+    layout_cache_hits: layout_totals.cache_hits.to_int(),
+    text_measure_calls: layout_totals.text_measures.to_int(),
     scene_recomputed_nodes: recomputed_nodes,
     damage_rect_count: display_frame.damage_rect_count(),
     damage_area,
@@ -1711,11 +1807,23 @@ pub fn AppSession::destroy_wire(
         }
         None => ()
       }
+      match ed.bind_secure_effect.val {
+        Some(eff) => {
+          eff.dispose()
+          ed.bind_secure_effect.val = None
+        }
+        None => ()
+      }
     }
     self.core.editors.clear()
     self.core.overlay_layers.clear()
     self.core.scroll_views.clear()
     self.core.tooltips.clear()
+    for entry in self.core.virtual_containers {
+      entry.sync_fn.clear()
+      entry.clear_target_fn.clear()
+    }
+    self.core.virtual_containers.clear()
     self.core.clear_hooks.clear()
     self.core.visual_hooks.clear()
     self.core.probe_hooks.clear()
@@ -2140,6 +2248,7 @@ pub fn AppSession::diagnostics(self : AppSession) -> SessionDiagnostics {
     self.core.overlay_layers.length() +
     self.core.scroll_views.length() +
     self.core.tooltips.length() +
+    self.core.virtual_containers.length() +
     self.core.captured_pointer_ids.length(),
     registered_editors: self.core.editors.length(),
     registered_images: self.core.images.live_count(),
@@ -2343,7 +2452,14 @@ pub fn AppSession::query_ime_substring(
       let (sub, actual) = ed.view
         .state()
         .attributed_substring(safe_start, end_off)
-      Some((sub, actual.start, actual.len()))
+      let rendered_sub = if ed.view.is_secure() && !actual.is_empty() {
+        ed.view
+        .rendered_display_text()
+        .unsafe_substring(start=actual.start, end=actual.end)
+      } else {
+        sub
+      }
+      Some((rendered_sub, actual.start, actual.len()))
     }
   }
 }

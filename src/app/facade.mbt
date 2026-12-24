@@ -951,6 +951,58 @@ pub fn MountedTextEditor::bind_value(
 }
 
 ///|
+/// Updates this editor's secure (password-mask) mode synchronously. Safe no-op
+/// on a dead scope, disposed view, or disposed session.
+pub fn MountedTextEditor::secure(
+  self : MountedTextEditor,
+  secure : Bool,
+) -> Unit {
+  if !self.owner.is_alive() || !self.view.is_alive() || self.core.disposed {
+    return
+  }
+  ignore(self.view.set_secure(secure))
+}
+
+///|
+/// Reactively binds this editor's secure (password-mask) mode via
+/// `@delta.autorun_with_options` on the session scheduler. Calling
+/// `bind_secure` again disposes the previous binding effect. Safe no-op on a
+/// dead scope, disposed view, or disposed session.
+pub fn MountedTextEditor::bind_secure(
+  self : MountedTextEditor,
+  getter : () -> Bool,
+) -> Unit {
+  if !self.owner.is_alive() || !self.view.is_alive() || self.core.disposed {
+    return
+  }
+  match self.core.find_editor(self.editor_id) {
+    Some(ed) => {
+      match ed.bind_secure_effect.val {
+        Some(prev) => {
+          prev.dispose()
+          ed.bind_secure_effect.val = None
+        }
+        None => ()
+      }
+      let view = self.view
+      let eff = self.owner.with_scope(() => {
+        @delta.autorun_with_options(
+          self.core.rt,
+          scheduler=self.core.scheduler,
+          _ctx => {
+            if view.is_alive() {
+              ignore(view.set_secure(getter()))
+            }
+          },
+        )
+      })
+      ed.bind_secure_effect.val = Some(eff)
+    }
+    None => ()
+  }
+}
+
+///|
 /// Registers a callback invoked whenever user/host interaction changes the
 /// editor's `committed_text` (keyboard editing, IME commit/unmark, blur
 /// composition commit, pointer-down composition commit, clipboard paste, or
@@ -1117,7 +1169,7 @@ pub fn text_editor(
     @a11y.A11yNodeOptions::new(
       a11y_role,
       name=a11y_name,
-      value=view.state().display_text(),
+      value=view.rendered_display_text(),
       action_mask=@a11y.A11Y_ACTION_MASK_FOCUS |
         @a11y.A11Y_ACTION_MASK_SET_VALUE,
       selection_start=view.state().selected_range().start,
@@ -1125,6 +1177,7 @@ pub fn text_editor(
       scene_node=view.scene_root(),
       focus_node=focus_id,
       identifier=a11y_id,
+      secure=view.is_secure(),
     ),
     on_action=act => {
       match act {
@@ -1149,7 +1202,8 @@ pub fn text_editor(
     core.register_pre_a11y_hook(ctx.owner, () => {
       if view.is_alive() && core.a11y.is_alive(a11y_id) {
         let sel = view.state().selected_range()
-        ignore(core.a11y.set_value(a11y_id, view.state().display_text()))
+        ignore(core.a11y.set_value(a11y_id, view.rendered_display_text()))
+        ignore(core.a11y.set_secure(a11y_id, view.is_secure()))
         ignore(core.a11y.set_selection(a11y_id, sel.start, sel.end))
       }
     })
@@ -1171,6 +1225,7 @@ pub fn[T, K : Hash + Eq] virtual_list(
   render_row~ : (@virtual.VirtualRowCtx[T, K]) -> Unit,
   estimate_height~ : ((T) -> Double)? = None,
   wheel_scroll? : Bool,
+  viewport_size? : () -> (Double, Double),
   on_error~ : ((@virtual.VirtualListError[K]) -> Unit)? = None,
 ) -> Result[@virtual.VirtualList[T, K], @virtual.VirtualListError[K]] {
   let enable_wheel = match wheel_scroll {
@@ -1182,22 +1237,39 @@ pub fn[T, K : Hash + Eq] virtual_list(
   } else {
     None
   }
-  @virtual.VirtualList::try_new(
-    ctx.core.rt,
-    ctx.core.layout,
-    ctx.core.scene,
-    items,
-    owner=ctx.owner,
-    config~,
-    key_of~,
-    render_row~,
-    estimate_height~,
-    parent_layout=ctx.parent_layout,
-    parent_scene=ctx.parent_scene,
-    scheduler=ctx.core.scheduler,
-    router?,
-    on_error~,
-  )
+  match
+    @virtual.VirtualList::try_new(
+      ctx.core.rt,
+      ctx.core.layout,
+      ctx.core.scene,
+      items,
+      owner=ctx.owner,
+      config~,
+      key_of~,
+      render_row~,
+      estimate_height~,
+      parent_layout=ctx.parent_layout,
+      parent_scene=ctx.parent_scene,
+      scheduler=ctx.core.scheduler,
+      router?,
+      on_error~,
+    ) {
+    Ok(list) => {
+      ctx.core.register_virtual_container(
+        list.scope(),
+        max_passes=list.max_height_convergence_passes(),
+        () => list.sync_measured_heights(),
+        () => list.clear_pending_scroll_into_view(),
+      )
+      match viewport_size {
+        Some(get_size) =>
+          list.bind_viewport_size(get_size, scheduler=ctx.scheduler())
+        None => ()
+      }
+      Ok(list)
+    }
+    Err(err) => Err(err)
+  }
 }
 
 ///|
@@ -1216,6 +1288,7 @@ pub fn[T, K : Hash + Eq] virtual_table(
   render_header_cell~ : ((@virtual.TableHeaderCellCtx) -> Unit)? = None,
   estimate_height~ : ((T) -> Double)? = None,
   wheel_scroll? : Bool,
+  viewport_size? : () -> (Double, Double),
   on_error~ : ((@virtual.VirtualListError[K]) -> Unit)? = None,
 ) -> Result[@virtual.VirtualTable[T, K], @virtual.VirtualTableError[K]] {
   let enable_wheel = match wheel_scroll {
@@ -1227,24 +1300,41 @@ pub fn[T, K : Hash + Eq] virtual_table(
   } else {
     None
   }
-  @virtual.VirtualTable::try_new(
-    ctx.core.rt,
-    ctx.core.layout,
-    ctx.core.scene,
-    items,
-    columns~,
-    owner=ctx.owner,
-    config~,
-    key_of~,
-    render_cell~,
-    render_header_cell~,
-    estimate_height~,
-    parent_layout=ctx.parent_layout,
-    parent_scene=ctx.parent_scene,
-    scheduler=ctx.core.scheduler,
-    router?,
-    on_error~,
-  )
+  match
+    @virtual.VirtualTable::try_new(
+      ctx.core.rt,
+      ctx.core.layout,
+      ctx.core.scene,
+      items,
+      columns~,
+      owner=ctx.owner,
+      config~,
+      key_of~,
+      render_cell~,
+      render_header_cell~,
+      estimate_height~,
+      parent_layout=ctx.parent_layout,
+      parent_scene=ctx.parent_scene,
+      scheduler=ctx.core.scheduler,
+      router?,
+      on_error~,
+    ) {
+    Ok(table) => {
+      ctx.core.register_virtual_container(
+        table.scope(),
+        max_passes=table.max_height_convergence_passes(),
+        () => table.sync_measured_heights(),
+        () => table.clear_pending_scroll_into_view(),
+      )
+      match viewport_size {
+        Some(get_size) =>
+          table.bind_viewport_size(get_size, scheduler=ctx.scheduler())
+        None => ()
+      }
+      Ok(table)
+    }
+    Err(err) => Err(err)
+  }
 }
 
 ///|
@@ -1260,6 +1350,7 @@ pub fn[T, K : Hash + Eq] virtual_tree(
   render_row~ : (@virtual.TreeRowCtx[T, K]) -> Unit,
   estimate_height~ : ((T, Int32) -> Double)? = None,
   wheel_scroll? : Bool,
+  viewport_size? : () -> (Double, Double),
   on_error~ : ((@virtual.VirtualTreeError[K]) -> Unit)? = None,
 ) -> Result[@virtual.VirtualTree[T, K], @virtual.VirtualTreeError[K]] {
   let enable_wheel = match wheel_scroll {
@@ -1271,20 +1362,38 @@ pub fn[T, K : Hash + Eq] virtual_tree(
   } else {
     None
   }
-  @virtual.VirtualTree::try_new(
-    ctx.core.rt,
-    ctx.core.layout,
-    ctx.core.scene,
-    roots~,
-    owner=ctx.owner,
-    config~,
-    render_row~,
-    estimate_height~,
-    parent_layout=ctx.parent_layout,
-    parent_scene=ctx.parent_scene,
-    router?,
-    on_error~,
-  )
+  match
+    @virtual.VirtualTree::try_new(
+      ctx.core.rt,
+      ctx.core.layout,
+      ctx.core.scene,
+      roots~,
+      owner=ctx.owner,
+      config~,
+      render_row~,
+      estimate_height~,
+      parent_layout=ctx.parent_layout,
+      parent_scene=ctx.parent_scene,
+      scheduler=ctx.core.scheduler,
+      router?,
+      on_error~,
+    ) {
+    Ok(tree) => {
+      ctx.core.register_virtual_container(
+        tree.scope(),
+        max_passes=tree.max_height_convergence_passes(),
+        () => tree.sync_measured_heights(),
+        () => tree.clear_pending_scroll_into_view(),
+      )
+      match viewport_size {
+        Some(get_size) =>
+          tree.bind_viewport_size(get_size, scheduler=ctx.scheduler())
+        None => ()
+      }
+      Ok(tree)
+    }
+    Err(err) => Err(err)
+  }
 }
 
 ///|

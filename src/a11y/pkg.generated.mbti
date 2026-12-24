@@ -52,7 +52,9 @@ pub const A11Y_STATE_HIDDEN : Int32 = 64
 
 pub const A11Y_STATE_MODAL : Int32 = 32
 
-pub const A11Y_STATE_VALID_MASK : Int32 = 127
+pub const A11Y_STATE_SECURE : Int32 = 128
+
+pub const A11Y_STATE_VALID_MASK : Int32 = 255
 
 // Errors
 
@@ -133,8 +135,9 @@ pub(all) struct A11yNodeOptions {
   bounds : @math.Rect
   is_modal : Bool
   identifier : String
+  secure : Bool
 }
-pub fn A11yNodeOptions::new(A11yRole, name? : String, value? : String, state_flags? : Int32, action_mask? : Int32, selection_start? : Int32, selection_end? : Int32, row_count? : Int32, row_index? : Int32, col_count? : Int32, col_index? : Int32, tree_level? : Int32, scene_node? : @math.SceneNodeId, focus_node? : @focus.FocusId, bounds? : @math.Rect, is_modal? : Bool, identifier? : String) -> Self
+pub fn A11yNodeOptions::new(A11yRole, name? : String, value? : String, state_flags? : Int32, action_mask? : Int32, selection_start? : Int32, selection_end? : Int32, row_count? : Int32, row_index? : Int32, col_count? : Int32, col_index? : Int32, tree_level? : Int32, scene_node? : @math.SceneNodeId, focus_node? : @focus.FocusId, bounds? : @math.Rect, is_modal? : Bool, identifier? : String, secure? : Bool) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) struct A11yNodeSnapshot {
@@ -161,6 +164,7 @@ pub fn A11yNodeSnapshot::is_disabled(Self) -> Bool
 pub fn A11yNodeSnapshot::is_expanded(Self) -> Bool
 pub fn A11yNodeSnapshot::is_focused(Self) -> Bool
 pub fn A11yNodeSnapshot::is_modal(Self) -> Bool
+pub fn A11yNodeSnapshot::is_secure(Self) -> Bool
 
 #derive(Eq, @debug.Debug)
 pub(all) struct A11yPatch {
@@ -237,6 +241,7 @@ pub fn A11yTree::set_modal(Self, A11yNodeId, Bool) -> Bool
 pub fn A11yTree::set_name(Self, A11yNodeId, String) -> Bool
 pub fn A11yTree::set_on_action(Self, A11yNodeId, ((A11yAction) -> Bool)?) -> Bool
 pub fn A11yTree::set_scene_node(Self, A11yNodeId, @math.SceneNodeId?) -> Bool
+pub fn A11yTree::set_secure(Self, A11yNodeId, Bool) -> Bool
 pub fn A11yTree::set_selection(Self, A11yNodeId, Int32, Int32) -> Bool
 pub fn A11yTree::set_state_flag(Self, A11yNodeId, Int32, Bool) -> Bool
 pub fn A11yTree::set_state_flags(Self, A11yNodeId, Int32) -> Bool

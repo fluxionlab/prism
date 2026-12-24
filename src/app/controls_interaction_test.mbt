@@ -466,7 +466,13 @@ test "REQ-09 / R-02: @app virtual containers default Wheel and ScrollView(delega
           default_row_height=24.0,
         ),
         key_of=x => x,
-        render_row=_r => (),
+        render_row=r => {
+          let n = r.layout.create_node(
+            style=@layout.block_style().with_height(@layout.px(24.0)),
+            owner=r.scope,
+          )
+          ignore(r.layout.append_child(r.row_layout, n))
+        },
       ).unwrap()
       vl_ref.val = Some(vl)
 
@@ -487,7 +493,13 @@ test "REQ-09 / R-02: @app virtual containers default Wheel and ScrollView(delega
           default_row_height=24.0,
         ),
         key_of=x => x,
-        render_cell=_c => (),
+        render_cell=c => {
+          let n = c.layout.create_node(
+            style=@layout.block_style().with_height(@layout.px(24.0)),
+            owner=c.scope,
+          )
+          ignore(c.layout.append_child(c.cell_layout, n))
+        },
       ).unwrap()
       vt_ref.val = Some(vt)
 
@@ -512,7 +524,13 @@ test "REQ-09 / R-02: @app virtual containers default Wheel and ScrollView(delega
           viewport_height=120.0,
           default_row_height=24.0,
         ),
-        render_row=_r => (),
+        render_row=r => {
+          let n = r.layout.create_node(
+            style=@layout.block_style().with_height(@layout.px(24.0)),
+            owner=r.scope,
+          )
+          ignore(r.layout.append_child(r.content_layout, n))
+        },
       ).unwrap()
       vtree_ref.val = Some(vtree)
     })
@@ -645,7 +663,13 @@ test "REQ-09 / R-02: @app virtual containers default Wheel and ScrollView(delega
                 default_row_height=24.0,
               ),
               key_of=x => x,
-              render_row=_r => (),
+              render_row=r => {
+                let n = r.layout.create_node(
+                  style=@layout.block_style().with_height(@layout.px(24.0)),
+                  owner=r.scope,
+                )
+                ignore(r.layout.append_child(r.row_layout, n))
+              },
             ).unwrap()
             del_vl_ref.val = Some(vl)
           })
@@ -688,7 +712,13 @@ test "REQ-09 / R-02: @app virtual containers default Wheel and ScrollView(delega
               default_row_height=24.0,
             ),
             key_of=x => x,
-            render_cell=_c => (),
+            render_cell=c => {
+              let n = c.layout.create_node(
+                style=@layout.block_style().with_height(@layout.px(24.0)),
+                owner=c.scope,
+              )
+              ignore(c.layout.append_child(c.cell_layout, n))
+            },
           ).unwrap()
           del_vt_ref.val = Some(vt)
         },

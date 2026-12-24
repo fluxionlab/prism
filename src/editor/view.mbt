@@ -279,6 +279,12 @@ fn make_rejected_view(
   state : TextEditorState,
   style : EditorViewStyle,
 ) -> TextEditorView {
+  let initial_display = state.display_text()
+  let initial_rendered = if state.is_secure() {
+    mask_text_for_secure(initial_display)
+  } else {
+    initial_display
+  }
   {
     rt,
     layout,
@@ -306,7 +312,7 @@ fn make_rejected_view(
     drag_granularity: DragGranularity::Character,
     drag_anchor_range: TextRange::empty(0),
     drag_edit_version: state.edit_version(),
-    last_synced_text: state.display_text(),
+    last_synced_text: initial_rendered,
     focused: false,
     caret_blink_on: false,
     focus_manager: None,
@@ -316,7 +322,7 @@ fn make_rejected_view(
     committed_text_sig: None,
     display_text_sig: None,
     last_notified_committed_text: state.committed_text(),
-    last_notified_display_text: state.display_text(),
+    last_notified_display_text: initial_display,
     internal_user_committed_seq: 0L,
     internal_user_display_seq: 0L,
     visuals_dirty: false,
@@ -354,6 +360,11 @@ pub fn TextEditorView::new(
     Detached => None
   }
   let initial_text = state.display_text()
+  let initial_rendered_text = if state.is_secure() {
+    mask_text_for_secure(initial_text)
+  } else {
+    initial_text
+  }
   let initial_committed_text = state.committed_text()
   let mut layout_box = @layout.LayoutNodeId::invalid()
   let mut layout_text = @layout.LayoutNodeId::invalid()
@@ -437,7 +448,7 @@ pub fn TextEditorView::new(
       user_tag=scene_root.to_u64(),
     )
     layout_text = layout.create_text_node(
-      initial_text,
+      initial_rendered_text,
       text_style=eff_text_style,
       style=eff_text_layout_style,
       user_tag=scene_text.to_u64(),
@@ -484,7 +495,7 @@ pub fn TextEditorView::new(
     drag_granularity: DragGranularity::Character,
     drag_anchor_range: TextRange::empty(state.selection().anchor),
     drag_edit_version: state.edit_version(),
-    last_synced_text: initial_text,
+    last_synced_text: initial_rendered_text,
     focused: initial_focused,
     caret_blink_on: true,
     focus_manager: None,
@@ -729,6 +740,47 @@ fn TextEditorView::notify_text_signals_if_changed(
       None => ()
     }
   }
+}
+
+///|
+/// Returns `true` when this editor is in secure (password-mask) mode.
+pub fn TextEditorView::is_secure(self : TextEditorView) -> Bool {
+  self.state.is_secure()
+}
+
+///|
+/// Returns the text rendered into `@layout.LayoutEngine` and exposed to
+/// accessibility/IME readback: identical to `state.display_text()` when
+/// non-secure, or a 1:1 UTF-16 masked string where every non-`\n`/non-`\r`
+/// code unit is mapped to `'•'` (`U+2022`) when `is_secure()` is `true`.
+pub fn TextEditorView::rendered_display_text(self : TextEditorView) -> String {
+  let text = self.state.display_text()
+  if self.state.is_secure() {
+    mask_text_for_secure(text)
+  } else {
+    text
+  }
+}
+
+///|
+/// Updates secure (password-mask) mode at runtime. When the flag changes on an
+/// alive view, immediately syncs the masked/unmasked text into `layout_text`
+/// and marks visual overlays dirty for single-frame layout/scene/a11y refresh.
+pub fn TextEditorView::set_secure(
+  self : TextEditorView,
+  secure : Bool,
+) -> Bool {
+  if !self.alive {
+    return false
+  }
+  if !self.state.set_secure(secure) {
+    return false
+  }
+  ignore(self.sync_text_to_layout())
+  self.scroll_to_caret_pending = true
+  self.visuals_dirty = true
+  self.sync_visuals_if_layout_ready()
+  true
 }
 
 ///|
@@ -1079,7 +1131,7 @@ pub fn TextEditorView::set_style(
   let prev_eff_ts = effective_text_style(self.state, prev)
   let next_eff_ts = effective_text_style(self.state, style)
   if prev_eff_ts != next_eff_ts {
-    let text = self.state.display_text()
+    let text = self.rendered_display_text()
     self.last_synced_text = text
     ignore(self.layout.set_text(self.layout_text, text, text_style=next_eff_ts))
   }
@@ -1114,14 +1166,14 @@ pub fn TextEditorView::set_style(
 }
 
 ///|
-/// Synchronizes `state.display_text()` into `layout_text` only when the
-/// display text actually changed since the last sync. Returns `true` if
+/// Synchronizes `rendered_display_text()` into `layout_text` only when the
+/// rendered text actually changed since the last sync. Returns `true` if
 /// `layout.set_text(...)` was invoked.
 pub fn TextEditorView::sync_text_to_layout(self : TextEditorView) -> Bool {
   if !self.alive {
     return false
   }
-  let display = self.state.display_text()
+  let display = self.rendered_display_text()
   if display == self.last_synced_text {
     return false
   }
@@ -1773,7 +1825,7 @@ pub fn TextEditorView::hit_test_world_point(
 fn TextEditorView::is_drag_state_stale(self : TextEditorView) -> Bool {
   self.state.edit_version() != self.drag_edit_version ||
   self.state.has_marked_text() ||
-  self.state.display_text() != self.last_synced_text
+  self.rendered_display_text() != self.last_synced_text
 }
 
 ///|
@@ -1802,7 +1854,11 @@ fn TextEditorView::apply_drag_hit(
     DragGranularity::Word => {
       let text = self.state.committed_text()
       let word_off = resolve_hit_cluster_offset(text, hit)
-      let cur = word_range_at(text, word_off)
+      let cur = if self.state.is_secure() {
+        line_range_at(text, word_off)
+      } else {
+        word_range_at(text, word_off)
+      }
       let anchor_r = self.drag_anchor_range
       if cur.start < anchor_r.start {
         self.state.set_selection(anchor_r.end, cur.start)
@@ -1910,8 +1966,16 @@ fn TextEditorView::handle_pointer_down(
         let text = self.state.committed_text()
         let word_off = resolve_hit_cluster_offset(text, hit)
         if ev.modifiers().shift() {
-          let anchor_r = word_range_at(text, self.state.selection().anchor)
-          let target = word_range_at(text, word_off)
+          let anchor_r = if self.state.is_secure() {
+            line_range_at(text, self.state.selection().anchor)
+          } else {
+            word_range_at(text, self.state.selection().anchor)
+          }
+          let target = if self.state.is_secure() {
+            line_range_at(text, word_off)
+          } else {
+            word_range_at(text, word_off)
+          }
           self.drag_anchor_range = anchor_r
           if target.start < anchor_r.start {
             self.state.set_selection(anchor_r.end, target.start)
@@ -2442,7 +2506,7 @@ pub fn TextEditorView::move_up(
     None => self.query
   }
   let layout_fresh = !self.layout.is_dirty(self.layout_text) &&
-    self.state.display_text() == self.last_synced_text
+    self.rendered_display_text() == self.last_synced_text
   let moved = if layout_fresh {
     match self.layout.committed_frame(self.layout_text) {
       Some(frame) if !frame.shaped_text_id().is_none() =>
@@ -2477,7 +2541,7 @@ pub fn TextEditorView::move_down(
     None => self.query
   }
   let layout_fresh = !self.layout.is_dirty(self.layout_text) &&
-    self.state.display_text() == self.last_synced_text
+    self.rendered_display_text() == self.last_synced_text
   let moved = if layout_fresh {
     match self.layout.committed_frame(self.layout_text) {
       Some(frame) if !frame.shaped_text_id().is_none() =>
@@ -2552,7 +2616,7 @@ pub fn TextEditorView::move_page_up(
   }
   let steps = self.estimate_page_lines(q)
   let layout_fresh = !self.layout.is_dirty(self.layout_text) &&
-    self.state.display_text() == self.last_synced_text
+    self.rendered_display_text() == self.last_synced_text
   let shaped_opt : @layout.ShapedTextId? = if layout_fresh {
     match self.layout.committed_frame(self.layout_text) {
       Some(frame) if !frame.shaped_text_id().is_none() =>
@@ -2565,7 +2629,7 @@ pub fn TextEditorView::move_page_up(
   let mut moved_any = false
   for _i = 0; _i < steps; _i = _i + 1 {
     let step_moved = match shaped_opt {
-      Some(sid) if self.state.display_text() == self.last_synced_text =>
+      Some(sid) if self.rendered_display_text() == self.last_synced_text =>
         self.state.move_up_with_layout(sid, q, extend_selection~)
       _ => self.state.move_up(extend_selection~)
     }
@@ -2596,7 +2660,7 @@ pub fn TextEditorView::move_page_down(
   }
   let steps = self.estimate_page_lines(q)
   let layout_fresh = !self.layout.is_dirty(self.layout_text) &&
-    self.state.display_text() == self.last_synced_text
+    self.rendered_display_text() == self.last_synced_text
   let shaped_opt : @layout.ShapedTextId? = if layout_fresh {
     match self.layout.committed_frame(self.layout_text) {
       Some(frame) if !frame.shaped_text_id().is_none() =>
@@ -2609,7 +2673,7 @@ pub fn TextEditorView::move_page_down(
   let mut moved_any = false
   for _i = 0; _i < steps; _i = _i + 1 {
     let step_moved = match shaped_opt {
-      Some(sid) if self.state.display_text() == self.last_synced_text =>
+      Some(sid) if self.rendered_display_text() == self.last_synced_text =>
         self.state.move_down_with_layout(sid, q, extend_selection~)
       _ => self.state.move_down(extend_selection~)
     }

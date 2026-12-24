@@ -249,6 +249,10 @@ static BOOL dispatch_a11y_action_from_element(
   if (node == NULL) {
     return nil;
   }
+  if (node->role == PRISM_A11Y_ROLE_TEXT_FIELD &&
+      (node->state_flags & PRISM_A11Y_STATE_SECURE) != 0) {
+    return NSAccessibilitySecureTextFieldSubrole;
+  }
   return prism_macos_a11y_subrole_for_tag(node->role);
 }
 

@@ -216,6 +216,55 @@ fn is_whitespace_or_newline_at(text : String, offset : Int32) -> Bool {
 }
 
 ///|
+fn mask_text_for_secure(text : String) -> String {
+  let len = text.length()
+  if len == 0 {
+    return ""
+  }
+  let buf = StringBuilder(capacity=len)
+  for i = 0; i < len; i = i + 1 {
+    let cu = text.code_unit_at(i).to_int()
+    if cu == 0x000A {
+      buf.write_char('\n')
+    } else if cu == 0x000D {
+      buf.write_char('\r')
+    } else {
+      buf.write_char('\u{2022}')
+    }
+  }
+  buf.to_string()
+}
+
+///|
+fn secure_prev_word_boundary(text : String, offset : Int32) -> Int32 {
+  let pos = snap_utf16_down(text, offset)
+  if pos <= 0 {
+    return 0
+  }
+  let ls = line_start_offset(text, pos)
+  if pos > ls {
+    ls
+  } else {
+    prev_cluster_boundary(text, pos)
+  }
+}
+
+///|
+fn secure_next_word_boundary(text : String, offset : Int32) -> Int32 {
+  let pos = snap_utf16_down(text, offset)
+  let len = text.length()
+  if pos >= len {
+    return len
+  }
+  let le = line_end_offset(text, pos)
+  if pos < le {
+    le
+  } else {
+    next_cluster_boundary(text, pos)
+  }
+}
+
+///|
 fn is_single_coalesceable_cluster(text : String) -> Bool {
   let len = text.length()
   if len == 0 {

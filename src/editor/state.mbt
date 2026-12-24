@@ -11,7 +11,7 @@ priv struct PendingExternalSync {
 /// and dual-platform (macOS `NSTextInputClient` + Windows `TSF`/`IMM32`)
 /// IME composition state machine with external reactive version locking.
 pub struct TextEditorState {
-  priv config : EditorConfig
+  priv mut config : EditorConfig
   priv mut committed_text : String
   priv mut selection : TextSelection
   priv mut preferred_x : Double?
@@ -135,6 +135,28 @@ pub fn TextEditorState::config(self : TextEditorState) -> EditorConfig {
 ///|
 pub fn TextEditorState::is_single_line(self : TextEditorState) -> Bool {
   self.config.single_line
+}
+
+///|
+/// Returns `true` when this editor is in secure (password-mask) mode.
+pub fn TextEditorState::is_secure(self : TextEditorState) -> Bool {
+  self.config.secure
+}
+
+///|
+/// Toggles secure (password-mask) mode without changing `single_line` or
+/// mutating buffer contents. Returns `true` if the mode actually changed,
+/// clearing remembered vertical navigation column/x state.
+pub fn TextEditorState::set_secure(
+  self : TextEditorState,
+  secure : Bool,
+) -> Bool {
+  if self.config.secure == secure {
+    return false
+  }
+  self.config = { ..self.config, secure }
+  self.clear_preferred_vertical()
+  true
 }
 
 ///|
@@ -609,7 +631,11 @@ pub fn TextEditorState::select_word_at(
   if self.finalize_composition_for_edit() {
     return self.selected_range()
   }
-  let range = word_range_at(self.committed_text, offset)
+  let range = if self.config.secure {
+    line_range_at(self.committed_text, offset)
+  } else {
+    word_range_at(self.committed_text, offset)
+  }
   let next = TextSelection::new(range.start, range.end)
   if next != self.selection {
     self.selection = next
@@ -795,7 +821,11 @@ pub fn TextEditorState::delete_word_backward(self : TextEditorState) -> Bool {
   if pos <= 0 {
     return false
   }
-  let prev = prev_word_boundary(self.committed_text, pos)
+  let prev = if self.config.secure {
+    secure_prev_word_boundary(self.committed_text, pos)
+  } else {
+    prev_word_boundary(self.committed_text, pos)
+  }
   self.apply_committed_edit(prev, pos, "", EditCoalesceKind::Atomic)
 }
 
@@ -818,7 +848,11 @@ pub fn TextEditorState::delete_word_forward(self : TextEditorState) -> Bool {
   if pos >= len {
     return false
   }
-  let next = next_word_boundary(self.committed_text, pos)
+  let next = if self.config.secure {
+    secure_next_word_boundary(self.committed_text, pos)
+  } else {
+    next_word_boundary(self.committed_text, pos)
+  }
   self.apply_committed_edit(pos, next, "", EditCoalesceKind::Atomic)
 }
 
@@ -925,8 +959,11 @@ pub fn TextEditorState::redo(self : TextEditorState) -> Bool {
 
 ///|
 /// Copies the currently selected text without modifying state. Returns `None`
-/// when the selection is empty.
+/// when the selection is empty or when `is_secure()` is `true`.
 pub fn TextEditorState::copy(self : TextEditorState) -> String? {
+  if self.config.secure {
+    return None
+  }
   let r = self.selected_range()
   if r.is_empty() {
     None
@@ -937,9 +974,13 @@ pub fn TextEditorState::copy(self : TextEditorState) -> String? {
 
 ///|
 /// Cuts the currently selected text into an atomic Undo step. Returns `None`
-/// when the selection is empty without mutating state, or when a deferred
-/// authoritative external sync supersedes the buffer on composition exit.
+/// when `is_secure()` is `true`, when the selection is empty without mutating
+/// state, or when a deferred authoritative external sync supersedes the buffer
+/// on composition exit.
 pub fn TextEditorState::cut(self : TextEditorState) -> String? {
+  if self.config.secure {
+    return None
+  }
   let active_range = self.selected_range()
   if active_range.is_empty() {
     return None
@@ -1056,7 +1097,11 @@ pub fn TextEditorState::move_word_left(
   if self.composition is Some(_) {
     ignore(self.unmark_text())
   }
-  let target = prev_word_boundary(self.committed_text, self.selection.focus)
+  let target = if self.config.secure {
+    secure_prev_word_boundary(self.committed_text, self.selection.focus)
+  } else {
+    prev_word_boundary(self.committed_text, self.selection.focus)
+  }
   self.apply_horizontal_move(target, extend_selection)
 }
 
@@ -1069,7 +1114,11 @@ pub fn TextEditorState::move_word_right(
   if self.composition is Some(_) {
     ignore(self.unmark_text())
   }
-  let target = next_word_boundary(self.committed_text, self.selection.focus)
+  let target = if self.config.secure {
+    secure_next_word_boundary(self.committed_text, self.selection.focus)
+  } else {
+    next_word_boundary(self.committed_text, self.selection.focus)
+  }
   self.apply_horizontal_move(target, extend_selection)
 }
 

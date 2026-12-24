@@ -337,6 +337,7 @@ pub fn[T, K : Hash + Eq] VirtualTree::try_new(
   estimate_height~ : ((T, Int32) -> Double)? = None,
   parent_layout? : @layout.LayoutNodeId,
   parent_scene? : @locus.SceneNodeId,
+  scheduler? : &@delta.Scheduler,
   router? : @locus.PointerRouter,
   on_error~ : ((VirtualTreeError[K]) -> Unit)? = None,
 ) -> Result[VirtualTree[T, K], VirtualTreeError[K]] {
@@ -408,6 +409,7 @@ pub fn[T, K : Hash + Eq] VirtualTree::try_new(
     estimate_height=list_estimate,
     parent_layout?,
     parent_scene?,
+    scheduler?,
     router?,
     render_row=row_ctx => {
       let snap = match projection.node_snapshot(row_ctx.key) {
@@ -1099,6 +1101,28 @@ pub fn[T, K : Hash + Eq] VirtualTree::scroll_index_into_view(
 }
 
 ///|
+/// Clears any pending target recorded by `scroll_index_into_view`.
+pub fn[T, K] VirtualTree::clear_pending_scroll_into_view(
+  self : VirtualTree[T, K],
+) -> Unit {
+  self.inner_list.clear_pending_scroll_into_view()
+}
+
+///|
+/// Reactively binds this `VirtualTree`'s viewport `(width, height)` to a
+/// closure by delegating to the underlying `VirtualList`.
+pub fn[T, K : Hash + Eq] VirtualTree::bind_viewport_size(
+  self : VirtualTree[T, K],
+  get_size : () -> (Double, Double),
+  scheduler? : &@delta.Scheduler,
+) -> Unit {
+  if !self.is_live() {
+    return
+  }
+  self.inner_list.bind_viewport_size(get_size, scheduler?)
+}
+
+///|
 pub fn[T, K : Hash + Eq] VirtualTree::set_viewport_size(
   self : VirtualTree[T, K],
   width : Double,
@@ -1191,6 +1215,22 @@ pub fn[T, K] VirtualTree::dispose(self : VirtualTree[T, K]) -> Unit {
   }
   self.disposed = true
   self.tree_scope.dispose()
+}
+
+///|
+/// Returns the owned `@delta.OwnerScope` of this `VirtualTree`.
+pub fn[T, K] VirtualTree::scope(
+  self : VirtualTree[T, K],
+) -> @delta.OwnerScope {
+  self.tree_scope
+}
+
+///|
+/// Returns the configured maximum measured-height convergence passes (`0..=4`).
+pub fn[T, K] VirtualTree::max_height_convergence_passes(
+  self : VirtualTree[T, K],
+) -> Int32 {
+  self.inner_list.max_height_convergence_passes()
 }
 
 ///|

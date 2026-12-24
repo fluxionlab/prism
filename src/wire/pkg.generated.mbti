@@ -82,7 +82,9 @@ pub const A11Y_STATE_HIDDEN : Int32 = 64
 
 pub const A11Y_STATE_MODAL : Int32 = 32
 
-pub const A11Y_STATE_VALID_MASK : Int32 = 127
+pub const A11Y_STATE_SECURE : Int32 = 128
+
+pub const A11Y_STATE_VALID_MASK : Int32 = 255
 
 pub const A11Y_UPDATE_FLAGS_VALID_MASK : Int32 = 7
 

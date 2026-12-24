@@ -18,6 +18,26 @@ test "wb rc-cleanup: VirtualList and VirtualTree clear all closure slots on Owne
     estimate_height=Some(_x => 24.0),
     on_error=Some(_err => ()),
   ).unwrap()
+  let size_atom = root_scope.with_scope(() => @delta.atom(rt, (320.0, 160.0)))
+  vlist.bind_viewport_size(() => size_atom.get())
+  assert_true(vlist.scroll_index_into_view(1))
+
+  let vtable = VirtualTable::try_new(
+    rt,
+    layout,
+    scene,
+    items,
+    columns=[TableColumn::new(id="c0", width=160.0)],
+    owner=root_scope,
+    config=VirtualTableConfig::new(
+      viewport_width=320.0,
+      viewport_height=160.0,
+      header_height=28.0,
+    ),
+    key_of=x => x,
+    render_cell=_cell => (),
+  ).unwrap()
+  vtable.bind_viewport_size(() => size_atom.get())
 
   let vtree = VirtualTree::try_new(
     rt,
@@ -34,9 +54,9 @@ test "wb rc-cleanup: VirtualList and VirtualTree clear all closure slots on Owne
     estimate_height=Some((_v, _d) => 24.0),
     on_error=Some(_err => ()),
   ).unwrap()
+  vtree.bind_viewport_size(() => size_atom.get())
 
-  // Before disposal: closure slots are populated, and VirtualTree pins share
-  // single-authority external_pinned_keys without leaving dead keys in inner_list.
+  // Before disposal: closure slots, viewport_size_effect, and pending_scroll_into_view_key are populated.
   assert_true(vtree.pin_key(2))
   assert_eq(vtree.inner_list.pinned_keys.length(), 0)
   assert_true(vtree.inner_list.external_pinned_keys is Some(_))
@@ -44,17 +64,25 @@ test "wb rc-cleanup: VirtualList and VirtualTree clear all closure slots on Owne
   assert_true(vlist.estimate_height is Some(_))
   assert_true(vlist.render_row is Some(_))
   assert_true(vlist.on_error is Some(_))
+  assert_true(vlist.viewport_size_effect is Some(_))
+  assert_true(vlist.pending_scroll_into_view_key is Some(_))
+  assert_true(vtable.viewport_size_effect is Some(_))
+  assert_true(vtree.inner_list.viewport_size_effect is Some(_))
   assert_true(vtree.estimate_height is Some(_))
   assert_true(vtree.on_error is Some(_))
   assert_true(vtree.collapse_all_fn is Some(_))
 
-  // Disposing owner scope clears every closure slot and external pin reference on both VirtualList and VirtualTree.
+  // Disposing owner scope clears every closure slot, viewport_size_effect, pending key, and external pin reference.
   root_scope.dispose()
 
   assert_true(vlist.key_of is None)
   assert_true(vlist.estimate_height is None)
   assert_true(vlist.render_row is None)
   assert_true(vlist.on_error is None)
+  assert_true(vlist.viewport_size_effect is None)
+  assert_true(vlist.pending_scroll_into_view_key is None)
+  assert_true(vtable.viewport_size_effect is None)
+  assert_true(vtree.inner_list.viewport_size_effect is None)
   assert_true(vtree.estimate_height is None)
   assert_true(vtree.on_error is None)
   assert_true(vtree.collapse_all_fn is None)

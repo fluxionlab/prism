@@ -1065,6 +1065,49 @@ pub fn has_registered_app_root() -> Bool {
 }
 
 ///|
+/// Registers an external custom application root component `(ViewCtx) -> Unit`
+/// under a custom `app_kind >= APP_KIND_CUSTOM` (`>= 100`) without modifying
+/// `src/spine_native/app_entry.mbt`. Built-in kinds (`< 100`, including `0..4`)
+/// are rejected without overwriting built-in roots.
+pub fn register_app_root_for_kind(
+  app_kind : Int32,
+  root : (@app.ViewCtx) -> Unit,
+) -> Unit {
+  if app_kind < @app.APP_KIND_CUSTOM {
+    return
+  }
+  registry.desktop.register_root(app_kind, root)
+}
+
+///|
+/// Unregisters any custom root previously installed under `app_kind >= 100`.
+/// Built-in kinds (`< 100`) are rejected and return `false`.
+pub fn unregister_app_root_for_kind(app_kind : Int32) -> Bool {
+  if app_kind < @app.APP_KIND_CUSTOM {
+    return false
+  }
+  registry.desktop.unregister_root(app_kind)
+}
+
+///|
+/// Returns `true` iff a custom root has been registered under `app_kind >= 100`.
+/// Built-in kinds (`< 100`, including `0..4`) always return `false`.
+pub fn has_registered_app_root_for_kind(app_kind : Int32) -> Bool {
+  if app_kind < @app.APP_KIND_CUSTOM {
+    return false
+  }
+  registry.desktop.has_root(app_kind)
+}
+
+///|
+fn current_initial_appearance() -> @app.WindowAppearance {
+  match registry.initial_window_config {
+    Some(cfg) => cfg.appearance
+    None => @app.WindowAppearance::System
+  }
+}
+
+///|
 /// Configures the optional initial native `WindowConfig` queried by native
 /// launchers via `prism_query_initial_window_config` before OS window creation.
 pub fn set_initial_window_config(config : @app.WindowConfig) -> Unit {
@@ -1350,8 +1393,338 @@ fn external_probe_root_v2(ctx : @app.ViewCtx) -> Unit {
 }
 
 ///|
-/// Runtime window appearance hot-switch and reactive `system_is_dark()` /
-/// `effective_is_dark()` / `window_appearance()` probe root (`M-03.2 F-04`).
+priv struct F01ProbeMsg {
+  id : Int32
+  body : String
+}
+
+///|
+/// End-to-end macOS CoreText probe for `F-01` narrow 360pt CJK + English
+/// wrapping multi-pass convergence and `SplitPane` widening single-frame reflow.
+fn virtual_convergence_probe_root(ctx : @app.ViewCtx) -> Unit {
+  let pane_a_w = ctx.atom(360.0)
+  let pane_a_h = ctx.atom(448.0)
+  let stats_label = ctx.atom("F01_READY")
+  let prev_wb : Ref[Int32] = Ref(0)
+  let vl_ref : Ref[@virtual.VirtualList[F01ProbeMsg, Int32]?] = Ref(None)
+  let sp_ref : Ref[@widgets.SplitPane?] = Ref(None)
+  ctx.scope().on_cleanup(() => {
+    vl_ref.val = None
+    sp_ref.val = None
+  })
+
+  let messages : Array[F01ProbeMsg] = [
+    { id: 1, body: "Hi!" },
+    {
+      id: 2,
+      body: "Welcome to Prism CoreText chat! This paragraph mixes English phrases and 中文长句排版，用来验证 360pt 窄栏在首帧单帧内完成折行高度回写且无任何视觉重叠。",
+    },
+    {
+      id: 3,
+      body: "第二条多行中文消息：当虚拟列表以 24pt 估算行高挂载时，AppSession 必须在首帧内通过有界多趟收敛把真实高度写回 FenwickHeights，确保后续消息紧贴底部无重叠、无裁切。",
+    },
+    { id: 4, body: "Short reply ok." },
+    {
+      id: 5,
+      body: "Long English technical message detailing incremental layout patches, Fenwick tree prefix sums, CoreText wrapping, and zero-overlap SplitPane resize convergence.",
+    },
+  ]
+
+  ctx.set_menu_bar((bar, scope) => {
+    let menu = bar.add_submenu("F01Probe", scope~)
+    let add_cmd = (raw_id : Int32, title : String, action : () -> Unit) => {
+      let cid = match @shell.MenuCommandId::from_raw(raw_id) {
+        Some(id) => id
+        None => bar.allocate_command_id()
+      }
+      ignore(bar.add_action(title, cid, parent=menu, on_command=action, scope~))
+    }
+    add_cmd(950, "SnapshotF01Stats", () => {
+      match vl_ref.val {
+        Some(vl) => {
+          let wb = vl.stats().height_writebacks
+          let grew = if wb > prev_wb.val { "1" } else { "0" }
+          prev_wb.val = wb
+          let vw = vl.viewport_width().to_int()
+          let h1 = match vl.row_height(1) {
+            Some(h) => h
+            None => 0.0
+          }
+          let h2 = match vl.row_height(2) {
+            Some(h) => h
+            None => 0.0
+          }
+          let h4 = match vl.row_height(4) {
+            Some(h) => h
+            None => 0.0
+          }
+          let tall = if h1 > 32.0 && h2 > 32.0 && h4 > 32.0 { "1" } else { "0" }
+          stats_label.set(
+            "F01_WB_OK W=" + vw.to_string() + " GREW=" + grew + " TALL=" + tall,
+          )
+        }
+        None => stats_label.set("F01_STATS NONE")
+      }
+    })
+    add_cmd(951, "WidenSplit620", () => {
+      match sp_ref.val {
+        Some(sp) => ignore(sp.set_first_size(620.0))
+        None => ()
+      }
+    })
+  })
+
+  @app.box(ctx)
+  ..style(
+    @layout.flex_column()
+    .with_size(
+      @layout.px(ctx.viewport_width()),
+      @layout.px(ctx.viewport_height()),
+    ),
+  )
+  ..background(@locus.Color::from_rgb8(255, 255, 255))
+  ..children(root_col => {
+    @app.box(root_col)
+    ..style(
+      @layout.flex_row()
+      .with_size(@layout.px(ctx.viewport_width()), @layout.px(32.0))
+      .with_padding(@layout.edges_xy(8.0, 6.0)),
+    )
+    ..background(@locus.Color::from_rgb8(242, 245, 250))
+    ..children(bar_box => {
+      @app.text(
+        bar_box,
+        () => stats_label.get(),
+        color=@locus.Color::from_rgb8(20, 24, 32),
+      )
+      ..text_style(@layout.TextStyle::new(font_size=13.0))
+      .mount()
+    })
+    .mount()
+
+    let split_h = if ctx.viewport_height() > 32.0 {
+      ctx.viewport_height() - 32.0
+    } else {
+      200.0
+    }
+    let sp = @app.split_pane(
+      root_col,
+      config=@widgets.SplitPaneConfig::new(
+        direction=@widgets.SplitDirection::Horizontal,
+        width=ctx.viewport_width(),
+        height=split_h,
+        initial_size=360.0,
+        divider_size=8.0,
+        min_first=200.0,
+        min_second=120.0,
+      ),
+      on_change=Some(geom => {
+        pane_a_w.set(geom.first_rect.width())
+        pane_a_h.set(geom.first_rect.height())
+      }),
+      pane_a=left => {
+        let items = left
+          .scope()
+          .with_scope(() => @delta.rx_list(left.runtime(), messages))
+        let vl = @app.virtual_list(
+          left,
+          items,
+          config=@virtual.VirtualListConfig::new(
+            viewport_width=360.0,
+            viewport_height=split_h,
+            default_row_height=24.0,
+            max_height_convergence_passes=3,
+          ),
+          key_of=m => m.id,
+          viewport_size=() => (pane_a_w.get(), pane_a_h.get()),
+          render_row=rctx => {
+            let rv = left.child_ctx(
+              layout_parent=rctx.row_layout,
+              scene_parent=rctx.row_scene,
+              scope=rctx.scope,
+            )
+            let bg = if rctx.key % 2 == 0 {
+              @locus.Color::from_rgb8(248, 250, 252)
+            } else {
+              @locus.Color::from_rgb8(238, 243, 250)
+            }
+            @app.box(rv)
+            ..style(
+              @layout.flex_column()
+              .with_width(@layout.percent(1.0))
+              .with_padding(@layout.edges_xy(8.0, 4.0)),
+            )
+            ..background(bg)
+            ..a11y(name="F01Row-" + rctx.key.to_string())
+            ..children(inner => {
+              @app.text(
+                inner,
+                () => rctx.item.get().body,
+                color=@locus.Color::from_rgb8(16, 20, 28),
+              )
+              ..text_style(@layout.TextStyle::new(font_size=14.0))
+              ..style(@layout.block_style().with_width(@layout.percent(1.0)))
+              .mount()
+            })
+            .a11y_id("f01.row." + rctx.key.to_string())
+            .mount()
+          },
+        ).unwrap()
+        vl_ref.val = Some(vl)
+      },
+      pane_b=right => {
+        @app.box(right)
+        ..style(
+          @layout.flex_column()
+          .with_size(@layout.percent(1.0), @layout.percent(1.0))
+          .with_padding(@layout.edges_uniform(8.0)),
+        )
+        ..background(@locus.Color::from_rgb8(250, 250, 252))
+        ..children(rb => {
+          @app.static_text(rb, "F01_SIDE_PANE").mount()
+        })
+        .mount()
+      },
+    ).unwrap()
+    sp_ref.val = Some(sp)
+  })
+  .mount()
+}
+
+///|
+/// End-to-end macOS probe for `F-02` real secure `@app.text_editor`:
+/// zero plaintext in CoreText/SceneGraph, `NSAccessibilitySecureTextFieldSubrole`
+/// + masked `accessibilityValue`, clipboard copy/cut block, and single-frame
+/// runtime `bind_secure` reveal/mask toggle.
+fn secure_editor_probe_root(ctx : @app.ViewCtx) -> Unit {
+  let reveal = ctx.atom(false)
+  let secret_match = ctx.atom(0)
+
+  ctx.set_menu_bar((bar, scope) => {
+    let menu = bar.add_submenu("F02Probe", scope~)
+    let cid = match @shell.MenuCommandId::from_raw(960) {
+      Some(id) => id
+      None => bar.allocate_command_id()
+    }
+    ignore(
+      bar.add_action(
+        "ToggleRevealSecure",
+        cid,
+        parent=menu,
+        on_command=() => reveal.set(!reveal.peek()),
+        scope~,
+      ),
+    )
+  })
+
+  @app.box(ctx)
+  ..style(
+    @layout.flex_column()
+    .with_size(
+      @layout.px(ctx.viewport_width()),
+      @layout.px(ctx.viewport_height()),
+    )
+    .with_padding(@layout.edges_uniform(16.0))
+    .with_row_gap(@layout.lp_px(12.0)),
+  )
+  ..background(@locus.Color::from_rgb8(248, 250, 252))
+  ..children(body => {
+    let ed = @app.text_editor(
+      body,
+      initial_text="sk-live 1234-abcd",
+      config=@editor.EditorConfig::secure(),
+      style=@editor.EditorViewStyle::new(
+        box_style=@layout.flex_column()
+          .with_size(@layout.px(360.0), @layout.px(36.0))
+          .with_padding(@layout.edges_xy(8.0, 6.0)),
+        text_style=@layout.TextStyle::new(font_size=14.0),
+        background_color=@locus.Color::from_rgb8(255, 255, 255),
+        text_color=@locus.Color::from_rgb8(18, 22, 30),
+        caret_width=2.0,
+      ),
+      focused=true,
+      a11y_name="Secret API Key",
+      a11y_id="f02.secure.editor",
+    )
+    ..bind_secure(() => !reveal.get())
+    ..on_change(v => {
+      if v == "sk-live 1234-abcd!" {
+        secret_match.set(2)
+      } else if v == "sk-live 1234-abcd" {
+        secret_match.set(1)
+      } else {
+        secret_match.set(9)
+      }
+    })
+    .handle()
+
+    @app.text(
+      body,
+      () => {
+        "SEC_META REV=" +
+        (if reveal.get() { "1" } else { "0" }) +
+        " LEN=" +
+        ed.view.committed_text().length().to_string() +
+        " MATCH=" +
+        secret_match.get().to_string()
+      },
+      color=@locus.Color::from_rgb8(20, 24, 32),
+    )
+    ..style(@layout.block_style().with_height(@layout.px(24.0)))
+    .mount()
+  })
+  .mount()
+}
+
+///|
+fn render_multi_kind_probe_root(ctx : @app.ViewCtx, kind_tag : Int32) -> Unit {
+  @app.box(ctx)
+  ..style(
+    @layout.flex_column()
+    .with_size(
+      @layout.px(ctx.viewport_width()),
+      @layout.px(ctx.viewport_height()),
+    )
+    .with_padding(@layout.edges_uniform(12.0)),
+  )
+  ..bind_background(() => {
+    if ctx.effective_is_dark() {
+      @locus.Color::from_rgb8(22, 26, 36)
+    } else {
+      @locus.Color::from_rgb8(244, 247, 250)
+    }
+  })
+  ..children(body => {
+    @app.text(body, () => {
+      let mode = match ctx.window_appearance() {
+        @app.WindowAppearance::System => "SYS"
+        @app.WindowAppearance::Light => "LIGHT"
+        @app.WindowAppearance::Dark => "DARK"
+      }
+      let eff = if ctx.effective_is_dark() { "1" } else { "0" }
+      "F03_KIND=" + kind_tag.to_string() + " APP=" + mode + " EFF=" + eff
+    })
+    ..style(@layout.block_style().with_height(@layout.px(24.0)))
+    .mount()
+  })
+  .mount()
+}
+
+///|
+fn custom_kind_100_probe_root(ctx : @app.ViewCtx) -> Unit {
+  render_multi_kind_probe_root(ctx, 100)
+}
+
+///|
+fn custom_kind_101_probe_root(ctx : @app.ViewCtx) -> Unit {
+  render_multi_kind_probe_root(ctx, 101)
+}
+
+///|
+fn custom_kind_102_probe_root(ctx : @app.ViewCtx) -> Unit {
+  render_multi_kind_probe_root(ctx, 102)
+}
+
 ///|
 /// End-to-end macOS host probe for `MountedTextEditor` cascade builders
 /// (`bind_value`/`on_change`/`on_input`/`on_submit`/`on_key`),
@@ -3047,10 +3420,7 @@ pub fn window_create_app(
     stub_store_last_window_error(ERR_NO_VTABLE)
     return 0UL
   }
-  let initial_appearance = match registry.initial_window_config {
-    Some(cfg) => cfg.appearance
-    None => @app.WindowAppearance::System
-  }
+  let initial_appearance = current_initial_appearance()
   let create_res = if registry.desktop.has_root(@app.APP_KIND_CUSTOM) {
     registry.desktop.create_window_by_kind(
       @app.APP_KIND_CUSTOM,
@@ -3108,12 +3478,14 @@ pub fn window_create(
     stub_store_last_window_error(ERR_NO_VTABLE)
     return 0UL
   }
+  let initial_appearance = current_initial_appearance()
   match
     registry.desktop.create_window_by_kind(
       app_kind,
       width~,
       height~,
       scale_factor~,
+      appearance=initial_appearance,
     ) {
     Ok(handle) => attach_window_handle(handle)
     Err(err) => {
@@ -3307,10 +3679,7 @@ pub fn window_create_app_with_platform(
     stub_store_last_window_error(ERR_NO_VTABLE)
     return 0UL
   }
-  let initial_appearance = match registry.initial_window_config {
-    Some(cfg) => cfg.appearance
-    None => @app.WindowAppearance::System
-  }
+  let initial_appearance = current_initial_appearance()
   let create_res = if registry.desktop.has_root(@app.APP_KIND_CUSTOM) {
     registry.desktop.create_window_by_kind(
       @app.APP_KIND_CUSTOM,
@@ -3378,6 +3747,7 @@ pub fn window_create_with_platform(
     stub_store_last_window_error(ERR_NO_VTABLE)
     return 0UL
   }
+  let initial_appearance = current_initial_appearance()
   match
     registry.desktop.create_window_by_kind(
       app_kind,
@@ -3385,6 +3755,7 @@ pub fn window_create_with_platform(
       height~,
       scale_factor~,
       platform~,
+      appearance=initial_appearance,
     ) {
     Ok(handle) => attach_window_handle(handle)
     Err(err) => {
@@ -4421,6 +4792,8 @@ pub fn probe_configure_external_app(mode : Int32) -> Int32 {
   }
   if mode == 0 {
     clear_registered_app_root()
+    ignore(unregister_app_root_for_kind(101))
+    ignore(unregister_app_root_for_kind(102))
     clear_initial_window_config()
     STATUS_OK
   } else if mode == 1 {
@@ -4477,6 +4850,52 @@ pub fn probe_configure_external_app(mode : Int32) -> Int32 {
   } else if mode == 6 {
     register_app_root(editor_reactivity_clipboard_probe_root)
     clear_initial_window_config()
+    STATUS_OK
+  } else if mode == 7 {
+    register_app_root(virtual_convergence_probe_root)
+    ignore(unregister_app_root_for_kind(101))
+    ignore(unregister_app_root_for_kind(102))
+    clear_initial_window_config()
+    STATUS_OK
+  } else if mode == 8 {
+    register_app_root(secure_editor_probe_root)
+    ignore(unregister_app_root_for_kind(101))
+    ignore(unregister_app_root_for_kind(102))
+    clear_initial_window_config()
+    STATUS_OK
+  } else if mode == 9 {
+    register_app_root(custom_kind_100_probe_root)
+    register_app_root_for_kind(101, custom_kind_101_probe_root)
+    register_app_root_for_kind(102, custom_kind_102_probe_root)
+    set_initial_window_config(
+      @app.WindowConfig::onscreen(
+        width=420.0,
+        height=240.0,
+        scale_factor=1.0,
+        platform=@focus.PlatformKind::MacOS,
+        title="F03 MultiKind Dark",
+        appearance=@app.WindowAppearance::Dark,
+        vsync_coalescing=false,
+        caret_blink_ms=0,
+      ),
+    )
+    STATUS_OK
+  } else if mode == 10 {
+    clear_registered_app_root()
+    register_app_root_for_kind(101, custom_kind_101_probe_root)
+    ignore(unregister_app_root_for_kind(102))
+    set_initial_window_config(
+      @app.WindowConfig::onscreen(
+        width=420.0,
+        height=240.0,
+        scale_factor=1.0,
+        platform=@focus.PlatformKind::MacOS,
+        title="F03 MultiKind Light",
+        appearance=@app.WindowAppearance::Light,
+        vsync_coalescing=false,
+        caret_blink_ms=0,
+      ),
+    )
     STATUS_OK
   } else {
     ERR_INVALID_ARG

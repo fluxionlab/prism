@@ -90,9 +90,12 @@ pub fn CompositionState::selected_range(Self) -> TextRange
 pub struct EditorConfig {
   single_line : Bool
   max_undo_history : Int32
+  secure : Bool
 }
 pub fn EditorConfig::default() -> Self
-pub fn EditorConfig::new(single_line? : Bool, max_undo_history? : Int32) -> Self
+pub fn EditorConfig::is_secure(Self) -> Bool
+pub fn EditorConfig::new(single_line? : Bool, max_undo_history? : Int32, secure? : Bool) -> Self
+pub fn EditorConfig::secure(single_line? : Bool, max_undo_history? : Int32) -> Self
 
 #derive(Eq, @debug.Debug)
 pub struct EditorDiagnostics {
@@ -175,6 +178,7 @@ pub fn TextEditorState::edit_version(Self) -> Int64
 pub fn TextEditorState::has_marked_text(Self) -> Bool
 pub fn TextEditorState::insert_newline(Self) -> Bool
 pub fn TextEditorState::insert_text(Self, String, replacement_range? : TextRange) -> Bool
+pub fn TextEditorState::is_secure(Self) -> Bool
 pub fn TextEditorState::is_single_line(Self) -> Bool
 pub fn TextEditorState::marked_range(Self) -> TextRange?
 pub fn TextEditorState::marked_text(Self) -> String
@@ -205,6 +209,7 @@ pub fn TextEditorState::selected_text(Self) -> String
 pub fn TextEditorState::selection(Self) -> TextSelection
 pub fn TextEditorState::set_caret(Self, Int32) -> Unit
 pub fn TextEditorState::set_marked_text(Self, String, Int32, Int32, replacement_range? : TextRange) -> Unit
+pub fn TextEditorState::set_secure(Self, Bool) -> Bool
 pub fn TextEditorState::set_selection(Self, Int32, Int32) -> Unit
 pub fn TextEditorState::set_text(Self, String) -> Unit
 pub fn TextEditorState::undo(Self) -> Bool
@@ -247,6 +252,7 @@ pub fn TextEditorView::is_caret_blink_on(Self) -> Bool
 pub fn TextEditorView::is_caret_scene_visible(Self) -> Bool
 pub fn TextEditorView::is_dragging(Self) -> Bool
 pub fn TextEditorView::is_focused(Self) -> Bool
+pub fn TextEditorView::is_secure(Self) -> Bool
 pub fn TextEditorView::is_valid(Self) -> Bool
 pub fn TextEditorView::layout_box(Self) -> @geom.LayoutNodeId
 pub fn TextEditorView::layout_text(Self) -> @geom.LayoutNodeId
@@ -268,6 +274,7 @@ pub fn TextEditorView::new(@core.Runtime, @layout.LayoutEngine, @scene.SceneGrap
 pub fn TextEditorView::paste(Self, String) -> Bool
 pub fn TextEditorView::redo(Self) -> Bool
 pub fn TextEditorView::release_active_capture(Self) -> Unit
+pub fn TextEditorView::rendered_display_text(Self) -> String
 pub fn TextEditorView::scene_caret(Self) -> @math.SceneNodeId
 pub fn TextEditorView::scene_ime_underline_layer(Self) -> @math.SceneNodeId
 pub fn TextEditorView::scene_root(Self) -> @math.SceneNodeId
@@ -284,6 +291,7 @@ pub fn TextEditorView::set_caret(Self, Int32) -> Unit
 pub fn TextEditorView::set_caret_visible(Self, Bool) -> Bool
 pub fn TextEditorView::set_focused(Self, Bool) -> Unit
 pub fn TextEditorView::set_marked_text(Self, String, Int32, Int32, replacement_range? : TextRange) -> Unit
+pub fn TextEditorView::set_secure(Self, Bool) -> Bool
 pub fn TextEditorView::set_selection(Self, Int32, Int32) -> Unit
 pub fn TextEditorView::set_style(Self, EditorViewStyle) -> Unit
 pub fn TextEditorView::set_text(Self, String) -> Unit

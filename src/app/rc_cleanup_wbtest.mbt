@@ -498,3 +498,137 @@ test "wb rc-cleanup: MountedTextEditor RegisteredEditor Scoped* slots, bind_valu
   assert_eq(input_hits.val, 0)
   assert_eq(submit_hits.val, 0)
 }
+
+///|
+test "wb rc-cleanup: RegisteredVirtualSync ScopedCell/ScopedAction clear on early dispose, dynamic scope dispose, and destroy_wire" {
+  let show_dyn_ref : Ref[@delta.Atom[Bool]?] = Ref(None)
+  let captured_core : Ref[AppCore?] = Ref(None)
+  let early_list_ref : Ref[@virtual.VirtualList[Int32, Int32]?] = Ref(None)
+
+  let root : (ViewCtx) -> Unit = ctx => {
+    let show_dyn = ctx.atom(true)
+    show_dyn_ref.val = Some(show_dyn)
+    captured_core.val = Some(ctx.core)
+
+    box(ctx)
+    ..style(@layout.flex_column().with_size(@layout.px(360.0), @layout.px(240.0)))
+    ..children(col => {
+      let items1 = col.scope().with_scope(() => @delta.rx_list(col.runtime(), [1, 2]))
+      let vl = virtual_list(
+        col,
+        items1,
+        config=@virtual.VirtualListConfig::new(
+          viewport_width=320.0,
+          viewport_height=80.0,
+        ),
+        key_of=x => x,
+        render_row=r => {
+          let n = r.layout.create_node(
+            style=@layout.block_style().with_height(@layout.px(24.0)),
+            owner=r.scope,
+          )
+          ignore(r.layout.append_child(r.row_layout, n))
+        },
+        viewport_size=() => (col.viewport_width(), 80.0),
+      ).unwrap()
+      early_list_ref.val = Some(vl)
+
+      col.mount_dynamic(() => show_dyn.get(), dyn_ctx => {
+        let items2 = dyn_ctx
+          .scope()
+          .with_scope(() => @delta.rx_list(dyn_ctx.runtime(), [10, 20]))
+        ignore(
+          virtual_table(
+            dyn_ctx,
+            items2,
+            columns=[@virtual.TableColumn::new(id="c0", width=160.0)],
+            config=@virtual.VirtualTableConfig::new(
+              viewport_width=320.0,
+              viewport_height=80.0,
+              header_height=24.0,
+            ),
+            key_of=x => x,
+            render_cell=c => {
+              let n = c.layout.create_node(
+                style=@layout.block_style().with_height(@layout.px(24.0)),
+                owner=c.scope,
+              )
+              ignore(c.layout.append_child(c.cell_layout, n))
+            },
+            viewport_size=() => (dyn_ctx.viewport_width(), 80.0),
+          ).unwrap(),
+        )
+      })
+
+      ignore(
+        virtual_tree(
+          col,
+          roots=[@virtual.TreeNodeInput::new(key=1, data="root")],
+          config=@virtual.VirtualTreeConfig::new(
+            viewport_width=320.0,
+            viewport_height=60.0,
+          ),
+          render_row=r => {
+            let n = r.layout.create_node(
+              style=@layout.block_style().with_height(@layout.px(24.0)),
+              owner=r.scope,
+            )
+            ignore(r.layout.append_child(r.content_layout, n))
+          },
+          viewport_size=() => (col.viewport_width(), 60.0),
+        ).unwrap(),
+      )
+    })
+    .mount()
+  }
+
+  let host = VirtualHost::new(root, width=360.0, height=240.0)
+  let core = captured_core.val.unwrap()
+  let early_list = early_list_ref.val.unwrap()
+
+  assert_eq(core.virtual_containers.length(), 3)
+  let hooks_with_3 = host.app_session().diagnostics().registered_hooks
+  let entry_list = core.virtual_containers[0]
+  let entry_table = core.virtual_containers[1]
+  let entry_tree = core.virtual_containers[2]
+  assert_true(entry_list.sync_fn.is_alive())
+  assert_true(entry_list.clear_target_fn.is_alive())
+  assert_true(entry_table.sync_fn.is_alive())
+  assert_true(entry_table.clear_target_fn.is_alive())
+  assert_true(entry_tree.sync_fn.is_alive())
+  assert_true(entry_tree.clear_target_fn.is_alive())
+
+  // 1. Early manual dispose() of VirtualList removes entry & clears ScopedCell/ScopedAction immediately.
+  early_list.dispose()
+  early_list_ref.val = None
+  assert_eq(core.virtual_containers.length(), 2)
+  assert_eq(host.app_session().diagnostics().registered_hooks, hooks_with_3 - 1)
+  assert_false(entry_list.sync_fn.is_alive())
+  assert_true(entry_list.sync_fn.get() is None)
+  assert_false(entry_list.clear_target_fn.is_alive())
+  assert_false(entry_list.clear_target_fn.run())
+
+  // Frame render after early dispose runs cleanly.
+  ignore(host.send_event(@wire.HostEvent::IdleTick).unwrap())
+
+  // 2. Dynamic scope unmount removes VirtualTable entry & clears ScopedCell/ScopedAction.
+  show_dyn_ref.val.unwrap().set(false)
+  ignore(host.send_event(@wire.HostEvent::IdleTick).unwrap())
+  assert_eq(core.virtual_containers.length(), 1)
+  assert_eq(host.app_session().diagnostics().registered_hooks, hooks_with_3 - 2)
+  assert_false(entry_table.sync_fn.is_alive())
+  assert_true(entry_table.sync_fn.get() is None)
+  assert_false(entry_table.clear_target_fn.is_alive())
+  assert_false(entry_table.clear_target_fn.run())
+
+  // 3. Window close clears remaining VirtualTree entry via destroy_wire and leaves strictly clean.
+  ignore(host.close().unwrap())
+  assert_eq(core.virtual_containers.length(), 0)
+  assert_false(entry_tree.sync_fn.is_alive())
+  assert_true(entry_tree.sync_fn.get() is None)
+  assert_false(entry_tree.clear_target_fn.is_alive())
+  assert_false(entry_tree.clear_target_fn.run())
+  let diag = host.diagnostics()
+  assert_true(diag.is_all_strictly_clean())
+  assert_eq(diag.pool_active_count, 0)
+}

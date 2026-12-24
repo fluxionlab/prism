@@ -1405,10 +1405,26 @@ test "A11yUpdateWire strictly rejects truncated, unaligned, malformed, non-zero 
     @wire.decode_a11y_update(patch_u32_le(bytes, 48 + 8, 14U)),
     Err(@wire.ProtocolError::InvalidEnumTag(offset=56, tag=14)),
   )
-  // Invalid state_flags bit
+  // Valid A11Y_STATE_SECURE (128) and max valid state_flags (255) roundtrip cleanly
+  let secure_bytes = patch_u32_le(bytes, 48 + 12, 0x80U)
+  match @wire.decode_a11y_update(secure_bytes) {
+    Ok(decoded) => {
+      assert_eq(decoded.upserts.length(), 1)
+      assert_eq(decoded.upserts[0].state_flags, @wire.A11Y_STATE_SECURE)
+      assert_eq(@wire.encode_a11y_update(decoded), Ok(secure_bytes))
+    }
+    Err(_) => fail("expected A11Y_STATE_SECURE (128) to decode")
+  }
+  let max_flags_bytes = patch_u32_le(bytes, 48 + 12, 0xFFU)
+  match @wire.decode_a11y_update(max_flags_bytes) {
+    Ok(decoded) =>
+      assert_eq(decoded.upserts[0].state_flags, @wire.A11Y_STATE_VALID_MASK)
+    Err(_) => fail("expected A11Y_STATE_VALID_MASK (255) to decode")
+  }
+  // Invalid state_flags bit (256 out of bounds)
   assert_eq(
-    @wire.decode_a11y_update(patch_u32_le(bytes, 48 + 12, 0x80U)),
-    Err(@wire.ProtocolError::InvalidFlags(offset=60, flags=128)),
+    @wire.decode_a11y_update(patch_u32_le(bytes, 48 + 12, 0x100U)),
+    Err(@wire.ProtocolError::InvalidFlags(offset=60, flags=256)),
   )
   // Invalid action_mask bit
   assert_eq(
