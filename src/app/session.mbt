@@ -867,12 +867,26 @@ pub fn AppSession::on_surface_lost(self : AppSession) -> Unit {
 
 ///|
 priv struct LayoutConvergenceTotals {
-  patches : Int32
-  upserts : Int32
-  removes : Int32
-  visited : Int32
-  cache_hits : Int32
-  text_measures : Int32
+  mut visited : Int64
+  mut cache_hits : Int64
+  mut text_measures : Int64
+  mut removes : Int64
+  mut upserts : Int64
+  mut patches : Int64
+}
+
+///|
+fn LayoutConvergenceTotals::add_pass(
+  self : LayoutConvergenceTotals,
+  patches : Int32,
+  stats : @layout.SolverStats,
+) -> Unit {
+  self.visited = self.visited + stats.visited_nodes.to_int64()
+  self.cache_hits = self.cache_hits + stats.layout_cache_hits.to_int64()
+  self.text_measures = self.text_measures + stats.text_measure_calls.to_int64()
+  self.removes = self.removes + stats.emitted_removes.to_int64()
+  self.upserts = self.upserts + stats.emitted_upserts.to_int64()
+  self.patches = self.patches + patches.to_int64()
 }
 
 ///|
@@ -883,6 +897,14 @@ fn AppSession::compute_layout_with_convergence(
   measurer : &@layout.TextMeasurer,
   scale : Double,
 ) -> LayoutConvergenceTotals {
+  let totals : LayoutConvergenceTotals = {
+    visited: 0L,
+    cache_hits: 0L,
+    text_measures: 0L,
+    removes: 0L,
+    upserts: 0L,
+    patches: 0L,
+  }
   let pass0_result = self.core.layout.compute_incremental(
     self.root_layout,
     space_w,
@@ -894,12 +916,7 @@ fn AppSession::compute_layout_with_convergence(
   if pass0_patches > 0 {
     self.apply_layout_patches(pass0_result.patches)
   }
-  let mut total_patches = pass0_patches
-  let mut total_upserts = pass0_result.stats.emitted_upserts
-  let mut total_removes = pass0_result.stats.emitted_removes
-  let mut total_visited = pass0_result.stats.visited_nodes
-  let mut total_cache_hits = pass0_result.stats.layout_cache_hits
-  let mut total_text_measures = pass0_result.stats.text_measure_calls
+  totals.add_pass(pass0_patches, pass0_result.stats)
   if pass0_patches > 0 && !self.core.virtual_containers.is_empty() {
     for conv_pass = 0; conv_pass < 4; conv_pass = conv_pass + 1 {
       let snapshot = self.core.virtual_containers.copy()
@@ -928,13 +945,7 @@ fn AppSession::compute_layout_with_convergence(
         scale_factor=scale,
       )
       let p = pass_result.patches.length()
-      total_patches = total_patches + p
-      total_upserts = total_upserts + pass_result.stats.emitted_upserts
-      total_removes = total_removes + pass_result.stats.emitted_removes
-      total_visited = total_visited + pass_result.stats.visited_nodes
-      total_cache_hits = total_cache_hits + pass_result.stats.layout_cache_hits
-      total_text_measures = total_text_measures +
-        pass_result.stats.text_measure_calls
+      totals.add_pass(p, pass_result.stats)
       if p > 0 {
         self.apply_layout_patches(pass_result.patches)
       }
@@ -946,14 +957,7 @@ fn AppSession::compute_layout_with_convergence(
       ignore(entry.clear_target_fn.run())
     }
   }
-  {
-    patches: total_patches,
-    upserts: total_upserts,
-    removes: total_removes,
-    visited: total_visited,
-    cache_hits: total_cache_hits,
-    text_measures: total_text_measures,
-  }
+  totals
 }
 
 ///|
@@ -994,7 +998,7 @@ pub fn AppSession::render_frame_wire(
   let layout_totals = self.compute_layout_with_convergence(
     space_w, space_h, measurer, scale,
   )
-  let total_patches = layout_totals.patches
+  let total_patches = layout_totals.patches.to_int()
   if total_patches > 0 {
     let scroll_views = self.core.scroll_views.copy()
     for entry in scroll_views {
@@ -1230,12 +1234,12 @@ pub fn AppSession::render_frame_wire(
   }
   self.last_stats = {
     frame_seq: seq,
-    layout_patches: layout_totals.patches,
-    layout_upserts: layout_totals.upserts,
-    layout_removes: layout_totals.removes,
-    layout_visited_nodes: layout_totals.visited,
-    layout_cache_hits: layout_totals.cache_hits,
-    text_measure_calls: layout_totals.text_measures,
+    layout_patches: layout_totals.patches.to_int(),
+    layout_upserts: layout_totals.upserts.to_int(),
+    layout_removes: layout_totals.removes.to_int(),
+    layout_visited_nodes: layout_totals.visited.to_int(),
+    layout_cache_hits: layout_totals.cache_hits.to_int(),
+    text_measure_calls: layout_totals.text_measures.to_int(),
     scene_recomputed_nodes: recomputed_nodes,
     damage_rect_count: display_frame.damage_rect_count(),
     damage_area,
