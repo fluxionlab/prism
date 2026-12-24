@@ -337,7 +337,6 @@ pub fn[T, K : Hash + Eq] VirtualTree::try_new(
   estimate_height~ : ((T, Int32) -> Double)? = None,
   parent_layout? : @layout.LayoutNodeId,
   parent_scene? : @locus.SceneNodeId,
-  scheduler? : &@delta.Scheduler,
   router? : @locus.PointerRouter,
   on_error~ : ((VirtualTreeError[K]) -> Unit)? = None,
 ) -> Result[VirtualTree[T, K], VirtualTreeError[K]] {
@@ -409,7 +408,6 @@ pub fn[T, K : Hash + Eq] VirtualTree::try_new(
     estimate_height=list_estimate,
     parent_layout?,
     parent_scene?,
-    scheduler?,
     router?,
     render_row=row_ctx => {
       let snap = match projection.node_snapshot(row_ctx.key) {

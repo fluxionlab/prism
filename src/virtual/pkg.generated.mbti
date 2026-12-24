@@ -419,7 +419,7 @@ pub fn[T, K : Hash + Eq] VirtualTree::sync_measured_heights(Self[T, K]) -> Int32
 pub fn[T, K : Hash + Eq] VirtualTree::toggle_expanded(Self[T, K], K) -> Result[Bool, VirtualTreeError[K]]
 pub fn[T, K] VirtualTree::total_height(Self[T, K]) -> Double
 pub fn[T, K] VirtualTree::total_node_count(Self[T, K]) -> Int32
-pub fn[T, K : Hash + Eq] VirtualTree::try_new(@core.Runtime, @layout.LayoutEngine, @scene.SceneGraph, roots~ : Array[TreeNodeInput[T, K]], owner~ : @core.OwnerScope, config~ : VirtualTreeConfig, render_row~ : (TreeRowCtx[T, K]) -> Unit, estimate_height? : ((T, Int32) -> Double)?, parent_layout? : @geom.LayoutNodeId, parent_scene? : @math.SceneNodeId, scheduler? : &@core.Scheduler, router? : @input.PointerRouter, on_error? : ((VirtualTreeError[K]) -> Unit)?) -> Result[Self[T, K], VirtualTreeError[K]]
+pub fn[T, K : Hash + Eq] VirtualTree::try_new(@core.Runtime, @layout.LayoutEngine, @scene.SceneGraph, roots~ : Array[TreeNodeInput[T, K]], owner~ : @core.OwnerScope, config~ : VirtualTreeConfig, render_row~ : (TreeRowCtx[T, K]) -> Unit, estimate_height? : ((T, Int32) -> Double)?, parent_layout? : @geom.LayoutNodeId, parent_scene? : @math.SceneNodeId, router? : @input.PointerRouter, on_error? : ((VirtualTreeError[K]) -> Unit)?) -> Result[Self[T, K], VirtualTreeError[K]]
 pub fn[T, K : Hash + Eq] VirtualTree::unpin_key(Self[T, K], K) -> Bool
 pub fn[T, K : Hash + Eq] VirtualTree::update_key_height(Self[T, K], K, Double) -> Bool
 pub fn[T, K : Hash + Eq] VirtualTree::update_node_data(Self[T, K], K, T) -> Result[Unit, VirtualTreeError[K]]
