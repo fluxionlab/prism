@@ -599,6 +599,9 @@ pub fn A11yTree::register_node(
   if is_modal {
     state_flags = state_flags | A11Y_STATE_MODAL
   }
+  if options.secure {
+    state_flags = state_flags | A11Y_STATE_SECURE
+  }
   let scope_id = match child_scope {
     Some(cs) => Some(cs.id())
     None => None
@@ -1072,6 +1075,15 @@ pub fn A11yTree::set_modal(
     return false
   }
   self.set_state_flag(id, A11Y_STATE_MODAL, is_modal)
+}
+
+///|
+pub fn A11yTree::set_secure(
+  self : A11yTree,
+  id : A11yNodeId,
+  secure : Bool,
+) -> Bool {
+  self.set_state_flag(id, A11Y_STATE_SECURE, secure)
 }
 
 ///|

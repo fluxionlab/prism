@@ -602,6 +602,12 @@ class PrismUiaNodeProvider final
             ((node->state_flags & PRISM_A11Y_STATE_DISABLED) == 0) ? VARIANT_TRUE : VARIANT_FALSE;
         return S_OK;
 
+      case UIA_IsPasswordPropertyId:
+        pRetVal->vt = VT_BOOL;
+        pRetVal->boolVal =
+            ((node->state_flags & PRISM_A11Y_STATE_SECURE) != 0) ? VARIANT_TRUE : VARIANT_FALSE;
+        return S_OK;
+
       case UIA_HasKeyboardFocusPropertyId:
         pRetVal->vt = VT_BOOL;
         pRetVal->boolVal = ((node->state_flags & PRISM_A11Y_STATE_FOCUSED) != 0 ||

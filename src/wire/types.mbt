@@ -525,7 +525,7 @@ pub const A11Y_ROLE_MIN : Int32 = 1
 pub const A11Y_ROLE_MAX : Int32 = 13
 
 ///|
-/// Accessibility state flag bits (`0..127`).
+/// Accessibility state flag bits (`0..255`).
 pub const A11Y_STATE_FOCUSED : Int32 = 1
 
 ///|
@@ -553,8 +553,12 @@ pub const A11Y_STATE_MODAL : Int32 = 32
 pub const A11Y_STATE_HIDDEN : Int32 = 64
 
 ///|
+/// State bit: secure (password-masked text field).
+pub const A11Y_STATE_SECURE : Int32 = 128
+
+///|
 /// Valid bitmask for accessibility node `state_flags`.
-pub const A11Y_STATE_VALID_MASK : Int32 = 127
+pub const A11Y_STATE_VALID_MASK : Int32 = 255
 
 ///|
 /// Accessibility capability mask bits (`0..31`).

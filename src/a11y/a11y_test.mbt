@@ -1023,3 +1023,68 @@ test "A11yTree stable identifier: defaults, Unicode/surrogate/NUL, O(1) incremen
   assert_true(tree.diagnostics().is_clean())
   assert_true(rt.diagnostics().is_clean())
 }
+
+///|
+test "M-02.1 A11Y_STATE_SECURE bitmask (128), A11yNodeOptions secure, is_secure snapshot, and O(1) set_secure" {
+  assert_eq(@a11y.A11Y_STATE_SECURE, 128)
+  assert_eq(@a11y.A11Y_STATE_VALID_MASK, 255)
+
+  let rt = @delta.Runtime::new()
+  let tree = @a11y.A11yTree::new(rt, name="Secure Window")
+
+  let sec_field = tree.register_node(
+    @a11y.A11yNodeOptions::new(
+      @a11y.A11yRole::TextField,
+      name="Password",
+      value="••••••",
+      secure=true,
+    ),
+  )
+  let plain_field = tree.register_node(
+    @a11y.A11yNodeOptions::new(
+      @a11y.A11yRole::TextField,
+      name="Username",
+      value="alice",
+    ),
+  )
+
+  let p0 = tree.sync()
+  assert_true(p0.full_reset)
+  let sec_snap = tree.published_snapshot(sec_field).unwrap()
+  assert_true(sec_snap.is_secure())
+  assert_eq(sec_snap.state_flags & @a11y.A11Y_STATE_SECURE, 128)
+  let plain_snap = tree.published_snapshot(plain_field).unwrap()
+  assert_false(plain_snap.is_secure())
+  assert_eq(plain_snap.state_flags & @a11y.A11Y_STATE_SECURE, 0)
+
+  // Re-setting identical secure flag emits empty patch.
+  assert_true(tree.set_secure(sec_field, true))
+  assert_true(tree.sync().is_empty())
+
+  // Toggling secure off emits strictly 1 upsert clearing A11Y_STATE_SECURE.
+  assert_true(tree.set_secure(sec_field, false))
+  let p1 = tree.sync()
+  assert_eq(p1.upserts.length(), 1)
+  assert_eq(p1.upserts[0].id, sec_field)
+  assert_false(p1.upserts[0].is_secure())
+
+  // Toggling secure on combined with disabled & focus preserves all bits.
+  assert_true(tree.set_secure(sec_field, true))
+  assert_true(tree.set_disabled(sec_field, true))
+  assert_true(tree.set_focused(Some(sec_field)))
+  let p2 = tree.sync()
+  assert_eq(p2.upserts.length(), 1)
+  assert_true(p2.upserts[0].is_secure())
+  assert_true(p2.upserts[0].is_disabled())
+  assert_true(p2.upserts[0].is_focused())
+
+  // Invalid / dead node returns false.
+  assert_false(tree.set_secure(@a11y.A11yNodeId::none(), true))
+  assert_true(tree.unregister_node(plain_field))
+  assert_false(tree.set_secure(plain_field, true))
+
+  tree.dispose()
+  assert_false(tree.set_secure(sec_field, false))
+  assert_true(tree.diagnostics().is_clean())
+  assert_true(rt.diagnostics().is_clean())
+}

@@ -490,6 +490,7 @@ pub struct MountedTextEditor {
   a11y_id : @a11y.A11yNodeId
   // private fields
 }
+pub fn MountedTextEditor::bind_secure(Self, () -> Bool) -> Unit
 pub fn MountedTextEditor::bind_value(Self, () -> String) -> Unit
 pub fn MountedTextEditor::handle(Self) -> Self
 pub fn MountedTextEditor::mount(Self) -> Unit
@@ -498,6 +499,7 @@ pub fn MountedTextEditor::on_focus(Self, (Bool) -> Unit) -> Unit
 pub fn MountedTextEditor::on_input(Self, (String) -> Unit) -> Unit
 pub fn MountedTextEditor::on_key(Self, (@focus.KeyEventContext) -> Unit, kind? : @focus.KeyEventKind, capture? : Bool) -> Unit
 pub fn MountedTextEditor::on_submit(Self, () -> Unit) -> Unit
+pub fn MountedTextEditor::secure(Self, Bool) -> Unit
 
 pub struct MultiWindowVirtualHost {
   // private fields

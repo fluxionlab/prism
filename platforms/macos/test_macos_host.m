@@ -10884,6 +10884,156 @@ static void test_m04_macos_a11y_identifier_roundtrip_unicode_update_and_teardown
   printf("  [ok] m04_macos_a11y_identifier_roundtrip_unicode_update_and_teardown (counter/unicode/clear/hidden/teardown=OK)\n");
 }
 
+static size_t macos_build_prma_role_state_pkt(
+    uint8_t *buf,
+    size_t cap,
+    int32_t seq,
+    int32_t flags,
+    int32_t child_role,
+    int32_t child_state_flags) {
+  size_t root_aligned = (size_t)PRISM_A11Y_NODE_HEADER_BYTES + 16U; /* 1 child (4B) + 3 u16 (6B) -> align8 = 16 */
+  size_t child_aligned = (size_t)PRISM_A11Y_NODE_HEADER_BYTES + 16U; /* 3 u16 name (6B) + 4 u16 value (8B) -> 14 -> align8 = 16 */
+  size_t total = (size_t)PRISM_A11Y_UPDATE_HEADER_BYTES + root_aligned + child_aligned;
+  if (total > cap) {
+    return 0U;
+  }
+  memset(buf, 0, total);
+  macos_test_wr_i32_le(buf + 0, (int32_t)PRISM_A11Y_UPDATE_MAGIC);
+  macos_test_wr_i32_le(buf + 4, PRISM_PROTOCOL_VERSION);
+  macos_test_wr_i32_le(buf + 8, (int32_t)total);
+  macos_test_wr_i32_le(buf + 12, seq);
+  macos_test_wr_i32_le(buf + 16, 1);
+  macos_test_wr_i32_le(buf + 28, flags);
+  macos_test_wr_i32_le(buf + 32, 2);
+
+  uint8_t *r0 = buf + PRISM_A11Y_UPDATE_HEADER_BYTES;
+  macos_test_wr_i32_le(r0 + 0, 1);
+  macos_test_wr_i32_le(r0 + 4, 0);
+  macos_test_wr_i32_le(r0 + 8, PRISM_A11Y_ROLE_WINDOW);
+  macos_test_wr_i32_le(r0 + 32, -1);
+  macos_test_wr_i32_le(r0 + 40, -1);
+  macos_test_wr_i32_le(r0 + 44, -1);
+  macos_test_wr_i32_le(r0 + 48, 1);
+  macos_test_wr_i32_le(r0 + 52, 3);
+  macos_test_wr_f64_le(r0 + 80, 420.0);
+  macos_test_wr_f64_le(r0 + 88, 320.0);
+  uint8_t *p0 = r0 + PRISM_A11Y_NODE_HEADER_BYTES;
+  macos_test_wr_i32_le(p0, 2);
+  p0 += 4;
+  const uint16_t win_name[3] = { 'W', 'i', 'n' };
+  for (int i = 0; i < 3; i++) {
+    p0[0] = (uint8_t)(win_name[i] & 0xFFU);
+    p0[1] = (uint8_t)((win_name[i] >> 8) & 0xFFU);
+    p0 += 2;
+  }
+
+  uint8_t *r1 = r0 + root_aligned;
+  macos_test_wr_i32_le(r1 + 0, 2);
+  macos_test_wr_i32_le(r1 + 4, 1);
+  macos_test_wr_i32_le(r1 + 8, child_role);
+  macos_test_wr_i32_le(r1 + 12, child_state_flags);
+  macos_test_wr_i32_le(r1 + 16, PRISM_A11Y_ACTION_MASK_FOCUS | PRISM_A11Y_ACTION_MASK_SET_VALUE);
+  macos_test_wr_i32_le(r1 + 32, -1);
+  macos_test_wr_i32_le(r1 + 40, -1);
+  macos_test_wr_i32_le(r1 + 44, -1);
+  macos_test_wr_i32_le(r1 + 48, 0);
+  macos_test_wr_i32_le(r1 + 52, 3); /* name_len */
+  macos_test_wr_i32_le(r1 + 56, 4); /* value_len */
+  macos_test_wr_i32_le(r1 + 60, 0);
+  macos_test_wr_f64_le(r1 + 64, 16.0);
+  macos_test_wr_f64_le(r1 + 72, 16.0);
+  macos_test_wr_f64_le(r1 + 80, 180.0);
+  macos_test_wr_f64_le(r1 + 88, 32.0);
+  uint8_t *p1 = r1 + PRISM_A11Y_NODE_HEADER_BYTES;
+  const uint16_t fld_name[3] = { 'P', 'w', 'd' };
+  const uint16_t fld_val[4] = { 0x2022U, 0x2022U, 0x2022U, 0x2022U };
+  for (int i = 0; i < 3; i++) {
+    p1[0] = (uint8_t)(fld_name[i] & 0xFFU);
+    p1[1] = (uint8_t)((fld_name[i] >> 8) & 0xFFU);
+    p1 += 2;
+  }
+  for (int i = 0; i < 4; i++) {
+    p1[0] = (uint8_t)(fld_val[i] & 0xFFU);
+    p1[1] = (uint8_t)((fld_val[i] >> 8) & 0xFFU);
+    p1 += 2;
+  }
+  return total;
+}
+
+static void test_m02_macos_a11y_secure_text_field_subrole(void) {
+  g_tests_run += 1;
+
+  CHECK_EQ_I32(prism_macos_a11y_live_element_count(), 0, "m02_sec a11y live == 0 before test");
+  CHECK(prism_macos_a11y_subrole_for_tag(PRISM_A11Y_ROLE_TEXT_FIELD) == nil,
+        "m02_sec prism_macos_a11y_subrole_for_tag signature/behavior unchanged");
+
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg.logical_width = 420.0;
+  cfg.logical_height = 320.0;
+  cfg.scale_factor = 1.0;
+
+  prism_macos_host_t *host = prism_macos_host_create(&cfg);
+  CHECK(host != NULL, "m02_sec macOS host created");
+  if (host == NULL) {
+    return;
+  }
+  CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m02_sec render frame 0");
+
+  @autoreleasepool {
+    prism_macos_a11y_t *probe = prism_macos_a11y_create(host);
+    CHECK(probe != NULL, "m02_sec standalone prism_macos_a11y_t created");
+    if (probe != NULL) {
+      uint64_t wh = prism_macos_host_get_window_handle(host);
+      uint8_t pkt[512];
+
+      /* 1. TEXT_FIELD with PRISM_A11Y_STATE_SECURE -> NSAccessibilitySecureTextFieldSubrole */
+      size_t len1 = macos_build_prma_role_state_pkt(
+          pkt, sizeof(pkt), 1, PRISM_A11Y_UPDATE_FLAG_FULL_RESET,
+          PRISM_A11Y_ROLE_TEXT_FIELD, PRISM_A11Y_STATE_SECURE);
+      CHECK(len1 > 0U, "m02_sec built secure text field PRMA");
+      prism_macos_a11y_on_update(probe, wh, pkt, (int32_t)len1);
+      PrismA11yElement *elem = prism_macos_a11y_element_for_node_id(probe, 2);
+      CHECK(elem != nil, "m02_sec found element 2");
+      CHECK([[elem accessibilityRole] isEqualToString:NSAccessibilityTextFieldRole],
+            "m02_sec role == NSAccessibilityTextFieldRole");
+      CHECK([[elem accessibilitySubrole] isEqualToString:NSAccessibilitySecureTextFieldSubrole],
+            "m02_sec secure TEXT_FIELD subrole == NSAccessibilitySecureTextFieldSubrole");
+      NSString *val = [elem accessibilityValue];
+      const unichar bullets[4] = { 0x2022, 0x2022, 0x2022, 0x2022 };
+      NSString *expBullets = [NSString stringWithCharacters:bullets length:4];
+      CHECK(val != nil && [val isEqualToString:expBullets],
+            "m02_sec secure TEXT_FIELD value == masked bullets");
+
+      /* 2. Clearing PRISM_A11Y_STATE_SECURE -> subrole == nil */
+      size_t len2 = macos_build_prma_role_state_pkt(
+          pkt, sizeof(pkt), 2, 0, PRISM_A11Y_ROLE_TEXT_FIELD, 0);
+      CHECK(len2 > 0U, "m02_sec built plain text field PRMA");
+      prism_macos_a11y_on_update(probe, wh, pkt, (int32_t)len2);
+      CHECK([elem accessibilitySubrole] == nil,
+            "m02_sec non-secure TEXT_FIELD subrole == nil");
+
+      /* 3. Non-TEXT_FIELD (BUTTON) with PRISM_A11Y_STATE_SECURE -> subrole == nil */
+      size_t len3 = macos_build_prma_role_state_pkt(
+          pkt, sizeof(pkt), 3, PRISM_A11Y_UPDATE_FLAG_FULL_RESET,
+          PRISM_A11Y_ROLE_BUTTON, PRISM_A11Y_STATE_SECURE);
+      CHECK(len3 > 0U, "m02_sec built secure button PRMA");
+      prism_macos_a11y_on_update(probe, wh, pkt, (int32_t)len3);
+      PrismA11yElement *btnElem = prism_macos_a11y_element_for_node_id(probe, 2);
+      CHECK(btnElem != nil && [btnElem accessibilitySubrole] == nil,
+            "m02_sec BUTTON with SECURE flag does not expose SecureTextFieldSubrole");
+
+      prism_macos_a11y_destroy(probe);
+    }
+  }
+
+  prism_session_diagnostics_t diag;
+  prism_macos_host_stats_t fstats;
+  CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &diag, &fstats), 0, "m02_sec destroy host");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "m02_sec host strictly clean");
+  CHECK_EQ_I32(prism_macos_a11y_live_element_count(), 0, "m02_sec a11y live == 0 after destroy");
+  printf("  [ok] m02_macos_a11y_secure_text_field_subrole (secure_subrole/toggle/role_guard/teardown=OK)\n");
+}
+
 /* ---- Q-02 M-01.1: Three-layer flipped NSView sandwich, PRMS slots, overlay hitTest & KVO focus ---- */
 
 @interface PrismTestClickCountView : NSView
@@ -14869,6 +15019,8 @@ int main(void) {
     test_m03_2_f04_macos_appearance_hot_switch_multiwindow_and_effective_appearance();
     /* M-03.1 (REQ-01..REQ-04): macOS real host MountedTextEditor reactivity, Phase 2b/2c default key ordering & ViewCtx clipboard */
     test_m03_1_macos_editor_reactivity_focus_defaults_and_clipboard();
+    /* M-02.1 (REQ-04, D-06): macOS NSAccessibilitySecureTextFieldSubrole mapping & role guard */
+    test_m02_macos_a11y_secure_text_field_subrole();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();

@@ -1593,7 +1593,7 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
                 @a11y.A11yNodeOptions::new(
                   @a11y.A11yRole::TextField,
                   name="Editor #" + key.to_string(),
-                  value=editor.state().display_text(),
+                  value=editor.rendered_display_text(),
                   action_mask=@a11y.A11Y_ACTION_MASK_FOCUS |
                     @a11y.A11Y_ACTION_MASK_SET_VALUE |
                     @a11y.A11Y_ACTION_MASK_SCROLL_INTO_VIEW,
@@ -1603,6 +1603,7 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
                   col_index=1,
                   scene_node=editor.scene_root(),
                   focus_node=row_focus,
+                  secure=editor.is_secure(),
                 ),
                 parent=cell1_a11y,
                 on_action=act => {

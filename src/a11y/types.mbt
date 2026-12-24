@@ -35,8 +35,12 @@ pub const A11Y_STATE_MODAL : Int32 = 32
 pub const A11Y_STATE_HIDDEN : Int32 = 64
 
 ///|
+/// State bitmask: node is a secure/password text input whose value is masked.
+pub const A11Y_STATE_SECURE : Int32 = 128
+
+///|
 /// Valid bitmask covering all defined `A11Y_STATE_*` flags.
-pub const A11Y_STATE_VALID_MASK : Int32 = 127
+pub const A11Y_STATE_VALID_MASK : Int32 = 255
 
 ///|
 /// Action tag: activate / press (`Button`, `MenuItem`, etc.).
@@ -326,6 +330,7 @@ pub(all) struct A11yNodeOptions {
   bounds : @locus.Rect
   is_modal : Bool
   identifier : String
+  secure : Bool
 }
 
 ///|
@@ -348,6 +353,7 @@ pub fn A11yNodeOptions::new(
   bounds? : @locus.Rect = @locus.Rect::empty(),
   is_modal? : Bool = false,
   identifier? : String = "",
+  secure? : Bool = false,
 ) -> A11yNodeOptions {
   {
     role,
@@ -367,6 +373,7 @@ pub fn A11yNodeOptions::new(
     bounds,
     is_modal,
     identifier,
+    secure,
   }
 }
 
@@ -421,6 +428,12 @@ pub fn A11yNodeSnapshot::is_checked(self : A11yNodeSnapshot) -> Bool {
 /// Returns `true` when `A11Y_STATE_MODAL` is set on this snapshot.
 pub fn A11yNodeSnapshot::is_modal(self : A11yNodeSnapshot) -> Bool {
   (self.state_flags & A11Y_STATE_MODAL) != 0
+}
+
+///|
+/// Returns `true` when `A11Y_STATE_SECURE` is set on this snapshot.
+pub fn A11yNodeSnapshot::is_secure(self : A11yNodeSnapshot) -> Bool {
+  (self.state_flags & A11Y_STATE_SECURE) != 0
 }
 
 ///|

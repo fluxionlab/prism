@@ -951,6 +951,58 @@ pub fn MountedTextEditor::bind_value(
 }
 
 ///|
+/// Updates this editor's secure (password-mask) mode synchronously. Safe no-op
+/// on a dead scope, disposed view, or disposed session.
+pub fn MountedTextEditor::secure(
+  self : MountedTextEditor,
+  secure : Bool,
+) -> Unit {
+  if !self.owner.is_alive() || !self.view.is_alive() || self.core.disposed {
+    return
+  }
+  ignore(self.view.set_secure(secure))
+}
+
+///|
+/// Reactively binds this editor's secure (password-mask) mode via
+/// `@delta.autorun_with_options` on the session scheduler. Calling
+/// `bind_secure` again disposes the previous binding effect. Safe no-op on a
+/// dead scope, disposed view, or disposed session.
+pub fn MountedTextEditor::bind_secure(
+  self : MountedTextEditor,
+  getter : () -> Bool,
+) -> Unit {
+  if !self.owner.is_alive() || !self.view.is_alive() || self.core.disposed {
+    return
+  }
+  match self.core.find_editor(self.editor_id) {
+    Some(ed) => {
+      match ed.bind_secure_effect.val {
+        Some(prev) => {
+          prev.dispose()
+          ed.bind_secure_effect.val = None
+        }
+        None => ()
+      }
+      let view = self.view
+      let eff = self.owner.with_scope(() => {
+        @delta.autorun_with_options(
+          self.core.rt,
+          scheduler=self.core.scheduler,
+          _ctx => {
+            if view.is_alive() {
+              ignore(view.set_secure(getter()))
+            }
+          },
+        )
+      })
+      ed.bind_secure_effect.val = Some(eff)
+    }
+    None => ()
+  }
+}
+
+///|
 /// Registers a callback invoked whenever user/host interaction changes the
 /// editor's `committed_text` (keyboard editing, IME commit/unmark, blur
 /// composition commit, pointer-down composition commit, clipboard paste, or
@@ -1117,7 +1169,7 @@ pub fn text_editor(
     @a11y.A11yNodeOptions::new(
       a11y_role,
       name=a11y_name,
-      value=view.state().display_text(),
+      value=view.rendered_display_text(),
       action_mask=@a11y.A11Y_ACTION_MASK_FOCUS |
         @a11y.A11Y_ACTION_MASK_SET_VALUE,
       selection_start=view.state().selected_range().start,
@@ -1125,6 +1177,7 @@ pub fn text_editor(
       scene_node=view.scene_root(),
       focus_node=focus_id,
       identifier=a11y_id,
+      secure=view.is_secure(),
     ),
     on_action=act => {
       match act {
@@ -1149,7 +1202,8 @@ pub fn text_editor(
     core.register_pre_a11y_hook(ctx.owner, () => {
       if view.is_alive() && core.a11y.is_alive(a11y_id) {
         let sel = view.state().selected_range()
-        ignore(core.a11y.set_value(a11y_id, view.state().display_text()))
+        ignore(core.a11y.set_value(a11y_id, view.rendered_display_text()))
+        ignore(core.a11y.set_secure(a11y_id, view.is_secure()))
         ignore(core.a11y.set_selection(a11y_id, sel.start, sel.end))
       }
     })

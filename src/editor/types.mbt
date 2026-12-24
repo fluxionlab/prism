@@ -157,20 +157,38 @@ pub(all) enum BlurPolicy {
 pub struct EditorConfig {
   single_line : Bool
   max_undo_history : Int32
+  secure : Bool
 }
 
 ///|
 pub fn EditorConfig::default() -> EditorConfig {
-  { single_line: false, max_undo_history: 256 }
+  { single_line: false, max_undo_history: 256, secure: false }
 }
 
 ///|
 pub fn EditorConfig::new(
   single_line? : Bool = false,
   max_undo_history? : Int32 = 256,
+  secure? : Bool = false,
 ) -> EditorConfig {
   let limit = if max_undo_history < 0 { 0 } else { max_undo_history }
-  { single_line, max_undo_history: limit }
+  { single_line, max_undo_history: limit, secure }
+}
+
+///|
+/// Convenience constructor for a secure (password-masked) editor configuration.
+/// Defaults to `single_line = true`.
+pub fn EditorConfig::secure(
+  single_line? : Bool = true,
+  max_undo_history? : Int32 = 256,
+) -> EditorConfig {
+  EditorConfig::new(single_line~, max_undo_history~, secure=true)
+}
+
+///|
+/// Returns `true` when rendered text is masked in secure (password) mode.
+pub fn EditorConfig::is_secure(self : EditorConfig) -> Bool {
+  self.secure
 }
 
 ///|

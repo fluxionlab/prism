@@ -125,6 +125,7 @@ priv struct RegisteredEditor {
   on_input : @delta.ScopedCallback[String, Unit]
   on_submit : @delta.ScopedAction
   bind_value_effect : Ref[@delta.EffectHandle?]
+  bind_secure_effect : Ref[@delta.EffectHandle?]
   mut seen_view_committed_seq : Int64
   mut seen_view_display_seq : Int64
 }
@@ -794,6 +795,7 @@ fn AppCore::register_editor_with_id(
   let on_input = @delta.ScopedCallback::empty(self.rt, owner=scope)
   let on_submit = @delta.ScopedAction::empty(self.rt, owner=scope)
   let bind_value_effect : Ref[@delta.EffectHandle?] = Ref(None)
+  let bind_secure_effect : Ref[@delta.EffectHandle?] = Ref(None)
   let (init_cseq, init_dseq) = view.internal_text_change_seqs()
   self.editors.push({
     id,
@@ -804,6 +806,7 @@ fn AppCore::register_editor_with_id(
     on_input,
     on_submit,
     bind_value_effect,
+    bind_secure_effect,
     seen_view_committed_seq: init_cseq,
     seen_view_display_seq: init_dseq,
   })
@@ -835,6 +838,13 @@ fn AppCore::register_editor_with_id(
       Some(eff) => {
         eff.dispose()
         bind_value_effect.val = None
+      }
+      None => ()
+    }
+    match bind_secure_effect.val {
+      Some(eff) => {
+        eff.dispose()
+        bind_secure_effect.val = None
       }
       None => ()
     }

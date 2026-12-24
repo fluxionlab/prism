@@ -3870,8 +3870,22 @@ static void test_a11y_wire_codec_and_adversarial_packets(void) {
   test_wr_i32_le(mut + 40 + 8, 0);
   CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len, &err_off), PRISM_ERR_INVALID_ENUM_TAG, "role 0 rejected");
   memcpy(mut, actx.last_update_copy, actx.last_update_len);
-  test_wr_i32_le(mut + 40 + 12, 128);
-  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len, &err_off), PRISM_ERR_INVALID_FLAGS, "state_flags 128 rejected");
+  test_wr_i32_le(mut + 40 + 12, PRISM_A11Y_STATE_SECURE);
+  {
+    prism_a11y_tree_t sec_tree;
+    prism_a11y_tree_init(&sec_tree, NULL);
+    CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&sec_tree, mut, actx.last_update_len, &err_off), PRISM_OK, "state_flags 128 (SECURE) accepted");
+    const prism_a11y_node_t *sec_root = prism_a11y_tree_find(&sec_tree, 1);
+    CHECK(sec_root != NULL && (sec_root->state_flags & PRISM_A11Y_STATE_SECURE) != 0, "state_flags 128 (SECURE) preserved in mirror tree");
+    test_wr_i32_le(mut + 40 + 12, PRISM_A11Y_STATE_VALID_MASK);
+    CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&sec_tree, mut, actx.last_update_len, &err_off), PRISM_OK, "state_flags 255 (VALID_MASK) accepted");
+    sec_root = prism_a11y_tree_find(&sec_tree, 1);
+    CHECK(sec_root != NULL && sec_root->state_flags == PRISM_A11Y_STATE_VALID_MASK, "state_flags 255 preserved in mirror tree");
+    prism_a11y_tree_destroy(&sec_tree);
+  }
+  memcpy(mut, actx.last_update_copy, actx.last_update_len);
+  test_wr_i32_le(mut + 40 + 12, 256);
+  CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len, &err_off), PRISM_ERR_INVALID_FLAGS, "state_flags 256 rejected");
   memcpy(mut, actx.last_update_copy, actx.last_update_len);
   test_wr_i32_le(mut + 40 + 16, 32);
   CHECK_EQ_I32(prism_a11y_tree_apply_bytes(&actx.tree, mut, actx.last_update_len, &err_off), PRISM_ERR_INVALID_FLAGS, "action_mask 32 rejected");

@@ -4256,6 +4256,9 @@ static void test_m03_1_windows_uia_workspace_all_13_roles_5_actions_100k_bound_d
     BOOL edReadOnly = TRUE;
     CHECK(SUCCEEDED(edVal->get_IsReadOnly(&edReadOnly)) && edReadOnly == FALSE,
           "Editor #0 IsReadOnly == FALSE");
+    bool ed0IsPwd = true;
+    CHECK(uia_get_bool_prop(editor0Simple.get(), UIA_IsPasswordPropertyId, &ed0IsPwd) && !ed0IsPwd,
+          "Editor #0 non-secure UIA_IsPasswordPropertyId == false");
     WinBstr edInit;
     CHECK(SUCCEEDED(edVal->get_Value(edInit.put())) && edInit.b != nullptr &&
               std::wcscmp(edInit.b, L"Hello") == 0,
@@ -11868,6 +11871,171 @@ static void test_m04_windows_a11y_automation_id_roundtrip_unicode_update_and_tea
       "(counter/unicode/clear/hidden/teardown=OK)\n");
 }
 
+static size_t win_build_prma_text_field_pkt(
+    uint8_t *buf,
+    size_t cap,
+    int32_t seq,
+    int32_t flags,
+    int32_t child_state_flags) {
+  size_t root_aligned = static_cast<size_t>(PRISM_A11Y_NODE_HEADER_BYTES) + 16U;
+  size_t child_aligned = static_cast<size_t>(PRISM_A11Y_NODE_HEADER_BYTES) + 16U;
+  size_t total = static_cast<size_t>(PRISM_A11Y_UPDATE_HEADER_BYTES) + root_aligned + child_aligned;
+  if (total > cap) {
+    return 0U;
+  }
+  std::memset(buf, 0, total);
+  win_test_wr_i32_le(buf + 0, static_cast<int32_t>(PRISM_A11Y_UPDATE_MAGIC));
+  win_test_wr_i32_le(buf + 4, PRISM_PROTOCOL_VERSION);
+  win_test_wr_i32_le(buf + 8, static_cast<int32_t>(total));
+  win_test_wr_i32_le(buf + 12, seq);
+  win_test_wr_i32_le(buf + 16, 1);
+  win_test_wr_i32_le(buf + 28, flags);
+  win_test_wr_i32_le(buf + 32, 2);
+
+  uint8_t *r0 = buf + PRISM_A11Y_UPDATE_HEADER_BYTES;
+  win_test_wr_i32_le(r0 + 0, 1);
+  win_test_wr_i32_le(r0 + 4, 0);
+  win_test_wr_i32_le(r0 + 8, PRISM_A11Y_ROLE_WINDOW);
+  win_test_wr_i32_le(r0 + 32, -1);
+  win_test_wr_i32_le(r0 + 40, -1);
+  win_test_wr_i32_le(r0 + 44, -1);
+  win_test_wr_i32_le(r0 + 48, 1);
+  win_test_wr_i32_le(r0 + 52, 3);
+  win_test_wr_f64_le(r0 + 80, 420.0);
+  win_test_wr_f64_le(r0 + 88, 320.0);
+  uint8_t *p0 = r0 + PRISM_A11Y_NODE_HEADER_BYTES;
+  win_test_wr_i32_le(p0, 2);
+  p0 += 4;
+  const uint16_t win_name[3] = { 'W', 'i', 'n' };
+  for (int i = 0; i < 3; i++) {
+    p0[0] = static_cast<uint8_t>(win_name[i] & 0xFFU);
+    p0[1] = static_cast<uint8_t>((win_name[i] >> 8) & 0xFFU);
+    p0 += 2;
+  }
+
+  uint8_t *r1 = r0 + root_aligned;
+  win_test_wr_i32_le(r1 + 0, 2);
+  win_test_wr_i32_le(r1 + 4, 1);
+  win_test_wr_i32_le(r1 + 8, PRISM_A11Y_ROLE_TEXT_FIELD);
+  win_test_wr_i32_le(r1 + 12, child_state_flags);
+  win_test_wr_i32_le(r1 + 16, PRISM_A11Y_ACTION_MASK_FOCUS | PRISM_A11Y_ACTION_MASK_SET_VALUE);
+  win_test_wr_i32_le(r1 + 32, -1);
+  win_test_wr_i32_le(r1 + 40, -1);
+  win_test_wr_i32_le(r1 + 44, -1);
+  win_test_wr_i32_le(r1 + 48, 0);
+  win_test_wr_i32_le(r1 + 52, 3); /* name_len */
+  win_test_wr_i32_le(r1 + 56, 4); /* value_len */
+  win_test_wr_i32_le(r1 + 60, 0);
+  win_test_wr_f64_le(r1 + 64, 16.0);
+  win_test_wr_f64_le(r1 + 72, 16.0);
+  win_test_wr_f64_le(r1 + 80, 180.0);
+  win_test_wr_f64_le(r1 + 88, 32.0);
+  uint8_t *p1 = r1 + PRISM_A11Y_NODE_HEADER_BYTES;
+  const uint16_t fld_name[3] = { 'P', 'w', 'd' };
+  const uint16_t fld_val[4] = { 0x2022U, 0x2022U, 0x2022U, 0x2022U };
+  for (int i = 0; i < 3; i++) {
+    p1[0] = static_cast<uint8_t>(fld_name[i] & 0xFFU);
+    p1[1] = static_cast<uint8_t>((fld_name[i] >> 8) & 0xFFU);
+    p1 += 2;
+  }
+  for (int i = 0; i < 4; i++) {
+    p1[0] = static_cast<uint8_t>(fld_val[i] & 0xFFU);
+    p1[1] = static_cast<uint8_t>((fld_val[i] >> 8) & 0xFFU);
+    p1 += 2;
+  }
+  return total;
+}
+
+static void test_m02_windows_a11y_is_password_property(void) {
+  g_tests_run += 1;
+
+  CHECK_EQ_I32(prism_windows_a11y_live_provider_count(), 0, "m02_sec uia_live == 0 before test");
+
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_COUNTER);
+  cfg.logical_width = 420.0;
+  cfg.logical_height = 320.0;
+  cfg.scale_factor = 1.0;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "m02_sec Windows host created");
+  if (host == nullptr) {
+    return;
+  }
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "m02_sec render frame 0");
+
+  {
+    prism_windows_a11y_t *probe = prism_windows_a11y_create(host);
+    CHECK(probe != nullptr, "m02_sec standalone prism_windows_a11y_t created");
+    if (probe != nullptr) {
+      uint64_t wh = prism_windows_host_get_window_handle(host);
+      uint8_t pkt[512];
+
+      /* 1. PRISM_A11Y_STATE_SECURE set -> UIA_IsPasswordPropertyId == true & masked value */
+      size_t len1 = win_build_prma_text_field_pkt(
+          pkt, sizeof(pkt), 1, PRISM_A11Y_UPDATE_FLAG_FULL_RESET, PRISM_A11Y_STATE_SECURE);
+      CHECK(len1 > 0U, "m02_sec built secure PRMA");
+      prism_windows_a11y_on_update(probe, wh, pkt, static_cast<int32_t>(len1));
+
+      WinComPtr<IRawElementProviderSimple> prov;
+      CHECK(SUCCEEDED(prism_windows_a11y_get_provider_for_node_id(probe, 2, prov.put())) && prov,
+            "m02_sec lookup UIA provider for node 2");
+      bool isPwd = false;
+      CHECK(uia_get_bool_prop(prov.get(), UIA_IsPasswordPropertyId, &isPwd) && isPwd,
+            "m02_sec PRISM_A11Y_STATE_SECURE -> UIA_IsPasswordPropertyId == true");
+
+      WinComPtr<IUnknown> valUnk;
+      WinComPtr<IValueProvider> valProv;
+      CHECK(SUCCEEDED(prov->GetPatternProvider(UIA_ValuePatternId, valUnk.put())) && valUnk &&
+                SUCCEEDED(valUnk->QueryInterface(
+                    __uuidof(IValueProvider), reinterpret_cast<void **>(valProv.put()))) &&
+                valProv,
+            "m02_sec secure field exposes IValueProvider");
+      WinBstr maskedVal;
+      const wchar_t expBullets[5] = {
+          static_cast<wchar_t>(0x2022U),
+          static_cast<wchar_t>(0x2022U),
+          static_cast<wchar_t>(0x2022U),
+          static_cast<wchar_t>(0x2022U),
+          L'\0'
+      };
+      CHECK(SUCCEEDED(valProv->get_Value(maskedVal.put())) && maskedVal.b != nullptr &&
+                std::wcscmp(maskedVal.b, expBullets) == 0,
+            "m02_sec IValueProvider::get_Value == masked bullets");
+      valProv.reset();
+      valUnk.reset();
+
+      /* 2. Clearing PRISM_A11Y_STATE_SECURE -> UIA_IsPasswordPropertyId == false */
+      size_t len2 = win_build_prma_text_field_pkt(pkt, sizeof(pkt), 2, 0, 0);
+      CHECK(len2 > 0U, "m02_sec built non-secure PRMA");
+      prism_windows_a11y_on_update(probe, wh, pkt, static_cast<int32_t>(len2));
+      CHECK(uia_get_bool_prop(prov.get(), UIA_IsPasswordPropertyId, &isPwd) && !isPwd,
+            "m02_sec cleared PRISM_A11Y_STATE_SECURE -> UIA_IsPasswordPropertyId == false");
+
+      /* 3. Hidden node -> UIA_E_ELEMENTNOTAVAILABLE */
+      size_t len3 = win_build_prma_text_field_pkt(
+          pkt, sizeof(pkt), 3, 0, PRISM_A11Y_STATE_HIDDEN | PRISM_A11Y_STATE_SECURE);
+      CHECK(len3 > 0U, "m02_sec built hidden secure PRMA");
+      prism_windows_a11y_on_update(probe, wh, pkt, static_cast<int32_t>(len3));
+      WinVariant hiddenVar;
+      CHECK(prov->GetPropertyValue(UIA_IsPasswordPropertyId, &hiddenVar.v) ==
+                UIA_E_ELEMENTNOTAVAILABLE,
+            "m02_sec hidden secure provider returns UIA_E_ELEMENTNOTAVAILABLE");
+
+      prism_windows_a11y_destroy(probe);
+    }
+  }
+
+  prism_session_diagnostics_t diag = {};
+  prism_windows_host_stats_t fstats = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &diag, &fstats)), 0,
+               "m02_sec destroy Windows host");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "m02_sec Windows host strictly clean");
+  CHECK_EQ_I32(prism_windows_a11y_live_provider_count(), 0, "m02_sec uia_live == 0 after destroy");
+  std::printf(
+      "  [ok] m02_windows_a11y_is_password_property "
+      "(secure_true/masked_value/toggle_false/hidden/teardown=OK)\n");
+}
+
 static void test_m03_2_f04_windows_appearance_hot_switch_wm_settingchange_and_dedup(void) {
   g_tests_run += 1;
 
@@ -12099,6 +12267,9 @@ int main(void) {
   test_m02_1_f03_windows_user_timers_debouncer_scope_unmount_and_idle_pump();
   /* M-03.2 (REQ-04, D-04, R-05): Windows appearance hot-switch, WM_SETTINGCHANGE sync & dedup */
   test_m03_2_f04_windows_appearance_hot_switch_wm_settingchange_and_dedup();
+
+  /* M-02.1 (REQ-04, D-06): Windows UIA_IsPasswordPropertyId mapping & dynamic toggle */
+  test_m02_windows_a11y_is_password_property();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
   if (rc.moonbit_init_calls != 1) {

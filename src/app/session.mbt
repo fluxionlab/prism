@@ -1099,7 +1099,10 @@ pub fn AppSession::render_frame_wire(
     if ed.a11y_node.is_valid() && ed.view.is_alive() {
       let st = ed.view.state()
       let sel = st.selected_range()
-      ignore(self.core.a11y.set_value(ed.a11y_node, st.display_text()))
+      ignore(
+        self.core.a11y.set_value(ed.a11y_node, ed.view.rendered_display_text()),
+      )
+      ignore(self.core.a11y.set_secure(ed.a11y_node, ed.view.is_secure()))
       ignore(self.core.a11y.set_selection(ed.a11y_node, sel.start, sel.end))
     }
   }
@@ -1768,6 +1771,13 @@ pub fn AppSession::destroy_wire(
         }
         None => ()
       }
+      match ed.bind_secure_effect.val {
+        Some(eff) => {
+          eff.dispose()
+          ed.bind_secure_effect.val = None
+        }
+        None => ()
+      }
     }
     self.core.editors.clear()
     self.core.overlay_layers.clear()
@@ -2406,7 +2416,14 @@ pub fn AppSession::query_ime_substring(
       let (sub, actual) = ed.view
         .state()
         .attributed_substring(safe_start, end_off)
-      Some((sub, actual.start, actual.len()))
+      let rendered_sub = if ed.view.is_secure() && !actual.is_empty() {
+        ed.view
+        .rendered_display_text()
+        .unsafe_substring(start=actual.start, end=actual.end)
+      } else {
+        sub
+      }
+      Some((rendered_sub, actual.start, actual.len()))
     }
   }
 }
