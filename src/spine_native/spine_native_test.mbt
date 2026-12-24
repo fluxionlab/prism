@@ -113,3 +113,81 @@ test "spine_native public external root and initial WindowConfig registration li
   assert_eq(@spine_native.query_initial_window_config(), 0)
   assert_eq(@spine_native.runtime_is_clean(), 1)
 }
+
+///|
+test "REQ-05 / F-03: register_app_root_for_kind rejects built-in kinds < 100 and supports concurrent custom kinds >= 100" {
+  // Ensure clean baseline.
+  assert_eq(@spine_native.probe_configure_external_app(0), 0)
+  assert_false(@spine_native.has_registered_app_root())
+  assert_false(@spine_native.has_registered_app_root_for_kind(100))
+  assert_false(@spine_native.has_registered_app_root_for_kind(101))
+  assert_false(@spine_native.has_registered_app_root_for_kind(102))
+
+  // Built-in kinds (< 100, including 0..4) must ALWAYS return false and be rejected
+  // without overwriting or unregistering built-in roots.
+  let rejected_kinds : Array[Int32] = [-100, -1, 0, 1, 2, 3, 4, 5, 99]
+  for k in rejected_kinds {
+    assert_false(@spine_native.has_registered_app_root_for_kind(k))
+    @spine_native.register_app_root_for_kind(k, ctx => {
+      @app.static_text(ctx, "SHOULD_NEVER_REGISTER").mount()
+    })
+    assert_false(@spine_native.has_registered_app_root_for_kind(k))
+    assert_false(@spine_native.unregister_app_root_for_kind(k))
+  }
+
+  // Registering kind 100 via register_app_root_for_kind stays 100% interoperable with
+  // legacy register_app_root / has_registered_app_root / clear_registered_app_root.
+  @spine_native.register_app_root_for_kind(@app.APP_KIND_CUSTOM, ctx => {
+    @app.static_text(ctx, "CUSTOM_100").mount()
+  })
+  assert_true(@spine_native.has_registered_app_root())
+  assert_true(@spine_native.has_registered_app_root_for_kind(100))
+
+  // Concurrent registration of custom kinds 101 and 102 does not clobber kind 100.
+  @spine_native.register_app_root_for_kind(101, ctx => {
+    @app.static_text(ctx, "CUSTOM_101").mount()
+  })
+  @spine_native.register_app_root_for_kind(102, ctx => {
+    @app.static_text(ctx, "CUSTOM_102").mount()
+  })
+  assert_true(@spine_native.has_registered_app_root())
+  assert_true(@spine_native.has_registered_app_root_for_kind(100))
+  assert_true(@spine_native.has_registered_app_root_for_kind(101))
+  assert_true(@spine_native.has_registered_app_root_for_kind(102))
+  assert_false(@spine_native.has_registered_app_root_for_kind(103))
+
+  // Clearing kind 100 via legacy clear_registered_app_root leaves 101 and 102 intact.
+  @spine_native.clear_registered_app_root()
+  assert_false(@spine_native.has_registered_app_root())
+  assert_false(@spine_native.has_registered_app_root_for_kind(100))
+  assert_true(@spine_native.has_registered_app_root_for_kind(101))
+  assert_true(@spine_native.has_registered_app_root_for_kind(102))
+
+  // Selective unregistration of 101 and 102 returns true once, false on repeat.
+  assert_true(@spine_native.unregister_app_root_for_kind(101))
+  assert_false(@spine_native.unregister_app_root_for_kind(101))
+  assert_false(@spine_native.has_registered_app_root_for_kind(101))
+  assert_true(@spine_native.has_registered_app_root_for_kind(102))
+  assert_true(@spine_native.unregister_app_root_for_kind(102))
+  assert_false(@spine_native.has_registered_app_root_for_kind(102))
+
+  // Probe modes 7..10 configure expected custom kinds and mode 0 cleans all of them.
+  assert_eq(@spine_native.probe_configure_external_app(7), 0)
+  assert_true(@spine_native.has_registered_app_root())
+  assert_eq(@spine_native.probe_configure_external_app(8), 0)
+  assert_true(@spine_native.has_registered_app_root())
+  assert_eq(@spine_native.probe_configure_external_app(9), 0)
+  assert_true(@spine_native.has_registered_app_root_for_kind(100))
+  assert_true(@spine_native.has_registered_app_root_for_kind(101))
+  assert_true(@spine_native.has_registered_app_root_for_kind(102))
+  assert_eq(@spine_native.probe_configure_external_app(10), 0)
+  assert_false(@spine_native.has_registered_app_root_for_kind(100))
+  assert_true(@spine_native.has_registered_app_root_for_kind(101))
+  assert_false(@spine_native.has_registered_app_root_for_kind(102))
+  assert_eq(@spine_native.probe_configure_external_app(0), 0)
+  assert_false(@spine_native.has_registered_app_root_for_kind(100))
+  assert_false(@spine_native.has_registered_app_root_for_kind(101))
+  assert_false(@spine_native.has_registered_app_root_for_kind(102))
+  assert_eq(@spine_native.initial_window_config(), None)
+  assert_eq(@spine_native.runtime_is_clean(), 1)
+}

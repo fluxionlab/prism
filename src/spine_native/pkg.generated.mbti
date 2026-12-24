@@ -12,6 +12,8 @@ pub fn clear_registered_app_root() -> Unit
 
 pub fn has_registered_app_root() -> Bool
 
+pub fn has_registered_app_root_for_kind(Int32) -> Bool
+
 pub fn initial_window_config() -> @app.WindowConfig?
 
 pub fn inspect_utf16_units(String) -> Array[Int32]
@@ -21,6 +23,8 @@ pub fn probe_configure_external_app(Int32) -> Int32
 pub fn query_initial_window_config() -> Int32
 
 pub fn register_app_root((@app.ViewCtx) -> Unit) -> Unit
+
+pub fn register_app_root_for_kind(Int32, (@app.ViewCtx) -> Unit) -> Unit
 
 pub fn runtime_is_clean() -> Int32
 
@@ -41,6 +45,8 @@ pub fn spine_query_diagnostics(Int32) -> Int32
 pub fn spine_query_last_stats(Int32) -> Int32
 
 pub fn spine_render_frame(Int32) -> Int32
+
+pub fn unregister_app_root_for_kind(Int32) -> Bool
 
 pub fn window_ack_frame(UInt64, Int32) -> Int32
 

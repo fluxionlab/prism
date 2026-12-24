@@ -14887,6 +14887,457 @@ static void test_m03_1_macos_editor_reactivity_focus_defaults_and_clipboard(void
   }
 }
 
+static void test_m03_1_f01_macos_coretext_narrow_wrap_and_split_pane_convergence(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    CHECK_EQ_I32(prism_bridge_probe_configure_external_app(7), PRISM_OK,
+                 "m03_1 f01 configure virtual_convergence_probe_root (mode 7)");
+
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_CUSTOM);
+    cfg.logical_width = 800.0;
+    cfg.logical_height = 480.0;
+    cfg.scale_factor = 1.0;
+    cfg.vsync_coalescing = 0;
+    cfg.caret_blink_interval_ms = 0;
+    cfg.use_isolated_pasteboard = 1;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "m03_1 f01 host created");
+    if (host == NULL) {
+      (void)prism_bridge_probe_configure_external_app(0);
+      return;
+    }
+
+    /* Frame 0: single frame must converge all 5 CJK+English narrow 360pt wrapped rows with zero overlap! */
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m03_1 f01 render frame 0");
+    const prism_a11y_tree_t *tree = prism_macos_host_get_a11y_tree(host);
+    CHECK(tree != NULL, "m03_1 f01 a11y tree available");
+
+    const char *row_names[5] = {"F01Row-1", "F01Row-2", "F01Row-3", "F01Row-4", "F01Row-5"};
+    const char *row_ids[5] = {"f01.row.1", "f01.row.2", "f01.row.3", "f01.row.4", "f01.row.5"};
+    prism_rect_t narrow_rects[5];
+    for (int i = 0; i < 5; i++) {
+      const prism_a11y_node_t *rn =
+          prism_a11y_tree_find_exposed_by_role_and_name(tree, PRISM_A11Y_ROLE_GROUP, row_names[i]);
+      CHECK(rn != NULL, "m03_1 f01 narrow row node found on Frame 0");
+      if (rn == NULL) {
+        (void)prism_macos_host_destroy(host, NULL, NULL);
+        (void)prism_bridge_probe_configure_external_app(0);
+        return;
+      }
+      CHECK(prism_a11y_utf16_equals_ascii(rn->identifier_utf16, rn->identifier_utf16_len, row_ids[i]),
+            "m03_1 f01 narrow row a11y_id matches");
+      narrow_rects[i] = rn->bounds;
+      CHECK(fabs(narrow_rects[i].width - 360.0) < 1.0, "m03_1 f01 narrow row width == 360pt");
+    }
+
+    /* Wrapped CJK+English rows (2, 3, 5) must be strictly taller than default 24pt and short rows (1, 4). */
+    CHECK(narrow_rects[1].height > 40.0 && narrow_rects[1].height > narrow_rects[0].height + 16.0,
+          "m03_1 f01 CoreText Row 2 (CJK+English) wrapped to multi-line height on Frame 0");
+    CHECK(narrow_rects[2].height > 40.0 && narrow_rects[2].height > narrow_rects[0].height + 16.0,
+          "m03_1 f01 CoreText Row 3 (CJK) wrapped to multi-line height on Frame 0");
+    CHECK(narrow_rects[4].height > 40.0 && narrow_rects[4].height > narrow_rects[3].height + 16.0,
+          "m03_1 f01 CoreText Row 5 (English) wrapped to multi-line height on Frame 0");
+
+    /* Contiguous zero-overlap check across all 5 mounted rows on Frame 0. */
+    for (int i = 0; i < 4; i++) {
+      double prev_bottom = narrow_rects[i].y + narrow_rects[i].height;
+      CHECK(fabs(prev_bottom - narrow_rects[i + 1].y) < 0.5,
+            "m03_1 f01 Frame 0 adjacent rows contiguous with ZERO overlap");
+    }
+
+    /* Read back backing pixels to prove CoreText actually painted glyph pixels inside Row 2 & Row 3. */
+    int32_t pw = 0, ph = 0;
+    prism_macos_host_get_physical_size(host, &pw, &ph);
+    size_t fb_bytes = (size_t)pw * (size_t)ph * 4U;
+    uint8_t *fb = (uint8_t *)malloc(fb_bytes);
+    CHECK(fb != NULL, "m03_1 f01 alloc fb");
+    if (fb != NULL) {
+      CHECK_EQ_I32(prism_macos_host_read_pixels(host, fb, fb_bytes), PRISM_OK, "m03_1 f01 read Frame 0 pixels");
+      int32_t r2_dark = 0;
+      int32_t y0 = (int32_t)ceil(narrow_rects[1].y) + 2;
+      int32_t y1 = (int32_t)floor(narrow_rects[1].y + narrow_rects[1].height) - 2;
+      for (int32_t py = y0; py < y1 && py < ph; py++) {
+        for (int32_t px = 8; px < 352 && px < pw; px++) {
+          uint8_t p[4];
+          sample_pixel(fb, pw, ph, px, py, p);
+          if (p[0] < 120 && p[1] < 120 && p[2] < 120) {
+            r2_dark += 1;
+          }
+        }
+      }
+      CHECK(r2_dark > 80, "m03_1 f01 CoreText rendered visible dark glyphs inside Row 2 bounds");
+      free(fb);
+    }
+
+    /* Idle frame after Frame 0 convergence must emit 0 layout patches, 0 text measures, and be no-op. */
+    prism_host_event_t ev_idle = prism_event_idle_tick();
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_idle), PRISM_OK, "m03_1 f01 dispatch IdleTick");
+    prism_frame_stats_t idle_fs;
+    memset(&idle_fs, 0, sizeof(idle_fs));
+    CHECK_EQ_I32(prism_macos_host_get_frame_stats(host, &idle_fs), PRISM_OK, "m03_1 f01 read idle frame stats");
+    CHECK_EQ_I32(idle_fs.layout_patches, 0, "m03_1 f01 post-convergence idle layout_patches == 0");
+    CHECK_EQ_I32(idle_fs.text_measure_calls, 0, "m03_1 f01 post-convergence idle text_measure_calls == 0");
+    CHECK_EQ_I32(idle_fs.is_noop, 1, "m03_1 f01 post-convergence idle is_noop == 1");
+
+    /* Verify MoonBit VirtualList::stats().height_writebacks > 0 via cmd 950. */
+    prism_host_event_t ev_snap = prism_event_menu_command(950, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_snap), PRISM_OK, "m03_1 f01 snapshot narrow stats");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "F01_WB_OK W=360 GREW=1 TALL=1") > 0,
+          "m03_1 f01 MoonBit reported height_writebacks > 0 at W=360");
+
+    /* Real AppKit NSEvent SplitPane divider drag: widen pane_a from 360pt -> 620pt in a SINGLE drag frame! */
+    CHECK_EQ_I32(prism_macos_host_send_ns_mouse_down(host, 364.0, 200.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m03_1 f01 SplitPane divider mouseDown");
+    CHECK_EQ_I32(prism_macos_host_send_ns_mouse_drag(host, 624.0, 200.0, PRISM_MOUSE_BUTTON_LEFT, 0),
+                 PRISM_OK, "m03_1 f01 SplitPane divider mouseDragged to 624pt");
+
+    /* Immediately after the single mouseDragged frame (zero extra frames), all rows must have converged to 620pt! */
+    tree = prism_macos_host_get_a11y_tree(host);
+    prism_rect_t wide_rects[5];
+    for (int i = 0; i < 5; i++) {
+      const prism_a11y_node_t *rn =
+          prism_a11y_tree_find_exposed_by_role_and_name(tree, PRISM_A11Y_ROLE_GROUP, row_names[i]);
+      CHECK(rn != NULL, "m03_1 f01 wide row node found on single drag frame");
+      if (rn == NULL) {
+        (void)prism_macos_host_destroy(host, NULL, NULL);
+        (void)prism_bridge_probe_configure_external_app(0);
+        return;
+      }
+      wide_rects[i] = rn->bounds;
+      CHECK(fabs(wide_rects[i].width - 620.0) < 1.0, "m03_1 f01 widened row width == 620pt in single frame");
+    }
+    CHECK(wide_rects[1].height < narrow_rects[1].height - 8.0,
+          "m03_1 f01 Row 2 shrank under CoreText re-wrap when widened 360pt -> 620pt");
+    CHECK(wide_rects[2].height < narrow_rects[2].height - 8.0,
+          "m03_1 f01 Row 3 shrank under CoreText re-wrap when widened 360pt -> 620pt");
+    CHECK(wide_rects[4].height < narrow_rects[4].height - 8.0,
+          "m03_1 f01 Row 5 shrank under CoreText re-wrap when widened 360pt -> 620pt");
+    for (int i = 0; i < 4; i++) {
+      double prev_bottom = wide_rects[i].y + wide_rects[i].height;
+      CHECK(fabs(prev_bottom - wide_rects[i + 1].y) < 0.5,
+            "m03_1 f01 widened single-frame adjacent rows contiguous with ZERO overlap");
+    }
+
+    CHECK_EQ_I32(prism_macos_host_send_ns_mouse_up(host, 624.0, 200.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0),
+                 PRISM_OK, "m03_1 f01 SplitPane divider mouseUp");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_snap), PRISM_OK, "m03_1 f01 snapshot wide stats");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "F01_WB_OK W=620 GREW=1 TALL=1") > 0,
+          "m03_1 f01 MoonBit reported additional height_writebacks after widening to W=620");
+
+    prism_session_diagnostics_t diag;
+    prism_macos_host_stats_t final_st;
+    CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &diag, &final_st), 0, "m03_1 f01 destroy clean");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "m03_1 f01 session strictly clean");
+    CHECK_EQ_I32(prism_macos_text_global_live_count(), 0, "m03_1 f01 ct_live == 0");
+    CHECK_EQ_I32(prism_macos_text_global_retain_anomalies(), 0, "m03_1 f01 ct_retain_anomalies == 0");
+    CHECK_EQ_I32(prism_macos_a11y_live_element_count(), 0, "m03_1 f01 a11y_live == 0");
+    CHECK_EQ_I32(prism_macos_menu_live_object_count(), 0, "m03_1 f01 menu_live == 0");
+    CHECK_EQ_I32(prism_macos_host_global_image_live_count(), 0, "m03_1 f01 image_live == 0");
+    CHECK_EQ_I32(prism_bridge_probe_configure_external_app(0), PRISM_OK, "m03_1 f01 reset external probe");
+    CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m03_1 f01 runtime_clean == 1");
+    printf("  [ok] m03_1_f01_macos_coretext_narrow_wrap_and_split_pane_convergence "
+           "(r2:%.1f->%.1f r3:%.1f->%.1f r5:%.1f->%.1f, zero_overlap=1, ct_live=0)\n",
+           narrow_rects[1].height, wide_rects[1].height,
+           narrow_rects[2].height, wide_rects[2].height,
+           narrow_rects[4].height, wide_rects[4].height);
+  }
+}
+
+static void test_m03_1_f02_macos_secure_editor_e2e_coretext_a11y_and_toggle(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    CHECK_EQ_I32(prism_bridge_probe_configure_external_app(8), PRISM_OK,
+                 "m03_1 f02 configure secure_editor_probe_root (mode 8)");
+
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_CUSTOM);
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 240.0;
+    cfg.scale_factor = 1.0;
+    cfg.vsync_coalescing = 0;
+    cfg.caret_blink_interval_ms = 0;
+    cfg.use_isolated_pasteboard = 1;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "m03_1 f02 host created");
+    if (host == NULL) {
+      (void)prism_bridge_probe_configure_external_app(0);
+      return;
+    }
+
+    /* Seed isolated pasteboard with sentinel before any editor operation. */
+    const uint16_t keep_u16[7] = {'K', 'E', 'E', 'P', '_', 'M', 'E'};
+    CHECK_EQ_I32(prism_macos_host_pasteboard_write_utf16(host, keep_u16, 7), PRISM_OK,
+                 "m03_1 f02 seed isolated pasteboard");
+
+    /* Frame 0 in secure mode. */
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m03_1 f02 render frame 0");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "SEC_META REV=0 LEN=17 MATCH=0") > 0,
+          "m03_1 f02 business committed_text length is 17");
+    CHECK_EQ_I32(prism_macos_host_find_drawn_text_id_ascii(host, "sk-live 1234-abcd"), 0,
+                 "m03_1 f02 ZERO plaintext in CoreText drawn texts on Frame 0");
+
+    /* IME attributedSubstringForProposedRange returns 17 U+2022 bullets, zero plaintext. */
+    uint16_t sub_buf[64];
+    int32_t act_start = 0, act_len = 0, sub_len = 0;
+    CHECK_EQ_I32(
+        prism_macos_host_ime_attributed_substring(host, 0, 32, &act_start, &act_len, sub_buf, 64, &sub_len),
+        PRISM_OK, "m03_1 f02 IME substring query");
+    CHECK_EQ_I32(sub_len, 17, "m03_1 f02 IME substring len == 17");
+    for (int32_t i = 0; i < sub_len; i++) {
+      CHECK_EQ_I32((int32_t)sub_buf[i], 0x2022, "m03_1 f02 IME substring unit is U+2022 bullet");
+    }
+
+    /* Real AppKit NSAccessibilityElement from real @app.text_editor exposes SecureTextFieldSubrole + bullets. */
+    @autoreleasepool {
+      NSView *view = prism_macos_host_get_nsview(host);
+      CHECK(view != nil, "m03_1 f02 NSView non-nil");
+      PrismA11yElement *edElem = find_a11y_element(
+          view, NSAccessibilityTextFieldRole, NSAccessibilitySecureTextFieldSubrole, @"Secret API Key");
+      CHECK(edElem != nil, "m03_1 f02 real @app.text_editor exposes NSAccessibilitySecureTextFieldSubrole");
+      if (edElem != nil) {
+        CHECK([[edElem accessibilityIdentifier] isEqualToString:@"f02.secure.editor"],
+              "m03_1 f02 a11y identifier == f02.secure.editor");
+        NSString *val = [edElem accessibilityValue];
+        CHECK(val != nil && [val length] == 17, "m03_1 f02 a11y value length == 17");
+        if (val != nil && [val length] == 17) {
+          for (NSUInteger i = 0; i < 17; i++) {
+            CHECK([val characterAtIndex:i] == 0x2022, "m03_1 f02 a11y value char is U+2022 bullet");
+          }
+        }
+      }
+
+      /* Cmd+A, Cmd+C, Cmd+X must NOT write plaintext to macOS NSPasteboard or delete text. */
+      const uint16_t u16_a[1] = {'a'};
+      const uint16_t u16_c[1] = {'c'};
+      const uint16_t u16_x[1] = {'x'};
+      CHECK_EQ_I32(prism_macos_host_send_ns_key_down(host, 0x00, u16_a, 1, u16_a, 1, PRISM_MODIFIER_META, 0),
+                   PRISM_OK, "m03_1 f02 Cmd+A");
+      CHECK_EQ_I32(prism_macos_host_send_ns_key_down(host, 0x08, u16_c, 1, u16_c, 1, PRISM_MODIFIER_META, 0),
+                   PRISM_OK, "m03_1 f02 Cmd+C blocked");
+      CHECK_EQ_I32(prism_macos_host_send_ns_key_down(host, 0x07, u16_x, 1, u16_x, 1, PRISM_MODIFIER_META, 0),
+                   PRISM_OK, "m03_1 f02 Cmd+X blocked");
+      uint16_t pb_buf[32];
+      int32_t pb_len = 0;
+      CHECK_EQ_I32(prism_macos_host_pasteboard_read_utf16(host, pb_buf, 32, &pb_len), PRISM_OK,
+                   "m03_1 f02 read pasteboard after Cmd+C/X");
+      CHECK(u16_equals_ascii(pb_buf, pb_len, "KEEP_ME"), "m03_1 f02 NSPasteboard untouched (zero clipboard leak)");
+      /* Cmd+X was a strict no-op: IME substring and a11y value remain 17 masked bullets. */
+      CHECK_EQ_I32(
+          prism_macos_host_ime_attributed_substring(host, 0, 32, &act_start, &act_len, sub_buf, 64, &sub_len),
+          PRISM_OK, "m03_1 f02 IME substring after Cmd+X");
+      CHECK_EQ_I32(sub_len, 17, "m03_1 f02 Cmd+X did not mutate secure text (len stays 17)");
+      if (edElem != nil) {
+        NSString *val_after_x = [edElem accessibilityValue];
+        CHECK(val_after_x != nil && [val_after_x length] == 17,
+              "m03_1 f02 a11y value stays 17 bullets after blocked Cmd+X");
+      }
+
+      /* Move caret to end and type '!' via NSTextInputClient insertText -> on_change gets plaintext, a11y & CoreText stay masked. */
+      prism_host_event_t ev_right = prism_event_key(PRISM_KEY_KIND_DOWN, PRISM_KEY_CODE_ARROW_RIGHT, 0, 0, NULL, 0);
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_right), PRISM_OK, "m03_1 f02 ArrowRight collapse selection");
+      const uint16_t u16_bang[1] = {'!'};
+      CHECK_EQ_I32(prism_macos_host_ime_insert_text(host, u16_bang, 1, PRISM_IME_NO_REPLACEMENT, 0),
+                   PRISM_OK, "m03_1 f02 insertText('!')");
+      CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "SEC_META REV=0 LEN=18 MATCH=2") > 0,
+            "m03_1 f02 on_change received real plaintext 'sk-live 1234-abcd!'");
+      CHECK_EQ_I32(prism_macos_host_find_drawn_text_id_ascii(host, "sk-live 1234-abcd!"), 0,
+                   "m03_1 f02 ZERO plaintext in CoreText after typing");
+      if (edElem != nil) {
+        NSString *val18 = [edElem accessibilityValue];
+        CHECK(val18 != nil && [val18 length] == 18, "m03_1 f02 a11y value grew to 18 bullets");
+        if (val18 != nil && [val18 length] == 18) {
+          CHECK([val18 characterAtIndex:17] == 0x2022, "m03_1 f02 18th char masked");
+        }
+      }
+
+      /* Runtime toggle reveal (secure: true -> false) updates CoreText, IME & NSAccessibility in ONE single frame! */
+      prism_host_event_t ev_toggle = prism_event_menu_command(960, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_toggle), PRISM_OK, "m03_1 f02 toggle reveal ON");
+      CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "SEC_META REV=1 LEN=18 MATCH=2") > 0,
+            "m03_1 f02 reveal signal updated");
+      CHECK(prism_macos_host_find_drawn_text_id_ascii(host, "sk-live 1234-abcd!") > 0,
+            "m03_1 f02 CoreText now renders revealed plaintext in same frame");
+      if (edElem != nil) {
+        CHECK([edElem accessibilitySubrole] == nil,
+              "m03_1 f02 NSAccessibility subrole cleared to nil on reveal");
+        CHECK([[edElem accessibilityValue] isEqualToString:@"sk-live 1234-abcd!"],
+              "m03_1 f02 NSAccessibility value shows plaintext on reveal");
+      }
+      CHECK_EQ_I32(
+          prism_macos_host_ime_attributed_substring(host, 0, 32, &act_start, &act_len, sub_buf, 64, &sub_len),
+          PRISM_OK, "m03_1 f02 IME substring on reveal");
+      CHECK(u16_equals_ascii(sub_buf, sub_len, "sk-live 1234-abcd!"),
+            "m03_1 f02 IME substring matches revealed plaintext");
+
+      /* Runtime toggle mask back (secure: false -> true) immediately re-masks CoreText, IME & NSAccessibility! */
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_toggle), PRISM_OK, "m03_1 f02 toggle reveal OFF");
+      CHECK_EQ_I32(prism_macos_host_find_drawn_text_id_ascii(host, "sk-live 1234-abcd!"), 0,
+                   "m03_1 f02 plaintext purged from CoreText drawn texts after re-mask");
+      if (edElem != nil) {
+        CHECK([[edElem accessibilitySubrole] isEqualToString:NSAccessibilitySecureTextFieldSubrole],
+              "m03_1 f02 NSAccessibilitySecureTextFieldSubrole restored on re-mask");
+        NSString *val_remask = [edElem accessibilityValue];
+        CHECK(val_remask != nil && [val_remask length] == 18 && [val_remask characterAtIndex:0] == 0x2022,
+              "m03_1 f02 NSAccessibility value re-masked to 18 bullets");
+      }
+      CHECK_EQ_I32(
+          prism_macos_host_ime_attributed_substring(host, 0, 32, &act_start, &act_len, sub_buf, 64, &sub_len),
+          PRISM_OK, "m03_1 f02 IME substring after re-mask");
+      CHECK_EQ_I32(sub_len, 18, "m03_1 f02 IME substring len == 18 after re-mask");
+      for (int32_t i = 0; i < sub_len; i++) {
+        CHECK_EQ_I32((int32_t)sub_buf[i], 0x2022, "m03_1 f02 IME substring unit re-masked to U+2022");
+      }
+      edElem = nil;
+    }
+
+    prism_session_diagnostics_t diag;
+    prism_macos_host_stats_t final_st;
+    CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &diag, &final_st), 0, "m03_1 f02 destroy clean");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "m03_1 f02 session strictly clean");
+    CHECK_EQ_I32(prism_macos_text_global_live_count(), 0, "m03_1 f02 ct_live == 0");
+    CHECK_EQ_I32(prism_macos_text_global_retain_anomalies(), 0, "m03_1 f02 ct_retain_anomalies == 0");
+    CHECK_EQ_I32(prism_macos_a11y_live_element_count(), 0, "m03_1 f02 a11y_live == 0");
+    CHECK_EQ_I32(prism_macos_menu_live_object_count(), 0, "m03_1 f02 menu_live == 0");
+    CHECK_EQ_I32(prism_macos_host_global_image_live_count(), 0, "m03_1 f02 image_live == 0");
+    CHECK_EQ_I32(prism_bridge_probe_configure_external_app(0), PRISM_OK, "m03_1 f02 reset external probe");
+    CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m03_1 f02 runtime_clean == 1");
+    printf("  [ok] m03_1_f02_macos_secure_editor_e2e_coretext_a11y_and_toggle "
+           "(zero_plaintext/SecureTextFieldSubrole/clipboard_block/toggle=OK, ct_live=0)\n");
+  }
+}
+
+static void test_m03_1_f03_macos_multiwindow_custom_kind_and_appearance_passthrough(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    [NSApplication sharedApplication];
+    NSAppearance *prev_app_appearance = [NSApp appearance];
+    [NSApp setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameAqua]];
+
+    CHECK_EQ_I32(prism_bridge_probe_configure_external_app(9), PRISM_OK,
+                 "m03_1 f03 configure mode 9 (Dark, kinds 100/101/102)");
+    prism_initial_window_config_t init_cfg;
+    memset(&init_cfg, 0, sizeof(init_cfg));
+    CHECK_EQ_I32(prism_bridge_query_initial_window_config(&init_cfg), PRISM_OK,
+                 "m03_1 f03 query initial_window_config (Dark)");
+    CHECK_EQ_I32(init_cfg.has_config, 1, "m03_1 f03 has_config == 1");
+    CHECK_EQ_I32(init_cfg.appearance, PRISM_WINDOW_APPEARANCE_DARK, "m03_1 f03 config appearance == DARK");
+
+    /* Open concurrent multi-window hosts for custom kinds 100, 101, 102 + kind 101 with System C-config
+     * (proving MoonBit window_create_with_platform itself inherits Dark from initial_window_config!). */
+    prism_macos_host_config_t cfg100 = prism_macos_host_default_config(100);
+    prism_macos_host_apply_initial_window_config(&cfg100, &init_cfg);
+    cfg100.window_mode = PRISM_MACOS_WINDOW_MODE_HEADLESS;
+    cfg100.use_isolated_pasteboard = 1;
+
+    prism_macos_host_config_t cfg101 = prism_macos_host_default_config(101);
+    prism_macos_host_apply_initial_window_config(&cfg101, &init_cfg);
+    cfg101.window_mode = PRISM_MACOS_WINDOW_MODE_HEADLESS;
+    cfg101.use_isolated_pasteboard = 1;
+
+    prism_macos_host_config_t cfg102 = prism_macos_host_default_config(102);
+    prism_macos_host_apply_initial_window_config(&cfg102, &init_cfg);
+    cfg102.window_mode = PRISM_MACOS_WINDOW_MODE_HEADLESS;
+    cfg102.use_isolated_pasteboard = 1;
+
+    prism_macos_host_config_t cfg101_raw = prism_macos_host_default_config(101);
+    cfg101_raw.logical_width = 420.0;
+    cfg101_raw.logical_height = 240.0;
+    cfg101_raw.appearance = PRISM_MACOS_APPEARANCE_SYSTEM;
+    cfg101_raw.use_isolated_pasteboard = 1;
+
+    prism_macos_host_t *w100 = prism_macos_host_create(&cfg100);
+    prism_macos_host_t *w101 = prism_macos_host_create(&cfg101);
+    prism_macos_host_t *w102 = prism_macos_host_create(&cfg102);
+    prism_macos_host_t *w101_raw = prism_macos_host_create(&cfg101_raw);
+    CHECK(w100 != NULL && w101 != NULL && w102 != NULL && w101_raw != NULL,
+          "m03_1 f03 created 4 concurrent custom-kind macOS windows (100/101/102)");
+
+    /* Unregistered custom kind 199 must fail cleanly. */
+    prism_macos_host_config_t cfg199 = prism_macos_host_default_config(199);
+    CHECK(prism_macos_host_create(&cfg199) == NULL, "m03_1 f03 unregistered kind 199 rejected");
+
+    if (w100 != NULL && w101 != NULL && w102 != NULL && w101_raw != NULL) {
+      CHECK_EQ_I32(prism_macos_host_render_frame(w100), PRISM_OK, "m03_1 f03 render w100");
+      CHECK_EQ_I32(prism_macos_host_render_frame(w101), PRISM_OK, "m03_1 f03 render w101");
+      CHECK_EQ_I32(prism_macos_host_render_frame(w102), PRISM_OK, "m03_1 f03 render w102");
+      CHECK_EQ_I32(prism_macos_host_render_frame(w101_raw), PRISM_OK, "m03_1 f03 render w101_raw");
+
+      CHECK(prism_macos_host_find_drawn_text_id_ascii(w100, "F03_KIND=100 APP=DARK EFF=1") > 0,
+            "m03_1 f03 w100 mounted custom kind 100 with Dark appearance");
+      CHECK(prism_macos_host_find_drawn_text_id_ascii(w101, "F03_KIND=101 APP=DARK EFF=1") > 0,
+            "m03_1 f03 w101 mounted custom kind 101 with Dark appearance");
+      CHECK(prism_macos_host_find_drawn_text_id_ascii(w102, "F03_KIND=102 APP=DARK EFF=1") > 0,
+            "m03_1 f03 w102 mounted custom kind 102 with Dark appearance");
+      CHECK(prism_macos_host_find_drawn_text_id_ascii(w101_raw, "F03_KIND=101 APP=DARK EFF=1") > 0,
+            "m03_1 f03 window_create_with_platform(101) inherited Dark appearance from initial_window_config");
+
+      CHECK_EQ_I32((int32_t)prism_macos_host_get_stats(w100).active_appearance,
+                   (int32_t)PRISM_MACOS_APPEARANCE_DARK, "m03_1 f03 w100 NSWindow Dark");
+      CHECK_EQ_I32((int32_t)prism_macos_host_get_stats(w101).active_appearance,
+                   (int32_t)PRISM_MACOS_APPEARANCE_DARK, "m03_1 f03 w101 NSWindow Dark");
+      CHECK_EQ_I32((int32_t)prism_macos_host_get_stats(w102).active_appearance,
+                   (int32_t)PRISM_MACOS_APPEARANCE_DARK, "m03_1 f03 w102 NSWindow Dark");
+    }
+
+    prism_session_diagnostics_t d;
+    if (w100 != NULL) {
+      CHECK_EQ_I32((int32_t)prism_macos_host_destroy(w100, &d, NULL), 0, "m03_1 f03 destroy w100");
+      CHECK_EQ_I32(d.is_window_strictly_clean, 1, "m03_1 f03 w100 per-window strictly clean");
+    }
+    if (w101 != NULL) {
+      CHECK_EQ_I32((int32_t)prism_macos_host_destroy(w101, &d, NULL), 0, "m03_1 f03 destroy w101");
+      CHECK_EQ_I32(d.is_window_strictly_clean, 1, "m03_1 f03 w101 per-window strictly clean");
+    }
+    if (w102 != NULL) {
+      CHECK_EQ_I32((int32_t)prism_macos_host_destroy(w102, &d, NULL), 0, "m03_1 f03 destroy w102");
+      CHECK_EQ_I32(d.is_window_strictly_clean, 1, "m03_1 f03 w102 per-window strictly clean");
+    }
+    if (w101_raw != NULL) {
+      CHECK_EQ_I32((int32_t)prism_macos_host_destroy(w101_raw, &d, NULL), 0, "m03_1 f03 destroy w101_raw");
+      CHECK_EQ_I32(d.is_strictly_clean, 1, "m03_1 f03 last concurrent window strictly clean");
+    }
+
+    /* Mode 10 (Light initial_window_config) while OS is DarkAqua -> kind 101 inherits Light! */
+    [NSApp setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]];
+    CHECK_EQ_I32(prism_bridge_probe_configure_external_app(10), PRISM_OK,
+                 "m03_1 f03 configure mode 10 (Light, kind 101)");
+    prism_macos_host_t *w101_light = prism_macos_host_create(&cfg101_raw);
+    CHECK(w101_light != NULL, "m03_1 f03 created kind 101 Light window");
+    if (w101_light != NULL) {
+      CHECK_EQ_I32(prism_macos_host_render_frame(w101_light), PRISM_OK, "m03_1 f03 render w101_light");
+      CHECK(prism_macos_host_find_drawn_text_id_ascii(w101_light, "F03_KIND=101 APP=LIGHT EFF=0") > 0,
+            "m03_1 f03 kind 101 inherited Light appearance even when OS is DarkAqua");
+      CHECK_EQ_I32((int32_t)prism_macos_host_destroy(w101_light, &d, NULL), 0, "m03_1 f03 destroy w101_light");
+      CHECK_EQ_I32(d.is_strictly_clean, 1, "m03_1 f03 w101_light clean");
+    }
+
+    /* Mode 0 cleans up custom kinds 100/101/102; kind 101 is rejected while built-in kind 0 still works! */
+    CHECK_EQ_I32(prism_bridge_probe_configure_external_app(0), PRISM_OK, "m03_1 f03 reset mode 0");
+    CHECK(prism_macos_host_create(&cfg101_raw) == NULL, "m03_1 f03 kind 101 rejected after mode 0 cleanup");
+    prism_macos_host_config_t cfg_counter = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    prism_macos_host_t *w_cnt = prism_macos_host_create(&cfg_counter);
+    CHECK(w_cnt != NULL, "m03_1 f03 built-in Counter still mounts cleanly");
+    if (w_cnt != NULL) {
+      CHECK_EQ_I32(prism_macos_host_render_frame(w_cnt), PRISM_OK, "m03_1 f03 render built-in Counter");
+      CHECK(prism_macos_host_find_drawn_text_id_ascii(w_cnt, "Count: 0") > 0,
+            "m03_1 f03 built-in Counter rendered Count: 0");
+      CHECK_EQ_I32((int32_t)prism_macos_host_destroy(w_cnt, &d, NULL), 0, "m03_1 f03 destroy built-in Counter");
+      CHECK_EQ_I32(d.is_strictly_clean, 1, "m03_1 f03 built-in Counter clean");
+    }
+
+    [NSApp setAppearance:prev_app_appearance];
+    CHECK_EQ_I32(prism_macos_text_global_live_count(), 0, "m03_1 f03 ct_live == 0");
+    CHECK_EQ_I32(prism_macos_text_global_retain_anomalies(), 0, "m03_1 f03 ct_retain_anomalies == 0");
+    CHECK_EQ_I32(prism_macos_a11y_live_element_count(), 0, "m03_1 f03 a11y_live == 0");
+    CHECK_EQ_I32(prism_macos_menu_live_object_count(), 0, "m03_1 f03 menu_live == 0");
+    CHECK_EQ_I32(prism_macos_host_global_image_live_count(), 0, "m03_1 f03 image_live == 0");
+    CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m03_1 f03 runtime_clean == 1");
+    printf("  [ok] m03_1_f03_macos_multiwindow_custom_kind_and_appearance_passthrough "
+           "(kinds=100/101/102, Dark/Light/cleanup=OK, ct_live=0)\n");
+  }
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -15021,6 +15472,10 @@ int main(void) {
     test_m03_1_macos_editor_reactivity_focus_defaults_and_clipboard();
     /* M-02.1 (REQ-04, D-06): macOS NSAccessibilitySecureTextFieldSubrole mapping & role guard */
     test_m02_macos_a11y_secure_text_field_subrole();
+    /* M-03.1 (REQ-02/REQ-04/REQ-05, D-07): macOS real CoreText F-01 wrap/SplitPane, F-02 secure editor E2E & F-03 multi-window custom kind */
+    test_m03_1_f01_macos_coretext_narrow_wrap_and_split_pane_convergence();
+    test_m03_1_f02_macos_secure_editor_e2e_coretext_a11y_and_toggle();
+    test_m03_1_f03_macos_multiwindow_custom_kind_and_appearance_passthrough();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();

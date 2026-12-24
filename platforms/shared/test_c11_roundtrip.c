@@ -9898,6 +9898,177 @@ static void test_m03_2_f04_system_appearance_wire_and_v1_v2_lifecycle_compat(voi
   printf("  [ok] m03_2_f04_system_appearance_wire_and_v1_v2_lifecycle_compat (tag=32 56B, v1/v2 compat, 9/9 reentrancy)\n");
 }
 
+typedef struct c11_m03_1_f03_probe_state {
+  prism_text_pool_t text_pool;
+  int32_t last_frame_seq;
+  int32_t saw_100_dark;
+  int32_t saw_101_dark;
+  int32_t saw_102_dark;
+  int32_t saw_101_light;
+  int32_t saw_counter_0;
+} c11_m03_1_f03_probe_state_t;
+
+static int32_t m03_1_f03_probe_measure(
+    void *user_data,
+    uint64_t window_handle,
+    const uint16_t *text_utf16,
+    int32_t text_utf16_len,
+    const uint16_t *font_family_utf16,
+    int32_t font_family_utf16_len,
+    const prism_text_measure_params_t *params,
+    prism_text_measure_result_t *out_result) {
+  (void)window_handle;
+  (void)font_family_utf16;
+  (void)font_family_utf16_len;
+  c11_m03_1_f03_probe_state_t *st = (c11_m03_1_f03_probe_state_t *)user_data;
+  if (c11_m02_1_utf16_eq_ascii(text_utf16, text_utf16_len, "F03_KIND=100 APP=DARK EFF=1")) {
+    st->saw_100_dark = 1;
+  } else if (c11_m02_1_utf16_eq_ascii(text_utf16, text_utf16_len, "F03_KIND=101 APP=DARK EFF=1")) {
+    st->saw_101_dark = 1;
+  } else if (c11_m02_1_utf16_eq_ascii(text_utf16, text_utf16_len, "F03_KIND=102 APP=DARK EFF=1")) {
+    st->saw_102_dark = 1;
+  } else if (c11_m02_1_utf16_eq_ascii(text_utf16, text_utf16_len, "F03_KIND=101 APP=LIGHT EFF=0")) {
+    st->saw_101_light = 1;
+  } else if (c11_m02_1_utf16_eq_ascii(text_utf16, text_utf16_len, "Count: 0")) {
+    st->saw_counter_0 = 1;
+  }
+  int32_t *payload = (int32_t *)malloc(sizeof(int32_t));
+  if (payload == NULL) {
+    return PRISM_ERR_OUT_OF_MEMORY;
+  }
+  *payload = text_utf16_len;
+  int32_t id = prism_text_pool_alloc(&st->text_pool, payload);
+  if (id <= 0) {
+    free(payload);
+    return (id < 0) ? id : PRISM_ERR_INVALID_SHAPED_TEXT_ID;
+  }
+  double fs = (params->font_size > 0.0) ? params->font_size : 14.0;
+  out_result->line_count = 1;
+  out_result->shaped_text_id = id;
+  out_result->width = (double)(text_utf16_len > 0 ? text_utf16_len : 1) * (fs * 0.6);
+  out_result->height = fs * 1.4;
+  out_result->first_baseline = fs;
+  out_result->last_baseline = fs;
+  return PRISM_OK;
+}
+
+static void m03_1_f03_probe_release(void *user_data, uint64_t window_handle, int32_t shaped_text_id) {
+  (void)window_handle;
+  c11_m03_1_f03_probe_state_t *st = (c11_m03_1_f03_probe_state_t *)user_data;
+  (void)prism_text_pool_release_layout(&st->text_pool, shaped_text_id);
+}
+
+static void m03_1_f03_probe_on_commit(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *commit_bytes,
+    int32_t commit_len) {
+  (void)window_handle;
+  c11_m03_1_f03_probe_state_t *st = (c11_m03_1_f03_probe_state_t *)user_data;
+  prism_frame_commit_view_t cv;
+  int32_t err_off = -1;
+  CHECK_EQ_I32(prism_decode_frame_commit(commit_bytes, (size_t)commit_len, &cv, &err_off), PRISM_OK,
+               "m03_1 f03 decode commit");
+  st->last_frame_seq = cv.frame_seq;
+  CHECK_EQ_I32(prism_text_pool_apply_commit(&st->text_pool, &cv, NULL, NULL), PRISM_OK,
+               "m03_1 f03 apply commit");
+}
+
+static void test_m03_1_f03_multiwindow_custom_kind_and_appearance_passthrough(void) {
+  printf("[test] m03_1_f03_multiwindow_custom_kind_and_appearance_passthrough\n");
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(9), PRISM_OK, "m03_1 f03 configure mode 9 (Dark, kinds 100/101/102)");
+
+  c11_m03_1_f03_probe_state_t s100, s101_create, s101_plat, s102, s_builtin;
+  memset(&s100, 0, sizeof(s100));
+  memset(&s101_create, 0, sizeof(s101_create));
+  memset(&s101_plat, 0, sizeof(s101_plat));
+  memset(&s102, 0, sizeof(s102));
+  memset(&s_builtin, 0, sizeof(s_builtin));
+  CHECK_EQ_I32(prism_text_pool_init(&s100.text_pool, 1, test_prmi_free_text_cb, NULL), PRISM_OK, "init s100");
+  CHECK_EQ_I32(prism_text_pool_init(&s101_create.text_pool, 1, test_prmi_free_text_cb, NULL), PRISM_OK, "init s101_create");
+  CHECK_EQ_I32(prism_text_pool_init(&s101_plat.text_pool, 1, test_prmi_free_text_cb, NULL), PRISM_OK, "init s101_plat");
+  CHECK_EQ_I32(prism_text_pool_init(&s102.text_pool, 1, test_prmi_free_text_cb, NULL), PRISM_OK, "init s102");
+  CHECK_EQ_I32(prism_text_pool_init(&s_builtin.text_pool, 1, test_prmi_free_text_cb, NULL), PRISM_OK, "init s_builtin");
+
+  prism_window_callbacks_t cb100 = {&s100, m03_1_f03_probe_measure, m03_1_f03_probe_release, m03_1_f03_probe_on_commit};
+  prism_window_callbacks_t cb101c = {&s101_create, m03_1_f03_probe_measure, m03_1_f03_probe_release, m03_1_f03_probe_on_commit};
+  prism_window_callbacks_t cb101p = {&s101_plat, m03_1_f03_probe_measure, m03_1_f03_probe_release, m03_1_f03_probe_on_commit};
+  prism_window_callbacks_t cb102 = {&s102, m03_1_f03_probe_measure, m03_1_f03_probe_release, m03_1_f03_probe_on_commit};
+  prism_window_callbacks_t cb_b = {&s_builtin, m03_1_f03_probe_measure, m03_1_f03_probe_release, m03_1_f03_probe_on_commit};
+
+  uint64_t h100 = 0, h101c = 0, h101p = 0, h102 = 0, hb = 0, h_bad = 0;
+  /* Exercise BOTH prism_bridge_window_create AND prism_bridge_window_create_with_platform for app_kind != 100. */
+  CHECK_EQ_I32(prism_bridge_window_create(100, 360.0, 200.0, 1.0, &cb100, &h100), PRISM_OK, "create kind 100");
+  CHECK_EQ_I32(prism_bridge_window_create(101, 360.0, 200.0, 1.0, &cb101c, &h101c), PRISM_OK, "window_create kind 101");
+  CHECK_EQ_I32(prism_bridge_window_create_with_platform(101, 360.0, 200.0, 1.0, PRISM_PLATFORM_WINDOWS, &cb101p, &h101p),
+               PRISM_OK, "window_create_with_platform kind 101");
+  CHECK_EQ_I32(prism_bridge_window_create_with_platform(102, 360.0, 200.0, 1.0, PRISM_PLATFORM_MACOS, &cb102, &h102),
+               PRISM_OK, "window_create_with_platform kind 102");
+  CHECK_EQ_I32(prism_bridge_window_create(PRISM_APP_KIND_COUNTER, 360.0, 200.0, 1.0, &cb_b, &hb),
+               PRISM_OK, "window_create built-in Counter");
+  CHECK(prism_bridge_window_create(199, 360.0, 200.0, 1.0, &cb_b, &h_bad) != PRISM_OK,
+        "unregistered custom kind 199 rejected");
+
+  CHECK_EQ_I32(prism_bridge_window_render_frame(h100), PRISM_OK, "render h100");
+  CHECK_EQ_I32(prism_bridge_window_ack_frame(h100, s100.last_frame_seq), PRISM_OK, "ack h100");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(h101c), PRISM_OK, "render h101c");
+  CHECK_EQ_I32(prism_bridge_window_ack_frame(h101c, s101_create.last_frame_seq), PRISM_OK, "ack h101c");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(h101p), PRISM_OK, "render h101p");
+  CHECK_EQ_I32(prism_bridge_window_ack_frame(h101p, s101_plat.last_frame_seq), PRISM_OK, "ack h101p");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(h102), PRISM_OK, "render h102");
+  CHECK_EQ_I32(prism_bridge_window_ack_frame(h102, s102.last_frame_seq), PRISM_OK, "ack h102");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(hb), PRISM_OK, "render built-in Counter");
+  CHECK_EQ_I32(prism_bridge_window_ack_frame(hb, s_builtin.last_frame_seq), PRISM_OK, "ack built-in Counter");
+
+  CHECK_EQ_I32(s100.saw_100_dark, 1, "kind 100 mounted with Dark initial appearance");
+  CHECK_EQ_I32(s101_create.saw_101_dark, 1, "window_create(101) inherited Dark initial appearance");
+  CHECK_EQ_I32(s101_plat.saw_101_dark, 1, "window_create_with_platform(101) inherited Dark initial appearance");
+  CHECK_EQ_I32(s102.saw_102_dark, 1, "window_create_with_platform(102) inherited Dark initial appearance");
+  CHECK_EQ_I32(s_builtin.saw_counter_0, 1, "built-in Counter unaffected by custom kinds");
+
+  CHECK_EQ_I32(prism_bridge_window_destroy(h100), PRISM_OK, "destroy h100");
+  CHECK_EQ_I32(prism_bridge_window_destroy(h101c), PRISM_OK, "destroy h101c");
+  CHECK_EQ_I32(prism_bridge_window_destroy(h101p), PRISM_OK, "destroy h101p");
+  CHECK_EQ_I32(prism_bridge_window_destroy(h102), PRISM_OK, "destroy h102");
+  CHECK_EQ_I32(prism_bridge_window_destroy(hb), PRISM_OK, "destroy hb");
+  CHECK_EQ_I32((int32_t)prism_text_pool_deinit(&s100.text_pool), 0, "s100 leaked 0");
+  CHECK_EQ_I32((int32_t)prism_text_pool_deinit(&s101_create.text_pool), 0, "s101_create leaked 0");
+  CHECK_EQ_I32((int32_t)prism_text_pool_deinit(&s101_plat.text_pool), 0, "s101_plat leaked 0");
+  CHECK_EQ_I32((int32_t)prism_text_pool_deinit(&s102.text_pool), 0, "s102 leaked 0");
+  CHECK_EQ_I32((int32_t)prism_text_pool_deinit(&s_builtin.text_pool), 0, "s_builtin leaked 0");
+
+  /* Mode 10: Light appearance on kind 101 via window_create AND window_create_with_platform. */
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(10), PRISM_OK, "m03_1 f03 configure mode 10 (Light, kind 101)");
+  c11_m03_1_f03_probe_state_t sl_c, sl_p;
+  memset(&sl_c, 0, sizeof(sl_c));
+  memset(&sl_p, 0, sizeof(sl_p));
+  CHECK_EQ_I32(prism_text_pool_init(&sl_c.text_pool, 1, test_prmi_free_text_cb, NULL), PRISM_OK, "init sl_c");
+  CHECK_EQ_I32(prism_text_pool_init(&sl_p.text_pool, 1, test_prmi_free_text_cb, NULL), PRISM_OK, "init sl_p");
+  prism_window_callbacks_t cblc = {&sl_c, m03_1_f03_probe_measure, m03_1_f03_probe_release, m03_1_f03_probe_on_commit};
+  prism_window_callbacks_t cblp = {&sl_p, m03_1_f03_probe_measure, m03_1_f03_probe_release, m03_1_f03_probe_on_commit};
+  uint64_t hlc = 0, hlp = 0;
+  CHECK_EQ_I32(prism_bridge_window_create(101, 360.0, 200.0, 1.0, &cblc, &hlc), PRISM_OK, "window_create kind 101 Light");
+  CHECK_EQ_I32(prism_bridge_window_create_with_platform(101, 360.0, 200.0, 1.0, PRISM_PLATFORM_MACOS, &cblp, &hlp),
+               PRISM_OK, "window_create_with_platform kind 101 Light");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(hlc), PRISM_OK, "render hlc");
+  CHECK_EQ_I32(prism_bridge_window_ack_frame(hlc, sl_c.last_frame_seq), PRISM_OK, "ack hlc");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(hlp), PRISM_OK, "render hlp");
+  CHECK_EQ_I32(prism_bridge_window_ack_frame(hlp, sl_p.last_frame_seq), PRISM_OK, "ack hlp");
+  CHECK_EQ_I32(sl_c.saw_101_light, 1, "window_create(101) inherited Light initial appearance");
+  CHECK_EQ_I32(sl_p.saw_101_light, 1, "window_create_with_platform(101) inherited Light initial appearance");
+  CHECK_EQ_I32(prism_bridge_window_destroy(hlc), PRISM_OK, "destroy hlc");
+  CHECK_EQ_I32(prism_bridge_window_destroy(hlp), PRISM_OK, "destroy hlp");
+  CHECK_EQ_I32((int32_t)prism_text_pool_deinit(&sl_c.text_pool), 0, "sl_c leaked 0");
+  CHECK_EQ_I32((int32_t)prism_text_pool_deinit(&sl_p.text_pool), 0, "sl_p leaked 0");
+
+  /* Mode 0 cleans up custom kinds 101 & 102 so runtime stays strictly clean and 101 is rejected again. */
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(0), PRISM_OK, "m03_1 f03 reset mode 0");
+  CHECK(prism_bridge_window_create(101, 360.0, 200.0, 1.0, &cblc, &h_bad) != PRISM_OK,
+        "kind 101 rejected after mode 0 cleanup");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m03_1 f03 runtime strictly clean");
+  printf("  [ok] m03_1_f03_multiwindow_custom_kind_and_appearance_passthrough (kinds=100/101/102, Dark/Light, create+with_platform=OK)\n");
+}
+
 int main(void) {
   test_runtime_and_vtable_boundaries();
   test_utf16_embedded_nul_and_emoji_roundtrip();
@@ -9945,6 +10116,7 @@ int main(void) {
   test_m02_close_requested_and_lifecycle_vtable();
   test_m02_child_popup_dismiss_requested_wire_and_callback();
   test_m03_2_f04_system_appearance_wire_and_v1_v2_lifecycle_compat();
+  test_m03_1_f03_multiwindow_custom_kind_and_appearance_passthrough();
   test_m03_prms_decoder_and_slot_tree_transactional();
   test_m03_native_slot_roundtrip_reentrancy_and_200_round_stress();
   test_m04_a11y_identifier_prma_roundtrip_unicode_and_adversarial();
@@ -9984,7 +10156,7 @@ int main(void) {
     fprintf(stderr, "C11_ROUNDTRIP_FAILED failures=%d\n", g_failures);
     return 1;
   }
-  printf("C11_ROUNDTRIP_PASS tests=50 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0 slot_live=0\n",
+  printf("C11_ROUNDTRIP_PASS tests=51 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0 slot_live=0\n",
          (long long)rc.moonbit_init_calls,
          (long long)rc.bytes_alloc_count,
          (long long)rc.bytes_decref_count);
