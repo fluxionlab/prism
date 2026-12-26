@@ -13,8 +13,17 @@ priv enum TreeSlotKind[Id] {
 }
 
 ///|
+priv enum SlotRootOwner {
+  Unowned
+  Layout(@layout.LayoutNodeId)
+  Scene(@locus.SceneNodeId)
+  A11y(@a11y.A11yNodeId)
+}
+
+///|
 priv struct TreeSlotNode[Id] {
   id : Int32
+  root_owner : SlotRootOwner
   mut parent : TreeSlotNode[Id]?
   kind : TreeSlotKind[Id]
   mut leaf_count : Int32
@@ -41,6 +50,7 @@ fn AppCore::layout_slot_root_for(
     _ => {
       let fresh : TreeSlotNode[@layout.LayoutNodeId] = TreeSlotNode::new_root(
         self,
+        root_owner=SlotRootOwner::Layout(parent),
       )
       self.layout_slot_roots.set(parent, fresh)
       fresh
@@ -61,6 +71,7 @@ fn AppCore::scene_slot_root_for(
     _ => {
       let fresh : TreeSlotNode[@locus.SceneNodeId] = TreeSlotNode::new_root(
         self,
+        root_owner=SlotRootOwner::Scene(parent),
       )
       self.scene_slot_roots.set(parent, fresh)
       fresh
@@ -79,7 +90,10 @@ fn AppCore::a11y_slot_root_for(
   match self.a11y_slot_roots.get(parent) {
     Some(existing) if existing.alive => existing
     _ => {
-      let fresh : TreeSlotNode[@a11y.A11yNodeId] = TreeSlotNode::new_root(self)
+      let fresh : TreeSlotNode[@a11y.A11yNodeId] = TreeSlotNode::new_root(
+        self,
+        root_owner=SlotRootOwner::A11y(parent),
+      )
       self.a11y_slot_roots.set(parent, fresh)
       fresh
     }
@@ -94,9 +108,24 @@ fn AppCore::release_layout_slot_root(
   match self.layout_slot_roots.get(parent) {
     Some(root) => {
       self.layout_slot_roots.remove(parent)
-      root.detach()
+      root.detach(self)
     }
     None => ()
+  }
+}
+
+///|
+fn AppCore::release_layout_slot_root_if_match(
+  self : AppCore,
+  parent : @layout.LayoutNodeId,
+  slot_id : Int32,
+) -> Unit {
+  match self.layout_slot_roots.get(parent) {
+    Some(root) if root.id == slot_id => {
+      self.layout_slot_roots.remove(parent)
+      root.detach(self)
+    }
+    _ => ()
   }
 }
 
@@ -108,9 +137,24 @@ fn AppCore::release_scene_slot_root(
   match self.scene_slot_roots.get(parent) {
     Some(root) => {
       self.scene_slot_roots.remove(parent)
-      root.detach()
+      root.detach(self)
     }
     None => ()
+  }
+}
+
+///|
+fn AppCore::release_scene_slot_root_if_match(
+  self : AppCore,
+  parent : @locus.SceneNodeId,
+  slot_id : Int32,
+) -> Unit {
+  match self.scene_slot_roots.get(parent) {
+    Some(root) if root.id == slot_id => {
+      self.scene_slot_roots.remove(parent)
+      root.detach(self)
+    }
+    _ => ()
   }
 }
 
@@ -122,26 +166,53 @@ fn AppCore::release_a11y_slot_root(
   match self.a11y_slot_roots.get(parent) {
     Some(root) => {
       self.a11y_slot_roots.remove(parent)
-      root.detach()
+      root.detach(self)
     }
     None => ()
   }
 }
 
 ///|
+fn AppCore::release_a11y_slot_root_if_match(
+  self : AppCore,
+  parent : @a11y.A11yNodeId,
+  slot_id : Int32,
+) -> Unit {
+  match self.a11y_slot_roots.get(parent) {
+    Some(root) if root.id == slot_id => {
+      self.a11y_slot_roots.remove(parent)
+      root.detach(self)
+    }
+    _ => ()
+  }
+}
+
+///|
 fn AppCore::clear_slot_roots(self : AppCore) -> Unit {
+  let layout_roots : Array[TreeSlotNode[@layout.LayoutNodeId]] = []
   for _, root in self.layout_slot_roots {
-    root.detach()
+    layout_roots.push(root)
   }
   self.layout_slot_roots.clear()
+  for root in layout_roots {
+    root.detach(self)
+  }
+  let scene_roots : Array[TreeSlotNode[@locus.SceneNodeId]] = []
   for _, root in self.scene_slot_roots {
-    root.detach()
+    scene_roots.push(root)
   }
   self.scene_slot_roots.clear()
+  for root in scene_roots {
+    root.detach(self)
+  }
+  let a11y_roots : Array[TreeSlotNode[@a11y.A11yNodeId]] = []
   for _, root in self.a11y_slot_roots {
-    root.detach()
+    a11y_roots.push(root)
   }
   self.a11y_slot_roots.clear()
+  for root in a11y_roots {
+    root.detach(self)
+  }
 }
 
 ///|
@@ -157,9 +228,13 @@ fn[T] AppCore::run_structural_slot_update(
 }
 
 ///|
-fn[Id] TreeSlotNode::new_root(core : AppCore) -> TreeSlotNode[Id] {
+fn[Id] TreeSlotNode::new_root(
+  core : AppCore,
+  root_owner~ : SlotRootOwner = SlotRootOwner::Unowned,
+) -> TreeSlotNode[Id] {
   {
     id: core.alloc_slot_id(),
+    root_owner,
     parent: None,
     kind: TreeSlotKind::Group([]),
     leaf_count: 0,
@@ -171,6 +246,7 @@ fn[Id] TreeSlotNode::new_root(core : AppCore) -> TreeSlotNode[Id] {
 fn[Id] TreeSlotNode::new_dead(core : AppCore) -> TreeSlotNode[Id] {
   {
     id: core.alloc_slot_id(),
+    root_owner: SlotRootOwner::Unowned,
     parent: None,
     kind: TreeSlotKind::Group([]),
     leaf_count: 0,
@@ -208,6 +284,7 @@ fn[Id] TreeSlotNode::append_group(
     Group(children) => {
       let group : TreeSlotNode[Id] = {
         id: core.alloc_slot_id(),
+        root_owner: SlotRootOwner::Unowned,
         parent: Some(self),
         kind: TreeSlotKind::Group([]),
         leaf_count: 0,
@@ -233,6 +310,7 @@ fn[Id] TreeSlotNode::append_leaf(
     Group(children) => {
       let leaf : TreeSlotNode[Id] = {
         id: core.alloc_slot_id(),
+        root_owner: SlotRootOwner::Unowned,
         parent: Some(self),
         kind: TreeSlotKind::Leaf(value),
         leaf_count: 1,
@@ -275,10 +353,11 @@ fn[Id] TreeSlotNode::prefix_count(self : TreeSlotNode[Id]) -> Int32 {
 }
 
 ///|
-/// Detaches `self` from its parent slot and iteratively severs all parent and
-/// child references across the entire subtree to guarantee zero Perceus RC
-/// reference cycles.
-fn[Id] TreeSlotNode::detach(self : TreeSlotNode[Id]) -> Unit {
+/// Detaches `self` from its parent slot, automatically pruning an empty
+/// root-table entry in `core` when the last child slot detaches, and
+/// iteratively severs all parent and child references across the entire
+/// subtree to guarantee zero Perceus RC reference cycles.
+fn[Id] TreeSlotNode::detach(self : TreeSlotNode[Id], core : AppCore) -> Unit {
   if !self.alive {
     self.parent = None
     return
@@ -287,6 +366,7 @@ fn[Id] TreeSlotNode::detach(self : TreeSlotNode[Id]) -> Unit {
   let delta = self.leaf_count
   match self.parent {
     Some(p) => {
+      let mut parent_now_empty = false
       match p.kind {
         Group(children) => {
           let mut found : Int32 = -1
@@ -299,6 +379,7 @@ fn[Id] TreeSlotNode::detach(self : TreeSlotNode[Id]) -> Unit {
           if found >= 0 {
             ignore(children.remove(found))
           }
+          parent_now_empty = children.is_empty()
         }
         Leaf(_) => ()
       }
@@ -306,6 +387,14 @@ fn[Id] TreeSlotNode::detach(self : TreeSlotNode[Id]) -> Unit {
         TreeSlotNode::add_leaf_count_upward(p, -delta)
       }
       self.parent = None
+      if parent_now_empty && p.parent is None {
+        match p.root_owner {
+          Layout(pid) => core.release_layout_slot_root_if_match(pid, p.id)
+          Scene(pid) => core.release_scene_slot_root_if_match(pid, p.id)
+          A11y(pid) => core.release_a11y_slot_root_if_match(pid, p.id)
+          Unowned => ()
+        }
+      }
     }
     None => ()
   }
@@ -438,10 +527,11 @@ fn ViewCtx::attach_layout_node(
   if !node.is_valid() || !scope.is_alive() {
     return
   }
-  let leaf = self.layout_slot.append_leaf(self.core, node)
+  let core = self.core
+  let leaf = self.layout_slot.append_leaf(core, node)
   let idx = leaf.prefix_count()
-  ignore(self.core.layout.insert_child_at(self.parent_layout, idx, node))
-  scope.on_cleanup(() => leaf.detach())
+  ignore(core.layout.insert_child_at(self.parent_layout, idx, node))
+  scope.on_cleanup(() => leaf.detach(core))
 }
 
 ///|
@@ -453,10 +543,11 @@ fn ViewCtx::attach_scene_node(
   if !node.is_valid() || !scope.is_alive() {
     return
   }
-  let leaf = self.scene_slot.append_leaf(self.core, node)
+  let core = self.core
+  let leaf = self.scene_slot.append_leaf(core, node)
   let idx = leaf.prefix_count()
-  ignore(self.core.scene.insert_child(self.parent_scene, idx, node))
-  scope.on_cleanup(() => leaf.detach())
+  ignore(core.scene.insert_child(self.parent_scene, idx, node))
+  scope.on_cleanup(() => leaf.detach(core))
 }
 
 ///|
@@ -837,9 +928,9 @@ pub fn[T, K : Hash + Eq] ViewCtx::for_each_handle(
     batch_sched.after_batch.clear()
     sync_fn.clear()
     item_slots.clear()
-    region_layout_group.detach()
-    region_scene_group.detach()
-    region_a11y_group.detach()
+    region_layout_group.detach(core)
+    region_scene_group.detach(core)
+    region_a11y_group.detach(core)
   })
 
   let reconciler_res = @headless.KeyedReconciler::try_new(
@@ -875,9 +966,9 @@ pub fn[T, K : Hash + Eq] ViewCtx::for_each_handle(
             }
           None => ()
         }
-        item_layout_group.detach()
-        item_scene_group.detach()
-        item_a11y_group.detach()
+        item_layout_group.detach(core)
+        item_scene_group.detach(core)
+        item_a11y_group.detach(core)
       })
       let item_ctx : ViewCtx = {
         core,
@@ -1029,9 +1120,9 @@ pub fn[K : Eq] ViewCtx::mount_keyed(
       }
       None => ()
     }
-    region_layout_group.detach()
-    region_scene_group.detach()
-    region_a11y_group.detach()
+    region_layout_group.detach(core)
+    region_scene_group.detach(core)
+    region_a11y_group.detach(core)
   })
 
   ignore(
@@ -1069,9 +1160,9 @@ pub fn[K : Eq] ViewCtx::mount_keyed(
                 let branch_scene = region_scene_group.append_group(core)
                 let branch_a11y = region_a11y_group.append_group(core)
                 child_scope.on_cleanup(() => {
-                  branch_layout.detach()
-                  branch_scene.detach()
-                  branch_a11y.detach()
+                  branch_layout.detach(core)
+                  branch_scene.detach(core)
+                  branch_a11y.detach(core)
                 })
                 let child_ctx : ViewCtx = {
                   core,
@@ -1136,9 +1227,9 @@ pub fn[T : Eq] ViewCtx::mount_when_some(
       }
       None => ()
     }
-    region_layout_group.detach()
-    region_scene_group.detach()
-    region_a11y_group.detach()
+    region_layout_group.detach(core)
+    region_scene_group.detach(core)
+    region_a11y_group.detach(core)
   })
 
   ignore(
@@ -1177,9 +1268,9 @@ pub fn[T : Eq] ViewCtx::mount_when_some(
                     let branch_scene = region_scene_group.append_group(core)
                     let branch_a11y = region_a11y_group.append_group(core)
                     child_scope.on_cleanup(() => {
-                      branch_layout.detach()
-                      branch_scene.detach()
-                      branch_a11y.detach()
+                      branch_layout.detach(core)
+                      branch_scene.detach(core)
+                      branch_a11y.detach(core)
                     })
                     let child_ctx : ViewCtx = {
                       core,
@@ -1246,9 +1337,9 @@ pub fn ViewCtx::mount_dynamic(
       }
       None => ()
     }
-    region_layout_group.detach()
-    region_scene_group.detach()
-    region_a11y_group.detach()
+    region_layout_group.detach(core)
+    region_scene_group.detach(core)
+    region_a11y_group.detach(core)
   })
 
   ignore(
@@ -1275,9 +1366,9 @@ pub fn ViewCtx::mount_dynamic(
                   let branch_scene = region_scene_group.append_group(core)
                   let branch_a11y = region_a11y_group.append_group(core)
                   child_scope.on_cleanup(() => {
-                    branch_layout.detach()
-                    branch_scene.detach()
-                    branch_a11y.detach()
+                    branch_layout.detach(core)
+                    branch_scene.detach(core)
+                    branch_a11y.detach(core)
                   })
                   let child_ctx : ViewCtx = {
                     core,

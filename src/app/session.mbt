@@ -487,10 +487,21 @@ pub fn AppSession::new_with_runtime(
     next_hook_id: 1,
     next_slot_id: 1,
   }
-  let root_layout_slot = core.layout_slot_root_for(root_layout)
-  let root_scene_slot = core.scene_slot_root_for(scene.root())
-  let root_a11y_slot = core.a11y_slot_root_for(a11y.root_id())
-  root_scope.on_cleanup(() => core.clear_slot_roots())
+  let root_layout_slot = core
+    .layout_slot_root_for(root_layout)
+    .append_group(core)
+  let root_scene_slot = core
+    .scene_slot_root_for(scene.root())
+    .append_group(core)
+  let root_a11y_slot = core
+    .a11y_slot_root_for(a11y.root_id())
+    .append_group(core)
+  root_scope.on_cleanup(() => {
+    root_layout_slot.detach(core)
+    root_scene_slot.detach(core)
+    root_a11y_slot.detach(core)
+    core.clear_slot_roots()
+  })
   let ctx : ViewCtx = {
     core,
     owner: root_scope,

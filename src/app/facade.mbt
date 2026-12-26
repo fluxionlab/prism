@@ -665,39 +665,56 @@ pub fn ViewCtx::child_ctx(
   a11y_parent? : @a11y.A11yNodeId,
   scope? : @delta.OwnerScope,
 ) -> ViewCtx {
+  let core = self.core
   let resolved_scope = match scope {
     Some(s) => s
     None => self.owner
   }
+  if !resolved_scope.is_alive() {
+    let next_a11y_parent = match a11y_parent {
+      Some(a) => a
+      None => self.parent_a11y
+    }
+    return {
+      core,
+      owner: resolved_scope,
+      parent_layout: layout_parent,
+      parent_scene: scene_parent,
+      parent_a11y: next_a11y_parent,
+      parent_focus: @focus.FocusId::none(),
+      layout_slot: TreeSlotNode::new_dead(core),
+      scene_slot: TreeSlotNode::new_dead(core),
+      a11y_slot: TreeSlotNode::new_dead(core),
+      delegated_scroll_parent: self.delegated_scroll_parent,
+    }
+  }
   let next_layout_slot = if layout_parent == self.parent_layout {
-    self.layout_slot.append_group(self.core)
+    self.layout_slot.append_group(core)
   } else {
-    self.core.layout_slot_root_for(layout_parent).append_group(self.core)
+    core.layout_slot_root_for(layout_parent).append_group(core)
   }
   let next_scene_slot = if scene_parent == self.parent_scene {
-    self.scene_slot.append_group(self.core)
+    self.scene_slot.append_group(core)
   } else {
-    self.core.scene_slot_root_for(scene_parent).append_group(self.core)
+    core.scene_slot_root_for(scene_parent).append_group(core)
   }
   let (next_a11y_parent, next_a11y_slot) = match a11y_parent {
     Some(a) if a != self.parent_a11y =>
-      (a, self.core.a11y_slot_root_for(a).append_group(self.core))
-    _ => (self.parent_a11y, self.a11y_slot.append_group(self.core))
+      (a, core.a11y_slot_root_for(a).append_group(core))
+    _ => (self.parent_a11y, self.a11y_slot.append_group(core))
   }
   let next_focus_parent = register_focus_group(
-    self.core,
+    core,
     self.parent_focus,
     resolved_scope,
   )
-  if resolved_scope.is_alive() {
-    resolved_scope.on_cleanup(() => {
-      next_layout_slot.detach()
-      next_scene_slot.detach()
-      next_a11y_slot.detach()
-    })
-  }
+  resolved_scope.on_cleanup(() => {
+    next_layout_slot.detach(core)
+    next_scene_slot.detach(core)
+    next_a11y_slot.detach(core)
+  })
   {
-    core: self.core,
+    core,
     owner: resolved_scope,
     parent_layout: layout_parent,
     parent_scene: scene_parent,

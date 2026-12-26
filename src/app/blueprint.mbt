@@ -1697,11 +1697,12 @@ pub fn ViewCtx::with_a11y_parent(
 ) -> ViewCtx {
   let next_a11y_slot = if parent == self.parent_a11y {
     self.a11y_slot
+  } else if !self.owner.is_alive() {
+    TreeSlotNode::new_dead(self.core)
   } else {
-    let s = self.core.a11y_slot_root_for(parent).append_group(self.core)
-    if self.owner.is_alive() {
-      self.owner.on_cleanup(() => s.detach())
-    }
+    let core = self.core
+    let s = core.a11y_slot_root_for(parent).append_group(core)
+    self.owner.on_cleanup(() => s.detach(core))
     s
   }
   {
@@ -1774,8 +1775,15 @@ pub fn ViewCtx::register_a11y(
     scope=resolved_scope,
   )
   if track_in_slot && aid.is_valid() {
-    let leaf = self.a11y_slot.append_leaf(self.core, aid)
-    resolved_scope.on_cleanup(() => leaf.detach())
+    let core = self.core
+    let leaf = self.a11y_slot.append_leaf(core, aid)
+    resolved_scope.on_cleanup(() => {
+      leaf.detach(core)
+      core.release_a11y_slot_root(aid)
+    })
+  } else if aid.is_valid() && resolved_scope.is_alive() {
+    let core = self.core
+    resolved_scope.on_cleanup(() => core.release_a11y_slot_root(aid))
   }
   aid
 }
@@ -2014,10 +2022,11 @@ pub fn ViewCtx::component(self : ViewCtx, build : (ViewCtx) -> Unit) -> Unit {
         self.parent_focus,
         child_scope,
       )
+      let core = self.core
       child_scope.on_cleanup(() => {
-        comp_layout.detach()
-        comp_scene.detach()
-        comp_a11y.detach()
+        comp_layout.detach(core)
+        comp_scene.detach(core)
+        comp_a11y.detach(core)
       })
       let child_ctx : ViewCtx = {
         core: self.core,
@@ -2048,10 +2057,7 @@ pub struct BoxBuilder {
   priv a11y_node_ref : Ref[@a11y.A11yNodeId]
   priv a11y_id_ref : Ref[String]
   priv box_focus_group : @focus.FocusId
-  priv inner_layout_slot : TreeSlotNode[@layout.LayoutNodeId]
-  priv inner_scene_slot : TreeSlotNode[@locus.SceneNodeId]
   priv box_a11y_slot : TreeSlotNode[@a11y.A11yNodeId]
-  priv inner_a11y_slot_ref : Ref[TreeSlotNode[@a11y.A11yNodeId]?]
   priv a11y_leaf_ref : Ref[TreeSlotNode[@a11y.A11yNodeId]?]
   priv delegated_scroll_parent : Bool
 }
@@ -2061,7 +2067,6 @@ pub struct BoxBuilder {
 pub fn box(ctx : ViewCtx) -> BoxBuilder {
   let a11y_node_ref = Ref(@a11y.A11yNodeId::none())
   let a11y_id_ref = Ref("")
-  let inner_a11y_slot_ref : Ref[TreeSlotNode[@a11y.A11yNodeId]?] = Ref(None)
   let a11y_leaf_ref : Ref[TreeSlotNode[@a11y.A11yNodeId]?] = Ref(None)
   match ctx.core.rt.try_create_child_scope(owner=ctx.owner) {
     Some(scope) => {
@@ -2076,8 +2081,6 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
         owner=scope,
       )
       ctx.attach_layout_node(layout_node, scope)
-      let inner_layout_slot = ctx.core.layout_slot_root_for(layout_node)
-      let inner_scene_slot = ctx.core.scene_slot_root_for(scene_node)
       let box_a11y_slot = ctx.a11y_slot.append_group(ctx.core)
       let box_focus_group = register_focus_group(
         ctx.core,
@@ -2091,14 +2094,7 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
         if a11y_node_ref.val.is_valid() {
           core_ref.release_a11y_slot_root(a11y_node_ref.val)
         }
-        match inner_a11y_slot_ref.val {
-          Some(s) => {
-            s.detach()
-            inner_a11y_slot_ref.val = None
-          }
-          None => ()
-        }
-        box_a11y_slot.detach()
+        box_a11y_slot.detach(core_ref)
         a11y_leaf_ref.val = None
       })
       {
@@ -2110,10 +2106,7 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
         a11y_node_ref,
         a11y_id_ref,
         box_focus_group,
-        inner_layout_slot,
-        inner_scene_slot,
         box_a11y_slot,
-        inner_a11y_slot_ref,
         a11y_leaf_ref,
         delegated_scroll_parent: ctx.delegated_scroll_parent,
       }
@@ -2128,10 +2121,7 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
         a11y_node_ref,
         a11y_id_ref,
         box_focus_group: @focus.FocusId::none(),
-        inner_layout_slot: TreeSlotNode::new_dead(ctx.core),
-        inner_scene_slot: TreeSlotNode::new_dead(ctx.core),
         box_a11y_slot: TreeSlotNode::new_dead(ctx.core),
-        inner_a11y_slot_ref,
         a11y_leaf_ref,
         delegated_scroll_parent: ctx.delegated_scroll_parent,
       }
@@ -2265,7 +2255,7 @@ pub fn BoxBuilder::a11y(
     Some(scope) if scope.is_alive() && self.scene_node.is_valid() => {
       match self.a11y_leaf_ref.val {
         Some(prev_leaf) => {
-          prev_leaf.detach()
+          prev_leaf.detach(self.core)
           self.a11y_leaf_ref.val = None
         }
         None => ()
@@ -2336,27 +2326,44 @@ pub fn BoxBuilder::children(
   build : (ViewCtx) -> Unit,
 ) -> Unit {
   match self.scope {
-    Some(scope) if self.layout_node.is_valid() && self.scene_node.is_valid() => {
-      let (next_parent_a11y, next_a11y_slot) = if self.a11y_node_ref.val.is_valid() {
-        let slot = self.core.a11y_slot_root_for(self.a11y_node_ref.val)
-        self.inner_a11y_slot_ref.val = Some(slot)
-        (self.a11y_node_ref.val, slot)
+    Some(scope) if scope.is_alive() &&
+      self.layout_node.is_valid() &&
+      self.scene_node.is_valid() => {
+      let core = self.core
+      let inner_layout_group = core
+        .layout_slot_root_for(self.layout_node)
+        .append_group(core)
+      let inner_scene_group = core
+        .scene_slot_root_for(self.scene_node)
+        .append_group(core)
+      let (next_parent_a11y, next_a11y_slot, owns_a11y_group) = if self.a11y_node_ref.val.is_valid() {
+        let g = core
+          .a11y_slot_root_for(self.a11y_node_ref.val)
+          .append_group(core)
+        (self.a11y_node_ref.val, g, true)
       } else {
-        (self.parent_a11y, self.box_a11y_slot)
+        (self.parent_a11y, self.box_a11y_slot, false)
       }
+      scope.on_cleanup(() => {
+        inner_layout_group.detach(core)
+        inner_scene_group.detach(core)
+        if owns_a11y_group {
+          next_a11y_slot.detach(core)
+        }
+      })
       let child_ctx : ViewCtx = {
-        core: self.core,
+        core,
         owner: scope,
         parent_layout: self.layout_node,
         parent_scene: self.scene_node,
         parent_a11y: next_parent_a11y,
         parent_focus: self.box_focus_group,
-        layout_slot: self.inner_layout_slot,
-        scene_slot: self.inner_scene_slot,
+        layout_slot: inner_layout_group,
+        scene_slot: inner_scene_group,
         a11y_slot: next_a11y_slot,
         delegated_scroll_parent: self.delegated_scroll_parent,
       }
-      self.core.rt.untrack(() => scope.with_scope(() => build(child_ctx)))
+      core.rt.untrack(() => scope.with_scope(() => build(child_ctx)))
     }
     _ => ()
   }
@@ -2488,11 +2495,12 @@ pub fn text(
         content,
         owner=scope,
       )
-      let text_a11y_slot = ctx.a11y_slot.append_group(ctx.core)
+      let core_ref = ctx.core
+      let text_a11y_slot = ctx.a11y_slot.append_group(core_ref)
       scope.on_cleanup(() => {
         a11y_effect.val = None
         color_source.val = TextColorSource::Static(resolved_color)
-        text_a11y_slot.detach()
+        text_a11y_slot.detach(core_ref)
         a11y_leaf_ref.val = None
       })
       let scene_node = ctx.core.scene.create_node(
@@ -2674,7 +2682,7 @@ pub fn TextBuilder::a11y(
       }
       match self.a11y_leaf_ref.val {
         Some(prev_leaf) => {
-          prev_leaf.detach()
+          prev_leaf.detach(self.core)
           self.a11y_leaf_ref.val = None
         }
         None => ()
@@ -2706,8 +2714,12 @@ pub fn TextBuilder::a11y(
           let leaf = self.text_a11y_slot.append_leaf(self.core, aid)
           self.a11y_leaf_ref.val = Some(leaf)
         }
-        let a11y = self.core.a11y
-        scope.on_cleanup(() => ignore(a11y.unregister_node(aid)))
+        let core_ref = self.core
+        let a11y = core_ref.a11y
+        scope.on_cleanup(() => {
+          core_ref.release_a11y_slot_root(aid)
+          ignore(a11y.unregister_node(aid))
+        })
         if bind_value {
           let content_ref = self.content_fn
           let eff = scope.with_scope(() => {
@@ -2963,25 +2975,26 @@ pub fn button(
         ),
         scope~,
       )
-      let button_a11y_slot = ctx.a11y_slot.append_group(ctx.core)
+      let core_ref = ctx.core
+      let button_a11y_slot = ctx.a11y_slot.append_group(core_ref)
       let inner_layout_slot : TreeSlotNode[@layout.LayoutNodeId] = TreeSlotNode::new_root(
-        ctx.core,
+        core_ref,
       )
       let inner_scene_slot : TreeSlotNode[@locus.SceneNodeId] = TreeSlotNode::new_root(
-        ctx.core,
+        core_ref,
       )
       let inner_a11y_slot : TreeSlotNode[@a11y.A11yNodeId] = TreeSlotNode::new_root(
-        ctx.core,
+        core_ref,
       )
-      let cursors = ctx.core.cursors
+      let cursors = core_ref.cursors
       scope.on_cleanup(() => {
         disabled_effect.val = None
         a11y_effect.val = None
         ignore(cursors.clear_cursor(scene_node))
-        inner_layout_slot.detach()
-        inner_scene_slot.detach()
-        inner_a11y_slot.detach()
-        button_a11y_slot.detach()
+        inner_layout_slot.detach(core_ref)
+        inner_scene_slot.detach(core_ref)
+        inner_a11y_slot.detach(core_ref)
+        button_a11y_slot.detach(core_ref)
         a11y_leaf_ref.val = None
       })
       ctx.attach_scene_node(scene_node, scope)
@@ -3456,7 +3469,7 @@ pub fn ButtonBuilder::a11y(
       }
       match self.a11y_leaf_ref.val {
         Some(prev_leaf) => {
-          prev_leaf.detach()
+          prev_leaf.detach(self.core)
           self.a11y_leaf_ref.val = None
         }
         None => ()
@@ -3551,8 +3564,12 @@ pub fn ButtonBuilder::a11y(
           let leaf = self.button_a11y_slot.append_leaf(self.core, aid)
           self.a11y_leaf_ref.val = Some(leaf)
         }
-        let a11y = self.core.a11y
-        scope.on_cleanup(() => ignore(a11y.unregister_node(aid)))
+        let core_ref = self.core
+        let a11y = core_ref.a11y
+        scope.on_cleanup(() => {
+          core_ref.release_a11y_slot_root(aid)
+          ignore(a11y.unregister_node(aid))
+        })
         if name is None {
           let lbl_ref = self.label_fn
           let eff = scope.with_scope(() => {
