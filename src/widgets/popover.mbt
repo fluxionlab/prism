@@ -50,6 +50,32 @@ pub fn PopoverConfig::new(
 }
 
 ///|
+/// Runtime theme colors for `Popover`.
+#derive(Eq, Debug)
+pub(all) struct PopoverThemeColors {
+  background_color : @locus.Color
+  border_color : @locus.Color?
+}
+
+///|
+pub fn PopoverThemeColors::new(
+  background_color~ : @locus.Color = @locus.Color::from_rgb8(250, 251, 253),
+  border_color~ : @locus.Color? = Some(@locus.Color::from_rgb8(204, 210, 220)),
+) -> PopoverThemeColors {
+  { background_color, border_color }
+}
+
+///|
+pub fn PopoverThemeColors::from_config(
+  config : PopoverConfig,
+) -> PopoverThemeColors {
+  {
+    background_color: config.background_color,
+    border_color: config.border_color,
+  }
+}
+
+///|
 /// Deterministic counters for `Popover` lifecycle events.
 #derive(Eq, Debug)
 pub(all) struct PopoverStats {
@@ -78,10 +104,11 @@ priv struct ActivePopover {
 pub struct Popover {
   priv layer : OverlayLayer
   priv scope : @delta.OwnerScope
-  priv config : PopoverConfig
+  priv mut config : PopoverConfig
   priv on_open : @delta.ScopedCell[(@locus.Rect, OverlayPlacement) -> Unit]
   priv on_close : @delta.ScopedCallback[OverlayDismissReason, Unit]
   priv mut active : ActivePopover?
+  priv mut theme_effect : @delta.EffectHandle?
   priv binding_disposers : Map[Int32, () -> Unit]
   priv mut next_binding_id : Int32
   priv mut open_count : Int32
@@ -125,6 +152,7 @@ pub fn Popover::try_new(
     on_open: on_open_slot,
     on_close: on_close_slot,
     active: None,
+    theme_effect: None,
     binding_disposers: Map([]),
     next_binding_id: 1,
     open_count: 0,
@@ -135,6 +163,13 @@ pub fn Popover::try_new(
   let reg_id = layer.register_child(() => pop.dispose())
   pop_scope.on_cleanup(() => {
     pop.disposed = true
+    match pop.theme_effect {
+      Some(eff) => {
+        eff.dispose()
+        pop.theme_effect = None
+      }
+      None => ()
+    }
     layer.unregister_child(reg_id)
     let bdisposers : Array[() -> Unit] = []
     pop.binding_disposers.each((_, f) => bdisposers.push(f))
@@ -455,6 +490,95 @@ pub fn Popover::current_placement(self : Popover) -> OverlayPlacement? {
 ///|
 pub fn Popover::backdrop_policy(self : Popover) -> BackdropPolicy {
   self.config.backdrop
+}
+
+///|
+/// Returns the current theme colors configured on this `Popover`.
+pub fn Popover::theme_colors(self : Popover) -> PopoverThemeColors {
+  PopoverThemeColors::from_config(self.config)
+}
+
+///|
+/// Updates `Popover` theme colors in place, synchronously refreshing the live
+/// panel visual when open with zero subtree rebuild or layout invalidation.
+pub fn Popover::set_theme_colors(
+  self : Popover,
+  colors : PopoverThemeColors,
+) -> Unit {
+  if self.is_disposed() {
+    return
+  }
+  if self.config.background_color == colors.background_color &&
+    self.config.border_color == colors.border_color {
+    return
+  }
+  self.config = {
+    ..self.config,
+    background_color: colors.background_color,
+    border_color: colors.border_color,
+  }
+  match self.active {
+    Some(active) if self.layer.scene.contains(active.panel_scene) =>
+      ignore(
+        self.layer.scene.set_visual(
+          active.panel_scene,
+          build_panel_visual(
+            self.config.background_color,
+            self.config.border_color,
+            self.config.corner_radius,
+            @locus.PointerEvents::Auto,
+          ),
+        ),
+      )
+    _ => ()
+  }
+}
+
+///|
+/// Reactively binds this `Popover`'s theme colors inside its `OwnerScope`.
+/// Calling `bind_theme_colors` again disposes the previous binding effect.
+pub fn Popover::bind_theme_colors(
+  self : Popover,
+  get_colors : () -> PopoverThemeColors,
+  scheduler? : &@delta.Scheduler,
+) -> Unit {
+  if self.is_disposed() {
+    return
+  }
+  match self.theme_effect {
+    Some(prev) => {
+      prev.dispose()
+      self.theme_effect = None
+    }
+    None => ()
+  }
+  let rt = self.layer.rt
+  let eff = self.scope.with_scope(() => {
+    match scheduler {
+      Some(sched) =>
+        @delta.autorun_with_options(rt, scheduler=sched, _ctx => {
+          if self.is_disposed() {
+            return
+          }
+          let colors = get_colors()
+          rt.untrack(() => self.set_theme_colors(colors))
+        })
+      None =>
+        @delta.autorun(rt, () => {
+          if self.is_disposed() {
+            return
+          }
+          let colors = get_colors()
+          rt.untrack(() => self.set_theme_colors(colors))
+        })
+    }
+  })
+  if self.is_disposed() {
+    eff.dispose()
+    self.theme_effect = None
+  } else {
+    self.theme_effect = Some(eff)
+  }
 }
 
 ///|

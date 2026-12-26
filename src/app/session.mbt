@@ -1466,8 +1466,9 @@ pub fn AppSession::dispatch_event_only(
       CaretBlinkTick => {
         // Touches ONLY `scene_caret` visibility when idle (zero layout/remeasure, <1000 px² in 4K).
         match self.core.focused_editor() {
-          Some(ed) => ignore(ed.view.toggle_caret_blink())
-          None => ()
+          Some(ed) if !ed.view.is_read_only() =>
+            ignore(ed.view.toggle_caret_blink())
+          _ => ()
         }
         // Step active smooth scrolls / already-due timers at the current clock
         // without forging or advancing `clock_ms` (`D-04`, `N-02`).
@@ -1499,7 +1500,7 @@ pub fn AppSession::dispatch_event_only(
         rep_len~,
       ) =>
         match self.core.focused_editor() {
-          Some(ed) => {
+          Some(ed) if !ed.view.is_read_only() => {
             let sub_start = if sub_sel_start < 0 { 0 } else { sub_sel_start }
             let sub_end = saturating_range_end(sub_start, sub_sel_len)
             let is_cancel = match ed.view.state().composition() {
@@ -1530,11 +1531,11 @@ pub fn AppSession::dispatch_event_only(
               }
             })
           }
-          None => ()
+          _ => ()
         }
       ImeUpdateComposition(text~, cursor_pos~) =>
         match self.core.focused_editor() {
-          Some(ed) => {
+          Some(ed) if !ed.view.is_read_only() => {
             let safe_pos = if cursor_pos < 0 { 0 } else { cursor_pos }
             let is_cancel = match ed.view.state().composition() {
               Some(c) => text.is_empty() && c.original_replaced_text.is_empty()
@@ -1544,27 +1545,27 @@ pub fn AppSession::dispatch_event_only(
               ed.view.update_composition(text, safe_pos)
             })
           }
-          None => ()
+          _ => ()
         }
       ImeUnmarkText =>
         match self.core.focused_editor() {
-          Some(ed) =>
+          Some(ed) if !ed.view.is_read_only() =>
             self.core.with_editor_user_edit(ed.id, () => {
               ignore(ed.view.unmark_text())
             })
-          None => ()
+          _ => ()
         }
       ImeCancelComposition =>
         match self.core.focused_editor() {
-          Some(ed) =>
+          Some(ed) if !ed.view.is_read_only() =>
             self.core.with_editor_user_edit(ed.id, is_cancel=true, () => {
               ignore(ed.view.cancel_composition())
             })
-          None => ()
+          _ => ()
         }
       ImeInsertText(text~, rep_start~, rep_len~) =>
         match self.core.focused_editor() {
-          Some(ed) =>
+          Some(ed) if !ed.view.is_read_only() =>
             self.core.with_editor_user_edit(ed.id, () => {
               if rep_start < 0 {
                 ignore(ed.view.insert_text(text))
@@ -1578,7 +1579,7 @@ pub fn AppSession::dispatch_event_only(
                 )
               }
             })
-          None => ()
+          _ => ()
         }
       WorkspaceAction(action~, arg0~, arg1~) => {
         let hooks = self.core.workspace_hooks.copy()
@@ -1588,11 +1589,11 @@ pub fn AppSession::dispatch_event_only(
       }
       ClipboardPaste(text~) =>
         match self.core.focused_editor() {
-          Some(ed) =>
+          Some(ed) if !ed.view.is_read_only() =>
             self.core.with_editor_user_edit(ed.id, () => {
               ignore(ed.view.paste(text))
             })
-          None => ()
+          _ => ()
         }
       A11yAction(node_id~, action~, text~) =>
         match
@@ -1845,6 +1846,13 @@ pub fn AppSession::destroy_wire(
         Some(eff) => {
           eff.dispose()
           ed.bind_secure_effect.val = None
+        }
+        None => ()
+      }
+      match ed.bind_style_effect.val {
+        Some(eff) => {
+          eff.dispose()
+          ed.bind_style_effect.val = None
         }
         None => ()
       }
@@ -2427,7 +2435,7 @@ pub fn AppSession::query_interaction_state(
   }
   let (has_ed, has_marked, m_start, m_len, s_start, s_len, cand_valid, cand_rect
   ) = match self.core.focused_editor() {
-    Some(ed) => {
+    Some(ed) if !ed.view.is_read_only() => {
       let st = ed.view.state()
       let sel = st.selected_range()
       let (hm, ms, ml) = match st.marked_range() {
@@ -2440,7 +2448,7 @@ pub fn AppSession::query_interaction_state(
       }
       (true, hm, ms, ml, sel.start, sel.len(), cv, cr)
     }
-    None =>
+    _ =>
       (false, false, 0, 0, 0, 0, false, @locus.Rect::new(0.0, 0.0, 0.0, 0.0))
   }
   {

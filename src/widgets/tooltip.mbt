@@ -85,6 +85,35 @@ pub fn TooltipConfig::new(
 }
 
 ///|
+/// Runtime theme colors for `Tooltip`.
+#derive(Eq, Debug)
+pub(all) struct TooltipThemeColors {
+  background_color : @locus.Color
+  border_color : @locus.Color?
+  text_color : @locus.Color
+}
+
+///|
+pub fn TooltipThemeColors::new(
+  background_color~ : @locus.Color = @locus.Color::from_rgb8(34, 38, 46),
+  border_color~ : @locus.Color? = Some(@locus.Color::from_rgb8(64, 70, 82)),
+  text_color~ : @locus.Color = @locus.Color::from_rgb8(248, 250, 252),
+) -> TooltipThemeColors {
+  { background_color, border_color, text_color }
+}
+
+///|
+pub fn TooltipThemeColors::from_config(
+  config : TooltipConfig,
+) -> TooltipThemeColors {
+  {
+    background_color: config.background_color,
+    border_color: config.border_color,
+    text_color: config.text_color,
+  }
+}
+
+///|
 /// Deterministic counters for `Tooltip` transitions.
 #derive(Eq, Debug)
 pub(all) struct TooltipStats {
@@ -121,7 +150,7 @@ priv struct TooltipSession {
 pub struct Tooltip {
   priv layer : OverlayLayer
   priv scope : @delta.OwnerScope
-  priv config : TooltipConfig
+  priv mut config : TooltipConfig
   priv clock : @delta.ScopedCell[() -> Int64]
   priv on_open : @delta.ScopedCell[
     (String, @locus.Rect, OverlayPlacement) -> Unit,
@@ -131,6 +160,7 @@ pub struct Tooltip {
   priv mut uses_layer_clock : Bool
   priv mut phase : TooltipPhase
   priv mut session : TooltipSession?
+  priv mut theme_effect : @delta.EffectHandle?
   priv binding_disposers : Map[Int32, () -> Unit]
   priv mut next_binding_id : Int32
   priv mut pending_count : Int32
@@ -195,6 +225,7 @@ pub fn Tooltip::try_new(
     uses_layer_clock,
     phase: Hidden,
     session: None,
+    theme_effect: None,
     binding_disposers: Map([]),
     next_binding_id: 1,
     pending_count: 0,
@@ -220,6 +251,13 @@ pub fn Tooltip::try_new(
   )
   tip_scope.on_cleanup(() => {
     tip.disposed = true
+    match tip.theme_effect {
+      Some(eff) => {
+        eff.dispose()
+        tip.theme_effect = None
+      }
+      None => ()
+    }
     layer.unregister_child(reg_id)
     layer.unregister_tooltip_timer(timer_reg_id)
     let bdisposers : Array[() -> Unit] = []
@@ -806,6 +844,129 @@ pub fn Tooltip::current_placement(self : Tooltip) -> OverlayPlacement? {
 ///|
 pub fn Tooltip::now_ms(self : Tooltip) -> Int64 {
   self.now_ms
+}
+
+///|
+/// Returns the current theme colors configured on this `Tooltip`.
+pub fn Tooltip::theme_colors(self : Tooltip) -> TooltipThemeColors {
+  TooltipThemeColors::from_config(self.config)
+}
+
+///|
+/// Updates `Tooltip` theme colors in place, synchronously refreshing the live
+/// popup panel and label text visuals when open with zero subtree rebuild or
+/// layout invalidation.
+pub fn Tooltip::set_theme_colors(
+  self : Tooltip,
+  colors : TooltipThemeColors,
+) -> Unit {
+  if self.is_disposed() {
+    return
+  }
+  if self.config.background_color == colors.background_color &&
+    self.config.border_color == colors.border_color &&
+    self.config.text_color == colors.text_color {
+    return
+  }
+  self.config = {
+    ..self.config,
+    background_color: colors.background_color,
+    border_color: colors.border_color,
+    text_color: colors.text_color,
+  }
+  if self.phase != Open {
+    return
+  }
+  match self.session {
+    None => ()
+    Some(sess) => {
+      let cfg = self.config
+      match sess.popup_scene {
+        Some(popup_scene) if self.layer.scene.contains(popup_scene) => {
+          let popup_size = match self.layer.scene.rect(popup_scene) {
+            Some(r) => r.size()
+            None => sess.size
+          }
+          let clip = @locus.ClipShape::rect(
+            @locus.Rect::from_origin_size(@locus.Vec2::zero(), popup_size),
+          )
+          ignore(
+            self.layer.scene.set_visual(
+              popup_scene,
+              build_panel_visual(
+                cfg.background_color,
+                cfg.border_color,
+                cfg.corner_radius,
+                @locus.PointerEvents::None,
+                shadows=cfg.shadows,
+              ).with_clip(clip),
+            ),
+          )
+        }
+        _ => ()
+      }
+      match sess.text_scene {
+        Some(text_scene) if self.layer.scene.contains(text_scene) =>
+          ignore(
+            self.layer.scene.set_visual(
+              text_scene,
+              @locus.NodeVisual::from_text_run(
+                @locus.TextRunVisual::new(cfg.text_color),
+                pointer_events=@locus.PointerEvents::None,
+              ),
+            ),
+          )
+        _ => ()
+      }
+    }
+  }
+}
+
+///|
+/// Reactively binds this `Tooltip`'s theme colors inside its `OwnerScope`.
+/// Calling `bind_theme_colors` again disposes the previous binding effect.
+pub fn Tooltip::bind_theme_colors(
+  self : Tooltip,
+  get_colors : () -> TooltipThemeColors,
+  scheduler? : &@delta.Scheduler,
+) -> Unit {
+  if self.is_disposed() {
+    return
+  }
+  match self.theme_effect {
+    Some(prev) => {
+      prev.dispose()
+      self.theme_effect = None
+    }
+    None => ()
+  }
+  let rt = self.layer.rt
+  let eff = self.scope.with_scope(() => {
+    match scheduler {
+      Some(sched) =>
+        @delta.autorun_with_options(rt, scheduler=sched, _ctx => {
+          if self.is_disposed() {
+            return
+          }
+          let colors = get_colors()
+          rt.untrack(() => self.set_theme_colors(colors))
+        })
+      None =>
+        @delta.autorun(rt, () => {
+          if self.is_disposed() {
+            return
+          }
+          let colors = get_colors()
+          rt.untrack(() => self.set_theme_colors(colors))
+        })
+    }
+  })
+  if self.is_disposed() {
+    eff.dispose()
+    self.theme_effect = None
+  } else {
+    self.theme_effect = Some(eff)
+  }
 }
 
 ///|

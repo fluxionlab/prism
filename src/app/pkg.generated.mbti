@@ -257,9 +257,11 @@ pub struct ButtonBuilder {
 pub fn ButtonBuilder::a11y(Self, name? : String, focus_node? : @focus.FocusId, state_flags? : Int32, extra_actions? : Int32, on_action? : (@a11y.A11yAction) -> Bool) -> Unit
 pub fn ButtonBuilder::a11y_id(Self, String) -> Self
 pub fn ButtonBuilder::a11y_node(Self) -> @a11y.A11yNodeId
+pub fn ButtonBuilder::bind_colors(Self, normal~ : () -> @math.Color, hover~ : () -> @math.Color, pressed~ : () -> @math.Color, disabled? : () -> @math.Color) -> Unit
 pub fn ButtonBuilder::bind_disabled(Self, () -> Bool) -> Unit
 pub fn ButtonBuilder::bind_normal_color(Self, () -> @math.Color) -> Unit
 pub fn ButtonBuilder::bind_style(Self, () -> @style.BoxStyle) -> Unit
+pub fn ButtonBuilder::bind_text_color(Self, () -> @math.Color) -> Unit
 pub fn ButtonBuilder::colors(Self, normal~ : @math.Color, hover~ : @math.Color, pressed~ : @math.Color) -> Unit
 pub fn ButtonBuilder::cursor(Self, @wire.CursorKind) -> Unit
 pub fn ButtonBuilder::disabled(Self, Bool) -> Unit
@@ -509,6 +511,7 @@ pub struct MountedTextEditor {
   // private fields
 }
 pub fn MountedTextEditor::bind_secure(Self, () -> Bool) -> Unit
+pub fn MountedTextEditor::bind_style(Self, () -> @editor.EditorViewStyle) -> Unit
 pub fn MountedTextEditor::bind_value(Self, () -> String) -> Unit
 pub fn MountedTextEditor::handle(Self) -> Self
 pub fn MountedTextEditor::mount(Self) -> Unit

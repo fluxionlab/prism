@@ -126,6 +126,7 @@ priv struct RegisteredEditor {
   on_submit : @delta.ScopedAction
   bind_value_effect : Ref[@delta.EffectHandle?]
   bind_secure_effect : Ref[@delta.EffectHandle?]
+  bind_style_effect : Ref[@delta.EffectHandle?]
   mut seen_view_committed_seq : Int64
   mut seen_view_display_seq : Int64
 }
@@ -513,10 +514,8 @@ fn AppCore::has_focused_text_editor(self : AppCore) -> Bool {
 
 ///|
 fn AppCore::has_focused_editable_text_editor(self : AppCore) -> Bool {
-  // M-03 seam: once `EditorConfig.read_only` (`TextEditorView::is_read_only`)
-  // lands in M-03, filter with `!ed.view.is_read_only()` here.
   match self.focused_editor() {
-    Some(_ed) => true
+    Some(ed) => !ed.view.is_read_only()
     None => false
   }
 }
@@ -565,15 +564,22 @@ fn AppCore::handle_editor_key_event(
   let mods = ev.modifiers()
   let platform = self.focus.platform()
   let key = ev.key()
+  let is_read_only = view.is_read_only()
 
   // Platform-aware shortcuts (`Cmd` on macOS, `Ctrl` on Windows)
   if @focus.ShortcutModifiers::primary().matches(platform, mods) {
     if key == @focus.KeyCode::char("z") {
+      if is_read_only {
+        return
+      }
       self.with_editor_user_edit(ed_id, () => ignore(view.undo()))
       ctx.consume()
       ctx.stop_propagation()
       return
     } else if key == @focus.KeyCode::char("y") {
+      if is_read_only {
+        return
+      }
       if platform == @focus.PlatformKind::MacOS && !view.state().can_redo() {
         return
       }
@@ -595,6 +601,9 @@ fn AppCore::handle_editor_key_event(
       ctx.stop_propagation()
       return
     } else if key == @focus.KeyCode::char("x") {
+      if is_read_only {
+        return
+      }
       self.with_editor_user_edit(ed_id, () => {
         match view.cut() {
           Some(cut_text) => ignore(self.write_clipboard(cut_text))
@@ -605,6 +614,9 @@ fn AppCore::handle_editor_key_event(
       ctx.stop_propagation()
       return
     } else if key == @focus.KeyCode::char("v") {
+      if is_read_only {
+        return
+      }
       match self.read_clipboard() {
         Some(pasted) =>
           self.with_editor_user_edit(ed_id, () => ignore(view.paste(pasted)))
@@ -617,6 +629,9 @@ fn AppCore::handle_editor_key_event(
   }
   if @focus.ShortcutModifiers::primary(shift=true).matches(platform, mods) &&
     key == @focus.KeyCode::char("z") {
+    if is_read_only {
+      return
+    }
     self.with_editor_user_edit(ed_id, () => ignore(view.redo()))
     ctx.consume()
     ctx.stop_propagation()
@@ -643,6 +658,9 @@ fn AppCore::handle_editor_key_event(
       ctx.stop_propagation()
       return
     } else if key == @focus.KeyCode::char("k") && !mods.shift() {
+      if is_read_only {
+        return
+      }
       self.with_editor_user_edit(ed_id, () => ignore(view.delete_to_line_end()))
       ctx.consume()
       ctx.stop_propagation()
@@ -664,28 +682,30 @@ fn AppCore::handle_editor_key_event(
   }
   let mut handled = false
   match key {
-    Backspace => {
-      self.with_editor_user_edit(ed_id, () => {
-        if is_mac_cmd {
-          ignore(view.delete_to_line_start())
-        } else if word_mod {
-          ignore(view.delete_word_backward())
-        } else {
-          ignore(view.delete_backward())
-        }
-      })
-      handled = true
-    }
-    Delete => {
-      self.with_editor_user_edit(ed_id, () => {
-        if word_mod {
-          ignore(view.delete_word_forward())
-        } else {
-          ignore(view.delete_forward())
-        }
-      })
-      handled = true
-    }
+    Backspace =>
+      if !is_read_only {
+        self.with_editor_user_edit(ed_id, () => {
+          if is_mac_cmd {
+            ignore(view.delete_to_line_start())
+          } else if word_mod {
+            ignore(view.delete_word_backward())
+          } else {
+            ignore(view.delete_backward())
+          }
+        })
+        handled = true
+      }
+    Delete =>
+      if !is_read_only {
+        self.with_editor_user_edit(ed_id, () => {
+          if word_mod {
+            ignore(view.delete_word_forward())
+          } else {
+            ignore(view.delete_forward())
+          }
+        })
+        handled = true
+      }
     ArrowLeft => {
       self.with_editor_user_edit(ed_id, () => {
         if is_mac_cmd {
@@ -765,29 +785,31 @@ fn AppCore::handle_editor_key_event(
         handled = true
       }
     Enter =>
-      if !view.state().is_single_line() {
-        self.with_editor_user_edit(ed_id, () => ignore(view.insert_newline()))
-        handled = true
-      } else if ev.kind() == @focus.KeyEventKind::Down &&
-        !view.state().has_marked_text() &&
-        !mods.shift() &&
-        !mods.ctrl() &&
-        !mods.alt() &&
-        !mods.meta() {
-        match self.find_editor(ed_id) {
-          Some(ed) => if ed.on_submit.run() { handled = true }
-          None => ()
+      if !is_read_only {
+        if !view.state().is_single_line() {
+          self.with_editor_user_edit(ed_id, () => ignore(view.insert_newline()))
+          handled = true
+        } else if ev.kind() == @focus.KeyEventKind::Down &&
+          !view.state().has_marked_text() &&
+          !mods.shift() &&
+          !mods.ctrl() &&
+          !mods.alt() &&
+          !mods.meta() {
+          match self.find_editor(ed_id) {
+            Some(ed) => if ed.on_submit.run() { handled = true }
+            None => ()
+          }
         }
       }
     Escape =>
-      if view.state().has_marked_text() {
+      if !is_read_only && view.state().has_marked_text() {
         self.with_editor_user_edit(ed_id, is_cancel=true, () => {
           ignore(view.cancel_composition())
         })
         handled = true
       }
     Space =>
-      if !mods.meta() && (!mods.ctrl() || mods.alt()) {
+      if !is_read_only && !mods.meta() && (!mods.ctrl() || mods.alt()) {
         let resolved_text = if !mods.ctrl() &&
           !mods.alt() &&
           ev.text().length() == 0 {
@@ -803,7 +825,8 @@ fn AppCore::handle_editor_key_event(
         }
       }
     Char(_) =>
-      if !mods.meta() &&
+      if !is_read_only &&
+        !mods.meta() &&
         (!mods.ctrl() || mods.alt()) &&
         is_printable_editor_text(ev.text()) {
         self.with_editor_user_edit(ed_id, () => {
@@ -837,6 +860,7 @@ fn AppCore::register_editor_with_id(
   let on_submit = @delta.ScopedAction::empty(self.rt, owner=scope)
   let bind_value_effect : Ref[@delta.EffectHandle?] = Ref(None)
   let bind_secure_effect : Ref[@delta.EffectHandle?] = Ref(None)
+  let bind_style_effect : Ref[@delta.EffectHandle?] = Ref(None)
   let (init_cseq, init_dseq) = view.internal_text_change_seqs()
   self.editors.push({
     id,
@@ -848,6 +872,7 @@ fn AppCore::register_editor_with_id(
     on_submit,
     bind_value_effect,
     bind_secure_effect,
+    bind_style_effect,
     seen_view_committed_seq: init_cseq,
     seen_view_display_seq: init_dseq,
   })
@@ -886,6 +911,13 @@ fn AppCore::register_editor_with_id(
       Some(eff) => {
         eff.dispose()
         bind_secure_effect.val = None
+      }
+      None => ()
+    }
+    match bind_style_effect.val {
+      Some(eff) => {
+        eff.dispose()
+        bind_style_effect.val = None
       }
       None => ()
     }
@@ -2866,8 +2898,11 @@ pub struct ButtonBuilder {
   priv normal_color : Ref[@locus.Color]
   priv normal_color_fn : @delta.ScopedCell[() -> @locus.Color]
   priv hover_color : Ref[@locus.Color]
+  priv hover_color_fn : @delta.ScopedCell[() -> @locus.Color]
   priv pressed_color : Ref[@locus.Color]
+  priv pressed_color_fn : @delta.ScopedCell[() -> @locus.Color]
   priv disabled_color : Ref[@locus.Color]
+  priv disabled_color_fn : @delta.ScopedCell[() -> @locus.Color]
   priv enabled_cursor : Ref[@wire.CursorKind]
   priv radii_ref : Ref[@locus.CornerRadii]
   priv stroke_ref : Ref[@locus.StrokeStyle?]
@@ -2884,8 +2919,11 @@ fn ButtonBuilder::install_visual_binding(self : ButtonBuilder) -> Unit {
       let normal_c = self.normal_color
       let normal_fn = self.normal_color_fn
       let hover_c = self.hover_color
+      let hover_fn = self.hover_color_fn
       let pressed_c = self.pressed_color
+      let pressed_fn = self.pressed_color_fn
       let disabled_c = self.disabled_color
+      let disabled_fn = self.disabled_color_fn
       let radii = self.radii_ref
       let stroke = self.stroke_ref
       ignore(
@@ -2895,18 +2933,26 @@ fn ButtonBuilder::install_visual_binding(self : ButtonBuilder) -> Unit {
             let is_disabled = disabled_atom.get()
             let is_pressed = pressed.get()
             let is_hovered = hovered.get()
-            let base = match normal_fn.get() {
-              Some(f) => f()
-              None => normal_c.val
-            }
             let fill_color = if is_disabled {
-              disabled_c.val
+              match disabled_fn.get() {
+                Some(f) => f()
+                None => disabled_c.val
+              }
             } else if is_pressed {
-              pressed_c.val
+              match pressed_fn.get() {
+                Some(f) => f()
+                None => pressed_c.val
+              }
             } else if is_hovered {
-              hover_c.val
+              match hover_fn.get() {
+                Some(f) => f()
+                None => hover_c.val
+              }
             } else {
-              base
+              match normal_fn.get() {
+                Some(f) => f()
+                None => normal_c.val
+              }
             }
             @locus.NodeVisual::from_box(
               @locus.BoxVisual::solid(
@@ -3007,6 +3053,18 @@ pub fn button(
     Some(scope) => {
       let label_fn = @delta.ScopedCell::new(ctx.core.rt, label, owner=scope)
       let normal_color_fn : @delta.ScopedCell[() -> @locus.Color] = @delta.ScopedCell::empty(
+        ctx.core.rt,
+        owner=scope,
+      )
+      let hover_color_fn : @delta.ScopedCell[() -> @locus.Color] = @delta.ScopedCell::empty(
+        ctx.core.rt,
+        owner=scope,
+      )
+      let pressed_color_fn : @delta.ScopedCell[() -> @locus.Color] = @delta.ScopedCell::empty(
+        ctx.core.rt,
+        owner=scope,
+      )
+      let disabled_color_fn : @delta.ScopedCell[() -> @locus.Color] = @delta.ScopedCell::empty(
         ctx.core.rt,
         owner=scope,
       )
@@ -3162,8 +3220,11 @@ pub fn button(
         normal_color,
         normal_color_fn,
         hover_color,
+        hover_color_fn,
         pressed_color,
+        pressed_color_fn,
         disabled_color,
+        disabled_color_fn,
         enabled_cursor,
         radii_ref,
         stroke_ref,
@@ -3202,8 +3263,14 @@ pub fn button(
         normal_color,
         normal_color_fn: @delta.ScopedCell::empty(ctx.core.rt, owner=ctx.owner),
         hover_color,
+        hover_color_fn: @delta.ScopedCell::empty(ctx.core.rt, owner=ctx.owner),
         pressed_color,
+        pressed_color_fn: @delta.ScopedCell::empty(ctx.core.rt, owner=ctx.owner),
         disabled_color,
+        disabled_color_fn: @delta.ScopedCell::empty(
+          ctx.core.rt,
+          owner=ctx.owner,
+        ),
         enabled_cursor,
         radii_ref,
         stroke_ref,
@@ -3250,8 +3317,36 @@ pub fn ButtonBuilder::colors(
   self.normal_color.val = normal
   self.normal_color_fn.clear()
   self.hover_color.val = hover
+  self.hover_color_fn.clear()
   self.pressed_color.val = pressed
+  self.pressed_color_fn.clear()
   self.install_visual_binding()
+}
+
+///|
+/// Binds reactive normal, hover, pressed, and optional disabled fill colors
+/// directly to `@locus.SceneGraph` without triggering `@layout` relayout or
+/// text remeasurement. All closures are owned by the button's `OwnerScope`.
+pub fn ButtonBuilder::bind_colors(
+  self : ButtonBuilder,
+  normal~ : () -> @locus.Color,
+  hover~ : () -> @locus.Color,
+  pressed~ : () -> @locus.Color,
+  disabled? : () -> @locus.Color,
+) -> Unit {
+  match self.scope {
+    Some(scope) if scope.is_alive() => {
+      ignore(self.normal_color_fn.set(normal))
+      ignore(self.hover_color_fn.set(hover))
+      ignore(self.pressed_color_fn.set(pressed))
+      match disabled {
+        Some(f) => ignore(self.disabled_color_fn.set(f))
+        None => self.disabled_color_fn.clear()
+      }
+      self.install_visual_binding()
+    }
+    _ => ()
+  }
 }
 
 ///|
@@ -3277,6 +3372,16 @@ pub fn ButtonBuilder::text_color(
   c : @locus.Color,
 ) -> Unit {
   self.label_builder.color(c)
+}
+
+///|
+/// Binds a reactive button label text color directly to `@locus.SceneGraph`
+/// without triggering `@layout` relayout or text remeasurement.
+pub fn ButtonBuilder::bind_text_color(
+  self : ButtonBuilder,
+  getter : () -> @locus.Color,
+) -> Unit {
+  self.label_builder.bind_color(getter)
 }
 
 ///|
@@ -3312,6 +3417,7 @@ pub fn ButtonBuilder::disabled_color(
   c : @locus.Color,
 ) -> Unit {
   self.disabled_color.val = c
+  self.disabled_color_fn.clear()
   self.install_visual_binding()
 }
 

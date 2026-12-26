@@ -1137,6 +1137,47 @@ pub fn MountedTextEditor::bind_secure(
 }
 
 ///|
+/// Reactively binds this editor's `EditorViewStyle` via
+/// `@delta.autorun_with_options` on the session scheduler. Color-only theme
+/// transitions preserve text, scroll offset, caret, selection, Undo/Redo
+/// history, and active IME composition without dirtying layout. Calling
+/// `bind_style` again disposes the previous binding effect. Safe no-op on a
+/// dead scope, disposed view, or disposed session.
+pub fn MountedTextEditor::bind_style(
+  self : MountedTextEditor,
+  getter : () -> @editor.EditorViewStyle,
+) -> Unit {
+  if !self.owner.is_alive() || !self.view.is_alive() || self.core.disposed {
+    return
+  }
+  match self.core.find_editor(self.editor_id) {
+    Some(ed) => {
+      match ed.bind_style_effect.val {
+        Some(prev) => {
+          prev.dispose()
+          ed.bind_style_effect.val = None
+        }
+        None => ()
+      }
+      let view = self.view
+      let eff = self.owner.with_scope(() => {
+        @delta.autorun_with_options(
+          self.core.rt,
+          scheduler=self.core.scheduler,
+          _ctx => {
+            if view.is_alive() {
+              view.set_style(getter())
+            }
+          },
+        )
+      })
+      ed.bind_style_effect.val = Some(eff)
+    }
+    None => ()
+  }
+}
+
+///|
 /// Registers a callback invoked whenever user/host interaction changes the
 /// editor's `committed_text` (keyboard editing, IME commit/unmark, blur
 /// composition commit, pointer-down composition commit, clipboard paste, or
@@ -1304,13 +1345,17 @@ pub fn text_editor(
   }
   let editor_id = ctx.register_editor_with_id(focus_id, view)
   let core = ctx.core
+  let a11y_action_mask = if view.is_read_only() {
+    @a11y.A11Y_ACTION_MASK_FOCUS
+  } else {
+    @a11y.A11Y_ACTION_MASK_FOCUS | @a11y.A11Y_ACTION_MASK_SET_VALUE
+  }
   let a11y_id = ctx.register_a11y(
     @a11y.A11yNodeOptions::new(
       a11y_role,
       name=a11y_name,
       value=view.rendered_display_text(),
-      action_mask=@a11y.A11Y_ACTION_MASK_FOCUS |
-        @a11y.A11Y_ACTION_MASK_SET_VALUE,
+      action_mask=a11y_action_mask,
       selection_start=view.state().selected_range().start,
       selection_end=view.state().selected_range().end,
       scene_node=view.scene_root(),
@@ -1322,7 +1367,7 @@ pub fn text_editor(
       match act {
         Focus => core.focus.focus(focus_id)
         SetValue(next_text) =>
-          if view.is_alive() {
+          if view.is_alive() && !view.is_read_only() {
             core.with_editor_user_edit(
               editor_id,
               check_deferred_sync=false,

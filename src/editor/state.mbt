@@ -144,6 +144,13 @@ pub fn TextEditorState::is_secure(self : TextEditorState) -> Bool {
 }
 
 ///|
+/// Returns `true` when this editor is in read-only mode (user editing and IME
+/// composition disabled; selection, copy, navigation, and programmatic updates allowed).
+pub fn TextEditorState::is_read_only(self : TextEditorState) -> Bool {
+  self.config.read_only
+}
+
+///|
 /// Toggles secure (password-mask) mode without changing `single_line` or
 /// mutating buffer contents. Returns `true` if the mode actually changed,
 /// clearing remembered vertical navigation column/x state.
@@ -298,12 +305,12 @@ pub fn TextEditorState::attributed_substring(
 
 ///|
 pub fn TextEditorState::can_undo(self : TextEditorState) -> Bool {
-  self.undo.can_undo()
+  !self.config.read_only && self.undo.can_undo()
 }
 
 ///|
 pub fn TextEditorState::can_redo(self : TextEditorState) -> Bool {
-  self.undo.can_redo()
+  !self.config.read_only && self.undo.can_redo()
 }
 
 ///|
@@ -676,6 +683,9 @@ pub fn TextEditorState::insert_text(
   text : String,
   replacement_range? : TextRange,
 ) -> Bool {
+  if self.config.read_only {
+    return false
+  }
   let sanitized = sanitize_for_config(self.config, text)
   match self.composition {
     Some(comp) => {
@@ -732,7 +742,7 @@ pub fn TextEditorState::insert_text(
 ///|
 /// Inserts a `\n` newline in multi-line mode; returns `false` in single-line mode.
 pub fn TextEditorState::insert_newline(self : TextEditorState) -> Bool {
-  if self.config.single_line {
+  if self.config.read_only || self.config.single_line {
     return false
   }
   if self.finalize_composition_for_edit() {
@@ -750,6 +760,9 @@ pub fn TextEditorState::insert_newline(self : TextEditorState) -> Bool {
 /// Deletes the current selection, or the preceding UTF-16 cluster (Backspace).
 /// Never splits a surrogate pair or `\r\n`.
 pub fn TextEditorState::delete_backward(self : TextEditorState) -> Bool {
+  if self.config.read_only {
+    return false
+  }
   if self.finalize_composition_for_edit() {
     return false
   }
@@ -778,6 +791,9 @@ pub fn TextEditorState::delete_backward(self : TextEditorState) -> Bool {
 /// Deletes the current selection, or the following UTF-16 cluster (Delete).
 /// Never splits a surrogate pair or `\r\n`.
 pub fn TextEditorState::delete_forward(self : TextEditorState) -> Bool {
+  if self.config.read_only {
+    return false
+  }
   if self.finalize_composition_for_edit() {
     return false
   }
@@ -806,6 +822,9 @@ pub fn TextEditorState::delete_forward(self : TextEditorState) -> Bool {
 ///|
 /// Deletes the current selection, or backward to the previous word boundary.
 pub fn TextEditorState::delete_word_backward(self : TextEditorState) -> Bool {
+  if self.config.read_only {
+    return false
+  }
   if self.finalize_composition_for_edit() {
     return false
   }
@@ -832,6 +851,9 @@ pub fn TextEditorState::delete_word_backward(self : TextEditorState) -> Bool {
 ///|
 /// Deletes the current selection, or forward to the next word boundary.
 pub fn TextEditorState::delete_word_forward(self : TextEditorState) -> Bool {
+  if self.config.read_only {
+    return false
+  }
   if self.finalize_composition_for_edit() {
     return false
   }
@@ -861,6 +883,9 @@ pub fn TextEditorState::delete_word_forward(self : TextEditorState) -> Bool {
 /// the current logical line (macOS `Cmd+Backspace`), recording an atomic Undo
 /// step. Returns `false` when collapsed at column 0 of the line.
 pub fn TextEditorState::delete_to_line_start(self : TextEditorState) -> Bool {
+  if self.config.read_only {
+    return false
+  }
   if self.finalize_composition_for_edit() {
     return false
   }
@@ -885,6 +910,9 @@ pub fn TextEditorState::delete_to_line_start(self : TextEditorState) -> Bool {
 /// the current logical line (macOS `Ctrl+K`), recording an atomic Undo step.
 /// Returns `false` when collapsed at the end of the logical line.
 pub fn TextEditorState::delete_to_line_end(self : TextEditorState) -> Bool {
+  if self.config.read_only {
+    return false
+  }
   if self.finalize_composition_for_edit() {
     return false
   }
@@ -907,7 +935,7 @@ pub fn TextEditorState::delete_to_line_end(self : TextEditorState) -> Bool {
 ///|
 /// Undoes the most recent edit group, restoring exact text and selection.
 pub fn TextEditorState::undo(self : TextEditorState) -> Bool {
-  if !self.undo.can_undo() {
+  if self.config.read_only || !self.undo.can_undo() {
     return false
   }
   if self.composition is Some(_) {
@@ -934,7 +962,7 @@ pub fn TextEditorState::undo(self : TextEditorState) -> Bool {
 /// Re-applies the most recently undone edit group, restoring exact text and
 /// selection.
 pub fn TextEditorState::redo(self : TextEditorState) -> Bool {
-  if !self.undo.can_redo() {
+  if self.config.read_only || !self.undo.can_redo() {
     return false
   }
   if self.composition is Some(_) {
@@ -978,7 +1006,7 @@ pub fn TextEditorState::copy(self : TextEditorState) -> String? {
 /// state, or when a deferred authoritative external sync supersedes the buffer
 /// on composition exit.
 pub fn TextEditorState::cut(self : TextEditorState) -> String? {
-  if self.config.secure {
+  if self.config.read_only || self.config.secure {
     return None
   }
   let active_range = self.selected_range()
@@ -1020,6 +1048,9 @@ pub fn TextEditorState::paste(
   self : TextEditorState,
   clipboard_text : String,
 ) -> Bool {
+  if self.config.read_only {
+    return false
+  }
   let sanitized = sanitize_for_config(self.config, clipboard_text)
   if self.composition is Some(_) {
     return self.commit_composition(text=sanitized)
@@ -1470,6 +1501,9 @@ pub fn TextEditorState::set_marked_text(
   sub_sel_end : Int32,
   replacement_range? : TextRange,
 ) -> Unit {
+  if self.config.read_only {
+    return
+  }
   let sanitized = sanitize_for_config(self.config, marked)
   self.undo.break_group()
   self.clear_preferred_vertical()
@@ -1574,6 +1608,9 @@ pub fn TextEditorState::update_composition(
   marked : String,
   cursor_pos : Int32,
 ) -> Unit {
+  if self.config.read_only {
+    return
+  }
   self.set_marked_text(marked, cursor_pos, cursor_pos)
 }
 
@@ -1651,6 +1688,9 @@ pub fn TextEditorState::commit_composition(
   self : TextEditorState,
   text? : String,
 ) -> Bool {
+  if self.config.read_only {
+    return false
+  }
   self.commit_composition_internal(text).0
 }
 
@@ -1658,7 +1698,7 @@ pub fn TextEditorState::commit_composition(
 /// Confirms the active marked text as committed text, following Apple
 /// `NSTextInputClient::unmarkText` semantics. Returns `false` if not composing.
 pub fn TextEditorState::unmark_text(self : TextEditorState) -> Bool {
-  if self.composition is None {
+  if self.config.read_only || self.composition is None {
     return false
   }
   self.commit_composition_internal(None).0
@@ -1670,6 +1710,9 @@ pub fn TextEditorState::unmark_text(self : TextEditorState) -> Bool {
 /// stack. If a non-stale external sync was deferred during composition, it is
 /// safely applied now.
 pub fn TextEditorState::cancel_composition(self : TextEditorState) -> Bool {
+  if self.config.read_only {
+    return false
+  }
   match self.composition {
     None => false
     Some(comp) => {

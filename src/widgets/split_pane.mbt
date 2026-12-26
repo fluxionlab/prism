@@ -99,6 +99,27 @@ pub fn SplitPaneConfig::new(
 }
 
 ///|
+/// Runtime theme colors for `SplitPane`.
+#derive(Eq, Debug)
+pub(all) struct SplitPaneThemeColors {
+  divider_color : @locus.Color
+}
+
+///|
+pub fn SplitPaneThemeColors::new(
+  divider_color~ : @locus.Color = @locus.Color::from_rgb8(168, 174, 184),
+) -> SplitPaneThemeColors {
+  { divider_color, }
+}
+
+///|
+pub fn SplitPaneThemeColors::from_config(
+  config : SplitPaneConfig,
+) -> SplitPaneThemeColors {
+  { divider_color: config.divider_color }
+}
+
+///|
 /// Pure geometric partition computed for a `SplitPane` along its primary axis.
 #derive(Eq, Debug)
 pub(all) struct SplitPaneGeometry {
@@ -214,6 +235,7 @@ pub struct SplitPane {
   priv mut active_drag_pointer : Int32?
   priv mut drag_start_axis : Double
   priv mut drag_start_size : Double
+  priv mut theme_effect : @delta.EffectHandle?
   priv mut disposed : Bool
   priv on_change : @delta.ScopedCallback[SplitPaneGeometry, Unit]
 }
@@ -540,6 +562,7 @@ pub fn SplitPane::try_new(
     active_drag_pointer: None,
     drag_start_axis: 0.0,
     drag_start_size: initial_geom.first_size,
+    theme_effect: None,
     disposed: false,
     on_change: on_change_slot,
   }
@@ -659,10 +682,95 @@ pub fn SplitPane::try_new(
   // without ever disturbing a capture taken over by another widget.
   scope.on_cleanup(() => {
     split.disposed = true
+    match split.theme_effect {
+      Some(eff) => {
+        eff.dispose()
+        split.theme_effect = None
+      }
+      None => ()
+    }
     ignore(split.release_drag_capture())
   })
 
   Ok(split)
+}
+
+///|
+/// Returns the current theme colors configured on this `SplitPane`.
+pub fn SplitPane::theme_colors(self : SplitPane) -> SplitPaneThemeColors {
+  SplitPaneThemeColors::from_config(self.config)
+}
+
+///|
+/// Updates `SplitPane` theme colors in place, synchronously refreshing the
+/// divider scene visual with zero layout invalidation or geometry change.
+pub fn SplitPane::set_theme_colors(
+  self : SplitPane,
+  colors : SplitPaneThemeColors,
+) -> Unit {
+  if self.disposed {
+    return
+  }
+  if self.config.divider_color == colors.divider_color {
+    return
+  }
+  self.config = { ..self.config, divider_color: colors.divider_color }
+  if self.scene.contains(self.divider_scene) {
+    ignore(
+      self.scene.set_visual(
+        self.divider_scene,
+        @locus.NodeVisual::from_box(
+          @locus.BoxVisual::solid(colors.divider_color),
+        ),
+      ),
+    )
+  }
+}
+
+///|
+/// Reactively binds this `SplitPane`'s theme colors inside its `OwnerScope`.
+/// Calling `bind_theme_colors` again disposes the previous binding effect.
+pub fn SplitPane::bind_theme_colors(
+  self : SplitPane,
+  get_colors : () -> SplitPaneThemeColors,
+  scheduler? : &@delta.Scheduler,
+) -> Unit {
+  if self.disposed {
+    return
+  }
+  match self.theme_effect {
+    Some(prev) => {
+      prev.dispose()
+      self.theme_effect = None
+    }
+    None => ()
+  }
+  let eff = self.scope.with_scope(() => {
+    match scheduler {
+      Some(sched) =>
+        @delta.autorun_with_options(self.rt, scheduler=sched, _ctx => {
+          if self.disposed {
+            return
+          }
+          let colors = get_colors()
+          self.rt.untrack(() => self.set_theme_colors(colors))
+        })
+      None =>
+        @delta.autorun(self.rt, () => {
+          if self.disposed {
+            return
+          }
+          let colors = get_colors()
+          self.rt.untrack(() => self.set_theme_colors(colors))
+        })
+    }
+  })
+  if self.disposed {
+    eff.dispose()
+    self.theme_effect = None
+  } else {
+    self.theme_effect = Some(eff)
+  }
 }
 
 ///|

@@ -196,6 +196,29 @@ pub fn ScrollViewConfig::new(
 }
 
 ///|
+/// Runtime theme colors for `ScrollView`.
+#derive(Eq, Debug)
+pub(all) struct ScrollViewThemeColors {
+  track_color : @locus.Color
+  thumb_color : @locus.Color
+}
+
+///|
+pub fn ScrollViewThemeColors::new(
+  track_color~ : @locus.Color = @locus.Color::from_rgba(0.15, 0.16, 0.18, 0.18),
+  thumb_color~ : @locus.Color = @locus.Color::from_rgba(0.35, 0.38, 0.42, 0.72),
+) -> ScrollViewThemeColors {
+  { track_color, thumb_color }
+}
+
+///|
+pub fn ScrollViewThemeColors::from_config(
+  config : ScrollViewConfig,
+) -> ScrollViewThemeColors {
+  { track_color: config.track_color, thumb_color: config.thumb_color }
+}
+
+///|
 /// Diagnostic activity counters for `ScrollView`.
 #derive(Eq, Debug)
 pub(all) struct ScrollViewStats {
@@ -263,6 +286,7 @@ pub struct ScrollView {
   priv mut thumb_drag_moves : Int32
   priv mut sync_hover_calls : Int32
   priv mut last_sync_hover_events : Int32
+  priv mut theme_effect : @delta.EffectHandle?
   priv mut disposed : Bool
 }
 
@@ -944,6 +968,7 @@ pub fn ScrollView::try_new(
     thumb_drag_moves: 0,
     sync_hover_calls: 0,
     last_sync_hover_events: 0,
+    theme_effect: None,
     disposed: false,
   }
 
@@ -1387,6 +1412,13 @@ pub fn ScrollView::try_new(
   // without ever disturbing a capture taken over by another widget.
   scope.on_cleanup(() => {
     sv.disposed = true
+    match sv.theme_effect {
+      Some(eff) => {
+        eff.dispose()
+        sv.theme_effect = None
+      }
+      None => ()
+    }
     ignore(sv.release_drag_capture())
   })
 
@@ -1472,6 +1504,99 @@ pub fn ScrollView::scroll_by(
   let clean_dx = if is_finite_double(dx) { dx } else { 0.0 }
   let clean_dy = if is_finite_double(dy) { dy } else { 0.0 }
   self.set_scroll_offset(self.scroll_x + clean_dx, self.scroll_y + clean_dy)
+}
+
+///|
+/// Returns the current theme colors configured on this `ScrollView`.
+pub fn ScrollView::theme_colors(self : ScrollView) -> ScrollViewThemeColors {
+  ScrollViewThemeColors::from_config(self.config)
+}
+
+///|
+/// Updates `ScrollView` scrollbar track and thumb colors in place, synchronously
+/// refreshing all four scrollbar scene visuals with zero layout invalidation
+/// while preserving scroll offsets and active drag state.
+pub fn ScrollView::set_theme_colors(
+  self : ScrollView,
+  colors : ScrollViewThemeColors,
+) -> Unit {
+  if self.disposed {
+    return
+  }
+  if self.config.track_color == colors.track_color &&
+    self.config.thumb_color == colors.thumb_color {
+    return
+  }
+  self.config = {
+    ..self.config,
+    track_color: colors.track_color,
+    thumb_color: colors.thumb_color,
+  }
+  let track_vis = @locus.NodeVisual::from_box(
+    @locus.BoxVisual::solid(colors.track_color),
+  )
+  let thumb_vis = @locus.NodeVisual::from_box(
+    @locus.BoxVisual::solid(colors.thumb_color),
+  )
+  if self.scene.contains(self.v_track_scene) {
+    ignore(self.scene.set_visual(self.v_track_scene, track_vis))
+  }
+  if self.scene.contains(self.h_track_scene) {
+    ignore(self.scene.set_visual(self.h_track_scene, track_vis))
+  }
+  if self.scene.contains(self.v_thumb_scene) {
+    ignore(self.scene.set_visual(self.v_thumb_scene, thumb_vis))
+  }
+  if self.scene.contains(self.h_thumb_scene) {
+    ignore(self.scene.set_visual(self.h_thumb_scene, thumb_vis))
+  }
+}
+
+///|
+/// Reactively binds this `ScrollView`'s scrollbar theme colors inside its
+/// `OwnerScope`. Calling `bind_theme_colors` again disposes the previous
+/// binding effect.
+pub fn ScrollView::bind_theme_colors(
+  self : ScrollView,
+  get_colors : () -> ScrollViewThemeColors,
+  scheduler? : &@delta.Scheduler,
+) -> Unit {
+  if self.disposed {
+    return
+  }
+  match self.theme_effect {
+    Some(prev) => {
+      prev.dispose()
+      self.theme_effect = None
+    }
+    None => ()
+  }
+  let eff = self.scope.with_scope(() => {
+    match scheduler {
+      Some(sched) =>
+        @delta.autorun_with_options(self.rt, scheduler=sched, _ctx => {
+          if self.disposed {
+            return
+          }
+          let colors = get_colors()
+          self.rt.untrack(() => self.set_theme_colors(colors))
+        })
+      None =>
+        @delta.autorun(self.rt, () => {
+          if self.disposed {
+            return
+          }
+          let colors = get_colors()
+          self.rt.untrack(() => self.set_theme_colors(colors))
+        })
+    }
+  })
+  if self.disposed {
+    eff.dispose()
+    self.theme_effect = None
+  } else {
+    self.theme_effect = Some(eff)
+  }
 }
 
 ///|
