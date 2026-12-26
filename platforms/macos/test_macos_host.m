@@ -15710,6 +15710,629 @@ static void test_m01_macos_readonly_editor_ime_blink_and_cmd_y_can_redo(void) {
   }
 }
 
+/* ---- M-02 (REQ-03, D-03, N-02, R-04): Four-dim busy guard & destroy-safe bounded external drain ---- */
+
+typedef struct m02_dim1_bridge_obs {
+  prism_macos_host_t *target_host;
+  prism_macos_app_t *target_app;
+  prism_text_pool_t text_pool;
+  int32_t next_id;
+  int32_t observed_dispatch;
+  int32_t observed_host_busy;
+  int32_t observed_app_busy;
+  int32_t observed_host_in_cb;
+  int32_t observed_host_in_life;
+  int32_t observed_host_in_close;
+  int32_t calls;
+  int32_t last_frame_seq;
+} m02_dim1_bridge_obs_t;
+
+static void m02_dim1_free_text(void *user_data, int32_t id, void *native_handle) {
+  (void)user_data;
+  (void)id;
+  (void)native_handle;
+}
+
+static int32_t m02_dim1_measure_cb(
+    void *user_data,
+    uint64_t window_handle,
+    const uint16_t *text_utf16,
+    int32_t text_utf16_len,
+    const uint16_t *font_family_utf16,
+    int32_t font_family_utf16_len,
+    const prism_text_measure_params_t *params,
+    prism_text_measure_result_t *out_result) {
+  (void)window_handle;
+  (void)text_utf16;
+  (void)font_family_utf16;
+  (void)font_family_utf16_len;
+  (void)params;
+  m02_dim1_bridge_obs_t *obs = (m02_dim1_bridge_obs_t *)user_data;
+  obs->calls += 1;
+  obs->observed_dispatch = prism_bridge_is_in_dispatch();
+  obs->observed_host_busy = prism_macos_host_is_busy(obs->target_host);
+  obs->observed_app_busy = prism_macos_app_is_busy(obs->target_app);
+  obs->observed_host_in_cb = prism_macos_host_is_in_callback(obs->target_host);
+  obs->observed_host_in_life = prism_macos_host_is_in_lifecycle_drain(obs->target_host);
+  obs->observed_host_in_close = prism_macos_host_is_in_window_close_delegate(obs->target_host);
+  int32_t id = prism_text_pool_alloc(&obs->text_pool, (void *)(uintptr_t)1U);
+  if (id <= 0) {
+    return (id < 0) ? id : PRISM_ERR_INVALID_SHAPED_TEXT_ID;
+  }
+  out_result->shaped_text_id = id;
+  out_result->width = (double)(text_utf16_len > 0 ? text_utf16_len : 1) * 7.0;
+  out_result->height = 16.0;
+  out_result->first_baseline = 12.0;
+  out_result->last_baseline = 12.0;
+  out_result->line_count = 1;
+  return PRISM_OK;
+}
+
+static void m02_dim1_release_cb(void *user_data, uint64_t window_handle, int32_t shaped_text_id) {
+  (void)window_handle;
+  m02_dim1_bridge_obs_t *obs = (m02_dim1_bridge_obs_t *)user_data;
+  (void)prism_text_pool_release_layout(&obs->text_pool, shaped_text_id);
+}
+
+static void m02_dim1_commit_cb(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *commit_bytes,
+    int32_t commit_len) {
+  (void)window_handle;
+  m02_dim1_bridge_obs_t *obs = (m02_dim1_bridge_obs_t *)user_data;
+  prism_frame_commit_view_t view;
+  int32_t err_off = 0;
+  if (prism_decode_frame_commit(commit_bytes, (size_t)commit_len, &view, &err_off) == PRISM_OK) {
+    obs->last_frame_seq = view.frame_seq;
+    (void)prism_text_pool_apply_commit(&obs->text_pool, &view, NULL, NULL);
+  }
+}
+
+typedef struct m02_dim3_open_obs {
+  int32_t calls;
+  int32_t saw_dispatch;
+  int32_t saw_in_cb;
+  int32_t saw_in_life;
+  int32_t saw_in_close;
+  int32_t saw_host_busy;
+  int32_t saw_app_busy;
+  int32_t run_nested_loop_test;
+  prism_macos_host_t *nested_dirty_host;
+  int32_t nested_drain_executed_inside;
+  int32_t nested_fires_delta;
+  int32_t nested_deferrals_delta;
+  int32_t drain_executed_total;
+  int32_t drain_saw_app_busy;
+} m02_dim3_open_obs_t;
+
+static void m02_nested_deferred_drain_cb(void *user_data, prism_macos_app_t *app) {
+  m02_dim3_open_obs_t *obs = (m02_dim3_open_obs_t *)user_data;
+  obs->drain_executed_total += 1;
+  obs->drain_saw_app_busy = prism_macos_app_is_busy(app);
+  if (obs->nested_dirty_host != NULL) {
+    prism_macos_host_mark_needs_frame(obs->nested_dirty_host);
+  }
+}
+
+static prism_macos_host_t *m02_dim3_open_window_hook(
+    void *user_data,
+    prism_macos_app_t *app,
+    prism_macos_host_t *parent_host,
+    int32_t app_kind,
+    double width,
+    double height,
+    const char *title_utf8,
+    uint32_t flags,
+    uint64_t spawn_token) {
+  (void)flags;
+  m02_dim3_open_obs_t *obs = (m02_dim3_open_obs_t *)user_data;
+  obs->calls += 1;
+  obs->saw_dispatch = prism_bridge_is_in_dispatch();
+  obs->saw_in_cb = prism_macos_host_is_in_callback(parent_host);
+  obs->saw_in_life = prism_macos_host_is_in_lifecycle_drain(parent_host);
+  obs->saw_in_close = prism_macos_host_is_in_window_close_delegate(parent_host);
+  obs->saw_host_busy = prism_macos_host_is_busy(parent_host);
+  obs->saw_app_busy = prism_macos_app_is_busy(app);
+
+  if (obs->run_nested_loop_test) {
+    /* N-02 test: schedule external drain while busy inside nested RunLoop!
+       Must NOT execute inside nested loop and MUST NOT busy-spin wake_source_fires. */
+    prism_macos_app_stats_t before = prism_macos_app_get_stats(app);
+    (void)prism_macos_app_schedule_external_drain(app, m02_nested_deferred_drain_cb, obs);
+    (void)CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.015, true);
+    (void)CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.010, true);
+    prism_macos_app_stats_t after = prism_macos_app_get_stats(app);
+    obs->nested_drain_executed_inside = obs->drain_executed_total;
+    obs->nested_fires_delta = after.wake_source_fires - before.wake_source_fires;
+    obs->nested_deferrals_delta =
+        after.external_drain_busy_deferrals - before.external_drain_busy_deferrals;
+  }
+
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(app_kind);
+  cfg.logical_width = (width > 0.0) ? width : 320.0;
+  cfg.logical_height = (height > 0.0) ? height : 220.0;
+  cfg.title_utf8 = title_utf8;
+  cfg.spawn_token = spawn_token;
+  return prism_macos_app_create_window(app, &cfg);
+}
+
+typedef struct m02_dim4_close_obs {
+  int32_t veto_calls;
+  int32_t saw_dispatch;
+  int32_t saw_in_cb;
+  int32_t saw_in_life;
+  int32_t saw_in_close;
+  int32_t saw_host_busy;
+} m02_dim4_close_obs_t;
+
+static void m02_dim4_close_vetoed_cb(void *user_data, prism_macos_host_t *host) {
+  m02_dim4_close_obs_t *obs = (m02_dim4_close_obs_t *)user_data;
+  obs->veto_calls += 1;
+  obs->saw_dispatch = prism_bridge_is_in_dispatch();
+  obs->saw_in_cb = prism_macos_host_is_in_callback(host);
+  obs->saw_in_life = prism_macos_host_is_in_lifecycle_drain(host);
+  obs->saw_in_close = prism_macos_host_is_in_window_close_delegate(host);
+  obs->saw_host_busy = prism_macos_host_is_busy(host);
+}
+
+static void test_m02_macos_four_dim_busy_predicates_and_n02_nested_loop_deferral(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    /* 0. NULL safety & idle baselines. */
+    CHECK_EQ_I32(prism_macos_host_is_busy(NULL), 0, "m02_busy: host_is_busy(NULL) == 0");
+    CHECK_EQ_I32(prism_macos_app_is_busy(NULL), 0, "m02_busy: app_is_busy(NULL) == 0");
+
+    prism_macos_app_config_t acfg = prism_macos_app_default_config();
+    prism_macos_app_t *app = prism_macos_app_create(&acfg);
+    CHECK(app != NULL, "m02_busy: create app");
+    CHECK_EQ_I32(prism_macos_app_is_busy(app), 0, "m02_busy: idle empty app == 0");
+
+    prism_macos_host_config_t scfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    scfg.use_sandwich_probe = 1;
+    scfg.enable_split_overlay_plane = 1;
+    scfg.enable_native_slots = 1;
+    scfg.logical_width = 480.0;
+    scfg.logical_height = 360.0;
+    prism_macos_host_t *winA = prism_macos_app_create_window(app, &scfg);
+    prism_macos_host_config_t ccfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    prism_macos_host_t *winB = prism_macos_app_create_window(app, &ccfg);
+    CHECK(winA != NULL && winB != NULL, "m02_busy: created winA & winB");
+    CHECK_EQ_I32(prism_macos_host_render_frame(winA), PRISM_OK, "m02_busy: render winA");
+    CHECK_EQ_I32(prism_macos_host_render_frame(winB), PRISM_OK, "m02_busy: render winB");
+    CHECK_EQ_I32(prism_macos_host_is_busy(winA), 0, "m02_busy: idle winA == 0");
+    CHECK_EQ_I32(prism_macos_host_is_busy(winB), 0, "m02_busy: idle winB == 0");
+    CHECK_EQ_I32(prism_macos_app_is_busy(app), 0, "m02_busy: idle app == 0");
+
+    /* Dimension 1 in isolation: prism_bridge_is_in_dispatch() == 1 while host local flags are all 0. */
+    m02_dim1_bridge_obs_t d1;
+    memset(&d1, 0, sizeof(d1));
+    d1.target_host = winA;
+    d1.target_app = app;
+    CHECK_EQ_I32(prism_text_pool_init(&d1.text_pool, 1, m02_dim1_free_text, NULL),
+                 PRISM_OK, "m02_busy: init d1 pool");
+    prism_window_callbacks_t d1_cbs = {
+        &d1, m02_dim1_measure_cb, m02_dim1_release_cb, m02_dim1_commit_cb};
+    uint64_t raw_h = PRISM_INVALID_WINDOW_HANDLE;
+    CHECK_EQ_I32(prism_bridge_window_create(PRISM_APP_KIND_COUNTER, 300.0, 200.0, 1.0, &d1_cbs, &raw_h),
+                 PRISM_OK, "m02_busy: create raw bridge window");
+    CHECK_EQ_I32(prism_bridge_window_render_frame(raw_h), PRISM_OK, "m02_busy: render raw bridge window");
+    CHECK(d1.calls > 0, "m02_busy: dim1 measure callback fired");
+    CHECK_EQ_I32(d1.observed_dispatch, 1, "m02_busy: dim1 saw prism_bridge_is_in_dispatch == 1");
+    CHECK_EQ_I32(d1.observed_host_in_cb, 0, "m02_busy: dim1 winA in_host_callback == 0");
+    CHECK_EQ_I32(d1.observed_host_in_life, 0, "m02_busy: dim1 winA in_lifecycle_drain == 0");
+    CHECK_EQ_I32(d1.observed_host_in_close, 0, "m02_busy: dim1 winA in_window_close_delegate == 0");
+    CHECK_EQ_I32(d1.observed_host_busy, 1, "m02_busy: dim1 host_is_busy == 1 purely via dispatch");
+    CHECK_EQ_I32(d1.observed_app_busy, 1, "m02_busy: dim1 app_is_busy == 1 purely via dispatch");
+    CHECK_EQ_I32(prism_bridge_window_ack_frame(raw_h, d1.last_frame_seq), PRISM_OK,
+                 "m02_busy: ack raw bridge window");
+    CHECK_EQ_I32(prism_bridge_window_destroy(raw_h), PRISM_OK, "m02_busy: destroy raw window");
+    CHECK_EQ_I32((int32_t)prism_text_pool_deinit(&d1.text_pool), 0, "m02_busy: d1 pool clean");
+    CHECK_EQ_I32(prism_macos_host_is_busy(winA), 0, "m02_busy: winA back to 0 after dim1");
+    CHECK_EQ_I32(prism_macos_app_is_busy(app), 0, "m02_busy: app back to 0 after dim1");
+
+    /* Dimension 2 in isolation: in_host_callback > 0 on one managed window makes app busy. */
+    prism_macos_host_set_in_host_callback_for_test(winB, 1);
+    CHECK_EQ_I32(prism_macos_host_is_busy(winA), 0, "m02_busy: dim2 winA still 0");
+    CHECK_EQ_I32(prism_macos_host_is_busy(winB), 1, "m02_busy: dim2 winB busy via in_host_callback");
+    CHECK_EQ_I32(prism_macos_app_is_busy(app), 1, "m02_busy: dim2 app busy when winB is busy");
+    prism_macos_host_set_in_host_callback_for_test(winB, 0);
+    CHECK_EQ_I32(prism_macos_host_is_busy(winB), 0, "m02_busy: dim2 winB restored to 0");
+    CHECK_EQ_I32(prism_macos_app_is_busy(app), 0, "m02_busy: dim2 app restored to 0");
+
+    /* Dimension 3 in isolation + N-02 nested RunLoop deferral without busy-spin:
+       cmd 985 triggers OpenWindow inside macos_drain_deferred_lifecycle (in_lifecycle_drain == 1). */
+    m02_dim3_open_obs_t d3;
+    memset(&d3, 0, sizeof(d3));
+    d3.run_nested_loop_test = 1;
+    d3.nested_dirty_host = winB;
+    prism_macos_app_set_open_window_with_token_hook(app, m02_dim3_open_window_hook, &d3);
+    int32_t winB_commits_before = prism_macos_host_get_stats(winB).commit_calls;
+
+    prism_host_event_t ev_open_win = prism_event_menu_command(985, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(winA, &ev_open_win), PRISM_OK,
+                 "m02_busy: trigger dim3 OpenWindow");
+    CHECK_EQ_I32(d3.calls, 1, "m02_busy: dim3 hook ran once");
+    CHECK_EQ_I32(d3.saw_dispatch, 0, "m02_busy: dim3 prism_bridge_is_in_dispatch == 0");
+    CHECK_EQ_I32(d3.saw_in_cb, 0, "m02_busy: dim3 in_host_callback == 0");
+    CHECK_EQ_I32(d3.saw_in_life, 1, "m02_busy: dim3 in_lifecycle_drain == 1");
+    CHECK_EQ_I32(d3.saw_in_close, 0, "m02_busy: dim3 in_window_close_delegate == 0");
+    CHECK_EQ_I32(d3.saw_host_busy, 1, "m02_busy: dim3 host_is_busy == 1 purely via lifecycle_drain");
+    CHECK_EQ_I32(d3.saw_app_busy, 1, "m02_busy: dim3 app_is_busy == 1 purely via lifecycle_drain");
+    CHECK_EQ_I32(d3.nested_drain_executed_inside, 0,
+                 "m02_busy (N-02): external_drain deferred during busy nested RunLoop");
+    CHECK(d3.nested_deferrals_delta >= 1, "m02_busy (N-02): recorded busy deferral");
+    CHECK(d3.nested_fires_delta <= 2,
+          "m02_busy (N-02): nested RunLoop did NOT spin wake_source_fires");
+    CHECK_EQ_I32(prism_macos_app_is_busy(app), 0, "m02_busy: app idle after lifecycle drain");
+
+    /* Now outer RunLoop turn (non-busy) must automatically execute the deferred drain & render winB! */
+    (void)CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+    CHECK_EQ_I32(d3.drain_executed_total, 1,
+                 "m02_busy (N-02): deferred external_drain executed after exiting busy state");
+    CHECK_EQ_I32(d3.drain_saw_app_busy, 0,
+                 "m02_busy (N-02): deferred external_drain ran at safe point (is_busy == 0)");
+    CHECK(prism_macos_host_get_stats(winB).commit_calls > winB_commits_before,
+          "m02_busy (N-02): deferred external_drain rendered dirtied winB in same wakeup cycle");
+
+    /* Dimension 4 in isolation: in_window_close_delegate > 0 inside windowShouldClose: veto callback. */
+    prism_macos_host_config_t close_cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    close_cfg.use_sandwich_probe = 1;
+    close_cfg.enable_close_interception = 1;
+    prism_macos_host_t *solo = prism_macos_host_create(&close_cfg);
+    CHECK(solo != NULL, "m02_busy: create solo host for dim4");
+    CHECK_EQ_I32(prism_macos_host_render_frame(solo), PRISM_OK, "m02_busy: render solo");
+    m02_dim4_close_obs_t d4;
+    memset(&d4, 0, sizeof(d4));
+    prism_macos_host_app_callbacks_t solo_cbs;
+    memset(&solo_cbs, 0, sizeof(solo_cbs));
+    solo_cbs.user_data = &d4;
+    solo_cbs.on_window_close_vetoed = m02_dim4_close_vetoed_cb;
+    prism_macos_host_set_app_callbacks(solo, &solo_cbs);
+    CHECK_EQ_I32(prism_macos_host_trigger_window_should_close(solo), 0,
+                 "m02_busy: dim4 windowShouldClose vetoed");
+    CHECK_EQ_I32(d4.veto_calls, 1, "m02_busy: dim4 veto callback fired");
+    CHECK_EQ_I32(d4.saw_dispatch, 0, "m02_busy: dim4 dispatch == 0");
+    CHECK_EQ_I32(d4.saw_in_cb, 0, "m02_busy: dim4 in_host_callback == 0");
+    CHECK_EQ_I32(d4.saw_in_life, 0, "m02_busy: dim4 in_lifecycle_drain == 0");
+    CHECK_EQ_I32(d4.saw_in_close, 1, "m02_busy: dim4 in_window_close_delegate == 1");
+    CHECK_EQ_I32(d4.saw_host_busy, 1, "m02_busy: dim4 host_is_busy == 1 purely via close delegate");
+    CHECK_EQ_I32(prism_macos_host_is_busy(solo), 0, "m02_busy: solo back to 0 after close delegate");
+    CHECK_EQ_I32((int32_t)prism_macos_host_destroy(solo, NULL, NULL), 0, "m02_busy: destroy solo");
+
+    prism_macos_app_stats_t ast = prism_macos_app_get_stats(app);
+    CHECK_EQ_I32(ast.pre_tick_calls, ast.post_tick_calls,
+                 "m02_busy: pre_tick_calls == post_tick_calls");
+    CHECK_EQ_I32((int32_t)prism_macos_app_destroy(app), 0, "m02_busy: destroy app clean");
+  }
+  CHECK_EQ_I32(prism_macos_app_global_live_count(), 0, "m02_busy: app_live == 0");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "m02_busy: active_windows == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m02_busy: runtime clean");
+  printf("  [ok] m02_macos_four_dim_busy_predicates_and_n02_nested_loop_deferral (dim1..4=OK, n02_no_spin=OK, live=0)\n");
+}
+
+typedef struct m02_order_ctx {
+  prism_macos_host_t *win;
+  int32_t events[32];
+  int32_t event_count;
+  int32_t commits_at_pre;
+  int32_t commits_at_d2;
+  int32_t commits_at_post;
+  int32_t round2_ran;
+  int32_t stop_on_round2;
+  int32_t saw_busy_in_drain;
+} m02_order_ctx_t;
+
+enum {
+  M02_EVT_PRE = 1,
+  M02_EVT_D1 = 2,
+  M02_EVT_D2 = 3,
+  M02_EVT_D3 = 4,
+  M02_EVT_D4 = 5,
+  M02_EVT_POST = 6
+};
+
+static void m02_record_evt(m02_order_ctx_t *ctx, int32_t code) {
+  if (ctx->event_count < 32) {
+    ctx->events[ctx->event_count++] = code;
+  }
+}
+
+static void m02_order_pre_tick(void *user_data, prism_macos_app_t *app) {
+  (void)app;
+  m02_order_ctx_t *ctx = (m02_order_ctx_t *)user_data;
+  ctx->commits_at_pre = prism_macos_host_get_stats(ctx->win).commit_calls;
+  m02_record_evt(ctx, M02_EVT_PRE);
+}
+
+static void m02_order_post_tick(void *user_data, prism_macos_app_t *app) {
+  (void)app;
+  m02_order_ctx_t *ctx = (m02_order_ctx_t *)user_data;
+  ctx->commits_at_post = prism_macos_host_get_stats(ctx->win).commit_calls;
+  m02_record_evt(ctx, M02_EVT_POST);
+}
+
+static void m02_drain_d4(void *user_data, prism_macos_app_t *app) {
+  m02_order_ctx_t *ctx = (m02_order_ctx_t *)user_data;
+  if (prism_macos_app_is_busy(app) != 0) {
+    ctx->saw_busy_in_drain += 1;
+  }
+  ctx->round2_ran += 1;
+  m02_record_evt(ctx, M02_EVT_D4);
+  if (ctx->stop_on_round2) {
+    (void)prism_macos_app_stop(app);
+  }
+}
+
+static void m02_drain_d1_reentrant(void *user_data, prism_macos_app_t *app) {
+  m02_order_ctx_t *ctx = (m02_order_ctx_t *)user_data;
+  if (prism_macos_app_is_busy(app) != 0) {
+    ctx->saw_busy_in_drain += 1;
+  }
+  m02_record_evt(ctx, M02_EVT_D1);
+  /* Self-reentrant enqueue MUST defer D4 to the NEXT wakeup cycle (bounded snapshot). */
+  (void)prism_macos_app_schedule_external_drain(app, m02_drain_d4, ctx);
+}
+
+static void m02_drain_d2_dirty(void *user_data, prism_macos_app_t *app) {
+  m02_order_ctx_t *ctx = (m02_order_ctx_t *)user_data;
+  if (prism_macos_app_is_busy(app) != 0) {
+    ctx->saw_busy_in_drain += 1;
+  }
+  m02_record_evt(ctx, M02_EVT_D2);
+  ctx->commits_at_d2 = prism_macos_host_get_stats(ctx->win).commit_calls;
+  /* Dirty window via mark_needs_frame -> MUST render in THIS SAME wakeup cycle before post_tick! */
+  prism_macos_host_mark_needs_frame(ctx->win);
+}
+
+static void m02_drain_d3(void *user_data, prism_macos_app_t *app) {
+  m02_order_ctx_t *ctx = (m02_order_ctx_t *)user_data;
+  if (prism_macos_app_is_busy(app) != 0) {
+    ctx->saw_busy_in_drain += 1;
+  }
+  m02_record_evt(ctx, M02_EVT_D3);
+}
+
+typedef struct m02_bg_sched_ctx {
+  prism_macos_app_t *app;
+  m02_order_ctx_t *order_ctx;
+  int32_t delay_ms;
+  int32_t rc1;
+  int32_t rc2;
+} m02_bg_sched_ctx_t;
+
+static void *m02_bg_sched_thread(void *arg) {
+  m02_bg_sched_ctx_t *sc = (m02_bg_sched_ctx_t *)arg;
+  if (sc->delay_ms > 0) {
+    usleep((useconds_t)sc->delay_ms * 1000U);
+  }
+  sc->rc1 = prism_macos_app_schedule_external_drain(sc->app, m02_drain_d1_reentrant, sc->order_ctx);
+  sc->rc2 = prism_macos_app_schedule_external_drain(sc->app, m02_drain_d2_dirty, sc->order_ctx);
+  return NULL;
+}
+
+static void test_m02_macos_external_drain_bounded_snapshot_same_cycle_render_and_pairing(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    /* Invalid argument checks. */
+    CHECK_EQ_I32(prism_macos_app_schedule_external_drain(NULL, m02_drain_d3, NULL),
+                 PRISM_ERR_INVALID_ARG, "m02_drain: NULL app rejected");
+
+    prism_macos_app_config_t acfg = prism_macos_app_default_config();
+    prism_macos_app_t *app = prism_macos_app_create(&acfg);
+    CHECK(app != NULL, "m02_drain: create app");
+    CHECK_EQ_I32(prism_macos_app_schedule_external_drain(app, NULL, NULL),
+                 PRISM_ERR_INVALID_ARG, "m02_drain: NULL fn rejected");
+
+    prism_macos_host_config_t wcfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    prism_macos_host_t *win = prism_macos_app_create_window(app, &wcfg);
+    CHECK(win != NULL, "m02_drain: create win");
+    CHECK_EQ_I32(prism_macos_host_render_frame(win), PRISM_OK, "m02_drain: render frame 0");
+
+    /* Part A: pump_once bounded snapshot [D1(re-enqueues D4), D2(dirties win), D3] + same-cycle render. */
+    m02_order_ctx_t octx;
+    memset(&octx, 0, sizeof(octx));
+    octx.win = win;
+    prism_macos_app_set_pump_hooks(app, m02_order_pre_tick, m02_order_post_tick, &octx);
+
+    CHECK_EQ_I32(prism_macos_app_schedule_external_drain(app, m02_drain_d1_reentrant, &octx),
+                 PRISM_OK, "m02_drain: schedule D1");
+    CHECK_EQ_I32(prism_macos_app_schedule_external_drain(app, m02_drain_d2_dirty, &octx),
+                 PRISM_OK, "m02_drain: schedule D2");
+    CHECK_EQ_I32(prism_macos_app_schedule_external_drain(app, m02_drain_d3, &octx),
+                 PRISM_OK, "m02_drain: schedule D3");
+
+    int32_t commits_before = prism_macos_host_get_stats(win).commit_calls;
+    int32_t rendered = 0;
+    CHECK_EQ_I32(prism_macos_app_pump_once(app, 0, &rendered), PRISM_OK, "m02_drain: pump_once round 1");
+    CHECK_EQ_I32(rendered, 1, "m02_drain: round 1 rendered dirtied win in SAME cycle");
+    CHECK_EQ_I32(prism_macos_host_get_stats(win).commit_calls, commits_before + 1,
+                 "m02_drain: commit_calls incremented by 1 in round 1");
+    CHECK_EQ_I32(octx.round2_ran, 0, "m02_drain: D4 re-enqueued inside D1 did NOT run in round 1");
+    CHECK_EQ_I32(octx.saw_busy_in_drain, 0, "m02_drain: all drains saw is_busy == 0");
+    /* Verify exact FIFO & bracket order: PRE -> D1 -> D2 -> D3 -> (same-cycle render) -> POST. */
+    CHECK_EQ_I32(octx.event_count, 5, "m02_drain: round 1 recorded 5 ordered events");
+    CHECK_EQ_I32(octx.events[0], M02_EVT_PRE, "m02_drain: [0] PRE");
+    CHECK_EQ_I32(octx.events[1], M02_EVT_D1, "m02_drain: [1] D1");
+    CHECK_EQ_I32(octx.events[2], M02_EVT_D2, "m02_drain: [2] D2");
+    CHECK_EQ_I32(octx.events[3], M02_EVT_D3, "m02_drain: [3] D3");
+    CHECK_EQ_I32(octx.events[4], M02_EVT_POST, "m02_drain: [4] POST");
+    CHECK_EQ_I32(octx.commits_at_d2, commits_before, "m02_drain: render happened after D2");
+    CHECK_EQ_I32(octx.commits_at_post, commits_before + 1,
+                 "m02_drain: render completed BEFORE POST in same cycle");
+
+    /* Round 2: D4 executes cleanly in next pump_once. */
+    int32_t rendered2 = 0;
+    CHECK_EQ_I32(prism_macos_app_pump_once(app, 0, &rendered2), PRISM_OK, "m02_drain: pump_once round 2");
+    CHECK_EQ_I32(octx.round2_ran, 1, "m02_drain: D4 ran in round 2");
+    CHECK_EQ_I32(rendered2, 0, "m02_drain: round 2 rendered 0 (no dirty window)");
+
+    /* Part B: Background pthread schedules [D1(->D4), D2(dirty)] into 0Hz idle prism_macos_app_run!
+       Round 1 renders win in SAME wakeup cycle; D4 runs on next wakeup and stops app_run cleanly. */
+    memset(&octx, 0, sizeof(octx));
+    octx.win = win;
+    octx.stop_on_round2 = 1;
+    int32_t commits_before_run = prism_macos_host_get_stats(win).commit_calls;
+
+    m02_bg_sched_ctx_t bg;
+    memset(&bg, 0, sizeof(bg));
+    bg.app = app;
+    bg.order_ctx = &octx;
+    bg.delay_ms = 15;
+    pthread_t th;
+    CHECK_EQ_I32(pthread_create(&th, NULL, m02_bg_sched_thread, &bg), 0, "m02_drain: spawn bg thread");
+    CHECK_EQ_I32(prism_macos_app_run(app, 2000), PRISM_OK, "m02_drain: app_run returned cleanly");
+    CHECK_EQ_I32(pthread_join(th, NULL), 0, "m02_drain: join bg thread");
+    CHECK_EQ_I32(bg.rc1, PRISM_OK, "m02_drain: bg schedule D1 == PRISM_OK");
+    CHECK_EQ_I32(bg.rc2, PRISM_OK, "m02_drain: bg schedule D2 == PRISM_OK");
+
+    prism_macos_app_stats_t ast = prism_macos_app_get_stats(app);
+    CHECK_EQ_I32(ast.run_loop_timed_out, 0, "m02_drain: exited via D4 stop, not timeout");
+    CHECK_EQ_I32(octx.round2_ran, 1, "m02_drain: D4 ran on follow-up wakeup in app_run");
+    CHECK_EQ_I32(octx.saw_busy_in_drain, 0, "m02_drain: app_run drains ran at safe point");
+    CHECK(prism_macos_host_get_stats(win).commit_calls > commits_before_run,
+          "m02_drain: app_run rendered win dirtied by background external_drain");
+    CHECK(octx.commits_at_post > commits_before_run,
+          "m02_drain: render happened in same RunLoop cycle before post_tick");
+    CHECK_EQ_I32(ast.pre_tick_calls, ast.post_tick_calls,
+                 "m02_drain: app_run pre_tick_calls == post_tick_calls");
+
+    /* Part C: Standalone CFRunLoopRunInMode (in_run_loop==0, in_pump_once==0) pairs pre/post cleanly. */
+    int32_t pre_before_standalone = ast.pre_tick_calls;
+    int32_t commits_before_standalone = prism_macos_host_get_stats(win).commit_calls;
+    CHECK_EQ_I32(prism_macos_app_schedule_external_drain(app, m02_drain_d2_dirty, &octx),
+                 PRISM_OK, "m02_drain: schedule standalone D2");
+    (void)CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, true);
+    ast = prism_macos_app_get_stats(app);
+    CHECK(ast.pre_tick_calls > pre_before_standalone, "m02_drain: standalone fired pre_tick");
+    CHECK_EQ_I32(ast.pre_tick_calls, ast.post_tick_calls,
+                 "m02_drain: standalone pre_tick_calls == post_tick_calls");
+    CHECK(prism_macos_host_get_stats(win).commit_calls > commits_before_standalone,
+          "m02_drain: standalone rendered dirty window in same wakeup");
+
+    CHECK_EQ_I32((int32_t)prism_macos_app_destroy(app), 0, "m02_drain: destroy app clean");
+    /* Scheduling against a destroyed app pointer must safely fail without UAF. */
+    CHECK_EQ_I32(prism_macos_app_schedule_external_drain(app, m02_drain_d3, &octx),
+                 PRISM_ERR_STALE_WINDOW, "m02_drain: post-destroy schedule returns STALE_WINDOW");
+  }
+  CHECK_EQ_I32(prism_macos_app_global_live_count(), 0, "m02_drain: app_live == 0");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "m02_drain: active_windows == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m02_drain: runtime clean");
+  printf("  [ok] m02_macos_external_drain_bounded_snapshot_same_cycle_render_and_pairing (pump_once=OK, app_run=OK, standalone=OK, pre==post, live=0)\n");
+}
+
+typedef struct m02_destroy_race_round {
+  prism_macos_app_t *app;
+  _Atomic int32_t start;
+  _Atomic int32_t stop;
+  _Atomic int32_t destroyed;
+  _Atomic int32_t ok_calls;
+  _Atomic int32_t stale_calls;
+  _Atomic int32_t callback_runs;
+  _Atomic int32_t callback_after_destroy;
+} m02_destroy_race_round_t;
+
+static void m02_race_drain_cb(void *user_data, prism_macos_app_t *app) {
+  (void)app;
+  m02_destroy_race_round_t *r = (m02_destroy_race_round_t *)user_data;
+  if (atomic_load_explicit(&r->destroyed, memory_order_acquire) != 0) {
+    atomic_fetch_add_explicit(&r->callback_after_destroy, 1, memory_order_relaxed);
+  }
+  atomic_fetch_add_explicit(&r->callback_runs, 1, memory_order_relaxed);
+}
+
+static void *m02_race_worker_thread(void *arg) {
+  m02_destroy_race_round_t *r = (m02_destroy_race_round_t *)arg;
+  while (atomic_load_explicit(&r->start, memory_order_acquire) == 0) {
+    /* spin briefly until all workers launch simultaneously */
+  }
+  while (atomic_load_explicit(&r->stop, memory_order_acquire) == 0) {
+    int32_t rc = prism_macos_app_schedule_external_drain(r->app, m02_race_drain_cb, r);
+    if (rc == PRISM_OK) {
+      atomic_fetch_add_explicit(&r->ok_calls, 1, memory_order_relaxed);
+    } else if (rc == PRISM_ERR_STALE_WINDOW) {
+      atomic_fetch_add_explicit(&r->stale_calls, 1, memory_order_relaxed);
+    }
+  }
+  return NULL;
+}
+
+static void test_m02_macos_external_drain_multithread_destroy_uaf_stress(void) {
+  g_tests_run += 1;
+  int64_t total_ok = 0;
+  int64_t total_stale = 0;
+  int64_t total_callbacks = 0;
+  int64_t total_after_destroy = 0;
+  const int rounds = 20;
+  const int num_threads = 4;
+
+  for (int iter = 0; iter < rounds; iter++) {
+    @autoreleasepool {
+      prism_macos_app_config_t acfg = prism_macos_app_default_config();
+      prism_macos_app_t *app = prism_macos_app_create(&acfg);
+      CHECK(app != NULL, "m02_race: create app");
+
+      prism_macos_host_config_t wcfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+      prism_macos_host_t *win = prism_macos_app_create_window(app, &wcfg);
+      CHECK(win != NULL, "m02_race: create win");
+      CHECK_EQ_I32(prism_macos_host_render_frame(win), PRISM_OK, "m02_race: render win");
+
+      m02_destroy_race_round_t r;
+      r.app = app;
+      atomic_init(&r.start, 0);
+      atomic_init(&r.stop, 0);
+      atomic_init(&r.destroyed, 0);
+      atomic_init(&r.ok_calls, 0);
+      atomic_init(&r.stale_calls, 0);
+      atomic_init(&r.callback_runs, 0);
+      atomic_init(&r.callback_after_destroy, 0);
+
+      pthread_t threads[4];
+      for (int t = 0; t < num_threads; t++) {
+        CHECK_EQ_I32(pthread_create(&threads[t], NULL, m02_race_worker_thread, &r), 0,
+                     "m02_race: spawn worker");
+      }
+      atomic_store_explicit(&r.start, 1, memory_order_release);
+
+      /* Let workers hammer concurrently while main thread pumps twice, then destroy mid-storm! */
+      usleep(1000);
+      int32_t rendered = 0;
+      (void)prism_macos_app_pump_once(app, 0, &rendered);
+      usleep(1000);
+
+      /* Destroy while all 4 background threads are actively hammering schedule_external_drain! */
+      size_t leaked = prism_macos_app_destroy(app);
+      atomic_store_explicit(&r.destroyed, 1, memory_order_release);
+      /* Keep hammering briefly AFTER destroy/free to prove zero UAF on freed app pointer! */
+      usleep(1500);
+      atomic_store_explicit(&r.stop, 1, memory_order_release);
+
+      for (int t = 0; t < num_threads; t++) {
+        CHECK_EQ_I32(pthread_join(threads[t], NULL), 0, "m02_race: join worker");
+      }
+
+      /* Pump main RunLoop briefly to prove invalidated source never fires on freed app. */
+      (void)CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, false);
+
+      CHECK_EQ_I32((int32_t)leaked, 0, "m02_race: zero leaked text entries");
+      total_ok += atomic_load(&r.ok_calls);
+      total_stale += atomic_load(&r.stale_calls);
+      total_callbacks += atomic_load(&r.callback_runs);
+      total_after_destroy += atomic_load(&r.callback_after_destroy);
+    }
+  }
+
+  CHECK(total_ok > 0, "m02_race: workers completed concurrent PRISM_OK schedules");
+  CHECK(total_stale > 0, "m02_race: workers observed safe PRISM_ERR_STALE_WINDOW during/after destroy");
+  CHECK(total_callbacks > 0, "m02_race: main thread executed queued drains before destroy");
+  CHECK_EQ_I32((int32_t)total_after_destroy, 0, "m02_race: zero callbacks fired after destroy");
+  CHECK_EQ_I32(prism_macos_app_global_live_count(), 0, "m02_race: app_live == 0");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "m02_race: active_windows == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m02_race: runtime clean");
+  printf("  [ok] m02_macos_external_drain_multithread_destroy_uaf_stress (rounds=%d threads=%d ok=%lld stale=%lld ran=%lld after_destroy=0 live=0)\n",
+         rounds, num_threads, (long long)total_ok, (long long)total_stale, (long long)total_callbacks);
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -15851,6 +16474,10 @@ int main(void) {
     /* M-01 (REQ-01/REQ-02, D-01/D-02): Pre-allocated WindowHandle/spawn_token, RaiseWindow, and read_only editor + Cmd+Y(can_redo) */
     test_m01_macos_prealloc_handle_spawn_token_hooks_and_raise_window();
     test_m01_macos_readonly_editor_ime_blink_and_cmd_y_can_redo();
+    /* M-02 (REQ-03, D-03, N-02, R-04): Four-dim busy guard, bounded snapshot external drain, same-cycle render & destroy-race stress */
+    test_m02_macos_four_dim_busy_predicates_and_n02_nested_loop_deferral();
+    test_m02_macos_external_drain_bounded_snapshot_same_cycle_render_and_pairing();
+    test_m02_macos_external_drain_multithread_destroy_uaf_stress();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();

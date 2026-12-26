@@ -91,6 +91,14 @@ typedef struct prism_window_router_stats {
  */
 void prism_bridge_runtime_init(void);
 
+/*
+ * Returns 1 iff the UI thread is currently inside any C -> MoonBit `#export_name`
+ * bridge call (tracked by a reentrant depth counter across all normal and error
+ * return paths), or 0 otherwise. Thread-safe pure-C wake registry wrappers do not
+ * affect this counter (`REQ-03`, `D-03`).
+ */
+int32_t prism_bridge_is_in_dispatch(void);
+
 /* ---- Q-01 Single-session compatibility API ---- */
 
 /* Registers the Q-01 host callback vtable (verifies ABI version and struct size). */

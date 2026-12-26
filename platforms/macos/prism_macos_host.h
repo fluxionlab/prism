@@ -547,6 +547,9 @@ int32_t prism_macos_host_set_disable_keyboard_layout_for_test(
 int32_t prism_macos_host_set_fail_next_overlay_raster_for_test(
     prism_macos_host_t *host,
     int32_t fail_enabled);
+void prism_macos_host_set_in_host_callback_for_test(
+    prism_macos_host_t *host,
+    int32_t depth);
 
 /*
  * Genuine AppKit Live Resize & `windowDidChangeBackingProperties:` drivers (`D-05`, `N-03`).
@@ -867,6 +870,16 @@ int32_t prism_macos_host_is_closed_or_destroyed(const prism_macos_host_t *host);
 int32_t prism_macos_host_is_in_callback(const prism_macos_host_t *host);
 int32_t prism_macos_host_is_in_lifecycle_drain(const prism_macos_host_t *host);
 int32_t prism_macos_host_is_in_window_close_delegate(const prism_macos_host_t *host);
+/*
+ * Returns 1 iff `host` or the C -> MoonBit Spine dispatch stack is busy across
+ * any of the four guarded dimensions:
+ *   1. `prism_bridge_is_in_dispatch() != 0`
+ *   2. `in_host_callback > 0`
+ *   3. `in_lifecycle_drain > 0`
+ *   4. `in_window_close_delegate > 0`
+ * Returns 0 when idle or when `host == NULL` (`REQ-03`, `D-03`).
+ */
+int32_t prism_macos_host_is_busy(const prism_macos_host_t *host);
 int32_t prism_macos_host_needs_frame_or_timers(const prism_macos_host_t *host);
 
 /* Attaches or clears an optional C observer invoked on outside clicks requesting popup dismiss. */

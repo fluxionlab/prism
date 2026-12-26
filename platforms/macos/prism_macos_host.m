@@ -10808,6 +10808,15 @@ int32_t prism_macos_host_is_in_callback(const prism_macos_host_t *host) {
   return (host != NULL && host->in_host_callback != 0) ? 1 : 0;
 }
 
+void prism_macos_host_set_in_host_callback_for_test(
+    prism_macos_host_t *host,
+    int32_t depth) {
+  if (host == NULL) {
+    return;
+  }
+  host->in_host_callback = (depth > 0) ? depth : 0;
+}
+
 int32_t prism_macos_host_is_in_headless_composite_capture(const prism_macos_host_t *host) {
   return (host != NULL && host->in_headless_composite_capture != 0) ? 1 : 0;
 }
@@ -11169,6 +11178,19 @@ int32_t prism_macos_host_is_in_lifecycle_drain(const prism_macos_host_t *host) {
 
 int32_t prism_macos_host_is_in_window_close_delegate(const prism_macos_host_t *host) {
   return (host != NULL && host->in_window_close_delegate != 0) ? 1 : 0;
+}
+
+int32_t prism_macos_host_is_busy(const prism_macos_host_t *host) {
+  if (host == NULL) {
+    return 0;
+  }
+  if (prism_bridge_is_in_dispatch() != 0 ||
+      host->in_host_callback > 0 ||
+      host->in_lifecycle_drain > 0 ||
+      host->in_window_close_delegate > 0) {
+    return 1;
+  }
+  return 0;
 }
 
 int32_t prism_macos_host_needs_frame_or_timers(const prism_macos_host_t *host) {

@@ -99,6 +99,10 @@ typedef struct prism_macos_app_stats {
   int32_t in_run_loop;
   int32_t lifecycle_raise_window_calls;
   uint64_t last_raised_window_handle;
+  int32_t external_drains_scheduled;
+  int32_t external_drains_executed;
+  int32_t external_drains_discarded_on_destroy;
+  int32_t external_drain_busy_deferrals;
 } prism_macos_app_stats_t;
 
 /* Default headless multi-window configuration (`HEADLESS`, close interception enabled). */
@@ -215,6 +219,28 @@ int32_t prism_macos_app_stop(prism_macos_app_t *app);
 /* Drives `applicationShouldTerminate:` on the installed `NSApplicationDelegate` and returns its reply. */
 prism_macos_terminate_reply_t prism_macos_app_trigger_should_terminate(
     prism_macos_app_t *app);
+
+/*
+ * Returns 1 iff the Spine C -> MoonBit dispatch stack is active or any managed
+ * window reports `prism_macos_host_is_busy(host) != 0`; returns 0 when idle or
+ * when `app == NULL` (`REQ-03`, `D-03`).
+ */
+int32_t prism_macos_app_is_busy(const prism_macos_app_t *app);
+
+/*
+ * Thread-safe cross-thread safe-point external drain scheduler (`REQ-03`, `D-03`).
+ * Safe to invoke from any background thread concurrently with `prism_macos_app_destroy`:
+ * validated against a global mutex/condvar live-app registry with `in_flight` draining
+ * (never dereferences a destroyed/freed `app`).
+ * Queued callbacks execute on the main RunLoop at a non-reentrant safe point
+ * (`prism_macos_app_is_busy(app) == 0`) after `pre_tick_fn` as a single bounded
+ * snapshot (re-enqueued items defer to the next wakeup cycle), followed immediately
+ * by dirty-window rendering in the same wakeup cycle.
+ */
+int32_t prism_macos_app_schedule_external_drain(
+    prism_macos_app_t *app,
+    prism_macos_app_tick_fn fn,
+    void *user_data);
 
 /* Returns current multi-window controller telemetry. */
 prism_macos_app_stats_t prism_macos_app_get_stats(const prism_macos_app_t *app);

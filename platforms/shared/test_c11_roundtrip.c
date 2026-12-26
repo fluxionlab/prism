@@ -10437,6 +10437,299 @@ static void test_m01_lifecycle_v1_v2_v3_compat_spawn_token_and_raise_window(void
   printf("  [ok] m01_lifecycle_v1_v2_v3_compat_spawn_token_and_raise_window (v1/v2/v3=OK, prealloc+token=OK, ro+can_redo=OK)\n");
 }
 
+/* ---- M-02 (REQ-03, D-03): Unified Spine call depth guard prism_bridge_is_in_dispatch ---- */
+
+typedef struct m02_dispatch_probe_ctx {
+  prism_text_pool_t text_pool;
+  int32_t next_text_id;
+  int32_t measure_calls;
+  int32_t measure_saw_in_dispatch;
+  int32_t release_calls;
+  int32_t release_saw_in_dispatch;
+  int32_t commit_calls;
+  int32_t commit_saw_in_dispatch;
+  int32_t commit_reentrant_rc;
+  int32_t commit_still_in_dispatch_after_nested;
+  int32_t a11y_calls;
+  int32_t a11y_saw_in_dispatch;
+  int32_t menu_calls;
+  int32_t menu_saw_in_dispatch;
+  int32_t lifecycle_calls;
+  int32_t lifecycle_saw_in_dispatch;
+  int32_t wake_calls;
+  int32_t wake_saw_in_dispatch;
+  int32_t last_frame_seq;
+} m02_dispatch_probe_ctx_t;
+
+static int32_t m02_dispatch_measure_cb(
+    void *user_data,
+    uint64_t window_handle,
+    const uint16_t *text_utf16,
+    int32_t text_utf16_len,
+    const uint16_t *font_family_utf16,
+    int32_t font_family_utf16_len,
+    const prism_text_measure_params_t *params,
+    prism_text_measure_result_t *out_result) {
+  (void)window_handle;
+  (void)text_utf16;
+  (void)font_family_utf16;
+  (void)font_family_utf16_len;
+  (void)params;
+  m02_dispatch_probe_ctx_t *ctx = (m02_dispatch_probe_ctx_t *)user_data;
+  ctx->measure_calls += 1;
+  if (prism_bridge_is_in_dispatch() == 1) {
+    ctx->measure_saw_in_dispatch += 1;
+  }
+  int32_t *payload = (int32_t *)malloc(sizeof(int32_t));
+  if (payload == NULL) {
+    return PRISM_ERR_OUT_OF_MEMORY;
+  }
+  *payload = text_utf16_len;
+  int32_t id = prism_text_pool_alloc(&ctx->text_pool, payload);
+  if (id <= 0) {
+    free(payload);
+    return (id < 0) ? id : PRISM_ERR_INVALID_SHAPED_TEXT_ID;
+  }
+  out_result->shaped_text_id = id;
+  out_result->width = (double)(text_utf16_len > 0 ? text_utf16_len : 1) * 8.0;
+  out_result->height = 18.0;
+  out_result->first_baseline = 14.0;
+  out_result->last_baseline = 14.0;
+  out_result->line_count = 1;
+  return PRISM_OK;
+}
+
+static void m02_dispatch_release_cb(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t shaped_text_id) {
+  (void)window_handle;
+  m02_dispatch_probe_ctx_t *ctx = (m02_dispatch_probe_ctx_t *)user_data;
+  ctx->release_calls += 1;
+  if (prism_bridge_is_in_dispatch() == 1) {
+    ctx->release_saw_in_dispatch += 1;
+  }
+  (void)prism_text_pool_release_layout(&ctx->text_pool, shaped_text_id);
+}
+
+static void m02_dispatch_commit_cb(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *commit_bytes,
+    int32_t commit_len) {
+  m02_dispatch_probe_ctx_t *ctx = (m02_dispatch_probe_ctx_t *)user_data;
+  ctx->commit_calls += 1;
+  if (prism_bridge_is_in_dispatch() == 1) {
+    ctx->commit_saw_in_dispatch += 1;
+  }
+  /* Exercise nested reentrant bridge call: depth 1 -> 2 -> 1 must remain in dispatch! */
+  if (ctx->commit_calls == 1) {
+    ctx->commit_reentrant_rc = prism_bridge_window_render_frame(window_handle);
+    ctx->commit_still_in_dispatch_after_nested = prism_bridge_is_in_dispatch();
+  }
+  prism_frame_commit_view_t view;
+  int32_t err_off = 0;
+  if (prism_decode_frame_commit(commit_bytes, (size_t)commit_len, &view, &err_off) == PRISM_OK) {
+    ctx->last_frame_seq = view.frame_seq;
+    (void)prism_text_pool_apply_commit(&ctx->text_pool, &view, NULL, NULL);
+  }
+}
+
+static void m02_dispatch_a11y_cb(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *bytes,
+    int32_t len) {
+  (void)window_handle;
+  (void)bytes;
+  (void)len;
+  m02_dispatch_probe_ctx_t *ctx = (m02_dispatch_probe_ctx_t *)user_data;
+  ctx->a11y_calls += 1;
+  if (prism_bridge_is_in_dispatch() == 1) {
+    ctx->a11y_saw_in_dispatch += 1;
+  }
+}
+
+static void m02_dispatch_menu_cb(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *bytes,
+    int32_t len) {
+  (void)window_handle;
+  (void)bytes;
+  (void)len;
+  m02_dispatch_probe_ctx_t *ctx = (m02_dispatch_probe_ctx_t *)user_data;
+  ctx->menu_calls += 1;
+  if (prism_bridge_is_in_dispatch() == 1) {
+    ctx->menu_saw_in_dispatch += 1;
+  }
+}
+
+static int32_t m02_dispatch_raise_cb(
+    void *user_data,
+    uint64_t window_handle,
+    uint64_t target_window_handle) {
+  (void)window_handle;
+  (void)target_window_handle;
+  m02_dispatch_probe_ctx_t *ctx = (m02_dispatch_probe_ctx_t *)user_data;
+  ctx->lifecycle_calls += 1;
+  if (prism_bridge_is_in_dispatch() == 1) {
+    ctx->lifecycle_saw_in_dispatch += 1;
+  }
+  return PRISM_OK;
+}
+
+static void m02_dispatch_wake_cb(void *user_data, uint64_t window_handle) {
+  (void)window_handle;
+  m02_dispatch_probe_ctx_t *ctx = (m02_dispatch_probe_ctx_t *)user_data;
+  ctx->wake_calls += 1;
+  ctx->wake_saw_in_dispatch = prism_bridge_is_in_dispatch();
+}
+
+static void test_m02_bridge_is_in_dispatch_depth_and_error_paths(void) {
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: idle == 0 before test");
+
+  /* 1. Pure-C wake registry wrappers MUST NOT touch g_in_spine_call_depth. */
+  m02_dispatch_probe_ctx_t ctx;
+  memset(&ctx, 0, sizeof(ctx));
+  CHECK_EQ_I32(prism_text_pool_init(&ctx.text_pool, 1, test_prmi_free_text_cb, NULL),
+               PRISM_OK, "m02_disp: init pool");
+  uint64_t fake_wake_handle = prism_window_handle_pack(999, 1);
+  CHECK_EQ_I32(prism_bridge_register_wake(fake_wake_handle, m02_dispatch_wake_cb, &ctx),
+               PRISM_OK, "m02_disp: register wake");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after register_wake");
+  CHECK_EQ_I32(prism_bridge_request_frame(fake_wake_handle), 1, "m02_disp: request_frame");
+  CHECK_EQ_I32(ctx.wake_calls, 1, "m02_disp: wake callback fired");
+  CHECK_EQ_I32(ctx.wake_saw_in_dispatch, 0, "m02_disp: wake callback sees is_in_dispatch == 0");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after request_frame");
+  CHECK_EQ_I32(prism_bridge_unregister_wake(fake_wake_handle, &ctx), PRISM_OK,
+               "m02_disp: unregister wake");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after unregister_wake");
+
+  /* 2. All callbacks invoked during C -> MoonBit calls observe is_in_dispatch() == 1,
+     nested reentrant bridge calls preserve depth 1->2->1, and outer return restores 0. */
+  prism_window_callbacks_t cbs = {
+      &ctx, m02_dispatch_measure_cb, m02_dispatch_release_cb, m02_dispatch_commit_cb};
+  uint64_t wh = PRISM_INVALID_WINDOW_HANDLE;
+  CHECK_EQ_I32(
+      prism_bridge_window_create_wake_lifecycle_probe(400.0, 260.0, 1.0, &cbs, &wh),
+      PRISM_OK,
+      "m02_disp: create wake_lifecycle_probe");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after create");
+
+  prism_window_a11y_callbacks_t acbs = {&ctx, m02_dispatch_a11y_cb};
+  prism_window_shell_callbacks_t scbs = {&ctx, m02_dispatch_menu_cb};
+  prism_window_lifecycle_callbacks_t lcbs;
+  memset(&lcbs, 0, sizeof(lcbs));
+  lcbs.user_data = &ctx;
+  lcbs.request_raise_window = m02_dispatch_raise_cb;
+  CHECK_EQ_I32(prism_bridge_window_set_a11y_callbacks(wh, &acbs), PRISM_OK, "m02_disp: set a11y");
+  CHECK_EQ_I32(prism_bridge_window_set_shell_callbacks(wh, &scbs), PRISM_OK, "m02_disp: set shell");
+  CHECK_EQ_I32(prism_bridge_window_set_lifecycle_callbacks(wh, &lcbs), PRISM_OK,
+               "m02_disp: set lifecycle");
+
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "m02_disp: render frame 0");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after render_frame");
+  CHECK(ctx.measure_calls > 0 && ctx.measure_saw_in_dispatch == ctx.measure_calls,
+        "m02_disp: measure_text always saw is_in_dispatch == 1");
+  CHECK(ctx.commit_calls == 1 && ctx.commit_saw_in_dispatch == 1,
+        "m02_disp: on_frame_commit saw is_in_dispatch == 1");
+  CHECK_EQ_I32(ctx.commit_reentrant_rc, PRISM_ERR_REENTRANCY,
+               "m02_disp: nested reentrant render_frame returned PRISM_ERR_REENTRANCY");
+  CHECK_EQ_I32(ctx.commit_still_in_dispatch_after_nested, 1,
+               "m02_disp: depth stayed >= 1 after nested reentrant call returned");
+  CHECK(ctx.a11y_calls > 0 && ctx.a11y_saw_in_dispatch == ctx.a11y_calls,
+        "m02_disp: on_a11y_update saw is_in_dispatch == 1");
+  CHECK(ctx.menu_calls > 0 && ctx.menu_saw_in_dispatch == ctx.menu_calls,
+        "m02_disp: on_menu_update saw is_in_dispatch == 1");
+
+  CHECK_EQ_I32(prism_bridge_window_ack_frame(wh, ctx.last_frame_seq), PRISM_OK, "m02_disp: ack");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after ack");
+
+  prism_host_event_t ev_raise = prism_event_menu_command(959, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event_only(wh, &ev_raise), PRISM_OK,
+               "m02_disp: dispatch_event_only raise");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after dispatch_event_only");
+  CHECK(ctx.lifecycle_calls == 1 && ctx.lifecycle_saw_in_dispatch == 1,
+        "m02_disp: lifecycle callback saw is_in_dispatch == 1");
+
+  /* Destroy triggers release_layout_text callbacks, which must also see is_in_dispatch == 1. */
+  CHECK_EQ_I32(prism_bridge_window_destroy(wh), PRISM_OK, "m02_disp: destroy wh");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after destroy");
+  CHECK(ctx.release_calls > 0 && ctx.release_saw_in_dispatch == ctx.release_calls,
+        "m02_disp: release_layout_text always saw is_in_dispatch == 1");
+  CHECK_EQ_I32((int32_t)prism_text_pool_deinit(&ctx.text_pool), 0, "m02_disp: pool clean");
+
+  /* 3. Error / early-return branches across bridge entries MUST restore is_in_dispatch() == 0. */
+  uint64_t stale = wh;
+  prism_session_diagnostics_t diag;
+  prism_frame_stats_t fstats;
+  prism_interaction_state_t ist;
+  prism_ime_rect_result_t irect;
+  prism_ime_substring_result_t isub;
+  prism_workspace_snapshot_t wsnap;
+  prism_drag_feedback_t drag;
+  prism_host_event_t ev_noop = prism_event_pointer_move(1, 0.0, 0.0, 0);
+  uint8_t bad_bytes[4] = {1, 2, 3, 4};
+
+  CHECK(prism_bridge_window_render_frame(stale) == PRISM_ERR_STALE_WINDOW, "m02_disp: stale render");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after stale render");
+  CHECK(prism_bridge_window_dispatch_event(stale, &ev_noop) == PRISM_ERR_STALE_WINDOW, "m02_disp: stale dispatch");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after stale dispatch");
+  CHECK(prism_bridge_window_dispatch_raw_event_bytes(stale, bad_bytes, sizeof(bad_bytes)) < 0,
+        "m02_disp: malformed raw dispatch");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after malformed raw dispatch");
+  CHECK(prism_bridge_window_ack_frame(stale, 1) == PRISM_ERR_STALE_WINDOW, "m02_disp: stale ack");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after stale ack");
+  CHECK(prism_bridge_window_reject_frame(stale, 1) == PRISM_ERR_STALE_WINDOW, "m02_disp: stale reject");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after stale reject");
+  CHECK(prism_bridge_window_set_split_overlay_plane(stale, 1) == PRISM_ERR_STALE_WINDOW, "m02_disp: stale split");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after stale split");
+  CHECK(prism_bridge_window_hit_test_overlay(stale, 1.0, 1.0) == PRISM_ERR_STALE_WINDOW, "m02_disp: stale hit");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after stale hit");
+  CHECK(prism_bridge_window_surface_lost(stale) == PRISM_ERR_STALE_WINDOW, "m02_disp: stale surf_lost");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after stale surf_lost");
+  CHECK(prism_bridge_window_destroy(stale) == PRISM_ERR_STALE_WINDOW, "m02_disp: stale destroy");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after stale destroy");
+  CHECK(prism_bridge_window_get_diagnostics(stale, &diag) == PRISM_OK, "m02_disp: post-destroy diag");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after post-destroy diag");
+  uint64_t bogus = prism_window_handle_pack(9999, 77);
+  CHECK(prism_bridge_window_get_diagnostics(bogus, &diag) == PRISM_ERR_STALE_WINDOW, "m02_disp: bogus diag");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after bogus diag");
+  CHECK(prism_bridge_window_get_last_stats(bogus, &fstats) == PRISM_ERR_STALE_WINDOW, "m02_disp: bogus stats");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after bogus stats");
+  CHECK(prism_bridge_window_query_interaction_state(stale, &ist) == PRISM_ERR_STALE_WINDOW, "m02_disp: stale ist");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after stale ist");
+  CHECK(prism_bridge_window_query_ime_rect_for_range(stale, 0, 1, &irect) == PRISM_ERR_STALE_WINDOW,
+        "m02_disp: stale ime_rect");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after stale ime_rect");
+  CHECK(prism_bridge_window_query_ime_substring(stale, 0, 1, &isub, NULL, 0) == PRISM_ERR_STALE_WINDOW,
+        "m02_disp: stale ime_sub");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after stale ime_sub");
+  CHECK(prism_bridge_window_query_workspace_snapshot(stale, &wsnap) == PRISM_ERR_STALE_WINDOW,
+        "m02_disp: stale wsnap");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after stale wsnap");
+  CHECK(prism_bridge_window_query_drag_feedback(stale, &drag) == PRISM_ERR_STALE_WINDOW, "m02_disp: stale drag");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after stale drag");
+  CHECK(prism_bridge_window_advance_clock(stale, 100) == PRISM_ERR_STALE_WINDOW, "m02_disp: stale clock");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after stale clock");
+  CHECK(prism_bridge_window_has_active_timers(stale) == PRISM_ERR_STALE_WINDOW, "m02_disp: stale timers");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after stale timers");
+  CHECK(prism_bridge_window_last_key_handled(stale) == PRISM_ERR_STALE_WINDOW, "m02_disp: stale last_key");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after stale last_key");
+  CHECK(prism_bridge_window_is_alive(stale) == 0, "m02_disp: stale is_alive == 0");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after stale is_alive");
+  CHECK(prism_bridge_render_frame(99999) < 0, "m02_disp: Q-01 invalid session render");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after Q-01 invalid session");
+  uint64_t bad_h = PRISM_INVALID_WINDOW_HANDLE;
+  CHECK(prism_bridge_window_create(-1, -10.0, -10.0, 0.0, &cbs, &bad_h) < 0, "m02_disp: invalid create");
+  CHECK_EQ_I32(prism_bridge_is_in_dispatch(), 0, "m02_disp: 0 after invalid create");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m02_disp: runtime clean");
+  printf("  [ok] m02_bridge_is_in_dispatch_depth_and_error_paths (measure=%d release=%d commit=%d a11y=%d menu=%d life=%d nested_depth=OK errors=0 wake_untouched=OK)\n",
+         ctx.measure_calls, ctx.release_calls, ctx.commit_calls,
+         ctx.a11y_calls, ctx.menu_calls, ctx.lifecycle_calls);
+}
+
 int main(void) {
   test_runtime_and_vtable_boundaries();
   test_utf16_embedded_nul_and_emoji_roundtrip();
@@ -10486,6 +10779,7 @@ int main(void) {
   test_m03_2_f04_system_appearance_wire_and_v1_v2_lifecycle_compat();
   test_m03_1_f03_multiwindow_custom_kind_and_appearance_passthrough();
   test_m01_lifecycle_v1_v2_v3_compat_spawn_token_and_raise_window();
+  test_m02_bridge_is_in_dispatch_depth_and_error_paths();
   test_m03_prms_decoder_and_slot_tree_transactional();
   test_m03_native_slot_roundtrip_reentrancy_and_200_round_stress();
   test_m04_a11y_identifier_prma_roundtrip_unicode_and_adversarial();
@@ -10525,7 +10819,7 @@ int main(void) {
     fprintf(stderr, "C11_ROUNDTRIP_FAILED failures=%d\n", g_failures);
     return 1;
   }
-  printf("C11_ROUNDTRIP_PASS tests=52 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0 slot_live=0\n",
+  printf("C11_ROUNDTRIP_PASS tests=53 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0 slot_live=0\n",
          (long long)rc.moonbit_init_calls,
          (long long)rc.bytes_alloc_count,
          (long long)rc.bytes_decref_count);
