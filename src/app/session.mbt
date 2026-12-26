@@ -923,6 +923,33 @@ fn LayoutConvergenceTotals::add_pass(
 }
 
 ///|
+fn AppSession::sync_overlay_auto_size(self : AppSession) -> Bool {
+  if self.core.overlay_layers.is_empty() {
+    return false
+  }
+  let mut needs_relayout = false
+  let layers = self.core.overlay_layers.copy()
+  for entry in layers {
+    if !entry.layer.is_disposed() {
+      if entry.layer.sync_auto_sized_overlays() {
+        needs_relayout = true
+      }
+    }
+  }
+  needs_relayout
+}
+
+///|
+fn AppSession::has_pending_overlay_auto_size(self : AppSession) -> Bool {
+  for entry in self.core.overlay_layers {
+    if !entry.layer.is_disposed() && entry.layer.has_pending_auto_size() {
+      return true
+    }
+  }
+  false
+}
+
+///|
 fn AppSession::compute_layout_with_convergence(
   self : AppSession,
   space_w : @layout.AvailableSpace,
@@ -981,6 +1008,28 @@ fn AppSession::compute_layout_with_convergence(
       totals.add_pass(p, pass_result.stats)
       if p > 0 {
         self.apply_layout_patches(pass_result.patches)
+      }
+    }
+  }
+  if !self.core.overlay_layers.is_empty() {
+    for _ov_pass = 0; _ov_pass < 2; _ov_pass = _ov_pass + 1 {
+      if !self.sync_overlay_auto_size() {
+        break
+      }
+      self.core.scheduler.flush()
+      let pass_result = self.core.layout.compute_incremental(
+        self.root_layout,
+        space_w,
+        space_h,
+        measurer,
+        scale_factor=scale,
+      )
+      let p = pass_result.patches.length()
+      totals.add_pass(p, pass_result.stats)
+      if p > 0 {
+        self.apply_layout_patches(pass_result.patches)
+      } else {
+        break
       }
     }
   }
@@ -1082,6 +1131,13 @@ pub fn AppSession::render_frame_wire(
           self.core.scene.mark_full_viewport_dirty()
         }
         self.core.scheduler.flush()
+        if self.has_pending_overlay_auto_size() {
+          ignore(
+            self.compute_layout_with_convergence(
+              space_w, space_h, measurer, scale,
+            ),
+          )
+        }
         if self.core.images.take_scene_dirty_needed() {
           self.core.scene.mark_full_viewport_dirty()
         }
@@ -1121,6 +1177,13 @@ pub fn AppSession::render_frame_wire(
           self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
         }
         self.core.scheduler.flush()
+        if self.has_pending_overlay_auto_size() {
+          ignore(
+            self.compute_layout_with_convergence(
+              space_w, space_h, measurer, scale,
+            ),
+          )
+        }
         if self.core.images.take_scene_dirty_needed() {
           self.core.scene.mark_full_viewport_dirty()
           self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)

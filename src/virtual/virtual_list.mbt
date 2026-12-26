@@ -9,6 +9,32 @@ pub(all) enum VirtualListError[K] {
 }
 
 ///|
+/// Vertical scroll anchoring policy for `VirtualList`.
+/// - `PreserveTop`: anchors the top visible row even when `scroll_y == 0.0`.
+/// - `Top`: keeps `scroll_y == 0.0` at the top and anchors scrolled rows when `scroll_y > 0.0`.
+/// - `StickToBottom(threshold_px~)`: initially sticks to `max_scroll_y()` and keeps
+///   aligning to the latest `max_scroll_y()` across appends, viewport resizes, and
+///   multi-pass measured-height convergence; detaches when the user scrolls up by
+///   more than `threshold_px` from the bottom and re-attaches when scrolling back
+///   within `threshold_px`.
+#derive(Eq, Debug)
+pub(all) enum VirtualAnchorPolicy {
+  PreserveTop
+  Top
+  StickToBottom(threshold_px~ : Double)
+}
+
+///|
+fn sanitize_anchor_policy(policy : VirtualAnchorPolicy) -> VirtualAnchorPolicy {
+  match policy {
+    PreserveTop => PreserveTop
+    Top => Top
+    StickToBottom(threshold_px~) =>
+      StickToBottom(threshold_px=sanitize_non_negative(threshold_px))
+  }
+}
+
+///|
 /// Configuration for a `VirtualList`. All floating-point fields are sanitized
 /// on construction so `VirtualListConfig` never stores `NaN` or negative sizes.
 #derive(Eq, Debug)
@@ -19,6 +45,7 @@ pub struct VirtualListConfig {
   overscan : Int32
   content_width : Double?
   preserve_anchor_at_top : Bool
+  anchor_policy : VirtualAnchorPolicy
   max_height_convergence_passes : Int32
 }
 
@@ -31,6 +58,7 @@ pub fn VirtualListConfig::new(
   overscan~ : Int32 = 2,
   content_width~ : Double? = None,
   preserve_anchor_at_top~ : Bool = false,
+  anchor_policy? : VirtualAnchorPolicy,
   max_height_convergence_passes~ : Int32 = 2,
 ) -> VirtualListConfig {
   let vw = sanitize_non_negative(viewport_width)
@@ -40,6 +68,23 @@ pub fn VirtualListConfig::new(
   let cw = match content_width {
     Some(w) => Some(sanitize_non_negative(w))
     None => None
+  }
+  let (resolved_policy, resolved_preserve_top) = match anchor_policy {
+    Some(p) => {
+      let clean_p = sanitize_anchor_policy(p)
+      let p_top = match clean_p {
+        PreserveTop => true
+        Top => false
+        StickToBottom(..) => false
+      }
+      (clean_p, p_top)
+    }
+    None =>
+      if preserve_anchor_at_top {
+        (VirtualAnchorPolicy::PreserveTop, true)
+      } else {
+        (VirtualAnchorPolicy::Top, false)
+      }
   }
   let passes = if max_height_convergence_passes < 0 {
     0
@@ -54,7 +99,8 @@ pub fn VirtualListConfig::new(
     default_row_height: dh,
     overscan: ov,
     content_width: cw,
-    preserve_anchor_at_top,
+    preserve_anchor_at_top: resolved_preserve_top,
+    anchor_policy: resolved_policy,
     max_height_convergence_passes: passes,
   }
 }
@@ -224,6 +270,8 @@ pub struct VirtualList[T, K] {
   priv overscan : Int32
   priv max_height_convergence_passes : Int32
   priv mut preserve_anchor_at_top : Bool
+  priv mut anchor_policy : VirtualAnchorPolicy
+  priv mut stuck_to_bottom : Bool
   priv mut viewport_width : Double
   priv mut viewport_height : Double
   priv mut custom_content_width : Double?
@@ -326,6 +374,21 @@ pub fn[T, K : Hash + Eq] VirtualList::try_new(
     Some(w) => w
     None => config.viewport_width
   }
+  let clean_policy = sanitize_anchor_policy(config.anchor_policy)
+  let initial_stuck = match clean_policy {
+    StickToBottom(..) => true
+    _ => false
+  }
+  let initial_scroll_y = if initial_stuck {
+    let diff = total_h - config.viewport_height
+    if diff > 0.0 {
+      diff
+    } else {
+      0.0
+    }
+  } else {
+    0.0
+  }
 
   // Step 3: Allocate two-layer viewport + content layout and scene nodes under list_scope.
   let wheel_hit_testable = router is Some(_)
@@ -342,7 +405,7 @@ pub fn[T, K : Hash + Eq] VirtualList::try_new(
           config.viewport_width,
           config.viewport_height,
         ),
-        scroll_offset=@locus.Vec2::new(0.0, 0.0),
+        scroll_offset=@locus.Vec2::new(0.0, initial_scroll_y),
         scope=list_scope,
       )
       let cs = scene.create_node(
@@ -401,13 +464,15 @@ pub fn[T, K : Hash + Eq] VirtualList::try_new(
     overscan: config.overscan,
     max_height_convergence_passes: config.max_height_convergence_passes,
     preserve_anchor_at_top: config.preserve_anchor_at_top,
+    anchor_policy: clean_policy,
+    stuck_to_bottom: initial_stuck,
     viewport_width: config.viewport_width,
     viewport_height: config.viewport_height,
     custom_content_width: config.content_width,
     last_content_width: effective_cw,
     last_content_height: total_h,
     scroll_x: 0.0,
-    scroll_y: 0.0,
+    scroll_y: initial_scroll_y,
     keys,
     items_mirror,
     key_to_index,
@@ -568,11 +633,31 @@ fn[T, K] VirtualList::capture_anchor(
 }
 
 ///|
+fn[T, K] VirtualList::update_stick_to_bottom_after_user_scroll(
+  self : VirtualList[T, K],
+) -> Unit {
+  match self.anchor_policy {
+    StickToBottom(threshold_px~) => {
+      let dist = self.max_scroll_y() - self.scroll_y
+      self.stuck_to_bottom = dist <= threshold_px + 1.0e-6
+    }
+    _ => self.stuck_to_bottom = false
+  }
+}
+
+///|
 fn[T, K : Hash + Eq] VirtualList::apply_anchor(
   self : VirtualList[T, K],
   anchor : ScrollAnchor[K]?,
 ) -> Unit {
   let max_y = self.max_scroll_y()
+  if self.is_stuck_to_bottom() {
+    if self.scroll_y != max_y {
+      self.scroll_y = max_y
+      self.anchor_adjustments += 1
+    }
+    return
+  }
   match anchor {
     Some(a) =>
       match self.key_to_index.get(a.key) {
@@ -866,7 +951,15 @@ fn[T, K : Hash + Eq] VirtualList::apply_reorder(
         }
     }
   }
-  self.scroll_y = clamp_double(self.scroll_y, 0.0, self.max_scroll_y())
+  if self.is_stuck_to_bottom() {
+    let max_y = self.max_scroll_y()
+    if self.scroll_y != max_y {
+      self.scroll_y = max_y
+      self.anchor_adjustments += 1
+    }
+  } else {
+    self.scroll_y = clamp_double(self.scroll_y, 0.0, self.max_scroll_y())
+  }
   Ok(())
 }
 
@@ -1476,6 +1569,7 @@ pub fn[T, K : Hash + Eq] VirtualList::set_scroll_y(
   self.pending_scroll_into_view_key = None
   let target = clamp_double(y, 0.0, self.max_scroll_y())
   self.scroll_y = target
+  self.update_stick_to_bottom_after_user_scroll()
   self.reconcile()
   self.scroll_y
 }
@@ -1509,6 +1603,7 @@ pub fn[T, K : Hash + Eq] VirtualList::set_scroll_offset(
   self.pending_scroll_into_view_key = None
   self.scroll_x = clamp_double(x, 0.0, self.max_scroll_x())
   self.scroll_y = clamp_double(y, 0.0, self.max_scroll_y())
+  self.update_stick_to_bottom_after_user_scroll()
   self.reconcile()
   (self.scroll_x, self.scroll_y)
 }
@@ -1646,6 +1741,7 @@ pub fn[T, K : Hash + Eq] VirtualList::scroll_index_into_view(
   if target != cur {
     let clamped = clamp_double(target, 0.0, self.max_scroll_y())
     self.scroll_y = clamped
+    self.update_stick_to_bottom_after_user_scroll()
     self.reconcile()
   }
   true
@@ -1730,6 +1826,13 @@ pub fn[T, K : Hash + Eq] VirtualList::set_viewport_size(
       ),
     )
   }
+  if self.is_stuck_to_bottom() {
+    let max_y = self.max_scroll_y()
+    if self.scroll_y != max_y {
+      self.scroll_y = max_y
+      self.anchor_adjustments += 1
+    }
+  }
   self.reconcile()
 }
 
@@ -1757,6 +1860,90 @@ pub fn[T, K] VirtualList::set_preserve_anchor_at_top(
   enabled : Bool,
 ) -> Unit {
   self.preserve_anchor_at_top = enabled
+  match self.anchor_policy {
+    StickToBottom(..) => ()
+    _ =>
+      self.anchor_policy = if enabled {
+        VirtualAnchorPolicy::PreserveTop
+      } else {
+        VirtualAnchorPolicy::Top
+      }
+  }
+}
+
+///|
+/// Returns the active vertical scroll anchoring policy.
+pub fn[T, K] VirtualList::anchor_policy(
+  self : VirtualList[T, K],
+) -> VirtualAnchorPolicy {
+  self.anchor_policy
+}
+
+///|
+/// Returns `true` iff `anchor_policy` is `StickToBottom` and the list is
+/// currently stuck to the bottom edge.
+pub fn[T, K] VirtualList::is_stuck_to_bottom(
+  self : VirtualList[T, K],
+) -> Bool {
+  match self.anchor_policy {
+    StickToBottom(..) => self.stuck_to_bottom
+    _ => false
+  }
+}
+
+///|
+/// Updates the vertical scroll anchoring policy at runtime.
+///
+/// Transitioning into `StickToBottom(threshold_px~)` from a non-bottom policy
+/// immediately sticks and aligns `scroll_y` to `max_scroll_y()`. Updating
+/// `threshold_px` while already in `StickToBottom` keeps sticking if already
+/// stuck, or re-attaches if currently within the updated threshold.
+pub fn[T, K : Hash + Eq] VirtualList::set_anchor_policy(
+  self : VirtualList[T, K],
+  policy : VirtualAnchorPolicy,
+) -> Unit {
+  let clean = sanitize_anchor_policy(policy)
+  let was_stick_policy = match self.anchor_policy {
+    StickToBottom(..) => true
+    _ => false
+  }
+  self.anchor_policy = clean
+  match clean {
+    PreserveTop => {
+      self.preserve_anchor_at_top = true
+      self.stuck_to_bottom = false
+    }
+    Top => {
+      self.preserve_anchor_at_top = false
+      self.stuck_to_bottom = false
+    }
+    StickToBottom(threshold_px~) => {
+      self.preserve_anchor_at_top = false
+      if !was_stick_policy {
+        self.stuck_to_bottom = true
+        if self.is_live() {
+          let max_y = self.max_scroll_y()
+          if self.scroll_y != max_y {
+            self.scroll_y = max_y
+            self.anchor_adjustments += 1
+          }
+          self.reconcile()
+        }
+      } else if !self.stuck_to_bottom {
+        let dist = self.max_scroll_y() - self.scroll_y
+        if dist <= threshold_px + 1.0e-6 {
+          self.stuck_to_bottom = true
+        }
+      } else if self.is_live() {
+        let max_y = self.max_scroll_y()
+        if self.scroll_y != max_y {
+          self.scroll_y = max_y
+          self.anchor_adjustments += 1
+        }
+        self.reconcile()
+      }
+    }
+  }
 }
 
 ///|

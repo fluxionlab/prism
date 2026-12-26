@@ -39,6 +39,9 @@ pub struct TooltipConfig {
   shadows : Array[@locus.BoxShadow]
   text_style : @layout.TextStyle
   text_color : @locus.Color
+  auto_size : Bool
+  max_width : Double?
+  max_height : Double?
 }
 
 ///|
@@ -56,12 +59,21 @@ pub fn TooltipConfig::new(
   border_color~ : @locus.Color? = Some(@locus.Color::from_rgb8(64, 70, 82)),
   corner_radius~ : Double = 4.0,
   shadows~ : Array[@locus.BoxShadow] = [],
-  text_style~ : @layout.TextStyle = @layout.TextStyle::new(
-    font_size=12.0,
-    wrap=@layout.TextWrap::NoWrap,
-  ),
+  text_style? : @layout.TextStyle,
   text_color~ : @locus.Color = @locus.Color::from_rgb8(248, 250, 252),
+  auto_size~ : Bool = false,
+  max_width~ : Double? = None,
+  max_height~ : Double? = None,
 ) -> TooltipConfig {
+  let resolved_text_style = match text_style {
+    Some(ts) => ts
+    None =>
+      if auto_size {
+        @layout.TextStyle::new(font_size=12.0, wrap=@layout.TextWrap::Wrap)
+      } else {
+        @layout.TextStyle::new(font_size=12.0, wrap=@layout.TextWrap::NoWrap)
+      }
+  }
   {
     delay_ms: if delay_ms < 0L {
       0L
@@ -79,8 +91,11 @@ pub fn TooltipConfig::new(
     border_color,
     corner_radius: sanitize_non_negative(corner_radius),
     shadows,
-    text_style,
+    text_style: resolved_text_style,
     text_color,
+    auto_size,
+    max_width: sanitize_optional_positive_bound(max_width),
+    max_height: sanitize_optional_positive_bound(max_height),
   }
 }
 
@@ -128,7 +143,7 @@ priv struct TooltipSession {
   trigger_node : @locus.SceneNodeId
   pointer_id : Int32
   text : String
-  size : @locus.Size
+  mut size : @locus.Size
   placement : OverlayPlacement
   mut open_scope : @delta.OwnerScope?
   mut popup_scene : @locus.SceneNodeId?
@@ -136,6 +151,11 @@ priv struct TooltipSession {
   mut popup_layout : @layout.LayoutNodeId?
   mut rect : @locus.Rect?
   mut resolved_placement : OverlayPlacement?
+  mut last_placement_result : OverlayPlacementResult?
+  mut last_measured_size : @locus.Size?
+  mut last_anchor : @locus.Rect?
+  mut last_viewport : @locus.Rect?
+  mut auto_size_dirty : Bool
 }
 
 ///|
@@ -357,6 +377,139 @@ fn build_tooltip_popup_layout_style(
 }
 
 ///|
+fn build_tooltip_popup_layout_style_auto(
+  max_w : Double,
+  max_h : Double,
+  cfg : TooltipConfig,
+) -> @layout.BoxStyle {
+  @layout.flex_row()
+  .with_position(@layout.Position::Absolute)
+  .with_inset(
+    @layout.DimensionEdges::new(
+      @layout.px(0.0),
+      @layout.auto_dim(),
+      @layout.auto_dim(),
+      @layout.px(0.0),
+    ),
+  )
+  .with_width(@layout.auto_dim())
+  .with_height(@layout.auto_dim())
+  .with_max_width(@layout.px(max_w))
+  .with_max_height(@layout.px(max_h))
+  .with_align_items(@layout.AlignItems::Center)
+  .with_padding(
+    @layout.edges_xy(cfg.content_padding_x, cfg.content_padding_y),
+  )
+}
+
+///|
+fn Tooltip::reconcile_auto_size_from_layout(self : Tooltip) -> Bool {
+  if self.is_disposed() ||
+    self.layer.is_disposed() ||
+    !self.config.auto_size ||
+    self.phase != Open {
+    return false
+  }
+  let sess = match self.session {
+    Some(s) => s
+    None => return false
+  }
+  let pl = match sess.popup_layout {
+    Some(n) => n
+    None => return false
+  }
+  let popup_scene = match sess.popup_scene {
+    Some(n) => n
+    None => return false
+  }
+  let eng = match self.layer.layout {
+    Some(e) if e.is_alive(pl) => e
+    _ => return false
+  }
+  let frame = match eng.committed_frame(pl) {
+    Some(f) => f
+    None => return false
+  }
+  let anchor = match anchor_world_rect(self.layer.scene, sess.trigger_node) {
+    Some(r) => r
+    None => return false
+  }
+  let measured_size = @locus.Size::new(
+    sanitize_non_negative(frame.rect().width()),
+    sanitize_non_negative(frame.rect().height()),
+  )
+  let vp = self.layer.viewport
+  if !sess.auto_size_dirty &&
+    sess.last_measured_size == Some(measured_size) &&
+    sess.last_anchor == Some(anchor) &&
+    sess.last_viewport == Some(vp) {
+    return false
+  }
+  let cfg = self.config
+  let placed = solve_overlay_layout_with_headless(
+    anchor.x(),
+    anchor.y(),
+    anchor.width(),
+    anchor.height(),
+    measured_size,
+    vp,
+    sess.placement,
+    cfg.offset,
+    cfg.padding,
+  )
+  let prev_size = sess.size
+  sess.size = placed.rect.size()
+  sess.rect = Some(placed.rect)
+  sess.resolved_placement = Some(placed.resolved_placement)
+  sess.last_placement_result = Some(placed)
+  sess.last_measured_size = Some(placed.rect.size())
+  sess.last_anchor = Some(anchor)
+  sess.last_viewport = Some(vp)
+  sess.auto_size_dirty = false
+  let local_rect = self.layer.world_rect_to_layer_local(placed.rect)
+  if self.layer.scene.contains(popup_scene) {
+    let cur_rect = self.layer.scene.rect(popup_scene)
+    if cur_rect != Some(local_rect) {
+      ignore(self.layer.scene.set_rect(popup_scene, local_rect))
+    }
+    if cur_rect.map(r => r.size()) != Some(local_rect.size()) ||
+      prev_size != placed.rect.size() {
+      let clip = @locus.ClipShape::rect(
+        @locus.Rect::from_origin_size(@locus.Vec2::zero(), local_rect.size()),
+      )
+      ignore(
+        self.layer.scene.set_visual(
+          popup_scene,
+          build_panel_visual(
+            cfg.background_color,
+            cfg.border_color,
+            cfg.corner_radius,
+            @locus.PointerEvents::None,
+            shadows=cfg.shadows,
+          ).with_clip(clip),
+        ),
+      )
+    }
+  }
+  if placed.rect.width() + 1.0e-6 < measured_size.width() ||
+    placed.rect.height() + 1.0e-6 < measured_size.height() {
+    ignore(
+      eng.set_style(
+        pl,
+        build_tooltip_popup_layout_style_auto(
+          local_rect.width(),
+          local_rect.height(),
+          cfg,
+        ),
+      ),
+    )
+    true
+  } else {
+    false
+  }
+}
+
+///|
 fn Tooltip::mount_open_popup(self : Tooltip, sess : TooltipSession) -> Bool {
   if self.is_disposed() || self.layer.is_disposed() {
     return false
@@ -405,8 +558,19 @@ fn Tooltip::mount_open_popup(self : Tooltip, sess : TooltipSession) -> Bool {
   let mut popup_layout_opt : @layout.LayoutNodeId? = None
   match (self.layer.layout, self.layer.root_layout) {
     (Some(eng), Some(rl)) if eng.is_alive(rl) => {
+      let popup_style = if cfg.auto_size {
+        let (mw, mh) = compute_auto_size_max_bounds(
+          self.layer.viewport,
+          cfg.padding,
+          cfg.max_width,
+          cfg.max_height,
+        )
+        build_tooltip_popup_layout_style_auto(mw, mh, cfg)
+      } else {
+        build_tooltip_popup_layout_style(popup_local_rect.size(), cfg)
+      }
       let popup_layout = eng.create_node(
-        style=build_tooltip_popup_layout_style(popup_local_rect.size(), cfg),
+        style=popup_style,
         user_tag=0UL,
         owner=open_scope,
       )
@@ -421,13 +585,20 @@ fn Tooltip::mount_open_popup(self : Tooltip, sess : TooltipSession) -> Bool {
           scope=open_scope,
         )
         ignore(self.layer.scene.append_child(popup_scene, text_scene))
+        let text_box_style = if cfg.auto_size {
+          @layout.block_style()
+          .with_flex_shrink(1.0)
+          .with_min_width(@layout.px(0.0))
+        } else {
+          @layout.block_style()
+          .with_flex_grow(1.0)
+          .with_flex_shrink(1.0)
+          .with_min_width(@layout.px(0.0))
+        }
         let text_layout = eng.create_text_node(
           sess.text,
           text_style=cfg.text_style,
-          style=@layout.block_style()
-            .with_flex_grow(1.0)
-            .with_flex_shrink(1.0)
-            .with_min_width(@layout.px(0.0)),
+          style=text_box_style,
           user_tag=text_scene.to_u64(),
           owner=open_scope,
         )
@@ -445,8 +616,52 @@ fn Tooltip::mount_open_popup(self : Tooltip, sess : TooltipSession) -> Bool {
   sess.popup_layout = popup_layout_opt
   sess.rect = Some(placed.rect)
   sess.resolved_placement = Some(placed.resolved_placement)
+  sess.last_placement_result = Some(placed)
+  sess.last_measured_size = None
+  sess.last_anchor = None
+  sess.last_viewport = None
+  sess.auto_size_dirty = cfg.auto_size && popup_layout_opt is Some(_)
   self.phase = Open
   self.open_count = self.open_count + 1
+
+  if cfg.auto_size && popup_layout_opt is Some(pl) {
+    let auto_reg_id = self.layer.register_auto_size_hook(
+      () => self.reconcile_auto_size_from_layout(),
+      () =>
+        match self.session {
+          Some(s) => self.phase == Open && s.auto_size_dirty
+          None => false
+        },
+    )
+    let vp_reg_id = self.layer.register_viewport_listener(new_vp => {
+      match self.layer.layout {
+        Some(eng) if eng.is_alive(pl) => {
+          let (mw, mh) = compute_auto_size_max_bounds(
+            new_vp,
+            self.config.padding,
+            self.config.max_width,
+            self.config.max_height,
+          )
+          ignore(
+            eng.set_style(
+              pl,
+              build_tooltip_popup_layout_style_auto(mw, mh, self.config),
+            ),
+          )
+        }
+        _ => ()
+      }
+      match self.session {
+        Some(s) => s.auto_size_dirty = true
+        None => ()
+      }
+    })
+    open_scope.on_cleanup(() => {
+      self.layer.unregister_auto_size_hook(auto_reg_id)
+      self.layer.unregister_viewport_listener(vp_reg_id)
+    })
+  }
+
   match self.on_open.get() {
     Some(cb) => cb(sess.text, placed.rect, placed.resolved_placement)
     None => ()
@@ -499,6 +714,11 @@ fn Tooltip::begin_hover(
     popup_layout: None,
     rect: None,
     resolved_placement: None,
+    last_placement_result: None,
+    last_measured_size: None,
+    last_anchor: None,
+    last_viewport: None,
+    auto_size_dirty: false,
   }
   self.session = Some(sess)
   if self.config.delay_ms <= 0L {
@@ -742,6 +962,10 @@ pub fn Tooltip::reposition(self : Tooltip) -> OverlayPlacementResult? {
   )
   sess.rect = Some(placed.rect)
   sess.resolved_placement = Some(placed.resolved_placement)
+  sess.last_placement_result = Some(placed)
+  if self.config.auto_size {
+    sess.auto_size_dirty = true
+  }
   let local_rect = self.layer.world_rect_to_layer_local(placed.rect)
   if self.layer.scene.contains(popup_scene) {
     ignore(self.layer.scene.set_rect(popup_scene, local_rect))
@@ -761,17 +985,38 @@ pub fn Tooltip::reposition(self : Tooltip) -> OverlayPlacementResult? {
       ),
     )
   }
-  match (self.layer.layout, sess.popup_layout) {
-    (Some(eng), Some(pl)) if eng.is_alive(pl) =>
-      ignore(
-        eng.set_style(
-          pl,
-          build_tooltip_popup_layout_style(local_rect.size(), self.config),
-        ),
-      )
-    _ => ()
+  if !self.config.auto_size {
+    match (self.layer.layout, sess.popup_layout) {
+      (Some(eng), Some(pl)) if eng.is_alive(pl) =>
+        ignore(
+          eng.set_style(
+            pl,
+            build_tooltip_popup_layout_style(local_rect.size(), self.config),
+          ),
+        )
+      _ => ()
+    }
   }
   Some(placed)
+}
+
+///|
+/// Runs `OverlayLayer::sync_layout` with `measurer` to measure this tooltip's
+/// `@layout` content and apply flipped/clamped placement in a single step,
+/// returning the resulting `OverlayPlacementResult` when open.
+pub fn Tooltip::sync_auto_size(
+  self : Tooltip,
+  measurer : &@layout.TextMeasurer,
+  scale_factor~ : Double = 1.0,
+) -> OverlayPlacementResult? {
+  if self.is_disposed() || self.layer.is_disposed() || self.phase != Open {
+    return None
+  }
+  ignore(self.layer.sync_layout(measurer, scale_factor~))
+  match self.session {
+    Some(s) => s.last_placement_result
+    None => None
+  }
 }
 
 ///|
@@ -813,6 +1058,14 @@ pub fn Tooltip::active_trigger(self : Tooltip) -> @locus.SceneNodeId? {
 pub fn Tooltip::popup_scene(self : Tooltip) -> @locus.SceneNodeId? {
   match self.session {
     Some(s) => s.popup_scene
+    None => None
+  }
+}
+
+///|
+pub fn Tooltip::popup_layout(self : Tooltip) -> @layout.LayoutNodeId? {
+  match self.session {
+    Some(s) => s.popup_layout
     None => None
   }
 }

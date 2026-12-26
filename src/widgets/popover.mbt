@@ -15,13 +15,16 @@ pub struct PopoverConfig {
   corner_radius : Double
   panel_cursor : @wire.CursorKind
   scrim_cursor : @wire.CursorKind
+  auto_size : Bool
+  max_width : Double?
+  max_height : Double?
 }
 
 ///|
 /// Constructs a sanitized `PopoverConfig`.
 pub fn PopoverConfig::new(
-  width~ : Double,
-  height~ : Double,
+  width~ : Double = 0.0,
+  height~ : Double = 0.0,
   placement~ : OverlayPlacement = BottomStart,
   offset~ : Double = 4.0,
   padding~ : Double = 4.0,
@@ -32,6 +35,9 @@ pub fn PopoverConfig::new(
   corner_radius~ : Double = 6.0,
   panel_cursor~ : @wire.CursorKind = @wire.CursorKind::Arrow,
   scrim_cursor~ : @wire.CursorKind = @wire.CursorKind::Arrow,
+  auto_size~ : Bool = false,
+  max_width~ : Double? = None,
+  max_height~ : Double? = None,
 ) -> PopoverConfig {
   {
     width: sanitize_non_negative(width),
@@ -46,6 +52,9 @@ pub fn PopoverConfig::new(
     corner_radius: sanitize_non_negative(corner_radius),
     panel_cursor,
     scrim_cursor,
+    auto_size,
+    max_width: sanitize_optional_positive_bound(max_width),
+    max_height: sanitize_optional_positive_bound(max_height),
   }
 }
 
@@ -89,8 +98,80 @@ priv struct ActivePopover {
   open_scope : @delta.OwnerScope
   scrim_scene : @locus.SceneNodeId
   panel_scene : @locus.SceneNodeId
+  panel_layout : @layout.LayoutNodeId?
+  mut anchor_node : @locus.SceneNodeId?
+  mut anchor_local_rect : @locus.Rect?
+  mut anchor_x : Double
+  mut anchor_y : Double
+  mut anchor_w : Double
+  mut anchor_h : Double
+  mut preferred_placement : OverlayPlacement
   mut rect : @locus.Rect
   mut placement : OverlayPlacement
+  mut last_placement_result : OverlayPlacementResult
+  mut last_measured_size : @locus.Size?
+  mut last_anchor : (Double, Double, Double, Double)?
+  mut last_viewport : @locus.Rect?
+  mut auto_size_dirty : Bool
+}
+
+///|
+fn build_popover_panel_visual(
+  cfg : PopoverConfig,
+  local_size : @locus.Size,
+) -> @locus.NodeVisual {
+  let base = build_panel_visual(
+    cfg.background_color,
+    cfg.border_color,
+    cfg.corner_radius,
+    @locus.PointerEvents::Auto,
+  )
+  if cfg.auto_size {
+    let clip = @locus.ClipShape::rect(
+      @locus.Rect::from_origin_size(@locus.Vec2::zero(), local_size),
+    )
+    base.with_clip(clip)
+  } else {
+    base
+  }
+}
+
+///|
+fn build_popover_panel_layout_style_fixed(
+  size : @locus.Size,
+) -> @layout.BoxStyle {
+  @layout.flex_column()
+  .with_position(@layout.Position::Absolute)
+  .with_inset(
+    @layout.DimensionEdges::new(
+      @layout.px(0.0),
+      @layout.auto_dim(),
+      @layout.auto_dim(),
+      @layout.px(0.0),
+    ),
+  )
+  .with_size(@layout.px(size.width()), @layout.px(size.height()))
+}
+
+///|
+fn build_popover_panel_layout_style_auto(
+  max_w : Double,
+  max_h : Double,
+) -> @layout.BoxStyle {
+  @layout.flex_column()
+  .with_position(@layout.Position::Absolute)
+  .with_inset(
+    @layout.DimensionEdges::new(
+      @layout.px(0.0),
+      @layout.auto_dim(),
+      @layout.auto_dim(),
+      @layout.px(0.0),
+    ),
+  )
+  .with_width(@layout.auto_dim())
+  .with_height(@layout.auto_dim())
+  .with_max_width(@layout.px(max_w))
+  .with_max_height(@layout.px(max_h))
 }
 
 ///|
@@ -208,15 +289,129 @@ fn Popover::close_internal(
 }
 
 ///|
+fn Popover::reconcile_auto_size_from_layout(self : Popover) -> Bool {
+  if self.is_disposed() || self.layer.is_disposed() || !self.config.auto_size {
+    return false
+  }
+  let active = match self.active {
+    Some(a) => a
+    None => return false
+  }
+  let pl = match active.panel_layout {
+    Some(n) => n
+    None => return false
+  }
+  let eng = match self.layer.layout {
+    Some(e) if e.is_alive(pl) => e
+    _ => return false
+  }
+  let frame = match eng.committed_frame(pl) {
+    Some(f) => f
+    None => return false
+  }
+  let measured_size = @locus.Size::new(
+    sanitize_non_negative(frame.rect().width()),
+    sanitize_non_negative(frame.rect().height()),
+  )
+  match active.anchor_node {
+    Some(node) =>
+      match
+        anchor_world_rect(
+          self.layer.scene,
+          node,
+          local_rect?=active.anchor_local_rect,
+        ) {
+        Some(r) => {
+          active.anchor_x = r.x()
+          active.anchor_y = r.y()
+          active.anchor_w = r.width()
+          active.anchor_h = r.height()
+        }
+        None => ()
+      }
+    None => ()
+  }
+  let anchor_tuple = (
+    active.anchor_x,
+    active.anchor_y,
+    active.anchor_w,
+    active.anchor_h,
+  )
+  let vp = self.layer.viewport
+  if !active.auto_size_dirty &&
+    active.last_measured_size == Some(measured_size) &&
+    active.last_anchor == Some(anchor_tuple) &&
+    active.last_viewport == Some(vp) {
+    return false
+  }
+  let cfg = self.config
+  let placed = solve_overlay_layout_with_headless(
+    active.anchor_x,
+    active.anchor_y,
+    active.anchor_w,
+    active.anchor_h,
+    measured_size,
+    vp,
+    active.preferred_placement,
+    cfg.offset,
+    cfg.padding,
+  )
+  let prev_rect = active.rect
+  active.rect = placed.rect
+  active.placement = placed.resolved_placement
+  active.last_placement_result = placed
+  active.last_measured_size = Some(placed.rect.size())
+  active.last_anchor = Some(anchor_tuple)
+  active.last_viewport = Some(vp)
+  active.auto_size_dirty = false
+  let panel_local_rect = self.layer.world_rect_to_layer_local(placed.rect)
+  if self.layer.scene.contains(active.panel_scene) {
+    let cur_rect = self.layer.scene.rect(active.panel_scene)
+    if cur_rect != Some(panel_local_rect) {
+      ignore(self.layer.scene.set_rect(active.panel_scene, panel_local_rect))
+    }
+    if cur_rect.map(r => r.size()) != Some(panel_local_rect.size()) ||
+      prev_rect.size() != placed.rect.size() {
+      ignore(
+        self.layer.scene.set_visual(
+          active.panel_scene,
+          build_popover_panel_visual(cfg, panel_local_rect.size()),
+        ),
+      )
+    }
+  }
+  if placed.rect.width() + 1.0e-6 < measured_size.width() ||
+    placed.rect.height() + 1.0e-6 < measured_size.height() {
+    ignore(
+      eng.set_style(
+        pl,
+        build_popover_panel_layout_style_auto(
+          panel_local_rect.width(),
+          panel_local_rect.height(),
+        ),
+      ),
+    )
+    true
+  } else {
+    false
+  }
+}
+
+///|
 fn Popover::open_at_coords(
   self : Popover,
   ax : Double,
   ay : Double,
   aw : Double,
   ah : Double,
+  anchor_node : @locus.SceneNodeId?,
+  anchor_local_rect : @locus.Rect?,
   placement : OverlayPlacement?,
   opening_event : @locus.PointerEvent?,
   mount_content : ((@delta.OwnerScope, @locus.SceneNodeId, @locus.Rect) -> Unit)?,
+  mount_layout_content : (
+    (@delta.OwnerScope, @layout.LayoutNodeId, @locus.SceneNodeId, @locus.Rect) -> Unit
+  )?,
 ) -> OverlayPlacementResult? {
   if self.is_disposed() || self.layer.is_disposed() {
     return None
@@ -248,12 +443,7 @@ fn Popover::open_at_coords(
   let (scrim_z, panel_z) = self.layer.alloc_z_pair()
   let panel_local_rect = self.layer.world_rect_to_layer_local(placed.rect)
   let panel_scene = self.layer.scene.create_node(
-    visual=build_panel_visual(
-      cfg.background_color,
-      cfg.border_color,
-      cfg.corner_radius,
-      @locus.PointerEvents::Auto,
-    ),
+    visual=build_popover_panel_visual(cfg, panel_local_rect.size()),
     rect=panel_local_rect,
     z_index=panel_z,
     scope=open_scope,
@@ -263,6 +453,27 @@ fn Popover::open_at_coords(
     Some(reg) =>
       ignore(reg.set_cursor(panel_scene, cfg.panel_cursor, scope=open_scope))
     None => ()
+  }
+
+  let panel_layout : @layout.LayoutNodeId? = match
+    (self.layer.layout, self.layer.root_layout) {
+    (Some(eng), Some(rl)) if eng.is_alive(rl) => {
+      let style = if cfg.auto_size {
+        let (mw, mh) = compute_auto_size_max_bounds(
+          self.layer.viewport,
+          cfg.padding,
+          cfg.max_width,
+          cfg.max_height,
+        )
+        build_popover_panel_layout_style_auto(mw, mh)
+      } else {
+        build_popover_panel_layout_style_fixed(panel_local_rect.size())
+      }
+      let pl = eng.create_node(style~, user_tag=0UL, owner=open_scope)
+      ignore(eng.append_child(rl, pl))
+      Some(pl)
+    }
+    _ => None
   }
 
   let scrim_scene = mount_overlay_backdrop(
@@ -281,15 +492,65 @@ fn Popover::open_at_coords(
     open_scope,
     scrim_scene,
     panel_scene,
+    panel_layout,
+    anchor_node,
+    anchor_local_rect,
+    anchor_x: ax,
+    anchor_y: ay,
+    anchor_w: aw,
+    anchor_h: ah,
+    preferred_placement: pref,
     rect: placed.rect,
     placement: placed.resolved_placement,
+    last_placement_result: placed,
+    last_measured_size: None,
+    last_anchor: None,
+    last_viewport: None,
+    auto_size_dirty: cfg.auto_size && panel_layout is Some(_),
   }
   self.active = Some(active)
   self.open_count = self.open_count + 1
 
+  if cfg.auto_size && panel_layout is Some(pl) {
+    let auto_reg_id = self.layer.register_auto_size_hook(
+      () => self.reconcile_auto_size_from_layout(),
+      () =>
+        match self.active {
+          Some(a) => a.auto_size_dirty
+          None => false
+        },
+    )
+    let vp_reg_id = self.layer.register_viewport_listener(new_vp => {
+      match self.layer.layout {
+        Some(eng) if eng.is_alive(pl) => {
+          let (mw, mh) = compute_auto_size_max_bounds(
+            new_vp,
+            self.config.padding,
+            self.config.max_width,
+            self.config.max_height,
+          )
+          ignore(eng.set_style(pl, build_popover_panel_layout_style_auto(mw, mh)))
+        }
+        _ => ()
+      }
+      match self.active {
+        Some(a) => a.auto_size_dirty = true
+        None => ()
+      }
+    })
+    open_scope.on_cleanup(() => {
+      self.layer.unregister_auto_size_hook(auto_reg_id)
+      self.layer.unregister_viewport_listener(vp_reg_id)
+    })
+  }
+
   match mount_content {
     Some(f) => f(open_scope, panel_scene, placed.rect)
     None => ()
+  }
+  match (mount_layout_content, panel_layout) {
+    (Some(f), Some(pl)) => f(open_scope, pl, panel_scene, placed.rect)
+    _ => ()
   }
   if self.active is Some(_) && !self.is_disposed() && !self.layer.is_disposed() {
     ignore(self.layer.router.sync_hover(self.layer.scene))
@@ -310,15 +571,24 @@ pub fn Popover::open_at_anchor(
   placement? : OverlayPlacement,
   opening_event? : @locus.PointerEvent,
   mount_content? : (@delta.OwnerScope, @locus.SceneNodeId, @locus.Rect) -> Unit,
+  mount_layout_content? : (
+    @delta.OwnerScope,
+    @layout.LayoutNodeId,
+    @locus.SceneNodeId,
+    @locus.Rect,
+  ) -> Unit,
 ) -> OverlayPlacementResult? {
   self.open_at_coords(
     anchor_world.x(),
     anchor_world.y(),
     anchor_world.width(),
     anchor_world.height(),
+    None,
+    None,
     placement,
     opening_event,
     mount_content,
+    mount_layout_content,
   )
 }
 
@@ -330,15 +600,24 @@ pub fn Popover::open_at_point(
   placement? : OverlayPlacement,
   opening_event? : @locus.PointerEvent,
   mount_content? : (@delta.OwnerScope, @locus.SceneNodeId, @locus.Rect) -> Unit,
+  mount_layout_content? : (
+    @delta.OwnerScope,
+    @layout.LayoutNodeId,
+    @locus.SceneNodeId,
+    @locus.Rect,
+  ) -> Unit,
 ) -> OverlayPlacementResult? {
   self.open_at_coords(
     world_pos.x(),
     world_pos.y(),
     0.0,
     0.0,
+    None,
+    None,
     placement,
     opening_event,
     mount_content,
+    mount_layout_content,
   )
 }
 
@@ -353,13 +632,30 @@ pub fn Popover::open_for_node(
   placement? : OverlayPlacement,
   opening_event? : @locus.PointerEvent,
   mount_content? : (@delta.OwnerScope, @locus.SceneNodeId, @locus.Rect) -> Unit,
+  mount_layout_content? : (
+    @delta.OwnerScope,
+    @layout.LayoutNodeId,
+    @locus.SceneNodeId,
+    @locus.Rect,
+  ) -> Unit,
 ) -> OverlayPlacementResult? {
   let anchor = match
     anchor_world_rect(self.layer.scene, anchor_node, local_rect?) {
     Some(r) => r
     None => return None
   }
-  self.open_at_anchor(anchor, placement?, opening_event?, mount_content?)
+  self.open_at_coords(
+    anchor.x(),
+    anchor.y(),
+    anchor.width(),
+    anchor.height(),
+    Some(anchor_node),
+    local_rect,
+    placement,
+    opening_event,
+    mount_content,
+    mount_layout_content,
+  )
 }
 
 ///|
@@ -378,10 +674,22 @@ pub fn Popover::reposition(
     return None
   }
   let cfg = self.config
-  let pref = placement.unwrap_or(cfg.placement)
+  let pref = placement.unwrap_or(active.preferred_placement)
+  active.anchor_node = None
+  active.anchor_local_rect = None
+  active.anchor_x = anchor_world.x()
+  active.anchor_y = anchor_world.y()
+  active.anchor_w = anchor_world.width()
+  active.anchor_h = anchor_world.height()
+  active.preferred_placement = pref
+  let target_size = if cfg.auto_size {
+    active.last_measured_size.unwrap_or(@locus.Size::new(cfg.width, cfg.height))
+  } else {
+    @locus.Size::new(cfg.width, cfg.height)
+  }
   let placed = compute_overlay_placement(
     anchor_world,
-    @locus.Size::new(cfg.width, cfg.height),
+    target_size,
     self.layer.viewport,
     placement=pref,
     offset=cfg.offset,
@@ -389,15 +697,49 @@ pub fn Popover::reposition(
   )
   active.rect = placed.rect
   active.placement = placed.resolved_placement
+  active.last_placement_result = placed
+  if cfg.auto_size {
+    active.auto_size_dirty = true
+  }
+  let local_rect = self.layer.world_rect_to_layer_local(placed.rect)
   if self.layer.scene.contains(active.panel_scene) {
+    ignore(self.layer.scene.set_rect(active.panel_scene, local_rect))
     ignore(
-      self.layer.scene.set_rect(
+      self.layer.scene.set_visual(
         active.panel_scene,
-        self.layer.world_rect_to_layer_local(placed.rect),
+        build_popover_panel_visual(cfg, local_rect.size()),
       ),
     )
   }
+  if !cfg.auto_size {
+    match (self.layer.layout, active.panel_layout) {
+      (Some(eng), Some(pl)) if eng.is_alive(pl) =>
+        ignore(
+          eng.set_style(
+            pl,
+            build_popover_panel_layout_style_fixed(local_rect.size()),
+          ),
+        )
+      _ => ()
+    }
+  }
   Some(placed)
+}
+
+///|
+/// Runs `OverlayLayer::sync_layout` with `measurer` to measure this popover's
+/// `@layout` content and apply flipped/clamped placement in a single step,
+/// returning the resulting `OverlayPlacementResult` when open.
+pub fn Popover::sync_auto_size(
+  self : Popover,
+  measurer : &@layout.TextMeasurer,
+  scale_factor~ : Double = 1.0,
+) -> OverlayPlacementResult? {
+  if self.is_disposed() || self.layer.is_disposed() || !self.is_open() {
+    return None
+  }
+  ignore(self.layer.sync_layout(measurer, scale_factor~))
+  self.active.map(a => a.last_placement_result)
 }
 
 ///|
@@ -411,6 +753,12 @@ pub fn Popover::bind_trigger(
   toggle~ : Bool = true,
   scope? : @delta.OwnerScope,
   mount_content? : (@delta.OwnerScope, @locus.SceneNodeId, @locus.Rect) -> Unit,
+  mount_layout_content? : (
+    @delta.OwnerScope,
+    @layout.LayoutNodeId,
+    @locus.SceneNodeId,
+    @locus.Rect,
+  ) -> Unit,
 ) -> @locus.ListenerHandle {
   if self.is_disposed() || !trigger_node.is_valid() {
     return @locus.ListenerHandle::none()
@@ -443,6 +791,7 @@ pub fn Popover::bind_trigger(
             placement?,
             opening_event=ev,
             mount_content?,
+            mount_layout_content?,
           ),
         )
       }
@@ -465,6 +814,14 @@ pub fn Popover::is_open(self : Popover) -> Bool {
 ///|
 pub fn Popover::panel_scene(self : Popover) -> @locus.SceneNodeId? {
   self.active.map(a => a.panel_scene)
+}
+
+///|
+pub fn Popover::panel_layout(self : Popover) -> @layout.LayoutNodeId? {
+  match self.active {
+    Some(a) => a.panel_layout
+    None => None
+  }
 }
 
 ///|
@@ -518,18 +875,18 @@ pub fn Popover::set_theme_colors(
     border_color: colors.border_color,
   }
   match self.active {
-    Some(active) if self.layer.scene.contains(active.panel_scene) =>
+    Some(active) if self.layer.scene.contains(active.panel_scene) => {
+      let panel_size = match self.layer.scene.rect(active.panel_scene) {
+        Some(r) => r.size()
+        None => active.rect.size()
+      }
       ignore(
         self.layer.scene.set_visual(
           active.panel_scene,
-          build_panel_visual(
-            self.config.background_color,
-            self.config.border_color,
-            self.config.corner_radius,
-            @locus.PointerEvents::Auto,
-          ),
+          build_popover_panel_visual(self.config, panel_size),
         ),
       )
+    }
     _ => ()
   }
 }

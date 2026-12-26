@@ -9,6 +9,16 @@ pub(all) enum SplitDirection {
 }
 
 ///|
+/// Selects which pane owns the target size across container resizes.
+/// - `First`: `initial_size`/`default_size` control `pane_a`; `pane_b` flexes on resize.
+/// - `Second`: `initial_size`/`default_size` control `pane_b` (tail pane); `pane_a` flexes on resize.
+#derive(Eq, Hash, Debug)
+pub(all) enum SplitSizedPane {
+  First
+  Second
+}
+
+///|
 /// Returns the system cursor associated with dragging a divider in `self` orientation.
 pub fn SplitDirection::divider_cursor(
   self : SplitDirection,
@@ -36,6 +46,8 @@ pub struct SplitPaneConfig {
   collapse_threshold : Double?
   clip_panes : Bool
   divider_color : @locus.Color
+  sized_pane : SplitSizedPane
+  second_visible : Bool
 }
 
 ///|
@@ -53,6 +65,8 @@ pub fn SplitPaneConfig::new(
   collapse_threshold~ : Double? = None,
   clip_panes~ : Bool = true,
   divider_color~ : @locus.Color = @locus.Color::from_rgb8(168, 174, 184),
+  sized_pane~ : SplitSizedPane = First,
+  second_visible~ : Bool = true,
 ) -> SplitPaneConfig {
   let clean_w = sanitize_non_negative(width)
   let clean_h = sanitize_non_negative(height)
@@ -95,6 +109,8 @@ pub fn SplitPaneConfig::new(
     collapse_threshold: clean_collapse,
     clip_panes,
     divider_color,
+    sized_pane,
+    second_visible,
   }
 }
 
@@ -151,31 +167,91 @@ pub fn compute_split_geometry(
     Horizontal => (config.width, config.height)
     Vertical => (config.height, config.width)
   }
+  if !config.second_visible {
+    let (first_rect, divider_rect, second_rect) = match config.direction {
+      Horizontal =>
+        (
+          @locus.Rect::new(0.0, 0.0, total, cross),
+          @locus.Rect::new(total, 0.0, 0.0, cross),
+          @locus.Rect::new(total, 0.0, 0.0, cross),
+        )
+      Vertical =>
+        (
+          @locus.Rect::new(0.0, 0.0, cross, total),
+          @locus.Rect::new(0.0, total, cross, 0.0),
+          @locus.Rect::new(0.0, total, cross, 0.0),
+        )
+    }
+    return {
+      first_size: total,
+      divider_size: 0.0,
+      second_size: 0.0,
+      collapsed: false,
+      first_rect,
+      divider_rect,
+      second_rect,
+    }
+  }
   let eff_div = if config.divider_size > total {
     total
   } else {
     config.divider_size
   }
   let available = if total > eff_div { total - eff_div } else { 0.0 }
-  let hi_by_second = if available > config.min_second {
-    available - config.min_second
-  } else {
-    0.0
-  }
-  let hi = match config.max_first {
-    Some(m) => if m < hi_by_second { m } else { hi_by_second }
-    None => hi_by_second
-  }
-  let lo = if config.min_first > hi { hi } else { config.min_first }
   let req = if is_finite_double(requested_size) {
     requested_size
   } else {
     config.default_size
   }
-  let (first_size, collapsed) = match
-    (allow_collapse, config.collapse_threshold) {
-    (true, Some(thresh)) if thresh > 0.0 && req < thresh => (0.0, true)
-    _ => (clamp_double(req, lo, hi), false)
+  let (first_size, collapsed) = match config.sized_pane {
+    First => {
+      let hi_by_second = if available > config.min_second {
+        available - config.min_second
+      } else {
+        0.0
+      }
+      let hi = match config.max_first {
+        Some(m) => if m < hi_by_second { m } else { hi_by_second }
+        None => hi_by_second
+      }
+      let lo = if config.min_first > hi { hi } else { config.min_first }
+      match (allow_collapse, config.collapse_threshold) {
+        (true, Some(thresh)) if thresh > 0.0 && req < thresh => (0.0, true)
+        _ => (clamp_double(req, lo, hi), false)
+      }
+    }
+    Second => {
+      let hi_second = if available > config.min_first {
+        available - config.min_first
+      } else {
+        0.0
+      }
+      let lo_from_max_first = match config.max_first {
+        Some(m) => if available > m { available - m } else { 0.0 }
+        None => 0.0
+      }
+      let raw_lo_second = if config.min_second > lo_from_max_first {
+        config.min_second
+      } else {
+        lo_from_max_first
+      }
+      let lo_second = if raw_lo_second > hi_second {
+        hi_second
+      } else {
+        raw_lo_second
+      }
+      let (sec_size, is_collapsed) = match
+        (allow_collapse, config.collapse_threshold) {
+        (true, Some(thresh)) if thresh > 0.0 && req < thresh => (0.0, true)
+        _ => (clamp_double(req, lo_second, hi_second), false)
+      }
+      let first_sz = if available > sec_size {
+        available - sec_size
+      } else {
+        0.0
+      }
+      (first_sz, is_collapsed)
+    }
   }
   let divider_end = first_size + eff_div
   let second_size = if total > divider_end { total - divider_end } else { 0.0 }
@@ -232,10 +308,13 @@ pub struct SplitPane {
   priv first_size_atom : @delta.Atom[Double]
   priv collapsed_atom : @delta.Atom[Bool]
   priv mut geometry : SplitPaneGeometry
+  priv mut saved_second_size : Double
   priv mut active_drag_pointer : Int32?
   priv mut drag_start_axis : Double
   priv mut drag_start_size : Double
   priv mut theme_effect : @delta.EffectHandle?
+  priv mut container_size_effect : @delta.EffectHandle?
+  priv mut second_visible_effect : @delta.EffectHandle?
   priv mut disposed : Bool
   priv on_change : @delta.ScopedCallback[SplitPaneGeometry, Unit]
 }
@@ -426,6 +505,24 @@ pub fn SplitPane::try_new(
     config.initial_size,
     allow_collapse=true,
   )
+  let initial_saved_second = match config.sized_pane {
+    Second =>
+      if config.second_visible && !initial_geom.collapsed {
+        initial_geom.second_size
+      } else {
+        config.initial_size
+      }
+    First =>
+      if config.second_visible {
+        initial_geom.second_size
+      } else {
+        compute_split_geometry(
+          { ..config, second_visible: true },
+          config.initial_size,
+          allow_collapse=true,
+        ).second_size
+      }
+  }
   let root_scene = scene.create_node(
     visual=@locus.NodeVisual::from_box(
       @locus.BoxVisual::new(fill=@locus.Paint::none()),
@@ -447,6 +544,7 @@ pub fn SplitPane::try_new(
       @locus.BoxVisual::solid(config.divider_color),
     ),
     rect=initial_geom.divider_rect,
+    visible=config.second_visible,
     scope~,
   )
   let pane_b_scene = scene.create_node(
@@ -456,6 +554,7 @@ pub fn SplitPane::try_new(
       initial_geom.second_rect.height(),
     ),
     rect=initial_geom.second_rect,
+    visible=config.second_visible,
     scope~,
   )
   let target_parent_scene = match parent_scene {
@@ -559,10 +658,16 @@ pub fn SplitPane::try_new(
     first_size_atom,
     collapsed_atom,
     geometry: initial_geom,
+    saved_second_size: initial_saved_second,
     active_drag_pointer: None,
     drag_start_axis: 0.0,
-    drag_start_size: initial_geom.first_size,
+    drag_start_size: match config.sized_pane {
+      First => initial_geom.first_size
+      Second => initial_geom.second_size
+    },
     theme_effect: None,
+    container_size_effect: None,
+    second_visible_effect: None,
     disposed: false,
     on_change: on_change_slot,
   }
@@ -573,7 +678,7 @@ pub fn SplitPane::try_new(
       divider_scene,
       Down,
       ctx => {
-        if split.disposed {
+        if split.disposed || !split.config.second_visible {
           return
         }
         let ev = ctx.event()
@@ -597,7 +702,10 @@ pub fn SplitPane::try_new(
           return
         }
         split.drag_start_axis = start_axis
-        split.drag_start_size = split.geometry.first_size
+        split.drag_start_size = match split.config.sized_pane {
+          First => split.geometry.first_size
+          Second => split.geometry.second_size
+        }
         if split.router.set_pointer_capture(pid, split.divider_scene) {
           split.active_drag_pointer = Some(pid)
         }
@@ -611,7 +719,7 @@ pub fn SplitPane::try_new(
       divider_scene,
       Move,
       ctx => {
-        if split.disposed {
+        if split.disposed || !split.config.second_visible {
           return
         }
         let ev = ctx.event()
@@ -631,12 +739,18 @@ pub fn SplitPane::try_new(
             if !is_finite_double(delta) {
               return
             }
-            let candidate = split.drag_start_size + delta
+            let candidate = match split.config.sized_pane {
+              First => split.drag_start_size + delta
+              Second => split.drag_start_size - delta
+            }
             let next_geom = compute_split_geometry(
               split.config,
               candidate,
               allow_collapse=true,
             )
+            if split.config.sized_pane == Second && !next_geom.collapsed {
+              split.saved_second_size = next_geom.second_size
+            }
             split.apply_geometry(next_geom, true)
             ctx.stop_propagation()
           }
@@ -686,6 +800,20 @@ pub fn SplitPane::try_new(
       Some(eff) => {
         eff.dispose()
         split.theme_effect = None
+      }
+      None => ()
+    }
+    match split.container_size_effect {
+      Some(eff) => {
+        eff.dispose()
+        split.container_size_effect = None
+      }
+      None => ()
+    }
+    match split.second_visible_effect {
+      Some(eff) => {
+        eff.dispose()
+        split.second_visible_effect = None
       }
       None => ()
     }
@@ -777,27 +905,171 @@ pub fn SplitPane::bind_theme_colors(
 /// Reactively binds this `SplitPane`'s container `(width, height)` to a closure
 /// (for example `() => (outer.pane_b_width(), outer.pane_b_height())` when
 /// nested inside another `SplitPane`). The effect is owned by this split pane's
-/// `OwnerScope` and automatically cleans up on disposal.
+/// `OwnerScope`, disposes any previous binding on rebind, and automatically
+/// cleans up on disposal.
 pub fn SplitPane::bind_container_size(
   self : SplitPane,
   get_size : () -> (Double, Double),
+  scheduler? : &@delta.Scheduler,
 ) -> Unit {
   if self.disposed {
     return
   }
-  self.scope.with_scope(() => {
-    ignore(
-      @delta.autorun(self.rt, () => {
-        let (w, h) = get_size()
-        self.set_size(w, h)
-      }),
-    )
+  match self.container_size_effect {
+    Some(prev) => {
+      prev.dispose()
+      self.container_size_effect = None
+    }
+    None => ()
+  }
+  let eff = self.scope.with_scope(() => {
+    match scheduler {
+      Some(sched) =>
+        @delta.autorun_with_options(self.rt, scheduler=sched, _ctx => {
+          if self.disposed {
+            return
+          }
+          let (w, h) = get_size()
+          self.rt.untrack(() => self.set_size(w, h))
+        })
+      None =>
+        @delta.autorun(self.rt, () => {
+          if self.disposed {
+            return
+          }
+          let (w, h) = get_size()
+          self.rt.untrack(() => self.set_size(w, h))
+        })
+    }
   })
+  if self.disposed {
+    eff.dispose()
+    self.container_size_effect = None
+  } else {
+    self.container_size_effect = Some(eff)
+  }
+}
+
+///|
+/// Shows or hides the second (tail) pane.
+///
+/// When set to `false`: releases any active divider drag capture, records the
+/// pre-hide tail pane size, sets divider size to `0.0`, hides `divider_scene`
+/// and `pane_b_scene`, and expands `pane_a` to 100% of the container primary
+/// axis. When set back to `true`: restores the recorded tail pane size and
+/// shows `divider_scene` and `pane_b_scene`.
+pub fn SplitPane::set_second_visible(self : SplitPane, visible : Bool) -> Unit {
+  if self.disposed || self.config.second_visible == visible {
+    return
+  }
+  if !visible {
+    ignore(self.release_drag_capture())
+    if !self.geometry.collapsed &&
+      (self.geometry.second_size > 0.0 || self.config.sized_pane == First) {
+      self.saved_second_size = self.geometry.second_size
+    }
+    self.config = { ..self.config, second_visible: false }
+    if self.scene.contains(self.divider_scene) {
+      ignore(self.scene.set_visible(self.divider_scene, false))
+    }
+    if self.scene.contains(self.pane_b_scene) {
+      ignore(self.scene.set_visible(self.pane_b_scene, false))
+    }
+    let next_geom = compute_split_geometry(
+      self.config,
+      0.0,
+      allow_collapse=false,
+    )
+    self.apply_geometry(next_geom, true)
+  } else {
+    self.config = { ..self.config, second_visible: true }
+    if self.scene.contains(self.divider_scene) {
+      ignore(self.scene.set_visible(self.divider_scene, true))
+    }
+    if self.scene.contains(self.pane_b_scene) {
+      ignore(self.scene.set_visible(self.pane_b_scene, true))
+    }
+    let next_geom = match self.config.sized_pane {
+      Second =>
+        compute_split_geometry(
+          self.config,
+          self.saved_second_size,
+          allow_collapse=false,
+        )
+      First => {
+        let total = match self.config.direction {
+          Horizontal => self.config.width
+          Vertical => self.config.height
+        }
+        let eff_div = if self.config.divider_size > total {
+          total
+        } else {
+          self.config.divider_size
+        }
+        let available = if total > eff_div { total - eff_div } else { 0.0 }
+        let first_target = if available > self.saved_second_size {
+          available - self.saved_second_size
+        } else {
+          0.0
+        }
+        compute_split_geometry(self.config, first_target, allow_collapse=false)
+      }
+    }
+    self.apply_geometry(next_geom, true)
+  }
+}
+
+///|
+/// Reactively binds whether the second pane is visible inside this `SplitPane`'s
+/// `OwnerScope`. Calling `bind_second_visible` again disposes the previous
+/// binding effect.
+pub fn SplitPane::bind_second_visible(
+  self : SplitPane,
+  get_visible : () -> Bool,
+  scheduler? : &@delta.Scheduler,
+) -> Unit {
+  if self.disposed {
+    return
+  }
+  match self.second_visible_effect {
+    Some(prev) => {
+      prev.dispose()
+      self.second_visible_effect = None
+    }
+    None => ()
+  }
+  let eff = self.scope.with_scope(() => {
+    match scheduler {
+      Some(sched) =>
+        @delta.autorun_with_options(self.rt, scheduler=sched, _ctx => {
+          if self.disposed {
+            return
+          }
+          let vis = get_visible()
+          self.rt.untrack(() => self.set_second_visible(vis))
+        })
+      None =>
+        @delta.autorun(self.rt, () => {
+          if self.disposed {
+            return
+          }
+          let vis = get_visible()
+          self.rt.untrack(() => self.set_second_visible(vis))
+        })
+    }
+  })
+  if self.disposed {
+    eff.dispose()
+    self.second_visible_effect = None
+  } else {
+    self.second_visible_effect = Some(eff)
+  }
 }
 
 ///|
 /// Updates the container dimensions `(width, height)`, preserving collapsed
-/// state if currently collapsed or clamping the first pane into the new bounds.
+/// state if currently collapsed, keeping `pane_b` fixed when
+/// `sized_pane == Second`, or clamping the first pane into the new bounds.
 pub fn SplitPane::set_size(
   self : SplitPane,
   width : Double,
@@ -812,15 +1084,25 @@ pub fn SplitPane::set_size(
     return
   }
   self.config = { ..self.config, width: clean_w, height: clean_h, }
-  let next_geom = if self.geometry.collapsed &&
-    self.config.collapse_threshold is Some(_) {
+  let next_geom = if !self.config.second_visible {
+    compute_split_geometry(self.config, 0.0, allow_collapse=false)
+  } else if self.geometry.collapsed && self.config.collapse_threshold is Some(_) {
     compute_split_geometry(self.config, 0.0, allow_collapse=true)
   } else {
-    compute_split_geometry(
-      self.config,
-      self.geometry.first_size,
-      allow_collapse=false,
-    )
+    match self.config.sized_pane {
+      First =>
+        compute_split_geometry(
+          self.config,
+          self.geometry.first_size,
+          allow_collapse=false,
+        )
+      Second =>
+        compute_split_geometry(
+          self.config,
+          self.saved_second_size,
+          allow_collapse=false,
+        )
+    }
   }
   self.apply_geometry(next_geom, true)
 }
@@ -833,22 +1115,86 @@ pub fn SplitPane::set_first_size(
   size : Double,
   allow_collapse~ : Bool = false,
 ) -> Double {
-  if self.disposed {
+  if self.disposed || !self.config.second_visible {
     return self.geometry.first_size
   }
   if !is_finite_double(size) {
     return self.geometry.first_size
   }
-  let next_geom = compute_split_geometry(self.config, size, allow_collapse~)
+  let next_geom = match self.config.sized_pane {
+    First => compute_split_geometry(self.config, size, allow_collapse~)
+    Second => {
+      let total = match self.config.direction {
+        Horizontal => self.config.width
+        Vertical => self.config.height
+      }
+      let eff_div = if self.config.divider_size > total {
+        total
+      } else {
+        self.config.divider_size
+      }
+      let available = if total > eff_div { total - eff_div } else { 0.0 }
+      let sec_target = if available > size { available - size } else { 0.0 }
+      let g = compute_split_geometry(self.config, sec_target, allow_collapse~)
+      if !g.collapsed {
+        self.saved_second_size = g.second_size
+      }
+      g
+    }
+  }
   self.apply_geometry(next_geom, true)
   self.geometry.first_size
 }
 
 ///|
-/// Resets the first pane to `config.default_size` (uncollapsing if currently
-/// collapsed) and returns the resulting size.
+/// Programmatically sets the second (tail) pane size (respecting clamping and
+/// optional collapse threshold). When the second pane is hidden, updates the
+/// saved restore size without showing it. Returns the resulting effective
+/// second pane size.
+pub fn SplitPane::set_second_size(
+  self : SplitPane,
+  size : Double,
+  allow_collapse~ : Bool = false,
+) -> Double {
+  if self.disposed || !is_finite_double(size) {
+    return self.geometry.second_size
+  }
+  if !self.config.second_visible {
+    self.saved_second_size = sanitize_non_negative(size)
+    return 0.0
+  }
+  let next_geom = match self.config.sized_pane {
+    Second => {
+      let g = compute_split_geometry(self.config, size, allow_collapse~)
+      if !g.collapsed {
+        self.saved_second_size = g.second_size
+      }
+      g
+    }
+    First => {
+      let total = match self.config.direction {
+        Horizontal => self.config.width
+        Vertical => self.config.height
+      }
+      let eff_div = if self.config.divider_size > total {
+        total
+      } else {
+        self.config.divider_size
+      }
+      let available = if total > eff_div { total - eff_div } else { 0.0 }
+      let first_target = if available > size { available - size } else { 0.0 }
+      compute_split_geometry(self.config, first_target, allow_collapse=false)
+    }
+  }
+  self.apply_geometry(next_geom, true)
+  self.geometry.second_size
+}
+
+///|
+/// Resets the sized pane to `config.default_size` (uncollapsing if currently
+/// collapsed) and returns the resulting first pane size.
 pub fn SplitPane::reset_to_default(self : SplitPane) -> Double {
-  if self.disposed {
+  if self.disposed || !self.config.second_visible {
     return self.geometry.first_size
   }
   let next_geom = compute_split_geometry(
@@ -856,6 +1202,9 @@ pub fn SplitPane::reset_to_default(self : SplitPane) -> Double {
     self.config.default_size,
     allow_collapse=false,
   )
+  if self.config.sized_pane == Second {
+    self.saved_second_size = next_geom.second_size
+  }
   self.apply_geometry(next_geom, true)
   self.geometry.first_size
 }
@@ -996,6 +1345,16 @@ pub fn SplitPane::scope(self : SplitPane) -> @delta.OwnerScope {
 ///|
 pub fn SplitPane::direction(self : SplitPane) -> SplitDirection {
   self.config.direction
+}
+
+///|
+pub fn SplitPane::sized_pane(self : SplitPane) -> SplitSizedPane {
+  self.config.sized_pane
+}
+
+///|
+pub fn SplitPane::is_second_visible(self : SplitPane) -> Bool {
+  self.config.second_visible
 }
 
 ///|

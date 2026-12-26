@@ -901,6 +901,7 @@ pub fn split_pane(
   ctx : ViewCtx,
   config~ : @widgets.SplitPaneConfig,
   on_change~ : ((@widgets.SplitPaneGeometry) -> Unit)? = None,
+  container_size? : () -> (Double, Double),
   pane_a? : (ViewCtx) -> Unit,
   pane_b? : (ViewCtx) -> Unit,
 ) -> Result[@widgets.SplitPane, @widgets.WidgetError] {
@@ -925,6 +926,11 @@ pub fn split_pane(
     split.root_scene(),
     split.scope(),
   )
+  match container_size {
+    Some(get_size) =>
+      split.bind_container_size(get_size, scheduler=ctx.scheduler())
+    None => ()
+  }
   let core_ref = ctx.core
   let pa_l = split.pane_a_layout()
   let pa_s = split.pane_a_scene()
@@ -975,6 +981,7 @@ pub fn scroll_view(
   config~ : @widgets.ScrollViewConfig,
   on_scroll~ : ((Double, Double) -> Unit)? = None,
   on_cursor_change~ : ((@wire.CursorKind) -> Unit)? = None,
+  viewport_size? : () -> (Double, Double),
   content? : (ViewCtx) -> Unit,
 ) -> Result[@widgets.ScrollView, @widgets.WidgetError] {
   let sv = match
@@ -1009,6 +1016,11 @@ pub fn scroll_view(
     core_ref.release_scene_slot_root(sv_cs)
   })
   ctx.register_scroll_view(sv, scope=sv.scope())
+  match viewport_size {
+    Some(get_size) =>
+      sv.bind_viewport_size(get_size, scheduler=ctx.scheduler())
+    None => ()
+  }
   match content {
     Some(build_content) => {
       let content_ctx = ctx

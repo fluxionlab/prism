@@ -101,6 +101,37 @@ pub(all) struct OverlayPlacementResult {
 }
 
 ///|
+fn sanitize_optional_positive_bound(v : Double?) -> Double? {
+  match v {
+    Some(x) => if is_finite_double(x) && x > 0.0 { Some(x) } else { None }
+    None => None
+  }
+}
+
+///|
+fn compute_auto_size_max_bounds(
+  viewport : @locus.Rect,
+  padding : Double,
+  max_width : Double?,
+  max_height : Double?,
+) -> (Double, Double) {
+  let vp_w = sanitize_non_negative(viewport.width())
+  let vp_h = sanitize_non_negative(viewport.height())
+  let pad = sanitize_non_negative(padding)
+  let safe_w = if vp_w >= 2.0 * pad { vp_w - 2.0 * pad } else { vp_w }
+  let safe_h = if vp_h >= 2.0 * pad { vp_h - 2.0 * pad } else { vp_h }
+  let mw = match max_width {
+    Some(v) => if v < safe_w { v } else { safe_w }
+    None => safe_w
+  }
+  let mh = match max_height {
+    Some(v) => if v < safe_h { v } else { safe_h }
+    None => safe_h
+  }
+  (sanitize_non_negative(mw), sanitize_non_negative(mh))
+}
+
+///|
 fn sanitize_rect(
   rect : @locus.Rect,
   fallback_x : Double,
@@ -380,6 +411,8 @@ pub struct OverlayLayer {
   priv mut clock_driven : Bool
   priv tooltip_tickers : Map[Int32, (Int64) -> Bool]
   priv tooltip_pending_checks : Map[Int32, () -> Bool]
+  priv auto_size_hooks : Map[Int32, () -> Bool]
+  priv auto_size_pending_checks : Map[Int32, () -> Bool]
   priv mut next_reg_id : Int32
   priv mut disposed : Bool
 }
@@ -484,6 +517,8 @@ pub fn OverlayLayer::try_new(
     clock_driven: false,
     tooltip_tickers: Map([]),
     tooltip_pending_checks: Map([]),
+    auto_size_hooks: Map([]),
+    auto_size_pending_checks: Map([]),
     next_reg_id: 1,
     disposed: false,
   }
@@ -497,6 +532,8 @@ pub fn OverlayLayer::try_new(
     layer.viewport_listeners.clear()
     layer.tooltip_tickers.clear()
     layer.tooltip_pending_checks.clear()
+    layer.auto_size_hooks.clear()
+    layer.auto_size_pending_checks.clear()
     for i = 0; i < disposers.length(); i = i + 1 {
       disposers[i]()
     }
@@ -565,8 +602,48 @@ pub fn OverlayLayer::invalidate_text_measurements(self : OverlayLayer) -> Unit {
 }
 
 ///|
+/// Synchronizes all open auto-sized overlays (`Popover` / `Tooltip`) against
+/// their latest committed `@layout` measurements, updating scene rects,
+/// `ClipShape`s, and flipped/clamped placements via
+/// `@headless.compute_overlay_layout`.
+///
+/// Returns `true` iff any overlay tightened its layout constraints and needs a
+/// follow-up incremental layout pass in the same frame.
+pub fn OverlayLayer::sync_auto_sized_overlays(self : OverlayLayer) -> Bool {
+  if self.is_disposed() || self.auto_size_hooks.is_empty() {
+    return false
+  }
+  let hooks : Array[() -> Bool] = []
+  self.auto_size_hooks.each((_, f) => hooks.push(f))
+  let mut needs_relayout = false
+  for i = 0; i < hooks.length(); i = i + 1 {
+    if hooks[i]() {
+      needs_relayout = true
+    }
+  }
+  needs_relayout
+}
+
+///|
+/// Returns `true` iff any open auto-sized overlay on this layer has not yet
+/// converged its layout measurement and placement.
+pub fn OverlayLayer::has_pending_auto_size(self : OverlayLayer) -> Bool {
+  if self.is_disposed() || self.auto_size_pending_checks.is_empty() {
+    return false
+  }
+  let mut pending = false
+  self.auto_size_pending_checks.each((_, f) => {
+    if !pending && f() {
+      pending = true
+    }
+  })
+  pending
+}
+
+///|
 /// Incrementally computes the overlay layout subtree and applies resulting
-/// patches to `SceneGraph` via `@seam.apply_layout_patches`.
+/// patches to `SceneGraph` via `@seam.apply_layout_patches`, driving any open
+/// auto-sized overlays (`Popover` / `Tooltip`) to convergence in the same pass.
 ///
 /// Useful for standalone `OverlayLayer` hosts/tests outside `AppSession`;
 /// automatically invalidates tracked overlay text nodes when `scale_factor`
@@ -586,18 +663,46 @@ pub fn OverlayLayer::sync_layout(
         self.last_scale_factor = clean_scale
         self.invalidate_text_measurements()
       }
+      // Walk up to the tree root if this layer is mounted inside a host layout
+      // tree so calling `sync_layout` never switches `LayoutEngine`'s root and
+      // hides sibling subtrees.
+      let mut compute_root = rl
+      while eng.parent(compute_root) is Some(p) && eng.is_alive(p) {
+        compute_root = p
+      }
+      let avail_w = @layout.AvailableSpace::definite(self.viewport.width())
+      let avail_h = @layout.AvailableSpace::definite(self.viewport.height())
       let res = eng.compute_incremental(
-        rl,
-        @layout.AvailableSpace::definite(self.viewport.width()),
-        @layout.AvailableSpace::definite(self.viewport.height()),
+        compute_root,
+        avail_w,
+        avail_h,
         measurer,
         scale_factor=clean_scale,
       )
-      if res.patches.length() > 0 {
+      let mut applied = if res.patches.length() > 0 {
         @seam.apply_layout_patches(eng, self.scene, res.patches)
       } else {
         0
       }
+      for _pass = 0; _pass < 2; _pass = _pass + 1 {
+        if !self.sync_auto_sized_overlays() {
+          break
+        }
+        let follow = eng.compute_incremental(
+          compute_root,
+          avail_w,
+          avail_h,
+          measurer,
+          scale_factor=clean_scale,
+        )
+        if follow.patches.length() > 0 {
+          applied = applied +
+            @seam.apply_layout_patches(eng, self.scene, follow.patches)
+        } else {
+          break
+        }
+      }
+      applied
     }
     _ => 0
   }
@@ -821,6 +926,28 @@ fn OverlayLayer::unregister_tooltip_timer(
 ) -> Unit {
   self.tooltip_tickers.remove(id)
   self.tooltip_pending_checks.remove(id)
+}
+
+///|
+fn OverlayLayer::register_auto_size_hook(
+  self : OverlayLayer,
+  sync_fn : () -> Bool,
+  is_pending : () -> Bool,
+) -> Int32 {
+  let id = self.next_reg_id
+  self.next_reg_id = id + 1
+  self.auto_size_hooks.set(id, sync_fn)
+  self.auto_size_pending_checks.set(id, is_pending)
+  id
+}
+
+///|
+fn OverlayLayer::unregister_auto_size_hook(
+  self : OverlayLayer,
+  id : Int32,
+) -> Unit {
+  self.auto_size_hooks.remove(id)
+  self.auto_size_pending_checks.remove(id)
 }
 
 ///|

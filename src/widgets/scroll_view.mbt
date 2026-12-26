@@ -287,6 +287,7 @@ pub struct ScrollView {
   priv mut sync_hover_calls : Int32
   priv mut last_sync_hover_events : Int32
   priv mut theme_effect : @delta.EffectHandle?
+  priv mut viewport_size_effect : @delta.EffectHandle?
   priv mut disposed : Bool
 }
 
@@ -969,6 +970,7 @@ pub fn ScrollView::try_new(
     sync_hover_calls: 0,
     last_sync_hover_events: 0,
     theme_effect: None,
+    viewport_size_effect: None,
     disposed: false,
   }
 
@@ -1419,6 +1421,13 @@ pub fn ScrollView::try_new(
       }
       None => ()
     }
+    match sv.viewport_size_effect {
+      Some(eff) => {
+        eff.dispose()
+        sv.viewport_size_effect = None
+      }
+      None => ()
+    }
     ignore(sv.release_drag_capture())
   })
 
@@ -1603,22 +1612,49 @@ pub fn ScrollView::bind_theme_colors(
 /// Reactively binds this `ScrollView`'s viewport `(width, height)` to a closure
 /// (for example `() => (split.pane_b_width(), split.pane_b_height())` when
 /// hosted inside a `SplitPane`). The effect is owned by this `ScrollView`'s
-/// `OwnerScope` and automatically cleans up on disposal.
+/// `OwnerScope`, disposes any previous binding on rebind, and automatically
+/// cleans up on disposal.
 pub fn ScrollView::bind_viewport_size(
   self : ScrollView,
   get_size : () -> (Double, Double),
+  scheduler? : &@delta.Scheduler,
 ) -> Unit {
   if self.disposed {
     return
   }
-  self.scope.with_scope(() => {
-    ignore(
-      @delta.autorun(self.rt, () => {
-        let (w, h) = get_size()
-        self.set_viewport_size(w, h)
-      }),
-    )
+  match self.viewport_size_effect {
+    Some(prev) => {
+      prev.dispose()
+      self.viewport_size_effect = None
+    }
+    None => ()
+  }
+  let eff = self.scope.with_scope(() => {
+    match scheduler {
+      Some(sched) =>
+        @delta.autorun_with_options(self.rt, scheduler=sched, _ctx => {
+          if self.disposed {
+            return
+          }
+          let (w, h) = get_size()
+          self.rt.untrack(() => self.set_viewport_size(w, h))
+        })
+      None =>
+        @delta.autorun(self.rt, () => {
+          if self.disposed {
+            return
+          }
+          let (w, h) = get_size()
+          self.rt.untrack(() => self.set_viewport_size(w, h))
+        })
+    }
   })
+  if self.disposed {
+    eff.dispose()
+    self.viewport_size_effect = None
+  } else {
+    self.viewport_size_effect = Some(eff)
+  }
 }
 
 ///|

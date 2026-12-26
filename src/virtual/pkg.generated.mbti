@@ -148,9 +148,17 @@ pub struct TreeRowCtx[T, K] {
   runtime : @core.Runtime
 }
 
+#derive(Eq, @debug.Debug)
+pub(all) enum VirtualAnchorPolicy {
+  PreserveTop
+  Top
+  StickToBottom(threshold_px~ : Double)
+}
+
 pub struct VirtualList[T, K] {
   // private fields
 }
+pub fn[T, K] VirtualList::anchor_policy(Self[T, K]) -> VirtualAnchorPolicy
 pub fn[T, K : Hash + Eq] VirtualList::apply_patch(Self[T, K], @patch.ListPatch[T]) -> Result[Unit, VirtualListError[K]]
 pub fn[T, K : Hash + Eq] VirtualList::bind_viewport_size(Self[T, K], () -> (Double, Double), scheduler? : &@core.Scheduler) -> Unit
 pub fn[T, K] VirtualList::clear_error(Self[T, K]) -> Unit
@@ -163,6 +171,7 @@ pub fn[T, K] VirtualList::dispose(Self[T, K]) -> Unit
 pub fn[T, K : Hash + Eq] VirtualList::index_of_key(Self[T, K], K) -> Int32?
 pub fn[T, K] VirtualList::is_disposed(Self[T, K]) -> Bool
 pub fn[T, K : Hash + Eq] VirtualList::is_pinned(Self[T, K], K) -> Bool
+pub fn[T, K] VirtualList::is_stuck_to_bottom(Self[T, K]) -> Bool
 pub fn[T, K] VirtualList::item_count(Self[T, K]) -> Int32
 pub fn[T, K] VirtualList::key_at(Self[T, K], Int32) -> K?
 pub fn[T, K] VirtualList::last_error(Self[T, K]) -> VirtualListError[K]?
@@ -183,6 +192,7 @@ pub fn[T, K : Hash + Eq] VirtualList::scroll_by(Self[T, K], Double) -> Double
 pub fn[T, K : Hash + Eq] VirtualList::scroll_index_into_view(Self[T, K], Int32) -> Bool
 pub fn[T, K] VirtualList::scroll_x(Self[T, K]) -> Double
 pub fn[T, K] VirtualList::scroll_y(Self[T, K]) -> Double
+pub fn[T, K : Hash + Eq] VirtualList::set_anchor_policy(Self[T, K], VirtualAnchorPolicy) -> Unit
 pub fn[T, K : Hash + Eq] VirtualList::set_content_width(Self[T, K], Double?) -> Unit
 pub fn[T, K] VirtualList::set_preserve_anchor_at_top(Self[T, K], Bool) -> Unit
 pub fn[T, K : Hash + Eq] VirtualList::set_scroll_offset(Self[T, K], Double, Double) -> (Double, Double)
@@ -212,9 +222,10 @@ pub struct VirtualListConfig {
   overscan : Int32
   content_width : Double?
   preserve_anchor_at_top : Bool
+  anchor_policy : VirtualAnchorPolicy
   max_height_convergence_passes : Int32
 }
-pub fn VirtualListConfig::new(viewport_width~ : Double, viewport_height~ : Double, default_row_height? : Double, overscan? : Int32, content_width? : Double?, preserve_anchor_at_top? : Bool, max_height_convergence_passes? : Int32) -> Self
+pub fn VirtualListConfig::new(viewport_width~ : Double, viewport_height~ : Double, default_row_height? : Double, overscan? : Int32, content_width? : Double?, preserve_anchor_at_top? : Bool, anchor_policy? : VirtualAnchorPolicy, max_height_convergence_passes? : Int32) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) enum VirtualListError[K] {
