@@ -482,6 +482,9 @@ fn[T] AppCore::with_editor_user_edit(
 
 ///|
 fn AppCore::focused_editor(self : AppCore) -> RegisteredEditor? {
+  if self.disposed {
+    return None
+  }
   match self.focus.focused() {
     Some(fid) => {
       for ed in self.editors {
@@ -492,6 +495,37 @@ fn AppCore::focused_editor(self : AppCore) -> RegisteredEditor? {
       None
     }
     None => None
+  }
+}
+
+///|
+fn AppCore::focused_text_editor(self : AppCore) -> @editor.TextEditorView? {
+  match self.focused_editor() {
+    Some(ed) => Some(ed.view)
+    None => None
+  }
+}
+
+///|
+fn AppCore::has_focused_text_editor(self : AppCore) -> Bool {
+  self.focused_editor() is Some(_)
+}
+
+///|
+fn AppCore::has_focused_editable_text_editor(self : AppCore) -> Bool {
+  // M-03 seam: once `EditorConfig.read_only` (`TextEditorView::is_read_only`)
+  // lands in M-03, filter with `!ed.view.is_read_only()` here.
+  match self.focused_editor() {
+    Some(_ed) => true
+    None => false
+  }
+}
+
+///|
+fn AppCore::has_active_ime_composition(self : AppCore) -> Bool {
+  match self.focused_editor() {
+    Some(ed) => ed.view.state().has_marked_text()
+    None => false
   }
 }
 
@@ -540,6 +574,9 @@ fn AppCore::handle_editor_key_event(
       ctx.stop_propagation()
       return
     } else if key == @focus.KeyCode::char("y") {
+      if platform == @focus.PlatformKind::MacOS && !view.state().can_redo() {
+        return
+      }
       self.with_editor_user_edit(ed_id, () => ignore(view.redo()))
       ctx.consume()
       ctx.stop_propagation()
@@ -2240,13 +2277,17 @@ pub fn BoxBuilder::on_pointer(
 ///|
 /// Declares an accessibility semantics node bound to this box's scene node and scope.
 /// Subsequent `..children(...)` calls automatically parent child accessibility nodes here.
+///
+/// When `action_mask` is omitted and a live, intrinsically focusable `focus_node`
+/// is supplied, `@a11y.A11Y_ACTION_MASK_FOCUS` is merged automatically (`D-03`).
+/// Passing an explicit `action_mask` (including `0`) strictly overrides the default.
 pub fn BoxBuilder::a11y(
   self : BoxBuilder,
   role~ : @a11y.A11yRole = @a11y.A11yRole::Group,
   name~ : String = "",
   value~ : String = "",
   state_flags~ : Int32 = 0,
-  action_mask~ : Int32 = 0,
+  action_mask? : Int32,
   focus_node? : @focus.FocusId,
   is_modal~ : Bool = false,
   on_action? : (@a11y.A11yAction) -> Bool,
@@ -2269,13 +2310,23 @@ pub fn BoxBuilder::a11y(
       } else {
         None
       }
+      let resolved_action_mask = match action_mask {
+        Some(mask) => mask
+        None =>
+          match focus_node {
+            Some(fid) if fid.is_valid() &&
+              self.core.focus.is_intrinsically_focusable(fid) =>
+              @a11y.A11Y_ACTION_MASK_FOCUS
+            _ => 0
+          }
+      }
       let aid = self.core.a11y.register_node(
         @a11y.A11yNodeOptions::new(
           role,
           name~,
           value~,
           state_flags~,
-          action_mask~,
+          action_mask=resolved_action_mask,
           scene_node=self.scene_node,
           focus_node?,
           is_modal~,

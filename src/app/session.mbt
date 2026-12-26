@@ -487,6 +487,12 @@ pub fn AppSession::new_with_runtime(
     next_hook_id: 1,
     next_slot_id: 1,
   }
+  core.focus.set_input_guard_provider(
+    is_editable_editor_focused=Some(() => {
+      core.has_focused_editable_text_editor()
+    }),
+    is_ime_composing=Some(() => core.has_active_ime_composition()),
+  )
   let root_layout_slot = core
     .layout_slot_root_for(root_layout)
     .append_group(core)
@@ -497,6 +503,10 @@ pub fn AppSession::new_with_runtime(
     .a11y_slot_root_for(a11y.root_id())
     .append_group(core)
   root_scope.on_cleanup(() => {
+    core.focus.set_input_guard_provider(
+      is_editable_editor_focused=None,
+      is_ime_composing=None,
+    )
     root_layout_slot.detach(core)
     root_scene_slot.detach(core)
     root_a11y_slot.detach(core)
@@ -2338,6 +2348,50 @@ pub fn AppSession::set_clipboard_text(self : AppSession, text : String) -> Unit 
 /// Returns the latest clipboard text written or read through this session.
 pub fn AppSession::clipboard_text(self : AppSession) -> String {
   self.core.in_memory_clipboard.val
+}
+
+///|
+/// Returns the currently focused live `@editor.TextEditorView`, if any (`D-02`).
+pub fn AppSession::focused_text_editor(
+  self : AppSession,
+) -> @editor.TextEditorView? {
+  if self.disposed {
+    None
+  } else {
+    self.core.focused_text_editor()
+  }
+}
+
+///|
+/// Returns `true` when any live text editor currently holds keyboard focus (`D-02`).
+pub fn AppSession::has_focused_text_editor(self : AppSession) -> Bool {
+  if self.disposed {
+    false
+  } else {
+    self.core.has_focused_text_editor()
+  }
+}
+
+///|
+/// Returns `true` when a live editable text editor currently holds keyboard
+/// focus (`D-02`).
+pub fn AppSession::has_focused_editable_text_editor(self : AppSession) -> Bool {
+  if self.disposed {
+    false
+  } else {
+    self.core.has_focused_editable_text_editor()
+  }
+}
+
+///|
+/// Returns `true` when the currently focused text editor has an active IME
+/// pre-edit / marked text composition (`D-02`).
+pub fn AppSession::has_active_ime_composition(self : AppSession) -> Bool {
+  if self.disposed {
+    false
+  } else {
+    self.core.has_active_ime_composition()
+  }
 }
 
 ///|

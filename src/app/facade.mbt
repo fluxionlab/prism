@@ -728,6 +728,32 @@ pub fn ViewCtx::child_ctx(
 }
 
 ///|
+/// Returns the currently focused live `@editor.TextEditorView`, if any (`D-02`).
+pub fn ViewCtx::focused_text_editor(self : ViewCtx) -> @editor.TextEditorView? {
+  self.core.focused_text_editor()
+}
+
+///|
+/// Returns `true` when any live text editor currently holds keyboard focus (`D-02`).
+pub fn ViewCtx::has_focused_text_editor(self : ViewCtx) -> Bool {
+  self.core.has_focused_text_editor()
+}
+
+///|
+/// Returns `true` when a live editable text editor currently holds keyboard
+/// focus (`D-02`).
+pub fn ViewCtx::has_focused_editable_text_editor(self : ViewCtx) -> Bool {
+  self.core.has_focused_editable_text_editor()
+}
+
+///|
+/// Returns `true` when the currently focused text editor has an active IME
+/// pre-edit / marked text composition (`D-02`).
+pub fn ViewCtx::has_active_ime_composition(self : ViewCtx) -> Bool {
+  self.core.has_active_ime_composition()
+}
+
+///|
 /// Registers a focusable node in the window's `FocusManager` FocusRing owned by
 /// `scope` (defaulting to `self.scope()`).
 pub fn ViewCtx::register_focus_node(
@@ -739,6 +765,7 @@ pub fn ViewCtx::register_focus_node(
   tab_index~ : Int32 = 0,
   key? : String,
   scene_node? : @locus.SceneNodeId,
+  fallback? : @focus.FocusId,
   scope? : @delta.OwnerScope,
 ) -> @focus.FocusId {
   let resolved_scope = match scope {
@@ -753,6 +780,7 @@ pub fn ViewCtx::register_focus_node(
     tab_index~,
     key?,
     scene_node?,
+    fallback?,
     scope=resolved_scope,
   )
 }
@@ -765,6 +793,8 @@ pub fn ViewCtx::register_shortcut(
   handler : (@focus.ShortcutContext) -> Unit,
   target~ : @focus.ShortcutScope = @focus.ShortcutScope::Global,
   priority~ : Int32 = 0,
+  ignore_during_ime~ : Bool = true,
+  editor_filter~ : @focus.EditorShortcutFilter = @focus.EditorShortcutFilter::AllowAll,
   scope? : @delta.OwnerScope,
 ) -> @focus.ShortcutId {
   let resolved_scope = match scope {
@@ -776,7 +806,33 @@ pub fn ViewCtx::register_shortcut(
     handler,
     target~,
     priority~,
+    ignore_during_ime~,
+    editor_filter~,
     scope=resolved_scope,
+  )
+}
+
+///|
+/// Registers a scope-owned application command shortcut on the window's
+/// `FocusManager` with `ignore_during_ime=true` and
+/// `editor_filter=AllowPrimaryCommandOnly` (`D-02`).
+pub fn ViewCtx::register_command_shortcut(
+  self : ViewCtx,
+  combo : @focus.ShortcutCombo,
+  handler : (@focus.ShortcutContext) -> Unit,
+  target~ : @focus.ShortcutScope = @focus.ShortcutScope::Global,
+  priority~ : Int32 = 0,
+  ignore_during_ime~ : Bool = true,
+  scope? : @delta.OwnerScope,
+) -> @focus.ShortcutId {
+  self.register_shortcut(
+    combo,
+    handler,
+    target~,
+    priority~,
+    ignore_during_ime~,
+    editor_filter=@focus.EditorShortcutFilter::AllowPrimaryCommandOnly,
+    scope?,
   )
 }
 

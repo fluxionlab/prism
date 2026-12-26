@@ -216,15 +216,16 @@ fn AppCore::clear_slot_roots(self : AppCore) -> Unit {
 }
 
 ///|
-/// Unified structural-slot refresh wrapper (`M-01` -> `M-02` seam).
-/// In `M-02` this delegates to `FocusManager::with_deferred_focus_fallback`.
+/// Unified structural-slot refresh wrapper (`D-01`, `D-03`).
+/// Delegates to `FocusManager::with_deferred_focus_fallback` so focus removal
+/// fallback settles deterministically after the dynamic slot finishes updating
+/// and re-aligning its child order.
 fn[T] AppCore::run_structural_slot_update(
   self : AppCore,
-  _slot_root : @focus.FocusId,
+  slot_root : @focus.FocusId,
   f : () -> T,
 ) -> T {
-  ignore(self)
-  f()
+  self.focus.with_deferred_focus_fallback(slot_root~, f)
 }
 
 ///|

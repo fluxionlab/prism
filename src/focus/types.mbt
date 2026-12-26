@@ -280,6 +280,15 @@ pub(all) enum ShortcutScope {
 }
 
 ///|
+/// Policy controlling whether a keyboard shortcut is eligible to fire while an
+/// editable text editor currently holds keyboard focus (`D-02`).
+#derive(Eq, Hash, Debug)
+pub(all) enum EditorShortcutFilter {
+  AllowAll
+  AllowPrimaryCommandOnly
+}
+
+///|
 /// Mutable context passed to keyboard event listeners during ancestor bubbling.
 pub struct KeyEventContext {
   priv target : FocusId
@@ -505,6 +514,7 @@ pub struct FocusNodeOptions {
   tab_index : Int32
   key : String?
   scene_node : @locus.SceneNodeId?
+  fallback : FocusId?
 }
 
 ///|
@@ -516,6 +526,7 @@ pub fn FocusNodeOptions::default() -> FocusNodeOptions {
     tab_index: 0,
     key: None,
     scene_node: None,
+    fallback: None,
   }
 }
 
@@ -527,8 +538,21 @@ pub fn FocusNodeOptions::new(
   tab_index? : Int32 = 0,
   key? : String,
   scene_node? : @locus.SceneNodeId,
+  fallback? : FocusId,
 ) -> FocusNodeOptions {
-  { focusable, enabled, visible, tab_index, key, scene_node }
+  let normalized_fallback = match fallback {
+    Some(fb) if fb.is_valid() => Some(fb)
+    _ => None
+  }
+  {
+    focusable,
+    enabled,
+    visible,
+    tab_index,
+    key,
+    scene_node,
+    fallback: normalized_fallback,
+  }
 }
 
 ///|

@@ -151,7 +151,11 @@ pub fn AppSession::drop_router(Self) -> @shell.DropRouter
 pub fn AppSession::effective_is_dark(Self) -> Bool
 pub fn AppSession::evaluate_close_requested(Self) -> Bool
 pub fn AppSession::focus_manager(Self) -> @focus.FocusManager
+pub fn AppSession::focused_text_editor(Self) -> @editor.TextEditorView?
+pub fn AppSession::has_active_ime_composition(Self) -> Bool
 pub fn AppSession::has_active_timers_or_animations(Self) -> Bool
+pub fn AppSession::has_focused_editable_text_editor(Self) -> Bool
+pub fn AppSession::has_focused_text_editor(Self) -> Bool
 pub fn AppSession::has_image(Self, @primitive.ImageId) -> Bool
 pub fn AppSession::has_pending_commit(Self) -> Bool
 pub fn AppSession::hit_test_overlay(Self, Double, Double) -> Bool
@@ -678,8 +682,12 @@ pub fn ViewCtx::debouncer(Self, delay_ms~ : Int64, () -> Unit, scope? : @core.Ow
 pub fn ViewCtx::drop_router(Self) -> @shell.DropRouter
 pub fn ViewCtx::effective_is_dark(Self) -> Bool
 pub fn ViewCtx::focus_manager(Self) -> @focus.FocusManager
+pub fn ViewCtx::focused_text_editor(Self) -> @editor.TextEditorView?
 pub fn[T, K : Hash + Eq] ViewCtx::for_each(Self, @list.RxList[T], key_of~ : (T) -> K, render_item~ : (Self, @core.Atom[T], @core.Atom[Int32]) -> Unit, item_eq? : (T, T) -> Bool, on_error? : ((@reconcile.ReconcileError[K]) -> Unit)?) -> Unit
 pub fn[T, K : Hash + Eq] ViewCtx::for_each_handle(Self, @list.RxList[T], key_of~ : (T) -> K, render_item~ : (Self, @core.Atom[T], @core.Atom[Int32]) -> Unit, item_eq? : (T, T) -> Bool, on_error? : ((@reconcile.ReconcileError[K]) -> Unit)?) -> ForEachHandle[T, K]
+pub fn ViewCtx::has_active_ime_composition(Self) -> Bool
+pub fn ViewCtx::has_focused_editable_text_editor(Self) -> Bool
+pub fn ViewCtx::has_focused_text_editor(Self) -> Bool
 pub fn ViewCtx::has_image(Self, @primitive.ImageId) -> Bool
 pub fn ViewCtx::image_count(Self) -> Int32
 pub fn ViewCtx::layout_engine(Self) -> @layout.LayoutEngine
@@ -695,14 +703,15 @@ pub fn ViewCtx::pointer_router(Self) -> @input.PointerRouter
 pub fn ViewCtx::push_focus_trap(Self, @focus.FocusId, initial_focus? : @focus.FocusId, restore_on_pop? : Bool, block_global_shortcuts? : Bool, scope? : @core.OwnerScope) -> @focus.TrapId
 pub fn ViewCtx::read_clipboard(Self) -> String?
 pub fn ViewCtx::register_a11y(Self, @a11y.A11yNodeOptions, parent? : @a11y.A11yNodeId, index? : Int32, on_action? : (@a11y.A11yAction) -> Bool, scope? : @core.OwnerScope) -> @a11y.A11yNodeId
+pub fn ViewCtx::register_command_shortcut(Self, @focus.ShortcutCombo, (@focus.ShortcutContext) -> Unit, target? : @focus.ShortcutScope, priority? : Int32, ignore_during_ime? : Bool, scope? : @core.OwnerScope) -> @focus.ShortcutId
 pub fn ViewCtx::register_editor(Self, @focus.FocusId, @editor.TextEditorView, scope? : @core.OwnerScope) -> Unit
-pub fn ViewCtx::register_focus_node(Self, parent? : @focus.FocusId, focusable? : Bool, enabled? : Bool, visible? : Bool, tab_index? : Int32, key? : String, scene_node? : @math.SceneNodeId, scope? : @core.OwnerScope) -> @focus.FocusId
+pub fn ViewCtx::register_focus_node(Self, parent? : @focus.FocusId, focusable? : Bool, enabled? : Bool, visible? : Bool, tab_index? : Int32, key? : String, scene_node? : @math.SceneNodeId, fallback? : @focus.FocusId, scope? : @core.OwnerScope) -> @focus.FocusId
 pub fn ViewCtx::register_image_encoded(Self, Bytes, id? : @primitive.ImageId, scope? : @core.OwnerScope) -> Result[@primitive.ImageId, ImageError]
 pub fn ViewCtx::register_image_file(Self, String, id? : @primitive.ImageId, scope? : @core.OwnerScope) -> Result[@primitive.ImageId, ImageError]
 pub fn ViewCtx::register_image_rgba8(Self, width~ : Int32, height~ : Int32, Bytes, stride? : Int32, id? : @primitive.ImageId, scope? : @core.OwnerScope) -> Result[@primitive.ImageId, ImageError]
 pub fn ViewCtx::register_overlay_layer(Self, @widgets.OverlayLayer, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::register_scroll_view(Self, @widgets.ScrollView, scope? : @core.OwnerScope) -> Unit
-pub fn ViewCtx::register_shortcut(Self, @focus.ShortcutCombo, (@focus.ShortcutContext) -> Unit, target? : @focus.ShortcutScope, priority? : Int32, scope? : @core.OwnerScope) -> @focus.ShortcutId
+pub fn ViewCtx::register_shortcut(Self, @focus.ShortcutCombo, (@focus.ShortcutContext) -> Unit, target? : @focus.ShortcutScope, priority? : Int32, ignore_during_ime? : Bool, editor_filter? : @focus.EditorShortcutFilter, scope? : @core.OwnerScope) -> @focus.ShortcutId
 pub fn ViewCtx::register_tooltip(Self, @widgets.Tooltip, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::release_image(Self, @primitive.ImageId) -> Bool
 pub fn ViewCtx::request_close_window(Self, force? : Bool) -> Bool
@@ -749,7 +758,11 @@ pub fn VirtualHost::diagnostics(Self) -> VirtualHostDiagnostics
 pub fn VirtualHost::drain_lifecycle_requests(Self) -> Array[WindowLifecycleRequest]
 pub fn VirtualHost::drop_router(Self) -> @shell.DropRouter
 pub fn VirtualHost::effective_is_dark(Self) -> Bool
+pub fn VirtualHost::focused_text_editor(Self) -> @editor.TextEditorView?
+pub fn VirtualHost::has_active_ime_composition(Self) -> Bool
 pub fn VirtualHost::has_active_timers_or_animations(Self) -> Bool
+pub fn VirtualHost::has_focused_editable_text_editor(Self) -> Bool
+pub fn VirtualHost::has_focused_text_editor(Self) -> Bool
 pub fn VirtualHost::has_image(Self, @primitive.ImageId) -> Bool
 pub fn VirtualHost::hit_test_overlay(Self, Double, Double) -> Bool
 pub fn VirtualHost::host_has_image(Self, @primitive.ImageId) -> Bool
