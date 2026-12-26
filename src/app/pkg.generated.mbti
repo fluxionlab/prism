@@ -198,6 +198,7 @@ pub fn AppSession::release_image(Self, @primitive.ImageId) -> Bool
 pub fn AppSession::render_frame_wire(Self, &@text.TextMeasurer) -> Bytes
 pub fn AppSession::request_a11y_full_reset(Self) -> Unit
 pub fn AppSession::request_close_window(Self, force? : Bool) -> Bool
+pub fn AppSession::request_focus_native_slot(Self, Int32) -> Bool
 pub fn AppSession::request_frame(Self) -> Bool
 pub fn AppSession::request_frame_count(Self) -> Int32
 pub fn AppSession::request_image_full_reset(Self) -> Unit
@@ -325,6 +326,7 @@ pub fn DesktopApp::register_image_rgba8(Self, @wire.WindowHandle, width~ : Int32
 pub fn DesktopApp::register_root(Self, Int32, (ViewCtx) -> Unit) -> Unit
 pub fn DesktopApp::release_image(Self, @wire.WindowHandle, @primitive.ImageId) -> Result[Bool, WindowError]
 pub fn DesktopApp::render_frame(Self, @wire.WindowHandle) -> Result[@wire.DecodedFrameCommit, WindowError]
+pub fn DesktopApp::request_focus_native_slot(Self, @wire.WindowHandle, Int32) -> Result[Bool, WindowError]
 pub fn DesktopApp::request_raise_window(Self, @wire.WindowHandle, @wire.WindowHandle) -> Result[Bool, WindowError]
 pub fn DesktopApp::request_set_appearance(Self, @wire.WindowHandle, WindowAppearance) -> Result[Bool, WindowError]
 pub fn DesktopApp::runtime(Self) -> DesktopRuntime
@@ -390,6 +392,7 @@ pub fn DesktopRuntime::release_image(Self, @wire.WindowHandle, @primitive.ImageI
 pub fn DesktopRuntime::render_frame_wire(Self, @wire.WindowHandle, &@text.TextMeasurer) -> Result[Bytes, WindowError]
 pub fn DesktopRuntime::request_a11y_full_reset(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::request_close_window(Self, @wire.WindowHandle, force? : Bool) -> Result[Bool, WindowError]
+pub fn DesktopRuntime::request_focus_native_slot(Self, @wire.WindowHandle, Int32) -> Result[Bool, WindowError]
 pub fn DesktopRuntime::request_frame(Self, @wire.WindowHandle) -> Bool
 pub fn DesktopRuntime::request_image_full_reset(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
 pub fn DesktopRuntime::request_menu_full_reset(Self, @wire.WindowHandle) -> Result[Unit, WindowError]
@@ -568,6 +571,7 @@ pub fn MultiWindowVirtualHost::reject_staged(Self, @wire.WindowHandle) -> Result
 pub fn MultiWindowVirtualHost::release_image(Self, @wire.WindowHandle, @primitive.ImageId) -> Result[Bool, WindowError]
 pub fn MultiWindowVirtualHost::render_frame(Self, @wire.WindowHandle) -> Result[@wire.DecodedFrameCommit, WindowError]
 pub fn MultiWindowVirtualHost::render_frame_staged(Self, @wire.WindowHandle) -> Result[@wire.DecodedFrameCommit, WindowError]
+pub fn MultiWindowVirtualHost::request_focus_native_slot(Self, @wire.WindowHandle, Int32) -> Result[Bool, WindowError]
 pub fn MultiWindowVirtualHost::request_frame(Self, @wire.WindowHandle) -> Bool
 pub fn MultiWindowVirtualHost::request_raise_window(Self, @wire.WindowHandle, @wire.WindowHandle) -> Result[Bool, WindowError]
 pub fn MultiWindowVirtualHost::request_set_appearance(Self, @wire.WindowHandle, WindowAppearance) -> Result[Bool, WindowError]
@@ -731,6 +735,7 @@ pub fn ViewCtx::register_shortcut(Self, @focus.ShortcutCombo, (@focus.ShortcutCo
 pub fn ViewCtx::register_tooltip(Self, @widgets.Tooltip, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::release_image(Self, @primitive.ImageId) -> Bool
 pub fn ViewCtx::request_close_window(Self, force? : Bool) -> Bool
+pub fn ViewCtx::request_focus_native_slot(Self, Int32) -> Bool
 pub fn ViewCtx::request_frame(Self) -> Bool
 pub fn ViewCtx::request_open_child_popup(Self, popup_id~ : Int32, x~ : Double, y~ : Double, width~ : Double, height~ : Double, flags? : Int32) -> Bool
 pub fn ViewCtx::request_open_window(Self, app_kind? : Int32, width? : Double, height? : Double, title? : String, flags? : Int32, spawn_token? : UInt64) -> Bool
@@ -820,6 +825,7 @@ pub fn VirtualHost::register_image_file(Self, String, id? : @primitive.ImageId) 
 pub fn VirtualHost::register_image_rgba8(Self, width~ : Int32, height~ : Int32, Bytes, stride? : Int32, id? : @primitive.ImageId) -> Result[@primitive.ImageId, ImageError]
 pub fn VirtualHost::release_image(Self, @primitive.ImageId) -> Bool
 pub fn VirtualHost::render_frame(Self) -> Result[@wire.DecodedFrameCommit, @wire.ProtocolError]
+pub fn VirtualHost::request_focus_native_slot(Self, Int32) -> Bool
 pub fn VirtualHost::request_frame(Self) -> Bool
 pub fn VirtualHost::request_frame_count(Self) -> Int32
 pub fn VirtualHost::request_raise_window(Self, @wire.WindowHandle) -> Bool

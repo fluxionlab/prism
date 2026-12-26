@@ -279,6 +279,17 @@ pub fn DesktopApp::request_raise_window(
 }
 
 ///|
+/// Clears internal focus and requests the host to focus the live, visible
+/// `NativeSurfaceSlot` identified by `slot_id` on `handle` (`REQ-04`, `D-04`).
+pub fn DesktopApp::request_focus_native_slot(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+  slot_id : Int32,
+) -> Result[Bool, WindowError] {
+  self.host.request_focus_native_slot(handle, slot_id)
+}
+
+///|
 /// Dispatches a typed `@wire.HostEvent` to `handle` and commits the resulting frame.
 pub fn DesktopApp::dispatch_event(
   self : DesktopApp,

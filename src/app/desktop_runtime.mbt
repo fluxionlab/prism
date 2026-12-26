@@ -866,6 +866,20 @@ pub fn DesktopRuntime::request_raise_window(
 }
 
 ///|
+/// Clears internal focus and requests the host to focus the live, visible
+/// `NativeSurfaceSlot` identified by `slot_id` on `handle` (`REQ-04`, `D-04`).
+pub fn DesktopRuntime::request_focus_native_slot(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  slot_id : Int32,
+) -> Result[Bool, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.request_focus_native_slot(slot_id))
+  }
+}
+
+///|
 /// Requests the host to asynchronously open a child popup anchored to `handle` (`D-04`).
 pub fn DesktopRuntime::request_open_child_popup(
   self : DesktopRuntime,
@@ -2347,6 +2361,17 @@ pub fn MultiWindowVirtualHost::request_raise_window(
   target : @wire.WindowHandle,
 ) -> Result[Bool, WindowError] {
   self.runtime.request_raise_window(handle, target)
+}
+
+///|
+/// Clears internal focus and requests the host to focus the live, visible
+/// `NativeSurfaceSlot` identified by `slot_id` on `handle` (`REQ-04`, `D-04`).
+pub fn MultiWindowVirtualHost::request_focus_native_slot(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+  slot_id : Int32,
+) -> Result[Bool, WindowError] {
+  self.runtime.request_focus_native_slot(handle, slot_id)
 }
 
 ///|

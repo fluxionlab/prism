@@ -1362,6 +1362,29 @@ fn AppCore::request_open_window(
 }
 
 ///|
+fn AppCore::clear_internal_focus_for_native_slot(self : AppCore) -> Unit {
+  if self.disposed {
+    return
+  }
+  let eds = self.editors.copy()
+  for ed in eds {
+    if ed.view.is_alive() && ed.view.state().has_marked_text() {
+      self.with_editor_user_edit(ed.id, is_cancel=true, () => {
+        ignore(ed.view.cancel_composition())
+      })
+    }
+  }
+  ignore(self.focus.clear_focus())
+  let eds2 = self.editors.copy()
+  for ed in eds2 {
+    if ed.view.is_alive() {
+      ed.view.set_focused(false)
+    }
+  }
+  self.sync_all_editors_internal_text_changes()
+}
+
+///|
 fn AppCore::request_raise_window(
   self : AppCore,
   target : @wire.WindowHandle,
@@ -1370,6 +1393,20 @@ fn AppCore::request_raise_window(
     return false
   }
   self.emit_lifecycle_request(WindowLifecycleRequest::RaiseWindow(target~))
+}
+
+///|
+fn AppCore::request_focus_native_slot(
+  self : AppCore,
+  slot_id : Int32,
+) -> Bool {
+  if self.disposed || !self.native_slots.is_slot_focusable(slot_id, self.scene) {
+    return false
+  }
+  self.clear_internal_focus_for_native_slot()
+  self.emit_lifecycle_request(
+    WindowLifecycleRequest::FocusNativeSlot(slot_id~),
+  )
 }
 
 ///|
@@ -1685,6 +1722,20 @@ pub fn ViewCtx::request_raise_window(
   target : @wire.WindowHandle,
 ) -> Bool {
   self.core.request_raise_window(target)
+}
+
+///|
+/// Clears all internal Prism focus (including any active IME composition) and
+/// requests the native host to asynchronously hand keyboard focus to the live,
+/// visible `NativeSurfaceSlot` identified by `slot_id` (`REQ-04`, `D-04`).
+///
+/// Returns `false` without mutating internal focus or emitting a lifecycle
+/// request when `slot_id` is invalid, unregistered, or not currently visible.
+pub fn ViewCtx::request_focus_native_slot(
+  self : ViewCtx,
+  slot_id : Int32,
+) -> Bool {
+  self.core.request_focus_native_slot(slot_id)
 }
 
 ///|

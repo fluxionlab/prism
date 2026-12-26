@@ -11,6 +11,7 @@
 #include "prism_wire.h"
 
 #ifdef __OBJC__
+@class NSEvent;
 @class NSPanel;
 @class NSView;
 #endif
@@ -304,6 +305,17 @@ typedef struct prism_macos_host_stats {
   int32_t lifecycle_raise_window_count;
   int32_t raise_window_calls;
   uint64_t last_raised_window_handle;
+  /* M-03 REQ-04: Native slot focus, pre-key try_handle_key_equivalent & overlay cursor shield */
+  int32_t lifecycle_focus_native_slot_count;
+  int32_t focus_native_slot_succeeded_count;
+  int32_t try_key_equiv_calls;
+  int32_t try_key_equiv_handled_count;
+  int32_t try_key_equiv_dedup_hits;
+  int32_t try_key_equiv_busy_rejects;
+  int32_t deferred_key_equiv_sync_drained_count;
+  int32_t overlay_mouse_moved_intercepted_count;
+  int32_t overlay_cursor_update_intercepted_count;
+  int32_t overlay_cursor_update_passthrough_count;
 } prism_macos_host_stats_t;
 
 typedef struct prism_macos_host prism_macos_host_t;
@@ -962,6 +974,18 @@ int32_t prism_macos_host_detach_external_view(
     prism_macos_host_t *host,
     int32_t slot_id);
 
+/*
+ * Pre-key shortcut query for embedded external subviews (`REQ-04`, `D-04`, `N-03`).
+ * Deduplicates against `key_equiv_dedup` without clearing it for follow-up `keyDown:`
+ * bubbling, rejects while `prism_macos_host_is_busy(host) != 0`, dispatches via
+ * `dispatch_event_only` (zero synchronous render / focus pullback / slot sync /
+ * lifecycle drain on this call stack), and schedules async wakeup when consumed.
+ * Returns 1 if Prism consumed the key event, 0 otherwise.
+ */
+int32_t prism_macos_host_try_handle_key_equivalent(
+    prism_macos_host_t *host,
+    NSEvent *event);
+
 /* Inspection & real sandwich hit-test / mouse routing helpers for tests & host extensions. */
 NSView *prism_macos_host_get_slot_container_view(const prism_macos_host_t *host);
 NSView *prism_macos_host_get_overlay_view(const prism_macos_host_t *host);
@@ -1003,6 +1027,9 @@ int32_t prism_macos_host_attach_external_view(
 int32_t prism_macos_host_detach_external_view(
     prism_macos_host_t *host,
     int32_t slot_id);
+int32_t prism_macos_host_try_handle_key_equivalent(
+    prism_macos_host_t *host,
+    void *ns_event);
 #endif
 
 /*

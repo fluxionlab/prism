@@ -16333,6 +16333,647 @@ static void test_m02_macos_external_drain_multithread_destroy_uaf_stress(void) {
          rounds, num_threads, (long long)total_ok, (long long)total_stale, (long long)total_callbacks);
 }
 
+/* ---- M-03 (REQ-04, D-04, N-03, R-05): NativeSlot focus, try_handle_key_equivalent & overlay cursor shield ---- */
+
+@interface PrismM03ExternalKeyAndCursorView : NSView
+@property(nonatomic, assign) prism_macos_host_t *prismHost;
+@property(nonatomic, assign) BOOL callTryHandleKeyEquiv;
+@property(nonatomic, assign) int32_t performKeyEquivCalls;
+@property(nonatomic, assign) int32_t tryHandleReturnedOne;
+@property(nonatomic, assign) int32_t cursorUpdateCalls;
+@end
+
+@implementation PrismM03ExternalKeyAndCursorView
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+  self = [super initWithFrame:frameRect];
+  if (self != nil) {
+    _prismHost = NULL;
+    _callTryHandleKeyEquiv = NO;
+    _performKeyEquivCalls = 0;
+    _tryHandleReturnedOne = 0;
+    _cursorUpdateCalls = 0;
+  }
+  return self;
+}
+
+- (BOOL)isFlipped {
+  return YES;
+}
+
+- (BOOL)acceptsFirstResponder {
+  return YES;
+}
+
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+  self.performKeyEquivCalls += 1;
+  if (self.callTryHandleKeyEquiv && self.prismHost != NULL) {
+    if (prism_macos_host_try_handle_key_equivalent(self.prismHost, event) != 0) {
+      self.tryHandleReturnedOne += 1;
+      return YES;
+    }
+  }
+  return [super performKeyEquivalent:event];
+}
+
+- (void)cursorUpdate:(NSEvent *)event {
+  (void)event;
+  self.cursorUpdateCalls += 1;
+  [[NSCursor IBeamCursor] set];
+}
+
+@end
+
+typedef struct m03_busy_probe_ctx {
+  prism_macos_host_t *host;
+  __unsafe_unretained NSEvent *probe_event;
+  int32_t close_delegate_calls;
+  int32_t busy_during_delegate;
+  int32_t try_handle_ret_during_busy;
+} m03_busy_probe_ctx_t;
+
+static int32_t m03_on_close_window_busy_probe(
+    void *user_data,
+    prism_macos_host_t *host,
+    int32_t force) {
+  (void)force;
+  m03_busy_probe_ctx_t *ctx = (m03_busy_probe_ctx_t *)user_data;
+  if (ctx != NULL) {
+    ctx->close_delegate_calls += 1;
+    ctx->busy_during_delegate = prism_macos_host_is_busy(host);
+    if (ctx->probe_event != nil) {
+      ctx->try_handle_ret_during_busy =
+          prism_macos_host_try_handle_key_equivalent(host, ctx->probe_event);
+    }
+  }
+  return PRISM_OK;
+}
+
+static void test_m03_macos_request_focus_native_slot_no_pullback_oscillation(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.enable_split_overlay_plane = 1;
+    cfg.enable_native_slots = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+    cfg.scale_factor = 1.0;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "m03_focus_slot: create host");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m03_focus_slot: frame 0");
+
+    NSWindow *win = prism_macos_host_get_nswindow(host);
+    NSView *base_view = prism_macos_host_get_nsview(host);
+    CHECK([win makeFirstResponder:base_view], "m03_focus_slot: initial firstResponder base_view");
+    PrismM03ExternalKeyAndCursorView *ext =
+        [[PrismM03ExternalKeyAndCursorView alloc] initWithFrame:NSMakeRect(0, 0, 200, 100)];
+    CHECK_EQ_I32(prism_macos_host_attach_external_view(host, 1, ext), PRISM_OK,
+                 "m03_focus_slot: attach ext to slot 1");
+
+    /* Start with internal editor focused + active IME marked text. */
+    uint16_t marked_u16[4] = {'t', 'e', 's', 't'};
+    CHECK_EQ_I32(prism_macos_host_ime_set_marked_text(host, marked_u16, 4, 4, 0, -1, 0),
+                 PRISM_OK, "m03_focus_slot: set marked text");
+    prism_interaction_state_t istate;
+    CHECK_EQ_I32(prism_macos_host_query_interaction_state(host, &istate), PRISM_OK,
+                 "m03_focus_slot: query initial state");
+    CHECK_EQ_I32(istate.has_focused_editor, 1, "m03_focus_slot: editor focused initially");
+    CHECK_EQ_I32(istate.has_marked_text, 1, "m03_focus_slot: marked text active initially");
+    CHECK(istate.focused_key_utf16_len > 0, "m03_focus_slot: focused_key non-empty initially");
+
+    /* 1. Invalid/unregistered slot 999 (cmd 989) must NOT clear focus or emit lifecycle. */
+    prism_host_event_t ev_bad = prism_event_menu_command(989, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_bad), PRISM_OK,
+                 "m03_focus_slot: cmd 989 invalid slot");
+    CHECK_EQ_I32(prism_macos_host_query_interaction_state(host, &istate), PRISM_OK,
+                 "m03_focus_slot: query after invalid slot");
+    CHECK_EQ_I32(istate.has_focused_editor, 1, "m03_focus_slot: invalid slot kept editor focus");
+    CHECK_EQ_I32(istate.has_marked_text, 1, "m03_focus_slot: invalid slot kept marked text");
+    CHECK([win firstResponder] == base_view, "m03_focus_slot: firstResponder remained base_view");
+    prism_macos_host_stats_t st_bad = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_bad.lifecycle_focus_native_slot_count, 0,
+                 "m03_focus_slot: invalid slot emitted 0 lifecycle requests");
+
+    /* 2. Valid live visible slot 1 (cmd 988) clears internal focus+IME and hands firstResponder to ext. */
+    prism_host_event_t ev_good = prism_event_menu_command(988, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_good), PRISM_OK,
+                 "m03_focus_slot: cmd 988 focus slot 1");
+    CHECK([win firstResponder] == ext, "m03_focus_slot: firstResponder moved to external view");
+    CHECK_EQ_I32(prism_macos_host_query_interaction_state(host, &istate), PRISM_OK,
+                 "m03_focus_slot: query after focus slot 1");
+    CHECK_EQ_I32(istate.has_focused_editor, 0, "m03_focus_slot: has_focused_editor == 0");
+    CHECK_EQ_I32(istate.has_focused_readonly_editor, 0,
+                 "m03_focus_slot: has_focused_readonly_editor == 0");
+    CHECK_EQ_I32(istate.focused_key_utf16_len, 0, "m03_focus_slot: focused_key_utf16_len == 0");
+    CHECK_EQ_I32(istate.has_marked_text, 0, "m03_focus_slot: marked text cancelled");
+    prism_macos_host_stats_t st1 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st1.active_external_slot_id, 1, "m03_focus_slot: active_external_slot_id == 1");
+    CHECK_EQ_I32(st1.lifecycle_focus_native_slot_count, 1,
+                 "m03_focus_slot: lifecycle_focus_native_slot_count == 1");
+    CHECK_EQ_I32(st1.focus_native_slot_succeeded_count, 1,
+                 "m03_focus_slot: focus_native_slot_succeeded_count == 1");
+    int32_t pullbacks_before = st1.focus_pullback_count;
+
+    /* Multiple subsequent frames MUST NOT trigger focus_pullback oscillation! */
+    for (int f = 0; f < 5; f++) {
+      CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK,
+                   "m03_focus_slot: subsequent frame render");
+      CHECK([win firstResponder] == ext,
+            "m03_focus_slot: firstResponder stayed on ext across subsequent frames");
+    }
+    prism_macos_host_stats_t st_after_frames = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_after_frames.focus_pullback_count, pullbacks_before,
+                 "m03_focus_slot: ZERO focus_pullback oscillation across subsequent frames");
+    CHECK_EQ_I32(st_after_frames.active_external_slot_id, 1,
+                 "m03_focus_slot: active_external_slot_id remained 1");
+
+    /* 3. Re-focus internal editor (cmd 971), hide slot 1 (cmd 972), then request focus slot 1 -> rejected. */
+    prism_host_event_t ev_focus_ed = prism_event_menu_command(971, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_focus_ed), PRISM_OK,
+                 "m03_focus_slot: refocus internal editor");
+    CHECK([win firstResponder] == base_view, "m03_focus_slot: editor focus pulled back to base_view");
+    prism_host_event_t ev_toggle_vis = prism_event_menu_command(972, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_toggle_vis), PRISM_OK,
+                 "m03_focus_slot: hide slot 1");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_good), PRISM_OK,
+                 "m03_focus_slot: focus hidden slot 1 rejected");
+    CHECK([win firstResponder] == base_view,
+          "m03_focus_slot: hidden slot request preserved base_view firstResponder");
+    CHECK_EQ_I32(prism_macos_host_query_interaction_state(host, &istate), PRISM_OK,
+                 "m03_focus_slot: query after hidden slot reject");
+    CHECK_EQ_I32(istate.has_focused_editor, 1,
+                 "m03_focus_slot: hidden slot request preserved internal editor focus");
+
+    /* 4. Coalesced mode: unhide slot 1 + request focus slot 1 before render -> focuses once slot syncs! */
+    CHECK_EQ_I32(prism_macos_host_set_vsync_coalescing(host, 1), PRISM_OK,
+                 "m03_focus_slot: enable vsync coalescing");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_toggle_vis), PRISM_OK,
+                 "m03_focus_slot: unhide slot 1 coalesced");
+    CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_good), PRISM_OK,
+                 "m03_focus_slot: request focus slot 1 coalesced");
+    int32_t rendered = 0;
+    CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK,
+                 "m03_focus_slot: tick_vsync flushes slot visibility & deferred slot focus");
+    CHECK([win firstResponder] == ext,
+          "m03_focus_slot: coalesced unhide+focus handed firstResponder to ext");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).active_external_slot_id, 1,
+                 "m03_focus_slot: coalesced active_external_slot_id == 1");
+
+    prism_session_diagnostics_t diag;
+    prism_macos_host_stats_t fstats;
+    CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &diag, &fstats), 0,
+                 "m03_focus_slot: destroy");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "m03_focus_slot: strictly clean");
+    CHECK_EQ_I32(fstats.reentrancy_errors, 0, "m03_focus_slot: zero reentrancy errors");
+  }
+  CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0,
+               "m03_focus_slot: clip views == 0");
+  printf("  [ok] m03_macos_request_focus_native_slot_no_pullback_oscillation (valid+invalid+hidden+coalesced=OK, osc=0)\n");
+}
+
+static void test_m03_macos_try_handle_key_equivalent_dedup_busy_and_deferred_sync(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_app_config_t acfg = prism_macos_app_default_config();
+    acfg.exit_on_last_window_closed = 0;
+    prism_macos_app_t *app = prism_macos_app_create(&acfg);
+    CHECK(app != NULL, "m03_try_key: create app");
+
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.enable_split_overlay_plane = 1;
+    cfg.enable_native_slots = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+    cfg.scale_factor = 1.0;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "m03_try_key: create host");
+    CHECK_EQ_I32(prism_macos_app_attach_window(app, host, 0), PRISM_OK,
+                 "m03_try_key: attach host to app");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m03_try_key: frame 0");
+
+    NSWindow *win = prism_macos_host_get_nswindow(host);
+    NSView *base_view = prism_macos_host_get_nsview(host);
+    CHECK([win makeFirstResponder:base_view], "m03_focus_slot: initial firstResponder base_view");
+    PrismM03ExternalKeyAndCursorView *ext =
+        [[PrismM03ExternalKeyAndCursorView alloc] initWithFrame:NSMakeRect(0, 0, 200, 100)];
+    ext.prismHost = host;
+    ext.callTryHandleKeyEquiv = YES;
+    CHECK_EQ_I32(prism_macos_host_attach_external_view(host, 1, ext), PRISM_OK,
+                 "m03_try_key: attach ext");
+
+    /* 1. Boundary guards: NULL host, nil event, non-KeyDown (KeyUp) -> 0 with zero side effects. */
+    NSEvent *evKeyUp = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                        location:NSMakePoint(0.0, 0.0)
+                                   modifierFlags:NSEventModifierFlagControl
+                                       timestamp:10.0
+                                    windowNumber:[win windowNumber]
+                                         context:nil
+                                      characters:@"\t"
+                     charactersIgnoringModifiers:@"\t"
+                                       isARepeat:NO
+                                         keyCode:0x30];
+    CHECK_EQ_I32(prism_macos_host_try_handle_key_equivalent(NULL, evKeyUp), 0,
+                 "m03_try_key: NULL host returns 0");
+    CHECK_EQ_I32(prism_macos_host_try_handle_key_equivalent(host, nil), 0,
+                 "m03_try_key: nil event returns 0");
+    CHECK_EQ_I32(prism_macos_host_try_handle_key_equivalent(host, evKeyUp), 0,
+                 "m03_try_key: KeyUp returns 0");
+
+    /* Focus ext via native slot focus so internal focus is clear. */
+    prism_host_event_t ev_focus_s1 = prism_event_menu_command(988, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_focus_s1), PRISM_OK,
+                 "m03_try_key: focus slot 1");
+    CHECK([win firstResponder] == ext, "m03_try_key: ext is firstResponder");
+
+    /* 2. N-03 dedup preservation: [win performKeyEquivalent:Cmd+H] -> PrismHostView -> ext -> keyDown:
+     *    MoonBit MUST receive Cmd+H EXACTLY ONCE across all three! */
+    prism_macos_host_stats_t st0 = prism_macos_host_get_stats(host);
+    NSEvent *evCmdH = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                       location:NSMakePoint(0.0, 0.0)
+                                  modifierFlags:NSEventModifierFlagCommand
+                                      timestamp:20.0
+                                   windowNumber:[win windowNumber]
+                                        context:nil
+                                     characters:@"h"
+                    charactersIgnoringModifiers:@"h"
+                                      isARepeat:NO
+                                        keyCode:0x04];
+    CHECK([win performKeyEquivalent:evCmdH] == NO,
+          "m03_try_key: unconsumed Cmd+H performKeyEquivalent returns NO");
+    prism_macos_host_stats_t st_after_pke = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_after_pke.ns_key_events_handled, st0.ns_key_events_handled + 1,
+                 "m03_try_key: Cmd+H dispatched once during performKeyEquivalent");
+    CHECK(ext.performKeyEquivCalls >= 1, "m03_try_key: ext performKeyEquivalent was invoked");
+    CHECK_EQ_I32(st_after_pke.try_key_equiv_dedup_hits, st0.try_key_equiv_dedup_hits + 1,
+                 "m03_try_key: try_handle_key_equivalent hit read-only dedup without double-dispatch");
+
+    /* Follow-up keyDown: bubbling up to PrismHostView MUST still be suppressed! */
+    NSEvent *evCmdHBubble = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                             location:NSMakePoint(0.0, 0.0)
+                                        modifierFlags:NSEventModifierFlagCommand
+                                            timestamp:20.0
+                                         windowNumber:[win windowNumber]
+                                              context:nil
+                                           characters:@"h"
+                          charactersIgnoringModifiers:@"h"
+                                            isARepeat:NO
+                                              keyCode:0x04];
+    [base_view keyDown:evCmdHBubble];
+    prism_macos_host_stats_t st_after_bubble = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_after_bubble.ns_key_events_handled, st0.ns_key_events_handled + 1,
+                 "m03_try_key: follow-up keyDown: still suppressed after read-only dedup match");
+    CHECK_EQ_I32(st_after_bubble.key_equiv_dedup_suppressed_count,
+                 st0.key_equiv_dedup_suppressed_count + 1,
+                 "m03_try_key: key_equiv_dedup_suppressed_count incremented once");
+
+    /* 3. Consumed Ctrl+Tab (focuses internal editor): zero sync side effects on stack, deferred pullback on tick! */
+    prism_macos_host_stats_t st_pre_ctab = prism_macos_host_get_stats(host);
+    NSEvent *evCtrlTab = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                          location:NSMakePoint(0.0, 0.0)
+                                     modifierFlags:NSEventModifierFlagControl
+                                         timestamp:30.0
+                                      windowNumber:[win windowNumber]
+                                           context:nil
+                                        characters:@"\t"
+                       charactersIgnoringModifiers:@"\t"
+                                         isARepeat:NO
+                                           keyCode:0x30];
+    CHECK_EQ_I32(prism_macos_host_try_handle_key_equivalent(host, evCtrlTab), 1,
+                 "m03_try_key: Ctrl+Tab consumed -> returns 1");
+    prism_macos_host_stats_t st_imm_ctab = prism_macos_host_get_stats(host);
+    CHECK([win firstResponder] == ext,
+          "m03_try_key: Ctrl+Tab did NOT call makeFirstResponder synchronously on stack");
+    CHECK_EQ_I32(st_imm_ctab.focus_pullback_count, st_pre_ctab.focus_pullback_count,
+                 "m03_try_key: Ctrl+Tab focus_pullback_count unchanged on stack");
+    CHECK_EQ_I32(st_imm_ctab.commit_calls, st_pre_ctab.commit_calls,
+                 "m03_try_key: Ctrl+Tab did NOT render synchronously on stack");
+    CHECK_EQ_I32(st_imm_ctab.native_slot_sync_calls, st_pre_ctab.native_slot_sync_calls,
+                 "m03_try_key: Ctrl+Tab did NOT sync native slots on stack");
+    CHECK_EQ_I32(st_imm_ctab.lifecycle_drained_count, st_pre_ctab.lifecycle_drained_count,
+                 "m03_try_key: Ctrl+Tab did NOT drain lifecycle on stack");
+    CHECK_EQ_I32(prism_macos_host_needs_frame_or_timers(host), 1,
+                 "m03_try_key: host flagged dirty/pending deferred sync");
+
+    /* Safe point tick drains deferred pullback & render. */
+    int32_t rendered = 0;
+    CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK,
+                 "m03_try_key: tick_vsync after Ctrl+Tab");
+    CHECK([win firstResponder] == base_view,
+          "m03_try_key: safe-point tick pulled firstResponder back to base_view");
+    prism_macos_host_stats_t st_post_ctab = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_post_ctab.focus_pullback_count, st_pre_ctab.focus_pullback_count + 1,
+                 "m03_try_key: deferred pullback executed at safe point");
+    CHECK_EQ_I32(st_post_ctab.deferred_key_equiv_sync_drained_count,
+                 st_pre_ctab.deferred_key_equiv_sync_drained_count + 1,
+                 "m03_try_key: deferred_key_equiv_sync_drained_count incremented");
+
+    /* 4. Consumed F2 (noop frame title change): zero stack drain, drains even on noop frame! */
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_focus_s1), PRISM_OK,
+                 "m03_try_key: refocus slot 1 before F2");
+    CHECK([win firstResponder] == ext, "m03_try_key: ext focused before F2");
+    prism_macos_host_stats_t st_pre_f2 = prism_macos_host_get_stats(host);
+    unichar f2_ch = NSF2FunctionKey;
+    NSString *f2_str = [NSString stringWithCharacters:&f2_ch length:1];
+    NSEvent *evF2 = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                     location:NSMakePoint(0.0, 0.0)
+                                modifierFlags:0
+                                    timestamp:40.0
+                                 windowNumber:[win windowNumber]
+                                      context:nil
+                                   characters:f2_str
+                  charactersIgnoringModifiers:f2_str
+                                    isARepeat:NO
+                                      keyCode:0x78];
+    CHECK_EQ_I32(prism_macos_host_try_handle_key_equivalent(host, evF2), 1,
+                 "m03_try_key: F2 consumed -> returns 1");
+    char title_buf[128];
+    CHECK_EQ_I32(prism_macos_host_get_title(host, title_buf, sizeof(title_buf)), PRISM_OK,
+                 "m03_try_key: get title immediately after F2");
+    CHECK(strcmp(title_buf, "F2DeferredTitle") != 0,
+          "m03_try_key: F2 did NOT drain title lifecycle synchronously on stack");
+    CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK,
+                 "m03_try_key: tick_vsync drains F2 even on noop frame");
+    CHECK_EQ_I32(prism_macos_host_get_title(host, title_buf, sizeof(title_buf)), PRISM_OK,
+                 "m03_try_key: get title after F2 safe point");
+    CHECK(strcmp(title_buf, "F2DeferredTitle") == 0,
+          "m03_try_key: F2 deferred title applied on noop frame safe point");
+    prism_macos_host_stats_t st_post_f2 = prism_macos_host_get_stats(host);
+    CHECK(st_post_f2.skipped_noop_frames > st_pre_f2.skipped_noop_frames,
+          "m03_try_key: F2 frame was indeed a noop frame");
+    CHECK_EQ_I32(st_post_f2.deferred_key_equiv_sync_drained_count,
+                 st_pre_f2.deferred_key_equiv_sync_drained_count + 1,
+                 "m03_try_key: deferred sync drained on noop frame");
+
+    /* 5. Consumed Alt+ArrowLeft (shifts slot 1 geometry): deferred native slot sync! */
+    prism_macos_host_stats_t st_pre_alt = prism_macos_host_get_stats(host);
+    unichar left_ch = NSLeftArrowFunctionKey;
+    NSString *left_str = [NSString stringWithCharacters:&left_ch length:1];
+    NSEvent *evAltLeft = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                          location:NSMakePoint(0.0, 0.0)
+                                     modifierFlags:NSEventModifierFlagOption
+                                         timestamp:50.0
+                                      windowNumber:[win windowNumber]
+                                           context:nil
+                                        characters:left_str
+                       charactersIgnoringModifiers:left_str
+                                         isARepeat:NO
+                                           keyCode:0x7B];
+    CHECK_EQ_I32(prism_macos_host_try_handle_key_equivalent(host, evAltLeft), 1,
+                 "m03_try_key: Alt+ArrowLeft consumed -> returns 1");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).native_slot_sync_calls,
+                 st_pre_alt.native_slot_sync_calls,
+                 "m03_try_key: Alt+ArrowLeft did NOT sync native slots on stack");
+    CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK,
+                 "m03_try_key: tick_vsync after Alt+ArrowLeft");
+    CHECK(prism_macos_host_get_stats(host).native_slot_sync_calls > st_pre_alt.native_slot_sync_calls,
+          "m03_try_key: Alt+ArrowLeft deferred native slot sync executed at safe point");
+
+    /* 6. UCKeyTranslate Shift+punctuation normalization: Cmd+Shift+[ (reported as "{"). */
+    NSEvent *evCmdShiftBracket = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                                  location:NSMakePoint(0.0, 0.0)
+                                             modifierFlags:(NSEventModifierFlagCommand |
+                                                            NSEventModifierFlagShift)
+                                                 timestamp:55.0
+                                              windowNumber:[win windowNumber]
+                                                   context:nil
+                                                characters:@"{"
+                               charactersIgnoringModifiers:@"{"
+                                                 isARepeat:NO
+                                                   keyCode:0x21];
+    CHECK_EQ_I32(prism_macos_host_try_handle_key_equivalent(host, evCmdShiftBracket), 1,
+                 "m03_try_key: Cmd+Shift+[ normalized via UCKeyTranslate -> returns 1");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).last_key_event_arg, (int32_t)'[',
+                 "m03_try_key: normalized base scalar == '['");
+    CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK,
+                 "m03_try_key: tick_vsync after Cmd+Shift+[");
+    CHECK_EQ_I32(prism_macos_host_get_title(host, title_buf, sizeof(title_buf)), PRISM_OK,
+                 "m03_try_key: get title after Cmd+Shift+[");
+    CHECK(strcmp(title_buf, "CmdShiftBracketOK") == 0,
+          "m03_try_key: Cmd+Shift+[ deferred title applied");
+
+    /* 7. Unconsumed key ('x'): returns 0, records dedup so subsequent keyDown: does NOT double-dispatch. */
+    prism_macos_host_stats_t st_pre_x = prism_macos_host_get_stats(host);
+    NSEvent *evPlainX = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                         location:NSMakePoint(0.0, 0.0)
+                                    modifierFlags:0
+                                        timestamp:60.0
+                                     windowNumber:[win windowNumber]
+                                          context:nil
+                                       characters:@"x"
+                      charactersIgnoringModifiers:@"x"
+                                        isARepeat:NO
+                                          keyCode:0x07];
+    CHECK_EQ_I32(prism_macos_host_try_handle_key_equivalent(host, evPlainX), 0,
+                 "m03_try_key: unconsumed 'x' returns 0");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).ns_key_events_handled,
+                 st_pre_x.ns_key_events_handled + 1,
+                 "m03_try_key: unconsumed 'x' dispatched once");
+    [base_view keyDown:evPlainX];
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).ns_key_events_handled,
+                 st_pre_x.ns_key_events_handled + 1,
+                 "m03_try_key: follow-up keyDown: for unconsumed 'x' suppressed by dedup");
+
+    /* 8. Busy guard + Escape deferred close drained via prism_macos_app_pump_once safe point! */
+    m03_busy_probe_ctx_t bctx;
+    memset(&bctx, 0, sizeof(bctx));
+    bctx.host = host;
+    bctx.probe_event = evCtrlTab;
+    bctx.try_handle_ret_during_busy = -1;
+    prism_macos_host_lifecycle_delegate_t ldel;
+    memset(&ldel, 0, sizeof(ldel));
+    ldel.user_data = &bctx;
+    ldel.on_close_window = m03_on_close_window_busy_probe;
+    prism_macos_host_set_lifecycle_delegate(host, &ldel);
+
+    NSEvent *evEsc = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                      location:NSMakePoint(0.0, 0.0)
+                                 modifierFlags:0
+                                     timestamp:70.0
+                                  windowNumber:[win windowNumber]
+                                       context:nil
+                                    characters:@"\x1b"
+                   charactersIgnoringModifiers:@"\x1b"
+                                     isARepeat:NO
+                                       keyCode:0x35];
+    CHECK_EQ_I32(prism_macos_host_try_handle_key_equivalent(host, evEsc), 1,
+                 "m03_try_key: Escape consumed -> returns 1");
+    CHECK_EQ_I32(bctx.close_delegate_calls, 0,
+                 "m03_try_key: Escape did NOT drain close lifecycle synchronously on stack");
+
+    /* Drain via prism_macos_app_pump_once (proves prism_macos_app safe point drains deferred sync!). */
+    int32_t app_rendered = 0;
+    CHECK_EQ_I32(prism_macos_app_pump_once(app, 0, &app_rendered), PRISM_OK,
+                 "m03_try_key: app_pump_once drains deferred Escape close");
+    CHECK_EQ_I32(bctx.close_delegate_calls, 1,
+                 "m03_try_key: Escape close lifecycle drained at prism_macos_app safe point");
+    CHECK_EQ_I32(bctx.busy_during_delegate, 1,
+                 "m03_try_key: prism_macos_host_is_busy == 1 during lifecycle drain");
+    CHECK_EQ_I32(bctx.try_handle_ret_during_busy, 0,
+                 "m03_try_key: try_handle_key_equivalent returned 0 safely while busy");
+    CHECK(prism_macos_host_get_stats(host).try_key_equiv_busy_rejects >= 1,
+          "m03_try_key: try_key_equiv_busy_rejects incremented");
+
+    prism_macos_host_set_lifecycle_delegate(host, NULL);
+    CHECK_EQ_I32((int32_t)prism_macos_app_destroy(app), 0, "m03_try_key: destroy app");
+    prism_session_diagnostics_t diag;
+    prism_macos_host_stats_t fstats;
+    CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &diag, &fstats), 0,
+                 "m03_try_key: destroy host");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "m03_try_key: strictly clean");
+    CHECK_EQ_I32(fstats.reentrancy_errors, 0, "m03_try_key: zero reentrancy errors");
+  }
+  CHECK_EQ_I32(prism_macos_app_global_live_count(), 0, "m03_try_key: app_live == 0");
+  CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0,
+               "m03_try_key: clip views == 0");
+  printf("  [ok] m03_macos_try_handle_key_equivalent_dedup_busy_and_deferred_sync (dedup+busy+CtrlTab+F2_noop+AltLeft+UCKey+Esc_app=OK)\n");
+}
+
+static void test_m03_macos_overlay_hover_cursor_shield_and_tracking_area_lifecycle(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    for (int cycle = 0; cycle < 3; cycle++) {
+      prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+      cfg.use_sandwich_probe = 1;
+      cfg.enable_split_overlay_plane = 1;
+      cfg.enable_native_slots = 1;
+      cfg.logical_width = 480.0;
+      cfg.logical_height = 360.0;
+      cfg.scale_factor = 1.0;
+
+      prism_macos_host_t *host = prism_macos_host_create(&cfg);
+      CHECK(host != NULL, "m03_ov_cursor: create host");
+      CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m03_ov_cursor: frame 0");
+
+      NSWindow *win = prism_macos_host_get_nswindow(host);
+      NSView *base_view = prism_macos_host_get_nsview(host);
+      NSView *overlay_view = prism_macos_host_get_overlay_view(host);
+      CHECK(overlay_view != nil, "m03_ov_cursor: overlay_view exists");
+
+      /* Verify NSTrackingArea options on Layer-2 PrismOverlayHostView. */
+      [overlay_view updateTrackingAreas];
+      NSArray<NSTrackingArea *> *areas = [overlay_view trackingAreas];
+      CHECK([areas count] == 1, "m03_ov_cursor: overlay_view has exactly 1 NSTrackingArea");
+      NSTrackingAreaOptions expected_opts =
+          NSTrackingMouseMoved | NSTrackingCursorUpdate |
+          NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect;
+      CHECK(([areas[0] options] & expected_opts) == expected_opts,
+            "m03_ov_cursor: trackingArea has required options");
+
+      PrismM03ExternalKeyAndCursorView *ext =
+          [[PrismM03ExternalKeyAndCursorView alloc] initWithFrame:NSMakeRect(0, 0, 200, 100)];
+      CHECK_EQ_I32(prism_macos_host_attach_external_view(host, 1, ext), PRISM_OK,
+                   "m03_ov_cursor: attach ext");
+
+      /* Open Layer-2 popover (cmd 970) covering left half (20..120, 70..170) with PointingHand cursor. */
+      prism_host_event_t ev_ov = prism_event_menu_command(970, PRISM_MENU_COMMAND_SOURCE_MENU);
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_ov), PRISM_OK,
+                   "m03_ov_cursor: open overlay");
+
+      NSPoint win_pt_over_overlay = [base_view convertPoint:NSMakePoint(70.0, 120.0) toView:nil];
+      NSPoint win_pt_uncovered_ext = [base_view convertPoint:NSMakePoint(170.0, 120.0) toView:nil];
+
+      NSEvent *evMoveOv = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
+                                             location:win_pt_over_overlay
+                                        modifierFlags:0
+                                            timestamp:1.0
+                                         windowNumber:[win windowNumber]
+                                              context:nil
+                                          eventNumber:1
+                                           clickCount:0
+                                             pressure:0.0];
+      NSEvent *evCurOv = [NSEvent enterExitEventWithType:NSEventTypeCursorUpdate
+                                                location:win_pt_over_overlay
+                                           modifierFlags:0
+                                               timestamp:1.1
+                                            windowNumber:[win windowNumber]
+                                                 context:nil
+                                             eventNumber:2
+                                          trackingNumber:1
+                                                userData:NULL];
+      NSEvent *evMoveExt = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
+                                              location:win_pt_uncovered_ext
+                                         modifierFlags:0
+                                             timestamp:2.0
+                                          windowNumber:[win windowNumber]
+                                               context:nil
+                                           eventNumber:3
+                                            clickCount:0
+                                              pressure:0.0];
+      NSEvent *evCurExt = [NSEvent enterExitEventWithType:NSEventTypeCursorUpdate
+                                                 location:win_pt_uncovered_ext
+                                            modifierFlags:0
+                                                timestamp:2.1
+                                             windowNumber:[win windowNumber]
+                                                  context:nil
+                                              eventNumber:4
+                                           trackingNumber:1
+                                                 userData:NULL];
+
+      /* 1. Over active overlay (70,120): ext tries to set IBeam; overlay mouseMoved:/cursorUpdate: forces PointingHand! */
+      [ext cursorUpdate:evCurOv];
+      CHECK([NSCursor currentCursor] == [NSCursor IBeamCursor],
+            "m03_ov_cursor: simulated ext trackingArea hijacked cursor to IBeam");
+      [overlay_view mouseMoved:evMoveOv];
+      CHECK_EQ_I32(prism_macos_host_get_stats(host).current_cursor_kind, PRISM_CURSOR_POINTING_HAND,
+                   "m03_ov_cursor: overlay mouseMoved resolved PointingHand");
+      CHECK([NSCursor currentCursor] == [NSCursor pointingHandCursor],
+            "m03_ov_cursor: overlay mouseMoved forced PointingHand over ext IBeam");
+
+      [ext cursorUpdate:evCurOv];
+      CHECK([NSCursor currentCursor] == [NSCursor IBeamCursor],
+            "m03_ov_cursor: simulated ext cursorUpdate hijacked cursor to IBeam again");
+      [overlay_view cursorUpdate:evCurOv];
+      CHECK([NSCursor currentCursor] == [NSCursor pointingHandCursor],
+            "m03_ov_cursor: overlay cursorUpdate intercepted and restored PointingHand");
+      prism_macos_host_stats_t st_ov = prism_macos_host_get_stats(host);
+      CHECK_EQ_I32(st_ov.overlay_mouse_moved_intercepted_count, 1,
+                   "m03_ov_cursor: mouseMoved intercepted count == 1");
+      CHECK_EQ_I32(st_ov.overlay_cursor_update_intercepted_count, 1,
+                   "m03_ov_cursor: cursorUpdate intercepted count == 1");
+
+      /* 2. Over uncovered ExternalView (170,120): overlay passes through and preserves ext's IBeam cursor! */
+      [ext cursorUpdate:evCurExt];
+      CHECK([NSCursor currentCursor] == [NSCursor IBeamCursor],
+            "m03_ov_cursor: ext set IBeam over uncovered slot region");
+      [overlay_view mouseMoved:evMoveExt];
+      [overlay_view cursorUpdate:evCurExt];
+      CHECK([NSCursor currentCursor] == [NSCursor IBeamCursor],
+            "m03_ov_cursor: non-overlay region passed through without clobbering ext cursor");
+      CHECK_EQ_I32(prism_macos_host_get_stats(host).overlay_cursor_update_passthrough_count, 1,
+                   "m03_ov_cursor: cursorUpdate passthrough count == 1");
+
+      /* 3. Close overlay -> (70,120) now passes through and preserves ext's IBeam cursor! */
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_ov), PRISM_OK,
+                   "m03_ov_cursor: close overlay");
+      [ext cursorUpdate:evCurOv];
+      [overlay_view cursorUpdate:evCurOv];
+      CHECK([NSCursor currentCursor] == [NSCursor IBeamCursor],
+            "m03_ov_cursor: closed overlay passes through cursorUpdate");
+      CHECK_EQ_I32(prism_macos_host_get_stats(host).overlay_cursor_update_passthrough_count, 2,
+                   "m03_ov_cursor: closed overlay passthrough count == 2");
+
+      /* Retain overlay_view briefly across destroy to verify trackingAreas were explicitly removed. */
+      NSView *retained_ov = overlay_view;
+      prism_session_diagnostics_t diag;
+      prism_macos_host_stats_t fstats;
+      CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &diag, &fstats), 0,
+                   "m03_ov_cursor: destroy host");
+      CHECK_EQ_I32((int32_t)[[retained_ov trackingAreas] count], 0,
+                   "m03_ov_cursor: overlay trackingArea removed on destroy");
+      retained_ov = nil;
+      CHECK_EQ_I32(diag.is_strictly_clean, 1, "m03_ov_cursor: strictly clean");
+      CHECK_EQ_I32(fstats.reentrancy_errors, 0, "m03_ov_cursor: zero reentrancy errors");
+    }
+  }
+  CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0,
+               "m03_ov_cursor: clip views == 0");
+  printf("  [ok] m03_macos_overlay_hover_cursor_shield_and_tracking_area_lifecycle (cycles=3 shield=OK passthrough=OK trackingArea_removed=OK)\n");
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -16478,6 +17119,10 @@ int main(void) {
     test_m02_macos_four_dim_busy_predicates_and_n02_nested_loop_deferral();
     test_m02_macos_external_drain_bounded_snapshot_same_cycle_render_and_pairing();
     test_m02_macos_external_drain_multithread_destroy_uaf_stress();
+    /* M-03 (REQ-04, D-04, N-03, R-05): NativeSlot focus, try_handle_key_equivalent & Layer-2 overlay cursor shield */
+    test_m03_macos_request_focus_native_slot_no_pullback_oscillation();
+    test_m03_macos_try_handle_key_equivalent_dedup_busy_and_deferred_sync();
+    test_m03_macos_overlay_hover_cursor_shield_and_tracking_area_lifecycle();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();

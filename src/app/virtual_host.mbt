@@ -926,6 +926,16 @@ pub fn VirtualHost::request_raise_window(
 }
 
 ///|
+/// Clears internal focus and requests the host to focus the live, visible
+/// `NativeSurfaceSlot` identified by `slot_id` (`REQ-04`, `D-04`).
+pub fn VirtualHost::request_focus_native_slot(
+  self : VirtualHost,
+  slot_id : Int32,
+) -> Bool {
+  self.session.request_focus_native_slot(slot_id)
+}
+
+///|
 /// Drains queued `WindowLifecycleRequest`s recorded on this virtual host (`D-04`).
 pub fn VirtualHost::drain_lifecycle_requests(
   self : VirtualHost,

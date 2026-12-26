@@ -3068,6 +3068,73 @@ fn sandwich_probe_root(ctx : @app.ViewCtx) -> Unit {
     editor_focus_ref.val = None
   })
 
+  // M-03 REQ-04: Global shortcuts exercised via prism_macos_host_try_handle_key_equivalent
+  // while an ExternalView slot is firstResponder (verifying deferred pullback, deferred
+  // noop-frame lifecycle drain, deferred slot sync, deferred close, and UCKeyTranslate).
+  ignore(
+    ctx.register_shortcut(
+      @focus.ShortcutCombo::new(
+        @focus.KeyCode::Tab,
+        modifiers=@focus.ShortcutModifiers::ctrl(),
+      ),
+      sc => {
+        sc.consume()
+        match editor_focus_ref.val {
+          Some(fid) => ignore(ctx.focus_manager().focus(fid))
+          None => ()
+        }
+      },
+    ),
+  )
+  ignore(
+    ctx.register_shortcut(
+      @focus.ShortcutCombo::new(
+        @focus.KeyCode::F(2),
+        modifiers=@focus.ShortcutModifiers::none(),
+      ),
+      sc => {
+        sc.consume()
+        ignore(ctx.request_set_window_title("F2DeferredTitle"))
+      },
+    ),
+  )
+  ignore(
+    ctx.register_shortcut(
+      @focus.ShortcutCombo::new(
+        @focus.KeyCode::ArrowLeft,
+        modifiers=@focus.ShortcutModifiers::new(alt=true),
+      ),
+      sc => {
+        sc.consume()
+        slot1_shift.set(slot1_shift.peek() + 1)
+      },
+    ),
+  )
+  ignore(
+    ctx.register_shortcut(
+      @focus.ShortcutCombo::new(
+        @focus.KeyCode::Escape,
+        modifiers=@focus.ShortcutModifiers::none(),
+      ),
+      sc => {
+        sc.consume()
+        ignore(ctx.request_close_window(force=false))
+      },
+    ),
+  )
+  ignore(
+    ctx.register_shortcut(
+      @focus.ShortcutCombo::new(
+        @focus.KeyCode::char("["),
+        modifiers=@focus.ShortcutModifiers::meta(shift=true),
+      ),
+      sc => {
+        sc.consume()
+        ignore(ctx.request_set_window_title("CmdShiftBracketOK"))
+      },
+    ),
+  )
+
   ctx.set_menu_bar((bar, scope) => {
     let menu = bar.add_submenu("SandwichProbe", scope~)
     let add_cmd = (raw_id : Int32, title : String, action : () -> Unit) => {
@@ -3087,6 +3154,13 @@ fn sandwich_probe_root(ctx : @app.ViewCtx) -> Unit {
               p.open_at_anchor(
                 @locus.Rect::new(20.0, 60.0, 100.0, 10.0),
                 mount_content=(op_scope, panel, _rect) => {
+                  ignore(
+                    ctx.cursor_registry().set_cursor(
+                      panel,
+                      @wire.CursorKind::PointingHand,
+                      scope=op_scope,
+                    ),
+                  )
                   ignore(
                     ctx.pointer_router().on(
                       panel,
@@ -3252,6 +3326,12 @@ fn sandwich_probe_root(ctx : @app.ViewCtx) -> Unit {
         ),
       )
       ignore(ctx.request_set_window_title("ShouldBeDiscarded"))
+    })
+    add_cmd(988, "FocusNativeSlot1", () => {
+      ignore(ctx.request_focus_native_slot(1))
+    })
+    add_cmd(989, "FocusNativeSlot999", () => {
+      ignore(ctx.request_focus_native_slot(999))
     })
   })
 

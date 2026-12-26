@@ -1753,22 +1753,7 @@ pub fn AppSession::dispatch_event_only(
       ExternalFocusChanged(slot_id~, focused~) => {
         ignore(slot_id)
         if focused {
-          let eds = self.core.editors.copy()
-          for ed in eds {
-            if ed.view.is_alive() && ed.view.state().has_marked_text() {
-              self.core.with_editor_user_edit(ed.id, is_cancel=true, () => {
-                ignore(ed.view.cancel_composition())
-              })
-            }
-          }
-          ignore(self.core.focus.clear_focus())
-          let eds2 = self.core.editors.copy()
-          for ed in eds2 {
-            if ed.view.is_alive() {
-              ed.view.set_focused(false)
-            }
-          }
-          self.core.sync_all_editors_internal_text_changes()
+          self.core.clear_internal_focus_for_native_slot()
         }
       }
       ChildPopupDismissRequested(popup_id~) =>
@@ -2163,6 +2148,19 @@ pub fn AppSession::request_raise_window(
     return false
   }
   self.core.request_raise_window(target)
+}
+
+///|
+/// Clears internal focus and requests the host to focus the live, visible
+/// `NativeSurfaceSlot` identified by `slot_id` (`REQ-04`, `D-04`).
+pub fn AppSession::request_focus_native_slot(
+  self : AppSession,
+  slot_id : Int32,
+) -> Bool {
+  if self.disposed {
+    return false
+  }
+  self.core.request_focus_native_slot(slot_id)
 }
 
 ///|
