@@ -348,18 +348,36 @@ fn make_split_root_style(config : SplitPaneConfig) -> @layout.BoxStyle {
 }
 
 ///|
-fn make_pane_style(w : Double, h : Double) -> @layout.BoxStyle {
-  @layout.flex_column()
-  .with_align_items(@layout.AlignItems::FlexStart)
-  .with_size(@layout.px(w), @layout.px(h))
-  .with_flex_shrink(0.0)
+fn make_pane_style(
+  w : Double,
+  h : Double,
+  visible~ : Bool = true,
+) -> @layout.BoxStyle {
+  let base = @layout.flex_column()
+    .with_align_items(@layout.AlignItems::FlexStart)
+    .with_size(@layout.px(w), @layout.px(h))
+    .with_flex_shrink(0.0)
+  if visible {
+    base
+  } else {
+    base.with_display(@layout.Display::None)
+  }
 }
 
 ///|
-fn make_divider_style(w : Double, h : Double) -> @layout.BoxStyle {
-  @layout.block_style()
-  .with_size(@layout.px(w), @layout.px(h))
-  .with_flex_shrink(0.0)
+fn make_divider_style(
+  w : Double,
+  h : Double,
+  visible~ : Bool = true,
+) -> @layout.BoxStyle {
+  let base = @layout.block_style()
+    .with_size(@layout.px(w), @layout.px(h))
+    .with_flex_shrink(0.0)
+  if visible {
+    base
+  } else {
+    base.with_display(@layout.Display::None)
+  }
 }
 
 ///|
@@ -432,16 +450,25 @@ fn SplitPane::apply_geometry(
       make_pane_style(geom.first_rect.width(), geom.first_rect.height()),
     ),
   )
+  let show_second = self.config.second_visible
   ignore(
     self.layout.set_style(
       self.divider_layout,
-      make_divider_style(geom.divider_rect.width(), geom.divider_rect.height()),
+      make_divider_style(
+        geom.divider_rect.width(),
+        geom.divider_rect.height(),
+        visible=show_second,
+      ),
     ),
   )
   ignore(
     self.layout.set_style(
       self.pane_b_layout,
-      make_pane_style(geom.second_rect.width(), geom.second_rect.height()),
+      make_pane_style(
+        geom.second_rect.width(),
+        geom.second_rect.height(),
+        visible=show_second,
+      ),
     ),
   )
   if self.config.clip_panes {
@@ -583,6 +610,7 @@ pub fn SplitPane::try_new(
     style=make_divider_style(
       initial_geom.divider_rect.width(),
       initial_geom.divider_rect.height(),
+      visible=config.second_visible,
     ),
     user_tag=divider_scene.to_u64(),
     owner=scope,
@@ -591,6 +619,7 @@ pub fn SplitPane::try_new(
     style=make_pane_style(
       initial_geom.second_rect.width(),
       initial_geom.second_rect.height(),
+      visible=config.second_visible,
     ),
     user_tag=pane_b_scene.to_u64(),
     owner=scope,

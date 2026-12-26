@@ -485,3 +485,161 @@ test "M-04 / R-04 VirtualHost: Popover & Tooltip auto_size converge on Frame 0 w
   assert_eq(diag.pool_active_count, 0)
   assert_eq(diag.pool_violations, 0)
 }
+
+///|
+fn find_drawn_text_raw_id(host : @app.VirtualHost, target : String) -> Int32? {
+  match host.last_frame() {
+    None => None
+    Some(frame) => {
+      for op in frame.display_frame.ops() {
+        match op {
+          @locus.RenderOp::DrawTextRun(shaped_text~, ..) => {
+            let raw = shaped_text.to_raw()
+            if host.text_pool().text_of(raw) == Some(target) {
+              return Some(raw)
+            }
+          }
+          _ => ()
+        }
+      }
+      None
+    }
+  }
+}
+
+///|
+fn pool_has_live_text(host : @app.VirtualHost, target : String) -> Bool {
+  let pool = host.text_pool()
+  let max_id = pool.measure_calls()
+  for id = 1; id <= max_id; id = id + 1 {
+    if pool.is_live(id) && pool.text_of(id) == Some(target) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+test "M-04 / DEF-02 VirtualHost: SplitPane second_visible=false keeps divider/pane_b hidden and omits pane_b text & shaped handles across layout and render" {
+  let split_ref : Ref[@widgets.SplitPane?] = Ref(None)
+  let vis_ref : Ref[@delta.Atom[Bool]?] = Ref(None)
+  let secret = "HIDDEN_PANE_B_SECRET_TEXT"
+  let primary = "PRIMARY_PANE_A_LABEL"
+
+  // Start initially hidden with clip_panes=false to prove hiding relies on
+  // authoritative Display::None + SceneGraph visibility rather than clipping.
+  let host = @app.VirtualHost::new(width=640.0, height=360.0, ctx => {
+    let vis = ctx.atom(false)
+    vis_ref.val = Some(vis)
+    let sp = @app.split_pane(
+      ctx,
+      config=@widgets.SplitPaneConfig::new(
+        width=640.0,
+        height=360.0,
+        initial_size=220.0,
+        divider_size=6.0,
+        clip_panes=false,
+        sized_pane=@widgets.SplitSizedPane::Second,
+        second_visible=false,
+      ),
+      container_size=() => (ctx.viewport_width(), ctx.viewport_height()),
+      pane_a=left => @app.text(left, () => primary).mount(),
+      pane_b=right => @app.text(right, () => secret).mount(),
+    ).unwrap()
+    sp.bind_second_visible(() => vis.get(), scheduler=ctx.scheduler())
+    split_ref.val = Some(sp)
+  })
+
+  let sp = split_ref.val.unwrap()
+  let vis = vis_ref.val.unwrap()
+  let scene = host.app_session().scene_graph()
+
+  // 1) Frame 0 with initial second_visible=false:
+  //    divider_scene & pane_b_scene remain Some(false), pane_b text is never shaped or drawn.
+  assert_false(sp.is_second_visible())
+  assert_eq(scene.visible(sp.divider_scene()), Some(false))
+  assert_eq(scene.visible(sp.pane_b_scene()), Some(false))
+  assert_true(find_drawn_text_raw_id(host, primary) is Some(_))
+  assert_true(find_drawn_text_raw_id(host, secret) is None)
+  assert_false(pool_has_live_text(host, secret))
+  assert_eq(host.text_pool().active_count(), 1)
+
+  // 2) Hidden-state resize & theme color change keep divider & pane_b hidden.
+  sp.set_theme_colors(
+    @widgets.SplitPaneThemeColors::new(
+      divider_color=@locus.Color::from_rgb8(80, 90, 105),
+    ),
+  )
+  ignore(
+    host
+    .send_event(
+      @wire.HostEvent::Resize(width=760.0, height=400.0, scale_factor=1.0),
+    )
+    .unwrap(),
+  )
+  assert_eq(sp.first_size(), 760.0)
+  assert_eq(scene.visible(sp.divider_scene()), Some(false))
+  assert_eq(scene.visible(sp.pane_b_scene()), Some(false))
+  assert_true(find_drawn_text_raw_id(host, secret) is None)
+  assert_false(pool_has_live_text(host, secret))
+
+  // 3) Expand via bind_second_visible -> divider & pane_b become visible,
+  //    restore saved tail width (220.0), draw pane_b text, and next idle frame is_noop().
+  vis.set(true)
+  ignore(host.send_event(@wire.HostEvent::IdleTick).unwrap())
+  assert_true(sp.is_second_visible())
+  assert_eq(sp.second_size(), 220.0)
+  assert_eq(sp.first_size(), 534.0)
+  assert_eq(scene.visible(sp.divider_scene()), Some(true))
+  assert_eq(scene.visible(sp.pane_b_scene()), Some(true))
+  let secret_id = find_drawn_text_raw_id(host, secret).unwrap()
+  assert_true(host.text_pool().is_live(secret_id))
+  assert_true(pool_has_live_text(host, secret))
+
+  ignore(host.send_event(@wire.HostEvent::IdleTick).unwrap())
+  assert_eq(host.last_stats().layout_patches, 0)
+  assert_true(host.last_stats().is_noop)
+
+  // 4) Runtime hide via bind_second_visible(() => false) -> divider & pane_b stay Some(false),
+  //    pane_b text is omitted from DisplayFrame, and its old ShapedTextId is retired!
+  vis.set(false)
+  ignore(host.send_event(@wire.HostEvent::IdleTick).unwrap())
+  assert_false(sp.is_second_visible())
+  assert_eq(sp.first_size(), 760.0)
+  assert_eq(sp.divider_size(), 0.0)
+  assert_eq(sp.second_size(), 0.0)
+  assert_eq(scene.visible(sp.divider_scene()), Some(false))
+  assert_eq(scene.visible(sp.pane_b_scene()), Some(false))
+  assert_true(find_drawn_text_raw_id(host, secret) is None)
+  assert_false(host.text_pool().is_live(secret_id))
+  assert_false(pool_has_live_text(host, secret))
+
+  // Next idle frame after hiding is strictly no-op.
+  ignore(host.send_event(@wire.HostEvent::IdleTick).unwrap())
+  assert_eq(host.last_stats().layout_patches, 0)
+  assert_true(host.last_stats().is_noop)
+
+  // 5) Re-expand after updating saved second size while hidden (set_second_size(260.0)).
+  ignore(sp.set_second_size(260.0))
+  vis.set(true)
+  ignore(host.send_event(@wire.HostEvent::IdleTick).unwrap())
+  assert_true(sp.is_second_visible())
+  assert_eq(sp.second_size(), 260.0)
+  assert_eq(sp.first_size(), 494.0)
+  assert_eq(scene.visible(sp.divider_scene()), Some(true))
+  assert_eq(scene.visible(sp.pane_b_scene()), Some(true))
+  assert_true(find_drawn_text_raw_id(host, secret) is Some(_))
+  assert_true(pool_has_live_text(host, secret))
+
+  ignore(host.send_event(@wire.HostEvent::IdleTick).unwrap())
+  assert_eq(host.last_stats().layout_patches, 0)
+  assert_true(host.last_stats().is_noop)
+
+  split_ref.val = None
+  vis_ref.val = None
+  ignore(host.close().unwrap())
+  let diag = host.diagnostics()
+  assert_true(diag.is_all_strictly_clean())
+  assert_eq(diag.pool_active_count, 0)
+  assert_eq(diag.pool_violations, 0)
+}

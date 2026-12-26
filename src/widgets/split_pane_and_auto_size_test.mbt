@@ -240,10 +240,41 @@ test "M-04 SplitPane set_second_visible & bind_second_visible: hides divider/pan
   assert_eq(hidden_first.divider_size(), 0.0)
   assert_eq(scene.visible(hidden_first.divider_scene()), Some(false))
   assert_eq(scene.visible(hidden_first.pane_b_scene()), Some(false))
+  // DEF-02: sync_layout while initially hidden must keep divider_scene & pane_b_scene invisible!
+  ignore(hidden_first.sync_layout(measurer))
+  assert_eq(scene.visible(hidden_first.divider_scene()), Some(false))
+  assert_eq(scene.visible(hidden_first.pane_b_scene()), Some(false))
+  // Hidden-state mutations (set_size, set_theme_colors, set_first_size, set_second_size, reset_to_default)
+  // followed by sync_layout must preserve Display::None and scene.visible == Some(false).
+  hidden_first.set_size(640.0, 320.0)
+  hidden_first.set_theme_colors(
+    @widgets.SplitPaneThemeColors::new(
+      divider_color=@locus.Color::from_rgb8(90, 96, 110),
+    ),
+  )
+  ignore(hidden_first.set_first_size(300.0))
+  ignore(hidden_first.set_second_size(200.0))
+  ignore(hidden_first.reset_to_default())
+  ignore(hidden_first.sync_layout(measurer))
+  assert_eq(scene.visible(hidden_first.divider_scene()), Some(false))
+  assert_eq(scene.visible(hidden_first.pane_b_scene()), Some(false))
+  assert_eq(hidden_first.first_size(), 640.0)
+  assert_eq(hidden_first.divider_size(), 0.0)
+  assert_eq(hidden_first.second_size(), 0.0)
+  // Showing restores updated saved second size (200.0) and scene visibility after sync_layout.
   hidden_first.set_second_visible(true)
-  assert_eq(hidden_first.first_size(), 360.0)
+  ignore(hidden_first.sync_layout(measurer))
+  assert_eq(scene.visible(hidden_first.divider_scene()), Some(true))
+  assert_eq(scene.visible(hidden_first.pane_b_scene()), Some(true))
+  assert_eq(hidden_first.second_size(), 200.0)
   assert_eq(hidden_first.divider_size(), 6.0)
-  assert_eq(hidden_first.second_size(), 234.0)
+  assert_eq(hidden_first.first_size(), 434.0)
+
+  // Runtime toggle visible -> hidden -> sync_layout must also keep divider_scene & pane_b_scene invisible.
+  hidden_first.set_second_visible(false)
+  ignore(hidden_first.sync_layout(measurer))
+  assert_eq(scene.visible(hidden_first.divider_scene()), Some(false))
+  assert_eq(scene.visible(hidden_first.pane_b_scene()), Some(false))
 
   owner.dispose()
   assert_eq(router.diagnostics().active_listeners, 0)
