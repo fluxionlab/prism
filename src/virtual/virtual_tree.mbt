@@ -313,6 +313,7 @@ pub struct VirtualTree[T, K] {
   priv mut estimate_height : ((T, Int32) -> Double)?
   priv mut on_error : ((VirtualTreeError[K]) -> Unit)?
   priv mut collapse_all_fn : (() -> Result[Unit, @headless.ReconcileError[K]])?
+  priv mut roots_effect : @delta.EffectHandle?
   priv indent_width_ref : Ref[Double]
   priv mut last_error : VirtualTreeError[K]?
   priv mut extra_expand_ops : Int32
@@ -506,6 +507,7 @@ pub fn[T, K : Hash + Eq] VirtualTree::try_new(
     estimate_height,
     on_error,
     collapse_all_fn,
+    roots_effect: None,
     indent_width_ref,
     last_error: None,
     extra_expand_ops: 0,
@@ -516,6 +518,13 @@ pub fn[T, K : Hash + Eq] VirtualTree::try_new(
 
   tree_scope.on_cleanup(() => {
     tree.disposed = true
+    match tree.roots_effect {
+      Some(eff) => {
+        eff.dispose()
+        tree.roots_effect = None
+      }
+      None => ()
+    }
     tree.estimate_height = None
     tree.on_error = None
     tree.collapse_all_fn = None
@@ -960,6 +969,132 @@ pub fn[T, K : Hash + Eq] VirtualTree::replace_roots(
       self.record_projection_error(mapped)
       Err(mapped)
     }
+  }
+}
+
+///|
+/// Iteratively clones `inputs` while merging existing expanded state from
+/// `projection` according to the deterministic three-category key rule:
+/// - Existing expanded key -> `true`
+/// - Existing collapsed key -> `false`
+/// - Newly introduced key -> `input.expanded`
+fn[T, K : Hash + Eq] merge_tree_expanded_state(
+  projection : @headless.TreeKeyProjection[T, K],
+  inputs : Array[TreeNodeInput[T, K]],
+) -> Array[TreeNodeInput[T, K]] {
+  let out : Array[TreeNodeInput[T, K]] = Array(capacity=inputs.length())
+  let stack : Array[(TreeNodeInput[T, K], Array[TreeNodeInput[T, K]])] = []
+  for i = 0; i < inputs.length(); i = i + 1 {
+    let node = inputs[i]
+    let expanded = if projection.contains_key(node.key) {
+      projection.is_expanded(node.key)
+    } else {
+      node.expanded
+    }
+    let children_out : Array[TreeNodeInput[T, K]] = Array(
+      capacity=node.children.length(),
+    )
+    out.push(
+      TreeNodeInput::new(
+        key=node.key,
+        data=node.data,
+        expanded~,
+        children=children_out,
+      ),
+    )
+    if !node.children.is_empty() {
+      stack.push((node, children_out))
+    }
+  }
+  while !stack.is_empty() {
+    let (src, dst_children) = stack.pop().unwrap()
+    let count = src.children.length()
+    for i = 0; i < count; i = i + 1 {
+      let child = src.children[i]
+      let expanded = if projection.contains_key(child.key) {
+        projection.is_expanded(child.key)
+      } else {
+        child.expanded
+      }
+      let child_out_children : Array[TreeNodeInput[T, K]] = Array(
+        capacity=child.children.length(),
+      )
+      dst_children.push(
+        TreeNodeInput::new(
+          key=child.key,
+          data=child.data,
+          expanded~,
+          children=child_out_children,
+        ),
+      )
+      if !child.children.is_empty() {
+        stack.push((child, child_out_children))
+      }
+    }
+  }
+  out
+}
+
+///|
+/// Reactively binds this `VirtualTree`'s root forest to `get_roots`.
+///
+/// Whenever reactive dependencies read inside `get_roots()` change, the tree
+/// merges existing expansion states (`expanded -> true`, `collapsed -> false`,
+/// new key -> `node.expanded`) before invoking `replace_roots`, preserving
+/// surviving row scopes and user expand/collapse state. Calling `bind_roots`
+/// again disposes the previous binding effect.
+pub fn[T, K : Hash + Eq] VirtualTree::bind_roots(
+  self : VirtualTree[T, K],
+  get_roots : () -> Array[TreeNodeInput[T, K]],
+  scheduler? : &@delta.Scheduler,
+) -> Unit {
+  if !self.is_live() {
+    return
+  }
+  match self.roots_effect {
+    Some(prev) => {
+      prev.dispose()
+      self.roots_effect = None
+    }
+    None => ()
+  }
+  let eff = self.tree_scope.with_scope(() => {
+    match scheduler {
+      Some(sched) =>
+        @delta.autorun_with_options(self.rt, scheduler=sched, _ctx => {
+          if !self.is_live() {
+            return
+          }
+          let raw_roots = get_roots()
+          self.rt.untrack(() => {
+            if !self.is_live() {
+              return
+            }
+            let merged = merge_tree_expanded_state(self.projection, raw_roots)
+            ignore(self.replace_roots(merged))
+          })
+        })
+      None =>
+        @delta.autorun(self.rt, () => {
+          if !self.is_live() {
+            return
+          }
+          let raw_roots = get_roots()
+          self.rt.untrack(() => {
+            if !self.is_live() {
+              return
+            }
+            let merged = merge_tree_expanded_state(self.projection, raw_roots)
+            ignore(self.replace_roots(merged))
+          })
+        })
+    }
+  })
+  if !self.is_live() {
+    eff.dispose()
+    self.roots_effect = None
+  } else {
+    self.roots_effect = Some(eff)
   }
 }
 

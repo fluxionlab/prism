@@ -15,7 +15,17 @@ priv struct FocusNodeEntry {
   mut tab_index : Int32
   mut key : String?
   mut scene_node : @locus.SceneNodeId?
+  mut fallback : FocusId?
   mut scope_id : @delta.ScopeId?
+}
+
+///|
+priv struct PendingRemovalFallback {
+  prev_focused : FocusId?
+  explicit_fallback : FocusId?
+  surviving_ancestors : Array[FocusId]
+  roving_fallback : FocusId?
+  slot_root : FocusId?
 }
 
 ///|
@@ -75,6 +85,8 @@ priv struct ShortcutEntry {
   scope : ShortcutScope
   priority : Int32
   order : Int32
+  ignore_during_ime : Bool
+  editor_filter : EditorShortcutFilter
   callback : (ShortcutContext) -> Unit
   mut scope_id : @delta.ScopeId?
 }
@@ -178,6 +190,16 @@ pub struct FocusManager {
   priv mut focused : FocusId?
   priv mut active_child_scopes : Int32
   priv mut suppress_removal_fallback : Bool
+  priv mut is_editable_editor_focused_fn : (() -> Bool)?
+  priv mut is_ime_composing_fn : (() -> Bool)?
+  priv mut deferred_removal_depth : Int32
+  priv deferred_slot_roots : Array[FocusId?]
+  priv mut pending_removal_fallback : PendingRemovalFallback?
+  priv pending_removal_blur_callbacks : Array[
+    (FocusListenerId, (FocusChangeKind) -> Unit),
+  ]
+  priv mut batch_fallback_signal : @delta.SignalId?
+  priv mut batch_fallback_effect : @delta.EffectId?
 }
 
 ///|
@@ -206,7 +228,225 @@ pub fn FocusManager::new(
     focused: None,
     active_child_scopes: 0,
     suppress_removal_fallback: false,
+    is_editable_editor_focused_fn: None,
+    is_ime_composing_fn: None,
+    deferred_removal_depth: 0,
+    deferred_slot_roots: [],
+    pending_removal_fallback: None,
+    pending_removal_blur_callbacks: [],
+    batch_fallback_signal: None,
+    batch_fallback_effect: None,
   }
+}
+
+///|
+/// Injects cycle-free state query predicates so `FocusManager::dispatch_key`
+/// can suspend shortcuts during active IME composition and apply
+/// `EditorShortcutFilter` without importing `fluxionlab/prism/editor` (`D-02`).
+pub fn FocusManager::set_input_guard_provider(
+  self : FocusManager,
+  is_editable_editor_focused~ : (() -> Bool)? = None,
+  is_ime_composing~ : (() -> Bool)? = None,
+) -> Unit {
+  self.is_editable_editor_focused_fn = is_editable_editor_focused
+  self.is_ime_composing_fn = is_ime_composing
+}
+
+///|
+fn FocusManager::current_deferred_slot_root(self : FocusManager) -> FocusId? {
+  let mut i = self.deferred_slot_roots.length() - 1
+  while i >= 0 {
+    match self.deferred_slot_roots[i] {
+      Some(sr) => return Some(sr)
+      None => i = i - 1
+    }
+  }
+  None
+}
+
+///|
+fn FocusManager::disarm_batch_fallback_flush(self : FocusManager) -> Unit {
+  match self.batch_fallback_effect {
+    Some(eid) => {
+      self.batch_fallback_effect = None
+      self.rt.dispose_effect(eid)
+    }
+    None => ()
+  }
+  match self.batch_fallback_signal {
+    Some(sig) => {
+      self.batch_fallback_signal = None
+      self.rt.dispose_signal(sig)
+    }
+    None => ()
+  }
+}
+
+///|
+fn FocusManager::on_batch_fallback_flush(self : FocusManager) -> Unit {
+  self.disarm_batch_fallback_flush()
+  if self.deferred_removal_depth == 0 {
+    self.settle_pending_removal_fallback()
+  }
+}
+
+///|
+fn FocusManager::arm_batch_fallback_flush(self : FocusManager) -> Unit {
+  if !self.rt.in_batch() {
+    return
+  }
+  let sig = match self.batch_fallback_signal {
+    Some(s) => s
+    None => {
+      let (s, e) = self.rt.without_owner(() => {
+        let s = self.rt.create_custom_signal()
+        let e = self.rt.create_manual_effect_for_signal(s, () => {
+          self.on_batch_fallback_flush()
+        })
+        (s, e)
+      })
+      self.batch_fallback_signal = Some(s)
+      self.batch_fallback_effect = Some(e)
+      s
+    }
+  }
+  self.rt.notify_signal(sig)
+}
+
+///|
+fn FocusManager::first_effectively_focusable_in_subtree(
+  self : FocusManager,
+  node : FocusId,
+) -> FocusId? {
+  let entry = match self.get_node(node) {
+    None => return None
+    Some(e) => e
+  }
+  if !entry.enabled || !entry.visible {
+    return None
+  }
+  if self.is_effectively_focusable(node) {
+    return Some(node)
+  }
+  for i = 0; i < entry.children.length(); i = i + 1 {
+    match self.first_effectively_focusable_in_subtree(entry.children[i]) {
+      Some(found) => return Some(found)
+      None => ()
+    }
+  }
+  None
+}
+
+///|
+fn FocusManager::first_effectively_focusable_descendant(
+  self : FocusManager,
+  root : FocusId,
+) -> FocusId? {
+  let entry = match self.get_node(root) {
+    None => return None
+    Some(e) => e
+  }
+  if !entry.enabled || !entry.visible {
+    return None
+  }
+  for i = 0; i < entry.children.length(); i = i + 1 {
+    match self.first_effectively_focusable_in_subtree(entry.children[i]) {
+      Some(found) => return Some(found)
+      None => ()
+    }
+  }
+  None
+}
+
+///|
+fn FocusManager::resolve_removal_fallback_target(
+  self : FocusManager,
+  explicit_fallback : FocusId?,
+  slot_root : FocusId?,
+  roving_fallback : FocusId?,
+  surviving_ancestors : Array[FocusId],
+) -> FocusId? {
+  match explicit_fallback {
+    Some(fb) if self.is_effectively_focusable(fb) => return Some(fb)
+    _ => ()
+  }
+  match slot_root {
+    Some(sr) =>
+      match self.first_effectively_focusable_descendant(sr) {
+        Some(found) => return Some(found)
+        None => ()
+      }
+    None => ()
+  }
+  match roving_fallback {
+    Some(rf) if self.is_effectively_focusable(rf) => return Some(rf)
+    _ => ()
+  }
+  for i = 0; i < surviving_ancestors.length(); i = i + 1 {
+    let anc = surviving_ancestors[i]
+    if self.is_effectively_focusable(anc) {
+      return Some(anc)
+    }
+  }
+  None
+}
+
+///|
+fn FocusManager::settle_pending_removal_fallback(self : FocusManager) -> Unit {
+  let pending = match self.pending_removal_fallback {
+    Some(p) => p
+    None => return
+  }
+  self.pending_removal_fallback = None
+  let blur_callbacks = self.pending_removal_blur_callbacks.copy()
+  self.pending_removal_blur_callbacks.clear()
+  match self.focused {
+    Some(cur) if self.is_effectively_focusable(cur) => {
+      for i = 0; i < blur_callbacks.length(); i = i + 1 {
+        let (_, cb) = blur_callbacks[i]
+        cb(FocusChangeKind::Blur)
+      }
+      return
+    }
+    _ => ()
+  }
+  let target = self.resolve_removal_fallback_target(
+    pending.explicit_fallback,
+    pending.slot_root,
+    pending.roving_fallback,
+    pending.surviving_ancestors,
+  )
+  self.finish_removed_focus_transition(
+    pending.prev_focused,
+    blur_callbacks,
+    target,
+    FocusReason::NodeRemoved,
+  )
+}
+
+///|
+/// Defers `FocusReason::NodeRemoved` fallback settlement until the end of the
+/// structural update (or outermost `@delta.Runtime::batch` if nested inside a
+/// batch), allowing a newly mounted replacement subtree under `slot_root` or
+/// programmatic focus to claim focus deterministically (`D-03`).
+pub fn[T] FocusManager::with_deferred_focus_fallback(
+  self : FocusManager,
+  slot_root? : FocusId,
+  f : () -> T,
+) -> T {
+  let normalized_slot_root : FocusId? = match slot_root {
+    Some(sr) if sr.is_valid() => Some(sr)
+    _ => None
+  }
+  self.deferred_removal_depth = self.deferred_removal_depth + 1
+  self.deferred_slot_roots.push(normalized_slot_root)
+  let result = f()
+  ignore(self.deferred_slot_roots.pop())
+  self.deferred_removal_depth = self.deferred_removal_depth - 1
+  if self.deferred_removal_depth == 0 && !self.rt.in_batch() {
+    self.settle_pending_removal_fallback()
+  }
+  result
 }
 
 ///|
@@ -312,6 +552,7 @@ pub fn FocusManager::register_node(
   tab_index? : Int32 = 0,
   key? : String,
   scene_node? : @locus.SceneNodeId,
+  fallback? : FocusId,
   scope? : @delta.OwnerScope,
 ) -> FocusId {
   match parent {
@@ -327,6 +568,10 @@ pub fn FocusManager::register_node(
     Some(cs) => Some(cs.id())
     None => None
   }
+  let normalized_fallback = match fallback {
+    Some(fb) if fb.is_valid() => Some(fb)
+    _ => None
+  }
   let entry : FocusNodeEntry = {
     parent,
     children: [],
@@ -336,6 +581,7 @@ pub fn FocusManager::register_node(
     tab_index,
     key,
     scene_node,
+    fallback: normalized_fallback,
     scope_id,
   }
   let (index, gen) = self.nodes.alloc(entry)
@@ -374,6 +620,7 @@ pub fn FocusManager::register_node_with_options(
     tab_index=options.tab_index,
     key?=options.key,
     scene_node?=options.scene_node,
+    fallback?=options.fallback,
     scope?,
   )
 }
@@ -390,6 +637,10 @@ fn FocusManager::register_detached_node_with_options(
     Some(p) => if !self.is_alive(p) { return FocusId::none() }
     None => ()
   }
+  let normalized_fallback = match options.fallback {
+    Some(fb) if fb.is_valid() => Some(fb)
+    _ => None
+  }
   let entry : FocusNodeEntry = {
     parent,
     children: [],
@@ -399,6 +650,7 @@ fn FocusManager::register_detached_node_with_options(
     tab_index: options.tab_index,
     key: options.key,
     scene_node: options.scene_node,
+    fallback: normalized_fallback,
     scope_id: None,
   }
   let (index, gen) = self.nodes.alloc(entry)
@@ -519,14 +771,36 @@ fn FocusManager::remove_node_internal(
     ignore(self.remove_shortcut_internal(shortcuts_to_remove[i], false))
   }
 
-  // Capture blur listeners for focused node before removing node listeners,
-  // if the focused node is in the removed subtree.
+  // Capture blur listeners, explicit fallback, and surviving ancestor chain
+  // for the focused node before removing node entries/listeners.
   let mut blur_callbacks : Array[(FocusListenerId, (FocusChangeKind) -> Unit)] = []
+  let mut explicit_fallback : FocusId? = None
+  let surviving_ancestors : Array[FocusId] = []
   match prev_focused {
     Some(pf) =>
       if subtree_set.contains(pf) {
         focused_was_removed = true
         blur_callbacks = self.snapshot_node_focus_listeners(pf)
+        let mut cur_id : FocusId? = Some(pf)
+        while cur_id is Some(cid) {
+          match self.get_node(cid) {
+            Some(ce) => {
+              if subtree_set.contains(cid) {
+                if explicit_fallback is None {
+                  match ce.fallback {
+                    Some(fb) if fb.is_valid() && !subtree_set.contains(fb) =>
+                      explicit_fallback = Some(fb)
+                    _ => ()
+                  }
+                }
+              } else {
+                surviving_ancestors.push(cid)
+              }
+              cur_id = ce.parent
+            }
+            None => cur_id = None
+          }
+        }
       }
     None => ()
   }
@@ -642,18 +916,43 @@ fn FocusManager::remove_node_internal(
               FocusReason::NodeRemoved,
             )
           }
-        None => {
-          let target : FocusId? = match roving_fallback {
-            Some(rf) => if self.is_effectively_focusable(rf) { Some(rf) } else { None }
-            None => None
+        None =>
+          if self.rt.in_batch() || self.deferred_removal_depth > 0 {
+            if self.pending_removal_fallback is Some(_) {
+              let stale_blurs = self.pending_removal_blur_callbacks.copy()
+              self.pending_removal_blur_callbacks.clear()
+              for i = 0; i < stale_blurs.length(); i = i + 1 {
+                let (_, cb) = stale_blurs[i]
+                cb(FocusChangeKind::Blur)
+              }
+            }
+            self.focused = None
+            self.pending_removal_fallback = Some({
+              prev_focused,
+              explicit_fallback,
+              surviving_ancestors,
+              roving_fallback,
+              slot_root: self.current_deferred_slot_root(),
+            })
+            self.pending_removal_blur_callbacks.clear()
+            for i = 0; i < blur_callbacks.length(); i = i + 1 {
+              self.pending_removal_blur_callbacks.push(blur_callbacks[i])
+            }
+            self.arm_batch_fallback_flush()
+          } else {
+            let target = self.resolve_removal_fallback_target(
+              explicit_fallback,
+              None,
+              roving_fallback,
+              surviving_ancestors,
+            )
+            self.finish_removed_focus_transition(
+              prev_focused,
+              blur_callbacks,
+              target,
+              FocusReason::NodeRemoved,
+            )
           }
-          self.finish_removed_focus_transition(
-            prev_focused,
-            blur_callbacks,
-            target,
-            FocusReason::NodeRemoved,
-          )
-        }
       }
     }
   } else {
@@ -740,6 +1039,17 @@ pub fn FocusManager::node_scene_node(
 ) -> @locus.SceneNodeId? {
   match self.get_node(id) {
     Some(e) => e.scene_node
+    None => None
+  }
+}
+
+///|
+pub fn FocusManager::node_fallback(
+  self : FocusManager,
+  id : FocusId,
+) -> FocusId? {
+  match self.get_node(id) {
+    Some(e) => e.fallback
     None => None
   }
 }
@@ -863,6 +1173,24 @@ pub fn FocusManager::set_scene_node(
     None => false
     Some(entry) => {
       entry.scene_node = scene_node
+      true
+    }
+  }
+}
+
+///|
+pub fn FocusManager::set_fallback(
+  self : FocusManager,
+  id : FocusId,
+  fallback : FocusId?,
+) -> Bool {
+  match self.get_node(id) {
+    None => false
+    Some(entry) => {
+      entry.fallback = match fallback {
+        Some(fb) if fb.is_valid() => Some(fb)
+        _ => None
+      }
       true
     }
   }
@@ -1115,6 +1443,21 @@ fn FocusManager::set_focus_internal(
   next : FocusId?,
   reason : FocusReason,
 ) -> Bool {
+  match self.pending_removal_fallback {
+    Some(pending) => {
+      self.pending_removal_fallback = None
+      let blur_cbs = self.pending_removal_blur_callbacks.copy()
+      self.pending_removal_blur_callbacks.clear()
+      self.finish_removed_focus_transition(
+        pending.prev_focused,
+        blur_cbs,
+        next,
+        reason,
+      )
+      return true
+    }
+    None => ()
+  }
   let prev = self.focused
   if prev == next {
     return false
@@ -2585,15 +2928,18 @@ fn FocusManager::remove_key_listener_internal(
 }
 
 ///|
-/// Registers a platform-aware keyboard shortcut with explicit scope and
-/// priority (`priority` descending, then specificity `Node(deeper)` >
-/// `Node(shallower)` > `Trap(top)` > `Global`, then registration order).
+/// Registers a platform-aware keyboard shortcut with explicit scope, priority
+/// (`priority` descending, then specificity `Node(deeper)` > `Node(shallower)`
+/// > `Trap(top)` > `Global`, then registration order), IME suspension flag,
+/// and editable text editor input filter (`D-02`).
 pub fn FocusManager::register_shortcut(
   self : FocusManager,
   combo : ShortcutCombo,
   handler : (ShortcutContext) -> Unit,
   target? : ShortcutScope = ShortcutScope::Global,
   priority? : Int32 = 0,
+  ignore_during_ime? : Bool = true,
+  editor_filter? : EditorShortcutFilter = EditorShortcutFilter::AllowAll,
   scope? : @delta.OwnerScope,
 ) -> ShortcutId {
   match target {
@@ -2617,6 +2963,8 @@ pub fn FocusManager::register_shortcut(
     scope: target,
     priority,
     order,
+    ignore_during_ime,
+    editor_filter,
     callback: handler,
     scope_id,
   })
@@ -2684,6 +3032,21 @@ fn FocusManager::build_bubble_path(
     }
   }
   path
+}
+
+///|
+/// Returns `true` when `mods` represents a pure platform primary command combo:
+/// - `MacOS`: `meta && !ctrl` (`Cmd+<key>`, optionally with `Shift`/`Alt`)
+/// - `Windows` (and Linux): `ctrl && !alt && !meta` (explicitly excluding
+///   Windows `AltGr = ctrl && alt`).
+fn is_primary_command_modifiers(
+  platform : PlatformKind,
+  mods : @locus.KeyModifiers,
+) -> Bool {
+  match platform {
+    MacOS => mods.meta() && !mods.ctrl()
+    Windows => mods.ctrl() && !mods.alt() && !mods.meta()
+  }
 }
 
 ///|
@@ -2785,8 +3148,29 @@ pub fn FocusManager::dispatch_key(
 
   // Phase 1: Shortcuts (Down / Repeat only).
   if event.is_down_or_repeat() {
+    let ime_composing = match self.is_ime_composing_fn {
+      Some(f) => f()
+      None => false
+    }
+    let editable_editor_focused = match self.is_editable_editor_focused_fn {
+      Some(f) => f()
+      None => false
+    }
+    let is_primary_cmd = is_primary_command_modifiers(
+      self.platform,
+      event.modifiers,
+    )
     let matches : Array[MatchedShortcut] = []
     self.shortcuts.each_alive((idx, gen, entry) => {
+      if ime_composing && entry.ignore_during_ime {
+        return
+      }
+      if editable_editor_focused {
+        match entry.editor_filter {
+          AllowAll => ()
+          AllowPrimaryCommandOnly => if !is_primary_cmd { return }
+        }
+      }
       if !entry.combo.matches(self.platform, event) {
         return
       }
@@ -3150,6 +3534,14 @@ pub fn FocusManager::dispose(self : FocusManager) -> Unit {
       None => ()
     }
   }
+
+  self.disarm_batch_fallback_flush()
+  self.is_editable_editor_focused_fn = None
+  self.is_ime_composing_fn = None
+  self.pending_removal_fallback = None
+  self.pending_removal_blur_callbacks.clear()
+  self.deferred_removal_depth = 0
+  self.deferred_slot_roots.clear()
 
   self.focused = None
   self.active_child_scopes = 0

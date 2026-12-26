@@ -207,6 +207,67 @@ pub fn ContextMenuConfig::with_text(
 }
 
 ///|
+/// Runtime theme colors for `ContextMenu`.
+#derive(Eq, Debug)
+pub(all) struct ContextMenuThemeColors {
+  background_color : @locus.Color
+  item_color : @locus.Color
+  hover_color : @locus.Color
+  disabled_color : @locus.Color
+  separator_color : @locus.Color
+  border_color : @locus.Color?
+  text_color : @locus.Color
+  disabled_text_color : @locus.Color
+  shortcut_color : @locus.Color
+  check_color : @locus.Color
+}
+
+///|
+pub fn ContextMenuThemeColors::new(
+  background_color~ : @locus.Color = @locus.Color::from_rgb8(248, 249, 251),
+  item_color~ : @locus.Color = @locus.Color::transparent(),
+  hover_color~ : @locus.Color = @locus.Color::from_rgb8(226, 236, 250),
+  disabled_color~ : @locus.Color = @locus.Color::transparent(),
+  separator_color~ : @locus.Color = @locus.Color::from_rgb8(216, 220, 228),
+  border_color~ : @locus.Color? = Some(@locus.Color::from_rgb8(198, 204, 214)),
+  text_color~ : @locus.Color = @locus.Color::from_rgb8(24, 30, 42),
+  disabled_text_color~ : @locus.Color = @locus.Color::from_rgb8(148, 158, 174),
+  shortcut_color~ : @locus.Color = @locus.Color::from_rgb8(100, 116, 139),
+  check_color~ : @locus.Color = @locus.Color::from_rgb8(37, 99, 235),
+) -> ContextMenuThemeColors {
+  {
+    background_color,
+    item_color,
+    hover_color,
+    disabled_color,
+    separator_color,
+    border_color,
+    text_color,
+    disabled_text_color,
+    shortcut_color,
+    check_color,
+  }
+}
+
+///|
+pub fn ContextMenuThemeColors::from_config(
+  config : ContextMenuConfig,
+) -> ContextMenuThemeColors {
+  {
+    background_color: config.background_color,
+    item_color: config.item_color,
+    hover_color: config.hover_color,
+    disabled_color: config.disabled_color,
+    separator_color: config.separator_color,
+    border_color: config.border_color,
+    text_color: config.text_color,
+    disabled_text_color: config.disabled_text_color,
+    shortcut_color: config.shortcut_color,
+    check_color: config.check_color,
+  }
+}
+
+///|
 /// Deterministic counters for `ContextMenu` lifecycle and selection events.
 #derive(Eq, Debug)
 pub(all) struct ContextMenuStats {
@@ -222,7 +283,7 @@ priv struct ActiveMenuItem {
   id : String
   node : @locus.SceneNodeId
   disabled : Bool
-  base_visual : @locus.NodeVisual
+  mut base_visual : @locus.NodeVisual
 }
 
 ///|
@@ -231,6 +292,7 @@ priv struct ActiveContextMenu {
   scrim_scene : @locus.SceneNodeId
   panel_scene : @locus.SceneNodeId
   item_scenes : Array[@locus.SceneNodeId]
+  separator_scenes : Array[@locus.SceneNodeId]
   item_by_id : Map[String, @locus.SceneNodeId]
   item_label_scenes : Map[String, @locus.SceneNodeId]
   item_shortcut_scenes : Map[String, @locus.SceneNodeId]
@@ -254,11 +316,12 @@ priv struct ActiveContextMenu {
 pub struct ContextMenu {
   priv layer : OverlayLayer
   priv scope : @delta.OwnerScope
-  priv config : ContextMenuConfig
+  priv mut config : ContextMenuConfig
   priv on_select : @delta.ScopedCallback[String, Unit]
   priv on_open : @delta.ScopedCell[(@locus.Rect, OverlayPlacement) -> Unit]
   priv on_close : @delta.ScopedCallback[OverlayDismissReason, Unit]
   priv mut active : ActiveContextMenu?
+  priv mut theme_effect : @delta.EffectHandle?
   priv binding_disposers : Map[Int32, () -> Unit]
   priv mut next_binding_id : Int32
   priv mut last_selected_id : String?
@@ -311,6 +374,7 @@ pub fn ContextMenu::try_new(
     on_open: on_open_slot,
     on_close: on_close_slot,
     active: None,
+    theme_effect: None,
     binding_disposers: Map([]),
     next_binding_id: 1,
     last_selected_id: None,
@@ -324,6 +388,13 @@ pub fn ContextMenu::try_new(
   let reg_id = layer.register_child(() => menu.dispose())
   menu_scope.on_cleanup(() => {
     menu.disposed = true
+    match menu.theme_effect {
+      Some(eff) => {
+        eff.dispose()
+        menu.theme_effect = None
+      }
+      None => ()
+    }
     layer.unregister_child(reg_id)
     let bdisposers : Array[() -> Unit] = []
     menu.binding_disposers.each((_, f) => bdisposers.push(f))
@@ -566,6 +637,7 @@ fn ContextMenu::open_at_coords(
   )
 
   let item_scenes : Array[@locus.SceneNodeId] = []
+  let separator_scenes : Array[@locus.SceneNodeId] = []
   let item_by_id : Map[String, @locus.SceneNodeId] = Map([])
   let item_label_scenes : Map[String, @locus.SceneNodeId] = Map([])
   let item_shortcut_scenes : Map[String, @locus.SceneNodeId] = Map([])
@@ -577,6 +649,7 @@ fn ContextMenu::open_at_coords(
     scrim_scene,
     panel_scene,
     item_scenes,
+    separator_scenes,
     item_by_id,
     item_label_scenes,
     item_shortcut_scenes,
@@ -825,6 +898,7 @@ fn ContextMenu::open_at_coords(
         )
         ignore(self.layer.scene.append_child(panel_scene, sep_node))
         item_scenes.push(sep_node)
+        separator_scenes.push(sep_node)
         match layout_pair {
           Some((eng, panel_layout)) => {
             let sep_layout = eng.create_node(
@@ -1430,6 +1504,207 @@ pub fn ContextMenu::current_placement(self : ContextMenu) -> OverlayPlacement? {
 ///|
 pub fn ContextMenu::backdrop_policy(self : ContextMenu) -> BackdropPolicy {
   self.config.backdrop
+}
+
+///|
+/// Returns the current theme colors configured on this `ContextMenu`.
+pub fn ContextMenu::theme_colors(self : ContextMenu) -> ContextMenuThemeColors {
+  ContextMenuThemeColors::from_config(self.config)
+}
+
+///|
+/// Updates `ContextMenu` theme colors in place, synchronously refreshing the
+/// live panel, item backgrounds (respecting active highlight state), labels,
+/// shortcuts, check marks, and separators when open with zero subtree rebuild
+/// or layout invalidation.
+pub fn ContextMenu::set_theme_colors(
+  self : ContextMenu,
+  colors : ContextMenuThemeColors,
+) -> Unit {
+  if self.is_disposed() {
+    return
+  }
+  if ContextMenuThemeColors::from_config(self.config) == colors {
+    return
+  }
+  self.config = {
+    ..self.config,
+    background_color: colors.background_color,
+    item_color: colors.item_color,
+    hover_color: colors.hover_color,
+    disabled_color: colors.disabled_color,
+    separator_color: colors.separator_color,
+    border_color: colors.border_color,
+    text_color: colors.text_color,
+    disabled_text_color: colors.disabled_text_color,
+    shortcut_color: colors.shortcut_color,
+    check_color: colors.check_color,
+  }
+  match self.active {
+    None => ()
+    Some(active) => {
+      let cfg = self.config
+      if self.layer.scene.contains(active.panel_scene) {
+        let panel_size = match self.layer.scene.rect(active.panel_scene) {
+          Some(r) => r.size()
+          None => self.layer.world_rect_to_layer_local(active.rect).size()
+        }
+        let clip = @locus.ClipShape::rect(
+          @locus.Rect::from_origin_size(@locus.Vec2::zero(), panel_size),
+        )
+        ignore(
+          self.layer.scene.set_visual(
+            active.panel_scene,
+            build_panel_visual(
+              cfg.background_color,
+              cfg.border_color,
+              cfg.corner_radius,
+              @locus.PointerEvents::Auto,
+              shadows=cfg.shadows,
+            ).with_clip(clip),
+          ),
+        )
+      }
+      for i = 0; i < active.action_items.length(); i = i + 1 {
+        let item = active.action_items[i]
+        let base_color = if item.disabled {
+          cfg.disabled_color
+        } else {
+          cfg.item_color
+        }
+        let item_fill = if base_color.is_transparent() {
+          @locus.Paint::none()
+        } else {
+          @locus.Paint::solid(base_color)
+        }
+        item.base_visual = @locus.NodeVisual::from_box(
+          @locus.BoxVisual::new(fill=item_fill),
+          pointer_events=@locus.PointerEvents::Auto,
+        )
+        let is_highlighted = active.highlighted_item_id == Some(item.id) &&
+          !item.disabled
+        self.apply_item_highlight_visual(active, item.id, is_highlighted)
+        match active.item_label_scenes.get(item.id) {
+          Some(label_scene) if self.layer.scene.contains(label_scene) => {
+            let col = if item.disabled {
+              cfg.disabled_text_color
+            } else {
+              cfg.text_color
+            }
+            ignore(
+              self.layer.scene.set_visual(
+                label_scene,
+                @locus.NodeVisual::from_text_run(
+                  @locus.TextRunVisual::new(col),
+                  pointer_events=@locus.PointerEvents::None,
+                ),
+              ),
+            )
+          }
+          _ => ()
+        }
+        match active.item_shortcut_scenes.get(item.id) {
+          Some(sc_scene) if self.layer.scene.contains(sc_scene) => {
+            let col = if item.disabled {
+              cfg.disabled_text_color
+            } else {
+              cfg.shortcut_color
+            }
+            ignore(
+              self.layer.scene.set_visual(
+                sc_scene,
+                @locus.NodeVisual::from_text_run(
+                  @locus.TextRunVisual::new(col),
+                  pointer_events=@locus.PointerEvents::None,
+                ),
+              ),
+            )
+          }
+          _ => ()
+        }
+        match active.item_check_scenes.get(item.id) {
+          Some(check_scene) if self.layer.scene.contains(check_scene) => {
+            let col = if item.disabled {
+              cfg.disabled_text_color
+            } else {
+              cfg.check_color
+            }
+            ignore(
+              self.layer.scene.set_visual(
+                check_scene,
+                @locus.NodeVisual::from_text_run(
+                  @locus.TextRunVisual::new(col),
+                  pointer_events=@locus.PointerEvents::None,
+                ),
+              ),
+            )
+          }
+          _ => ()
+        }
+      }
+      for i = 0; i < active.separator_scenes.length(); i = i + 1 {
+        let sep_node = active.separator_scenes[i]
+        if self.layer.scene.contains(sep_node) {
+          ignore(
+            self.layer.scene.set_visual(
+              sep_node,
+              @locus.NodeVisual::from_box(
+                @locus.BoxVisual::solid(cfg.separator_color),
+                pointer_events=@locus.PointerEvents::None,
+              ),
+            ),
+          )
+        }
+      }
+    }
+  }
+}
+
+///|
+/// Reactively binds this `ContextMenu`'s theme colors inside its `OwnerScope`.
+/// Calling `bind_theme_colors` again disposes the previous binding effect.
+pub fn ContextMenu::bind_theme_colors(
+  self : ContextMenu,
+  get_colors : () -> ContextMenuThemeColors,
+  scheduler? : &@delta.Scheduler,
+) -> Unit {
+  if self.is_disposed() {
+    return
+  }
+  match self.theme_effect {
+    Some(prev) => {
+      prev.dispose()
+      self.theme_effect = None
+    }
+    None => ()
+  }
+  let rt = self.layer.rt
+  let eff = self.scope.with_scope(() => {
+    match scheduler {
+      Some(sched) =>
+        @delta.autorun_with_options(rt, scheduler=sched, _ctx => {
+          if self.is_disposed() {
+            return
+          }
+          let colors = get_colors()
+          rt.untrack(() => self.set_theme_colors(colors))
+        })
+      None =>
+        @delta.autorun(rt, () => {
+          if self.is_disposed() {
+            return
+          }
+          let colors = get_colors()
+          rt.untrack(() => self.set_theme_colors(colors))
+        })
+    }
+  })
+  if self.is_disposed() {
+    eff.dispose()
+    self.theme_effect = None
+  } else {
+    self.theme_effect = Some(eff)
+  }
 }
 
 ///|

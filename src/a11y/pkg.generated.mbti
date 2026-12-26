@@ -204,6 +204,7 @@ pub struct A11yTree {
   // private fields
 }
 pub fn A11yTree::active_modal_root(Self) -> A11yNodeId?
+pub fn A11yTree::children(Self, A11yNodeId) -> Array[A11yNodeId]
 pub fn A11yTree::diagnostics(Self) -> A11yDiagnostics
 pub fn A11yTree::dispatch_action(Self, A11yNodeId, A11yAction, focus? : @focus.FocusManager) -> Bool
 pub fn A11yTree::dispose(Self) -> Unit

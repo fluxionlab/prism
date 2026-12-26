@@ -158,11 +158,12 @@ pub struct EditorConfig {
   single_line : Bool
   max_undo_history : Int32
   secure : Bool
+  read_only : Bool
 }
 
 ///|
 pub fn EditorConfig::default() -> EditorConfig {
-  { single_line: false, max_undo_history: 256, secure: false }
+  { single_line: false, max_undo_history: 256, secure: false, read_only: false }
 }
 
 ///|
@@ -170,9 +171,10 @@ pub fn EditorConfig::new(
   single_line? : Bool = false,
   max_undo_history? : Int32 = 256,
   secure? : Bool = false,
+  read_only? : Bool = false,
 ) -> EditorConfig {
   let limit = if max_undo_history < 0 { 0 } else { max_undo_history }
-  { single_line, max_undo_history: limit, secure }
+  { single_line, max_undo_history: limit, secure, read_only }
 }
 
 ///|
@@ -186,9 +188,25 @@ pub fn EditorConfig::secure(
 }
 
 ///|
+/// Convenience constructor for a read-only (selectable/copyable, non-editable)
+/// editor configuration. Defaults to `single_line = false`.
+pub fn EditorConfig::read_only(
+  single_line? : Bool = false,
+) -> EditorConfig {
+  EditorConfig::new(single_line~, read_only=true)
+}
+
+///|
 /// Returns `true` when rendered text is masked in secure (password) mode.
 pub fn EditorConfig::is_secure(self : EditorConfig) -> Bool {
   self.secure
+}
+
+///|
+/// Returns `true` when user editing and IME composition mutations are disabled
+/// while selection, navigation, copying, and programmatic text updates remain enabled.
+pub fn EditorConfig::is_read_only(self : EditorConfig) -> Bool {
+  self.read_only
 }
 
 ///|

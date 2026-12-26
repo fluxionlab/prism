@@ -388,9 +388,8 @@ pub fn TextEditorView::new(
     Some(comp) => comp.selected_range().is_empty()
     None => state.selection().is_collapsed()
   }
-  let initial_caret_visible = (
-      initial_focused || style.caret_visible_when_unfocused
-    ) &&
+  let initial_caret_visible = !state.is_read_only() &&
+    (initial_focused || style.caret_visible_when_unfocused) &&
     initial_collapsed
   // Allocate all owned nodes detached from ambient scope so the single
   // `child_scope` cleanup tears down every resource in strict order.
@@ -749,6 +748,13 @@ pub fn TextEditorView::is_secure(self : TextEditorView) -> Bool {
 }
 
 ///|
+/// Returns `true` when this editor is in read-only mode (selectable/copyable,
+/// caret hidden, user editing and IME disabled).
+pub fn TextEditorView::is_read_only(self : TextEditorView) -> Bool {
+  self.state.is_read_only()
+}
+
+///|
 /// Returns the text rendered into `@layout.LayoutEngine` and exposed to
 /// accessibility/IME readback: identical to `state.display_text()` when
 /// non-secure, or a 1:1 UTF-16 masked string where every non-`\n`/non-`\r`
@@ -976,7 +982,7 @@ pub fn TextEditorView::bind_focus(
 
 ///|
 fn TextEditorView::should_show_caret(self : TextEditorView) -> Bool {
-  if !self.alive {
+  if !self.alive || self.state.is_read_only() {
     return false
   }
   if !self.focused && !self.style.caret_visible_when_unfocused {
@@ -1109,8 +1115,10 @@ pub fn TextEditorView::set_focused(
 }
 
 ///|
-/// Updates `EditorViewStyle` on this view, dirtying layout only if layout or
-/// text styles actually changed.
+/// Updates `EditorViewStyle` on this view, dirtying layout and scrolling to the
+/// caret only if layout or typography styles actually changed. Color-only theme
+/// updates never invalidate layout or reset the user's scroll position while
+/// synchronously refreshing root, text, caret, selection, and IME underline colors.
 pub fn TextEditorView::set_style(
   self : TextEditorView,
   style : EditorViewStyle,
@@ -1120,13 +1128,16 @@ pub fn TextEditorView::set_style(
   }
   let prev = self.style
   self.style = style
+  let mut layout_changed = false
   if prev.box_style != style.box_style {
     ignore(self.layout.set_style(self.layout_box, style.box_style))
+    layout_changed = true
   }
   let prev_eff_text_layout = effective_text_layout_style(self.state, prev)
   let next_eff_text_layout = effective_text_layout_style(self.state, style)
   if prev_eff_text_layout != next_eff_text_layout {
     ignore(self.layout.set_style(self.layout_text, next_eff_text_layout))
+    layout_changed = true
   }
   let prev_eff_ts = effective_text_style(self.state, prev)
   let next_eff_ts = effective_text_style(self.state, style)
@@ -1134,6 +1145,7 @@ pub fn TextEditorView::set_style(
     let text = self.rendered_display_text()
     self.last_synced_text = text
     ignore(self.layout.set_text(self.layout_text, text, text_style=next_eff_ts))
+    layout_changed = true
   }
   if prev.background_color != style.background_color {
     self.sync_root_clip()
@@ -1160,9 +1172,23 @@ pub fn TextEditorView::set_style(
       ),
     )
   }
-  self.scroll_to_caret_pending = true
-  self.visuals_dirty = true
-  self.sync_visuals_if_layout_ready()
+  if layout_changed {
+    self.scroll_to_caret_pending = true
+  }
+  let overlay_visual_changed = layout_changed ||
+    prev.selection_color != style.selection_color ||
+    prev.caret_width != style.caret_width ||
+    prev.caret_visible_when_unfocused != style.caret_visible_when_unfocused ||
+    prev.ime_underline_color != style.ime_underline_color ||
+    prev.ime_sub_selection_underline_color !=
+      style.ime_sub_selection_underline_color ||
+    prev.ime_underline_thickness != style.ime_underline_thickness ||
+    prev.ime_sub_selection_underline_thickness !=
+      style.ime_sub_selection_underline_thickness
+  if overlay_visual_changed {
+    self.visuals_dirty = true
+    self.sync_visuals_if_layout_ready()
+  }
 }
 
 ///|
@@ -2249,7 +2275,7 @@ pub fn TextEditorView::insert_text(
   text : String,
   replacement_range? : TextRange,
 ) -> Bool {
-  if !self.alive {
+  if !self.alive || self.state.is_read_only() {
     return false
   }
   let changed = self.state.insert_text(text, replacement_range?)
@@ -2259,7 +2285,7 @@ pub fn TextEditorView::insert_text(
 
 ///|
 pub fn TextEditorView::insert_newline(self : TextEditorView) -> Bool {
-  if !self.alive {
+  if !self.alive || self.state.is_read_only() {
     return false
   }
   let changed = self.state.insert_newline()
@@ -2269,7 +2295,7 @@ pub fn TextEditorView::insert_newline(self : TextEditorView) -> Bool {
 
 ///|
 pub fn TextEditorView::delete_backward(self : TextEditorView) -> Bool {
-  if !self.alive {
+  if !self.alive || self.state.is_read_only() {
     return false
   }
   let changed = self.state.delete_backward()
@@ -2279,7 +2305,7 @@ pub fn TextEditorView::delete_backward(self : TextEditorView) -> Bool {
 
 ///|
 pub fn TextEditorView::delete_forward(self : TextEditorView) -> Bool {
-  if !self.alive {
+  if !self.alive || self.state.is_read_only() {
     return false
   }
   let changed = self.state.delete_forward()
@@ -2289,7 +2315,7 @@ pub fn TextEditorView::delete_forward(self : TextEditorView) -> Bool {
 
 ///|
 pub fn TextEditorView::delete_word_backward(self : TextEditorView) -> Bool {
-  if !self.alive {
+  if !self.alive || self.state.is_read_only() {
     return false
   }
   let changed = self.state.delete_word_backward()
@@ -2299,7 +2325,7 @@ pub fn TextEditorView::delete_word_backward(self : TextEditorView) -> Bool {
 
 ///|
 pub fn TextEditorView::delete_word_forward(self : TextEditorView) -> Bool {
-  if !self.alive {
+  if !self.alive || self.state.is_read_only() {
     return false
   }
   let changed = self.state.delete_word_forward()
@@ -2309,7 +2335,7 @@ pub fn TextEditorView::delete_word_forward(self : TextEditorView) -> Bool {
 
 ///|
 pub fn TextEditorView::delete_to_line_start(self : TextEditorView) -> Bool {
-  if !self.alive {
+  if !self.alive || self.state.is_read_only() {
     return false
   }
   let changed = self.state.delete_to_line_start()
@@ -2319,7 +2345,7 @@ pub fn TextEditorView::delete_to_line_start(self : TextEditorView) -> Bool {
 
 ///|
 pub fn TextEditorView::delete_to_line_end(self : TextEditorView) -> Bool {
-  if !self.alive {
+  if !self.alive || self.state.is_read_only() {
     return false
   }
   let changed = self.state.delete_to_line_end()
@@ -2689,7 +2715,7 @@ pub fn TextEditorView::move_page_down(
 
 ///|
 pub fn TextEditorView::undo(self : TextEditorView) -> Bool {
-  if !self.alive {
+  if !self.alive || self.state.is_read_only() {
     return false
   }
   let changed = self.state.undo()
@@ -2699,7 +2725,7 @@ pub fn TextEditorView::undo(self : TextEditorView) -> Bool {
 
 ///|
 pub fn TextEditorView::redo(self : TextEditorView) -> Bool {
-  if !self.alive {
+  if !self.alive || self.state.is_read_only() {
     return false
   }
   let changed = self.state.redo()
@@ -2717,7 +2743,7 @@ pub fn TextEditorView::copy(self : TextEditorView) -> String? {
 
 ///|
 pub fn TextEditorView::cut(self : TextEditorView) -> String? {
-  if !self.alive {
+  if !self.alive || self.state.is_read_only() {
     return None
   }
   let res = self.state.cut()
@@ -2727,7 +2753,7 @@ pub fn TextEditorView::cut(self : TextEditorView) -> String? {
 
 ///|
 pub fn TextEditorView::paste(self : TextEditorView, text : String) -> Bool {
-  if !self.alive {
+  if !self.alive || self.state.is_read_only() {
     return false
   }
   let changed = self.state.paste(text)
@@ -2743,7 +2769,7 @@ pub fn TextEditorView::set_marked_text(
   sub_sel_end : Int32,
   replacement_range? : TextRange,
 ) -> Unit {
-  if !self.alive {
+  if !self.alive || self.state.is_read_only() {
     return
   }
   self.state.set_marked_text(
@@ -2761,7 +2787,7 @@ pub fn TextEditorView::update_composition(
   marked : String,
   cursor_pos : Int32,
 ) -> Unit {
-  if !self.alive {
+  if !self.alive || self.state.is_read_only() {
     return
   }
   self.state.update_composition(marked, cursor_pos)
@@ -2773,7 +2799,7 @@ pub fn TextEditorView::commit_composition(
   self : TextEditorView,
   text? : String,
 ) -> Bool {
-  if !self.alive {
+  if !self.alive || self.state.is_read_only() {
     return false
   }
   let committed = self.state.commit_composition(text?)
@@ -2783,7 +2809,7 @@ pub fn TextEditorView::commit_composition(
 
 ///|
 pub fn TextEditorView::unmark_text(self : TextEditorView) -> Bool {
-  if !self.alive {
+  if !self.alive || self.state.is_read_only() {
     return false
   }
   let committed = self.state.unmark_text()
@@ -2793,7 +2819,7 @@ pub fn TextEditorView::unmark_text(self : TextEditorView) -> Bool {
 
 ///|
 pub fn TextEditorView::cancel_composition(self : TextEditorView) -> Bool {
-  if !self.alive {
+  if !self.alive || self.state.is_read_only() {
     return false
   }
   let cancelled = self.state.cancel_composition()

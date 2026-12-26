@@ -450,6 +450,9 @@ pub fn AppSession::new_with_runtime(
     system_dark: system_dark_atom,
     window_appearance: window_appearance_atom,
     text_nodes: Map([]),
+    layout_slot_roots: Map([]),
+    scene_slot_roots: Map([]),
+    a11y_slot_roots: Map([]),
     editors: [],
     overlay_layers: [],
     scroll_views: [],
@@ -482,13 +485,43 @@ pub fn AppSession::new_with_runtime(
     next_user_timer_seq: 1L,
     active_pointer_id: 0,
     next_hook_id: 1,
+    next_slot_id: 1,
   }
+  core.focus.set_input_guard_provider(
+    is_editable_editor_focused=Some(() => {
+      core.has_focused_editable_text_editor()
+    }),
+    is_ime_composing=Some(() => core.has_active_ime_composition()),
+  )
+  let root_layout_slot = core
+    .layout_slot_root_for(root_layout)
+    .append_group(core)
+  let root_scene_slot = core
+    .scene_slot_root_for(scene.root())
+    .append_group(core)
+  let root_a11y_slot = core
+    .a11y_slot_root_for(a11y.root_id())
+    .append_group(core)
+  root_scope.on_cleanup(() => {
+    core.focus.set_input_guard_provider(
+      is_editable_editor_focused=None,
+      is_ime_composing=None,
+    )
+    root_layout_slot.detach(core)
+    root_scene_slot.detach(core)
+    root_a11y_slot.detach(core)
+    core.clear_slot_roots()
+  })
   let ctx : ViewCtx = {
     core,
     owner: root_scope,
     parent_layout: root_layout,
     parent_scene: scene.root(),
     parent_a11y: a11y.root_id(),
+    parent_focus: @focus.FocusId::none(),
+    layout_slot: root_layout_slot,
+    scene_slot: root_scene_slot,
+    a11y_slot: root_a11y_slot,
     delegated_scroll_parent: false,
   }
   root_scope.with_scope(() => root(ctx))
@@ -890,6 +923,33 @@ fn LayoutConvergenceTotals::add_pass(
 }
 
 ///|
+fn AppSession::sync_overlay_auto_size(self : AppSession) -> Bool {
+  if self.core.overlay_layers.is_empty() {
+    return false
+  }
+  let mut needs_relayout = false
+  let layers = self.core.overlay_layers.copy()
+  for entry in layers {
+    if !entry.layer.is_disposed() {
+      if entry.layer.sync_auto_sized_overlays() {
+        needs_relayout = true
+      }
+    }
+  }
+  needs_relayout
+}
+
+///|
+fn AppSession::has_pending_overlay_auto_size(self : AppSession) -> Bool {
+  for entry in self.core.overlay_layers {
+    if !entry.layer.is_disposed() && entry.layer.has_pending_auto_size() {
+      return true
+    }
+  }
+  false
+}
+
+///|
 fn AppSession::compute_layout_with_convergence(
   self : AppSession,
   space_w : @layout.AvailableSpace,
@@ -948,6 +1008,28 @@ fn AppSession::compute_layout_with_convergence(
       totals.add_pass(p, pass_result.stats)
       if p > 0 {
         self.apply_layout_patches(pass_result.patches)
+      }
+    }
+  }
+  if !self.core.overlay_layers.is_empty() {
+    for _ov_pass = 0; _ov_pass < 2; _ov_pass = _ov_pass + 1 {
+      if !self.sync_overlay_auto_size() {
+        break
+      }
+      self.core.scheduler.flush()
+      let pass_result = self.core.layout.compute_incremental(
+        self.root_layout,
+        space_w,
+        space_h,
+        measurer,
+        scale_factor=scale,
+      )
+      let p = pass_result.patches.length()
+      totals.add_pass(p, pass_result.stats)
+      if p > 0 {
+        self.apply_layout_patches(pass_result.patches)
+      } else {
+        break
       }
     }
   }
@@ -1049,6 +1131,13 @@ pub fn AppSession::render_frame_wire(
           self.core.scene.mark_full_viewport_dirty()
         }
         self.core.scheduler.flush()
+        if self.has_pending_overlay_auto_size() {
+          ignore(
+            self.compute_layout_with_convergence(
+              space_w, space_h, measurer, scale,
+            ),
+          )
+        }
         if self.core.images.take_scene_dirty_needed() {
           self.core.scene.mark_full_viewport_dirty()
         }
@@ -1088,6 +1177,13 @@ pub fn AppSession::render_frame_wire(
           self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
         }
         self.core.scheduler.flush()
+        if self.has_pending_overlay_auto_size() {
+          ignore(
+            self.compute_layout_with_convergence(
+              space_w, space_h, measurer, scale,
+            ),
+          )
+        }
         if self.core.images.take_scene_dirty_needed() {
           self.core.scene.mark_full_viewport_dirty()
           self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
@@ -1433,8 +1529,9 @@ pub fn AppSession::dispatch_event_only(
       CaretBlinkTick => {
         // Touches ONLY `scene_caret` visibility when idle (zero layout/remeasure, <1000 px² in 4K).
         match self.core.focused_editor() {
-          Some(ed) => ignore(ed.view.toggle_caret_blink())
-          None => ()
+          Some(ed) if !ed.view.is_read_only() =>
+            ignore(ed.view.toggle_caret_blink())
+          _ => ()
         }
         // Step active smooth scrolls / already-due timers at the current clock
         // without forging or advancing `clock_ms` (`D-04`, `N-02`).
@@ -1466,7 +1563,7 @@ pub fn AppSession::dispatch_event_only(
         rep_len~,
       ) =>
         match self.core.focused_editor() {
-          Some(ed) => {
+          Some(ed) if !ed.view.is_read_only() => {
             let sub_start = if sub_sel_start < 0 { 0 } else { sub_sel_start }
             let sub_end = saturating_range_end(sub_start, sub_sel_len)
             let is_cancel = match ed.view.state().composition() {
@@ -1497,11 +1594,11 @@ pub fn AppSession::dispatch_event_only(
               }
             })
           }
-          None => ()
+          _ => ()
         }
       ImeUpdateComposition(text~, cursor_pos~) =>
         match self.core.focused_editor() {
-          Some(ed) => {
+          Some(ed) if !ed.view.is_read_only() => {
             let safe_pos = if cursor_pos < 0 { 0 } else { cursor_pos }
             let is_cancel = match ed.view.state().composition() {
               Some(c) => text.is_empty() && c.original_replaced_text.is_empty()
@@ -1511,27 +1608,27 @@ pub fn AppSession::dispatch_event_only(
               ed.view.update_composition(text, safe_pos)
             })
           }
-          None => ()
+          _ => ()
         }
       ImeUnmarkText =>
         match self.core.focused_editor() {
-          Some(ed) =>
+          Some(ed) if !ed.view.is_read_only() =>
             self.core.with_editor_user_edit(ed.id, () => {
               ignore(ed.view.unmark_text())
             })
-          None => ()
+          _ => ()
         }
       ImeCancelComposition =>
         match self.core.focused_editor() {
-          Some(ed) =>
+          Some(ed) if !ed.view.is_read_only() =>
             self.core.with_editor_user_edit(ed.id, is_cancel=true, () => {
               ignore(ed.view.cancel_composition())
             })
-          None => ()
+          _ => ()
         }
       ImeInsertText(text~, rep_start~, rep_len~) =>
         match self.core.focused_editor() {
-          Some(ed) =>
+          Some(ed) if !ed.view.is_read_only() =>
             self.core.with_editor_user_edit(ed.id, () => {
               if rep_start < 0 {
                 ignore(ed.view.insert_text(text))
@@ -1545,7 +1642,7 @@ pub fn AppSession::dispatch_event_only(
                 )
               }
             })
-          None => ()
+          _ => ()
         }
       WorkspaceAction(action~, arg0~, arg1~) => {
         let hooks = self.core.workspace_hooks.copy()
@@ -1555,11 +1652,11 @@ pub fn AppSession::dispatch_event_only(
       }
       ClipboardPaste(text~) =>
         match self.core.focused_editor() {
-          Some(ed) =>
+          Some(ed) if !ed.view.is_read_only() =>
             self.core.with_editor_user_edit(ed.id, () => {
               ignore(ed.view.paste(text))
             })
-          None => ()
+          _ => ()
         }
       A11yAction(node_id~, action~, text~) =>
         match
@@ -1733,6 +1830,7 @@ pub fn AppSession::destroy_wire(
     self.core.disposed = true
     self.last_key_handled = false
     self.root_scope.dispose()
+    self.core.clear_slot_roots()
     if self.pending_commit is Some(_) {
       self.pending_commit = None
       self.core.scene.mark_full_viewport_dirty()
@@ -1811,6 +1909,13 @@ pub fn AppSession::destroy_wire(
         Some(eff) => {
           eff.dispose()
           ed.bind_secure_effect.val = None
+        }
+        None => ()
+      }
+      match ed.bind_style_effect.val {
+        Some(eff) => {
+          eff.dispose()
+          ed.bind_style_effect.val = None
         }
         None => ()
       }
@@ -2317,6 +2422,50 @@ pub fn AppSession::clipboard_text(self : AppSession) -> String {
 }
 
 ///|
+/// Returns the currently focused live `@editor.TextEditorView`, if any (`D-02`).
+pub fn AppSession::focused_text_editor(
+  self : AppSession,
+) -> @editor.TextEditorView? {
+  if self.disposed {
+    None
+  } else {
+    self.core.focused_text_editor()
+  }
+}
+
+///|
+/// Returns `true` when any live text editor currently holds keyboard focus (`D-02`).
+pub fn AppSession::has_focused_text_editor(self : AppSession) -> Bool {
+  if self.disposed {
+    false
+  } else {
+    self.core.has_focused_text_editor()
+  }
+}
+
+///|
+/// Returns `true` when a live editable text editor currently holds keyboard
+/// focus (`D-02`).
+pub fn AppSession::has_focused_editable_text_editor(self : AppSession) -> Bool {
+  if self.disposed {
+    false
+  } else {
+    self.core.has_focused_editable_text_editor()
+  }
+}
+
+///|
+/// Returns `true` when the currently focused text editor has an active IME
+/// pre-edit / marked text composition (`D-02`).
+pub fn AppSession::has_active_ime_composition(self : AppSession) -> Bool {
+  if self.disposed {
+    false
+  } else {
+    self.core.has_active_ime_composition()
+  }
+}
+
+///|
 /// Queries non-reentrant interaction state (pointer capture, cursor, focus key,
 /// active IME marked/selected ranges and candidate world rectangle, trap depth).
 pub fn AppSession::query_interaction_state(
@@ -2349,7 +2498,7 @@ pub fn AppSession::query_interaction_state(
   }
   let (has_ed, has_marked, m_start, m_len, s_start, s_len, cand_valid, cand_rect
   ) = match self.core.focused_editor() {
-    Some(ed) => {
+    Some(ed) if !ed.view.is_read_only() => {
       let st = ed.view.state()
       let sel = st.selected_range()
       let (hm, ms, ml) = match st.marked_range() {
@@ -2362,7 +2511,7 @@ pub fn AppSession::query_interaction_state(
       }
       (true, hm, ms, ml, sel.start, sel.len(), cv, cr)
     }
-    None =>
+    _ =>
       (false, false, 0, 0, 0, 0, false, @locus.Rect::new(0.0, 0.0, 0.0, 0.0))
   }
   {

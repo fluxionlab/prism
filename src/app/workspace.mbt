@@ -1092,14 +1092,14 @@ pub fn workspace_app_root(ctx : ViewCtx) -> Unit {
     )
 
     // 1b. Right pane: toolbar + ScrollView(delegate_scroll_offset=true) + 100k VirtualTable.
-    let pane_b_ctx : ViewCtx = {
-      core,
-      owner: root_owner,
-      parent_layout: split.pane_b_layout(),
-      parent_scene: split.pane_b_scene(),
-      parent_a11y: split_a11y,
-      delegated_scroll_parent: false,
-    }
+    let pane_b_ctx = ctx
+      .child_ctx(
+        layout_parent=split.pane_b_layout(),
+        scene_parent=split.pane_b_scene(),
+        a11y_parent=split_a11y,
+        scope=root_owner,
+      )
+      .with_delegated_scroll_parent(false)
     let right_col = box(pane_b_ctx)..bind_style(() => {
       @layout.flex_column().with_size(
         @layout.px(split.pane_b_width()),

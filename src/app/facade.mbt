@@ -665,20 +665,92 @@ pub fn ViewCtx::child_ctx(
   a11y_parent? : @a11y.A11yNodeId,
   scope? : @delta.OwnerScope,
 ) -> ViewCtx {
-  {
-    core: self.core,
-    owner: match scope {
-      Some(s) => s
-      None => self.owner
-    },
-    parent_layout: layout_parent,
-    parent_scene: scene_parent,
-    parent_a11y: match a11y_parent {
+  let core = self.core
+  let resolved_scope = match scope {
+    Some(s) => s
+    None => self.owner
+  }
+  if !resolved_scope.is_alive() {
+    let next_a11y_parent = match a11y_parent {
       Some(a) => a
       None => self.parent_a11y
-    },
+    }
+    return {
+      core,
+      owner: resolved_scope,
+      parent_layout: layout_parent,
+      parent_scene: scene_parent,
+      parent_a11y: next_a11y_parent,
+      parent_focus: @focus.FocusId::none(),
+      layout_slot: TreeSlotNode::new_dead(core),
+      scene_slot: TreeSlotNode::new_dead(core),
+      a11y_slot: TreeSlotNode::new_dead(core),
+      delegated_scroll_parent: self.delegated_scroll_parent,
+    }
+  }
+  let next_layout_slot = if layout_parent == self.parent_layout {
+    self.layout_slot.append_group(core)
+  } else {
+    core.layout_slot_root_for(layout_parent).append_group(core)
+  }
+  let next_scene_slot = if scene_parent == self.parent_scene {
+    self.scene_slot.append_group(core)
+  } else {
+    core.scene_slot_root_for(scene_parent).append_group(core)
+  }
+  let (next_a11y_parent, next_a11y_slot) = match a11y_parent {
+    Some(a) if a != self.parent_a11y =>
+      (a, core.a11y_slot_root_for(a).append_group(core))
+    _ => (self.parent_a11y, self.a11y_slot.append_group(core))
+  }
+  let next_focus_parent = register_focus_group(
+    core,
+    self.parent_focus,
+    resolved_scope,
+  )
+  resolved_scope.on_cleanup(() => {
+    next_layout_slot.detach(core)
+    next_scene_slot.detach(core)
+    next_a11y_slot.detach(core)
+  })
+  {
+    core,
+    owner: resolved_scope,
+    parent_layout: layout_parent,
+    parent_scene: scene_parent,
+    parent_a11y: next_a11y_parent,
+    parent_focus: next_focus_parent,
+    layout_slot: next_layout_slot,
+    scene_slot: next_scene_slot,
+    a11y_slot: next_a11y_slot,
     delegated_scroll_parent: self.delegated_scroll_parent,
   }
+}
+
+///|
+/// Returns the currently focused live `@editor.TextEditorView`, if any (`D-02`).
+pub fn ViewCtx::focused_text_editor(self : ViewCtx) -> @editor.TextEditorView? {
+  self.core.focused_text_editor()
+}
+
+///|
+/// Returns `true` when any live text editor currently holds keyboard focus (`D-02`).
+pub fn ViewCtx::has_focused_text_editor(self : ViewCtx) -> Bool {
+  self.core.has_focused_text_editor()
+}
+
+///|
+/// Returns `true` when a live editable text editor currently holds keyboard
+/// focus (`D-02`).
+pub fn ViewCtx::has_focused_editable_text_editor(self : ViewCtx) -> Bool {
+  self.core.has_focused_editable_text_editor()
+}
+
+///|
+/// Returns `true` when the currently focused text editor has an active IME
+/// pre-edit / marked text composition (`D-02`).
+pub fn ViewCtx::has_active_ime_composition(self : ViewCtx) -> Bool {
+  self.core.has_active_ime_composition()
 }
 
 ///|
@@ -693,6 +765,7 @@ pub fn ViewCtx::register_focus_node(
   tab_index~ : Int32 = 0,
   key? : String,
   scene_node? : @locus.SceneNodeId,
+  fallback? : @focus.FocusId,
   scope? : @delta.OwnerScope,
 ) -> @focus.FocusId {
   let resolved_scope = match scope {
@@ -700,13 +773,14 @@ pub fn ViewCtx::register_focus_node(
     None => self.owner
   }
   self.core.focus.register_node(
-    parent?,
+    parent?=resolve_focus_parent(parent, self.parent_focus),
     focusable~,
     enabled~,
     visible~,
     tab_index~,
     key?,
     scene_node?,
+    fallback?,
     scope=resolved_scope,
   )
 }
@@ -719,6 +793,8 @@ pub fn ViewCtx::register_shortcut(
   handler : (@focus.ShortcutContext) -> Unit,
   target~ : @focus.ShortcutScope = @focus.ShortcutScope::Global,
   priority~ : Int32 = 0,
+  ignore_during_ime~ : Bool = true,
+  editor_filter~ : @focus.EditorShortcutFilter = @focus.EditorShortcutFilter::AllowAll,
   scope? : @delta.OwnerScope,
 ) -> @focus.ShortcutId {
   let resolved_scope = match scope {
@@ -730,7 +806,33 @@ pub fn ViewCtx::register_shortcut(
     handler,
     target~,
     priority~,
+    ignore_during_ime~,
+    editor_filter~,
     scope=resolved_scope,
+  )
+}
+
+///|
+/// Registers a scope-owned application command shortcut on the window's
+/// `FocusManager` with `ignore_during_ime=true` and
+/// `editor_filter=AllowPrimaryCommandOnly` (`D-02`).
+pub fn ViewCtx::register_command_shortcut(
+  self : ViewCtx,
+  combo : @focus.ShortcutCombo,
+  handler : (@focus.ShortcutContext) -> Unit,
+  target~ : @focus.ShortcutScope = @focus.ShortcutScope::Global,
+  priority~ : Int32 = 0,
+  ignore_during_ime~ : Bool = true,
+  scope? : @delta.OwnerScope,
+) -> @focus.ShortcutId {
+  self.register_shortcut(
+    combo,
+    handler,
+    target~,
+    priority~,
+    ignore_during_ime~,
+    editor_filter=@focus.EditorShortcutFilter::AllowPrimaryCommandOnly,
+    scope?,
   )
 }
 
@@ -799,6 +901,7 @@ pub fn split_pane(
   ctx : ViewCtx,
   config~ : @widgets.SplitPaneConfig,
   on_change~ : ((@widgets.SplitPaneGeometry) -> Unit)? = None,
+  container_size? : () -> (Double, Double),
   pane_a? : (ViewCtx) -> Unit,
   pane_b? : (ViewCtx) -> Unit,
 ) -> Result[@widgets.SplitPane, @widgets.WidgetError] {
@@ -818,6 +921,29 @@ pub fn split_pane(
     Ok(sp) => sp
     Err(e) => return Err(e)
   }
+  ctx.attach_existing_layout_and_scene(
+    split.root_layout(),
+    split.root_scene(),
+    split.scope(),
+  )
+  match container_size {
+    Some(get_size) =>
+      split.bind_container_size(get_size, scheduler=ctx.scheduler())
+    None => ()
+  }
+  let core_ref = ctx.core
+  let pa_l = split.pane_a_layout()
+  let pa_s = split.pane_a_scene()
+  let pb_l = split.pane_b_layout()
+  let pb_s = split.pane_b_scene()
+  split
+  .scope()
+  .on_cleanup(() => {
+    core_ref.release_layout_slot_root(pa_l)
+    core_ref.release_scene_slot_root(pa_s)
+    core_ref.release_layout_slot_root(pb_l)
+    core_ref.release_scene_slot_root(pb_s)
+  })
   match pane_a {
     Some(build_a) => {
       let a_ctx = ctx
@@ -855,6 +981,7 @@ pub fn scroll_view(
   config~ : @widgets.ScrollViewConfig,
   on_scroll~ : ((Double, Double) -> Unit)? = None,
   on_cursor_change~ : ((@wire.CursorKind) -> Unit)? = None,
+  viewport_size? : () -> (Double, Double),
   content? : (ViewCtx) -> Unit,
 ) -> Result[@widgets.ScrollView, @widgets.WidgetError] {
   let sv = match
@@ -874,7 +1001,26 @@ pub fn scroll_view(
     Ok(s) => s
     Err(e) => return Err(e)
   }
+  ctx.attach_existing_layout_and_scene(
+    sv.root_layout(),
+    sv.root_scene(),
+    sv.scope(),
+  )
+  let core_ref = ctx.core
+  let sv_cl = sv.content_layout()
+  let sv_cs = sv.content_scene()
+  sv
+  .scope()
+  .on_cleanup(() => {
+    core_ref.release_layout_slot_root(sv_cl)
+    core_ref.release_scene_slot_root(sv_cs)
+  })
   ctx.register_scroll_view(sv, scope=sv.scope())
+  match viewport_size {
+    Some(get_size) =>
+      sv.bind_viewport_size(get_size, scheduler=ctx.scheduler())
+    None => ()
+  }
   match content {
     Some(build_content) => {
       let content_ctx = ctx
@@ -997,6 +1143,47 @@ pub fn MountedTextEditor::bind_secure(
         )
       })
       ed.bind_secure_effect.val = Some(eff)
+    }
+    None => ()
+  }
+}
+
+///|
+/// Reactively binds this editor's `EditorViewStyle` via
+/// `@delta.autorun_with_options` on the session scheduler. Color-only theme
+/// transitions preserve text, scroll offset, caret, selection, Undo/Redo
+/// history, and active IME composition without dirtying layout. Calling
+/// `bind_style` again disposes the previous binding effect. Safe no-op on a
+/// dead scope, disposed view, or disposed session.
+pub fn MountedTextEditor::bind_style(
+  self : MountedTextEditor,
+  getter : () -> @editor.EditorViewStyle,
+) -> Unit {
+  if !self.owner.is_alive() || !self.view.is_alive() || self.core.disposed {
+    return
+  }
+  match self.core.find_editor(self.editor_id) {
+    Some(ed) => {
+      match ed.bind_style_effect.val {
+        Some(prev) => {
+          prev.dispose()
+          ed.bind_style_effect.val = None
+        }
+        None => ()
+      }
+      let view = self.view
+      let eff = self.owner.with_scope(() => {
+        @delta.autorun_with_options(
+          self.core.rt,
+          scheduler=self.core.scheduler,
+          _ctx => {
+            if view.is_alive() {
+              view.set_style(getter())
+            }
+          },
+        )
+      })
+      ed.bind_style_effect.val = Some(eff)
     }
     None => ()
   }
@@ -1159,19 +1346,28 @@ pub fn text_editor(
     focused~,
     scope=ctx.owner,
   )
+  ctx.attach_existing_layout_and_scene(
+    view.layout_box(),
+    view.scene_root(),
+    ctx.owner,
+  )
   ignore(ctx.core.focus.set_scene_node(focus_id, Some(view.scene_root())))
   if focused {
     ignore(ctx.core.focus.focus(focus_id))
   }
   let editor_id = ctx.register_editor_with_id(focus_id, view)
   let core = ctx.core
+  let a11y_action_mask = if view.is_read_only() {
+    @a11y.A11Y_ACTION_MASK_FOCUS
+  } else {
+    @a11y.A11Y_ACTION_MASK_FOCUS | @a11y.A11Y_ACTION_MASK_SET_VALUE
+  }
   let a11y_id = ctx.register_a11y(
     @a11y.A11yNodeOptions::new(
       a11y_role,
       name=a11y_name,
       value=view.rendered_display_text(),
-      action_mask=@a11y.A11Y_ACTION_MASK_FOCUS |
-        @a11y.A11Y_ACTION_MASK_SET_VALUE,
+      action_mask=a11y_action_mask,
       selection_start=view.state().selected_range().start,
       selection_end=view.state().selected_range().end,
       scene_node=view.scene_root(),
@@ -1183,7 +1379,7 @@ pub fn text_editor(
       match act {
         Focus => core.focus.focus(focus_id)
         SetValue(next_text) =>
-          if view.is_alive() {
+          if view.is_alive() && !view.is_read_only() {
             core.with_editor_user_edit(
               editor_id,
               check_deferred_sync=false,
@@ -1255,6 +1451,11 @@ pub fn[T, K : Hash + Eq] virtual_list(
       on_error~,
     ) {
     Ok(list) => {
+      ctx.attach_existing_layout_and_scene(
+        list.viewport_layout(),
+        list.viewport_scene(),
+        list.scope(),
+      )
       ctx.core.register_virtual_container(
         list.scope(),
         max_passes=list.max_height_convergence_passes(),
@@ -1320,6 +1521,11 @@ pub fn[T, K : Hash + Eq] virtual_table(
       on_error~,
     ) {
     Ok(table) => {
+      ctx.attach_existing_layout_and_scene(
+        table.root_layout(),
+        table.root_scene(),
+        table.scope(),
+      )
       ctx.core.register_virtual_container(
         table.scope(),
         max_passes=table.max_height_convergence_passes(),
@@ -1345,12 +1551,13 @@ pub fn[T, K : Hash + Eq] virtual_table(
 /// `delegate_scroll_offset=true`.
 pub fn[T, K : Hash + Eq] virtual_tree(
   ctx : ViewCtx,
-  roots~ : Array[@virtual.TreeNodeInput[T, K]],
+  roots~ : Array[@virtual.TreeNodeInput[T, K]] = [],
   config~ : @virtual.VirtualTreeConfig,
   render_row~ : (@virtual.TreeRowCtx[T, K]) -> Unit,
   estimate_height~ : ((T, Int32) -> Double)? = None,
   wheel_scroll? : Bool,
   viewport_size? : () -> (Double, Double),
+  bind_roots? : () -> Array[@virtual.TreeNodeInput[T, K]],
   on_error~ : ((@virtual.VirtualTreeError[K]) -> Unit)? = None,
 ) -> Result[@virtual.VirtualTree[T, K], @virtual.VirtualTreeError[K]] {
   let enable_wheel = match wheel_scroll {
@@ -1378,6 +1585,11 @@ pub fn[T, K : Hash + Eq] virtual_tree(
       on_error~,
     ) {
     Ok(tree) => {
+      ctx.attach_existing_layout_and_scene(
+        tree.viewport_layout(),
+        tree.viewport_scene(),
+        tree.scope(),
+      )
       ctx.core.register_virtual_container(
         tree.scope(),
         max_passes=tree.max_height_convergence_passes(),
@@ -1387,6 +1599,11 @@ pub fn[T, K : Hash + Eq] virtual_tree(
       match viewport_size {
         Some(get_size) =>
           tree.bind_viewport_size(get_size, scheduler=ctx.scheduler())
+        None => ()
+      }
+      match bind_roots {
+        Some(get_roots) =>
+          tree.bind_roots(get_roots, scheduler=ctx.scheduler())
         None => ()
       }
       Ok(tree)
@@ -1470,6 +1687,20 @@ pub fn overlay_layer(
     ) {
     Ok(ol) => ol
     Err(e) => return Err(e)
+  }
+  match layer.root_layout() {
+    Some(rl) =>
+      ctx.attach_existing_layout_and_scene(
+        rl,
+        layer.root_scene(),
+        layer.scope(),
+      )
+    None =>
+      ctx.attach_existing_layout_and_scene(
+        @layout.LayoutNodeId::invalid(),
+        layer.root_scene(),
+        layer.scope(),
+      )
   }
   ctx.register_overlay_layer(layer, scope=layer.scope())
   ignore(

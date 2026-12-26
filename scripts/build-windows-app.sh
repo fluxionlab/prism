@@ -330,6 +330,7 @@ if [[ ! -s "$WORK_DIR/moon.work" || ! -s "$WORK_DIR/wrapper/moon.mod" || ! -s "$
 fi
 
 echo "==> [build-windows-app] Building single release foreign_library archive..."
+bash "$SCRIPT_DIR/invalidate-stale-native-stubs.sh" --source-root "$PRISM_ROOT" --build-root "$WORK_DIR"
 BUILD_JSON="$TMP_BUILD_DIR/wrapper_build.json"
 if ! (cd "$WORK_DIR" && moon build --target native --release --output-json ./wrapper >"$BUILD_JSON"); then
   cat "$BUILD_JSON" >&2 || true

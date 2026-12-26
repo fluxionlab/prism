@@ -837,6 +837,19 @@ pub fn A11yTree::reparent_node(
 }
 
 ///|
+/// Returns a copy of `id`'s raw direct child accessibility node ids in tree order
+/// (empty array if `id` is not alive).
+pub fn A11yTree::children(
+  self : A11yTree,
+  id : A11yNodeId,
+) -> Array[A11yNodeId] {
+  match self.nodes.get(id.raw) {
+    Some(entry) => entry.children.copy()
+    None => []
+  }
+}
+
+///|
 /// Reorders the children of `parent` to match `ordered_children` (must be an exact
 /// permutation of `parent`'s current children). Only marks `parent` dirty when order changes.
 pub fn A11yTree::reorder_children(

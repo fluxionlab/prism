@@ -47,6 +47,7 @@ pub struct ContextMenu {
 pub fn ContextMenu::backdrop_policy(Self) -> BackdropPolicy
 pub fn ContextMenu::bind_key_navigation(Self, @focus.FocusManager, target? : @focus.FocusId, scope? : @core.OwnerScope) -> @focus.KeyListenerId
 pub fn ContextMenu::bind_right_click_trigger(Self, @math.SceneNodeId, (@input.PointerEvent) -> Array[ContextMenuItem], placement? : OverlayPlacement, scope? : @core.OwnerScope) -> @input.ListenerHandle
+pub fn ContextMenu::bind_theme_colors(Self, () -> ContextMenuThemeColors, scheduler? : &@core.Scheduler) -> Unit
 pub fn ContextMenu::close(Self) -> Bool
 pub fn ContextMenu::current_placement(Self) -> OverlayPlacement?
 pub fn ContextMenu::current_rect(Self) -> @math.Rect?
@@ -70,7 +71,9 @@ pub fn ContextMenu::panel_scene(Self) -> @math.SceneNodeId?
 pub fn ContextMenu::scope(Self) -> @core.OwnerScope
 pub fn ContextMenu::scrim_scene(Self) -> @math.SceneNodeId?
 pub fn ContextMenu::set_highlighted_item(Self, String?) -> Bool
+pub fn ContextMenu::set_theme_colors(Self, ContextMenuThemeColors) -> Unit
 pub fn ContextMenu::stats(Self) -> ContextMenuStats
+pub fn ContextMenu::theme_colors(Self) -> ContextMenuThemeColors
 pub fn ContextMenu::try_new(OverlayLayer, owner~ : @core.OwnerScope, config? : ContextMenuConfig, on_select? : ((String) -> Unit)?, on_open? : ((@math.Rect, OverlayPlacement) -> Unit)?, on_close? : ((OverlayDismissReason) -> Unit)?) -> Result[Self, WidgetError]
 
 #derive(Eq, @debug.Debug)
@@ -128,6 +131,22 @@ pub(all) struct ContextMenuStats {
   disabled_click_count : Int32
 }
 
+#derive(Eq, @debug.Debug)
+pub(all) struct ContextMenuThemeColors {
+  background_color : @math.Color
+  item_color : @math.Color
+  hover_color : @math.Color
+  disabled_color : @math.Color
+  separator_color : @math.Color
+  border_color : @math.Color?
+  text_color : @math.Color
+  disabled_text_color : @math.Color
+  shortcut_color : @math.Color
+  check_color : @math.Color
+}
+pub fn ContextMenuThemeColors::from_config(ContextMenuConfig) -> Self
+pub fn ContextMenuThemeColors::new(background_color? : @math.Color, item_color? : @math.Color, hover_color? : @math.Color, disabled_color? : @math.Color, separator_color? : @math.Color, border_color? : @math.Color?, text_color? : @math.Color, disabled_text_color? : @math.Color, shortcut_color? : @math.Color, check_color? : @math.Color) -> Self
+
 pub struct CursorRegistry {
   // private fields
 }
@@ -157,6 +176,7 @@ pub fn OverlayLayer::anchor_world_rect(Self, @math.SceneNodeId, local_rect? : @m
 pub fn OverlayLayer::base_z_index(Self) -> Int32
 pub fn OverlayLayer::clock_ms(Self) -> Int64
 pub fn OverlayLayer::dispose(Self) -> Unit
+pub fn OverlayLayer::has_pending_auto_size(Self) -> Bool
 pub fn OverlayLayer::has_pending_timers(Self) -> Bool
 pub fn OverlayLayer::invalidate_text_measurements(Self) -> Unit
 pub fn OverlayLayer::is_disposed(Self) -> Bool
@@ -166,6 +186,7 @@ pub fn OverlayLayer::root_scene(Self) -> @math.SceneNodeId
 pub fn OverlayLayer::scope(Self) -> @core.OwnerScope
 pub fn OverlayLayer::set_clock_ms(Self, Int64) -> Unit
 pub fn OverlayLayer::set_viewport(Self, @math.Rect) -> Unit
+pub fn OverlayLayer::sync_auto_sized_overlays(Self) -> Bool
 pub fn OverlayLayer::sync_layout(Self, &@text.TextMeasurer, scale_factor? : Double) -> Int32
 pub fn OverlayLayer::tick(Self, Int64) -> Bool
 pub fn OverlayLayer::track_text_node(Self, @geom.LayoutNodeId, @core.OwnerScope) -> Unit
@@ -205,22 +226,27 @@ pub struct Popover {
   // private fields
 }
 pub fn Popover::backdrop_policy(Self) -> BackdropPolicy
-pub fn Popover::bind_trigger(Self, @math.SceneNodeId, button? : @input.MouseButton, placement? : OverlayPlacement, toggle? : Bool, scope? : @core.OwnerScope, mount_content? : (@core.OwnerScope, @math.SceneNodeId, @math.Rect) -> Unit) -> @input.ListenerHandle
+pub fn Popover::bind_theme_colors(Self, () -> PopoverThemeColors, scheduler? : &@core.Scheduler) -> Unit
+pub fn Popover::bind_trigger(Self, @math.SceneNodeId, button? : @input.MouseButton, placement? : OverlayPlacement, toggle? : Bool, scope? : @core.OwnerScope, mount_content? : (@core.OwnerScope, @math.SceneNodeId, @math.Rect) -> Unit, mount_layout_content? : (@core.OwnerScope, @geom.LayoutNodeId, @math.SceneNodeId, @math.Rect) -> Unit) -> @input.ListenerHandle
 pub fn Popover::close(Self) -> Bool
 pub fn Popover::current_placement(Self) -> OverlayPlacement?
 pub fn Popover::current_rect(Self) -> @math.Rect?
 pub fn Popover::dispose(Self) -> Unit
 pub fn Popover::is_disposed(Self) -> Bool
 pub fn Popover::is_open(Self) -> Bool
-pub fn Popover::open_at_anchor(Self, @math.Rect, placement? : OverlayPlacement, opening_event? : @input.PointerEvent, mount_content? : (@core.OwnerScope, @math.SceneNodeId, @math.Rect) -> Unit) -> OverlayPlacementResult?
-pub fn Popover::open_at_point(Self, @math.Vec2, placement? : OverlayPlacement, opening_event? : @input.PointerEvent, mount_content? : (@core.OwnerScope, @math.SceneNodeId, @math.Rect) -> Unit) -> OverlayPlacementResult?
-pub fn Popover::open_for_node(Self, @math.SceneNodeId, local_rect? : @math.Rect, placement? : OverlayPlacement, opening_event? : @input.PointerEvent, mount_content? : (@core.OwnerScope, @math.SceneNodeId, @math.Rect) -> Unit) -> OverlayPlacementResult?
+pub fn Popover::open_at_anchor(Self, @math.Rect, placement? : OverlayPlacement, opening_event? : @input.PointerEvent, mount_content? : (@core.OwnerScope, @math.SceneNodeId, @math.Rect) -> Unit, mount_layout_content? : (@core.OwnerScope, @geom.LayoutNodeId, @math.SceneNodeId, @math.Rect) -> Unit) -> OverlayPlacementResult?
+pub fn Popover::open_at_point(Self, @math.Vec2, placement? : OverlayPlacement, opening_event? : @input.PointerEvent, mount_content? : (@core.OwnerScope, @math.SceneNodeId, @math.Rect) -> Unit, mount_layout_content? : (@core.OwnerScope, @geom.LayoutNodeId, @math.SceneNodeId, @math.Rect) -> Unit) -> OverlayPlacementResult?
+pub fn Popover::open_for_node(Self, @math.SceneNodeId, local_rect? : @math.Rect, placement? : OverlayPlacement, opening_event? : @input.PointerEvent, mount_content? : (@core.OwnerScope, @math.SceneNodeId, @math.Rect) -> Unit, mount_layout_content? : (@core.OwnerScope, @geom.LayoutNodeId, @math.SceneNodeId, @math.Rect) -> Unit) -> OverlayPlacementResult?
 pub fn Popover::open_scope(Self) -> @core.OwnerScope?
+pub fn Popover::panel_layout(Self) -> @geom.LayoutNodeId?
 pub fn Popover::panel_scene(Self) -> @math.SceneNodeId?
 pub fn Popover::reposition(Self, @math.Rect, placement? : OverlayPlacement) -> OverlayPlacementResult?
 pub fn Popover::scope(Self) -> @core.OwnerScope
 pub fn Popover::scrim_scene(Self) -> @math.SceneNodeId?
+pub fn Popover::set_theme_colors(Self, PopoverThemeColors) -> Unit
 pub fn Popover::stats(Self) -> PopoverStats
+pub fn Popover::sync_auto_size(Self, &@text.TextMeasurer, scale_factor? : Double) -> OverlayPlacementResult?
+pub fn Popover::theme_colors(Self) -> PopoverThemeColors
 pub fn Popover::try_new(OverlayLayer, owner~ : @core.OwnerScope, config~ : PopoverConfig, on_open? : ((@math.Rect, OverlayPlacement) -> Unit)?, on_close? : ((OverlayDismissReason) -> Unit)?) -> Result[Self, WidgetError]
 
 #derive(Eq, @debug.Debug)
@@ -237,8 +263,11 @@ pub struct PopoverConfig {
   corner_radius : Double
   panel_cursor : @wire.CursorKind
   scrim_cursor : @wire.CursorKind
+  auto_size : Bool
+  max_width : Double?
+  max_height : Double?
 }
-pub fn PopoverConfig::new(width~ : Double, height~ : Double, placement? : OverlayPlacement, offset? : Double, padding? : Double, backdrop? : BackdropPolicy, dismiss_on_outside_click? : Bool, background_color? : @math.Color, border_color? : @math.Color?, corner_radius? : Double, panel_cursor? : @wire.CursorKind, scrim_cursor? : @wire.CursorKind) -> Self
+pub fn PopoverConfig::new(width? : Double, height? : Double, placement? : OverlayPlacement, offset? : Double, padding? : Double, backdrop? : BackdropPolicy, dismiss_on_outside_click? : Bool, background_color? : @math.Color, border_color? : @math.Color?, corner_radius? : Double, panel_cursor? : @wire.CursorKind, scrim_cursor? : @wire.CursorKind, auto_size? : Bool, max_width? : Double?, max_height? : Double?) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) struct PopoverStats {
@@ -246,6 +275,14 @@ pub(all) struct PopoverStats {
   close_count : Int32
   outside_dismiss_count : Int32
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) struct PopoverThemeColors {
+  background_color : @math.Color
+  border_color : @math.Color?
+}
+pub fn PopoverThemeColors::from_config(PopoverConfig) -> Self
+pub fn PopoverThemeColors::new(background_color? : @math.Color, border_color? : @math.Color?) -> Self
 
 #derive(Eq, Hash, @debug.Debug)
 pub(all) enum ScrollAxis {
@@ -257,7 +294,8 @@ pub struct ScrollView {
   // private fields
 }
 pub fn ScrollView::active_drag_axis(Self) -> ScrollAxis?
-pub fn ScrollView::bind_viewport_size(Self, () -> (Double, Double)) -> Unit
+pub fn ScrollView::bind_theme_colors(Self, () -> ScrollViewThemeColors, scheduler? : &@core.Scheduler) -> Unit
+pub fn ScrollView::bind_viewport_size(Self, () -> (Double, Double), scheduler? : &@core.Scheduler) -> Unit
 pub fn ScrollView::content_height(Self) -> Double
 pub fn ScrollView::content_layout(Self) -> @geom.LayoutNodeId
 pub fn ScrollView::content_scene(Self) -> @math.SceneNodeId
@@ -280,6 +318,7 @@ pub fn ScrollView::scroll_x(Self) -> Double
 pub fn ScrollView::scroll_y(Self) -> Double
 pub fn ScrollView::set_content_size(Self, Double, Double) -> Unit
 pub fn ScrollView::set_scroll_offset(Self, Double, Double) -> (Double, Double)
+pub fn ScrollView::set_theme_colors(Self, ScrollViewThemeColors) -> Unit
 pub fn ScrollView::set_viewport_size(Self, Double, Double) -> Unit
 pub fn ScrollView::stats(Self) -> ScrollViewStats
 pub fn ScrollView::step_smooth_scroll(Self, factor? : Double) -> Bool
@@ -289,6 +328,7 @@ pub fn ScrollView::sync_layout(Self, &@text.TextMeasurer, scale_factor? : Double
 pub fn ScrollView::sync_layout_from_root(Self, @geom.LayoutNodeId, Double, Double, &@text.TextMeasurer, scale_factor? : Double) -> Int32
 pub fn ScrollView::target_scroll_x(Self) -> Double
 pub fn ScrollView::target_scroll_y(Self) -> Double
+pub fn ScrollView::theme_colors(Self) -> ScrollViewThemeColors
 pub fn ScrollView::try_new(@core.Runtime, @layout.LayoutEngine, @scene.SceneGraph, @input.PointerRouter, owner~ : @core.OwnerScope, config~ : ScrollViewConfig, parent_layout? : @geom.LayoutNodeId, parent_scene? : @math.SceneNodeId, cursors? : CursorRegistry, cursor_pointer_id? : Int32, on_scroll? : ((Double, Double) -> Unit)?, on_cursor_change? : ((@wire.CursorKind) -> Unit)?) -> Result[Self, WidgetError]
 pub fn ScrollView::v_thumb_scene(Self) -> @math.SceneNodeId
 pub fn ScrollView::v_track_scene(Self) -> @math.SceneNodeId
@@ -332,6 +372,14 @@ pub(all) struct ScrollViewStats {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) struct ScrollViewThemeColors {
+  track_color : @math.Color
+  thumb_color : @math.Color
+}
+pub fn ScrollViewThemeColors::from_config(ScrollViewConfig) -> Self
+pub fn ScrollViewThemeColors::new(track_color? : @math.Color, thumb_color? : @math.Color) -> Self
+
+#derive(Eq, @debug.Debug)
 pub(all) struct ScrollbarMetrics {
   visible : Bool
   track_length : Double
@@ -359,7 +407,9 @@ pub struct SplitPane {
   // private fields
 }
 pub fn SplitPane::active_drag_pointer(Self) -> Int32?
-pub fn SplitPane::bind_container_size(Self, () -> (Double, Double)) -> Unit
+pub fn SplitPane::bind_container_size(Self, () -> (Double, Double), scheduler? : &@core.Scheduler) -> Unit
+pub fn SplitPane::bind_second_visible(Self, () -> Bool, scheduler? : &@core.Scheduler) -> Unit
+pub fn SplitPane::bind_theme_colors(Self, () -> SplitPaneThemeColors, scheduler? : &@core.Scheduler) -> Unit
 pub fn SplitPane::direction(Self) -> SplitDirection
 pub fn SplitPane::dispose(Self) -> Unit
 pub fn SplitPane::divider_cursor(Self) -> @wire.CursorKind
@@ -372,6 +422,7 @@ pub fn SplitPane::height(Self) -> Double
 pub fn SplitPane::is_collapsed(Self) -> Bool
 pub fn SplitPane::is_disposed(Self) -> Bool
 pub fn SplitPane::is_dragging(Self) -> Bool
+pub fn SplitPane::is_second_visible(Self) -> Bool
 pub fn SplitPane::pane_a_height(Self) -> Double
 pub fn SplitPane::pane_a_layout(Self) -> @geom.LayoutNodeId
 pub fn SplitPane::pane_a_scene(Self) -> @math.SceneNodeId
@@ -386,10 +437,15 @@ pub fn SplitPane::root_scene(Self) -> @math.SceneNodeId
 pub fn SplitPane::scope(Self) -> @core.OwnerScope
 pub fn SplitPane::second_size(Self) -> Double
 pub fn SplitPane::set_first_size(Self, Double, allow_collapse? : Bool) -> Double
+pub fn SplitPane::set_second_size(Self, Double, allow_collapse? : Bool) -> Double
+pub fn SplitPane::set_second_visible(Self, Bool) -> Unit
 pub fn SplitPane::set_size(Self, Double, Double) -> Unit
+pub fn SplitPane::set_theme_colors(Self, SplitPaneThemeColors) -> Unit
+pub fn SplitPane::sized_pane(Self) -> SplitSizedPane
 pub fn SplitPane::sync_clips(Self) -> Unit
 pub fn SplitPane::sync_layout(Self, &@text.TextMeasurer, scale_factor? : Double) -> Int32
 pub fn SplitPane::sync_layout_from_root(Self, @geom.LayoutNodeId, Double, Double, &@text.TextMeasurer, scale_factor? : Double) -> Int32
+pub fn SplitPane::theme_colors(Self) -> SplitPaneThemeColors
 pub fn SplitPane::try_new(@core.Runtime, @layout.LayoutEngine, @scene.SceneGraph, @input.PointerRouter, owner~ : @core.OwnerScope, config~ : SplitPaneConfig, parent_layout? : @geom.LayoutNodeId, parent_scene? : @math.SceneNodeId, cursors? : CursorRegistry, on_change? : ((SplitPaneGeometry) -> Unit)?) -> Result[Self, WidgetError]
 pub fn SplitPane::width(Self) -> Double
 
@@ -407,8 +463,10 @@ pub struct SplitPaneConfig {
   collapse_threshold : Double?
   clip_panes : Bool
   divider_color : @math.Color
+  sized_pane : SplitSizedPane
+  second_visible : Bool
 }
-pub fn SplitPaneConfig::new(direction? : SplitDirection, width~ : Double, height~ : Double, initial_size~ : Double, default_size? : Double?, min_first? : Double, max_first? : Double?, min_second? : Double, divider_size? : Double, collapse_threshold? : Double?, clip_panes? : Bool, divider_color? : @math.Color) -> Self
+pub fn SplitPaneConfig::new(direction? : SplitDirection, width~ : Double, height~ : Double, initial_size~ : Double, default_size? : Double?, min_first? : Double, max_first? : Double?, min_second? : Double, divider_size? : Double, collapse_threshold? : Double?, clip_panes? : Bool, divider_color? : @math.Color, sized_pane? : SplitSizedPane, second_visible? : Bool) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) struct SplitPaneGeometry {
@@ -421,11 +479,25 @@ pub(all) struct SplitPaneGeometry {
   second_rect : @math.Rect
 }
 
+#derive(Eq, @debug.Debug)
+pub(all) struct SplitPaneThemeColors {
+  divider_color : @math.Color
+}
+pub fn SplitPaneThemeColors::from_config(SplitPaneConfig) -> Self
+pub fn SplitPaneThemeColors::new(divider_color? : @math.Color) -> Self
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum SplitSizedPane {
+  First
+  Second
+}
+
 pub struct Tooltip {
   // private fields
 }
 pub fn Tooltip::active_text(Self) -> String?
 pub fn Tooltip::active_trigger(Self) -> @math.SceneNodeId?
+pub fn Tooltip::bind_theme_colors(Self, () -> TooltipThemeColors, scheduler? : &@core.Scheduler) -> Unit
 pub fn Tooltip::bind_trigger(Self, @math.SceneNodeId, text~ : String, size? : @math.Size, placement? : OverlayPlacement, scope? : @core.OwnerScope) -> Bool
 pub fn Tooltip::cancel(Self) -> Bool
 pub fn Tooltip::current_placement(Self) -> OverlayPlacement?
@@ -437,12 +509,16 @@ pub fn Tooltip::is_pending(Self) -> Bool
 pub fn Tooltip::notify_enter(Self, @math.SceneNodeId, text~ : String, now_ms~ : Int64, pointer_id? : Int32, size? : @math.Size, placement? : OverlayPlacement) -> TooltipPhase
 pub fn Tooltip::now_ms(Self) -> Int64
 pub fn Tooltip::phase(Self) -> TooltipPhase
+pub fn Tooltip::popup_layout(Self) -> @geom.LayoutNodeId?
 pub fn Tooltip::popup_scene(Self) -> @math.SceneNodeId?
 pub fn Tooltip::reposition(Self) -> OverlayPlacementResult?
 pub fn Tooltip::scope(Self) -> @core.OwnerScope
+pub fn Tooltip::set_theme_colors(Self, TooltipThemeColors) -> Unit
 pub fn Tooltip::set_time_ms(Self, Int64) -> Unit
 pub fn Tooltip::stats(Self) -> TooltipStats
+pub fn Tooltip::sync_auto_size(Self, &@text.TextMeasurer, scale_factor? : Double) -> OverlayPlacementResult?
 pub fn Tooltip::text_scene(Self) -> @math.SceneNodeId?
+pub fn Tooltip::theme_colors(Self) -> TooltipThemeColors
 pub fn Tooltip::tick(Self, Int64) -> TooltipPhase
 pub fn Tooltip::try_new(OverlayLayer, owner~ : @core.OwnerScope, config? : TooltipConfig, initial_time_ms? : Int64, clock? : (() -> Int64)?, on_open? : ((String, @math.Rect, OverlayPlacement) -> Unit)?, on_close? : ((TooltipCancelReason) -> Unit)?) -> Result[Self, WidgetError]
 
@@ -473,8 +549,11 @@ pub struct TooltipConfig {
   shadows : Array[@primitive.BoxShadow]
   text_style : @text.TextStyle
   text_color : @math.Color
+  auto_size : Bool
+  max_width : Double?
+  max_height : Double?
 }
-pub fn TooltipConfig::new(delay_ms? : Int64, width? : Double, height? : Double, placement? : OverlayPlacement, offset? : Double, padding? : Double, content_padding_x? : Double, content_padding_y? : Double, background_color? : @math.Color, border_color? : @math.Color?, corner_radius? : Double, shadows? : Array[@primitive.BoxShadow], text_style? : @text.TextStyle, text_color? : @math.Color) -> Self
+pub fn TooltipConfig::new(delay_ms? : Int64, width? : Double, height? : Double, placement? : OverlayPlacement, offset? : Double, padding? : Double, content_padding_x? : Double, content_padding_y? : Double, background_color? : @math.Color, border_color? : @math.Color?, corner_radius? : Double, shadows? : Array[@primitive.BoxShadow], text_style? : @text.TextStyle, text_color? : @math.Color, auto_size? : Bool, max_width? : Double?, max_height? : Double?) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) enum TooltipPhase {
@@ -490,6 +569,15 @@ pub(all) struct TooltipStats {
   cancel_count : Int32
   close_count : Int32
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TooltipThemeColors {
+  background_color : @math.Color
+  border_color : @math.Color?
+  text_color : @math.Color
+}
+pub fn TooltipThemeColors::from_config(TooltipConfig) -> Self
+pub fn TooltipThemeColors::new(background_color? : @math.Color, border_color? : @math.Color?, text_color? : @math.Color) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) enum WidgetError {

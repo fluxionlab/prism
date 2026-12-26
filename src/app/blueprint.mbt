@@ -126,6 +126,7 @@ priv struct RegisteredEditor {
   on_submit : @delta.ScopedAction
   bind_value_effect : Ref[@delta.EffectHandle?]
   bind_secure_effect : Ref[@delta.EffectHandle?]
+  bind_style_effect : Ref[@delta.EffectHandle?]
   mut seen_view_committed_seq : Int64
   mut seen_view_display_seq : Int64
 }
@@ -177,6 +178,9 @@ priv struct AppCore {
   system_dark : @delta.Atom[Bool]
   window_appearance : @delta.Atom[WindowAppearance]
   text_nodes : Map[@layout.LayoutNodeId, Unit]
+  layout_slot_roots : Map[@layout.LayoutNodeId, TreeSlotNode[@layout.LayoutNodeId]]
+  scene_slot_roots : Map[@locus.SceneNodeId, TreeSlotNode[@locus.SceneNodeId]]
+  a11y_slot_roots : Map[@a11y.A11yNodeId, TreeSlotNode[@a11y.A11yNodeId]]
   editors : Array[RegisteredEditor]
   overlay_layers : Array[RegisteredOverlayLayer]
   scroll_views : Array[RegisteredScrollView]
@@ -209,6 +213,7 @@ priv struct AppCore {
   mut next_user_timer_seq : Int64
   mut active_pointer_id : Int32
   mut next_hook_id : Int32
+  mut next_slot_id : Int32
 }
 
 ///|
@@ -478,6 +483,9 @@ fn[T] AppCore::with_editor_user_edit(
 
 ///|
 fn AppCore::focused_editor(self : AppCore) -> RegisteredEditor? {
+  if self.disposed {
+    return None
+  }
   match self.focus.focused() {
     Some(fid) => {
       for ed in self.editors {
@@ -488,6 +496,35 @@ fn AppCore::focused_editor(self : AppCore) -> RegisteredEditor? {
       None
     }
     None => None
+  }
+}
+
+///|
+fn AppCore::focused_text_editor(self : AppCore) -> @editor.TextEditorView? {
+  match self.focused_editor() {
+    Some(ed) => Some(ed.view)
+    None => None
+  }
+}
+
+///|
+fn AppCore::has_focused_text_editor(self : AppCore) -> Bool {
+  self.focused_editor() is Some(_)
+}
+
+///|
+fn AppCore::has_focused_editable_text_editor(self : AppCore) -> Bool {
+  match self.focused_editor() {
+    Some(ed) => !ed.view.is_read_only()
+    None => false
+  }
+}
+
+///|
+fn AppCore::has_active_ime_composition(self : AppCore) -> Bool {
+  match self.focused_editor() {
+    Some(ed) => ed.view.state().has_marked_text()
+    None => false
   }
 }
 
@@ -527,15 +564,25 @@ fn AppCore::handle_editor_key_event(
   let mods = ev.modifiers()
   let platform = self.focus.platform()
   let key = ev.key()
+  let is_read_only = view.is_read_only()
 
   // Platform-aware shortcuts (`Cmd` on macOS, `Ctrl` on Windows)
   if @focus.ShortcutModifiers::primary().matches(platform, mods) {
     if key == @focus.KeyCode::char("z") {
+      if is_read_only {
+        return
+      }
       self.with_editor_user_edit(ed_id, () => ignore(view.undo()))
       ctx.consume()
       ctx.stop_propagation()
       return
     } else if key == @focus.KeyCode::char("y") {
+      if is_read_only {
+        return
+      }
+      if platform == @focus.PlatformKind::MacOS && !view.state().can_redo() {
+        return
+      }
       self.with_editor_user_edit(ed_id, () => ignore(view.redo()))
       ctx.consume()
       ctx.stop_propagation()
@@ -554,6 +601,9 @@ fn AppCore::handle_editor_key_event(
       ctx.stop_propagation()
       return
     } else if key == @focus.KeyCode::char("x") {
+      if is_read_only {
+        return
+      }
       self.with_editor_user_edit(ed_id, () => {
         match view.cut() {
           Some(cut_text) => ignore(self.write_clipboard(cut_text))
@@ -564,6 +614,9 @@ fn AppCore::handle_editor_key_event(
       ctx.stop_propagation()
       return
     } else if key == @focus.KeyCode::char("v") {
+      if is_read_only {
+        return
+      }
       match self.read_clipboard() {
         Some(pasted) =>
           self.with_editor_user_edit(ed_id, () => ignore(view.paste(pasted)))
@@ -576,6 +629,9 @@ fn AppCore::handle_editor_key_event(
   }
   if @focus.ShortcutModifiers::primary(shift=true).matches(platform, mods) &&
     key == @focus.KeyCode::char("z") {
+    if is_read_only {
+      return
+    }
     self.with_editor_user_edit(ed_id, () => ignore(view.redo()))
     ctx.consume()
     ctx.stop_propagation()
@@ -602,6 +658,9 @@ fn AppCore::handle_editor_key_event(
       ctx.stop_propagation()
       return
     } else if key == @focus.KeyCode::char("k") && !mods.shift() {
+      if is_read_only {
+        return
+      }
       self.with_editor_user_edit(ed_id, () => ignore(view.delete_to_line_end()))
       ctx.consume()
       ctx.stop_propagation()
@@ -623,28 +682,30 @@ fn AppCore::handle_editor_key_event(
   }
   let mut handled = false
   match key {
-    Backspace => {
-      self.with_editor_user_edit(ed_id, () => {
-        if is_mac_cmd {
-          ignore(view.delete_to_line_start())
-        } else if word_mod {
-          ignore(view.delete_word_backward())
-        } else {
-          ignore(view.delete_backward())
-        }
-      })
-      handled = true
-    }
-    Delete => {
-      self.with_editor_user_edit(ed_id, () => {
-        if word_mod {
-          ignore(view.delete_word_forward())
-        } else {
-          ignore(view.delete_forward())
-        }
-      })
-      handled = true
-    }
+    Backspace =>
+      if !is_read_only {
+        self.with_editor_user_edit(ed_id, () => {
+          if is_mac_cmd {
+            ignore(view.delete_to_line_start())
+          } else if word_mod {
+            ignore(view.delete_word_backward())
+          } else {
+            ignore(view.delete_backward())
+          }
+        })
+        handled = true
+      }
+    Delete =>
+      if !is_read_only {
+        self.with_editor_user_edit(ed_id, () => {
+          if word_mod {
+            ignore(view.delete_word_forward())
+          } else {
+            ignore(view.delete_forward())
+          }
+        })
+        handled = true
+      }
     ArrowLeft => {
       self.with_editor_user_edit(ed_id, () => {
         if is_mac_cmd {
@@ -724,29 +785,31 @@ fn AppCore::handle_editor_key_event(
         handled = true
       }
     Enter =>
-      if !view.state().is_single_line() {
-        self.with_editor_user_edit(ed_id, () => ignore(view.insert_newline()))
-        handled = true
-      } else if ev.kind() == @focus.KeyEventKind::Down &&
-        !view.state().has_marked_text() &&
-        !mods.shift() &&
-        !mods.ctrl() &&
-        !mods.alt() &&
-        !mods.meta() {
-        match self.find_editor(ed_id) {
-          Some(ed) => if ed.on_submit.run() { handled = true }
-          None => ()
+      if !is_read_only {
+        if !view.state().is_single_line() {
+          self.with_editor_user_edit(ed_id, () => ignore(view.insert_newline()))
+          handled = true
+        } else if ev.kind() == @focus.KeyEventKind::Down &&
+          !view.state().has_marked_text() &&
+          !mods.shift() &&
+          !mods.ctrl() &&
+          !mods.alt() &&
+          !mods.meta() {
+          match self.find_editor(ed_id) {
+            Some(ed) => if ed.on_submit.run() { handled = true }
+            None => ()
+          }
         }
       }
     Escape =>
-      if view.state().has_marked_text() {
+      if !is_read_only && view.state().has_marked_text() {
         self.with_editor_user_edit(ed_id, is_cancel=true, () => {
           ignore(view.cancel_composition())
         })
         handled = true
       }
     Space =>
-      if !mods.meta() && (!mods.ctrl() || mods.alt()) {
+      if !is_read_only && !mods.meta() && (!mods.ctrl() || mods.alt()) {
         let resolved_text = if !mods.ctrl() &&
           !mods.alt() &&
           ev.text().length() == 0 {
@@ -762,7 +825,8 @@ fn AppCore::handle_editor_key_event(
         }
       }
     Char(_) =>
-      if !mods.meta() &&
+      if !is_read_only &&
+        !mods.meta() &&
         (!mods.ctrl() || mods.alt()) &&
         is_printable_editor_text(ev.text()) {
         self.with_editor_user_edit(ed_id, () => {
@@ -796,6 +860,7 @@ fn AppCore::register_editor_with_id(
   let on_submit = @delta.ScopedAction::empty(self.rt, owner=scope)
   let bind_value_effect : Ref[@delta.EffectHandle?] = Ref(None)
   let bind_secure_effect : Ref[@delta.EffectHandle?] = Ref(None)
+  let bind_style_effect : Ref[@delta.EffectHandle?] = Ref(None)
   let (init_cseq, init_dseq) = view.internal_text_change_seqs()
   self.editors.push({
     id,
@@ -807,6 +872,7 @@ fn AppCore::register_editor_with_id(
     on_submit,
     bind_value_effect,
     bind_secure_effect,
+    bind_style_effect,
     seen_view_committed_seq: init_cseq,
     seen_view_display_seq: init_dseq,
   })
@@ -845,6 +911,13 @@ fn AppCore::register_editor_with_id(
       Some(eff) => {
         eff.dispose()
         bind_secure_effect.val = None
+      }
+      None => ()
+    }
+    match bind_style_effect.val {
+      Some(eff) => {
+        eff.dispose()
+        bind_style_effect.val = None
       }
       None => ()
     }
@@ -1401,6 +1474,10 @@ pub struct ViewCtx {
   priv parent_layout : @layout.LayoutNodeId
   priv parent_scene : @locus.SceneNodeId
   priv parent_a11y : @a11y.A11yNodeId
+  priv parent_focus : @focus.FocusId
+  priv layout_slot : TreeSlotNode[@layout.LayoutNodeId]
+  priv scene_slot : TreeSlotNode[@locus.SceneNodeId]
+  priv a11y_slot : TreeSlotNode[@a11y.A11yNodeId]
   priv delegated_scroll_parent : Bool
 }
 
@@ -1655,17 +1732,58 @@ pub fn ViewCtx::parent_a11y(self : ViewCtx) -> @a11y.A11yNodeId {
 }
 
 ///|
-/// Returns a derived `ViewCtx` targeting `parent` as its semantic accessibility parent.
-pub fn ViewCtx::with_a11y_parent(
+/// Returns the current hierarchical parent focus node id in this build scope
+/// (`FocusId::none()` at the window root).
+pub fn ViewCtx::parent_focus(self : ViewCtx) -> @focus.FocusId {
+  self.parent_focus
+}
+
+///|
+/// Returns a derived `ViewCtx` targeting `parent` as its hierarchical focus parent.
+pub fn ViewCtx::with_focus_parent(
   self : ViewCtx,
-  parent : @a11y.A11yNodeId,
+  parent : @focus.FocusId,
 ) -> ViewCtx {
   {
     core: self.core,
     owner: self.owner,
     parent_layout: self.parent_layout,
     parent_scene: self.parent_scene,
+    parent_a11y: self.parent_a11y,
+    parent_focus: parent,
+    layout_slot: self.layout_slot,
+    scene_slot: self.scene_slot,
+    a11y_slot: self.a11y_slot,
+    delegated_scroll_parent: self.delegated_scroll_parent,
+  }
+}
+
+///|
+/// Returns a derived `ViewCtx` targeting `parent` as its semantic accessibility parent.
+pub fn ViewCtx::with_a11y_parent(
+  self : ViewCtx,
+  parent : @a11y.A11yNodeId,
+) -> ViewCtx {
+  let next_a11y_slot = if parent == self.parent_a11y {
+    self.a11y_slot
+  } else if !self.owner.is_alive() {
+    TreeSlotNode::new_dead(self.core)
+  } else {
+    let core = self.core
+    let s = core.a11y_slot_root_for(parent).append_group(core)
+    self.owner.on_cleanup(() => s.detach(core))
+    s
+  }
+  {
+    core: self.core,
+    owner: self.owner,
+    parent_layout: self.parent_layout,
+    parent_scene: self.parent_scene,
     parent_a11y: parent,
+    parent_focus: self.parent_focus,
+    layout_slot: self.layout_slot,
+    scene_slot: self.scene_slot,
+    a11y_slot: next_a11y_slot,
     delegated_scroll_parent: self.delegated_scroll_parent,
   }
 }
@@ -1681,6 +1799,10 @@ fn ViewCtx::with_delegated_scroll_parent(
     parent_layout: self.parent_layout,
     parent_scene: self.parent_scene,
     parent_a11y: self.parent_a11y,
+    parent_focus: self.parent_focus,
+    layout_slot: self.layout_slot,
+    scene_slot: self.scene_slot,
+    a11y_slot: self.a11y_slot,
     delegated_scroll_parent: delegated,
   }
 }
@@ -1704,13 +1826,35 @@ pub fn ViewCtx::register_a11y(
     Some(s) => s
     None => self.owner
   }
-  self.core.a11y.register_node(
+  let track_in_slot = parent is None &&
+    index is None &&
+    resolved_parent == self.parent_a11y &&
+    resolved_scope.is_alive() &&
+    self.a11y_slot.alive
+  let resolved_index : Int32? = if track_in_slot {
+    Some(self.a11y_slot.prefix_count() + self.a11y_slot.leaf_count)
+  } else {
+    index
+  }
+  let aid = self.core.a11y.register_node(
     options,
     parent=resolved_parent,
-    index?,
+    index?=resolved_index,
     on_action?,
     scope=resolved_scope,
   )
+  if track_in_slot && aid.is_valid() {
+    let core = self.core
+    let leaf = self.a11y_slot.append_leaf(core, aid)
+    resolved_scope.on_cleanup(() => {
+      leaf.detach(core)
+      core.release_a11y_slot_root(aid)
+    })
+  } else if aid.is_valid() && resolved_scope.is_alive() {
+    let core = self.core
+    resolved_scope.on_cleanup(() => core.release_a11y_slot_root(aid))
+  }
+  aid
 }
 
 ///|
@@ -1939,82 +2083,36 @@ pub fn ViewCtx::register_tooltip(
 pub fn ViewCtx::component(self : ViewCtx, build : (ViewCtx) -> Unit) -> Unit {
   match self.core.rt.try_create_child_scope(owner=self.owner) {
     Some(child_scope) => {
+      let comp_layout = self.layout_slot.append_group(self.core)
+      let comp_scene = self.scene_slot.append_group(self.core)
+      let comp_a11y = self.a11y_slot.append_group(self.core)
+      let comp_focus = register_focus_group(
+        self.core,
+        self.parent_focus,
+        child_scope,
+      )
+      let core = self.core
+      child_scope.on_cleanup(() => {
+        comp_layout.detach(core)
+        comp_scene.detach(core)
+        comp_a11y.detach(core)
+      })
       let child_ctx : ViewCtx = {
         core: self.core,
         owner: child_scope,
         parent_layout: self.parent_layout,
         parent_scene: self.parent_scene,
         parent_a11y: self.parent_a11y,
+        parent_focus: comp_focus,
+        layout_slot: comp_layout,
+        scene_slot: comp_scene,
+        a11y_slot: comp_a11y,
         delegated_scroll_parent: self.delegated_scroll_parent,
       }
       self.core.rt.untrack(() => child_scope.with_scope(() => build(child_ctx)))
     }
     None => ()
   }
-}
-
-///|
-/// Conditionally mounts or disposes a Run-Once subtree inside an isolated child
-/// `@delta.OwnerScope` whenever `visible()` toggles.
-pub fn ViewCtx::mount_dynamic(
-  self : ViewCtx,
-  visible : () -> Bool,
-  build : (ViewCtx) -> Unit,
-) -> Unit {
-  let active_scope : Ref[@delta.OwnerScope?] = Ref(None)
-  let mounted : Ref[Bool] = Ref(false)
-  let parent_scope = self.owner
-  let core = self.core
-  let parent_layout = self.parent_layout
-  let parent_scene = self.parent_scene
-  let parent_a11y = self.parent_a11y
-  let delegated_scroll_parent = self.delegated_scroll_parent
-  parent_scope.on_cleanup(() => {
-    match active_scope.val {
-      Some(s) => {
-        active_scope.val = None
-        mounted.val = false
-        s.dispose()
-      }
-      None => ()
-    }
-  })
-  ignore(
-    parent_scope.with_scope(() => {
-      @delta.autorun_with_options(core.rt, scheduler=core.scheduler, _ctx => {
-        let should_mount = visible()
-        if should_mount && !mounted.val {
-          match core.rt.try_create_child_scope(owner=parent_scope) {
-            Some(child_scope) => {
-              active_scope.val = Some(child_scope)
-              mounted.val = true
-              let child_ctx : ViewCtx = {
-                core,
-                owner: child_scope,
-                parent_layout,
-                parent_scene,
-                parent_a11y,
-                delegated_scroll_parent,
-              }
-              core.rt.untrack(() => {
-                child_scope.with_scope(() => build(child_ctx))
-              })
-            }
-            None => ()
-          }
-        } else if !should_mount && mounted.val {
-          mounted.val = false
-          match active_scope.val {
-            Some(s) => {
-              active_scope.val = None
-              s.dispose()
-            }
-            None => ()
-          }
-        }
-      })
-    }),
-  )
 }
 
 ///|
@@ -2027,6 +2125,9 @@ pub struct BoxBuilder {
   priv parent_a11y : @a11y.A11yNodeId
   priv a11y_node_ref : Ref[@a11y.A11yNodeId]
   priv a11y_id_ref : Ref[String]
+  priv box_focus_group : @focus.FocusId
+  priv box_a11y_slot : TreeSlotNode[@a11y.A11yNodeId]
+  priv a11y_leaf_ref : Ref[TreeSlotNode[@a11y.A11yNodeId]?]
   priv delegated_scroll_parent : Bool
 }
 
@@ -2035,19 +2136,36 @@ pub struct BoxBuilder {
 pub fn box(ctx : ViewCtx) -> BoxBuilder {
   let a11y_node_ref = Ref(@a11y.A11yNodeId::none())
   let a11y_id_ref = Ref("")
+  let a11y_leaf_ref : Ref[TreeSlotNode[@a11y.A11yNodeId]?] = Ref(None)
   match ctx.core.rt.try_create_child_scope(owner=ctx.owner) {
     Some(scope) => {
       let scene_node = ctx.core.scene.create_node(
         visual=@locus.NodeVisual::container(),
         scope~,
       )
-      ignore(ctx.core.scene.append_child(ctx.parent_scene, scene_node))
+      ctx.attach_scene_node(scene_node, scope)
       let layout_node = ctx.core.layout.create_node(
         style=@layout.flex_column(),
         user_tag=scene_node.to_u64(),
         owner=scope,
       )
-      ignore(ctx.core.layout.append_child(ctx.parent_layout, layout_node))
+      ctx.attach_layout_node(layout_node, scope)
+      let box_a11y_slot = ctx.a11y_slot.append_group(ctx.core)
+      let box_focus_group = register_focus_group(
+        ctx.core,
+        ctx.parent_focus,
+        scope,
+      )
+      let core_ref = ctx.core
+      scope.on_cleanup(() => {
+        core_ref.release_layout_slot_root(layout_node)
+        core_ref.release_scene_slot_root(scene_node)
+        if a11y_node_ref.val.is_valid() {
+          core_ref.release_a11y_slot_root(a11y_node_ref.val)
+        }
+        box_a11y_slot.detach(core_ref)
+        a11y_leaf_ref.val = None
+      })
       {
         core: ctx.core,
         scope: Some(scope),
@@ -2056,6 +2174,9 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
         parent_a11y: ctx.parent_a11y,
         a11y_node_ref,
         a11y_id_ref,
+        box_focus_group,
+        box_a11y_slot,
+        a11y_leaf_ref,
         delegated_scroll_parent: ctx.delegated_scroll_parent,
       }
     }
@@ -2068,6 +2189,9 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
         parent_a11y: ctx.parent_a11y,
         a11y_node_ref,
         a11y_id_ref,
+        box_focus_group: @focus.FocusId::none(),
+        box_a11y_slot: TreeSlotNode::new_dead(ctx.core),
+        a11y_leaf_ref,
         delegated_scroll_parent: ctx.delegated_scroll_parent,
       }
   }
@@ -2185,21 +2309,48 @@ pub fn BoxBuilder::on_pointer(
 ///|
 /// Declares an accessibility semantics node bound to this box's scene node and scope.
 /// Subsequent `..children(...)` calls automatically parent child accessibility nodes here.
+///
+/// When `action_mask` is omitted and a live, intrinsically focusable `focus_node`
+/// is supplied, `@a11y.A11Y_ACTION_MASK_FOCUS` is merged automatically (`D-03`).
+/// Passing an explicit `action_mask` (including `0`) strictly overrides the default.
 pub fn BoxBuilder::a11y(
   self : BoxBuilder,
   role~ : @a11y.A11yRole = @a11y.A11yRole::Group,
   name~ : String = "",
   value~ : String = "",
   state_flags~ : Int32 = 0,
-  action_mask~ : Int32 = 0,
+  action_mask? : Int32,
   focus_node? : @focus.FocusId,
   is_modal~ : Bool = false,
   on_action? : (@a11y.A11yAction) -> Bool,
 ) -> Unit {
   match self.scope {
     Some(scope) if scope.is_alive() && self.scene_node.is_valid() => {
+      match self.a11y_leaf_ref.val {
+        Some(prev_leaf) => {
+          prev_leaf.detach(self.core)
+          self.a11y_leaf_ref.val = None
+        }
+        None => ()
+      }
       if self.a11y_node_ref.val.is_valid() {
+        self.core.release_a11y_slot_root(self.a11y_node_ref.val)
         ignore(self.core.a11y.unregister_node(self.a11y_node_ref.val))
+      }
+      let idx = if self.box_a11y_slot.alive {
+        Some(self.box_a11y_slot.prefix_count() + self.box_a11y_slot.leaf_count)
+      } else {
+        None
+      }
+      let resolved_action_mask = match action_mask {
+        Some(mask) => mask
+        None =>
+          match focus_node {
+            Some(fid) if fid.is_valid() &&
+              self.core.focus.is_intrinsically_focusable(fid) =>
+              @a11y.A11Y_ACTION_MASK_FOCUS
+            _ => 0
+          }
       }
       let aid = self.core.a11y.register_node(
         @a11y.A11yNodeOptions::new(
@@ -2207,17 +2358,22 @@ pub fn BoxBuilder::a11y(
           name~,
           value~,
           state_flags~,
-          action_mask~,
+          action_mask=resolved_action_mask,
           scene_node=self.scene_node,
           focus_node?,
           is_modal~,
           identifier=self.a11y_id_ref.val,
         ),
         parent=self.parent_a11y,
+        index?=idx,
         on_action?,
       )
       self.a11y_node_ref.val = aid
       if aid.is_valid() {
+        if self.box_a11y_slot.alive {
+          let leaf = self.box_a11y_slot.append_leaf(self.core, aid)
+          self.a11y_leaf_ref.val = Some(leaf)
+        }
         let a11y = self.core.a11y
         scope.on_cleanup(() => ignore(a11y.unregister_node(aid)))
       }
@@ -2253,21 +2409,44 @@ pub fn BoxBuilder::children(
   build : (ViewCtx) -> Unit,
 ) -> Unit {
   match self.scope {
-    Some(scope) if self.layout_node.is_valid() && self.scene_node.is_valid() => {
-      let next_parent_a11y = if self.a11y_node_ref.val.is_valid() {
-        self.a11y_node_ref.val
+    Some(scope) if scope.is_alive() &&
+      self.layout_node.is_valid() &&
+      self.scene_node.is_valid() => {
+      let core = self.core
+      let inner_layout_group = core
+        .layout_slot_root_for(self.layout_node)
+        .append_group(core)
+      let inner_scene_group = core
+        .scene_slot_root_for(self.scene_node)
+        .append_group(core)
+      let (next_parent_a11y, next_a11y_slot, owns_a11y_group) = if self.a11y_node_ref.val.is_valid() {
+        let g = core
+          .a11y_slot_root_for(self.a11y_node_ref.val)
+          .append_group(core)
+        (self.a11y_node_ref.val, g, true)
       } else {
-        self.parent_a11y
+        (self.parent_a11y, self.box_a11y_slot, false)
       }
+      scope.on_cleanup(() => {
+        inner_layout_group.detach(core)
+        inner_scene_group.detach(core)
+        if owns_a11y_group {
+          next_a11y_slot.detach(core)
+        }
+      })
       let child_ctx : ViewCtx = {
-        core: self.core,
+        core,
         owner: scope,
         parent_layout: self.layout_node,
         parent_scene: self.scene_node,
         parent_a11y: next_parent_a11y,
+        parent_focus: self.box_focus_group,
+        layout_slot: inner_layout_group,
+        scene_slot: inner_scene_group,
+        a11y_slot: next_a11y_slot,
         delegated_scroll_parent: self.delegated_scroll_parent,
       }
-      self.core.rt.untrack(() => scope.with_scope(() => build(child_ctx)))
+      core.rt.untrack(() => scope.with_scope(() => build(child_ctx)))
     }
     _ => ()
   }
@@ -2314,6 +2493,8 @@ pub struct TextBuilder {
   priv a11y_node_ref : Ref[@a11y.A11yNodeId]
   priv a11y_id_ref : Ref[String]
   priv a11y_effect : Ref[@delta.EffectHandle?]
+  priv text_a11y_slot : TreeSlotNode[@a11y.A11yNodeId]
+  priv a11y_leaf_ref : Ref[TreeSlotNode[@a11y.A11yNodeId]?]
   priv content_fn : @delta.ScopedCell[() -> String]
   priv text_style_ref : Ref[@layout.TextStyle]
   priv color_source : Ref[TextColorSource]
@@ -2389,6 +2570,7 @@ pub fn text(
   let pointer_events_ref = Ref(@locus.PointerEvents::Auto)
   let a11y_id_ref = Ref("")
   let a11y_effect : Ref[@delta.EffectHandle?] = Ref(None)
+  let a11y_leaf_ref : Ref[TreeSlotNode[@a11y.A11yNodeId]?] = Ref(None)
   match ctx.core.rt.try_create_child_scope(owner=ctx.owner) {
     Some(scope) => {
       let content_fn = @delta.ScopedCell::new(
@@ -2396,9 +2578,13 @@ pub fn text(
         content,
         owner=scope,
       )
+      let core_ref = ctx.core
+      let text_a11y_slot = ctx.a11y_slot.append_group(core_ref)
       scope.on_cleanup(() => {
         a11y_effect.val = None
         color_source.val = TextColorSource::Static(resolved_color)
+        text_a11y_slot.detach(core_ref)
+        a11y_leaf_ref.val = None
       })
       let scene_node = ctx.core.scene.create_node(
         visual=@locus.NodeVisual::from_text_run(
@@ -2406,7 +2592,7 @@ pub fn text(
         ),
         scope~,
       )
-      ignore(ctx.core.scene.append_child(ctx.parent_scene, scene_node))
+      ctx.attach_scene_node(scene_node, scope)
       let layout_node = ctx.core.layout.create_text_node(
         "",
         text_style=resolved_style,
@@ -2414,7 +2600,7 @@ pub fn text(
         owner=scope,
       )
       ctx.core.track_text_node(layout_node, scope)
-      ignore(ctx.core.layout.append_child(ctx.parent_layout, layout_node))
+      ctx.attach_layout_node(layout_node, scope)
       ignore(
         ctx.core.layout.bind_text(layout_node, scheduler=ctx.core.scheduler, () => {
           match content_fn.get() {
@@ -2432,6 +2618,8 @@ pub fn text(
         a11y_node_ref: Ref(@a11y.A11yNodeId::none()),
         a11y_id_ref,
         a11y_effect,
+        text_a11y_slot,
+        a11y_leaf_ref,
         content_fn,
         text_style_ref,
         color_source,
@@ -2448,6 +2636,8 @@ pub fn text(
         a11y_node_ref: Ref(@a11y.A11yNodeId::none()),
         a11y_id_ref,
         a11y_effect: Ref(None),
+        text_a11y_slot: TreeSlotNode::new_dead(ctx.core),
+        a11y_leaf_ref,
         content_fn: @delta.ScopedCell::empty(ctx.core.rt, owner=ctx.owner),
         text_style_ref,
         color_source,
@@ -2573,8 +2763,23 @@ pub fn TextBuilder::a11y(
         }
         None => ()
       }
+      match self.a11y_leaf_ref.val {
+        Some(prev_leaf) => {
+          prev_leaf.detach(self.core)
+          self.a11y_leaf_ref.val = None
+        }
+        None => ()
+      }
       if self.a11y_node_ref.val.is_valid() {
+        self.core.release_a11y_slot_root(self.a11y_node_ref.val)
         ignore(self.core.a11y.unregister_node(self.a11y_node_ref.val))
+      }
+      let idx = if self.text_a11y_slot.alive {
+        Some(
+          self.text_a11y_slot.prefix_count() + self.text_a11y_slot.leaf_count,
+        )
+      } else {
+        None
       }
       let aid = self.core.a11y.register_node(
         @a11y.A11yNodeOptions::new(
@@ -2584,11 +2789,20 @@ pub fn TextBuilder::a11y(
           identifier=self.a11y_id_ref.val,
         ),
         parent=self.parent_a11y,
+        index?=idx,
       )
       self.a11y_node_ref.val = aid
       if aid.is_valid() {
-        let a11y = self.core.a11y
-        scope.on_cleanup(() => ignore(a11y.unregister_node(aid)))
+        if self.text_a11y_slot.alive {
+          let leaf = self.text_a11y_slot.append_leaf(self.core, aid)
+          self.a11y_leaf_ref.val = Some(leaf)
+        }
+        let core_ref = self.core
+        let a11y = core_ref.a11y
+        scope.on_cleanup(() => {
+          core_ref.release_a11y_slot_root(aid)
+          ignore(a11y.unregister_node(aid))
+        })
         if bind_value {
           let content_ref = self.content_fn
           let eff = scope.with_scope(() => {
@@ -2665,10 +2879,13 @@ pub struct ButtonBuilder {
   priv layout_node : @layout.LayoutNodeId
   priv scene_node : @locus.SceneNodeId
   priv parent_a11y : @a11y.A11yNodeId
+  priv parent_focus : @focus.FocusId
   priv a11y_node_ref : Ref[@a11y.A11yNodeId]
   priv a11y_id_ref : Ref[String]
   priv a11y_effect : Ref[@delta.EffectHandle?]
   priv a11y_action_mask_ref : Ref[Int32]
+  priv button_a11y_slot : TreeSlotNode[@a11y.A11yNodeId]
+  priv a11y_leaf_ref : Ref[TreeSlotNode[@a11y.A11yNodeId]?]
   priv focus_node_ref : Ref[@focus.FocusId]
   priv focus_key_listener_ref : Ref[@focus.KeyListenerId]
   priv label_fn : @delta.ScopedCell[() -> String]
@@ -2681,8 +2898,11 @@ pub struct ButtonBuilder {
   priv normal_color : Ref[@locus.Color]
   priv normal_color_fn : @delta.ScopedCell[() -> @locus.Color]
   priv hover_color : Ref[@locus.Color]
+  priv hover_color_fn : @delta.ScopedCell[() -> @locus.Color]
   priv pressed_color : Ref[@locus.Color]
+  priv pressed_color_fn : @delta.ScopedCell[() -> @locus.Color]
   priv disabled_color : Ref[@locus.Color]
+  priv disabled_color_fn : @delta.ScopedCell[() -> @locus.Color]
   priv enabled_cursor : Ref[@wire.CursorKind]
   priv radii_ref : Ref[@locus.CornerRadii]
   priv stroke_ref : Ref[@locus.StrokeStyle?]
@@ -2699,8 +2919,11 @@ fn ButtonBuilder::install_visual_binding(self : ButtonBuilder) -> Unit {
       let normal_c = self.normal_color
       let normal_fn = self.normal_color_fn
       let hover_c = self.hover_color
+      let hover_fn = self.hover_color_fn
       let pressed_c = self.pressed_color
+      let pressed_fn = self.pressed_color_fn
       let disabled_c = self.disabled_color
+      let disabled_fn = self.disabled_color_fn
       let radii = self.radii_ref
       let stroke = self.stroke_ref
       ignore(
@@ -2710,18 +2933,26 @@ fn ButtonBuilder::install_visual_binding(self : ButtonBuilder) -> Unit {
             let is_disabled = disabled_atom.get()
             let is_pressed = pressed.get()
             let is_hovered = hovered.get()
-            let base = match normal_fn.get() {
-              Some(f) => f()
-              None => normal_c.val
-            }
             let fill_color = if is_disabled {
-              disabled_c.val
+              match disabled_fn.get() {
+                Some(f) => f()
+                None => disabled_c.val
+              }
             } else if is_pressed {
-              pressed_c.val
+              match pressed_fn.get() {
+                Some(f) => f()
+                None => pressed_c.val
+              }
             } else if is_hovered {
-              hover_c.val
+              match hover_fn.get() {
+                Some(f) => f()
+                None => hover_c.val
+              }
             } else {
-              base
+              match normal_fn.get() {
+                Some(f) => f()
+                None => normal_c.val
+              }
             }
             @locus.NodeVisual::from_box(
               @locus.BoxVisual::solid(
@@ -2815,12 +3046,25 @@ pub fn button(
   let disabled_effect : Ref[@delta.EffectHandle?] = Ref(None)
   let a11y_id_ref = Ref("")
   let a11y_effect : Ref[@delta.EffectHandle?] = Ref(None)
+  let a11y_leaf_ref : Ref[TreeSlotNode[@a11y.A11yNodeId]?] = Ref(None)
   let focus_node_ref = Ref(@focus.FocusId::none())
   let focus_key_listener_ref = Ref(@focus.KeyListenerId::none())
   match ctx.core.rt.try_create_child_scope(owner=ctx.owner) {
     Some(scope) => {
       let label_fn = @delta.ScopedCell::new(ctx.core.rt, label, owner=scope)
       let normal_color_fn : @delta.ScopedCell[() -> @locus.Color] = @delta.ScopedCell::empty(
+        ctx.core.rt,
+        owner=scope,
+      )
+      let hover_color_fn : @delta.ScopedCell[() -> @locus.Color] = @delta.ScopedCell::empty(
+        ctx.core.rt,
+        owner=scope,
+      )
+      let pressed_color_fn : @delta.ScopedCell[() -> @locus.Color] = @delta.ScopedCell::empty(
+        ctx.core.rt,
+        owner=scope,
+      )
+      let disabled_color_fn : @delta.ScopedCell[() -> @locus.Color] = @delta.ScopedCell::empty(
         ctx.core.rt,
         owner=scope,
       )
@@ -2840,13 +3084,29 @@ pub fn button(
         ),
         scope~,
       )
-      let cursors = ctx.core.cursors
+      let core_ref = ctx.core
+      let button_a11y_slot = ctx.a11y_slot.append_group(core_ref)
+      let inner_layout_slot : TreeSlotNode[@layout.LayoutNodeId] = TreeSlotNode::new_root(
+        core_ref,
+      )
+      let inner_scene_slot : TreeSlotNode[@locus.SceneNodeId] = TreeSlotNode::new_root(
+        core_ref,
+      )
+      let inner_a11y_slot : TreeSlotNode[@a11y.A11yNodeId] = TreeSlotNode::new_root(
+        core_ref,
+      )
+      let cursors = core_ref.cursors
       scope.on_cleanup(() => {
         disabled_effect.val = None
         a11y_effect.val = None
         ignore(cursors.clear_cursor(scene_node))
+        inner_layout_slot.detach(core_ref)
+        inner_scene_slot.detach(core_ref)
+        inner_a11y_slot.detach(core_ref)
+        button_a11y_slot.detach(core_ref)
+        a11y_leaf_ref.val = None
       })
-      ignore(ctx.core.scene.append_child(ctx.parent_scene, scene_node))
+      ctx.attach_scene_node(scene_node, scope)
       let default_style = @layout.flex_row()
         .with_align_items(@layout.AlignItems::Center)
         .with_justify_content(@layout.JustifyContent::Center)
@@ -2856,7 +3116,7 @@ pub fn button(
         user_tag=scene_node.to_u64(),
         owner=scope,
       )
-      ignore(ctx.core.layout.append_child(ctx.parent_layout, layout_node))
+      ctx.attach_layout_node(layout_node, scope)
       ignore(cursors.set_cursor(scene_node, @wire.CursorKind::PointingHand))
       let inner_ctx : ViewCtx = {
         core: ctx.core,
@@ -2864,6 +3124,10 @@ pub fn button(
         parent_layout: layout_node,
         parent_scene: scene_node,
         parent_a11y: ctx.parent_a11y,
+        parent_focus: ctx.parent_focus,
+        layout_slot: inner_layout_slot,
+        scene_slot: inner_scene_slot,
+        a11y_slot: inner_a11y_slot,
         delegated_scroll_parent: false,
       }
       let label_builder = text(
@@ -2937,10 +3201,13 @@ pub fn button(
         layout_node,
         scene_node,
         parent_a11y: ctx.parent_a11y,
+        parent_focus: ctx.parent_focus,
         a11y_node_ref: Ref(@a11y.A11yNodeId::none()),
         a11y_id_ref,
         a11y_effect,
         a11y_action_mask_ref: Ref(0),
+        button_a11y_slot,
+        a11y_leaf_ref,
         focus_node_ref,
         focus_key_listener_ref,
         label_fn,
@@ -2953,8 +3220,11 @@ pub fn button(
         normal_color,
         normal_color_fn,
         hover_color,
+        hover_color_fn,
         pressed_color,
+        pressed_color_fn,
         disabled_color,
+        disabled_color_fn,
         enabled_cursor,
         radii_ref,
         stroke_ref,
@@ -2974,10 +3244,13 @@ pub fn button(
         layout_node: @layout.LayoutNodeId::invalid(),
         scene_node: @locus.SceneNodeId::none(),
         parent_a11y: ctx.parent_a11y,
+        parent_focus: ctx.parent_focus,
         a11y_node_ref: Ref(@a11y.A11yNodeId::none()),
         a11y_id_ref,
         a11y_effect: Ref(None),
         a11y_action_mask_ref: Ref(0),
+        button_a11y_slot: TreeSlotNode::new_dead(ctx.core),
+        a11y_leaf_ref,
         focus_node_ref,
         focus_key_listener_ref,
         label_fn: @delta.ScopedCell::empty(ctx.core.rt, owner=ctx.owner),
@@ -2990,8 +3263,14 @@ pub fn button(
         normal_color,
         normal_color_fn: @delta.ScopedCell::empty(ctx.core.rt, owner=ctx.owner),
         hover_color,
+        hover_color_fn: @delta.ScopedCell::empty(ctx.core.rt, owner=ctx.owner),
         pressed_color,
+        pressed_color_fn: @delta.ScopedCell::empty(ctx.core.rt, owner=ctx.owner),
         disabled_color,
+        disabled_color_fn: @delta.ScopedCell::empty(
+          ctx.core.rt,
+          owner=ctx.owner,
+        ),
         enabled_cursor,
         radii_ref,
         stroke_ref,
@@ -3038,8 +3317,36 @@ pub fn ButtonBuilder::colors(
   self.normal_color.val = normal
   self.normal_color_fn.clear()
   self.hover_color.val = hover
+  self.hover_color_fn.clear()
   self.pressed_color.val = pressed
+  self.pressed_color_fn.clear()
   self.install_visual_binding()
+}
+
+///|
+/// Binds reactive normal, hover, pressed, and optional disabled fill colors
+/// directly to `@locus.SceneGraph` without triggering `@layout` relayout or
+/// text remeasurement. All closures are owned by the button's `OwnerScope`.
+pub fn ButtonBuilder::bind_colors(
+  self : ButtonBuilder,
+  normal~ : () -> @locus.Color,
+  hover~ : () -> @locus.Color,
+  pressed~ : () -> @locus.Color,
+  disabled? : () -> @locus.Color,
+) -> Unit {
+  match self.scope {
+    Some(scope) if scope.is_alive() => {
+      ignore(self.normal_color_fn.set(normal))
+      ignore(self.hover_color_fn.set(hover))
+      ignore(self.pressed_color_fn.set(pressed))
+      match disabled {
+        Some(f) => ignore(self.disabled_color_fn.set(f))
+        None => self.disabled_color_fn.clear()
+      }
+      self.install_visual_binding()
+    }
+    _ => ()
+  }
 }
 
 ///|
@@ -3065,6 +3372,16 @@ pub fn ButtonBuilder::text_color(
   c : @locus.Color,
 ) -> Unit {
   self.label_builder.color(c)
+}
+
+///|
+/// Binds a reactive button label text color directly to `@locus.SceneGraph`
+/// without triggering `@layout` relayout or text remeasurement.
+pub fn ButtonBuilder::bind_text_color(
+  self : ButtonBuilder,
+  getter : () -> @locus.Color,
+) -> Unit {
+  self.label_builder.bind_color(getter)
 }
 
 ///|
@@ -3100,6 +3417,7 @@ pub fn ButtonBuilder::disabled_color(
   c : @locus.Color,
 ) -> Unit {
   self.disabled_color.val = c
+  self.disabled_color_fn.clear()
   self.install_visual_binding()
 }
 
@@ -3210,7 +3528,7 @@ pub fn ButtonBuilder::focusable(
         self.focus_node_ref.val = @focus.FocusId::none()
       }
       let fid = self.core.focus.register_node(
-        parent?,
+        parent?=resolve_focus_parent(parent, self.parent_focus),
         focusable=true,
         enabled=!self.disabled_state.peek(),
         visible=true,
@@ -3306,7 +3624,15 @@ pub fn ButtonBuilder::a11y(
         }
         None => ()
       }
+      match self.a11y_leaf_ref.val {
+        Some(prev_leaf) => {
+          prev_leaf.detach(self.core)
+          self.a11y_leaf_ref.val = None
+        }
+        None => ()
+      }
       if self.a11y_node_ref.val.is_valid() {
+        self.core.release_a11y_slot_root(self.a11y_node_ref.val)
         ignore(self.core.a11y.unregister_node(self.a11y_node_ref.val))
       }
       let effective_focus_node : @focus.FocusId? = match focus_node {
@@ -3366,6 +3692,14 @@ pub fn ButtonBuilder::a11y(
         Some(s) => s
         None => ""
       }
+      let idx = if self.button_a11y_slot.alive {
+        Some(
+          self.button_a11y_slot.prefix_count() +
+          self.button_a11y_slot.leaf_count,
+        )
+      } else {
+        None
+      }
       let aid = self.core.a11y.register_node(
         @a11y.A11yNodeOptions::new(
           @a11y.A11yRole::Button,
@@ -3377,13 +3711,22 @@ pub fn ButtonBuilder::a11y(
           identifier=self.a11y_id_ref.val,
         ),
         parent=self.parent_a11y,
+        index?=idx,
         on_action=resolved_handler,
       )
       self.a11y_node_ref.val = aid
       self.a11y_action_mask_ref.val = action_mask
       if aid.is_valid() {
-        let a11y = self.core.a11y
-        scope.on_cleanup(() => ignore(a11y.unregister_node(aid)))
+        if self.button_a11y_slot.alive {
+          let leaf = self.button_a11y_slot.append_leaf(self.core, aid)
+          self.a11y_leaf_ref.val = Some(leaf)
+        }
+        let core_ref = self.core
+        let a11y = core_ref.a11y
+        scope.on_cleanup(() => {
+          core_ref.release_a11y_slot_root(aid)
+          ignore(a11y.unregister_node(aid))
+        })
         if name is None {
           let lbl_ref = self.label_fn
           let eff = scope.with_scope(() => {

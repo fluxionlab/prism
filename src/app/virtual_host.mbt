@@ -1169,6 +1169,36 @@ pub fn VirtualHost::clipboard_text(self : VirtualHost) -> String {
 }
 
 ///|
+/// Returns the currently focused live `@editor.TextEditorView`, if any (`D-02`).
+pub fn VirtualHost::focused_text_editor(
+  self : VirtualHost,
+) -> @editor.TextEditorView? {
+  self.session.focused_text_editor()
+}
+
+///|
+/// Returns `true` when any live text editor currently holds keyboard focus (`D-02`).
+pub fn VirtualHost::has_focused_text_editor(self : VirtualHost) -> Bool {
+  self.session.has_focused_text_editor()
+}
+
+///|
+/// Returns `true` when a live editable text editor currently holds keyboard
+/// focus (`D-02`).
+pub fn VirtualHost::has_focused_editable_text_editor(
+  self : VirtualHost,
+) -> Bool {
+  self.session.has_focused_editable_text_editor()
+}
+
+///|
+/// Returns `true` when the currently focused text editor has an active IME
+/// pre-edit / marked text composition (`D-02`).
+pub fn VirtualHost::has_active_ime_composition(self : VirtualHost) -> Bool {
+  self.session.has_active_ime_composition()
+}
+
+///|
 /// Queries non-reentrant interaction state (pointer capture, IME, focus, cursor).
 pub fn VirtualHost::query_interaction_state(
   self : VirtualHost,
