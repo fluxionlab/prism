@@ -67,6 +67,7 @@ typedef struct prism_macos_host_config {
   double max_logical_height;             /* <= 0 -> 16384.0 */
   int32_t caret_blink_interval_ms;       /* <= 0 -> disabled (default in headless); e.g. 530 onscreen */
   int32_t enable_close_interception;     /* 0 = legacy immediate close; 1 = windowShouldClose: -> CloseRequested */
+  uint64_t spawn_token;                  /* Opaque UInt64 spawn token injected before root(ctx) (REQ-01) */
 } prism_macos_host_config_t;
 
 typedef struct prism_macos_host_stats {
@@ -297,6 +298,12 @@ typedef struct prism_macos_host_stats {
   int32_t system_appearance_is_dark;
   int32_t system_appearance_events_sent;
   int32_t effective_appearance_change_count;
+  /* Multi-window raise, spawn_token & readonly editor telemetry (M-01 REQ-01/REQ-02) */
+  int32_t has_focused_readonly_editor;
+  int32_t focused_editor_can_redo;
+  int32_t lifecycle_raise_window_count;
+  int32_t raise_window_calls;
+  uint64_t last_raised_window_handle;
 } prism_macos_host_stats_t;
 
 typedef struct prism_macos_host prism_macos_host_t;
@@ -333,6 +340,21 @@ typedef struct prism_macos_host_lifecycle_delegate {
       prism_macos_host_t *host,
       int32_t force);
 } prism_macos_host_lifecycle_delegate_t;
+
+typedef int32_t (*prism_macos_host_open_window_with_token_fn)(
+    void *user_data,
+    prism_macos_host_t *parent_host,
+    int32_t app_kind,
+    double width,
+    double height,
+    const char *title_utf8,
+    uint32_t flags,
+    uint64_t spawn_token);
+
+typedef int32_t (*prism_macos_host_raise_window_fn)(
+    void *user_data,
+    prism_macos_host_t *host,
+    uint64_t target_window_handle);
 
 typedef struct prism_macos_host_app_callbacks {
   void *user_data;
@@ -415,7 +437,13 @@ int32_t prism_macos_host_dispatch_event_only(
     prism_macos_host_t *host,
     const prism_host_event_t *event);
 
-/* Runtime window shell controls (title, size constraints, appearance, VSync, blink timer, RunLoop). */
+/* Runtime window shell controls (title, size constraints, appearance, raise, VSync, blink timer, RunLoop). */
+int32_t prism_macos_host_raise_window(prism_macos_host_t *host);
+void prism_macos_host_set_lifecycle_ext_callbacks(
+    prism_macos_host_t *host,
+    void *user_data,
+    prism_macos_host_open_window_with_token_fn on_open_window_with_token,
+    prism_macos_host_raise_window_fn on_raise_window);
 int32_t prism_macos_host_set_title(prism_macos_host_t *host, const char *title_utf8);
 int32_t prism_macos_host_get_title(
     const prism_macos_host_t *host,

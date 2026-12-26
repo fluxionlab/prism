@@ -63,6 +63,9 @@ struct prism_macos_app {
   prism_macos_app_open_window_fn open_window_fn;
   void *open_window_user_data;
 
+  prism_macos_app_open_window_with_token_fn open_window_with_token_fn;
+  void *open_window_with_token_user_data;
+
   int32_t in_run_loop;
   int32_t stop_requested;
   int32_t in_pump_once;
@@ -370,6 +373,7 @@ static void app_reap_closed_windows(prism_macos_app_t *app) {
     }
     if (h != NULL) {
       prism_macos_host_set_lifecycle_delegate(h, NULL);
+      prism_macos_host_set_lifecycle_ext_callbacks(h, NULL, NULL, NULL);
       prism_macos_host_set_app_callbacks(h, NULL);
       prism_macos_host_detach_app_run_loop(h);
       if (owned) {
@@ -488,6 +492,7 @@ static void app_host_on_will_destroy(void *user_data, prism_macos_host_t *host) 
   }
   app_unregister_entry_wake(e);
   prism_macos_host_set_lifecycle_delegate(host, NULL);
+  prism_macos_host_set_lifecycle_ext_callbacks(host, NULL, NULL, NULL);
   prism_macos_host_detach_app_run_loop(host);
   if (e->pending_reap && app->pending_reap_count > 0) {
     app->pending_reap_count -= 1;
@@ -546,19 +551,47 @@ static void app_host_on_did_vsync_tick(
   }
 }
 
-static int32_t app_lifecycle_on_open_window(
+static int32_t app_lifecycle_on_open_window_with_token(
     void *user_data,
     prism_macos_host_t *parent_host,
     int32_t app_kind,
     double width,
     double height,
     const char *title_utf8,
-    uint32_t flags) {
+    uint32_t flags,
+    uint64_t spawn_token) {
   prism_macos_app_t *app = (prism_macos_app_t *)user_data;
   if (app == NULL) {
     return PRISM_ERR_INVALID_ARG;
   }
   app->stats.lifecycle_open_window_calls += 1;
+
+  if (app->open_window_with_token_fn != NULL) {
+    prism_macos_host_t *custom = app->open_window_with_token_fn(
+        app->open_window_with_token_user_data,
+        app,
+        parent_host,
+        app_kind,
+        width,
+        height,
+        title_utf8,
+        flags,
+        spawn_token);
+    if (custom == NULL) {
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
+    if (app_find_entry(app, custom, NULL) == NULL) {
+      int32_t arc = prism_macos_app_attach_window(app, custom, 1);
+      if (arc != PRISM_OK) {
+        return arc;
+      }
+    }
+    prism_macos_host_stats_t st = prism_macos_host_get_stats(custom);
+    if (st.commit_calls == 0 && !prism_macos_host_is_closed_or_destroyed(custom)) {
+      (void)prism_macos_host_render_frame(custom);
+    }
+    return PRISM_OK;
+  }
 
   if (app->open_window_fn != NULL) {
     prism_macos_host_t *custom = app->open_window_fn(
@@ -586,6 +619,7 @@ static int32_t app_lifecycle_on_open_window(
   cfg.window_mode = app->config.window_mode;
   cfg.logical_width = (isfinite(width) && width > 0.0) ? width : 400.0;
   cfg.logical_height = (isfinite(height) && height > 0.0) ? height : 300.0;
+  cfg.spawn_token = spawn_token;
   if (title_utf8 != NULL && title_utf8[0] != '\0') {
     cfg.title_utf8 = title_utf8;
   }
@@ -614,6 +648,36 @@ static int32_t app_lifecycle_on_open_window(
   }
   (void)prism_macos_host_render_frame(child);
   return PRISM_OK;
+}
+
+static int32_t app_lifecycle_on_open_window(
+    void *user_data,
+    prism_macos_host_t *parent_host,
+    int32_t app_kind,
+    double width,
+    double height,
+    const char *title_utf8,
+    uint32_t flags) {
+  return app_lifecycle_on_open_window_with_token(
+      user_data, parent_host, app_kind, width, height, title_utf8, flags, 0ULL);
+}
+
+static int32_t app_lifecycle_on_raise_window(
+    void *user_data,
+    prism_macos_host_t *host,
+    uint64_t target_window_handle) {
+  (void)host;
+  prism_macos_app_t *app = (prism_macos_app_t *)user_data;
+  if (app == NULL || !prism_window_handle_is_valid(target_window_handle)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  app->stats.lifecycle_raise_window_calls += 1;
+  app->stats.last_raised_window_handle = target_window_handle;
+  prism_macos_host_t *target = prism_macos_app_find_window_by_handle(app, target_window_handle);
+  if (target == NULL) {
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  return prism_macos_host_raise_window(target);
 }
 
 static int32_t app_lifecycle_on_close_window(
@@ -801,6 +865,7 @@ size_t prism_macos_app_destroy(prism_macos_app_t *app) {
       app->windows[i].host = NULL;
       if (h != NULL) {
         prism_macos_host_set_lifecycle_delegate(h, NULL);
+        prism_macos_host_set_lifecycle_ext_callbacks(h, NULL, NULL, NULL);
         prism_macos_host_set_app_callbacks(h, NULL);
         prism_macos_host_detach_app_run_loop(h);
         if (owned) {
@@ -893,6 +958,8 @@ int32_t prism_macos_app_attach_window(
   ldel.on_open_window = app_lifecycle_on_open_window;
   ldel.on_close_window = app_lifecycle_on_close_window;
   prism_macos_host_set_lifecycle_delegate(host, &ldel);
+  prism_macos_host_set_lifecycle_ext_callbacks(
+      host, app, app_lifecycle_on_open_window_with_token, app_lifecycle_on_raise_window);
 
   prism_macos_host_app_callbacks_t acbs;
   memset(&acbs, 0, sizeof(acbs));
@@ -956,6 +1023,7 @@ int32_t prism_macos_app_detach_window(
   }
   app_unregister_entry_wake(e);
   prism_macos_host_set_lifecycle_delegate(host, NULL);
+  prism_macos_host_set_lifecycle_ext_callbacks(host, NULL, NULL, NULL);
   prism_macos_host_set_app_callbacks(host, NULL);
   prism_macos_host_detach_app_run_loop(host);
   if (e->pending_reap && app->pending_reap_count > 0) {
@@ -1104,6 +1172,17 @@ void prism_macos_app_set_open_window_hook(
   }
   app->open_window_fn = fn;
   app->open_window_user_data = user_data;
+}
+
+void prism_macos_app_set_open_window_with_token_hook(
+    prism_macos_app_t *app,
+    prism_macos_app_open_window_with_token_fn fn,
+    void *user_data) {
+  if (app == NULL) {
+    return;
+  }
+  app->open_window_with_token_fn = fn;
+  app->open_window_with_token_user_data = user_data;
 }
 
 int32_t prism_macos_app_pump_once(

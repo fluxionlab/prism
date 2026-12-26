@@ -324,6 +324,7 @@ test "M-02.1: WindowLifecycleRequest queue, hook forwarding, validation, and pos
       height=480.0,
       title="Secondary 窗口 🚀",
       flags=3,
+      spawn_token=0UL,
     ),
   )
   assert_eq(

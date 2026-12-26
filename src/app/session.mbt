@@ -367,6 +367,11 @@ pub fn AppSession::new_with_runtime(
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
   split_overlay_plane~ : Bool = false,
   appearance~ : WindowAppearance = WindowAppearance::System,
+  window_handle~ : @wire.WindowHandle = @wire.WindowHandle::new(
+    window_id=1,
+    host_generation=1,
+  ),
+  spawn_token~ : UInt64 = 0UL,
 ) -> AppSession {
   let safe_w = if width > 0.0 && !width.is_nan() && !width.is_inf() {
     width
@@ -475,6 +480,8 @@ pub fn AppSession::new_with_runtime(
     lifecycle_requests: [],
     snapshot_provider: Ref(None),
     captured_pointer_ids: [],
+    window_handle,
+    spawn_token,
     split_overlay_plane,
     frame_requested: false,
     request_frame_count: 0,
@@ -568,6 +575,11 @@ pub fn AppSession::new(
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
   split_overlay_plane~ : Bool = false,
   appearance~ : WindowAppearance = WindowAppearance::System,
+  window_handle~ : @wire.WindowHandle = @wire.WindowHandle::new(
+    window_id=1,
+    host_generation=1,
+  ),
+  spawn_token~ : UInt64 = 0UL,
 ) -> AppSession {
   let rt = @delta.Runtime::new()
   let scheduler = @delta.QueueScheduler::new()
@@ -581,6 +593,8 @@ pub fn AppSession::new(
     platform~,
     split_overlay_plane~,
     appearance~,
+    window_handle~,
+    spawn_token~,
   )
 }
 
@@ -594,6 +608,11 @@ pub fn AppSession::new_by_kind(
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
   split_overlay_plane~ : Bool = false,
   appearance~ : WindowAppearance = WindowAppearance::System,
+  window_handle~ : @wire.WindowHandle = @wire.WindowHandle::new(
+    window_id=1,
+    host_generation=1,
+  ),
+  spawn_token~ : UInt64 = 0UL,
 ) -> AppSession? {
   match root_by_kind(app_kind) {
     Some(root) =>
@@ -606,6 +625,8 @@ pub fn AppSession::new_by_kind(
           platform~,
           split_overlay_plane~,
           appearance~,
+          window_handle~,
+          spawn_token~,
         ),
       )
     None => None
@@ -2097,7 +2118,19 @@ pub fn AppSession::drain_lifecycle_requests(
 }
 
 ///|
-/// Requests the host to asynchronously open a new top-level window (`D-04`).
+/// Returns the pre-allocated generational `@wire.WindowHandle` for this session (`D-01`).
+pub fn AppSession::window_handle(self : AppSession) -> @wire.WindowHandle {
+  self.core.window_handle
+}
+
+///|
+/// Returns the opaque `UInt64` spawn token passed when opening this session (`D-01`).
+pub fn AppSession::spawn_token(self : AppSession) -> UInt64 {
+  self.core.spawn_token
+}
+
+///|
+/// Requests the host to asynchronously open a new top-level window (`D-04`, `D-01`).
 pub fn AppSession::request_open_window(
   self : AppSession,
   app_kind~ : Int32 = APP_KIND_CUSTOM,
@@ -2105,11 +2138,31 @@ pub fn AppSession::request_open_window(
   height~ : Double = 600.0,
   title~ : String = "",
   flags~ : Int32 = 0,
+  spawn_token~ : UInt64 = 0UL,
 ) -> Bool {
   if self.disposed {
     return false
   }
-  self.core.request_open_window(app_kind~, width~, height~, title~, flags~)
+  self.core.request_open_window(
+    app_kind~,
+    width~,
+    height~,
+    title~,
+    flags~,
+    spawn_token~,
+  )
+}
+
+///|
+/// Requests the host to asynchronously raise and bring `target` window to front (`D-01`).
+pub fn AppSession::request_raise_window(
+  self : AppSession,
+  target : @wire.WindowHandle,
+) -> Bool {
+  if self.disposed {
+    return false
+  }
+  self.core.request_raise_window(target)
 }
 
 ///|
@@ -2451,6 +2504,27 @@ pub fn AppSession::has_focused_editable_text_editor(self : AppSession) -> Bool {
     false
   } else {
     self.core.has_focused_editable_text_editor()
+  }
+}
+
+///|
+/// Returns `true` when a live read-only text editor currently holds keyboard focus (`D-02`).
+pub fn AppSession::has_focused_readonly_text_editor(self : AppSession) -> Bool {
+  if self.disposed {
+    false
+  } else {
+    self.core.has_focused_readonly_text_editor()
+  }
+}
+
+///|
+/// Returns `true` when the currently focused editable text editor has at least
+/// one redoable entry in its undo/redo history (`D-02`).
+pub fn AppSession::focused_editor_can_redo(self : AppSession) -> Bool {
+  if self.disposed {
+    false
+  } else {
+    self.core.focused_editor_can_redo()
   }
 }
 

@@ -9355,23 +9355,32 @@ static void test_m02_1_req06_macos_focus_priority_standard_edit_shortcuts(void) 
     REQ06_EXPECT(u16_equals_ascii(sub_buf, sub_len, "HelloPrism"),
                  "req06 edit-prio: Cmd+V pasted 'HelloPrism' from pasteboard");
 
-    NSEvent *direct_edit_events[7] = {
+    /* The 6 unconditional edit shortcuts are always refused by mainMenu while editor focused;
+     * Cmd+Y is refused when can_redo == 1 and passed through to mainMenu when can_redo == 0 (REQ-02). */
+    NSEvent *direct_edit_events[6] = {
         make_test_key_down_event(win, 0x08, @"c", @"c", NSEventModifierFlagCommand),
         make_test_key_down_event(win, 0x09, @"v", @"v", NSEventModifierFlagCommand),
         make_test_key_down_event(win, 0x07, @"x", @"x", NSEventModifierFlagCommand),
         make_test_key_down_event(win, 0x06, @"z", @"z", NSEventModifierFlagCommand),
         make_test_key_down_event(win, 0x06, @"Z", @"z", NSEventModifierFlagCommand | NSEventModifierFlagShift),
-        make_test_key_down_event(win, 0x10, @"y", @"y", NSEventModifierFlagCommand),
         make_test_key_down_event(win, 0x00, @"a", @"a", NSEventModifierFlagCommand),
     };
     int32_t direct_hijacks = 0;
-    for (int i = 0; i < 7; i++) {
+    for (int i = 0; i < 6; i++) {
       if ([mainMenu performKeyEquivalent:direct_edit_events[i]] != NO) {
         direct_hijacks += 1;
       }
     }
     REQ06_EXPECT_EQ_I32(direct_hijacks, 0,
-                        "req06 edit-prio: [mainMenu performKeyEquivalent:] refuses all 7 edit shortcuts while editor focused");
+                        "req06 edit-prio: [mainMenu performKeyEquivalent:] refuses 6 unconditional edit shortcuts while editor focused");
+    /* Undo once so can_redo == 1 -> [mainMenu performKeyEquivalent:Cmd+Y] must also refuse! */
+    REQ06_EXPECT_EQ_I32(
+        prism_macos_host_perform_menu_key_equivalent(host, 0x06, u16_z, 1, u16_z, 1, PRISM_MODIFIER_META),
+        1, "req06 edit-prio: Cmd+Z before Cmd+Y mainMenu refusal check");
+    REQ06_EXPECT([mainMenu performKeyEquivalent:evY] == NO,
+                 "req06 edit-prio: [mainMenu performKeyEquivalent:Cmd+Y] refuses when can_redo == 1");
+    REQ06_EXPECT([win performKeyEquivalent:evY] == YES,
+                 "req06 edit-prio: restore state via Cmd+Y redo");
 
     st = prism_macos_host_get_stats(host);
     REQ06_EXPECT_EQ_I32(prism_macos_host_query_workspace_snapshot(host, &snap), PRISM_OK, "snap after 7 edit shortcuts");
@@ -15338,6 +15347,369 @@ static void test_m03_1_f03_macos_multiwindow_custom_kind_and_appearance_passthro
   }
 }
 
+typedef struct m01_macos_open_hook_rec {
+  int32_t legacy_calls;
+  int32_t token_calls;
+  uint64_t last_token;
+} m01_macos_open_hook_rec_t;
+
+static prism_macos_host_t *m01_macos_legacy_open_hook(
+    void *user_data,
+    prism_macos_app_t *app,
+    prism_macos_host_t *parent_host,
+    int32_t app_kind,
+    double width,
+    double height,
+    const char *title_utf8,
+    uint32_t flags) {
+  (void)parent_host;
+  (void)flags;
+  m01_macos_open_hook_rec_t *rec = (m01_macos_open_hook_rec_t *)user_data;
+  rec->legacy_calls += 1;
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(app_kind);
+  cfg.logical_width = width;
+  cfg.logical_height = height;
+  cfg.title_utf8 = title_utf8;
+  return prism_macos_app_create_window(app, &cfg);
+}
+
+static prism_macos_host_t *m01_macos_token_open_hook(
+    void *user_data,
+    prism_macos_app_t *app,
+    prism_macos_host_t *parent_host,
+    int32_t app_kind,
+    double width,
+    double height,
+    const char *title_utf8,
+    uint32_t flags,
+    uint64_t spawn_token) {
+  (void)parent_host;
+  (void)flags;
+  m01_macos_open_hook_rec_t *rec = (m01_macos_open_hook_rec_t *)user_data;
+  rec->token_calls += 1;
+  rec->last_token = spawn_token;
+  prism_macos_host_config_t cfg = prism_macos_host_default_config(app_kind);
+  cfg.logical_width = width;
+  cfg.logical_height = height;
+  cfg.title_utf8 = title_utf8;
+  cfg.spawn_token = spawn_token;
+  return prism_macos_app_create_window(app, &cfg);
+}
+
+static void test_m01_macos_prealloc_handle_spawn_token_hooks_and_raise_window(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    CHECK_EQ_I32(prism_bridge_probe_configure_external_app(11), PRISM_OK,
+                 "m01 macos: configure mode 11");
+    prism_macos_app_config_t acfg = prism_macos_app_default_config();
+    prism_macos_app_t *app = prism_macos_app_create(&acfg);
+    CHECK(app != NULL, "m01 macos: app create");
+
+    /* 1. Window 1 with explicit spawn_token -> Frame 0 draws pre-allocated handle & token. */
+    uint64_t tok1 = 0xAABBCCDDEEFF0011ULL;
+    prism_macos_host_config_t cfg1 = prism_macos_host_default_config(PRISM_APP_KIND_CUSTOM);
+    cfg1.logical_width = 360.0;
+    cfg1.logical_height = 200.0;
+    cfg1.spawn_token = tok1;
+    prism_macos_host_t *w1 = prism_macos_app_create_window(app, &cfg1);
+    CHECK(w1 != NULL, "m01 macos: create w1");
+    CHECK_EQ_I32(prism_macos_host_render_frame(w1), PRISM_OK, "m01 macos: render w1");
+    uint64_t h1 = prism_macos_host_get_window_handle(w1);
+    CHECK(prism_window_handle_is_valid(h1), "m01 macos: h1 valid");
+
+    char exp1[128];
+    snprintf(exp1, sizeof(exp1), "MW_CTX H=%llu T=%llu",
+             (unsigned long long)h1, (unsigned long long)tok1);
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(w1, exp1) > 0,
+          "m01 macos: w1 root(ctx) line 1 read pre-allocated h1 and tok1");
+
+    /* 2. Default open_window factory propagates spawn_token = 0x1122334455667788ULL to child window. */
+    prism_host_event_t ev_open = prism_event_menu_command(961, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(w1, &ev_open), PRISM_OK, "m01 macos: cmd 961 default");
+    CHECK_EQ_I32(prism_macos_app_window_count(app), 2, "m01 macos: child window created");
+    prism_macos_host_t *w2 = prism_macos_app_window_at(app, 1);
+    CHECK(w2 != NULL, "m01 macos: w2 exists");
+    uint64_t h2 = prism_macos_host_get_window_handle(w2);
+    char exp2[128];
+    snprintf(exp2, sizeof(exp2), "MW_CTX H=%llu T=%llu",
+             (unsigned long long)h2, (unsigned long long)0x1122334455667788ULL);
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(w2, exp2) > 0,
+          "m01 macos: w2 default factory propagated spawn_token into root(ctx)");
+
+    /* 3. Cross-window RaiseWindow from w2 targeting w1 (or self) updates app & target host stats. */
+    prism_host_event_t ev_raise_self = prism_event_menu_command(962, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(w2, &ev_raise_self), PRISM_OK, "m01 macos: w2 raise self");
+    prism_macos_app_stats_t ast = prism_macos_app_get_stats(app);
+    CHECK_EQ_I32(ast.lifecycle_raise_window_calls, 1, "m01 macos: app raise_window_calls == 1");
+    CHECK(ast.last_raised_window_handle == h2, "m01 macos: app last_raised_window_handle == h2");
+    CHECK_EQ_I32(prism_macos_host_get_stats(w2).raise_window_calls, 1,
+                 "m01 macos: w2 raise_window_calls == 1");
+    CHECK_EQ_I32(prism_macos_host_get_stats(w2).nswindow_is_visible, 0,
+                 "m01 macos: headless raise did not show hidden window");
+
+    /* 4. Legacy open_window_hook remains backward compatible when with_token_hook is NULL. */
+    m01_macos_open_hook_rec_t hrec;
+    memset(&hrec, 0, sizeof(hrec));
+    prism_macos_app_set_open_window_hook(app, m01_macos_legacy_open_hook, &hrec);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(w1, &ev_open), PRISM_OK, "m01 macos: cmd 961 legacy hook");
+    CHECK_EQ_I32(hrec.legacy_calls, 1, "m01 macos: legacy open_window_hook invoked");
+    CHECK_EQ_I32(hrec.token_calls, 0, "m01 macos: token hook not yet set");
+    CHECK_EQ_I32(prism_macos_app_window_count(app), 3, "m01 macos: 3 windows after legacy hook");
+
+    /* 5. open_window_with_token_hook takes precedence and forwards exact spawn_token. */
+    prism_macos_app_set_open_window_with_token_hook(app, m01_macos_token_open_hook, &hrec);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(w1, &ev_open), PRISM_OK, "m01 macos: cmd 961 token hook");
+    CHECK_EQ_I32(hrec.token_calls, 1, "m01 macos: token open_window_hook invoked");
+    CHECK_EQ_I32(hrec.legacy_calls, 1, "m01 macos: legacy hook not called when token hook active");
+    CHECK(hrec.last_token == 0x1122334455667788ULL, "m01 macos: token hook received exact spawn_token");
+    CHECK_EQ_I32(prism_macos_app_window_count(app), 4, "m01 macos: 4 windows after token hook");
+    prism_macos_host_t *w4 = prism_macos_app_window_at(app, 3);
+    CHECK(w4 != NULL, "m01 macos: w4 exists");
+    uint64_t h4 = prism_macos_host_get_window_handle(w4);
+    char exp4[128];
+    snprintf(exp4, sizeof(exp4), "MW_CTX H=%llu T=%llu",
+             (unsigned long long)h4, (unsigned long long)0x1122334455667788ULL);
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(w4, exp4) > 0,
+          "m01 macos: w4 token hook propagated spawn_token into root(ctx)");
+
+    CHECK_EQ_I32((int32_t)prism_macos_app_destroy(app), 0, "m01 macos: app destroy 0 leaked");
+    CHECK_EQ_I32(prism_bridge_probe_configure_external_app(0), PRISM_OK, "m01 macos: reset mode 0");
+    CHECK_EQ_I32(prism_macos_app_global_live_count(), 0, "m01 macos: app_live == 0");
+    CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m01 macos: runtime_clean == 1");
+    printf("  [ok] m01_macos_prealloc_handle_spawn_token_hooks_and_raise_window "
+           "(prealloc+token=OK, default+legacy+token_hook=OK, raise=OK)\n");
+  }
+}
+
+static void test_m01_macos_readonly_editor_ime_blink_and_cmd_y_can_redo(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    /* Part A: mode 12 (Edit NSMenu with Cmd+A/C/X/V/Z/Shift+Z/Y). */
+    CHECK_EQ_I32(prism_bridge_probe_configure_external_app(12), PRISM_OK,
+                 "m01 macos ro: configure mode 12");
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_CUSTOM);
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 240.0;
+    cfg.caret_blink_interval_ms = 530;
+    cfg.use_isolated_pasteboard = 1;
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "m01 macos ro: create host");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m01 macos ro: render frame 0");
+    prism_macos_host_activate_main_menu(host);
+
+    NSWindow *win = prism_macos_host_get_nswindow(host);
+    NSView *view = prism_macos_host_get_nsview(host);
+    CHECK(win != nil && view != nil, "m01 macos ro: win & view non-nil");
+
+    /* 1. Read-only editor focused initially: no IME, no 530ms caret blink, selectedRange == NSNotFound. */
+    prism_interaction_state_t ist;
+    memset(&ist, 0, sizeof(ist));
+    CHECK_EQ_I32(prism_bridge_window_query_interaction_state(
+                     prism_macos_host_get_window_handle(host), &ist),
+                 PRISM_OK, "m01 macos ro: query ist");
+    CHECK_EQ_I32(ist.has_focused_editor, 0, "m01 macos ro: has_focused_editor == 0");
+    CHECK_EQ_I32(ist.has_focused_readonly_editor, 1, "m01 macos ro: has_focused_readonly_editor == 1");
+    CHECK_EQ_I32(ist.focused_editor_can_redo, 0, "m01 macos ro: focused_editor_can_redo == 0");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).caret_blink_timer_active, 0,
+                 "m01 macos ro: 530ms caret blink NOT active on read_only editor");
+
+    id<NSTextInputClient> tic = (id<NSTextInputClient>)view;
+    CHECK([tic selectedRange].location == NSNotFound,
+          "m01 macos ro: selectedRange NSNotFound on read_only editor");
+    CHECK([tic hasMarkedText] == NO, "m01 macos ro: hasMarkedText == NO");
+
+    /* Printable keyDown on read_only editor must NOT route to NSTextInputContext. */
+    NSEvent *evPlain = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                        location:NSMakePoint(0.0, 0.0)
+                                   modifierFlags:0
+                                       timestamp:1.0
+                                    windowNumber:[win windowNumber]
+                                         context:nil
+                                      characters:@"a"
+                     charactersIgnoringModifiers:@"a"
+                                       isARepeat:NO
+                                         keyCode:0x00];
+    [(NSResponder *)view keyDown:evPlain];
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).ns_ime_keydown_routed_count, 0,
+                 "m01 macos ro: plain keyDown did NOT activate NSTextInputContext on read_only");
+
+    /* 2. Cmd+A and Cmd+C route to Segment 1 (read_only select/copy) ahead of Edit NSMenu. */
+    NSEvent *evCmdA = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                       location:NSMakePoint(0.0, 0.0)
+                                  modifierFlags:NSEventModifierFlagCommand
+                                      timestamp:2.0
+                                   windowNumber:[win windowNumber]
+                                        context:nil
+                                     characters:@"a"
+                    charactersIgnoringModifiers:@"a"
+                                      isARepeat:NO
+                                        keyCode:0x00];
+    NSEvent *evCmdC = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                       location:NSMakePoint(0.0, 0.0)
+                                  modifierFlags:NSEventModifierFlagCommand
+                                      timestamp:3.0
+                                   windowNumber:[win windowNumber]
+                                        context:nil
+                                     characters:@"c"
+                    charactersIgnoringModifiers:@"c"
+                                      isARepeat:NO
+                                        keyCode:0x08];
+    CHECK_EQ_I32(prism_macos_host_should_route_standard_edit_shortcut(host, evCmdA), 1,
+                 "m01 macos ro: Cmd+A routes to read_only editor");
+    CHECK_EQ_I32(prism_macos_host_should_route_standard_edit_shortcut(host, evCmdC), 1,
+                 "m01 macos ro: Cmd+C routes to read_only editor");
+    CHECK([win performKeyEquivalent:evCmdA] == YES, "m01 macos ro: performKeyEquivalent Cmd+A");
+    CHECK([win performKeyEquivalent:evCmdC] == YES, "m01 macos ro: performKeyEquivalent Cmd+C");
+
+    uint16_t cb_buf[64];
+    memset(cb_buf, 0, sizeof(cb_buf));
+    int32_t cb_len = 0;
+    CHECK_EQ_I32(prism_macos_host_pasteboard_read_utf16(host, cb_buf, 64, &cb_len),
+                 PRISM_OK, "m01 macos ro: read pasteboard");
+    NSString *cb_str = [[NSString alloc] initWithCharacters:(const unichar *)cb_buf
+                                                     length:(NSUInteger)cb_len];
+    CHECK([cb_str isEqualToString:@"ReadOnly Copy Me"],
+          "m01 macos ro: Cmd+A + Cmd+C copied exact read_only text");
+
+    /* 3. Cmd+X/V/Z/Shift+Z/Y must NOT be intercepted by read_only editor -> fall through to Edit NSMenu. */
+    NSEvent *evCmdX = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                       location:NSMakePoint(0.0, 0.0)
+                                  modifierFlags:NSEventModifierFlagCommand
+                                      timestamp:4.0
+                                   windowNumber:[win windowNumber]
+                                        context:nil
+                                     characters:@"x"
+                    charactersIgnoringModifiers:@"x"
+                                      isARepeat:NO
+                                        keyCode:0x07];
+    NSEvent *evCmdV = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                       location:NSMakePoint(0.0, 0.0)
+                                  modifierFlags:NSEventModifierFlagCommand
+                                      timestamp:5.0
+                                   windowNumber:[win windowNumber]
+                                        context:nil
+                                     characters:@"v"
+                    charactersIgnoringModifiers:@"v"
+                                      isARepeat:NO
+                                        keyCode:0x09];
+    NSEvent *evCmdZ = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                       location:NSMakePoint(0.0, 0.0)
+                                  modifierFlags:NSEventModifierFlagCommand
+                                      timestamp:6.0
+                                   windowNumber:[win windowNumber]
+                                        context:nil
+                                     characters:@"z"
+                    charactersIgnoringModifiers:@"z"
+                                      isARepeat:NO
+                                        keyCode:0x06];
+    NSEvent *evCmdShiftZ = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                            location:NSMakePoint(0.0, 0.0)
+                                       modifierFlags:(NSEventModifierFlagCommand | NSEventModifierFlagShift)
+                                           timestamp:7.0
+                                        windowNumber:[win windowNumber]
+                                             context:nil
+                                          characters:@"Z"
+                         charactersIgnoringModifiers:@"Z"
+                                           isARepeat:NO
+                                             keyCode:0x06];
+    NSEvent *evCmdY = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                       location:NSMakePoint(0.0, 0.0)
+                                  modifierFlags:NSEventModifierFlagCommand
+                                      timestamp:8.0
+                                   windowNumber:[win windowNumber]
+                                        context:nil
+                                     characters:@"y"
+                    charactersIgnoringModifiers:@"y"
+                                      isARepeat:NO
+                                        keyCode:0x10];
+    CHECK_EQ_I32(prism_macos_host_should_route_standard_edit_shortcut(host, evCmdX), 0,
+                 "m01 macos ro: Cmd+X not routed to read_only");
+    CHECK_EQ_I32(prism_macos_host_should_route_standard_edit_shortcut(host, evCmdV), 0,
+                 "m01 macos ro: Cmd+V not routed to read_only");
+    CHECK_EQ_I32(prism_macos_host_should_route_standard_edit_shortcut(host, evCmdZ), 0,
+                 "m01 macos ro: Cmd+Z not routed to read_only");
+    CHECK_EQ_I32(prism_macos_host_should_route_standard_edit_shortcut(host, evCmdShiftZ), 0,
+                 "m01 macos ro: Cmd+Shift+Z not routed to read_only");
+    CHECK_EQ_I32(prism_macos_host_should_route_standard_edit_shortcut(host, evCmdY), 0,
+                 "m01 macos ro: Cmd+Y not routed to read_only");
+
+    CHECK([win performKeyEquivalent:evCmdX] == YES, "m01 macos ro: Cmd+X fell through to Edit NSMenu");
+    CHECK([win performKeyEquivalent:evCmdV] == YES, "m01 macos ro: Cmd+V fell through to Edit NSMenu");
+    CHECK([win performKeyEquivalent:evCmdZ] == YES, "m01 macos ro: Cmd+Z fell through to Edit NSMenu");
+    CHECK([win performKeyEquivalent:evCmdShiftZ] == YES, "m01 macos ro: Cmd+Shift+Z fell through to Edit NSMenu");
+    CHECK([win performKeyEquivalent:evCmdY] == YES, "m01 macos ro: Cmd+Y fell through to Edit NSMenu");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(
+              host, "RO_COLLAB ma=0 mc=0 mx=1 mv=1 mz=1 msz=1 my=1 sy=0 sx=0 sv=0 sz=0 ed=Editable") > 0,
+          "m01 macos ro: exact Segment 1 vs Segment 2 split with zero double dispatch");
+
+    /* 4. Focus editable editor: blink timer turns ON, Cmd+Y with can_redo==0 falls through to NSMenu. */
+    prism_host_event_t ev_focus_ed = prism_event_menu_command(971, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_focus_ed), PRISM_OK, "m01 macos ro: focus ed");
+    CHECK_EQ_I32(prism_macos_host_get_stats(host).caret_blink_timer_active, 1,
+                 "m01 macos ro: 530ms caret blink active on editable editor");
+    CHECK_EQ_I32(prism_macos_host_should_route_standard_edit_shortcut(host, evCmdY), 0,
+                 "m01 macos ro: editable Cmd+Y bypassed when can_redo == 0");
+    CHECK([win performKeyEquivalent:evCmdY] == YES, "m01 macos ro: Cmd+Y (can_redo==0) handled by NSMenu");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(
+              host, "RO_COLLAB ma=0 mc=0 mx=1 mv=1 mz=1 msz=1 my=2 sy=0 sx=0 sv=0 sz=0 ed=Editable") > 0,
+          "m01 macos ro: Cmd+Y (can_redo==0) hit NSMenu (my=2) with zero FocusManager double dispatch");
+
+    /* 5. Edit + Cmd+Z Undo -> can_redo == 1 -> Cmd+Y routes to Segment 1 editor Redo! */
+    [tic insertText:@"!" replacementRange:NSMakeRange(NSNotFound, 0)];
+    CHECK([win performKeyEquivalent:evCmdZ] == YES, "m01 macos ro: Cmd+Z undo on editable");
+    memset(&ist, 0, sizeof(ist));
+    CHECK_EQ_I32(prism_bridge_window_query_interaction_state(
+                     prism_macos_host_get_window_handle(host), &ist),
+                 PRISM_OK, "m01 macos ro: query ist after undo");
+    CHECK_EQ_I32(ist.focused_editor_can_redo, 1, "m01 macos ro: focused_editor_can_redo == 1 after undo");
+    CHECK_EQ_I32(prism_macos_host_should_route_standard_edit_shortcut(host, evCmdY), 1,
+                 "m01 macos ro: editable Cmd+Y routed to Segment 1 when can_redo == 1");
+    CHECK([win performKeyEquivalent:evCmdY] == YES, "m01 macos ro: Cmd+Y redo handled by editor");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(
+              host, "RO_COLLAB ma=0 mc=0 mx=1 mv=1 mz=1 msz=1 my=2 sy=0 sx=0 sv=0 sz=0 ed=Editable!") > 0,
+          "m01 macos ro: Cmd+Y (can_redo==1) redid edit without firing NSMenu (my stayed 2)");
+
+    prism_session_diagnostics_t d;
+    CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &d, NULL), 0, "m01 macos ro: destroy host mode 12");
+    CHECK_EQ_I32(d.is_strictly_clean, 1, "m01 macos ro: mode 12 clean");
+
+    /* Part B: mode 13 (NO Cmd+Y in NSMenu -> editable Cmd+Y with can_redo==0 falls through to Segment 3 FocusManager). */
+    CHECK_EQ_I32(prism_bridge_probe_configure_external_app(13), PRISM_OK,
+                 "m01 macos ro: configure mode 13");
+    prism_macos_host_t *host13 = prism_macos_host_create(&cfg);
+    CHECK(host13 != NULL, "m01 macos ro: create host13");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host13), PRISM_OK, "m01 macos ro: render host13");
+    prism_macos_host_activate_main_menu(host13);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host13, &ev_focus_ed), PRISM_OK, "m01 macos ro: focus ed13");
+
+    NSWindow *win13 = prism_macos_host_get_nswindow(host13);
+    NSEvent *evCmdY13 = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                         location:NSMakePoint(0.0, 0.0)
+                                    modifierFlags:NSEventModifierFlagCommand
+                                        timestamp:20.0
+                                     windowNumber:[win13 windowNumber]
+                                          context:nil
+                                       characters:@"y"
+                      charactersIgnoringModifiers:@"y"
+                                        isARepeat:NO
+                                          keyCode:0x10];
+    CHECK_EQ_I32(prism_macos_host_should_route_standard_edit_shortcut(host13, evCmdY13), 0,
+                 "m01 macos ro: mode 13 Cmd+Y bypassed when can_redo == 0");
+    CHECK([win13 performKeyEquivalent:evCmdY13] == YES,
+          "m01 macos ro: mode 13 Cmd+Y handled by Segment 3 FocusManager shortcut");
+    CHECK(prism_macos_host_find_drawn_text_id_ascii(
+              host13, "RO_COLLAB ma=0 mc=0 mx=0 mv=0 mz=0 msz=0 my=0 sy=1 sx=0 sv=0 sz=0 ed=Editable") > 0,
+          "m01 macos ro: mode 13 Cmd+Y fired FocusManager shortcut once (sy=1)");
+
+    CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host13, &d, NULL), 0, "m01 macos ro: destroy host13");
+    CHECK_EQ_I32(d.is_strictly_clean, 1, "m01 macos ro: mode 13 clean");
+    CHECK_EQ_I32(prism_bridge_probe_configure_external_app(0), PRISM_OK, "m01 macos ro: reset mode 0");
+    CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m01 macos ro: runtime_clean == 1");
+    printf("  [ok] m01_macos_readonly_editor_ime_blink_and_cmd_y_can_redo "
+           "(no_ime+no_blink+CmdAC+CmdXVZZ+CmdY_can_redo=OK)\n");
+  }
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -15476,6 +15848,9 @@ int main(void) {
     test_m03_1_f01_macos_coretext_narrow_wrap_and_split_pane_convergence();
     test_m03_1_f02_macos_secure_editor_e2e_coretext_a11y_and_toggle();
     test_m03_1_f03_macos_multiwindow_custom_kind_and_appearance_passthrough();
+    /* M-01 (REQ-01/REQ-02, D-01/D-02): Pre-allocated WindowHandle/spawn_token, RaiseWindow, and read_only editor + Cmd+Y(can_redo) */
+    test_m01_macos_prealloc_handle_spawn_token_hooks_and_raise_window();
+    test_m01_macos_readonly_editor_ime_blink_and_cmd_y_can_redo();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();

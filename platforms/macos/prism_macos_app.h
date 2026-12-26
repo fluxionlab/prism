@@ -63,6 +63,17 @@ typedef prism_macos_host_t *(*prism_macos_app_open_window_fn)(
     const char *title_utf8,
     uint32_t flags);
 
+typedef prism_macos_host_t *(*prism_macos_app_open_window_with_token_fn)(
+    void *user_data,
+    prism_macos_app_t *app,
+    prism_macos_host_t *parent_host,
+    int32_t app_kind,
+    double width,
+    double height,
+    const char *title_utf8,
+    uint32_t flags,
+    uint64_t spawn_token);
+
 typedef struct prism_macos_app_stats {
   int32_t window_count;
   int32_t total_windows_created;
@@ -86,6 +97,8 @@ typedef struct prism_macos_app_stats {
   int32_t display_link_ticks;
   int32_t fallback_timer_ticks;
   int32_t in_run_loop;
+  int32_t lifecycle_raise_window_calls;
+  uint64_t last_raised_window_handle;
 } prism_macos_app_stats_t;
 
 /* Default headless multi-window configuration (`HEADLESS`, close interception enabled). */
@@ -165,6 +178,16 @@ void prism_macos_app_set_pump_hooks(
 void prism_macos_app_set_open_window_hook(
     prism_macos_app_t *app,
     prism_macos_app_open_window_fn fn,
+    void *user_data);
+
+/*
+ * Configures an optional custom factory for MoonBit `request_open_window`
+ * lifecycle requests that also receives the 64-bit `spawn_token` (`REQ-02`, `D-02`).
+ * Takes precedence over `prism_macos_app_set_open_window_hook` when non-NULL.
+ */
+void prism_macos_app_set_open_window_with_token_hook(
+    prism_macos_app_t *app,
+    prism_macos_app_open_window_with_token_fn fn,
     void *user_data);
 
 /*

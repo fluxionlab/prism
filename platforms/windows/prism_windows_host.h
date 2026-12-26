@@ -69,6 +69,7 @@ typedef struct prism_windows_host_config {
   double max_logical_width;                /* <= 0 -> 16384.0 */
   double max_logical_height;               /* <= 0 -> 16384.0 */
   int32_t caret_blink_interval_ms;         /* <= 0 -> disabled (default in headless); e.g. 530 onscreen */
+  uint64_t spawn_token;                    /* Opaque UInt64 spawn token injected before root(ctx) (REQ-01) */
 } prism_windows_host_config_t;
 
 typedef struct prism_win_imm_candidate_record {
@@ -276,12 +277,20 @@ typedef struct prism_windows_host_stats {
   int32_t vsync_skipped_idle_ticks;
   int64_t last_synced_clock_ms;
   int32_t wm_char_altgr_suppressed_count;
-  /* System appearance & lifecycle callback telemetry (M-03.2 F-04) */
+  /* System appearance & lifecycle callback telemetry (M-03.2 F-04, M-01 REQ-01/REQ-02) */
   int32_t system_appearance_is_dark;
   int32_t system_appearance_events_sent;
   int32_t wm_settingchange_count;
   int32_t lifecycle_appearance_requests;
   int32_t lifecycle_drained_count;
+  int32_t has_focused_readonly_editor;
+  int32_t lifecycle_open_window_requests;
+  uint64_t last_open_window_spawn_token;
+  int32_t lifecycle_raise_window_requests;
+  int32_t raise_window_calls;
+  uint64_t last_raised_window_handle;
+  int32_t lifecycle_focus_native_slot_requests;
+  int32_t last_focused_native_slot_id;
 } prism_windows_host_stats_t;
 
 typedef struct prism_windows_host prism_windows_host_t;

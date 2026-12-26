@@ -713,6 +713,7 @@ pub fn VirtualHost::new(
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
   split_overlay_plane~ : Bool = false,
   appearance~ : WindowAppearance = WindowAppearance::System,
+  spawn_token~ : UInt64 = 0UL,
 ) -> VirtualHost {
   let session = AppSession::new(
     root,
@@ -722,6 +723,7 @@ pub fn VirtualHost::new(
     platform~,
     split_overlay_plane~,
     appearance~,
+    spawn_token~,
   )
   let pool = ShapedTextPool::new()
   session.set_text_layout_query(Some(pool))
@@ -751,6 +753,7 @@ pub fn VirtualHost::new_by_kind(
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
   split_overlay_plane~ : Bool = false,
   appearance~ : WindowAppearance = WindowAppearance::System,
+  spawn_token~ : UInt64 = 0UL,
 ) -> VirtualHost? {
   match root_by_kind(app_kind) {
     Some(root) =>
@@ -763,6 +766,7 @@ pub fn VirtualHost::new_by_kind(
           platform~,
           split_overlay_plane~,
           appearance~,
+          spawn_token~,
         ),
       )
     None => None
@@ -898,6 +902,27 @@ pub fn VirtualHost::take_frame_requested(self : VirtualHost) -> Bool {
 /// Returns total `request_frame()` invocations recorded on this virtual host.
 pub fn VirtualHost::request_frame_count(self : VirtualHost) -> Int32 {
   self.session.request_frame_count()
+}
+
+///|
+/// Returns the generational `@wire.WindowHandle` for this virtual host (`D-01`).
+pub fn VirtualHost::window_handle(self : VirtualHost) -> @wire.WindowHandle {
+  self.session.window_handle()
+}
+
+///|
+/// Returns the opaque `UInt64` spawn token for this virtual host (`D-01`).
+pub fn VirtualHost::spawn_token(self : VirtualHost) -> UInt64 {
+  self.session.spawn_token()
+}
+
+///|
+/// Requests the host to raise `target` window (`D-01`).
+pub fn VirtualHost::request_raise_window(
+  self : VirtualHost,
+  target : @wire.WindowHandle,
+) -> Bool {
+  self.session.request_raise_window(target)
 }
 
 ///|
@@ -1189,6 +1214,20 @@ pub fn VirtualHost::has_focused_editable_text_editor(
   self : VirtualHost,
 ) -> Bool {
   self.session.has_focused_editable_text_editor()
+}
+
+///|
+/// Returns `true` when a live read-only text editor currently holds keyboard focus (`D-02`).
+pub fn VirtualHost::has_focused_readonly_text_editor(
+  self : VirtualHost,
+) -> Bool {
+  self.session.has_focused_readonly_text_editor()
+}
+
+///|
+/// Returns `true` when the currently focused editable text editor can redo (`D-02`).
+pub fn VirtualHost::focused_editor_can_redo(self : VirtualHost) -> Bool {
+  self.session.focused_editor_can_redo()
 }
 
 ///|

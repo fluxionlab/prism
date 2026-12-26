@@ -61,6 +61,9 @@ typedef struct prism_window_lifecycle_callbacks {
   prism_window_request_set_window_title_fn request_set_window_title;
   prism_window_request_close_window_fn request_close_window;
   prism_window_request_set_window_appearance_fn request_set_window_appearance;
+  prism_window_request_open_window_with_token_fn request_open_window_with_token;
+  prism_window_request_raise_window_fn request_raise_window;
+  prism_window_request_focus_native_slot_fn request_focus_native_slot;
 } prism_window_lifecycle_callbacks_t;
 
 typedef struct prism_window_native_slot_callbacks {
@@ -216,6 +219,33 @@ int32_t prism_bridge_window_create_app_with_platform(
     double height,
     double scale_factor,
     int32_t platform_tag,
+    const prism_window_callbacks_t *callbacks,
+    uint64_t *out_handle);
+
+/*
+ * Creates a generational window with explicit initial `platform_tag` and opaque
+ * `spawn_token` injected BEFORE Run-Once `root(ctx)` executes (`REQ-01`, `D-02`).
+ */
+int32_t prism_bridge_window_create_with_token(
+    int32_t app_kind,
+    double width,
+    double height,
+    double scale_factor,
+    int32_t platform_tag,
+    uint64_t spawn_token,
+    const prism_window_callbacks_t *callbacks,
+    uint64_t *out_handle);
+
+/*
+ * Creates a generational window mounting `custom_app_root` with explicit initial
+ * `platform_tag` and opaque `spawn_token` injected BEFORE `root(ctx)` executes.
+ */
+int32_t prism_bridge_window_create_app_with_token(
+    double width,
+    double height,
+    double scale_factor,
+    int32_t platform_tag,
+    uint64_t spawn_token,
     const prism_window_callbacks_t *callbacks,
     uint64_t *out_handle);
 

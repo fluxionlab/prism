@@ -43,7 +43,9 @@ typedef enum prism_macos_deferred_lifecycle_kind {
   PRISM_MACOS_DEFERRED_UPDATE_CHILD_POPUP_FRAME = 3,
   PRISM_MACOS_DEFERRED_SET_WINDOW_TITLE = 4,
   PRISM_MACOS_DEFERRED_CLOSE_WINDOW = 5,
-  PRISM_MACOS_DEFERRED_SET_WINDOW_APPEARANCE = 6
+  PRISM_MACOS_DEFERRED_SET_WINDOW_APPEARANCE = 6,
+  PRISM_MACOS_DEFERRED_RAISE_WINDOW = 7,
+  PRISM_MACOS_DEFERRED_FOCUS_NATIVE_SLOT = 8
 } prism_macos_deferred_lifecycle_kind_t;
 
 typedef struct prism_macos_deferred_lifecycle_item {
@@ -55,6 +57,9 @@ typedef struct prism_macos_deferred_lifecycle_item {
   double width;
   double height;
   uint32_t flags;
+  uint64_t spawn_token;
+  uint64_t target_window_handle;
+  int32_t slot_id;
   int32_t visible;
   int32_t force;
   int32_t appearance;
@@ -262,6 +267,9 @@ struct prism_macos_host {
   size_t lifecycle_queue_cap;
   int32_t in_lifecycle_drain;
   prism_macos_host_lifecycle_delegate_t lifecycle_delegate;
+  void *lifecycle_ext_user_data;
+  prism_macos_host_open_window_with_token_fn lifecycle_on_open_window_with_token;
+  prism_macos_host_raise_window_fn lifecycle_on_raise_window;
   prism_macos_host_app_callbacks_t app_callbacks;
   prism_macos_child_popup_dismiss_observer_fn child_popup_dismiss_observer_fn;
   void *child_popup_dismiss_observer_user_data;
@@ -899,14 +907,22 @@ static NSEventModifierFlags ns_flags_from_modifiers(int32_t modifiers) {
   return flags;
 }
 
-static int prism_macos_event_is_standard_edit_shortcut(NSEvent *event) {
+typedef enum prism_macos_standard_edit_shortcut_kind {
+  PRISM_MACOS_EDIT_SHORTCUT_NONE = 0,
+  PRISM_MACOS_EDIT_SHORTCUT_READONLY_ALLOWED = 1, /* Cmd+A, Cmd+C */
+  PRISM_MACOS_EDIT_SHORTCUT_MUTATING = 2,         /* Cmd+X, Cmd+V, Cmd+Z, Cmd+Shift+Z */
+  PRISM_MACOS_EDIT_SHORTCUT_REDO_Y = 3            /* Cmd+Y (can_redo gated) */
+} prism_macos_standard_edit_shortcut_kind_t;
+
+static prism_macos_standard_edit_shortcut_kind_t prism_macos_classify_standard_edit_shortcut(
+    NSEvent *event) {
   if (event == nil || [event type] != NSEventTypeKeyDown) {
-    return 0;
+    return PRISM_MACOS_EDIT_SHORTCUT_NONE;
   }
   int32_t mods = modifiers_from_ns_flags([event modifierFlags]);
   if ((mods & PRISM_MODIFIER_META) == 0 ||
       (mods & (PRISM_MODIFIER_CTRL | PRISM_MODIFIER_ALT)) != 0) {
-    return 0;
+    return PRISM_MACOS_EDIT_SHORTCUT_NONE;
   }
   int has_shift = ((mods & PRISM_MODIFIER_SHIFT) != 0) ? 1 : 0;
 
@@ -918,24 +934,26 @@ static int prism_macos_event_is_standard_edit_shortcut(NSEvent *event) {
   } else if (chars != nil && [chars length] == 1) {
     ch = [chars characterAtIndex:0];
   } else {
-    return 0;
+    return PRISM_MACOS_EDIT_SHORTCUT_NONE;
   }
   if (ch >= 'A' && ch <= 'Z') {
     ch = (unichar)(ch - 'A' + 'a');
   }
   if (has_shift) {
-    return (ch == 'z') ? 1 : 0;
+    return (ch == 'z') ? PRISM_MACOS_EDIT_SHORTCUT_MUTATING : PRISM_MACOS_EDIT_SHORTCUT_NONE;
   }
   switch (ch) {
+    case 'a':
     case 'c':
+      return PRISM_MACOS_EDIT_SHORTCUT_READONLY_ALLOWED;
     case 'v':
     case 'x':
     case 'z':
+      return PRISM_MACOS_EDIT_SHORTCUT_MUTATING;
     case 'y':
-    case 'a':
-      return 1;
+      return PRISM_MACOS_EDIT_SHORTCUT_REDO_Y;
     default:
-      return 0;
+      return PRISM_MACOS_EDIT_SHORTCUT_NONE;
   }
 }
 
@@ -943,8 +961,12 @@ int prism_macos_host_should_route_standard_edit_shortcut(
     const prism_macos_host_t *host,
     NSEvent *event) {
   if (host == NULL || host->session_closed || host->session_destroyed ||
-      host->window_handle == PRISM_INVALID_WINDOW_HANDLE ||
-      !prism_macos_event_is_standard_edit_shortcut(event)) {
+      host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return 0;
+  }
+  prism_macos_standard_edit_shortcut_kind_t kind =
+      prism_macos_classify_standard_edit_shortcut(event);
+  if (kind == PRISM_MACOS_EDIT_SHORTCUT_NONE) {
     return 0;
   }
   prism_interaction_state_t istate;
@@ -952,7 +974,16 @@ int prism_macos_host_should_route_standard_edit_shortcut(
   if (prism_bridge_window_query_interaction_state(host->window_handle, &istate) != PRISM_OK) {
     return 0;
   }
-  return (istate.has_focused_editor != 0) ? 1 : 0;
+  switch (kind) {
+    case PRISM_MACOS_EDIT_SHORTCUT_READONLY_ALLOWED:
+      return (istate.has_focused_editor != 0 || istate.has_focused_readonly_editor != 0) ? 1 : 0;
+    case PRISM_MACOS_EDIT_SHORTCUT_MUTATING:
+      return (istate.has_focused_editor != 0) ? 1 : 0;
+    case PRISM_MACOS_EDIT_SHORTCUT_REDO_Y:
+      return (istate.has_focused_editor != 0 && istate.focused_editor_can_redo != 0) ? 1 : 0;
+    default:
+      return 0;
+  }
 }
 
 void prism_macos_host_dispatch_editor_priority_shortcut(
@@ -5666,7 +5697,7 @@ static void macos_discard_deferred_lifecycle_queue(prism_macos_host_t *host) {
   host->lifecycle_queue_cap = 0U;
 }
 
-static int32_t macos_window_request_open_window(
+static int32_t macos_window_request_open_window_with_token(
     void *user_data,
     uint64_t window_handle,
     int32_t app_kind,
@@ -5674,7 +5705,8 @@ static int32_t macos_window_request_open_window(
     double height,
     const uint16_t *title_utf16,
     int32_t title_utf16_len,
-    uint32_t flags) {
+    uint32_t flags,
+    uint64_t spawn_token) {
   prism_macos_host_t *host = (prism_macos_host_t *)user_data;
   if (host == NULL) {
     return PRISM_ERR_INVALID_ARG;
@@ -5695,6 +5727,7 @@ static int32_t macos_window_request_open_window(
   item.width = width;
   item.height = height;
   item.flags = flags;
+  item.spawn_token = spawn_token;
   item.title_utf8 = macos_utf16_dup_to_utf8(title_utf16, title_utf16_len);
   int32_t rc = (item.title_utf8 != NULL)
                    ? macos_enqueue_deferred_lifecycle(host, &item)
@@ -5704,6 +5737,19 @@ static int32_t macos_window_request_open_window(
   }
   host->in_host_callback -= 1;
   return rc;
+}
+
+static int32_t macos_window_request_open_window(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t app_kind,
+    double width,
+    double height,
+    const uint16_t *title_utf16,
+    int32_t title_utf16_len,
+    uint32_t flags) {
+  return macos_window_request_open_window_with_token(
+      user_data, window_handle, app_kind, width, height, title_utf16, title_utf16_len, flags, 0ULL);
 }
 
 static int32_t macos_window_request_open_child_popup(
@@ -5862,6 +5908,64 @@ static int32_t macos_window_request_set_window_appearance(
   memset(&item, 0, sizeof(item));
   item.kind = PRISM_MACOS_DEFERRED_SET_WINDOW_APPEARANCE;
   item.appearance = appearance_tag;
+  int32_t rc = macos_enqueue_deferred_lifecycle(host, &item);
+  host->in_host_callback -= 1;
+  return rc;
+}
+
+static int32_t macos_window_request_raise_window(
+    void *user_data,
+    uint64_t window_handle,
+    uint64_t target_window_handle) {
+  prism_macos_host_t *host = (prism_macos_host_t *)user_data;
+  if (host == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (host->window_handle != PRISM_INVALID_WINDOW_HANDLE &&
+      window_handle != host->window_handle) {
+    host->stats.wrong_handle_callbacks += 1;
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  if (host->session_closed || host->session_destroyed) {
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  if (!prism_window_handle_is_valid(target_window_handle)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  host->in_host_callback += 1;
+  prism_macos_deferred_lifecycle_item_t item;
+  memset(&item, 0, sizeof(item));
+  item.kind = PRISM_MACOS_DEFERRED_RAISE_WINDOW;
+  item.target_window_handle = target_window_handle;
+  int32_t rc = macos_enqueue_deferred_lifecycle(host, &item);
+  host->in_host_callback -= 1;
+  return rc;
+}
+
+static int32_t macos_window_request_focus_native_slot(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t slot_id) {
+  prism_macos_host_t *host = (prism_macos_host_t *)user_data;
+  if (host == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (host->window_handle != PRISM_INVALID_WINDOW_HANDLE &&
+      window_handle != host->window_handle) {
+    host->stats.wrong_handle_callbacks += 1;
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  if (host->session_closed || host->session_destroyed) {
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  if (slot_id < 1) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  host->in_host_callback += 1;
+  prism_macos_deferred_lifecycle_item_t item;
+  memset(&item, 0, sizeof(item));
+  item.kind = PRISM_MACOS_DEFERRED_FOCUS_NATIVE_SLOT;
+  item.slot_id = slot_id;
   int32_t rc = macos_enqueue_deferred_lifecycle(host, &item);
   host->in_host_callback -= 1;
   return rc;
@@ -6259,7 +6363,17 @@ static void macos_drain_deferred_lifecycle(prism_macos_host_t *host) {
       }
       switch (it->kind) {
         case PRISM_MACOS_DEFERRED_OPEN_WINDOW:
-          if (host->lifecycle_delegate.on_open_window != NULL) {
+          if (host->lifecycle_on_open_window_with_token != NULL) {
+            (void)host->lifecycle_on_open_window_with_token(
+                host->lifecycle_ext_user_data,
+                host,
+                it->app_kind,
+                it->width,
+                it->height,
+                (it->title_utf8 != NULL) ? it->title_utf8 : "",
+                it->flags,
+                it->spawn_token);
+          } else if (host->lifecycle_delegate.on_open_window != NULL) {
             (void)host->lifecycle_delegate.on_open_window(
                 host->lifecycle_delegate.user_data,
                 host,
@@ -6293,6 +6407,19 @@ static void macos_drain_deferred_lifecycle(prism_macos_host_t *host) {
         case PRISM_MACOS_DEFERRED_SET_WINDOW_APPEARANCE:
           (void)prism_macos_host_set_appearance(
               host, (prism_macos_appearance_t)it->appearance);
+          break;
+        case PRISM_MACOS_DEFERRED_RAISE_WINDOW:
+          host->stats.lifecycle_raise_window_count += 1;
+          host->stats.last_raised_window_handle = it->target_window_handle;
+          if (host->lifecycle_on_raise_window != NULL) {
+            (void)host->lifecycle_on_raise_window(
+                host->lifecycle_ext_user_data, host, it->target_window_handle);
+          } else if (it->target_window_handle == host->window_handle) {
+            (void)prism_macos_host_raise_window(host);
+          }
+          break;
+        case PRISM_MACOS_DEFERRED_FOCUS_NATIVE_SLOT:
+          (void)it->slot_id;
           break;
       }
       free(it->title_utf8);
@@ -7076,6 +7203,9 @@ static void macos_sync_focused_editor_and_blink(prism_macos_host_t *host) {
     prism_interaction_state_t istate;
     if (prism_bridge_window_query_interaction_state(host->window_handle, &istate) == PRISM_OK) {
       host->has_focused_editor = (istate.has_focused_editor != 0) ? 1 : 0;
+      host->stats.has_focused_readonly_editor =
+          (istate.has_focused_readonly_editor != 0) ? 1 : 0;
+      host->stats.focused_editor_can_redo = (istate.focused_editor_can_redo != 0) ? 1 : 0;
       macos_apply_interaction_state_focus_pullback(host, &istate);
     }
   }
@@ -7918,11 +8048,18 @@ prism_macos_host_t *prism_macos_host_create(const prism_macos_host_config_t *con
     } else if (config->use_sandwich_probe) {
       create_rc = prism_bridge_window_create_sandwich_probe(init_w, init_h, init_scale, &cbs, &handle);
     } else if (config->app_kind == PRISM_APP_KIND_CUSTOM) {
-      create_rc = prism_bridge_window_create_app_with_platform(
-          init_w, init_h, init_scale, PRISM_PLATFORM_MACOS, &cbs, &handle);
+      create_rc = prism_bridge_window_create_app_with_token(
+          init_w, init_h, init_scale, PRISM_PLATFORM_MACOS, config->spawn_token, &cbs, &handle);
     } else {
-      create_rc = prism_bridge_window_create_with_platform(
-          config->app_kind, init_w, init_h, init_scale, PRISM_PLATFORM_MACOS, &cbs, &handle);
+      create_rc = prism_bridge_window_create_with_token(
+          config->app_kind,
+          init_w,
+          init_h,
+          init_scale,
+          PRISM_PLATFORM_MACOS,
+          config->spawn_token,
+          &cbs,
+          &handle);
     }
     if (create_rc != PRISM_OK || handle == PRISM_INVALID_WINDOW_HANDLE) {
       host->session_destroyed = 1;
@@ -7971,6 +8108,9 @@ prism_macos_host_t *prism_macos_host_create(const prism_macos_host_config_t *con
     lcbs.request_set_window_title = macos_window_request_set_window_title;
     lcbs.request_close_window = macos_window_request_close_window;
     lcbs.request_set_window_appearance = macos_window_request_set_window_appearance;
+    lcbs.request_open_window_with_token = macos_window_request_open_window_with_token;
+    lcbs.request_raise_window = macos_window_request_raise_window;
+    lcbs.request_focus_native_slot = macos_window_request_focus_native_slot;
     (void)prism_bridge_window_set_lifecycle_callbacks(handle, &lcbs);
 
     if (config->enable_split_overlay_plane != 0) {
@@ -7989,6 +8129,33 @@ prism_macos_host_t *prism_macos_host_create(const prism_macos_host_config_t *con
     macos_refresh_active_timers(host);
     macos_sync_system_appearance(host);
     return host;
+  }
+}
+
+void prism_macos_host_set_lifecycle_ext_callbacks(
+    prism_macos_host_t *host,
+    void *user_data,
+    prism_macos_host_open_window_with_token_fn on_open_window_with_token,
+    prism_macos_host_raise_window_fn on_raise_window) {
+  if (host == NULL) {
+    return;
+  }
+  host->lifecycle_ext_user_data = user_data;
+  host->lifecycle_on_open_window_with_token = on_open_window_with_token;
+  host->lifecycle_on_raise_window = on_raise_window;
+}
+
+int32_t prism_macos_host_raise_window(prism_macos_host_t *host) {
+  if (host == NULL || host->session_closed || host->session_destroyed || host->window == nil) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  @autoreleasepool {
+    host->stats.raise_window_calls += 1;
+    if (host->window_mode == PRISM_MACOS_WINDOW_MODE_ONSCREEN) {
+      [host->window makeKeyAndOrderFront:nil];
+      [host->window orderFrontRegardless];
+    }
+    return PRISM_OK;
   }
 }
 

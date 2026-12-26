@@ -49,6 +49,19 @@ extern uint64_t prism_window_create_app_with_platform(
     double height,
     double scale_factor,
     int32_t platform_tag);
+extern uint64_t prism_window_create_with_token(
+    int32_t app_kind,
+    double width,
+    double height,
+    double scale_factor,
+    int32_t platform_tag,
+    uint64_t spawn_token);
+extern uint64_t prism_window_create_app_with_token(
+    double width,
+    double height,
+    double scale_factor,
+    int32_t platform_tag,
+    uint64_t spawn_token);
 extern uint64_t prism_window_create_platform_probe_with_platform(
     double width,
     double height,
@@ -503,6 +516,89 @@ static int32_t router_request_set_window_appearance(
       appearance_tag);
 }
 
+static int32_t router_request_open_window_with_token(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t app_kind,
+    double width,
+    double height,
+    const uint16_t *title_utf16,
+    int32_t title_utf16_len,
+    uint32_t flags,
+    uint64_t spawn_token) {
+  (void)user_data;
+  window_route_entry_t *entry = find_route(window_handle);
+  if (entry == NULL) {
+    g_router_stats.dropped_lifecycle_callbacks += 1;
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  if (!entry->has_lifecycle) {
+    return PRISM_ERR_NO_VTABLE;
+  }
+  if (entry->lifecycle.request_open_window_with_token != NULL) {
+    return entry->lifecycle.request_open_window_with_token(
+        entry->lifecycle.user_data,
+        window_handle,
+        app_kind,
+        width,
+        height,
+        title_utf16,
+        title_utf16_len,
+        flags,
+        spawn_token);
+  }
+  if (entry->lifecycle.request_open_window != NULL) {
+    return entry->lifecycle.request_open_window(
+        entry->lifecycle.user_data,
+        window_handle,
+        app_kind,
+        width,
+        height,
+        title_utf16,
+        title_utf16_len,
+        flags);
+  }
+  return PRISM_ERR_NO_VTABLE;
+}
+
+static int32_t router_request_raise_window(
+    void *user_data,
+    uint64_t window_handle,
+    uint64_t target_window_handle) {
+  (void)user_data;
+  window_route_entry_t *entry = find_route(window_handle);
+  if (entry == NULL) {
+    g_router_stats.dropped_lifecycle_callbacks += 1;
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  if (!entry->has_lifecycle || entry->lifecycle.request_raise_window == NULL) {
+    return PRISM_ERR_NO_VTABLE;
+  }
+  return entry->lifecycle.request_raise_window(
+      entry->lifecycle.user_data,
+      window_handle,
+      target_window_handle);
+}
+
+static int32_t router_request_focus_native_slot(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t slot_id) {
+  (void)user_data;
+  window_route_entry_t *entry = find_route(window_handle);
+  if (entry == NULL) {
+    g_router_stats.dropped_lifecycle_callbacks += 1;
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  if (!entry->has_lifecycle || entry->lifecycle.request_focus_native_slot == NULL) {
+    return PRISM_ERR_NO_VTABLE;
+  }
+  return entry->lifecycle.request_focus_native_slot(
+      entry->lifecycle.user_data,
+      window_handle,
+      slot_id);
+}
+
 static int32_t router_caret_rect(
     void *user_data,
     uint64_t window_handle,
@@ -854,6 +950,9 @@ int32_t prism_bridge_window_router_init(void) {
   lvt.request_set_window_title = router_request_set_window_title;
   lvt.request_close_window = router_request_close_window;
   lvt.request_set_window_appearance = router_request_set_window_appearance;
+  lvt.request_open_window_with_token = router_request_open_window_with_token;
+  lvt.request_raise_window = router_request_raise_window;
+  lvt.request_focus_native_slot = router_request_focus_native_slot;
   rc = prism_spine_set_window_lifecycle_vtable(&lvt);
   if (rc != PRISM_OK) {
     return rc;
@@ -1084,6 +1183,19 @@ int32_t prism_bridge_window_create_app_with_platform(
     int32_t platform_tag,
     const prism_window_callbacks_t *callbacks,
     uint64_t *out_handle) {
+  return prism_bridge_window_create_app_with_token(
+      width, height, scale_factor, platform_tag, 0ULL, callbacks, out_handle);
+}
+
+int32_t prism_bridge_window_create_with_token(
+    int32_t app_kind,
+    double width,
+    double height,
+    double scale_factor,
+    int32_t platform_tag,
+    uint64_t spawn_token,
+    const prism_window_callbacks_t *callbacks,
+    uint64_t *out_handle) {
   if (out_handle != NULL) {
     *out_handle = PRISM_INVALID_WINDOW_HANDLE;
   }
@@ -1098,8 +1210,45 @@ int32_t prism_bridge_window_create_app_with_platform(
   if (init_rc != PRISM_OK) {
     return init_rc;
   }
-  uint64_t handle = prism_window_create_app_with_platform(
-      width, height, scale_factor, platform_tag);
+  uint64_t handle = prism_window_create_with_token(
+      app_kind, width, height, scale_factor, platform_tag, spawn_token);
+  if (handle == PRISM_INVALID_WINDOW_HANDLE) {
+    int32_t err = prism_spine_last_window_error();
+    return (err != PRISM_OK) ? err : PRISM_ERR_INVALID_ARG;
+  }
+  int32_t reg_rc = prism_bridge_window_register(handle, callbacks);
+  if (reg_rc != PRISM_OK) {
+    (void)prism_window_destroy(handle);
+    return reg_rc;
+  }
+  *out_handle = handle;
+  return PRISM_OK;
+}
+
+int32_t prism_bridge_window_create_app_with_token(
+    double width,
+    double height,
+    double scale_factor,
+    int32_t platform_tag,
+    uint64_t spawn_token,
+    const prism_window_callbacks_t *callbacks,
+    uint64_t *out_handle) {
+  if (out_handle != NULL) {
+    *out_handle = PRISM_INVALID_WINDOW_HANDLE;
+  }
+  if (out_handle == NULL || callbacks == NULL ||
+      callbacks->measure_text == NULL ||
+      callbacks->release_layout_text == NULL ||
+      callbacks->on_frame_commit == NULL ||
+      !is_valid_platform_tag(platform_tag)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  int32_t init_rc = ensure_window_router_init();
+  if (init_rc != PRISM_OK) {
+    return init_rc;
+  }
+  uint64_t handle = prism_window_create_app_with_token(
+      width, height, scale_factor, platform_tag, spawn_token);
   if (handle == PRISM_INVALID_WINDOW_HANDLE) {
     int32_t err = prism_spine_last_window_error();
     return (err != PRISM_OK) ? err : PRISM_ERR_INVALID_ARG;
