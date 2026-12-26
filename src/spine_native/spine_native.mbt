@@ -106,7 +106,20 @@ extern "C" fn stub_window_request_open_window(
   height : Double,
   title : String,
   flags : Int32,
+  spawn_token : UInt64,
 ) -> Int32 = "prism_stub_window_request_open_window"
+
+///|
+extern "C" fn stub_window_request_raise_window(
+  window_handle : UInt64,
+  target_window_handle : UInt64,
+) -> Int32 = "prism_stub_window_request_raise_window"
+
+///|
+extern "C" fn stub_window_request_focus_native_slot(
+  window_handle : UInt64,
+  slot_id : Int32,
+) -> Int32 = "prism_stub_window_request_focus_native_slot"
 
 ///|
 extern "C" fn stub_window_request_open_child_popup(
@@ -338,6 +351,8 @@ extern "C" fn stub_store_interaction_state(
   rect_w : Double,
   rect_h : Double,
   focused_key : String,
+  has_focused_readonly_editor : Int32,
+  focused_editor_can_redo : Int32,
 ) -> Unit = "prism_stub_store_interaction_state"
 
 ///|
@@ -2309,7 +2324,11 @@ fn store_diag_record(diag : @app.SessionDiagnostics) -> Unit {
 }
 
 ///|
-fn store_interaction_record(state : @app.InteractionState) -> Unit {
+fn store_interaction_record(
+  state : @app.InteractionState,
+  has_focused_readonly_editor : Bool,
+  focused_editor_can_redo : Bool,
+) -> Unit {
   let r = state.ime_candidate_rect
   stub_store_interaction_state(
     bool_to_i32(state.has_pointer_capture),
@@ -2328,6 +2347,8 @@ fn store_interaction_record(state : @app.InteractionState) -> Unit {
     r.width(),
     r.height(),
     state.focused_key,
+    bool_to_i32(has_focused_readonly_editor),
+    bool_to_i32(focused_editor_can_redo),
   )
 }
 
@@ -2653,9 +2674,9 @@ fn window_lifecycle_request_guarded(
   let prev = registry.in_host_callback
   registry.in_host_callback = true
   let rc = match req {
-    OpenWindow(app_kind~, width~, height~, title~, flags~) =>
+    OpenWindow(app_kind~, width~, height~, title~, flags~, spawn_token~) =>
       stub_window_request_open_window(
-        window_handle, app_kind, width, height, title, flags,
+        window_handle, app_kind, width, height, title, flags, spawn_token,
       )
     OpenChildPopup(popup_id~, x~, y~, width~, height~, flags~) =>
       stub_window_request_open_child_popup(
@@ -2680,6 +2701,10 @@ fn window_lifecycle_request_guarded(
         window_handle,
         encode_window_appearance_tag(appearance),
       )
+    RaiseWindow(target~) =>
+      stub_window_request_raise_window(window_handle, target.to_u64())
+    FocusNativeSlot(slot_id~) =>
+      stub_window_request_focus_native_slot(window_handle, slot_id)
   }
   registry.in_host_callback = prev
   rc == STATUS_OK
@@ -2788,6 +2813,21 @@ fn wake_lifecycle_probe_root(ctx : @app.ViewCtx) -> Unit {
     })
     add_cmd(957, "SetAppearanceDark", () => {
       ignore(ctx.request_set_appearance(@app.WindowAppearance::Dark))
+    })
+    add_cmd(958, "OpenWindowWithToken", () => {
+      ignore(
+        ctx.request_open_window(
+          app_kind=@app.APP_KIND_CUSTOM,
+          width=520.0,
+          height=360.0,
+          title="Tokenized 窗口",
+          flags=7,
+          spawn_token=0xCAFEBABE12345678UL,
+        ),
+      )
+    })
+    add_cmd(959, "RaiseSelfWindow", () => {
+      ignore(ctx.request_raise_window(ctx.window_handle()))
     })
   })
 
@@ -3028,6 +3068,73 @@ fn sandwich_probe_root(ctx : @app.ViewCtx) -> Unit {
     editor_focus_ref.val = None
   })
 
+  // M-03 REQ-04: Global shortcuts exercised via prism_macos_host_try_handle_key_equivalent
+  // while an ExternalView slot is firstResponder (verifying deferred pullback, deferred
+  // noop-frame lifecycle drain, deferred slot sync, deferred close, and UCKeyTranslate).
+  ignore(
+    ctx.register_shortcut(
+      @focus.ShortcutCombo::new(
+        @focus.KeyCode::Tab,
+        modifiers=@focus.ShortcutModifiers::ctrl(),
+      ),
+      sc => {
+        sc.consume()
+        match editor_focus_ref.val {
+          Some(fid) => ignore(ctx.focus_manager().focus(fid))
+          None => ()
+        }
+      },
+    ),
+  )
+  ignore(
+    ctx.register_shortcut(
+      @focus.ShortcutCombo::new(
+        @focus.KeyCode::F(2),
+        modifiers=@focus.ShortcutModifiers::none(),
+      ),
+      sc => {
+        sc.consume()
+        ignore(ctx.request_set_window_title("F2DeferredTitle"))
+      },
+    ),
+  )
+  ignore(
+    ctx.register_shortcut(
+      @focus.ShortcutCombo::new(
+        @focus.KeyCode::ArrowLeft,
+        modifiers=@focus.ShortcutModifiers::new(alt=true),
+      ),
+      sc => {
+        sc.consume()
+        slot1_shift.set(slot1_shift.peek() + 1)
+      },
+    ),
+  )
+  ignore(
+    ctx.register_shortcut(
+      @focus.ShortcutCombo::new(
+        @focus.KeyCode::Escape,
+        modifiers=@focus.ShortcutModifiers::none(),
+      ),
+      sc => {
+        sc.consume()
+        ignore(ctx.request_close_window(force=false))
+      },
+    ),
+  )
+  ignore(
+    ctx.register_shortcut(
+      @focus.ShortcutCombo::new(
+        @focus.KeyCode::char("["),
+        modifiers=@focus.ShortcutModifiers::meta(shift=true),
+      ),
+      sc => {
+        sc.consume()
+        ignore(ctx.request_set_window_title("CmdShiftBracketOK"))
+      },
+    ),
+  )
+
   ctx.set_menu_bar((bar, scope) => {
     let menu = bar.add_submenu("SandwichProbe", scope~)
     let add_cmd = (raw_id : Int32, title : String, action : () -> Unit) => {
@@ -3047,6 +3154,13 @@ fn sandwich_probe_root(ctx : @app.ViewCtx) -> Unit {
               p.open_at_anchor(
                 @locus.Rect::new(20.0, 60.0, 100.0, 10.0),
                 mount_content=(op_scope, panel, _rect) => {
+                  ignore(
+                    ctx.cursor_registry().set_cursor(
+                      panel,
+                      @wire.CursorKind::PointingHand,
+                      scope=op_scope,
+                    ),
+                  )
                   ignore(
                     ctx.pointer_router().on(
                       panel,
@@ -3212,6 +3326,12 @@ fn sandwich_probe_root(ctx : @app.ViewCtx) -> Unit {
         ),
       )
       ignore(ctx.request_set_window_title("ShouldBeDiscarded"))
+    })
+    add_cmd(988, "FocusNativeSlot1", () => {
+      ignore(ctx.request_focus_native_slot(1))
+    })
+    add_cmd(989, "FocusNativeSlot999", () => {
+      ignore(ctx.request_focus_native_slot(999))
     })
   })
 
@@ -3649,14 +3769,16 @@ pub fn window_create_sandwich_probe(
 
 ///|
 /// Creates a multi-window generational desktop window mounting `custom_app_root`
-/// with explicit initial `platform_tag` (`0 = MacOS`, `1 = Windows`) applied
-/// before Run-Once first-frame mount. Returns packed 64-bit `WindowHandle` or `0UL`.
-#export_name("prism_window_create_app_with_platform")
-pub fn window_create_app_with_platform(
+/// with explicit initial `platform_tag` (`0 = MacOS`, `1 = Windows`) and opaque
+/// `spawn_token` applied before Run-Once first-frame mount (`REQ-01`, `D-02`).
+/// Returns packed 64-bit `WindowHandle` or `0UL`.
+#export_name("prism_window_create_app_with_token")
+pub fn window_create_app_with_token(
   width : Double,
   height : Double,
   scale_factor : Double,
   platform_tag : Int32,
+  spawn_token : UInt64,
 ) -> UInt64 {
   if registry.in_host_callback {
     stub_store_last_window_error(ERR_REENTRANCY)
@@ -3688,6 +3810,7 @@ pub fn window_create_app_with_platform(
       scale_factor~,
       platform~,
       appearance=initial_appearance,
+      spawn_token~,
     )
   } else {
     registry.desktop.create_window(
@@ -3697,6 +3820,7 @@ pub fn window_create_app_with_platform(
       scale_factor~,
       platform~,
       appearance=initial_appearance,
+      spawn_token~,
     )
   }
   match create_res {
@@ -3711,19 +3835,21 @@ pub fn window_create_app_with_platform(
 ///|
 /// Creates a multi-window generational desktop window for built-in business
 /// root `app_kind` (`0..4`) or `PRISM_APP_KIND_CUSTOM` (`100`) with explicit
-/// initial `platform_tag` (`0 = MacOS`, `1 = Windows`) applied before Run-Once
-/// first-frame mount. Returns packed 64-bit `WindowHandle` or `0UL`.
-#export_name("prism_window_create_with_platform")
-pub fn window_create_with_platform(
+/// initial `platform_tag` (`0 = MacOS`, `1 = Windows`) and opaque `spawn_token`
+/// applied before Run-Once first-frame mount (`REQ-01`, `D-02`).
+/// Returns packed 64-bit `WindowHandle` or `0UL`.
+#export_name("prism_window_create_with_token")
+pub fn window_create_with_token(
   app_kind : Int32,
   width : Double,
   height : Double,
   scale_factor : Double,
   platform_tag : Int32,
+  spawn_token : UInt64,
 ) -> UInt64 {
   if app_kind == @app.APP_KIND_CUSTOM {
-    return window_create_app_with_platform(
-      width, height, scale_factor, platform_tag,
+    return window_create_app_with_token(
+      width, height, scale_factor, platform_tag, spawn_token,
     )
   }
   if registry.in_host_callback {
@@ -3756,6 +3882,7 @@ pub fn window_create_with_platform(
       scale_factor~,
       platform~,
       appearance=initial_appearance,
+      spawn_token~,
     ) {
     Ok(handle) => attach_window_handle(handle)
     Err(err) => {
@@ -3763,6 +3890,38 @@ pub fn window_create_with_platform(
       0UL
     }
   }
+}
+
+///|
+/// Creates a multi-window generational desktop window mounting `custom_app_root`
+/// with explicit initial `platform_tag` (`0 = MacOS`, `1 = Windows`) applied
+/// before Run-Once first-frame mount. Returns packed 64-bit `WindowHandle` or `0UL`.
+#export_name("prism_window_create_app_with_platform")
+pub fn window_create_app_with_platform(
+  width : Double,
+  height : Double,
+  scale_factor : Double,
+  platform_tag : Int32,
+) -> UInt64 {
+  window_create_app_with_token(width, height, scale_factor, platform_tag, 0UL)
+}
+
+///|
+/// Creates a multi-window generational desktop window for built-in business
+/// root `app_kind` (`0..4`) or `PRISM_APP_KIND_CUSTOM` (`100`) with explicit
+/// initial `platform_tag` (`0 = MacOS`, `1 = Windows`) applied before Run-Once
+/// first-frame mount. Returns packed 64-bit `WindowHandle` or `0UL`.
+#export_name("prism_window_create_with_platform")
+pub fn window_create_with_platform(
+  app_kind : Int32,
+  width : Double,
+  height : Double,
+  scale_factor : Double,
+  platform_tag : Int32,
+) -> UInt64 {
+  window_create_with_token(
+    app_kind, width, height, scale_factor, platform_tag, 0UL,
+  )
 }
 
 ///|
@@ -4308,7 +4467,15 @@ pub fn window_query_interaction_state(window_handle : UInt64) -> Int32 {
   }
   match registry.desktop.query_interaction_state(handle) {
     Ok(state) => {
-      store_interaction_record(state)
+      let ro = match registry.desktop.has_focused_readonly_text_editor(handle) {
+        Ok(b) => b
+        Err(_) => false
+      }
+      let can_redo = match registry.desktop.focused_editor_can_redo(handle) {
+        Ok(b) => b
+        Err(_) => false
+      }
+      store_interaction_record(state, ro, can_redo)
       STATUS_OK
     }
     Err(err) => window_error_to_code(err)
@@ -4897,9 +5064,285 @@ pub fn probe_configure_external_app(mode : Int32) -> Int32 {
       ),
     )
     STATUS_OK
+  } else if mode == 11 {
+    register_app_root(multiwindow_token_raise_probe_root)
+    ignore(unregister_app_root_for_kind(101))
+    ignore(unregister_app_root_for_kind(102))
+    clear_initial_window_config()
+    STATUS_OK
+  } else if mode == 12 {
+    register_app_root(ctx => {
+      readonly_editor_collab_probe_root(ctx, include_menu_y=true)
+    })
+    ignore(unregister_app_root_for_kind(101))
+    ignore(unregister_app_root_for_kind(102))
+    clear_initial_window_config()
+    STATUS_OK
+  } else if mode == 13 {
+    register_app_root(ctx => {
+      readonly_editor_collab_probe_root(ctx, include_menu_y=false)
+    })
+    ignore(unregister_app_root_for_kind(101))
+    ignore(unregister_app_root_for_kind(102))
+    clear_initial_window_config()
+    STATUS_OK
   } else {
     ERR_INVALID_ARG
   }
+}
+
+///|
+fn multiwindow_token_raise_probe_root(ctx : @app.ViewCtx) -> Unit {
+  let h = ctx.window_handle()
+  let tok = ctx.spawn_token()
+  let label = "MW_CTX H=" + h.to_u64().to_string() + " T=" + tok.to_string()
+
+  ctx.set_menu_bar((bar, scope) => {
+    let menu = bar.add_submenu("MWTokenProbe", scope~)
+    let add_cmd = (raw_id : Int32, title : String, action : () -> Unit) => {
+      let cid = match @shell.MenuCommandId::from_raw(raw_id) {
+        Some(id) => id
+        None => bar.allocate_command_id()
+      }
+      ignore(bar.add_action(title, cid, parent=menu, on_command=action, scope~))
+    }
+    add_cmd(961, "OpenChildWithToken", () => {
+      ignore(
+        ctx.request_open_window(
+          app_kind=@app.APP_KIND_CUSTOM,
+          width=360.0,
+          height=240.0,
+          title="SpawnedChild",
+          flags=2,
+          spawn_token=0x1122334455667788UL,
+        ),
+      )
+    })
+    add_cmd(962, "RaiseSelf", () => {
+      ignore(ctx.request_raise_window(h))
+    })
+    add_cmd(963, "RaiseWin1Gen1", () => {
+      ignore(
+        ctx.request_raise_window(
+          @wire.WindowHandle::new(window_id=1, host_generation=1),
+        ),
+      )
+    })
+  })
+
+  @app.box(ctx)
+  ..style(
+    @layout.flex_column()
+    .with_size(
+      @layout.px(ctx.viewport_width()),
+      @layout.px(ctx.viewport_height()),
+    )
+    .with_padding(@layout.edges_uniform(8.0)),
+  )
+  ..children(body => {
+    @app.static_text(body, label)
+    .a11y_id("mw.ctx.label")
+    .mount()
+  })
+  .mount()
+}
+
+///|
+fn readonly_editor_collab_probe_root(
+  ctx : @app.ViewCtx,
+  include_menu_y~ : Bool,
+) -> Unit {
+  let menu_a = ctx.atom(0)
+  let menu_c = ctx.atom(0)
+  let menu_x = ctx.atom(0)
+  let menu_v = ctx.atom(0)
+  let menu_z = ctx.atom(0)
+  let menu_sz = ctx.atom(0)
+  let menu_y = ctx.atom(0)
+  let sc_y = ctx.atom(0)
+  let sc_x = ctx.atom(0)
+  let sc_v = ctx.atom(0)
+  let sc_z = ctx.atom(0)
+  let ed_text_atom = ctx.atom("Editable")
+  let ro_fid : Ref[@focus.FocusId] = Ref(@focus.FocusId::none())
+  let ed_fid : Ref[@focus.FocusId] = Ref(@focus.FocusId::none())
+
+  if !include_menu_y {
+    ignore(
+      ctx.register_shortcut(
+        @focus.ShortcutCombo::primary(@focus.KeyCode::char("y")),
+        sc => {
+          sc.consume()
+          sc_y.set(sc_y.peek() + 1)
+        },
+      ),
+    )
+  }
+
+  ctx.set_menu_bar((bar, scope) => {
+    let edit_menu = bar.add_submenu("Edit", scope~)
+    let add_edit = (
+      raw_id : Int32,
+      title : String,
+      shortcut : @focus.ShortcutCombo?,
+      action : () -> Unit,
+    ) => {
+      let cid = match @shell.MenuCommandId::from_raw(raw_id) {
+        Some(id) => id
+        None => bar.allocate_command_id()
+      }
+      ignore(
+        bar.add_action(
+          title,
+          cid,
+          parent=edit_menu,
+          shortcut?,
+          on_command=action,
+          scope~,
+        ),
+      )
+    }
+    add_edit(
+      980,
+      "Select All",
+      Some(@focus.ShortcutCombo::primary(@focus.KeyCode::char("a"))),
+      () => menu_a.set(menu_a.peek() + 1),
+    )
+    add_edit(
+      981,
+      "Copy",
+      Some(@focus.ShortcutCombo::primary(@focus.KeyCode::char("c"))),
+      () => menu_c.set(menu_c.peek() + 1),
+    )
+    add_edit(
+      982,
+      "Cut",
+      Some(@focus.ShortcutCombo::primary(@focus.KeyCode::char("x"))),
+      () => menu_x.set(menu_x.peek() + 1),
+    )
+    add_edit(
+      983,
+      "Paste",
+      Some(@focus.ShortcutCombo::primary(@focus.KeyCode::char("v"))),
+      () => menu_v.set(menu_v.peek() + 1),
+    )
+    add_edit(
+      984,
+      "Undo",
+      Some(@focus.ShortcutCombo::primary(@focus.KeyCode::char("z"))),
+      () => menu_z.set(menu_z.peek() + 1),
+    )
+    add_edit(
+      985,
+      "RedoShiftZ",
+      Some(@focus.ShortcutCombo::primary(@focus.KeyCode::char("z"), shift=true)),
+      () => menu_sz.set(menu_sz.peek() + 1),
+    )
+    if include_menu_y {
+      add_edit(
+        986,
+        "RedoY",
+        Some(@focus.ShortcutCombo::primary(@focus.KeyCode::char("y"))),
+        () => menu_y.set(menu_y.peek() + 1),
+      )
+    }
+    let ctrl_menu = bar.add_submenu("Control", scope~)
+    let add_ctrl = (raw_id : Int32, title : String, action : () -> Unit) => {
+      let cid = match @shell.MenuCommandId::from_raw(raw_id) {
+        Some(id) => id
+        None => bar.allocate_command_id()
+      }
+      ignore(
+        bar.add_action(title, cid, parent=ctrl_menu, on_command=action, scope~),
+      )
+    }
+    add_ctrl(970, "FocusReadOnly", () => {
+      ignore(ctx.focus_manager().focus(ro_fid.val))
+    })
+    add_ctrl(971, "FocusEditable", () => {
+      ignore(ctx.focus_manager().focus(ed_fid.val))
+    })
+    add_ctrl(972, "BlurAll", () => {
+      ignore(ctx.focus_manager().clear_focus())
+    })
+  })
+
+  @app.box(ctx)
+  ..style(
+    @layout.flex_column()
+    .with_size(
+      @layout.px(ctx.viewport_width()),
+      @layout.px(ctx.viewport_height()),
+    )
+    .with_padding(@layout.edges_uniform(8.0))
+    .with_row_gap(@layout.lp_px(6.0)),
+  )
+  ..children(body => {
+    let ro = @app.text_editor(
+        body,
+        initial_text="ReadOnly Copy Me",
+        config=@editor.EditorConfig::read_only(single_line=true),
+        style=@editor.EditorViewStyle::new(
+          box_style=@layout.flex_column().with_size(
+            @layout.px(280.0),
+            @layout.px(32.0),
+          ),
+        ),
+        focus_key="ro_editor",
+        focused=true,
+        a11y_name="ReadOnlyEditor",
+      )
+      .handle()
+    ro_fid.val = ro.focus_id
+
+    let ed = @app.text_editor(
+        body,
+        initial_text="Editable",
+        config=@editor.EditorConfig::new(single_line=true),
+        style=@editor.EditorViewStyle::new(
+          box_style=@layout.flex_column().with_size(
+            @layout.px(280.0),
+            @layout.px(32.0),
+          ),
+        ),
+        focus_key="ed_editor",
+        focused=false,
+        a11y_name="EditableEditor",
+      )
+      ..on_change(v => ed_text_atom.set(v))
+      .handle()
+    ed_fid.val = ed.focus_id
+
+    @app.text(body, () => {
+      "RO_COLLAB ma=" +
+      menu_a.get().to_string() +
+      " mc=" +
+      menu_c.get().to_string() +
+      " mx=" +
+      menu_x.get().to_string() +
+      " mv=" +
+      menu_v.get().to_string() +
+      " mz=" +
+      menu_z.get().to_string() +
+      " msz=" +
+      menu_sz.get().to_string() +
+      " my=" +
+      menu_y.get().to_string() +
+      " sy=" +
+      sc_y.get().to_string() +
+      " sx=" +
+      sc_x.get().to_string() +
+      " sv=" +
+      sc_v.get().to_string() +
+      " sz=" +
+      sc_z.get().to_string() +
+      " ed=" +
+      ed_text_atom.get()
+    })
+    .a11y_id("ro.collab.status")
+    .mount()
+  })
+  .mount()
 }
 
 ///|

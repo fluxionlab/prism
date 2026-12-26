@@ -27,7 +27,7 @@ typedef struct prism_video_uniforms {
   float ndc_bounds[4]; /* x0, y0, x1, y1 */
   float uv_bounds[4];  /* u0, v0, u1, v1 */
   uint32_t full_range;
-  uint32_t pad0;
+  uint32_t color_matrix; /* 0u = BT.709, 1u = BT.601 */
   uint32_t pad1;
   uint32_t pad2;
 } prism_video_uniforms_t;
@@ -39,7 +39,7 @@ static NSString *const kPrismVideoMetalShaderSource =
     @"  float4 ndc_bounds;\n"
     @"  float4 uv_bounds;\n"
     @"  uint full_range;\n"
-    @"  uint pad0;\n"
+    @"  uint color_matrix;\n"
     @"  uint pad1;\n"
     @"  uint pad2;\n"
     @"};\n"
@@ -79,9 +79,18 @@ static NSString *const kPrismVideoMetalShaderSource =
     @"    cb = (uv_raw.x - (128.0 / 255.0)) * (255.0 / 224.0);\n"
     @"    cr = (uv_raw.y - (128.0 / 255.0)) * (255.0 / 224.0);\n"
     @"  }\n"
-    @"  float r = y_val + 1.5748 * cr;\n"
-    @"  float g = y_val - 0.187324 * cb - 0.468124 * cr;\n"
-    @"  float b = y_val + 1.8556 * cb;\n"
+    @"  float r;\n"
+    @"  float g;\n"
+    @"  float b;\n"
+    @"  if (u.color_matrix == 1u) {\n"
+    @"    r = y_val + 1.402 * cr;\n"
+    @"    g = y_val - 0.344136 * cb - 0.714136 * cr;\n"
+    @"    b = y_val + 1.772 * cb;\n"
+    @"  } else {\n"
+    @"    r = y_val + 1.5748 * cr;\n"
+    @"    g = y_val - 0.187324 * cb - 0.468124 * cr;\n"
+    @"    b = y_val + 1.8556 * cb;\n"
+    @"  }\n"
     @"  return float4(clamp(float3(r, g, b), 0.0, 1.0), 1.0);\n"
     @"}\n"
     @"fragment float4 prism_video_bgra_fs(\n"
@@ -109,6 +118,73 @@ static int prism_video_gravity_is_valid(prism_macos_video_gravity_t gravity) {
          gravity == PRISM_MACOS_VIDEO_GRAVITY_RESIZE;
 }
 
+static int prism_video_color_matrix_is_valid(prism_macos_video_color_matrix_t color_matrix) {
+  return color_matrix == PRISM_MACOS_VIDEO_COLOR_MATRIX_BT709 ||
+         color_matrix == PRISM_MACOS_VIDEO_COLOR_MATRIX_BT601;
+}
+
+static void prism_video_apply_cvbuffer_color_attachments(
+    CVPixelBufferRef pb,
+    prism_macos_video_color_matrix_t color_matrix) {
+  if (pb == NULL) {
+    return;
+  }
+  if (color_matrix == PRISM_MACOS_VIDEO_COLOR_MATRIX_BT601) {
+    CVBufferSetAttachment(
+        pb,
+        kCVImageBufferYCbCrMatrixKey,
+        kCVImageBufferYCbCrMatrix_ITU_R_601_4,
+        kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(
+        pb,
+        kCVImageBufferColorPrimariesKey,
+        kCVImageBufferColorPrimaries_SMPTE_C,
+        kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(
+        pb,
+        kCVImageBufferTransferFunctionKey,
+        kCVImageBufferTransferFunction_ITU_R_709_2,
+        kCVAttachmentMode_ShouldPropagate);
+  } else {
+    CVBufferSetAttachment(
+        pb,
+        kCVImageBufferYCbCrMatrixKey,
+        kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+        kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(
+        pb,
+        kCVImageBufferColorPrimariesKey,
+        kCVImageBufferColorPrimaries_ITU_R_709_2,
+        kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(
+        pb,
+        kCVImageBufferTransferFunctionKey,
+        kCVImageBufferTransferFunction_ITU_R_709_2,
+        kCVAttachmentMode_ShouldPropagate);
+  }
+}
+
+static prism_macos_video_color_matrix_t prism_video_detect_cvbuffer_color_matrix(
+    CVPixelBufferRef pb,
+    prism_macos_video_color_matrix_t fallback_matrix) {
+  if (pb != NULL) {
+    CFTypeRef mat = CVBufferCopyAttachment(pb, kCVImageBufferYCbCrMatrixKey, NULL);
+    if (mat != NULL) {
+      prism_macos_video_color_matrix_t detected = fallback_matrix;
+      if (CFGetTypeID(mat) == CFStringGetTypeID()) {
+        if (CFEqual(mat, kCVImageBufferYCbCrMatrix_ITU_R_601_4)) {
+          detected = PRISM_MACOS_VIDEO_COLOR_MATRIX_BT601;
+        } else if (CFEqual(mat, kCVImageBufferYCbCrMatrix_ITU_R_709_2)) {
+          detected = PRISM_MACOS_VIDEO_COLOR_MATRIX_BT709;
+        }
+      }
+      CFRelease(mat);
+      return detected;
+    }
+  }
+  return fallback_matrix;
+}
+
 static void prism_video_compute_uniforms(
     int32_t frame_w,
     int32_t frame_h,
@@ -116,6 +192,7 @@ static void prism_video_compute_uniforms(
     int32_t render_h,
     prism_macos_video_gravity_t gravity,
     int32_t full_range,
+    prism_macos_video_color_matrix_t color_matrix,
     prism_video_uniforms_t *out_u) {
   memset(out_u, 0, sizeof(*out_u));
   out_u->ndc_bounds[0] = -1.0f;
@@ -127,6 +204,7 @@ static void prism_video_compute_uniforms(
   out_u->uv_bounds[2] = 1.0f;
   out_u->uv_bounds[3] = 1.0f;
   out_u->full_range = (full_range != 0) ? 1u : 0u;
+  out_u->color_matrix = (color_matrix == PRISM_MACOS_VIDEO_COLOR_MATRIX_BT601) ? 1u : 0u;
 
   if (frame_w <= 0 || frame_h <= 0 || render_w <= 0 || render_h <= 0) {
     return;
@@ -181,6 +259,9 @@ static void prism_video_compute_uniforms(
 @property(nonatomic, assign) uint32_t pixelFormat;
 @property(nonatomic, assign) int32_t fullRange;
 @property(nonatomic, assign) prism_macos_video_gravity_t gravity;
+@property(nonatomic, assign) prism_macos_video_color_matrix_t colorMatrix;
+@property(nonatomic, assign) prism_macos_video_color_matrix_t activeColorMatrix;
+@property(nonatomic, assign) int32_t lastBufferFromPool;
 @property(nonatomic, assign) int32_t usingMetal;
 @property(nonatomic, assign) int32_t hasIOSurface;
 @property(nonatomic, assign) int32_t renderWidth;
@@ -211,9 +292,10 @@ struct prism_macos_video {
   id<MTLRenderPipelineState> bgra_pipeline_bgra;
   CVMetalTextureCacheRef metal_tex_cache;
 
-  /* Active video slots and pre-configured gravity preferences keyed by @(slot_id). */
+  /* Active video slots and pre-configured gravity/color-matrix preferences keyed by @(slot_id). */
   NSMutableDictionary<NSNumber *, PrismVideoSlotRecord *> *slots;
   NSMutableDictionary<NSNumber *, NSNumber *> *gravity_prefs;
+  NSMutableDictionary<NSNumber *, NSNumber *> *color_matrix_prefs;
 
   /* Per-host counters */
   int32_t pools_live;
@@ -352,6 +434,9 @@ static int32_t prism_video_render_slot_to_offscreen(
   self = [super init];
   if (self != nil) {
     _gravity = PRISM_MACOS_VIDEO_GRAVITY_RESIZE_ASPECT;
+    _colorMatrix = PRISM_MACOS_VIDEO_COLOR_MATRIX_BT709;
+    _activeColorMatrix = PRISM_MACOS_VIDEO_COLOR_MATRIX_BT709;
+    _lastBufferFromPool = 0;
     atomic_fetch_add(&g_prism_macos_video_slots_live, 1);
   }
   return self;
@@ -761,7 +846,8 @@ static int32_t prism_video_encode_metal_pass(
   }
 
   prism_video_uniforms_t uniforms;
-  prism_video_compute_uniforms(fw, fh, rw, rh, rec.gravity, rec.fullRange, &uniforms);
+  prism_video_compute_uniforms(
+      fw, fh, rw, rh, rec.gravity, rec.fullRange, rec.activeColorMatrix, &uniforms);
 
   MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
   rpd.colorAttachments[0].texture = target_tex;
@@ -963,6 +1049,15 @@ static PrismVideoSlotRecord *prism_video_find_or_create_slot(
         rec.gravity = g;
       }
     }
+    NSNumber *mat_pref = [video->color_matrix_prefs objectForKey:key];
+    if (mat_pref != nil) {
+      prism_macos_video_color_matrix_t m =
+          (prism_macos_video_color_matrix_t)[mat_pref intValue];
+      if (prism_video_color_matrix_is_valid(m)) {
+        rec.colorMatrix = m;
+        rec.activeColorMatrix = m;
+      }
+    }
     [video->slots setObject:rec forKey:key];
   }
   return rec;
@@ -972,8 +1067,13 @@ static int32_t prism_video_submit_pixel_buffer_internal(
     prism_macos_video_t *video,
     int32_t slot_id,
     CVPixelBufferRef pixel_buffer,
-    int from_nv12_pool) {
+    int from_nv12_pool,
+    int has_explicit_matrix,
+    prism_macos_video_color_matrix_t explicit_matrix) {
   if (video == NULL || video->host == NULL || slot_id < 1 || pixel_buffer == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (has_explicit_matrix && !prism_video_color_matrix_is_valid(explicit_matrix)) {
     return PRISM_ERR_INVALID_ARG;
   }
   if (prism_macos_host_is_closed_or_destroyed(video->host)) {
@@ -1029,10 +1129,15 @@ static int32_t prism_video_submit_pixel_buffer_internal(
 
     prism_video_release_slot_buffer(video, rec);
     rec.lastPixelBuffer = pixel_buffer;
+    rec.lastBufferFromPool = from_nv12_pool ? 1 : 0;
     rec.frameWidth = (int32_t)w;
     rec.frameHeight = (int32_t)h;
     rec.pixelFormat = (uint32_t)fmt;
     rec.fullRange = (fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) ? 1 : 0;
+    rec.activeColorMatrix =
+        has_explicit_matrix
+            ? explicit_matrix
+            : prism_video_detect_cvbuffer_color_matrix(pixel_buffer, rec.colorMatrix);
     rec.hasIOSurface = 1;
 
     int32_t rc = prism_video_present_slot(video, rec, 1);
@@ -1059,6 +1164,7 @@ prism_macos_video_t *prism_macos_video_create(prism_macos_host_t *host) {
     video->host = host;
     video->slots = [NSMutableDictionary dictionary];
     video->gravity_prefs = [NSMutableDictionary dictionary];
+    video->color_matrix_prefs = [NSMutableDictionary dictionary];
     return video;
   }
 }
@@ -1108,6 +1214,9 @@ void prism_macos_video_on_slot_removed(
     NSNumber *key = @(slot_id);
     if (video->gravity_prefs != nil) {
       [video->gravity_prefs removeObjectForKey:key];
+    }
+    if (video->color_matrix_prefs != nil) {
+      [video->color_matrix_prefs removeObjectForKey:key];
     }
     if (video->slots != nil) {
       PrismVideoSlotRecord *rec = [video->slots objectForKey:key];
@@ -1168,6 +1277,9 @@ void prism_macos_video_teardown(prism_macos_video_t *video) {
     if (video->gravity_prefs != nil) {
       [video->gravity_prefs removeAllObjects];
     }
+    if (video->color_matrix_prefs != nil) {
+      [video->color_matrix_prefs removeAllObjects];
+    }
     prism_video_release_metal_resources(video);
   }
 }
@@ -1180,6 +1292,7 @@ void prism_macos_video_destroy(prism_macos_video_t *video) {
     prism_macos_video_teardown(video);
     video->slots = nil;
     video->gravity_prefs = nil;
+    video->color_matrix_prefs = nil;
     video->host = NULL;
     free(video);
   }
@@ -1218,10 +1331,11 @@ int32_t prism_macos_host_submit_video_cvpixelbuffer(
   if (video == NULL) {
     return PRISM_ERR_NOT_AVAILABLE;
   }
-  return prism_video_submit_pixel_buffer_internal(video, slot_id, pixel_buffer, 0);
+  return prism_video_submit_pixel_buffer_internal(
+      video, slot_id, pixel_buffer, 0, 0, PRISM_MACOS_VIDEO_COLOR_MATRIX_BT709);
 }
 
-int32_t prism_macos_host_submit_video_nv12(
+int32_t prism_macos_host_submit_video_nv12_with_matrix(
     prism_macos_host_t *host,
     int32_t slot_id,
     int32_t width,
@@ -1230,13 +1344,15 @@ int32_t prism_macos_host_submit_video_nv12(
     int32_t y_stride,
     const uint8_t *uv_plane,
     int32_t uv_stride,
-    int32_t full_range) {
+    int32_t full_range,
+    prism_macos_video_color_matrix_t color_matrix) {
   if (host == NULL || slot_id < 1 ||
       width < 2 || height < 2 ||
       (width & 1) != 0 || (height & 1) != 0 ||
       width > kPrismVideoMaxDimension || height > kPrismVideoMaxDimension ||
       y_plane == NULL || uv_plane == NULL ||
-      y_stride < width || uv_stride < width) {
+      y_stride < width || uv_stride < width ||
+      !prism_video_color_matrix_is_valid(color_matrix)) {
     return PRISM_ERR_INVALID_ARG;
   }
   if (prism_macos_host_is_closed_or_destroyed(host)) {
@@ -1333,25 +1449,108 @@ int32_t prism_macos_host_submit_video_nv12(
     }
     CVPixelBufferUnlockBaseAddress(pb, 0);
 
-    CVBufferSetAttachment(
-        pb,
-        kCVImageBufferYCbCrMatrixKey,
-        kCVImageBufferYCbCrMatrix_ITU_R_709_2,
-        kCVAttachmentMode_ShouldPropagate);
-    CVBufferSetAttachment(
-        pb,
-        kCVImageBufferColorPrimariesKey,
-        kCVImageBufferColorPrimaries_ITU_R_709_2,
-        kCVAttachmentMode_ShouldPropagate);
-    CVBufferSetAttachment(
-        pb,
-        kCVImageBufferTransferFunctionKey,
-        kCVImageBufferTransferFunction_ITU_R_709_2,
-        kCVAttachmentMode_ShouldPropagate);
+    prism_video_apply_cvbuffer_color_attachments(pb, color_matrix);
 
-    int32_t rc = prism_video_submit_pixel_buffer_internal(video, slot_id, pb, 1);
+    int32_t rc = prism_video_submit_pixel_buffer_internal(
+        video, slot_id, pb, 1, 1, color_matrix);
     CVPixelBufferRelease(pb);
     return rc;
+  }
+}
+
+int32_t prism_macos_host_submit_video_nv12(
+    prism_macos_host_t *host,
+    int32_t slot_id,
+    int32_t width,
+    int32_t height,
+    const uint8_t *y_plane,
+    int32_t y_stride,
+    const uint8_t *uv_plane,
+    int32_t uv_stride,
+    int32_t full_range) {
+  prism_macos_video_color_matrix_t matrix = PRISM_MACOS_VIDEO_COLOR_MATRIX_BT709;
+  if (host != NULL && slot_id >= 1) {
+    (void)prism_macos_host_get_video_color_matrix(host, slot_id, &matrix);
+  }
+  return prism_macos_host_submit_video_nv12_with_matrix(
+      host,
+      slot_id,
+      width,
+      height,
+      y_plane,
+      y_stride,
+      uv_plane,
+      uv_stride,
+      full_range,
+      matrix);
+}
+
+int32_t prism_macos_host_set_video_color_matrix(
+    prism_macos_host_t *host,
+    int32_t slot_id,
+    prism_macos_video_color_matrix_t color_matrix) {
+  if (host == NULL || slot_id < 1 || !prism_video_color_matrix_is_valid(color_matrix)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (prism_macos_host_is_closed_or_destroyed(host)) {
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  prism_macos_video_t *video = prism_macos_host_get_video(host);
+  if (video == NULL) {
+    return PRISM_ERR_NOT_AVAILABLE;
+  }
+  @autoreleasepool {
+    NSNumber *key = @(slot_id);
+    [video->color_matrix_prefs setObject:@((int)color_matrix) forKey:key];
+    PrismVideoSlotRecord *rec = [video->slots objectForKey:key];
+    if (rec != nil) {
+      rec.colorMatrix = color_matrix;
+      if (rec.lastPixelBuffer != NULL) {
+        rec.activeColorMatrix = color_matrix;
+        if (rec.lastBufferFromPool) {
+          prism_video_apply_cvbuffer_color_attachments(rec.lastPixelBuffer, color_matrix);
+        }
+        int32_t prc = prism_video_present_slot(video, rec, 0);
+        if (prc != PRISM_OK) {
+          return prc;
+        }
+      } else {
+        rec.activeColorMatrix = color_matrix;
+      }
+    }
+    return PRISM_OK;
+  }
+}
+
+int32_t prism_macos_host_get_video_color_matrix(
+    const prism_macos_host_t *host,
+    int32_t slot_id,
+    prism_macos_video_color_matrix_t *out_color_matrix) {
+  if (host == NULL || slot_id < 1 || out_color_matrix == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  prism_macos_video_t *video = prism_macos_host_get_video(host);
+  if (video == NULL) {
+    *out_color_matrix = PRISM_MACOS_VIDEO_COLOR_MATRIX_BT709;
+    return PRISM_OK;
+  }
+  @autoreleasepool {
+    NSNumber *key = @(slot_id);
+    PrismVideoSlotRecord *rec = [video->slots objectForKey:key];
+    if (rec != nil) {
+      *out_color_matrix = rec.colorMatrix;
+      return PRISM_OK;
+    }
+    NSNumber *pref = [video->color_matrix_prefs objectForKey:key];
+    if (pref != nil) {
+      prism_macos_video_color_matrix_t m = (prism_macos_video_color_matrix_t)[pref intValue];
+      if (prism_video_color_matrix_is_valid(m)) {
+        *out_color_matrix = m;
+        return PRISM_OK;
+      }
+    }
+    *out_color_matrix = PRISM_MACOS_VIDEO_COLOR_MATRIX_BT709;
+    return PRISM_OK;
   }
 }
 
@@ -1455,6 +1654,7 @@ int32_t prism_macos_host_get_video_slot_info(
   memset(out_info, 0, sizeof(*out_info));
   out_info->slot_id = slot_id;
   out_info->gravity = PRISM_MACOS_VIDEO_GRAVITY_RESIZE_ASPECT;
+  out_info->color_matrix = PRISM_MACOS_VIDEO_COLOR_MATRIX_BT709;
   prism_macos_video_t *video = prism_macos_host_get_video(host);
   if (video == NULL) {
     return PRISM_OK;
@@ -1466,6 +1666,14 @@ int32_t prism_macos_host_get_video_slot_info(
       prism_macos_video_gravity_t g = (prism_macos_video_gravity_t)[pref intValue];
       if (prism_video_gravity_is_valid(g)) {
         out_info->gravity = g;
+      }
+    }
+    NSNumber *mat_pref = [video->color_matrix_prefs objectForKey:key];
+    if (mat_pref != nil) {
+      prism_macos_video_color_matrix_t m =
+          (prism_macos_video_color_matrix_t)[mat_pref intValue];
+      if (prism_video_color_matrix_is_valid(m)) {
+        out_info->color_matrix = m;
       }
     }
     PrismVideoSlotRecord *rec = [video->slots objectForKey:key];
@@ -1484,6 +1692,8 @@ int32_t prism_macos_host_get_video_slot_info(
     out_info->render_height = rec.renderHeight;
     out_info->frames_submitted = rec.framesSubmitted;
     out_info->pool_recreates = rec.poolRecreates;
+    out_info->color_matrix =
+        (rec.lastPixelBuffer != NULL) ? rec.activeColorMatrix : rec.colorMatrix;
     return PRISM_OK;
   }
 }
@@ -1565,6 +1775,20 @@ int32_t prism_macos_video_global_layer_live_count(void) {
 
 int32_t prism_macos_video_global_metal_tex_cache_live_count(void) {
   return atomic_load(&g_prism_macos_video_metal_tex_cache_live);
+}
+
+CVPixelBufferRef prism_macos_host_get_video_slot_pixel_buffer(
+    const prism_macos_host_t *host,
+    int32_t slot_id) {
+  if (host == NULL || slot_id < 1) {
+    return NULL;
+  }
+  prism_macos_video_t *video = prism_macos_host_get_video(host);
+  if (video == NULL || video->slots == nil) {
+    return NULL;
+  }
+  PrismVideoSlotRecord *rec = [video->slots objectForKey:@(slot_id)];
+  return (rec != nil) ? rec.lastPixelBuffer : NULL;
 }
 
 NSView *prism_macos_host_get_video_slot_view(

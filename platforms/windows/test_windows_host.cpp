@@ -12166,6 +12166,151 @@ static void test_m03_2_f04_windows_appearance_hot_switch_wm_settingchange_and_de
   std::printf("  [ok] m03_2_f04_windows_appearance_hot_switch_wm_settingchange_and_dedup\n");
 }
 
+static void test_m01_windows_spawn_token_raise_window_and_readonly_editor_collab(void) {
+  g_tests_run += 1;
+
+  /* Part A: Pre-allocated WindowHandle + spawn_token & deferred OpenWindow/RaiseWindow (mode 11). */
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(11), PRISM_OK,
+               "m01 win: configure mode 11");
+  const uint64_t tok1 = 0xAABBCCDDEEFF0011ULL;
+  const uint64_t tok2 = 0x1122334455667788ULL;
+
+  prism_windows_host_config_t cfg1 = prism_windows_host_default_config(PRISM_APP_KIND_CUSTOM);
+  cfg1.logical_width = 360.0;
+  cfg1.logical_height = 200.0;
+  cfg1.spawn_token = tok1;
+  prism_windows_host_t *w1 = prism_windows_host_create(&cfg1);
+  CHECK(w1 != nullptr, "m01 win: create w1");
+  CHECK_EQ_I32(prism_windows_host_render_frame(w1), PRISM_OK, "m01 win: render w1");
+  uint64_t h1 = prism_windows_host_get_window_handle(w1);
+  CHECK(prism_window_handle_is_valid(h1), "m01 win: h1 valid");
+
+  char exp1[128] = {};
+  std::snprintf(exp1, sizeof(exp1), "MW_CTX H=%llu T=%llu",
+                static_cast<unsigned long long>(h1), static_cast<unsigned long long>(tok1));
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(w1, exp1) > 0,
+        "m01 win: w1 root(ctx) line 1 read exact pre-allocated h1 and tok1");
+
+  prism_windows_host_config_t cfg2 = prism_windows_host_default_config(PRISM_APP_KIND_CUSTOM);
+  cfg2.logical_width = 360.0;
+  cfg2.logical_height = 200.0;
+  cfg2.spawn_token = tok2;
+  prism_windows_host_t *w2 = prism_windows_host_create(&cfg2);
+  CHECK(w2 != nullptr, "m01 win: create w2");
+  CHECK_EQ_I32(prism_windows_host_render_frame(w2), PRISM_OK, "m01 win: render w2");
+  uint64_t h2 = prism_windows_host_get_window_handle(w2);
+  CHECK(prism_window_handle_is_valid(h2) && h2 != h1, "m01 win: h2 valid and distinct");
+
+  char exp2[128] = {};
+  std::snprintf(exp2, sizeof(exp2), "MW_CTX H=%llu T=%llu",
+                static_cast<unsigned long long>(h2), static_cast<unsigned long long>(tok2));
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(w2, exp2) > 0,
+        "m01 win: w2 root(ctx) line 1 read exact pre-allocated h2 and tok2");
+
+  /* Trigger deferred OpenWindow(spawn_token) and RaiseWindow(self) via menu commands 961 & 962. */
+  prism_host_event_t ev_open = prism_event_menu_command(961, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  prism_host_event_t ev_raise = prism_event_menu_command(962, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_windows_host_dispatch_event(w1, &ev_open), PRISM_OK, "m01 win: w1 cmd 961");
+  CHECK_EQ_I32(prism_windows_host_dispatch_event(w2, &ev_raise), PRISM_OK, "m01 win: w2 cmd 962");
+  prism_windows_host_stats_t st1 = prism_windows_host_get_stats(w1);
+  prism_windows_host_stats_t st2 = prism_windows_host_get_stats(w2);
+  CHECK_EQ_I32(st1.lifecycle_open_window_requests, 1, "m01 win: w1 recorded OpenWindow request");
+  CHECK(st1.last_open_window_spawn_token == 0x1122334455667788ULL,
+        "m01 win: w1 drained exact spawn_token");
+  CHECK_EQ_I32(st2.lifecycle_raise_window_requests, 1, "m01 win: w2 recorded RaiseWindow request");
+  CHECK(st2.last_raised_window_handle == h2, "m01 win: w2 drained exact target handle");
+  CHECK_EQ_I32(st2.raise_window_calls, 1, "m01 win: w2 raise_window_calls == 1");
+  CHECK_EQ_I32(st2.hwnd_is_visible, 0, "m01 win: headless RaiseWindow did not show hidden HWND");
+
+  prism_session_diagnostics_t d1 = {};
+  prism_session_diagnostics_t d2 = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(w2, &d2, nullptr)), 0,
+               "m01 win: destroy w2 zero leaks");
+  CHECK_EQ_I32(d2.is_window_strictly_clean, 1, "m01 win: w2 strictly clean");
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(w1, &d1, nullptr)), 0,
+               "m01 win: destroy w1 zero leaks");
+  CHECK_EQ_I32(d1.is_strictly_clean, 1, "m01 win: w1 strictly clean");
+
+  /* Part B: Read-only editor Ctrl+A/Ctrl+C HACCEL bypass vs mutating shortcuts fallthrough (mode 12, N-01). */
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(12), PRISM_OK,
+               "m01 win ro: configure mode 12");
+  prism_windows_host_config_t cfg_ro = prism_windows_host_default_config(PRISM_APP_KIND_CUSTOM);
+  cfg_ro.logical_width = 480.0;
+  cfg_ro.logical_height = 240.0;
+  cfg_ro.caret_blink_interval_ms = 530;
+  prism_windows_host_t *host = prism_windows_host_create(&cfg_ro);
+  CHECK(host != nullptr, "m01 win ro: create host");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "m01 win ro: render frame 0");
+
+  prism_interaction_state_t ist = {};
+  CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK,
+               "m01 win ro: query ist");
+  CHECK_EQ_I32(ist.has_focused_editor, 0, "m01 win ro: has_focused_editor == 0");
+  CHECK_EQ_I32(ist.has_focused_readonly_editor, 1, "m01 win ro: has_focused_readonly_editor == 1");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).caret_blink_timer_active, 0,
+               "m01 win ro: 530ms caret blink NOT active on read_only editor");
+
+  /* Direct shortcut classification check: Ctrl+A/C bypass HACCEL, Ctrl+X/V/Z/Shift+Z/Y do NOT. */
+  CHECK_EQ_I32(prism_windows_host_should_route_standard_edit_shortcut(host, 'A', PRISM_MODIFIER_CTRL),
+               1, "m01 win ro: Ctrl+A bypasses Edit HACCEL on read_only");
+  CHECK_EQ_I32(prism_windows_host_should_route_standard_edit_shortcut(host, 'C', PRISM_MODIFIER_CTRL),
+               1, "m01 win ro: Ctrl+C bypasses Edit HACCEL on read_only");
+  CHECK_EQ_I32(prism_windows_host_should_route_standard_edit_shortcut(host, 'X', PRISM_MODIFIER_CTRL),
+               0, "m01 win ro: Ctrl+X does NOT bypass Edit HACCEL on read_only");
+  CHECK_EQ_I32(prism_windows_host_should_route_standard_edit_shortcut(host, 'V', PRISM_MODIFIER_CTRL),
+               0, "m01 win ro: Ctrl+V does NOT bypass Edit HACCEL on read_only");
+  CHECK_EQ_I32(prism_windows_host_should_route_standard_edit_shortcut(host, 'Z', PRISM_MODIFIER_CTRL),
+               0, "m01 win ro: Ctrl+Z does NOT bypass Edit HACCEL on read_only");
+  CHECK_EQ_I32(prism_windows_host_should_route_standard_edit_shortcut(
+                   host, 'Z', PRISM_MODIFIER_CTRL | PRISM_MODIFIER_SHIFT),
+               0, "m01 win ro: Ctrl+Shift+Z does NOT bypass Edit HACCEL on read_only");
+  CHECK_EQ_I32(prism_windows_host_should_route_standard_edit_shortcut(host, 'Y', PRISM_MODIFIER_CTRL),
+               0, "m01 win ro: Ctrl+Y does NOT bypass Edit HACCEL on read_only");
+
+  /* Real HACCEL translate_accelerator + editor key dispatch verification on read_only editor. */
+  CHECK(prism_windows_host_get_haccel(host) != nullptr, "m01 win ro: Edit HACCEL present");
+  CHECK_EQ_I32(prism_windows_host_translate_accelerator(host, 'A', PRISM_MODIFIER_CTRL), 0,
+               "m01 win ro: translate_accelerator yields Ctrl+A to read_only editor");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, 'A', PRISM_MODIFIER_CTRL, 0),
+               PRISM_OK, "m01 win ro: editor Ctrl+A");
+  CHECK_EQ_I32(prism_windows_host_translate_accelerator(host, 'C', PRISM_MODIFIER_CTRL), 0,
+               "m01 win ro: translate_accelerator yields Ctrl+C to read_only editor");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, 'C', PRISM_MODIFIER_CTRL, 0),
+               PRISM_OK, "m01 win ro: editor Ctrl+C");
+
+  uint16_t cb_buf[64] = {};
+  int32_t cb_len = 0;
+  CHECK_EQ_I32(prism_windows_host_clipboard_read_utf16(host, cb_buf, 64, &cb_len),
+               PRISM_OK, "m01 win ro: read clipboard");
+  CHECK(u16_equals_ascii(cb_buf, cb_len, "ReadOnly Copy Me"),
+        "m01 win ro: Ctrl+A + Ctrl+C copied exact read_only text");
+
+  /* Mutating shortcuts fire Edit HACCEL (not hijacked by read_only editor). */
+  CHECK_EQ_I32(prism_windows_host_translate_accelerator(host, 'X', PRISM_MODIFIER_CTRL), 1,
+               "m01 win ro: Ctrl+X triggers Edit HACCEL");
+  CHECK_EQ_I32(prism_windows_host_translate_accelerator(host, 'V', PRISM_MODIFIER_CTRL), 1,
+               "m01 win ro: Ctrl+V triggers Edit HACCEL");
+  CHECK_EQ_I32(prism_windows_host_translate_accelerator(host, 'Z', PRISM_MODIFIER_CTRL), 1,
+               "m01 win ro: Ctrl+Z triggers Edit HACCEL");
+  CHECK_EQ_I32(prism_windows_host_translate_accelerator(
+                   host, 'Z', PRISM_MODIFIER_CTRL | PRISM_MODIFIER_SHIFT),
+               1, "m01 win ro: Ctrl+Shift+Z triggers Edit HACCEL");
+  CHECK_EQ_I32(prism_windows_host_translate_accelerator(host, 'Y', PRISM_MODIFIER_CTRL), 1,
+               "m01 win ro: Ctrl+Y triggers Edit HACCEL");
+  CHECK(prism_windows_host_find_drawn_text_id_ascii(
+            host, "RO_COLLAB ma=0 mc=0 mx=1 mv=1 mz=1 msz=1 my=1 sy=0 sx=0 sv=0 sz=0 ed=Editable") > 0,
+        "m01 win ro: Edit HACCEL handled X/V/Z/Shift+Z/Y while editor handled A/C");
+
+  prism_session_diagnostics_t d_ro = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &d_ro, nullptr)), 0,
+               "m01 win ro: destroy host zero leaks");
+  CHECK_EQ_I32(d_ro.is_strictly_clean, 1, "m01 win ro: host strictly clean");
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(0), PRISM_OK,
+               "m01 win: reset mode 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m01 win: runtime strictly clean");
+  std::printf("  [ok] m01_windows_spawn_token_raise_window_and_readonly_editor_collab\n");
+}
+
 int main(void) {
   std::printf("==> Running Windows headless/offscreen native host pixel & lifecycle tests...\n");
   test_counter_app_full_pixel_sequence(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
@@ -12270,6 +12415,8 @@ int main(void) {
 
   /* M-02.1 (REQ-04, D-06): Windows UIA_IsPasswordPropertyId mapping & dynamic toggle */
   test_m02_windows_a11y_is_password_property();
+  /* M-01 (REQ-01/REQ-02, D-01/D-02, N-01): Windows pre-allocated handle/spawn_token, RaiseWindow & read_only Ctrl+A/C HACCEL collab */
+  test_m01_windows_spawn_token_raise_window_and_readonly_editor_collab();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
   if (rc.moonbit_init_calls != 1) {

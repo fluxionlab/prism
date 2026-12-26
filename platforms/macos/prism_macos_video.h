@@ -32,6 +32,11 @@ typedef enum prism_macos_video_gravity {
   PRISM_MACOS_VIDEO_GRAVITY_RESIZE = 2              /* kCAGravityResize */
 } prism_macos_video_gravity_t;
 
+typedef enum prism_macos_video_color_matrix {
+  PRISM_MACOS_VIDEO_COLOR_MATRIX_BT709 = 0, /* ITU-R BT.709 (default, backward compatible) */
+  PRISM_MACOS_VIDEO_COLOR_MATRIX_BT601 = 1  /* ITU-R BT.601 */
+} prism_macos_video_color_matrix_t;
+
 typedef struct prism_macos_video_stats {
   int32_t slots_live;
   int32_t pools_live;
@@ -57,6 +62,7 @@ typedef struct prism_macos_video_slot_info {
   int32_t render_height;
   int32_t frames_submitted;
   int32_t pool_recreates;
+  prism_macos_video_color_matrix_t color_matrix;
 } prism_macos_video_slot_info_t;
 
 /* ---- Public hardware video slot C API (REQ-03, D-04) ---- */
@@ -73,7 +79,8 @@ int32_t prism_macos_host_submit_video_cvpixelbuffer(
 /*
  * Copies planar NV12 (`y_plane`, `uv_plane`, row strides >= width) directly
  * into a reusable IOSurface-backed CVPixelBufferPool buffer ('420v' when
- * `full_range == 0`, '420f' when `full_range != 0`) and presents via GPU.
+ * `full_range == 0`, '420f' when `full_range != 0`) using the slot's
+ * configured YCbCr color matrix (default: BT.709) and presents via GPU.
  */
 int32_t prism_macos_host_submit_video_nv12(
     prism_macos_host_t *host,
@@ -85,6 +92,37 @@ int32_t prism_macos_host_submit_video_nv12(
     const uint8_t *uv_plane,
     int32_t uv_stride,
     int32_t full_range);
+
+/*
+ * Copies planar NV12 (`y_plane`, `uv_plane`, row strides >= width) directly
+ * into a reusable IOSurface-backed CVPixelBufferPool buffer ('420v' when
+ * `full_range == 0`, '420f' when `full_range != 0`) using an explicit YCbCr
+ * color matrix (BT.709 or BT.601), tags CVPixelBuffer attachments accordingly,
+ * and presents via GPU.
+ */
+int32_t prism_macos_host_submit_video_nv12_with_matrix(
+    prism_macos_host_t *host,
+    int32_t slot_id,
+    int32_t width,
+    int32_t height,
+    const uint8_t *y_plane,
+    int32_t y_stride,
+    const uint8_t *uv_plane,
+    int32_t uv_stride,
+    int32_t full_range,
+    prism_macos_video_color_matrix_t color_matrix);
+
+/* Configures default YCbCr color matrix for `slot_id` (default: PRISM_MACOS_VIDEO_COLOR_MATRIX_BT709). */
+int32_t prism_macos_host_set_video_color_matrix(
+    prism_macos_host_t *host,
+    int32_t slot_id,
+    prism_macos_video_color_matrix_t color_matrix);
+
+/* Queries the configured YCbCr color matrix for `slot_id`. */
+int32_t prism_macos_host_get_video_color_matrix(
+    const prism_macos_host_t *host,
+    int32_t slot_id,
+    prism_macos_video_color_matrix_t *out_color_matrix);
 
 /* Configures contentsGravity for `slot_id` (default: PRISM_MACOS_VIDEO_GRAVITY_RESIZE_ASPECT). */
 int32_t prism_macos_host_set_video_contents_gravity(
@@ -133,6 +171,11 @@ int32_t prism_macos_video_global_pool_live_count(void);
 int32_t prism_macos_video_global_buffer_live_count(void);
 int32_t prism_macos_video_global_layer_live_count(void);
 int32_t prism_macos_video_global_metal_tex_cache_live_count(void);
+
+/* Inspection helper returning the currently latched CVPixelBufferRef for `slot_id` (borrowed, or NULL). */
+CVPixelBufferRef prism_macos_host_get_video_slot_pixel_buffer(
+    const prism_macos_host_t *host,
+    int32_t slot_id);
 
 #ifdef __OBJC__
 /* Inspection helpers returning the video host NSView / CALayer for `slot_id` (or nil). */

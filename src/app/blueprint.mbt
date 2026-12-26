@@ -42,6 +42,7 @@ pub(all) enum WindowLifecycleRequest {
     height~ : Double,
     title~ : String,
     flags~ : Int32,
+    spawn_token~ : UInt64,
   )
   OpenChildPopup(
     popup_id~ : Int32,
@@ -62,6 +63,8 @@ pub(all) enum WindowLifecycleRequest {
   SetWindowTitle(title~ : String)
   CloseWindow(force~ : Bool)
   SetWindowAppearance(appearance~ : WindowAppearance)
+  RaiseWindow(target~ : @wire.WindowHandle)
+  FocusNativeSlot(slot_id~ : Int32)
 }
 
 ///|
@@ -203,6 +206,8 @@ priv struct AppCore {
   lifecycle_requests : Array[WindowLifecycleRequest]
   snapshot_provider : Ref[(() -> WorkspaceSnapshot)?]
   captured_pointer_ids : Array[Int32]
+  window_handle : @wire.WindowHandle
+  spawn_token : UInt64
   mut split_overlay_plane : Bool
   mut frame_requested : Bool
   mut request_frame_count : Int32
@@ -516,6 +521,22 @@ fn AppCore::has_focused_text_editor(self : AppCore) -> Bool {
 fn AppCore::has_focused_editable_text_editor(self : AppCore) -> Bool {
   match self.focused_editor() {
     Some(ed) => !ed.view.is_read_only()
+    None => false
+  }
+}
+
+///|
+fn AppCore::has_focused_readonly_text_editor(self : AppCore) -> Bool {
+  match self.focused_editor() {
+    Some(ed) => ed.view.is_read_only()
+    None => false
+  }
+}
+
+///|
+fn AppCore::focused_editor_can_redo(self : AppCore) -> Bool {
+  match self.focused_editor() {
+    Some(ed) => !ed.view.is_read_only() && ed.view.state().can_redo()
     None => false
   }
 }
@@ -1320,6 +1341,7 @@ fn AppCore::request_open_window(
   height~ : Double,
   title~ : String,
   flags~ : Int32,
+  spawn_token~ : UInt64 = 0UL,
 ) -> Bool {
   if self.disposed ||
     app_kind < 0 ||
@@ -1328,7 +1350,62 @@ fn AppCore::request_open_window(
     return false
   }
   self.emit_lifecycle_request(
-    WindowLifecycleRequest::OpenWindow(app_kind~, width~, height~, title~, flags~),
+    WindowLifecycleRequest::OpenWindow(
+      app_kind~,
+      width~,
+      height~,
+      title~,
+      flags~,
+      spawn_token~,
+    ),
+  )
+}
+
+///|
+fn AppCore::clear_internal_focus_for_native_slot(self : AppCore) -> Unit {
+  if self.disposed {
+    return
+  }
+  let eds = self.editors.copy()
+  for ed in eds {
+    if ed.view.is_alive() && ed.view.state().has_marked_text() {
+      self.with_editor_user_edit(ed.id, is_cancel=true, () => {
+        ignore(ed.view.cancel_composition())
+      })
+    }
+  }
+  ignore(self.focus.clear_focus())
+  let eds2 = self.editors.copy()
+  for ed in eds2 {
+    if ed.view.is_alive() {
+      ed.view.set_focused(false)
+    }
+  }
+  self.sync_all_editors_internal_text_changes()
+}
+
+///|
+fn AppCore::request_raise_window(
+  self : AppCore,
+  target : @wire.WindowHandle,
+) -> Bool {
+  if self.disposed || !target.is_valid() {
+    return false
+  }
+  self.emit_lifecycle_request(WindowLifecycleRequest::RaiseWindow(target~))
+}
+
+///|
+fn AppCore::request_focus_native_slot(
+  self : AppCore,
+  slot_id : Int32,
+) -> Bool {
+  if self.disposed || !self.native_slots.is_slot_focusable(slot_id, self.scene) {
+    return false
+  }
+  self.clear_internal_focus_for_native_slot()
+  self.emit_lifecycle_request(
+    WindowLifecycleRequest::FocusNativeSlot(slot_id~),
   )
 }
 
@@ -1604,7 +1681,21 @@ pub fn ViewCtx::on_child_popup_dismiss(
 }
 
 ///|
-/// Requests the native host to asynchronously open a new top-level window (`D-04`).
+/// Returns the pre-allocated generational `@wire.WindowHandle` for this window.
+/// Valid from the very first line of the Run-Once `root(ctx)` builder (`REQ-01`, `D-01`).
+pub fn ViewCtx::window_handle(self : ViewCtx) -> @wire.WindowHandle {
+  self.core.window_handle
+}
+
+///|
+/// Returns the opaque `UInt64` spawn token passed when opening this window
+/// (`0UL` when unspecified). Valid from the first line of `root(ctx)` (`REQ-01`, `D-01`).
+pub fn ViewCtx::spawn_token(self : ViewCtx) -> UInt64 {
+  self.core.spawn_token
+}
+
+///|
+/// Requests the native host to asynchronously open a new top-level window (`D-04`, `D-01`).
 pub fn ViewCtx::request_open_window(
   self : ViewCtx,
   app_kind~ : Int32 = APP_KIND_CUSTOM,
@@ -1612,8 +1703,39 @@ pub fn ViewCtx::request_open_window(
   height~ : Double = 600.0,
   title~ : String = "",
   flags~ : Int32 = 0,
+  spawn_token~ : UInt64 = 0UL,
 ) -> Bool {
-  self.core.request_open_window(app_kind~, width~, height~, title~, flags~)
+  self.core.request_open_window(
+    app_kind~,
+    width~,
+    height~,
+    title~,
+    flags~,
+    spawn_token~,
+  )
+}
+
+///|
+/// Requests the native host to asynchronously raise and bring `target` window to front (`D-01`).
+pub fn ViewCtx::request_raise_window(
+  self : ViewCtx,
+  target : @wire.WindowHandle,
+) -> Bool {
+  self.core.request_raise_window(target)
+}
+
+///|
+/// Clears all internal Prism focus (including any active IME composition) and
+/// requests the native host to asynchronously hand keyboard focus to the live,
+/// visible `NativeSurfaceSlot` identified by `slot_id` (`REQ-04`, `D-04`).
+///
+/// Returns `false` without mutating internal focus or emitting a lifecycle
+/// request when `slot_id` is invalid, unregistered, or not currently visible.
+pub fn ViewCtx::request_focus_native_slot(
+  self : ViewCtx,
+  slot_id : Int32,
+) -> Bool {
+  self.core.request_focus_native_slot(slot_id)
 }
 
 ///|

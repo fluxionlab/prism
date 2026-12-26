@@ -575,12 +575,26 @@ int32_t prism_spine_set_window_lifecycle_vtable(
     g_has_lifecycle_vtable = 1;
     return PRISM_OK;
   }
+  if (vtable->abi_version == PRISM_WINDOW_LIFECYCLE_ABI_VERSION_V2 &&
+      vtable->struct_size ==
+          (uint32_t)offsetof(prism_window_lifecycle_vtable_t, request_open_window_with_token)) {
+    memset(&g_lifecycle_vtable, 0, sizeof(g_lifecycle_vtable));
+    memcpy(&g_lifecycle_vtable, vtable, (size_t)vtable->struct_size);
+    g_lifecycle_vtable.request_open_window_with_token = NULL;
+    g_lifecycle_vtable.request_raise_window = NULL;
+    g_lifecycle_vtable.request_focus_native_slot = NULL;
+    g_has_lifecycle_vtable = 1;
+    return PRISM_OK;
+  }
   if (vtable->abi_version == PRISM_WINDOW_LIFECYCLE_ABI_VERSION_V1 &&
       vtable->struct_size ==
           (uint32_t)offsetof(prism_window_lifecycle_vtable_t, request_set_window_appearance)) {
     memset(&g_lifecycle_vtable, 0, sizeof(g_lifecycle_vtable));
     memcpy(&g_lifecycle_vtable, vtable, (size_t)vtable->struct_size);
     g_lifecycle_vtable.request_set_window_appearance = NULL;
+    g_lifecycle_vtable.request_open_window_with_token = NULL;
+    g_lifecycle_vtable.request_raise_window = NULL;
+    g_lifecycle_vtable.request_focus_native_slot = NULL;
     g_has_lifecycle_vtable = 1;
     return PRISM_OK;
   }
@@ -779,8 +793,9 @@ int32_t prism_stub_window_request_open_window(
     double width,
     double height,
     moonbit_string_t title,
-    int32_t flags) {
-  if (!g_has_lifecycle_vtable || g_lifecycle_vtable.request_open_window == NULL) {
+    int32_t flags,
+    uint64_t spawn_token) {
+  if (!g_has_lifecycle_vtable) {
     return PRISM_ERR_NO_VTABLE;
   }
   if (app_kind < 0 || !isfinite(width) || !isfinite(height) ||
@@ -788,6 +803,21 @@ int32_t prism_stub_window_request_open_window(
     return PRISM_ERR_INVALID_ARG;
   }
   int32_t title_len = (title != NULL) ? (int32_t)Moonbit_array_length(title) : 0;
+  if (g_lifecycle_vtable.request_open_window_with_token != NULL) {
+    return g_lifecycle_vtable.request_open_window_with_token(
+        g_lifecycle_vtable.user_data,
+        window_handle,
+        app_kind,
+        width,
+        height,
+        (const uint16_t *)title,
+        title_len,
+        (uint32_t)flags,
+        spawn_token);
+  }
+  if (g_lifecycle_vtable.request_open_window == NULL) {
+    return PRISM_ERR_NO_VTABLE;
+  }
   return g_lifecycle_vtable.request_open_window(
       g_lifecycle_vtable.user_data,
       window_handle,
@@ -894,6 +924,36 @@ int32_t prism_stub_window_request_set_window_appearance(
       g_lifecycle_vtable.user_data,
       window_handle,
       appearance_tag);
+}
+
+int32_t prism_stub_window_request_raise_window(
+    uint64_t window_handle,
+    uint64_t target_window_handle) {
+  if (!g_has_lifecycle_vtable || g_lifecycle_vtable.request_raise_window == NULL) {
+    return PRISM_ERR_NO_VTABLE;
+  }
+  if (!prism_window_handle_is_valid(target_window_handle)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  return g_lifecycle_vtable.request_raise_window(
+      g_lifecycle_vtable.user_data,
+      window_handle,
+      target_window_handle);
+}
+
+int32_t prism_stub_window_request_focus_native_slot(
+    uint64_t window_handle,
+    int32_t slot_id) {
+  if (!g_has_lifecycle_vtable || g_lifecycle_vtable.request_focus_native_slot == NULL) {
+    return PRISM_ERR_NO_VTABLE;
+  }
+  if (slot_id < 1) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  return g_lifecycle_vtable.request_focus_native_slot(
+      g_lifecycle_vtable.user_data,
+      window_handle,
+      slot_id);
 }
 
 void prism_stub_store_last_window_error(int32_t err_code) {
@@ -1434,7 +1494,9 @@ void prism_stub_store_interaction_state(
     double rect_y,
     double rect_w,
     double rect_h,
-    moonbit_string_t focused_key) {
+    moonbit_string_t focused_key,
+    int32_t has_focused_readonly_editor,
+    int32_t focused_editor_can_redo) {
   memset(&g_last_interaction, 0, sizeof(g_last_interaction));
   g_last_interaction.has_pointer_capture = has_pointer_capture;
   g_last_interaction.captured_pointer_id = captured_pointer_id;
@@ -1455,6 +1517,8 @@ void prism_stub_store_interaction_state(
       focused_key,
       g_last_interaction.focused_key_utf16,
       PRISM_INTERACTION_KEY_MAX_UTF16);
+  g_last_interaction.has_focused_readonly_editor = has_focused_readonly_editor;
+  g_last_interaction.focused_editor_can_redo = focused_editor_can_redo;
   g_has_last_interaction = 1;
 }
 

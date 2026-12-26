@@ -11,6 +11,7 @@
 #include "prism_wire.h"
 
 #ifdef __OBJC__
+@class NSEvent;
 @class NSPanel;
 @class NSView;
 #endif
@@ -67,6 +68,7 @@ typedef struct prism_macos_host_config {
   double max_logical_height;             /* <= 0 -> 16384.0 */
   int32_t caret_blink_interval_ms;       /* <= 0 -> disabled (default in headless); e.g. 530 onscreen */
   int32_t enable_close_interception;     /* 0 = legacy immediate close; 1 = windowShouldClose: -> CloseRequested */
+  uint64_t spawn_token;                  /* Opaque UInt64 spawn token injected before root(ctx) (REQ-01) */
 } prism_macos_host_config_t;
 
 typedef struct prism_macos_host_stats {
@@ -297,6 +299,23 @@ typedef struct prism_macos_host_stats {
   int32_t system_appearance_is_dark;
   int32_t system_appearance_events_sent;
   int32_t effective_appearance_change_count;
+  /* Multi-window raise, spawn_token & readonly editor telemetry (M-01 REQ-01/REQ-02) */
+  int32_t has_focused_readonly_editor;
+  int32_t focused_editor_can_redo;
+  int32_t lifecycle_raise_window_count;
+  int32_t raise_window_calls;
+  uint64_t last_raised_window_handle;
+  /* M-03 REQ-04: Native slot focus, pre-key try_handle_key_equivalent & overlay cursor shield */
+  int32_t lifecycle_focus_native_slot_count;
+  int32_t focus_native_slot_succeeded_count;
+  int32_t try_key_equiv_calls;
+  int32_t try_key_equiv_handled_count;
+  int32_t try_key_equiv_dedup_hits;
+  int32_t try_key_equiv_busy_rejects;
+  int32_t deferred_key_equiv_sync_drained_count;
+  int32_t overlay_mouse_moved_intercepted_count;
+  int32_t overlay_cursor_update_intercepted_count;
+  int32_t overlay_cursor_update_passthrough_count;
 } prism_macos_host_stats_t;
 
 typedef struct prism_macos_host prism_macos_host_t;
@@ -333,6 +352,21 @@ typedef struct prism_macos_host_lifecycle_delegate {
       prism_macos_host_t *host,
       int32_t force);
 } prism_macos_host_lifecycle_delegate_t;
+
+typedef int32_t (*prism_macos_host_open_window_with_token_fn)(
+    void *user_data,
+    prism_macos_host_t *parent_host,
+    int32_t app_kind,
+    double width,
+    double height,
+    const char *title_utf8,
+    uint32_t flags,
+    uint64_t spawn_token);
+
+typedef int32_t (*prism_macos_host_raise_window_fn)(
+    void *user_data,
+    prism_macos_host_t *host,
+    uint64_t target_window_handle);
 
 typedef struct prism_macos_host_app_callbacks {
   void *user_data;
@@ -415,7 +449,13 @@ int32_t prism_macos_host_dispatch_event_only(
     prism_macos_host_t *host,
     const prism_host_event_t *event);
 
-/* Runtime window shell controls (title, size constraints, appearance, VSync, blink timer, RunLoop). */
+/* Runtime window shell controls (title, size constraints, appearance, raise, VSync, blink timer, RunLoop). */
+int32_t prism_macos_host_raise_window(prism_macos_host_t *host);
+void prism_macos_host_set_lifecycle_ext_callbacks(
+    prism_macos_host_t *host,
+    void *user_data,
+    prism_macos_host_open_window_with_token_fn on_open_window_with_token,
+    prism_macos_host_raise_window_fn on_raise_window);
 int32_t prism_macos_host_set_title(prism_macos_host_t *host, const char *title_utf8);
 int32_t prism_macos_host_get_title(
     const prism_macos_host_t *host,
@@ -519,6 +559,9 @@ int32_t prism_macos_host_set_disable_keyboard_layout_for_test(
 int32_t prism_macos_host_set_fail_next_overlay_raster_for_test(
     prism_macos_host_t *host,
     int32_t fail_enabled);
+void prism_macos_host_set_in_host_callback_for_test(
+    prism_macos_host_t *host,
+    int32_t depth);
 
 /*
  * Genuine AppKit Live Resize & `windowDidChangeBackingProperties:` drivers (`D-05`, `N-03`).
@@ -839,6 +882,16 @@ int32_t prism_macos_host_is_closed_or_destroyed(const prism_macos_host_t *host);
 int32_t prism_macos_host_is_in_callback(const prism_macos_host_t *host);
 int32_t prism_macos_host_is_in_lifecycle_drain(const prism_macos_host_t *host);
 int32_t prism_macos_host_is_in_window_close_delegate(const prism_macos_host_t *host);
+/*
+ * Returns 1 iff `host` or the C -> MoonBit Spine dispatch stack is busy across
+ * any of the four guarded dimensions:
+ *   1. `prism_bridge_is_in_dispatch() != 0`
+ *   2. `in_host_callback > 0`
+ *   3. `in_lifecycle_drain > 0`
+ *   4. `in_window_close_delegate > 0`
+ * Returns 0 when idle or when `host == NULL` (`REQ-03`, `D-03`).
+ */
+int32_t prism_macos_host_is_busy(const prism_macos_host_t *host);
 int32_t prism_macos_host_needs_frame_or_timers(const prism_macos_host_t *host);
 
 /* Attaches or clears an optional C observer invoked on outside clicks requesting popup dismiss. */
@@ -921,6 +974,18 @@ int32_t prism_macos_host_detach_external_view(
     prism_macos_host_t *host,
     int32_t slot_id);
 
+/*
+ * Pre-key shortcut query for embedded external subviews (`REQ-04`, `D-04`, `N-03`).
+ * Deduplicates against `key_equiv_dedup` without clearing it for follow-up `keyDown:`
+ * bubbling, rejects while `prism_macos_host_is_busy(host) != 0`, dispatches via
+ * `dispatch_event_only` (zero synchronous render / focus pullback / slot sync /
+ * lifecycle drain on this call stack), and schedules async wakeup when consumed.
+ * Returns 1 if Prism consumed the key event, 0 otherwise.
+ */
+int32_t prism_macos_host_try_handle_key_equivalent(
+    prism_macos_host_t *host,
+    NSEvent *event);
+
 /* Inspection & real sandwich hit-test / mouse routing helpers for tests & host extensions. */
 NSView *prism_macos_host_get_slot_container_view(const prism_macos_host_t *host);
 NSView *prism_macos_host_get_overlay_view(const prism_macos_host_t *host);
@@ -962,6 +1027,9 @@ int32_t prism_macos_host_attach_external_view(
 int32_t prism_macos_host_detach_external_view(
     prism_macos_host_t *host,
     int32_t slot_id);
+int32_t prism_macos_host_try_handle_key_equivalent(
+    prism_macos_host_t *host,
+    void *ns_event);
 #endif
 
 /*

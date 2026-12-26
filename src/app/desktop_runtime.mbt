@@ -153,12 +153,43 @@ pub fn DesktopRuntime::create_window(
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
   split_overlay_plane~ : Bool = false,
   appearance~ : WindowAppearance = WindowAppearance::System,
+  spawn_token~ : UInt64 = 0UL,
 ) -> Result[@wire.WindowHandle, WindowError] {
   if !is_valid_positive_dim(width) ||
     !is_valid_positive_dim(height) ||
     !is_valid_positive_dim(scale_factor) {
     return Err(WindowError::InvalidDimensions)
   }
+  let (idx, generation) = if self.free_slots.length() > 0 {
+    let idx = self.free_slots.pop().unwrap()
+    let slot = self.slots[idx]
+    slot.session = None
+    slot.pending_teardown_a11y_wire = None
+    slot.pending_teardown_menu_wire = None
+    slot.pending_teardown_image_wire = None
+    slot.pending_teardown_native_slot_wire = None
+    slot.pending_teardown_overlay_wire = None
+    (idx, slot.generation)
+  } else {
+    let idx = self.slots.length()
+    self.slots.push({
+      generation: 1,
+      session: None,
+      last_destroyed_handle: None,
+      last_destroyed_diag: None,
+      last_destroyed_stats: None,
+      pending_teardown_a11y_wire: None,
+      pending_teardown_menu_wire: None,
+      pending_teardown_image_wire: None,
+      pending_teardown_native_slot_wire: None,
+      pending_teardown_overlay_wire: None,
+    })
+    (idx, 1)
+  }
+  let handle = @wire.WindowHandle::new(
+    window_id=idx + 1,
+    host_generation=generation,
+  )
   let session = AppSession::new_with_runtime(
     self.rt,
     self.scheduler,
@@ -169,33 +200,10 @@ pub fn DesktopRuntime::create_window(
     platform~,
     split_overlay_plane~,
     appearance~,
+    window_handle=handle,
+    spawn_token~,
   )
-  let handle = if self.free_slots.length() > 0 {
-    let idx = self.free_slots.pop().unwrap()
-    let slot = self.slots[idx]
-    slot.session = Some(session)
-    slot.pending_teardown_a11y_wire = None
-    slot.pending_teardown_menu_wire = None
-    slot.pending_teardown_image_wire = None
-    slot.pending_teardown_native_slot_wire = None
-    slot.pending_teardown_overlay_wire = None
-    @wire.WindowHandle::new(window_id=idx + 1, host_generation=slot.generation)
-  } else {
-    let idx = self.slots.length()
-    self.slots.push({
-      generation: 1,
-      session: Some(session),
-      last_destroyed_handle: None,
-      last_destroyed_diag: None,
-      last_destroyed_stats: None,
-      pending_teardown_a11y_wire: None,
-      pending_teardown_menu_wire: None,
-      pending_teardown_image_wire: None,
-      pending_teardown_native_slot_wire: None,
-      pending_teardown_overlay_wire: None,
-    })
-    @wire.WindowHandle::new(window_id=idx + 1, host_generation=1)
-  }
+  self.slots[idx].session = Some(session)
   self.active_count = self.active_count + 1
   Ok(handle)
 }
@@ -211,6 +219,7 @@ pub fn DesktopRuntime::create_window_by_kind(
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
   split_overlay_plane~ : Bool = false,
   appearance~ : WindowAppearance = WindowAppearance::System,
+  spawn_token~ : UInt64 = 0UL,
 ) -> Result[@wire.WindowHandle, WindowError] {
   match self.resolve_root(app_kind) {
     Some(root) =>
@@ -222,6 +231,7 @@ pub fn DesktopRuntime::create_window_by_kind(
         platform~,
         split_overlay_plane~,
         appearance~,
+        spawn_token~,
       )
     None => Err(WindowError::InvalidAppKind(app_kind))
   }
@@ -803,7 +813,19 @@ pub fn DesktopRuntime::drain_window_lifecycle_requests(
 }
 
 ///|
-/// Requests the host to asynchronously open a new top-level window from `handle` (`D-04`).
+/// Returns the opaque `UInt64` spawn token associated with `handle` (`D-01`).
+pub fn DesktopRuntime::window_spawn_token(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[UInt64, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.spawn_token())
+  }
+}
+
+///|
+/// Requests the host to asynchronously open a new top-level window from `handle` (`D-04`, `D-01`).
 pub fn DesktopRuntime::request_open_window(
   self : DesktopRuntime,
   handle : @wire.WindowHandle,
@@ -812,11 +834,48 @@ pub fn DesktopRuntime::request_open_window(
   height~ : Double = 600.0,
   title~ : String = "",
   flags~ : Int32 = 0,
+  spawn_token~ : UInt64 = 0UL,
 ) -> Result[Bool, WindowError] {
   match self.resolve_live(handle) {
     Err(e) => Err(e)
     Ok((_, session)) =>
-      Ok(session.request_open_window(app_kind~, width~, height~, title~, flags~))
+      Ok(
+        session.request_open_window(
+          app_kind~,
+          width~,
+          height~,
+          title~,
+          flags~,
+          spawn_token~,
+        ),
+      )
+  }
+}
+
+///|
+/// Requests the host to asynchronously raise and bring `target` window to front (`D-01`).
+pub fn DesktopRuntime::request_raise_window(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  target : @wire.WindowHandle,
+) -> Result[Bool, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.request_raise_window(target))
+  }
+}
+
+///|
+/// Clears internal focus and requests the host to focus the live, visible
+/// `NativeSurfaceSlot` identified by `slot_id` on `handle` (`REQ-04`, `D-04`).
+pub fn DesktopRuntime::request_focus_native_slot(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+  slot_id : Int32,
+) -> Result[Bool, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.request_focus_native_slot(slot_id))
   }
 }
 
@@ -977,6 +1036,30 @@ pub fn DesktopRuntime::query_interaction_state(
   match self.resolve_live(handle) {
     Err(e) => Err(e)
     Ok((_, session)) => Ok(session.query_interaction_state())
+  }
+}
+
+///|
+/// Returns `true` when `handle` currently focuses a live read-only text editor (`D-02`).
+pub fn DesktopRuntime::has_focused_readonly_text_editor(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[Bool, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.has_focused_readonly_text_editor())
+  }
+}
+
+///|
+/// Returns `true` when `handle`'s currently focused editable text editor can redo (`D-02`).
+pub fn DesktopRuntime::focused_editor_can_redo(
+  self : DesktopRuntime,
+  handle : @wire.WindowHandle,
+) -> Result[Bool, WindowError] {
+  match self.resolve_live(handle) {
+    Err(e) => Err(e)
+    Ok((_, session)) => Ok(session.focused_editor_can_redo())
   }
 }
 
@@ -1526,6 +1609,7 @@ pub fn MultiWindowVirtualHost::open_window(
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
   split_overlay_plane~ : Bool = false,
   appearance~ : WindowAppearance = WindowAppearance::System,
+  spawn_token~ : UInt64 = 0UL,
 ) -> Result[@wire.WindowHandle, WindowError] {
   let handle = match
     self.runtime.create_window(
@@ -1536,6 +1620,7 @@ pub fn MultiWindowVirtualHost::open_window(
       platform~,
       split_overlay_plane~,
       appearance~,
+      spawn_token~,
     ) {
     Ok(h) => h
     Err(e) => return Err(e)
@@ -1597,6 +1682,7 @@ pub fn MultiWindowVirtualHost::open_window_by_kind(
   platform~ : @focus.PlatformKind = @focus.PlatformKind::MacOS,
   split_overlay_plane~ : Bool = false,
   appearance~ : WindowAppearance = WindowAppearance::System,
+  spawn_token~ : UInt64 = 0UL,
 ) -> Result[@wire.WindowHandle, WindowError] {
   match self.runtime.resolve_root(app_kind) {
     Some(root) =>
@@ -1608,6 +1694,7 @@ pub fn MultiWindowVirtualHost::open_window_by_kind(
         platform~,
         split_overlay_plane~,
         appearance~,
+        spawn_token~,
       )
     None => Err(WindowError::InvalidAppKind(app_kind))
   }
@@ -2255,6 +2342,36 @@ pub fn MultiWindowVirtualHost::request_frame(
   handle : @wire.WindowHandle,
 ) -> Bool {
   self.runtime.request_frame(handle)
+}
+
+///|
+/// Returns the opaque `UInt64` spawn token associated with `handle` (`D-01`).
+pub fn MultiWindowVirtualHost::window_spawn_token(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+) -> Result[UInt64, WindowError] {
+  self.runtime.window_spawn_token(handle)
+}
+
+///|
+/// Requests the host to asynchronously raise and bring `target` window to front (`D-01`).
+pub fn MultiWindowVirtualHost::request_raise_window(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+  target : @wire.WindowHandle,
+) -> Result[Bool, WindowError] {
+  self.runtime.request_raise_window(handle, target)
+}
+
+///|
+/// Clears internal focus and requests the host to focus the live, visible
+/// `NativeSurfaceSlot` identified by `slot_id` on `handle` (`REQ-04`, `D-04`).
+pub fn MultiWindowVirtualHost::request_focus_native_slot(
+  self : MultiWindowVirtualHost,
+  handle : @wire.WindowHandle,
+  slot_id : Int32,
+) -> Result[Bool, WindowError] {
+  self.runtime.request_focus_native_slot(handle, slot_id)
 }
 
 ///|

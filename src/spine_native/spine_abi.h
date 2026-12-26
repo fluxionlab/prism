@@ -16,7 +16,8 @@ extern "C" {
 #define PRISM_WINDOW_IMAGE_ABI_VERSION 1U
 #define PRISM_WINDOW_OVERLAY_ABI_VERSION 1U
 #define PRISM_WINDOW_LIFECYCLE_ABI_VERSION_V1 1U
-#define PRISM_WINDOW_LIFECYCLE_ABI_VERSION 2U
+#define PRISM_WINDOW_LIFECYCLE_ABI_VERSION_V2 2U
+#define PRISM_WINDOW_LIFECYCLE_ABI_VERSION 3U
 #define PRISM_WINDOW_NATIVE_SLOT_ABI_VERSION 1U
 
 /* Child popup behavior flags for prism_window_lifecycle_vtable_t (D-04) */
@@ -450,6 +451,27 @@ typedef int32_t (*prism_window_request_set_window_appearance_fn)(
     uint64_t window_handle,
     int32_t appearance_tag);
 
+typedef int32_t (*prism_window_request_open_window_with_token_fn)(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t app_kind,
+    double width,
+    double height,
+    const uint16_t *title_utf16,
+    int32_t title_utf16_len,
+    uint32_t flags,
+    uint64_t spawn_token);
+
+typedef int32_t (*prism_window_request_raise_window_fn)(
+    void *user_data,
+    uint64_t window_handle,
+    uint64_t target_window_handle);
+
+typedef int32_t (*prism_window_request_focus_native_slot_fn)(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t slot_id);
+
 typedef struct prism_window_lifecycle_vtable {
   uint32_t abi_version;
   uint32_t struct_size;
@@ -460,6 +482,9 @@ typedef struct prism_window_lifecycle_vtable {
   prism_window_request_set_window_title_fn request_set_window_title;
   prism_window_request_close_window_fn request_close_window;
   prism_window_request_set_window_appearance_fn request_set_window_appearance;
+  prism_window_request_open_window_with_token_fn request_open_window_with_token;
+  prism_window_request_raise_window_fn request_raise_window;
+  prism_window_request_focus_native_slot_fn request_focus_native_slot;
 } prism_window_lifecycle_vtable_t;
 
 /*
@@ -558,6 +583,8 @@ typedef struct prism_interaction_state {
   int32_t focused_key_utf16_len;
   prism_rect_t ime_candidate_rect;
   uint16_t focused_key_utf16[PRISM_INTERACTION_KEY_MAX_UTF16];
+  int32_t has_focused_readonly_editor;
+  int32_t focused_editor_can_redo;
 } prism_interaction_state_t;
 
 typedef struct prism_ime_rect_result {

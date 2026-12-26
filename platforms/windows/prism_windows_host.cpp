@@ -231,7 +231,7 @@ struct prism_windows_host {
   int32_t has_cached_final_diag;
   prism_session_diagnostics_t cached_final_diag;
 
-  /* System appearance sync & deferred lifecycle state (M-03.2 F-04) */
+  /* System appearance sync & deferred lifecycle state (M-03.2 F-04, M-01 REQ-02) */
   int32_t has_sent_system_dark;
   int32_t last_sent_system_dark;
   int32_t use_system_dark_override;
@@ -239,10 +239,115 @@ struct prism_windows_host {
   int32_t has_pending_appearance;
   prism_windows_appearance_t pending_appearance;
   int32_t in_lifecycle_drain;
+  struct prism_win_deferred_lifecycle_item *lifecycle_queue;
+  size_t lifecycle_queue_count;
+  size_t lifecycle_queue_cap;
 
   /* Telemetry */
   prism_windows_host_stats_t stats;
 };
+
+enum prism_win_deferred_lifecycle_kind {
+  kPrismWinDeferredOpenWindow = 1,
+  kPrismWinDeferredRaiseWindow = 2,
+  kPrismWinDeferredFocusNativeSlot = 3
+};
+
+struct prism_win_deferred_lifecycle_item {
+  int32_t kind;
+  int32_t app_kind;
+  double width;
+  double height;
+  uint32_t flags;
+  uint64_t spawn_token;
+  uint64_t target_window_handle;
+  int32_t slot_id;
+};
+
+static prism_windows_host_t **g_live_win_hosts = nullptr;
+static size_t g_live_win_host_count = 0;
+static size_t g_live_win_host_cap = 0;
+
+static void win_register_live_host(prism_windows_host_t *host) {
+  if (host == nullptr) {
+    return;
+  }
+  for (size_t i = 0; i < g_live_win_host_count; i++) {
+    if (g_live_win_hosts[i] == host) {
+      return;
+    }
+  }
+  if (g_live_win_host_count == g_live_win_host_cap) {
+    size_t next_cap = (g_live_win_host_cap == 0U) ? 8U : (g_live_win_host_cap * 2U);
+    prism_windows_host_t **next = static_cast<prism_windows_host_t **>(
+        std::realloc(g_live_win_hosts, next_cap * sizeof(prism_windows_host_t *)));
+    if (next == nullptr) {
+      return;
+    }
+    g_live_win_hosts = next;
+    g_live_win_host_cap = next_cap;
+  }
+  g_live_win_hosts[g_live_win_host_count++] = host;
+}
+
+static void win_unregister_live_host(prism_windows_host_t *host) {
+  if (host == nullptr || g_live_win_hosts == nullptr) {
+    return;
+  }
+  for (size_t i = 0; i < g_live_win_host_count; i++) {
+    if (g_live_win_hosts[i] == host) {
+      if (i + 1U < g_live_win_host_count) {
+        g_live_win_hosts[i] = g_live_win_hosts[g_live_win_host_count - 1U];
+      }
+      g_live_win_host_count -= 1U;
+      break;
+    }
+  }
+  if (g_live_win_host_count == 0U) {
+    std::free(g_live_win_hosts);
+    g_live_win_hosts = nullptr;
+    g_live_win_host_cap = 0U;
+  }
+}
+
+static prism_windows_host_t *win_find_live_host_by_handle(uint64_t handle) {
+  if (!prism_window_handle_is_valid(handle) || g_live_win_hosts == nullptr) {
+    return nullptr;
+  }
+  for (size_t i = 0; i < g_live_win_host_count; i++) {
+    prism_windows_host_t *h = g_live_win_hosts[i];
+    if (h != nullptr && !h->session_closed && !h->session_destroyed &&
+        h->window_handle == handle) {
+      return h;
+    }
+  }
+  return nullptr;
+}
+
+static int32_t win_enqueue_deferred_lifecycle(
+    prism_windows_host_t *host,
+    const prism_win_deferred_lifecycle_item *item) {
+  if (host == nullptr || item == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (host->lifecycle_queue_count == host->lifecycle_queue_cap) {
+    size_t next_cap = (host->lifecycle_queue_cap == 0U) ? 8U : (host->lifecycle_queue_cap * 2U);
+    if (next_cap < host->lifecycle_queue_cap) {
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
+    prism_win_deferred_lifecycle_item *next = static_cast<prism_win_deferred_lifecycle_item *>(
+        std::realloc(
+            host->lifecycle_queue,
+            next_cap * sizeof(prism_win_deferred_lifecycle_item)));
+    if (next == nullptr) {
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
+    host->lifecycle_queue = next;
+    host->lifecycle_queue_cap = next_cap;
+  }
+  host->lifecycle_queue[host->lifecycle_queue_count++] = *item;
+  return PRISM_OK;
+}
 
 static int32_t win_handle_live_size_or_scale_change(
     prism_windows_host_t *host,
@@ -539,26 +644,40 @@ static void win_map_vk_to_key_code(
   *out_arg = 0;
 }
 
-int32_t prism_windows_is_standard_edit_shortcut(uint32_t vk, int32_t modifiers) {
+enum PrismWindowsStandardEditShortcutKind {
+  kPrismWinEditShortcutNone = 0,
+  kPrismWinEditShortcutReadOnlyAllowed = 1, /* Ctrl+A, Ctrl+C */
+  kPrismWinEditShortcutMutating = 2         /* Ctrl+X, Ctrl+V, Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y */
+};
+
+static PrismWindowsStandardEditShortcutKind win_classify_standard_edit_shortcut(
+    uint32_t vk,
+    int32_t modifiers) {
   if ((modifiers & PRISM_MODIFIER_CTRL) == 0 ||
       (modifiers & (PRISM_MODIFIER_ALT | PRISM_MODIFIER_META)) != 0) {
-    return 0;
+    return kPrismWinEditShortcutNone;
   }
   const int32_t has_shift = ((modifiers & PRISM_MODIFIER_SHIFT) != 0) ? 1 : 0;
   if (has_shift) {
-    return (vk == static_cast<uint32_t>('Z')) ? 1 : 0;
+    return (vk == static_cast<uint32_t>('Z')) ? kPrismWinEditShortcutMutating
+                                              : kPrismWinEditShortcutNone;
   }
   switch (vk) {
+    case 'A':
     case 'C':
+      return kPrismWinEditShortcutReadOnlyAllowed;
     case 'V':
     case 'X':
     case 'Z':
     case 'Y':
-    case 'A':
-      return 1;
+      return kPrismWinEditShortcutMutating;
     default:
-      return 0;
+      return kPrismWinEditShortcutNone;
   }
+}
+
+int32_t prism_windows_is_standard_edit_shortcut(uint32_t vk, int32_t modifiers) {
+  return (win_classify_standard_edit_shortcut(vk, modifiers) != kPrismWinEditShortcutNone) ? 1 : 0;
 }
 
 int32_t prism_windows_host_should_route_standard_edit_shortcut(
@@ -566,14 +685,21 @@ int32_t prism_windows_host_should_route_standard_edit_shortcut(
     uint32_t vk,
     int32_t modifiers) {
   if (host == nullptr || host->session_closed || host->session_destroyed ||
-      host->window_handle == PRISM_INVALID_WINDOW_HANDLE ||
-      !prism_windows_is_standard_edit_shortcut(vk, modifiers)) {
+      host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return 0;
+  }
+  PrismWindowsStandardEditShortcutKind kind =
+      win_classify_standard_edit_shortcut(vk, modifiers);
+  if (kind == kPrismWinEditShortcutNone) {
     return 0;
   }
   prism_interaction_state_t ist;
   std::memset(&ist, 0, sizeof(ist));
   if (prism_bridge_window_query_interaction_state(host->window_handle, &ist) != PRISM_OK) {
     return 0;
+  }
+  if (kind == kPrismWinEditShortcutReadOnlyAllowed) {
+    return (ist.has_focused_editor != 0 || ist.has_focused_readonly_editor != 0) ? 1 : 0;
   }
   return (ist.has_focused_editor != 0) ? 1 : 0;
 }
@@ -2131,15 +2257,62 @@ static void win_drain_pending_lifecycle(prism_windows_host_t *host) {
     return;
   }
   host->in_lifecycle_drain = 1;
-  while (host->has_pending_appearance &&
-         !host->session_closed && !host->session_destroyed) {
-    prism_windows_appearance_t next_app = host->pending_appearance;
-    host->has_pending_appearance = 0;
-    win_apply_appearance(host, next_app);
-    if (next_app == PRISM_WINDOWS_APPEARANCE_SYSTEM) {
-      win_sync_system_appearance(host);
+  int safety_rounds = 0;
+  while ((host->has_pending_appearance || host->lifecycle_queue_count > 0U) &&
+         !host->session_closed && !host->session_destroyed &&
+         safety_rounds < 8) {
+    safety_rounds += 1;
+    while (host->has_pending_appearance &&
+           !host->session_closed && !host->session_destroyed) {
+      prism_windows_appearance_t next_app = host->pending_appearance;
+      host->has_pending_appearance = 0;
+      win_apply_appearance(host, next_app);
+      if (next_app == PRISM_WINDOWS_APPEARANCE_SYSTEM) {
+        win_sync_system_appearance(host);
+      }
+      host->stats.lifecycle_drained_count += 1;
     }
-    host->stats.lifecycle_drained_count += 1;
+    if (host->lifecycle_queue_count > 0U) {
+      prism_win_deferred_lifecycle_item *items = host->lifecycle_queue;
+      size_t count = host->lifecycle_queue_count;
+      host->lifecycle_queue = nullptr;
+      host->lifecycle_queue_count = 0U;
+      host->lifecycle_queue_cap = 0U;
+      for (size_t i = 0; i < count; i++) {
+        if (host->session_closed || host->session_destroyed) {
+          break;
+        }
+        const prism_win_deferred_lifecycle_item *it = &items[i];
+        switch (it->kind) {
+          case kPrismWinDeferredOpenWindow:
+            host->stats.last_open_window_spawn_token = it->spawn_token;
+            break;
+          case kPrismWinDeferredRaiseWindow: {
+            host->stats.last_raised_window_handle = it->target_window_handle;
+            prism_windows_host_t *target = win_find_live_host_by_handle(it->target_window_handle);
+            if (target == nullptr && it->target_window_handle == host->window_handle) {
+              target = host;
+            }
+            if (target != nullptr && target->hwnd != nullptr &&
+                !target->session_closed && !target->session_destroyed) {
+              target->stats.raise_window_calls += 1;
+              if (target->window_mode == PRISM_WINDOWS_WINDOW_MODE_ONSCREEN) {
+                (void)BringWindowToTop(target->hwnd);
+                (void)SetForegroundWindow(target->hwnd);
+              }
+            }
+            break;
+          }
+          case kPrismWinDeferredFocusNativeSlot:
+            host->stats.last_focused_native_slot_id = it->slot_id;
+            break;
+          default:
+            break;
+        }
+        host->stats.lifecycle_drained_count += 1;
+      }
+      std::free(items);
+    }
   }
   host->in_lifecycle_drain = 0;
 }
@@ -2238,6 +2411,8 @@ static void win_sync_focused_editor_and_blink(prism_windows_host_t *host) {
   std::memset(&ist, 0, sizeof(ist));
   if (prism_bridge_window_query_interaction_state(host->window_handle, &ist) == PRISM_OK) {
     host->has_focused_editor = (ist.has_focused_editor != 0) ? 1 : 0;
+    host->stats.has_focused_readonly_editor =
+        (ist.has_focused_readonly_editor != 0) ? 1 : 0;
   }
   win_sync_caret_blink_timer(host);
 }
@@ -6058,6 +6233,118 @@ static int32_t win_window_request_set_window_appearance(
   return PRISM_OK;
 }
 
+static int32_t win_window_request_open_window_with_token(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t app_kind,
+    double width,
+    double height,
+    const uint16_t *title_utf16,
+    int32_t title_utf16_len,
+    uint32_t flags,
+    uint64_t spawn_token) {
+  (void)title_utf16;
+  (void)title_utf16_len;
+  prism_windows_host_t *host = static_cast<prism_windows_host_t *>(user_data);
+  if (host == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (host->window_handle != PRISM_INVALID_WINDOW_HANDLE &&
+      window_handle != host->window_handle) {
+    host->stats.wrong_handle_callbacks += 1;
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  if (host->session_closed || host->session_destroyed) {
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  prism_win_deferred_lifecycle_item item;
+  std::memset(&item, 0, sizeof(item));
+  item.kind = kPrismWinDeferredOpenWindow;
+  item.app_kind = app_kind;
+  item.width = width;
+  item.height = height;
+  item.flags = flags;
+  item.spawn_token = spawn_token;
+  int32_t rc = win_enqueue_deferred_lifecycle(host, &item);
+  if (rc == PRISM_OK) {
+    host->stats.lifecycle_open_window_requests += 1;
+  }
+  return rc;
+}
+
+static int32_t win_window_request_open_window(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t app_kind,
+    double width,
+    double height,
+    const uint16_t *title_utf16,
+    int32_t title_utf16_len,
+    uint32_t flags) {
+  return win_window_request_open_window_with_token(
+      user_data, window_handle, app_kind, width, height, title_utf16, title_utf16_len, flags, 0ULL);
+}
+
+static int32_t win_window_request_raise_window(
+    void *user_data,
+    uint64_t window_handle,
+    uint64_t target_window_handle) {
+  prism_windows_host_t *host = static_cast<prism_windows_host_t *>(user_data);
+  if (host == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (host->window_handle != PRISM_INVALID_WINDOW_HANDLE &&
+      window_handle != host->window_handle) {
+    host->stats.wrong_handle_callbacks += 1;
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  if (host->session_closed || host->session_destroyed) {
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  if (!prism_window_handle_is_valid(target_window_handle)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  prism_win_deferred_lifecycle_item item;
+  std::memset(&item, 0, sizeof(item));
+  item.kind = kPrismWinDeferredRaiseWindow;
+  item.target_window_handle = target_window_handle;
+  int32_t rc = win_enqueue_deferred_lifecycle(host, &item);
+  if (rc == PRISM_OK) {
+    host->stats.lifecycle_raise_window_requests += 1;
+  }
+  return rc;
+}
+
+static int32_t win_window_request_focus_native_slot(
+    void *user_data,
+    uint64_t window_handle,
+    int32_t slot_id) {
+  prism_windows_host_t *host = static_cast<prism_windows_host_t *>(user_data);
+  if (host == nullptr) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  if (host->window_handle != PRISM_INVALID_WINDOW_HANDLE &&
+      window_handle != host->window_handle) {
+    host->stats.wrong_handle_callbacks += 1;
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  if (host->session_closed || host->session_destroyed) {
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  if (slot_id < 1) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  prism_win_deferred_lifecycle_item item;
+  std::memset(&item, 0, sizeof(item));
+  item.kind = kPrismWinDeferredFocusNativeSlot;
+  item.slot_id = slot_id;
+  int32_t rc = win_enqueue_deferred_lifecycle(host, &item);
+  if (rc == PRISM_OK) {
+    host->stats.lifecycle_focus_native_slot_requests += 1;
+  }
+  return rc;
+}
+
 static void win_sync_post_dispatch_state(prism_windows_host_t *host) {
   if (host == nullptr || host->session_closed || host->session_destroyed ||
       host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
@@ -6069,6 +6356,7 @@ static void win_sync_post_dispatch_state(prism_windows_host_t *host) {
     return;
   }
   host->has_focused_editor = (ist.has_focused_editor != 0) ? 1 : 0;
+  host->stats.has_focused_readonly_editor = (ist.has_focused_readonly_editor != 0) ? 1 : 0;
   win_sync_caret_blink_timer(host);
   host->stats.has_pointer_capture = ist.has_pointer_capture;
   host->stats.captured_pointer_id = ist.captured_pointer_id;
@@ -6451,20 +6739,22 @@ prism_windows_host_t *prism_windows_host_create(const prism_windows_host_config_
         &cbs,
         &handle);
   } else if (config->app_kind == PRISM_APP_KIND_CUSTOM) {
-    create_rc = prism_bridge_window_create_app_with_platform(
+    create_rc = prism_bridge_window_create_app_with_token(
         config->logical_width,
         config->logical_height,
         host->scale_factor,
         PRISM_PLATFORM_WINDOWS,
+        config->spawn_token,
         &cbs,
         &handle);
   } else {
-    create_rc = prism_bridge_window_create_with_platform(
+    create_rc = prism_bridge_window_create_with_token(
         config->app_kind,
         config->logical_width,
         config->logical_height,
         host->scale_factor,
         PRISM_PLATFORM_WINDOWS,
+        config->spawn_token,
         &cbs,
         &handle);
   }
@@ -6519,12 +6809,17 @@ prism_windows_host_t *prism_windows_host_create(const prism_windows_host_config_
   prism_window_lifecycle_callbacks_t lcbs;
   std::memset(&lcbs, 0, sizeof(lcbs));
   lcbs.user_data = host;
+  lcbs.request_open_window = win_window_request_open_window;
   lcbs.request_set_window_appearance = win_window_request_set_window_appearance;
+  lcbs.request_open_window_with_token = win_window_request_open_window_with_token;
+  lcbs.request_raise_window = win_window_request_raise_window;
+  lcbs.request_focus_native_slot = win_window_request_focus_native_slot;
   if (prism_bridge_window_set_lifecycle_callbacks(handle, &lcbs) != PRISM_OK) {
     prism_windows_host_destroy(host, nullptr, nullptr);
     return nullptr;
   }
 
+  win_register_live_host(host);
   win_sync_focused_editor_and_blink(host);
   win_refresh_active_timers(host);
   win_sync_system_appearance(host);
@@ -8424,6 +8719,12 @@ size_t prism_windows_host_destroy(
   if (host == nullptr) {
     return 0;
   }
+
+  win_unregister_live_host(host);
+  std::free(host->lifecycle_queue);
+  host->lifecycle_queue = nullptr;
+  host->lifecycle_queue_count = 0U;
+  host->lifecycle_queue_cap = 0U;
 
   (void)prism_windows_host_close_window(host, out_final_diag);
   (void)prism_windows_host_finish_gpu_flights(host);

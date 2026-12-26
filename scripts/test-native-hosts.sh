@@ -962,8 +962,8 @@ EOF
       "prism_image_pool_init",
       "prism_image_pool_invalidate_all_native",
       "prism_image_pool_deinit",
-      "prism_bridge_window_create_with_platform",
-      "prism_bridge_window_create_app_with_platform",
+      "prism_bridge_window_create_with_token",
+      "prism_bridge_window_create_app_with_token",
       "prism_bridge_window_create_platform_probe_with_platform",
       "prism_windows_text_draw_with_brush",
       "prism_windows_host_set_text_locale",
@@ -1039,6 +1039,13 @@ EOF
       "win_window_request_set_window_appearance",
       "win_sync_system_appearance",
       "prism_event_system_appearance_changed",
+      /* M-01 REQ-01/REQ-02/N-01 Windows spawn_token, RaiseWindow, FocusNativeSlot & read_only Ctrl+A/C */
+      "BringWindowToTop",
+      "SetForegroundWindow",
+      "has_focused_readonly_editor",
+      "win_window_request_open_window_with_token",
+      "win_window_request_raise_window",
+      "win_window_request_focus_native_slot",
     ];
     for (const sym of requiredHost) {
       if (!hostSrc.includes(sym)) {
@@ -1253,6 +1260,7 @@ EOF
       "test_m04_windows_a11y_automation_id_roundtrip_unicode_update_and_teardown",
       "test_m02_1_f03_windows_user_timers_debouncer_scope_unmount_and_idle_pump",
       "test_m03_2_f04_windows_appearance_hot_switch_wm_settingchange_and_dedup",
+      "test_m01_windows_spawn_token_raise_window_and_readonly_editor_collab",
     ];
     for (const sym of requiredTests) {
       if (!testSrc.includes(sym)) {

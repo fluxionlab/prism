@@ -220,6 +220,7 @@ pub fn DesktopApp::open_window(
   self : DesktopApp,
   root : (ViewCtx) -> Unit,
   config? : WindowConfig,
+  spawn_token~ : UInt64 = 0UL,
 ) -> Result[@wire.WindowHandle, WindowError] {
   let cfg = self.resolve_config(config)
   self.host.open_window(
@@ -230,6 +231,7 @@ pub fn DesktopApp::open_window(
     platform=cfg.platform,
     split_overlay_plane=cfg.split_overlay_plane,
     appearance=cfg.appearance,
+    spawn_token~,
   )
 }
 
@@ -242,6 +244,7 @@ pub fn DesktopApp::open_custom(
   self : DesktopApp,
   kind~ : Int32 = APP_KIND_CUSTOM,
   config? : WindowConfig,
+  spawn_token~ : UInt64 = 0UL,
 ) -> Result[@wire.WindowHandle, WindowError] {
   let cfg = self.resolve_config(config)
   self.host.open_window_by_kind(
@@ -252,7 +255,38 @@ pub fn DesktopApp::open_custom(
     platform=cfg.platform,
     split_overlay_plane=cfg.split_overlay_plane,
     appearance=cfg.appearance,
+    spawn_token~,
   )
+}
+
+///|
+/// Returns the opaque `UInt64` spawn token associated with `handle` (`D-01`).
+pub fn DesktopApp::window_spawn_token(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+) -> Result[UInt64, WindowError] {
+  self.host.window_spawn_token(handle)
+}
+
+///|
+/// Requests the host to asynchronously raise and bring `target` window to front (`D-01`).
+pub fn DesktopApp::request_raise_window(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+  target : @wire.WindowHandle,
+) -> Result[Bool, WindowError] {
+  self.host.request_raise_window(handle, target)
+}
+
+///|
+/// Clears internal focus and requests the host to focus the live, visible
+/// `NativeSurfaceSlot` identified by `slot_id` on `handle` (`REQ-04`, `D-04`).
+pub fn DesktopApp::request_focus_native_slot(
+  self : DesktopApp,
+  handle : @wire.WindowHandle,
+  slot_id : Int32,
+) -> Result[Bool, WindowError] {
+  self.host.request_focus_native_slot(handle, slot_id)
 }
 
 ///|

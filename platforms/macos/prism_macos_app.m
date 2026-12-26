@@ -15,6 +15,34 @@
 
 static _Atomic int32_t g_prism_macos_app_live = 0;
 
+/*
+ * Global mutex/condvar-protected non-compacting live-app registry for thread-safe
+ * `prism_macos_app_schedule_external_drain` without destroy-time UAF (`REQ-03`, `D-03`).
+ * Mirrors `src/spine_native/spine_stub.c`'s `g_wake_slots` non-compacting `in_flight` model.
+ */
+typedef struct prism_macos_external_drain_node {
+  prism_macos_app_tick_fn fn;
+  void *user_data;
+  struct prism_macos_external_drain_node *next;
+} prism_macos_external_drain_node_t;
+
+typedef struct prism_macos_app_registry_slot {
+  prism_macos_app_t *app;
+  int32_t active;
+  int32_t destroying;
+  int32_t in_flight;
+  CFRunLoopRef main_run_loop;
+  CFRunLoopSourceRef wake_source;
+  prism_macos_external_drain_node_t *drain_head;
+  prism_macos_external_drain_node_t *drain_tail;
+  int32_t drains_scheduled;
+} prism_macos_app_registry_slot_t;
+
+static pthread_mutex_t g_app_registry_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_app_registry_cond = PTHREAD_COND_INITIALIZER;
+static prism_macos_app_registry_slot_t *g_app_registry_slots = NULL;
+static size_t g_app_registry_cap = 0;
+
 typedef struct prism_macos_app_wake_token {
   prism_macos_app_t *app;
   uint64_t window_handle;
@@ -63,13 +91,22 @@ struct prism_macos_app {
   prism_macos_app_open_window_fn open_window_fn;
   void *open_window_user_data;
 
+  prism_macos_app_open_window_with_token_fn open_window_with_token_fn;
+  void *open_window_with_token_user_data;
+
   int32_t in_run_loop;
   int32_t stop_requested;
   int32_t in_pump_once;
   int32_t in_wake_drain;
+  int32_t in_external_drain;
+  int32_t deferred_wake_pending;
   int32_t tick_cycle_open;
   int32_t pending_reap_count;
   int32_t pump_rendered_accum;
+  int32_t pump_external_drains_accum;
+
+  size_t registry_slot_idx;
+  int32_t registry_registered;
 
   size_t accumulated_leaked_text_count;
   prism_macos_app_stats_t stats;
@@ -80,6 +117,7 @@ static void app_signal_wake_source(prism_macos_app_t *app);
 static void app_stop_nsapp_run_loop(prism_macos_app_t *app);
 static int32_t app_count_live_windows(const prism_macos_app_t *app);
 static void app_reap_closed_windows(prism_macos_app_t *app);
+static int32_t app_drain_external_queue_once(prism_macos_app_t *app);
 static int32_t app_drain_wakes_and_dirty_windows(
     prism_macos_app_t *app,
     int32_t tick_non_woken_dirty);
@@ -87,6 +125,8 @@ static void app_unregister_entry_wake(prism_macos_app_window_entry_t *entry);
 static void app_check_last_window_exit(prism_macos_app_t *app);
 static void app_fire_pre_tick(prism_macos_app_t *app);
 static void app_fire_post_tick(prism_macos_app_t *app);
+static int32_t app_registry_register(prism_macos_app_t *app);
+static int32_t app_registry_unregister_and_drain(prism_macos_app_t *app);
 
 /* ---- NSApplicationDelegate for applicationShouldTerminate: ---- */
 
@@ -232,20 +272,208 @@ static void app_fire_post_tick(prism_macos_app_t *app) {
   }
 }
 
+/* ---- Global live-app registry & bounded external drain helpers (REQ-03, D-03) ---- */
+
+static int32_t app_registry_register(prism_macos_app_t *app) {
+  if (app == NULL || app->main_run_loop == NULL || app->wake_source == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  pthread_mutex_lock(&g_app_registry_lock);
+  size_t free_idx = g_app_registry_cap;
+  for (size_t i = 0; i < g_app_registry_cap; i++) {
+    prism_macos_app_registry_slot_t *s = &g_app_registry_slots[i];
+    if (!s->active && !s->destroying && s->in_flight == 0) {
+      free_idx = i;
+      break;
+    }
+  }
+  if (free_idx == g_app_registry_cap) {
+    size_t next_cap = (g_app_registry_cap == 0U) ? 8U : (g_app_registry_cap * 2U);
+    prism_macos_app_registry_slot_t *next = (prism_macos_app_registry_slot_t *)realloc(
+        g_app_registry_slots, next_cap * sizeof(prism_macos_app_registry_slot_t));
+    if (next == NULL) {
+      pthread_mutex_unlock(&g_app_registry_lock);
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
+    memset(
+        next + g_app_registry_cap,
+        0,
+        (next_cap - g_app_registry_cap) * sizeof(prism_macos_app_registry_slot_t));
+    g_app_registry_slots = next;
+    free_idx = g_app_registry_cap;
+    g_app_registry_cap = next_cap;
+  }
+  prism_macos_app_registry_slot_t *dst = &g_app_registry_slots[free_idx];
+  memset(dst, 0, sizeof(*dst));
+  dst->app = app;
+  dst->active = 1;
+  dst->destroying = 0;
+  dst->in_flight = 0;
+  dst->main_run_loop = app->main_run_loop;
+  dst->wake_source = app->wake_source;
+  dst->drain_head = NULL;
+  dst->drain_tail = NULL;
+  dst->drains_scheduled = 0;
+  app->registry_slot_idx = free_idx;
+  app->registry_registered = 1;
+  pthread_mutex_unlock(&g_app_registry_lock);
+  return PRISM_OK;
+}
+
+static int32_t app_registry_unregister_and_drain(prism_macos_app_t *app) {
+  if (app == NULL || !app->registry_registered) {
+    return 0;
+  }
+  size_t slot_idx = app->registry_slot_idx;
+  prism_macos_external_drain_node_t *discard = NULL;
+
+  pthread_mutex_lock(&g_app_registry_lock);
+  if (slot_idx < g_app_registry_cap && g_app_registry_slots[slot_idx].app == app) {
+    g_app_registry_slots[slot_idx].active = 0;
+    g_app_registry_slots[slot_idx].destroying = 1;
+    while (g_app_registry_slots[slot_idx].in_flight > 0) {
+      (void)pthread_cond_wait(&g_app_registry_cond, &g_app_registry_lock);
+    }
+    prism_macos_app_registry_slot_t *s = &g_app_registry_slots[slot_idx];
+    discard = s->drain_head;
+    s->drain_head = NULL;
+    s->drain_tail = NULL;
+    s->main_run_loop = NULL;
+    s->wake_source = NULL;
+    s->app = NULL;
+    s->active = 0;
+    s->destroying = 0;
+    s->in_flight = 0;
+    s->drains_scheduled = 0;
+    (void)pthread_cond_broadcast(&g_app_registry_cond);
+  }
+  app->registry_registered = 0;
+  pthread_mutex_unlock(&g_app_registry_lock);
+
+  int32_t discarded = 0;
+  while (discard != NULL) {
+    prism_macos_external_drain_node_t *next = discard->next;
+    free(discard);
+    discard = next;
+    discarded += 1;
+  }
+  app->stats.external_drains_discarded_on_destroy += discarded;
+  return discarded;
+}
+
+static int32_t app_drain_external_queue_once(prism_macos_app_t *app) {
+  if (app == NULL || atomic_load_explicit(&app->alive, memory_order_acquire) == 0) {
+    return 0;
+  }
+  if (app->in_external_drain || prism_macos_app_is_busy(app) != 0) {
+    return 0;
+  }
+  prism_macos_external_drain_node_t *snapshot = NULL;
+  pthread_mutex_lock(&g_app_registry_lock);
+  if (app->registry_registered && app->registry_slot_idx < g_app_registry_cap) {
+    prism_macos_app_registry_slot_t *s = &g_app_registry_slots[app->registry_slot_idx];
+    if (s->app == app && s->active && !s->destroying && s->drain_head != NULL) {
+      snapshot = s->drain_head;
+      s->drain_head = NULL;
+      s->drain_tail = NULL;
+    }
+  }
+  pthread_mutex_unlock(&g_app_registry_lock);
+
+  if (snapshot == NULL) {
+    return 0;
+  }
+
+  app->in_external_drain = 1;
+  int32_t executed = 0;
+  prism_macos_external_drain_node_t *cur = snapshot;
+  while (cur != NULL) {
+    prism_macos_external_drain_node_t *next = cur->next;
+    prism_macos_app_tick_fn fn = cur->fn;
+    void *ud = cur->user_data;
+    free(cur);
+    if (fn != NULL && atomic_load_explicit(&app->alive, memory_order_acquire) != 0) {
+      app->stats.external_drains_executed += 1;
+      executed += 1;
+      fn(ud, app);
+    }
+    cur = next;
+  }
+  app->in_external_drain = 0;
+
+  /* Keep wake source signaled if callbacks re-enqueued work for the next cycle. */
+  int32_t has_more = 0;
+  pthread_mutex_lock(&g_app_registry_lock);
+  if (app->registry_registered && app->registry_slot_idx < g_app_registry_cap) {
+    prism_macos_app_registry_slot_t *s = &g_app_registry_slots[app->registry_slot_idx];
+    if (s->app == app && s->active && !s->destroying && s->drain_head != NULL) {
+      has_more = 1;
+    }
+  }
+  pthread_mutex_unlock(&g_app_registry_lock);
+  if (has_more) {
+    app_signal_wake_source(app);
+  }
+  return executed;
+}
+
 static void app_wake_source_perform(void *info) {
   prism_macos_app_t *app = (prism_macos_app_t *)info;
-  if (app == NULL || atomic_load_explicit(&app->alive, memory_order_acquire) == 0 ||
-      app->in_wake_drain) {
+  if (app == NULL || atomic_load_explicit(&app->alive, memory_order_acquire) == 0) {
+    return;
+  }
+  if (app->in_wake_drain || app->in_external_drain) {
+    app->deferred_wake_pending = 1;
     return;
   }
   @autoreleasepool {
     app->stats.wake_source_fires += 1;
-    int32_t rendered = app_drain_wakes_and_dirty_windows(app, 0);
+    if (prism_macos_app_is_busy(app) != 0) {
+      /*
+       * N-02: Do NOT immediately re-signal wake_source while busy inside a nested
+       * RunLoop (which would cause a tight spin loop). Record deferred_wake_pending
+       * so app_run_loop_observer_cb re-signals once prism_macos_app_is_busy == 0.
+       */
+      app->stats.external_drain_busy_deferrals += 1;
+      app->deferred_wake_pending = 1;
+      return;
+    }
+
+    app->deferred_wake_pending = 0;
+    int32_t local_tick_bracket = 0;
+    if (!app->in_pump_once) {
+      if (app->in_run_loop) {
+        if (!app->tick_cycle_open) {
+          app->tick_cycle_open = 1;
+          app_fire_pre_tick(app);
+        }
+      } else {
+        local_tick_bracket = 1;
+        app_fire_pre_tick(app);
+      }
+    }
+
+    int32_t drained_external = 0;
+    int32_t rendered = 0;
+    if (atomic_load_explicit(&app->alive, memory_order_acquire) != 0) {
+      if (prism_macos_app_is_busy(app) == 0) {
+        drained_external = app_drain_external_queue_once(app);
+        rendered = app_drain_wakes_and_dirty_windows(app, 1);
+      } else {
+        app->stats.external_drain_busy_deferrals += 1;
+        app->deferred_wake_pending = 1;
+      }
+    }
     if (app->in_pump_once) {
+      app->pump_external_drains_accum += drained_external;
       app->pump_rendered_accum += rendered;
     }
     app_reap_closed_windows(app);
     app_check_last_window_exit(app);
+
+    if (local_tick_bracket) {
+      app_fire_post_tick(app);
+    }
   }
 }
 
@@ -255,15 +483,27 @@ static void app_run_loop_observer_cb(
     void *info) {
   (void)observer;
   prism_macos_app_t *app = (prism_macos_app_t *)info;
-  if (app == NULL || atomic_load_explicit(&app->alive, memory_order_acquire) == 0 ||
-      !app->in_run_loop || app->in_pump_once) {
+  if (app == NULL || atomic_load_explicit(&app->alive, memory_order_acquire) == 0) {
     return;
   }
   @autoreleasepool {
+    if (!app->in_run_loop || app->in_pump_once) {
+      if (app->deferred_wake_pending &&
+          (activity & (kCFRunLoopBeforeTimers | kCFRunLoopBeforeWaiting)) != 0 &&
+          prism_macos_app_is_busy(app) == 0) {
+        app->deferred_wake_pending = 0;
+        app_signal_wake_source(app);
+      }
+      return;
+    }
     if ((activity & kCFRunLoopBeforeTimers) != 0) {
       if (!app->tick_cycle_open) {
         app->tick_cycle_open = 1;
         app_fire_pre_tick(app);
+      }
+      if (app->deferred_wake_pending && prism_macos_app_is_busy(app) == 0) {
+        app->deferred_wake_pending = 0;
+        app_signal_wake_source(app);
       }
     } else if ((activity & (kCFRunLoopBeforeWaiting | kCFRunLoopExit)) != 0) {
       app_reap_closed_windows(app);
@@ -271,6 +511,12 @@ static void app_run_loop_observer_cb(
       if (app->tick_cycle_open) {
         app->tick_cycle_open = 0;
         app_fire_post_tick(app);
+      }
+      if ((activity & kCFRunLoopBeforeWaiting) != 0 &&
+          app->deferred_wake_pending &&
+          prism_macos_app_is_busy(app) == 0) {
+        app->deferred_wake_pending = 0;
+        app_signal_wake_source(app);
       }
     }
   }
@@ -370,6 +616,7 @@ static void app_reap_closed_windows(prism_macos_app_t *app) {
     }
     if (h != NULL) {
       prism_macos_host_set_lifecycle_delegate(h, NULL);
+      prism_macos_host_set_lifecycle_ext_callbacks(h, NULL, NULL, NULL);
       prism_macos_host_set_app_callbacks(h, NULL);
       prism_macos_host_detach_app_run_loop(h);
       if (owned) {
@@ -488,6 +735,7 @@ static void app_host_on_will_destroy(void *user_data, prism_macos_host_t *host) 
   }
   app_unregister_entry_wake(e);
   prism_macos_host_set_lifecycle_delegate(host, NULL);
+  prism_macos_host_set_lifecycle_ext_callbacks(host, NULL, NULL, NULL);
   prism_macos_host_detach_app_run_loop(host);
   if (e->pending_reap && app->pending_reap_count > 0) {
     app->pending_reap_count -= 1;
@@ -546,19 +794,47 @@ static void app_host_on_did_vsync_tick(
   }
 }
 
-static int32_t app_lifecycle_on_open_window(
+static int32_t app_lifecycle_on_open_window_with_token(
     void *user_data,
     prism_macos_host_t *parent_host,
     int32_t app_kind,
     double width,
     double height,
     const char *title_utf8,
-    uint32_t flags) {
+    uint32_t flags,
+    uint64_t spawn_token) {
   prism_macos_app_t *app = (prism_macos_app_t *)user_data;
   if (app == NULL) {
     return PRISM_ERR_INVALID_ARG;
   }
   app->stats.lifecycle_open_window_calls += 1;
+
+  if (app->open_window_with_token_fn != NULL) {
+    prism_macos_host_t *custom = app->open_window_with_token_fn(
+        app->open_window_with_token_user_data,
+        app,
+        parent_host,
+        app_kind,
+        width,
+        height,
+        title_utf8,
+        flags,
+        spawn_token);
+    if (custom == NULL) {
+      return PRISM_ERR_OUT_OF_MEMORY;
+    }
+    if (app_find_entry(app, custom, NULL) == NULL) {
+      int32_t arc = prism_macos_app_attach_window(app, custom, 1);
+      if (arc != PRISM_OK) {
+        return arc;
+      }
+    }
+    prism_macos_host_stats_t st = prism_macos_host_get_stats(custom);
+    if (st.commit_calls == 0 && !prism_macos_host_is_closed_or_destroyed(custom)) {
+      (void)prism_macos_host_render_frame(custom);
+    }
+    return PRISM_OK;
+  }
 
   if (app->open_window_fn != NULL) {
     prism_macos_host_t *custom = app->open_window_fn(
@@ -586,6 +862,7 @@ static int32_t app_lifecycle_on_open_window(
   cfg.window_mode = app->config.window_mode;
   cfg.logical_width = (isfinite(width) && width > 0.0) ? width : 400.0;
   cfg.logical_height = (isfinite(height) && height > 0.0) ? height : 300.0;
+  cfg.spawn_token = spawn_token;
   if (title_utf8 != NULL && title_utf8[0] != '\0') {
     cfg.title_utf8 = title_utf8;
   }
@@ -614,6 +891,36 @@ static int32_t app_lifecycle_on_open_window(
   }
   (void)prism_macos_host_render_frame(child);
   return PRISM_OK;
+}
+
+static int32_t app_lifecycle_on_open_window(
+    void *user_data,
+    prism_macos_host_t *parent_host,
+    int32_t app_kind,
+    double width,
+    double height,
+    const char *title_utf8,
+    uint32_t flags) {
+  return app_lifecycle_on_open_window_with_token(
+      user_data, parent_host, app_kind, width, height, title_utf8, flags, 0ULL);
+}
+
+static int32_t app_lifecycle_on_raise_window(
+    void *user_data,
+    prism_macos_host_t *host,
+    uint64_t target_window_handle) {
+  (void)host;
+  prism_macos_app_t *app = (prism_macos_app_t *)user_data;
+  if (app == NULL || !prism_window_handle_is_valid(target_window_handle)) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  app->stats.lifecycle_raise_window_calls += 1;
+  app->stats.last_raised_window_handle = target_window_handle;
+  prism_macos_host_t *target = prism_macos_app_find_window_by_handle(app, target_window_handle);
+  if (target == NULL) {
+    return PRISM_ERR_STALE_WINDOW;
+  }
+  return prism_macos_host_raise_window(target);
 }
 
 static int32_t app_lifecycle_on_close_window(
@@ -739,6 +1046,37 @@ prism_macos_app_t *prism_macos_app_create(const prism_macos_app_config_t *config
       app->installed_app_delegate = 1;
     }
 
+    if (app_registry_register(app) != PRISM_OK) {
+      if (app->installed_app_delegate) {
+        if (app->app_delegate != nil) {
+          app->app_delegate.app = NULL;
+          if ([NSApp delegate] == app->app_delegate) {
+            [NSApp setDelegate:app->previous_app_delegate];
+          }
+        }
+        app->app_delegate = nil;
+        app->previous_app_delegate = nil;
+        app->installed_app_delegate = 0;
+      }
+      if (app->timer_target != nil) {
+        app->timer_target.app = NULL;
+        app->timer_target = nil;
+      }
+      CFRunLoopRemoveObserver(app->main_run_loop, app->tick_observer, kCFRunLoopCommonModes);
+      CFRunLoopObserverInvalidate(app->tick_observer);
+      CFRelease(app->tick_observer);
+      app->tick_observer = NULL;
+      CFRunLoopRemoveSource(app->main_run_loop, app->wake_source, kCFRunLoopCommonModes);
+      CFRunLoopSourceInvalidate(app->wake_source);
+      CFRelease(app->wake_source);
+      app->wake_source = NULL;
+      CFRelease(app->main_run_loop);
+      app->main_run_loop = NULL;
+      pthread_mutex_destroy(&app->wake_source_lock);
+      free(app);
+      return NULL;
+    }
+
     atomic_fetch_add(&g_prism_macos_app_live, 1);
     return app;
   }
@@ -754,8 +1092,13 @@ size_t prism_macos_app_destroy(prism_macos_app_t *app) {
       app_unregister_entry_wake(&app->windows[i]);
     }
 
-    /* 2. Mark app dead and detach RunLoop wake source + observer under wake_source_lock. */
+    /*
+     * 2. Mark app dead and unregister from global external-drain registry, waiting for all
+     *    in-flight `prism_macos_app_schedule_external_drain` calls to finish before invalidating
+     *    RunLoop objects or freeing `app` (REQ-03, D-03).
+     */
     atomic_store_explicit(&app->alive, 0, memory_order_release);
+    (void)app_registry_unregister_and_drain(app);
 
     if (app->run_timeout_timer != nil) {
       [app->run_timeout_timer invalidate];
@@ -801,6 +1144,7 @@ size_t prism_macos_app_destroy(prism_macos_app_t *app) {
       app->windows[i].host = NULL;
       if (h != NULL) {
         prism_macos_host_set_lifecycle_delegate(h, NULL);
+        prism_macos_host_set_lifecycle_ext_callbacks(h, NULL, NULL, NULL);
         prism_macos_host_set_app_callbacks(h, NULL);
         prism_macos_host_detach_app_run_loop(h);
         if (owned) {
@@ -893,6 +1237,8 @@ int32_t prism_macos_app_attach_window(
   ldel.on_open_window = app_lifecycle_on_open_window;
   ldel.on_close_window = app_lifecycle_on_close_window;
   prism_macos_host_set_lifecycle_delegate(host, &ldel);
+  prism_macos_host_set_lifecycle_ext_callbacks(
+      host, app, app_lifecycle_on_open_window_with_token, app_lifecycle_on_raise_window);
 
   prism_macos_host_app_callbacks_t acbs;
   memset(&acbs, 0, sizeof(acbs));
@@ -956,6 +1302,7 @@ int32_t prism_macos_app_detach_window(
   }
   app_unregister_entry_wake(e);
   prism_macos_host_set_lifecycle_delegate(host, NULL);
+  prism_macos_host_set_lifecycle_ext_callbacks(host, NULL, NULL, NULL);
   prism_macos_host_set_app_callbacks(host, NULL);
   prism_macos_host_detach_app_run_loop(host);
   if (e->pending_reap && app->pending_reap_count > 0) {
@@ -1106,6 +1453,17 @@ void prism_macos_app_set_open_window_hook(
   app->open_window_user_data = user_data;
 }
 
+void prism_macos_app_set_open_window_with_token_hook(
+    prism_macos_app_t *app,
+    prism_macos_app_open_window_with_token_fn fn,
+    void *user_data) {
+  if (app == NULL) {
+    return;
+  }
+  app->open_window_with_token_fn = fn;
+  app->open_window_with_token_user_data = user_data;
+}
+
 int32_t prism_macos_app_pump_once(
     prism_macos_app_t *app,
     int32_t timeout_ms,
@@ -1122,14 +1480,24 @@ int32_t prism_macos_app_pump_once(
   @autoreleasepool {
     app->in_pump_once = 1;
     app->pump_rendered_accum = 0;
+    app->pump_external_drains_accum = 0;
     app->stats.pump_once_calls += 1;
 
     app_fire_pre_tick(app);
 
-    int32_t rendered = app_drain_wakes_and_dirty_windows(app, 1);
-    app_reap_closed_windows(app);
+    int32_t drained_external = 0;
+    int32_t rendered = 0;
+    if (prism_macos_app_is_busy(app) == 0) {
+      app->deferred_wake_pending = 0;
+      drained_external = app_drain_external_queue_once(app);
+      rendered = app_drain_wakes_and_dirty_windows(app, 1);
+      app_reap_closed_windows(app);
+    } else {
+      app->stats.external_drain_busy_deferrals += 1;
+      app->deferred_wake_pending = 1;
+    }
 
-    if (rendered == 0 && timeout_ms > 0) {
+    if (rendered == 0 && drained_external == 0 && timeout_ms > 0) {
       CFTimeInterval sec = (CFTimeInterval)timeout_ms / 1000.0;
       (void)CFRunLoopRunInMode(kCFRunLoopDefaultMode, sec, true);
     }
@@ -1148,8 +1516,14 @@ int32_t prism_macos_app_pump_once(
 
     rendered += app->pump_rendered_accum;
     app->pump_rendered_accum = 0;
-    rendered += app_drain_wakes_and_dirty_windows(app, 1);
-    app_reap_closed_windows(app);
+    if (prism_macos_app_is_busy(app) == 0) {
+      if (drained_external == 0 && app->pump_external_drains_accum == 0) {
+        drained_external += app_drain_external_queue_once(app);
+      }
+      rendered += app_drain_wakes_and_dirty_windows(app, 1);
+      app_reap_closed_windows(app);
+    }
+    app->pump_external_drains_accum = 0;
     app_check_last_window_exit(app);
 
     app_fire_post_tick(app);
@@ -1307,6 +1681,99 @@ prism_macos_terminate_reply_t prism_macos_app_trigger_should_terminate(
   }
 }
 
+int32_t prism_macos_app_is_busy(const prism_macos_app_t *app) {
+  if (app == NULL) {
+    return 0;
+  }
+  if (prism_bridge_is_in_dispatch() != 0) {
+    return 1;
+  }
+  for (size_t i = 0; i < app->window_count; i++) {
+    const prism_macos_host_t *h = app->windows[i].host;
+    if (h != NULL && prism_macos_host_is_busy(h) != 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+int32_t prism_macos_app_schedule_external_drain(
+    prism_macos_app_t *app,
+    prism_macos_app_tick_fn fn,
+    void *user_data) {
+  if (app == NULL || fn == NULL) {
+    return PRISM_ERR_INVALID_ARG;
+  }
+  prism_macos_external_drain_node_t *node =
+      (prism_macos_external_drain_node_t *)malloc(sizeof(prism_macos_external_drain_node_t));
+  if (node == NULL) {
+    return PRISM_ERR_OUT_OF_MEMORY;
+  }
+  node->fn = fn;
+  node->user_data = user_data;
+  node->next = NULL;
+
+  CFRunLoopRef rl = NULL;
+  CFRunLoopSourceRef src = NULL;
+  size_t found_idx = SIZE_MAX;
+
+  pthread_mutex_lock(&g_app_registry_lock);
+  for (size_t i = 0; i < g_app_registry_cap; i++) {
+    prism_macos_app_registry_slot_t *s = &g_app_registry_slots[i];
+    if (s->app == app && s->active && !s->destroying) {
+      found_idx = i;
+      if (s->drain_tail != NULL) {
+        s->drain_tail->next = node;
+        s->drain_tail = node;
+      } else {
+        s->drain_head = node;
+        s->drain_tail = node;
+      }
+      s->drains_scheduled += 1;
+      s->in_flight += 1;
+      rl = s->main_run_loop;
+      src = s->wake_source;
+      if (rl != NULL) {
+        CFRetain(rl);
+      }
+      if (src != NULL) {
+        CFRetain(src);
+      }
+      break;
+    }
+  }
+  pthread_mutex_unlock(&g_app_registry_lock);
+
+  if (found_idx == SIZE_MAX) {
+    free(node);
+    return PRISM_ERR_STALE_WINDOW;
+  }
+
+  if (src != NULL && rl != NULL) {
+    CFRunLoopSourceSignal(src);
+    CFRunLoopWakeUp(rl);
+  }
+  if (src != NULL) {
+    CFRelease(src);
+  }
+  if (rl != NULL) {
+    CFRelease(rl);
+  }
+
+  pthread_mutex_lock(&g_app_registry_lock);
+  if (found_idx < g_app_registry_cap) {
+    prism_macos_app_registry_slot_t *s = &g_app_registry_slots[found_idx];
+    if (s->in_flight > 0) {
+      s->in_flight -= 1;
+    }
+    if (s->in_flight == 0 && s->destroying) {
+      (void)pthread_cond_broadcast(&g_app_registry_cond);
+    }
+  }
+  pthread_mutex_unlock(&g_app_registry_lock);
+  return PRISM_OK;
+}
+
 prism_macos_app_stats_t prism_macos_app_get_stats(const prism_macos_app_t *app) {
   prism_macos_app_stats_t st;
   memset(&st, 0, sizeof(st));
@@ -1318,6 +1785,14 @@ prism_macos_app_stats_t prism_macos_app_get_stats(const prism_macos_app_t *app) 
   st.wake_signals_received =
       atomic_load_explicit(&app->wake_signals_received, memory_order_relaxed);
   st.in_run_loop = app->in_run_loop;
+  pthread_mutex_lock(&g_app_registry_lock);
+  if (app->registry_registered && app->registry_slot_idx < g_app_registry_cap) {
+    const prism_macos_app_registry_slot_t *s = &g_app_registry_slots[app->registry_slot_idx];
+    if (s->app == app) {
+      st.external_drains_scheduled = s->drains_scheduled;
+    }
+  }
+  pthread_mutex_unlock(&g_app_registry_lock);
   return st;
 }
 

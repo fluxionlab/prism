@@ -192,6 +192,32 @@ fn NativeSlotRegistry::live_count(self : NativeSlotRegistry) -> Int32 {
 }
 
 ///|
+/// Returns `true` iff `slot_id` is registered, live, effectively visible in the
+/// scene graph, and its optional `visible` predicate (evaluated untracked) holds.
+fn NativeSlotRegistry::is_slot_focusable(
+  self : NativeSlotRegistry,
+  slot_id : Int32,
+  scene : @locus.SceneGraph,
+) -> Bool {
+  if self.disposed || slot_id < @wire.NATIVE_SLOT_ID_MIN {
+    return false
+  }
+  match self.entries.get(slot_id) {
+    None => false
+    Some(entry) => {
+      if !scene.contains(entry.scene_node) ||
+        !scene.is_effectively_visible(entry.scene_node) {
+        return false
+      }
+      match entry.visible_fn.get() {
+        Some(f) => @delta.untrack(self.rt, () => f())
+        None => true
+      }
+    }
+  }
+}
+
+///|
 fn NativeSlotRegistry::is_clean(self : NativeSlotRegistry) -> Bool {
   self.entries.is_empty() &&
   self.published_snapshots.is_empty() &&
