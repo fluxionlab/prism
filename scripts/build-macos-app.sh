@@ -41,6 +41,7 @@ Optional options:
   --principal-class <name>      Info.plist NSPrincipalClass (default: NSApplication)
   --extra-native-src <file>     Additional native source (.c/.m/.mm/.cc/.cpp) to compile & link (repeatable)
   --extra-cflags <flags>        Extra compiler flags for --extra-native-src (repeatable)
+  --extra-cxxflags <flags>      Extra C++/ObjC++ compiler flags for .mm/.cc/.cpp --extra-native-src only (repeatable)
   --extra-ldflags <flags>       Extra linker flags for final executable (repeatable)
   --custom-main                 Skip built-in prism_demo_app.m (requires >=1 --extra-native-src)
   --keep-temp                   Preserve temporary build workspace for inspection
@@ -67,6 +68,7 @@ EXTRA_EXPORT_PKGS=()
 PRINCIPAL_CLASS="NSApplication"
 EXTRA_NATIVE_SRCS=()
 EXTRA_CFLAGS_RAW=()
+EXTRA_CXXFLAGS_RAW=()
 EXTRA_LDFLAGS_RAW=()
 CUSTOM_MAIN=0
 KEEP_TEMP=0
@@ -177,6 +179,11 @@ while [[ $# -gt 0 ]]; do
     --extra-cflags)
       require_value "$@"
       EXTRA_CFLAGS_RAW+=("$2")
+      shift 2
+      ;;
+    --extra-cxxflags)
+      require_value "$@"
+      EXTRA_CXXFLAGS_RAW+=("$2")
       shift 2
       ;;
     --extra-ldflags)
@@ -386,12 +393,19 @@ split_shell_flags() {
 }
 
 EXTRA_CFLAGS=()
+EXTRA_CXXFLAGS=()
 EXTRA_LDFLAGS=()
 FLAG_TOK_FILE="$TMP_BUILD_DIR/flag_tokens.bin"
 for raw_flag in ${EXTRA_CFLAGS_RAW[@]+"${EXTRA_CFLAGS_RAW[@]}"}; do
   split_shell_flags "--extra-cflags" "$raw_flag" "$FLAG_TOK_FILE"
   while IFS= read -r -d '' tok; do
     EXTRA_CFLAGS+=("$tok")
+  done <"$FLAG_TOK_FILE"
+done
+for raw_flag in ${EXTRA_CXXFLAGS_RAW[@]+"${EXTRA_CXXFLAGS_RAW[@]}"}; do
+  split_shell_flags "--extra-cxxflags" "$raw_flag" "$FLAG_TOK_FILE"
+  while IFS= read -r -d '' tok; do
+    EXTRA_CXXFLAGS+=("$tok")
   done <"$FLAG_TOK_FILE"
 done
 for raw_flag in ${EXTRA_LDFLAGS_RAW[@]+"${EXTRA_LDFLAGS_RAW[@]}"}; do
@@ -595,10 +609,10 @@ for src in ${RESOLVED_EXTRA_NATIVE_SRCS[@]+"${RESOLVED_EXTRA_NATIVE_SRCS[@]}"}; 
       clang -fobjc-arc "${COMMON_FLAGS[@]}" ${EXTRA_CFLAGS[@]+"${EXTRA_CFLAGS[@]}"} -c "$src" -o "$obj"
       ;;
     *.mm)
-      clang++ -std=c++17 -fobjc-arc "${COMMON_FLAGS[@]}" ${EXTRA_CFLAGS[@]+"${EXTRA_CFLAGS[@]}"} -c "$src" -o "$obj"
+      clang++ -std=c++17 -fobjc-arc "${COMMON_FLAGS[@]}" ${EXTRA_CFLAGS[@]+"${EXTRA_CFLAGS[@]}"} ${EXTRA_CXXFLAGS[@]+"${EXTRA_CXXFLAGS[@]}"} -c "$src" -o "$obj"
       ;;
     *.cc|*.cpp)
-      clang++ -std=c++17 "${COMMON_FLAGS[@]}" ${EXTRA_CFLAGS[@]+"${EXTRA_CFLAGS[@]}"} -c "$src" -o "$obj"
+      clang++ -std=c++17 "${COMMON_FLAGS[@]}" ${EXTRA_CFLAGS[@]+"${EXTRA_CFLAGS[@]}"} ${EXTRA_CXXFLAGS[@]+"${EXTRA_CXXFLAGS[@]}"} -c "$src" -o "$obj"
       ;;
   esac
   OBJS+=("$obj")

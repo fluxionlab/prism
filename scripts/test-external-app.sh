@@ -3083,7 +3083,401 @@ MAIN_EOF
     expect_macos_build_fail "whitespace_extra_ldflags" "must contain only non-empty flags" \
       --app-dir "$APP_DIR" --entry-pkg acme/ext_consumer/entry --init-fn init_external_app \
       --app-name "NegApp" --out-dir "$MACOS_NEG_OUT" --extra-ldflags "   "
-    echo "EXTERNAL_MACOS_BUILD_NEG_PASS cases=8"
+
+    expect_macos_build_fail "unterminated_extra_cxxflags_quote" "unterminated quote" \
+      --app-dir "$APP_DIR" --entry-pkg acme/ext_consumer/entry --init-fn init_external_app \
+      --app-name "NegApp" --out-dir "$MACOS_NEG_OUT" --extra-cxxflags "-DFOO='bar"
+
+    expect_macos_build_fail "whitespace_extra_cxxflags" "must contain only non-empty flags" \
+      --app-dir "$APP_DIR" --entry-pkg acme/ext_consumer/entry --init-fn init_external_app \
+      --app-name "NegApp" --out-dir "$MACOS_NEG_OUT" --extra-cxxflags "   "
+    echo "EXTERNAL_MACOS_BUILD_NEG_PASS cases=10"
+
+    echo "==> [external-app] Verifying scripts/build-macos-app.sh --extra-cxxflags isolation (-std=c++20 -fno-exceptions -fno-rtti)..."
+    CXX20_SRC_DIR="$TMP_ROOT/ext_cxx20_srcs"
+    mkdir -p "$CXX20_SRC_DIR"
+
+    cat >"$CXX20_SRC_DIR/cxx20_core.cpp" <<'CXX20_CPP_EOF'
+#include <array>
+#include <span>
+#include <type_traits>
+
+#if !defined(__cplusplus) || __cplusplus < 202002L
+#error "--extra-cxxflags -std=c++20 was not applied to .cpp unit"
+#endif
+#if defined(__cpp_exceptions)
+#error "--extra-cxxflags -fno-exceptions was not applied to .cpp unit"
+#endif
+#if defined(__cpp_rtti)
+#error "--extra-cxxflags -fno-rtti was not applied to .cpp unit"
+#endif
+
+template <typename T>
+concept PrismIntegral = std::is_integral_v<T>;
+
+consteval int prism_cxx20_consteval_add(int a, int b) {
+  return a + b;
+}
+
+template <PrismIntegral T>
+static T sum_span(std::span<const T> vals) {
+  T total = 0;
+  for (T v : vals) total += v;
+  return total;
+}
+
+extern "C" int acme_cxx20_cpp_check(void) {
+  constexpr std::array<int, 3> arr = {prism_cxx20_consteval_add(10, 20), 30, 40};
+  return sum_span<int>(arr);
+}
+CXX20_CPP_EOF
+
+    cat >"$CXX20_SRC_DIR/cxx20_objc.mm" <<'CXX20_MM_EOF'
+#import <Foundation/Foundation.h>
+#include <span>
+
+#if !defined(__cplusplus) || __cplusplus < 202002L
+#error "--extra-cxxflags -std=c++20 was not applied to .mm unit"
+#endif
+#if defined(__cpp_exceptions)
+#error "--extra-cxxflags -fno-exceptions was not applied to .mm unit"
+#endif
+#if defined(__cpp_rtti)
+#error "--extra-cxxflags -fno-rtti was not applied to .mm unit"
+#endif
+
+extern "C" int acme_cxx20_mm_check(void) {
+  @autoreleasepool {
+    int vals[2] = {7, 8};
+    std::span<const int> sp(vals);
+    NSString *s = @"cxx20_mm_ok";
+    return ([s length] == 11u) ? (sp[0] + sp[1]) : -1;
+  }
+}
+CXX20_MM_EOF
+
+    cat >"$CXX20_SRC_DIR/pure_c11.c" <<'PURE_C_EOF'
+#ifdef __cplusplus
+#error "C11 unit must not compile as C++"
+#endif
+#if !defined(__STDC_VERSION__) || __STDC_VERSION__ < 201112L
+#error "C11 unit must retain -std=c11"
+#endif
+int acme_pure_c11_check(void) {
+  return 55;
+}
+PURE_C_EOF
+
+    cat >"$CXX20_SRC_DIR/pure_objc_main.m" <<'PURE_M_EOF'
+#import <Foundation/Foundation.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#ifdef __cplusplus
+#error "ObjC .m unit must not compile as C++"
+#endif
+
+extern int acme_cxx20_cpp_check(void);
+extern int acme_cxx20_mm_check(void);
+extern int acme_pure_c11_check(void);
+
+int main(void) {
+  int v_cpp = acme_cxx20_cpp_check();
+  int v_mm = acme_cxx20_mm_check();
+  int v_c = acme_pure_c11_check();
+  if (v_cpp != 100 || v_mm != 15 || v_c != 55) {
+    fprintf(stderr, "FAIL[extra-cxxflags]: unexpected values cpp=%d mm=%d c=%d\n", v_cpp, v_mm, v_c);
+    return 1;
+  }
+  printf("EXTERNAL_MACOS_EXTRA_CXXFLAGS_PASS cxx20=1 no_exceptions=1 no_rtti=1 c_isolated=1 m_isolated=1 sum=%d\n",
+         v_cpp + v_mm + v_c);
+  return 0;
+}
+PURE_M_EOF
+
+    MACOS_CXX20_OUT="$TMP_ROOT/macos_cxx20_bundle_out"
+    BUILD_MACOS_CXX20_LOG="$TMP_ROOT/build_macos_cxx20_app.log"
+    TMPDIR="$EXT_TMP_BASE" bash "$ROOT_DIR/scripts/build-macos-app.sh" \
+      --app-dir "$APP_DIR" \
+      --entry-pkg acme/ext_consumer/entry \
+      --init-fn init_external_app \
+      --extra-native-src "$CXX20_SRC_DIR/cxx20_core.cpp" \
+      --extra-native-src "$CXX20_SRC_DIR/cxx20_objc.mm" \
+      --extra-native-src "$CXX20_SRC_DIR/pure_c11.c" \
+      --extra-native-src "$CXX20_SRC_DIR/pure_objc_main.m" \
+      --extra-cxxflags "-std=c++20" \
+      --extra-cxxflags "-fno-exceptions -fno-rtti" \
+      --custom-main \
+      --app-name "AcmeCxx20App" \
+      --bundle-id "com.acme.external.cxx20" \
+      --out-dir "$MACOS_CXX20_OUT" | tee "$BUILD_MACOS_CXX20_LOG"
+
+    if ! grep -Fq "MACOS_APP_BUNDLE_OK" "$BUILD_MACOS_CXX20_LOG"; then
+      echo "error: build-macos-app.sh with --extra-cxxflags failed" >&2
+      exit 1
+    fi
+
+    CXX20_EXEC="$MACOS_CXX20_OUT/AcmeCxx20App.app/Contents/MacOS/AcmeCxx20App"
+    node -e '
+      const { spawnSync } = require("child_process");
+      const r = spawnSync(process.argv[1], [], { timeout: 30000, encoding: "utf8" });
+      if (r.stdout) process.stdout.write(r.stdout);
+      if (r.stderr) process.stderr.write(r.stderr);
+      if (r.error || r.status !== 0 || !(r.stdout || "").includes("EXTERNAL_MACOS_EXTRA_CXXFLAGS_PASS")) {
+        console.error("error: --extra-cxxflags packaged binary failed");
+        process.exit(1);
+      }
+    ' "$CXX20_EXEC"
+
+    echo "==> [external-app] Verifying scripts/build-macos-host-lib.sh (cold/warm cache, invalidation, --print-cflags/--print-ldflags, headless CLI E2E)..."
+    HOST_LIB_CACHE="$TMP_ROOT/host_lib_cache"
+    HOST_LIB_OUT_1="$TMP_ROOT/embedder_cli/libprism_macos_host.a"
+    HOST_LIB_OUT_2="$TMP_ROOT/embedder_cli/libprism_macos_host_warm.a"
+
+    HOST_LIB_COLD_OUT="$(bash "$ROOT_DIR/scripts/build-macos-host-lib.sh" \
+      --out-lib "$HOST_LIB_OUT_1" \
+      --cache-dir "$HOST_LIB_CACHE")"
+    printf '%s\n' "$HOST_LIB_COLD_OUT"
+    if [[ ! "$HOST_LIB_COLD_OUT" =~ ^MACOS_HOST_LIB_OK[[:space:]].*cache=miss[[:space:]]key=([0-9a-f]{64})[[:space:]]objects=13$ ]] ||
+       [[ ! -s "$HOST_LIB_OUT_1" ]]; then
+      echo "error: cold build-macos-host-lib.sh failed or reported unexpected output: '$HOST_LIB_COLD_OUT'" >&2
+      exit 1
+    fi
+    COLD_KEY="${BASH_REMATCH[1]}"
+
+    HOST_LIB_WARM_OUT="$(bash "$ROOT_DIR/scripts/build-macos-host-lib.sh" \
+      --out-lib "$HOST_LIB_OUT_2" \
+      --cache-dir "$HOST_LIB_CACHE")"
+    printf '%s\n' "$HOST_LIB_WARM_OUT"
+    if [[ ! "$HOST_LIB_WARM_OUT" =~ ^MACOS_HOST_LIB_OK[[:space:]].*cache=hit[[:space:]]key=([0-9a-f]{64})[[:space:]]objects=13$ ]] ||
+       [[ "${BASH_REMATCH[1]}" != "$COLD_KEY" ]] ||
+       ! cmp -s "$HOST_LIB_OUT_1" "$HOST_LIB_OUT_2"; then
+      echo "error: warm build-macos-host-lib.sh did not hit cache or archive differed: '$HOST_LIB_WARM_OUT'" >&2
+      exit 1
+    fi
+
+    HOST_LIB_FORCE_OUT="$(bash "$ROOT_DIR/scripts/build-macos-host-lib.sh" \
+      --out-lib "$HOST_LIB_OUT_2" \
+      --cache-dir "$HOST_LIB_CACHE" \
+      --force)"
+    printf '%s\n' "$HOST_LIB_FORCE_OUT"
+    if [[ ! "$HOST_LIB_FORCE_OUT" =~ ^MACOS_HOST_LIB_OK[[:space:]].*cache=forced[[:space:]]key=([0-9a-f]{64})[[:space:]]objects=13$ ]] ||
+       [[ "${BASH_REMATCH[1]}" != "$COLD_KEY" ]]; then
+      echo "error: --force build-macos-host-lib.sh did not rebuild cleanly: '$HOST_LIB_FORCE_OUT'" >&2
+      exit 1
+    fi
+
+    # Verify header change invalidates the content-addressed cache key on a lightweight shadow prism root.
+    SHADOW_PRISM="$TMP_ROOT/shadow_prism"
+    SHADOW_CACHE="$TMP_ROOT/shadow_host_lib_cache"
+    mkdir -p "$SHADOW_PRISM/platforms/shared" "$SHADOW_PRISM/platforms/macos" "$SHADOW_PRISM/src/spine_native"
+    cp "$ROOT_DIR"/platforms/shared/*.c "$ROOT_DIR"/platforms/shared/*.h "$SHADOW_PRISM/platforms/shared/"
+    cp "$ROOT_DIR"/platforms/macos/prism_macos_*.m "$ROOT_DIR"/platforms/macos/prism_macos_*.h "$SHADOW_PRISM/platforms/macos/"
+    cp "$ROOT_DIR/src/spine_native/spine_abi.h" "$SHADOW_PRISM/src/spine_native/"
+    SHADOW_OUT_1="$(bash "$ROOT_DIR/scripts/build-macos-host-lib.sh" \
+      --prism-root "$SHADOW_PRISM" \
+      --cache-dir "$SHADOW_CACHE" \
+      --out-lib "$TMP_ROOT/shadow_host_1.a")"
+    if [[ ! "$SHADOW_OUT_1" =~ cache=miss[[:space:]]key=([0-9a-f]{64}) ]]; then
+      echo "error: shadow initial host-lib build failed: '$SHADOW_OUT_1'" >&2
+      exit 1
+    fi
+    SHADOW_KEY_1="${BASH_REMATCH[1]}"
+    printf '\n/* cache invalidation probe */\n' >>"$SHADOW_PRISM/platforms/macos/prism_macos_video.h"
+    SHADOW_OUT_2="$(bash "$ROOT_DIR/scripts/build-macos-host-lib.sh" \
+      --prism-root "$SHADOW_PRISM" \
+      --cache-dir "$SHADOW_CACHE" \
+      --out-lib "$TMP_ROOT/shadow_host_2.a")"
+    if [[ ! "$SHADOW_OUT_2" =~ cache=miss[[:space:]]key=([0-9a-f]{64}) ]] ||
+       [[ "${BASH_REMATCH[1]}" == "$SHADOW_KEY_1" ]]; then
+      echo "error: header modification did not invalidate host-lib cache key: '$SHADOW_OUT_2'" >&2
+      exit 1
+    fi
+
+    # Verify --print-cflags and --print-ldflags output single-line clean flags and drive an external headless CLI.
+    HOST_CFLAGS_STR="$(bash "$ROOT_DIR/scripts/build-macos-host-lib.sh" --print-cflags)"
+    HOST_LDFLAGS_STR="$(bash "$ROOT_DIR/scripts/build-macos-host-lib.sh" --print-ldflags)"
+    if [[ "$HOST_CFLAGS_STR" != *"-I$ROOT_DIR/platforms/shared"* ||
+          "$HOST_CFLAGS_STR" != *"-I$ROOT_DIR/platforms/macos"* ||
+          "$HOST_CFLAGS_STR" != *"-I$ROOT_DIR/src/spine_native"* ]]; then
+      echo "error: --print-cflags missing expected include paths: '$HOST_CFLAGS_STR'" >&2
+      exit 1
+    fi
+    if [[ "$HOST_LDFLAGS_STR" != *"-framework Metal"* ||
+          "$HOST_LDFLAGS_STR" != *"-framework CoreVideo"* ||
+          "$HOST_LDFLAGS_STR" != *"-framework IOSurface"* ]]; then
+      echo "error: --print-ldflags missing expected frameworks: '$HOST_LDFLAGS_STR'" >&2
+      exit 1
+    fi
+
+    EMBEDDER_CLI_SRC="$TMP_ROOT/embedder_cli/headless_embedder_cli.mm"
+    cat >"$EMBEDDER_CLI_SRC" <<'EMBEDDER_CLI_EOF'
+#import <Cocoa/Cocoa.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <vector>
+
+#include "prism_macos_a11y.h"
+#include "prism_macos_app.h"
+#include "prism_macos_host.h"
+#include "prism_macos_menu.h"
+#include "prism_macos_text.h"
+#include "prism_macos_video.h"
+#include "prism_spine_bridge.h"
+
+static void must_cli(int cond, const char *msg) {
+  if (!cond) {
+    fprintf(stderr, "FAIL[embedder-cli]: %s\n", msg);
+    exit(1);
+  }
+}
+
+static void on_cli_drain(void *user_data, prism_macos_app_t *app) {
+  (void)app;
+  int32_t *counter = (int32_t *)user_data;
+  *counter += 1;
+}
+
+int main(void) {
+  int32_t drain_ran = 0;
+  size_t leaked = 0;
+  @autoreleasepool {
+    prism_bridge_runtime_init();
+
+    prism_macos_app_config_t app_cfg = prism_macos_app_default_config();
+    app_cfg.window_mode = PRISM_MACOS_WINDOW_MODE_HEADLESS;
+    app_cfg.enable_split_overlay_plane = 1;
+    app_cfg.enable_native_slots = 1;
+    prism_macos_app_t *app = prism_macos_app_create(&app_cfg);
+    must_cli(app != NULL, "create HEADLESS prism_macos_app_t");
+
+    prism_macos_host_config_t hcfg = prism_macos_host_default_config(PRISM_APP_KIND_CUSTOM);
+    hcfg.window_mode = PRISM_MACOS_WINDOW_MODE_HEADLESS;
+    hcfg.enable_split_overlay_plane = 1;
+    hcfg.enable_native_slots = 1;
+    hcfg.use_isolated_pasteboard = 1;
+    hcfg.spawn_token = 0xCAFEBABE1234ULL;
+    prism_macos_host_t *host = prism_macos_app_create_window(app, &hcfg);
+    must_cli(host != NULL, "create HEADLESS window");
+    must_cli(prism_macos_host_render_frame(host) == PRISM_OK, "render Frame 0");
+
+    /* Verify BT.601 pure green NV12 submission via host static library. */
+    const int32_t fw = 32;
+    const int32_t fh = 32;
+    /* BT.601 limited range pure green (0,255,0): Y=145, Cb=54, Cr=34 */
+    std::vector<uint8_t> y_plane((size_t)(fw * fh), 145U);
+    std::vector<uint8_t> uv_plane((size_t)(fw * (fh / 2)), 0U);
+    for (size_t i = 0; i < uv_plane.size(); i += 2) {
+      uv_plane[i] = 54U;
+      uv_plane[i + 1] = 34U;
+    }
+    must_cli(prism_macos_host_submit_video_nv12_with_matrix(
+                 host, 1, fw, fh, y_plane.data(), fw, uv_plane.data(), fw, 0,
+                 PRISM_MACOS_VIDEO_COLOR_MATRIX_BT601) == PRISM_OK,
+             "submit BT.601 NV12 frame");
+    prism_macos_video_slot_info_t vinfo;
+    memset(&vinfo, 0, sizeof(vinfo));
+    must_cli(prism_macos_host_get_video_slot_info(host, 1, &vinfo) == PRISM_OK,
+             "get video slot info");
+    must_cli(vinfo.active == 1 && vinfo.color_matrix == PRISM_MACOS_VIDEO_COLOR_MATRIX_BT601,
+             "video slot active with BT.601 matrix");
+    if (vinfo.using_metal == 1 && vinfo.render_width > 0 && vinfo.render_height > 0) {
+      std::vector<uint8_t> vrgba((size_t)vinfo.render_width * (size_t)vinfo.render_height * 4U, 0U);
+      int32_t rw = 0, rh = 0;
+      must_cli(prism_macos_host_read_video_slot_pixels(
+                   host, 1, vrgba.data(), vrgba.size(), &rw, &rh) == PRISM_OK,
+               "read Metal BT.601 pixels");
+      size_t center = ((size_t)(rh / 2) * (size_t)rw + (size_t)(rw / 2)) * 4U;
+      must_cli(vrgba[center + 0] <= 10U && vrgba[center + 1] >= 245U && vrgba[center + 2] <= 10U,
+               "BT.601 green pixel accurate");
+    }
+
+    must_cli(prism_macos_app_schedule_external_drain(app, on_cli_drain, &drain_ran) == PRISM_OK,
+             "schedule external drain");
+    int32_t rendered = 0;
+    must_cli(prism_macos_app_pump_once(app, 5, &rendered) == PRISM_OK, "pump_once");
+    must_cli(drain_ran == 1, "external drain executed once");
+    must_cli(prism_macos_host_clear_video_slot(host, 1) == PRISM_OK, "clear video slot");
+
+    leaked = prism_macos_app_destroy(app);
+  }
+
+  must_cli(leaked == 0, "text pool leaked == 0");
+  must_cli(prism_macos_app_global_live_count() == 0, "app_live == 0");
+  must_cli(prism_macos_video_global_slot_live_count() == 0, "video_slots_live == 0");
+  must_cli(prism_macos_video_global_pool_live_count() == 0, "video_pools_live == 0");
+  must_cli(prism_macos_video_global_buffer_live_count() == 0, "video_buffers_live == 0");
+  must_cli(prism_macos_text_global_live_count() == 0, "ct_live == 0");
+  must_cli(prism_macos_menu_live_object_count() == 0, "menu_live == 0");
+  must_cli(prism_macos_a11y_live_element_count() == 0, "a11y_live == 0");
+  must_cli(prism_macos_host_global_image_live_count() == 0, "image_live == 0");
+  must_cli(prism_macos_host_global_cg_image_live_count() == 0, "cg_image_live == 0");
+  must_cli(prism_bridge_window_active_count() == 0, "active_windows == 0");
+  must_cli(prism_bridge_runtime_is_clean() == 1, "runtime_clean == 1");
+  prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
+  must_cli(rc.moonbit_init_calls == 1, "moonbit_init_calls == 1");
+  must_cli(rc.live_bytes_count == 0 && rc.bytes_alloc_count == rc.bytes_decref_count,
+           "bytes_rc balanced");
+
+  printf("EXTERNAL_EMBEDDER_HOST_LIB_CLI_PASS drain=%d bt601=1 app_live=0 video_live=0 moonbit_init=1 bytes_rc=%lld/%lld runtime_clean=1\n",
+         drain_ran,
+         (long long)rc.bytes_alloc_count,
+         (long long)rc.bytes_decref_count);
+  return 0;
+}
+EMBEDDER_CLI_EOF
+
+    EMBEDDER_CLI_BIN="$TMP_ROOT/embedder_cli/headless_embedder_cli"
+    # shellcheck disable=SC2086
+    eval "clang++ -std=c++20 -fno-exceptions -fno-rtti -fobjc-arc -O2 -Wall -Wextra -Werror \
+      $HOST_CFLAGS_STR \
+      \"$EMBEDDER_CLI_SRC\" \
+      \"$HOST_LIB_OUT_1\" \
+      \"$WRAP_ARCHIVE\" \
+      $HOST_LDFLAGS_STR \
+      -o \"$EMBEDDER_CLI_BIN\""
+
+    node -e '
+      const { spawnSync } = require("child_process");
+      const r = spawnSync(process.argv[1], [], { timeout: 30000, encoding: "utf8" });
+      if (r.stdout) process.stdout.write(r.stdout);
+      if (r.stderr) process.stderr.write(r.stderr);
+      if (r.error || r.status !== 0 || !(r.stdout || "").includes("EXTERNAL_EMBEDDER_HOST_LIB_CLI_PASS")) {
+        console.error("error: external embedder headless CLI failed");
+        process.exit(1);
+      }
+    ' "$EMBEDDER_CLI_BIN"
+
+    expect_host_lib_fail() {
+      local label="$1"
+      local expected_msg="$2"
+      shift 2
+      local neg_log="$TMP_ROOT/neg_hostlib_${label}.log"
+      set +e
+      bash "$ROOT_DIR/scripts/build-macos-host-lib.sh" "$@" >"$neg_log" 2>&1
+      local rc=$?
+      set -e
+      if [[ "$rc" -eq 0 ]]; then
+        echo "error: host-lib negative test '${label}' unexpectedly succeeded" >&2
+        cat "$neg_log" >&2 || true
+        exit 1
+      fi
+      if ! grep -Fq -- "$expected_msg" "$neg_log"; then
+        echo "error: host-lib negative test '${label}' exited $rc without expected message '${expected_msg}'" >&2
+        cat "$neg_log" >&2 || true
+        exit 1
+      fi
+      echo "  [neg-ok] host_lib:${label} (exit=${rc})"
+    }
+
+    expect_host_lib_fail "no_action" "specify one of --out-lib"
+    expect_host_lib_fail "mutually_exclusive" "mutually exclusive" --print-cflags --print-ldflags
+    expect_host_lib_fail "unknown_option" "unknown option" --bogus-flag
+    expect_host_lib_fail "out_lib_is_dir" "must be a file, not a directory" --out-lib "$TMP_ROOT"
+    echo "EXTERNAL_MACOS_HOST_LIB_PASS cold_hit_force_invalidate=1 neg_cases=4"
   fi
 fi
 

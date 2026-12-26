@@ -16974,6 +16974,374 @@ static void test_m03_macos_overlay_hover_cursor_shield_and_tracking_area_lifecyc
   printf("  [ok] m03_macos_overlay_hover_cursor_shield_and_tracking_area_lifecycle (cycles=3 shield=OK passthrough=OK trackingArea_removed=OK)\n");
 }
 
+static void m04_rgb_to_nv12_bt601(
+    uint8_t r,
+    uint8_t g,
+    uint8_t b,
+    int32_t full_range,
+    uint8_t *out_y,
+    uint8_t *out_u,
+    uint8_t *out_v) {
+  double rf = (double)r / 255.0;
+  double gf = (double)g / 255.0;
+  double bf = (double)b / 255.0;
+  double yf = 0.299 * rf + 0.587 * gf + 0.114 * bf;
+  double cb = (bf - yf) / 1.772;
+  double cr = (rf - yf) / 1.402;
+  double y_enc = full_range ? (yf * 255.0) : (16.0 + yf * 219.0);
+  double u_enc = full_range ? (128.0 + cb * 255.0) : (128.0 + cb * 224.0);
+  double v_enc = full_range ? (128.0 + cr * 255.0) : (128.0 + cr * 224.0);
+  if (y_enc < 0.0) y_enc = 0.0;
+  if (y_enc > 255.0) y_enc = 255.0;
+  if (u_enc < 0.0) u_enc = 0.0;
+  if (u_enc > 255.0) u_enc = 255.0;
+  if (v_enc < 0.0) v_enc = 0.0;
+  if (v_enc > 255.0) v_enc = 255.0;
+  *out_y = (uint8_t)llround(y_enc);
+  *out_u = (uint8_t)llround(u_enc);
+  *out_v = (uint8_t)llround(v_enc);
+}
+
+static void m04_assert_cvbuffer_color_attachments(
+    CVPixelBufferRef pb,
+    prism_macos_video_color_matrix_t expected,
+    const char *label) {
+  CHECK(pb != NULL, label);
+  CFTypeRef mat = CVBufferCopyAttachment(pb, kCVImageBufferYCbCrMatrixKey, NULL);
+  CFTypeRef prim = CVBufferCopyAttachment(pb, kCVImageBufferColorPrimariesKey, NULL);
+  CFTypeRef xfer = CVBufferCopyAttachment(pb, kCVImageBufferTransferFunctionKey, NULL);
+  CHECK(mat != NULL && prim != NULL && xfer != NULL, label);
+  if (expected == PRISM_MACOS_VIDEO_COLOR_MATRIX_BT601) {
+    CHECK(CFEqual(mat, kCVImageBufferYCbCrMatrix_ITU_R_601_4), label);
+    CHECK(CFEqual(prim, kCVImageBufferColorPrimaries_SMPTE_C), label);
+    CHECK(CFEqual(xfer, kCVImageBufferTransferFunction_ITU_R_709_2), label);
+  } else {
+    CHECK(CFEqual(mat, kCVImageBufferYCbCrMatrix_ITU_R_709_2), label);
+    CHECK(CFEqual(prim, kCVImageBufferColorPrimaries_ITU_R_709_2), label);
+    CHECK(CFEqual(xfer, kCVImageBufferTransferFunction_ITU_R_709_2), label);
+  }
+  if (mat != NULL) CFRelease(mat);
+  if (prim != NULL) CFRelease(prim);
+  if (xfer != NULL) CFRelease(xfer);
+}
+
+static void test_m04_macos_video_bt601_bt709_color_matrix_and_attachments(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.enable_split_overlay_plane = 1;
+    cfg.enable_native_slots = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 240.0;
+    cfg.scale_factor = 1.0;
+    cfg.requested_backend = PRISM_MACOS_BACKEND_AUTO;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "m04_video_matrix: create sandwich host");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m04_video_matrix: render frame 0");
+
+    /* 1. Default matrix must be BT.709 (backward compatible). */
+    prism_macos_video_color_matrix_t qmat = PRISM_MACOS_VIDEO_COLOR_MATRIX_BT601;
+    CHECK_EQ_I32(prism_macos_host_get_video_color_matrix(host, 2, &qmat),
+                 PRISM_OK, "m04_video_matrix: query default matrix");
+    CHECK_EQ_I32((int32_t)qmat, (int32_t)PRISM_MACOS_VIDEO_COLOR_MATRIX_BT709,
+                 "m04_video_matrix: default matrix is BT.709");
+
+    prism_macos_video_slot_info_t info;
+    CHECK_EQ_I32(prism_macos_host_get_video_slot_info(host, 2, &info),
+                 PRISM_OK, "m04_video_matrix: query initial slot info");
+    CHECK_EQ_I32((int32_t)info.color_matrix, (int32_t)PRISM_MACOS_VIDEO_COLOR_MATRIX_BT709,
+                 "m04_video_matrix: initial info color_matrix is BT.709");
+
+    /* 2. BT.601 6-bar color bars (Red, Green, Blue, Yellow, Cyan, Magenta) in both 420f and 420v. */
+    const int32_t fw = 120; /* 6 bars * 20 px */
+    const int32_t fh = 60;
+    uint8_t *y_buf = (uint8_t *)malloc((size_t)fw * (size_t)fh);
+    uint8_t *uv_buf = (uint8_t *)malloc((size_t)fw * (size_t)(fh / 2));
+    uint8_t *rgba = (uint8_t *)calloc(1, 160u * 100u * 4u);
+    CHECK(y_buf != NULL && uv_buf != NULL && rgba != NULL, "m04_video_matrix: alloc buffers");
+
+    const uint8_t bars_rgb[6][3] = {
+      {255, 0, 0},     /* Red */
+      {0, 255, 0},     /* Green */
+      {0, 0, 255},     /* Blue */
+      {255, 255, 0},   /* Yellow */
+      {0, 255, 255},   /* Cyan */
+      {255, 0, 255},   /* Magenta */
+    };
+
+    for (int32_t range_idx = 0; range_idx < 2; range_idx++) {
+      int32_t full_range = (range_idx == 0) ? 1 : 0;
+      uint8_t by[6], bu[6], bv[6];
+      for (int b = 0; b < 6; b++) {
+        m04_rgb_to_nv12_bt601(
+            bars_rgb[b][0], bars_rgb[b][1], bars_rgb[b][2], full_range, &by[b], &bu[b], &bv[b]);
+      }
+      for (int32_t r = 0; r < fh; r++) {
+        uint8_t *row = y_buf + (size_t)r * (size_t)fw;
+        for (int32_t c = 0; c < fw; c++) {
+          int bar = c / 20;
+          row[c] = by[bar];
+        }
+      }
+      for (int32_t r = 0; r < fh / 2; r++) {
+        uint8_t *row = uv_buf + (size_t)r * (size_t)fw;
+        for (int32_t c = 0; c < fw; c += 2) {
+          int bar = c / 20;
+          row[c] = bu[bar];
+          row[c + 1] = bv[bar];
+        }
+      }
+
+      CHECK_EQ_I32(
+          prism_macos_host_submit_video_nv12_with_matrix(
+              host, 2, fw, fh, y_buf, fw, uv_buf, fw, full_range,
+              PRISM_MACOS_VIDEO_COLOR_MATRIX_BT601),
+          PRISM_OK,
+          full_range ? "m04_video_matrix: submit BT.601 420f bars"
+                     : "m04_video_matrix: submit BT.601 420v bars");
+
+      CHECK_EQ_I32(prism_macos_host_get_video_slot_info(host, 2, &info),
+                   PRISM_OK, "m04_video_matrix: info after BT.601 bars");
+      CHECK_EQ_I32(info.active, 1, "m04_video_matrix: slot active");
+      CHECK_EQ_I32(info.using_metal, 1, "m04_video_matrix: Metal active");
+      CHECK_EQ_I32(info.full_range, full_range, "m04_video_matrix: full_range matches");
+      CHECK_EQ_I32((int32_t)info.color_matrix, (int32_t)PRISM_MACOS_VIDEO_COLOR_MATRIX_BT601,
+                   "m04_video_matrix: active color_matrix is BT.601");
+
+      m04_assert_cvbuffer_color_attachments(
+          prism_macos_host_get_video_slot_pixel_buffer(host, 2),
+          PRISM_MACOS_VIDEO_COLOR_MATRIX_BT601,
+          "m04_video_matrix: CVBufferSetAttachment BT.601");
+
+      int32_t rw = 0, rh = 0;
+      CHECK_EQ_I32(
+          prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+          PRISM_OK,
+          "m04_video_matrix: read BT.601 bar pixels");
+      CHECK_EQ_I32(rw, 160, "m04_video_matrix: rw == 160");
+      CHECK_EQ_I32(rh, 100, "m04_video_matrix: rh == 100");
+      /* Slot 2 is 160x100 (aspect 1.6), frame is 120x60 (aspect 2.0) -> aspect-fit occupies y=[10..90], x=[0..160]. */
+      int32_t sample_y = rh / 2;
+      for (int b = 0; b < 6; b++) {
+        int32_t sample_x = (int32_t)(((double)b + 0.5) * ((double)rw / 6.0));
+        const uint8_t *px = &rgba[((size_t)sample_y * (size_t)rw + (size_t)sample_x) * 4u];
+        int dr = abs((int)px[0] - (int)bars_rgb[b][0]);
+        int dg = abs((int)px[1] - (int)bars_rgb[b][1]);
+        int db = abs((int)px[2] - (int)bars_rgb[b][2]);
+        CHECK(dr <= 6 && dg <= 6 && db <= 6 && px[3] == 255,
+              "m04_video_matrix: BT.601 color bar pixel zero color cast");
+      }
+    }
+
+    /* 3. Direct BT.601 vs BT.709 separation proof on identical BT.601-encoded pure Green NV12 bytes. */
+    uint8_t g601_y = 0, g601_u = 0, g601_v = 0;
+    m04_rgb_to_nv12_bt601(0, 255, 0, 0, &g601_y, &g601_u, &g601_v);
+    m03_fill_nv12_solid_padded(y_buf, fw, uv_buf, fw, fw, fh, g601_y, g601_u, g601_v);
+
+    CHECK_EQ_I32(
+        prism_macos_host_submit_video_nv12_with_matrix(
+            host, 2, fw, fh, y_buf, fw, uv_buf, fw, 0, PRISM_MACOS_VIDEO_COLOR_MATRIX_BT601),
+        PRISM_OK,
+        "m04_video_matrix: submit BT.601 green with BT.601");
+    int32_t rw = 0, rh = 0;
+    CHECK_EQ_I32(prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+                 PRISM_OK, "m04_video_matrix: read green BT.601");
+    int32_t green_as_601 = rgba[((size_t)(rh / 2) * (size_t)rw + (size_t)(rw / 2)) * 4u + 1u];
+
+    CHECK_EQ_I32(
+        prism_macos_host_submit_video_nv12_with_matrix(
+            host, 2, fw, fh, y_buf, fw, uv_buf, fw, 0, PRISM_MACOS_VIDEO_COLOR_MATRIX_BT709),
+        PRISM_OK,
+        "m04_video_matrix: submit same bytes with BT.709");
+    m04_assert_cvbuffer_color_attachments(
+        prism_macos_host_get_video_slot_pixel_buffer(host, 2),
+        PRISM_MACOS_VIDEO_COLOR_MATRIX_BT709,
+        "m04_video_matrix: CVBufferSetAttachment switched back to BT.709");
+    CHECK_EQ_I32(prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+                 PRISM_OK, "m04_video_matrix: read green BT.709");
+    int32_t green_as_709 = rgba[((size_t)(rh / 2) * (size_t)rw + (size_t)(rw / 2)) * 4u + 1u];
+    CHECK(green_as_601 >= 249, "m04_video_matrix: BT.601 green decoded with BT.601 >= 249");
+    CHECK(green_as_601 - green_as_709 >= 30,
+          "m04_video_matrix: BT.601 vs BT.709 separation >= 30 on identical green NV12 bytes");
+
+    /* 4. Slot preference set/get + live re-render + legacy submit_video_nv12 inheritance. */
+    CHECK_EQ_I32(
+        prism_macos_host_set_video_color_matrix(host, 2, PRISM_MACOS_VIDEO_COLOR_MATRIX_BT601),
+        PRISM_OK,
+        "m04_video_matrix: set slot matrix BT.601");
+    CHECK_EQ_I32(prism_macos_host_get_video_color_matrix(host, 2, &qmat),
+                 PRISM_OK, "m04_video_matrix: get slot matrix BT.601");
+    CHECK_EQ_I32((int32_t)qmat, (int32_t)PRISM_MACOS_VIDEO_COLOR_MATRIX_BT601,
+                 "m04_video_matrix: queried slot matrix == BT.601");
+    /* Live re-render of currently latched pooled frame must update both GPU pixels and CVBuffer attachments. */
+    m04_assert_cvbuffer_color_attachments(
+        prism_macos_host_get_video_slot_pixel_buffer(host, 2),
+        PRISM_MACOS_VIDEO_COLOR_MATRIX_BT601,
+        "m04_video_matrix: live set_video_color_matrix updates CVBuffer attachments");
+    CHECK_EQ_I32(prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+                 PRISM_OK, "m04_video_matrix: read live re-rendered green");
+    int32_t live_rerender_g = rgba[((size_t)(rh / 2) * (size_t)rw + (size_t)(rw / 2)) * 4u + 1u];
+    CHECK(live_rerender_g >= 249, "m04_video_matrix: live re-render restored pure green >= 249");
+
+    /* Legacy 9-arg submit_video_nv12 uses configured slot preference (BT.601). */
+    CHECK_EQ_I32(
+        prism_macos_host_submit_video_nv12(host, 2, fw, fh, y_buf, fw, uv_buf, fw, 0),
+        PRISM_OK,
+        "m04_video_matrix: legacy submit_video_nv12 inherits slot BT.601");
+    CHECK_EQ_I32(prism_macos_host_get_video_slot_info(host, 2, &info),
+                 PRISM_OK, "m04_video_matrix: info after legacy submit");
+    CHECK_EQ_I32((int32_t)info.color_matrix, (int32_t)PRISM_MACOS_VIDEO_COLOR_MATRIX_BT601,
+                 "m04_video_matrix: legacy submit active matrix == BT.601");
+    CHECK_EQ_I32(prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+                 PRISM_OK, "m04_video_matrix: read legacy submit green");
+    CHECK(rgba[((size_t)(rh / 2) * (size_t)rw + (size_t)(rw / 2)) * 4u + 1u] >= 249,
+          "m04_video_matrix: legacy submit with BT.601 slot config renders pure green");
+
+    /* Switch slot back to BT.709 and verify default BT.709 zero regression. */
+    CHECK_EQ_I32(
+        prism_macos_host_set_video_color_matrix(host, 2, PRISM_MACOS_VIDEO_COLOR_MATRIX_BT709),
+        PRISM_OK,
+        "m04_video_matrix: reset slot matrix BT.709");
+    uint8_t g709_y = 0, g709_u = 0, g709_v = 0;
+    m03_rgb_to_nv12_bt709(0, 255, 0, 0, &g709_y, &g709_u, &g709_v);
+    m03_fill_nv12_solid_padded(y_buf, fw, uv_buf, fw, fw, fh, g709_y, g709_u, g709_v);
+    CHECK_EQ_I32(
+        prism_macos_host_submit_video_nv12(host, 2, fw, fh, y_buf, fw, uv_buf, fw, 0),
+        PRISM_OK,
+        "m04_video_matrix: legacy submit BT.709 green");
+    CHECK_EQ_I32(prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+                 PRISM_OK, "m04_video_matrix: read BT.709 green");
+    CHECK(rgba[((size_t)(rh / 2) * (size_t)rw + (size_t)(rw / 2)) * 4u + 1u] >= 249,
+          "m04_video_matrix: default BT.709 zero regression");
+
+    /* 5. submit_video_cvpixelbuffer: prefers input buffer YCbCrMatrix attachment, falls back to slot matrix when missing. */
+    CVPixelBufferRef pb_bt601_tagged =
+        m03_create_iosurface_nv12_pixel_buffer(fw, fh, 0, g601_y, g601_u, g601_v);
+    CHECK(pb_bt601_tagged != NULL, "m04_video_matrix: create tagged BT.601 CVPixelBuffer");
+    CVBufferSetAttachment(
+        pb_bt601_tagged,
+        kCVImageBufferYCbCrMatrixKey,
+        kCVImageBufferYCbCrMatrix_ITU_R_601_4,
+        kCVAttachmentMode_ShouldPropagate);
+    /* Slot preference is currently BT.709; tagged input buffer must override to BT.601. */
+    CHECK_EQ_I32(prism_macos_host_submit_video_cvpixelbuffer(host, 2, pb_bt601_tagged),
+                 PRISM_OK, "m04_video_matrix: submit tagged BT.601 CVPixelBuffer");
+    CVPixelBufferRelease(pb_bt601_tagged);
+    CHECK_EQ_I32(prism_macos_host_get_video_slot_info(host, 2, &info),
+                 PRISM_OK, "m04_video_matrix: info after tagged CVPixelBuffer");
+    CHECK_EQ_I32((int32_t)info.color_matrix, (int32_t)PRISM_MACOS_VIDEO_COLOR_MATRIX_BT601,
+                 "m04_video_matrix: CVPixelBuffer BT.601 attachment overrides slot BT.709");
+    CHECK_EQ_I32(prism_macos_host_get_video_color_matrix(host, 2, &qmat),
+                 PRISM_OK, "m04_video_matrix: slot preference untouched after CVPixelBuffer");
+    CHECK_EQ_I32((int32_t)qmat, (int32_t)PRISM_MACOS_VIDEO_COLOR_MATRIX_BT709,
+                 "m04_video_matrix: slot preference remains BT.709");
+    CHECK_EQ_I32(prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+                 PRISM_OK, "m04_video_matrix: read tagged CVPixelBuffer pixels");
+    CHECK(rgba[((size_t)(rh / 2) * (size_t)rw + (size_t)(rw / 2)) * 4u + 1u] >= 249,
+          "m04_video_matrix: tagged BT.601 CVPixelBuffer rendered accurately");
+
+    /* Missing attachment falls back to slot configured matrix (set slot to BT.601). */
+    CHECK_EQ_I32(
+        prism_macos_host_set_video_color_matrix(host, 2, PRISM_MACOS_VIDEO_COLOR_MATRIX_BT601),
+        PRISM_OK, "m04_video_matrix: set slot BT.601 for unattached fallback");
+    CVPixelBufferRef pb_untagged =
+        m03_create_iosurface_nv12_pixel_buffer(fw, fh, 0, g601_y, g601_u, g601_v);
+    CHECK(pb_untagged != NULL, "m04_video_matrix: create untagged CVPixelBuffer");
+    CHECK_EQ_I32(prism_macos_host_submit_video_cvpixelbuffer(host, 2, pb_untagged),
+                 PRISM_OK, "m04_video_matrix: submit untagged CVPixelBuffer");
+    CVPixelBufferRelease(pb_untagged);
+    CHECK_EQ_I32(prism_macos_host_get_video_slot_info(host, 2, &info),
+                 PRISM_OK, "m04_video_matrix: info after untagged CVPixelBuffer");
+    CHECK_EQ_I32((int32_t)info.color_matrix, (int32_t)PRISM_MACOS_VIDEO_COLOR_MATRIX_BT601,
+                 "m04_video_matrix: untagged CVPixelBuffer falls back to slot BT.601");
+    CHECK_EQ_I32(prism_macos_host_read_video_slot_pixels(host, 2, rgba, 160u * 100u * 4u, &rw, &rh),
+                 PRISM_OK, "m04_video_matrix: read untagged CVPixelBuffer pixels");
+    CHECK(rgba[((size_t)(rh / 2) * (size_t)rw + (size_t)(rw / 2)) * 4u + 1u] >= 249,
+          "m04_video_matrix: untagged CVPixelBuffer fallback rendered pure green");
+
+    /* Tagged BT.709 CVPixelBuffer overrides slot BT.601 back to BT.709. */
+    CVPixelBufferRef pb_bt709_tagged =
+        m03_create_iosurface_nv12_pixel_buffer(fw, fh, 0, g709_y, g709_u, g709_v);
+    CHECK(pb_bt709_tagged != NULL, "m04_video_matrix: create tagged BT.709 CVPixelBuffer");
+    CVBufferSetAttachment(
+        pb_bt709_tagged,
+        kCVImageBufferYCbCrMatrixKey,
+        kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+        kCVAttachmentMode_ShouldPropagate);
+    CHECK_EQ_I32(prism_macos_host_submit_video_cvpixelbuffer(host, 2, pb_bt709_tagged),
+                 PRISM_OK, "m04_video_matrix: submit tagged BT.709 CVPixelBuffer");
+    CVPixelBufferRelease(pb_bt709_tagged);
+    CHECK_EQ_I32(prism_macos_host_get_video_slot_info(host, 2, &info),
+                 PRISM_OK, "m04_video_matrix: info after tagged BT.709 CVPixelBuffer");
+    CHECK_EQ_I32((int32_t)info.color_matrix, (int32_t)PRISM_MACOS_VIDEO_COLOR_MATRIX_BT709,
+                 "m04_video_matrix: CVPixelBuffer BT.709 attachment overrides slot BT.601");
+
+    /* 6. IOSurface fallback path preserves BT.601 CVBuffer attachments. */
+    CHECK_EQ_I32(prism_macos_host_set_video_force_iosurface_fallback_for_test(host, 1),
+                 PRISM_OK, "m04_video_matrix: enable IOSurface fallback");
+    CHECK_EQ_I32(
+        prism_macos_host_submit_video_nv12_with_matrix(
+            host, 2, fw, fh, y_buf, fw, uv_buf, fw, 0, PRISM_MACOS_VIDEO_COLOR_MATRIX_BT601),
+        PRISM_OK,
+        "m04_video_matrix: submit BT.601 on IOSurface fallback");
+    CHECK_EQ_I32(prism_macos_host_get_video_slot_info(host, 2, &info),
+                 PRISM_OK, "m04_video_matrix: info on IOSurface fallback");
+    CHECK_EQ_I32(info.using_metal, 0, "m04_video_matrix: IOSurface fallback active");
+    CHECK_EQ_I32(info.has_iosurface, 1, "m04_video_matrix: IOSurface present");
+    CHECK_EQ_I32((int32_t)info.color_matrix, (int32_t)PRISM_MACOS_VIDEO_COLOR_MATRIX_BT601,
+                 "m04_video_matrix: fallback info color_matrix == BT.601");
+    m04_assert_cvbuffer_color_attachments(
+        prism_macos_host_get_video_slot_pixel_buffer(host, 2),
+        PRISM_MACOS_VIDEO_COLOR_MATRIX_BT601,
+        "m04_video_matrix: IOSurface fallback CVBufferSetAttachment BT.601");
+    CHECK_EQ_I32(prism_macos_host_set_video_force_iosurface_fallback_for_test(host, 0),
+                 PRISM_OK, "m04_video_matrix: disable IOSurface fallback");
+
+    /* 7. Invalid argument rejection. */
+    CHECK_EQ_I32(
+        prism_macos_host_set_video_color_matrix(host, 2, (prism_macos_video_color_matrix_t)99),
+        PRISM_ERR_INVALID_ARG, "m04_video_matrix: reject invalid matrix 99");
+    CHECK_EQ_I32(
+        prism_macos_host_set_video_color_matrix(host, 2, (prism_macos_video_color_matrix_t)-1),
+        PRISM_ERR_INVALID_ARG, "m04_video_matrix: reject invalid matrix -1");
+    CHECK_EQ_I32(
+        prism_macos_host_set_video_color_matrix(NULL, 2, PRISM_MACOS_VIDEO_COLOR_MATRIX_BT601),
+        PRISM_ERR_INVALID_ARG, "m04_video_matrix: reject NULL host");
+    CHECK_EQ_I32(
+        prism_macos_host_set_video_color_matrix(host, 0, PRISM_MACOS_VIDEO_COLOR_MATRIX_BT601),
+        PRISM_ERR_INVALID_ARG, "m04_video_matrix: reject slot_id 0");
+    CHECK_EQ_I32(
+        prism_macos_host_get_video_color_matrix(host, 2, NULL),
+        PRISM_ERR_INVALID_ARG, "m04_video_matrix: reject NULL out_color_matrix");
+    CHECK_EQ_I32(
+        prism_macos_host_submit_video_nv12_with_matrix(
+            host, 2, fw, fh, y_buf, fw, uv_buf, fw, 0, (prism_macos_video_color_matrix_t)7),
+        PRISM_ERR_INVALID_ARG, "m04_video_matrix: submit_with_matrix rejects invalid matrix");
+
+    free(rgba);
+    free(y_buf);
+    free(uv_buf);
+
+    prism_session_diagnostics_t diag;
+    size_t leaked = prism_macos_host_destroy(host, &diag, NULL);
+    CHECK_EQ_I32((int32_t)leaked, 0, "m04_video_matrix: text pool leaked == 0");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "m04_video_matrix: is_strictly_clean == 1");
+    CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m04_video_matrix: runtime_is_clean == 1");
+    CHECK_EQ_I32(prism_macos_video_global_slot_live_count(), 0, "m04_video_matrix: video_slots_live == 0");
+    CHECK_EQ_I32(prism_macos_video_global_pool_live_count(), 0, "m04_video_matrix: video_pools_live == 0");
+    CHECK_EQ_I32(prism_macos_video_global_buffer_live_count(), 0, "m04_video_matrix: video_buffers_live == 0");
+    CHECK_EQ_I32(prism_macos_video_global_layer_live_count(), 0, "m04_video_matrix: video_layers_live == 0");
+    CHECK_EQ_I32(prism_macos_video_global_metal_tex_cache_live_count(), 0,
+                 "m04_video_matrix: metal_tex_cache_live == 0");
+    CHECK_EQ_I32(prism_macos_host_global_cg_image_live_count(), 0,
+                 "m04_video_matrix: cg_image_live == 0");
+    printf("  [ok] m04_macos_video_bt601_bt709_color_matrix_and_attachments (bars_420f+420v=OK green_601=%d green_709=%d cvpb_att+fallback+invalid=OK live=0)\n",
+           green_as_601, green_as_709);
+  }
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -17123,6 +17491,8 @@ int main(void) {
     test_m03_macos_request_focus_native_slot_no_pullback_oscillation();
     test_m03_macos_try_handle_key_equivalent_dedup_busy_and_deferred_sync();
     test_m03_macos_overlay_hover_cursor_shield_and_tracking_area_lifecycle();
+    /* M-04 (REQ-05, D-05, N-05): Hardware video BT.601/BT.709 color matrix, CVBufferSetAttachment & fallback */
+    test_m04_macos_video_bt601_bt709_color_matrix_and_attachments();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();
