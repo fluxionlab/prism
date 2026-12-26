@@ -450,6 +450,9 @@ pub fn AppSession::new_with_runtime(
     system_dark: system_dark_atom,
     window_appearance: window_appearance_atom,
     text_nodes: Map([]),
+    layout_slot_roots: Map([]),
+    scene_slot_roots: Map([]),
+    a11y_slot_roots: Map([]),
     editors: [],
     overlay_layers: [],
     scroll_views: [],
@@ -482,13 +485,22 @@ pub fn AppSession::new_with_runtime(
     next_user_timer_seq: 1L,
     active_pointer_id: 0,
     next_hook_id: 1,
+    next_slot_id: 1,
   }
+  let root_layout_slot = core.layout_slot_root_for(root_layout)
+  let root_scene_slot = core.scene_slot_root_for(scene.root())
+  let root_a11y_slot = core.a11y_slot_root_for(a11y.root_id())
+  root_scope.on_cleanup(() => core.clear_slot_roots())
   let ctx : ViewCtx = {
     core,
     owner: root_scope,
     parent_layout: root_layout,
     parent_scene: scene.root(),
     parent_a11y: a11y.root_id(),
+    parent_focus: @focus.FocusId::none(),
+    layout_slot: root_layout_slot,
+    scene_slot: root_scene_slot,
+    a11y_slot: root_a11y_slot,
     delegated_scroll_parent: false,
   }
   root_scope.with_scope(() => root(ctx))
@@ -1733,6 +1745,7 @@ pub fn AppSession::destroy_wire(
     self.core.disposed = true
     self.last_key_handled = false
     self.root_scope.dispose()
+    self.core.clear_slot_roots()
     if self.pending_commit is Some(_) {
       self.pending_commit = None
       self.core.scene.mark_full_viewport_dirty()

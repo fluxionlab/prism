@@ -363,6 +363,7 @@ pub(all) struct VirtualTableStats {
 pub struct VirtualTree[T, K] {
   // private fields
 }
+pub fn[T, K : Hash + Eq] VirtualTree::bind_roots(Self[T, K], () -> Array[TreeNodeInput[T, K]], scheduler? : &@core.Scheduler) -> Unit
 pub fn[T, K : Hash + Eq] VirtualTree::bind_viewport_size(Self[T, K], () -> (Double, Double), scheduler? : &@core.Scheduler) -> Unit
 pub fn[T, K : Hash + Eq] VirtualTree::child_keys(Self[T, K], K) -> Array[K]?
 pub fn[T, K] VirtualTree::clear_error(Self[T, K]) -> Unit

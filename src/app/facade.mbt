@@ -665,18 +665,47 @@ pub fn ViewCtx::child_ctx(
   a11y_parent? : @a11y.A11yNodeId,
   scope? : @delta.OwnerScope,
 ) -> ViewCtx {
+  let resolved_scope = match scope {
+    Some(s) => s
+    None => self.owner
+  }
+  let next_layout_slot = if layout_parent == self.parent_layout {
+    self.layout_slot.append_group(self.core)
+  } else {
+    self.core.layout_slot_root_for(layout_parent).append_group(self.core)
+  }
+  let next_scene_slot = if scene_parent == self.parent_scene {
+    self.scene_slot.append_group(self.core)
+  } else {
+    self.core.scene_slot_root_for(scene_parent).append_group(self.core)
+  }
+  let (next_a11y_parent, next_a11y_slot) = match a11y_parent {
+    Some(a) if a != self.parent_a11y =>
+      (a, self.core.a11y_slot_root_for(a).append_group(self.core))
+    _ => (self.parent_a11y, self.a11y_slot.append_group(self.core))
+  }
+  let next_focus_parent = register_focus_group(
+    self.core,
+    self.parent_focus,
+    resolved_scope,
+  )
+  if resolved_scope.is_alive() {
+    resolved_scope.on_cleanup(() => {
+      next_layout_slot.detach()
+      next_scene_slot.detach()
+      next_a11y_slot.detach()
+    })
+  }
   {
     core: self.core,
-    owner: match scope {
-      Some(s) => s
-      None => self.owner
-    },
+    owner: resolved_scope,
     parent_layout: layout_parent,
     parent_scene: scene_parent,
-    parent_a11y: match a11y_parent {
-      Some(a) => a
-      None => self.parent_a11y
-    },
+    parent_a11y: next_a11y_parent,
+    parent_focus: next_focus_parent,
+    layout_slot: next_layout_slot,
+    scene_slot: next_scene_slot,
+    a11y_slot: next_a11y_slot,
     delegated_scroll_parent: self.delegated_scroll_parent,
   }
 }
@@ -700,7 +729,7 @@ pub fn ViewCtx::register_focus_node(
     None => self.owner
   }
   self.core.focus.register_node(
-    parent?,
+    parent?=resolve_focus_parent(parent, self.parent_focus),
     focusable~,
     enabled~,
     visible~,
@@ -818,6 +847,24 @@ pub fn split_pane(
     Ok(sp) => sp
     Err(e) => return Err(e)
   }
+  ctx.attach_existing_layout_and_scene(
+    split.root_layout(),
+    split.root_scene(),
+    split.scope(),
+  )
+  let core_ref = ctx.core
+  let pa_l = split.pane_a_layout()
+  let pa_s = split.pane_a_scene()
+  let pb_l = split.pane_b_layout()
+  let pb_s = split.pane_b_scene()
+  split
+  .scope()
+  .on_cleanup(() => {
+    core_ref.release_layout_slot_root(pa_l)
+    core_ref.release_scene_slot_root(pa_s)
+    core_ref.release_layout_slot_root(pb_l)
+    core_ref.release_scene_slot_root(pb_s)
+  })
   match pane_a {
     Some(build_a) => {
       let a_ctx = ctx
@@ -874,6 +921,20 @@ pub fn scroll_view(
     Ok(s) => s
     Err(e) => return Err(e)
   }
+  ctx.attach_existing_layout_and_scene(
+    sv.root_layout(),
+    sv.root_scene(),
+    sv.scope(),
+  )
+  let core_ref = ctx.core
+  let sv_cl = sv.content_layout()
+  let sv_cs = sv.content_scene()
+  sv
+  .scope()
+  .on_cleanup(() => {
+    core_ref.release_layout_slot_root(sv_cl)
+    core_ref.release_scene_slot_root(sv_cs)
+  })
   ctx.register_scroll_view(sv, scope=sv.scope())
   match content {
     Some(build_content) => {
@@ -1159,6 +1220,11 @@ pub fn text_editor(
     focused~,
     scope=ctx.owner,
   )
+  ctx.attach_existing_layout_and_scene(
+    view.layout_box(),
+    view.scene_root(),
+    ctx.owner,
+  )
   ignore(ctx.core.focus.set_scene_node(focus_id, Some(view.scene_root())))
   if focused {
     ignore(ctx.core.focus.focus(focus_id))
@@ -1255,6 +1321,11 @@ pub fn[T, K : Hash + Eq] virtual_list(
       on_error~,
     ) {
     Ok(list) => {
+      ctx.attach_existing_layout_and_scene(
+        list.viewport_layout(),
+        list.viewport_scene(),
+        list.scope(),
+      )
       ctx.core.register_virtual_container(
         list.scope(),
         max_passes=list.max_height_convergence_passes(),
@@ -1320,6 +1391,11 @@ pub fn[T, K : Hash + Eq] virtual_table(
       on_error~,
     ) {
     Ok(table) => {
+      ctx.attach_existing_layout_and_scene(
+        table.root_layout(),
+        table.root_scene(),
+        table.scope(),
+      )
       ctx.core.register_virtual_container(
         table.scope(),
         max_passes=table.max_height_convergence_passes(),
@@ -1345,12 +1421,13 @@ pub fn[T, K : Hash + Eq] virtual_table(
 /// `delegate_scroll_offset=true`.
 pub fn[T, K : Hash + Eq] virtual_tree(
   ctx : ViewCtx,
-  roots~ : Array[@virtual.TreeNodeInput[T, K]],
+  roots~ : Array[@virtual.TreeNodeInput[T, K]] = [],
   config~ : @virtual.VirtualTreeConfig,
   render_row~ : (@virtual.TreeRowCtx[T, K]) -> Unit,
   estimate_height~ : ((T, Int32) -> Double)? = None,
   wheel_scroll? : Bool,
   viewport_size? : () -> (Double, Double),
+  bind_roots? : () -> Array[@virtual.TreeNodeInput[T, K]],
   on_error~ : ((@virtual.VirtualTreeError[K]) -> Unit)? = None,
 ) -> Result[@virtual.VirtualTree[T, K], @virtual.VirtualTreeError[K]] {
   let enable_wheel = match wheel_scroll {
@@ -1378,6 +1455,11 @@ pub fn[T, K : Hash + Eq] virtual_tree(
       on_error~,
     ) {
     Ok(tree) => {
+      ctx.attach_existing_layout_and_scene(
+        tree.viewport_layout(),
+        tree.viewport_scene(),
+        tree.scope(),
+      )
       ctx.core.register_virtual_container(
         tree.scope(),
         max_passes=tree.max_height_convergence_passes(),
@@ -1387,6 +1469,11 @@ pub fn[T, K : Hash + Eq] virtual_tree(
       match viewport_size {
         Some(get_size) =>
           tree.bind_viewport_size(get_size, scheduler=ctx.scheduler())
+        None => ()
+      }
+      match bind_roots {
+        Some(get_roots) =>
+          tree.bind_roots(get_roots, scheduler=ctx.scheduler())
         None => ()
       }
       Ok(tree)
@@ -1470,6 +1557,20 @@ pub fn overlay_layer(
     ) {
     Ok(ol) => ol
     Err(e) => return Err(e)
+  }
+  match layer.root_layout() {
+    Some(rl) =>
+      ctx.attach_existing_layout_and_scene(
+        rl,
+        layer.root_scene(),
+        layer.scope(),
+      )
+    None =>
+      ctx.attach_existing_layout_and_scene(
+        @layout.LayoutNodeId::invalid(),
+        layer.root_scene(),
+        layer.scope(),
+      )
   }
   ctx.register_overlay_layer(layer, scope=layer.scope())
   ignore(

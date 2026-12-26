@@ -174,6 +174,10 @@ test "wb rc-cleanup: dead-scope builders never retain closures and AppCore/Deskt
         parent_layout: ctx.parent_layout,
         parent_scene: ctx.parent_scene,
         parent_a11y: ctx.parent_a11y,
+        parent_focus: ctx.parent_focus,
+        layout_slot: TreeSlotNode::new_dead(ctx.core),
+        scene_slot: TreeSlotNode::new_dead(ctx.core),
+        a11y_slot: TreeSlotNode::new_dead(ctx.core),
         delegated_scroll_parent: false,
       }
       dead_tb_ref.val = Some(text(dead_ctx, () => "never"))
@@ -422,6 +426,10 @@ test "wb rc-cleanup: MountedTextEditor RegisteredEditor Scoped* slots, bind_valu
         parent_layout: col.parent_layout,
         parent_scene: col.parent_scene,
         parent_a11y: col.parent_a11y,
+        parent_focus: col.parent_focus,
+        layout_slot: TreeSlotNode::new_dead(col.core),
+        scene_slot: TreeSlotNode::new_dead(col.core),
+        a11y_slot: TreeSlotNode::new_dead(col.core),
         delegated_scroll_parent: false,
       }
       let dead_ed = text_editor(dead_ctx, initial_text="dead")

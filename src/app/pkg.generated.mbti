@@ -4,6 +4,7 @@ package "fluxionlab/prism/app"
 import {
   "fluxionlab/delta/core",
   "fluxionlab/delta/list",
+  "fluxionlab/headless/reconcile",
   "fluxionlab/layout",
   "fluxionlab/layout/geom",
   "fluxionlab/layout/style",
@@ -119,7 +120,7 @@ pub fn[T, K : Hash + Eq] virtual_list(ViewCtx, @list.RxList[T], config~ : @virtu
 
 pub fn[T, K : Hash + Eq] virtual_table(ViewCtx, @list.RxList[T], columns~ : Array[@virtual.TableColumn], config~ : @virtual.VirtualTableConfig, key_of~ : (T) -> K, render_cell~ : (@virtual.TableCellCtx[T, K]) -> Unit, render_header_cell? : ((@virtual.TableHeaderCellCtx) -> Unit)?, estimate_height? : ((T) -> Double)?, wheel_scroll? : Bool, viewport_size? : () -> (Double, Double), on_error? : ((@virtual.VirtualListError[K]) -> Unit)?) -> Result[@virtual.VirtualTable[T, K], @virtual.VirtualTableError[K]]
 
-pub fn[T, K : Hash + Eq] virtual_tree(ViewCtx, roots~ : Array[@virtual.TreeNodeInput[T, K]], config~ : @virtual.VirtualTreeConfig, render_row~ : (@virtual.TreeRowCtx[T, K]) -> Unit, estimate_height? : ((T, Int32) -> Double)?, wheel_scroll? : Bool, viewport_size? : () -> (Double, Double), on_error? : ((@virtual.VirtualTreeError[K]) -> Unit)?) -> Result[@virtual.VirtualTree[T, K], @virtual.VirtualTreeError[K]]
+pub fn[T, K : Hash + Eq] virtual_tree(ViewCtx, roots? : Array[@virtual.TreeNodeInput[T, K]], config~ : @virtual.VirtualTreeConfig, render_row~ : (@virtual.TreeRowCtx[T, K]) -> Unit, estimate_height? : ((T, Int32) -> Double)?, wheel_scroll? : Bool, viewport_size? : () -> (Double, Double), bind_roots? : () -> Array[@virtual.TreeNodeInput[T, K]], on_error? : ((@virtual.VirtualTreeError[K]) -> Unit)?) -> Result[@virtual.VirtualTree[T, K], @virtual.VirtualTreeError[K]]
 
 pub fn workspace_app_root(ViewCtx) -> Unit
 
@@ -407,6 +408,19 @@ pub fn DesktopRuntime::window_diagnostics(Self, @wire.WindowHandle) -> Result[Se
 pub fn DesktopRuntime::window_request_frame_count(Self, @wire.WindowHandle) -> Result[Int32, WindowError]
 pub fn DesktopRuntime::window_session(Self, @wire.WindowHandle) -> Result[AppSession, WindowError]
 
+pub struct ForEachHandle[T, K] {
+  // private fields
+}
+pub fn[T, K] ForEachHandle::dispose(Self[T, K]) -> Unit
+pub fn[T, K] ForEachHandle::handle(Self[T, K]) -> Self[T, K]
+pub fn[T, K] ForEachHandle::is_alive(Self[T, K]) -> Bool
+pub fn[T, K] ForEachHandle::keys(Self[T, K]) -> Array[K]
+pub fn[T, K] ForEachHandle::last_error(Self[T, K]) -> @reconcile.ReconcileError[K]?
+pub fn[T, K] ForEachHandle::length(Self[T, K]) -> Int32
+pub fn[T, K] ForEachHandle::mount(Self[T, K]) -> Unit
+pub fn[T, K : Hash + Eq] ForEachHandle::resync(Self[T, K]) -> Result[Unit, @reconcile.ReconcileError[K]]
+pub fn[T, K] ForEachHandle::stats(Self[T, K]) -> @reconcile.ReconcilerStats
+
 #derive(Eq, @debug.Debug)
 pub(all) enum FrameAckError {
   SessionDisposed
@@ -664,14 +678,19 @@ pub fn ViewCtx::debouncer(Self, delay_ms~ : Int64, () -> Unit, scope? : @core.Ow
 pub fn ViewCtx::drop_router(Self) -> @shell.DropRouter
 pub fn ViewCtx::effective_is_dark(Self) -> Bool
 pub fn ViewCtx::focus_manager(Self) -> @focus.FocusManager
+pub fn[T, K : Hash + Eq] ViewCtx::for_each(Self, @list.RxList[T], key_of~ : (T) -> K, render_item~ : (Self, @core.Atom[T], @core.Atom[Int32]) -> Unit, item_eq? : (T, T) -> Bool, on_error? : ((@reconcile.ReconcileError[K]) -> Unit)?) -> Unit
+pub fn[T, K : Hash + Eq] ViewCtx::for_each_handle(Self, @list.RxList[T], key_of~ : (T) -> K, render_item~ : (Self, @core.Atom[T], @core.Atom[Int32]) -> Unit, item_eq? : (T, T) -> Bool, on_error? : ((@reconcile.ReconcileError[K]) -> Unit)?) -> ForEachHandle[T, K]
 pub fn ViewCtx::has_image(Self, @primitive.ImageId) -> Bool
 pub fn ViewCtx::image_count(Self) -> Int32
 pub fn ViewCtx::layout_engine(Self) -> @layout.LayoutEngine
 pub fn ViewCtx::menu_bar(Self) -> @shell.MenuBar
 pub fn ViewCtx::mount_dynamic(Self, () -> Bool, (Self) -> Unit) -> Unit
+pub fn[K : Eq] ViewCtx::mount_keyed(Self, () -> K, (Self, K) -> Unit) -> Unit
+pub fn[T : Eq] ViewCtx::mount_when_some(Self, () -> T?, (Self, T) -> Unit) -> Unit
 pub fn ViewCtx::on_child_popup_dismiss(Self, (Int32) -> Unit, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::on_close_requested(Self, () -> Bool, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::parent_a11y(Self) -> @a11y.A11yNodeId
+pub fn ViewCtx::parent_focus(Self) -> @focus.FocusId
 pub fn ViewCtx::pointer_router(Self) -> @input.PointerRouter
 pub fn ViewCtx::push_focus_trap(Self, @focus.FocusId, initial_focus? : @focus.FocusId, restore_on_pop? : Bool, block_global_shortcuts? : Bool, scope? : @core.OwnerScope) -> @focus.TrapId
 pub fn ViewCtx::read_clipboard(Self) -> String?
@@ -711,6 +730,7 @@ pub fn ViewCtx::viewport_height(Self) -> Double
 pub fn ViewCtx::viewport_width(Self) -> Double
 pub fn ViewCtx::window_appearance(Self) -> WindowAppearance
 pub fn ViewCtx::with_a11y_parent(Self, @a11y.A11yNodeId) -> Self
+pub fn ViewCtx::with_focus_parent(Self, @focus.FocusId) -> Self
 pub fn ViewCtx::write_clipboard(Self, String) -> Bool
 
 pub struct VirtualHost {
