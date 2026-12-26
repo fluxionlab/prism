@@ -361,6 +361,22 @@ static int32_t app_registry_unregister_and_drain(prism_macos_app_t *app) {
   return discarded;
 }
 
+static int32_t app_has_pending_external_drain(prism_macos_app_t *app) {
+  if (app == NULL || atomic_load_explicit(&app->alive, memory_order_acquire) == 0) {
+    return 0;
+  }
+  int32_t has_more = 0;
+  pthread_mutex_lock(&g_app_registry_lock);
+  if (app->registry_registered && app->registry_slot_idx < g_app_registry_cap) {
+    prism_macos_app_registry_slot_t *s = &g_app_registry_slots[app->registry_slot_idx];
+    if (s->app == app && s->active && !s->destroying && s->drain_head != NULL) {
+      has_more = 1;
+    }
+  }
+  pthread_mutex_unlock(&g_app_registry_lock);
+  return has_more;
+}
+
 static int32_t app_drain_external_queue_once(prism_macos_app_t *app) {
   if (app == NULL || atomic_load_explicit(&app->alive, memory_order_acquire) == 0) {
     return 0;
@@ -401,17 +417,10 @@ static int32_t app_drain_external_queue_once(prism_macos_app_t *app) {
   }
   app->in_external_drain = 0;
 
-  /* Keep wake source signaled if callbacks re-enqueued work for the next cycle. */
-  int32_t has_more = 0;
-  pthread_mutex_lock(&g_app_registry_lock);
-  if (app->registry_registered && app->registry_slot_idx < g_app_registry_cap) {
-    prism_macos_app_registry_slot_t *s = &g_app_registry_slots[app->registry_slot_idx];
-    if (s->app == app && s->active && !s->destroying && s->drain_head != NULL) {
-      has_more = 1;
-    }
-  }
-  pthread_mutex_unlock(&g_app_registry_lock);
-  if (has_more) {
+  /* Keep wake source signaled if callbacks re-enqueued work for the next cycle.
+     When inside pump_once, defer re-signaling until pump_once exits so AppKit
+     nextEventMatchingMask: polling does not run a second snapshot in the same cycle. */
+  if (!app->in_pump_once && app_has_pending_external_drain(app)) {
     app_signal_wake_source(app);
   }
   return executed;
@@ -457,7 +466,9 @@ static void app_wake_source_perform(void *info) {
     int32_t rendered = 0;
     if (atomic_load_explicit(&app->alive, memory_order_acquire) != 0) {
       if (prism_macos_app_is_busy(app) == 0) {
-        drained_external = app_drain_external_queue_once(app);
+        if (!app->in_pump_once || app->pump_external_drains_accum == 0) {
+          drained_external = app_drain_external_queue_once(app);
+        }
         rendered = app_drain_wakes_and_dirty_windows(app, 1);
       } else {
         app->stats.external_drain_busy_deferrals += 1;
@@ -488,7 +499,8 @@ static void app_run_loop_observer_cb(
   }
   @autoreleasepool {
     if (!app->in_run_loop || app->in_pump_once) {
-      if (app->deferred_wake_pending &&
+      if (!app->in_pump_once &&
+          app->deferred_wake_pending &&
           (activity & (kCFRunLoopBeforeTimers | kCFRunLoopBeforeWaiting)) != 0 &&
           prism_macos_app_is_busy(app) == 0) {
         app->deferred_wake_pending = 0;
@@ -1490,6 +1502,7 @@ int32_t prism_macos_app_pump_once(
     if (prism_macos_app_is_busy(app) == 0) {
       app->deferred_wake_pending = 0;
       drained_external = app_drain_external_queue_once(app);
+      app->pump_external_drains_accum += drained_external;
       rendered = app_drain_wakes_and_dirty_windows(app, 1);
       app_reap_closed_windows(app);
     } else {
@@ -1518,7 +1531,9 @@ int32_t prism_macos_app_pump_once(
     app->pump_rendered_accum = 0;
     if (prism_macos_app_is_busy(app) == 0) {
       if (drained_external == 0 && app->pump_external_drains_accum == 0) {
-        drained_external += app_drain_external_queue_once(app);
+        int32_t post_ev_drained = app_drain_external_queue_once(app);
+        drained_external += post_ev_drained;
+        app->pump_external_drains_accum += post_ev_drained;
       }
       rendered += app_drain_wakes_and_dirty_windows(app, 1);
       app_reap_closed_windows(app);
@@ -1529,6 +1544,20 @@ int32_t prism_macos_app_pump_once(
     app_fire_post_tick(app);
 
     app->in_pump_once = 0;
+    /* Ensure wake_source remains signaled for follow-up RunLoop/app_run cycles if any
+       external drains were enqueued during this pump_once (even if nextEventMatchingMask:
+       fired wake_source_perform and deferred draining the second snapshot). */
+    if (app_has_pending_external_drain(app)) {
+      if (prism_macos_app_is_busy(app) == 0) {
+        app->deferred_wake_pending = 0;
+        app_signal_wake_source(app);
+      } else {
+        app->deferred_wake_pending = 1;
+      }
+    } else if (app->deferred_wake_pending && prism_macos_app_is_busy(app) == 0) {
+      app->deferred_wake_pending = 0;
+      app_signal_wake_source(app);
+    }
     if (out_frames_rendered != NULL) {
       *out_frames_rendered = rendered;
     }

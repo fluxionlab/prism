@@ -15837,11 +15837,19 @@ static prism_macos_host_t *m02_dim3_open_window_hook(
 
   if (obs->run_nested_loop_test) {
     /* N-02 test: schedule external drain while busy inside nested RunLoop!
-       Must NOT execute inside nested loop and MUST NOT busy-spin wake_source_fires. */
+       Must NOT execute inside nested loop and MUST NOT busy-spin wake_source_fires.
+       Run a full bounded non-returnAfterSourceHandled window so unrelated system
+       RunLoop sources cannot starve app->wake_source (DEF-02). */
     prism_macos_app_stats_t before = prism_macos_app_get_stats(app);
     (void)prism_macos_app_schedule_external_drain(app, m02_nested_deferred_drain_cb, obs);
-    (void)CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.015, true);
-    (void)CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.010, true);
+    (void)CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.025, false);
+    for (int spin_try = 0; spin_try < 8; spin_try++) {
+      prism_macos_app_stats_t cur = prism_macos_app_get_stats(app);
+      if (cur.external_drain_busy_deferrals > before.external_drain_busy_deferrals) {
+        break;
+      }
+      (void)CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.015, false);
+    }
     prism_macos_app_stats_t after = prism_macos_app_get_stats(app);
     obs->nested_drain_executed_inside = obs->drain_executed_total;
     obs->nested_fires_delta = after.wake_source_fires - before.wake_source_fires;
@@ -16197,12 +16205,19 @@ static void test_m02_macos_external_drain_bounded_snapshot_same_cycle_render_and
     CHECK_EQ_I32(ast.pre_tick_calls, ast.post_tick_calls,
                  "m02_drain: app_run pre_tick_calls == post_tick_calls");
 
-    /* Part C: Standalone CFRunLoopRunInMode (in_run_loop==0, in_pump_once==0) pairs pre/post cleanly. */
+    /* Part C: Standalone CFRunLoopRunInMode (in_run_loop==0, in_pump_once==0) pairs pre/post cleanly.
+       Use a bounded loop so unrelated system/AppKit RunLoop sources cannot starve app->wake_source (DEF-02). */
     int32_t pre_before_standalone = ast.pre_tick_calls;
     int32_t commits_before_standalone = prism_macos_host_get_stats(win).commit_calls;
     CHECK_EQ_I32(prism_macos_app_schedule_external_drain(app, m02_drain_d2_dirty, &octx),
                  PRISM_OK, "m02_drain: schedule standalone D2");
-    (void)CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, true);
+    for (int stand_try = 0; stand_try < 32; stand_try++) {
+      (void)CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.015, true);
+      ast = prism_macos_app_get_stats(app);
+      if (ast.pre_tick_calls > pre_before_standalone) {
+        break;
+      }
+    }
     ast = prism_macos_app_get_stats(app);
     CHECK(ast.pre_tick_calls > pre_before_standalone, "m02_drain: standalone fired pre_tick");
     CHECK_EQ_I32(ast.pre_tick_calls, ast.post_tick_calls,
@@ -16255,6 +16270,165 @@ static void *m02_race_worker_thread(void *arg) {
     }
   }
   return NULL;
+}
+
+static void m05_def01_drain_d1_post_nsevent_and_reenqueue(
+    void *user_data,
+    prism_macos_app_t *app) {
+  m02_order_ctx_t *ctx = (m02_order_ctx_t *)user_data;
+  if (prism_macos_app_is_busy(app) != 0) {
+    ctx->saw_busy_in_drain += 1;
+  }
+  m02_record_evt(ctx, M02_EVT_D1);
+  /* Post AppKit NSEventTypeApplicationDefined events so pump_once's nextEventMatchingMask:
+     loop deterministically pumps NSDefaultRunLoopMode in the same pump_once call. */
+  for (int i = 0; i < 4; i++) {
+    NSEvent *ev = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                     location:NSZeroPoint
+                                modifierFlags:0
+                                    timestamp:0
+                                 windowNumber:0
+                                      context:nil
+                                      subtype:0
+                                        data1:i
+                                        data2:0];
+    if (ev != nil) {
+      [NSApp postEvent:ev atStart:NO];
+    }
+  }
+  (void)prism_macos_app_schedule_external_drain(app, m02_drain_d4, ctx);
+}
+
+typedef struct m05_def01_bg_ctx {
+  prism_macos_app_t *app;
+  m02_order_ctx_t *order_ctx;
+  int32_t rc;
+} m05_def01_bg_ctx_t;
+
+static void *m05_def01_bg_sched_thread(void *arg) {
+  m05_def01_bg_ctx_t *sc = (m05_def01_bg_ctx_t *)arg;
+  usleep(8000U);
+  sc->rc = prism_macos_app_schedule_external_drain(
+      sc->app, m05_def01_drain_d1_post_nsevent_and_reenqueue, sc->order_ctx);
+  return NULL;
+}
+
+static void test_m05_def01_pump_once_single_snapshot_with_pending_nsevent(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_app_config_t acfg = prism_macos_app_default_config();
+    prism_macos_app_t *app = prism_macos_app_create(&acfg);
+    CHECK(app != NULL, "m05_def01: create app");
+    prism_macos_host_config_t wcfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    prism_macos_host_t *win = prism_macos_app_create_window(app, &wcfg);
+    CHECK(win != NULL, "m05_def01: create win");
+    CHECK_EQ_I32(prism_macos_host_render_frame(win), PRISM_OK, "m05_def01: render frame 0");
+
+    /* Scenario 1: Queued external drains + posted AppKit NSEvents before pump_once(0).
+       Even when nextEventMatchingMask: pumps NSDefaultRunLoopMode, D4 re-enqueued inside D1
+       MUST NOT run in Round 1, and MUST still run on a follow-up standalone RunLoop turn
+       (proving wake_source remains signaled after pump_once exits). */
+    m02_order_ctx_t octx;
+    memset(&octx, 0, sizeof(octx));
+    octx.win = win;
+    prism_macos_app_set_pump_hooks(app, m02_order_pre_tick, m02_order_post_tick, &octx);
+
+    for (int round = 0; round < 5; round++) {
+      memset(&octx, 0, sizeof(octx));
+      octx.win = win;
+      int32_t commits_before = prism_macos_host_get_stats(win).commit_calls;
+      CHECK_EQ_I32(
+          prism_macos_app_schedule_external_drain(
+              app, m05_def01_drain_d1_post_nsevent_and_reenqueue, &octx),
+          PRISM_OK,
+          "m05_def01: schedule D1");
+      CHECK_EQ_I32(
+          prism_macos_app_schedule_external_drain(app, m02_drain_d2_dirty, &octx),
+          PRISM_OK,
+          "m05_def01: schedule D2");
+      for (int i = 0; i < 4; i++) {
+        NSEvent *ev = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                         location:NSZeroPoint
+                                    modifierFlags:0
+                                        timestamp:0
+                                     windowNumber:0
+                                          context:nil
+                                          subtype:1
+                                            data1:i
+                                            data2:round];
+        if (ev != nil) {
+          [NSApp postEvent:ev atStart:NO];
+        }
+      }
+
+      int32_t rendered1 = 0;
+      CHECK_EQ_I32(prism_macos_app_pump_once(app, 0, &rendered1), PRISM_OK, "m05_def01: pump_once r1");
+      CHECK_EQ_I32(rendered1, 1, "m05_def01: r1 rendered D2-dirtied win in same cycle");
+      CHECK_EQ_I32(prism_macos_host_get_stats(win).commit_calls,
+                   commits_before + 1,
+                   "m05_def01: r1 commit_calls +1");
+      CHECK_EQ_I32(octx.round2_ran,
+                   0,
+                   "m05_def01: D4 re-enqueued inside D1 MUST NOT run in same pump_once");
+      CHECK_EQ_I32(octx.saw_busy_in_drain, 0, "m05_def01: r1 drains saw is_busy == 0");
+      prism_macos_app_stats_t st1 = prism_macos_app_get_stats(app);
+      CHECK_EQ_I32(st1.pre_tick_calls, st1.post_tick_calls, "m05_def01: r1 pre==post");
+
+      /* Follow-up standalone CFRunLoopRunInMode (without re-scheduling) MUST fire D4,
+         proving pump_once kept wake_source signaled on exit. */
+      for (int tries = 0; tries < 32 && octx.round2_ran == 0; tries++) {
+        (void)CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.015, true);
+      }
+      CHECK_EQ_I32(octx.round2_ran,
+                   1,
+                   "m05_def01: D4 ran on follow-up standalone RunLoop turn (wake_source stayed ready)");
+      prism_macos_app_stats_t st2 = prism_macos_app_get_stats(app);
+      CHECK_EQ_I32(st2.pre_tick_calls, st2.post_tick_calls, "m05_def01: standalone pre==post");
+    }
+
+    /* Scenario 2: pump_once(timeout_ms > 0) receives D1 via CFRunLoopRunInMode -> wake_source_perform;
+       D1 posts NSEvents & re-enqueues D4 -> nextEventMatchingMask: MUST NOT run D4 in same pump_once,
+       and the very next pump_once(0) MUST run D4. */
+    memset(&octx, 0, sizeof(octx));
+    octx.win = win;
+    int32_t drains_before_s2 = prism_macos_app_get_stats(app).external_drains_executed;
+    m05_def01_bg_ctx_t bg;
+    memset(&bg, 0, sizeof(bg));
+    bg.app = app;
+    bg.order_ctx = &octx;
+    pthread_t th;
+    CHECK_EQ_I32(pthread_create(&th, NULL, m05_def01_bg_sched_thread, &bg), 0, "m05_def01: spawn bg");
+    for (int wait_try = 0; wait_try < 32; wait_try++) {
+      int32_t rendered_wait = 0;
+      CHECK_EQ_I32(prism_macos_app_pump_once(app, 25, &rendered_wait),
+                   PRISM_OK,
+                   "m05_def01: pump_once(25) returned");
+      if (prism_macos_app_get_stats(app).external_drains_executed > drains_before_s2) {
+        break;
+      }
+    }
+    CHECK_EQ_I32(pthread_join(th, NULL), 0, "m05_def01: join bg");
+    CHECK_EQ_I32(bg.rc, PRISM_OK, "m05_def01: bg schedule OK");
+    CHECK_EQ_I32(prism_macos_app_get_stats(app).external_drains_executed,
+                 drains_before_s2 + 1,
+                 "m05_def01: timeout-wait pump_once executed exactly D1 (not D4)");
+    CHECK_EQ_I32(octx.round2_ran,
+                 0,
+                 "m05_def01: timeout-wait pump_once MUST NOT run re-enqueued D4 in same call");
+    int32_t rendered_next = 0;
+    CHECK_EQ_I32(prism_macos_app_pump_once(app, 0, &rendered_next),
+                 PRISM_OK,
+                 "m05_def01: follow-up pump_once(0)");
+    CHECK_EQ_I32(octx.round2_ran, 1, "m05_def01: follow-up pump_once(0) ran D4");
+    prism_macos_app_stats_t st_end = prism_macos_app_get_stats(app);
+    CHECK_EQ_I32(st_end.pre_tick_calls, st_end.post_tick_calls, "m05_def01: final pre==post");
+
+    CHECK_EQ_I32((int32_t)prism_macos_app_destroy(app), 0, "m05_def01: destroy app clean");
+  }
+  CHECK_EQ_I32(prism_macos_app_global_live_count(), 0, "m05_def01: app_live == 0");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "m05_def01: active_windows == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m05_def01: runtime clean");
+  printf("  [ok] m05_def01_pump_once_single_snapshot_with_pending_nsevent (nsevent_5x=OK, wait_path=OK, pre==post, live=0)\n");
 }
 
 static void test_m02_macos_external_drain_multithread_destroy_uaf_stress(void) {
@@ -17486,6 +17660,7 @@ int main(void) {
     /* M-02 (REQ-03, D-03, N-02, R-04): Four-dim busy guard, bounded snapshot external drain, same-cycle render & destroy-race stress */
     test_m02_macos_four_dim_busy_predicates_and_n02_nested_loop_deferral();
     test_m02_macos_external_drain_bounded_snapshot_same_cycle_render_and_pairing();
+    test_m05_def01_pump_once_single_snapshot_with_pending_nsevent();
     test_m02_macos_external_drain_multithread_destroy_uaf_stress();
     /* M-03 (REQ-04, D-04, N-03, R-05): NativeSlot focus, try_handle_key_equivalent & Layer-2 overlay cursor shield */
     test_m03_macos_request_focus_native_slot_no_pullback_oscillation();
