@@ -61,6 +61,7 @@ if [[ ! -f "$MOON_INCLUDE/moonbit.h" ]]; then
 fi
 
 # 3. Build single release foreign_library archive and discover path via --output-json.
+bash "$ROOT_DIR/scripts/invalidate-stale-native-stubs.sh" --source-root "$ROOT_DIR" --build-root "$ROOT_DIR"
 echo "==> [native-hosts] Building release foreign_library archive (src/spine_native)..."
 BUILD_JSON="$OUT_DIR/spine_native_build.json"
 moon build --target native --release --output-json ./src/spine_native >"$BUILD_JSON"

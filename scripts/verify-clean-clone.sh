@@ -109,6 +109,7 @@ fn custom_app_root(ctx : @app.ViewCtx) -> Unit {
 MBT_EOF
 
 echo "==> [clean-clone 4/6] Building release native archive and auditing symbol table..."
+bash scripts/invalidate-stale-native-stubs.sh
 CUSTOM_OUT="$CLONE_DIR/_build/clean-clone-custom"
 mkdir -p "$CUSTOM_OUT"
 BUILD_JSON="$CUSTOM_OUT/spine_native_release.json"

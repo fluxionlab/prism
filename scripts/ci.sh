@@ -55,6 +55,8 @@ fi
 bash scripts/check-docs.sh
 bash scripts/check-rc-cleanup.sh --self-test
 bash scripts/check-rc-cleanup.sh
+bash scripts/invalidate-stale-native-stubs.sh --self-test
+bash scripts/invalidate-stale-native-stubs.sh
 
 echo "==> [3/7] Typechecking across targets (moon check --deny-warn)..."
 moon check --deny-warn --target native "${ALL_PKGS[@]}"
