@@ -107,6 +107,12 @@ typedef struct prism_win_imm_ops {
       void *user_data,
       HIMC himc,
       LPCANDIDATEFORM candidate);
+  /* Optional (NULL defaults to real Win32 ImmAssociateContextEx, PRISM-P1-02 / D-02). */
+  BOOL (*associate_context_ex)(
+      void *user_data,
+      HWND hwnd,
+      HIMC himc,
+      DWORD flags);
 } prism_win_imm_ops_t;
 #endif
 
@@ -291,6 +297,15 @@ typedef struct prism_windows_host_stats {
   uint64_t last_raised_window_handle;
   int32_t lifecycle_focus_native_slot_requests;
   int32_t last_focused_native_slot_id;
+  /* PRISM-P1-01 & PRISM-P1-02 lifecycle title/close & HIMC dynamic disassociation telemetry */
+  int32_t lifecycle_set_title_requests;
+  int32_t lifecycle_set_title_applied;
+  int32_t lifecycle_close_window_requests;
+  int32_t lifecycle_close_window_applied;
+  int32_t last_close_window_force;
+  int32_t himc_disassociate_count;
+  int32_t himc_restore_count;
+  int32_t ime_start_blocked_count;
 } prism_windows_host_stats_t;
 
 typedef struct prism_windows_host prism_windows_host_t;
