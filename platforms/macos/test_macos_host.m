@@ -17516,6 +17516,423 @@ static void test_m04_macos_video_bt601_bt709_color_matrix_and_attachments(void) 
   }
 }
 
+/* ---- PRISM-P1-01 (M-01.1): macOS Run-Once first-frame lifecycle two-phase drain ---- */
+
+typedef struct m01_1_macos_life_rec {
+  int32_t open_token_calls;
+  int32_t open_app_kind;
+  double open_w;
+  double open_h;
+  uint32_t open_flags;
+  uint64_t open_token;
+  char open_title[128];
+  int32_t open_is_alive_rc;
+  int32_t raise_calls;
+  uint64_t raised_target;
+  int32_t raise_is_alive_rc;
+  int32_t close_calls;
+  int32_t close_force;
+  int32_t close_is_alive_rc;
+} m01_1_macos_life_rec_t;
+
+static int32_t m01_1_macos_on_open_with_token(
+    void *user_data,
+    prism_macos_host_t *parent_host,
+    int32_t app_kind,
+    double width,
+    double height,
+    const char *title_utf8,
+    uint32_t flags,
+    uint64_t spawn_token) {
+  m01_1_macos_life_rec_t *r = (m01_1_macos_life_rec_t *)user_data;
+  r->open_token_calls += 1;
+  r->open_app_kind = app_kind;
+  r->open_w = width;
+  r->open_h = height;
+  r->open_flags = flags;
+  r->open_token = spawn_token;
+  snprintf(r->open_title, sizeof(r->open_title), "%s", title_utf8 ? title_utf8 : "");
+  r->open_is_alive_rc = prism_bridge_window_is_alive(prism_macos_host_get_window_handle(parent_host));
+  return PRISM_OK;
+}
+
+static int32_t m01_1_macos_on_raise_window(
+    void *user_data,
+    prism_macos_host_t *host,
+    uint64_t target_window_handle) {
+  m01_1_macos_life_rec_t *r = (m01_1_macos_life_rec_t *)user_data;
+  r->raise_calls += 1;
+  r->raised_target = target_window_handle;
+  r->raise_is_alive_rc = prism_bridge_window_is_alive(prism_macos_host_get_window_handle(host));
+  return PRISM_OK;
+}
+
+static int32_t m01_1_macos_on_close_window(
+    void *user_data,
+    prism_macos_host_t *host,
+    int32_t force) {
+  m01_1_macos_life_rec_t *r = (m01_1_macos_life_rec_t *)user_data;
+  r->close_calls += 1;
+  r->close_force = force;
+  r->close_is_alive_rc = prism_bridge_window_is_alive(prism_macos_host_get_window_handle(host));
+  return PRISM_OK;
+}
+
+static void test_m01_1_macos_run_once_first_frame_lifecycle_two_phase_drain(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    CHECK_EQ_I32(prism_bridge_probe_configure_external_app(14), PRISM_OK,
+                 "m01_1 macos: configure mode 14");
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_CUSTOM);
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 320.0;
+    cfg.scale_factor = 1.0;
+    cfg.enable_native_slots = 1;
+    cfg.title_utf8 = "InitialBeforeDrain";
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "m01_1 macos: create host");
+    uint64_t wh = prism_macos_host_get_window_handle(host);
+    CHECK(prism_window_handle_is_valid(wh), "m01_1 macos: valid handle");
+
+    NSWindow *win = prism_macos_host_get_nswindow(host);
+    NSView *base_view = prism_macos_host_get_nsview(host);
+    CHECK(win != nil && base_view != nil, "m01_1 macos: win & base_view");
+    CHECK([win makeFirstResponder:base_view], "m01_1 macos: initial firstResponder base_view");
+
+    /* Attach external NSView & lifecycle delegates AFTER create, BEFORE frame 0. */
+    PrismM03ExternalKeyAndCursorView *ext =
+        [[PrismM03ExternalKeyAndCursorView alloc] initWithFrame:NSMakeRect(0, 0, 160, 64)];
+    CHECK_EQ_I32(prism_macos_host_attach_external_view(host, 1, ext), PRISM_OK,
+                 "m01_1 macos: attach external view slot 1 before frame 0");
+
+    m01_1_macos_life_rec_t rec;
+    memset(&rec, 0, sizeof(rec));
+    prism_macos_host_lifecycle_delegate_t del;
+    memset(&del, 0, sizeof(del));
+    del.user_data = &rec;
+    del.on_close_window = m01_1_macos_on_close_window;
+    prism_macos_host_set_lifecycle_delegate(host, &del);
+    prism_macos_host_set_lifecycle_ext_callbacks(
+        host, &rec, m01_1_macos_on_open_with_token, m01_1_macos_on_raise_window);
+
+    /* Phase 2 must NOT have executed prematurely during create. */
+    prism_macos_host_stats_t st0 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st0.lifecycle_drained_count, 0, "m01_1 macos: 0 drained before frame 0");
+    CHECK_EQ_I32(st0.child_popups_live, 0, "m01_1 macos: 0 popups before frame 0");
+    CHECK_EQ_I32(rec.open_token_calls, 0, "m01_1 macos: 0 open_window before frame 0");
+    CHECK_EQ_I32(rec.raise_calls, 0, "m01_1 macos: 0 raise_window before frame 0");
+    CHECK_EQ_I32(rec.close_calls, 0, "m01_1 macos: 0 close_window before frame 0");
+    char title_buf[128];
+    CHECK_EQ_I32(prism_macos_host_get_title(host, title_buf, sizeof(title_buf)), PRISM_OK,
+                 "m01_1 macos: get initial title");
+    CHECK(strcmp(title_buf, "InitialBeforeDrain") == 0,
+          "m01_1 macos: title unchanged before frame 0");
+
+    /* Frame 0 renders, syncs native slots, and drains all 8 Run-Once lifecycle requests non-reentrantly. */
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m01_1 macos: render frame 0");
+    prism_macos_host_stats_t st1 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st1.lifecycle_drained_count, 8, "m01_1 macos: all 8 lifecycle requests drained on frame 0");
+    CHECK_EQ_I32(st1.reentrancy_errors, 0, "m01_1 macos: 0 reentrancy errors");
+
+    CHECK_EQ_I32(prism_macos_host_get_title(host, title_buf, sizeof(title_buf)), PRISM_OK,
+                 "m01_1 macos: get updated title");
+    CHECK(strcmp(title_buf, "RunOnce Title \xE6\xA0\x87\xE9\xA2\x98 \xE2\x9C\xA8") == 0,
+          "m01_1 macos: SetWindowTitle applied exact UTF-8 title");
+    CHECK_EQ_I32(st1.active_appearance, PRISM_MACOS_APPEARANCE_DARK,
+                 "m01_1 macos: SetWindowAppearance applied Dark");
+    CHECK_EQ_I32(rec.open_token_calls, 1, "m01_1 macos: OpenWindowWithToken called once");
+    CHECK_EQ_I32(rec.open_app_kind, PRISM_APP_KIND_COUNTER, "m01_1 macos: OpenWindow app_kind");
+    CHECK(fabs(rec.open_w - 480.0) < 1e-3 && fabs(rec.open_h - 320.0) < 1e-3,
+          "m01_1 macos: OpenWindow dims 480x320");
+    CHECK(rec.open_flags == 5U, "m01_1 macos: OpenWindow flags == 5");
+    CHECK(rec.open_token == 0xDEAD1234BEEF5678ULL, "m01_1 macos: OpenWindow exact spawn_token");
+    CHECK(strcmp(rec.open_title, "RunOnce Child \xE7\xAA\x97\xE5\x8F\xA3") == 0,
+          "m01_1 macos: OpenWindow exact title");
+    CHECK_EQ_I32(rec.open_is_alive_rc, 1, "m01_1 macos: OpenWindow delegate ran outside in_host_callback");
+    CHECK_EQ_I32(rec.raise_calls, 1, "m01_1 macos: RaiseWindow called once");
+    CHECK(rec.raised_target == wh, "m01_1 macos: RaiseWindow target == self");
+    CHECK_EQ_I32(rec.raise_is_alive_rc, 1, "m01_1 macos: RaiseWindow delegate ran outside in_host_callback");
+    CHECK_EQ_I32(st1.lifecycle_focus_native_slot_count, 1, "m01_1 macos: FocusNativeSlot drained once");
+    CHECK([win firstResponder] == ext, "m01_1 macos: FocusNativeSlot focused attached slot 1 view");
+    CHECK_EQ_I32(st1.child_popups_live, 1, "m01_1 macos: OpenChildPopup(42) created live popup");
+    CHECK_EQ_I32(prism_macos_host_child_popup_is_visible(host, 42), 1,
+                 "m01_1 macos: UpdateChildPopupFrame(42) visible == 1");
+    CHECK_EQ_I32(rec.close_calls, 1, "m01_1 macos: CloseWindow called once");
+    CHECK_EQ_I32(rec.close_force, 1, "m01_1 macos: CloseWindow force == 1");
+    CHECK_EQ_I32(rec.close_is_alive_rc, 1, "m01_1 macos: CloseWindow delegate ran outside in_host_callback");
+
+    /* Frame 1 must not replay any Run-Once lifecycle requests. */
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m01_1 macos: render frame 1");
+    prism_macos_host_stats_t st2 = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st2.lifecycle_drained_count, 8, "m01_1 macos: zero duplicate drain on frame 1");
+    CHECK_EQ_I32(rec.open_token_calls, 1, "m01_1 macos: open_token_calls still 1");
+    CHECK_EQ_I32(rec.raise_calls, 1, "m01_1 macos: raise_calls still 1");
+    CHECK_EQ_I32(rec.close_calls, 1, "m01_1 macos: close_calls still 1");
+
+    prism_session_diagnostics_t diag;
+    size_t leaked = prism_macos_host_destroy(host, &diag, NULL);
+    CHECK_EQ_I32((int32_t)leaked, 0, "m01_1 macos: text pool leaked == 0");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "m01_1 macos: is_strictly_clean == 1");
+    CHECK_EQ_I32(prism_bridge_probe_configure_external_app(0), PRISM_OK, "m01_1 macos: reset mode 0");
+    CHECK_EQ_I32(prism_macos_host_global_child_popup_live_count(), 0, "m01_1 macos: child_popup_live == 0");
+    CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0, "m01_1 macos: slot_clip_live == 0");
+    CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m01_1 macos: runtime_is_clean == 1");
+    printf("  [ok] m01_1_macos_run_once_first_frame_lifecycle_two_phase_drain (8/8 drained once, slot1 focused, popups=0, leaks=0)\n");
+  }
+}
+
+static void test_m03_1_macos_sandwich_mouse_moved_dedup_and_native_slot_cursor_preservation(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    for (int mode = 0; mode < 2; mode++) {
+      int vsync_mode = (mode == 1) ? 1 : 0;
+      prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+      cfg.use_sandwich_probe = 1;
+      cfg.enable_split_overlay_plane = 1;
+      cfg.enable_native_slots = 1;
+      cfg.vsync_coalescing = vsync_mode;
+      cfg.logical_width = 480.0;
+      cfg.logical_height = 360.0;
+      cfg.scale_factor = 1.0;
+
+      prism_macos_host_t *host = prism_macos_host_create(&cfg);
+      CHECK(host != NULL, "m03_1_dedup: create host");
+      CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m03_1_dedup: frame 0");
+
+      NSWindow *win = prism_macos_host_get_nswindow(host);
+      NSView *base_view = prism_macos_host_get_nsview(host);
+      NSView *overlay_view = prism_macos_host_get_overlay_view(host);
+      CHECK(win != nil && base_view != nil && overlay_view != nil, "m03_1_dedup: sandwich views");
+
+      [base_view updateTrackingAreas];
+      [overlay_view updateTrackingAreas];
+      NSArray<NSTrackingArea *> *base_areas = [base_view trackingAreas];
+      CHECK_EQ_I32((int32_t)[base_areas count], 1, "m03_1_dedup: base_view has 1 NSTrackingArea");
+      NSTrackingAreaOptions base_expected_opts =
+          NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited |
+          NSTrackingCursorUpdate | NSTrackingActiveAlways | NSTrackingInVisibleRect;
+      CHECK(([base_areas[0] options] & base_expected_opts) == base_expected_opts,
+            "m03_1_dedup: base_view trackingArea includes cursorUpdate");
+
+      PrismM03ExternalKeyAndCursorView *ext =
+          [[PrismM03ExternalKeyAndCursorView alloc] initWithFrame:NSMakeRect(0, 0, 200, 100)];
+      CHECK_EQ_I32(prism_macos_host_attach_external_view(host, 1, ext), PRISM_OK,
+                   "m03_1_dedup: attach ext slot 1");
+
+      /* Open Layer-2 overlay (cmd 970) covering left half (20..120, 70..170) with PointingHand. */
+      prism_host_event_t ev_ov = prism_event_menu_command(970, PRISM_MENU_COMMAND_SOURCE_MENU);
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_ov), PRISM_OK,
+                   "m03_1_dedup: open overlay");
+
+      NSPoint win_pt_ov_a = [base_view convertPoint:NSMakePoint(70.0, 120.0) toView:nil];
+      NSPoint win_pt_ov_b = [base_view convertPoint:NSMakePoint(75.0, 125.0) toView:nil];
+      NSPoint win_pt_ext = [base_view convertPoint:NSMakePoint(170.0, 120.0) toView:nil];
+      NSPoint win_pt_chrome = [base_view convertPoint:NSMakePoint(350.0, 300.0) toView:nil];
+
+      /* 1. Order A: Overlay first, then Base (same NSEvent) -> exactly 1 PointerMove dispatched. */
+      NSEvent *evOv1 = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
+                                          location:win_pt_ov_a
+                                     modifierFlags:0
+                                         timestamp:10.0
+                                      windowNumber:[win windowNumber]
+                                           context:nil
+                                       eventNumber:101
+                                        clickCount:0
+                                          pressure:0.0];
+      NSEvent *evCurOv = [NSEvent enterExitEventWithType:NSEventTypeCursorUpdate
+                                                location:win_pt_ov_a
+                                           modifierFlags:0
+                                               timestamp:10.01
+                                            windowNumber:[win windowNumber]
+                                                 context:nil
+                                             eventNumber:102
+                                          trackingNumber:1
+                                                userData:NULL];
+      prism_macos_host_stats_t st0 = prism_macos_host_get_stats(host);
+      [ext cursorUpdate:evCurOv];
+      CHECK([NSCursor currentCursor] == [NSCursor IBeamCursor], "m03_1_dedup: ext set IBeam");
+      [overlay_view mouseMoved:evOv1];
+      [base_view mouseMoved:evOv1];
+      prism_macos_host_stats_t st1 = prism_macos_host_get_stats(host);
+      CHECK_EQ_I32(st1.ns_mouse_events_handled, st0.ns_mouse_events_handled + 1,
+                   "m03_1_dedup: Order A dual delivery dispatches exactly 1 PointerMove");
+      if (!vsync_mode) {
+        CHECK_EQ_I32(st1.commit_calls, st0.commit_calls + 1,
+                     "m03_1_dedup: Order A dual delivery commits exactly 1 frame");
+      } else {
+        CHECK_EQ_I32(st1.coalesced_input_events, st0.coalesced_input_events + 1,
+                     "m03_1_dedup: Order A vsync coalesced count incremented by 1");
+      }
+      CHECK_EQ_I32(st1.mouse_moved_dedup_suppressed_count,
+                   st0.mouse_moved_dedup_suppressed_count + 1,
+                   "m03_1_dedup: Order A suppressed 1 duplicate");
+      CHECK_EQ_I32(st1.overlay_mouse_moved_intercepted_count,
+                   st0.overlay_mouse_moved_intercepted_count + 1,
+                   "m03_1_dedup: Order A intercepted by overlay");
+      CHECK_EQ_I32(st1.current_cursor_kind, PRISM_CURSOR_POINTING_HAND,
+                   "m03_1_dedup: Order A cursor is PointingHand");
+      CHECK([NSCursor currentCursor] == [NSCursor pointingHandCursor],
+            "m03_1_dedup: Order A NSCursor is pointingHandCursor");
+
+      /* 2. Order B: Base first, then Overlay (same NSEvent, new timestamp at same coords) -> 1 PointerMove, not swallowed. */
+      NSEvent *evOv2 = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
+                                          location:win_pt_ov_a
+                                     modifierFlags:0
+                                         timestamp:10.5
+                                      windowNumber:[win windowNumber]
+                                           context:nil
+                                       eventNumber:103
+                                        clickCount:0
+                                          pressure:0.0];
+      [ext cursorUpdate:evCurOv];
+      CHECK([NSCursor currentCursor] == [NSCursor IBeamCursor], "m03_1_dedup: ext reset IBeam");
+      [base_view mouseMoved:evOv2];
+      [overlay_view mouseMoved:evOv2];
+      prism_macos_host_stats_t st2 = prism_macos_host_get_stats(host);
+      CHECK_EQ_I32(st2.ns_mouse_events_handled, st1.ns_mouse_events_handled + 1,
+                   "m03_1_dedup: Order B same coords new timestamp dispatches exactly 1 PointerMove");
+      CHECK_EQ_I32(st2.mouse_moved_dedup_suppressed_count,
+                   st1.mouse_moved_dedup_suppressed_count + 1,
+                   "m03_1_dedup: Order B suppressed 1 duplicate");
+      CHECK([NSCursor currentCursor] == [NSCursor pointingHandCursor],
+            "m03_1_dedup: Order B overlay takes over cursor to PointingHand");
+
+      /* 3. Continuous move to new coordinates (75,125) over overlay is never swallowed. */
+      NSEvent *evOv3 = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
+                                          location:win_pt_ov_b
+                                     modifierFlags:0
+                                         timestamp:11.0
+                                      windowNumber:[win windowNumber]
+                                           context:nil
+                                       eventNumber:104
+                                        clickCount:0
+                                          pressure:0.0];
+      [overlay_view mouseMoved:evOv3];
+      [base_view mouseMoved:evOv3];
+      prism_macos_host_stats_t st3 = prism_macos_host_get_stats(host);
+      CHECK_EQ_I32(st3.ns_mouse_events_handled, st2.ns_mouse_events_handled + 1,
+                   "m03_1_dedup: continuous move to new coords dispatches exactly 1 PointerMove");
+      CHECK_EQ_I32(st3.mouse_moved_dedup_suppressed_count,
+                   st2.mouse_moved_dedup_suppressed_count + 1,
+                   "m03_1_dedup: continuous move suppressed 1 duplicate");
+
+      /* 4. Uncovered ExternalView (170,120): base mouseMoved, cursorUpdate, resetCursorRects & apply_cursor preserve IBeam. */
+      NSEvent *evExt = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
+                                          location:win_pt_ext
+                                     modifierFlags:0
+                                         timestamp:12.0
+                                      windowNumber:[win windowNumber]
+                                           context:nil
+                                       eventNumber:105
+                                        clickCount:0
+                                          pressure:0.0];
+      NSEvent *evCurExt = [NSEvent enterExitEventWithType:NSEventTypeCursorUpdate
+                                                 location:win_pt_ext
+                                            modifierFlags:0
+                                                timestamp:12.01
+                                             windowNumber:[win windowNumber]
+                                                  context:nil
+                                              eventNumber:106
+                                           trackingNumber:1
+                                                 userData:NULL];
+      [ext cursorUpdate:evCurExt];
+      CHECK([NSCursor currentCursor] == [NSCursor IBeamCursor],
+            "m03_1_dedup: ext owns IBeam over uncovered slot");
+      [overlay_view mouseMoved:evExt];
+      [base_view mouseMoved:evExt];
+      if (vsync_mode) {
+        int32_t rendered = 0;
+        CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK,
+                     "m03_1_dedup: vsync tick over uncovered slot");
+        CHECK_EQ_I32(rendered, 1, "m03_1_dedup: vsync rendered frame");
+      }
+      CHECK([NSCursor currentCursor] == [NSCursor IBeamCursor],
+            "m03_1_dedup: base mouseMoved + frame commit did NOT clobber uncovered slot IBeam");
+      prism_macos_host_stats_t st4 = prism_macos_host_get_stats(host);
+      CHECK(st4.native_slot_cursor_preserved_count >= 1,
+            "m03_1_dedup: native_slot_cursor_preserved_count >= 1 after frame commit");
+
+      [base_view resetCursorRects];
+      [base_view cursorUpdate:evCurExt];
+      CHECK_EQ_I32(prism_macos_host_apply_cursor_for_test(host, PRISM_CURSOR_ARROW), PRISM_OK,
+                   "m03_1_dedup: apply_cursor Arrow over uncovered slot");
+      CHECK([NSCursor currentCursor] == [NSCursor IBeamCursor],
+            "m03_1_dedup: resetCursorRects/cursorUpdate/apply_cursor preserved uncovered slot IBeam");
+      prism_macos_host_stats_t st5 = prism_macos_host_get_stats(host);
+      CHECK(st5.native_slot_cursor_preserved_count >= st4.native_slot_cursor_preserved_count + 2,
+            "m03_1_dedup: cursorUpdate + apply_cursor incremented preserved count");
+
+      /* 5. Move outside slot & overlay to Prism base chrome (350,300): Prism Arrow cursor takes over. */
+      NSEvent *evChrome = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
+                                             location:win_pt_chrome
+                                        modifierFlags:0
+                                            timestamp:13.0
+                                         windowNumber:[win windowNumber]
+                                              context:nil
+                                          eventNumber:107
+                                           clickCount:0
+                                             pressure:0.0];
+      NSEvent *evCurChrome = [NSEvent enterExitEventWithType:NSEventTypeCursorUpdate
+                                                    location:win_pt_chrome
+                                               modifierFlags:0
+                                                   timestamp:13.01
+                                                windowNumber:[win windowNumber]
+                                                     context:nil
+                                                 eventNumber:108
+                                              trackingNumber:1
+                                                    userData:NULL];
+      [base_view mouseMoved:evChrome];
+      if (vsync_mode) {
+        int32_t rendered = 0;
+        CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK,
+                     "m03_1_dedup: vsync tick over base chrome");
+      }
+      [base_view cursorUpdate:evCurChrome];
+      CHECK([NSCursor currentCursor] == [NSCursor arrowCursor],
+            "m03_1_dedup: base chrome restored arrowCursor");
+
+      /* 6. mouseExited: delivers PointerLeaveViewport cleanly. */
+      prism_macos_host_stats_t st_pre_exit = prism_macos_host_get_stats(host);
+      NSEvent *evExit = [NSEvent enterExitEventWithType:NSEventTypeMouseExited
+                                               location:win_pt_chrome
+                                          modifierFlags:0
+                                              timestamp:14.0
+                                           windowNumber:[win windowNumber]
+                                                context:nil
+                                            eventNumber:109
+                                         trackingNumber:1
+                                               userData:NULL];
+      [base_view mouseExited:evExit];
+      prism_macos_host_stats_t st_post_exit = prism_macos_host_get_stats(host);
+      CHECK_EQ_I32(st_post_exit.ns_mouse_events_handled, st_pre_exit.ns_mouse_events_handled + 1,
+                   "m03_1_dedup: mouseExited delivered cleanly");
+
+      /* 7. Teardown removes NSTrackingAreas on both PrismHostView and PrismOverlayHostView. */
+      NSView *retained_base = base_view;
+      NSView *retained_ov = overlay_view;
+      prism_session_diagnostics_t diag;
+      prism_macos_host_stats_t fstats;
+      CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &diag, &fstats), 0,
+                   "m03_1_dedup: destroy host zero text pool leaks");
+      CHECK_EQ_I32((int32_t)[[retained_base trackingAreas] count], 0,
+                   "m03_1_dedup: base_view trackingArea removed on destroy");
+      CHECK_EQ_I32((int32_t)[[retained_ov trackingAreas] count], 0,
+                   "m03_1_dedup: overlay_view trackingArea removed on destroy");
+      retained_base = nil;
+      retained_ov = nil;
+      CHECK_EQ_I32(diag.is_strictly_clean, 1, "m03_1_dedup: strictly clean");
+      CHECK_EQ_I32(fstats.reentrancy_errors, 0, "m03_1_dedup: zero reentrancy errors");
+    }
+  }
+  CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0,
+               "m03_1_dedup: clip views == 0");
+  CHECK_EQ_I32(prism_macos_text_global_live_count(), 0, "m03_1_dedup: ct_live == 0");
+  CHECK_EQ_I32(prism_macos_host_global_image_live_count(), 0, "m03_1_dedup: image_live == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m03_1_dedup: runtime_is_clean == 1");
+  printf("  [ok] m03_1_macos_sandwich_mouse_moved_dedup_and_native_slot_cursor_preservation (sync+vsync dedup=1x continuous=OK uncovered_slot_cursor=preserved overlay_takeover=OK exit=OK trackingAreas=0)\n");
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -17668,6 +18085,10 @@ int main(void) {
     test_m03_macos_overlay_hover_cursor_shield_and_tracking_area_lifecycle();
     /* M-04 (REQ-05, D-05, N-05): Hardware video BT.601/BT.709 color matrix, CVBufferSetAttachment & fallback */
     test_m04_macos_video_bt601_bt709_color_matrix_and_attachments();
+    /* PRISM-P1-01 (M-01.1): Run-Once first-frame 8-request lifecycle two-phase non-reentrant drain */
+    test_m01_1_macos_run_once_first_frame_lifecycle_two_phase_drain();
+    /* PRISM-P2-04 (M-03.1): Sandwich mouseMoved dedup, uncovered NativeSurfaceSlot cursor preservation & trackingArea cleanup */
+    test_m03_1_macos_sandwich_mouse_moved_dedup_and_native_slot_cursor_preservation();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();

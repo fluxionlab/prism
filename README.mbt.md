@@ -11,7 +11,7 @@
   <a href="#see-it-work">See it work</a> ·
   <a href="#what-you-get">What you get</a> ·
   <a href="#ship-an-app">Ship an app</a> ·
-  <a href="src/guide.mbt.md">Guide</a>
+  <a href="https://github.com/fluxionlab/prism/blob/main/src/guide.mbt.md">Guide</a>
 </p>
 
 ---
@@ -113,7 +113,7 @@ test "readme: click the button without opening a window" {
 
 ## Try the demo
 
-You need the MoonBit toolchain ([the version our CI uses](.github/workflows/ci.yml)), Node.js, and Xcode's command line tools on macOS or Visual Studio's C++ tools on Windows. prism and its four libraries are not on mooncakes.io yet, so check them out side by side:
+You need the MoonBit toolchain ([the version our CI uses](https://github.com/fluxionlab/prism/blob/main/.github/workflows/ci.yml)), Node.js, and Xcode's command line tools on macOS or Visual Studio's C++ tools on Windows. prism and its four libraries are not on mooncakes.io yet, so check them out side by side:
 
 ```bash
 for repo in prism delta layout locus headless; do
@@ -146,13 +146,13 @@ bash scripts/build-macos-app.sh \
   --out-dir ./dist
 ```
 
-`scripts/build-windows-app.sh` does the same for a Windows `.exe`. The [guide](src/guide.mbt.md#external-multi-package-moonmod-desktop-app--packaging-pipeline) shows the project layout and every option.
+`scripts/build-windows-app.sh` does the same for a Windows `.exe`. The [guide](https://github.com/fluxionlab/prism/blob/main/src/guide.mbt.md#external-multi-package-moonmod-desktop-app--packaging-pipeline) shows the project layout and every option.
 
 ## Status
 
 Version 0.1.0, under active development. Every push is built and tested on real macOS and Windows machines, including packaging a separate app. The API can still change before 1.0, and Linux desktops are not supported. [Tell us what you want to build](https://github.com/fluxionlab/prism/issues).
 
-More detail: [guide](src/guide.mbt.md) · [architecture](docs/desktop-architecture-overview.md) · [contributor rules](AGENTS.md)
+More detail: [guide](https://github.com/fluxionlab/prism/blob/main/src/guide.mbt.md) · [architecture](https://github.com/fluxionlab/prism/blob/main/docs/desktop-architecture-overview.md) · [contributor rules](https://github.com/fluxionlab/prism/blob/main/AGENTS.md)
 
 ## Part of FluxionLab
 

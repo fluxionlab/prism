@@ -30,6 +30,17 @@ pub fn SplitDirection::divider_cursor(
 }
 
 ///|
+fn sanitize_optional_max(v : Double?, min_bound : Double) -> Double? {
+  match v {
+    Some(m) => {
+      let cm = sanitize_non_negative(m)
+      Some(if cm < min_bound { min_bound } else { cm })
+    }
+    None => None
+  }
+}
+
+///|
 /// Configuration for `SplitPane`. All numeric dimensions are sanitized on
 /// construction so no `NaN`, infinite, or negative sizes are ever stored.
 #derive(Eq, Debug)
@@ -42,6 +53,7 @@ pub struct SplitPaneConfig {
   min_first : Double
   max_first : Double?
   min_second : Double
+  max_second : Double?
   divider_size : Double
   collapse_threshold : Double?
   clip_panes : Bool
@@ -61,6 +73,7 @@ pub fn SplitPaneConfig::new(
   min_first~ : Double = 0.0,
   max_first~ : Double? = None,
   min_second~ : Double = 0.0,
+  max_second~ : Double? = None,
   divider_size~ : Double = 6.0,
   collapse_threshold~ : Double? = None,
   clip_panes~ : Bool = true,
@@ -73,13 +86,8 @@ pub fn SplitPaneConfig::new(
   let clean_div = sanitize_non_negative(divider_size)
   let clean_min_first = sanitize_non_negative(min_first)
   let clean_min_second = sanitize_non_negative(min_second)
-  let clean_max_first = match max_first {
-    Some(m) => {
-      let cm = sanitize_non_negative(m)
-      Some(if cm < clean_min_first { clean_min_first } else { cm })
-    }
-    None => None
-  }
+  let clean_max_first = sanitize_optional_max(max_first, clean_min_first)
+  let clean_max_second = sanitize_optional_max(max_second, clean_min_second)
   let clean_initial = sanitize_non_negative(initial_size)
   let clean_default = match default_size {
     Some(d) => sanitize_non_negative(d)
@@ -105,6 +113,7 @@ pub fn SplitPaneConfig::new(
     min_first: clean_min_first,
     max_first: clean_max_first,
     min_second: clean_min_second,
+    max_second: clean_max_second,
     divider_size: clean_div,
     collapse_threshold: clean_collapse,
     clip_panes,
@@ -156,8 +165,8 @@ pub(all) struct SplitPaneGeometry {
 /// - `first_size + divider_size + second_size == total_primary`
 /// - When `allow_collapse` is `true` and `collapse_threshold == Some(t)` and
 ///   `requested_size < t`, snaps `first_size` to `0.0` (`collapsed = true`).
-/// - Otherwise clamps `first_size` to `[lo, hi]` respecting `min_first`,
-///   `max_first`, and `min_second`.
+/// - Otherwise clamps the sized pane to `[lo, hi]` respecting `min_first`,
+///   `max_first`, `min_second`, and `max_second`.
 pub fn compute_split_geometry(
   config : SplitPaneConfig,
   requested_size : Double,
@@ -214,17 +223,30 @@ pub fn compute_split_geometry(
         Some(m) => if m < hi_by_second { m } else { hi_by_second }
         None => hi_by_second
       }
-      let lo = if config.min_first > hi { hi } else { config.min_first }
+      let lo_from_max_second = match config.max_second {
+        Some(m) => if available > m { available - m } else { 0.0 }
+        None => 0.0
+      }
+      let raw_lo = if config.min_first > lo_from_max_second {
+        config.min_first
+      } else {
+        lo_from_max_second
+      }
+      let lo = if raw_lo > hi { hi } else { raw_lo }
       match (allow_collapse, config.collapse_threshold) {
         (true, Some(thresh)) if thresh > 0.0 && req < thresh => (0.0, true)
         _ => (clamp_double(req, lo, hi), false)
       }
     }
     Second => {
-      let hi_second = if available > config.min_first {
+      let hi_by_first = if available > config.min_first {
         available - config.min_first
       } else {
         0.0
+      }
+      let hi_second = match config.max_second {
+        Some(m) => if m < hi_by_first { m } else { hi_by_first }
+        None => hi_by_first
       }
       let lo_from_max_first = match config.max_first {
         Some(m) => if available > m { available - m } else { 0.0 }

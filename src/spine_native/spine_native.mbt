@@ -2711,6 +2711,27 @@ fn window_lifecycle_request_guarded(
 }
 
 ///|
+/// Drains any pending `WindowLifecycleRequest` items queued during Run-Once
+/// `root(ctx)` mount (before `attach_window_handle` installed the live hook)
+/// in FIFO order and forwards them to C `lcbs` strictly inside a safe frame
+/// render or event dispatch entry point (PRISM-P1-01, D-01).
+fn drain_window_lifecycle_guarded(
+  window_handle : UInt64,
+  handle : @wire.WindowHandle,
+) -> Unit {
+  match registry.desktop.drain_window_lifecycle_requests(handle) {
+    Ok(reqs) =>
+      for req in reqs {
+        if !registry.desktop.is_window_alive(handle) {
+          break
+        }
+        ignore(window_lifecycle_request_guarded(window_handle, req))
+      }
+    Err(_) => ()
+  }
+}
+
+///|
 fn attach_window_handle(handle : @wire.WindowHandle) -> UInt64 {
   let raw = handle.to_u64()
   let measurer = WindowTextMeasurer::new(raw)
@@ -4094,6 +4115,7 @@ pub fn window_render_frame(window_handle : UInt64) -> Int32 {
       emit_window_commit_guarded(window_handle, commit_bytes)
       emit_window_overlay_commit_guarded(window_handle, handle)
       emit_window_native_slot_guarded(window_handle, handle)
+      drain_window_lifecycle_guarded(window_handle, handle)
       emit_window_a11y_guarded(window_handle, handle)
       emit_window_menu_guarded(window_handle, handle)
       STATUS_OK
@@ -4138,7 +4160,10 @@ pub fn window_dispatch_event_only_wire(
   }
   match
     registry.desktop.dispatch_event_wire_only(handle, event_bytes, measurer) {
-    Ok(None) => STATUS_OK
+    Ok(None) => {
+      drain_window_lifecycle_guarded(window_handle, handle)
+      STATUS_OK
+    }
     Ok(Some(teardown_bytes)) => {
       if !registry.desktop.is_window_alive(handle) {
         registry.window_measurers.remove(window_handle)
@@ -4147,6 +4172,7 @@ pub fn window_dispatch_event_only_wire(
       emit_window_commit_guarded(window_handle, teardown_bytes)
       emit_window_overlay_commit_guarded(window_handle, handle)
       emit_window_native_slot_guarded(window_handle, handle)
+      drain_window_lifecycle_guarded(window_handle, handle)
       emit_window_a11y_guarded(window_handle, handle)
       emit_window_menu_guarded(window_handle, handle)
       STATUS_OK
@@ -4196,6 +4222,7 @@ pub fn window_dispatch_event_wire(
       emit_window_commit_guarded(window_handle, commit_bytes)
       emit_window_overlay_commit_guarded(window_handle, handle)
       emit_window_native_slot_guarded(window_handle, handle)
+      drain_window_lifecycle_guarded(window_handle, handle)
       emit_window_a11y_guarded(window_handle, handle)
       emit_window_menu_guarded(window_handle, handle)
       STATUS_OK
@@ -5086,9 +5113,104 @@ pub fn probe_configure_external_app(mode : Int32) -> Int32 {
     ignore(unregister_app_root_for_kind(102))
     clear_initial_window_config()
     STATUS_OK
+  } else if mode == 14 {
+    register_app_root(ctx => {
+      first_frame_lifecycle_probe_root(
+        ctx,
+        include_popups=true,
+        force_close=true,
+      )
+    })
+    ignore(unregister_app_root_for_kind(101))
+    ignore(unregister_app_root_for_kind(102))
+    clear_initial_window_config()
+    STATUS_OK
+  } else if mode == 15 {
+    register_app_root(ctx => {
+      first_frame_lifecycle_probe_root(
+        ctx,
+        include_popups=false,
+        force_close=false,
+      )
+    })
+    ignore(unregister_app_root_for_kind(101))
+    ignore(unregister_app_root_for_kind(102))
+    clear_initial_window_config()
+    STATUS_OK
   } else {
     ERR_INVALID_ARG
   }
+}
+
+///|
+/// Probe root synchronously emitting `WindowLifecycleRequest` variants inside
+/// Run-Once `root(ctx)` (before `attach_window_handle` installs the live hook)
+/// to verify two-phase non-reentrant first-frame drain across C11/macOS/Windows
+/// (`PRISM-P1-01`, `D-01`).
+fn first_frame_lifecycle_probe_root(
+  ctx : @app.ViewCtx,
+  include_popups~ : Bool,
+  force_close~ : Bool,
+) -> Unit {
+  @app.box(ctx)
+  ..style(
+    @layout.flex_column()
+    .with_size(
+      @layout.px(ctx.viewport_width()),
+      @layout.px(ctx.viewport_height()),
+    )
+    .with_padding(@layout.edges_uniform(8.0)),
+  )
+  ..children(body => {
+    @app.static_text(body, "FirstFrameLifecycleProbe").mount()
+    @app.native_slot(
+      body,
+      slot_id=1,
+      kind=@app.NativeSlotKind::ExternalView,
+      z_order=1,
+    )
+    ..style(@layout.block_style().with_size(@layout.px(160.0), @layout.px(64.0)))
+    .mount()
+  })
+  .mount()
+
+  ignore(ctx.request_set_window_title("RunOnce Title 标题 ✨"))
+  ignore(ctx.request_set_appearance(@app.WindowAppearance::Dark))
+  ignore(
+    ctx.request_open_window(
+      app_kind=@app.APP_KIND_COUNTER,
+      width=480.0,
+      height=320.0,
+      title="RunOnce Child 窗口",
+      flags=5,
+      spawn_token=0xDEAD1234BEEF5678UL,
+    ),
+  )
+  ignore(ctx.request_raise_window(ctx.window_handle()))
+  ignore(ctx.request_focus_native_slot(1))
+  if include_popups {
+    ignore(
+      ctx.request_open_child_popup(
+        popup_id=42,
+        x=16.0,
+        y=24.0,
+        width=180.0,
+        height=96.0,
+        flags=1,
+      ),
+    )
+    ignore(
+      ctx.request_update_child_popup_frame(
+        popup_id=42,
+        x=28.0,
+        y=36.0,
+        width=210.0,
+        height=110.0,
+        visible=true,
+      ),
+    )
+  }
+  ignore(ctx.request_close_window(force=force_close))
 }
 
 ///|

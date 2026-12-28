@@ -106,7 +106,7 @@ pub fn root_by_kind(Int32) -> ((ViewCtx) -> Unit)?
 
 pub fn scroll_view(ViewCtx, config~ : @widgets.ScrollViewConfig, on_scroll? : ((Double, Double) -> Unit)?, on_cursor_change? : ((@wire.CursorKind) -> Unit)?, viewport_size? : () -> (Double, Double), content? : (ViewCtx) -> Unit) -> Result[@widgets.ScrollView, @widgets.WidgetError]
 
-pub fn split_pane(ViewCtx, config~ : @widgets.SplitPaneConfig, on_change? : ((@widgets.SplitPaneGeometry) -> Unit)?, container_size? : () -> (Double, Double), pane_a? : (ViewCtx) -> Unit, pane_b? : (ViewCtx) -> Unit) -> Result[@widgets.SplitPane, @widgets.WidgetError]
+pub fn split_pane(ViewCtx, config~ : @widgets.SplitPaneConfig, max_second? : Double?, on_change? : ((@widgets.SplitPaneGeometry) -> Unit)?, container_size? : () -> (Double, Double), pane_a? : (ViewCtx) -> Unit, pane_b? : (ViewCtx) -> Unit) -> Result[@widgets.SplitPane, @widgets.WidgetError]
 
 pub fn static_text(ViewCtx, String, text_style? : @text.TextStyle, color? : @math.Color) -> TextBuilder
 
@@ -249,12 +249,15 @@ pub fn BoxBuilder::bind_style(Self, () -> @style.BoxStyle) -> Unit
 pub fn BoxBuilder::bind_visual(Self, () -> @primitive.NodeVisual) -> Unit
 pub fn BoxBuilder::children(Self, (ViewCtx) -> Unit) -> Unit
 pub fn BoxBuilder::cursor(Self, @wire.CursorKind) -> Unit
+pub fn BoxBuilder::focus_group(Self) -> @focus.FocusId
+pub fn BoxBuilder::focusable(Self, Bool) -> Unit
 pub fn BoxBuilder::handle(Self) -> Self
 pub fn BoxBuilder::layout_node(Self) -> @geom.LayoutNodeId
 pub fn BoxBuilder::mount(Self) -> Unit
 pub fn BoxBuilder::on_pointer(Self, @input.PointerEventKind, (@input.PointerEventContext) -> Unit) -> Unit
 pub fn BoxBuilder::scene_node(Self) -> @math.SceneNodeId
 pub fn BoxBuilder::style(Self, @style.BoxStyle) -> Unit
+pub fn BoxBuilder::tab_index(Self, Int32) -> Unit
 pub fn BoxBuilder::visual(Self, @primitive.NodeVisual) -> Unit
 
 pub struct ButtonBuilder {
@@ -527,6 +530,7 @@ pub struct MountedTextEditor {
 pub fn MountedTextEditor::bind_secure(Self, () -> Bool) -> Unit
 pub fn MountedTextEditor::bind_style(Self, () -> @editor.EditorViewStyle) -> Unit
 pub fn MountedTextEditor::bind_value(Self, () -> String) -> Unit
+pub fn MountedTextEditor::dispose(Self) -> Unit
 pub fn MountedTextEditor::handle(Self) -> Self
 pub fn MountedTextEditor::mount(Self) -> Unit
 pub fn MountedTextEditor::on_change(Self, (String) -> Unit) -> Unit
@@ -534,6 +538,7 @@ pub fn MountedTextEditor::on_focus(Self, (Bool) -> Unit) -> Unit
 pub fn MountedTextEditor::on_input(Self, (String) -> Unit) -> Unit
 pub fn MountedTextEditor::on_key(Self, (@focus.KeyEventContext) -> Unit, kind? : @focus.KeyEventKind, capture? : Bool) -> Unit
 pub fn MountedTextEditor::on_submit(Self, () -> Unit) -> Unit
+pub fn MountedTextEditor::resync_bound_value(Self) -> Bool
 pub fn MountedTextEditor::secure(Self, Bool) -> Unit
 
 pub struct MultiWindowVirtualHost {
@@ -723,7 +728,7 @@ pub fn ViewCtx::pointer_router(Self) -> @input.PointerRouter
 pub fn ViewCtx::push_focus_trap(Self, @focus.FocusId, initial_focus? : @focus.FocusId, restore_on_pop? : Bool, block_global_shortcuts? : Bool, scope? : @core.OwnerScope) -> @focus.TrapId
 pub fn ViewCtx::read_clipboard(Self) -> String?
 pub fn ViewCtx::register_a11y(Self, @a11y.A11yNodeOptions, parent? : @a11y.A11yNodeId, index? : Int32, on_action? : (@a11y.A11yAction) -> Bool, scope? : @core.OwnerScope) -> @a11y.A11yNodeId
-pub fn ViewCtx::register_command_shortcut(Self, @focus.ShortcutCombo, (@focus.ShortcutContext) -> Unit, target? : @focus.ShortcutScope, priority? : Int32, ignore_during_ime? : Bool, scope? : @core.OwnerScope) -> @focus.ShortcutId
+pub fn ViewCtx::register_command_shortcut(Self, @focus.ShortcutCombo, (@focus.ShortcutContext) -> Unit, target? : @focus.ShortcutScope, phase? : @focus.ShortcutPhase, priority? : Int32, ignore_during_ime? : Bool, scope? : @core.OwnerScope) -> @focus.ShortcutId
 pub fn ViewCtx::register_editor(Self, @focus.FocusId, @editor.TextEditorView, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::register_focus_node(Self, parent? : @focus.FocusId, focusable? : Bool, enabled? : Bool, visible? : Bool, tab_index? : Int32, key? : String, scene_node? : @math.SceneNodeId, fallback? : @focus.FocusId, scope? : @core.OwnerScope) -> @focus.FocusId
 pub fn ViewCtx::register_image_encoded(Self, Bytes, id? : @primitive.ImageId, scope? : @core.OwnerScope) -> Result[@primitive.ImageId, ImageError]
@@ -731,7 +736,7 @@ pub fn ViewCtx::register_image_file(Self, String, id? : @primitive.ImageId, scop
 pub fn ViewCtx::register_image_rgba8(Self, width~ : Int32, height~ : Int32, Bytes, stride? : Int32, id? : @primitive.ImageId, scope? : @core.OwnerScope) -> Result[@primitive.ImageId, ImageError]
 pub fn ViewCtx::register_overlay_layer(Self, @widgets.OverlayLayer, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::register_scroll_view(Self, @widgets.ScrollView, scope? : @core.OwnerScope) -> Unit
-pub fn ViewCtx::register_shortcut(Self, @focus.ShortcutCombo, (@focus.ShortcutContext) -> Unit, target? : @focus.ShortcutScope, priority? : Int32, ignore_during_ime? : Bool, editor_filter? : @focus.EditorShortcutFilter, scope? : @core.OwnerScope) -> @focus.ShortcutId
+pub fn ViewCtx::register_shortcut(Self, @focus.ShortcutCombo, (@focus.ShortcutContext) -> Unit, target? : @focus.ShortcutScope, phase? : @focus.ShortcutPhase, priority? : Int32, ignore_during_ime? : Bool, editor_filter? : @focus.EditorShortcutFilter, scope? : @core.OwnerScope) -> @focus.ShortcutId
 pub fn ViewCtx::register_tooltip(Self, @widgets.Tooltip, scope? : @core.OwnerScope) -> Unit
 pub fn ViewCtx::release_image(Self, @primitive.ImageId) -> Bool
 pub fn ViewCtx::request_close_window(Self, force? : Bool) -> Bool

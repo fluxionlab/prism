@@ -275,7 +275,7 @@ pub fn TextEditorView::move_up(Self, extend_selection? : Bool, query? : &@text.T
 pub fn TextEditorView::move_word_left(Self, extend_selection? : Bool) -> Bool
 pub fn TextEditorView::move_word_right(Self, extend_selection? : Bool) -> Bool
 pub fn TextEditorView::needs_visual_sync(Self) -> Bool
-pub fn TextEditorView::new(@core.Runtime, @layout.LayoutEngine, @scene.SceneGraph, @input.PointerRouter, &@text.TextLayoutQuery, state? : TextEditorState, style? : EditorViewStyle, layout_parent? : @geom.LayoutNodeId, scene_parent? : @math.SceneNodeId, focus_manager? : @focus.FocusManager, focus_node? : @focus.FocusId, focused? : Bool, scope? : @core.OwnerScope) -> Self
+pub fn TextEditorView::new(@core.Runtime, @layout.LayoutEngine, @scene.SceneGraph, @input.PointerRouter, &@text.TextLayoutQuery, state? : TextEditorState, style? : EditorViewStyle, layout_parent? : @geom.LayoutNodeId, scene_parent? : @math.SceneNodeId, focus_manager? : @focus.FocusManager, focus_node? : @focus.FocusId, focused? : Bool, scope? : @core.OwnerScope, dispose_owner_scope? : Bool) -> Self
 pub fn TextEditorView::paste(Self, String) -> Bool
 pub fn TextEditorView::redo(Self) -> Bool
 pub fn TextEditorView::release_active_capture(Self) -> Unit

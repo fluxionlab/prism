@@ -10730,6 +10730,315 @@ static void test_m02_bridge_is_in_dispatch_depth_and_error_paths(void) {
          ctx.a11y_calls, ctx.menu_calls, ctx.lifecycle_calls);
 }
 
+/* ---- PRISM-P1-01 (M-01.1): Run-Once first-frame lifecycle two-phase drain ---- */
+
+typedef struct p1_01_c11_rec {
+  int32_t native_slot_updates;
+  int32_t first_life_saw_slot_updates;
+  int32_t seq[16];
+  int32_t seq_len;
+  int32_t set_title_calls;
+  int32_t set_appearance_calls;
+  int32_t set_appearance_tag;
+  int32_t open_window_calls;
+  int32_t open_window_kind;
+  double open_window_w;
+  double open_window_h;
+  uint32_t open_window_flags;
+  uint64_t open_window_token;
+  int32_t raise_window_calls;
+  uint64_t raised_target;
+  int32_t focus_slot_calls;
+  int32_t focused_slot_id;
+  int32_t open_popup_calls;
+  int32_t open_popup_id;
+  int32_t update_popup_calls;
+  int32_t update_popup_id;
+  int32_t update_popup_visible;
+  int32_t close_window_calls;
+  int32_t close_window_force;
+  int32_t in_dispatch_ok;
+  int32_t reentrancy_ok;
+  int32_t total_life_calls;
+} p1_01_c11_rec_t;
+
+static void p1_01_record_event(p1_01_c11_rec_t *r, uint64_t wh, int32_t kind) {
+  if (r->total_life_calls == 0) {
+    r->first_life_saw_slot_updates = r->native_slot_updates;
+  }
+  r->total_life_calls += 1;
+  if (r->seq_len < 16) {
+    r->seq[r->seq_len++] = kind;
+  }
+  if (prism_bridge_is_in_dispatch() == 1) {
+    r->in_dispatch_ok += 1;
+  }
+  if (prism_bridge_window_render_frame(wh) == PRISM_ERR_REENTRANCY) {
+    r->reentrancy_ok += 1;
+  }
+}
+
+static void p1_01_on_native_slot_update(
+    void *user_data,
+    uint64_t window_handle,
+    const uint8_t *slot_bytes,
+    int32_t slot_len) {
+  (void)window_handle;
+  (void)slot_bytes;
+  (void)slot_len;
+  p1_01_c11_rec_t *r = (p1_01_c11_rec_t *)user_data;
+  r->native_slot_updates += 1;
+}
+
+static int32_t p1_01_on_set_title(
+    void *user_data,
+    uint64_t wh,
+    const uint16_t *title_utf16,
+    int32_t title_utf16_len) {
+  (void)title_utf16;
+  (void)title_utf16_len;
+  p1_01_c11_rec_t *r = (p1_01_c11_rec_t *)user_data;
+  r->set_title_calls += 1;
+  p1_01_record_event(r, wh, 1);
+  return PRISM_OK;
+}
+
+static int32_t p1_01_on_set_appearance(void *user_data, uint64_t wh, int32_t tag) {
+  p1_01_c11_rec_t *r = (p1_01_c11_rec_t *)user_data;
+  r->set_appearance_calls += 1;
+  r->set_appearance_tag = tag;
+  p1_01_record_event(r, wh, 2);
+  return PRISM_OK;
+}
+
+static int32_t p1_01_on_open_window_with_token(
+    void *user_data,
+    uint64_t wh,
+    int32_t app_kind,
+    double width,
+    double height,
+    const uint16_t *title_utf16,
+    int32_t title_utf16_len,
+    uint32_t flags,
+    uint64_t spawn_token) {
+  (void)title_utf16;
+  (void)title_utf16_len;
+  p1_01_c11_rec_t *r = (p1_01_c11_rec_t *)user_data;
+  r->open_window_calls += 1;
+  r->open_window_kind = app_kind;
+  r->open_window_w = width;
+  r->open_window_h = height;
+  r->open_window_flags = flags;
+  r->open_window_token = spawn_token;
+  p1_01_record_event(r, wh, 3);
+  return PRISM_OK;
+}
+
+static int32_t p1_01_on_raise_window(
+    void *user_data,
+    uint64_t wh,
+    uint64_t target_window_handle) {
+  p1_01_c11_rec_t *r = (p1_01_c11_rec_t *)user_data;
+  r->raise_window_calls += 1;
+  r->raised_target = target_window_handle;
+  p1_01_record_event(r, wh, 4);
+  return PRISM_OK;
+}
+
+static int32_t p1_01_on_focus_native_slot(
+    void *user_data,
+    uint64_t wh,
+    int32_t slot_id) {
+  p1_01_c11_rec_t *r = (p1_01_c11_rec_t *)user_data;
+  r->focus_slot_calls += 1;
+  r->focused_slot_id = slot_id;
+  p1_01_record_event(r, wh, 5);
+  return PRISM_OK;
+}
+
+static int32_t p1_01_on_open_child_popup(
+    void *user_data,
+    uint64_t wh,
+    int32_t popup_id,
+    double x,
+    double y,
+    double width,
+    double height,
+    uint32_t flags) {
+  (void)x;
+  (void)y;
+  (void)width;
+  (void)height;
+  (void)flags;
+  p1_01_c11_rec_t *r = (p1_01_c11_rec_t *)user_data;
+  r->open_popup_calls += 1;
+  r->open_popup_id = popup_id;
+  p1_01_record_event(r, wh, 6);
+  return PRISM_OK;
+}
+
+static int32_t p1_01_on_update_child_popup_frame(
+    void *user_data,
+    uint64_t wh,
+    int32_t popup_id,
+    double x,
+    double y,
+    double width,
+    double height,
+    int32_t visible) {
+  (void)x;
+  (void)y;
+  (void)width;
+  (void)height;
+  p1_01_c11_rec_t *r = (p1_01_c11_rec_t *)user_data;
+  r->update_popup_calls += 1;
+  r->update_popup_id = popup_id;
+  r->update_popup_visible = visible;
+  p1_01_record_event(r, wh, 7);
+  return PRISM_OK;
+}
+
+static int32_t p1_01_on_close_window(
+    void *user_data,
+    uint64_t wh,
+    int32_t force) {
+  p1_01_c11_rec_t *r = (p1_01_c11_rec_t *)user_data;
+  r->close_window_calls += 1;
+  r->close_window_force = force;
+  p1_01_record_event(r, wh, 8);
+  return PRISM_OK;
+}
+
+static void test_m01_1_run_once_first_frame_lifecycle_drain(void) {
+  /* Part A: Frame 0 render_frame drains all 8 Run-Once requests strictly AFTER native slots, once only. */
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(14), PRISM_OK,
+               "p1_01 c11 A: configure mode 14");
+  mw_win_ctx_t wctx;
+  mw_win_ctx_init(&wctx, 300);
+  prism_window_callbacks_t wcb = {
+      &wctx, mw_cb_measure_text, mw_cb_release_layout_text, mw_cb_on_frame_commit};
+  uint64_t wh = PRISM_INVALID_WINDOW_HANDLE;
+  CHECK_EQ_I32(
+      prism_bridge_window_create_app_with_token(
+          420.0, 260.0, 1.0, PRISM_PLATFORM_MACOS, 0x1234ULL, &wcb, &wh),
+      PRISM_OK, "p1_01 c11 A: create window");
+
+  p1_01_c11_rec_t rec;
+  memset(&rec, 0, sizeof(rec));
+  prism_window_native_slot_callbacks_t nscb = {&rec, p1_01_on_native_slot_update};
+  prism_window_lifecycle_callbacks_t lcb;
+  memset(&lcb, 0, sizeof(lcb));
+  lcb.user_data = &rec;
+  lcb.request_set_window_title = p1_01_on_set_title;
+  lcb.request_set_window_appearance = p1_01_on_set_appearance;
+  lcb.request_open_window_with_token = p1_01_on_open_window_with_token;
+  lcb.request_raise_window = p1_01_on_raise_window;
+  lcb.request_focus_native_slot = p1_01_on_focus_native_slot;
+  lcb.request_open_child_popup = p1_01_on_open_child_popup;
+  lcb.request_update_child_popup_frame = p1_01_on_update_child_popup_frame;
+  lcb.request_close_window = p1_01_on_close_window;
+  CHECK_EQ_I32(prism_bridge_window_set_native_slot_callbacks(wh, &nscb), PRISM_OK,
+               "p1_01 c11 A: set native slot cb");
+  CHECK_EQ_I32(prism_bridge_window_set_lifecycle_callbacks(wh, &lcb), PRISM_OK,
+               "p1_01 c11 A: set lifecycle cb");
+  /* Must NOT drain prematurely during create/attach/set_lifecycle_callbacks. */
+  CHECK_EQ_I32(rec.total_life_calls, 0, "p1_01 c11 A: 0 lifecycle calls before frame 0");
+
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "p1_01 c11 A: render frame 0");
+  CHECK_EQ_I32(prism_bridge_window_ack_frame(wh, wctx.last_frame_seq), PRISM_OK, "p1_01 c11 A: ack frame 0");
+  CHECK_EQ_I32(rec.total_life_calls, 8, "p1_01 c11 A: all 8 Run-Once lifecycle requests drained on frame 0");
+  CHECK(rec.first_life_saw_slot_updates >= 1, "p1_01 c11 A: lifecycle drained AFTER native_slot update");
+  CHECK_EQ_I32(rec.set_title_calls, 1, "p1_01 c11 A: SetWindowTitle == 1");
+  CHECK_EQ_I32(rec.set_appearance_calls, 1, "p1_01 c11 A: SetWindowAppearance == 1");
+  CHECK_EQ_I32(rec.set_appearance_tag, PRISM_WINDOW_APPEARANCE_DARK, "p1_01 c11 A: appearance == Dark");
+  CHECK_EQ_I32(rec.open_window_calls, 1, "p1_01 c11 A: OpenWindow == 1");
+  CHECK_EQ_I32(rec.open_window_kind, PRISM_APP_KIND_COUNTER, "p1_01 c11 A: OpenWindow app_kind");
+  CHECK(rec.open_window_token == 0xDEAD1234BEEF5678ULL, "p1_01 c11 A: OpenWindow spawn_token");
+  CHECK_EQ_I32(rec.raise_window_calls, 1, "p1_01 c11 A: RaiseWindow == 1");
+  CHECK(rec.raised_target == wh, "p1_01 c11 A: RaiseWindow target == self handle");
+  CHECK_EQ_I32(rec.focus_slot_calls, 1, "p1_01 c11 A: FocusNativeSlot == 1");
+  CHECK_EQ_I32(rec.focused_slot_id, 1, "p1_01 c11 A: FocusNativeSlot id == 1");
+  CHECK_EQ_I32(rec.open_popup_calls, 1, "p1_01 c11 A: OpenChildPopup == 1");
+  CHECK_EQ_I32(rec.open_popup_id, 42, "p1_01 c11 A: OpenChildPopup id == 42");
+  CHECK_EQ_I32(rec.update_popup_calls, 1, "p1_01 c11 A: UpdateChildPopupFrame == 1");
+  CHECK_EQ_I32(rec.update_popup_id, 42, "p1_01 c11 A: UpdateChildPopupFrame id == 42");
+  CHECK_EQ_I32(rec.update_popup_visible, 1, "p1_01 c11 A: UpdateChildPopupFrame visible == 1");
+  CHECK_EQ_I32(rec.close_window_calls, 1, "p1_01 c11 A: CloseWindow == 1");
+  CHECK_EQ_I32(rec.close_window_force, 1, "p1_01 c11 A: CloseWindow force == 1");
+  CHECK_EQ_I32(rec.in_dispatch_ok, 8, "p1_01 c11 A: all 8 saw is_in_dispatch == 1");
+  CHECK_EQ_I32(rec.reentrancy_ok, 8, "p1_01 c11 A: all 8 enforced PRISM_ERR_REENTRANCY");
+  for (int i = 0; i < 8; i++) {
+    CHECK_EQ_I32(rec.seq[i], i + 1, "p1_01 c11 A: strict FIFO order 1..8");
+  }
+  /* Frame 1 must not replay any drained requests. */
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "p1_01 c11 A: render frame 1");
+  CHECK_EQ_I32(prism_bridge_window_ack_frame(wh, wctx.last_frame_seq), PRISM_OK, "p1_01 c11 A: ack frame 1");
+  CHECK_EQ_I32(rec.total_life_calls, 8, "p1_01 c11 A: zero duplicate replay on frame 1");
+  CHECK_EQ_I32(prism_bridge_window_destroy(wh), PRISM_OK, "p1_01 c11 A: destroy");
+  CHECK_EQ_I32((int32_t)prism_text_pool_deinit(&wctx.pool), 0, "p1_01 c11 A: pool clean");
+
+  /* Part B: dispatch_event_only (Ok(None) path) before frame 0 drains all 8 exactly once. */
+  mw_win_ctx_t wctx_b;
+  mw_win_ctx_init(&wctx_b, 301);
+  prism_window_callbacks_t wcb_b = {
+      &wctx_b, mw_cb_measure_text, mw_cb_release_layout_text, mw_cb_on_frame_commit};
+  uint64_t wh_b = PRISM_INVALID_WINDOW_HANDLE;
+  CHECK_EQ_I32(
+      prism_bridge_window_create_app_with_token(
+          420.0, 260.0, 1.0, PRISM_PLATFORM_WINDOWS, 0x5678ULL, &wcb_b, &wh_b),
+      PRISM_OK, "p1_01 c11 B: create window");
+  p1_01_c11_rec_t rec_b;
+  memset(&rec_b, 0, sizeof(rec_b));
+  lcb.user_data = &rec_b;
+  CHECK_EQ_I32(prism_bridge_window_set_lifecycle_callbacks(wh_b, &lcb), PRISM_OK,
+               "p1_01 c11 B: set lifecycle cb");
+  CHECK_EQ_I32(rec_b.total_life_calls, 0, "p1_01 c11 B: 0 calls before dispatch_event_only");
+  prism_host_event_t ev_move = prism_event_pointer_move(0, 10.0, 10.0, 0);
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event_only(wh_b, &ev_move), PRISM_OK,
+               "p1_01 c11 B: dispatch_event_only");
+  CHECK_EQ_I32(rec_b.total_life_calls, 8, "p1_01 c11 B: Ok(None) drained all 8 requests");
+  CHECK_EQ_I32(prism_bridge_window_render_frame(wh_b), PRISM_OK, "p1_01 c11 B: render after drain");
+  CHECK_EQ_I32(prism_bridge_window_ack_frame(wh_b, wctx_b.last_frame_seq), PRISM_OK, "p1_01 c11 B: ack");
+  CHECK_EQ_I32(rec_b.total_life_calls, 8, "p1_01 c11 B: zero duplicate replay after render");
+  CHECK_EQ_I32(prism_bridge_window_destroy(wh_b), PRISM_OK, "p1_01 c11 B: destroy");
+  CHECK_EQ_I32((int32_t)prism_text_pool_deinit(&wctx_b.pool), 0, "p1_01 c11 B: pool clean");
+
+  /* Part C: dispatch_event before frame 0 (mode 15: 6 cross-platform requests, force=false). */
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(15), PRISM_OK,
+               "p1_01 c11 C: configure mode 15");
+  mw_win_ctx_t wctx_c;
+  mw_win_ctx_init(&wctx_c, 302);
+  prism_window_callbacks_t wcb_c = {
+      &wctx_c, mw_cb_measure_text, mw_cb_release_layout_text, mw_cb_on_frame_commit};
+  uint64_t wh_c = PRISM_INVALID_WINDOW_HANDLE;
+  CHECK_EQ_I32(
+      prism_bridge_window_create_app_with_token(
+          420.0, 260.0, 1.0, PRISM_PLATFORM_WINDOWS, 0x9ABCULL, &wcb_c, &wh_c),
+      PRISM_OK, "p1_01 c11 C: create window");
+  p1_01_c11_rec_t rec_c;
+  memset(&rec_c, 0, sizeof(rec_c));
+  nscb.user_data = &rec_c;
+  lcb.user_data = &rec_c;
+  CHECK_EQ_I32(prism_bridge_window_set_native_slot_callbacks(wh_c, &nscb), PRISM_OK,
+               "p1_01 c11 C: set native slot cb");
+  CHECK_EQ_I32(prism_bridge_window_set_lifecycle_callbacks(wh_c, &lcb), PRISM_OK,
+               "p1_01 c11 C: set lifecycle cb");
+  CHECK_EQ_I32(rec_c.total_life_calls, 0, "p1_01 c11 C: 0 calls before dispatch_event");
+  CHECK_EQ_I32(prism_bridge_window_dispatch_event(wh_c, &ev_move), PRISM_OK,
+               "p1_01 c11 C: dispatch_event");
+  CHECK_EQ_I32(prism_bridge_window_ack_frame(wh_c, wctx_c.last_frame_seq), PRISM_OK, "p1_01 c11 C: ack");
+  CHECK_EQ_I32(rec_c.total_life_calls, 6, "p1_01 c11 C: all 6 requests drained");
+  CHECK(rec_c.first_life_saw_slot_updates >= 1, "p1_01 c11 C: drained AFTER native_slot update");
+  CHECK_EQ_I32(rec_c.close_window_calls, 1, "p1_01 c11 C: CloseWindow == 1");
+  CHECK_EQ_I32(rec_c.close_window_force, 0, "p1_01 c11 C: CloseWindow force == 0");
+  CHECK_EQ_I32(prism_bridge_window_destroy(wh_c), PRISM_OK, "p1_01 c11 C: destroy");
+  CHECK_EQ_I32((int32_t)prism_text_pool_deinit(&wctx_c.pool), 0, "p1_01 c11 C: pool clean");
+
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(0), PRISM_OK, "p1_01 c11: reset mode 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "p1_01 c11: runtime strictly clean");
+  printf("  [ok] m01_1_run_once_first_frame_lifecycle_drain (render_frame=8/8 dispatch_only=8/8 dispatch_event=6/6 fifo=OK reentrancy=OK)\n");
+}
+
 int main(void) {
   test_runtime_and_vtable_boundaries();
   test_utf16_embedded_nul_and_emoji_roundtrip();
@@ -10783,6 +11092,7 @@ int main(void) {
   test_m03_prms_decoder_and_slot_tree_transactional();
   test_m03_native_slot_roundtrip_reentrancy_and_200_round_stress();
   test_m04_a11y_identifier_prma_roundtrip_unicode_and_adversarial();
+  test_m01_1_run_once_first_frame_lifecycle_drain();
   test_m02_c11_endurance_200_rounds_and_rss_steady_state();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
@@ -10819,7 +11129,7 @@ int main(void) {
     fprintf(stderr, "C11_ROUNDTRIP_FAILED failures=%d\n", g_failures);
     return 1;
   }
-  printf("C11_ROUNDTRIP_PASS tests=53 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0 slot_live=0\n",
+  printf("C11_ROUNDTRIP_PASS tests=54 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0 slot_live=0\n",
          (long long)rc.moonbit_init_calls,
          (long long)rc.bytes_alloc_count,
          (long long)rc.bytes_decref_count);

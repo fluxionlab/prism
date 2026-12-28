@@ -532,7 +532,7 @@ pub fn AppSession::new_with_runtime(
     delegated_scroll_parent: false,
   }
   root_scope.with_scope(() => root(ctx))
-  scheduler.flush()
+  core.focus.with_deferred_focus_fallback(() => scheduler.flush())
   {
     core,
     root_scope,
@@ -944,6 +944,19 @@ fn LayoutConvergenceTotals::add_pass(
 }
 
 ///|
+fn AppSession::prepare_overlay_auto_size(self : AppSession) -> Unit {
+  if self.core.overlay_layers.is_empty() {
+    return
+  }
+  let layers = self.core.overlay_layers.copy()
+  for entry in layers {
+    if !entry.layer.is_disposed() {
+      entry.layer.prepare_auto_sized_overlays()
+    }
+  }
+}
+
+///|
 fn AppSession::sync_overlay_auto_size(self : AppSession) -> Bool {
   if self.core.overlay_layers.is_empty() {
     return false
@@ -986,6 +999,7 @@ fn AppSession::compute_layout_with_convergence(
     upserts: 0L,
     patches: 0L,
   }
+  self.prepare_overlay_auto_size()
   let pass0_result = self.core.layout.compute_incremental(
     self.root_layout,
     space_w,
@@ -1017,7 +1031,10 @@ fn AppSession::compute_layout_with_convergence(
       if eligible_count == 0 || total_changed <= 0 {
         break
       }
-      self.core.scheduler.flush()
+      self.core.focus.with_deferred_focus_fallback(() => {
+        self.core.scheduler.flush()
+      })
+      self.prepare_overlay_auto_size()
       let pass_result = self.core.layout.compute_incremental(
         self.root_layout,
         space_w,
@@ -1033,11 +1050,13 @@ fn AppSession::compute_layout_with_convergence(
     }
   }
   if !self.core.overlay_layers.is_empty() {
-    for _ov_pass = 0; _ov_pass < 2; _ov_pass = _ov_pass + 1 {
+    for _ov_pass = 0; _ov_pass < 3; _ov_pass = _ov_pass + 1 {
       if !self.sync_overlay_auto_size() {
         break
       }
-      self.core.scheduler.flush()
+      self.core.focus.with_deferred_focus_fallback(() => {
+        self.core.scheduler.flush()
+      })
       let pass_result = self.core.layout.compute_incremental(
         self.root_layout,
         space_w,
@@ -1092,7 +1111,9 @@ pub fn AppSession::render_frame_wire(
       self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
     }
   }
-  self.core.scheduler.flush()
+  self.core.focus.with_deferred_focus_fallback(() => {
+    self.core.scheduler.flush()
+  })
   let w = self.core.viewport_w.peek()
   let h = self.core.viewport_h.peek()
   let scale = self.core.scale_factor.peek()
@@ -1122,7 +1143,9 @@ pub fn AppSession::render_frame_wire(
       self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
     }
   }
-  self.core.scheduler.flush()
+  self.core.focus.with_deferred_focus_fallback(() => {
+    self.core.scheduler.flush()
+  })
   let viewport = @locus.Rect::new(0.0, 0.0, w, h)
   if self.needs_initial_full_dirty {
     self.core.scene.mark_full_viewport_dirty()
@@ -1151,7 +1174,9 @@ pub fn AppSession::render_frame_wire(
           self.pending_commit = None
           self.core.scene.mark_full_viewport_dirty()
         }
-        self.core.scheduler.flush()
+        self.core.focus.with_deferred_focus_fallback(() => {
+          self.core.scheduler.flush()
+        })
         if self.has_pending_overlay_auto_size() {
           ignore(
             self.compute_layout_with_convergence(
@@ -1197,7 +1222,9 @@ pub fn AppSession::render_frame_wire(
           self.core.scene.mark_full_viewport_dirty()
           self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
         }
-        self.core.scheduler.flush()
+        self.core.focus.with_deferred_focus_fallback(() => {
+          self.core.scheduler.flush()
+        })
         if self.has_pending_overlay_auto_size() {
           ignore(
             self.compute_layout_with_convergence(

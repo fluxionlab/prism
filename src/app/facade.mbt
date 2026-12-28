@@ -704,10 +704,11 @@ pub fn ViewCtx::child_ctx(
     Some(s) => s
     None => self.owner
   }
+  let effective_a11y_parent = self.parent_a11y()
   if !resolved_scope.is_alive() {
     let next_a11y_parent = match a11y_parent {
       Some(a) => a
-      None => self.parent_a11y
+      None => effective_a11y_parent
     }
     return {
       core,
@@ -733,9 +734,9 @@ pub fn ViewCtx::child_ctx(
     core.scene_slot_root_for(scene_parent).append_group(core)
   }
   let (next_a11y_parent, next_a11y_slot) = match a11y_parent {
-    Some(a) if a != self.parent_a11y =>
+    Some(a) if a != effective_a11y_parent =>
       (a, core.a11y_slot_root_for(a).append_group(core))
-    _ => (self.parent_a11y, self.a11y_slot.append_group(core))
+    _ => (effective_a11y_parent, self.a11y_slot.append_group(core))
   }
   let next_focus_parent = register_focus_group(
     core,
@@ -826,6 +827,7 @@ pub fn ViewCtx::register_shortcut(
   combo : @focus.ShortcutCombo,
   handler : (@focus.ShortcutContext) -> Unit,
   target~ : @focus.ShortcutScope = @focus.ShortcutScope::Global,
+  phase~ : @focus.ShortcutPhase = @focus.ShortcutPhase::BeforeCapture,
   priority~ : Int32 = 0,
   ignore_during_ime~ : Bool = true,
   editor_filter~ : @focus.EditorShortcutFilter = @focus.EditorShortcutFilter::AllowAll,
@@ -839,6 +841,7 @@ pub fn ViewCtx::register_shortcut(
     combo,
     handler,
     target~,
+    phase~,
     priority~,
     ignore_during_ime~,
     editor_filter~,
@@ -855,6 +858,7 @@ pub fn ViewCtx::register_command_shortcut(
   combo : @focus.ShortcutCombo,
   handler : (@focus.ShortcutContext) -> Unit,
   target~ : @focus.ShortcutScope = @focus.ShortcutScope::Global,
+  phase~ : @focus.ShortcutPhase = @focus.ShortcutPhase::BeforeCapture,
   priority~ : Int32 = 0,
   ignore_during_ime~ : Bool = true,
   scope? : @delta.OwnerScope,
@@ -863,6 +867,7 @@ pub fn ViewCtx::register_command_shortcut(
     combo,
     handler,
     target~,
+    phase~,
     priority~,
     ignore_during_ime~,
     editor_filter=@focus.EditorShortcutFilter::AllowPrimaryCommandOnly,
@@ -931,14 +936,39 @@ pub fn menu_bar(ctx : ViewCtx) -> @shell.MenuBar {
 ///|
 /// Mounts a draggable `@widgets.SplitPane` under `ctx` with optional Run-Once
 /// builders for `pane_a` and `pane_b`.
+///
+/// When `max_second` is provided (`Some(_)`), it overrides `config.max_second`
+/// using the same sanitization rules as `SplitPaneConfig::new`.
 pub fn split_pane(
   ctx : ViewCtx,
   config~ : @widgets.SplitPaneConfig,
+  max_second~ : Double? = None,
   on_change~ : ((@widgets.SplitPaneGeometry) -> Unit)? = None,
   container_size? : () -> (Double, Double),
   pane_a? : (ViewCtx) -> Unit,
   pane_b? : (ViewCtx) -> Unit,
 ) -> Result[@widgets.SplitPane, @widgets.WidgetError] {
+  let effective_config = match max_second {
+    Some(_) =>
+      @widgets.SplitPaneConfig::new(
+        direction=config.direction,
+        width=config.width,
+        height=config.height,
+        initial_size=config.initial_size,
+        default_size=Some(config.default_size),
+        min_first=config.min_first,
+        max_first=config.max_first,
+        min_second=config.min_second,
+        max_second~,
+        divider_size=config.divider_size,
+        collapse_threshold=config.collapse_threshold,
+        clip_panes=config.clip_panes,
+        divider_color=config.divider_color,
+        sized_pane=config.sized_pane,
+        second_visible=config.second_visible,
+      )
+    None => config
+  }
   let split = match
     @widgets.SplitPane::try_new(
       ctx.core.rt,
@@ -946,7 +976,7 @@ pub fn split_pane(
       ctx.core.scene,
       ctx.core.router,
       owner=ctx.owner,
-      config~,
+      config=effective_config,
       parent_layout=ctx.parent_layout,
       parent_scene=ctx.parent_scene,
       cursors=ctx.core.cursors,
@@ -1110,6 +1140,7 @@ pub fn MountedTextEditor::bind_value(
         }
         None => ()
       }
+      ignore(ed.bind_value_getter.set(getter))
       let view = self.view
       let eff = self.owner.with_scope(() => {
         @delta.autorun_with_options(
@@ -1127,6 +1158,60 @@ pub fn MountedTextEditor::bind_value(
       ed.bind_value_effect.val = Some(eff)
     }
     None => ()
+  }
+}
+
+///|
+/// Re-evaluates the latest `bind_value` getter (untracked) and resets this
+/// editor's display text to the model's canonical value without firing
+/// `on_change` or `on_input`.
+///
+/// Returns `true` when the editor is live, has an active `bind_value` binding,
+/// and is not in an active IME composition (`!has_marked_text()`); otherwise
+/// returns `false` without mutating or disrupting active IME preedit state.
+pub fn MountedTextEditor::resync_bound_value(self : MountedTextEditor) -> Bool {
+  if !self.owner.is_alive() ||
+    !self.view.is_alive() ||
+    self.core.disposed ||
+    self.view.state().has_marked_text() {
+    return false
+  }
+  match self.core.find_editor(self.editor_id) {
+    Some(ed) =>
+      match ed.bind_value_getter.get() {
+        Some(getter) => {
+          let next_text = self.core.rt.untrack(getter)
+          if !self.owner.is_alive() ||
+            !self.view.is_alive() ||
+            self.core.disposed ||
+            self.view.state().has_marked_text() {
+            return false
+          }
+          ignore(
+            self.view.apply_external_text(
+              next_text,
+              self.view.state().edit_version(),
+            ),
+          )
+          true
+        }
+        None => false
+      }
+    None => false
+  }
+}
+
+///|
+/// Idempotently disposes this mounted text editor and its dedicated child
+/// `@delta.OwnerScope`, tearing down the underlying `TextEditorView`,
+/// `TreeSlotNode` leaves, focus registration, accessibility node, reactive
+/// bindings, and callbacks without disturbing surviving sibling slots.
+pub fn MountedTextEditor::dispose(self : MountedTextEditor) -> Unit {
+  if self.owner.is_alive() {
+    self.owner.dispose()
+  }
+  if self.view.is_alive() {
+    self.view.dispose()
   }
 }
 
@@ -1357,6 +1442,29 @@ pub fn text_editor(
   a11y_id~ : String = "",
 ) -> MountedTextEditor {
   let state = @editor.TextEditorState::new(initial_text~, config~)
+  let ed_scope = match ctx.core.rt.try_create_child_scope(owner=ctx.owner) {
+    Some(s) => s
+    None => {
+      let view = @editor.TextEditorView::new(
+        ctx.core.rt,
+        ctx.core.layout,
+        ctx.core.scene,
+        ctx.core.router,
+        ctx.core.text_query,
+        state~,
+        style~,
+        scope=ctx.owner,
+      )
+      return {
+        view,
+        focus_id: @focus.FocusId::none(),
+        a11y_id: @a11y.A11yNodeId::none(),
+        core: ctx.core,
+        owner: ctx.owner,
+        editor_id: 0,
+      }
+    }
+  }
   let focus_id = ctx.register_focus_node(
     parent?=focus_parent,
     focusable=true,
@@ -1364,6 +1472,7 @@ pub fn text_editor(
     visible=true,
     tab_index~,
     key?=focus_key,
+    scope=ed_scope,
   )
   let view = @editor.TextEditorView::new(
     ctx.core.rt,
@@ -1378,18 +1487,19 @@ pub fn text_editor(
     focus_manager=ctx.core.focus,
     focus_node=focus_id,
     focused~,
-    scope=ctx.owner,
+    scope=ed_scope,
+    dispose_owner_scope=true,
   )
   ctx.attach_existing_layout_and_scene(
     view.layout_box(),
     view.scene_root(),
-    ctx.owner,
+    ed_scope,
   )
   ignore(ctx.core.focus.set_scene_node(focus_id, Some(view.scene_root())))
   if focused {
     ignore(ctx.core.focus.focus(focus_id))
   }
-  let editor_id = ctx.register_editor_with_id(focus_id, view)
+  let editor_id = ctx.register_editor_with_id(focus_id, view, scope=ed_scope)
   let core = ctx.core
   let a11y_action_mask = if view.is_read_only() {
     @a11y.A11Y_ACTION_MASK_FOCUS
@@ -1426,10 +1536,11 @@ pub fn text_editor(
         _ => false
       }
     },
+    scope=ed_scope,
   )
   if a11y_id.is_valid() {
     core.set_editor_a11y_node(focus_id, a11y_id)
-    core.register_pre_a11y_hook(ctx.owner, () => {
+    core.register_pre_a11y_hook(ed_scope, () => {
       if view.is_alive() && core.a11y.is_alive(a11y_id) {
         let sel = view.state().selected_range()
         ignore(core.a11y.set_value(a11y_id, view.rendered_display_text()))
@@ -1438,7 +1549,7 @@ pub fn text_editor(
       }
     })
   }
-  { view, focus_id, a11y_id, core, owner: ctx.owner, editor_id, }
+  { view, focus_id, a11y_id, core, owner: ed_scope, editor_id, }
 }
 
 ///|

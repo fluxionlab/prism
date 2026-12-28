@@ -1046,6 +1046,14 @@ EOF
       "win_window_request_open_window_with_token",
       "win_window_request_raise_window",
       "win_window_request_focus_native_slot",
+      /* PRISM-P1-01 & PRISM-P1-02 Windows first-frame title/close lifecycle & HIMC dynamic disassociation */
+      "ImmAssociateContextEx",
+      "IACE_DEFAULT",
+      "win_sync_ime_context",
+      "win_window_request_set_window_title",
+      "win_window_request_close_window",
+      "PostMessageW",
+      "ime_start_blocked_count",
     ];
     for (const sym of requiredHost) {
       if (!hostSrc.includes(sym)) {

@@ -411,6 +411,7 @@ pub struct OverlayLayer {
   priv mut clock_driven : Bool
   priv tooltip_tickers : Map[Int32, (Int64) -> Bool]
   priv tooltip_pending_checks : Map[Int32, () -> Bool]
+  priv auto_size_prepare_hooks : Map[Int32, () -> Unit]
   priv auto_size_hooks : Map[Int32, () -> Bool]
   priv auto_size_pending_checks : Map[Int32, () -> Bool]
   priv mut next_reg_id : Int32
@@ -517,6 +518,7 @@ pub fn OverlayLayer::try_new(
     clock_driven: false,
     tooltip_tickers: Map([]),
     tooltip_pending_checks: Map([]),
+    auto_size_prepare_hooks: Map([]),
     auto_size_hooks: Map([]),
     auto_size_pending_checks: Map([]),
     next_reg_id: 1,
@@ -532,6 +534,7 @@ pub fn OverlayLayer::try_new(
     layer.viewport_listeners.clear()
     layer.tooltip_tickers.clear()
     layer.tooltip_pending_checks.clear()
+    layer.auto_size_prepare_hooks.clear()
     layer.auto_size_hooks.clear()
     layer.auto_size_pending_checks.clear()
     for i = 0; i < disposers.length(); i = i + 1 {
@@ -602,6 +605,25 @@ pub fn OverlayLayer::invalidate_text_measurements(self : OverlayLayer) -> Unit {
 }
 
 ///|
+/// Relaxes previously tightened `auto_size` layout constraints on open overlays
+/// (`Popover` / `Tooltip`) whose content layout subtree has become dirty (e.g.
+/// reactive text update or measurement invalidation) or whose placement was
+/// marked dirty (`reposition()`), before the next incremental layout pass runs.
+///
+/// Strict O(1) no-op on idle converged overlays so steady-state frames emit 0
+/// layout patches and preserve `DisplayFrame::is_noop()`.
+pub fn OverlayLayer::prepare_auto_sized_overlays(self : OverlayLayer) -> Unit {
+  if self.is_disposed() || self.auto_size_prepare_hooks.is_empty() {
+    return
+  }
+  let hooks : Array[() -> Unit] = []
+  self.auto_size_prepare_hooks.each((_, f) => hooks.push(f))
+  for i = 0; i < hooks.length(); i = i + 1 {
+    hooks[i]()
+  }
+}
+
+///|
 /// Synchronizes all open auto-sized overlays (`Popover` / `Tooltip`) against
 /// their latest committed `@layout` measurements, updating scene rects,
 /// `ClipShape`s, and flipped/clamped placements via
@@ -663,6 +685,7 @@ pub fn OverlayLayer::sync_layout(
         self.last_scale_factor = clean_scale
         self.invalidate_text_measurements()
       }
+      self.prepare_auto_sized_overlays()
       // Walk up to the tree root if this layer is mounted inside a host layout
       // tree so calling `sync_layout` never switches `LayoutEngine`'s root and
       // hides sibling subtrees.
@@ -684,7 +707,7 @@ pub fn OverlayLayer::sync_layout(
       } else {
         0
       }
-      for _pass = 0; _pass < 2; _pass = _pass + 1 {
+      for _pass = 0; _pass < 3; _pass = _pass + 1 {
         if !self.sync_auto_sized_overlays() {
           break
         }
@@ -931,11 +954,13 @@ fn OverlayLayer::unregister_tooltip_timer(
 ///|
 fn OverlayLayer::register_auto_size_hook(
   self : OverlayLayer,
+  prepare_fn : () -> Unit,
   sync_fn : () -> Bool,
   is_pending : () -> Bool,
 ) -> Int32 {
   let id = self.next_reg_id
   self.next_reg_id = id + 1
+  self.auto_size_prepare_hooks.set(id, prepare_fn)
   self.auto_size_hooks.set(id, sync_fn)
   self.auto_size_pending_checks.set(id, is_pending)
   id
@@ -946,6 +971,7 @@ fn OverlayLayer::unregister_auto_size_hook(
   self : OverlayLayer,
   id : Int32,
 ) -> Unit {
+  self.auto_size_prepare_hooks.remove(id)
   self.auto_size_hooks.remove(id)
   self.auto_size_pending_checks.remove(id)
 }

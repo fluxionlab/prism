@@ -123,7 +123,7 @@ pub fn FocusManager::pop_trap(Self, TrapId) -> Bool
 pub fn FocusManager::push_trap(Self, FocusId, initial_focus? : FocusId, restore_on_pop? : Bool, block_global_shortcuts? : Bool, scope? : @core.OwnerScope) -> TrapId
 pub fn FocusManager::register_node(Self, parent? : FocusId, focusable? : Bool, enabled? : Bool, visible? : Bool, tab_index? : Int32, key? : String, scene_node? : @math.SceneNodeId, fallback? : FocusId, scope? : @core.OwnerScope) -> FocusId
 pub fn FocusManager::register_node_with_options(Self, FocusNodeOptions, parent? : FocusId, scope? : @core.OwnerScope) -> FocusId
-pub fn FocusManager::register_shortcut(Self, ShortcutCombo, (ShortcutContext) -> Unit, target? : ShortcutScope, priority? : Int32, ignore_during_ime? : Bool, editor_filter? : EditorShortcutFilter, scope? : @core.OwnerScope) -> ShortcutId
+pub fn FocusManager::register_shortcut(Self, ShortcutCombo, (ShortcutContext) -> Unit, target? : ShortcutScope, phase? : ShortcutPhase, priority? : Int32, ignore_during_ime? : Bool, editor_filter? : EditorShortcutFilter, scope? : @core.OwnerScope) -> ShortcutId
 pub fn FocusManager::remove_roving_group(Self, RovingGroupId) -> Bool
 pub fn FocusManager::remove_roving_item(Self, RovingGroupId, FocusId) -> Bool
 pub fn FocusManager::reorder_children(Self, Array[FocusId], parent? : FocusId) -> Bool
@@ -339,11 +339,18 @@ pub fn ShortcutModifiers::none() -> Self
 pub fn ShortcutModifiers::primary(shift? : Bool, alt? : Bool) -> Self
 
 #derive(Eq, Hash, @debug.Debug)
+pub(all) enum ShortcutPhase {
+  BeforeCapture
+  AfterBubble
+}
+
+#derive(Eq, Hash, @debug.Debug)
 pub(all) enum ShortcutScope {
   Node(FocusId)
   Trap(TrapId)
   Global
 }
+pub fn ShortcutScope::subtree(FocusId) -> Self
 
 #derive(Eq, Hash, @debug.Debug)
 pub struct TrapId {

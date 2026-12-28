@@ -280,6 +280,27 @@ pub(all) enum ShortcutScope {
 }
 
 ///|
+/// Semantic constructor for a subtree-scoped shortcut rooted at `root`.
+/// Equivalent to `ShortcutScope::Node(root)` so callers need not change
+/// exhaustive matches on `ShortcutScope`.
+pub fn ShortcutScope::subtree(root : FocusId) -> ShortcutScope {
+  ShortcutScope::Node(root)
+}
+
+///|
+/// Pipeline phase at which a registered keyboard shortcut is evaluated:
+/// - `BeforeCapture`: Phase 1, evaluated before capture/target/default/bubble
+///   listeners;
+/// - `AfterBubble`: evaluated after Phase 2 (capture -> target -> widget
+///   default/editor -> ancestor bubble) finishes without consuming or
+///   preventing default, and before Phase 3 built-in keyboard navigation.
+#derive(Eq, Hash, Debug)
+pub(all) enum ShortcutPhase {
+  BeforeCapture
+  AfterBubble
+}
+
+///|
 /// Policy controlling whether a keyboard shortcut is eligible to fire while an
 /// editable text editor currently holds keyboard focus (`D-02`).
 #derive(Eq, Hash, Debug)

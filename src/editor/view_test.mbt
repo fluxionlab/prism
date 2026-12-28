@@ -3586,3 +3586,88 @@ test "REQ-03 (R-02 / M-01.1): TextEditorView cohesive visuals_dirty skips premat
   assert_true(ed_empty.diagnostics().is_clean())
   cleanup_full_stack(rt, layout, scene, router, measurer)
 }
+
+///|
+test "M-02.3: TextEditorView dispose_owner_scope enables bidirectional idempotent scope teardown" {
+  let rt = @delta.Runtime::new()
+  let layout = @layout.LayoutEngine::new(rt)
+  let scene = @locus.scene_graph(rt)
+  let router = @locus.pointer_router(rt)
+  let measurer = @layout.VirtualTextMeasurer::new()
+  let root_scope = rt.create_scope()
+
+  // Case 1: dispose_owner_scope=true -> view.dispose() disposes its linked owner scope.
+  let ed_scope_1 = rt.try_create_child_scope(owner=root_scope).unwrap()
+  let cleanup_1 = Ref(0)
+  ed_scope_1.on_cleanup(() => cleanup_1.val = cleanup_1.val + 1)
+  let v1 = @editor.TextEditorView::new(
+    rt,
+    layout,
+    scene,
+    router,
+    measurer,
+    state=@editor.TextEditorState::new(initial_text="one"),
+    scene_parent=scene.root(),
+    scope=ed_scope_1,
+    dispose_owner_scope=true,
+  )
+  assert_true(v1.is_alive())
+  assert_true(ed_scope_1.is_alive())
+  v1.dispose()
+  assert_false(v1.is_alive())
+  assert_false(ed_scope_1.is_alive())
+  assert_eq(cleanup_1.val, 1)
+  assert_true(v1.diagnostics().is_clean())
+  // Repeated disposal in either direction is strictly idempotent.
+  v1.dispose()
+  ed_scope_1.dispose()
+  assert_eq(cleanup_1.val, 1)
+
+  // Case 2: dispose_owner_scope=true -> owner scope dispose tears down view cleanly.
+  let ed_scope_2 = rt.try_create_child_scope(owner=root_scope).unwrap()
+  let cleanup_2 = Ref(0)
+  ed_scope_2.on_cleanup(() => cleanup_2.val = cleanup_2.val + 1)
+  let v2 = @editor.TextEditorView::new(
+    rt,
+    layout,
+    scene,
+    router,
+    measurer,
+    state=@editor.TextEditorState::new(initial_text="two"),
+    scene_parent=scene.root(),
+    scope=ed_scope_2,
+    dispose_owner_scope=true,
+  )
+  ed_scope_2.dispose()
+  assert_false(v2.is_alive())
+  assert_false(ed_scope_2.is_alive())
+  assert_eq(cleanup_2.val, 1)
+  assert_true(v2.diagnostics().is_clean())
+  v2.dispose()
+  ed_scope_2.dispose()
+  assert_eq(cleanup_2.val, 1)
+
+  // Case 3: default dispose_owner_scope=false preserves parent scope on view.dispose().
+  let shared_scope = rt.try_create_child_scope(owner=root_scope).unwrap()
+  let shared_cleanup = Ref(0)
+  shared_scope.on_cleanup(() => shared_cleanup.val = shared_cleanup.val + 1)
+  let v3 = @editor.TextEditorView::new(
+    rt,
+    layout,
+    scene,
+    router,
+    measurer,
+    state=@editor.TextEditorState::new(initial_text="three"),
+    scene_parent=scene.root(),
+    scope=shared_scope,
+  )
+  v3.dispose()
+  assert_false(v3.is_alive())
+  assert_true(shared_scope.is_alive())
+  assert_eq(shared_cleanup.val, 0)
+  assert_true(v3.diagnostics().is_clean())
+
+  root_scope.dispose()
+  assert_eq(shared_cleanup.val, 1)
+  cleanup_full_stack(rt, layout, scene, router, measurer)
+}

@@ -12311,6 +12311,290 @@ static void test_m01_windows_spawn_token_raise_window_and_readonly_editor_collab
   std::printf("  [ok] m01_windows_spawn_token_raise_window_and_readonly_editor_collab\n");
 }
 
+/* ---- PRISM-P1-01 (M-01.1): Windows Run-Once first-frame lifecycle two-phase drain + title/close ---- */
+
+static void test_m01_1_windows_run_once_first_frame_lifecycle_and_title_close(void) {
+  g_tests_run += 1;
+
+  /* Part A (mode 14): all 6 Windows-supported Run-Once requests with force_close=true. */
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(14), PRISM_OK,
+               "m01_1 win A: configure mode 14");
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_CUSTOM);
+  cfg.logical_width = 480.0;
+  cfg.logical_height = 320.0;
+  cfg.scale_factor = 1.0;
+  cfg.title_utf8 = "WinInitialBeforeDrain";
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "m01_1 win A: create host");
+  uint64_t wh = prism_windows_host_get_window_handle(host);
+  CHECK(prism_window_handle_is_valid(wh), "m01_1 win A: valid handle");
+
+  /* Phase 2 must NOT execute prematurely during create. */
+  prism_windows_host_stats_t st0 = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st0.lifecycle_drained_count, 0, "m01_1 win A: 0 drained before frame 0");
+  CHECK_EQ_I32(st0.window_close_requested, 0, "m01_1 win A: close not requested before frame 0");
+  CHECK_EQ_I32(st0.raise_window_calls, 0, "m01_1 win A: 0 raise calls before frame 0");
+  char title_buf[128] = {};
+  CHECK_EQ_I32(prism_windows_host_get_title(host, title_buf, sizeof(title_buf)), PRISM_OK,
+               "m01_1 win A: get initial title");
+  CHECK(std::strcmp(title_buf, "WinInitialBeforeDrain") == 0,
+        "m01_1 win A: title unchanged before frame 0");
+
+  /* Frame 0 commits and drains all 6 Windows lifecycle requests in Phase 2. */
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "m01_1 win A: render frame 0");
+  prism_windows_host_stats_t st1 = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st1.lifecycle_drained_count, 6, "m01_1 win A: all 6 lifecycle requests drained on frame 0");
+  CHECK_EQ_I32(st1.lifecycle_set_title_requests, 1, "m01_1 win A: set_title_requests == 1");
+  CHECK_EQ_I32(st1.lifecycle_set_title_applied, 1, "m01_1 win A: set_title_applied == 1");
+  CHECK_EQ_I32(prism_windows_host_get_title(host, title_buf, sizeof(title_buf)), PRISM_OK,
+               "m01_1 win A: get updated title");
+  CHECK(std::strcmp(title_buf, "RunOnce Title \xE6\xA0\x87\xE9\xA2\x98 \xE2\x9C\xA8") == 0,
+        "m01_1 win A: SetWindowTextW applied exact UTF-8 title");
+  CHECK_EQ_I32(st1.lifecycle_appearance_requests, 1, "m01_1 win A: appearance_requests == 1");
+  CHECK_EQ_I32(st1.active_appearance, PRISM_WINDOWS_APPEARANCE_DARK,
+               "m01_1 win A: appearance applied Dark");
+  CHECK_EQ_I32(st1.lifecycle_open_window_requests, 1, "m01_1 win A: open_window_requests == 1");
+  CHECK(st1.last_open_window_spawn_token == 0xDEAD1234BEEF5678ULL,
+        "m01_1 win A: exact spawn_token drained");
+  CHECK_EQ_I32(st1.lifecycle_raise_window_requests, 1, "m01_1 win A: raise_window_requests == 1");
+  CHECK(st1.last_raised_window_handle == wh, "m01_1 win A: raised self handle");
+  CHECK_EQ_I32(st1.raise_window_calls, 1, "m01_1 win A: raise_window_calls == 1");
+  CHECK_EQ_I32(st1.lifecycle_focus_native_slot_requests, 1, "m01_1 win A: focus_slot_requests == 1");
+  CHECK_EQ_I32(st1.last_focused_native_slot_id, 1, "m01_1 win A: last_focused_native_slot_id == 1");
+  CHECK_EQ_I32(st1.lifecycle_close_window_requests, 1, "m01_1 win A: close_window_requests == 1");
+  CHECK_EQ_I32(st1.lifecycle_close_window_applied, 1, "m01_1 win A: close_window_applied == 1");
+  CHECK_EQ_I32(st1.last_close_window_force, 1, "m01_1 win A: close_window force == 1");
+  CHECK_EQ_I32(st1.window_close_requested, 1, "m01_1 win A: force close set window_close_requested == 1");
+
+  /* Frame 1 must not replay any drained requests. */
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "m01_1 win A: render frame 1");
+  prism_windows_host_stats_t st2 = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st2.lifecycle_drained_count, 6, "m01_1 win A: zero duplicate drain on frame 1");
+  CHECK_EQ_I32(st2.lifecycle_set_title_applied, 1, "m01_1 win A: set_title_applied still 1");
+  CHECK_EQ_I32(st2.lifecycle_close_window_applied, 1, "m01_1 win A: close_window_applied still 1");
+
+  /* Drain any posted WM_CLOSE before destroying so thread queue stays clean. */
+  MSG msg = {};
+  while (PeekMessageW(&msg, nullptr, WM_CLOSE, WM_CLOSE, PM_REMOVE)) {
+    TranslateMessage(&msg);
+    DispatchMessageW(&msg);
+  }
+
+  prism_session_diagnostics_t diag_a = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &diag_a, nullptr)), 0,
+               "m01_1 win A: destroy 0 leaks");
+  CHECK_EQ_I32(diag_a.is_strictly_clean, 1, "m01_1 win A: strictly clean");
+
+  /* Part B (mode 15): polite close (force=false) defers via PostMessageW(hwnd, WM_CLOSE, 0, 0). */
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(15), PRISM_OK,
+               "m01_1 win B: configure mode 15");
+  prism_windows_host_t *host_b = prism_windows_host_create(&cfg);
+  CHECK(host_b != nullptr, "m01_1 win B: create host_b");
+  CHECK_EQ_I32(prism_windows_host_render_frame(host_b), PRISM_OK, "m01_1 win B: render frame 0");
+  prism_windows_host_stats_t stb1 = prism_windows_host_get_stats(host_b);
+  CHECK_EQ_I32(stb1.lifecycle_drained_count, 6, "m01_1 win B: all 6 drained");
+  CHECK_EQ_I32(stb1.lifecycle_close_window_requests, 1, "m01_1 win B: close_window_requests == 1");
+  CHECK_EQ_I32(stb1.lifecycle_close_window_applied, 1, "m01_1 win B: close_window_applied == 1");
+  CHECK_EQ_I32(stb1.last_close_window_force, 0, "m01_1 win B: force == 0");
+  CHECK_EQ_I32(stb1.window_close_requested, 0,
+               "m01_1 win B: polite close waits for posted WM_CLOSE delivery");
+
+  int32_t saw_wm_close = 0;
+  while (PeekMessageW(&msg, nullptr, WM_CLOSE, WM_CLOSE, PM_REMOVE)) {
+    saw_wm_close += 1;
+    TranslateMessage(&msg);
+    DispatchMessageW(&msg);
+  }
+  CHECK_EQ_I32(saw_wm_close, 1, "m01_1 win B: exactly 1 WM_CLOSE posted to HWND");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host_b).window_close_requested, 1,
+               "m01_1 win B: WM_CLOSE delivery set window_close_requested == 1");
+
+  prism_session_diagnostics_t diag_b = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host_b, &diag_b, nullptr)), 0,
+               "m01_1 win B: destroy 0 leaks");
+  CHECK_EQ_I32(diag_b.is_strictly_clean, 1, "m01_1 win B: strictly clean");
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(0), PRISM_OK,
+               "m01_1 win: reset mode 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m01_1 win: runtime strictly clean");
+  std::printf("  [ok] m01_1_windows_run_once_first_frame_lifecycle_and_title_close (6/6 drained once, force+polite WM_CLOSE=OK, leaks=0)\n");
+}
+
+/* ---- PRISM-P1-02 (M-01.1): Windows read_only & non-editor HIMC dynamic disassociation ---- */
+
+struct m01_1_himc_mock_ctx {
+  test_imm_harness base;
+  int32_t disassoc_calls;
+  int32_t restore_calls;
+  DWORD last_flags;
+  HIMC last_himc;
+  HWND last_hwnd;
+};
+
+static HIMC m01_1_mock_get_ctx(void *user_data, HWND hwnd) {
+  m01_1_himc_mock_ctx *c = static_cast<m01_1_himc_mock_ctx *>(user_data);
+  return test_imm_get_context(&c->base, hwnd);
+}
+
+static BOOL m01_1_mock_rel_ctx(void *user_data, HWND hwnd, HIMC himc) {
+  m01_1_himc_mock_ctx *c = static_cast<m01_1_himc_mock_ctx *>(user_data);
+  return test_imm_release_context(&c->base, hwnd, himc);
+}
+
+static LONG m01_1_mock_get_comp(
+    void *user_data,
+    HIMC himc,
+    DWORD index,
+    LPVOID buf,
+    DWORD buf_len) {
+  m01_1_himc_mock_ctx *c = static_cast<m01_1_himc_mock_ctx *>(user_data);
+  return test_imm_get_composition_string(&c->base, himc, index, buf, buf_len);
+}
+
+static BOOL m01_1_mock_set_cand(
+    void *user_data,
+    HIMC himc,
+    LPCANDIDATEFORM candidate) {
+  m01_1_himc_mock_ctx *c = static_cast<m01_1_himc_mock_ctx *>(user_data);
+  return test_imm_set_candidate_window(&c->base, himc, candidate);
+}
+
+static BOOL m01_1_mock_associate_context_ex(
+    void *user_data,
+    HWND hwnd,
+    HIMC himc,
+    DWORD flags) {
+  m01_1_himc_mock_ctx *c = static_cast<m01_1_himc_mock_ctx *>(user_data);
+  if (c == nullptr) {
+    return FALSE;
+  }
+  c->last_hwnd = hwnd;
+  c->last_himc = himc;
+  c->last_flags = flags;
+  if (himc == nullptr && flags == 0) {
+    c->disassoc_calls += 1;
+  } else if (himc == nullptr && (flags & IACE_DEFAULT) != 0) {
+    c->restore_calls += 1;
+  }
+  return TRUE;
+}
+
+static void test_m01_1_windows_readonly_and_non_editor_himc_disassociate(void) {
+  g_tests_run += 1;
+
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(12), PRISM_OK,
+               "m01_1 himc: configure mode 12");
+  prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_CUSTOM);
+  cfg.logical_width = 480.0;
+  cfg.logical_height = 240.0;
+  cfg.scale_factor = 1.0;
+
+  prism_windows_host_t *host = prism_windows_host_create(&cfg);
+  CHECK(host != nullptr, "m01_1 himc: create host");
+
+  /* Mode 12 starts with read_only editor focused (has_focused_editor == 0) -> HIMC disassociated at create. */
+  prism_windows_host_stats_t st0 = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st0.has_focused_editor, 0, "m01_1 himc: initial has_focused_editor == 0");
+  CHECK_EQ_I32(st0.has_focused_readonly_editor, 1, "m01_1 himc: initial has_focused_readonly_editor == 1");
+  CHECK_EQ_I32(st0.himc_disassociate_count, 1, "m01_1 himc: create disassociated HIMC once");
+  CHECK_EQ_I32(st0.himc_restore_count, 0, "m01_1 himc: 0 restores initially");
+
+  /* Install mock imm_ops with associate_context_ex recorder. */
+  m01_1_himc_mock_ctx mock;
+  std::memset(&mock, 0, sizeof(mock));
+  static const uint16_t kCompStr[2] = {0x4E2D, 0x6587};
+  mock.base.comp_str = kCompStr;
+  mock.base.comp_len = 2;
+  mock.base.cursor_pos = 2;
+  prism_win_imm_ops_t ops;
+  std::memset(&ops, 0, sizeof(ops));
+  ops.user_data = &mock;
+  ops.get_context = m01_1_mock_get_ctx;
+  ops.release_context = m01_1_mock_rel_ctx;
+  ops.get_composition_string = m01_1_mock_get_comp;
+  ops.set_candidate_window = m01_1_mock_set_cand;
+  ops.associate_context_ex = m01_1_mock_associate_context_ex;
+  CHECK_EQ_I32(prism_windows_host_set_imm_ops(host, &ops), PRISM_OK, "m01_1 himc: set mock imm_ops");
+
+  /* Frame 0 on read_only stays idempotently disassociated. */
+  CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "m01_1 himc: frame 0");
+  CHECK_EQ_I32(mock.disassoc_calls, 0, "m01_1 himc: frame 0 idempotent (no duplicate disassoc)");
+
+  /* WM_IME_STARTCOMPOSITION & physical letter key on read_only must NOT start IME. */
+  CHECK_EQ_I32(prism_windows_host_send_win32_ime_start(host), PRISM_OK, "m01_1 himc: ime_start on read_only");
+  CHECK_EQ_I32(prism_windows_host_send_win32_key_down(host, 'A', 0, 0), PRISM_OK, "m01_1 himc: key A on read_only");
+  CHECK_EQ_I32(prism_windows_host_send_win32_char(host, static_cast<uint16_t>('a'), 0), PRISM_OK,
+               "m01_1 himc: char a on read_only");
+  prism_windows_host_stats_t st_ro = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st_ro.ime_start_blocked_count, 1, "m01_1 himc: WM_IME_STARTCOMPOSITION blocked on read_only");
+  CHECK_EQ_I32(st_ro.wm_ime_events_handled, 0, "m01_1 himc: 0 IME events handled on read_only");
+  prism_interaction_state_t ist = {};
+  CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK, "m01_1 himc: query ist ro");
+  CHECK_EQ_I32(ist.has_marked_text, 0, "m01_1 himc: no marked text on read_only");
+
+  /* Focus editable editor (cmd 971) -> restores HIMC with IACE_DEFAULT and allows IME composition. */
+  prism_host_event_t ev_focus_ed = prism_event_menu_command(971, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &ev_focus_ed), PRISM_OK, "m01_1 himc: focus editable");
+  CHECK_EQ_I32(mock.restore_calls, 1, "m01_1 himc: restore_calls == 1 on editable focus");
+  CHECK(mock.last_himc == nullptr && mock.last_flags == IACE_DEFAULT,
+        "m01_1 himc: restore passed (hwnd, nullptr, IACE_DEFAULT)");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).himc_restore_count, 1, "m01_1 himc: stats restore == 1");
+  CHECK_EQ_I32(prism_windows_host_send_win32_ime_start(host), PRISM_OK, "m01_1 himc: ime_start on editable");
+  CHECK_EQ_I32(prism_windows_host_send_win32_ime_composition(host, GCS_COMPSTR | GCS_CURSORPOS), PRISM_OK,
+               "m01_1 himc: ime_comp on editable");
+  CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK, "m01_1 himc: query ist ed");
+  CHECK_EQ_I32(ist.has_marked_text, 1, "m01_1 himc: editable editor accepted IME composition");
+  prism_windows_host_stats_t st_ed = prism_windows_host_get_stats(host);
+  CHECK_EQ_I32(st_ed.ime_start_blocked_count, 1, "m01_1 himc: blocked count unchanged on editable");
+  CHECK(st_ed.wm_ime_events_handled >= 2, "m01_1 himc: editable handled IME events");
+
+  /* Switch directly from composing editable editor -> read_only (cmd 970): disassociates HIMC & clears ime_composing. */
+  prism_host_event_t ev_focus_ro = prism_event_menu_command(970, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &ev_focus_ro), PRISM_OK, "m01_1 himc: focus read_only");
+  CHECK_EQ_I32(mock.disassoc_calls, 1, "m01_1 himc: disassoc_calls == 1 on switch to read_only");
+  CHECK(mock.last_himc == nullptr && mock.last_flags == 0,
+        "m01_1 himc: disassoc passed (hwnd, nullptr, 0)");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).himc_disassociate_count, 2,
+               "m01_1 himc: stats disassoc == 2");
+  CHECK_EQ_I32(prism_windows_host_send_win32_ime_start(host), PRISM_OK,
+               "m01_1 himc: ime_start blocked after return to read_only");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).ime_start_blocked_count, 2,
+               "m01_1 himc: blocked count == 2");
+
+  /* Switch read_only -> non-editing blur (cmd 972) & WM_SETFOCUS: idempotent disassociation, IME still blocked. */
+  prism_host_event_t ev_blur = prism_event_menu_command(972, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+  CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &ev_blur), PRISM_OK, "m01_1 himc: blur all");
+  CHECK_EQ_I32(prism_windows_host_send_win32_focus_change(host, 1), PRISM_OK, "m01_1 himc: WM_SETFOCUS while blurred");
+  CHECK_EQ_I32(mock.disassoc_calls, 1, "m01_1 himc: blur+WM_SETFOCUS idempotent (no duplicate disassoc)");
+  CHECK_EQ_I32(prism_windows_host_send_win32_ime_start(host), PRISM_OK, "m01_1 himc: ime_start blocked on blur");
+  CHECK_EQ_I32(prism_windows_host_get_stats(host).ime_start_blocked_count, 3,
+               "m01_1 himc: blocked count == 3 on non-editing focus");
+
+  /* Blur -> editable (restore) -> blur (disassoc) -> destroy restores IACE_DEFAULT before DestroyWindow. */
+  CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &ev_focus_ed), PRISM_OK, "m01_1 himc: blur -> editable");
+  CHECK_EQ_I32(mock.restore_calls, 2, "m01_1 himc: restore_calls == 2");
+  CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &ev_blur), PRISM_OK, "m01_1 himc: editable -> blur");
+  CHECK_EQ_I32(mock.disassoc_calls, 2, "m01_1 himc: disassoc_calls == 2");
+
+  prism_session_diagnostics_t diag = {};
+  prism_windows_host_stats_t final_stats = {};
+  CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &diag, &final_stats)), 0,
+               "m01_1 himc: destroy 0 leaks");
+  CHECK_EQ_I32(diag.is_strictly_clean, 1, "m01_1 himc: strictly clean");
+  CHECK_EQ_I32(mock.restore_calls, 3, "m01_1 himc: destroy restored IACE_DEFAULT before DestroyWindow");
+  CHECK(mock.last_himc == nullptr && mock.last_flags == IACE_DEFAULT,
+        "m01_1 himc: final restore flags == IACE_DEFAULT");
+  CHECK_EQ_I32(final_stats.himc_restore_count, 3, "m01_1 himc: final stats restore_count == 3");
+  CHECK_EQ_I32(final_stats.himc_disassociate_count, 3, "m01_1 himc: final stats disassociate_count == 3");
+
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(0), PRISM_OK, "m01_1 himc: reset mode 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m01_1 himc: runtime strictly clean");
+  std::printf("  [ok] m01_1_windows_readonly_and_non_editor_himc_disassociate (disassoc=%d restore=%d blocked=%d destroy_restore=OK)\n",
+              final_stats.himc_disassociate_count,
+              final_stats.himc_restore_count,
+              final_stats.ime_start_blocked_count);
+}
+
 int main(void) {
   std::printf("==> Running Windows headless/offscreen native host pixel & lifecycle tests...\n");
   test_counter_app_full_pixel_sequence(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
@@ -12417,6 +12701,9 @@ int main(void) {
   test_m02_windows_a11y_is_password_property();
   /* M-01 (REQ-01/REQ-02, D-01/D-02, N-01): Windows pre-allocated handle/spawn_token, RaiseWindow & read_only Ctrl+A/C HACCEL collab */
   test_m01_windows_spawn_token_raise_window_and_readonly_editor_collab();
+  /* PRISM-P1-01 & PRISM-P1-02 (M-01.1): Run-Once first-frame lifecycle drain + title/close & read_only/non-editor HIMC disassociation */
+  test_m01_1_windows_run_once_first_frame_lifecycle_and_title_close();
+  test_m01_1_windows_readonly_and_non_editor_himc_disassociate();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
   if (rc.moonbit_init_calls != 1) {
