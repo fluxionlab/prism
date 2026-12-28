@@ -112,6 +112,9 @@ priv struct ActivePopover {
   mut last_measured_size : @locus.Size?
   mut last_anchor : (Double, Double, Double, Double)?
   mut last_viewport : @locus.Rect?
+  mut tightened_max_w : Double?
+  mut tightened_max_h : Double?
+  mut auto_size_constrained : Bool
   mut auto_size_dirty : Bool
 }
 
@@ -289,6 +292,58 @@ fn Popover::close_internal(
 }
 
 ///|
+fn Popover::relax_auto_size_bounds(
+  self : Popover,
+  active : ActivePopover,
+  viewport : @locus.Rect,
+) -> Unit {
+  match (self.layer.layout, active.panel_layout) {
+    (Some(eng), Some(pl)) if eng.is_alive(pl) => {
+      let (mw, mh) = compute_auto_size_max_bounds(
+        viewport,
+        self.config.padding,
+        self.config.max_width,
+        self.config.max_height,
+      )
+      let relaxed = build_popover_panel_layout_style_auto(mw, mh)
+      if eng.style(pl) != Some(relaxed) {
+        ignore(eng.set_style(pl, relaxed))
+      }
+    }
+    _ => ()
+  }
+  active.tightened_max_w = None
+  active.tightened_max_h = None
+  active.auto_size_constrained = false
+}
+
+///|
+fn Popover::prepare_auto_size_before_layout(self : Popover) -> Unit {
+  if self.is_disposed() || self.layer.is_disposed() || !self.config.auto_size {
+    return
+  }
+  let active = match self.active {
+    Some(a) => a
+    None => return
+  }
+  let pl = match active.panel_layout {
+    Some(n) => n
+    None => return
+  }
+  let eng = match self.layer.layout {
+    Some(e) if e.is_alive(pl) => e
+    _ => return
+  }
+  let layout_dirty = eng.is_dirty(pl)
+  if active.auto_size_constrained && (active.auto_size_dirty || layout_dirty) {
+    self.relax_auto_size_bounds(active, self.layer.viewport)
+    active.auto_size_dirty = true
+  } else if layout_dirty {
+    active.auto_size_dirty = true
+  }
+}
+
+///|
 fn Popover::reconcile_auto_size_from_layout(self : Popover) -> Bool {
   if self.is_disposed() || self.layer.is_disposed() || !self.config.auto_size {
     return false
@@ -360,7 +415,7 @@ fn Popover::reconcile_auto_size_from_layout(self : Popover) -> Bool {
   active.rect = placed.rect
   active.placement = placed.resolved_placement
   active.last_placement_result = placed
-  active.last_measured_size = Some(placed.rect.size())
+  active.last_measured_size = Some(measured_size)
   active.last_anchor = Some(anchor_tuple)
   active.last_viewport = Some(vp)
   active.auto_size_dirty = false
@@ -380,18 +435,46 @@ fn Popover::reconcile_auto_size_from_layout(self : Popover) -> Bool {
       )
     }
   }
-  if placed.rect.width() + 1.0e-6 < measured_size.width() ||
-    placed.rect.height() + 1.0e-6 < measured_size.height() {
-    ignore(
-      eng.set_style(
-        pl,
-        build_popover_panel_layout_style_auto(
-          panel_local_rect.width(),
-          panel_local_rect.height(),
-        ),
-      ),
+  let tighten_w = placed.rect.width() + 1.0e-6 < measured_size.width()
+  let tighten_h = placed.rect.height() + 1.0e-6 < measured_size.height()
+  if tighten_w || tighten_h {
+    let (loose_w, loose_h) = compute_auto_size_max_bounds(
+      vp,
+      cfg.padding,
+      cfg.max_width,
+      cfg.max_height,
     )
-    true
+    let next_tight_w = if tighten_w {
+      Some(panel_local_rect.width())
+    } else {
+      active.tightened_max_w
+    }
+    let next_tight_h = if tighten_h {
+      Some(panel_local_rect.height())
+    } else {
+      active.tightened_max_h
+    }
+    let next_max_w = match next_tight_w {
+      Some(w) => if w < loose_w { w } else { loose_w }
+      None => loose_w
+    }
+    let next_max_h = match next_tight_h {
+      Some(h) => if h < loose_h { h } else { loose_h }
+      None => loose_h
+    }
+    active.tightened_max_w = next_tight_w
+    active.tightened_max_h = next_tight_h
+    active.auto_size_constrained = next_tight_w is Some(_) ||
+      next_tight_h is Some(_)
+    let next_style = build_popover_panel_layout_style_auto(
+      next_max_w, next_max_h,
+    )
+    if eng.style(pl) != Some(next_style) {
+      ignore(eng.set_style(pl, next_style))
+      true
+    } else {
+      eng.is_dirty(pl)
+    }
   } else {
     false
   }
@@ -506,35 +589,38 @@ fn Popover::open_at_coords(
     last_measured_size: None,
     last_anchor: None,
     last_viewport: None,
+    tightened_max_w: None,
+    tightened_max_h: None,
+    auto_size_constrained: false,
     auto_size_dirty: cfg.auto_size && panel_layout is Some(_),
   }
   self.active = Some(active)
   self.open_count = self.open_count + 1
 
-  if cfg.auto_size && panel_layout is Some(pl) {
+  if cfg.auto_size && panel_layout is Some(_) {
     let auto_reg_id = self.layer.register_auto_size_hook(
+      () => self.prepare_auto_size_before_layout(),
       () => self.reconcile_auto_size_from_layout(),
       () =>
         match self.active {
-          Some(a) => a.auto_size_dirty
+          Some(a) =>
+            if a.auto_size_dirty {
+              true
+            } else {
+              match (self.layer.layout, a.panel_layout) {
+                (Some(eng), Some(pl_id)) => eng.is_dirty(pl_id)
+                _ => false
+              }
+            }
           None => false
         },
     )
     let vp_reg_id = self.layer.register_viewport_listener(new_vp => {
-      match self.layer.layout {
-        Some(eng) if eng.is_alive(pl) => {
-          let (mw, mh) = compute_auto_size_max_bounds(
-            new_vp,
-            self.config.padding,
-            self.config.max_width,
-            self.config.max_height,
-          )
-          ignore(eng.set_style(pl, build_popover_panel_layout_style_auto(mw, mh)))
-        }
-        _ => ()
-      }
       match self.active {
-        Some(a) => a.auto_size_dirty = true
+        Some(a) => {
+          self.relax_auto_size_bounds(a, new_vp)
+          a.auto_size_dirty = true
+        }
         None => ()
       }
     })
@@ -683,7 +769,11 @@ pub fn Popover::reposition(
   active.anchor_h = anchor_world.height()
   active.preferred_placement = pref
   let target_size = if cfg.auto_size {
-    active.last_measured_size.unwrap_or(@locus.Size::new(cfg.width, cfg.height))
+    if active.last_measured_size is Some(_) {
+      active.rect.size()
+    } else {
+      @locus.Size::new(cfg.width, cfg.height)
+    }
   } else {
     @locus.Size::new(cfg.width, cfg.height)
   }
@@ -699,6 +789,9 @@ pub fn Popover::reposition(
   active.placement = placed.resolved_placement
   active.last_placement_result = placed
   if cfg.auto_size {
+    if active.auto_size_constrained {
+      self.relax_auto_size_bounds(active, self.layer.viewport)
+    }
     active.auto_size_dirty = true
   }
   let local_rect = self.layer.world_rect_to_layer_local(placed.rect)

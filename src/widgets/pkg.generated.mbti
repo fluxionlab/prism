@@ -181,6 +181,7 @@ pub fn OverlayLayer::has_pending_timers(Self) -> Bool
 pub fn OverlayLayer::invalidate_text_measurements(Self) -> Unit
 pub fn OverlayLayer::is_disposed(Self) -> Bool
 pub fn OverlayLayer::layout(Self) -> @layout.LayoutEngine?
+pub fn OverlayLayer::prepare_auto_sized_overlays(Self) -> Unit
 pub fn OverlayLayer::root_layout(Self) -> @geom.LayoutNodeId?
 pub fn OverlayLayer::root_scene(Self) -> @math.SceneNodeId
 pub fn OverlayLayer::scope(Self) -> @core.OwnerScope
@@ -459,6 +460,7 @@ pub struct SplitPaneConfig {
   min_first : Double
   max_first : Double?
   min_second : Double
+  max_second : Double?
   divider_size : Double
   collapse_threshold : Double?
   clip_panes : Bool
@@ -466,7 +468,7 @@ pub struct SplitPaneConfig {
   sized_pane : SplitSizedPane
   second_visible : Bool
 }
-pub fn SplitPaneConfig::new(direction? : SplitDirection, width~ : Double, height~ : Double, initial_size~ : Double, default_size? : Double?, min_first? : Double, max_first? : Double?, min_second? : Double, divider_size? : Double, collapse_threshold? : Double?, clip_panes? : Bool, divider_color? : @math.Color, sized_pane? : SplitSizedPane, second_visible? : Bool) -> Self
+pub fn SplitPaneConfig::new(direction? : SplitDirection, width~ : Double, height~ : Double, initial_size~ : Double, default_size? : Double?, min_first? : Double, max_first? : Double?, min_second? : Double, max_second? : Double?, divider_size? : Double, collapse_threshold? : Double?, clip_panes? : Bool, divider_color? : @math.Color, sized_pane? : SplitSizedPane, second_visible? : Bool) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) struct SplitPaneGeometry {

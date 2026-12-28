@@ -944,6 +944,19 @@ fn LayoutConvergenceTotals::add_pass(
 }
 
 ///|
+fn AppSession::prepare_overlay_auto_size(self : AppSession) -> Unit {
+  if self.core.overlay_layers.is_empty() {
+    return
+  }
+  let layers = self.core.overlay_layers.copy()
+  for entry in layers {
+    if !entry.layer.is_disposed() {
+      entry.layer.prepare_auto_sized_overlays()
+    }
+  }
+}
+
+///|
 fn AppSession::sync_overlay_auto_size(self : AppSession) -> Bool {
   if self.core.overlay_layers.is_empty() {
     return false
@@ -986,6 +999,7 @@ fn AppSession::compute_layout_with_convergence(
     upserts: 0L,
     patches: 0L,
   }
+  self.prepare_overlay_auto_size()
   let pass0_result = self.core.layout.compute_incremental(
     self.root_layout,
     space_w,
@@ -1018,6 +1032,7 @@ fn AppSession::compute_layout_with_convergence(
         break
       }
       self.core.scheduler.flush()
+      self.prepare_overlay_auto_size()
       let pass_result = self.core.layout.compute_incremental(
         self.root_layout,
         space_w,
@@ -1033,7 +1048,7 @@ fn AppSession::compute_layout_with_convergence(
     }
   }
   if !self.core.overlay_layers.is_empty() {
-    for _ov_pass = 0; _ov_pass < 2; _ov_pass = _ov_pass + 1 {
+    for _ov_pass = 0; _ov_pass < 3; _ov_pass = _ov_pass + 1 {
       if !self.sync_overlay_auto_size() {
         break
       }

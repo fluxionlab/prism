@@ -106,7 +106,7 @@ pub fn root_by_kind(Int32) -> ((ViewCtx) -> Unit)?
 
 pub fn scroll_view(ViewCtx, config~ : @widgets.ScrollViewConfig, on_scroll? : ((Double, Double) -> Unit)?, on_cursor_change? : ((@wire.CursorKind) -> Unit)?, viewport_size? : () -> (Double, Double), content? : (ViewCtx) -> Unit) -> Result[@widgets.ScrollView, @widgets.WidgetError]
 
-pub fn split_pane(ViewCtx, config~ : @widgets.SplitPaneConfig, on_change? : ((@widgets.SplitPaneGeometry) -> Unit)?, container_size? : () -> (Double, Double), pane_a? : (ViewCtx) -> Unit, pane_b? : (ViewCtx) -> Unit) -> Result[@widgets.SplitPane, @widgets.WidgetError]
+pub fn split_pane(ViewCtx, config~ : @widgets.SplitPaneConfig, max_second? : Double?, on_change? : ((@widgets.SplitPaneGeometry) -> Unit)?, container_size? : () -> (Double, Double), pane_a? : (ViewCtx) -> Unit, pane_b? : (ViewCtx) -> Unit) -> Result[@widgets.SplitPane, @widgets.WidgetError]
 
 pub fn static_text(ViewCtx, String, text_style? : @text.TextStyle, color? : @math.Color) -> TextBuilder
 

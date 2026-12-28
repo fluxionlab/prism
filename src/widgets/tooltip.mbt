@@ -155,6 +155,9 @@ priv struct TooltipSession {
   mut last_measured_size : @locus.Size?
   mut last_anchor : @locus.Rect?
   mut last_viewport : @locus.Rect?
+  mut tightened_max_w : Double?
+  mut tightened_max_h : Double?
+  mut auto_size_constrained : Bool
   mut auto_size_dirty : Bool
 }
 
@@ -403,6 +406,61 @@ fn build_tooltip_popup_layout_style_auto(
 }
 
 ///|
+fn Tooltip::relax_auto_size_bounds(
+  self : Tooltip,
+  sess : TooltipSession,
+  viewport : @locus.Rect,
+) -> Unit {
+  match (self.layer.layout, sess.popup_layout) {
+    (Some(eng), Some(pl)) if eng.is_alive(pl) => {
+      let (mw, mh) = compute_auto_size_max_bounds(
+        viewport,
+        self.config.padding,
+        self.config.max_width,
+        self.config.max_height,
+      )
+      let relaxed = build_tooltip_popup_layout_style_auto(mw, mh, self.config)
+      if eng.style(pl) != Some(relaxed) {
+        ignore(eng.set_style(pl, relaxed))
+      }
+    }
+    _ => ()
+  }
+  sess.tightened_max_w = None
+  sess.tightened_max_h = None
+  sess.auto_size_constrained = false
+}
+
+///|
+fn Tooltip::prepare_auto_size_before_layout(self : Tooltip) -> Unit {
+  if self.is_disposed() ||
+    self.layer.is_disposed() ||
+    !self.config.auto_size ||
+    self.phase != Open {
+    return
+  }
+  let sess = match self.session {
+    Some(s) => s
+    None => return
+  }
+  let pl = match sess.popup_layout {
+    Some(n) => n
+    None => return
+  }
+  let eng = match self.layer.layout {
+    Some(e) if e.is_alive(pl) => e
+    _ => return
+  }
+  let layout_dirty = eng.is_dirty(pl)
+  if sess.auto_size_constrained && (sess.auto_size_dirty || layout_dirty) {
+    self.relax_auto_size_bounds(sess, self.layer.viewport)
+    sess.auto_size_dirty = true
+  } else if layout_dirty {
+    sess.auto_size_dirty = true
+  }
+}
+
+///|
 fn Tooltip::reconcile_auto_size_from_layout(self : Tooltip) -> Bool {
   if self.is_disposed() ||
     self.layer.is_disposed() ||
@@ -462,7 +520,7 @@ fn Tooltip::reconcile_auto_size_from_layout(self : Tooltip) -> Bool {
   sess.rect = Some(placed.rect)
   sess.resolved_placement = Some(placed.resolved_placement)
   sess.last_placement_result = Some(placed)
-  sess.last_measured_size = Some(placed.rect.size())
+  sess.last_measured_size = Some(measured_size)
   sess.last_anchor = Some(anchor)
   sess.last_viewport = Some(vp)
   sess.auto_size_dirty = false
@@ -491,19 +549,46 @@ fn Tooltip::reconcile_auto_size_from_layout(self : Tooltip) -> Bool {
       )
     }
   }
-  if placed.rect.width() + 1.0e-6 < measured_size.width() ||
-    placed.rect.height() + 1.0e-6 < measured_size.height() {
-    ignore(
-      eng.set_style(
-        pl,
-        build_tooltip_popup_layout_style_auto(
-          local_rect.width(),
-          local_rect.height(),
-          cfg,
-        ),
-      ),
+  let tighten_w = placed.rect.width() + 1.0e-6 < measured_size.width()
+  let tighten_h = placed.rect.height() + 1.0e-6 < measured_size.height()
+  if tighten_w || tighten_h {
+    let (loose_w, loose_h) = compute_auto_size_max_bounds(
+      vp,
+      cfg.padding,
+      cfg.max_width,
+      cfg.max_height,
     )
-    true
+    let next_tight_w = if tighten_w {
+      Some(local_rect.width())
+    } else {
+      sess.tightened_max_w
+    }
+    let next_tight_h = if tighten_h {
+      Some(local_rect.height())
+    } else {
+      sess.tightened_max_h
+    }
+    let next_max_w = match next_tight_w {
+      Some(w) => if w < loose_w { w } else { loose_w }
+      None => loose_w
+    }
+    let next_max_h = match next_tight_h {
+      Some(h) => if h < loose_h { h } else { loose_h }
+      None => loose_h
+    }
+    sess.tightened_max_w = next_tight_w
+    sess.tightened_max_h = next_tight_h
+    sess.auto_size_constrained = next_tight_w is Some(_) ||
+      next_tight_h is Some(_)
+    let next_style = build_tooltip_popup_layout_style_auto(
+      next_max_w, next_max_h, cfg,
+    )
+    if eng.style(pl) != Some(next_style) {
+      ignore(eng.set_style(pl, next_style))
+      true
+    } else {
+      eng.is_dirty(pl)
+    }
   } else {
     false
   }
@@ -620,39 +705,37 @@ fn Tooltip::mount_open_popup(self : Tooltip, sess : TooltipSession) -> Bool {
   sess.last_measured_size = None
   sess.last_anchor = None
   sess.last_viewport = None
+  sess.tightened_max_w = None
+  sess.tightened_max_h = None
+  sess.auto_size_constrained = false
   sess.auto_size_dirty = cfg.auto_size && popup_layout_opt is Some(_)
   self.phase = Open
   self.open_count = self.open_count + 1
 
-  if cfg.auto_size && popup_layout_opt is Some(pl) {
+  if cfg.auto_size && popup_layout_opt is Some(_) {
     let auto_reg_id = self.layer.register_auto_size_hook(
+      () => self.prepare_auto_size_before_layout(),
       () => self.reconcile_auto_size_from_layout(),
       () =>
         match self.session {
-          Some(s) => self.phase == Open && s.auto_size_dirty
-          None => false
+          Some(s) if self.phase == Open =>
+            if s.auto_size_dirty {
+              true
+            } else {
+              match (self.layer.layout, s.popup_layout) {
+                (Some(eng), Some(pl_id)) => eng.is_dirty(pl_id)
+                _ => false
+              }
+            }
+          _ => false
         },
     )
     let vp_reg_id = self.layer.register_viewport_listener(new_vp => {
-      match self.layer.layout {
-        Some(eng) if eng.is_alive(pl) => {
-          let (mw, mh) = compute_auto_size_max_bounds(
-            new_vp,
-            self.config.padding,
-            self.config.max_width,
-            self.config.max_height,
-          )
-          ignore(
-            eng.set_style(
-              pl,
-              build_tooltip_popup_layout_style_auto(mw, mh, self.config),
-            ),
-          )
-        }
-        _ => ()
-      }
       match self.session {
-        Some(s) => s.auto_size_dirty = true
+        Some(s) => {
+          self.relax_auto_size_bounds(s, new_vp)
+          s.auto_size_dirty = true
+        }
         None => ()
       }
     })
@@ -718,6 +801,9 @@ fn Tooltip::begin_hover(
     last_measured_size: None,
     last_anchor: None,
     last_viewport: None,
+    tightened_max_w: None,
+    tightened_max_h: None,
+    auto_size_constrained: false,
     auto_size_dirty: false,
   }
   self.session = Some(sess)
@@ -964,6 +1050,9 @@ pub fn Tooltip::reposition(self : Tooltip) -> OverlayPlacementResult? {
   sess.resolved_placement = Some(placed.resolved_placement)
   sess.last_placement_result = Some(placed)
   if self.config.auto_size {
+    if sess.auto_size_constrained {
+      self.relax_auto_size_bounds(sess, self.layer.viewport)
+    }
     sess.auto_size_dirty = true
   }
   let local_rect = self.layer.world_rect_to_layer_local(placed.rect)

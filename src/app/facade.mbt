@@ -935,14 +935,39 @@ pub fn menu_bar(ctx : ViewCtx) -> @shell.MenuBar {
 ///|
 /// Mounts a draggable `@widgets.SplitPane` under `ctx` with optional Run-Once
 /// builders for `pane_a` and `pane_b`.
+///
+/// When `max_second` is provided (`Some(_)`), it overrides `config.max_second`
+/// using the same sanitization rules as `SplitPaneConfig::new`.
 pub fn split_pane(
   ctx : ViewCtx,
   config~ : @widgets.SplitPaneConfig,
+  max_second~ : Double? = None,
   on_change~ : ((@widgets.SplitPaneGeometry) -> Unit)? = None,
   container_size? : () -> (Double, Double),
   pane_a? : (ViewCtx) -> Unit,
   pane_b? : (ViewCtx) -> Unit,
 ) -> Result[@widgets.SplitPane, @widgets.WidgetError] {
+  let effective_config = match max_second {
+    Some(_) =>
+      @widgets.SplitPaneConfig::new(
+        direction=config.direction,
+        width=config.width,
+        height=config.height,
+        initial_size=config.initial_size,
+        default_size=Some(config.default_size),
+        min_first=config.min_first,
+        max_first=config.max_first,
+        min_second=config.min_second,
+        max_second~,
+        divider_size=config.divider_size,
+        collapse_threshold=config.collapse_threshold,
+        clip_panes=config.clip_panes,
+        divider_color=config.divider_color,
+        sized_pane=config.sized_pane,
+        second_visible=config.second_visible,
+      )
+    None => config
+  }
   let split = match
     @widgets.SplitPane::try_new(
       ctx.core.rt,
@@ -950,7 +975,7 @@ pub fn split_pane(
       ctx.core.scene,
       ctx.core.router,
       owner=ctx.owner,
-      config~,
+      config=effective_config,
       parent_layout=ctx.parent_layout,
       parent_scene=ctx.parent_scene,
       cursors=ctx.core.cursors,
