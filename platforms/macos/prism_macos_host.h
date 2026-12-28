@@ -316,6 +316,9 @@ typedef struct prism_macos_host_stats {
   int32_t overlay_mouse_moved_intercepted_count;
   int32_t overlay_cursor_update_intercepted_count;
   int32_t overlay_cursor_update_passthrough_count;
+  /* M-03 (PRISM-P2-04, D-07): Sandwich mouseMoved dedup & uncovered NativeSurfaceSlot cursor preservation */
+  int32_t mouse_moved_dedup_suppressed_count;
+  int32_t native_slot_cursor_preserved_count;
 } prism_macos_host_stats_t;
 
 typedef struct prism_macos_host prism_macos_host_t;

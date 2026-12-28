@@ -285,6 +285,22 @@ struct prism_macos_host {
   int32_t has_sent_system_dark;
   int32_t last_sent_system_dark;
 
+  /* Unified mouseMoved: deduplication across Layer 0 PrismHostView & Layer 2 PrismOverlayHostView (D-07) */
+  int32_t mouse_moved_dedup_valid;
+  const void *mouse_moved_dedup_event_ptr;
+  NSInteger mouse_moved_dedup_window_number;
+  NSInteger mouse_moved_dedup_event_number;
+  NSTimeInterval mouse_moved_dedup_timestamp;
+  double mouse_moved_dedup_win_x;
+  double mouse_moved_dedup_win_y;
+  int32_t mouse_moved_dedup_mods;
+  int32_t mouse_moved_dedup_layer_mask;
+
+  /* Last known logical pointer position inside window (for uncovered NativeSurfaceSlot cursor preservation) */
+  int32_t has_last_pointer_logical;
+  double last_pointer_logical_x;
+  double last_pointer_logical_y;
+
   /* Telemetry */
   prism_macos_host_stats_t stats;
   int32_t last_ns_event_rc;
@@ -340,6 +356,18 @@ static void macos_finalize_closed_session(prism_macos_host_t *host);
 static void teardown_appkit_and_backing(prism_macos_host_t *host);
 static void macos_apply_cursor(prism_macos_host_t *host, int32_t cursor_kind);
 static int32_t modifiers_from_ns_flags(NSEventModifierFlags flags);
+static void macos_clear_mouse_moved_dedup(prism_macos_host_t *host);
+static void macos_dispatch_mouse_moved_once(
+    prism_macos_host_t *host,
+    NSEvent *event,
+    int32_t from_overlay);
+static int macos_has_visible_external_slot(const prism_macos_host_t *host);
+static int macos_point_hits_uncovered_native_slot(
+    prism_macos_host_t *host,
+    NSPoint view_pt);
+static void macos_record_pointer_position_from_event(
+    prism_macos_host_t *host,
+    const prism_host_event_t *event);
 
 static int32_t ensure_i32_array_cap(int32_t **buf, int32_t *cap, int32_t needed) {
   if (needed <= 0) {
@@ -1425,9 +1453,10 @@ static void ensure_ns_app_initialized(int is_onscreen) {
 @interface PrismHostView : NSView <NSTextInputClient, NSDraggingDestination>
 @property(nonatomic, assign) prism_macos_host_t *host;
 @property(nonatomic, strong) NSCursor *appliedCursor;
-@property(nonatomic, strong) NSTrackingArea *trackingArea;
+@property(nonatomic, strong, nullable) NSTrackingArea *trackingArea;
 @property(nonatomic, assign) BOOL useMetalLayer;
 @property(nonatomic, strong, nullable) CAMetalLayer *metalLayer;
+- (void)removePrismTrackingArea;
 @end
 
 static int32_t macos_other_mouse_button_from_number(NSInteger button_number) {
@@ -1593,14 +1622,26 @@ static void record_mouse_button_telemetry(
   macos_sync_system_appearance(h);
 }
 
-- (void)updateTrackingAreas {
-  [super updateTrackingAreas];
+- (void)removePrismTrackingArea {
   if (self.trackingArea != nil) {
     [self removeTrackingArea:self.trackingArea];
     self.trackingArea = nil;
   }
+}
+
+- (void)dealloc {
+  [self removePrismTrackingArea];
+}
+
+- (void)updateTrackingAreas {
+  [super updateTrackingAreas];
+  [self removePrismTrackingArea];
+  if (self.host == NULL) {
+    return;
+  }
   NSTrackingAreaOptions opts =
       NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited |
+      NSTrackingCursorUpdate |
       NSTrackingActiveAlways | NSTrackingInVisibleRect;
   self.trackingArea = [[NSTrackingArea alloc] initWithRect:NSZeroRect
                                                    options:opts
@@ -1626,24 +1667,50 @@ static void record_mouse_button_telemetry(
 
 - (void)resetCursorRects {
   [super resetCursorRects];
+  prism_macos_host_t *h = self.host;
+  if (self.appliedCursor == nil) {
+    return;
+  }
+  /*
+   * When visible Layer-1 ExternalView native slots are active, do not add a
+   * full-bounds Layer-0 cursor rect that would clobber external view cursors;
+   * per-point cursorUpdate: handles Layer-0 cursor application while skipping
+   * uncovered native slot regions (D-07).
+   */
+  if (h != NULL && macos_has_visible_external_slot(h)) {
+    return;
+  }
+  [self addCursorRect:[self bounds] cursor:self.appliedCursor];
+}
+
+- (void)cursorUpdate:(NSEvent *)event {
+  prism_macos_host_t *h = self.host;
+  if (h == NULL || event == nil || h->session_closed || h->session_destroyed) {
+    return;
+  }
+  NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+  h->has_last_pointer_logical = 1;
+  h->last_pointer_logical_x = (double)pt.x;
+  h->last_pointer_logical_y = (double)pt.y;
+  if (macos_point_hits_uncovered_native_slot(h, pt)) {
+    h->stats.native_slot_cursor_preserved_count += 1;
+    return;
+  }
   if (self.appliedCursor != nil) {
-    [self addCursorRect:[self bounds] cursor:self.appliedCursor];
+    [self.appliedCursor set];
   }
 }
 
 - (void)mouseMoved:(NSEvent *)event {
   prism_macos_host_t *h = self.host;
   if (h == NULL) return;
-  NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
-  int32_t mods = modifiers_from_ns_flags([event modifierFlags]);
-  prism_host_event_t ev = prism_event_pointer_move(0, (double)pt.x, (double)pt.y, mods);
-  h->stats.ns_mouse_events_handled += 1;
-  h->last_ns_event_rc = macos_dispatch_input_event(h, &ev);
+  macos_dispatch_mouse_moved_once(h, event, 0);
 }
 
 - (void)mouseDragged:(NSEvent *)event {
   prism_macos_host_t *h = self.host;
   if (h == NULL) return;
+  macos_clear_mouse_moved_dedup(h);
   /* Preserves out-of-bounds / negative logical coordinates during cross-edge dragging. */
   NSPoint pt = view_point_from_ns_event(self, h, event);
   int32_t mods = modifiers_from_ns_flags([event modifierFlags]);
@@ -1659,6 +1726,7 @@ static void record_mouse_button_telemetry(
   prism_macos_host_t *h = self.host;
   if (h == NULL) return;
   macos_clear_key_equiv_dedup(h);
+  macos_clear_mouse_moved_dedup(h);
   if (h->window != nil && [h->window firstResponder] != self && !h->in_focus_sync) {
     macos_pull_focus_to_base_view_silent(h);
   }
@@ -1676,6 +1744,7 @@ static void record_mouse_button_telemetry(
 - (void)mouseUp:(NSEvent *)event {
   prism_macos_host_t *h = self.host;
   if (h == NULL) return;
+  macos_clear_mouse_moved_dedup(h);
   NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
   int32_t mods = modifiers_from_ns_flags([event modifierFlags]);
   int32_t clicks = (int32_t)[event clickCount];
@@ -1690,6 +1759,7 @@ static void record_mouse_button_telemetry(
 - (void)rightMouseDown:(NSEvent *)event {
   prism_macos_host_t *h = self.host;
   if (h == NULL) return;
+  macos_clear_mouse_moved_dedup(h);
   if (h->window != nil && [h->window firstResponder] != self && !h->in_focus_sync) {
     macos_pull_focus_to_base_view_silent(h);
   }
@@ -1711,6 +1781,7 @@ static void record_mouse_button_telemetry(
 - (void)rightMouseUp:(NSEvent *)event {
   prism_macos_host_t *h = self.host;
   if (h == NULL) return;
+  macos_clear_mouse_moved_dedup(h);
   NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
   int32_t mods = modifiers_from_ns_flags([event modifierFlags]);
   int32_t clicks = (int32_t)[event clickCount];
@@ -1725,6 +1796,7 @@ static void record_mouse_button_telemetry(
 - (void)otherMouseDown:(NSEvent *)event {
   prism_macos_host_t *h = self.host;
   if (h == NULL) return;
+  macos_clear_mouse_moved_dedup(h);
   NSPoint pt = view_point_from_ns_event(self, h, event);
   int32_t btn = macos_other_mouse_button_from_number([event buttonNumber]);
   int32_t mods = modifiers_from_ns_flags([event modifierFlags]);
@@ -1749,6 +1821,7 @@ static void record_mouse_button_telemetry(
 - (void)otherMouseUp:(NSEvent *)event {
   prism_macos_host_t *h = self.host;
   if (h == NULL) return;
+  macos_clear_mouse_moved_dedup(h);
   NSPoint pt = view_point_from_ns_event(self, h, event);
   int32_t btn = macos_other_mouse_button_from_number([event buttonNumber]);
   int32_t mods = modifiers_from_ns_flags([event modifierFlags]);
@@ -1765,6 +1838,8 @@ static void record_mouse_button_telemetry(
   (void)event;
   prism_macos_host_t *h = self.host;
   if (h == NULL) return;
+  macos_clear_mouse_moved_dedup(h);
+  h->has_last_pointer_logical = 0;
   prism_host_event_t ev = prism_event_pointer_leave_viewport(0);
   h->stats.ns_mouse_events_handled += 1;
   h->last_ns_event_rc = macos_dispatch_input_event(h, &ev);
@@ -1773,6 +1848,7 @@ static void record_mouse_button_telemetry(
 - (void)scrollWheel:(NSEvent *)event {
   prism_macos_host_t *h = self.host;
   if (h == NULL) return;
+  macos_clear_mouse_moved_dedup(h);
   NSPoint pt = view_point_from_ns_event(self, h, event);
 
   double raw_dx = (double)[event scrollingDeltaX];
@@ -2847,9 +2923,7 @@ static int32_t macos_extract_drag_payload(
     return;
   }
   if ([self prismOverlayHitTestEvent:event] == 1) {
-    if (h->view != nil) {
-      [h->view mouseMoved:event];
-    }
+    macos_dispatch_mouse_moved_once(h, event, 1);
     [self prismForceOverlayCursor:h];
     h->stats.overlay_mouse_moved_intercepted_count += 1;
     return;
@@ -5271,6 +5345,184 @@ static int32_t macos_pool_overlay_rasterize_adapter(
   return rasterize_overlay_commit_to_backing(host, commit);
 }
 
+static void macos_clear_mouse_moved_dedup(prism_macos_host_t *host) {
+  if (host == NULL) {
+    return;
+  }
+  host->mouse_moved_dedup_valid = 0;
+  host->mouse_moved_dedup_event_ptr = NULL;
+  host->mouse_moved_dedup_window_number = 0;
+  host->mouse_moved_dedup_event_number = 0;
+  host->mouse_moved_dedup_timestamp = 0.0;
+  host->mouse_moved_dedup_win_x = 0.0;
+  host->mouse_moved_dedup_win_y = 0.0;
+  host->mouse_moved_dedup_mods = 0;
+  host->mouse_moved_dedup_layer_mask = 0;
+}
+
+static void macos_record_pointer_position_from_event(
+    prism_macos_host_t *host,
+    const prism_host_event_t *event) {
+  if (host == NULL || event == NULL) {
+    return;
+  }
+  switch (event->tag) {
+    case PRISM_EVENT_TAG_POINTER_MOVE:
+    case PRISM_EVENT_TAG_POINTER_DOWN:
+    case PRISM_EVENT_TAG_POINTER_UP:
+    case PRISM_EVENT_TAG_POINTER_WHEEL:
+      if (isfinite(event->f0) && isfinite(event->f1)) {
+        host->has_last_pointer_logical = 1;
+        host->last_pointer_logical_x = event->f0;
+        host->last_pointer_logical_y = event->f1;
+      }
+      break;
+    case PRISM_EVENT_TAG_POINTER_LEAVE_VIEWPORT:
+    case PRISM_EVENT_TAG_POINTER_CANCEL:
+      host->has_last_pointer_logical = 0;
+      break;
+    default:
+      break;
+  }
+}
+
+static prism_rect_t macos_slot_effective_visible_rect(PrismSlotRecord *rec) {
+  prism_rect_t r = rec.bounds;
+  if (rec.hasClip) {
+    double x0 = fmax(r.x, rec.clipRect.x);
+    double y0 = fmax(r.y, rec.clipRect.y);
+    double x1 = fmin(r.x + r.width, rec.clipRect.x + rec.clipRect.width);
+    double y1 = fmin(r.y + r.height, rec.clipRect.y + rec.clipRect.height);
+    r.x = x0;
+    r.y = y0;
+    r.width = (x1 > x0) ? (x1 - x0) : 0.0;
+    r.height = (y1 > y0) ? (y1 - y0) : 0.0;
+  }
+  return r;
+}
+
+static int macos_point_in_prism_rect(NSPoint pt, prism_rect_t r) {
+  if (r.width <= 0.0 || r.height <= 0.0) {
+    return 0;
+  }
+  double x = (double)pt.x;
+  double y = (double)pt.y;
+  return (x >= r.x && x < (r.x + r.width) && y >= r.y && y < (r.y + r.height)) ? 1 : 0;
+}
+
+static int macos_has_visible_external_slot(const prism_macos_host_t *host) {
+  if (host == NULL || !host->native_slots_enabled || host->slot_records == nil ||
+      host->session_closed || host->session_destroyed) {
+    return 0;
+  }
+  for (PrismSlotRecord *rec in [host->slot_records allValues]) {
+    if (rec.visible && rec.kind == PRISM_NATIVE_SLOT_KIND_EXTERNAL_VIEW) {
+      prism_rect_t eff = macos_slot_effective_visible_rect(rec);
+      if (eff.width > 0.0 && eff.height > 0.0) {
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+static int macos_point_hits_active_overlay(prism_macos_host_t *host, NSPoint view_pt) {
+  if (host == NULL || !host->split_overlay_plane || host->overlay_view == nil ||
+      [host->overlay_view isHidden] || host->session_closed || host->session_destroyed ||
+      host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
+    return 0;
+  }
+  if (!NSPointInRect(view_pt, [host->overlay_view bounds])) {
+    return 0;
+  }
+  if (host->in_host_callback > 0 || prism_bridge_is_in_dispatch()) {
+    return 0;
+  }
+  int32_t hit = prism_bridge_window_hit_test_overlay(
+      host->window_handle, (double)view_pt.x, (double)view_pt.y);
+  if (hit == PRISM_ERR_REENTRANCY) {
+    host->stats.reentrancy_errors += 1;
+    return 0;
+  }
+  return (hit == 1) ? 1 : 0;
+}
+
+static int macos_point_hits_uncovered_native_slot(
+    prism_macos_host_t *host,
+    NSPoint view_pt) {
+  if (host == NULL || !host->native_slots_enabled || host->slot_records == nil ||
+      host->session_closed || host->session_destroyed) {
+    return 0;
+  }
+  int hits_slot = 0;
+  for (PrismSlotRecord *rec in [host->slot_records allValues]) {
+    if (!rec.visible || rec.kind != PRISM_NATIVE_SLOT_KIND_EXTERNAL_VIEW) {
+      continue;
+    }
+    if (rec.clipView != nil && [rec.clipView isHidden]) {
+      continue;
+    }
+    prism_rect_t eff = macos_slot_effective_visible_rect(rec);
+    if (macos_point_in_prism_rect(view_pt, eff)) {
+      hits_slot = 1;
+      break;
+    }
+  }
+  if (!hits_slot) {
+    return 0;
+  }
+  return macos_point_hits_active_overlay(host, view_pt) ? 0 : 1;
+}
+
+static void macos_dispatch_mouse_moved_once(
+    prism_macos_host_t *host,
+    NSEvent *event,
+    int32_t from_overlay) {
+  if (host == NULL || event == nil || host->view == nil) {
+    return;
+  }
+  NSPoint win_pt = [event locationInWindow];
+  NSPoint pt = [host->view convertPoint:win_pt fromView:nil];
+  int32_t mods = modifiers_from_ns_flags([event modifierFlags]);
+  NSInteger win_num = [event windowNumber];
+  NSInteger ev_num = [event eventNumber];
+  NSTimeInterval ts = [event timestamp];
+  const void *ev_ptr = (__bridge const void *)event;
+  int32_t layer_bit = (from_overlay != 0) ? 2 : 1;
+
+  host->has_last_pointer_logical = 1;
+  host->last_pointer_logical_x = (double)pt.x;
+  host->last_pointer_logical_y = (double)pt.y;
+
+  if (host->mouse_moved_dedup_valid &&
+      (host->mouse_moved_dedup_layer_mask & layer_bit) == 0 &&
+      host->mouse_moved_dedup_window_number == win_num &&
+      host->mouse_moved_dedup_event_number == ev_num &&
+      host->mouse_moved_dedup_timestamp == ts &&
+      fabs(host->mouse_moved_dedup_win_x - (double)win_pt.x) <= 1e-6 &&
+      fabs(host->mouse_moved_dedup_win_y - (double)win_pt.y) <= 1e-6 &&
+      host->mouse_moved_dedup_mods == mods &&
+      (host->mouse_moved_dedup_event_ptr == ev_ptr || ts > 0.0 || ev_num != 0)) {
+    host->mouse_moved_dedup_layer_mask |= layer_bit;
+    host->stats.mouse_moved_dedup_suppressed_count += 1;
+    return;
+  }
+
+  host->mouse_moved_dedup_valid = 1;
+  host->mouse_moved_dedup_event_ptr = ev_ptr;
+  host->mouse_moved_dedup_window_number = win_num;
+  host->mouse_moved_dedup_event_number = ev_num;
+  host->mouse_moved_dedup_timestamp = ts;
+  host->mouse_moved_dedup_win_x = (double)win_pt.x;
+  host->mouse_moved_dedup_win_y = (double)win_pt.y;
+  host->mouse_moved_dedup_mods = mods;
+  host->mouse_moved_dedup_layer_mask = layer_bit;
+
+  prism_host_event_t ev = prism_event_pointer_move(0, (double)pt.x, (double)pt.y, mods);
+  host->stats.ns_mouse_events_handled += 1;
+  host->last_ns_event_rc = macos_dispatch_input_event(host, &ev);
+}
+
 static void macos_apply_cursor(prism_macos_host_t *host, int32_t cursor_kind) {
   NSCursor *target = ns_cursor_for_kind(cursor_kind);
   if (cursor_kind != host->stats.current_cursor_kind || host->current_ns_cursor != target) {
@@ -5280,12 +5532,24 @@ static void macos_apply_cursor(prism_macos_host_t *host, int32_t cursor_kind) {
   host->current_ns_cursor = target;
   if (host->view != nil) {
     host->view.appliedCursor = target;
-    if (host->window != nil) {
+  }
+  int preserve_external =
+      (host->has_last_pointer_logical &&
+       macos_point_hits_uncovered_native_slot(
+           host,
+           NSMakePoint((CGFloat)host->last_pointer_logical_x,
+                       (CGFloat)host->last_pointer_logical_y)))
+          ? 1
+          : 0;
+  if (preserve_external) {
+    host->stats.native_slot_cursor_preserved_count += 1;
+  } else {
+    if (host->view != nil && host->window != nil && !macos_has_visible_external_slot(host)) {
       [host->window invalidateCursorRectsForView:host->view];
     }
-  }
-  if (target != nil) {
-    [target set];
+    if (target != nil) {
+      [target set];
+    }
   }
   host->stats.nscursor_matches_kind =
       (host->current_ns_cursor == target &&
@@ -7389,6 +7653,11 @@ static void macos_sync_native_slots_post_frame(prism_macos_host_t *host) {
       }
     }
 
+    if (([notify_records count] > 0 || [removed_ids count] > 0) &&
+        host->view != nil && host->window != nil) {
+      [host->window invalidateCursorRectsForView:host->view];
+    }
+
     if (host->pending_focus_native_slot_id >= 1 && !host->in_focus_sync) {
       int32_t pending_sid = host->pending_focus_native_slot_id;
       host->pending_focus_native_slot_id = 0;
@@ -7755,9 +8024,12 @@ static void teardown_appkit_and_backing(prism_macos_host_t *host) {
     host->delegate.host = NULL;
   }
   if (host->view != nil) {
+    [host->view removePrismTrackingArea];
     host->view.host = NULL;
     host->view.metalLayer = nil;
   }
+  macos_clear_mouse_moved_dedup(host);
+  host->has_last_pointer_logical = 0;
   if (host->mtl_layer != nil) {
     host->mtl_layer.device = nil;
     host->mtl_layer = nil;
@@ -8883,6 +9155,7 @@ int32_t prism_macos_host_dispatch_event(
     }
 
     /* REQ-04 Rule 1: Sync monotonic clock BEFORE dispatching any non-close input event. */
+    macos_record_pointer_position_from_event(host, event);
     if (!host->session_closed && !host->session_destroyed &&
         event->tag != PRISM_EVENT_TAG_CLOSE) {
       (void)macos_sync_clock_now(host);
@@ -8938,6 +9211,7 @@ int32_t prism_macos_host_dispatch_event_only(
       return prism_macos_host_dispatch_event(host, event);
     }
     /* REQ-04 Rule 1: Sync monotonic clock BEFORE dispatching any coalesced input event. */
+    macos_record_pointer_position_from_event(host, event);
     if (!host->session_closed && !host->session_destroyed) {
       (void)macos_sync_clock_now(host);
     }

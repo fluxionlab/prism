@@ -25,9 +25,15 @@ const errors = [];
 
 const developerDocs = [
   "README.mbt.md",
+  "src/guide.mbt.md",
   "AGENTS.md",
   "docs/agent-project-profile.md",
   "docs/desktop-architecture-overview.md",
+];
+
+const canonicalRepoPrefixes = [
+  "https://github.com/fluxionlab/prism/blob/main/",
+  "https://raw.githubusercontent.com/fluxionlab/prism/refs/heads/main/",
 ];
 
 // 1. Verify README.mbt.md and src/README.mbt.md exist and stay identical.
@@ -68,6 +74,87 @@ function stripCodeFences(markdown) {
 }
 
 let totalLinksChecked = 0;
+let totalCanonicalUrlsChecked = 0;
+
+function stripInlineCode(line) {
+  return line.replace(/`[^`]*`/g, "");
+}
+
+function validateLinkTarget(relDoc, fullDoc, lineNum, rawTarget, sourceKind) {
+  let target = rawTarget.trim();
+  if (sourceKind === "markdown") {
+    if (target.startsWith("<") && target.endsWith(">")) {
+      target = target.slice(1, -1).trim();
+    }
+    // Strip optional title suffix: (path "title")
+    const spaceIdx = target.search(/\s+/);
+    if (spaceIdx > 0) {
+      target = target.slice(0, spaceIdx);
+    }
+  }
+  if (
+    !target ||
+    target.startsWith("#") ||
+    /^(mailto:|file:|conversation:)/i.test(target)
+  ) {
+    return;
+  }
+
+  for (const prefix of canonicalRepoPrefixes) {
+    if (target.startsWith(prefix)) {
+      totalCanonicalUrlsChecked++;
+      const repoRelRaw = target.slice(prefix.length).split("#")[0].split("?")[0];
+      let repoRel = repoRelRaw;
+      try {
+        repoRel = decodeURIComponent(repoRelRaw);
+      } catch (_err) {
+        errors.push(
+          `malformed canonical repo URL (${sourceKind}) in ${relDoc}:${lineNum} -> ${target}`
+        );
+        return;
+      }
+      if (!repoRel || repoRel.startsWith("/")) {
+        errors.push(
+          `invalid canonical repo URL path (${sourceKind}) in ${relDoc}:${lineNum} -> ${target}`
+        );
+        return;
+      }
+      const resolved = path.resolve(rootDir, repoRel);
+      const insideRoot =
+        resolved === rootDir || resolved.startsWith(rootDir + path.sep);
+      if (!insideRoot || !fs.existsSync(resolved)) {
+        errors.push(
+          `broken canonical repo URL (${sourceKind}) in ${relDoc}:${lineNum} -> ${target} (expected ${repoRel})`
+        );
+      }
+      return;
+    }
+  }
+
+  if (/^https?:/i.test(target)) {
+    return;
+  }
+
+  const cleanTarget = target.split("#")[0].split("?")[0];
+  if (!cleanTarget) return;
+  totalLinksChecked++;
+  const resolved = path.resolve(path.dirname(fullDoc), cleanTarget);
+  if (!fs.existsSync(resolved)) {
+    errors.push(
+      `broken relative ${sourceKind} link in ${relDoc}:${lineNum} -> ${target}`
+    );
+    return;
+  }
+  if (relDoc === "README.mbt.md") {
+    const resolvedFromSrc = path.resolve(path.dirname(srcReadmePath), cleanTarget);
+    if (!fs.existsSync(resolvedFromSrc)) {
+      errors.push(
+        `cross-directory relative ${sourceKind} link in ${relDoc}:${lineNum} -> ${target} breaks from src/README.mbt.md (use https://github.com/fluxionlab/prism/blob/main/<path>)`
+      );
+    }
+  }
+}
+
 for (const relDoc of developerDocs) {
   const fullDoc = path.join(rootDir, relDoc);
   if (!fs.existsSync(fullDoc)) {
@@ -76,33 +163,19 @@ for (const relDoc of developerDocs) {
   }
   const raw = fs.readFileSync(fullDoc, "utf8");
   const lines = stripCodeFences(raw);
-  const linkRe = /!?\[[^\]]*\]\(([^)]+)\)/g;
+  const mdLinkRe = /!?\[[^\]]*\]\(([^)]+)\)/g;
+  const htmlLinkRe = /\b(?:href|src)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
   for (let i = 0; i < lines.length; i++) {
+    const cleanedLine = stripInlineCode(lines[i]);
     let match;
-    while ((match = linkRe.exec(lines[i])) !== null) {
-      let target = match[1].trim();
-      if (target.startsWith("<") && target.endsWith(">")) {
-        target = target.slice(1, -1).trim();
-      }
-      // Strip optional title suffix: (path "title")
-      const spaceIdx = target.search(/\s+/);
-      if (spaceIdx > 0) {
-        target = target.slice(0, spaceIdx);
-      }
-      if (
-        !target ||
-        target.startsWith("#") ||
-        /^(https?:|mailto:|file:|conversation:)/i.test(target)
-      ) {
-        continue;
-      }
-      const cleanTarget = target.split("#")[0].split("?")[0];
-      if (!cleanTarget) continue;
-      totalLinksChecked++;
-      const resolved = path.resolve(path.dirname(fullDoc), cleanTarget);
-      if (!fs.existsSync(resolved)) {
-        errors.push(`broken relative link in ${relDoc}:${i + 1} -> ${target}`);
-      }
+    mdLinkRe.lastIndex = 0;
+    while ((match = mdLinkRe.exec(cleanedLine)) !== null) {
+      validateLinkTarget(relDoc, fullDoc, i + 1, match[1], "markdown");
+    }
+    htmlLinkRe.lastIndex = 0;
+    while ((match = htmlLinkRe.exec(cleanedLine)) !== null) {
+      const attrTarget = match[1] !== undefined ? match[1] : match[2];
+      validateLinkTarget(relDoc, fullDoc, i + 1, attrTarget, "html");
     }
   }
 }
@@ -174,8 +247,17 @@ function collectFiles(relEntry, out) {
 }
 
 const filesToScan = [];
+const seenScanFiles = new Set();
 for (const entry of scanRoots) {
-  collectFiles(entry, filesToScan);
+  const collected = [];
+  collectFiles(entry, collected);
+  for (const relFile of collected) {
+    const norm = path.normalize(relFile);
+    if (!seenScanFiles.has(norm)) {
+      seenScanFiles.add(norm);
+      filesToScan.push(relFile);
+    }
+  }
 }
 
 let filesScanned = 0;
@@ -282,6 +364,6 @@ if (errors.length > 0) {
 }
 
 console.log(
-  `DOCS_CHECK_PASS docs=${developerDocs.length} links=${totalLinksChecked} scanned_files=${filesScanned} root_pub=1 app_leaks=0`
+  `DOCS_CHECK_PASS docs=${developerDocs.length} links=${totalLinksChecked} canonical_urls=${totalCanonicalUrlsChecked} scanned_files=${filesScanned} root_pub=1 app_leaks=0`
 );
 NODE_EOF
