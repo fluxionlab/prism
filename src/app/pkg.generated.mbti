@@ -530,6 +530,7 @@ pub struct MountedTextEditor {
 pub fn MountedTextEditor::bind_secure(Self, () -> Bool) -> Unit
 pub fn MountedTextEditor::bind_style(Self, () -> @editor.EditorViewStyle) -> Unit
 pub fn MountedTextEditor::bind_value(Self, () -> String) -> Unit
+pub fn MountedTextEditor::dispose(Self) -> Unit
 pub fn MountedTextEditor::handle(Self) -> Self
 pub fn MountedTextEditor::mount(Self) -> Unit
 pub fn MountedTextEditor::on_change(Self, (String) -> Unit) -> Unit
@@ -537,6 +538,7 @@ pub fn MountedTextEditor::on_focus(Self, (Bool) -> Unit) -> Unit
 pub fn MountedTextEditor::on_input(Self, (String) -> Unit) -> Unit
 pub fn MountedTextEditor::on_key(Self, (@focus.KeyEventContext) -> Unit, kind? : @focus.KeyEventKind, capture? : Bool) -> Unit
 pub fn MountedTextEditor::on_submit(Self, () -> Unit) -> Unit
+pub fn MountedTextEditor::resync_bound_value(Self) -> Bool
 pub fn MountedTextEditor::secure(Self, Bool) -> Unit
 
 pub struct MultiWindowVirtualHost {

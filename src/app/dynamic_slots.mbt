@@ -354,6 +354,101 @@ fn[Id] TreeSlotNode::prefix_count(self : TreeSlotNode[Id]) -> Int32 {
 }
 
 ///|
+/// Walks up `parent` pointers to resolve the live physical `A11yNodeId` owning
+/// this slot tree (`SlotRootOwner::A11y`), falling back to `fallback` when the
+/// slot is dead or unowned.
+fn TreeSlotNode::effective_a11y_parent(
+  self : TreeSlotNode[@a11y.A11yNodeId],
+  fallback : @a11y.A11yNodeId,
+) -> @a11y.A11yNodeId {
+  if !self.alive {
+    return fallback
+  }
+  let mut cur = self
+  while true {
+    match cur.parent {
+      Some(p) => cur = p
+      None =>
+        return match cur.root_owner {
+          SlotRootOwner::A11y(id) => id
+          _ => fallback
+        }
+    }
+  }
+  fallback
+}
+
+///|
+/// Moves a live group slot (with its intact subtree and `leaf_count`) from its
+/// current parent into `new_parent`, updating ancestor `leaf_count`s and
+/// pruning any newly emptied root table entry in `core`.
+fn[Id] TreeSlotNode::reparent_group(
+  self : TreeSlotNode[Id],
+  core : AppCore,
+  new_parent : TreeSlotNode[Id],
+) -> Unit {
+  if !self.alive || !new_parent.alive || self.id == new_parent.id {
+    return
+  }
+  match new_parent.kind {
+    Leaf(_) => return
+    Group(new_children) => {
+      match self.parent {
+        Some(p) if p.id == new_parent.id => return
+        _ => ()
+      }
+      let mut anc : TreeSlotNode[Id]? = new_parent.parent
+      while anc is Some(a) {
+        if a.id == self.id {
+          return
+        }
+        anc = a.parent
+      }
+      let delta = self.leaf_count
+      match self.parent {
+        Some(old_p) => {
+          let mut old_parent_now_empty = false
+          match old_p.kind {
+            Group(old_children) => {
+              let mut found : Int32 = -1
+              for i = 0; i < old_children.length(); i = i + 1 {
+                if old_children[i].id == self.id {
+                  found = i
+                  break
+                }
+              }
+              if found >= 0 {
+                ignore(old_children.remove(found))
+              }
+              old_parent_now_empty = old_children.is_empty()
+            }
+            Leaf(_) => ()
+          }
+          if delta != 0 {
+            TreeSlotNode::add_leaf_count_upward(old_p, -delta)
+          }
+          if old_parent_now_empty && old_p.parent is None {
+            match old_p.root_owner {
+              Layout(pid) =>
+                core.release_layout_slot_root_if_match(pid, old_p.id)
+              Scene(pid) => core.release_scene_slot_root_if_match(pid, old_p.id)
+              A11y(pid) => core.release_a11y_slot_root_if_match(pid, old_p.id)
+              Unowned => ()
+            }
+          }
+        }
+        None => ()
+      }
+      self.parent = Some(new_parent)
+      new_children.push(self)
+      if delta != 0 {
+        TreeSlotNode::add_leaf_count_upward(new_parent, delta)
+      }
+    }
+  }
+}
+
+///|
 /// Detaches `self` from its parent slot, automatically pruning an empty
 /// root-table entry in `core` when the last child slot detaches, and
 /// iteratively severs all parent and child references across the entire
@@ -904,7 +999,7 @@ pub fn[T, K : Hash + Eq] ViewCtx::for_each_handle(
 
   let parent_layout = self.parent_layout
   let parent_scene = self.parent_scene
-  let parent_a11y = self.parent_a11y
+  let parent_a11y = self.parent_a11y()
   let delegated_scroll_parent = self.delegated_scroll_parent
 
   let region_layout_group = self.layout_slot.append_group(core)
@@ -976,7 +1071,7 @@ pub fn[T, K : Hash + Eq] ViewCtx::for_each_handle(
         owner: mctx.scope,
         parent_layout,
         parent_scene,
-        parent_a11y,
+        parent_a11y: item_a11y_group.effective_a11y_parent(parent_a11y),
         parent_focus: item_focus_group,
         layout_slot: item_layout_group,
         scene_slot: item_scene_group,
@@ -1042,7 +1137,8 @@ pub fn[T, K : Hash + Eq] ViewCtx::for_each_handle(
     region_a11y_group.reorder_children(ordered_a11ys)
     sync_layout_region(core.layout, parent_layout, region_layout_group)
     sync_scene_region(core.scene, parent_scene, region_scene_group)
-    sync_a11y_region(core.a11y, parent_a11y, region_a11y_group)
+    let live_parent_a11y = region_a11y_group.effective_a11y_parent(parent_a11y)
+    sync_a11y_region(core.a11y, live_parent_a11y, region_a11y_group)
     if region_focus_group.is_valid() {
       ignore(
         core.focus.reorder_children(ordered_focus, parent=region_focus_group),
@@ -1097,7 +1193,7 @@ pub fn[K : Eq] ViewCtx::mount_keyed(
   }
   let parent_layout = self.parent_layout
   let parent_scene = self.parent_scene
-  let parent_a11y = self.parent_a11y
+  let parent_a11y = self.parent_a11y()
   let delegated_scroll_parent = self.delegated_scroll_parent
 
   let region_layout_group = self.layout_slot.append_group(core)
@@ -1170,7 +1266,7 @@ pub fn[K : Eq] ViewCtx::mount_keyed(
                   owner: child_scope,
                   parent_layout,
                   parent_scene,
-                  parent_a11y,
+                  parent_a11y: branch_a11y.effective_a11y_parent(parent_a11y),
                   parent_focus: region_focus_group,
                   layout_slot: branch_layout,
                   scene_slot: branch_scene,
@@ -1204,7 +1300,7 @@ pub fn[T : Eq] ViewCtx::mount_when_some(
   }
   let parent_layout = self.parent_layout
   let parent_scene = self.parent_scene
-  let parent_a11y = self.parent_a11y
+  let parent_a11y = self.parent_a11y()
   let delegated_scroll_parent = self.delegated_scroll_parent
 
   let region_layout_group = self.layout_slot.append_group(core)
@@ -1278,7 +1374,9 @@ pub fn[T : Eq] ViewCtx::mount_when_some(
                       owner: child_scope,
                       parent_layout,
                       parent_scene,
-                      parent_a11y,
+                      parent_a11y: branch_a11y.effective_a11y_parent(
+                        parent_a11y,
+                      ),
                       parent_focus: region_focus_group,
                       layout_slot: branch_layout,
                       scene_slot: branch_scene,
@@ -1314,7 +1412,7 @@ pub fn ViewCtx::mount_dynamic(
   }
   let parent_layout = self.parent_layout
   let parent_scene = self.parent_scene
-  let parent_a11y = self.parent_a11y
+  let parent_a11y = self.parent_a11y()
   let delegated_scroll_parent = self.delegated_scroll_parent
 
   let region_layout_group = self.layout_slot.append_group(core)
@@ -1376,7 +1474,7 @@ pub fn ViewCtx::mount_dynamic(
                     owner: child_scope,
                     parent_layout,
                     parent_scene,
-                    parent_a11y,
+                    parent_a11y: branch_a11y.effective_a11y_parent(parent_a11y),
                     parent_focus: region_focus_group,
                     layout_slot: branch_layout,
                     scene_slot: branch_scene,

@@ -236,6 +236,7 @@ pub struct TextEditorView {
   priv mut style : EditorViewStyle
   priv mut alive : Bool
   priv mut scope_id : @delta.ScopeId?
+  priv mut linked_dispose_scope : @delta.ScopeId?
   priv layout_box : @layout.LayoutNodeId
   priv layout_text : @layout.LayoutNodeId
   priv scene_root : @locus.SceneNodeId
@@ -295,6 +296,7 @@ fn make_rejected_view(
     style,
     alive: false,
     scope_id: None,
+    linked_dispose_scope: None,
     layout_box: @layout.LayoutNodeId::invalid(),
     layout_text: @layout.LayoutNodeId::invalid(),
     scene_root: @locus.SceneNodeId::none(),
@@ -351,6 +353,7 @@ pub fn TextEditorView::new(
   focus_node? : @focus.FocusId,
   focused~ : Bool = true,
   scope? : @delta.OwnerScope,
+  dispose_owner_scope~ : Bool = false,
 ) -> TextEditorView {
   let acquired = acquire_view_scope(rt, scope)
   let child_scope : @delta.OwnerScope? = match acquired {
@@ -467,6 +470,14 @@ pub fn TextEditorView::new(
     Some(cs) => Some(cs.id())
     None => None
   }
+  let linked_dispose_scope : @delta.ScopeId? = if dispose_owner_scope {
+    match scope {
+      Some(owner) => Some(owner.id())
+      None => None
+    }
+  } else {
+    None
+  }
   let view : TextEditorView = {
     rt,
     layout,
@@ -477,6 +488,7 @@ pub fn TextEditorView::new(
     style,
     alive: true,
     scope_id,
+    linked_dispose_scope,
     layout_box,
     layout_text,
     scene_root,
@@ -617,6 +629,15 @@ fn TextEditorView::dispose_internal(
       self.scope_id = None
       if !from_scope_cleanup {
         self.rt.dispose_scope(sid)
+      }
+    }
+    None => ()
+  }
+  match self.linked_dispose_scope {
+    Some(linked) => {
+      self.linked_dispose_scope = None
+      if !from_scope_cleanup && self.rt.is_scope_alive(linked) {
+        self.rt.dispose_scope(linked)
       }
     }
     None => ()

@@ -290,3 +290,104 @@ test "DEF-01: shared physical parent across multiple child_ctx scopes preserves 
   ignore(host.close().unwrap())
   assert_true(session.diagnostics().is_strictly_clean())
 }
+
+///|
+test "M-02.3 [2B-05] [PRISM-P2-02] [R-04]: reversed BoxBuilder children-before-a11y and bidirectional text_editor disposal leave zero core.editors, pre_a11y_hooks, or a11y_slot_roots leaks" {
+  let show_box_ref : Ref[@delta.Atom[Bool]?] = Ref(None)
+  let ed_a_ref : Ref[MountedTextEditor?] = Ref(None)
+  let ed_b_ref : Ref[MountedTextEditor?] = Ref(None)
+  let mount_editors_ref : Ref[@delta.Atom[Bool]?] = Ref(None)
+
+  let root : (ViewCtx) -> Unit = ctx => {
+    let show_box = ctx.atom(false)
+    let mount_editors = ctx.atom(false)
+    show_box_ref.val = Some(show_box)
+    mount_editors_ref.val = Some(mount_editors)
+
+    box(ctx)
+    ..style(@layout.flex_column().with_size(@layout.px(320.0), @layout.px(240.0)))
+    ..children(col => {
+      col.mount_dynamic(() => show_box.get(), dctx => {
+        box(dctx)
+        ..children(inner => {
+          text(inner, () => "t1")..a11y(name="t1").mount()
+          box(inner)
+          ..children(pt => {
+            button(pt, () => "b1")..a11y(name="b1").mount()
+          })
+          .mount()
+        })
+        ..a11y(role=@a11y.A11yRole::Group, name="reversed-box")
+        .mount()
+      })
+      col.mount_dynamic(() => mount_editors.get(), dctx => {
+        ed_a_ref.val = Some(
+          text_editor(dctx, initial_text="a", a11y_name="EdA")
+          ..bind_value(() => "a")
+          .handle(),
+        )
+        ed_b_ref.val = Some(
+          text_editor(dctx, initial_text="b", a11y_name="EdB")
+          ..bind_value(() => "b")
+          .handle(),
+        )
+      })
+    })
+    .mount()
+  }
+
+  let host = VirtualHost::new(root, width=320.0, height=240.0)
+  let session = host.app_session()
+  let core = session.core
+  ignore(host.render_frame().unwrap())
+
+  let base_layout_roots = core.layout_slot_roots.length()
+  let base_scene_roots = core.scene_slot_roots.length()
+  let base_a11y_roots = core.a11y_slot_roots.length()
+  let base_editors = core.editors.length()
+  let base_pre_a11y = core.pre_a11y_hooks.length()
+  let base_text_nodes = core.text_nodes.length()
+
+  // 1. Toggle reversed box..children..a11y 10 times -> slot_roots strictly return to baseline.
+  let show_box = show_box_ref.val.unwrap()
+  for _i = 0; _i < 10; _i = _i + 1 {
+    show_box.set(true)
+    ignore(host.render_frame().unwrap())
+    show_box.set(false)
+    ignore(host.render_frame().unwrap())
+  }
+  assert_eq(core.layout_slot_roots.length(), base_layout_roots)
+  assert_eq(core.scene_slot_roots.length(), base_scene_roots)
+  assert_eq(core.a11y_slot_roots.length(), base_a11y_roots)
+
+  // 2. Mount two editors, dispose one via MountedTextEditor::dispose and the other via TextEditorView::dispose.
+  mount_editors_ref.val.unwrap().set(true)
+  ignore(host.render_frame().unwrap())
+  assert_eq(core.editors.length(), base_editors + 2)
+  assert_eq(core.pre_a11y_hooks.length(), base_pre_a11y + 2)
+  assert_eq(core.text_nodes.length(), base_text_nodes + 2)
+
+  ed_a_ref.val.unwrap().dispose()
+  assert_eq(core.editors.length(), base_editors + 1)
+  assert_eq(core.pre_a11y_hooks.length(), base_pre_a11y + 1)
+  assert_eq(core.text_nodes.length(), base_text_nodes + 1)
+
+  ed_b_ref.val.unwrap().view.dispose()
+  assert_eq(core.editors.length(), base_editors)
+  assert_eq(core.pre_a11y_hooks.length(), base_pre_a11y)
+  assert_eq(core.text_nodes.length(), base_text_nodes)
+  assert_eq(core.a11y_slot_roots.length(), base_a11y_roots)
+
+  mount_editors_ref.val.unwrap().set(false)
+  ignore(host.render_frame().unwrap())
+  assert_eq(core.layout_slot_roots.length(), base_layout_roots)
+  assert_eq(core.scene_slot_roots.length(), base_scene_roots)
+  assert_eq(core.a11y_slot_roots.length(), base_a11y_roots)
+
+  ignore(host.close().unwrap())
+  assert_eq(core.editors.length(), 0)
+  assert_eq(core.pre_a11y_hooks.length(), 0)
+  assert_eq(core.text_nodes.length(), 0)
+  assert_eq(core.a11y_slot_roots.length(), 0)
+  assert_true(session.diagnostics().is_strictly_clean())
+}

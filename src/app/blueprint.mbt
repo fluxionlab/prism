@@ -127,6 +127,7 @@ priv struct RegisteredEditor {
   on_change : @delta.ScopedCallback[String, Unit]
   on_input : @delta.ScopedCallback[String, Unit]
   on_submit : @delta.ScopedAction
+  bind_value_getter : @delta.ScopedCell[() -> String]
   bind_value_effect : Ref[@delta.EffectHandle?]
   bind_secure_effect : Ref[@delta.EffectHandle?]
   bind_style_effect : Ref[@delta.EffectHandle?]
@@ -879,6 +880,7 @@ fn AppCore::register_editor_with_id(
   let on_change = @delta.ScopedCallback::empty(self.rt, owner=scope)
   let on_input = @delta.ScopedCallback::empty(self.rt, owner=scope)
   let on_submit = @delta.ScopedAction::empty(self.rt, owner=scope)
+  let bind_value_getter = @delta.ScopedCell::empty(self.rt, owner=scope)
   let bind_value_effect : Ref[@delta.EffectHandle?] = Ref(None)
   let bind_secure_effect : Ref[@delta.EffectHandle?] = Ref(None)
   let bind_style_effect : Ref[@delta.EffectHandle?] = Ref(None)
@@ -891,6 +893,7 @@ fn AppCore::register_editor_with_id(
     on_change,
     on_input,
     on_submit,
+    bind_value_getter,
     bind_value_effect,
     bind_secure_effect,
     bind_style_effect,
@@ -921,6 +924,7 @@ fn AppCore::register_editor_with_id(
     on_change.clear()
     on_input.clear()
     on_submit.clear()
+    bind_value_getter.clear()
     match bind_value_effect.val {
       Some(eff) => {
         eff.dispose()
@@ -1850,7 +1854,7 @@ pub fn ViewCtx::a11y_tree(self : ViewCtx) -> @a11y.A11yTree {
 ///|
 /// Returns the current semantic parent accessibility node id in this build scope.
 pub fn ViewCtx::parent_a11y(self : ViewCtx) -> @a11y.A11yNodeId {
-  self.parent_a11y
+  self.a11y_slot.effective_a11y_parent(self.parent_a11y)
 }
 
 ///|
@@ -1886,7 +1890,8 @@ pub fn ViewCtx::with_a11y_parent(
   self : ViewCtx,
   parent : @a11y.A11yNodeId,
 ) -> ViewCtx {
-  let next_a11y_slot = if parent == self.parent_a11y {
+  let effective_parent = self.parent_a11y()
+  let next_a11y_slot = if parent == effective_parent {
     self.a11y_slot
   } else if !self.owner.is_alive() {
     TreeSlotNode::new_dead(self.core)
@@ -1940,9 +1945,10 @@ pub fn ViewCtx::register_a11y(
   on_action? : (@a11y.A11yAction) -> Bool,
   scope? : @delta.OwnerScope,
 ) -> @a11y.A11yNodeId {
+  let effective_parent = self.a11y_slot.effective_a11y_parent(self.parent_a11y)
   let resolved_parent = match parent {
     Some(p) => p
-    None => self.parent_a11y
+    None => effective_parent
   }
   let resolved_scope = match scope {
     Some(s) => s
@@ -1950,7 +1956,7 @@ pub fn ViewCtx::register_a11y(
   }
   let track_in_slot = parent is None &&
     index is None &&
-    resolved_parent == self.parent_a11y &&
+    resolved_parent == effective_parent &&
     resolved_scope.is_alive() &&
     self.a11y_slot.alive
   let resolved_index : Int32? = if track_in_slot {
@@ -2224,7 +2230,7 @@ pub fn ViewCtx::component(self : ViewCtx, build : (ViewCtx) -> Unit) -> Unit {
         owner: child_scope,
         parent_layout: self.parent_layout,
         parent_scene: self.parent_scene,
-        parent_a11y: self.parent_a11y,
+        parent_a11y: self.parent_a11y(),
         parent_focus: comp_focus,
         layout_slot: comp_layout,
         scene_slot: comp_scene,
@@ -2252,6 +2258,7 @@ pub struct BoxBuilder {
   priv upgraded_container_visual : Ref[Bool]
   priv box_a11y_slot : TreeSlotNode[@a11y.A11yNodeId]
   priv a11y_leaf_ref : Ref[TreeSlotNode[@a11y.A11yNodeId]?]
+  priv child_a11y_groups : Array[TreeSlotNode[@a11y.A11yNodeId]]
   priv delegated_scroll_parent : Bool
 }
 
@@ -2261,6 +2268,7 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
   let a11y_node_ref = Ref(@a11y.A11yNodeId::none())
   let a11y_id_ref = Ref("")
   let a11y_leaf_ref : Ref[TreeSlotNode[@a11y.A11yNodeId]?] = Ref(None)
+  let child_a11y_groups : Array[TreeSlotNode[@a11y.A11yNodeId]] = []
   let focus_pointer_listener_ref = Ref(@locus.ListenerHandle::none())
   let upgraded_container_visual = Ref(false)
   match ctx.core.rt.try_create_child_scope(owner=ctx.owner) {
@@ -2293,6 +2301,10 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
         if a11y_node_ref.val.is_valid() {
           core_ref.release_a11y_slot_root(a11y_node_ref.val)
         }
+        for g in child_a11y_groups {
+          g.detach(core_ref)
+        }
+        child_a11y_groups.clear()
         box_a11y_slot.detach(core_ref)
         a11y_leaf_ref.val = None
       })
@@ -2301,7 +2313,7 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
         scope: Some(scope),
         layout_node,
         scene_node,
-        parent_a11y: ctx.parent_a11y,
+        parent_a11y: ctx.parent_a11y(),
         a11y_node_ref,
         a11y_id_ref,
         box_focus_group,
@@ -2309,6 +2321,7 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
         upgraded_container_visual,
         box_a11y_slot,
         a11y_leaf_ref,
+        child_a11y_groups,
         delegated_scroll_parent: ctx.delegated_scroll_parent,
       }
     }
@@ -2318,7 +2331,7 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
         scope: None,
         layout_node: @layout.LayoutNodeId::invalid(),
         scene_node: @locus.SceneNodeId::none(),
-        parent_a11y: ctx.parent_a11y,
+        parent_a11y: ctx.parent_a11y(),
         a11y_node_ref,
         a11y_id_ref,
         box_focus_group: @focus.FocusId::none(),
@@ -2326,6 +2339,7 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
         upgraded_container_visual,
         box_a11y_slot: TreeSlotNode::new_dead(ctx.core),
         a11y_leaf_ref,
+        child_a11y_groups,
         delegated_scroll_parent: ctx.delegated_scroll_parent,
       }
   }
@@ -2445,7 +2459,9 @@ pub fn BoxBuilder::on_pointer(
 
 ///|
 /// Declares an accessibility semantics node bound to this box's scene node and scope.
-/// Subsequent `..children(...)` calls automatically parent child accessibility nodes here.
+/// Works equivalently whether called before or after `..children(...)`: any child
+/// accessibility nodes (including dynamic slots and pass-through boxes) mounted via
+/// `..children(...)` are parented under this box's accessibility node in exact order.
 ///
 /// When `action_mask` is omitted and a live, intrinsically focusable `focus_node`
 /// is supplied, `@a11y.A11Y_ACTION_MASK_FOCUS` is merged automatically (`D-03`).
@@ -2463,6 +2479,7 @@ pub fn BoxBuilder::a11y(
 ) -> Unit {
   match self.scope {
     Some(scope) if scope.is_alive() && self.scene_node.is_valid() => {
+      let prev_aid = self.a11y_node_ref.val
       match self.a11y_leaf_ref.val {
         Some(prev_leaf) => {
           prev_leaf.detach(self.core)
@@ -2470,12 +2487,11 @@ pub fn BoxBuilder::a11y(
         }
         None => ()
       }
-      if self.a11y_node_ref.val.is_valid() {
-        self.core.release_a11y_slot_root(self.a11y_node_ref.val)
-        ignore(self.core.a11y.unregister_node(self.a11y_node_ref.val))
-      }
+      let resolved_parent = self.box_a11y_slot.effective_a11y_parent(
+        self.parent_a11y,
+      )
       let idx = if self.box_a11y_slot.alive {
-        Some(self.box_a11y_slot.prefix_count() + self.box_a11y_slot.leaf_count)
+        Some(self.box_a11y_slot.prefix_count())
       } else {
         None
       }
@@ -2501,7 +2517,7 @@ pub fn BoxBuilder::a11y(
           is_modal~,
           identifier=self.a11y_id_ref.val,
         ),
-        parent=self.parent_a11y,
+        parent=resolved_parent,
         index?=idx,
         on_action?,
       )
@@ -2511,8 +2527,34 @@ pub fn BoxBuilder::a11y(
           let leaf = self.box_a11y_slot.append_leaf(self.core, aid)
           self.a11y_leaf_ref.val = Some(leaf)
         }
+        let mut has_live_child_group = false
+        for g in self.child_a11y_groups {
+          if g.alive {
+            has_live_child_group = true
+            break
+          }
+        }
+        if has_live_child_group {
+          let new_root = self.core.a11y_slot_root_for(aid)
+          let leaves : Array[@a11y.A11yNodeId] = []
+          for g in self.child_a11y_groups {
+            if g.alive {
+              g.reparent_group(self.core, new_root)
+              g.collect_leaves(leaves)
+            }
+          }
+          for child_aid in leaves {
+            if self.core.a11y.is_alive(child_aid) && child_aid != aid {
+              ignore(self.core.a11y.reparent_node(child_aid, aid))
+            }
+          }
+        }
         let a11y = self.core.a11y
         scope.on_cleanup(() => ignore(a11y.unregister_node(aid)))
+      }
+      if prev_aid.is_valid() && prev_aid != aid {
+        self.core.release_a11y_slot_root(prev_aid)
+        ignore(self.core.a11y.unregister_node(prev_aid))
       }
     }
     _ => ()
@@ -2556,20 +2598,23 @@ pub fn BoxBuilder::children(
       let inner_scene_group = core
         .scene_slot_root_for(self.scene_node)
         .append_group(core)
-      let (next_parent_a11y, next_a11y_slot, owns_a11y_group) = if self.a11y_node_ref.val.is_valid() {
+      let (next_parent_a11y, next_a11y_slot) = if self.a11y_node_ref.val.is_valid() {
         let g = core
           .a11y_slot_root_for(self.a11y_node_ref.val)
           .append_group(core)
-        (self.a11y_node_ref.val, g, true)
+        (self.a11y_node_ref.val, g)
       } else {
-        (self.parent_a11y, self.box_a11y_slot, false)
+        let live_parent = self.box_a11y_slot.effective_a11y_parent(
+          self.parent_a11y,
+        )
+        let g = self.box_a11y_slot.append_group(core)
+        (live_parent, g)
       }
+      self.child_a11y_groups.push(next_a11y_slot)
       scope.on_cleanup(() => {
         inner_layout_group.detach(core)
         inner_scene_group.detach(core)
-        if owns_a11y_group {
-          next_a11y_slot.detach(core)
-        }
+        next_a11y_slot.detach(core)
       })
       let child_ctx : ViewCtx = {
         core,
@@ -3030,6 +3075,9 @@ pub fn TextBuilder::a11y(
         self.core.release_a11y_slot_root(self.a11y_node_ref.val)
         ignore(self.core.a11y.unregister_node(self.a11y_node_ref.val))
       }
+      let resolved_parent = self.text_a11y_slot.effective_a11y_parent(
+        self.parent_a11y,
+      )
       let idx = if self.text_a11y_slot.alive {
         Some(
           self.text_a11y_slot.prefix_count() + self.text_a11y_slot.leaf_count,
@@ -3044,7 +3092,7 @@ pub fn TextBuilder::a11y(
           scene_node=self.scene_node,
           identifier=self.a11y_id_ref.val,
         ),
-        parent=self.parent_a11y,
+        parent=resolved_parent,
         index?=idx,
       )
       self.a11y_node_ref.val = aid
@@ -3948,6 +3996,9 @@ pub fn ButtonBuilder::a11y(
         Some(s) => s
         None => ""
       }
+      let resolved_parent = self.button_a11y_slot.effective_a11y_parent(
+        self.parent_a11y,
+      )
       let idx = if self.button_a11y_slot.alive {
         Some(
           self.button_a11y_slot.prefix_count() +
@@ -3966,7 +4017,7 @@ pub fn ButtonBuilder::a11y(
           focus_node?=effective_focus_node,
           identifier=self.a11y_id_ref.val,
         ),
-        parent=self.parent_a11y,
+        parent=resolved_parent,
         index?=idx,
         on_action=resolved_handler,
       )
