@@ -2248,6 +2248,8 @@ pub struct BoxBuilder {
   priv a11y_node_ref : Ref[@a11y.A11yNodeId]
   priv a11y_id_ref : Ref[String]
   priv box_focus_group : @focus.FocusId
+  priv focus_pointer_listener_ref : Ref[@locus.ListenerHandle]
+  priv upgraded_container_visual : Ref[Bool]
   priv box_a11y_slot : TreeSlotNode[@a11y.A11yNodeId]
   priv a11y_leaf_ref : Ref[TreeSlotNode[@a11y.A11yNodeId]?]
   priv delegated_scroll_parent : Bool
@@ -2259,6 +2261,8 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
   let a11y_node_ref = Ref(@a11y.A11yNodeId::none())
   let a11y_id_ref = Ref("")
   let a11y_leaf_ref : Ref[TreeSlotNode[@a11y.A11yNodeId]?] = Ref(None)
+  let focus_pointer_listener_ref = Ref(@locus.ListenerHandle::none())
+  let upgraded_container_visual = Ref(false)
   match ctx.core.rt.try_create_child_scope(owner=ctx.owner) {
     Some(scope) => {
       let scene_node = ctx.core.scene.create_node(
@@ -2280,6 +2284,10 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
       )
       let core_ref = ctx.core
       scope.on_cleanup(() => {
+        if focus_pointer_listener_ref.val.is_valid() {
+          ignore(core_ref.router.off(focus_pointer_listener_ref.val))
+          focus_pointer_listener_ref.val = @locus.ListenerHandle::none()
+        }
         core_ref.release_layout_slot_root(layout_node)
         core_ref.release_scene_slot_root(scene_node)
         if a11y_node_ref.val.is_valid() {
@@ -2297,6 +2305,8 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
         a11y_node_ref,
         a11y_id_ref,
         box_focus_group,
+        focus_pointer_listener_ref,
+        upgraded_container_visual,
         box_a11y_slot,
         a11y_leaf_ref,
         delegated_scroll_parent: ctx.delegated_scroll_parent,
@@ -2312,6 +2322,8 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
         a11y_node_ref,
         a11y_id_ref,
         box_focus_group: @focus.FocusId::none(),
+        focus_pointer_listener_ref,
+        upgraded_container_visual,
         box_a11y_slot: TreeSlotNode::new_dead(ctx.core),
         a11y_leaf_ref,
         delegated_scroll_parent: ctx.delegated_scroll_parent,
@@ -2350,6 +2362,7 @@ pub fn BoxBuilder::bind_style(
 /// (detaching any prior `bind_visual` / `bind_background`).
 pub fn BoxBuilder::visual(self : BoxBuilder, v : @locus.NodeVisual) -> Unit {
   if self.scene_node.is_valid() {
+    self.upgraded_container_visual.val = false
     ignore(self.core.scene.unbind_visual(self.scene_node))
     ignore(self.core.scene.set_visual(self.scene_node, v))
   }
@@ -2363,7 +2376,8 @@ pub fn BoxBuilder::bind_visual(
   getter : () -> @locus.NodeVisual,
 ) -> Unit {
   match self.scope {
-    Some(scope) if self.scene_node.is_valid() =>
+    Some(scope) if self.scene_node.is_valid() => {
+      self.upgraded_container_visual.val = false
       ignore(
         self.core.scene.bind_visual(
           self.scene_node,
@@ -2372,6 +2386,7 @@ pub fn BoxBuilder::bind_visual(
           scope~,
         ),
       )
+    }
     _ => ()
   }
 }
@@ -2571,6 +2586,125 @@ pub fn BoxBuilder::children(
       core.rt.untrack(() => scope.with_scope(() => build(child_ctx)))
     }
     _ => ()
+  }
+}
+
+///|
+/// Returns this box's container `@focus.FocusId` (the focus parent for all
+/// descendants mounted inside `..children(...)`).
+pub fn BoxBuilder::focus_group(self : BoxBuilder) -> @focus.FocusId {
+  self.box_focus_group
+}
+
+///|
+/// Configures whether this box's container focus group can receive keyboard
+/// focus (e.g. `..focusable(true)..tab_index(-1)` for panel containers that
+/// stay out of the `Tab` ring while catching background clicks and
+/// `NodeRemoved` ancestor focus fallback).
+pub fn BoxBuilder::focusable(self : BoxBuilder, enabled : Bool) -> Unit {
+  match self.scope {
+    Some(scope) if scope.is_alive() &&
+      self.box_focus_group.is_valid() &&
+      self.scene_node.is_valid() => {
+      ignore(self.core.focus.set_focusable(self.box_focus_group, enabled))
+      if enabled {
+        match self.core.scene.visual(self.scene_node) {
+          Some(vis) =>
+            match vis.kind() {
+              Container => {
+                ignore(
+                  self.core.scene.set_visual(
+                    self.scene_node,
+                    @locus.NodeVisual::from_box(
+                      @locus.BoxVisual::solid(@locus.Color::transparent()),
+                      opacity=vis.opacity(),
+                      blend_mode=vis.blend_mode(),
+                      clip=vis.clip(),
+                      pointer_events=vis.pointer_events(),
+                    ),
+                  ),
+                )
+                self.upgraded_container_visual.val = true
+              }
+              _ => ()
+            }
+          None => ()
+        }
+        ignore(
+          self.core.focus.set_scene_node(
+            self.box_focus_group,
+            Some(self.scene_node),
+          ),
+        )
+        if !self.focus_pointer_listener_ref.val.is_valid() {
+          let core = self.core
+          let box_scene = self.scene_node
+          let box_focus = self.box_focus_group
+          let handle = core.router.on(
+            box_scene,
+            @locus.PointerEventKind::Down,
+            ev => {
+              if ev.event().button() != @locus.MouseButton::Left {
+                return
+              }
+              let mut cur : @locus.SceneNodeId? = Some(ev.event().target())
+              let mut deeper_focusable = false
+              while cur is Some(sn) && sn != box_scene {
+                match core.focus.find_by_scene_node(sn) {
+                  Some(fid) if fid != box_focus &&
+                    core.focus.is_effectively_focusable(fid) => {
+                    deeper_focusable = true
+                    break
+                  }
+                  _ => ()
+                }
+                cur = core.scene.parent(sn)
+              }
+              if !deeper_focusable {
+                ignore(core.focus.focus(box_focus))
+              }
+            },
+            scope~,
+          )
+          self.focus_pointer_listener_ref.val = handle
+        }
+      } else {
+        if self.upgraded_container_visual.val {
+          self.upgraded_container_visual.val = false
+          match self.core.scene.visual(self.scene_node) {
+            Some(vis) =>
+              ignore(
+                self.core.scene.set_visual(
+                  self.scene_node,
+                  @locus.NodeVisual::container(
+                    opacity=vis.opacity(),
+                    blend_mode=vis.blend_mode(),
+                    clip=vis.clip(),
+                    pointer_events=vis.pointer_events(),
+                  ),
+                ),
+              )
+            None => ()
+          }
+        }
+        ignore(self.core.focus.set_scene_node(self.box_focus_group, None))
+        if self.focus_pointer_listener_ref.val.is_valid() {
+          ignore(self.core.router.off(self.focus_pointer_listener_ref.val))
+          self.focus_pointer_listener_ref.val = @locus.ListenerHandle::none()
+        }
+      }
+    }
+    _ => ()
+  }
+}
+
+///|
+/// Sets the `tab_index` of this box's container focus group (`-1` excludes the
+/// container from `Tab`/`Shift+Tab` ring navigation while preserving
+/// programmatic focus, background click focus, and `NodeRemoved` fallback).
+pub fn BoxBuilder::tab_index(self : BoxBuilder, index : Int32) -> Unit {
+  if self.box_focus_group.is_valid() {
+    ignore(self.core.focus.set_tab_index(self.box_focus_group, index))
   }
 }
 

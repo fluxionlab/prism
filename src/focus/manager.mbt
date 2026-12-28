@@ -83,6 +83,7 @@ priv struct KeyListenerEntry {
 priv struct ShortcutEntry {
   combo : ShortcutCombo
   scope : ShortcutScope
+  phase : ShortcutPhase
   priority : Int32
   order : Int32
   ignore_during_ime : Bool
@@ -2928,15 +2929,17 @@ fn FocusManager::remove_key_listener_internal(
 }
 
 ///|
-/// Registers a platform-aware keyboard shortcut with explicit scope, priority
-/// (`priority` descending, then specificity `Node(deeper)` > `Node(shallower)`
-/// > `Trap(top)` > `Global`, then registration order), IME suspension flag,
-/// and editable text editor input filter (`D-02`).
+/// Registers a platform-aware keyboard shortcut with explicit scope, pipeline
+/// phase (`BeforeCapture` or `AfterBubble`), priority (`priority` descending,
+/// then specificity `Node(deeper)` > `Node(shallower)` > `Trap(top)` >
+/// `Global`, then registration order), IME suspension flag, and editable text
+/// editor input filter (`D-02`, `D-03`).
 pub fn FocusManager::register_shortcut(
   self : FocusManager,
   combo : ShortcutCombo,
   handler : (ShortcutContext) -> Unit,
   target? : ShortcutScope = ShortcutScope::Global,
+  phase? : ShortcutPhase = ShortcutPhase::BeforeCapture,
   priority? : Int32 = 0,
   ignore_during_ime? : Bool = true,
   editor_filter? : EditorShortcutFilter = EditorShortcutFilter::AllowAll,
@@ -2961,6 +2964,7 @@ pub fn FocusManager::register_shortcut(
   let (index, gen) = self.shortcuts.alloc({
     combo: ShortcutCombo::new(combo.key, modifiers=combo.modifiers),
     scope: target,
+    phase,
     priority,
     order,
     ignore_during_ime,
@@ -3080,28 +3084,17 @@ fn compare_matched_shortcuts(
 }
 
 ///|
-/// Dispatches a keyboard event through the deterministic 6-phase pipeline:
-/// 1. Phase 1 (Shortcuts): Eligible shortcut resolution within the active
-///    `FocusTrap` domain ordered by `(priority desc, specificity desc,
-///    registration order asc)`;
-/// 2. Phase 2a (Capture): Capture listeners (`capture=true`) from active domain
-///    root down to the focused target;
-/// 3. Phase 2b (Target User Listeners): User listeners (`capture=false`) on the
-///    focused target in FIFO order;
-/// 4. Phase 2c (Target Widget Default Action): Per-node default handler
-///    registered via `set_default_key_handler`, only when not consumed,
-///    default-prevented, or immediate-propagation-stopped;
-/// 5. Phase 2d (Ancestor Bubble): User listeners (`capture=false`) on active
-///    domain ancestors from parent up to domain root if propagation was not
-///    stopped;
-/// 6. Phase 3 (Window Navigation Default): Built-in `Tab`/`Shift+Tab` FocusRing
-///    and `RovingGroup` arrow/`Home`/`End` navigation unless consumed or
-///    `prevent_default()` was called.
-pub fn FocusManager::dispatch_key(
+/// Evaluates all eligible shortcuts registered for `target_phase` against the
+/// current active focus path, active `FocusTrap` domain, IME guard, and editor
+/// shortcut filter. Returns `(handled, consumed_by_shortcut, default_prevented)`.
+fn FocusManager::dispatch_shortcuts_for_phase(
   self : FocusManager,
   event : KeyEvent,
-) -> KeyDispatchResult {
-  let focused_before = self.focused
+  target_phase : ShortcutPhase,
+) -> (Bool, ShortcutId?, Bool) {
+  if self.shortcuts.active == 0 {
+    return (false, None, false)
+  }
   let top_trap = self.active_trap()
   let domain_root = self.active_domain_root()
   let block_global = match top_trap {
@@ -3138,6 +3131,103 @@ pub fn FocusManager::dispatch_key(
       None => ()
     }
   }
+  let ime_composing = match self.is_ime_composing_fn {
+    Some(f) => f()
+    None => false
+  }
+  let editable_editor_focused = match self.is_editable_editor_focused_fn {
+    Some(f) => f()
+    None => false
+  }
+  let is_primary_cmd = is_primary_command_modifiers(
+    self.platform,
+    event.modifiers,
+  )
+  let matches : Array[MatchedShortcut] = []
+  self.shortcuts.each_alive((idx, gen, entry) => {
+    if entry.phase != target_phase {
+      return
+    }
+    if ime_composing && entry.ignore_during_ime {
+      return
+    }
+    if editable_editor_focused {
+      match entry.editor_filter {
+        AllowAll => ()
+        AllowPrimaryCommandOnly => if !is_primary_cmd { return }
+      }
+    }
+    if !entry.combo.matches(self.platform, event) {
+      return
+    }
+    let spec : Int32? = match entry.scope {
+      Node(nid) => path_specificity.get(nid)
+      Trap(tid) => if top_trap == Some(tid) { Some(2000) } else { None }
+      Global => if block_global { None } else { Some(1000) }
+    }
+    match spec {
+      Some(s) =>
+        matches.push({
+          id: { index: idx, gen },
+          scope: entry.scope,
+          priority: entry.priority,
+          specificity: s,
+          order: entry.order,
+          callback: entry.callback,
+        })
+      None => ()
+    }
+  })
+  matches.sort_by(compare_matched_shortcuts)
+  let mut handled = false
+  let mut consumed_by_shortcut : ShortcutId? = None
+  let mut default_prevented = false
+  for i = 0; i < matches.length(); i = i + 1 {
+    let m = matches[i]
+    if !self.shortcuts.is_alive(m.id.index, m.id.gen) {
+      continue
+    }
+    let ctx = ShortcutContext::new(m.id, m.scope, event, active_focus)
+    (m.callback)(ctx)
+    if ctx.is_default_prevented() {
+      default_prevented = true
+    }
+    if ctx.is_consumed() {
+      handled = true
+      consumed_by_shortcut = Some(m.id)
+      break
+    }
+  }
+  (handled, consumed_by_shortcut, default_prevented)
+}
+
+///|
+/// Dispatches a keyboard event through the deterministic multi-phase pipeline:
+/// 1. Phase 1 (`BeforeCapture` Shortcuts): Eligible `BeforeCapture` shortcut
+///    resolution within the active `FocusTrap` domain ordered by
+///    `(priority desc, specificity desc, registration order asc)`;
+/// 2. Phase 2a (Capture): Capture listeners (`capture=true`) from active domain
+///    root down to the focused target;
+/// 3. Phase 2b (Target User Listeners): User listeners (`capture=false`) on the
+///    focused target in FIFO order;
+/// 4. Phase 2c (Target Widget Default Action): Per-node default handler
+///    registered via `set_default_key_handler`, only when not consumed,
+///    default-prevented, or immediate-propagation-stopped;
+/// 5. Phase 2d (Ancestor Bubble): User listeners (`capture=false`) on active
+///    domain ancestors from parent up to domain root if propagation was not
+///    stopped;
+/// 6. Phase 2e (`AfterBubble` Shortcuts): Eligible `AfterBubble` shortcuts when
+///    neither Phase 1 nor Phase 2 consumed the event or called
+///    `prevent_default()` (also evaluated when no node is focused so `Global`
+///    and active `Trap` fallback shortcuts still fire);
+/// 7. Phase 3 (Window Navigation Default): Built-in `Tab`/`Shift+Tab` FocusRing
+///    and `RovingGroup` arrow/`Home`/`End` navigation unless consumed or
+///    `prevent_default()` was called.
+pub fn FocusManager::dispatch_key(
+  self : FocusManager,
+  event : KeyEvent,
+) -> KeyDispatchResult {
+  let focused_before = self.focused
 
   let mut handled_by_shortcut = false
   let mut handled = false
@@ -3146,71 +3236,32 @@ pub fn FocusManager::dispatch_key(
   let mut propagation_stopped = false
   let mut navigation_applied = false
 
-  // Phase 1: Shortcuts (Down / Repeat only).
+  // Phase 1: BeforeCapture shortcuts (Down / Repeat only).
   if event.is_down_or_repeat() {
-    let ime_composing = match self.is_ime_composing_fn {
-      Some(f) => f()
-      None => false
-    }
-    let editable_editor_focused = match self.is_editable_editor_focused_fn {
-      Some(f) => f()
-      None => false
-    }
-    let is_primary_cmd = is_primary_command_modifiers(
-      self.platform,
-      event.modifiers,
+    let (s_handled, s_id, s_default_prevented) = self.dispatch_shortcuts_for_phase(
+      event,
+      ShortcutPhase::BeforeCapture,
     )
-    let matches : Array[MatchedShortcut] = []
-    self.shortcuts.each_alive((idx, gen, entry) => {
-      if ime_composing && entry.ignore_during_ime {
-        return
-      }
-      if editable_editor_focused {
-        match entry.editor_filter {
-          AllowAll => ()
-          AllowPrimaryCommandOnly => if !is_primary_cmd { return }
-        }
-      }
-      if !entry.combo.matches(self.platform, event) {
-        return
-      }
-      let spec : Int32? = match entry.scope {
-        Node(nid) => path_specificity.get(nid)
-        Trap(tid) => if top_trap == Some(tid) { Some(2000) } else { None }
-        Global => if block_global { None } else { Some(1000) }
-      }
-      match spec {
-        Some(s) =>
-          matches.push({
-            id: { index: idx, gen },
-            scope: entry.scope,
-            priority: entry.priority,
-            specificity: s,
-            order: entry.order,
-            callback: entry.callback,
-          })
-        None => ()
-      }
-    })
-    matches.sort_by(compare_matched_shortcuts)
-    for i = 0; i < matches.length(); i = i + 1 {
-      let m = matches[i]
-      if !self.shortcuts.is_alive(m.id.index, m.id.gen) {
-        continue
-      }
-      let ctx = ShortcutContext::new(m.id, m.scope, event, active_focus)
-      (m.callback)(ctx)
-      if ctx.is_default_prevented() {
-        default_prevented = true
-      }
-      if ctx.is_consumed() {
-        handled = true
-        handled_by_shortcut = true
-        consumed_by_shortcut = Some(m.id)
-        break
-      }
+    if s_default_prevented {
+      default_prevented = true
+    }
+    if s_handled {
+      handled = true
+      handled_by_shortcut = true
+      consumed_by_shortcut = s_id
     }
   }
+
+  let domain_root = self.active_domain_root()
+  let active_focus : FocusId? = match self.focused {
+    Some(f) => if self.is_effectively_focusable(f) { Some(f) } else { None }
+    None => None
+  }
+  let bubble_path : Array[FocusId] = match active_focus {
+    Some(f) => self.build_bubble_path(f, domain_root)
+    None => []
+  }
+  let path_len = bubble_path.length()
 
   // Phase 2: Capture -> Target User -> Target Default -> Ancestor Bubble.
   if !handled_by_shortcut && path_len > 0 {
@@ -3390,6 +3441,23 @@ pub fn FocusManager::dispatch_key(
           break
         }
       }
+    }
+  }
+
+  // Phase 2e: AfterBubble shortcuts (Down / Repeat only, when unconsumed and
+  // not default_prevented; runs even when `path_len == 0` so Global / active
+  // Trap fallback shortcuts still fire).
+  if event.is_down_or_repeat() && !handled && !default_prevented {
+    let (s_handled, s_id, s_default_prevented) = self.dispatch_shortcuts_for_phase(
+      event,
+      ShortcutPhase::AfterBubble,
+    )
+    if s_default_prevented {
+      default_prevented = true
+    }
+    if s_handled {
+      handled = true
+      consumed_by_shortcut = s_id
     }
   }
 
