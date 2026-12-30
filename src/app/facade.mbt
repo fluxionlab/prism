@@ -1141,16 +1141,26 @@ pub fn MountedTextEditor::bind_value(
         None => ()
       }
       ignore(ed.bind_value_getter.set(getter))
+      ed.last_ime_on_input_echo.val = None
       let view = self.view
+      let echo_ref = ed.last_ime_on_input_echo
       let eff = self.owner.with_scope(() => {
         @delta.autorun_with_options(
           self.core.rt,
           scheduler=self.core.scheduler,
           _ctx => {
             if view.is_alive() {
-              ignore(
-                view.apply_external_text(getter(), view.state().edit_version()),
-              )
+              let next_text = getter()
+              if view.is_alive() {
+                let st = view.state()
+                if st.has_marked_text() &&
+                  echo_ref.val == Some((st.edit_version(), next_text)) {
+                  ()
+                } else {
+                  echo_ref.val = None
+                  ignore(view.apply_external_text(next_text, st.edit_version()))
+                }
+              }
             }
           },
         )
@@ -1187,6 +1197,7 @@ pub fn MountedTextEditor::resync_bound_value(self : MountedTextEditor) -> Bool {
             self.view.state().has_marked_text() {
             return false
           }
+          ed.last_ime_on_input_echo.val = None
           ignore(
             self.view.apply_external_text(
               next_text,

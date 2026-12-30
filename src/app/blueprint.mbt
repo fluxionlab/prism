@@ -133,6 +133,7 @@ priv struct RegisteredEditor {
   bind_style_effect : Ref[@delta.EffectHandle?]
   mut seen_view_committed_seq : Int64
   mut seen_view_display_seq : Int64
+  last_ime_on_input_echo : Ref[(Int64, String)?]
 }
 
 ///|
@@ -205,6 +206,7 @@ priv struct AppCore {
   request_frame_hook : Ref[(() -> Bool)?]
   lifecycle_hook : Ref[((WindowLifecycleRequest) -> Bool)?]
   lifecycle_requests : Array[WindowLifecycleRequest]
+  mut draining_lifecycle : Bool
   snapshot_provider : Ref[(() -> WorkspaceSnapshot)?]
   captured_pointer_ids : Array[Int32]
   window_handle : @wire.WindowHandle
@@ -395,6 +397,10 @@ fn AppCore::sync_editor_internal_text_changes(
       if !ed.view.is_alive() {
         return
       }
+      let after_st = ed.view.state()
+      if !after_st.has_marked_text() {
+        ed.last_ime_on_input_echo.val = None
+      }
       let (cseq, dseq) = ed.view.internal_text_change_seqs()
       let c_changed = cseq != ed.seen_view_committed_seq
       let d_changed = dseq != ed.seen_view_display_seq
@@ -403,9 +409,16 @@ fn AppCore::sync_editor_internal_text_changes(
       }
       ed.seen_view_committed_seq = cseq
       ed.seen_view_display_seq = dseq
-      let after_display = ed.view.state().display_text()
-      let after_committed = ed.view.state().committed_text()
+      let after_display = after_st.display_text()
+      let after_committed = after_st.committed_text()
       if d_changed {
+        if after_st.has_marked_text() {
+          ed.last_ime_on_input_echo.val = Some(
+            (after_st.edit_version(), after_display),
+          )
+        } else {
+          ed.last_ime_on_input_echo.val = None
+        }
         ignore(ed.on_input.call(after_display))
       }
       if c_changed && !self.disposed && ed.view.is_alive() {
@@ -453,6 +466,9 @@ fn[T] AppCore::with_editor_user_edit(
   ed.seen_view_committed_seq = cseq
   ed.seen_view_display_seq = dseq
   let after_st = ed.view.state()
+  if !after_st.has_marked_text() {
+    ed.last_ime_on_input_echo.val = None
+  }
   let after_committed = after_st.committed_text()
   let after_display = after_st.display_text()
   let committed_changed = after_committed != before_committed
@@ -478,6 +494,13 @@ fn[T] AppCore::with_editor_user_edit(
   }
   if !superseded_by_external {
     if display_changed {
+      if after_st.has_marked_text() {
+        ed.last_ime_on_input_echo.val = Some(
+          (after_st.edit_version(), after_display),
+        )
+      } else {
+        ed.last_ime_on_input_echo.val = None
+      }
       ignore(ed.on_input.call(after_display))
     }
     if committed_changed && !self.disposed && ed.view.is_alive() {
@@ -884,6 +907,7 @@ fn AppCore::register_editor_with_id(
   let bind_value_effect : Ref[@delta.EffectHandle?] = Ref(None)
   let bind_secure_effect : Ref[@delta.EffectHandle?] = Ref(None)
   let bind_style_effect : Ref[@delta.EffectHandle?] = Ref(None)
+  let last_ime_on_input_echo : Ref[(Int64, String)?] = Ref(None)
   let (init_cseq, init_dseq) = view.internal_text_change_seqs()
   self.editors.push({
     id,
@@ -899,6 +923,7 @@ fn AppCore::register_editor_with_id(
     bind_style_effect,
     seen_view_committed_seq: init_cseq,
     seen_view_display_seq: init_dseq,
+    last_ime_on_input_echo,
   })
   self.track_text_node(view.layout_text(), scope)
   self.set_node_cursor(view.scene_root(), @wire.CursorKind::IBeam, scope)
@@ -925,6 +950,7 @@ fn AppCore::register_editor_with_id(
     on_input.clear()
     on_submit.clear()
     bind_value_getter.clear()
+    last_ime_on_input_echo.val = None
     match bind_value_effect.val {
       Some(eff) => {
         eff.dispose()
@@ -1027,6 +1053,20 @@ fn AppCore::register_scroll_view(
       }
     }
   })
+}
+
+///|
+fn AppCore::is_passive_scroll_root_scene(
+  self : AppCore,
+  scene_node : @locus.SceneNodeId,
+) -> Bool {
+  for entry in self.scroll_views {
+    if !entry.scroll_view.is_disposed() &&
+      entry.scroll_view.root_scene() == scene_node {
+      return true
+    }
+  }
+  false
 }
 
 ///|
@@ -1328,12 +1368,34 @@ fn AppCore::emit_lifecycle_request(
   if self.disposed {
     return false
   }
-  match self.lifecycle_hook.val {
-    Some(cb) => cb(req)
-    None => {
-      self.lifecycle_requests.push(req)
-      true
+  let target_index = self.lifecycle_requests.length()
+  self.lifecycle_requests.push(req)
+  if self.lifecycle_hook.val is None || self.draining_lifecycle {
+    return true
+  }
+  self.draining_lifecycle = true
+  let mut drained_count = 0
+  let mut target_reached = false
+  let mut target_result = true
+  while !self.disposed && !self.lifecycle_requests.is_empty() {
+    match self.lifecycle_hook.val {
+      Some(cb) => {
+        let item = self.lifecycle_requests.remove(0)
+        let ok = cb(item)
+        if drained_count == target_index {
+          target_reached = true
+          target_result = ok
+        }
+        drained_count = drained_count + 1
+      }
+      None => break
     }
+  }
+  self.draining_lifecycle = false
+  if !target_reached && self.disposed {
+    false
+  } else {
+    target_result
   }
 }
 
@@ -2253,6 +2315,9 @@ pub struct BoxBuilder {
   priv parent_a11y : @a11y.A11yNodeId
   priv a11y_node_ref : Ref[@a11y.A11yNodeId]
   priv a11y_id_ref : Ref[String]
+  priv a11y_explicit_focus_node : Ref[Bool]
+  priv a11y_explicit_action_mask : Ref[Bool]
+  priv a11y_action_mask_ref : Ref[Int32]
   priv box_focus_group : @focus.FocusId
   priv focus_pointer_listener_ref : Ref[@locus.ListenerHandle]
   priv upgraded_container_visual : Ref[Bool]
@@ -2267,6 +2332,9 @@ pub struct BoxBuilder {
 pub fn box(ctx : ViewCtx) -> BoxBuilder {
   let a11y_node_ref = Ref(@a11y.A11yNodeId::none())
   let a11y_id_ref = Ref("")
+  let a11y_explicit_focus_node = Ref(false)
+  let a11y_explicit_action_mask = Ref(false)
+  let a11y_action_mask_ref : Ref[Int32] = Ref(0)
   let a11y_leaf_ref : Ref[TreeSlotNode[@a11y.A11yNodeId]?] = Ref(None)
   let child_a11y_groups : Array[TreeSlotNode[@a11y.A11yNodeId]] = []
   let focus_pointer_listener_ref = Ref(@locus.ListenerHandle::none())
@@ -2316,6 +2384,9 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
         parent_a11y: ctx.parent_a11y(),
         a11y_node_ref,
         a11y_id_ref,
+        a11y_explicit_focus_node,
+        a11y_explicit_action_mask,
+        a11y_action_mask_ref,
         box_focus_group,
         focus_pointer_listener_ref,
         upgraded_container_visual,
@@ -2334,6 +2405,9 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
         parent_a11y: ctx.parent_a11y(),
         a11y_node_ref,
         a11y_id_ref,
+        a11y_explicit_focus_node,
+        a11y_explicit_action_mask,
+        a11y_action_mask_ref,
         box_focus_group: @focus.FocusId::none(),
         focus_pointer_listener_ref,
         upgraded_container_visual,
@@ -2463,9 +2537,12 @@ pub fn BoxBuilder::on_pointer(
 /// accessibility nodes (including dynamic slots and pass-through boxes) mounted via
 /// `..children(...)` are parented under this box's accessibility node in exact order.
 ///
-/// When `action_mask` is omitted and a live, intrinsically focusable `focus_node`
-/// is supplied, `@a11y.A11Y_ACTION_MASK_FOCUS` is merged automatically (`D-03`).
-/// Passing an explicit `action_mask` (including `0`) strictly overrides the default.
+/// When `focus_node` is omitted and this box is marked `..focusable(true)` (in
+/// either call order), the box's container focus group is bound automatically.
+/// When `action_mask` is omitted and the resolved `focus_node` is live and
+/// intrinsically focusable, `@a11y.A11Y_ACTION_MASK_FOCUS` is merged
+/// automatically. Passing an explicit `focus_node` or `action_mask` (including
+/// `0`) strictly overrides the automatic synchronization.
 pub fn BoxBuilder::a11y(
   self : BoxBuilder,
   role~ : @a11y.A11yRole = @a11y.A11yRole::Group,
@@ -2495,16 +2572,31 @@ pub fn BoxBuilder::a11y(
       } else {
         None
       }
+      let explicit_focus_node = focus_node is Some(_)
+      let explicit_action_mask = action_mask is Some(_)
+      self.a11y_explicit_focus_node.val = explicit_focus_node
+      self.a11y_explicit_action_mask.val = explicit_action_mask
+      let effective_focus_node : @focus.FocusId? = match focus_node {
+        Some(fid) => Some(fid)
+        None =>
+          if self.box_focus_group.is_valid() &&
+            self.core.focus.is_intrinsically_focusable(self.box_focus_group) {
+            Some(self.box_focus_group)
+          } else {
+            None
+          }
+      }
       let resolved_action_mask = match action_mask {
         Some(mask) => mask
         None =>
-          match focus_node {
+          match effective_focus_node {
             Some(fid) if fid.is_valid() &&
               self.core.focus.is_intrinsically_focusable(fid) =>
               @a11y.A11Y_ACTION_MASK_FOCUS
             _ => 0
           }
       }
+      self.a11y_action_mask_ref.val = resolved_action_mask
       let aid = self.core.a11y.register_node(
         @a11y.A11yNodeOptions::new(
           role,
@@ -2513,7 +2605,7 @@ pub fn BoxBuilder::a11y(
           state_flags~,
           action_mask=resolved_action_mask,
           scene_node=self.scene_node,
-          focus_node?,
+          focus_node?=effective_focus_node,
           is_modal~,
           identifier=self.a11y_id_ref.val,
         ),
@@ -2652,6 +2744,27 @@ pub fn BoxBuilder::focusable(self : BoxBuilder, enabled : Bool) -> Unit {
       self.box_focus_group.is_valid() &&
       self.scene_node.is_valid() => {
       ignore(self.core.focus.set_focusable(self.box_focus_group, enabled))
+      if self.a11y_node_ref.val.is_valid() {
+        let aid = self.a11y_node_ref.val
+        if !self.a11y_explicit_focus_node.val {
+          let next_focus = if enabled {
+            Some(self.box_focus_group)
+          } else {
+            None
+          }
+          ignore(self.core.a11y.set_focus_node(aid, next_focus))
+          if !self.a11y_explicit_action_mask.val {
+            let next_mask = if enabled {
+              self.a11y_action_mask_ref.val | @a11y.A11Y_ACTION_MASK_FOCUS
+            } else {
+              self.a11y_action_mask_ref.val &
+              @a11y.A11Y_ACTION_MASK_FOCUS.lnot()
+            }
+            self.a11y_action_mask_ref.val = next_mask
+            ignore(self.core.a11y.set_action_mask(aid, next_mask))
+          }
+        }
+      }
       if enabled {
         match self.core.scene.visual(self.scene_node) {
           Some(vis) =>
@@ -2692,20 +2805,31 @@ pub fn BoxBuilder::focusable(self : BoxBuilder, enabled : Bool) -> Unit {
               if ev.event().button() != @locus.MouseButton::Left {
                 return
               }
+              let already_in_box_subtree = match core.focus.focused() {
+                Some(cf) =>
+                  cf != box_focus && core.focus.is_in_subtree(cf, box_focus)
+                None => false
+              }
               let mut cur : @locus.SceneNodeId? = Some(ev.event().target())
-              let mut deeper_focusable = false
+              let mut skip_box_focus = false
               while cur is Some(sn) && sn != box_scene {
                 match core.focus.find_by_scene_node(sn) {
                   Some(fid) if fid != box_focus &&
                     core.focus.is_effectively_focusable(fid) => {
-                    deeper_focusable = true
+                    skip_box_focus = true
                     break
                   }
                   _ => ()
                 }
+                if already_in_box_subtree &&
+                  core.router.listener_count(sn) > 0 &&
+                  !core.is_passive_scroll_root_scene(sn) {
+                  skip_box_focus = true
+                  break
+                }
                 cur = core.scene.parent(sn)
               }
-              if !deeper_focusable {
+              if !skip_box_focus {
                 ignore(core.focus.focus(box_focus))
               }
             },

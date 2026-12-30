@@ -1269,6 +1269,9 @@ EOF
       "test_m02_1_f03_windows_user_timers_debouncer_scope_unmount_and_idle_pump",
       "test_m03_2_f04_windows_appearance_hot_switch_wm_settingchange_and_dedup",
       "test_m01_windows_spawn_token_raise_window_and_readonly_editor_collab",
+      "test_m02_1_req05_windows_dual_keyless_editors_direct_click_ime_cancel",
+      "NI_COMPOSITIONSTR",
+      "CPS_CANCEL",
     ];
     for (const sym of requiredTests) {
       if (!testSrc.includes(sym)) {

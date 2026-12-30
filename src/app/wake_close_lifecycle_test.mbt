@@ -465,3 +465,213 @@ test "M-02.1: HostEvent::ChildPopupDismissRequested routes to ViewCtx::on_child_
   ignore(host.close().unwrap())
   assert_true(host.diagnostics().is_all_strictly_clean())
 }
+
+///|
+test "REQ-02: emit_lifecycle_request preserves FIFO across mount handoff, reentrant callbacks, mid-drain hook clear, and exact return Bool" {
+  let mount_results : Array[Bool] = []
+  let host = @app.VirtualHost::new(
+    ctx => {
+      // Mount-time buffered requests before lifecycle_hook is attached.
+      mount_results.push(ctx.request_set_window_title("mount-1"))
+      mount_results.push(
+        ctx.request_open_child_popup(
+          popup_id=10,
+          x=12.0,
+          y=24.0,
+          width=180.0,
+          height=90.0,
+          flags=1,
+        ),
+      )
+      @app.static_text(ctx, "Lifecycle FIFO Host").mount()
+    },
+    width=400.0,
+    height=300.0,
+  )
+  assert_eq(mount_results, [true, true])
+
+  // 1. Mount handoff FIFO + exact Bool return (N-02):
+  //    attach hook WITHOUT draining mount-time queue first, then emit SetWindowAppearance(Dark).
+  //    Prior mount items returning false must NOT clobber SetWindowAppearance's true return.
+  let seen_handoff : Array[String] = []
+  host
+  .app_session()
+  .set_lifecycle_handler(
+    Some(req => {
+      match req {
+        SetWindowTitle(title~) => {
+          seen_handoff.push("title:" + title)
+          false
+        }
+        OpenChildPopup(popup_id~, ..) => {
+          seen_handoff.push("popup:" + popup_id.to_string())
+          false
+        }
+        SetWindowAppearance(appearance~) => {
+          seen_handoff.push(
+            "appearance:" +
+            (match appearance {
+              @app.WindowAppearance::System => "system"
+              @app.WindowAppearance::Light => "light"
+              @app.WindowAppearance::Dark => "dark"
+            }),
+          )
+          true
+        }
+        _ => true
+      }
+    }),
+  )
+  assert_true(
+    host.app_session().request_set_appearance(@app.WindowAppearance::Dark),
+  )
+  assert_eq(seen_handoff, ["title:mount-1", "popup:10", "appearance:dark"])
+  assert_eq(host.app_session().window_appearance(), @app.WindowAppearance::Dark)
+  assert_eq(host.drain_lifecycle_requests().length(), 0)
+
+  // Verify false return for target item is preserved even when queued prior item returns true.
+  host.app_session().set_lifecycle_handler(None)
+  assert_true(host.app_session().request_set_window_title("queued-ok"))
+  let seen_decline : Array[String] = []
+  host
+  .app_session()
+  .set_lifecycle_handler(
+    Some(req => {
+      match req {
+        SetWindowTitle(title~) => {
+          seen_decline.push("title:" + title)
+          true
+        }
+        SetWindowAppearance(_) => {
+          seen_decline.push("appearance:decline")
+          false
+        }
+        _ => true
+      }
+    }),
+  )
+  assert_false(
+    host.app_session().request_set_appearance(@app.WindowAppearance::Light),
+  )
+  assert_eq(seen_decline, ["title:queued-ok", "appearance:decline"])
+  assert_eq(host.app_session().window_appearance(), @app.WindowAppearance::Dark)
+  assert_eq(host.drain_lifecycle_requests().length(), 0)
+
+  // 2. Reentrant nested emits inside lifecycle_hook stay non-recursive FIFO and keep outer Bool return.
+  let trace : Array[String] = []
+  let reentrant_results : Array[Bool] = []
+  let sess = host.app_session()
+  sess.set_lifecycle_handler(
+    Some(req => {
+      match req {
+        SetWindowTitle(title~) => {
+          trace.push("enter:" + title)
+          let ret = if title == "outer-1" {
+            reentrant_results.push(sess.request_set_window_title("inner-2"))
+            reentrant_results.push(sess.request_set_window_title("inner-3"))
+            false
+          } else if title == "inner-2" {
+            reentrant_results.push(sess.request_set_window_title("deep-4"))
+            true
+          } else {
+            true
+          }
+          trace.push("exit:" + title)
+          ret
+        }
+        _ => true
+      }
+    }),
+  )
+  assert_false(sess.request_set_window_title("outer-1"))
+  assert_eq(reentrant_results, [true, true, true])
+  assert_eq(trace, [
+    "enter:outer-1", "exit:outer-1", "enter:inner-2", "exit:inner-2", "enter:inner-3",
+    "exit:inner-3", "enter:deep-4", "exit:deep-4",
+  ])
+  assert_eq(host.drain_lifecycle_requests().length(), 0)
+
+  // 3. Clearing lifecycle_hook mid-drain preserves remaining undispatched items in FIFO order.
+  sess.set_lifecycle_handler(None)
+  assert_true(sess.request_set_window_title("pre-clear-1"))
+  assert_true(sess.request_set_window_title("pre-clear-2"))
+  let mid_seen : Array[String] = []
+  sess.set_lifecycle_handler(
+    Some(req => {
+      match req {
+        SetWindowTitle(title~) => {
+          mid_seen.push(title)
+          if title == "pre-clear-1" {
+            sess.set_lifecycle_handler(None)
+          }
+          true
+        }
+        _ => true
+      }
+    }),
+  )
+  assert_true(sess.request_set_window_title("post-clear-3"))
+  assert_eq(mid_seen, ["pre-clear-1"])
+  let remaining = host.drain_lifecycle_requests()
+  assert_eq(remaining, [
+    @app.WindowLifecycleRequest::SetWindowTitle(title="pre-clear-2"),
+    @app.WindowLifecycleRequest::SetWindowTitle(title="post-clear-3"),
+  ])
+
+  // Re-attaching a hook after mid-drain clear continues draining cleanly (draining_lifecycle reset).
+  let resumed : Array[String] = []
+  sess.set_lifecycle_handler(
+    Some(req => {
+      match req {
+        SetWindowTitle(title~) => {
+          resumed.push(title)
+          true
+        }
+        _ => true
+      }
+    }),
+  )
+  assert_true(sess.request_set_window_title("resumed-4"))
+  assert_eq(resumed, ["resumed-4"])
+
+  ignore(host.close().unwrap())
+  assert_true(host.diagnostics().is_all_strictly_clean())
+}
+
+///|
+test "REQ-02: disposing session mid-lifecycle drain stops cleanly and returns false for unreached target" {
+  let mount_ok : Ref[Bool] = Ref(false)
+  let host = @app.VirtualHost::new(
+    ctx => {
+      mount_ok.val = ctx.request_close_window(force=true)
+      @app.static_text(ctx, "Mid-Drain Dispose Host").mount()
+    },
+    width=320.0,
+    height=200.0,
+  )
+  assert_true(mount_ok.val)
+  let seen : Array[String] = []
+  host
+  .app_session()
+  .set_lifecycle_handler(
+    Some(req => {
+      match req {
+        CloseWindow(_) => {
+          seen.push("close")
+          ignore(host.close().unwrap())
+          true
+        }
+        SetWindowAppearance(_) => {
+          seen.push("appearance")
+          true
+        }
+        _ => true
+      }
+    }),
+  )
+  assert_false(
+    host.app_session().request_set_appearance(@app.WindowAppearance::Dark),
+  )
+  assert_eq(seen, ["close"])
+  assert_true(host.diagnostics().is_all_strictly_clean())
+}

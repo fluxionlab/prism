@@ -113,6 +113,13 @@ typedef struct prism_win_imm_ops {
       HWND hwnd,
       HIMC himc,
       DWORD flags);
+  /* Optional (NULL defaults to real Win32 ImmNotifyIME, REQ-05 / D-05). */
+  BOOL (*notify_ime)(
+      void *user_data,
+      HIMC himc,
+      DWORD action,
+      DWORD index,
+      DWORD value);
 } prism_win_imm_ops_t;
 #endif
 
@@ -306,6 +313,8 @@ typedef struct prism_windows_host_stats {
   int32_t himc_disassociate_count;
   int32_t himc_restore_count;
   int32_t ime_start_blocked_count;
+  /* M-02 (REQ-05, D-05): Dual-editor direct-click OS IME cancel telemetry */
+  int32_t ime_editor_switch_cancel_count;
 } prism_windows_host_stats_t;
 
 typedef struct prism_windows_host prism_windows_host_t;

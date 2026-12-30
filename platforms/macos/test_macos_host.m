@@ -3,6 +3,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <mach/mach.h>
 #import <math.h>
+#import <objc/runtime.h>
 #import <pthread.h>
 #import <stdatomic.h>
 #import <stdint.h>
@@ -17933,6 +17934,353 @@ static void test_m03_1_macos_sandwich_mouse_moved_dedup_and_native_slot_cursor_p
   printf("  [ok] m03_1_macos_sandwich_mouse_moved_dedup_and_native_slot_cursor_preservation (sync+vsync dedup=1x continuous=OK uncovered_slot_cursor=preserved overlay_takeover=OK exit=OK trackingAreas=0)\n");
 }
 
+/* ---- M-02.1 (REQ-03 & REQ-05): macOS overlay in-place close cursor refresh & dual keyless editor IME discard ---- */
+
+static NSView *__unsafe_unretained g_m02_1_watched_cursor_view = nil;
+static int32_t g_m02_1_invalidate_cursor_rects_hits = 0;
+
+@implementation NSWindow (PrismM02_1CursorTestSpy)
+- (void)prism_m02_1_spy_invalidateCursorRectsForView:(NSView *)aView {
+  if (g_m02_1_watched_cursor_view != nil && aView == g_m02_1_watched_cursor_view) {
+    g_m02_1_invalidate_cursor_rects_hits += 1;
+  }
+  [self prism_m02_1_spy_invalidateCursorRectsForView:aView];
+}
+@end
+
+static int32_t g_m02_1_discard_marked_text_calls = 0;
+
+@implementation NSTextInputContext (PrismM02_1ImeTestSpy)
+- (void)prism_m02_1_spy_discardMarkedText {
+  g_m02_1_discard_marked_text_calls += 1;
+  [self prism_m02_1_spy_discardMarkedText];
+}
+@end
+
+static void run_m02_1_req03_overlay_close_cursor_refresh_body(void) {
+  @autoreleasepool {
+    for (int mode = 0; mode < 2; mode++) {
+      int vsync_mode = (mode == 1) ? 1 : 0;
+      prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+      cfg.use_sandwich_probe = 1;
+      cfg.enable_split_overlay_plane = 1;
+      cfg.enable_native_slots = 1;
+      cfg.vsync_coalescing = vsync_mode;
+      cfg.logical_width = 480.0;
+      cfg.logical_height = 360.0;
+      cfg.scale_factor = 1.0;
+
+      prism_macos_host_t *host = prism_macos_host_create(&cfg);
+      CHECK(host != NULL, "m02_1_req03: create host");
+      CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m02_1_req03: frame 0");
+
+      NSWindow *win = prism_macos_host_get_nswindow(host);
+      NSView *base_view = prism_macos_host_get_nsview(host);
+      NSView *overlay_view = prism_macos_host_get_overlay_view(host);
+      CHECK(win != nil && base_view != nil && overlay_view != nil, "m02_1_req03: sandwich views");
+
+      PrismM03ExternalKeyAndCursorView *ext =
+          [[PrismM03ExternalKeyAndCursorView alloc] initWithFrame:NSMakeRect(0, 0, 200, 100)];
+      CHECK_EQ_I32(prism_macos_host_attach_external_view(host, 1, ext), PRISM_OK,
+                   "m02_1_req03: attach ext slot 1");
+
+      /* Open Layer-2 overlay (cmd 970) covering left half (20..120, 70..170) with PointingHand. */
+      prism_host_event_t ev_ov_toggle =
+          prism_event_menu_command(970, PRISM_MENU_COMMAND_SOURCE_MENU);
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_ov_toggle), PRISM_OK,
+                   "m02_1_req03: open overlay");
+
+      NSPoint win_pt_ov = [base_view convertPoint:NSMakePoint(70.0, 120.0) toView:nil];
+      NSEvent *evMoveOv = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
+                                             location:win_pt_ov
+                                        modifierFlags:0
+                                            timestamp:20.0
+                                         windowNumber:[win windowNumber]
+                                              context:nil
+                                          eventNumber:201
+                                           clickCount:0
+                                             pressure:0.0];
+      [overlay_view mouseMoved:evMoveOv];
+      [base_view mouseMoved:evMoveOv];
+      if (vsync_mode) {
+        int32_t rendered = 0;
+        CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK,
+                     "m02_1_req03: vsync tick over overlay");
+      }
+      CHECK([NSCursor currentCursor] == [NSCursor pointingHandCursor],
+            "m02_1_req03: pointer over overlay applies pointingHandCursor");
+
+      /* Close overlay in place without moving pointer -> 0 -> 1 transition must clear pointingHand and invalidate ext cursor rects. */
+      g_m02_1_watched_cursor_view = ext;
+      g_m02_1_invalidate_cursor_rects_hits = 0;
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_ov_toggle), PRISM_OK,
+                   "m02_1_req03: close overlay in place");
+      CHECK([NSCursor currentCursor] == [NSCursor arrowCursor],
+            "m02_1_req03: 0->1 transition cleared stale pointingHandCursor to arrowCursor");
+      CHECK_EQ_I32(g_m02_1_invalidate_cursor_rects_hits, 1,
+                   "m02_1_req03: 0->1 transition called invalidateCursorRectsForView on ext once");
+      prism_macos_host_stats_t st_after_close = prism_macos_host_get_stats(host);
+      CHECK_EQ_I32(st_after_close.native_slot_cursor_refresh_count, 1,
+                   "m02_1_req03: stats.native_slot_cursor_refresh_count == 1 after 0->1 transition");
+
+      /* Steady-state 1 -> 1: ext sets IBeam via cursorUpdate:, subsequent apply_cursor must NOT clobber or invalidate again. */
+      NSEvent *evCurExt = [NSEvent enterExitEventWithType:NSEventTypeCursorUpdate
+                                                 location:win_pt_ov
+                                            modifierFlags:0
+                                                timestamp:21.0
+                                             windowNumber:[win windowNumber]
+                                                  context:nil
+                                              eventNumber:202
+                                           trackingNumber:1
+                                                 userData:NULL];
+      [ext cursorUpdate:evCurExt];
+      CHECK([NSCursor currentCursor] == [NSCursor IBeamCursor],
+            "m02_1_req03: ext claimed IBeamCursor");
+      CHECK_EQ_I32(prism_macos_host_apply_cursor_for_test(host, PRISM_CURSOR_ARROW), PRISM_OK,
+                   "m02_1_req03: steady-state 1->1 apply_cursor Arrow");
+      CHECK([NSCursor currentCursor] == [NSCursor IBeamCursor],
+            "m02_1_req03: steady-state 1->1 preserved ext IBeamCursor");
+      CHECK_EQ_I32(g_m02_1_invalidate_cursor_rects_hits, 1,
+                   "m02_1_req03: steady-state 1->1 did not call invalidateCursorRectsForView again");
+      CHECK_EQ_I32(prism_macos_host_get_stats(host).native_slot_cursor_refresh_count, 1,
+                   "m02_1_req03: steady-state 1->1 did not increment native_slot_cursor_refresh_count");
+
+      /* mouseExited resets preservation tracking; reopening + closing overlay triggers a fresh 0->1 refresh. */
+      NSEvent *evExit = [NSEvent enterExitEventWithType:NSEventTypeMouseExited
+                                               location:win_pt_ov
+                                          modifierFlags:0
+                                              timestamp:22.0
+                                           windowNumber:[win windowNumber]
+                                                context:nil
+                                            eventNumber:203
+                                         trackingNumber:1
+                                               userData:NULL];
+      [base_view mouseExited:evExit];
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_ov_toggle), PRISM_OK,
+                   "m02_1_req03: reopen overlay");
+      NSEvent *evMoveOv2 = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
+                                              location:win_pt_ov
+                                         modifierFlags:0
+                                             timestamp:23.0
+                                          windowNumber:[win windowNumber]
+                                               context:nil
+                                           eventNumber:204
+                                            clickCount:0
+                                              pressure:0.0];
+      [overlay_view mouseMoved:evMoveOv2];
+      [base_view mouseMoved:evMoveOv2];
+      if (vsync_mode) {
+        int32_t rendered = 0;
+        CHECK_EQ_I32(prism_macos_host_tick_vsync(host, &rendered), PRISM_OK,
+                     "m02_1_req03: vsync tick on reopened overlay");
+      }
+      CHECK([NSCursor currentCursor] == [NSCursor pointingHandCursor],
+            "m02_1_req03: reopened overlay applies pointingHandCursor");
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_ov_toggle), PRISM_OK,
+                   "m02_1_req03: close reopened overlay in place");
+      CHECK([NSCursor currentCursor] == [NSCursor arrowCursor],
+            "m02_1_req03: second 0->1 transition cleared stale pointingHandCursor");
+      CHECK_EQ_I32(g_m02_1_invalidate_cursor_rects_hits, 2,
+                   "m02_1_req03: second 0->1 transition invalidated ext cursor rects");
+      CHECK_EQ_I32(prism_macos_host_get_stats(host).native_slot_cursor_refresh_count, 2,
+                   "m02_1_req03: second 0->1 transition incremented native_slot_cursor_refresh_count to 2");
+
+      g_m02_1_watched_cursor_view = nil;
+      prism_session_diagnostics_t diag;
+      prism_macos_host_stats_t fstats;
+      CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &diag, &fstats), 0,
+                   "m02_1_req03: destroy host 0 leaks");
+      CHECK_EQ_I32(diag.is_strictly_clean, 1, "m02_1_req03: strictly clean");
+      CHECK_EQ_I32(fstats.reentrancy_errors, 0, "m02_1_req03: 0 reentrancy errors");
+    }
+  }
+  CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0, "m02_1_req03: clip views == 0");
+  CHECK_EQ_I32(prism_macos_text_global_live_count(), 0, "m02_1_req03: ct_live == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m02_1_req03: runtime_is_clean == 1");
+  printf("  [ok] m02_1_req03_macos_overlay_close_in_place_cursor_refresh_and_steady_state (sync+vsync 0->1->1=OK mouseExited_reset=OK leaks=0)\n");
+}
+
+static void test_m02_1_req03_macos_overlay_close_in_place_cursor_refresh_and_steady_state(void) {
+  g_tests_run += 1;
+  Method orig = class_getInstanceMethod([NSWindow class], @selector(invalidateCursorRectsForView:));
+  Method spy = class_getInstanceMethod([NSWindow class], @selector(prism_m02_1_spy_invalidateCursorRectsForView:));
+  CHECK(orig != NULL && spy != NULL, "m02_1_req03: locate NSWindow cursor rect spy methods");
+  method_exchangeImplementations(orig, spy);
+  g_m02_1_watched_cursor_view = nil;
+  g_m02_1_invalidate_cursor_rects_hits = 0;
+  run_m02_1_req03_overlay_close_cursor_refresh_body();
+  g_m02_1_watched_cursor_view = nil;
+  method_exchangeImplementations(orig, spy);
+}
+
+static int utf16_equals_ascii(const uint16_t *buf, int32_t len, const char *ascii) {
+  size_t alen = strlen(ascii);
+  if (len != (int32_t)alen) {
+    return 0;
+  }
+  for (size_t i = 0; i < alen; i++) {
+    if (buf[i] != (uint16_t)(unsigned char)ascii[i]) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int utf16_starts_with_ascii(const uint16_t *buf, int32_t len, const char *prefix) {
+  size_t plen = strlen(prefix);
+  if (len < (int32_t)plen) {
+    return 0;
+  }
+  for (size_t i = 0; i < plen; i++) {
+    if (buf[i] != (uint16_t)(unsigned char)prefix[i]) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static void run_m02_1_req05_dual_keyless_editors_ime_discard_body(void) {
+  @autoreleasepool {
+    for (int mode = 0; mode < 2; mode++) {
+      int vsync_mode = (mode == 1) ? 1 : 0;
+      CHECK_EQ_I32(prism_bridge_probe_configure_external_app(16), PRISM_OK,
+                   "m02_1_req05: configure mode 16");
+      prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_CUSTOM);
+      cfg.vsync_coalescing = vsync_mode;
+      cfg.logical_width = 400.0;
+      cfg.logical_height = 200.0;
+      cfg.scale_factor = 1.0;
+
+      prism_macos_host_t *host = prism_macos_host_create(&cfg);
+      CHECK(host != NULL, "m02_1_req05: create host");
+      CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m02_1_req05: frame 0");
+
+      /* 1. Click keyless Editor A at (40, 28) -> focused with synthetic key "__prism_editor_..." */
+      prism_host_event_t down_a = prism_event_pointer_down(0, 40.0, 28.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+      prism_host_event_t up_a = prism_event_pointer_up(0, 40.0, 28.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &down_a), PRISM_OK, "m02_1_req05: down A");
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &up_a), PRISM_OK, "m02_1_req05: up A");
+
+      prism_interaction_state_t ist_a;
+      memset(&ist_a, 0, sizeof(ist_a));
+      CHECK_EQ_I32(prism_macos_host_query_interaction_state(host, &ist_a), PRISM_OK,
+                   "m02_1_req05: query ist A");
+      CHECK_EQ_I32(ist_a.has_focused_editor, 1, "m02_1_req05: A focused");
+      CHECK(utf16_starts_with_ascii(ist_a.focused_key_utf16, ist_a.focused_key_utf16_len, "__prism_editor_"),
+            "m02_1_req05: A has synthetic editor key");
+
+      /* 2. Start IME composition in Editor A via real NSTextInputClient setMarkedText: */
+      const uint16_t u16_ni[2] = {'n', 'i'};
+      CHECK_EQ_I32(prism_macos_host_ime_set_marked_text(host, u16_ni, 2, 2, 0, PRISM_IME_NO_REPLACEMENT, 0),
+                   PRISM_OK, "m02_1_req05: setMarkedText('ni') in A");
+      CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 1,
+                   "m02_1_req05: A has_marked_text == 1");
+
+      /* 3. Directly click keyless Editor B at (40, 80) while A is composing -> must call discardMarkedText once. */
+      g_m02_1_discard_marked_text_calls = 0;
+      prism_host_event_t down_b = prism_event_pointer_down(0, 40.0, 80.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+      prism_host_event_t up_b = prism_event_pointer_up(0, 40.0, 80.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+      if (vsync_mode) {
+        CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &down_b), PRISM_OK, "m02_1_req05: down B vsync");
+        CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &up_b), PRISM_OK, "m02_1_req05: up B vsync");
+      } else {
+        CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &down_b), PRISM_OK, "m02_1_req05: down B");
+        CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &up_b), PRISM_OK, "m02_1_req05: up B");
+      }
+
+      prism_interaction_state_t ist_b;
+      memset(&ist_b, 0, sizeof(ist_b));
+      CHECK_EQ_I32(prism_macos_host_query_interaction_state(host, &ist_b), PRISM_OK,
+                   "m02_1_req05: query ist B");
+      CHECK_EQ_I32(ist_b.has_focused_editor, 1, "m02_1_req05: B focused");
+      CHECK(utf16_starts_with_ascii(ist_b.focused_key_utf16, ist_b.focused_key_utf16_len, "__prism_editor_"),
+            "m02_1_req05: B has synthetic editor key");
+      CHECK(ist_a.focused_key_utf16_len != ist_b.focused_key_utf16_len ||
+                memcmp(ist_a.focused_key_utf16, ist_b.focused_key_utf16,
+                       (size_t)ist_b.focused_key_utf16_len * sizeof(uint16_t)) != 0,
+            "m02_1_req05: A and B have distinct synthetic editor keys");
+      CHECK_EQ_I32(ist_b.has_marked_text, 0, "m02_1_req05: B has_marked_text == 0");
+      CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 0, "m02_1_req05: view hasMarkedText == 0");
+      CHECK_EQ_I32(g_m02_1_discard_marked_text_calls, 1,
+                   "m02_1_req05: direct click A(composing)->B called [inputContext discardMarkedText] once");
+      CHECK_EQ_I32(prism_macos_host_get_stats(host).ime_editor_switch_discard_count, 1,
+                   "m02_1_req05: stats.ime_editor_switch_discard_count == 1");
+
+      /* 4. Subsequent insertText in B does not leak A's marked text into B. */
+      const uint16_t u16_x[1] = {'X'};
+      CHECK_EQ_I32(prism_macos_host_ime_insert_text(host, u16_x, 1, PRISM_IME_NO_REPLACEMENT, 0),
+                   PRISM_OK, "m02_1_req05: insertText('X') in B");
+      prism_host_event_t ev_sync_title = prism_event_menu_command(976, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_sync_title), PRISM_OK,
+                   "m02_1_req05: sync texts to title");
+      char title_buf[128];
+      memset(title_buf, 0, sizeof(title_buf));
+      CHECK_EQ_I32(prism_macos_host_get_title(host, title_buf, sizeof(title_buf)), PRISM_OK,
+                   "m02_1_req05: get title");
+      const char *b_part = strstr(title_buf, "|B=");
+      CHECK(b_part != NULL && strstr(b_part, "ni") == NULL && strstr(b_part, "X") != NULL,
+            "m02_1_req05: B received 'X' without A's preedit 'ni' bleeding into B");
+
+      /* 5. Direct click B (non-composing) -> A must NOT spuriously call discardMarkedText. */
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &down_a), PRISM_OK, "m02_1_req05: down A non-composing");
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &up_a), PRISM_OK, "m02_1_req05: up A non-composing");
+      CHECK_EQ_I32(g_m02_1_discard_marked_text_calls, 1,
+                   "m02_1_req05: non-composing switch B->A did not call discardMarkedText");
+      CHECK_EQ_I32(prism_macos_host_get_stats(host).ime_editor_switch_discard_count, 1,
+                   "m02_1_req05: non-composing switch B->A kept stats discard count == 1");
+
+      /* 5b. Composing in A -> clicking inside same editor A must NOT trigger cross-editor discard. */
+      CHECK_EQ_I32(prism_macos_host_ime_set_marked_text(host, u16_ni, 2, 2, 0, PRISM_IME_NO_REPLACEMENT, 0),
+                   PRISM_OK, "m02_1_req05: setMarkedText in A for same-editor click");
+      prism_host_event_t down_a2 = prism_event_pointer_down(0, 80.0, 28.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+      prism_host_event_t up_a2 = prism_event_pointer_up(0, 80.0, 28.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &down_a2), PRISM_OK, "m02_1_req05: same-editor down A");
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &up_a2), PRISM_OK, "m02_1_req05: same-editor up A");
+      CHECK_EQ_I32(g_m02_1_discard_marked_text_calls, 1,
+                   "m02_1_req05: same-editor click did not trigger cross-editor discardMarkedText");
+
+      /* 6. Composing in A -> Blur (1->0) -> Click B (0->1) must clear tracking on 1->0 and not misfire on 0->1. */
+      CHECK_EQ_I32(prism_macos_host_ime_set_marked_text(host, u16_ni, 2, 2, 0, PRISM_IME_NO_REPLACEMENT, 0),
+                   PRISM_OK, "m02_1_req05: setMarkedText in A before blur");
+      prism_host_event_t ev_blur = prism_event_menu_command(975, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_blur), PRISM_OK, "m02_1_req05: blur A");
+      prism_interaction_state_t ist_blur;
+      memset(&ist_blur, 0, sizeof(ist_blur));
+      CHECK_EQ_I32(prism_macos_host_query_interaction_state(host, &ist_blur), PRISM_OK, "m02_1_req05: query blur");
+      CHECK_EQ_I32(ist_blur.has_focused_editor, 0, "m02_1_req05: blurred has_focused_editor == 0");
+      CHECK_EQ_I32(ist_blur.focused_key_utf16_len, 0, "m02_1_req05: blurred focused_key_utf16_len == 0");
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &down_b), PRISM_OK, "m02_1_req05: focus B after blur");
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &up_b), PRISM_OK, "m02_1_req05: up B after blur");
+      CHECK_EQ_I32(g_m02_1_discard_marked_text_calls, 1,
+                   "m02_1_req05: blur (1->0) cleared tracking so subsequent 0->1 focus B did not misfire");
+      CHECK_EQ_I32(prism_macos_host_get_stats(host).ime_editor_switch_discard_count, 1,
+                   "m02_1_req05: stats discard count stayed 1 after blur->B");
+
+      prism_session_diagnostics_t diag;
+      prism_macos_host_stats_t fstats;
+      CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &diag, &fstats), 0,
+                   "m02_1_req05: destroy host 0 leaks");
+      CHECK_EQ_I32(diag.is_strictly_clean, 1, "m02_1_req05: strictly clean");
+      CHECK_EQ_I32(prism_bridge_probe_configure_external_app(0), PRISM_OK, "m02_1_req05: reset mode 0");
+    }
+  }
+  CHECK_EQ_I32(prism_macos_text_global_live_count(), 0, "m02_1_req05: ct_live == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m02_1_req05: runtime_is_clean == 1");
+  printf("  [ok] m02_1_req05_macos_dual_keyless_editors_direct_click_ime_discard (sync+vsync discard=1 non_comp=0 blur_reset=OK leaks=0)\n");
+}
+
+static void test_m02_1_req05_macos_dual_keyless_editors_direct_click_ime_discard(void) {
+  g_tests_run += 1;
+  (void)utf16_equals_ascii;
+  Method orig = class_getInstanceMethod([NSTextInputContext class], @selector(discardMarkedText));
+  Method spy = class_getInstanceMethod([NSTextInputContext class], @selector(prism_m02_1_spy_discardMarkedText));
+  CHECK(orig != NULL && spy != NULL, "m02_1_req05: locate NSTextInputContext discardMarkedText spy methods");
+  method_exchangeImplementations(orig, spy);
+  g_m02_1_discard_marked_text_calls = 0;
+  run_m02_1_req05_dual_keyless_editors_ime_discard_body();
+  method_exchangeImplementations(orig, spy);
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -18089,6 +18437,9 @@ int main(void) {
     test_m01_1_macos_run_once_first_frame_lifecycle_two_phase_drain();
     /* PRISM-P2-04 (M-03.1): Sandwich mouseMoved dedup, uncovered NativeSurfaceSlot cursor preservation & trackingArea cleanup */
     test_m03_1_macos_sandwich_mouse_moved_dedup_and_native_slot_cursor_preservation();
+    /* M-02.1 (REQ-03 & REQ-05): Overlay in-place close 0->1->1 cursor refresh & dual keyless editor direct-click IME discard */
+    test_m02_1_req03_macos_overlay_close_in_place_cursor_refresh_and_steady_state();
+    test_m02_1_req05_macos_dual_keyless_editors_direct_click_ime_discard();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();
