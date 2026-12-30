@@ -319,6 +319,9 @@ typedef struct prism_macos_host_stats {
   /* M-03 (PRISM-P2-04, D-07): Sandwich mouseMoved dedup & uncovered NativeSurfaceSlot cursor preservation */
   int32_t mouse_moved_dedup_suppressed_count;
   int32_t native_slot_cursor_preserved_count;
+  /* M-02 (REQ-03/REQ-05, D-03/D-05): Overlay close cursor refresh & dual-editor IME discard */
+  int32_t native_slot_cursor_refresh_count;
+  int32_t ime_editor_switch_discard_count;
 } prism_macos_host_stats_t;
 
 typedef struct prism_macos_host prism_macos_host_t;

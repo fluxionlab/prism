@@ -5137,9 +5137,88 @@ pub fn probe_configure_external_app(mode : Int32) -> Int32 {
     ignore(unregister_app_root_for_kind(102))
     clear_initial_window_config()
     STATUS_OK
+  } else if mode == 16 {
+    register_app_root(dual_keyless_editors_ime_probe_root)
+    ignore(unregister_app_root_for_kind(101))
+    ignore(unregister_app_root_for_kind(102))
+    clear_initial_window_config()
+    STATUS_OK
   } else {
     ERR_INVALID_ARG
   }
+}
+
+///|
+/// Probe root with two editable `TextEditor` widgets without explicit
+/// `focus_key` stacked vertically (A at y=8..48, B at y=60..100) to verify
+/// cross-editor OS IME cancellation on direct click focus switch (`REQ-05`).
+fn dual_keyless_editors_ime_probe_root(ctx : @app.ViewCtx) -> Unit {
+  let text_a = ctx.atom("alpha")
+  let text_b = ctx.atom("beta")
+  ctx.set_menu_bar((bar, scope) => {
+    let menu = bar.add_submenu("DualKeylessIME", scope~)
+    let add_cmd = (raw_id : Int32, title : String, action : () -> Unit) => {
+      let cid = match @shell.MenuCommandId::from_raw(raw_id) {
+        Some(id) => id
+        None => bar.allocate_command_id()
+      }
+      ignore(bar.add_action(title, cid, parent=menu, on_command=action, scope~))
+    }
+    add_cmd(975, "BlurAll", () => {
+      ignore(ctx.focus_manager().clear_focus())
+    })
+    add_cmd(976, "SyncTextsToTitle", () => {
+      ignore(
+        ctx.request_set_window_title(
+          "A=" + text_a.peek() + "|B=" + text_b.peek(),
+        ),
+      )
+    })
+  })
+  @app.box(ctx)
+  ..style(
+    @layout.flex_column()
+    .with_size(
+      @layout.px(ctx.viewport_width()),
+      @layout.px(ctx.viewport_height()),
+    )
+    .with_padding(@layout.edges_uniform(8.0))
+    .with_row_gap(@layout.lp_px(12.0)),
+  )
+  ..children(body => {
+    @app.text_editor(
+      body,
+      initial_text="alpha",
+      config=@editor.EditorConfig::new(single_line=true),
+      style=@editor.EditorViewStyle::new(
+        box_style=@layout.flex_column().with_size(
+          @layout.px(320.0),
+          @layout.px(40.0),
+        ),
+      ),
+      focused=false,
+      a11y_name="KeylessEditorA",
+    )
+    ..on_input(v => text_a.set(v))
+    .mount()
+
+    @app.text_editor(
+      body,
+      initial_text="beta",
+      config=@editor.EditorConfig::new(single_line=true),
+      style=@editor.EditorViewStyle::new(
+        box_style=@layout.flex_column().with_size(
+          @layout.px(320.0),
+          @layout.px(40.0),
+        ),
+      ),
+      focused=false,
+      a11y_name="KeylessEditorB",
+    )
+    ..on_input(v => text_b.set(v))
+    .mount()
+  })
+  .mount()
 }
 
 ///|
