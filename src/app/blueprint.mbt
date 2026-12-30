@@ -133,6 +133,7 @@ priv struct RegisteredEditor {
   bind_style_effect : Ref[@delta.EffectHandle?]
   mut seen_view_committed_seq : Int64
   mut seen_view_display_seq : Int64
+  last_ime_on_input_echo : Ref[(Int64, String)?]
 }
 
 ///|
@@ -205,6 +206,7 @@ priv struct AppCore {
   request_frame_hook : Ref[(() -> Bool)?]
   lifecycle_hook : Ref[((WindowLifecycleRequest) -> Bool)?]
   lifecycle_requests : Array[WindowLifecycleRequest]
+  mut draining_lifecycle : Bool
   snapshot_provider : Ref[(() -> WorkspaceSnapshot)?]
   captured_pointer_ids : Array[Int32]
   window_handle : @wire.WindowHandle
@@ -395,6 +397,10 @@ fn AppCore::sync_editor_internal_text_changes(
       if !ed.view.is_alive() {
         return
       }
+      let after_st = ed.view.state()
+      if !after_st.has_marked_text() {
+        ed.last_ime_on_input_echo.val = None
+      }
       let (cseq, dseq) = ed.view.internal_text_change_seqs()
       let c_changed = cseq != ed.seen_view_committed_seq
       let d_changed = dseq != ed.seen_view_display_seq
@@ -403,9 +409,16 @@ fn AppCore::sync_editor_internal_text_changes(
       }
       ed.seen_view_committed_seq = cseq
       ed.seen_view_display_seq = dseq
-      let after_display = ed.view.state().display_text()
-      let after_committed = ed.view.state().committed_text()
+      let after_display = after_st.display_text()
+      let after_committed = after_st.committed_text()
       if d_changed {
+        if after_st.has_marked_text() {
+          ed.last_ime_on_input_echo.val = Some(
+            (after_st.edit_version(), after_display),
+          )
+        } else {
+          ed.last_ime_on_input_echo.val = None
+        }
         ignore(ed.on_input.call(after_display))
       }
       if c_changed && !self.disposed && ed.view.is_alive() {
@@ -453,6 +466,9 @@ fn[T] AppCore::with_editor_user_edit(
   ed.seen_view_committed_seq = cseq
   ed.seen_view_display_seq = dseq
   let after_st = ed.view.state()
+  if !after_st.has_marked_text() {
+    ed.last_ime_on_input_echo.val = None
+  }
   let after_committed = after_st.committed_text()
   let after_display = after_st.display_text()
   let committed_changed = after_committed != before_committed
@@ -478,6 +494,13 @@ fn[T] AppCore::with_editor_user_edit(
   }
   if !superseded_by_external {
     if display_changed {
+      if after_st.has_marked_text() {
+        ed.last_ime_on_input_echo.val = Some(
+          (after_st.edit_version(), after_display),
+        )
+      } else {
+        ed.last_ime_on_input_echo.val = None
+      }
       ignore(ed.on_input.call(after_display))
     }
     if committed_changed && !self.disposed && ed.view.is_alive() {
@@ -884,6 +907,7 @@ fn AppCore::register_editor_with_id(
   let bind_value_effect : Ref[@delta.EffectHandle?] = Ref(None)
   let bind_secure_effect : Ref[@delta.EffectHandle?] = Ref(None)
   let bind_style_effect : Ref[@delta.EffectHandle?] = Ref(None)
+  let last_ime_on_input_echo : Ref[(Int64, String)?] = Ref(None)
   let (init_cseq, init_dseq) = view.internal_text_change_seqs()
   self.editors.push({
     id,
@@ -899,6 +923,7 @@ fn AppCore::register_editor_with_id(
     bind_style_effect,
     seen_view_committed_seq: init_cseq,
     seen_view_display_seq: init_dseq,
+    last_ime_on_input_echo,
   })
   self.track_text_node(view.layout_text(), scope)
   self.set_node_cursor(view.scene_root(), @wire.CursorKind::IBeam, scope)
@@ -925,6 +950,7 @@ fn AppCore::register_editor_with_id(
     on_input.clear()
     on_submit.clear()
     bind_value_getter.clear()
+    last_ime_on_input_echo.val = None
     match bind_value_effect.val {
       Some(eff) => {
         eff.dispose()
@@ -1328,12 +1354,34 @@ fn AppCore::emit_lifecycle_request(
   if self.disposed {
     return false
   }
-  match self.lifecycle_hook.val {
-    Some(cb) => cb(req)
-    None => {
-      self.lifecycle_requests.push(req)
-      true
+  let target_index = self.lifecycle_requests.length()
+  self.lifecycle_requests.push(req)
+  if self.lifecycle_hook.val is None || self.draining_lifecycle {
+    return true
+  }
+  self.draining_lifecycle = true
+  let mut drained_count = 0
+  let mut target_reached = false
+  let mut target_result = true
+  while !self.disposed && !self.lifecycle_requests.is_empty() {
+    match self.lifecycle_hook.val {
+      Some(cb) => {
+        let item = self.lifecycle_requests.remove(0)
+        let ok = cb(item)
+        if drained_count == target_index {
+          target_reached = true
+          target_result = ok
+        }
+        drained_count = drained_count + 1
+      }
+      None => break
     }
+  }
+  self.draining_lifecycle = false
+  if !target_reached && self.disposed {
+    false
+  } else {
+    target_result
   }
 }
 

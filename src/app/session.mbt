@@ -478,6 +478,7 @@ pub fn AppSession::new_with_runtime(
     request_frame_hook: Ref(None),
     lifecycle_hook: Ref(None),
     lifecycle_requests: [],
+    draining_lifecycle: false,
     snapshot_provider: Ref(None),
     captured_pointer_ids: [],
     window_handle,
@@ -1931,6 +1932,7 @@ pub fn AppSession::destroy_wire(
       ed.on_change.clear()
       ed.on_input.clear()
       ed.on_submit.clear()
+      ed.last_ime_on_input_echo.val = None
       match ed.bind_value_effect.val {
         Some(eff) => {
           eff.dispose()
@@ -1984,6 +1986,7 @@ pub fn AppSession::destroy_wire(
     self.core.request_frame_hook.val = None
     self.core.lifecycle_hook.val = None
     self.core.lifecycle_requests.clear()
+    self.core.draining_lifecycle = false
     self.core.frame_requested = false
     self.core.captured_pointer_ids.clear()
     self.core.active_pointer_id = 0
