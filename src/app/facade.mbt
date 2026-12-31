@@ -1153,11 +1153,15 @@ pub fn MountedTextEditor::bind_value(
               let next_text = getter()
               if view.is_alive() {
                 let st = view.state()
-                if st.has_marked_text() &&
-                  echo_ref.val == Some((st.edit_version(), next_text)) {
-                  ()
-                } else {
-                  echo_ref.val = None
+                let is_echo = match echo_ref.val {
+                  Some(echo) =>
+                    st.has_marked_text() &&
+                    echo.edit_version == st.edit_version() &&
+                    (echo.primary == next_text || echo.derived == Some(next_text))
+                  None => false
+                }
+                echo_ref.val = None
+                if !is_echo {
                   ignore(view.apply_external_text(next_text, st.edit_version()))
                 }
               }
@@ -1615,6 +1619,11 @@ pub fn[T, K : Hash + Eq] virtual_list(
       ctx.core.register_virtual_container(
         list.scope(),
         max_passes=list.max_height_convergence_passes(),
+        passive_wheel_scene=if enable_wheel {
+          Some(list.viewport_scene())
+        } else {
+          None
+        },
         () => list.sync_measured_heights(),
         () => list.clear_pending_scroll_into_view(),
       )
@@ -1685,6 +1694,11 @@ pub fn[T, K : Hash + Eq] virtual_table(
       ctx.core.register_virtual_container(
         table.scope(),
         max_passes=table.max_height_convergence_passes(),
+        passive_wheel_scene=if enable_wheel {
+          Some(table.root_scene())
+        } else {
+          None
+        },
         () => table.sync_measured_heights(),
         () => table.clear_pending_scroll_into_view(),
       )
@@ -1749,6 +1763,11 @@ pub fn[T, K : Hash + Eq] virtual_tree(
       ctx.core.register_virtual_container(
         tree.scope(),
         max_passes=tree.max_height_convergence_passes(),
+        passive_wheel_scene=if enable_wheel {
+          Some(tree.viewport_scene())
+        } else {
+          None
+        },
         () => tree.sync_measured_heights(),
         () => tree.clear_pending_scroll_into_view(),
       )

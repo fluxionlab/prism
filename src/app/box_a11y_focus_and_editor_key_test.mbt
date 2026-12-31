@@ -722,3 +722,599 @@ test "M-01.2 REQ-05 (MoonBit): query_interaction_state synthesizes stable distin
   ignore(host.close().unwrap())
   assert_true(host.diagnostics().is_all_strictly_clean())
 }
+
+///|
+test "REQ-04: standalone VirtualList, VirtualTable, and VirtualTree passive wheel roots focus outer BoxBuilder while row buttons preserve TextEditor focus" {
+  let click_host = (host : @app.VirtualHost, x : Double, y : Double) => {
+    ignore(
+      host
+      .send_event(
+        @wire.HostEvent::PointerDown(
+          pointer_id=0,
+          x~,
+          y~,
+          button=@locus.MouseButton::Left,
+          modifiers=0,
+          click_count=1,
+        ),
+      )
+      .unwrap(),
+    )
+    ignore(
+      host
+      .send_event(
+        @wire.HostEvent::PointerUp(
+          pointer_id=0,
+          x~,
+          y~,
+          button=@locus.MouseButton::Left,
+          modifiers=0,
+          click_count=0,
+        ),
+      )
+      .unwrap(),
+    )
+  }
+
+  // 1. Standalone VirtualList inside focusable(true) BoxBuilder
+  {
+    let panel_ref : Ref[@app.BoxBuilder?] = Ref(None)
+    let ed_focus_ref : Ref[@focus.FocusId] = Ref(@focus.FocusId::none())
+    let vl_scene_ref : Ref[@locus.SceneNodeId] = Ref(@locus.SceneNodeId::none())
+    let row_btn_scene_ref : Ref[@locus.SceneNodeId] = Ref(
+      @locus.SceneNodeId::none(),
+    )
+    let row_decor_scene_ref : Ref[@locus.SceneNodeId] = Ref(
+      @locus.SceneNodeId::none(),
+    )
+    let row_btn_clicks : Ref[Int32] = Ref(0)
+
+    let host = @app.VirtualHost::new(
+      width=640.0,
+      height=420.0,
+      ctx => {
+        let panel = @app.box(ctx)
+          ..style(
+            @layout.flex_column()
+            .with_size(@layout.px(600.0), @layout.px(400.0))
+            .with_padding(@layout.edges_xy(12.0, 12.0))
+            .with_gap(@layout.lp_px(8.0), @layout.lp_px(8.0)),
+          )
+          ..focusable(true)
+          ..tab_index(-1)
+          ..children(pctx => {
+            let ed = @app.text_editor(
+              pctx,
+              initial_text="list-ed",
+              config=@editor.EditorConfig::new(single_line=true),
+              style=@editor.EditorViewStyle::new(
+                box_style=@layout.flex_column().with_size(
+                  @layout.px(240.0),
+                  @layout.px(32.0),
+                ),
+              ),
+              focused=true,
+              a11y_name="List Panel Editor",
+            )
+            ed_focus_ref.val = ed.focus_id
+
+            let items = pctx
+              .scope()
+              .with_scope(() => @delta.rx_list(pctx.runtime(), [0]))
+            let vl = @app.virtual_list(
+              pctx,
+              items,
+              config=@virtual.VirtualListConfig::new(
+                viewport_width=520.0,
+                viewport_height=240.0,
+                default_row_height=40.0,
+              ),
+              key_of=x => x,
+              render_row=r => {
+                let rview = pctx.child_ctx(
+                  layout_parent=r.row_layout,
+                  scene_parent=r.row_scene,
+                  scope=r.scope,
+                )
+                @app.box(rview)
+                ..style(
+                  @layout.flex_row()
+                  .with_size(@layout.px(520.0), @layout.px(40.0))
+                  .with_gap(@layout.lp_px(12.0), @layout.lp_px(12.0)),
+                )
+                ..children(inner => {
+                  let btn = @app.button(inner, () => "Row Action")
+                    ..style(
+                      @layout.flex_row().with_size(
+                        @layout.px(120.0),
+                        @layout.px(32.0),
+                      ),
+                    )
+                    ..on_click(() => {
+                      row_btn_clicks.val = row_btn_clicks.val + 1
+                    })
+                    .handle()
+                  row_btn_scene_ref.val = btn.scene_node()
+                  let decor = @app.static_text(inner, "Row Decorative")
+                    ..style(
+                      @layout.flex_row().with_size(
+                        @layout.px(160.0),
+                        @layout.px(24.0),
+                      ),
+                    )
+                    .handle()
+                  row_decor_scene_ref.val = decor.scene_node()
+                })
+                .mount()
+              },
+            ).unwrap()
+            vl_scene_ref.val = vl.viewport_scene()
+          })
+          .handle()
+        panel_ref.val = Some(panel)
+      },
+    )
+
+    ignore(host.render_frame())
+    let fm = host.app_session().focus_manager()
+    let scene = host.app_session().scene_graph()
+    let panel = panel_ref.val.unwrap()
+    let btn_rect = @widgets.anchor_world_rect(scene, row_btn_scene_ref.val).unwrap()
+    let decor_rect = @widgets.anchor_world_rect(scene, row_decor_scene_ref.val).unwrap()
+    let vl_rect = @widgets.anchor_world_rect(scene, vl_scene_ref.val).unwrap()
+
+    // Clicking non-focusable button inside row preserves TextEditor focus.
+    assert_eq(fm.focused(), Some(ed_focus_ref.val))
+    click_host(host, btn_rect.min_x() + 10.0, btn_rect.min_y() + 10.0)
+    assert_eq(fm.focused(), Some(ed_focus_ref.val))
+    assert_eq(row_btn_clicks.val, 1)
+
+    // Clicking decorative text inside row moves focus to outer panel.
+    click_host(host, decor_rect.min_x() + 10.0, decor_rect.min_y() + 10.0)
+    assert_eq(fm.focused(), Some(panel.focus_group()))
+
+    // Clicking blank area of VirtualList viewport moves focus from TextEditor to outer panel.
+    assert_true(fm.focus(ed_focus_ref.val))
+    click_host(host, vl_rect.min_x() + 40.0, vl_rect.max_y() - 20.0)
+    assert_eq(fm.focused(), Some(panel.focus_group()))
+
+    panel_ref.val = None
+    ignore(host.close().unwrap())
+    assert_true(host.diagnostics().is_all_strictly_clean())
+  }
+
+  // 2. Standalone VirtualTable inside focusable(true) BoxBuilder
+  {
+    let panel_ref : Ref[@app.BoxBuilder?] = Ref(None)
+    let ed_focus_ref : Ref[@focus.FocusId] = Ref(@focus.FocusId::none())
+    let vt_scene_ref : Ref[@locus.SceneNodeId] = Ref(@locus.SceneNodeId::none())
+    let cell_btn_scene_ref : Ref[@locus.SceneNodeId] = Ref(
+      @locus.SceneNodeId::none(),
+    )
+    let cell_decor_scene_ref : Ref[@locus.SceneNodeId] = Ref(
+      @locus.SceneNodeId::none(),
+    )
+    let cell_btn_clicks : Ref[Int32] = Ref(0)
+
+    let host = @app.VirtualHost::new(
+      width=640.0,
+      height=420.0,
+      ctx => {
+        let panel = @app.box(ctx)
+          ..style(
+            @layout.flex_column()
+            .with_size(@layout.px(600.0), @layout.px(400.0))
+            .with_padding(@layout.edges_xy(12.0, 12.0))
+            .with_gap(@layout.lp_px(8.0), @layout.lp_px(8.0)),
+          )
+          ..focusable(true)
+          ..tab_index(-1)
+          ..children(pctx => {
+            let ed = @app.text_editor(
+              pctx,
+              initial_text="table-ed",
+              config=@editor.EditorConfig::new(single_line=true),
+              style=@editor.EditorViewStyle::new(
+                box_style=@layout.flex_column().with_size(
+                  @layout.px(240.0),
+                  @layout.px(32.0),
+                ),
+              ),
+              focused=true,
+              a11y_name="Table Panel Editor",
+            )
+            ed_focus_ref.val = ed.focus_id
+
+            let items = pctx
+              .scope()
+              .with_scope(() => @delta.rx_list(pctx.runtime(), [0]))
+            let vt = @app.virtual_table(
+              pctx,
+              items,
+              columns=[
+                @virtual.TableColumn::new(id="action", title="Action", width=180.0),
+                @virtual.TableColumn::new(id="label", title="Label", width=220.0),
+              ],
+              config=@virtual.VirtualTableConfig::new(
+                viewport_width=520.0,
+                viewport_height=240.0,
+                header_height=28.0,
+                default_row_height=40.0,
+              ),
+              key_of=x => x,
+              render_cell=c => {
+                let cview = pctx.child_ctx(
+                  layout_parent=c.cell_layout,
+                  scene_parent=c.cell_scene,
+                  scope=c.scope,
+                )
+                if c.column_index == 0 {
+                  let btn = @app.button(cview, () => "Cell Action")
+                    ..style(
+                      @layout.flex_row().with_size(
+                        @layout.px(120.0),
+                        @layout.px(32.0),
+                      ),
+                    )
+                    ..on_click(() => {
+                      cell_btn_clicks.val = cell_btn_clicks.val + 1
+                    })
+                    .handle()
+                  cell_btn_scene_ref.val = btn.scene_node()
+                } else {
+                  let decor = @app.static_text(cview, "Cell Decorative")
+                    ..style(
+                      @layout.flex_row().with_size(
+                        @layout.px(160.0),
+                        @layout.px(24.0),
+                      ),
+                    )
+                    .handle()
+                  cell_decor_scene_ref.val = decor.scene_node()
+                }
+              },
+            ).unwrap()
+            vt_scene_ref.val = vt.root_scene()
+          })
+          .handle()
+        panel_ref.val = Some(panel)
+      },
+    )
+
+    ignore(host.render_frame())
+    let fm = host.app_session().focus_manager()
+    let scene = host.app_session().scene_graph()
+    let panel = panel_ref.val.unwrap()
+    let btn_rect = @widgets.anchor_world_rect(scene, cell_btn_scene_ref.val).unwrap()
+    let decor_rect = @widgets.anchor_world_rect(scene, cell_decor_scene_ref.val).unwrap()
+    let vt_rect = @widgets.anchor_world_rect(scene, vt_scene_ref.val).unwrap()
+
+    assert_eq(fm.focused(), Some(ed_focus_ref.val))
+    click_host(host, btn_rect.min_x() + 10.0, btn_rect.min_y() + 10.0)
+    assert_eq(fm.focused(), Some(ed_focus_ref.val))
+    assert_eq(cell_btn_clicks.val, 1)
+
+    click_host(host, decor_rect.min_x() + 10.0, decor_rect.min_y() + 10.0)
+    assert_eq(fm.focused(), Some(panel.focus_group()))
+
+    assert_true(fm.focus(ed_focus_ref.val))
+    click_host(host, vt_rect.min_x() + 40.0, vt_rect.max_y() - 20.0)
+    assert_eq(fm.focused(), Some(panel.focus_group()))
+
+    panel_ref.val = None
+    ignore(host.close().unwrap())
+    assert_true(host.diagnostics().is_all_strictly_clean())
+  }
+
+  // 3. Standalone VirtualTree inside focusable(true) BoxBuilder
+  {
+    let panel_ref : Ref[@app.BoxBuilder?] = Ref(None)
+    let ed_focus_ref : Ref[@focus.FocusId] = Ref(@focus.FocusId::none())
+    let vtree_scene_ref : Ref[@locus.SceneNodeId] = Ref(
+      @locus.SceneNodeId::none(),
+    )
+    let tree_btn_scene_ref : Ref[@locus.SceneNodeId] = Ref(
+      @locus.SceneNodeId::none(),
+    )
+    let tree_decor_scene_ref : Ref[@locus.SceneNodeId] = Ref(
+      @locus.SceneNodeId::none(),
+    )
+    let tree_btn_clicks : Ref[Int32] = Ref(0)
+
+    let host = @app.VirtualHost::new(
+      width=640.0,
+      height=420.0,
+      ctx => {
+        let panel = @app.box(ctx)
+          ..style(
+            @layout.flex_column()
+            .with_size(@layout.px(600.0), @layout.px(400.0))
+            .with_padding(@layout.edges_xy(12.0, 12.0))
+            .with_gap(@layout.lp_px(8.0), @layout.lp_px(8.0)),
+          )
+          ..focusable(true)
+          ..tab_index(-1)
+          ..children(pctx => {
+            let ed = @app.text_editor(
+              pctx,
+              initial_text="tree-ed",
+              config=@editor.EditorConfig::new(single_line=true),
+              style=@editor.EditorViewStyle::new(
+                box_style=@layout.flex_column().with_size(
+                  @layout.px(240.0),
+                  @layout.px(32.0),
+                ),
+              ),
+              focused=true,
+              a11y_name="Tree Panel Editor",
+            )
+            ed_focus_ref.val = ed.focus_id
+
+            let vtree = @app.virtual_tree(
+              pctx,
+              roots=[@virtual.TreeNodeInput::new(key=0, data="Root")],
+              config=@virtual.VirtualTreeConfig::new(
+                viewport_width=520.0,
+                viewport_height=240.0,
+                default_row_height=40.0,
+              ),
+              render_row=r => {
+                let rview = pctx.child_ctx(
+                  layout_parent=r.content_layout,
+                  scene_parent=r.content_scene,
+                  scope=r.scope,
+                )
+                @app.box(rview)
+                ..style(
+                  @layout.flex_row()
+                  .with_size(@layout.px(480.0), @layout.px(40.0))
+                  .with_gap(@layout.lp_px(12.0), @layout.lp_px(12.0)),
+                )
+                ..children(inner => {
+                  let btn = @app.button(inner, () => "Tree Action")
+                    ..style(
+                      @layout.flex_row().with_size(
+                        @layout.px(120.0),
+                        @layout.px(32.0),
+                      ),
+                    )
+                    ..on_click(() => {
+                      tree_btn_clicks.val = tree_btn_clicks.val + 1
+                    })
+                    .handle()
+                  tree_btn_scene_ref.val = btn.scene_node()
+                  let decor = @app.static_text(inner, "Tree Decorative")
+                    ..style(
+                      @layout.flex_row().with_size(
+                        @layout.px(160.0),
+                        @layout.px(24.0),
+                      ),
+                    )
+                    .handle()
+                  tree_decor_scene_ref.val = decor.scene_node()
+                })
+                .mount()
+              },
+            ).unwrap()
+            vtree_scene_ref.val = vtree.viewport_scene()
+          })
+          .handle()
+        panel_ref.val = Some(panel)
+      },
+    )
+
+    ignore(host.render_frame())
+    let fm = host.app_session().focus_manager()
+    let scene = host.app_session().scene_graph()
+    let panel = panel_ref.val.unwrap()
+    let btn_rect = @widgets.anchor_world_rect(scene, tree_btn_scene_ref.val).unwrap()
+    let decor_rect = @widgets.anchor_world_rect(scene, tree_decor_scene_ref.val).unwrap()
+    let vtree_rect = @widgets.anchor_world_rect(scene, vtree_scene_ref.val).unwrap()
+
+    assert_eq(fm.focused(), Some(ed_focus_ref.val))
+    click_host(host, btn_rect.min_x() + 10.0, btn_rect.min_y() + 10.0)
+    assert_eq(fm.focused(), Some(ed_focus_ref.val))
+    assert_eq(tree_btn_clicks.val, 1)
+
+    click_host(host, decor_rect.min_x() + 10.0, decor_rect.min_y() + 10.0)
+    assert_eq(fm.focused(), Some(panel.focus_group()))
+
+    assert_true(fm.focus(ed_focus_ref.val))
+    click_host(host, vtree_rect.min_x() + 40.0, vtree_rect.max_y() - 20.0)
+    assert_eq(fm.focused(), Some(panel.focus_group()))
+
+    panel_ref.val = None
+    ignore(host.close().unwrap())
+    assert_true(host.diagnostics().is_all_strictly_clean())
+  }
+
+  // 4. Negative control: wheel_scroll=false does NOT exempt custom listener on viewport_scene
+  {
+    let ed_focus_ref : Ref[@focus.FocusId] = Ref(@focus.FocusId::none())
+    let vl_scene_ref : Ref[@locus.SceneNodeId] = Ref(@locus.SceneNodeId::none())
+    let custom_down_hits : Ref[Int32] = Ref(0)
+
+    let host = @app.VirtualHost::new(
+      width=640.0,
+      height=420.0,
+      ctx => {
+        @app.box(ctx)
+        ..style(
+          @layout.flex_column()
+          .with_size(@layout.px(600.0), @layout.px(400.0))
+          .with_padding(@layout.edges_xy(12.0, 12.0))
+          .with_gap(@layout.lp_px(8.0), @layout.lp_px(8.0)),
+        )
+        ..focusable(true)
+        ..tab_index(-1)
+        ..children(pctx => {
+          let ed = @app.text_editor(
+            pctx,
+            initial_text="no-wheel-ed",
+            config=@editor.EditorConfig::new(single_line=true),
+            style=@editor.EditorViewStyle::new(
+              box_style=@layout.flex_column().with_size(
+                @layout.px(240.0),
+                @layout.px(32.0),
+              ),
+            ),
+            focused=true,
+            a11y_name="No Wheel Editor",
+          )
+          ed_focus_ref.val = ed.focus_id
+
+          let items = pctx
+            .scope()
+            .with_scope(() => @delta.rx_list(pctx.runtime(), [0]))
+          let vl = @app.virtual_list(
+            pctx,
+            items,
+            config=@virtual.VirtualListConfig::new(
+              viewport_width=520.0,
+              viewport_height=200.0,
+              default_row_height=32.0,
+            ),
+            wheel_scroll=false,
+            key_of=x => x,
+            render_row=r => {
+              let rview = pctx.child_ctx(
+                layout_parent=r.row_layout,
+                scene_parent=r.row_scene,
+                scope=r.scope,
+              )
+              @app.static_text(rview, "Item")
+              ..style(
+                @layout.flex_row().with_size(@layout.px(120.0), @layout.px(24.0)),
+              )
+              .mount()
+            },
+          ).unwrap()
+          vl_scene_ref.val = vl.viewport_scene()
+          ignore(
+            pctx
+            .pointer_router()
+            .on(
+              vl.viewport_scene(),
+              @locus.PointerEventKind::Down,
+              _ => custom_down_hits.val = custom_down_hits.val + 1,
+              scope=vl.scope(),
+            ),
+          )
+        })
+        .mount()
+      },
+    )
+
+    ignore(host.render_frame())
+    let fm = host.app_session().focus_manager()
+    let scene = host.app_session().scene_graph()
+    let vl_rect = @widgets.anchor_world_rect(scene, vl_scene_ref.val).unwrap()
+
+    assert_eq(fm.focused(), Some(ed_focus_ref.val))
+    click_host(host, vl_rect.min_x() + 40.0, vl_rect.min_y() + 10.0)
+    assert_eq(custom_down_hits.val, 1)
+    assert_eq(fm.focused(), Some(ed_focus_ref.val))
+
+    ignore(host.close().unwrap())
+    assert_true(host.diagnostics().is_all_strictly_clean())
+  }
+}
+
+///|
+test "REQ-05 (MoonBit): query_interaction_state falls back to synthetic editor key when focus_key is explicit empty string" {
+  let ed_a_focus : Ref[@focus.FocusId] = Ref(@focus.FocusId::none())
+  let ed_b_focus : Ref[@focus.FocusId] = Ref(@focus.FocusId::none())
+  let ed_ro_focus : Ref[@focus.FocusId] = Ref(@focus.FocusId::none())
+  let btn_empty_focus : Ref[@focus.FocusId] = Ref(@focus.FocusId::none())
+
+  let host = @app.VirtualHost::new(
+    width=480.0,
+    height=280.0,
+    ctx => {
+      @app.box(ctx)
+      ..style(
+        @layout.flex_column()
+        .with_size(@layout.px(480.0), @layout.px(280.0))
+        .with_gap(@layout.lp_px(8.0), @layout.lp_px(8.0)),
+      )
+      ..children(rctx => {
+        let ed_a = @app.text_editor(
+          rctx,
+          initial_text="a",
+          config=@editor.EditorConfig::new(single_line=true),
+          focus_key="",
+          focused=false,
+          a11y_name="Empty Key Editor A",
+        )
+        ed_a_focus.val = ed_a.focus_id
+
+        let ed_b = @app.text_editor(
+          rctx,
+          initial_text="b",
+          config=@editor.EditorConfig::new(single_line=true),
+          focus_key="",
+          focused=false,
+          a11y_name="Empty Key Editor B",
+        )
+        ed_b_focus.val = ed_b.focus_id
+
+        let ed_ro = @app.text_editor(
+          rctx,
+          initial_text="ro",
+          config=@editor.EditorConfig::new(single_line=true, read_only=true),
+          focus_key="",
+          focused=false,
+          a11y_name="Empty Key Readonly Editor",
+        )
+        ed_ro_focus.val = ed_ro.focus_id
+
+        let btn = @app.button(rctx, () => "Empty Key Button")
+          ..style(
+            @layout.flex_row().with_size(@layout.px(160.0), @layout.px(32.0)),
+          )
+          ..focusable(key="")
+          .handle()
+        btn_empty_focus.val = btn.focus_node()
+      })
+      .mount()
+    },
+  )
+
+  ignore(host.render_frame())
+  let fm = host.app_session().focus_manager()
+
+  assert_true(fm.focus(ed_a_focus.val))
+  assert_eq(fm.node_key(ed_a_focus.val), Some(""))
+  let st_a = host.query_interaction_state()
+  assert_true(st_a.has_focused_editor)
+  assert_true(st_a.focused_key.has_prefix("__prism_editor_"))
+
+  assert_true(fm.focus(ed_b_focus.val))
+  assert_eq(fm.node_key(ed_b_focus.val), Some(""))
+  let st_b = host.query_interaction_state()
+  assert_true(st_b.has_focused_editor)
+  assert_true(st_b.focused_key.has_prefix("__prism_editor_"))
+  assert_true(st_b.focused_key != st_a.focused_key)
+
+  assert_true(fm.focus(ed_ro_focus.val))
+  assert_eq(fm.node_key(ed_ro_focus.val), Some(""))
+  let st_ro = host.query_interaction_state()
+  assert_false(st_ro.has_focused_editor)
+  assert_true(st_ro.focused_key.has_prefix("__prism_editor_"))
+  assert_true(st_ro.focused_key != st_a.focused_key)
+  assert_true(st_ro.focused_key != st_b.focused_key)
+
+  assert_true(fm.focus(btn_empty_focus.val))
+  assert_eq(fm.node_key(btn_empty_focus.val), Some(""))
+  let st_btn = host.query_interaction_state()
+  assert_false(st_btn.has_focused_editor)
+  assert_eq(st_btn.focused_key, "")
+
+  ignore(fm.clear_focus())
+  let st_blur = host.query_interaction_state()
+  assert_false(st_blur.has_focused_editor)
+  assert_eq(st_blur.focused_key, "")
+
+  ignore(host.close().unwrap())
+  assert_true(host.diagnostics().is_all_strictly_clean())
+}

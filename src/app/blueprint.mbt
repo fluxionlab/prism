@@ -119,6 +119,14 @@ impl @layout.TextLayoutQuery for DelegatingTextLayoutQuery with fn hit_test_poin
 }
 
 ///|
+priv struct ImeOnInputEcho {
+  edit_version : Int64
+  primary : String
+  mut derived : String?
+  mut written_bound : String?
+}
+
+///|
 priv struct RegisteredEditor {
   id : Int32
   focus_node : @focus.FocusId
@@ -133,7 +141,7 @@ priv struct RegisteredEditor {
   bind_style_effect : Ref[@delta.EffectHandle?]
   mut seen_view_committed_seq : Int64
   mut seen_view_display_seq : Int64
-  last_ime_on_input_echo : Ref[(Int64, String)?]
+  last_ime_on_input_echo : Ref[ImeOnInputEcho?]
 }
 
 ///|
@@ -158,6 +166,7 @@ priv struct RegisteredTooltip {
 priv struct RegisteredVirtualSync {
   id : Int32
   max_passes : Int32
+  passive_wheel_scene : @locus.SceneNodeId?
   sync_fn : @delta.ScopedCell[() -> Int32]
   clear_target_fn : @delta.ScopedAction
 }
@@ -385,6 +394,98 @@ fn AppCore::find_editor(self : AppCore, id : Int32) -> RegisteredEditor? {
 }
 
 ///|
+fn AppCore::flush_scheduler(self : AppCore) -> Unit {
+  self.scheduler.flush()
+  for ed in self.editors {
+    ed.last_ime_on_input_echo.val = None
+  }
+}
+
+///|
+fn AppCore::invoke_ime_on_input_with_echo(
+  self : AppCore,
+  ed : RegisteredEditor,
+  after_display : String,
+  has_marked : Bool,
+  edit_version : Int64,
+) -> Unit {
+  if !has_marked {
+    ed.last_ime_on_input_echo.val = None
+    ignore(ed.on_input.call(after_display))
+    return
+  }
+  let prev_written_bound : String? = match ed.last_ime_on_input_echo.val {
+    Some(prev) => prev.written_bound
+    None => None
+  }
+  let pre_bound : String? = match ed.bind_value_getter.get() {
+    Some(getter) => Some(self.rt.untrack(getter))
+    None => None
+  }
+  if self.disposed || !ed.view.is_alive() {
+    ed.last_ime_on_input_echo.val = None
+    return
+  }
+  let carried_bound : String? = match (prev_written_bound, pre_bound) {
+    (Some(prev_written), Some(before_val)) if prev_written == before_val =>
+      Some(prev_written)
+    _ => None
+  }
+  let initial_derived : String? = match carried_bound {
+    Some(v) if v != after_display => Some(v)
+    _ => None
+  }
+  ed.last_ime_on_input_echo.val = Some({
+    edit_version,
+    primary: after_display,
+    derived: initial_derived,
+    written_bound: carried_bound,
+  })
+  ignore(ed.on_input.call(after_display))
+  if self.disposed || !ed.view.is_alive() {
+    ed.last_ime_on_input_echo.val = None
+    return
+  }
+  let post_st = ed.view.state()
+  if !post_st.has_marked_text() {
+    ed.last_ime_on_input_echo.val = None
+    return
+  }
+  if post_st.edit_version() != edit_version {
+    return
+  }
+  match (pre_bound, ed.last_ime_on_input_echo.val, ed.bind_value_getter.get()) {
+    (Some(before_val), Some(echo), Some(getter)) if echo.edit_version ==
+      edit_version => {
+      let post_val = self.rt.untrack(getter)
+      if self.disposed || !ed.view.is_alive() {
+        ed.last_ime_on_input_echo.val = None
+        return
+      }
+      let check_st = ed.view.state()
+      if !check_st.has_marked_text() {
+        ed.last_ime_on_input_echo.val = None
+        return
+      }
+      if check_st.edit_version() == edit_version && post_val != before_val {
+        match ed.last_ime_on_input_echo.val {
+          Some(cur_echo) if cur_echo.edit_version == edit_version => {
+            cur_echo.written_bound = Some(post_val)
+            cur_echo.derived = if post_val != after_display {
+              Some(post_val)
+            } else {
+              None
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+}
+
+///|
 fn AppCore::sync_editor_internal_text_changes(
   self : AppCore,
   ed_id : Int32,
@@ -412,14 +513,12 @@ fn AppCore::sync_editor_internal_text_changes(
       let after_display = after_st.display_text()
       let after_committed = after_st.committed_text()
       if d_changed {
-        if after_st.has_marked_text() {
-          ed.last_ime_on_input_echo.val = Some(
-            (after_st.edit_version(), after_display),
-          )
-        } else {
-          ed.last_ime_on_input_echo.val = None
-        }
-        ignore(ed.on_input.call(after_display))
+        self.invoke_ime_on_input_with_echo(
+          ed,
+          after_display,
+          after_st.has_marked_text(),
+          after_st.edit_version(),
+        )
       }
       if c_changed && !self.disposed && ed.view.is_alive() {
         ignore(ed.on_change.call(after_committed))
@@ -494,14 +593,12 @@ fn[T] AppCore::with_editor_user_edit(
   }
   if !superseded_by_external {
     if display_changed {
-      if after_st.has_marked_text() {
-        ed.last_ime_on_input_echo.val = Some(
-          (after_st.edit_version(), after_display),
-        )
-      } else {
-        ed.last_ime_on_input_echo.val = None
-      }
-      ignore(ed.on_input.call(after_display))
+      self.invoke_ime_on_input_with_echo(
+        ed,
+        after_display,
+        after_st.has_marked_text(),
+        after_st.edit_version(),
+      )
     }
     if committed_changed && !self.disposed && ed.view.is_alive() {
       ignore(ed.on_change.call(after_committed))
@@ -907,7 +1004,7 @@ fn AppCore::register_editor_with_id(
   let bind_value_effect : Ref[@delta.EffectHandle?] = Ref(None)
   let bind_secure_effect : Ref[@delta.EffectHandle?] = Ref(None)
   let bind_style_effect : Ref[@delta.EffectHandle?] = Ref(None)
-  let last_ime_on_input_echo : Ref[(Int64, String)?] = Ref(None)
+  let last_ime_on_input_echo : Ref[ImeOnInputEcho?] = Ref(None)
   let (init_cseq, init_dseq) = view.internal_text_change_seqs()
   self.editors.push({
     id,
@@ -1066,6 +1163,11 @@ fn AppCore::is_passive_scroll_root_scene(
       return true
     }
   }
+  for entry in self.virtual_containers {
+    if entry.passive_wheel_scene == Some(scene_node) {
+      return true
+    }
+  }
   false
 }
 
@@ -1099,6 +1201,7 @@ fn AppCore::register_virtual_container(
   self : AppCore,
   scope : @delta.OwnerScope,
   max_passes~ : Int32,
+  passive_wheel_scene~ : @locus.SceneNodeId? = None,
   sync_measured_heights : () -> Int32,
   clear_pending_scroll_into_view : () -> Unit,
 ) -> Unit {
@@ -1117,7 +1220,13 @@ fn AppCore::register_virtual_container(
     clear_pending_scroll_into_view,
     owner=scope,
   )
-  self.virtual_containers.push({ id, max_passes, sync_fn, clear_target_fn })
+  self.virtual_containers.push({
+    id,
+    max_passes,
+    passive_wheel_scene,
+    sync_fn,
+    clear_target_fn,
+  })
   scope.on_cleanup(() => {
     sync_fn.clear()
     clear_target_fn.clear()
@@ -2810,24 +2919,25 @@ pub fn BoxBuilder::focusable(self : BoxBuilder, enabled : Bool) -> Unit {
                   cf != box_focus && core.focus.is_in_subtree(cf, box_focus)
                 None => false
               }
-              let mut cur : @locus.SceneNodeId? = Some(ev.event().target())
               let mut skip_box_focus = false
-              while cur is Some(sn) && sn != box_scene {
-                match core.focus.find_by_scene_node(sn) {
-                  Some(fid) if fid != box_focus &&
-                    core.focus.is_effectively_focusable(fid) => {
+              if already_in_box_subtree {
+                let mut cur : @locus.SceneNodeId? = Some(ev.event().target())
+                while cur is Some(sn) && sn != box_scene {
+                  match core.focus.find_by_scene_node(sn) {
+                    Some(fid) if fid != box_focus &&
+                      core.focus.is_effectively_focusable(fid) => {
+                      skip_box_focus = true
+                      break
+                    }
+                    _ => ()
+                  }
+                  if core.router.listener_count(sn) > 0 &&
+                    !core.is_passive_scroll_root_scene(sn) {
                     skip_box_focus = true
                     break
                   }
-                  _ => ()
+                  cur = core.scene.parent(sn)
                 }
-                if already_in_box_subtree &&
-                  core.router.listener_count(sn) > 0 &&
-                  !core.is_passive_scroll_root_scene(sn) {
-                  skip_box_focus = true
-                  break
-                }
-                cur = core.scene.parent(sn)
               }
               if !skip_box_focus {
                 ignore(core.focus.focus(box_focus))
