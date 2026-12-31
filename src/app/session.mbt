@@ -533,7 +533,7 @@ pub fn AppSession::new_with_runtime(
     delegated_scroll_parent: false,
   }
   root_scope.with_scope(() => root(ctx))
-  core.focus.with_deferred_focus_fallback(() => scheduler.flush())
+  core.focus.with_deferred_focus_fallback(() => core.flush_scheduler())
   {
     core,
     root_scope,
@@ -1033,7 +1033,7 @@ fn AppSession::compute_layout_with_convergence(
         break
       }
       self.core.focus.with_deferred_focus_fallback(() => {
-        self.core.scheduler.flush()
+        self.core.flush_scheduler()
       })
       self.prepare_overlay_auto_size()
       let pass_result = self.core.layout.compute_incremental(
@@ -1056,7 +1056,7 @@ fn AppSession::compute_layout_with_convergence(
         break
       }
       self.core.focus.with_deferred_focus_fallback(() => {
-        self.core.scheduler.flush()
+        self.core.flush_scheduler()
       })
       let pass_result = self.core.layout.compute_incremental(
         self.root_layout,
@@ -1113,7 +1113,7 @@ pub fn AppSession::render_frame_wire(
     }
   }
   self.core.focus.with_deferred_focus_fallback(() => {
-    self.core.scheduler.flush()
+    self.core.flush_scheduler()
   })
   let w = self.core.viewport_w.peek()
   let h = self.core.viewport_h.peek()
@@ -1145,7 +1145,7 @@ pub fn AppSession::render_frame_wire(
     }
   }
   self.core.focus.with_deferred_focus_fallback(() => {
-    self.core.scheduler.flush()
+    self.core.flush_scheduler()
   })
   let viewport = @locus.Rect::new(0.0, 0.0, w, h)
   if self.needs_initial_full_dirty {
@@ -1176,7 +1176,7 @@ pub fn AppSession::render_frame_wire(
           self.core.scene.mark_full_viewport_dirty()
         }
         self.core.focus.with_deferred_focus_fallback(() => {
-          self.core.scheduler.flush()
+          self.core.flush_scheduler()
         })
         if self.has_pending_overlay_auto_size() {
           ignore(
@@ -1224,7 +1224,7 @@ pub fn AppSession::render_frame_wire(
           self.core.scene.mark_plane_full_viewport_dirty(OVERLAY_PLANE)
         }
         self.core.focus.with_deferred_focus_fallback(() => {
-          self.core.scheduler.flush()
+          self.core.flush_scheduler()
         })
         if self.has_pending_overlay_auto_size() {
           ignore(
@@ -1869,7 +1869,7 @@ pub fn AppSession::destroy_wire(
       self.pending_commit = None
       self.core.scene.mark_full_viewport_dirty()
     }
-    self.core.scheduler.flush()
+    self.core.flush_scheduler()
     ignore(self.core.layout.release_retired_shaped_texts(measurer))
     self.core.menu_bar.dispose()
     self.core.drop_router.dispose()
@@ -2598,8 +2598,8 @@ pub fn AppSession::query_interaction_state(
   let focused_key = match self.core.focus.focused() {
     Some(fid) =>
       match self.core.focus.node_key(fid) {
-        Some(k) => k
-        None =>
+        Some(k) if k.length() > 0 => k
+        _ =>
           match focused_ed {
             Some(ed) => "__prism_editor_\{ed.id}"
             None => ""

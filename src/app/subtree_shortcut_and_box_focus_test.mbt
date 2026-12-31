@@ -918,3 +918,278 @@ test "M-02.1: ViewCtx::register_shortcut & register_command_shortcut AfterBubble
   ignore(host.close().unwrap())
   assert_true(host.diagnostics().is_all_strictly_clean())
 }
+
+///|
+test "REQ-02: cross-pane click on focusable button moves focus to target BoxBuilder and routes subtree Escape" {
+  let pane_a_ref : Ref[@app.BoxBuilder?] = Ref(None)
+  let pane_b_ref : Ref[@app.BoxBuilder?] = Ref(None)
+  let inner_box_b_ref : Ref[@app.BoxBuilder?] = Ref(None)
+  let ed_a_focus_ref : Ref[@focus.FocusId] = Ref(@focus.FocusId::none())
+  let ed_b_focus_ref : Ref[@focus.FocusId] = Ref(@focus.FocusId::none())
+  let ed_b_scene_ref : Ref[@locus.SceneNodeId] = Ref(@locus.SceneNodeId::none())
+  let btn_b_focusable_ref : Ref[@app.ButtonBuilder?] = Ref(None)
+  let btn_b_nonfocus_ref : Ref[@app.ButtonBuilder?] = Ref(None)
+
+  let pane_a_esc : Ref[Int32] = Ref(0)
+  let pane_b_esc : Ref[Int32] = Ref(0)
+  let btn_b_focusable_clicks : Ref[Int32] = Ref(0)
+  let btn_b_nonfocus_clicks : Ref[Int32] = Ref(0)
+
+  let host = @app.VirtualHost::new(
+    width=800.0,
+    height=480.0,
+    platform=@focus.PlatformKind::MacOS,
+    ctx => {
+      @app.box(ctx)
+      ..style(@layout.flex_row().with_size(@layout.px(800.0), @layout.px(480.0)))
+      ..children(rctx => {
+        let pane_a = @app.box(rctx)
+          ..style(
+            @layout.flex_column()
+            .with_size(@layout.px(400.0), @layout.px(480.0))
+            .with_padding(@layout.edges_xy(12.0, 12.0))
+            .with_gap(@layout.lp_px(8.0), @layout.lp_px(8.0)),
+          )
+          ..focusable(true)
+          ..tab_index(-1)
+          ..children(actx => {
+            let ed_a = @app.text_editor(
+              actx,
+              initial_text="pane-a",
+              config=@editor.EditorConfig::new(single_line=true),
+              style=@editor.EditorViewStyle::new(
+                box_style=@layout.flex_column().with_size(
+                  @layout.px(240.0),
+                  @layout.px(32.0),
+                ),
+              ),
+              focused=true,
+              a11y_name="Pane A Editor",
+            )
+            ed_a_focus_ref.val = ed_a.focus_id
+          })
+          .handle()
+        pane_a_ref.val = Some(pane_a)
+        ignore(
+          rctx.register_shortcut(
+            @focus.ShortcutCombo::new(@focus.KeyCode::Escape),
+            _ => pane_a_esc.val = pane_a_esc.val + 1,
+            target=@focus.ShortcutScope::subtree(pane_a.focus_group()),
+            phase=@focus.ShortcutPhase::AfterBubble,
+          ),
+        )
+
+        let pane_b = @app.box(rctx)
+          ..style(
+            @layout.flex_column()
+            .with_size(@layout.px(400.0), @layout.px(480.0))
+            .with_padding(@layout.edges_xy(12.0, 12.0))
+            .with_gap(@layout.lp_px(8.0), @layout.lp_px(8.0)),
+          )
+          ..focusable(true)
+          ..tab_index(-1)
+          ..children(bctx => {
+            let ed_b = @app.text_editor(
+              bctx,
+              initial_text="pane-b",
+              config=@editor.EditorConfig::new(single_line=true),
+              style=@editor.EditorViewStyle::new(
+                box_style=@layout.flex_column().with_size(
+                  @layout.px(240.0),
+                  @layout.px(32.0),
+                ),
+              ),
+              focused=false,
+              a11y_name="Pane B Editor",
+            )
+            ed_b_focus_ref.val = ed_b.focus_id
+            ed_b_scene_ref.val = ed_b.view.scene_root()
+
+            // Focusable button that does NOT self-focus on PointerDown or on_click.
+            let b_foc = @app.button(bctx, () => "Pane B Focusable")
+              ..style(
+                @layout.flex_row().with_size(@layout.px(180.0), @layout.px(32.0)),
+              )
+              ..focusable(key="btn_b_focusable")
+              ..on_click(() => {
+                btn_b_focusable_clicks.val = btn_b_focusable_clicks.val + 1
+              })
+              .handle()
+            btn_b_focusable_ref.val = Some(b_foc)
+
+            // Non-focusable interactive button inside Pane B.
+            let b_nonfoc = @app.button(bctx, () => "Pane B NonFocus")
+              ..style(
+                @layout.flex_row().with_size(@layout.px(180.0), @layout.px(32.0)),
+              )
+              ..on_click(() => {
+                btn_b_nonfocus_clicks.val = btn_b_nonfocus_clicks.val + 1
+              })
+              .handle()
+            btn_b_nonfocus_ref.val = Some(b_nonfoc)
+
+            // Nested focusable child box inside Pane B.
+            let inner_b = @app.box(bctx)
+              ..style(
+                @layout.flex_column().with_size(
+                  @layout.px(200.0),
+                  @layout.px(60.0),
+                ),
+              )
+              ..background(@locus.Color::from_rgb8(236, 240, 245))
+              ..focusable(true)
+              ..tab_index(-1)
+              .handle()
+            inner_box_b_ref.val = Some(inner_b)
+          })
+          .handle()
+        pane_b_ref.val = Some(pane_b)
+        ignore(
+          rctx.register_shortcut(
+            @focus.ShortcutCombo::new(@focus.KeyCode::Escape),
+            _ => pane_b_esc.val = pane_b_esc.val + 1,
+            target=@focus.ShortcutScope::subtree(pane_b.focus_group()),
+            phase=@focus.ShortcutPhase::AfterBubble,
+          ),
+        )
+      })
+      .mount()
+    },
+  )
+
+  ignore(host.render_frame())
+  let session = host.app_session()
+  let fm = session.focus_manager()
+  let scene = session.scene_graph()
+  let pane_a = pane_a_ref.val.unwrap()
+  let pane_b = pane_b_ref.val.unwrap()
+  let inner_box_b = inner_box_b_ref.val.unwrap()
+  let btn_b_focusable = btn_b_focusable_ref.val.unwrap()
+  let btn_b_nonfocus = btn_b_nonfocus_ref.val.unwrap()
+
+  let btn_b_foc_rect = @widgets.anchor_world_rect(
+    scene,
+    btn_b_focusable.scene_node(),
+  ).unwrap()
+  let btn_b_nonfoc_rect = @widgets.anchor_world_rect(
+    scene,
+    btn_b_nonfocus.scene_node(),
+  ).unwrap()
+  let ed_b_rect = @widgets.anchor_world_rect(scene, ed_b_scene_ref.val).unwrap()
+  let inner_b_rect = @widgets.anchor_world_rect(scene, inner_box_b.scene_node()).unwrap()
+
+  let send_down = (x : Double, y : Double) => {
+    ignore(
+      host
+      .send_event(
+        @wire.HostEvent::PointerDown(
+          pointer_id=0,
+          x~,
+          y~,
+          button=@locus.MouseButton::Left,
+          modifiers=0,
+          click_count=1,
+        ),
+      )
+      .unwrap(),
+    )
+  }
+  let send_up = (x : Double, y : Double) => {
+    ignore(
+      host
+      .send_event(
+        @wire.HostEvent::PointerUp(
+          pointer_id=0,
+          x~,
+          y~,
+          button=@locus.MouseButton::Left,
+          modifiers=0,
+          click_count=0,
+        ),
+      )
+      .unwrap(),
+    )
+  }
+  let send_esc = () => {
+    ignore(
+      host
+      .send_event(
+        @wire.HostEvent::KeyEvent(
+          key_kind=@wire.KEY_KIND_DOWN,
+          key_code_tag=@wire.KEY_CODE_ESCAPE,
+          key_arg=0,
+          modifiers=0,
+          text="",
+        ),
+      )
+      .unwrap(),
+    )
+  }
+
+  // 1. Focus on Pane A editor -> cross-pane click on Pane B focusable button moves focus
+  //    to pane_b.focus_group() immediately on PointerDown, fires click, and routes Escape to Pane B.
+  assert_eq(fm.focused(), Some(ed_a_focus_ref.val))
+  send_down(btn_b_foc_rect.min_x() + 10.0, btn_b_foc_rect.min_y() + 10.0)
+  assert_eq(fm.focused(), Some(pane_b.focus_group()))
+  send_up(btn_b_foc_rect.min_x() + 10.0, btn_b_foc_rect.min_y() + 10.0)
+  assert_eq(btn_b_focusable_clicks.val, 1)
+  assert_eq(fm.focused(), Some(pane_b.focus_group()))
+  send_esc()
+  assert_eq(pane_b_esc.val, 1)
+  assert_eq(pane_a_esc.val, 0)
+
+  // 2. Focus on pane_a.focus_group() -> cross-pane click on Pane B focusable button moves focus to Pane B.
+  assert_true(fm.focus(pane_a.focus_group()))
+  send_down(btn_b_foc_rect.min_x() + 10.0, btn_b_foc_rect.min_y() + 10.0)
+  assert_eq(fm.focused(), Some(pane_b.focus_group()))
+  send_up(btn_b_foc_rect.min_x() + 10.0, btn_b_foc_rect.min_y() + 10.0)
+  assert_eq(btn_b_focusable_clicks.val, 2)
+
+  // 3. Focus == None -> clicking Pane B focusable button moves focus into Pane B and routes Escape to Pane B.
+  ignore(fm.clear_focus())
+  assert_eq(fm.focused(), None)
+  send_down(btn_b_foc_rect.min_x() + 10.0, btn_b_foc_rect.min_y() + 10.0)
+  assert_eq(fm.focused(), Some(pane_b.focus_group()))
+  send_up(btn_b_foc_rect.min_x() + 10.0, btn_b_foc_rect.min_y() + 10.0)
+  assert_eq(btn_b_focusable_clicks.val, 3)
+  send_esc()
+  assert_eq(pane_b_esc.val, 2)
+  assert_eq(pane_a_esc.val, 0)
+
+  // 4. Existing behavior preserved: when focus is already in Pane B's TextEditor,
+  //    clicking either focusable or non-focusable sibling button inside Pane B does NOT steal focus.
+  assert_true(fm.focus(ed_b_focus_ref.val))
+  send_down(btn_b_foc_rect.min_x() + 10.0, btn_b_foc_rect.min_y() + 10.0)
+  assert_eq(fm.focused(), Some(ed_b_focus_ref.val))
+  send_up(btn_b_foc_rect.min_x() + 10.0, btn_b_foc_rect.min_y() + 10.0)
+  assert_eq(fm.focused(), Some(ed_b_focus_ref.val))
+  assert_eq(btn_b_focusable_clicks.val, 4)
+
+  send_down(btn_b_nonfoc_rect.min_x() + 10.0, btn_b_nonfoc_rect.min_y() + 10.0)
+  assert_eq(fm.focused(), Some(ed_b_focus_ref.val))
+  send_up(btn_b_nonfoc_rect.min_x() + 10.0, btn_b_nonfoc_rect.min_y() + 10.0)
+  assert_eq(fm.focused(), Some(ed_b_focus_ref.val))
+  assert_eq(btn_b_nonfocus_clicks.val, 1)
+
+  // 5. Existing behavior preserved: from Pane A, clicking Pane B's TextEditor focuses ed_b (not pane_b),
+  //    and clicking nested inner_box_b focuses inner_box_b (not outer pane_b).
+  assert_true(fm.focus(ed_a_focus_ref.val))
+  send_down(ed_b_rect.min_x() + 10.0, ed_b_rect.min_y() + 10.0)
+  assert_eq(fm.focused(), Some(ed_b_focus_ref.val))
+  send_up(ed_b_rect.min_x() + 10.0, ed_b_rect.min_y() + 10.0)
+  assert_eq(fm.focused(), Some(ed_b_focus_ref.val))
+
+  assert_true(fm.focus(ed_a_focus_ref.val))
+  send_down(inner_b_rect.min_x() + 10.0, inner_b_rect.min_y() + 10.0)
+  assert_eq(fm.focused(), Some(inner_box_b.focus_group()))
+  send_up(inner_b_rect.min_x() + 10.0, inner_b_rect.min_y() + 10.0)
+  assert_eq(fm.focused(), Some(inner_box_b.focus_group()))
+
+  pane_a_ref.val = None
+  pane_b_ref.val = None
+  inner_box_b_ref.val = None
+  btn_b_focusable_ref.val = None
+  btn_b_nonfocus_ref.val = None
+  ignore(host.close().unwrap())
+  assert_true(host.diagnostics().is_all_strictly_clean())
+}
