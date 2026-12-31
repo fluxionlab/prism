@@ -13038,6 +13038,223 @@ static void test_req01_windows_single_editor_panel_blank_blur_ime_cancel(void) {
   std::printf("  [ok] req01_windows_single_editor_panel_blank_blur_ime_cancel (sync+vsync blur=1 before_himc=OK refocus=1 residual_preedit=0 non_comp=0 leaks=0)\n");
 }
 
+static void test_req01_windows_same_editor_non_ime_cancel_and_no_misfire(void) {
+  g_tests_run += 1;
+
+  for (int mode = 0; mode < 2; mode++) {
+    int vsync_mode = (mode == 1) ? 1 : 0;
+    CHECK_EQ_I32(prism_bridge_probe_configure_external_app(17), PRISM_OK,
+                 "req01_same_ed win: configure mode 17");
+    prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_CUSTOM);
+    cfg.vsync_coalescing = vsync_mode;
+    cfg.logical_width = 400.0;
+    cfg.logical_height = 200.0;
+    cfg.scale_factor = 1.0;
+
+    prism_windows_host_t *host = prism_windows_host_create(&cfg);
+    CHECK(host != nullptr, "req01_same_ed win: create host");
+
+    m02_1_ime_switch_mock_ctx mock;
+    std::memset(&mock, 0, sizeof(mock));
+    static const uint16_t kCompNi[2] = {'n', 'i'};
+    static const uint16_t kCompHao[3] = {'h', 'a', 'o'};
+    static const uint16_t kResCommit[1] = {0x4F60};
+    static const uint16_t kResClause[1] = {'Q'};
+    mock.base.comp_str = kCompNi;
+    mock.base.comp_len = 2;
+    mock.base.cursor_pos = 2;
+
+    prism_win_imm_ops_t ops;
+    std::memset(&ops, 0, sizeof(ops));
+    ops.user_data = &mock;
+    ops.get_context = m02_1_mock_get_ctx;
+    ops.release_context = m02_1_mock_rel_ctx;
+    ops.get_composition_string = m02_1_mock_get_comp;
+    ops.set_candidate_window = m02_1_mock_set_cand;
+    ops.notify_ime = m02_1_mock_notify_ime;
+    ops.associate_context_ex = m02_1_mock_associate_context_ex;
+    CHECK_EQ_I32(prism_windows_host_set_imm_ops(host, &ops), PRISM_OK,
+                 "req01_same_ed win: set mock imm_ops");
+    CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "req01_same_ed win: frame 0");
+
+    /* 1. Focus the single editable TextEditor at (16, 28). */
+    prism_host_event_t down_left = prism_event_pointer_down(0, 16.0, 28.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+    prism_host_event_t up_left = prism_event_pointer_up(0, 16.0, 28.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+    CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &down_left), PRISM_OK, "req01_same_ed win: down left");
+    CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &up_left), PRISM_OK, "req01_same_ed win: up left");
+
+    prism_interaction_state_t ist = {};
+    CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK,
+                 "req01_same_ed win: query focus");
+    CHECK_EQ_I32(ist.has_focused_editor, 1, "req01_same_ed win: editor focused");
+
+    /* 2. Negative A: WM_IME_STARTCOMPOSITION interleaved with WM_MOUSEMOVE + render_frame before first GCS_COMPSTR -> 0 misfire. */
+    CHECK_EQ_I32(prism_windows_host_send_win32_ime_start(host), PRISM_OK,
+                 "req01_same_ed win: WM_IME_STARTCOMPOSITION");
+    CHECK_EQ_I32(prism_windows_host_send_win32_mouse_move(host, 60.0, 28.0, 0), PRISM_OK,
+                 "req01_same_ed win: interleaved WM_MOUSEMOVE");
+    CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK,
+                 "req01_same_ed win: interleaved render_frame");
+    CHECK_EQ_I32(mock.notify_calls, 0,
+                 "req01_same_ed win: interleaved mouse move + render_frame before first GCS_COMPSTR must NOT cancel IME");
+    CHECK_EQ_I32(prism_windows_host_get_stats(host).ime_editor_switch_cancel_count, 0,
+                 "req01_same_ed win: stats cancel count == 0 before first GCS_COMPSTR");
+
+    /* Now deliver first GCS_COMPSTR ('ni'). */
+    CHECK_EQ_I32(prism_windows_host_send_win32_ime_composition(host, GCS_COMPSTR | GCS_CURSORPOS), PRISM_OK,
+                 "req01_same_ed win: first GCS_COMPSTR ('ni')");
+    ist = {};
+    CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK,
+                 "req01_same_ed win: query composing");
+    CHECK_EQ_I32(ist.has_marked_text, 1, "req01_same_ed win: has_marked_text == 1");
+    CHECK_EQ_I32(mock.notify_calls, 0, "req01_same_ed win: 0 notify_ime calls after first GCS_COMPSTR");
+
+    /* 3. Positive: same-editor PointerDown at another offset (96, 28) ends active marked text -> +1 CPS_CANCEL. */
+    prism_host_event_t down_other = prism_event_pointer_down(0, 96.0, 28.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+    prism_host_event_t up_other = prism_event_pointer_up(0, 96.0, 28.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+    if (vsync_mode) {
+      CHECK_EQ_I32(prism_windows_host_dispatch_event_only(host, &down_other), PRISM_OK, "req01_same_ed win: down other vsync");
+      CHECK_EQ_I32(prism_windows_host_dispatch_event_only(host, &up_other), PRISM_OK, "req01_same_ed win: up other vsync");
+    } else {
+      CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &down_other), PRISM_OK, "req01_same_ed win: down other");
+      CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &up_other), PRISM_OK, "req01_same_ed win: up other");
+    }
+    ist = {};
+    CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK,
+                 "req01_same_ed win: query after same-editor click");
+    CHECK_EQ_I32(ist.has_focused_editor, 1, "req01_same_ed win: same editor remained focused");
+    CHECK_EQ_I32(ist.has_marked_text, 0, "req01_same_ed win: has_marked_text == 0");
+    CHECK_EQ_I32(mock.notify_calls, 1,
+                 "req01_same_ed win: same-editor click during active IME invoked notify_ime once");
+    CHECK(mock.last_notify_himc != nullptr &&
+              mock.last_action == NI_COMPOSITIONSTR &&
+              mock.last_index == CPS_CANCEL &&
+              mock.last_value == 0,
+          "req01_same_ed win: notify_ime passed (himc, NI_COMPOSITIONSTR, CPS_CANCEL, 0)");
+    CHECK_EQ_I32(prism_windows_host_get_stats(host).ime_editor_switch_cancel_count, 1,
+                 "req01_same_ed win: stats cancel count == 1");
+
+    /* Verify non-composing click in same editor stays at 1 and text solidified 'ni'. */
+    CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &down_left), PRISM_OK, "req01_same_ed win: non-comp down");
+    CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &up_left), PRISM_OK, "req01_same_ed win: non-comp up");
+    CHECK_EQ_I32(mock.notify_calls, 1, "req01_same_ed win: non-composing same-editor click kept notify_calls == 1");
+
+    prism_host_event_t ev_sync_title = prism_event_menu_command(976, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+    CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &ev_sync_title), PRISM_OK, "req01_same_ed win: sync title");
+    char title_buf[128];
+    std::memset(title_buf, 0, sizeof(title_buf));
+    CHECK_EQ_I32(prism_windows_host_get_title(host, title_buf, sizeof(title_buf)), PRISM_OK, "req01_same_ed win: get title");
+    CHECK(std::strstr(title_buf, "ni") != nullptr, "req01_same_ed win: same-editor click solidified 'ni'");
+
+    /* 4. Negative B: OS IME normal GCS_RESULTSTR commit + WM_IME_ENDCOMPOSITION -> 0 misfire. */
+    mock.base.comp_str = kCompNi;
+    mock.base.comp_len = 2;
+    mock.base.cursor_pos = 2;
+    mock.base.result_str = nullptr;
+    mock.base.result_len = 0;
+    CHECK_EQ_I32(prism_windows_host_send_win32_ime_start(host), PRISM_OK, "req01_same_ed win: start before commit");
+    CHECK_EQ_I32(prism_windows_host_send_win32_ime_composition(host, GCS_COMPSTR | GCS_CURSORPOS), PRISM_OK,
+                 "req01_same_ed win: comp before commit");
+    mock.base.result_str = kResCommit;
+    mock.base.result_len = 1;
+    mock.base.comp_len = 0;
+    CHECK_EQ_I32(prism_windows_host_send_win32_ime_composition(host, GCS_RESULTSTR), PRISM_OK,
+                 "req01_same_ed win: GCS_RESULTSTR commit");
+    CHECK_EQ_I32(prism_windows_host_send_win32_ime_end(host), PRISM_OK,
+                 "req01_same_ed win: WM_IME_ENDCOMPOSITION after commit");
+    ist = {};
+    CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK, "req01_same_ed win: query after commit");
+    CHECK_EQ_I32(ist.has_marked_text, 0, "req01_same_ed win: has_marked_text == 0 after commit");
+    CHECK_EQ_I32(mock.notify_calls, 1, "req01_same_ed win: GCS_RESULTSTR commit must NOT call notify_ime");
+    CHECK_EQ_I32(prism_windows_host_get_stats(host).ime_editor_switch_cancel_count, 1,
+                 "req01_same_ed win: stats stayed 1 after GCS_RESULTSTR");
+
+    /* 5. Negative C: OS IME clause commit + continued composition (GCS_RESULTSTR | GCS_COMPSTR) -> 0 misfire,
+     *    and subsequent same-editor non-IME click still cancels the continued clause (+1 -> 2). */
+    mock.base.comp_str = kCompNi;
+    mock.base.comp_len = 2;
+    mock.base.cursor_pos = 2;
+    mock.base.result_str = nullptr;
+    mock.base.result_len = 0;
+    CHECK_EQ_I32(prism_windows_host_send_win32_ime_start(host), PRISM_OK, "req01_same_ed win: start before clause");
+    CHECK_EQ_I32(prism_windows_host_send_win32_ime_composition(host, GCS_COMPSTR | GCS_CURSORPOS), PRISM_OK,
+                 "req01_same_ed win: comp before clause");
+    mock.base.result_str = kResClause;
+    mock.base.result_len = 1;
+    mock.base.comp_str = kCompHao;
+    mock.base.comp_len = 3;
+    mock.base.cursor_pos = 3;
+    CHECK_EQ_I32(prism_windows_host_send_win32_ime_composition(
+                     host, GCS_RESULTSTR | GCS_COMPSTR | GCS_CURSORPOS),
+                 PRISM_OK,
+                 "req01_same_ed win: GCS_RESULTSTR | GCS_COMPSTR clause continuation");
+    ist = {};
+    CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK, "req01_same_ed win: query after clause");
+    CHECK_EQ_I32(ist.has_marked_text, 1, "req01_same_ed win: continued clause kept has_marked_text == 1");
+    CHECK_EQ_I32(mock.notify_calls, 1,
+                 "req01_same_ed win: GCS_RESULTSTR | GCS_COMPSTR must NOT call notify_ime");
+
+    if (vsync_mode) {
+      CHECK_EQ_I32(prism_windows_host_dispatch_event_only(host, &down_other), PRISM_OK, "req01_same_ed win: cancel continued clause down vsync");
+      CHECK_EQ_I32(prism_windows_host_dispatch_event_only(host, &up_other), PRISM_OK, "req01_same_ed win: cancel continued clause up vsync");
+    } else {
+      CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &down_other), PRISM_OK, "req01_same_ed win: cancel continued clause down");
+      CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &up_other), PRISM_OK, "req01_same_ed win: cancel continued clause up");
+    }
+    ist = {};
+    CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK, "req01_same_ed win: query after clause cancel");
+    CHECK_EQ_I32(ist.has_marked_text, 0, "req01_same_ed win: same-editor click cleared continued clause");
+    CHECK_EQ_I32(mock.notify_calls, 2, "req01_same_ed win: cancelling continued clause incremented notify_calls to 2");
+    CHECK_EQ_I32(prism_windows_host_get_stats(host).ime_editor_switch_cancel_count, 2,
+                 "req01_same_ed win: stats cancel count == 2");
+
+    /* 6. Negative D: direct wire PRISM_EVENT_TAG_IME_* events -> 0 misfire. */
+    mock.base.comp_str = kCompNi;
+    mock.base.comp_len = 2;
+    mock.base.cursor_pos = 2;
+    mock.base.result_str = nullptr;
+    mock.base.result_len = 0;
+    CHECK_EQ_I32(prism_windows_host_send_win32_ime_start(host), PRISM_OK, "req01_same_ed win: start before wire ime");
+    CHECK_EQ_I32(prism_windows_host_send_win32_ime_composition(host, GCS_COMPSTR | GCS_CURSORPOS), PRISM_OK,
+                 "req01_same_ed win: comp before wire ime");
+    static const uint16_t kWireW[1] = {'W'};
+    prism_host_event_t ev_wire_ins = prism_event_ime_insert_text(kWireW, 1, PRISM_IME_NO_REPLACEMENT, 0);
+    if (vsync_mode) {
+      CHECK_EQ_I32(prism_windows_host_dispatch_event_only(host, &ev_wire_ins), PRISM_OK, "req01_same_ed win: direct wire insert vsync");
+    } else {
+      CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &ev_wire_ins), PRISM_OK, "req01_same_ed win: direct wire insert");
+    }
+    ist = {};
+    CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK, "req01_same_ed win: query after wire insert");
+    CHECK_EQ_I32(ist.has_marked_text, 0, "req01_same_ed win: direct wire insert ended marked text");
+    CHECK_EQ_I32(mock.notify_calls, 2, "req01_same_ed win: direct wire IME_INSERT_TEXT must NOT call notify_ime");
+
+    CHECK_EQ_I32(prism_windows_host_send_win32_ime_composition(host, GCS_COMPSTR | GCS_CURSORPOS), PRISM_OK,
+                 "req01_same_ed win: comp before wire cancel");
+    prism_host_event_t ev_wire_cancel = prism_event_ime_cancel_composition();
+    if (vsync_mode) {
+      CHECK_EQ_I32(prism_windows_host_dispatch_event_only(host, &ev_wire_cancel), PRISM_OK, "req01_same_ed win: direct wire cancel vsync");
+    } else {
+      CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &ev_wire_cancel), PRISM_OK, "req01_same_ed win: direct wire cancel");
+    }
+    ist = {};
+    CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist), PRISM_OK, "req01_same_ed win: query after wire cancel");
+    CHECK_EQ_I32(ist.has_marked_text, 0, "req01_same_ed win: direct wire cancel ended marked text");
+    CHECK_EQ_I32(mock.notify_calls, 2, "req01_same_ed win: direct wire IME_CANCEL_COMPOSITION must NOT call notify_ime");
+    CHECK_EQ_I32(prism_windows_host_get_stats(host).ime_editor_switch_cancel_count, 2,
+                 "req01_same_ed win: final stats cancel count stayed 2");
+
+    prism_session_diagnostics_t diag = {};
+    prism_windows_host_stats_t final_stats = {};
+    CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &diag, &final_stats)), 0,
+                 "req01_same_ed win: destroy 0 leaks");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "req01_same_ed win: strictly clean");
+    CHECK_EQ_I32(prism_bridge_probe_configure_external_app(0), PRISM_OK, "req01_same_ed win: reset mode 0");
+  }
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "req01_same_ed win: runtime strictly clean");
+  std::printf("  [ok] req01_windows_same_editor_non_ime_cancel_and_no_misfire (sync+vsync pos=2 interleave=0 result=0 clause=0 wire=0 leaks=0)\n");
+}
+
 int main(void) {
   std::printf("==> Running Windows headless/offscreen native host pixel & lifecycle tests...\n");
   test_counter_app_full_pixel_sequence(PRISM_WINDOWS_BACKEND_AUTO, "AUTO");
@@ -13151,6 +13368,8 @@ int main(void) {
   test_m02_1_req05_windows_dual_keyless_editors_direct_click_ime_cancel();
   /* M-02.1 (REQ-01, D-01): Active IME 1->0 panel-blank blur OS IME cancel before HIMC disassociation */
   test_req01_windows_single_editor_panel_blank_blur_ime_cancel();
+  /* M-02 (REQ-01, D-02): Same-editor non-IME cancel + interleave/result/clause/wire no-misfire */
+  test_req01_windows_same_editor_non_ime_cancel_and_no_misfire();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
   if (rc.moonbit_init_calls != 1) {

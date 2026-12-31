@@ -18229,17 +18229,31 @@ static void run_m02_1_req05_dual_keyless_editors_ime_discard_body(void) {
       CHECK_EQ_I32(prism_macos_host_get_stats(host).ime_editor_switch_discard_count, 1,
                    "m02_1_req05: non-composing switch B->A kept stats discard count == 1");
 
-      /* 5b. Composing in A -> clicking inside same editor A must NOT trigger cross-editor discard. */
-      CHECK_EQ_I32(prism_macos_host_ime_set_marked_text(host, u16_ni, 2, 2, 0, PRISM_IME_NO_REPLACEMENT, 0),
-                   PRISM_OK, "m02_1_req05: setMarkedText in A for same-editor click");
+      /* 5b. Non-composing click inside same editor A must NOT call discardMarkedText;
+       *     active composition ('ni') ended by clicking inside same editor A MUST call discardMarkedText once (1->2). */
       prism_host_event_t down_a2 = prism_event_pointer_down(0, 80.0, 28.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
       prism_host_event_t up_a2 = prism_event_pointer_up(0, 80.0, 28.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
-      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &down_a2), PRISM_OK, "m02_1_req05: same-editor down A");
-      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &up_a2), PRISM_OK, "m02_1_req05: same-editor up A");
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &down_a2), PRISM_OK, "m02_1_req05: non-composing same-editor down A");
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &up_a2), PRISM_OK, "m02_1_req05: non-composing same-editor up A");
       CHECK_EQ_I32(g_m02_1_discard_marked_text_calls, 1,
-                   "m02_1_req05: same-editor click did not trigger cross-editor discardMarkedText");
+                   "m02_1_req05: non-composing same-editor click did not call discardMarkedText");
+      CHECK_EQ_I32(prism_macos_host_get_stats(host).ime_editor_switch_discard_count, 1,
+                   "m02_1_req05: non-composing same-editor click kept stats discard count == 1");
 
-      /* 6. Composing in A -> Blur (1->0) must immediately call discardMarkedText (1->2) and clear tracking so subsequent 0->1 focus B stays at 2 without misfire. */
+      CHECK_EQ_I32(prism_macos_host_ime_set_marked_text(host, u16_ni, 2, 2, 0, PRISM_IME_NO_REPLACEMENT, 0),
+                   PRISM_OK, "m02_1_req05: setMarkedText in A for active same-editor click");
+      CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 1,
+                   "m02_1_req05: A has_marked_text == 1 before same-editor click");
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &down_a2), PRISM_OK, "m02_1_req05: composing same-editor down A");
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &up_a2), PRISM_OK, "m02_1_req05: composing same-editor up A");
+      CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 0,
+                   "m02_1_req05: same-editor click ended active marked text in A");
+      CHECK_EQ_I32(g_m02_1_discard_marked_text_calls, 2,
+                   "m02_1_req05: active same-editor click called [inputContext discardMarkedText] once (1->2)");
+      CHECK_EQ_I32(prism_macos_host_get_stats(host).ime_editor_switch_discard_count, 2,
+                   "m02_1_req05: stats discard count incremented to 2 on active same-editor click");
+
+      /* 6. Composing in A -> Blur (1->0) must immediately call discardMarkedText (2->3) and clear tracking so subsequent 0->1 focus B stays at 3 without misfire. */
       CHECK_EQ_I32(prism_macos_host_ime_set_marked_text(host, u16_ni, 2, 2, 0, PRISM_IME_NO_REPLACEMENT, 0),
                    PRISM_OK, "m02_1_req05: setMarkedText in A before blur");
       prism_host_event_t ev_blur = prism_event_menu_command(975, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
@@ -18249,16 +18263,16 @@ static void run_m02_1_req05_dual_keyless_editors_ime_discard_body(void) {
       CHECK_EQ_I32(prism_macos_host_query_interaction_state(host, &ist_blur), PRISM_OK, "m02_1_req05: query blur");
       CHECK_EQ_I32(ist_blur.has_focused_editor, 0, "m02_1_req05: blurred has_focused_editor == 0");
       CHECK_EQ_I32(ist_blur.focused_key_utf16_len, 0, "m02_1_req05: blurred focused_key_utf16_len == 0");
-      CHECK_EQ_I32(g_m02_1_discard_marked_text_calls, 2,
-                   "m02_1_req05: active IME blur (1->0) immediately called [inputContext discardMarkedText] (1->2)");
-      CHECK_EQ_I32(prism_macos_host_get_stats(host).ime_editor_switch_discard_count, 2,
-                   "m02_1_req05: stats discard count incremented to 2 on active IME blur (1->0)");
+      CHECK_EQ_I32(g_m02_1_discard_marked_text_calls, 3,
+                   "m02_1_req05: active IME blur (1->0) immediately called [inputContext discardMarkedText] (2->3)");
+      CHECK_EQ_I32(prism_macos_host_get_stats(host).ime_editor_switch_discard_count, 3,
+                   "m02_1_req05: stats discard count incremented to 3 on active IME blur (1->0)");
       CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &down_b), PRISM_OK, "m02_1_req05: focus B after blur");
       CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &up_b), PRISM_OK, "m02_1_req05: up B after blur");
-      CHECK_EQ_I32(g_m02_1_discard_marked_text_calls, 2,
-                   "m02_1_req05: blur (1->0) cleared tracking so subsequent 0->1 focus B kept count at 2");
-      CHECK_EQ_I32(prism_macos_host_get_stats(host).ime_editor_switch_discard_count, 2,
-                   "m02_1_req05: stats discard count stayed 2 after blur->B");
+      CHECK_EQ_I32(g_m02_1_discard_marked_text_calls, 3,
+                   "m02_1_req05: blur (1->0) cleared tracking so subsequent 0->1 focus B kept count at 3");
+      CHECK_EQ_I32(prism_macos_host_get_stats(host).ime_editor_switch_discard_count, 3,
+                   "m02_1_req05: stats discard count stayed 3 after blur->B");
 
       prism_session_diagnostics_t diag;
       prism_macos_host_stats_t fstats;
@@ -18270,7 +18284,7 @@ static void run_m02_1_req05_dual_keyless_editors_ime_discard_body(void) {
   }
   CHECK_EQ_I32(prism_macos_text_global_live_count(), 0, "m02_1_req05: ct_live == 0");
   CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m02_1_req05: runtime_is_clean == 1");
-  printf("  [ok] m02_1_req05_macos_dual_keyless_editors_direct_click_ime_discard (sync+vsync switch=1 blur=2 refocus=2 non_comp=0 leaks=0)\n");
+  printf("  [ok] m02_1_req05_macos_dual_keyless_editors_direct_click_ime_discard (sync+vsync switch=1 same_ed=2 blur=3 refocus=3 non_comp=0 leaks=0)\n");
 }
 
 static void test_m02_1_req05_macos_dual_keyless_editors_direct_click_ime_discard(void) {
@@ -18404,6 +18418,211 @@ static void test_req01_macos_single_editor_panel_blank_blur_ime_discard(void) {
   g_m02_1_discard_marked_text_calls = 0;
   run_req01_single_editor_panel_blank_blur_ime_discard_body();
   method_exchangeImplementations(orig, spy);
+}
+
+static void run_req01_same_editor_non_ime_cancel_and_no_misfire_body(void) {
+  @autoreleasepool {
+    for (int mode = 0; mode < 2; mode++) {
+      int vsync_mode = (mode == 1) ? 1 : 0;
+      CHECK_EQ_I32(prism_bridge_probe_configure_external_app(17), PRISM_OK,
+                   "req01_same_ed: configure mode 17");
+      prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_CUSTOM);
+      cfg.vsync_coalescing = vsync_mode;
+      cfg.logical_width = 400.0;
+      cfg.logical_height = 200.0;
+      cfg.scale_factor = 1.0;
+
+      prism_macos_host_t *host = prism_macos_host_create(&cfg);
+      CHECK(host != NULL, "req01_same_ed: create host");
+      CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "req01_same_ed: frame 0");
+
+      /* 1. Focus the single editor at (16, 28). */
+      prism_host_event_t down_left = prism_event_pointer_down(0, 16.0, 28.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+      prism_host_event_t up_left = prism_event_pointer_up(0, 16.0, 28.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &down_left), PRISM_OK, "req01_same_ed: down left");
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &up_left), PRISM_OK, "req01_same_ed: up left");
+
+      prism_interaction_state_t ist;
+      memset(&ist, 0, sizeof(ist));
+      CHECK_EQ_I32(prism_macos_host_query_interaction_state(host, &ist), PRISM_OK, "req01_same_ed: query focus");
+      CHECK_EQ_I32(ist.has_focused_editor, 1, "req01_same_ed: editor focused");
+
+      /* 2. Positive: active marked text ('ni') ended by PointerDown at another offset inside same editor -> +1 discardMarkedText. */
+      g_m02_1_discard_marked_text_calls = 0;
+      const uint16_t u16_ni[2] = {'n', 'i'};
+      CHECK_EQ_I32(prism_macos_host_ime_set_marked_text(host, u16_ni, 2, 2, 0, PRISM_IME_NO_REPLACEMENT, 0),
+                   PRISM_OK, "req01_same_ed: setMarkedText('ni')");
+      CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 1, "req01_same_ed: has_marked_text == 1");
+      CHECK_EQ_I32(g_m02_1_discard_marked_text_calls, 0, "req01_same_ed: 0 discards before same-editor click");
+
+      prism_host_event_t down_other = prism_event_pointer_down(0, 96.0, 28.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+      prism_host_event_t up_other = prism_event_pointer_up(0, 96.0, 28.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+      if (vsync_mode) {
+        CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &down_other), PRISM_OK, "req01_same_ed: down other vsync");
+        CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &up_other), PRISM_OK, "req01_same_ed: up other vsync");
+      } else {
+        CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &down_other), PRISM_OK, "req01_same_ed: down other");
+        CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &up_other), PRISM_OK, "req01_same_ed: up other");
+      }
+      memset(&ist, 0, sizeof(ist));
+      CHECK_EQ_I32(prism_macos_host_query_interaction_state(host, &ist), PRISM_OK, "req01_same_ed: query after click");
+      CHECK_EQ_I32(ist.has_focused_editor, 1, "req01_same_ed: same editor remained focused");
+      CHECK_EQ_I32(ist.has_marked_text, 0, "req01_same_ed: marked text cleared");
+      CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 0, "req01_same_ed: view hasMarkedText == 0");
+      CHECK_EQ_I32(g_m02_1_discard_marked_text_calls, 1,
+                   "req01_same_ed: same-editor click during active IME called discardMarkedText once");
+      CHECK_EQ_I32(prism_macos_host_get_stats(host).ime_editor_switch_discard_count, 1,
+                   "req01_same_ed: stats.ime_editor_switch_discard_count == 1");
+
+      prism_host_event_t ev_sync_title = prism_event_menu_command(976, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_sync_title), PRISM_OK, "req01_same_ed: sync title");
+      char title_buf[128];
+      memset(title_buf, 0, sizeof(title_buf));
+      CHECK_EQ_I32(prism_macos_host_get_title(host, title_buf, sizeof(title_buf)), PRISM_OK, "req01_same_ed: get title");
+      CHECK(strstr(title_buf, "ni") != NULL, "req01_same_ed: same-editor click solidified 'ni' into text");
+
+      /* 3. Negative: OS IME normal commit (insertText:), unmarkText, empty setMarkedText:@"" -> 0 misfire. */
+      CHECK_EQ_I32(prism_macos_host_ime_set_marked_text(host, u16_ni, 2, 2, 0, PRISM_IME_NO_REPLACEMENT, 0),
+                   PRISM_OK, "req01_same_ed: setMarkedText before insertText");
+      const uint16_t u16_commit[1] = {0x4F60};
+      CHECK_EQ_I32(prism_macos_host_ime_insert_text(host, u16_commit, 1, PRISM_IME_NO_REPLACEMENT, 0),
+                   PRISM_OK, "req01_same_ed: OS IME insertText commit");
+      CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 0, "req01_same_ed: insertText ended marked text");
+      CHECK_EQ_I32(g_m02_1_discard_marked_text_calls, 1,
+                   "req01_same_ed: OS IME insertText must NOT reentrantly call discardMarkedText");
+      CHECK_EQ_I32(prism_macos_host_get_stats(host).ime_editor_switch_discard_count, 1,
+                   "req01_same_ed: stats stayed 1 after OS IME insertText");
+
+      CHECK_EQ_I32(prism_macos_host_ime_set_marked_text(host, u16_ni, 2, 2, 0, PRISM_IME_NO_REPLACEMENT, 0),
+                   PRISM_OK, "req01_same_ed: setMarkedText before unmarkText");
+      CHECK_EQ_I32(prism_macos_host_ime_unmark_text(host), PRISM_OK, "req01_same_ed: OS IME unmarkText");
+      CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 0, "req01_same_ed: unmarkText ended marked text");
+      CHECK_EQ_I32(g_m02_1_discard_marked_text_calls, 1,
+                   "req01_same_ed: OS IME unmarkText must NOT call discardMarkedText");
+
+      CHECK_EQ_I32(prism_macos_host_ime_set_marked_text(host, u16_ni, 2, 2, 0, PRISM_IME_NO_REPLACEMENT, 0),
+                   PRISM_OK, "req01_same_ed: setMarkedText before empty setMarkedText");
+      CHECK_EQ_I32(prism_macos_host_ime_set_marked_text(host, NULL, 0, 0, 0, PRISM_IME_NO_REPLACEMENT, 0),
+                   PRISM_OK, "req01_same_ed: OS IME empty setMarkedText");
+      CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 0, "req01_same_ed: empty setMarkedText ended marked text");
+      CHECK_EQ_I32(g_m02_1_discard_marked_text_calls, 1,
+                   "req01_same_ed: OS IME empty setMarkedText must NOT call discardMarkedText");
+
+      /* 4. Negative: direct wire PRISM_EVENT_TAG_IME_* events -> 0 misfire. */
+      CHECK_EQ_I32(prism_macos_host_ime_set_marked_text(host, u16_ni, 2, 2, 0, PRISM_IME_NO_REPLACEMENT, 0),
+                   PRISM_OK, "req01_same_ed: setMarkedText before direct wire insert");
+      const uint16_t u16_y[1] = {'Y'};
+      prism_host_event_t ev_ime_ins = prism_event_ime_insert_text(u16_y, 1, PRISM_IME_NO_REPLACEMENT, 0);
+      if (vsync_mode) {
+        CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_ime_ins), PRISM_OK, "req01_same_ed: direct wire insert vsync");
+      } else {
+        CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_ime_ins), PRISM_OK, "req01_same_ed: direct wire insert");
+      }
+      CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 0, "req01_same_ed: direct wire insert ended marked text");
+      CHECK_EQ_I32(g_m02_1_discard_marked_text_calls, 1,
+                   "req01_same_ed: direct wire IME_INSERT_TEXT must NOT call discardMarkedText");
+
+      CHECK_EQ_I32(prism_macos_host_ime_set_marked_text(host, u16_ni, 2, 2, 0, PRISM_IME_NO_REPLACEMENT, 0),
+                   PRISM_OK, "req01_same_ed: setMarkedText before direct wire cancel");
+      prism_host_event_t ev_ime_cancel = prism_event_ime_cancel_composition();
+      if (vsync_mode) {
+        CHECK_EQ_I32(prism_macos_host_dispatch_event_only(host, &ev_ime_cancel), PRISM_OK, "req01_same_ed: direct wire cancel vsync");
+      } else {
+        CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_ime_cancel), PRISM_OK, "req01_same_ed: direct wire cancel");
+      }
+      CHECK_EQ_I32(prism_macos_host_ime_has_marked_text(host), 0, "req01_same_ed: direct wire cancel ended marked text");
+      CHECK_EQ_I32(g_m02_1_discard_marked_text_calls, 1,
+                   "req01_same_ed: direct wire IME_CANCEL_COMPOSITION must NOT call discardMarkedText");
+      CHECK_EQ_I32(prism_macos_host_get_stats(host).ime_editor_switch_discard_count, 1,
+                   "req01_same_ed: final stats discard count stayed 1");
+
+      prism_session_diagnostics_t diag;
+      prism_macos_host_stats_t fstats;
+      CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &diag, &fstats), 0,
+                   "req01_same_ed: destroy host 0 leaks");
+      CHECK_EQ_I32(diag.is_strictly_clean, 1, "req01_same_ed: strictly clean");
+      CHECK_EQ_I32(prism_bridge_probe_configure_external_app(0), PRISM_OK, "req01_same_ed: reset mode 0");
+    }
+  }
+  CHECK_EQ_I32(prism_macos_text_global_live_count(), 0, "req01_same_ed: ct_live == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "req01_same_ed: runtime_is_clean == 1");
+  printf("  [ok] req01_macos_same_editor_non_ime_cancel_and_no_misfire (sync+vsync pos=1 os_ime=0 direct_wire=0 leaks=0)\n");
+}
+
+static void test_req01_macos_same_editor_non_ime_cancel_and_no_misfire(void) {
+  g_tests_run += 1;
+  Method orig = class_getInstanceMethod([NSTextInputContext class], @selector(discardMarkedText));
+  Method spy = class_getInstanceMethod([NSTextInputContext class], @selector(prism_m02_1_spy_discardMarkedText));
+  CHECK(orig != NULL && spy != NULL, "req01_same_ed: locate NSTextInputContext discardMarkedText spy methods");
+  method_exchangeImplementations(orig, spy);
+  g_m02_1_discard_marked_text_calls = 0;
+  run_req01_same_editor_non_ime_cancel_and_no_misfire_body();
+  method_exchangeImplementations(orig, spy);
+}
+
+static void test_req04_macos_try_focus_native_slot_hidden_external_view_guard(void) {
+  g_tests_run += 1;
+  @autoreleasepool {
+    prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_COUNTER);
+    cfg.use_sandwich_probe = 1;
+    cfg.enable_split_overlay_plane = 1;
+    cfg.enable_native_slots = 1;
+    cfg.logical_width = 480.0;
+    cfg.logical_height = 360.0;
+    cfg.scale_factor = 1.0;
+
+    prism_macos_host_t *host = prism_macos_host_create(&cfg);
+    CHECK(host != NULL, "req04_hidden_ext: create host");
+    CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "req04_hidden_ext: frame 0");
+
+    NSWindow *win = prism_macos_host_get_nswindow(host);
+    NSView *base_view = prism_macos_host_get_nsview(host);
+    CHECK([win makeFirstResponder:base_view], "req04_hidden_ext: initial firstResponder base_view");
+
+    PrismM03ExternalKeyAndCursorView *ext =
+        [[PrismM03ExternalKeyAndCursorView alloc] initWithFrame:NSMakeRect(0, 0, 200, 100)];
+    CHECK_EQ_I32(prism_macos_host_attach_external_view(host, 1, ext), PRISM_OK,
+                 "req04_hidden_ext: attach ext to visible slot 1");
+    NSView *clip = prism_macos_host_get_slot_clip_view(host, 1);
+    CHECK(clip != nil && ![clip isHidden], "req04_hidden_ext: clipView is visible");
+
+    /* Hide ONLY externalView while slot record & clipView remain visible. */
+    [ext setHidden:YES];
+    prism_host_event_t ev_focus_slot = prism_event_menu_command(988, PRISM_MENU_COMMAND_SOURCE_MENU);
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_focus_slot), PRISM_OK,
+                 "req04_hidden_ext: cmd 988 focus slot 1 while externalView hidden");
+    CHECK([win firstResponder] == base_view,
+          "req04_hidden_ext: hidden externalView rejected focus and preserved base_view firstResponder");
+    prism_macos_host_stats_t st_hidden = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_hidden.focus_native_slot_succeeded_count, 0,
+                 "req04_hidden_ext: focus_native_slot_succeeded_count remained 0");
+    CHECK_EQ_I32(st_hidden.active_external_slot_id, 0,
+                 "req04_hidden_ext: active_external_slot_id remained 0");
+
+    /* Unhide externalView -> requesting focus slot 1 now succeeds. */
+    [ext setHidden:NO];
+    CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_focus_slot), PRISM_OK,
+                 "req04_hidden_ext: cmd 988 focus slot 1 after externalView unhidden");
+    CHECK([win firstResponder] == ext,
+          "req04_hidden_ext: unhidden externalView accepted firstResponder");
+    prism_macos_host_stats_t st_vis = prism_macos_host_get_stats(host);
+    CHECK_EQ_I32(st_vis.focus_native_slot_succeeded_count, 1,
+                 "req04_hidden_ext: focus_native_slot_succeeded_count == 1 after unhide");
+    CHECK_EQ_I32(st_vis.active_external_slot_id, 1,
+                 "req04_hidden_ext: active_external_slot_id == 1 after unhide");
+
+    prism_session_diagnostics_t diag;
+    prism_macos_host_stats_t fstats;
+    CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &diag, &fstats), 0,
+                 "req04_hidden_ext: destroy host 0 leaks");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "req04_hidden_ext: strictly clean");
+    CHECK_EQ_I32(fstats.reentrancy_errors, 0, "req04_hidden_ext: zero reentrancy errors");
+  }
+  CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0,
+               "req04_hidden_ext: clip views == 0");
+  CHECK_EQ_I32(prism_macos_text_global_live_count(), 0, "req04_hidden_ext: ct_live == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "req04_hidden_ext: runtime_is_clean == 1");
+  printf("  [ok] req04_macos_try_focus_native_slot_hidden_external_view_guard (hidden=0 unhidden=1 leaks=0)\n");
 }
 
 static NSView *__unsafe_unretained g_req05_watched_cursor_rect_view = nil;
@@ -18732,6 +18951,9 @@ int main(void) {
     /* M-02.1 (REQ-01 & REQ-05): Active IME 1->0 panel-blank blur discard & empty/hidden ExternalView slot cursor passthrough */
     test_req01_macos_single_editor_panel_blank_blur_ime_discard();
     test_req05_macos_empty_and_hidden_external_slot_cursor_passthrough();
+    /* M-02 (REQ-01 & REQ-04): Same-editor non-IME cancel + no misfire & hidden externalView native slot focus guard */
+    test_req01_macos_same_editor_non_ime_cancel_and_no_misfire();
+    test_req04_macos_try_focus_native_slot_hidden_external_view_guard();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();
