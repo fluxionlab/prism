@@ -1,0 +1,3 @@
+check (macos-latest)	pass	11m2s	https://github.com/fluxionlab/prism/actions/runs/52972578814/job/164011905498	
+check (ubuntu-latest)	pass	5m6s	https://github.com/fluxionlab/prism/actions/runs/52972578814/job/164011905679	
+check (windows-latest)	pass	7m35s	https://github.com/fluxionlab/prism/actions/runs/52972578814/job/164011905264	

@@ -1,0 +1,8 @@
+HEAD=9a2109e5f98101eeb478cb0965a58d4e979fc3e4
+BRANCH=prism-same-editor-ime-cancel-and-split-collapse-focus
+MOON=moon 0.1.20261207 (454d7df 2026-12-07)
+NODE=v26.13.0
+DEP_delta=7a803b7c2da4c4f4e5f927fd14d47aaf78712b8e
+DEP_layout=4639a577273d97fd9635fa73a875f631819d268f
+DEP_locus=d160a940a47f9b01c1176d46c8dadd35060de174
+DEP_headless=c0b970aba56d39059986fb3fc1bf9ca65e6ab001
