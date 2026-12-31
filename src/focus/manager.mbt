@@ -174,6 +174,7 @@ fn remove_focus_listener_from_array(
 pub struct FocusManager {
   priv rt : @delta.Runtime
   priv mut platform : PlatformKind
+  priv scene : @locus.SceneGraph?
   priv nodes : SlotPool[FocusNodeEntry]
   priv root_children : Array[FocusId]
   priv traps : SlotPool[TrapEntry]
@@ -205,13 +206,17 @@ pub struct FocusManager {
 
 ///|
 /// Creates a new `FocusManager` bound to `rt` for the given desktop `platform`.
+/// When `scene` is supplied, node visibility checks also require any bound
+/// `@locus.SceneNodeId` to be effectively visible in `scene`.
 pub fn FocusManager::new(
   rt : @delta.Runtime,
   platform? : PlatformKind = PlatformKind::MacOS,
+  scene? : @locus.SceneGraph,
 ) -> FocusManager {
   {
     rt,
     platform,
+    scene,
     nodes: SlotPool::new(),
     root_children: [],
     traps: SlotPool::new(),
@@ -315,6 +320,20 @@ fn FocusManager::arm_batch_fallback_flush(self : FocusManager) -> Unit {
 }
 
 ///|
+fn FocusManager::is_entry_self_visible(
+  self : FocusManager,
+  entry : FocusNodeEntry,
+) -> Bool {
+  if !entry.visible {
+    return false
+  }
+  match (self.scene, entry.scene_node) {
+    (Some(sg), Some(sn)) => sg.is_effectively_visible(sn)
+    _ => true
+  }
+}
+
+///|
 fn FocusManager::first_effectively_focusable_in_subtree(
   self : FocusManager,
   node : FocusId,
@@ -323,7 +342,7 @@ fn FocusManager::first_effectively_focusable_in_subtree(
     None => return None
     Some(e) => e
   }
-  if !entry.enabled || !entry.visible {
+  if !entry.enabled || !self.is_entry_self_visible(entry) {
     return None
   }
   if self.is_effectively_focusable(node) {
@@ -347,7 +366,7 @@ fn FocusManager::first_effectively_focusable_descendant(
     None => return None
     Some(e) => e
   }
-  if !entry.enabled || !entry.visible {
+  if !entry.enabled || !self.is_entry_self_visible(entry) {
     return None
   }
   for i = 0; i < entry.children.length(); i = i + 1 {
@@ -1354,7 +1373,7 @@ fn FocusManager::is_effectively_enabled_and_visible(
     match self.get_node(cid) {
       None => return false
       Some(entry) => {
-        if !entry.enabled || !entry.visible {
+        if !entry.enabled || !self.is_entry_self_visible(entry) {
           return false
         }
         cur = entry.parent
@@ -1387,6 +1406,13 @@ pub fn FocusManager::is_effectively_focusable(
   node : FocusId,
 ) -> Bool {
   self.is_intrinsically_focusable(node) && self.is_in_active_domain(node)
+}
+
+///|
+/// Reconciles roving group metadata and current keyboard focus against the
+/// latest node attributes and bound `@locus.SceneGraph` effective visibility.
+pub fn FocusManager::reconcile_focus(self : FocusManager) -> Unit {
+  self.reconcile_focus_after_attr_change()
 }
 
 ///|
@@ -1580,7 +1606,7 @@ fn FocusManager::collect_dfs_ring(
     None => return
     Some(e) => e
   }
-  if !entry.enabled || !entry.visible {
+  if !entry.enabled || !self.is_entry_self_visible(entry) {
     return
   }
   let order = counter.val
@@ -1982,7 +2008,7 @@ fn FocusManager::first_focusable_in_subtree(
     None => return None
     Some(e) => e
   }
-  if !entry.enabled || !entry.visible {
+  if !entry.enabled || !self.is_entry_self_visible(entry) {
     return None
   }
   if self.is_effectively_focusable(node) && entry.tab_index >= 0 {

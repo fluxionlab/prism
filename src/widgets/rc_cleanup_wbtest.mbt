@@ -59,6 +59,7 @@ test "wb rc-cleanup: OverlayLayer, ContextMenu, Popover, Tooltip, SplitPane, and
     config=SplitPaneConfig::new(width=400.0, height=300.0, initial_size=150.0),
     on_change=Some(_geom => ()),
   ).unwrap()
+  split.set_on_pane_visibility_change(Some((_a, _b) => ()))
 
   let scroll = ScrollView::try_new(
     rt,
@@ -82,6 +83,7 @@ test "wb rc-cleanup: OverlayLayer, ContextMenu, Popover, Tooltip, SplitPane, and
   assert_true(tooltip.on_open.get() is Some(_))
   assert_true(tooltip.on_close.is_alive())
   assert_true(split.on_change.is_alive())
+  assert_true(split.on_pane_visibility_change.is_alive())
   assert_true(scroll.on_scroll.get() is Some(_))
   assert_true(scroll.on_cursor_change.is_alive())
 
@@ -113,6 +115,8 @@ test "wb rc-cleanup: OverlayLayer, ContextMenu, Popover, Tooltip, SplitPane, and
   assert_true(tooltip.on_close.call(Disposed) is None)
   assert_true(tooltip.binding_disposers.is_empty())
   assert_false(split.on_change.is_alive())
+  assert_false(split.on_pane_visibility_change.is_alive())
+  assert_true(split.on_pane_visibility_change.call((true, true)) is None)
   assert_true(scroll.on_scroll.get() is None)
   assert_false(scroll.on_scroll.is_alive())
   assert_false(scroll.on_cursor_change.is_alive())

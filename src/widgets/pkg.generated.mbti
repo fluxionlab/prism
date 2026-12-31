@@ -423,7 +423,10 @@ pub fn SplitPane::height(Self) -> Double
 pub fn SplitPane::is_collapsed(Self) -> Bool
 pub fn SplitPane::is_disposed(Self) -> Bool
 pub fn SplitPane::is_dragging(Self) -> Bool
+pub fn SplitPane::is_pane_a_visible(Self) -> Bool
+pub fn SplitPane::is_pane_b_visible(Self) -> Bool
 pub fn SplitPane::is_second_visible(Self) -> Bool
+pub fn SplitPane::is_user_resizing(Self) -> Bool
 pub fn SplitPane::pane_a_height(Self) -> Double
 pub fn SplitPane::pane_a_layout(Self) -> @geom.LayoutNodeId
 pub fn SplitPane::pane_a_scene(Self) -> @math.SceneNodeId
@@ -438,6 +441,7 @@ pub fn SplitPane::root_scene(Self) -> @math.SceneNodeId
 pub fn SplitPane::scope(Self) -> @core.OwnerScope
 pub fn SplitPane::second_size(Self) -> Double
 pub fn SplitPane::set_first_size(Self, Double, allow_collapse? : Bool) -> Double
+pub fn SplitPane::set_on_pane_visibility_change(Self, ((Bool, Bool) -> Unit)?) -> Unit
 pub fn SplitPane::set_second_size(Self, Double, allow_collapse? : Bool) -> Double
 pub fn SplitPane::set_second_visible(Self, Bool) -> Unit
 pub fn SplitPane::set_size(Self, Double, Double) -> Unit

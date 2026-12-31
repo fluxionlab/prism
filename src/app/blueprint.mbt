@@ -3444,6 +3444,7 @@ pub struct ButtonBuilder {
   priv enabled_cursor : Ref[@wire.CursorKind]
   priv radii_ref : Ref[@locus.CornerRadii]
   priv stroke_ref : Ref[@locus.StrokeStyle?]
+  priv focus_on_click_ref : Ref[Bool]
   priv click_handler : @delta.ScopedAction
 }
 
@@ -3587,6 +3588,7 @@ pub fn button(
   let a11y_leaf_ref : Ref[TreeSlotNode[@a11y.A11yNodeId]?] = Ref(None)
   let focus_node_ref = Ref(@focus.FocusId::none())
   let focus_key_listener_ref = Ref(@focus.KeyListenerId::none())
+  let focus_on_click_ref = Ref(false)
   match ctx.core.rt.try_create_child_scope(owner=ctx.owner) {
     Some(scope) => {
       let label_fn = @delta.ScopedCell::new(ctx.core.rt, label, owner=scope)
@@ -3707,6 +3709,7 @@ pub fn button(
           scope~,
         ),
       )
+      let parent_focus = ctx.parent_focus
       ignore(
         ctx.core.router.on(
           scene_node,
@@ -3718,6 +3721,30 @@ pub fn button(
                 hovered.peek()
               pressed.set(false)
               if should_click {
+                if focus_on_click_ref.val {
+                  let mut did_focus = false
+                  let self_focus = focus_node_ref.val
+                  if self_focus.is_valid() && core_ref.focus.focus(self_focus) {
+                    did_focus = true
+                  }
+                  if !did_focus {
+                    let mut cur : @focus.FocusId? = if parent_focus.is_valid() {
+                      Some(parent_focus)
+                    } else {
+                      None
+                    }
+                    while cur is Some(cid) {
+                      if core_ref.focus.focus(cid) {
+                        did_focus = true
+                        break
+                      }
+                      cur = core_ref.focus.parent(cid)
+                    }
+                  }
+                  if !did_focus {
+                    ignore(core_ref.focus.clear_focus())
+                  }
+                }
                 ignore(click_handler.run())
               }
             }
@@ -3766,6 +3793,7 @@ pub fn button(
         enabled_cursor,
         radii_ref,
         stroke_ref,
+        focus_on_click_ref,
         click_handler,
       }
       builder.install_visual_binding()
@@ -3812,6 +3840,7 @@ pub fn button(
         enabled_cursor,
         radii_ref,
         stroke_ref,
+        focus_on_click_ref,
         click_handler: @delta.ScopedAction::empty(ctx.core.rt, owner=ctx.owner),
       }
     }
@@ -4127,6 +4156,21 @@ pub fn ButtonBuilder::focusable(
 /// `FocusId::none()`.
 pub fn ButtonBuilder::focus_node(self : ButtonBuilder) -> @focus.FocusId {
   self.focus_node_ref.val
+}
+
+///|
+/// Controls whether a valid primary click on this button updates keyboard focus
+/// before invoking `on_click` (default `false`, preserving non-stealing toolbar
+/// and search-bar button behavior).
+///
+/// When `true`, a primary click tries to focus this button's own focus node
+/// first, then walks up `parent_focus` ancestors to the nearest focusable
+/// container, and calls `clear_focus()` if no ancestor is focusable.
+pub fn ButtonBuilder::focus_on_click(
+  self : ButtonBuilder,
+  enabled : Bool,
+) -> Unit {
+  self.focus_on_click_ref.val = enabled
 }
 
 ///|

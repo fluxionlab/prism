@@ -461,10 +461,12 @@ test "wb rc-cleanup: MountedTextEditor RegisteredEditor Scoped* slots, bind_valu
   assert_true(root_reg.on_change.is_alive())
   assert_true(root_reg.on_input.is_alive())
   assert_true(root_reg.on_submit.is_alive())
+  assert_true(root_reg.bind_value_getter.get() is Some(_))
   assert_true(root_reg.bind_value_effect.val is Some(_))
   assert_true(dyn_reg.on_change.is_alive())
   assert_true(dyn_reg.on_input.is_alive())
   assert_true(dyn_reg.on_submit.is_alive())
+  assert_true(dyn_reg.bind_value_getter.get() is Some(_))
   assert_true(dyn_reg.bind_value_effect.val is Some(_))
 
   // Unmount dynamic child scope -> dynamic RegisteredEditor slots cleared & removed, signals disposed.
@@ -475,6 +477,8 @@ test "wb rc-cleanup: MountedTextEditor RegisteredEditor Scoped* slots, bind_valu
   assert_false(dyn_reg.on_change.is_alive())
   assert_false(dyn_reg.on_input.is_alive())
   assert_false(dyn_reg.on_submit.is_alive())
+  assert_true(dyn_reg.bind_value_getter.get() is None)
+  assert_false(dyn_reg.bind_value_getter.is_alive())
   assert_true(dyn_reg.bind_value_effect.val is None)
 
   // Post-dispose calls on previously live MountedTextEditor must not resurrect closures or effects.
@@ -489,16 +493,53 @@ test "wb rc-cleanup: MountedTextEditor RegisteredEditor Scoped* slots, bind_valu
   assert_false(dyn_reg.on_change.is_alive())
   assert_false(dyn_reg.on_input.is_alive())
   assert_false(dyn_reg.on_submit.is_alive())
+  assert_true(dyn_reg.bind_value_getter.get() is None)
+  assert_false(dyn_reg.bind_value_getter.is_alive())
   assert_true(dyn_reg.bind_value_effect.val is None)
 
   // Close window -> destroy_wire clears root RegisteredEditor slots & disposes all custom signals.
+  // Also mount a synthetic fallback entry bound to an independent live scope to directly verify
+  // AppSession::destroy_wire clears `ed.bind_value_getter` even if the entry's scope is still alive.
+  let ext_scope = core.rt.create_scope()
+  let fallback_getter = @delta.ScopedCell::new(
+    core.rt,
+    () => "fallback",
+    owner=ext_scope,
+  )
+  let fallback_entry : RegisteredEditor = {
+    id: 9999,
+    focus_node: root_reg.focus_node,
+    view: root_reg.view,
+    a11y_node: @a11y.A11yNodeId::none(),
+    on_change: @delta.ScopedCallback::new(core.rt, _ => (), owner=ext_scope),
+    on_input: @delta.ScopedCallback::new(core.rt, _ => (), owner=ext_scope),
+    on_submit: @delta.ScopedAction::new(core.rt, () => (), owner=ext_scope),
+    bind_value_getter: fallback_getter,
+    bind_value_effect: Ref(None),
+    bind_secure_effect: Ref(None),
+    bind_style_effect: Ref(None),
+    seen_view_committed_seq: 0L,
+    seen_view_display_seq: 0L,
+    last_ime_on_input_echo: Ref(None),
+  }
+  core.editors.push(fallback_entry)
+  assert_true(fallback_getter.get() is Some(_))
+
   dyn_mounted_ref.val = None
   dead_mounted_ref.val = None
   ignore(host.close().unwrap())
+  // Even BEFORE ext_scope is disposed, destroy_wire's fallback loop must have cleared bind_value_getter.
+  assert_true(fallback_getter.get() is None)
+  assert_true(fallback_entry.on_change.call("x") is None)
+  assert_true(fallback_entry.on_input.call("x") is None)
+  assert_false(fallback_entry.on_submit.run())
+  ext_scope.dispose()
   assert_eq(core.editors.length(), 0)
   assert_false(root_reg.on_change.is_alive())
   assert_false(root_reg.on_input.is_alive())
   assert_false(root_reg.on_submit.is_alive())
+  assert_true(root_reg.bind_value_getter.get() is None)
+  assert_false(root_reg.bind_value_getter.is_alive())
   assert_true(root_reg.bind_value_effect.val is None)
   assert_eq(core.rt.diagnostics().active_custom_signals, 0)
   assert_true(host.diagnostics().is_all_strictly_clean())

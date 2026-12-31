@@ -6,6 +6,7 @@ import {
   "fluxionlab/delta/list",
   "fluxionlab/locus/input",
   "fluxionlab/locus/math",
+  "fluxionlab/locus/scene",
   "moonbitlang/core/debug",
 }
 
@@ -107,7 +108,7 @@ pub fn FocusManager::is_in_subtree(Self, FocusId, FocusId) -> Bool
 pub fn FocusManager::is_intrinsically_focusable(Self, FocusId) -> Bool
 pub fn FocusManager::is_roving_group_alive(Self, RovingGroupId) -> Bool
 pub fn FocusManager::is_trap_alive(Self, TrapId) -> Bool
-pub fn FocusManager::new(@core.Runtime, platform? : PlatformKind) -> Self
+pub fn FocusManager::new(@core.Runtime, platform? : PlatformKind, scene? : @scene.SceneGraph) -> Self
 pub fn FocusManager::node_fallback(Self, FocusId) -> FocusId?
 pub fn FocusManager::node_key(Self, FocusId) -> String?
 pub fn FocusManager::node_scene_node(Self, FocusId) -> @math.SceneNodeId?
@@ -121,6 +122,7 @@ pub fn FocusManager::platform(Self) -> PlatformKind
 pub fn FocusManager::pop_top_trap(Self) -> Bool
 pub fn FocusManager::pop_trap(Self, TrapId) -> Bool
 pub fn FocusManager::push_trap(Self, FocusId, initial_focus? : FocusId, restore_on_pop? : Bool, block_global_shortcuts? : Bool, scope? : @core.OwnerScope) -> TrapId
+pub fn FocusManager::reconcile_focus(Self) -> Unit
 pub fn FocusManager::register_node(Self, parent? : FocusId, focusable? : Bool, enabled? : Bool, visible? : Bool, tab_index? : Int32, key? : String, scene_node? : @math.SceneNodeId, fallback? : FocusId, scope? : @core.OwnerScope) -> FocusId
 pub fn FocusManager::register_node_with_options(Self, FocusNodeOptions, parent? : FocusId, scope? : @core.OwnerScope) -> FocusId
 pub fn FocusManager::register_shortcut(Self, ShortcutCombo, (ShortcutContext) -> Unit, target? : ShortcutScope, phase? : ShortcutPhase, priority? : Int32, ignore_during_ime? : Bool, editor_filter? : EditorShortcutFilter, scope? : @core.OwnerScope) -> ShortcutId
