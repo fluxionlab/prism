@@ -2170,6 +2170,20 @@ static BOOL test_imm_set_candidate_window(
   return TRUE;
 }
 
+static BOOL test_imm_notify_ime(
+    void *user_data,
+    HIMC himc,
+    DWORD action,
+    DWORD index,
+    DWORD value) {
+  (void)user_data;
+  (void)himc;
+  (void)action;
+  (void)index;
+  (void)value;
+  return TRUE;
+}
+
 static prism_win_imm_ops_t make_test_imm_ops(test_imm_harness *h) {
   prism_win_imm_ops_t ops;
   std::memset(&ops, 0, sizeof(ops));
@@ -2178,6 +2192,7 @@ static prism_win_imm_ops_t make_test_imm_ops(test_imm_harness *h) {
   ops.release_context = test_imm_release_context;
   ops.get_composition_string = test_imm_get_composition_string;
   ops.set_candidate_window = test_imm_set_candidate_window;
+  ops.notify_ime = test_imm_notify_ime;
   return ops;
 }
 
@@ -12426,7 +12441,14 @@ struct m01_1_himc_mock_ctx {
   test_imm_harness base;
   int32_t disassoc_calls;
   int32_t restore_calls;
+  int32_t notify_calls;
+  int32_t event_seq;
+  int32_t last_notify_seq;
+  int32_t last_disassoc_seq;
   DWORD last_flags;
+  DWORD last_notify_action;
+  DWORD last_notify_index;
+  DWORD last_notify_value;
   HIMC last_himc;
   HWND last_hwnd;
 };
@@ -12472,10 +12494,32 @@ static BOOL m01_1_mock_associate_context_ex(
   c->last_himc = himc;
   c->last_flags = flags;
   if (himc == nullptr && flags == 0) {
+    c->event_seq += 1;
+    c->last_disassoc_seq = c->event_seq;
     c->disassoc_calls += 1;
   } else if (himc == nullptr && (flags & IACE_DEFAULT) != 0) {
     c->restore_calls += 1;
   }
+  return TRUE;
+}
+
+static BOOL m01_1_mock_notify_ime(
+    void *user_data,
+    HIMC himc,
+    DWORD action,
+    DWORD index,
+    DWORD value) {
+  (void)himc;
+  m01_1_himc_mock_ctx *c = static_cast<m01_1_himc_mock_ctx *>(user_data);
+  if (c == nullptr) {
+    return FALSE;
+  }
+  c->event_seq += 1;
+  c->last_notify_seq = c->event_seq;
+  c->notify_calls += 1;
+  c->last_notify_action = action;
+  c->last_notify_index = index;
+  c->last_notify_value = value;
   return TRUE;
 }
 
@@ -12514,6 +12558,7 @@ static void test_m01_1_windows_readonly_and_non_editor_himc_disassociate(void) {
   ops.get_composition_string = m01_1_mock_get_comp;
   ops.set_candidate_window = m01_1_mock_set_cand;
   ops.associate_context_ex = m01_1_mock_associate_context_ex;
+  ops.notify_ime = m01_1_mock_notify_ime;
   CHECK_EQ_I32(prism_windows_host_set_imm_ops(host, &ops), PRISM_OK, "m01_1 himc: set mock imm_ops");
 
   /* Frame 0 on read_only stays idempotently disassociated. */
@@ -12548,9 +12593,16 @@ static void test_m01_1_windows_readonly_and_non_editor_himc_disassociate(void) {
   CHECK_EQ_I32(st_ed.ime_start_blocked_count, 1, "m01_1 himc: blocked count unchanged on editable");
   CHECK(st_ed.wm_ime_events_handled >= 2, "m01_1 himc: editable handled IME events");
 
-  /* Switch directly from composing editable editor -> read_only (cmd 970): disassociates HIMC & clears ime_composing. */
+  /* Switch directly from composing editable editor -> read_only (cmd 970): cancels OS IME before disassociating HIMC. */
   prism_host_event_t ev_focus_ro = prism_event_menu_command(970, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
   CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &ev_focus_ro), PRISM_OK, "m01_1 himc: focus read_only");
+  CHECK_EQ_I32(mock.notify_calls, 1, "m01_1 himc: composing editable -> read_only called notify_ime once");
+  CHECK(mock.last_notify_action == NI_COMPOSITIONSTR &&
+            mock.last_notify_index == CPS_CANCEL &&
+            mock.last_notify_value == 0,
+        "m01_1 himc: notify_ime passed (NI_COMPOSITIONSTR, CPS_CANCEL, 0)");
+  CHECK(mock.last_notify_seq > 0 && mock.last_disassoc_seq > mock.last_notify_seq,
+        "m01_1 himc: notify_ime executed strictly before HIMC disassociation");
   CHECK_EQ_I32(mock.disassoc_calls, 1, "m01_1 himc: disassoc_calls == 1 on switch to read_only");
   CHECK(mock.last_himc == nullptr && mock.last_flags == 0,
         "m01_1 himc: disassoc passed (hwnd, nullptr, 0)");
@@ -12600,6 +12652,11 @@ static void test_m01_1_windows_readonly_and_non_editor_himc_disassociate(void) {
 struct m02_1_ime_switch_mock_ctx {
   test_imm_harness base;
   int32_t notify_calls;
+  int32_t disassoc_calls;
+  int32_t restore_calls;
+  int32_t event_seq;
+  int32_t last_notify_seq;
+  int32_t last_disassoc_seq;
   DWORD last_action;
   DWORD last_index;
   DWORD last_value;
@@ -12644,11 +12701,33 @@ static BOOL m02_1_mock_notify_ime(
   if (c == nullptr) {
     return FALSE;
   }
+  c->event_seq += 1;
+  c->last_notify_seq = c->event_seq;
   c->notify_calls += 1;
   c->last_notify_himc = himc;
   c->last_action = action;
   c->last_index = index;
   c->last_value = value;
+  return TRUE;
+}
+
+static BOOL m02_1_mock_associate_context_ex(
+    void *user_data,
+    HWND hwnd,
+    HIMC himc,
+    DWORD flags) {
+  (void)hwnd;
+  m02_1_ime_switch_mock_ctx *c = static_cast<m02_1_ime_switch_mock_ctx *>(user_data);
+  if (c == nullptr) {
+    return FALSE;
+  }
+  if (himc == nullptr && flags == 0) {
+    c->event_seq += 1;
+    c->last_disassoc_seq = c->event_seq;
+    c->disassoc_calls += 1;
+  } else if (himc == nullptr && (flags & IACE_DEFAULT) != 0) {
+    c->restore_calls += 1;
+  }
   return TRUE;
 }
 
@@ -12704,6 +12783,7 @@ static void test_m02_1_req05_windows_dual_keyless_editors_direct_click_ime_cance
 
     prism_win_imm_ops_t ops = ops_compat;
     ops.notify_ime = m02_1_mock_notify_ime;
+    ops.associate_context_ex = m02_1_mock_associate_context_ex;
     CHECK_EQ_I32(prism_windows_host_set_imm_ops(host, &ops), PRISM_OK,
                  "m02_1_req05 win: set mock imm_ops with notify_ime");
     CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "m02_1_req05 win: frame 0");
@@ -12783,7 +12863,7 @@ static void test_m02_1_req05_windows_dual_keyless_editors_direct_click_ime_cance
     CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &up_a), PRISM_OK, "m02_1_req05 win: up A non-composing");
     CHECK_EQ_I32(mock.notify_calls, 1, "m02_1_req05 win: non-composing B->A did not call notify_ime");
 
-    /* 6. Composing in A -> Blur (1->0) -> Focus B (0->1) clears tracking on 1->0 and does not misfire on 0->1. */
+    /* 6. Composing in A -> Blur (1->0) must immediately cancel OS IME (1->2) before HIMC disassociation and clear tracking so subsequent 0->1 focus B stays at 2. */
     CHECK_EQ_I32(prism_windows_host_send_win32_ime_start(host), PRISM_OK, "m02_1_req05 win: start comp A before blur");
     CHECK_EQ_I32(prism_windows_host_send_win32_ime_composition(host, GCS_COMPSTR | GCS_CURSORPOS), PRISM_OK,
                  "m02_1_req05 win: comp A before blur");
@@ -12794,12 +12874,23 @@ static void test_m02_1_req05_windows_dual_keyless_editors_direct_click_ime_cance
                  "m02_1_req05 win: query blur");
     CHECK_EQ_I32(ist_blur.has_focused_editor, 0, "m02_1_req05 win: blur has_focused_editor == 0");
     CHECK_EQ_I32(ist_blur.focused_key_utf16_len, 0, "m02_1_req05 win: blur focused_key_utf16_len == 0");
+    CHECK_EQ_I32(mock.notify_calls, 2,
+                 "m02_1_req05 win: active IME blur (1->0) immediately invoked notify_ime (1->2)");
+    CHECK(mock.last_notify_himc != nullptr &&
+              mock.last_action == NI_COMPOSITIONSTR &&
+              mock.last_index == CPS_CANCEL &&
+              mock.last_value == 0,
+          "m02_1_req05 win: blur notify_ime passed (himc, NI_COMPOSITIONSTR, CPS_CANCEL, 0)");
+    CHECK(mock.last_notify_seq > 0 && mock.last_disassoc_seq > mock.last_notify_seq,
+          "m02_1_req05 win: blur notify_ime ran strictly before HIMC disassociation");
+    CHECK_EQ_I32(prism_windows_host_get_stats(host).ime_editor_switch_cancel_count, 2,
+                 "m02_1_req05 win: stats cancel count incremented to 2 on active IME blur (1->0)");
     CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &down_b), PRISM_OK, "m02_1_req05 win: focus B after blur");
     CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &up_b), PRISM_OK, "m02_1_req05 win: up B after blur");
-    CHECK_EQ_I32(mock.notify_calls, 1,
-                 "m02_1_req05 win: blur (1->0) cleared tracking so 0->1 focus B did not misfire notify_ime");
-    CHECK_EQ_I32(prism_windows_host_get_stats(host).ime_editor_switch_cancel_count, 1,
-                 "m02_1_req05 win: stats cancel count stayed 1");
+    CHECK_EQ_I32(mock.notify_calls, 2,
+                 "m02_1_req05 win: blur (1->0) cleared tracking so 0->1 focus B kept notify_calls at 2");
+    CHECK_EQ_I32(prism_windows_host_get_stats(host).ime_editor_switch_cancel_count, 2,
+                 "m02_1_req05 win: stats cancel count stayed 2 after blur->B");
 
     prism_session_diagnostics_t diag = {};
     prism_windows_host_stats_t final_stats = {};
@@ -12809,7 +12900,142 @@ static void test_m02_1_req05_windows_dual_keyless_editors_direct_click_ime_cance
     CHECK_EQ_I32(prism_bridge_probe_configure_external_app(0), PRISM_OK, "m02_1_req05 win: reset mode 0");
   }
   CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m02_1_req05 win: runtime strictly clean");
-  std::printf("  [ok] m02_1_req05_windows_dual_keyless_editors_direct_click_ime_cancel (sync+vsync cancel=1 non_comp=0 blur_reset=OK leaks=0)\n");
+  std::printf("  [ok] m02_1_req05_windows_dual_keyless_editors_direct_click_ime_cancel (sync+vsync switch=1 blur=2 refocus=2 non_comp=0 leaks=0)\n");
+}
+
+static void test_req01_windows_single_editor_panel_blank_blur_ime_cancel(void) {
+  g_tests_run += 1;
+
+  for (int mode = 0; mode < 2; mode++) {
+    int vsync_mode = (mode == 1) ? 1 : 0;
+    CHECK_EQ_I32(prism_bridge_probe_configure_external_app(17), PRISM_OK,
+                 "req01_blur_panel win: configure mode 17");
+    prism_windows_host_config_t cfg = prism_windows_host_default_config(PRISM_APP_KIND_CUSTOM);
+    cfg.vsync_coalescing = vsync_mode;
+    cfg.logical_width = 400.0;
+    cfg.logical_height = 200.0;
+    cfg.scale_factor = 1.0;
+
+    prism_windows_host_t *host = prism_windows_host_create(&cfg);
+    CHECK(host != nullptr, "req01_blur_panel win: create host");
+
+    m02_1_ime_switch_mock_ctx mock;
+    std::memset(&mock, 0, sizeof(mock));
+    static const uint16_t kCompStr[2] = {'n', 'i'};
+    mock.base.comp_str = kCompStr;
+    mock.base.comp_len = 2;
+    mock.base.cursor_pos = 2;
+
+    prism_win_imm_ops_t ops;
+    std::memset(&ops, 0, sizeof(ops));
+    ops.user_data = &mock;
+    ops.get_context = m02_1_mock_get_ctx;
+    ops.release_context = m02_1_mock_rel_ctx;
+    ops.get_composition_string = m02_1_mock_get_comp;
+    ops.set_candidate_window = m02_1_mock_set_cand;
+    ops.notify_ime = m02_1_mock_notify_ime;
+    ops.associate_context_ex = m02_1_mock_associate_context_ex;
+    CHECK_EQ_I32(prism_windows_host_set_imm_ops(host, &ops), PRISM_OK,
+                 "req01_blur_panel win: set mock imm_ops");
+    CHECK_EQ_I32(prism_windows_host_render_frame(host), PRISM_OK, "req01_blur_panel win: frame 0");
+
+    /* 1. Click single editable editor at (40, 28). */
+    prism_host_event_t down_ed = prism_event_pointer_down(0, 40.0, 28.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+    prism_host_event_t up_ed = prism_event_pointer_up(0, 40.0, 28.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+    CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &down_ed), PRISM_OK, "req01_blur_panel win: down editor");
+    CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &up_ed), PRISM_OK, "req01_blur_panel win: up editor");
+
+    prism_interaction_state_t ist_ed = {};
+    CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist_ed), PRISM_OK,
+                 "req01_blur_panel win: query editor");
+    CHECK_EQ_I32(ist_ed.has_focused_editor, 1, "req01_blur_panel win: editor focused");
+
+    /* 2. Start IMM32 composition ('ni') inside the editor. */
+    CHECK_EQ_I32(prism_windows_host_send_win32_ime_start(host), PRISM_OK,
+                 "req01_blur_panel win: WM_IME_STARTCOMPOSITION");
+    CHECK_EQ_I32(prism_windows_host_send_win32_ime_composition(host, GCS_COMPSTR | GCS_CURSORPOS), PRISM_OK,
+                 "req01_blur_panel win: WM_IME_COMPOSITION");
+    CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist_ed), PRISM_OK,
+                 "req01_blur_panel win: query composing");
+    CHECK_EQ_I32(ist_ed.has_marked_text, 1, "req01_blur_panel win: has_marked_text == 1");
+    CHECK_EQ_I32(mock.notify_calls, 0, "req01_blur_panel win: 0 notify_ime calls before blur");
+
+    /* 3. Click blank region of focusable(true) panel at (40, 120) -> 1->0 blur cancels OS IME before HIMC disassociation. */
+    prism_host_event_t down_blank = prism_event_pointer_down(0, 40.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+    prism_host_event_t up_blank = prism_event_pointer_up(0, 40.0, 120.0, PRISM_MOUSE_BUTTON_LEFT, 1, 0);
+    if (vsync_mode) {
+      CHECK_EQ_I32(prism_windows_host_dispatch_event_only(host, &down_blank), PRISM_OK,
+                   "req01_blur_panel win: down blank vsync");
+      CHECK_EQ_I32(prism_windows_host_dispatch_event_only(host, &up_blank), PRISM_OK,
+                   "req01_blur_panel win: up blank vsync");
+    } else {
+      CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &down_blank), PRISM_OK,
+                   "req01_blur_panel win: down blank");
+      CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &up_blank), PRISM_OK,
+                   "req01_blur_panel win: up blank");
+    }
+
+    prism_interaction_state_t ist_blank = {};
+    CHECK_EQ_I32(prism_windows_host_query_interaction_state(host, &ist_blank), PRISM_OK,
+                 "req01_blur_panel win: query blurred");
+    CHECK_EQ_I32(ist_blank.has_focused_editor, 0, "req01_blur_panel win: has_focused_editor == 0");
+    CHECK_EQ_I32(ist_blank.has_marked_text, 0, "req01_blur_panel win: has_marked_text == 0");
+    CHECK_EQ_I32(mock.notify_calls, 1,
+                 "req01_blur_panel win: clicking focusable panel blank invoked notify_ime once");
+    CHECK(mock.last_notify_himc != nullptr &&
+              mock.last_action == NI_COMPOSITIONSTR &&
+              mock.last_index == CPS_CANCEL &&
+              mock.last_value == 0,
+          "req01_blur_panel win: notify_ime passed (himc, NI_COMPOSITIONSTR, CPS_CANCEL, 0)");
+    CHECK(mock.last_notify_seq > 0 && mock.last_disassoc_seq > mock.last_notify_seq,
+          "req01_blur_panel win: notify_ime executed strictly before HIMC disassociation");
+    CHECK_EQ_I32(prism_windows_host_get_stats(host).ime_editor_switch_cancel_count, 1,
+                 "req01_blur_panel win: stats cancel count == 1");
+
+    /* 4. Click back into the editor (0->1) -> must NOT misfire notify_ime. */
+    CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &down_ed), PRISM_OK,
+                 "req01_blur_panel win: refocus down editor");
+    CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &up_ed), PRISM_OK,
+                 "req01_blur_panel win: refocus up editor");
+    CHECK_EQ_I32(mock.notify_calls, 1,
+                 "req01_blur_panel win: refocus 0->1 did not misfire notify_ime");
+    CHECK_EQ_I32(prism_windows_host_get_stats(host).ime_editor_switch_cancel_count, 1,
+                 "req01_blur_panel win: stats cancel count stayed 1 on refocus 0->1");
+
+    /* 5. Type ordinary char 'Z' -> zero residual preedit 'ni'. */
+    CHECK_EQ_I32(prism_windows_host_send_win32_char(host, static_cast<uint16_t>('Z'), 0), PRISM_OK,
+                 "req01_blur_panel win: WM_CHAR 'Z'");
+    prism_host_event_t ev_sync_title = prism_event_menu_command(976, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+    CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &ev_sync_title), PRISM_OK,
+                 "req01_blur_panel win: sync text to title");
+    char title_buf[128];
+    std::memset(title_buf, 0, sizeof(title_buf));
+    CHECK_EQ_I32(prism_windows_host_get_title(host, title_buf, sizeof(title_buf)), PRISM_OK,
+                 "req01_blur_panel win: get title");
+    CHECK(std::strstr(title_buf, "T=") != nullptr &&
+              std::strstr(title_buf, "Z") != nullptr &&
+              std::strstr(title_buf, "ni") == nullptr,
+          "req01_blur_panel win: ordinary input 'Z' committed with zero residual preedit 'ni'");
+
+    /* 6. Non-composing blur to panel blank -> must NOT invoke notify_ime. */
+    CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &down_blank), PRISM_OK,
+                 "req01_blur_panel win: non-composing down blank");
+    CHECK_EQ_I32(prism_windows_host_dispatch_event(host, &up_blank), PRISM_OK,
+                 "req01_blur_panel win: non-composing up blank");
+    CHECK_EQ_I32(mock.notify_calls, 1,
+                 "req01_blur_panel win: non-composing blur did not call notify_ime");
+    CHECK_EQ_I32(prism_windows_host_get_stats(host).ime_editor_switch_cancel_count, 1,
+                 "req01_blur_panel win: non-composing blur kept stats cancel count == 1");
+
+    prism_session_diagnostics_t diag = {};
+    prism_windows_host_stats_t final_stats = {};
+    CHECK_EQ_I32(static_cast<int32_t>(prism_windows_host_destroy(host, &diag, &final_stats)), 0,
+                 "req01_blur_panel win: destroy 0 leaks");
+    CHECK_EQ_I32(diag.is_strictly_clean, 1, "req01_blur_panel win: strictly clean");
+    CHECK_EQ_I32(prism_bridge_probe_configure_external_app(0), PRISM_OK, "req01_blur_panel win: reset mode 0");
+  }
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "req01_blur_panel win: runtime strictly clean");
+  std::printf("  [ok] req01_windows_single_editor_panel_blank_blur_ime_cancel (sync+vsync blur=1 before_himc=OK refocus=1 residual_preedit=0 non_comp=0 leaks=0)\n");
 }
 
 int main(void) {
@@ -12923,6 +13149,8 @@ int main(void) {
   test_m01_1_windows_readonly_and_non_editor_himc_disassociate();
   /* M-02.1 (REQ-05, D-05): Dual keyless editable TextEditor direct-click OS IME cancel */
   test_m02_1_req05_windows_dual_keyless_editors_direct_click_ime_cancel();
+  /* M-02.1 (REQ-01, D-01): Active IME 1->0 panel-blank blur OS IME cancel before HIMC disassociation */
+  test_req01_windows_single_editor_panel_blank_blur_ime_cancel();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
   if (rc.moonbit_init_calls != 1) {

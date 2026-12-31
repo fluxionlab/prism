@@ -5424,13 +5424,26 @@ static int macos_point_in_prism_rect(NSPoint pt, prism_rect_t r) {
   return (x >= r.x && x < (r.x + r.width) && y >= r.y && y < (r.y + r.height)) ? 1 : 0;
 }
 
+static int macos_slot_has_active_external_view(PrismSlotRecord *rec) {
+  if (rec == nil || !rec.visible || rec.kind != PRISM_NATIVE_SLOT_KIND_EXTERNAL_VIEW) {
+    return 0;
+  }
+  if (rec.clipView != nil && [rec.clipView isHidden]) {
+    return 0;
+  }
+  if (rec.externalView == nil || [rec.externalView isHidden]) {
+    return 0;
+  }
+  return 1;
+}
+
 static int macos_has_visible_external_slot(const prism_macos_host_t *host) {
   if (host == NULL || !host->native_slots_enabled || host->slot_records == nil ||
       host->session_closed || host->session_destroyed) {
     return 0;
   }
   for (PrismSlotRecord *rec in [host->slot_records allValues]) {
-    if (rec.visible && rec.kind == PRISM_NATIVE_SLOT_KIND_EXTERNAL_VIEW) {
+    if (macos_slot_has_active_external_view(rec)) {
       prism_rect_t eff = macos_slot_effective_visible_rect(rec);
       if (eff.width > 0.0 && eff.height > 0.0) {
         return 1;
@@ -5470,10 +5483,7 @@ static PrismSlotRecord *macos_hit_uncovered_native_slot(
   }
   PrismSlotRecord *best = nil;
   for (PrismSlotRecord *rec in [host->slot_records allValues]) {
-    if (!rec.visible || rec.kind != PRISM_NATIVE_SLOT_KIND_EXTERNAL_VIEW) {
-      continue;
-    }
-    if (rec.clipView != nil && [rec.clipView isHidden]) {
+    if (!macos_slot_has_active_external_view(rec)) {
       continue;
     }
     prism_rect_t eff = macos_slot_effective_visible_rect(rec);
@@ -7765,8 +7775,9 @@ static void macos_sync_editor_focus_state(
     host->ime_marked_active = 0;
   }
 
-  if (editor_switched && prev_ime_active) {
-    host->ime_marked_active = (istate->has_marked_text != 0) ? 1 : 0;
+  int32_t blurred_editable_editor = (prev_has_ed && !next_has_ed) ? 1 : 0;
+  if ((editor_switched || blurred_editable_editor) && prev_ime_active) {
+    host->ime_marked_active = next_has_ed ? ((istate->has_marked_text != 0) ? 1 : 0) : 0;
     if (!host->in_host_callback && host->view != nil && !host->in_ime_discard_marked_text) {
       NSTextInputContext *ctx = [host->view inputContext];
       if (ctx != nil) {
@@ -11384,6 +11395,9 @@ int32_t prism_macos_host_attach_external_view(
       NSRect cb = [rec.clipView bounds];
       [view setFrame:NSMakeRect(0.0, 0.0, cb.size.width, cb.size.height)];
     }
+    if (host->view != nil && host->window != nil) {
+      [host->window invalidateCursorRectsForView:host->view];
+    }
     return PRISM_OK;
   }
 }
@@ -11417,6 +11431,9 @@ int32_t prism_macos_host_detach_external_view(
         rec.clipView = nil;
       }
       [host->slot_records removeObjectForKey:key];
+    }
+    if (host->view != nil && host->window != nil) {
+      [host->window invalidateCursorRectsForView:host->view];
     }
     return PRISM_OK;
   }

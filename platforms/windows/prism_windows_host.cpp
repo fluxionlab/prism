@@ -2587,7 +2587,8 @@ static void win_apply_focused_editor_state(
     host->ime_composing = 0;
   }
 
-  if (editor_switched && prev_composing) {
+  int32_t blurred_editable_editor = (prev_has_ed && !next_has_ed) ? 1 : 0;
+  if ((editor_switched || blurred_editable_editor) && prev_composing) {
     win_cancel_os_ime_composition(host);
   }
 }

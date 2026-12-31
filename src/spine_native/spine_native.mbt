@@ -5143,9 +5143,70 @@ pub fn probe_configure_external_app(mode : Int32) -> Int32 {
     ignore(unregister_app_root_for_kind(102))
     clear_initial_window_config()
     STATUS_OK
+  } else if mode == 17 {
+    register_app_root(single_editor_focusable_panel_ime_probe_root)
+    ignore(unregister_app_root_for_kind(101))
+    ignore(unregister_app_root_for_kind(102))
+    clear_initial_window_config()
+    STATUS_OK
   } else {
     ERR_INVALID_ARG
   }
+}
+
+///|
+/// Probe root with a single editable `TextEditor` (x=8..328, y=8..48) inside a
+/// `BoxBuilder::focusable(true)` panel with clickable blank space below (e.g.
+/// y=120) to verify `1 -> 0` active-IME blur cancellation and clean `0 -> 1`
+/// refocus without residual preedit (`REQ-01`).
+fn single_editor_focusable_panel_ime_probe_root(ctx : @app.ViewCtx) -> Unit {
+  let text = ctx.atom("alpha")
+  ctx.set_menu_bar((bar, scope) => {
+    let menu = bar.add_submenu("SingleEditorPanelIME", scope~)
+    let add_cmd = (raw_id : Int32, title : String, action : () -> Unit) => {
+      let cid = match @shell.MenuCommandId::from_raw(raw_id) {
+        Some(id) => id
+        None => bar.allocate_command_id()
+      }
+      ignore(bar.add_action(title, cid, parent=menu, on_command=action, scope~))
+    }
+    add_cmd(975, "BlurAll", () => {
+      ignore(ctx.focus_manager().clear_focus())
+    })
+    add_cmd(976, "SyncTextToTitle", () => {
+      ignore(ctx.request_set_window_title("T=" + text.peek()))
+    })
+  })
+  @app.box(ctx)
+  ..focusable(true)
+  ..style(
+    @layout.flex_column()
+    .with_size(
+      @layout.px(ctx.viewport_width()),
+      @layout.px(ctx.viewport_height()),
+    )
+    .with_padding(@layout.edges_uniform(8.0))
+    .with_row_gap(@layout.lp_px(12.0)),
+  )
+  ..children(body => {
+    @app.text_editor(
+      body,
+      initial_text="alpha",
+      config=@editor.EditorConfig::new(single_line=true),
+      style=@editor.EditorViewStyle::new(
+        box_style=@layout.flex_column().with_size(
+          @layout.px(320.0),
+          @layout.px(40.0),
+        ),
+        blur_policy=@editor.BlurPolicy::CancelComposition,
+      ),
+      focused=false,
+      a11y_name="SinglePanelEditor",
+    )
+    ..on_input(v => text.set(v))
+    .mount()
+  })
+  .mount()
 }
 
 ///|
