@@ -393,7 +393,7 @@ pub fn AppSession::new_with_runtime(
   let layout = @layout.LayoutEngine::new(rt)
   let scene = @locus.scene_graph(rt)
   let router = @locus.pointer_router(rt)
-  let focus = @focus.FocusManager::new(rt, platform~)
+  let focus = @focus.FocusManager::new(rt, platform~, scene~)
   let a11y = @a11y.A11yTree::new(
     rt,
     name="Window",
@@ -1932,6 +1932,7 @@ pub fn AppSession::destroy_wire(
       ed.on_change.clear()
       ed.on_input.clear()
       ed.on_submit.clear()
+      ed.bind_value_getter.clear()
       ed.last_ime_on_input_echo.val = None
       match ed.bind_value_effect.val {
         Some(eff) => {

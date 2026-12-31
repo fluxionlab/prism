@@ -1008,6 +1008,8 @@ pub fn split_pane(
     core_ref.release_layout_slot_root(pb_l)
     core_ref.release_scene_slot_root(pb_s)
   })
+  let mut pane_a_focus : @focus.FocusId? = None
+  let mut pane_b_focus : @focus.FocusId? = None
   match pane_a {
     Some(build_a) => {
       let a_ctx = ctx
@@ -1017,6 +1019,12 @@ pub fn split_pane(
           scope=split.scope(),
         )
         .with_delegated_scroll_parent(false)
+      let fg = a_ctx.parent_focus
+      if fg.is_valid() {
+        ignore(core_ref.focus.set_scene_node(fg, Some(pa_s)))
+        ignore(core_ref.focus.set_visible(fg, split.is_pane_a_visible()))
+        pane_a_focus = Some(fg)
+      }
       split.scope().with_scope(() => build_a(a_ctx))
     }
     None => ()
@@ -1030,10 +1038,31 @@ pub fn split_pane(
           scope=split.scope(),
         )
         .with_delegated_scroll_parent(false)
+      let fg = b_ctx.parent_focus
+      if fg.is_valid() {
+        ignore(core_ref.focus.set_scene_node(fg, Some(pb_s)))
+        ignore(core_ref.focus.set_visible(fg, split.is_pane_b_visible()))
+        pane_b_focus = Some(fg)
+      }
       split.scope().with_scope(() => build_b(b_ctx))
     }
     None => ()
   }
+  let pa_fg = pane_a_focus
+  let pb_fg = pane_b_focus
+  split.set_on_pane_visibility_change(
+    Some((a_vis, b_vis) => {
+      match pa_fg {
+        Some(fg) => ignore(core_ref.focus.set_visible(fg, a_vis))
+        None => ()
+      }
+      match pb_fg {
+        Some(fg) => ignore(core_ref.focus.set_visible(fg, b_vis))
+        None => ()
+      }
+      core_ref.focus.reconcile_focus()
+    }),
+  )
   Ok(split)
 }
 

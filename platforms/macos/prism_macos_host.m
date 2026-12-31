@@ -307,6 +307,7 @@ struct prism_macos_host {
   int32_t last_focused_editor_key_len;
   int32_t ime_marked_active;
   int32_t in_ime_discard_marked_text;
+  int32_t in_os_ime_client_callback;
 
   /* Telemetry */
   prism_macos_host_stats_t stats;
@@ -332,9 +333,11 @@ static int32_t macos_needs_vsync_driver(const prism_macos_host_t *host);
 static void macos_sync_vsync_driver(prism_macos_host_t *host);
 static void macos_sync_caret_blink_timer(prism_macos_host_t *host);
 static void macos_reset_focused_editor_tracking(prism_macos_host_t *host);
+static int32_t macos_is_ime_event_tag(int32_t tag);
 static void macos_sync_editor_focus_state(
     prism_macos_host_t *host,
-    const prism_interaction_state_t *istate);
+    const prism_interaction_state_t *istate,
+    int32_t is_direct_ime_event);
 static void macos_sync_focused_editor_and_blink(prism_macos_host_t *host);
 static void macos_apply_interaction_state_focus_pullback(
     prism_macos_host_t *host,
@@ -1204,7 +1207,7 @@ static void ensure_ns_app_initialized(int is_onscreen) {
   if (!h->in_host_callback) {
     prism_interaction_state_t istate;
     if (prism_bridge_window_query_interaction_state(h->window_handle, &istate) == PRISM_OK) {
-      macos_sync_editor_focus_state(h, &istate);
+      macos_sync_editor_focus_state(h, &istate, 0);
       if (!h->has_focused_editor) {
         macos_sync_caret_blink_timer(h);
         return;
@@ -1445,7 +1448,7 @@ static void ensure_ns_app_initialized(int is_onscreen) {
   }
   prism_interaction_state_t istate;
   if (prism_bridge_window_query_interaction_state(h->window_handle, &istate) == PRISM_OK) {
-    macos_sync_editor_focus_state(h, &istate);
+    macos_sync_editor_focus_state(h, &istate, 0);
     if (istate.has_pointer_capture) {
       int32_t pid = (istate.captured_pointer_id >= 0) ? istate.captured_pointer_id : 0;
       prism_host_event_t ev = prism_event_pointer_cancel(pid);
@@ -2073,7 +2076,9 @@ static void record_mouse_button_telemetry(
   prism_host_event_t ev = prism_event_ime_set_marked_text(
       (len32 > 0) ? buf : NULL, len32, sub_start, sub_len, rep_start, rep_len);
   h->stats.ns_ime_events_handled += 1;
+  h->in_os_ime_client_callback += 1;
   h->last_ns_event_rc = macos_dispatch_input_event(h, &ev);
+  h->in_os_ime_client_callback -= 1;
   if (buf != stack_buf) {
     free(buf);
   }
@@ -2118,7 +2123,9 @@ static void record_mouse_button_telemetry(
   prism_host_event_t ev =
       prism_event_ime_insert_text((len32 > 0) ? buf : NULL, len32, rep_start, rep_len);
   h->stats.ns_ime_events_handled += 1;
+  h->in_os_ime_client_callback += 1;
   h->last_ns_event_rc = macos_dispatch_input_event(h, &ev);
+  h->in_os_ime_client_callback -= 1;
   if (buf != stack_buf) {
     free(buf);
   }
@@ -2132,7 +2139,9 @@ static void record_mouse_button_telemetry(
   }
   prism_host_event_t ev = prism_event_ime_unmark_text();
   h->stats.ns_ime_events_handled += 1;
+  h->in_os_ime_client_callback += 1;
   h->last_ns_event_rc = macos_dispatch_input_event(h, &ev);
+  h->in_os_ime_client_callback -= 1;
 }
 
 - (BOOL)hasMarkedText {
@@ -6819,6 +6828,7 @@ static int32_t macos_try_focus_native_slot(
   }
   PrismSlotRecord *rec = [host->slot_records objectForKey:@(slot_id)];
   if (rec == nil || rec.visible == 0 || rec.externalView == nil ||
+      [rec.externalView isHidden] ||
       rec.clipView == nil || [rec.clipView isHidden] ||
       [rec.externalView window] != host->window) {
     return 0;
@@ -7736,9 +7746,23 @@ static void macos_reset_focused_editor_tracking(prism_macos_host_t *host) {
   host->ime_marked_active = 0;
 }
 
+static int32_t macos_is_ime_event_tag(int32_t tag) {
+  switch (tag) {
+    case PRISM_EVENT_TAG_IME_SET_MARKED_TEXT:
+    case PRISM_EVENT_TAG_IME_UPDATE_COMPOSITION:
+    case PRISM_EVENT_TAG_IME_UNMARK_TEXT:
+    case PRISM_EVENT_TAG_IME_CANCEL_COMPOSITION:
+    case PRISM_EVENT_TAG_IME_INSERT_TEXT:
+      return 1;
+    default:
+      return 0;
+  }
+}
+
 static void macos_sync_editor_focus_state(
     prism_macos_host_t *host,
-    const prism_interaction_state_t *istate) {
+    const prism_interaction_state_t *istate,
+    int32_t is_direct_ime_event) {
   if (host == NULL || istate == NULL) {
     return;
   }
@@ -7776,7 +7800,16 @@ static void macos_sync_editor_focus_state(
   }
 
   int32_t blurred_editable_editor = (prev_has_ed && !next_has_ed) ? 1 : 0;
-  if ((editor_switched || blurred_editable_editor) && prev_ime_active) {
+  int32_t same_editor_non_ime_end =
+      (prev_has_ed && next_has_ed && !editor_switched &&
+       istate->has_marked_text == 0 &&
+       !host->in_os_ime_client_callback &&
+       !host->in_ime_keydown_dispatch &&
+       !is_direct_ime_event)
+          ? 1
+          : 0;
+  if ((editor_switched || blurred_editable_editor || same_editor_non_ime_end) &&
+      prev_ime_active) {
     host->ime_marked_active = next_has_ed ? ((istate->has_marked_text != 0) ? 1 : 0) : 0;
     if (!host->in_host_callback && host->view != nil && !host->in_ime_discard_marked_text) {
       NSTextInputContext *ctx = [host->view inputContext];
@@ -7803,7 +7836,7 @@ static void macos_sync_focused_editor_and_blink(prism_macos_host_t *host) {
   if (!host->in_host_callback) {
     prism_interaction_state_t istate;
     if (prism_bridge_window_query_interaction_state(host->window_handle, &istate) == PRISM_OK) {
-      macos_sync_editor_focus_state(host, &istate);
+      macos_sync_editor_focus_state(host, &istate, 0);
       macos_apply_interaction_state_focus_pullback(host, &istate);
     }
   }
@@ -9308,7 +9341,7 @@ int32_t prism_macos_host_dispatch_event(
           host->stats.has_pointer_capture = istate.has_pointer_capture;
           host->stats.captured_pointer_id = istate.captured_pointer_id;
         }
-        macos_sync_editor_focus_state(host, &istate);
+        macos_sync_editor_focus_state(host, &istate, macos_is_ime_event_tag(event->tag));
         macos_apply_interaction_state_focus_pullback(host, &istate);
         macos_sync_caret_blink_timer(host);
       }
@@ -9356,7 +9389,7 @@ int32_t prism_macos_host_dispatch_event_only(
           host->stats.has_pointer_capture = istate.has_pointer_capture;
           host->stats.captured_pointer_id = istate.captured_pointer_id;
         }
-        macos_sync_editor_focus_state(host, &istate);
+        macos_sync_editor_focus_state(host, &istate, macos_is_ime_event_tag(event->tag));
         macos_apply_interaction_state_focus_pullback(host, &istate);
         macos_sync_caret_blink_timer(host);
       }

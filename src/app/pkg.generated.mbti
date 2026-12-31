@@ -276,6 +276,7 @@ pub fn ButtonBuilder::cursor(Self, @wire.CursorKind) -> Unit
 pub fn ButtonBuilder::disabled(Self, Bool) -> Unit
 pub fn ButtonBuilder::disabled_color(Self, @math.Color) -> Unit
 pub fn ButtonBuilder::focus_node(Self) -> @focus.FocusId
+pub fn ButtonBuilder::focus_on_click(Self, Bool) -> Unit
 pub fn ButtonBuilder::focusable(Self, key? : String, parent? : @focus.FocusId, tab_index? : Int32) -> Unit
 pub fn ButtonBuilder::handle(Self) -> Self
 pub fn ButtonBuilder::layout_node(Self) -> @geom.LayoutNodeId

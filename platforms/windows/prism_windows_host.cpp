@@ -118,6 +118,8 @@ struct prism_windows_host {
   int32_t in_programmatic_release_capture;
   int32_t in_capture_changed;
   int32_t ime_composing;
+  int32_t ime_marked_active;
+  int32_t in_os_ime_message;
   int32_t ime_context_disabled;
   uint16_t last_focused_editor_key_utf16[PRISM_INTERACTION_KEY_MAX_UTF16];
   int32_t last_focused_editor_key_len;
@@ -362,7 +364,9 @@ static int32_t win_handle_live_size_or_scale_change(
     double new_h,
     double new_scale);
 
-static void win_sync_post_dispatch_state(prism_windows_host_t *host);
+static void win_sync_post_dispatch_state(
+    prism_windows_host_t *host,
+    int32_t is_direct_ime_event);
 static void win_update_ime_candidate_window(prism_windows_host_t *host);
 static int32_t win_dispatch_input_event(
     prism_windows_host_t *host,
@@ -377,9 +381,11 @@ static void win_resize_dxgi_swapchain(prism_windows_host_t *host, int32_t pw, in
 static void win_sync_caret_blink_timer(prism_windows_host_t *host);
 static void win_sync_ime_context(prism_windows_host_t *host);
 static void win_reset_focused_editor_tracking(prism_windows_host_t *host);
+static int32_t win_is_ime_event_tag(int32_t tag);
 static void win_apply_focused_editor_state(
     prism_windows_host_t *host,
-    const prism_interaction_state_t *ist);
+    const prism_interaction_state_t *ist,
+    int32_t is_direct_ime_event);
 static void win_sync_focused_editor_and_blink(prism_windows_host_t *host);
 static int32_t win_apply_window_title_wide(
     prism_windows_host_t *host,
@@ -402,6 +408,22 @@ static void win_apply_appearance(
 static void win_sync_system_appearance(prism_windows_host_t *host);
 static void win_drain_pending_lifecycle(prism_windows_host_t *host);
 static void teardown_graphics_device_and_backing(prism_windows_host_t *host);
+
+struct PrismWinOsImeMessageGuard {
+  prism_windows_host_t *host;
+  explicit PrismWinOsImeMessageGuard(prism_windows_host_t *h) : host(h) {
+    if (host != nullptr) {
+      host->in_os_ime_message += 1;
+    }
+  }
+  ~PrismWinOsImeMessageGuard() {
+    if (host != nullptr) {
+      host->in_os_ime_message -= 1;
+    }
+  }
+  PrismWinOsImeMessageGuard(const PrismWinOsImeMessageGuard &) = delete;
+  PrismWinOsImeMessageGuard &operator=(const PrismWinOsImeMessageGuard &) = delete;
+};
 
 static void sanitize_win_constraints(
     double min_w,
@@ -1120,7 +1142,7 @@ static LRESULT CALLBACK prism_win_wndproc(
           prism_interaction_state_t ist;
           std::memset(&ist, 0, sizeof(ist));
           if (prism_bridge_window_query_interaction_state(host->window_handle, &ist) == PRISM_OK) {
-            win_apply_focused_editor_state(host, &ist);
+            win_apply_focused_editor_state(host, &ist, 0);
             if (!host->has_focused_editor) {
               win_sync_caret_blink_timer(host);
               win_sync_ime_context(host);
@@ -1611,9 +1633,11 @@ static LRESULT CALLBACK prism_win_wndproc(
     }
 
     case WM_IME_STARTCOMPOSITION: {
+      PrismWinOsImeMessageGuard ime_guard(host);
       win_sync_focused_editor_and_blink(host);
       if (!host->has_focused_editor) {
         host->ime_composing = 0;
+        host->ime_marked_active = 0;
         host->stats.ime_start_blocked_count += 1;
         host->last_win32_event_rc = PRISM_OK;
         return 0;
@@ -1626,8 +1650,10 @@ static LRESULT CALLBACK prism_win_wndproc(
     }
 
     case WM_IME_COMPOSITION: {
+      PrismWinOsImeMessageGuard ime_guard(host);
       if (!host->has_focused_editor) {
         host->ime_composing = 0;
+        host->ime_marked_active = 0;
         host->last_win32_event_rc = PRISM_OK;
         return 0;
       }
@@ -1705,7 +1731,9 @@ static LRESULT CALLBACK prism_win_wndproc(
     }
 
     case WM_IME_ENDCOMPOSITION: {
+      PrismWinOsImeMessageGuard ime_guard(host);
       host->ime_composing = 0;
+      host->ime_marked_active = 0;
       host->stats.wm_ime_events_handled += 1;
       int32_t rc = PRISM_OK;
       if (!host->session_closed && !host->session_destroyed &&
@@ -2480,6 +2508,7 @@ static void win_sync_ime_context(prism_windows_host_t *host) {
   }
   if (!host->has_focused_editor) {
     host->ime_composing = 0;
+    host->ime_marked_active = 0;
   }
   if (host->hwnd == nullptr) {
     return;
@@ -2522,6 +2551,7 @@ static void win_reset_focused_editor_tracking(prism_windows_host_t *host) {
   host->has_focused_editor = 0;
   host->last_focused_editor_key_len = 0;
   host->ime_composing = 0;
+  host->ime_marked_active = 0;
 }
 
 static void win_cancel_os_ime_composition(prism_windows_host_t *host) {
@@ -2529,6 +2559,7 @@ static void win_cancel_os_ime_composition(prism_windows_host_t *host) {
     return;
   }
   host->ime_composing = 0;
+  host->ime_marked_active = 0;
   if (host->hwnd == nullptr) {
     return;
   }
@@ -2548,14 +2579,29 @@ static void win_cancel_os_ime_composition(prism_windows_host_t *host) {
   }
 }
 
+static int32_t win_is_ime_event_tag(int32_t tag) {
+  switch (tag) {
+    case PRISM_EVENT_TAG_IME_SET_MARKED_TEXT:
+    case PRISM_EVENT_TAG_IME_UPDATE_COMPOSITION:
+    case PRISM_EVENT_TAG_IME_UNMARK_TEXT:
+    case PRISM_EVENT_TAG_IME_CANCEL_COMPOSITION:
+    case PRISM_EVENT_TAG_IME_INSERT_TEXT:
+      return 1;
+    default:
+      return 0;
+  }
+}
+
 static void win_apply_focused_editor_state(
     prism_windows_host_t *host,
-    const prism_interaction_state_t *ist) {
+    const prism_interaction_state_t *ist,
+    int32_t is_direct_ime_event) {
   if (host == nullptr || ist == nullptr) {
     return;
   }
   int32_t prev_has_ed = host->has_focused_editor;
   int32_t prev_composing = host->ime_composing;
+  int32_t prev_marked_active = host->ime_marked_active;
   int32_t next_has_ed = (ist->has_focused_editor != 0) ? 1 : 0;
   int32_t next_key_len =
       next_has_ed ? win_clamp_focused_key_len(ist->focused_key_utf16_len) : 0;
@@ -2582,13 +2628,22 @@ static void win_apply_focused_editor_state(
           ist->focused_key_utf16,
           static_cast<size_t>(next_key_len) * sizeof(uint16_t));
     }
+    host->ime_marked_active = (ist->has_marked_text != 0) ? 1 : 0;
   } else {
     host->last_focused_editor_key_len = 0;
     host->ime_composing = 0;
+    host->ime_marked_active = 0;
   }
 
   int32_t blurred_editable_editor = (prev_has_ed && !next_has_ed) ? 1 : 0;
-  if ((editor_switched || blurred_editable_editor) && prev_composing) {
+  int32_t same_editor_non_ime_end =
+      (prev_marked_active == 1 && prev_has_ed && next_has_ed && !editor_switched &&
+       ist->has_marked_text == 0 && !host->in_os_ime_message && !is_direct_ime_event)
+          ? 1
+          : 0;
+  if (((editor_switched || blurred_editable_editor) &&
+       (prev_composing || prev_marked_active)) ||
+      same_editor_non_ime_end) {
     win_cancel_os_ime_composition(host);
   }
 }
@@ -2607,7 +2662,7 @@ static void win_sync_focused_editor_and_blink(prism_windows_host_t *host) {
   prism_interaction_state_t ist;
   std::memset(&ist, 0, sizeof(ist));
   if (prism_bridge_window_query_interaction_state(host->window_handle, &ist) == PRISM_OK) {
-    win_apply_focused_editor_state(host, &ist);
+    win_apply_focused_editor_state(host, &ist, 0);
   }
   win_sync_caret_blink_timer(host);
   win_sync_ime_context(host);
@@ -6611,7 +6666,9 @@ static int32_t win_window_request_close_window(
   return rc;
 }
 
-static void win_sync_post_dispatch_state(prism_windows_host_t *host) {
+static void win_sync_post_dispatch_state(
+    prism_windows_host_t *host,
+    int32_t is_direct_ime_event) {
   if (host == nullptr || host->session_closed || host->session_destroyed ||
       host->window_handle == PRISM_INVALID_WINDOW_HANDLE) {
     return;
@@ -6621,7 +6678,7 @@ static void win_sync_post_dispatch_state(prism_windows_host_t *host) {
   if (prism_bridge_window_query_interaction_state(host->window_handle, &ist) != PRISM_OK) {
     return;
   }
-  win_apply_focused_editor_state(host, &ist);
+  win_apply_focused_editor_state(host, &ist, is_direct_ime_event);
   win_sync_caret_blink_timer(host);
   win_sync_ime_context(host);
   host->stats.has_pointer_capture = ist.has_pointer_capture;
@@ -6689,7 +6746,7 @@ static int32_t win_handle_live_size_or_scale_change(
   host->in_programmatic_resize = 0;
   if (rc == PRISM_OK) {
     host->stats.live_resize_sync_frames += 1;
-    win_sync_post_dispatch_state(host);
+    win_sync_post_dispatch_state(host, 0);
     win_sync_vsync_timer(host);
     prism_windows_a11y_flush_notifications(host->a11y);
     prism_windows_menu_flush(host->menu);
@@ -7270,7 +7327,7 @@ int32_t prism_windows_host_recover_device(prism_windows_host_t *host) {
   host->stats.last_device_recovery_error = PRISM_OK;
   host->needs_frame = 0;
   host->stats.device_recovery_count += 1;
-  win_sync_post_dispatch_state(host);
+  win_sync_post_dispatch_state(host, 0);
   win_sync_vsync_timer(host);
   prism_windows_a11y_flush_notifications(host->a11y);
   prism_windows_menu_flush(host->menu);
@@ -7400,7 +7457,7 @@ int32_t prism_windows_host_render_frame(prism_windows_host_t *host) {
   }
   if (rc == PRISM_OK) {
     /* REQ-04 & REQ-07: sync IME candidate window post-layout, focus/blink & idle VSync timer. */
-    win_sync_post_dispatch_state(host);
+    win_sync_post_dispatch_state(host, 0);
     win_sync_vsync_timer(host);
     prism_windows_a11y_flush_notifications(host->a11y);
     prism_windows_menu_flush(host->menu);
@@ -7486,7 +7543,7 @@ int32_t prism_windows_host_dispatch_event(
     rc = prism_windows_host_commit_pending_frame(host);
   }
   if (rc == PRISM_OK) {
-    win_sync_post_dispatch_state(host);
+    win_sync_post_dispatch_state(host, win_is_ime_event_tag(event->tag));
     win_sync_vsync_timer(host);
     prism_windows_a11y_flush_notifications(host->a11y);
     prism_windows_menu_flush(host->menu);
@@ -7512,7 +7569,7 @@ int32_t prism_windows_host_dispatch_event_only(
     host->needs_frame = 1;
     host->stats.coalesced_input_events += 1;
     /* REQ-02 & REQ-07: keep SetCapture/ReleaseCapture, focus/blink & IMM32 synced on ALL coalesced inputs. */
-    win_sync_post_dispatch_state(host);
+    win_sync_post_dispatch_state(host, win_is_ime_event_tag(event->tag));
     win_sync_vsync_timer(host);
   }
   return rc;

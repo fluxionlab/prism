@@ -337,8 +337,28 @@ pub struct SplitPane {
   priv mut theme_effect : @delta.EffectHandle?
   priv mut container_size_effect : @delta.EffectHandle?
   priv mut second_visible_effect : @delta.EffectHandle?
+  priv mut pane_a_visible : Bool
+  priv mut pane_b_visible : Bool
+  priv mut user_resetting_divider : Bool
+  priv mut apply_gen : Int32
   priv mut disposed : Bool
   priv on_change : @delta.ScopedCallback[SplitPaneGeometry, Unit]
+  priv on_pane_visibility_change : @delta.ScopedCallback[(Bool, Bool), Unit]
+}
+
+///|
+fn pane_visibilities_for(
+  config : SplitPaneConfig,
+  geom : SplitPaneGeometry,
+) -> (Bool, Bool) {
+  if !config.second_visible {
+    (true, false)
+  } else {
+    (
+      !(geom.collapsed && config.sized_pane == First),
+      !(geom.collapsed && config.sized_pane == Second),
+    )
+  }
 }
 
 ///|
@@ -461,7 +481,16 @@ fn SplitPane::apply_geometry(
   if self.disposed {
     return
   }
+  self.apply_gen = self.apply_gen + 1
+  let my_gen = self.apply_gen
   let changed = geom != self.geometry
+  let prev_a_vis = self.pane_a_visible
+  let prev_b_vis = self.pane_b_visible
+  let (next_a_vis, next_b_vis) = pane_visibilities_for(self.config, geom)
+  let a_shown = !prev_a_vis && next_a_vis
+  let b_shown = !prev_b_vis && next_b_vis
+  let a_hidden = prev_a_vis && !next_a_vis
+  let b_hidden = prev_b_vis && !next_b_vis
   self.geometry = geom
   ignore(
     self.layout.set_style(self.root_layout, make_split_root_style(self.config)),
@@ -523,8 +552,50 @@ fn SplitPane::apply_geometry(
     self.first_size_atom.set(geom.first_size)
     self.collapsed_atom.set(geom.collapsed)
   })
+  // Stage 1 (before on_change): make newly expanded/shown panes & divider
+  // visible immediately so on_change can focus into them right away, while
+  // keeping any pane about to hide visible until after on_change returns.
+  if a_shown && self.scene.contains(self.pane_a_scene) {
+    ignore(self.scene.set_visible(self.pane_a_scene, true))
+  }
+  if b_shown && self.scene.contains(self.pane_b_scene) {
+    ignore(self.scene.set_visible(self.pane_b_scene, true))
+  }
+  if show_second && self.scene.contains(self.divider_scene) {
+    ignore(self.scene.set_visible(self.divider_scene, true))
+  }
+  if a_shown || b_shown {
+    let mid_a = prev_a_vis || next_a_vis
+    let mid_b = prev_b_vis || next_b_vis
+    self.pane_a_visible = mid_a
+    self.pane_b_visible = mid_b
+    ignore(self.on_pane_visibility_change.call((mid_a, mid_b)))
+    if self.disposed || self.apply_gen != my_gen {
+      return
+    }
+  }
+  // Stage 2: user geometry callback.
   if notify && changed {
     ignore(self.on_change.call(geom))
+    if self.disposed || self.apply_gen != my_gen {
+      return
+    }
+  }
+  // Stage 3 (after on_change): hide newly collapsed/hidden panes & divider
+  // and reconcile focus for any pane that transitioned true -> false.
+  if a_hidden && self.scene.contains(self.pane_a_scene) {
+    ignore(self.scene.set_visible(self.pane_a_scene, false))
+  }
+  if b_hidden && self.scene.contains(self.pane_b_scene) {
+    ignore(self.scene.set_visible(self.pane_b_scene, false))
+  }
+  if !show_second && self.scene.contains(self.divider_scene) {
+    ignore(self.scene.set_visible(self.divider_scene, false))
+  }
+  self.pane_a_visible = next_a_vis
+  self.pane_b_visible = next_b_vis
+  if a_hidden || b_hidden {
+    ignore(self.on_pane_visibility_change.call((next_a_vis, next_b_vis)))
   }
 }
 
@@ -572,6 +643,9 @@ pub fn SplitPane::try_new(
         ).second_size
       }
   }
+  let (initial_pane_a_vis, initial_pane_b_vis) = pane_visibilities_for(
+    config, initial_geom,
+  )
   let root_scene = scene.create_node(
     visual=@locus.NodeVisual::from_box(
       @locus.BoxVisual::new(fill=@locus.Paint::none()),
@@ -586,6 +660,7 @@ pub fn SplitPane::try_new(
       initial_geom.first_rect.height(),
     ),
     rect=initial_geom.first_rect,
+    visible=initial_pane_a_vis,
     scope~,
   )
   let divider_scene = scene.create_node(
@@ -603,7 +678,7 @@ pub fn SplitPane::try_new(
       initial_geom.second_rect.height(),
     ),
     rect=initial_geom.second_rect,
-    visible=config.second_visible,
+    visible=initial_pane_b_vis,
     scope~,
   )
   let target_parent_scene = match parent_scene {
@@ -686,6 +761,10 @@ pub fn SplitPane::try_new(
     Some(cb) => @delta.ScopedCallback::new(rt, cb, owner=scope)
     None => @delta.ScopedCallback::empty(rt, owner=scope)
   }
+  let on_pane_visibility_change_slot : @delta.ScopedCallback[(Bool, Bool), Unit] = @delta.ScopedCallback::empty(
+    rt,
+    owner=scope,
+  )
 
   let split : SplitPane = {
     rt,
@@ -719,8 +798,13 @@ pub fn SplitPane::try_new(
     theme_effect: None,
     container_size_effect: None,
     second_visible_effect: None,
+    pane_a_visible: initial_pane_a_vis,
+    pane_b_visible: initial_pane_b_vis,
+    user_resetting_divider: false,
+    apply_gen: 0,
     disposed: false,
     on_change: on_change_slot,
+    on_pane_visibility_change: on_pane_visibility_change_slot,
   }
 
   // Register pointer listeners on the divider bar.
@@ -739,7 +823,9 @@ pub fn SplitPane::try_new(
         ctx.stop_propagation()
         if ev.click_count() >= 2 {
           ignore(split.release_drag_capture())
+          split.user_resetting_divider = true
           ignore(split.reset_to_default())
+          split.user_resetting_divider = false
           return
         }
         let pid = ev.pointer_id()
@@ -847,6 +933,7 @@ pub fn SplitPane::try_new(
   // without ever disturbing a capture taken over by another widget.
   scope.on_cleanup(() => {
     split.disposed = true
+    split.user_resetting_divider = false
     match split.theme_effect {
       Some(eff) => {
         eff.dispose()
@@ -1020,12 +1107,6 @@ pub fn SplitPane::set_second_visible(self : SplitPane, visible : Bool) -> Unit {
       self.saved_second_size = self.geometry.second_size
     }
     self.config = { ..self.config, second_visible: false }
-    if self.scene.contains(self.divider_scene) {
-      ignore(self.scene.set_visible(self.divider_scene, false))
-    }
-    if self.scene.contains(self.pane_b_scene) {
-      ignore(self.scene.set_visible(self.pane_b_scene, false))
-    }
     let next_geom = compute_split_geometry(
       self.config,
       0.0,
@@ -1034,12 +1115,6 @@ pub fn SplitPane::set_second_visible(self : SplitPane, visible : Bool) -> Unit {
     self.apply_geometry(next_geom, true)
   } else {
     self.config = { ..self.config, second_visible: true }
-    if self.scene.contains(self.divider_scene) {
-      ignore(self.scene.set_visible(self.divider_scene, true))
-    }
-    if self.scene.contains(self.pane_b_scene) {
-      ignore(self.scene.set_visible(self.pane_b_scene, true))
-    }
     let next_geom = match self.config.sized_pane {
       Second =>
         compute_split_geometry(
@@ -1475,6 +1550,50 @@ pub fn SplitPane::pane_b_height(self : SplitPane) -> Double {
 ///|
 pub fn SplitPane::is_dragging(self : SplitPane) -> Bool {
   self.verified_drag_pointer() is Some(_)
+}
+
+///|
+/// Returns `true` when geometry changes are driven by an active user pointer
+/// drag on the divider or a divider double-click reset, and `false` during
+/// passive container resizes (`set_size` / `bind_container_size`) or
+/// programmatic sizing (`set_first_size` / `set_second_size`).
+pub fn SplitPane::is_user_resizing(self : SplitPane) -> Bool {
+  if self.disposed {
+    return false
+  }
+  self.is_dragging() || self.user_resetting_divider
+}
+
+///|
+/// Returns whether `pane_a`'s scene root is currently visible (not collapsed).
+pub fn SplitPane::is_pane_a_visible(self : SplitPane) -> Bool {
+  self.pane_a_visible
+}
+
+///|
+/// Returns whether `pane_b`'s scene root is currently visible (neither hidden
+/// via `second_visible = false` nor collapsed).
+pub fn SplitPane::is_pane_b_visible(self : SplitPane) -> Bool {
+  self.pane_b_visible
+}
+
+///|
+/// Registers or clears a scope-owned callback invoked when either pane's
+/// effective visibility transitions (`false -> true` before `on_change`;
+/// `true -> false` after `on_change`).
+pub fn SplitPane::set_on_pane_visibility_change(
+  self : SplitPane,
+  cb : ((Bool, Bool) -> Unit)?,
+) -> Unit {
+  if self.disposed {
+    self.on_pane_visibility_change.clear()
+    return
+  }
+  match cb {
+    Some(f) =>
+      ignore(self.on_pane_visibility_change.set(pair => f(pair.0, pair.1)))
+    None => self.on_pane_visibility_change.clear()
+  }
 }
 
 ///|
