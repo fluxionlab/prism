@@ -709,3 +709,450 @@ test "REQ-03: one-way controlled on_input and cross-frame external reset during 
   ignore(host_b.close().unwrap())
   assert_true(host_b.diagnostics().is_all_strictly_clean())
 }
+
+///|
+test "REQ-03 (DEF-C1-01): VSync coalesced multi-step IME with max_len clamp preserves echo across same-frame updates" {
+  // Case A: first step writes derived clamped value ("nih" -> "hini"),
+  //         second same-frame step before flush clamps to the same bound value ("niha" -> "hini").
+  {
+    let model_ref : Ref[@delta.Atom[String]?] = Ref(None)
+    let ed_ref : Ref[@app.MountedTextEditor?] = Ref(None)
+    let changes : Array[String] = []
+
+    let host = @app.VirtualHost::new(
+      width=480.0,
+      height=200.0,
+      platform=@focus.PlatformKind::MacOS,
+      ctx => {
+        let model = ctx.atom("")
+        model_ref.val = Some(model)
+        let ed = @app.text_editor(
+            ctx,
+            initial_text="",
+            config=@editor.EditorConfig::new(single_line=true),
+            focused=true,
+          )
+          ..bind_value(() => model.get())
+          ..on_input(v => model.set(clamp_utf16_prefix(v, 4)))
+          ..on_change(v => changes.push(v))
+          .handle()
+        ed_ref.val = Some(ed)
+      },
+    )
+
+    let model = model_ref.val.unwrap()
+    let ed = ed_ref.val.unwrap()
+    let sess = host.app_session()
+    let pool = host.text_pool()
+
+    for ch in ["h", "i"] {
+      ignore(host.send_event(echo_guard_char_down(ch)).unwrap())
+    }
+    assert_eq(ed.view.state().committed_text(), "hi")
+    assert_eq(model.peek(), "hi")
+    assert_true(ed.view.state().can_undo())
+    let changes_before = changes.length()
+
+    // Same VSync frame (no flush_scheduler between step 1 and step 2):
+    ignore(
+      sess.dispatch_event_only(
+        @wire.HostEvent::ImeSetMarkedText(
+          text="nih",
+          sub_sel_start=3,
+          sub_sel_len=0,
+          rep_start=-1,
+          rep_len=0,
+        ),
+        pool,
+      ),
+    )
+    assert_eq(model.peek(), "hini")
+    ignore(
+      sess.dispatch_event_only(
+        @wire.HostEvent::ImeSetMarkedText(
+          text="niha",
+          sub_sel_start=4,
+          sub_sel_len=0,
+          rep_start=-1,
+          rep_len=0,
+        ),
+        pool,
+      ),
+    )
+    assert_eq(model.peek(), "hini")
+
+    ignore(host.render_frame())
+    assert_true(ed.view.state().has_marked_text())
+    assert_eq(ed.view.state().display_text(), "hiniha")
+    assert_eq(ed.view.state().pending_external_sync_version(), None)
+
+    ignore(
+      host.send_event(echo_guard_key_down(@wire.KEY_CODE_ESCAPE)).unwrap(),
+    )
+    assert_false(ed.view.state().has_marked_text())
+    assert_eq(ed.view.state().committed_text(), "hi")
+    assert_eq(ed.view.state().display_text(), "hi")
+    assert_eq(model.peek(), "hi")
+    assert_eq(changes.length(), changes_before)
+    assert_true(ed.view.state().can_undo())
+
+    ignore(
+      host
+      .send_event(echo_guard_char_down("z", modifiers=@wire.MODIFIER_META))
+      .unwrap(),
+    )
+    assert_eq(ed.view.state().committed_text(), "")
+    assert_eq(model.peek(), "")
+
+    ed_ref.val = None
+    model_ref.val = None
+    ignore(host.close().unwrap())
+    assert_true(host.diagnostics().is_all_strictly_clean())
+  }
+
+  // Case B: first step writes primary (unclamped) value ("ni" -> "hini"),
+  //         second same-frame step before flush clamps to the same bound value ("nih" -> "hini").
+  {
+    let model_ref : Ref[@delta.Atom[String]?] = Ref(None)
+    let ed_ref : Ref[@app.MountedTextEditor?] = Ref(None)
+    let changes : Array[String] = []
+
+    let host = @app.VirtualHost::new(
+      width=480.0,
+      height=200.0,
+      platform=@focus.PlatformKind::MacOS,
+      ctx => {
+        let model = ctx.atom("")
+        model_ref.val = Some(model)
+        let ed = @app.text_editor(
+            ctx,
+            initial_text="",
+            config=@editor.EditorConfig::new(single_line=true),
+            focused=true,
+          )
+          ..bind_value(() => model.get())
+          ..on_input(v => model.set(clamp_utf16_prefix(v, 4)))
+          ..on_change(v => changes.push(v))
+          .handle()
+        ed_ref.val = Some(ed)
+      },
+    )
+
+    let model = model_ref.val.unwrap()
+    let ed = ed_ref.val.unwrap()
+    let sess = host.app_session()
+    let pool = host.text_pool()
+
+    for ch in ["h", "i"] {
+      ignore(host.send_event(echo_guard_char_down(ch)).unwrap())
+    }
+    assert_eq(ed.view.state().committed_text(), "hi")
+    assert_true(ed.view.state().can_undo())
+    let changes_before = changes.length()
+
+    ignore(
+      sess.dispatch_event_only(
+        @wire.HostEvent::ImeSetMarkedText(
+          text="ni",
+          sub_sel_start=2,
+          sub_sel_len=0,
+          rep_start=-1,
+          rep_len=0,
+        ),
+        pool,
+      ),
+    )
+    assert_eq(model.peek(), "hini")
+    ignore(
+      sess.dispatch_event_only(
+        @wire.HostEvent::ImeSetMarkedText(
+          text="nih",
+          sub_sel_start=3,
+          sub_sel_len=0,
+          rep_start=-1,
+          rep_len=0,
+        ),
+        pool,
+      ),
+    )
+    assert_eq(model.peek(), "hini")
+
+    ignore(host.render_frame())
+    assert_true(ed.view.state().has_marked_text())
+    assert_eq(ed.view.state().display_text(), "hinih")
+    assert_eq(ed.view.state().pending_external_sync_version(), None)
+
+    ignore(
+      host.send_event(echo_guard_key_down(@wire.KEY_CODE_ESCAPE)).unwrap(),
+    )
+    assert_false(ed.view.state().has_marked_text())
+    assert_eq(ed.view.state().committed_text(), "hi")
+    assert_eq(ed.view.state().display_text(), "hi")
+    assert_eq(model.peek(), "hi")
+    assert_eq(changes.length(), changes_before)
+    assert_true(ed.view.state().can_undo())
+
+    ed_ref.val = None
+    model_ref.val = None
+    ignore(host.close().unwrap())
+    assert_true(host.diagnostics().is_all_strictly_clean())
+  }
+}
+
+///|
+test "REQ-03 (DEF-C1-01 negative): VSync coalesced same-frame external writes still enqueue pending_external_sync" {
+  // Negative A: One-way controlled editor (on_input never writes model).
+  // Between step 1 ("n" -> display "hellon") and step 2 ("ni" -> display "helloni")
+  // in the same VSync frame, external code writes "hellon" (equal to step 1's after_display) ->
+  // MUST enqueue pending_external_sync and take effect on Escape cancel.
+  {
+    let model_ref : Ref[@delta.Atom[String]?] = Ref(None)
+    let rev_ref : Ref[@delta.Atom[Int32]?] = Ref(None)
+    let ed_ref : Ref[@app.MountedTextEditor?] = Ref(None)
+
+    let host = @app.VirtualHost::new(
+      width=480.0,
+      height=200.0,
+      platform=@focus.PlatformKind::MacOS,
+      ctx => {
+        let model = ctx.atom("hello")
+        let rev = ctx.atom(0)
+        model_ref.val = Some(model)
+        rev_ref.val = Some(rev)
+        let ed = @app.text_editor(
+            ctx,
+            initial_text="",
+            config=@editor.EditorConfig::new(single_line=true),
+            focused=true,
+          )
+          ..bind_value(() => {
+            ignore(rev.get())
+            model.get()
+          })
+          ..on_input(_ => ())
+          .handle()
+        ed_ref.val = Some(ed)
+      },
+    )
+
+    let model = model_ref.val.unwrap()
+    let rev = rev_ref.val.unwrap()
+    let ed = ed_ref.val.unwrap()
+    let sess = host.app_session()
+    let pool = host.text_pool()
+    ed.view.set_caret(5)
+
+    // Sub-case A1: external write equals step 1's after_display ("hellon").
+    ignore(
+      sess.dispatch_event_only(
+        @wire.HostEvent::ImeSetMarkedText(
+          text="n",
+          sub_sel_start=1,
+          sub_sel_len=0,
+          rep_start=-1,
+          rep_len=0,
+        ),
+        pool,
+      ),
+    )
+    model.set("hellon")
+    ignore(
+      sess.dispatch_event_only(
+        @wire.HostEvent::ImeSetMarkedText(
+          text="ni",
+          sub_sel_start=2,
+          sub_sel_len=0,
+          rep_start=-1,
+          rep_len=0,
+        ),
+        pool,
+      ),
+    )
+    ignore(host.render_frame())
+    assert_true(ed.view.state().pending_external_sync_version() is Some(_))
+    ignore(
+      host.send_event(echo_guard_key_down(@wire.KEY_CODE_ESCAPE)).unwrap(),
+    )
+    assert_eq(ed.view.state().committed_text(), "hellon")
+
+    // Sub-case A2: external auxiliary signal re-emits original bound value ("hellon")
+    // during same-frame multi-step IME on one-way controlled editor.
+    ed.view.set_caret(6)
+    ignore(host.send_event(echo_guard_char_down("!")).unwrap())
+    assert_eq(ed.view.state().committed_text(), "hellon!")
+    assert_eq(model.peek(), "hellon")
+    ignore(
+      sess.dispatch_event_only(
+        @wire.HostEvent::ImeSetMarkedText(
+          text="a",
+          sub_sel_start=1,
+          sub_sel_len=0,
+          rep_start=-1,
+          rep_len=0,
+        ),
+        pool,
+      ),
+    )
+    rev.set(1)
+    ignore(
+      sess.dispatch_event_only(
+        @wire.HostEvent::ImeSetMarkedText(
+          text="ab",
+          sub_sel_start=2,
+          sub_sel_len=0,
+          rep_start=-1,
+          rep_len=0,
+        ),
+        pool,
+      ),
+    )
+    ignore(host.render_frame())
+    assert_true(ed.view.state().pending_external_sync_version() is Some(_))
+    ignore(
+      host.send_event(echo_guard_key_down(@wire.KEY_CODE_ESCAPE)).unwrap(),
+    )
+    assert_eq(ed.view.state().committed_text(), "hellon")
+
+    ed_ref.val = None
+    model_ref.val = None
+    rev_ref.val = None
+    ignore(host.close().unwrap())
+    assert_true(host.diagnostics().is_all_strictly_clean())
+  }
+
+  // Negative B: Same VSync frame where step 1 writes X ("hini"), external code overwrites
+  // model to Y ("ext!" != X), and step 2 on_input leaves model at Y -> flush MUST enqueue Y!
+  // Also verifies next-frame external re-emit of X after flush still enqueues pending_external_sync.
+  {
+    let model_ref : Ref[@delta.Atom[String]?] = Ref(None)
+    let rev_ref : Ref[@delta.Atom[Int32]?] = Ref(None)
+    let allow_write_ref : Ref[Bool] = Ref(true)
+    let ed_ref : Ref[@app.MountedTextEditor?] = Ref(None)
+
+    let host = @app.VirtualHost::new(
+      width=480.0,
+      height=200.0,
+      platform=@focus.PlatformKind::MacOS,
+      ctx => {
+        let model = ctx.atom("hi")
+        let rev = ctx.atom(0)
+        model_ref.val = Some(model)
+        rev_ref.val = Some(rev)
+        let ed = @app.text_editor(
+            ctx,
+            initial_text="",
+            config=@editor.EditorConfig::new(single_line=true),
+            focused=true,
+          )
+          ..bind_value(() => {
+            ignore(rev.get())
+            model.get()
+          })
+          ..on_input(v => {
+            if allow_write_ref.val {
+              model.set(clamp_utf16_prefix(v, 4))
+            }
+          })
+          .handle()
+        ed_ref.val = Some(ed)
+      },
+    )
+
+    let model = model_ref.val.unwrap()
+    let rev = rev_ref.val.unwrap()
+    let ed = ed_ref.val.unwrap()
+    let sess = host.app_session()
+    let pool = host.text_pool()
+    ed.view.set_caret(2)
+
+    // Step 1 writes X = "hini".
+    allow_write_ref.val = true
+    ignore(
+      sess.dispatch_event_only(
+        @wire.HostEvent::ImeSetMarkedText(
+          text="nih",
+          sub_sel_start=3,
+          sub_sel_len=0,
+          rep_start=-1,
+          rep_len=0,
+        ),
+        pool,
+      ),
+    )
+    assert_eq(model.peek(), "hini")
+
+    // External code overwrites model to Y = "ext!" before step 2.
+    model.set("ext!")
+    allow_write_ref.val = false
+    ignore(
+      sess.dispatch_event_only(
+        @wire.HostEvent::ImeSetMarkedText(
+          text="niha",
+          sub_sel_start=4,
+          sub_sel_len=0,
+          rep_start=-1,
+          rep_len=0,
+        ),
+        pool,
+      ),
+    )
+    assert_eq(model.peek(), "ext!")
+
+    // Frame flush reads Y = "ext!" -> MUST NOT be swallowed; Escape lands on "ext!".
+    ignore(host.render_frame())
+    assert_true(ed.view.state().pending_external_sync_version() is Some(_))
+    ignore(
+      host.send_event(echo_guard_key_down(@wire.KEY_CODE_ESCAPE)).unwrap(),
+    )
+    assert_eq(ed.view.state().committed_text(), "ext!")
+
+    // Next-frame check: Frame 1 writes derived "ext!", flush clears echo;
+    // Frame 2 same-value clamp + external rev bump MUST NOT carry stale echo across frames.
+    model.set("hi")
+    ignore(host.send_event(@wire.HostEvent::IdleTick).unwrap())
+    ed.view.set_caret(2)
+    allow_write_ref.val = true
+    ignore(
+      host
+      .send_event(
+        @wire.HostEvent::ImeSetMarkedText(
+          text="nih",
+          sub_sel_start=3,
+          sub_sel_len=0,
+          rep_start=-1,
+          rep_len=0,
+        ),
+      )
+      .unwrap(),
+    )
+    assert_eq(model.peek(), "hini")
+    assert_eq(ed.view.state().pending_external_sync_version(), None)
+
+    // Frame 2 (after Frame 1 flush cleared all echoes): same-value clamp + external rev signal.
+    ignore(
+      sess.dispatch_event_only(
+        @wire.HostEvent::ImeSetMarkedText(
+          text="niha",
+          sub_sel_start=4,
+          sub_sel_len=0,
+          rep_start=-1,
+          rep_len=0,
+        ),
+        pool,
+      ),
+    )
+    rev.set(1)
+    ignore(host.render_frame())
+    assert_true(ed.view.state().pending_external_sync_version() is Some(_))
+    ignore(
+      host.send_event(echo_guard_key_down(@wire.KEY_CODE_ESCAPE)).unwrap(),
+    )
+    assert_eq(ed.view.state().committed_text(), "hini")
+
+    ed_ref.val = None
+    model_ref.val = None
+    rev_ref.val = None
+    ignore(host.close().unwrap())
+    assert_true(host.diagnostics().is_all_strictly_clean())
+  }
+}

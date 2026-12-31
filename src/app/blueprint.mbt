@@ -123,6 +123,7 @@ priv struct ImeOnInputEcho {
   edit_version : Int64
   primary : String
   mut derived : String?
+  mut written_bound : String?
 }
 
 ///|
@@ -413,6 +414,10 @@ fn AppCore::invoke_ime_on_input_with_echo(
     ignore(ed.on_input.call(after_display))
     return
   }
+  let prev_written_bound : String? = match ed.last_ime_on_input_echo.val {
+    Some(prev) => prev.written_bound
+    None => None
+  }
   let pre_bound : String? = match ed.bind_value_getter.get() {
     Some(getter) => Some(self.rt.untrack(getter))
     None => None
@@ -421,10 +426,20 @@ fn AppCore::invoke_ime_on_input_with_echo(
     ed.last_ime_on_input_echo.val = None
     return
   }
+  let carried_bound : String? = match (prev_written_bound, pre_bound) {
+    (Some(prev_written), Some(before_val)) if prev_written == before_val =>
+      Some(prev_written)
+    _ => None
+  }
+  let initial_derived : String? = match carried_bound {
+    Some(v) if v != after_display => Some(v)
+    _ => None
+  }
   ed.last_ime_on_input_echo.val = Some({
     edit_version,
     primary: after_display,
-    derived: None,
+    derived: initial_derived,
+    written_bound: carried_bound,
   })
   ignore(ed.on_input.call(after_display))
   if self.disposed || !ed.view.is_alive() {
@@ -452,12 +467,16 @@ fn AppCore::invoke_ime_on_input_with_echo(
         ed.last_ime_on_input_echo.val = None
         return
       }
-      if check_st.edit_version() == edit_version &&
-        post_val != before_val &&
-        post_val != after_display {
+      if check_st.edit_version() == edit_version && post_val != before_val {
         match ed.last_ime_on_input_echo.val {
-          Some(cur_echo) if cur_echo.edit_version == edit_version =>
-            cur_echo.derived = Some(post_val)
+          Some(cur_echo) if cur_echo.edit_version == edit_version => {
+            cur_echo.written_bound = Some(post_val)
+            cur_echo.derived = if post_val != after_display {
+              Some(post_val)
+            } else {
+              None
+            }
+          }
           _ => ()
         }
       }

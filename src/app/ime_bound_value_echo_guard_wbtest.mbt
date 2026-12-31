@@ -224,6 +224,7 @@ test "wb REQ-01: last_ime_on_input_echo clears across unmarkText, sync_editor_in
     edit_version: ed.view.state().edit_version(),
     primary: "helloabc",
     derived: None,
+    written_bound: None,
   })
   ignore(sess.dispatch_event_only(@wire.HostEvent::ImeUnmarkText, pool))
   assert_no_echo(reg.last_ime_on_input_echo.val)
@@ -307,6 +308,7 @@ test "wb REQ-01: last_ime_on_input_echo clears across unmarkText, sync_editor_in
     edit_version: ed.view.state().edit_version(),
     primary: "pending",
     derived: Some("pend"),
+    written_bound: Some("pend"),
   })
   assert_true(reg.last_ime_on_input_echo.val is Some(_))
 
@@ -383,8 +385,8 @@ test "wb REQ-03: derived echo is populated before flush only when post_bound != 
   assert_no_echo(reg.last_ime_on_input_echo.val)
   assert_eq(ed.view.state().pending_external_sync_version(), None)
 
-  // Step 3: Next IME update whose clamped value equals pre_bound ("hini" -> "hini")
-  //         must NOT record derived (post_bound == pre_bound).
+  // Step 3: Next frame (after flush cleared echo) IME update whose clamped value equals
+  //         pre_bound ("hini" -> "hini") must NOT record derived (post_bound == pre_bound).
   ignore(
     sess.dispatch_event_only(
       @wire.HostEvent::ImeSetMarkedText(
@@ -402,6 +404,49 @@ test "wb REQ-03: derived echo is populated before flush only when post_bound != 
     ed.view.state().edit_version(),
     "hiniha",
     None,
+  )
+  ignore(host.render_frame())
+  assert_no_echo(reg.last_ime_on_input_echo.val)
+  assert_eq(ed.view.state().pending_external_sync_version(), None)
+
+  // Step 4 (DEF-C1-01): Same un-flushed VSync frame multi-step carries written_bound
+  //         from step 1 ("zh" -> "hizh") into step 2 ("zho" -> "hizh") as derived,
+  //         and clears immediately on flush.
+  ignore(
+    sess.dispatch_event_only(
+      @wire.HostEvent::ImeSetMarkedText(
+        text="zh",
+        sub_sel_start=2,
+        sub_sel_len=0,
+        rep_start=-1,
+        rep_len=0,
+      ),
+      pool,
+    ),
+  )
+  assert_echo(
+    reg.last_ime_on_input_echo.val,
+    ed.view.state().edit_version(),
+    "hizh",
+    None,
+  )
+  ignore(
+    sess.dispatch_event_only(
+      @wire.HostEvent::ImeSetMarkedText(
+        text="zho",
+        sub_sel_start=3,
+        sub_sel_len=0,
+        rep_start=-1,
+        rep_len=0,
+      ),
+      pool,
+    ),
+  )
+  assert_echo(
+    reg.last_ime_on_input_echo.val,
+    ed.view.state().edit_version(),
+    "hizho",
+    Some("hizh"),
   )
   ignore(host.render_frame())
   assert_no_echo(reg.last_ime_on_input_echo.val)
