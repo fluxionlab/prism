@@ -218,6 +218,7 @@ priv struct AppCore {
   probe_hooks : Array[ProbeHookEntry]
   workspace_hooks : Array[WorkspaceHookEntry]
   pre_a11y_hooks : Array[HookEntry]
+  post_layout_hooks : Array[HookEntry]
   close_interceptors : Array[CloseInterceptorEntry]
   child_popup_dismiss_handlers : Array[ChildPopupDismissEntry]
   user_timers : Array[UserTimerEntry]
@@ -1328,6 +1329,31 @@ fn AppCore::advance_clock(self : AppCore, now_ms : Int64) -> Bool {
     changed = self.step_timers_and_animations_at_current_clock()
   })
   changed
+}
+
+///|
+fn AppCore::register_post_layout_hook(
+  self : AppCore,
+  scope : @delta.OwnerScope,
+  cb : () -> Unit,
+) -> Unit {
+  if !scope.is_alive() || self.disposed {
+    return
+  }
+  let id = self.next_hook_id
+  self.next_hook_id = id + 1
+  let scoped_cb = @delta.ScopedAction::new(self.rt, cb, owner=scope)
+  self.post_layout_hooks.push({ id, cb: scoped_cb })
+  scope.on_cleanup(() => {
+    scoped_cb.clear()
+    for i = 0; i < self.post_layout_hooks.length(); i = i + 1 {
+      if self.post_layout_hooks[i].id == id {
+        ignore(self.post_layout_hooks.remove(i))
+        scrub_removed_array_tail(self.post_layout_hooks)
+        break
+      }
+    }
+  })
 }
 
 ///|
@@ -3486,14 +3512,67 @@ pub struct ButtonBuilder {
   priv enabled_cursor : Ref[@wire.CursorKind]
   priv radii_ref : Ref[@locus.CornerRadii]
   priv stroke_ref : Ref[@locus.StrokeStyle?]
+  priv clip_enabled_ref : Ref[Bool]
+  priv post_layout_clip_registered : Ref[Bool]
   priv focus_on_click_ref : Ref[Bool]
   priv click_handler : @delta.ScopedAction
+}
+
+///|
+fn desired_button_clip(
+  scene : @locus.SceneGraph,
+  scene_node : @locus.SceneNodeId,
+  clip_enabled : Bool,
+  radii : @locus.CornerRadii,
+) -> @locus.ClipShape {
+  if !clip_enabled || !scene_node.is_valid() {
+    return @locus.ClipShape::none()
+  }
+  match scene.rect(scene_node) {
+    Some(r) if r.width() > 0.0 &&
+      r.height() > 0.0 &&
+      !r.width().is_inf() &&
+      !r.height().is_inf() => {
+      let local_rect = @locus.Rect::new(0.0, 0.0, r.width(), r.height())
+      if !radii.is_zero() {
+        @locus.ClipShape::rounded_rect(
+          @locus.RoundedRect::new(local_rect, radii),
+        )
+      } else {
+        @locus.ClipShape::rect(local_rect)
+      }
+    }
+    _ => @locus.ClipShape::none()
+  }
+}
+
+///|
+fn sync_button_clip(
+  scene : @locus.SceneGraph,
+  scene_node : @locus.SceneNodeId,
+  clip_enabled : Bool,
+  radii : @locus.CornerRadii,
+) -> Unit {
+  if !scene_node.is_valid() {
+    return
+  }
+  match scene.visual(scene_node) {
+    Some(current_visual) => {
+      let desired = desired_button_clip(scene, scene_node, clip_enabled, radii)
+      if current_visual.clip() != desired {
+        ignore(scene.set_visual(scene_node, current_visual.with_clip(desired)))
+      }
+    }
+    None => ()
+  }
 }
 
 ///|
 fn ButtonBuilder::install_visual_binding(self : ButtonBuilder) -> Unit {
   match self.scope {
     Some(scope) if scope.is_alive() && self.scene_node.is_valid() => {
+      let scene = self.core.scene
+      let scene_node = self.scene_node
       let hovered = self.hovered
       let pressed = self.pressed
       let disabled_atom = self.disabled_state
@@ -3507,9 +3586,10 @@ fn ButtonBuilder::install_visual_binding(self : ButtonBuilder) -> Unit {
       let disabled_fn = self.disabled_color_fn
       let radii = self.radii_ref
       let stroke = self.stroke_ref
+      let clip_enabled = self.clip_enabled_ref
       ignore(
-        self.core.scene.bind_visual(
-          self.scene_node,
+        scene.bind_visual(
+          scene_node,
           () => {
             let is_disabled = disabled_atom.get()
             let is_pressed = pressed.get()
@@ -3540,6 +3620,12 @@ fn ButtonBuilder::install_visual_binding(self : ButtonBuilder) -> Unit {
                 fill_color,
                 radii=radii.val,
                 stroke=stroke.val,
+              ),
+              clip=desired_button_clip(
+                scene,
+                scene_node,
+                clip_enabled.val,
+                radii.val,
               ),
             )
           },
@@ -3624,6 +3710,8 @@ pub fn button(
   let enabled_cursor = Ref(@wire.CursorKind::PointingHand)
   let radii_ref = Ref(@locus.CornerRadii::uniform(6.0))
   let stroke_ref : Ref[@locus.StrokeStyle?] = Ref(None)
+  let clip_enabled_ref = Ref(false)
+  let post_layout_clip_registered = Ref(false)
   let disabled_effect : Ref[@delta.EffectHandle?] = Ref(None)
   let a11y_id_ref = Ref("")
   let a11y_effect : Ref[@delta.EffectHandle?] = Ref(None)
@@ -3835,6 +3923,8 @@ pub fn button(
         enabled_cursor,
         radii_ref,
         stroke_ref,
+        clip_enabled_ref,
+        post_layout_clip_registered,
         focus_on_click_ref,
         click_handler,
       }
@@ -3882,6 +3972,8 @@ pub fn button(
         enabled_cursor,
         radii_ref,
         stroke_ref,
+        clip_enabled_ref,
+        post_layout_clip_registered,
         focus_on_click_ref,
         click_handler: @delta.ScopedAction::empty(ctx.core.rt, owner=ctx.owner),
       }
@@ -3994,6 +4086,16 @@ pub fn ButtonBuilder::bind_text_color(
 }
 
 ///|
+/// Sets a static `@layout.BoxStyle` on this button's internal label element
+/// (e.g. single-line shrink/truncation constraints inside a fixed-width button).
+pub fn ButtonBuilder::label_style(
+  self : ButtonBuilder,
+  s : @layout.BoxStyle,
+) -> Unit {
+  self.label_builder.style(s)
+}
+
+///|
 /// Sets corner radii on this button.
 pub fn ButtonBuilder::radii(
   self : ButtonBuilder,
@@ -4001,6 +4103,34 @@ pub fn ButtonBuilder::radii(
 ) -> Unit {
   self.radii_ref.val = r
   self.install_visual_binding()
+}
+
+///|
+/// Controls whether this button clips its children to its resolved layout box
+/// and corner radii (default `false`).
+pub fn ButtonBuilder::clip(self : ButtonBuilder, enabled : Bool) -> Unit {
+  self.clip_enabled_ref.val = enabled
+  match self.scope {
+    Some(scope) if scope.is_alive() && self.scene_node.is_valid() => {
+      if enabled && !self.post_layout_clip_registered.val {
+        self.post_layout_clip_registered.val = true
+        let scene = self.core.scene
+        let scene_node = self.scene_node
+        let clip_enabled = self.clip_enabled_ref
+        let radii = self.radii_ref
+        self.core.register_post_layout_hook(scope, () => {
+          sync_button_clip(scene, scene_node, clip_enabled.val, radii.val)
+        })
+      }
+      sync_button_clip(
+        self.core.scene,
+        self.scene_node,
+        self.clip_enabled_ref.val,
+        self.radii_ref.val,
+      )
+    }
+    _ => ()
+  }
 }
 
 ///|

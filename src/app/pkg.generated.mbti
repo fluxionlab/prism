@@ -271,6 +271,7 @@ pub fn ButtonBuilder::bind_disabled(Self, () -> Bool) -> Unit
 pub fn ButtonBuilder::bind_normal_color(Self, () -> @math.Color) -> Unit
 pub fn ButtonBuilder::bind_style(Self, () -> @style.BoxStyle) -> Unit
 pub fn ButtonBuilder::bind_text_color(Self, () -> @math.Color) -> Unit
+pub fn ButtonBuilder::clip(Self, Bool) -> Unit
 pub fn ButtonBuilder::colors(Self, normal~ : @math.Color, hover~ : @math.Color, pressed~ : @math.Color) -> Unit
 pub fn ButtonBuilder::cursor(Self, @wire.CursorKind) -> Unit
 pub fn ButtonBuilder::disabled(Self, Bool) -> Unit
@@ -279,6 +280,7 @@ pub fn ButtonBuilder::focus_node(Self) -> @focus.FocusId
 pub fn ButtonBuilder::focus_on_click(Self, Bool) -> Unit
 pub fn ButtonBuilder::focusable(Self, key? : String, parent? : @focus.FocusId, tab_index? : Int32) -> Unit
 pub fn ButtonBuilder::handle(Self) -> Self
+pub fn ButtonBuilder::label_style(Self, @style.BoxStyle) -> Unit
 pub fn ButtonBuilder::layout_node(Self) -> @geom.LayoutNodeId
 pub fn ButtonBuilder::mount(Self) -> Unit
 pub fn ButtonBuilder::on_click(Self, () -> Unit) -> Unit

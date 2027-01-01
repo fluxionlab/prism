@@ -471,6 +471,7 @@ pub fn AppSession::new_with_runtime(
     probe_hooks: [],
     workspace_hooks: [],
     pre_a11y_hooks: [],
+    post_layout_hooks: [],
     close_interceptors: [],
     child_popup_dismiss_handlers: [],
     user_timers: [],
@@ -1078,6 +1079,12 @@ fn AppSession::compute_layout_with_convergence(
     let snapshot = self.core.virtual_containers.copy()
     for entry in snapshot {
       ignore(entry.clear_target_fn.run())
+    }
+  }
+  if totals.patches > 0L && !self.core.post_layout_hooks.is_empty() {
+    let snapshot = self.core.post_layout_hooks.copy()
+    for entry in snapshot {
+      ignore(entry.cb.run())
     }
   }
   totals
@@ -1999,6 +2006,11 @@ pub fn AppSession::destroy_wire(
     }
     self.core.pre_a11y_hooks.clear()
     self.core.pre_a11y_hooks.shrink_to_fit()
+    for entry in self.core.post_layout_hooks {
+      entry.cb.clear()
+    }
+    self.core.post_layout_hooks.clear()
+    self.core.post_layout_hooks.shrink_to_fit()
     for entry in self.core.close_interceptors {
       entry.cb.clear()
     }
@@ -2464,6 +2476,7 @@ pub fn AppSession::diagnostics(self : AppSession) -> SessionDiagnostics {
     self.core.probe_hooks.length() +
     self.core.workspace_hooks.length() +
     self.core.pre_a11y_hooks.length() +
+    self.core.post_layout_hooks.length() +
     self.core.close_interceptors.length() +
     self.core.child_popup_dismiss_handlers.length() +
     self.core.user_timers.length() +

@@ -1099,13 +1099,23 @@ pub fn FocusManager::find_by_scene_node(
   if !scene_node.is_valid() {
     return None
   }
-  let mut found : FocusId? = None
+  let mut focusable_match : FocusId? = None
+  let mut fallback_match : FocusId? = None
   self.nodes.each_alive((idx, gen, entry) => {
-    if found is None && entry.scene_node == Some(scene_node) {
-      found = Some({ index: idx, gen })
+    if entry.scene_node == Some(scene_node) {
+      if entry.focusable {
+        if focusable_match is None {
+          focusable_match = Some({ index: idx, gen })
+        }
+      } else if fallback_match is None {
+        fallback_match = Some({ index: idx, gen })
+      }
     }
   })
-  found
+  match focusable_match {
+    Some(_) => focusable_match
+    None => fallback_match
+  }
 }
 
 ///|

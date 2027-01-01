@@ -343,6 +343,27 @@ pub fn A11yTree::find_by_focus_node(
 }
 
 ///|
+/// Returns the valid `@locus.SceneNodeId` linked to live accessibility node `id`,
+/// or `None` if the tree is disposed, `id` is invalid/unregistered, or no valid
+/// scene node is linked.
+pub fn A11yTree::scene_node(
+  self : A11yTree,
+  id : A11yNodeId,
+) -> @locus.SceneNodeId? {
+  if self.disposed || !id.is_valid() {
+    return None
+  }
+  match self.nodes.get(id.raw) {
+    Some(entry) =>
+      match entry.scene_node {
+        Some(sn) if sn.is_valid() => Some(sn)
+        _ => None
+      }
+    None => None
+  }
+}
+
+///|
 /// Forces the next `sync()` to emit a `full_reset` patch containing all alive nodes.
 pub fn A11yTree::request_full_reset(self : A11yTree) -> Unit {
   if !self.disposed {

@@ -227,6 +227,7 @@ pub fn A11yTree::reorder_children(Self, A11yNodeId, Array[A11yNodeId]) -> Bool
 pub fn A11yTree::reparent_node(Self, A11yNodeId, A11yNodeId, index? : Int32) -> Bool
 pub fn A11yTree::request_full_reset(Self) -> Unit
 pub fn A11yTree::root_id(Self) -> A11yNodeId
+pub fn A11yTree::scene_node(Self, A11yNodeId) -> @math.SceneNodeId?
 pub fn A11yTree::seq(Self) -> Int32
 pub fn A11yTree::set_action_mask(Self, A11yNodeId, Int32) -> Bool
 pub fn A11yTree::set_bounds(Self, A11yNodeId, @math.Rect) -> Bool
