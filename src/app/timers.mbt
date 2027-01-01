@@ -207,6 +207,7 @@ fn AppCore::cancel_user_timers_for_scope(
   self : AppCore,
   sid : @delta.ScopeId,
 ) -> Unit {
+  let mut removed = false
   let mut i = self.user_timers.length() - 1
   while i >= 0 {
     let entry = self.user_timers[i]
@@ -214,8 +215,12 @@ fn AppCore::cancel_user_timers_for_scope(
       entry.active = false
       entry.callback.clear()
       ignore(self.user_timers.remove(i))
+      removed = true
     }
     i = i - 1
+  }
+  if removed {
+    scrub_removed_array_tail(self.user_timers)
   }
 }
 
@@ -309,6 +314,7 @@ fn AppCore::remove_user_timer_entry_by_id(self : AppCore, id : Int64) -> Unit {
   for i = 0; i < self.user_timers.length(); i = i + 1 {
     if self.user_timers[i].id == id {
       ignore(self.user_timers.remove(i))
+      scrub_removed_array_tail(self.user_timers)
       return
     }
   }
@@ -328,6 +334,7 @@ fn AppCore::cancel_user_timer(self : AppCore, id : Int64) -> Bool {
         entry.callback.clear()
       }
       ignore(self.user_timers.remove(i))
+      scrub_removed_array_tail(self.user_timers)
       return was_active
     }
   }
@@ -375,6 +382,7 @@ fn AppCore::find_next_due_user_timer_index(
 
 ///|
 fn AppCore::prune_dead_user_timers(self : AppCore) -> Unit {
+  let mut removed = false
   let mut i = self.user_timers.length() - 1
   while i >= 0 {
     let entry = self.user_timers[i]
@@ -384,8 +392,12 @@ fn AppCore::prune_dead_user_timers(self : AppCore) -> Unit {
         entry.callback.clear()
       }
       ignore(self.user_timers.remove(i))
+      removed = true
     }
     i = i - 1
+  }
+  if removed {
+    scrub_removed_array_tail(self.user_timers)
   }
 }
 
@@ -407,6 +419,7 @@ fn AppCore::step_user_timers(self : AppCore, effective_now : Int64) -> Bool {
       None => {
         entry.active = false
         ignore(self.user_timers.remove(idx))
+        scrub_removed_array_tail(self.user_timers)
         let ran = entry.callback.run()
         if entry.clear_callback_on_finish {
           entry.callback.clear()

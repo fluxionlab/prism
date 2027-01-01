@@ -2037,3 +2037,79 @@ test "REQ-02 (M-01.1): set_default_key_handler replacement, stale off_key safety
   assert_true(rt.diagnostics().is_clean())
   assert_true(foreign_rt.diagnostics().is_clean())
 }
+
+///|
+test "FocusManager::find_by_scene_node prefers alive focusable nodes over passive group nodes" {
+  let rt = @delta.Runtime::new()
+  let fm = @focus.FocusManager::new(rt)
+  let scene_a = @locus.SceneNodeId::from_u64((1UL << 32) | 101UL)
+  let scene_b = @locus.SceneNodeId::from_u64((1UL << 32) | 102UL)
+  let scene_unlinked = @locus.SceneNodeId::from_u64((1UL << 32) | 103UL)
+
+  // Invalid / unlinked scene nodes return None.
+  assert_eq(fm.find_by_scene_node(@locus.SceneNodeId::none()), None)
+  assert_eq(fm.find_by_scene_node(scene_unlinked), None)
+
+  // Case 1: Low-slot passive group node alone returns that passive node.
+  let passive_low = fm.register_node(
+    focusable=false,
+    scene_node=scene_a,
+    key="passive_low",
+  )
+  assert_true(passive_low.is_valid())
+  assert_eq(fm.find_by_scene_node(scene_a), Some(passive_low))
+
+  // Case 2: High-slot focusable node bound to the SAME scene node takes priority over passive_low.
+  let focusable_high = fm.register_node(
+    focusable=true,
+    scene_node=scene_a,
+    key="focusable_high",
+  )
+  assert_true(focusable_high.is_valid())
+  assert_true(focusable_high.index() > passive_low.index())
+  assert_eq(fm.find_by_scene_node(scene_a), Some(focusable_high))
+
+  // Case 3: A second focusable node at an even higher slot does not displace the first alive focusable match.
+  let focusable_second = fm.register_node(
+    focusable=true,
+    scene_node=scene_a,
+    key="focusable_second",
+  )
+  assert_eq(fm.find_by_scene_node(scene_a), Some(focusable_high))
+
+  // Case 4: Toggling focusable_high to passive promotes focusable_second; toggling both falls back to passive_low.
+  assert_true(fm.set_focusable(focusable_high, false))
+  assert_eq(fm.find_by_scene_node(scene_a), Some(focusable_second))
+  assert_true(fm.set_focusable(focusable_second, false))
+  assert_eq(fm.find_by_scene_node(scene_a), Some(passive_low))
+  assert_true(fm.set_focusable(focusable_high, true))
+  assert_eq(fm.find_by_scene_node(scene_a), Some(focusable_high))
+
+  // Case 5: Unregistering focusable nodes falls back to the surviving passive node.
+  assert_true(fm.unregister_node(focusable_high))
+  assert_true(fm.unregister_node(focusable_second))
+  assert_eq(fm.find_by_scene_node(scene_a), Some(passive_low))
+  assert_true(fm.unregister_node(passive_low))
+  assert_eq(fm.find_by_scene_node(scene_a), None)
+
+  // Case 6: Low-slot focusable + high-slot passive also returns the focusable node.
+  let focusable_low = fm.register_node(
+    focusable=true,
+    scene_node=scene_b,
+    key="focusable_low",
+  )
+  let passive_high = fm.register_node(
+    focusable=false,
+    scene_node=scene_b,
+    key="passive_high",
+  )
+  assert_eq(fm.find_by_scene_node(scene_b), Some(focusable_low))
+  assert_true(fm.unregister_node(focusable_low))
+  assert_eq(fm.find_by_scene_node(scene_b), Some(passive_high))
+
+  // Disposed manager returns None.
+  fm.dispose()
+  assert_eq(fm.find_by_scene_node(scene_b), None)
+  assert_true(fm.diagnostics().is_clean())
+  assert_true(rt.diagnostics().is_clean())
+}

@@ -743,6 +743,9 @@ pub fn ViewCtx::child_ctx(
     self.parent_focus,
     resolved_scope,
   )
+  if next_focus_parent.is_valid() && scene_parent.is_valid() {
+    ignore(core.focus.set_scene_node(next_focus_parent, Some(scene_parent)))
+  }
   resolved_scope.on_cleanup(() => {
     next_layout_slot.detach(core)
     next_scene_slot.detach(core)

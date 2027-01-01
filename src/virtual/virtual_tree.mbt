@@ -209,6 +209,12 @@ fn[K : Eq] array_remove_first(arr : Array[K], target : K) -> Bool {
     arr[i] = arr[i + 1]
   }
   ignore(arr.pop())
+  if arr.is_empty() ||
+    (arr.capacity() > 16 && arr.length() * 4 <= arr.capacity()) {
+    arr.shrink_to_fit()
+  } else {
+    arr.release_unused(placeholder=arr[0])
+  }
   true
 }
 

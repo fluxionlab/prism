@@ -471,6 +471,7 @@ pub fn AppSession::new_with_runtime(
     probe_hooks: [],
     workspace_hooks: [],
     pre_a11y_hooks: [],
+    post_layout_hooks: [],
     close_interceptors: [],
     child_popup_dismiss_handlers: [],
     user_timers: [],
@@ -1080,6 +1081,12 @@ fn AppSession::compute_layout_with_convergence(
       ignore(entry.clear_target_fn.run())
     }
   }
+  if totals.patches > 0L && !self.core.post_layout_hooks.is_empty() {
+    let snapshot = self.core.post_layout_hooks.copy()
+    for entry in snapshot {
+      ignore(entry.cb.run())
+    }
+  }
   totals
 }
 
@@ -1273,8 +1280,9 @@ pub fn AppSession::render_frame_wire(
   }
   // Run pre-sync accessibility hooks (e.g. virtual row indices & tree metadata)
   // and synchronize live mounted editors' text & UTF-16 selection into A11yTree.
-  for h in self.core.pre_a11y_hooks {
-    (h.cb)()
+  let pre_a11y_hooks = self.core.pre_a11y_hooks.copy()
+  for h in pre_a11y_hooks {
+    ignore(h.cb.run())
   }
   for ed in self.core.editors {
     if ed.a11y_node.is_valid() && ed.view.is_alive() {
@@ -1533,20 +1541,20 @@ pub fn AppSession::dispatch_event_only(
       TriggerClearLastNode => {
         let hooks = self.core.clear_hooks.copy()
         for h in hooks {
-          (h.cb)()
+          ignore(h.cb.run())
         }
       }
       TriggerVisualOnlyUpdate => {
         let hooks = self.core.visual_hooks.copy()
         for h in hooks {
-          (h.cb)()
+          ignore(h.cb.run())
         }
       }
       ProbeStep(step~) =>
         if step >= @wire.PROBE_STEP_MIN && step <= @wire.PROBE_STEP_MAX {
           let hooks = self.core.probe_hooks.copy()
           for h in hooks {
-            (h.cb)(step)
+            ignore(h.cb.call(step))
           }
         }
       PointerWheel(pointer_id~, x~, y~, delta_x~, delta_y~, modifiers~) => {
@@ -1696,7 +1704,10 @@ pub fn AppSession::dispatch_event_only(
       WorkspaceAction(action~, arg0~, arg1~) => {
         let hooks = self.core.workspace_hooks.copy()
         for h in hooks {
-          (h.cb)(action, arg0, arg1)
+          match h.cb.get() {
+            Some(f) => f(action, arg0, arg1)
+            None => ()
+          }
         }
       }
       ClipboardPaste(text~) =>
@@ -1957,39 +1968,74 @@ pub fn AppSession::destroy_wire(
       }
     }
     self.core.editors.clear()
+    self.core.editors.shrink_to_fit()
     self.core.overlay_layers.clear()
+    self.core.overlay_layers.shrink_to_fit()
     self.core.scroll_views.clear()
+    self.core.scroll_views.shrink_to_fit()
     self.core.tooltips.clear()
+    self.core.tooltips.shrink_to_fit()
     for entry in self.core.virtual_containers {
       entry.sync_fn.clear()
       entry.clear_target_fn.clear()
     }
     self.core.virtual_containers.clear()
+    self.core.virtual_containers.shrink_to_fit()
+    for entry in self.core.clear_hooks {
+      entry.cb.clear()
+    }
     self.core.clear_hooks.clear()
+    self.core.clear_hooks.shrink_to_fit()
+    for entry in self.core.visual_hooks {
+      entry.cb.clear()
+    }
     self.core.visual_hooks.clear()
+    self.core.visual_hooks.shrink_to_fit()
+    for entry in self.core.probe_hooks {
+      entry.cb.clear()
+    }
     self.core.probe_hooks.clear()
+    self.core.probe_hooks.shrink_to_fit()
+    for entry in self.core.workspace_hooks {
+      entry.cb.clear()
+    }
     self.core.workspace_hooks.clear()
+    self.core.workspace_hooks.shrink_to_fit()
+    for entry in self.core.pre_a11y_hooks {
+      entry.cb.clear()
+    }
     self.core.pre_a11y_hooks.clear()
+    self.core.pre_a11y_hooks.shrink_to_fit()
+    for entry in self.core.post_layout_hooks {
+      entry.cb.clear()
+    }
+    self.core.post_layout_hooks.clear()
+    self.core.post_layout_hooks.shrink_to_fit()
     for entry in self.core.close_interceptors {
       entry.cb.clear()
     }
     self.core.close_interceptors.clear()
+    self.core.close_interceptors.shrink_to_fit()
     for entry in self.core.child_popup_dismiss_handlers {
       entry.cb.clear()
     }
     self.core.child_popup_dismiss_handlers.clear()
+    self.core.child_popup_dismiss_handlers.shrink_to_fit()
     for entry in self.core.user_timers {
       entry.active = false
       entry.callback.clear()
     }
     self.core.user_timers.clear()
+    self.core.user_timers.shrink_to_fit()
     self.core.user_timer_scopes.clear()
     self.core.request_frame_hook.val = None
     self.core.lifecycle_hook.val = None
     self.core.lifecycle_requests.clear()
+    self.core.lifecycle_requests.shrink_to_fit()
     self.core.draining_lifecycle = false
     self.core.frame_requested = false
     self.core.captured_pointer_ids.clear()
+    self.core.captured_pointer_ids.shrink_to_fit()
     self.core.active_pointer_id = 0
     self.core.menu_bar_owner_gen = 0
     self.core.snapshot_provider.val = None
@@ -2130,6 +2176,7 @@ pub fn AppSession::drain_lifecycle_requests(
 ) -> Array[WindowLifecycleRequest] {
   let out = self.core.lifecycle_requests.copy()
   self.core.lifecycle_requests.clear()
+  self.core.lifecycle_requests.shrink_to_fit()
   out
 }
 
@@ -2429,6 +2476,7 @@ pub fn AppSession::diagnostics(self : AppSession) -> SessionDiagnostics {
     self.core.probe_hooks.length() +
     self.core.workspace_hooks.length() +
     self.core.pre_a11y_hooks.length() +
+    self.core.post_layout_hooks.length() +
     self.core.close_interceptors.length() +
     self.core.child_popup_dismiss_handlers.length() +
     self.core.user_timers.length() +

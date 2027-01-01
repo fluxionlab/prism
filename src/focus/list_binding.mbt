@@ -194,6 +194,7 @@ fn FocusManager::sync_binding_parent_order(
     }
   }
   target_arr.clear()
+  target_arr.shrink_to_fit()
   for i = 0; i < before.length(); i = i + 1 {
     target_arr.push(before[i])
   }
@@ -276,6 +277,7 @@ fn[T, K : Eq + Hash] apply_list_patches(
           next_keys.push(state.keys[i])
         }
         state.keys.clear()
+        state.keys.shrink_to_fit()
         for i = 0; i < next_keys.length(); i = i + 1 {
           state.keys.push(next_keys[i])
         }
@@ -291,6 +293,7 @@ fn[T, K : Eq + Hash] apply_list_patches(
       ReplaceAll(old_items~, new_items~) => {
         ignore(old_items)
         state.keys.clear()
+        state.keys.shrink_to_fit()
         for i = 0; i < new_items.length(); i = i + 1 {
           let item = new_items[i]
           let k = key_of(item)
@@ -301,6 +304,7 @@ fn[T, K : Eq + Hash] apply_list_patches(
       Clear(deleted~) => {
         ignore(deleted)
         state.keys.clear()
+        state.keys.shrink_to_fit()
       }
     }
   }
@@ -555,6 +559,7 @@ pub fn[T, K : Eq + Hash] FocusManager::bind_list(
     state.key_to_node.each((_, nid) => nodes_to_remove.push(nid))
     state.key_to_node.clear()
     state.keys.clear()
+    state.keys.shrink_to_fit()
     nodes_to_remove
   }
 

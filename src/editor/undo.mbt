@@ -17,6 +17,25 @@ priv struct UndoEntry {
 }
 
 ///|
+let empty_undo_entry : UndoEntry = {
+  before_text: "",
+  before_selection: TextSelection::caret(0),
+  after_text: "",
+  after_selection: TextSelection::caret(0),
+  kind: EditCoalesceKind::Atomic,
+}
+
+///|
+fn scrub_undo_array_tail(arr : Array[UndoEntry]) -> Unit {
+  if arr.is_empty() ||
+    (arr.capacity() > 16 && arr.length() * 4 <= arr.capacity()) {
+    arr.shrink_to_fit()
+  } else {
+    arr.release_unused(placeholder=empty_undo_entry)
+  }
+}
+
+///|
 priv struct UndoStack {
   max_history : Int32
   mut undo : Array[UndoEntry]
@@ -61,6 +80,7 @@ fn UndoStack::clear(self : UndoStack) -> Unit {
   self.undo = []
   self.undo_head = 0
   self.redo.clear()
+  self.redo.shrink_to_fit()
   self.can_coalesce = false
 }
 
@@ -87,6 +107,7 @@ fn UndoStack::record(
   kind : EditCoalesceKind,
 ) -> Unit {
   self.redo.clear()
+  self.redo.shrink_to_fit()
   if self.max_history <= 0 {
     self.can_coalesce = false
     return
@@ -118,7 +139,9 @@ fn UndoStack::record(
     kind,
   })
   if self.undo_len() > self.max_history {
-    self.undo_head = self.undo_head + 1
+    let old_head = self.undo_head
+    self.undo[old_head] = empty_undo_entry
+    self.undo_head = old_head + 1
     self.compact_if_needed()
   }
   self.can_coalesce = kind != EditCoalesceKind::Atomic
@@ -135,6 +158,8 @@ fn UndoStack::pop_undo(self : UndoStack) -> UndoEntry? {
       if self.undo.length() == self.undo_head {
         self.undo = []
         self.undo_head = 0
+      } else {
+        scrub_undo_array_tail(self.undo)
       }
       self.redo.push(entry)
       Some(entry)
@@ -148,10 +173,13 @@ fn UndoStack::pop_redo(self : UndoStack) -> UndoEntry? {
   self.can_coalesce = false
   match self.redo.pop() {
     Some(entry) => {
+      scrub_undo_array_tail(self.redo)
       if self.max_history > 0 {
         self.undo.push(entry)
         if self.undo_len() > self.max_history {
-          self.undo_head = self.undo_head + 1
+          let old_head = self.undo_head
+          self.undo[old_head] = empty_undo_entry
+          self.undo_head = old_head + 1
           self.compact_if_needed()
         }
       }

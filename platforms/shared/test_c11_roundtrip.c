@@ -11039,6 +11039,190 @@ static void test_m01_1_run_once_first_frame_lifecycle_drain(void) {
   printf("  [ok] m01_1_run_once_first_frame_lifecycle_drain (render_frame=8/8 dispatch_only=8/8 dispatch_event=6/6 fifo=OK reentrancy=OK)\n");
 }
 
+static void test_m03_1_c11_editor_multiwindow_160_rounds_rss_steady_state(void) {
+  CHECK_EQ_I32(prism_bridge_window_router_init(), PRISM_OK, "m03_1 c11 rss: router init");
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(6), PRISM_OK,
+               "m03_1 c11 rss: configure editor_reactivity_clipboard_probe_root (mode 6)");
+
+  const int32_t warmup_rounds = 20;
+  const int32_t segment_count = 4;
+  const int32_t rounds_per_segment = 40;
+  const int32_t total_measured_rounds = segment_count * rounds_per_segment;
+  const int32_t total_rounds = warmup_rounds + total_measured_rounds;
+
+  const uint16_t u16_x[1] = {'x'};
+  const uint16_t u16_ni[2] = {'n', 'i'};
+  const uint16_t u16_commit[1] = {'X'};
+  const uint16_t u16_draft[2] = {'z', 'z'};
+  const uint16_t u16_z[1] = {'z'};
+  const uint16_t u16_Z[1] = {'Z'};
+
+  uint64_t rss_seg[5];
+  memset(rss_seg, 0, sizeof(rss_seg));
+  int64_t total_shaped_alloc = 0;
+  int64_t total_shaped_release = 0;
+
+  for (int32_t r = 0; r < total_rounds; r++) {
+    int32_t use_windows = (r % 2 == 1);
+    int32_t platform = use_windows ? PRISM_PLATFORM_WINDOWS : PRISM_PLATFORM_MACOS;
+    int32_t primary_mod = use_windows ? PRISM_MODIFIER_CTRL : PRISM_MODIFIER_META;
+
+    mw_win_ctx_t wctx;
+    mw_win_ctx_init(&wctx, 1);
+    prism_window_callbacks_t wcb = mw_make_callbacks(&wctx);
+    uint64_t wh = PRISM_INVALID_WINDOW_HANDLE;
+    CHECK_EQ_I32(
+        prism_bridge_window_create_app_with_platform(480.0, 220.0, 1.0, platform, &wcb, &wh),
+        PRISM_OK,
+        "m03_1 c11 rss: create app window");
+    wctx.expected_handle = wh;
+    CHECK_EQ_I32(prism_bridge_window_active_count(), 1, "m03_1 c11 rss: 1 active window");
+
+    prism_window_interaction_callbacks_t icbs = mw_make_interaction_callbacks(&wctx);
+    CHECK_EQ_I32(prism_bridge_window_set_interaction_callbacks(wh, &icbs), PRISM_OK,
+                 "m03_1 c11 rss: set interaction cbs");
+
+    test_a11y_ctx_t actx;
+    test_a11y_ctx_init(&actx);
+    actx.expected_handle = wh;
+    prism_window_a11y_callbacks_t acbs = {&actx, test_cb_on_a11y_update};
+    CHECK_EQ_I32(prism_bridge_window_set_a11y_callbacks(wh, &acbs), PRISM_OK,
+                 "m03_1 c11 rss: set a11y cbs");
+
+    test_menu_ctx_t mctx;
+    test_menu_ctx_init(&mctx, wh);
+    prism_window_shell_callbacks_t scbs = {&mctx, test_on_menu_update};
+    CHECK_EQ_I32(prism_bridge_window_set_shell_callbacks(wh, &scbs), PRISM_OK,
+                 "m03_1 c11 rss: set shell cbs");
+
+    /* Frame 0 */
+    CHECK_EQ_I32(prism_bridge_window_render_frame(wh), PRISM_OK, "m03_1 c11 rss: render frame 0");
+    CHECK_EQ_I32(mw_commit_and_ack(wh, &wctx, NULL), PRISM_OK, "m03_1 c11 rss: ack frame 0");
+    CHECK(mw_find_drawn_id_by_ascii(&wctx, "ED_STATE C=init D=init CH=0 IN=0 SUB=0 BLK=0") > 0,
+          "m03_1 c11 rss: initial editor state drawn");
+
+    /* Text input + IME commit + IME cancel + Undo/Redo + Enter + programmatic bind_value */
+    prism_host_event_t ev;
+    ev = prism_event_key(PRISM_KEY_KIND_DOWN, PRISM_KEY_CODE_CHAR, 'x', 0, u16_x, 1);
+    CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "m03_1 c11 rss: type x");
+
+    ev = prism_event_ime_set_marked_text(u16_ni, 2, 2, 0, PRISM_IME_NO_REPLACEMENT, 0);
+    CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "m03_1 c11 rss: IME setMarkedText");
+    ev = prism_event_ime_insert_text(u16_commit, 1, PRISM_IME_NO_REPLACEMENT, 0);
+    CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "m03_1 c11 rss: IME insertText");
+
+    ev = prism_event_ime_set_marked_text(u16_draft, 2, 2, 0, PRISM_IME_NO_REPLACEMENT, 0);
+    CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "m03_1 c11 rss: IME draft");
+    ev = prism_event_ime_cancel_composition();
+    CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "m03_1 c11 rss: IME cancel");
+
+    ev = prism_event_key(PRISM_KEY_KIND_DOWN, PRISM_KEY_CODE_CHAR, 'z', primary_mod, u16_z, 1);
+    CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "m03_1 c11 rss: undo");
+    ev = prism_event_key(PRISM_KEY_KIND_DOWN, PRISM_KEY_CODE_CHAR, 'z',
+                         primary_mod | PRISM_MODIFIER_SHIFT, u16_Z, 1);
+    CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "m03_1 c11 rss: redo");
+
+    ev = prism_event_key(PRISM_KEY_KIND_DOWN, PRISM_KEY_CODE_ENTER, 0, 0, NULL, 0);
+    CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "m03_1 c11 rss: submit enter");
+
+    ev = prism_event_menu_command(940, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+    CHECK_EQ_I32(mw_send_and_ack(wh, &wctx, &ev), PRISM_OK, "m03_1 c11 rss: bind_value sync");
+    CHECK(mw_find_drawn_id_by_ascii(&wctx, "ED_STATE C=prog D=prog CH=4 IN=7 SUB=1 BLK=0") > 0,
+          "m03_1 c11 rss: post-interaction editor state verified");
+
+    /* Direct window destroy & strict cleanliness checks */
+    CHECK_EQ_I32(prism_bridge_window_destroy(wh), PRISM_OK, "m03_1 c11 rss: destroy window");
+    CHECK_EQ_I32(mw_apply_teardown_staged(&wctx), PRISM_OK, "m03_1 c11 rss: teardown staged");
+
+    prism_session_diagnostics_t diag;
+    CHECK_EQ_I32(prism_bridge_window_get_diagnostics(wh, &diag), PRISM_OK,
+                 "m03_1 c11 rss: window diagnostics");
+    CHECK_EQ_I32(diag.is_window_strictly_clean, 1, "m03_1 c11 rss: window strictly clean");
+    CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "m03_1 c11 rss: active windows == 0");
+    CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m03_1 c11 rss: runtime strictly clean");
+    CHECK_EQ_I32((int32_t)wctx.pool.active_count, 0, "m03_1 c11 rss: text pool active == 0");
+    CHECK_EQ_I32(wctx.pool.violation_count, 0, "m03_1 c11 rss: text pool violations == 0");
+    CHECK_EQ_I32(wctx.native_objects_live, 0, "m03_1 c11 rss: native objects live == 0");
+    CHECK_EQ_I32(prism_a11y_tree_live_count(&actx.tree), 0, "m03_1 c11 rss: a11y live == 0");
+    CHECK_EQ_I32(prism_menu_tree_live_count(&mctx.tree), 0, "m03_1 c11 rss: menu live == 0");
+    CHECK_EQ_I32(wctx.decode_errors + actx.apply_errors + mctx.apply_errors, 0,
+                 "m03_1 c11 rss: zero decode/apply errors");
+
+    total_shaped_alloc += (int64_t)wctx.pool.alloc_count;
+    total_shaped_release += (int64_t)wctx.pool.physical_release_count;
+
+    test_menu_ctx_deinit(&mctx);
+    test_a11y_ctx_deinit(&actx);
+    mw_win_ctx_deinit(&wctx);
+
+    int32_t done = r + 1;
+    if (done == warmup_rounds) {
+      rss_seg[0] = c11_sample_process_rss_bytes();
+    } else if (done > warmup_rounds && ((done - warmup_rounds) % rounds_per_segment) == 0) {
+      int32_t seg_idx = (done - warmup_rounds) / rounds_per_segment;
+      if (seg_idx >= 1 && seg_idx <= segment_count) {
+        rss_seg[seg_idx] = c11_sample_process_rss_bytes();
+      }
+    }
+  }
+
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(0), PRISM_OK,
+               "m03_1 c11 rss: reset external app mode 0");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "m03_1 c11 rss: final active_windows == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m03_1 c11 rss: final runtime_clean == 1");
+  CHECK(total_shaped_alloc > 0 && total_shaped_alloc == total_shaped_release,
+        "m03_1 c11 rss: shaped alloc == release");
+
+  for (int i = 0; i <= segment_count; i++) {
+    CHECK(rss_seg[i] > 0ULL, "m03_1 c11 rss: OS RSS sample must be > 0");
+  }
+  double seg_delta_mib[4];
+  for (int i = 0; i < segment_count; i++) {
+    seg_delta_mib[i] = ((double)rss_seg[i + 1] - (double)rss_seg[i]) / (1024.0 * 1024.0);
+  }
+  double total_delta_mib = ((double)rss_seg[4] - (double)rss_seg[0]) / (1024.0 * 1024.0);
+  int monotonic_ramp_4 =
+      (seg_delta_mib[0] > 1.5 && seg_delta_mib[1] > 1.5 &&
+       seg_delta_mib[2] > 1.5 && seg_delta_mib[3] > 1.5);
+  if (!(total_delta_mib < 8.0) || monotonic_ramp_4) {
+    fprintf(stderr,
+            "  [rss-fail] m03_1_c11_editor rss_mib=[base:%.2f,s1:%.2f,s2:%.2f,s3:%.2f,s4:%.2f] seg_delta_mib=[%.2f,%.2f,%.2f,%.2f] total_delta_mib=%.2f monotonic_ramp_4=%d\n",
+            (double)rss_seg[0] / (1024.0 * 1024.0),
+            (double)rss_seg[1] / (1024.0 * 1024.0),
+            (double)rss_seg[2] / (1024.0 * 1024.0),
+            (double)rss_seg[3] / (1024.0 * 1024.0),
+            (double)rss_seg[4] / (1024.0 * 1024.0),
+            seg_delta_mib[0],
+            seg_delta_mib[1],
+            seg_delta_mib[2],
+            seg_delta_mib[3],
+            total_delta_mib,
+            monotonic_ramp_4);
+  }
+  CHECK(total_delta_mib < 8.0, "m03_1 c11 rss: 4-segment total RSS delta < 8.0 MiB");
+  CHECK(!monotonic_ramp_4,
+        "m03_1 c11 rss: must not ramp monotonically > 1.5 MiB across all 4 segments");
+
+  printf("EDITOR_RSS_STEADY_STATE_C11_PASS warmup=%d segments=%dx%d total_rounds=%d shaped=%lld/%lld rss_mib=[base:%.2f,s1:%.2f,s2:%.2f,s3:%.2f,s4:%.2f] seg_delta_mib=[%.2f,%.2f,%.2f,%.2f] total_delta_mib=%.2f monotonic_ramp_4=%d active_windows=0 runtime_clean=1\n",
+         warmup_rounds,
+         segment_count,
+         rounds_per_segment,
+         total_measured_rounds,
+         (long long)total_shaped_alloc,
+         (long long)total_shaped_release,
+         (double)rss_seg[0] / (1024.0 * 1024.0),
+         (double)rss_seg[1] / (1024.0 * 1024.0),
+         (double)rss_seg[2] / (1024.0 * 1024.0),
+         (double)rss_seg[3] / (1024.0 * 1024.0),
+         (double)rss_seg[4] / (1024.0 * 1024.0),
+         seg_delta_mib[0],
+         seg_delta_mib[1],
+         seg_delta_mib[2],
+         seg_delta_mib[3],
+         total_delta_mib,
+         monotonic_ramp_4);
+}
+
 int main(void) {
   test_runtime_and_vtable_boundaries();
   test_utf16_embedded_nul_and_emoji_roundtrip();
@@ -11094,6 +11278,7 @@ int main(void) {
   test_m04_a11y_identifier_prma_roundtrip_unicode_and_adversarial();
   test_m01_1_run_once_first_frame_lifecycle_drain();
   test_m02_c11_endurance_200_rounds_and_rss_steady_state();
+  test_m03_1_c11_editor_multiwindow_160_rounds_rss_steady_state();
 
   prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
   prism_window_router_stats_t rstats = prism_bridge_window_get_router_stats();
@@ -11129,7 +11314,7 @@ int main(void) {
     fprintf(stderr, "C11_ROUNDTRIP_FAILED failures=%d\n", g_failures);
     return 1;
   }
-  printf("C11_ROUNDTRIP_PASS tests=54 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0 slot_live=0\n",
+  printf("C11_ROUNDTRIP_PASS tests=55 moonbit_init=%lld bytes_rc=%lld/%lld active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0 slot_live=0\n",
          (long long)rc.moonbit_init_calls,
          (long long)rc.bytes_alloc_count,
          (long long)rc.bytes_decref_count);

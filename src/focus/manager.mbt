@@ -420,6 +420,7 @@ fn FocusManager::settle_pending_removal_fallback(self : FocusManager) -> Unit {
   self.pending_removal_fallback = None
   let blur_callbacks = self.pending_removal_blur_callbacks.copy()
   self.pending_removal_blur_callbacks.clear()
+  self.pending_removal_blur_callbacks.shrink_to_fit()
   match self.focused {
     Some(cur) if self.is_effectively_focusable(cur) => {
       for i = 0; i < blur_callbacks.length(); i = i + 1 {
@@ -941,6 +942,7 @@ fn FocusManager::remove_node_internal(
             if self.pending_removal_fallback is Some(_) {
               let stale_blurs = self.pending_removal_blur_callbacks.copy()
               self.pending_removal_blur_callbacks.clear()
+              self.pending_removal_blur_callbacks.shrink_to_fit()
               for i = 0; i < stale_blurs.length(); i = i + 1 {
                 let (_, cb) = stale_blurs[i]
                 cb(FocusChangeKind::Blur)
@@ -955,6 +957,7 @@ fn FocusManager::remove_node_internal(
               slot_root: self.current_deferred_slot_root(),
             })
             self.pending_removal_blur_callbacks.clear()
+            self.pending_removal_blur_callbacks.shrink_to_fit()
             for i = 0; i < blur_callbacks.length(); i = i + 1 {
               self.pending_removal_blur_callbacks.push(blur_callbacks[i])
             }
@@ -1096,13 +1099,23 @@ pub fn FocusManager::find_by_scene_node(
   if !scene_node.is_valid() {
     return None
   }
-  let mut found : FocusId? = None
+  let mut focusable_match : FocusId? = None
+  let mut fallback_match : FocusId? = None
   self.nodes.each_alive((idx, gen, entry) => {
-    if found is None && entry.scene_node == Some(scene_node) {
-      found = Some({ index: idx, gen })
+    if entry.scene_node == Some(scene_node) {
+      if entry.focusable {
+        if focusable_match is None {
+          focusable_match = Some({ index: idx, gen })
+        }
+      } else if fallback_match is None {
+        fallback_match = Some({ index: idx, gen })
+      }
     }
   })
-  found
+  match focusable_match {
+    Some(_) => focusable_match
+    None => fallback_match
+  }
 }
 
 ///|
@@ -1475,6 +1488,7 @@ fn FocusManager::set_focus_internal(
       self.pending_removal_fallback = None
       let blur_cbs = self.pending_removal_blur_callbacks.copy()
       self.pending_removal_blur_callbacks.clear()
+      self.pending_removal_blur_callbacks.shrink_to_fit()
       self.finish_removed_focus_transition(
         pending.prev_focused,
         blur_cbs,
@@ -3579,6 +3593,7 @@ pub fn FocusManager::dispose(self : FocusManager) -> Unit {
 
   let removed_focus_listeners = self.focus_listeners.clear()
   self.global_focus_listeners.clear()
+  self.global_focus_listeners.shrink_to_fit()
   self.node_focus_listeners.clear()
   for i = 0; i < removed_focus_listeners.length(); i = i + 1 {
     match removed_focus_listeners[i].scope_id {
@@ -3605,6 +3620,7 @@ pub fn FocusManager::dispose(self : FocusManager) -> Unit {
 
   let removed_traps = self.traps.clear()
   self.trap_stack.clear()
+  self.trap_stack.shrink_to_fit()
   for i = 0; i < removed_traps.length(); i = i + 1 {
     match removed_traps[i].scope_id {
       Some(sid) => {
@@ -3618,6 +3634,7 @@ pub fn FocusManager::dispose(self : FocusManager) -> Unit {
 
   let removed_nodes = self.nodes.clear()
   self.root_children.clear()
+  self.root_children.shrink_to_fit()
   for i = 0; i < removed_nodes.length(); i = i + 1 {
     match removed_nodes[i].scope_id {
       Some(sid) => {
@@ -3634,8 +3651,10 @@ pub fn FocusManager::dispose(self : FocusManager) -> Unit {
   self.is_ime_composing_fn = None
   self.pending_removal_fallback = None
   self.pending_removal_blur_callbacks.clear()
+  self.pending_removal_blur_callbacks.shrink_to_fit()
   self.deferred_removal_depth = 0
   self.deferred_slot_roots.clear()
+  self.deferred_slot_roots.shrink_to_fit()
 
   self.focused = None
   self.active_child_scopes = 0

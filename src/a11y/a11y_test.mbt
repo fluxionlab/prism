@@ -1088,3 +1088,80 @@ test "M-02.1 A11Y_STATE_SECURE bitmask (128), A11yNodeOptions secure, is_secure 
   assert_true(tree.diagnostics().is_clean())
   assert_true(rt.diagnostics().is_clean())
 }
+
+///|
+test "A11yTree::scene_node returns valid linked SceneNodeId and None for unlinked, invalid, removed, or disposed nodes" {
+  let rt = @delta.Runtime::new()
+  let scene = @locus.scene_graph(rt)
+  let tree = @a11y.A11yTree::new(rt, name="SceneLink Window")
+
+  let sn1 = scene.create_node()
+  let sn2 = scene.create_node()
+  assert_true(sn1.is_valid())
+  assert_true(sn2.is_valid())
+
+  let linked_id = tree.register_node(
+    @a11y.A11yNodeOptions::new(
+      @a11y.A11yRole::Button,
+      name="Linked",
+      scene_node=sn1,
+    ),
+  )
+  let unlinked_id = tree.register_node(
+    @a11y.A11yNodeOptions::new(@a11y.A11yRole::Button, name="Unlinked"),
+  )
+  let invalid_sn_id = tree.register_node(
+    @a11y.A11yNodeOptions::new(
+      @a11y.A11yRole::Button,
+      name="InvalidScene",
+      scene_node=@locus.SceneNodeId::none(),
+    ),
+  )
+  let child_scope = rt.create_scope()
+  let scoped_id = tree.register_node(
+    @a11y.A11yNodeOptions::new(
+      @a11y.A11yRole::Button,
+      name="Scoped",
+      scene_node=sn2,
+    ),
+    scope=child_scope,
+  )
+
+  // Alive nodes return Some(sn) iff linked to a valid SceneNodeId.
+  assert_eq(tree.scene_node(linked_id), Some(sn1))
+  assert_eq(tree.scene_node(unlinked_id), None)
+  assert_eq(tree.scene_node(invalid_sn_id), None)
+  assert_eq(tree.scene_node(scoped_id), Some(sn2))
+  assert_eq(tree.scene_node(tree.root_id()), None)
+
+  // Invalid / unknown A11yNodeId returns None.
+  assert_eq(tree.scene_node(@a11y.A11yNodeId::none()), None)
+  assert_eq(tree.scene_node(@a11y.A11yNodeId::from_raw(9999).unwrap()), None)
+
+  // set_scene_node updates and unlinks cleanly.
+  assert_true(tree.set_scene_node(unlinked_id, Some(sn2)))
+  assert_eq(tree.scene_node(unlinked_id), Some(sn2))
+  assert_true(tree.set_scene_node(unlinked_id, Some(@locus.SceneNodeId::none())))
+  assert_eq(tree.scene_node(unlinked_id), None)
+  assert_true(tree.set_scene_node(linked_id, Some(sn2)))
+  assert_eq(tree.scene_node(linked_id), Some(sn2))
+  assert_true(tree.set_scene_node(linked_id, None))
+  assert_eq(tree.scene_node(linked_id), None)
+  assert_true(tree.set_scene_node(linked_id, Some(sn1)))
+  assert_eq(tree.scene_node(linked_id), Some(sn1))
+
+  // Scope disposal and explicit unregister both yield None.
+  child_scope.dispose()
+  assert_eq(tree.scene_node(scoped_id), None)
+  assert_true(tree.unregister_node(unlinked_id))
+  assert_eq(tree.scene_node(unlinked_id), None)
+
+  // Tree disposal yields None even for previously linked live nodes.
+  tree.dispose()
+  assert_eq(tree.scene_node(linked_id), None)
+  assert_eq(tree.scene_node(tree.root_id()), None)
+  scene.dispose()
+  assert_true(tree.diagnostics().is_clean())
+  assert_true(scene.diagnostics().is_strictly_clean())
+  assert_true(rt.diagnostics().is_clean())
+}

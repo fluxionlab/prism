@@ -90,9 +90,35 @@ test "wb rc-cleanup: VirtualList and VirtualTree clear all closure slots on Owne
   assert_true(vtree.inner_list.external_pinned_keys is None)
   assert_eq(vtree.inner_list.pinned_keys.length(), 0)
   assert_eq(vtree.tree_pinned_keys.length(), 0)
+  assert_eq(vtable.header_cell_layouts.capacity(), 0)
+  assert_eq(vtable.header_cell_scenes.capacity(), 0)
+  assert_eq(vtable.column_width_atoms.capacity(), 0)
+  assert_eq(vtable.columns.capacity(), 0)
 
   scene.dispose()
   assert_true(layout.diagnostics().is_clean())
   assert_true(scene.diagnostics().is_strictly_clean())
   assert_true(rt.diagnostics().is_clean())
+}
+
+///|
+test "wb array-retention: array_remove_first scrubs tail and shrinks sparse/empty arrays" {
+  let arr : Array[String] = []
+  for i = 0; i < 32; i = i + 1 {
+    arr.push("k-" + i.to_string())
+  }
+  assert_true(arr.capacity() >= 32)
+  for i = 0; i < 26; i = i + 1 {
+    assert_true(array_remove_first(arr, "k-" + i.to_string()))
+  }
+  assert_eq(arr.length(), 6)
+  assert_true(arr.capacity() < 32)
+  assert_eq(arr[0], "k-26")
+  assert_eq(arr[5], "k-31")
+  for i = 26; i < 32; i = i + 1 {
+    assert_true(array_remove_first(arr, "k-" + i.to_string()))
+  }
+  assert_eq(arr.length(), 0)
+  assert_eq(arr.capacity(), 0)
+  assert_false(array_remove_first(arr, "missing"))
 }

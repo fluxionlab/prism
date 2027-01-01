@@ -1,19 +1,29 @@
 ///|
+fn[T] scrub_removed_array_tail(arr : Array[T]) -> Unit {
+  if arr.is_empty() ||
+    (arr.capacity() > 16 && arr.length() * 4 <= arr.capacity()) {
+    arr.shrink_to_fit()
+  } else {
+    arr.release_unused(placeholder=arr[0])
+  }
+}
+
+///|
 priv struct HookEntry {
   id : Int32
-  cb : () -> Unit
+  cb : @delta.ScopedAction
 }
 
 ///|
 priv struct ProbeHookEntry {
   id : Int32
-  cb : (Int32) -> Unit
+  cb : @delta.ScopedCallback[Int32, Unit]
 }
 
 ///|
 priv struct WorkspaceHookEntry {
   id : Int32
-  cb : (Int32, Int32, Int32) -> Unit
+  cb : @delta.ScopedCell[(Int32, Int32, Int32) -> Unit]
 }
 
 ///|
@@ -208,6 +218,7 @@ priv struct AppCore {
   probe_hooks : Array[ProbeHookEntry]
   workspace_hooks : Array[WorkspaceHookEntry]
   pre_a11y_hooks : Array[HookEntry]
+  post_layout_hooks : Array[HookEntry]
   close_interceptors : Array[CloseInterceptorEntry]
   child_popup_dismiss_handlers : Array[ChildPopupDismissEntry]
   user_timers : Array[UserTimerEntry]
@@ -249,8 +260,13 @@ fn AppCore::prune_captured_pointers(self : AppCore) -> Unit {
       write = write + 1
     }
   }
+  let mut popped = false
   while self.captured_pointer_ids.length() > write {
     ignore(self.captured_pointer_ids.pop())
+    popped = true
+  }
+  if popped {
+    scrub_removed_array_tail(self.captured_pointer_ids)
   }
 }
 
@@ -1072,6 +1088,7 @@ fn AppCore::register_editor_with_id(
     for i = 0; i < self.editors.length(); i = i + 1 {
       if self.editors[i].id == id {
         ignore(self.editors.remove(i))
+        scrub_removed_array_tail(self.editors)
         break
       }
     }
@@ -1124,6 +1141,7 @@ fn AppCore::register_overlay_layer(
     for i = 0; i < self.overlay_layers.length(); i = i + 1 {
       if self.overlay_layers[i].id == id {
         ignore(self.overlay_layers.remove(i))
+        scrub_removed_array_tail(self.overlay_layers)
         break
       }
     }
@@ -1146,6 +1164,7 @@ fn AppCore::register_scroll_view(
     for i = 0; i < self.scroll_views.length(); i = i + 1 {
       if self.scroll_views[i].id == id {
         ignore(self.scroll_views.remove(i))
+        scrub_removed_array_tail(self.scroll_views)
         break
       }
     }
@@ -1190,6 +1209,7 @@ fn AppCore::register_tooltip(
     for i = 0; i < self.tooltips.length(); i = i + 1 {
       if self.tooltips[i].id == id {
         ignore(self.tooltips.remove(i))
+        scrub_removed_array_tail(self.tooltips)
         break
       }
     }
@@ -1233,6 +1253,7 @@ fn AppCore::register_virtual_container(
     for i = 0; i < self.virtual_containers.length(); i = i + 1 {
       if self.virtual_containers[i].id == id {
         ignore(self.virtual_containers.remove(i))
+        scrub_removed_array_tail(self.virtual_containers)
         break
       }
     }
@@ -1311,21 +1332,49 @@ fn AppCore::advance_clock(self : AppCore, now_ms : Int64) -> Bool {
 }
 
 ///|
+fn AppCore::register_post_layout_hook(
+  self : AppCore,
+  scope : @delta.OwnerScope,
+  cb : () -> Unit,
+) -> Unit {
+  if !scope.is_alive() || self.disposed {
+    return
+  }
+  let id = self.next_hook_id
+  self.next_hook_id = id + 1
+  let scoped_cb = @delta.ScopedAction::new(self.rt, cb, owner=scope)
+  self.post_layout_hooks.push({ id, cb: scoped_cb })
+  scope.on_cleanup(() => {
+    scoped_cb.clear()
+    for i = 0; i < self.post_layout_hooks.length(); i = i + 1 {
+      if self.post_layout_hooks[i].id == id {
+        ignore(self.post_layout_hooks.remove(i))
+        scrub_removed_array_tail(self.post_layout_hooks)
+        break
+      }
+    }
+  })
+}
+
+///|
 fn AppCore::register_pre_a11y_hook(
   self : AppCore,
   scope : @delta.OwnerScope,
   cb : () -> Unit,
 ) -> Unit {
-  if !scope.is_alive() {
+  if !scope.is_alive() || self.disposed {
     return
   }
   let id = self.next_hook_id
   self.next_hook_id = id + 1
-  self.pre_a11y_hooks.push({ id, cb, })
+  let scoped_cb = @delta.ScopedAction::new(self.rt, cb, owner=scope)
+  self.pre_a11y_hooks.push({ id, cb: scoped_cb })
   scope.on_cleanup(() => {
+    scoped_cb.clear()
     for i = 0; i < self.pre_a11y_hooks.length(); i = i + 1 {
       if self.pre_a11y_hooks[i].id == id {
         ignore(self.pre_a11y_hooks.remove(i))
+        scrub_removed_array_tail(self.pre_a11y_hooks)
         break
       }
     }
@@ -1338,16 +1387,19 @@ fn AppCore::register_workspace_hook(
   scope : @delta.OwnerScope,
   cb : (Int32, Int32, Int32) -> Unit,
 ) -> Unit {
-  if !scope.is_alive() {
+  if !scope.is_alive() || self.disposed {
     return
   }
   let id = self.next_hook_id
   self.next_hook_id = id + 1
-  self.workspace_hooks.push({ id, cb, })
+  let scoped_cb = @delta.ScopedCell::new(self.rt, cb, owner=scope)
+  self.workspace_hooks.push({ id, cb: scoped_cb })
   scope.on_cleanup(() => {
+    scoped_cb.clear()
     for i = 0; i < self.workspace_hooks.length(); i = i + 1 {
       if self.workspace_hooks[i].id == id {
         ignore(self.workspace_hooks.remove(i))
+        scrub_removed_array_tail(self.workspace_hooks)
         break
       }
     }
@@ -1360,16 +1412,19 @@ fn AppCore::register_clear_hook(
   scope : @delta.OwnerScope,
   cb : () -> Unit,
 ) -> Unit {
-  if !scope.is_alive() {
+  if !scope.is_alive() || self.disposed {
     return
   }
   let id = self.next_hook_id
   self.next_hook_id = id + 1
-  self.clear_hooks.push({ id, cb, })
+  let scoped_cb = @delta.ScopedAction::new(self.rt, cb, owner=scope)
+  self.clear_hooks.push({ id, cb: scoped_cb })
   scope.on_cleanup(() => {
+    scoped_cb.clear()
     for i = 0; i < self.clear_hooks.length(); i = i + 1 {
       if self.clear_hooks[i].id == id {
         ignore(self.clear_hooks.remove(i))
+        scrub_removed_array_tail(self.clear_hooks)
         break
       }
     }
@@ -1382,16 +1437,19 @@ fn AppCore::register_visual_hook(
   scope : @delta.OwnerScope,
   cb : () -> Unit,
 ) -> Unit {
-  if !scope.is_alive() {
+  if !scope.is_alive() || self.disposed {
     return
   }
   let id = self.next_hook_id
   self.next_hook_id = id + 1
-  self.visual_hooks.push({ id, cb, })
+  let scoped_cb = @delta.ScopedAction::new(self.rt, cb, owner=scope)
+  self.visual_hooks.push({ id, cb: scoped_cb })
   scope.on_cleanup(() => {
+    scoped_cb.clear()
     for i = 0; i < self.visual_hooks.length(); i = i + 1 {
       if self.visual_hooks[i].id == id {
         ignore(self.visual_hooks.remove(i))
+        scrub_removed_array_tail(self.visual_hooks)
         break
       }
     }
@@ -1426,6 +1484,7 @@ fn AppCore::register_close_interceptor(
     for i = 0; i < self.close_interceptors.length(); i = i + 1 {
       if self.close_interceptors[i].id == id {
         ignore(self.close_interceptors.remove(i))
+        scrub_removed_array_tail(self.close_interceptors)
         break
       }
     }
@@ -1450,6 +1509,7 @@ fn AppCore::register_child_popup_dismiss_handler(
     for i = 0; i < self.child_popup_dismiss_handlers.length(); i = i + 1 {
       if self.child_popup_dismiss_handlers[i].id == id {
         ignore(self.child_popup_dismiss_handlers.remove(i))
+        scrub_removed_array_tail(self.child_popup_dismiss_handlers)
         break
       }
     }
@@ -1490,6 +1550,7 @@ fn AppCore::emit_lifecycle_request(
     match self.lifecycle_hook.val {
       Some(cb) => {
         let item = self.lifecycle_requests.remove(0)
+        scrub_removed_array_tail(self.lifecycle_requests)
         let ok = cb(item)
         if drained_count == target_index {
           target_reached = true
@@ -1499,6 +1560,9 @@ fn AppCore::emit_lifecycle_request(
       }
       None => break
     }
+  }
+  if self.lifecycle_requests.is_empty() {
+    self.lifecycle_requests.shrink_to_fit()
   }
   self.draining_lifecycle = false
   if !target_reached && self.disposed {
@@ -1702,16 +1766,19 @@ fn AppCore::register_probe_hook(
   scope : @delta.OwnerScope,
   cb : (Int32) -> Unit,
 ) -> Unit {
-  if !scope.is_alive() {
+  if !scope.is_alive() || self.disposed {
     return
   }
   let id = self.next_hook_id
   self.next_hook_id = id + 1
-  self.probe_hooks.push({ id, cb, })
+  let scoped_cb = @delta.ScopedCallback::new(self.rt, cb, owner=scope)
+  self.probe_hooks.push({ id, cb: scoped_cb })
   scope.on_cleanup(() => {
+    scoped_cb.clear()
     for i = 0; i < self.probe_hooks.length(); i = i + 1 {
       if self.probe_hooks[i].id == id {
         ignore(self.probe_hooks.remove(i))
+        scrub_removed_array_tail(self.probe_hooks)
         break
       }
     }
@@ -2482,6 +2549,7 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
           g.detach(core_ref)
         }
         child_a11y_groups.clear()
+        child_a11y_groups.shrink_to_fit()
         box_a11y_slot.detach(core_ref)
         a11y_leaf_ref.val = None
       })
@@ -3444,14 +3512,67 @@ pub struct ButtonBuilder {
   priv enabled_cursor : Ref[@wire.CursorKind]
   priv radii_ref : Ref[@locus.CornerRadii]
   priv stroke_ref : Ref[@locus.StrokeStyle?]
+  priv clip_enabled_ref : Ref[Bool]
+  priv post_layout_clip_registered : Ref[Bool]
   priv focus_on_click_ref : Ref[Bool]
   priv click_handler : @delta.ScopedAction
+}
+
+///|
+fn desired_button_clip(
+  scene : @locus.SceneGraph,
+  scene_node : @locus.SceneNodeId,
+  clip_enabled : Bool,
+  radii : @locus.CornerRadii,
+) -> @locus.ClipShape {
+  if !clip_enabled || !scene_node.is_valid() {
+    return @locus.ClipShape::none()
+  }
+  match scene.rect(scene_node) {
+    Some(r) if r.width() > 0.0 &&
+      r.height() > 0.0 &&
+      !r.width().is_inf() &&
+      !r.height().is_inf() => {
+      let local_rect = @locus.Rect::new(0.0, 0.0, r.width(), r.height())
+      if !radii.is_zero() {
+        @locus.ClipShape::rounded_rect(
+          @locus.RoundedRect::new(local_rect, radii),
+        )
+      } else {
+        @locus.ClipShape::rect(local_rect)
+      }
+    }
+    _ => @locus.ClipShape::none()
+  }
+}
+
+///|
+fn sync_button_clip(
+  scene : @locus.SceneGraph,
+  scene_node : @locus.SceneNodeId,
+  clip_enabled : Bool,
+  radii : @locus.CornerRadii,
+) -> Unit {
+  if !scene_node.is_valid() {
+    return
+  }
+  match scene.visual(scene_node) {
+    Some(current_visual) => {
+      let desired = desired_button_clip(scene, scene_node, clip_enabled, radii)
+      if current_visual.clip() != desired {
+        ignore(scene.set_visual(scene_node, current_visual.with_clip(desired)))
+      }
+    }
+    None => ()
+  }
 }
 
 ///|
 fn ButtonBuilder::install_visual_binding(self : ButtonBuilder) -> Unit {
   match self.scope {
     Some(scope) if scope.is_alive() && self.scene_node.is_valid() => {
+      let scene = self.core.scene
+      let scene_node = self.scene_node
       let hovered = self.hovered
       let pressed = self.pressed
       let disabled_atom = self.disabled_state
@@ -3465,9 +3586,10 @@ fn ButtonBuilder::install_visual_binding(self : ButtonBuilder) -> Unit {
       let disabled_fn = self.disabled_color_fn
       let radii = self.radii_ref
       let stroke = self.stroke_ref
+      let clip_enabled = self.clip_enabled_ref
       ignore(
-        self.core.scene.bind_visual(
-          self.scene_node,
+        scene.bind_visual(
+          scene_node,
           () => {
             let is_disabled = disabled_atom.get()
             let is_pressed = pressed.get()
@@ -3498,6 +3620,12 @@ fn ButtonBuilder::install_visual_binding(self : ButtonBuilder) -> Unit {
                 fill_color,
                 radii=radii.val,
                 stroke=stroke.val,
+              ),
+              clip=desired_button_clip(
+                scene,
+                scene_node,
+                clip_enabled.val,
+                radii.val,
               ),
             )
           },
@@ -3582,6 +3710,8 @@ pub fn button(
   let enabled_cursor = Ref(@wire.CursorKind::PointingHand)
   let radii_ref = Ref(@locus.CornerRadii::uniform(6.0))
   let stroke_ref : Ref[@locus.StrokeStyle?] = Ref(None)
+  let clip_enabled_ref = Ref(false)
+  let post_layout_clip_registered = Ref(false)
   let disabled_effect : Ref[@delta.EffectHandle?] = Ref(None)
   let a11y_id_ref = Ref("")
   let a11y_effect : Ref[@delta.EffectHandle?] = Ref(None)
@@ -3793,6 +3923,8 @@ pub fn button(
         enabled_cursor,
         radii_ref,
         stroke_ref,
+        clip_enabled_ref,
+        post_layout_clip_registered,
         focus_on_click_ref,
         click_handler,
       }
@@ -3840,6 +3972,8 @@ pub fn button(
         enabled_cursor,
         radii_ref,
         stroke_ref,
+        clip_enabled_ref,
+        post_layout_clip_registered,
         focus_on_click_ref,
         click_handler: @delta.ScopedAction::empty(ctx.core.rt, owner=ctx.owner),
       }
@@ -3952,6 +4086,16 @@ pub fn ButtonBuilder::bind_text_color(
 }
 
 ///|
+/// Sets a static `@layout.BoxStyle` on this button's internal label element
+/// (e.g. single-line shrink/truncation constraints inside a fixed-width button).
+pub fn ButtonBuilder::label_style(
+  self : ButtonBuilder,
+  s : @layout.BoxStyle,
+) -> Unit {
+  self.label_builder.style(s)
+}
+
+///|
 /// Sets corner radii on this button.
 pub fn ButtonBuilder::radii(
   self : ButtonBuilder,
@@ -3959,6 +4103,34 @@ pub fn ButtonBuilder::radii(
 ) -> Unit {
   self.radii_ref.val = r
   self.install_visual_binding()
+}
+
+///|
+/// Controls whether this button clips its children to its resolved layout box
+/// and corner radii (default `false`).
+pub fn ButtonBuilder::clip(self : ButtonBuilder, enabled : Bool) -> Unit {
+  self.clip_enabled_ref.val = enabled
+  match self.scope {
+    Some(scope) if scope.is_alive() && self.scene_node.is_valid() => {
+      if enabled && !self.post_layout_clip_registered.val {
+        self.post_layout_clip_registered.val = true
+        let scene = self.core.scene
+        let scene_node = self.scene_node
+        let clip_enabled = self.clip_enabled_ref
+        let radii = self.radii_ref
+        self.core.register_post_layout_hook(scope, () => {
+          sync_button_clip(scene, scene_node, clip_enabled.val, radii.val)
+        })
+      }
+      sync_button_clip(
+        self.core.scene,
+        self.scene_node,
+        self.clip_enabled_ref.val,
+        self.radii_ref.val,
+      )
+    }
+    _ => ()
+  }
 }
 
 ///|

@@ -1029,8 +1029,11 @@ function matchArgToCalleeParam(argExpr, argIdx, calleeParams) {
   return null;
 }
 
-// Verify whether `code` explicitly clears `field` (via direct field access or bound Ref/collection var)
-function isFieldClearedInCode(
+// Verify whether `code` explicitly clears `field` (via direct field access or bound Ref/collection var).
+// Returns `{ cleared, hasClear, hasShrinkToFit }` so callers can also validate G1
+// (`.clear()` paired with `.shrink_to_fit()`) across expanded helpers in the same
+// cleanup/teardown execution chain.
+function inspectFieldClearanceInCode(
   code,
   field,
   boundVars,
@@ -1071,47 +1074,52 @@ function isFieldClearedInCode(
 
     const canReassign = colInfo.wrappedInRef || field.isMut;
     const hasLoop = /\b(?:for|while)\b/.test(code);
+    let hasClear = false;
+    let hasShrinkToFit = false;
 
     for (const acc of accessPatterns) {
       const target = colInfo.wrappedInRef ? `${acc}\\s*\\.\\s*val` : acc;
       if (colInfo.kind === "FixedArray") {
         if (new RegExp(`${target}\\s*\\.\\s*fill\\s*\\(\\s*None\\s*\\)`).test(code)) {
-          return true;
+          return { cleared: true, hasClear: true, hasShrinkToFit: true };
         }
         if (
           hasLoop &&
           new RegExp(`${target}\\s*\\[\\s*[a-z_][A-Za-z0-9_]*\\s*\\]\\s*=\\s*None\\b`).test(code)
         ) {
-          return true;
+          return { cleared: true, hasClear: true, hasShrinkToFit: true };
         }
         if (canReassign) {
-          if (new RegExp(`${target}\\s*=\\s*\\[\\s*\\]`).test(code)) return true;
+          if (new RegExp(`${target}\\s*=\\s*\\[\\s*\\]`).test(code)) {
+            return { cleared: true, hasClear: true, hasShrinkToFit: true };
+          }
           if (new RegExp(`${target}\\s*=\\s*FixedArray\\s*::\\s*make\\s*\\(\\s*0\\b`).test(code)) {
-            return true;
+            return { cleared: true, hasClear: true, hasShrinkToFit: true };
           }
           if (colInfo.optional && new RegExp(`${target}\\s*=\\s*None\\b`).test(code)) {
-            return true;
+            return { cleared: true, hasClear: true, hasShrinkToFit: true };
           }
         }
-      } else {
-        // Array, Map, SlotPool, Deque
+      } else if (colInfo.kind === "Array" || colInfo.kind === "Deque") {
+        // G1: MoonBit 1.0 Array/Deque `.clear()` only sets len = 0 without releasing
+        // backing-buffer strong references in `[0..capacity)`. Require EITHER:
+        //  (a) `.clear()` paired with `.shrink_to_fit()` in the same cleanup chain, OR
+        //  (b) rebinding a mutable/`Ref` field to a fresh empty container (or `None` if optional).
         if (new RegExp(`${target}\\s*\\.\\s*clear\\s*\\(`).test(code)) {
-          return true;
+          hasClear = true;
+        }
+        if (new RegExp(`${target}\\s*\\.\\s*shrink_to_fit\\s*\\(`).test(code)) {
+          hasShrinkToFit = true;
+        }
+        if (hasClear && hasShrinkToFit) {
+          return { cleared: true, hasClear: true, hasShrinkToFit: true };
         }
         if (canReassign) {
           if (
             colInfo.kind === "Array" &&
             new RegExp(`${target}\\s*=\\s*(?:\\[\\s*\\]|Array\\s*::\\s*new\\s*\\()`).test(code)
           ) {
-            return true;
-          }
-          if (
-            colInfo.kind === "Map" &&
-            new RegExp(
-              `${target}\\s*=\\s*(?:Map\\s*\\(\\s*\\[\\s*\\]\\s*\\)|Map\\s*::\\s*new\\s*\\(|\\{\\s*\\})`
-            ).test(code)
-          ) {
-            return true;
+            return { cleared: true, hasClear: true, hasShrinkToFit: true };
           }
           if (
             colInfo.kind === "Deque" &&
@@ -1119,21 +1127,39 @@ function isFieldClearedInCode(
               `${target}\\s*=\\s*(?:@[A-Za-z0-9_]+\\s*\\.\\s*)?(?:Deque\\s*::\\s*)?new\\s*\\(`
             ).test(code)
           ) {
-            return true;
+            return { cleared: true, hasClear: true, hasShrinkToFit: true };
+          }
+          if (colInfo.optional && new RegExp(`${target}\\s*=\\s*None\\b`).test(code)) {
+            return { cleared: true, hasClear: true, hasShrinkToFit: true };
+          }
+        }
+      } else {
+        // Map, SlotPool
+        if (new RegExp(`${target}\\s*\\.\\s*clear\\s*\\(`).test(code)) {
+          return { cleared: true, hasClear: true, hasShrinkToFit: true };
+        }
+        if (canReassign) {
+          if (
+            colInfo.kind === "Map" &&
+            new RegExp(
+              `${target}\\s*=\\s*(?:Map\\s*\\(\\s*\\[\\s*\\]\\s*\\)|Map\\s*::\\s*new\\s*\\(|\\{\\s*\\})`
+            ).test(code)
+          ) {
+            return { cleared: true, hasClear: true, hasShrinkToFit: true };
           }
           if (
             colInfo.kind === "SlotPool" &&
             new RegExp(`${target}\\s*=\\s*SlotPool\\s*::\\s*new\\s*\\(`).test(code)
           ) {
-            return true;
+            return { cleared: true, hasClear: true, hasShrinkToFit: true };
           }
           if (colInfo.optional && new RegExp(`${target}\\s*=\\s*None\\b`).test(code)) {
-            return true;
+            return { cleared: true, hasClear: true, hasShrinkToFit: true };
           }
         }
       }
     }
-    return false;
+    return { cleared: false, hasClear, hasShrinkToFit };
   }
 
   // 1b. @delta.Scoped* interior-mutable container field (`ScopedAction`, `ScopedCallback[...]`, `ScopedCell[...]`):
@@ -1152,17 +1178,17 @@ function isFieldClearedInCode(
     const scopedKind = getDeltaScopedKind(rawType);
     for (const acc of accessPatterns) {
       if (new RegExp(`${acc}\\s*\\.\\s*clear\\s*\\(`).test(code)) {
-        return true;
+        return { cleared: true, hasClear: true, hasShrinkToFit: true };
       }
       if (
         new RegExp(
           `(?:@(?:delta|core)\\s*\\.\\s*)?${escapeRegExp(scopedKind)}\\s*::\\s*clear\\s*\\([^)]*${acc}\\b`
         ).test(code)
       ) {
-        return true;
+        return { cleared: true, hasClear: true, hasShrinkToFit: true };
       }
     }
-    return false;
+    return { cleared: false, hasClear: false, hasShrinkToFit: false };
   }
 
   // 2. Closure-bearing enum field (Ref[Enum] or mut Enum or Enum?):
@@ -1176,22 +1202,28 @@ function isFieldClearedInCode(
     if (optionalEnum) {
       if (isRef) {
         if (allowDotField && new RegExp(`\\.${fname}\\s*\\.\\s*val\\s*=\\s*None\\b`).test(code)) {
-          return true;
+          return { cleared: true, hasClear: true, hasShrinkToFit: true };
         }
         if (allowDotField) {
           for (const ownerField of ownerCoreFieldNames || []) {
             if (new RegExp(`\\.${ownerField}\\s*\\.\\s*${fname}\\s*\\.\\s*val\\s*=\\s*None\\b`).test(code)) {
-              return true;
+              return { cleared: true, hasClear: true, hasShrinkToFit: true };
             }
           }
         }
         for (const v of varsToCheck) {
-          if (new RegExp(`\\b${v}\\s*\\.\\s*val\\s*=\\s*None\\b`).test(code)) return true;
+          if (new RegExp(`\\b${v}\\s*\\.\\s*val\\s*=\\s*None\\b`).test(code)) {
+            return { cleared: true, hasClear: true, hasShrinkToFit: true };
+          }
         }
       } else if (field.isMut && allowDotField) {
-        if (new RegExp(`\\.${fname}\\s*=\\s*None\\b`).test(code)) return true;
+        if (new RegExp(`\\.${fname}\\s*=\\s*None\\b`).test(code)) {
+          return { cleared: true, hasClear: true, hasShrinkToFit: true };
+        }
         for (const ownerField of ownerCoreFieldNames || []) {
-          if (new RegExp(`\\.${ownerField}\\s*\\.\\s*${fname}\\s*=\\s*None\\b`).test(code)) return true;
+          if (new RegExp(`\\.${ownerField}\\s*\\.\\s*${fname}\\s*=\\s*None\\b`).test(code)) {
+            return { cleared: true, hasClear: true, hasShrinkToFit: true };
+          }
         }
       }
     }
@@ -1201,60 +1233,111 @@ function isFieldClearedInCode(
       const rhsPattern = `(?:${referencedEnum.name}\\s*::\\s*)?(?:${variantAlternation})\\b`;
       if (isRef) {
         if (allowDotField && new RegExp(`\\.${fname}\\s*\\.\\s*val\\s*=\\s*${rhsPattern}`).test(code)) {
-          return true;
+          return { cleared: true, hasClear: true, hasShrinkToFit: true };
         }
         if (allowDotField) {
           for (const ownerField of ownerCoreFieldNames || []) {
             if (new RegExp(`\\.${ownerField}\\s*\\.\\s*${fname}\\s*\\.\\s*val\\s*=\\s*${rhsPattern}`).test(code)) {
-              return true;
+              return { cleared: true, hasClear: true, hasShrinkToFit: true };
             }
           }
         }
         for (const v of varsToCheck) {
-          if (new RegExp(`\\b${v}\\s*\\.\\s*val\\s*=\\s*${rhsPattern}`).test(code)) return true;
+          if (new RegExp(`\\b${v}\\s*\\.\\s*val\\s*=\\s*${rhsPattern}`).test(code)) {
+            return { cleared: true, hasClear: true, hasShrinkToFit: true };
+          }
         }
       } else if (field.isMut && allowDotField) {
-        if (new RegExp(`\\.${fname}\\s*=\\s*${rhsPattern}`).test(code)) return true;
+        if (new RegExp(`\\.${fname}\\s*=\\s*${rhsPattern}`).test(code)) {
+          return { cleared: true, hasClear: true, hasShrinkToFit: true };
+        }
         for (const ownerField of ownerCoreFieldNames || []) {
-          if (new RegExp(`\\.${ownerField}\\s*\\.\\s*${fname}\\s*=\\s*${rhsPattern}`).test(code)) return true;
+          if (new RegExp(`\\.${ownerField}\\s*\\.\\s*${fname}\\s*=\\s*${rhsPattern}`).test(code)) {
+            return { cleared: true, hasClear: true, hasShrinkToFit: true };
+          }
         }
       }
     }
-    return false;
+    return { cleared: false, hasClear: false, hasShrinkToFit: false };
   }
 
   // 3. Direct Ref[(... -> ...)?] field: `.val = None`
   if (isRef) {
     if (!/\?\s*\]$/.test(rawType)) {
       // Non-optional Ref[() -> T] cannot be cleared to None
-      return false;
+      return { cleared: false, hasClear: false, hasShrinkToFit: false };
     }
     if (allowDotField && new RegExp(`\\.${fname}\\s*\\.\\s*val\\s*=\\s*None\\b`).test(code)) {
-      return true;
+      return { cleared: true, hasClear: true, hasShrinkToFit: true };
     }
     if (allowDotField) {
       for (const ownerField of ownerCoreFieldNames || []) {
         if (new RegExp(`\\.${ownerField}\\s*\\.\\s*${fname}\\s*\\.\\s*val\\s*=\\s*None\\b`).test(code)) {
-          return true;
+          return { cleared: true, hasClear: true, hasShrinkToFit: true };
         }
       }
     }
     for (const v of varsToCheck) {
-      if (new RegExp(`\\b${v}\\s*\\.\\s*val\\s*=\\s*None\\b`).test(code)) return true;
+      if (new RegExp(`\\b${v}\\s*\\.\\s*val\\s*=\\s*None\\b`).test(code)) {
+        return { cleared: true, hasClear: true, hasShrinkToFit: true };
+      }
     }
-    return false;
+    return { cleared: false, hasClear: false, hasShrinkToFit: false };
   }
 
   // 4. Direct mutable optional closure field (`mut f : (... -> ...)?`): `.f = None`
   if (field.isMut && /\?$/.test(rawType) && allowDotField) {
-    if (new RegExp(`\\.${fname}\\s*=\\s*None\\b`).test(code)) return true;
-    for (const ownerField of ownerCoreFieldNames || []) {
-      if (new RegExp(`\\.${ownerField}\\s*\\.\\s*${fname}\\s*=\\s*None\\b`).test(code)) return true;
+    if (new RegExp(`\\.${fname}\\s*=\\s*None\\b`).test(code)) {
+      return { cleared: true, hasClear: true, hasShrinkToFit: true };
     }
-    return false;
+    for (const ownerField of ownerCoreFieldNames || []) {
+      if (new RegExp(`\\.${ownerField}\\s*\\.\\s*${fname}\\s*=\\s*None\\b`).test(code)) {
+        return { cleared: true, hasClear: true, hasShrinkToFit: true };
+      }
+    }
+    return { cleared: false, hasClear: false, hasShrinkToFit: false };
   }
 
   // 5. Immutable bare closure field cannot be cleared in-place
+  return { cleared: false, hasClear: false, hasShrinkToFit: false };
+}
+
+function isFieldClearedInCode(
+  code,
+  field,
+  boundVars,
+  closureEnums,
+  ownerCoreFieldNames,
+  allowDotField = true
+) {
+  return inspectFieldClearanceInCode(
+    code,
+    field,
+    boundVars,
+    closureEnums,
+    ownerCoreFieldNames,
+    allowDotField
+  ).cleared;
+}
+
+function isFieldClearedInUnitGroup(units, field, closureEnums, getUnitParams) {
+  let anyClear = false;
+  let anyShrink = false;
+  for (const unit of units) {
+    const { code, boundVars, ownerFields, allowDot } = getUnitParams(unit);
+    const info = inspectFieldClearanceInCode(
+      code,
+      field,
+      boundVars,
+      closureEnums,
+      ownerFields,
+      allowDot
+    );
+    if (info.cleared) return true;
+    if (info.hasClear) anyClear = true;
+    if (info.hasShrinkToFit) anyShrink = true;
+    if (anyClear && anyShrink) return true;
+  }
   return false;
 }
 
@@ -1431,18 +1514,120 @@ function auditRoot(rootDir) {
       }
     }
 
+    // Helper: find primary functions belonging to struct S (methods `S::...` or constructors returning `S`)
+    function functionsForStruct(sName) {
+      const matched = [];
+      for (const fn of pkgFuncs) {
+        if (fn.name.startsWith(`${sName}::`)) {
+          matched.push(fn);
+        } else if (!fn.name.includes("::") && returnsStructType(fn, sName)) {
+          matched.push(fn);
+        }
+      }
+      return matched;
+    }
+
+    // Helper: find teardown methods (`dispose`, `destroy_wire`, `clear_roots`) for struct S
+    // (including direct holder's `destroy_wire`/`dispose` when S is a non-pub component like AppCore)
+    function teardownMethodsForStruct(sName) {
+      const s = structByName.get(sName);
+      const result = [];
+      for (const fn of pkgFuncs) {
+        if (
+          fn.name === `${sName}::dispose` ||
+          fn.name === `${sName}::destroy_wire` ||
+          fn.name === `${sName}::clear_roots`
+        ) {
+          result.push({ fn, viaField: null, holderName: null });
+        }
+      }
+      if (s && !s.vis.startsWith("pub")) {
+        const holders = directHolderMap.get(sName) || [];
+        for (const h of holders) {
+          for (const fn of pkgFuncs) {
+            if (
+              fn.name === `${h.holderName}::dispose` ||
+              fn.name === `${h.holderName}::destroy_wire`
+            ) {
+              result.push({ fn, viaField: h.fieldName, holderName: h.holderName });
+            }
+          }
+        }
+      }
+      return result;
+    }
+
+    // Helper: determine if struct S is scope-owned (holds an OwnerScope field)
+    function hasOwnerScopeField(s) {
+      return s.fields.some((f) => /\bOwnerScope\b/.test(f.rawType));
+    }
+
+    // Helper: determine if struct S owns a root @delta.Runtime (constructs Runtime::new and has no OwnerScope)
+    function ownsRootDeltaRuntime(s) {
+      if (hasOwnerScopeField(s)) return false;
+      const hasRtField = s.fields.some((f) => /\bRuntime\b/.test(f.rawType));
+      if (!hasRtField) return false;
+      const fns = functionsForStruct(s.name);
+      return fns.some((fn) => /Runtime::new\s*\(/.test(fn.body));
+    }
+
     // 4c. Map which structs hold collections (`Map`, `Array`, `SlotPool`, `FixedArray`,
     //     `Deque`, and `Ref[...]` wrapping any of them) of ANY closure-bearing struct
-    //     (regardless of `priv` / default-internal / `pub`, including cross-package `pub`).
+    //     (regardless of `priv` / default-internal / `pub`, including cross-package `pub`),
+    //     and (G3) propagate closure-holding status through non-`pub` passive wrapper structs
+    //     (no `OwnerScope`, no own teardown, no root `@delta.Runtime`) that hold a non-optional,
+    //     non-collection field referencing a local `closureHoldingStruct` or cross-package
+    //     `publicClosureStruct`.
     const entryOwners = new Map(); // localTargetName -> Array<{ ownerStruct, ownerField }>
     const containerEntryFields = new Map(); // ownerStructName -> Array<{ field, entryStructName }>
     const containerFieldSeen = new Set(); // `${ownerStruct}.${fieldName}.${targetName}`
     const closureHoldingStructs = new Set(directClosureStructs);
+    const passiveWrapperStructs = new Set();
 
     let containerChanged = true;
     while (containerChanged) {
       containerChanged = false;
       for (const s of pkgStructs) {
+        // G3: Non-`pub` passive wrapper struct holding a non-optional, non-collection field
+        // referencing a local `closureHoldingStruct` or cross-package `publicClosureStruct`.
+        if (
+          !closureHoldingStructs.has(s.name) &&
+          !s.vis.startsWith("pub") &&
+          !hasOwnerScopeField(s) &&
+          teardownMethodsForStruct(s.name).length === 0 &&
+          !ownsRootDeltaRuntime(s)
+        ) {
+          let wrapsClosureStruct = false;
+          for (const f of s.fields) {
+            const trimmedType = f.rawType.trim();
+            if (isCollectionType(trimmedType)) continue;
+            if (/\?$/.test(trimmedType)) continue;
+            const refInner = unwrapRefInnerType(trimmedType);
+            if (refInner && /\?$/.test(refInner)) continue;
+            for (const targetName of closureHoldingStructs) {
+              if (targetName === s.name) continue;
+              if (makeTypeNameRe(targetName).test(trimmedType)) {
+                wrapsClosureStruct = true;
+                break;
+              }
+            }
+            if (wrapsClosureStruct) break;
+            for (const [qualTarget, info] of publicClosureStructs.entries()) {
+              if (info.pkgDir === pkgDir) continue;
+              if (makeTypeNameRe(qualTarget).test(trimmedType)) {
+                wrapsClosureStruct = true;
+                break;
+              }
+            }
+            if (wrapsClosureStruct) break;
+          }
+          if (wrapsClosureStruct) {
+            closureHoldingStructs.add(s.name);
+            passiveWrapperStructs.add(s.name);
+            containerChanged = true;
+          }
+        }
+
         for (const f of s.fields) {
           if (!isCollectionType(f.rawType)) continue;
           // Local closure-holding structs (all visibilities: priv, internal, pub)
@@ -1479,23 +1664,18 @@ function auditRoot(rootDir) {
       }
     }
 
-    // All structs that must be audited in this package
+    // All structs that must be audited in this package.
+    // G3 gating: a passive wrapper struct is audited ONLY when held by a container field
+    // (`entryOwners.has(s.name)`), preventing top-level singletons or stack-only wrappers
+    // from triggering false `unknown > 0`.
     const auditStructNames = new Set([
       ...directClosureStructs,
       ...containerEntryFields.keys(),
     ]);
-
-    // Helper: find primary functions belonging to struct S (methods `S::...` or constructors returning `S`)
-    function functionsForStruct(sName) {
-      const matched = [];
-      for (const fn of pkgFuncs) {
-        if (fn.name.startsWith(`${sName}::`)) {
-          matched.push(fn);
-        } else if (!fn.name.includes("::") && returnsStructType(fn, sName)) {
-          matched.push(fn);
-        }
+    for (const wName of passiveWrapperStructs) {
+      if (entryOwners.has(wName)) {
+        auditStructNames.add(wName);
       }
-      return matched;
     }
 
     // Helper: find constructor functions for struct S
@@ -1772,36 +1952,6 @@ function auditRoot(rootDir) {
       return units;
     }
 
-    // Helper: find teardown methods (`dispose`, `destroy_wire`, `clear_roots`) for struct S
-    // (including direct holder's `destroy_wire`/`dispose` when S is a non-pub component like AppCore)
-    function teardownMethodsForStruct(sName) {
-      const s = structByName.get(sName);
-      const result = [];
-      for (const fn of pkgFuncs) {
-        if (
-          fn.name === `${sName}::dispose` ||
-          fn.name === `${sName}::destroy_wire` ||
-          fn.name === `${sName}::clear_roots`
-        ) {
-          result.push({ fn, viaField: null, holderName: null });
-        }
-      }
-      if (s && !s.vis.startsWith("pub")) {
-        const holders = directHolderMap.get(sName) || [];
-        for (const h of holders) {
-          for (const fn of pkgFuncs) {
-            if (
-              fn.name === `${h.holderName}::dispose` ||
-              fn.name === `${h.holderName}::destroy_wire`
-            ) {
-              result.push({ fn, viaField: h.fieldName, holderName: h.holderName });
-            }
-          }
-        }
-      }
-      return result;
-    }
-
     // Expand reachable teardown execution units across files in the same package from seed teardowns
     function expandTeardownUnits(sName, seedTeardowns, allFieldNames) {
       const visited = new Map(); // key `${fn.file}:${fn.line}:${viaField||""}` -> state
@@ -1865,20 +2015,6 @@ function auditRoot(rootDir) {
       }
 
       return [...visited.values()];
-    }
-
-    // Helper: determine if struct S is scope-owned (holds an OwnerScope field)
-    function hasOwnerScopeField(s) {
-      return s.fields.some((f) => /\bOwnerScope\b/.test(f.rawType));
-    }
-
-    // Helper: determine if struct S owns a root @delta.Runtime (constructs Runtime::new and has no OwnerScope)
-    function ownsRootDeltaRuntime(s) {
-      if (hasOwnerScopeField(s)) return false;
-      const hasRtField = s.fields.some((f) => /\bRuntime\b/.test(f.rawType));
-      if (!hasRtField) return false;
-      const fns = functionsForStruct(s.name);
-      return fns.some((fn) => /Runtime::new\s*\(/.test(fn.body));
     }
 
     // Helper: check if non-pub struct S is ephemeral local-only
@@ -1980,12 +2116,12 @@ function auditRoot(rootDir) {
             allFieldNames,
             otherDirectCtors
           );
-          const onCleanupUnits = [];
+          const onCleanupUnitGroups = [];
           for (const ctx of scopeContexts) {
             const cleanupBodies = extractOnCleanupBodies(ctx.fn.body);
             for (const cbBody of cleanupBodies) {
-              onCleanupUnits.push(
-                ...expandOnCleanupExecutionUnits(
+              onCleanupUnitGroups.push(
+                expandOnCleanupExecutionUnits(
                   cbBody,
                   ctx,
                   sName,
@@ -2000,17 +2136,14 @@ function auditRoot(rootDir) {
           for (const [fname, field] of fieldsToVerify.entries()) {
             let clearedInOnCleanup = false;
             if (isMutableOrContainerField(field)) {
-              for (const unit of onCleanupUnits) {
-                const boundVars = unit.bindings ? unit.bindings.get(fname) : null;
+              for (const unitGroup of onCleanupUnitGroups) {
                 if (
-                  isFieldClearedInCode(
-                    unit.code,
-                    field,
-                    boundVars,
-                    closureEnums,
-                    null,
-                    unit.allowDot
-                  )
+                  isFieldClearedInUnitGroup(unitGroup, field, closureEnums, (unit) => ({
+                    code: unit.code,
+                    boundVars: unit.bindings ? unit.bindings.get(fname) : null,
+                    ownerFields: null,
+                    allowDot: unit.allowDot,
+                  }))
                 ) {
                   clearedInOnCleanup = true;
                   break;
@@ -2098,24 +2231,22 @@ function auditRoot(rootDir) {
           continue;
         }
 
-        const teardownUnits = expandTeardownUnits(sName, teardowns, allFieldNames);
+        const teardownUnitGroups = teardowns.map((td) =>
+          expandTeardownUnits(sName, [td], allFieldNames)
+        );
         const uncleared = [];
         for (const [fname, field] of fieldsToVerify.entries()) {
           let cleared = false;
           if (isMutableOrContainerField(field)) {
-            for (const unit of teardownUnits) {
-              const ownerFields = unit.viaField ? [unit.viaField] : [];
-              const boundVars =
-                unit.bindings && unit.bindings.has(fname) ? unit.bindings.get(fname) : null;
+            for (const unitGroup of teardownUnitGroups) {
               if (
-                isFieldClearedInCode(
-                  unit.fn.body,
-                  field,
-                  boundVars,
-                  closureEnums,
-                  ownerFields,
-                  unit.allowDot
-                )
+                isFieldClearedInUnitGroup(unitGroup, field, closureEnums, (unit) => ({
+                  code: unit.fn.body,
+                  boundVars:
+                    unit.bindings && unit.bindings.has(fname) ? unit.bindings.get(fname) : null,
+                  ownerFields: unit.viaField ? [unit.viaField] : [],
+                  allowDot: unit.allowDot,
+                }))
               ) {
                 cleared = true;
                 break;
@@ -2170,23 +2301,63 @@ function auditRoot(rootDir) {
           failedOwners.push(key);
         }
       }
+
+      // G2: A non-pub container-owned entry held by an `Array` or `Deque` container
+      // MUST NOT hold immutable bare arrow closures or immutable non-`@delta.Scoped*`
+      // closure-bearing enum fields (MoonBit 1.0 Array/Deque backing buffers retain
+      // removed slots until overwritten or shrunk; entries held exclusively by `Map`
+      // or `SlotPool` are exempt).
+      const arrayOrDequeOwners = owners.filter((o) => {
+        const col = getCollectionKind(o.ownerField.rawType);
+        return col && (col.kind === "Array" || col.kind === "Deque");
+      });
+      const immutableClosureFields = [];
+      if (arrayOrDequeOwners.length > 0) {
+        const directFields = structDirectFields.get(s.name) || [];
+        for (const d of directFields) {
+          const f = d.field;
+          const isImmutableBareClosure =
+            !f.isMut &&
+            d.kind !== "delta-scoped" &&
+            !isRefType(f.rawType) &&
+            !isCollectionType(f.rawType);
+          if (isImmutableBareClosure) {
+            immutableClosureFields.push(`${f.name} : ${f.rawType}`);
+          }
+        }
+      }
+
       if (owners.length === 0) {
         unknowns.push(
           `${s.file}:${s.line} ${s.name}: unknown entry struct with no owning container`
         );
-      } else if (failedOwners.length > 0) {
-        violations.push(
-          `${s.file}:${s.line} ${s.name} (entry-struct): owning container field(s) not verified cleared -> [${failedOwners.join(", ")}]`
-        );
       } else {
-        auditedRecords.push({
-          pkgDir,
-          file: s.file,
-          line: s.line,
-          name: s.name,
-          category: "container-owned-entry",
-          fields: owners.map((o) => `${o.ownerStruct}.${o.ownerField.name}`),
-        });
+        let entryFailed = false;
+        if (failedOwners.length > 0) {
+          entryFailed = true;
+          violations.push(
+            `${s.file}:${s.line} ${s.name} (entry-struct): owning container field(s) not verified cleared -> [${failedOwners.join(", ")}]`
+          );
+        }
+        if (immutableClosureFields.length > 0) {
+          entryFailed = true;
+          const ownerDesc = arrayOrDequeOwners
+            .map((o) => `${o.ownerStruct}.${o.ownerField.name}`)
+            .join(", ");
+          violations.push(
+            `${s.file}:${s.line} ${s.name} (entry-struct in Array/Deque [${ownerDesc}]): immutable bare closure / closure-enum field(s) must use @delta.Scoped* or mutable/Ref slot -> [${immutableClosureFields.join("; ")}]`
+          );
+        }
+        if (!entryFailed) {
+          auditedRecords.push({
+            pkgDir,
+            file: s.file,
+            line: s.line,
+            name: s.name,
+            category: "container-owned-entry",
+            fields: owners.map((o) => `${o.ownerStruct}.${o.ownerField.name}`),
+          });
+        }
       }
     }
   }
@@ -2744,6 +2915,7 @@ function runSelfTest() {
           "fn clear_bad_mgr(m : CrossBadMgr) -> Unit {",
           "  m.cb1 = None",
           "  m.hooks.clear()",
+          "  m.hooks.shrink_to_fit()",
           "}",
         ].join("\n"),
       });
@@ -3030,7 +3202,10 @@ function runSelfTest() {
           "",
           "pub fn make_holder(scope : @delta.OwnerScope) -> Holder {",
           "  let h : Holder = { scope, entries: [] }",
-          "  scope.on_cleanup(() => { h.entries.clear() })",
+          "  scope.on_cleanup(() => {",
+          "    h.entries.clear()",
+          "    h.entries.shrink_to_fit()",
+          "  })",
           "  h",
           "}",
         ].join("\n"),
@@ -3202,6 +3377,7 @@ function runSelfTest() {
           "fn clear_widget_fields(w : CrossGoodWidget) -> Unit {",
           "  w.on_click = None",
           "  w.listeners.clear()",
+          "  w.listeners.shrink_to_fit()",
           "}",
           "",
           "fn register_good_cleanup(",
@@ -3219,6 +3395,7 @@ function runSelfTest() {
           "  m.cb1 = None",
           "  m.cb2 = None",
           "  m.hooks.clear()",
+          "  m.hooks.shrink_to_fit()",
           "}",
         ].join("\n"),
       });
@@ -3236,7 +3413,7 @@ function runSelfTest() {
       writeFixtureTree(dir, {
         "src/pos2/w.mbt": [
           "struct InternalEntry {",
-          "  cb : () -> Unit",
+          "  cb : @delta.ScopedAction",
           "}",
           "",
           "pub struct GoodContainerWidget {",
@@ -3263,7 +3440,9 @@ function runSelfTest() {
           "      w.fixed_loop[i] = None",
           "    }",
           "    w.dq.clear()",
+          "    w.dq.shrink_to_fit()",
           "    w.arr_ref.val.clear()",
+          "    w.arr_ref.val.shrink_to_fit()",
           "    w.map_ref.val = Map([])",
           "  })",
           "  w",
@@ -3613,6 +3792,386 @@ function runSelfTest() {
         failures.push(`neg19_delta_scoped_wrapped_mut_and_opt_owner expected 3 violations, got: ${JSON.stringify(res)}`);
       } else {
         negativeRejected++;
+      }
+    }
+
+    // Fixture 25 (Negative / G1): bare `.clear()` without `.shrink_to_fit()` on Array / Deque / Ref[Array/Deque] must FAIL
+    {
+      const dir = path.join(tmpDir, "neg20_g1_array_deque_clear_without_shrink");
+      writeFixtureTree(dir, {
+        "src/g1neg/w.mbt": [
+          "pub struct BareClearWidget {",
+          "  scope : @delta.OwnerScope",
+          "  arr : Array[() -> Unit]",
+          "  dq : Deque[() -> Unit]",
+          "  arr_ref : Ref[Array[() -> Unit]]",
+          "  dq_ref : Ref[Deque[() -> Unit]]",
+          "  split_arr : Array[() -> Unit]",
+          "}",
+          "",
+          "pub fn make_bare_clear(scope : @delta.OwnerScope) -> BareClearWidget {",
+          "  let w : BareClearWidget = {",
+          "    scope,",
+          "    arr: [],",
+          "    dq: Deque::new(),",
+          "    arr_ref: Ref([]),",
+          "    dq_ref: Ref(Deque::new()),",
+          "    split_arr: [],",
+          "  }",
+          "  scope.on_cleanup(() => {",
+          "    w.arr.clear()",
+          "    w.dq.clear()",
+          "    w.arr_ref.val.clear()",
+          "    w.dq_ref.val.clear()",
+          "    w.split_arr.clear()",
+          "  })",
+          "  // Splitting clear and shrink across separate LIFO on_cleanup callbacks must NOT pass",
+          "  scope.on_cleanup(() => {",
+          "    w.split_arr.shrink_to_fit()",
+          "  })",
+          "  w",
+          "}",
+          "",
+          "pub struct BareClearMgr {",
+          "  rt : @delta.Runtime",
+          "  hooks : Array[() -> Unit]",
+          "}",
+          "",
+          "pub fn BareClearMgr::new() -> BareClearMgr {",
+          "  { rt: @delta.Runtime::new(), hooks: [] }",
+          "}",
+          "",
+          "pub fn BareClearMgr::dispose(self : BareClearMgr) -> Unit {",
+          "  self.hooks.clear()",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (
+        res.ok ||
+        res.violations.length !== 2 ||
+        !res.violations.some(
+          (v) =>
+            v.includes("BareClearWidget") &&
+            v.includes("arr :") &&
+            v.includes("dq :") &&
+            v.includes("arr_ref") &&
+            v.includes("dq_ref") &&
+            v.includes("split_arr")
+        ) ||
+        !res.violations.some((v) => v.includes("BareClearMgr") && v.includes("hooks"))
+      ) {
+        failures.push(`neg20_g1_array_deque_clear_without_shrink expected 2 G1 violations, got: ${JSON.stringify(res)}`);
+      } else {
+        negativeRejected++;
+      }
+    }
+
+    // Fixture 26 (Positive / G1): Array/Deque `.clear()` + `.shrink_to_fit()` (inline & via helper),
+    // rebind-to-empty, and Map/SlotPool bare `.clear()` must PASS
+    {
+      const dir = path.join(tmpDir, "pos6_g1_array_deque_shrink_and_rebind");
+      writeFixtureTree(dir, {
+        "src/g1pos/w.mbt": [
+          "pub struct GoodG1Widget {",
+          "  scope : @delta.OwnerScope",
+          "  arr : Array[() -> Unit]",
+          "  dq : Deque[() -> Unit]",
+          "  mut rebound_arr : Array[() -> Unit]",
+          "  arr_ref : Ref[Array[() -> Unit]]",
+          "  dq_ref : Ref[Deque[() -> Unit]]",
+          "  map_cb : Map[Int, () -> Unit]",
+          "  pool_cb : SlotPool[() -> Unit]",
+          "}",
+          "",
+          "fn shrink_dq_helper(w : GoodG1Widget) -> Unit {",
+          "  w.dq.shrink_to_fit()",
+          "}",
+          "",
+          "pub fn make_good_g1(scope : @delta.OwnerScope) -> GoodG1Widget {",
+          "  let w : GoodG1Widget = {",
+          "    scope,",
+          "    arr: [],",
+          "    dq: Deque::new(),",
+          "    rebound_arr: [],",
+          "    arr_ref: Ref([]),",
+          "    dq_ref: Ref(Deque::new()),",
+          "    map_cb: Map([]),",
+          "    pool_cb: SlotPool::new(),",
+          "  }",
+          "  scope.on_cleanup(() => {",
+          "    w.arr.clear()",
+          "    w.arr.shrink_to_fit()",
+          "    w.dq.clear()",
+          "    shrink_dq_helper(w)",
+          "    w.rebound_arr = []",
+          "    w.arr_ref.val = []",
+          "    w.dq_ref.val = Deque::new()",
+          "    w.map_cb.clear()",
+          "    w.pool_cb.clear()",
+          "  })",
+          "  w",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (!res.ok || res.violations.length !== 0 || res.unknowns.length !== 0 || res.auditedRecords.length !== 1) {
+        failures.push(`pos6_g1_array_deque_shrink_and_rebind expected pass with 1 audited struct, got: ${JSON.stringify(res)}`);
+      } else {
+        positivePassed++;
+      }
+    }
+
+    // Fixture 27 (Negative / G2): non-pub container-owned-entry in Array/Deque holding immutable bare closure
+    // or immutable non-Scoped closure-bearing enum must FAIL even when container clears + shrinks
+    {
+      const dir = path.join(tmpDir, "neg21_g2_array_deque_immutable_closure_entry");
+      writeFixtureTree(dir, {
+        "src/g2neg/w.mbt": [
+          "priv enum HookTarget {",
+          "  Empty",
+          "  Action(() -> Unit)",
+          "}",
+          "",
+          "priv struct RawHookEntry {",
+          "  id : Int",
+          "  cb : () -> Unit",
+          "}",
+          "",
+          "priv struct RawEnumEntry {",
+          "  id : Int",
+          "  target : HookTarget",
+          "}",
+          "",
+          "pub struct HookHost {",
+          "  rt : @delta.Runtime",
+          "  hooks : Array[RawHookEntry]",
+          "  queue : Deque[RawEnumEntry]",
+          "}",
+          "",
+          "pub fn HookHost::new() -> HookHost {",
+          "  { rt: @delta.Runtime::new(), hooks: [], queue: Deque::new() }",
+          "}",
+          "",
+          "pub fn HookHost::dispose(self : HookHost) -> Unit {",
+          "  self.hooks.clear()",
+          "  self.hooks.shrink_to_fit()",
+          "  self.queue.clear()",
+          "  self.queue.shrink_to_fit()",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (
+        res.ok ||
+        res.violations.length !== 2 ||
+        !res.violations.some((v) => v.includes("RawHookEntry") && v.includes("cb : () -> Unit")) ||
+        !res.violations.some((v) => v.includes("RawEnumEntry") && v.includes("target : HookTarget"))
+      ) {
+        failures.push(`neg21_g2_array_deque_immutable_closure_entry expected 2 G2 violations (RawHookEntry, RawEnumEntry), got: ${JSON.stringify(res)}`);
+      } else {
+        negativeRejected++;
+      }
+    }
+
+    // Fixture 28 (Positive / G2): Array/Deque entries with @delta.Scoped* / mut / Ref pass,
+    // and Map/SlotPool entries with immutable bare closures / closure enums do NOT false-positive
+    {
+      const dir = path.join(tmpDir, "pos7_g2_scoped_array_entry_and_map_raw_entry");
+      writeFixtureTree(dir, {
+        "src/g2pos/w.mbt": [
+          "priv enum PoolTarget {",
+          "  Empty",
+          "  Fn(() -> Unit)",
+          "}",
+          "",
+          "priv struct ScopedHookEntry {",
+          "  id : Int",
+          "  cb : @delta.ScopedAction",
+          "}",
+          "",
+          "priv struct MutHookEntry {",
+          "  id : Int",
+          "  mut cb : (() -> Unit)?",
+          "  ref_cb : Ref[(() -> Unit)?]",
+          "}",
+          "",
+          "priv struct MapRawEntry {",
+          "  cb : () -> Unit",
+          "}",
+          "",
+          "priv struct PoolRawEntry {",
+          "  target : PoolTarget",
+          "}",
+          "",
+          "pub struct GoodG2Host {",
+          "  rt : @delta.Runtime",
+          "  scoped_hooks : Array[ScopedHookEntry]",
+          "  mut_hooks : Deque[MutHookEntry]",
+          "  map_entries : Map[Int, MapRawEntry]",
+          "  pool_entries : SlotPool[PoolRawEntry]",
+          "}",
+          "",
+          "pub fn GoodG2Host::new() -> GoodG2Host {",
+          "  {",
+          "    rt: @delta.Runtime::new(),",
+          "    scoped_hooks: [],",
+          "    mut_hooks: Deque::new(),",
+          "    map_entries: Map([]),",
+          "    pool_entries: SlotPool::new(),",
+          "  }",
+          "}",
+          "",
+          "pub fn GoodG2Host::dispose(self : GoodG2Host) -> Unit {",
+          "  self.scoped_hooks.clear()",
+          "  self.scoped_hooks.shrink_to_fit()",
+          "  self.mut_hooks.clear()",
+          "  self.mut_hooks.shrink_to_fit()",
+          "  self.map_entries.clear()",
+          "  self.pool_entries.clear()",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (!res.ok || res.violations.length !== 0 || res.unknowns.length !== 0 || res.auditedRecords.length !== 5) {
+        failures.push(`pos7_g2_scoped_array_entry_and_map_raw_entry expected pass with 5 audited structs, got: ${JSON.stringify(res)}`);
+      } else {
+        positivePassed++;
+      }
+    }
+
+    // Fixture 29 (Negative / G3): non-pub passive wrapper holding cross-package closure widget
+    // (or 2-hop local wrapper) inside Array must be propagated and rejected if shrink_to_fit is missing
+    {
+      const dir = path.join(tmpDir, "neg22_g3_passive_wrapper_in_array_missing_shrink");
+      writeFixtureTree(dir, {
+        "src/widgets/overlay.mbt": [
+          "pub struct OverlayLayer {",
+          "  scope : @delta.OwnerScope",
+          "  on_close : @delta.ScopedAction",
+          "}",
+          "",
+          "pub fn OverlayLayer::new(rt : @delta.Runtime, scope : @delta.OwnerScope) -> OverlayLayer {",
+          "  let on_close = @delta.ScopedAction::empty(rt, owner=scope)",
+          "  { scope, on_close }",
+          "}",
+        ].join("\n"),
+        "src/host/app.mbt": [
+          "priv struct RegisteredOverlay {",
+          "  id : Int",
+          "  layer : @widgets.OverlayLayer",
+          "}",
+          "",
+          "priv struct NestedRegisteredOverlay {",
+          "  inner : RegisteredOverlay",
+          "}",
+          "",
+          "priv struct HostCore {",
+          "  overlays : Array[RegisteredOverlay]",
+          "  nested : Array[NestedRegisteredOverlay]",
+          "}",
+          "",
+          "pub struct HostSession {",
+          "  rt : @delta.Runtime",
+          "  core : HostCore",
+          "}",
+          "",
+          "pub fn HostSession::new() -> HostSession {",
+          "  { rt: @delta.Runtime::new(), core: { overlays: [], nested: [] } }",
+          "}",
+          "",
+          "pub fn HostSession::destroy_wire(self : HostSession) -> Unit {",
+          "  self.core.overlays.clear()",
+          "  self.core.nested.clear()",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (
+        res.ok ||
+        res.unknowns.length !== 0 ||
+        !res.violations.some(
+          (v) => v.includes("HostCore") && v.includes("overlays") && v.includes("nested")
+        ) ||
+        !res.violations.some(
+          (v) => v.includes("RegisteredOverlay") && v.includes("HostCore.overlays")
+        ) ||
+        !res.violations.some(
+          (v) => v.includes("NestedRegisteredOverlay") && v.includes("HostCore.nested")
+        )
+      ) {
+        failures.push(`neg22_g3_passive_wrapper_in_array_missing_shrink expected G3 violations on HostCore/RegisteredOverlay/NestedRegisteredOverlay, got: ${JSON.stringify(res)}`);
+      } else {
+        negativeRejected++;
+      }
+    }
+
+    // Fixture 30 (Positive / G3): passive wrapper in Array with clear + shrink_to_fit passes AND
+    // top-level non-collection SingletonWrapper does NOT trigger false `unknown > 0`
+    {
+      const dir = path.join(tmpDir, "pos8_g3_passive_wrapper_shrunk_and_singleton_wrapper");
+      writeFixtureTree(dir, {
+        "src/widgets/overlay.mbt": [
+          "pub struct OverlayLayer {",
+          "  scope : @delta.OwnerScope",
+          "  on_close : @delta.ScopedAction",
+          "}",
+          "",
+          "pub fn OverlayLayer::new(rt : @delta.Runtime, scope : @delta.OwnerScope) -> OverlayLayer {",
+          "  let on_close = @delta.ScopedAction::empty(rt, owner=scope)",
+          "  { scope, on_close }",
+          "}",
+        ].join("\n"),
+        "src/host/app.mbt": [
+          "priv struct RegisteredOverlay {",
+          "  id : Int",
+          "  layer : @widgets.OverlayLayer",
+          "}",
+          "",
+          "priv struct SingletonWrapper {",
+          "  layer : @widgets.OverlayLayer",
+          "}",
+          "",
+          "priv struct HostCore {",
+          "  overlays : Array[RegisteredOverlay]",
+          "}",
+          "",
+          "pub struct HostSession {",
+          "  rt : @delta.Runtime",
+          "  core : HostCore",
+          "}",
+          "",
+          "pub fn HostSession::new() -> HostSession {",
+          "  { rt: @delta.Runtime::new(), core: { overlays: [] } }",
+          "}",
+          "",
+          "pub fn HostSession::destroy_wire(self : HostSession) -> Unit {",
+          "  self.core.overlays.clear()",
+          "  self.core.overlays.shrink_to_fit()",
+          "}",
+          "",
+          "fn use_singleton(layer : @widgets.OverlayLayer) -> SingletonWrapper {",
+          "  { layer }",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      const hostCoreRec = res.auditedRecords.find((r) => r.name === "HostCore");
+      const regRec = res.auditedRecords.find((r) => r.name === "RegisteredOverlay");
+      const singletonRec = res.auditedRecords.find((r) => r.name === "SingletonWrapper");
+      if (
+        !res.ok ||
+        res.violations.length !== 0 ||
+        res.unknowns.length !== 0 ||
+        !hostCoreRec ||
+        !hostCoreRec.fields.includes("overlays") ||
+        !regRec ||
+        regRec.category !== "container-owned-entry" ||
+        singletonRec
+      ) {
+        failures.push(`pos8_g3_passive_wrapper_shrunk_and_singleton_wrapper expected HostCore.overlays + RegisteredOverlay audited and SingletonWrapper ignored without unknown, got: ${JSON.stringify(res)}`);
+      } else {
+        positivePassed++;
       }
     }
   } finally {

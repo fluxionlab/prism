@@ -18789,6 +18789,213 @@ static void test_req05_macos_empty_and_hidden_external_slot_cursor_passthrough(v
   method_exchangeImplementations(orig, spy);
 }
 
+static void test_m03_1_macos_editor_multiwindow_160_rounds_rss_steady_state(void) {
+  g_tests_run += 1;
+
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(6), PRISM_OK,
+               "m03_1 macos rss: configure editor_reactivity_clipboard_probe_root (mode 6)");
+
+  const int32_t warmup_rounds = 20;
+  const int32_t segment_count = 4;
+  const int32_t rounds_per_segment = 40;
+  const int32_t total_measured_rounds = segment_count * rounds_per_segment;
+  const int32_t total_rounds = warmup_rounds + total_measured_rounds;
+
+  const uint16_t u16_x[1] = {'x'};
+  const uint16_t u16_ni[2] = {'n', 'i'};
+  const uint16_t u16_commit[1] = {'X'};
+  const uint16_t u16_draft[2] = {'z', 'z'};
+  const uint16_t u16_z[1] = {'z'};
+  const uint16_t u16_Z[1] = {'Z'};
+
+  uint64_t rss_seg[5];
+  memset(rss_seg, 0, sizeof(rss_seg));
+  int64_t total_ct_alloc = 0;
+  int64_t total_ct_release = 0;
+
+  for (int32_t r = 0; r < total_rounds; r++) {
+    @autoreleasepool {
+      prism_macos_host_config_t cfg = prism_macos_host_default_config(PRISM_APP_KIND_CUSTOM);
+      cfg.logical_width = 480.0;
+      cfg.logical_height = 220.0;
+      cfg.scale_factor = 1.0;
+      cfg.requested_backend = PRISM_MACOS_BACKEND_AUTO;
+      cfg.vsync_coalescing = 0;
+      cfg.caret_blink_interval_ms = 0;
+      cfg.use_isolated_pasteboard = 1;
+
+      prism_macos_host_t *host = prism_macos_host_create(&cfg);
+      if (host == NULL) {
+        (void)prism_bridge_probe_configure_external_app(0);
+      }
+      CHECK(host != NULL, "m03_1 macos rss: create host window");
+      CHECK_EQ_I32(prism_bridge_window_active_count(), 1, "m03_1 macos rss: 1 active window");
+
+      CHECK_EQ_I32(prism_macos_host_render_frame(host), PRISM_OK, "m03_1 macos rss: render frame 0");
+      CHECK(prism_macos_host_find_drawn_text_id_ascii(
+                host, "ED_STATE C=init D=init CH=0 IN=0 SUB=0 BLK=0") > 0,
+            "m03_1 macos rss: initial editor state drawn");
+
+      /* Text input + real NSTextInputClient IME commit & cancel + Cmd+Z / Cmd+Shift+Z + Enter + bind_value */
+      prism_host_event_t ev_x = prism_event_key(
+          PRISM_KEY_KIND_DOWN, PRISM_KEY_CODE_CHAR, 'x', 0, u16_x, 1);
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_x), PRISM_OK,
+                   "m03_1 macos rss: type x");
+
+      CHECK_EQ_I32(
+          prism_macos_host_ime_set_marked_text(
+              host, u16_ni, 2, 2, 0, PRISM_IME_NO_REPLACEMENT, 0),
+          PRISM_OK,
+          "m03_1 macos rss: IME setMarkedText");
+      CHECK_EQ_I32(
+          prism_macos_host_ime_insert_text(
+              host, u16_commit, 1, PRISM_IME_NO_REPLACEMENT, 0),
+          PRISM_OK,
+          "m03_1 macos rss: IME insertText");
+
+      CHECK_EQ_I32(
+          prism_macos_host_ime_set_marked_text(
+              host, u16_draft, 2, 2, 0, PRISM_IME_NO_REPLACEMENT, 0),
+          PRISM_OK,
+          "m03_1 macos rss: IME draft");
+      prism_host_event_t ev_cancel = prism_event_ime_cancel_composition();
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_cancel), PRISM_OK,
+                   "m03_1 macos rss: IME cancel");
+
+      CHECK_EQ_I32(
+          prism_macos_host_send_ns_key_down(
+              host, 0x06, u16_z, 1, u16_z, 1, PRISM_MODIFIER_META, 0),
+          PRISM_OK,
+          "m03_1 macos rss: Cmd+Z undo");
+      CHECK_EQ_I32(
+          prism_macos_host_send_ns_key_down(
+              host, 0x06, u16_Z, 1, u16_z, 1, PRISM_MODIFIER_META | PRISM_MODIFIER_SHIFT, 0),
+          PRISM_OK,
+          "m03_1 macos rss: Cmd+Shift+Z redo");
+
+      prism_host_event_t ev_enter = prism_event_key(
+          PRISM_KEY_KIND_DOWN, PRISM_KEY_CODE_ENTER, 0, 0, NULL, 0);
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_enter), PRISM_OK,
+                   "m03_1 macos rss: Enter submit");
+
+      prism_host_event_t ev_prog = prism_event_menu_command(
+          940, PRISM_MENU_COMMAND_SOURCE_PROGRAMMATIC);
+      CHECK_EQ_I32(prism_macos_host_dispatch_event(host, &ev_prog), PRISM_OK,
+                   "m03_1 macos rss: programmatic bind_value sync");
+      CHECK(prism_macos_host_find_drawn_text_id_ascii(
+                host, "ED_STATE C=prog D=prog CH=4 IN=7 SUB=1 BLK=0") > 0,
+            "m03_1 macos rss: post-interaction editor state verified");
+
+      prism_session_diagnostics_t diag;
+      prism_macos_host_stats_t st;
+      memset(&diag, 0, sizeof(diag));
+      memset(&st, 0, sizeof(st));
+      CHECK_EQ_I32((int32_t)prism_macos_host_destroy(host, &diag, &st), 0,
+                   "m03_1 macos rss: host destroy leaked 0");
+      CHECK_EQ_I32(diag.is_window_strictly_clean, 1, "m03_1 macos rss: window strictly clean");
+      CHECK_EQ_I32(st.ct_live_count, 0, "m03_1 macos rss: ct_live == 0");
+      CHECK_EQ_I32(st.ct_alloc_count, st.ct_release_count, "m03_1 macos rss: ct_alloc == ct_release");
+      CHECK_EQ_I32(st.ct_retain_anomalies, 0, "m03_1 macos rss: ct_retain_anomalies == 0");
+      CHECK_EQ_I32(st.image_live_count, 0, "m03_1 macos rss: image_live == 0");
+      CHECK_EQ_I32(st.decode_errors + st.raster_errors + st.pool_violation_count, 0,
+                   "m03_1 macos rss: 0 decode/raster/pool errors");
+
+      total_ct_alloc += (int64_t)st.ct_alloc_count;
+      total_ct_release += (int64_t)st.ct_release_count;
+    }
+
+    [CATransaction flush];
+    @autoreleasepool {
+      NSEvent *drain_ev = nil;
+      while ((drain_ev = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                            untilDate:[NSDate distantPast]
+                                               inMode:NSDefaultRunLoopMode
+                                              dequeue:YES]) != nil) {
+        [NSApp sendEvent:drain_ev];
+      }
+      [[NSRunLoop currentRunLoop]
+             runMode:NSDefaultRunLoopMode
+          beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.001]];
+    }
+
+    CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "m03_1 macos rss: active_windows == 0");
+    CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m03_1 macos rss: runtime_clean == 1");
+    CHECK_EQ_I32(prism_macos_text_global_live_count(), 0, "m03_1 macos rss: global ct_live == 0");
+    CHECK_EQ_I32(prism_macos_host_global_image_live_count(), 0, "m03_1 macos rss: global image_live == 0");
+    CHECK_EQ_I32(prism_macos_host_global_cg_image_live_count(), 0, "m03_1 macos rss: global cg_image_live == 0");
+    CHECK_EQ_I32(prism_macos_a11y_live_element_count(), 0, "m03_1 macos rss: global a11y_live == 0");
+    CHECK_EQ_I32(prism_macos_menu_live_object_count(), 0, "m03_1 macos rss: global menu_live == 0");
+    CHECK_EQ_I32(prism_macos_host_global_slot_clip_view_live_count(), 0,
+                 "m03_1 macos rss: global slot_clip_live == 0");
+
+    int32_t done = r + 1;
+    if (done == warmup_rounds) {
+      rss_seg[0] = macos_sample_process_rss_bytes();
+    } else if (done > warmup_rounds && ((done - warmup_rounds) % rounds_per_segment) == 0) {
+      int32_t seg_idx = (done - warmup_rounds) / rounds_per_segment;
+      if (seg_idx >= 1 && seg_idx <= segment_count) {
+        rss_seg[seg_idx] = macos_sample_process_rss_bytes();
+      }
+    }
+  }
+
+  CHECK_EQ_I32(prism_bridge_probe_configure_external_app(0), PRISM_OK,
+               "m03_1 macos rss: reset external app mode 0");
+  CHECK_EQ_I32(prism_bridge_window_active_count(), 0, "m03_1 macos rss: final active_windows == 0");
+  CHECK_EQ_I32(prism_bridge_runtime_is_clean(), 1, "m03_1 macos rss: final runtime_clean == 1");
+  CHECK(total_ct_alloc > 0 && total_ct_alloc == total_ct_release,
+        "m03_1 macos rss: CoreText alloc == release");
+
+  for (int i = 0; i <= segment_count; i++) {
+    CHECK(rss_seg[i] > 0ULL, "m03_1 macos rss: mach_task_basic_info RSS sample must be > 0");
+  }
+  double seg_delta_mib[4];
+  for (int i = 0; i < segment_count; i++) {
+    seg_delta_mib[i] = ((double)rss_seg[i + 1] - (double)rss_seg[i]) / (1024.0 * 1024.0);
+  }
+  double total_delta_mib = ((double)rss_seg[4] - (double)rss_seg[0]) / (1024.0 * 1024.0);
+  int monotonic_ramp_4 =
+      (seg_delta_mib[0] > 1.5 && seg_delta_mib[1] > 1.5 &&
+       seg_delta_mib[2] > 1.5 && seg_delta_mib[3] > 1.5);
+  if (!(total_delta_mib < 8.0) || monotonic_ramp_4) {
+    fprintf(stderr,
+            "  [rss-fail] m03_1_macos_editor rss_mib=[base:%.2f,s1:%.2f,s2:%.2f,s3:%.2f,s4:%.2f] seg_delta_mib=[%.2f,%.2f,%.2f,%.2f] total_delta_mib=%.2f monotonic_ramp_4=%d\n",
+            (double)rss_seg[0] / (1024.0 * 1024.0),
+            (double)rss_seg[1] / (1024.0 * 1024.0),
+            (double)rss_seg[2] / (1024.0 * 1024.0),
+            (double)rss_seg[3] / (1024.0 * 1024.0),
+            (double)rss_seg[4] / (1024.0 * 1024.0),
+            seg_delta_mib[0],
+            seg_delta_mib[1],
+            seg_delta_mib[2],
+            seg_delta_mib[3],
+            total_delta_mib,
+            monotonic_ramp_4);
+  }
+  CHECK(total_delta_mib < 8.0, "m03_1 macos rss: 4-segment total RSS delta < 8.0 MiB");
+  CHECK(!monotonic_ramp_4,
+        "m03_1 macos rss: must not ramp monotonically > 1.5 MiB across all 4 segments");
+
+  printf("EDITOR_RSS_STEADY_STATE_MACOS_PASS warmup=%d segments=%dx%d total_rounds=%d ct_shaped=%lld/%lld rss_mib=[base:%.2f,s1:%.2f,s2:%.2f,s3:%.2f,s4:%.2f] seg_delta_mib=[%.2f,%.2f,%.2f,%.2f] total_delta_mib=%.2f monotonic_ramp_4=%d ct_live=0 image_live=0 a11y_live=0 menu_live=0 active_windows=0 runtime_clean=1\n",
+         warmup_rounds,
+         segment_count,
+         rounds_per_segment,
+         total_measured_rounds,
+         (long long)total_ct_alloc,
+         (long long)total_ct_release,
+         (double)rss_seg[0] / (1024.0 * 1024.0),
+         (double)rss_seg[1] / (1024.0 * 1024.0),
+         (double)rss_seg[2] / (1024.0 * 1024.0),
+         (double)rss_seg[3] / (1024.0 * 1024.0),
+         (double)rss_seg[4] / (1024.0 * 1024.0),
+         seg_delta_mib[0],
+         seg_delta_mib[1],
+         seg_delta_mib[2],
+         seg_delta_mib[3],
+         total_delta_mib,
+         monotonic_ramp_4);
+}
+
 int main(void) {
   @autoreleasepool {
     printf("==> Running macOS headless/offscreen native host pixel & lifecycle tests...\n");
@@ -18954,6 +19161,8 @@ int main(void) {
     /* M-02 (REQ-01 & REQ-04): Same-editor non-IME cancel + no misfire & hidden externalView native slot focus guard */
     test_req01_macos_same_editor_non_ime_cancel_and_no_misfire();
     test_req04_macos_try_focus_native_slot_hidden_external_view_guard();
+    /* M-03.1 (D-06, R-03): 20 warmup + 4x40 (160 rounds) @app.text_editor multi-window RSS steady-state */
+    test_m03_1_macos_editor_multiwindow_160_rounds_rss_steady_state();
 
     prism_bridge_rc_stats_t rc = prism_bridge_get_rc_stats();
     int32_t menu_live = prism_macos_menu_live_object_count();

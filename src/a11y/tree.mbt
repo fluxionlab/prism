@@ -305,6 +305,7 @@ pub fn A11yTree::drain_focus_notifications(
 ) -> Array[A11yFocusNotification] {
   let out = self.focus_notifications.copy()
   self.focus_notifications.clear()
+  self.focus_notifications.shrink_to_fit()
   out
 }
 
@@ -339,6 +340,27 @@ pub fn A11yTree::find_by_focus_node(
   focus_id : @focus.FocusId,
 ) -> A11yNodeId? {
   self.focus_to_a11y.get(focus_id)
+}
+
+///|
+/// Returns the valid `@locus.SceneNodeId` linked to live accessibility node `id`,
+/// or `None` if the tree is disposed, `id` is invalid/unregistered, or no valid
+/// scene node is linked.
+pub fn A11yTree::scene_node(
+  self : A11yTree,
+  id : A11yNodeId,
+) -> @locus.SceneNodeId? {
+  if self.disposed || !id.is_valid() {
+    return None
+  }
+  match self.nodes.get(id.raw) {
+    Some(entry) =>
+      match entry.scene_node {
+        Some(sn) if sn.is_valid() => Some(sn)
+        _ => None
+      }
+    None => None
+  }
 }
 
 ///|
@@ -1657,6 +1679,7 @@ pub fn A11yTree::dispose(self : A11yTree) -> Unit {
   self.focus_to_a11y.clear()
   self.scene_linked_nodes.clear()
   self.modal_stack.clear()
+  self.modal_stack.shrink_to_fit()
   self.trap_modal_root = None
   self.published_modal_root = None
   self.manual_focused_id = A11yNodeId::none()
@@ -1667,6 +1690,7 @@ pub fn A11yTree::dispose(self : A11yTree) -> Unit {
   self.needs_full_reset = false
   self.active_child_scopes = 0
   self.focus_notifications.clear()
+  self.focus_notifications.shrink_to_fit()
   self.last_patch = None
   for sid in scopes_to_dispose {
     if self.rt.is_scope_alive(sid) {
