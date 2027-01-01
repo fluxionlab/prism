@@ -224,8 +224,9 @@ EOF
   C11_OUT="$OUT_DIR/c11_roundtrip.log"
   "$C11_BIN" | tee "$C11_OUT"
   if ! grep -Fq "C11_ROUNDTRIP_PASS" "$C11_OUT" ||
-     ! grep -Fq "ENDURANCE_200_C11_PASS" "$C11_OUT"; then
-    echo "error: C11 roundtrip suite did not report C11_ROUNDTRIP_PASS and ENDURANCE_200_C11_PASS" >&2
+     ! grep -Fq "ENDURANCE_200_C11_PASS" "$C11_OUT" ||
+     ! grep -Fq "EDITOR_RSS_STEADY_STATE_C11_PASS" "$C11_OUT"; then
+    echo "error: C11 roundtrip suite did not report C11_ROUNDTRIP_PASS, ENDURANCE_200_C11_PASS, and EDITOR_RSS_STEADY_STATE_C11_PASS" >&2
     exit 1
   fi
 fi
@@ -334,6 +335,7 @@ if [[ "$RUN_MACOS" -eq 1 ]]; then
   "$MACOS_BIN" | tee "$MACOS_OUT"
   if ! grep -Fq "MACOS_HOST_PASS" "$MACOS_OUT" ||
      ! grep -Fq "ENDURANCE_200_MACOS_PASS" "$MACOS_OUT" ||
+     ! grep -Fq "EDITOR_RSS_STEADY_STATE_MACOS_PASS" "$MACOS_OUT" ||
      ! grep -Fq "VIDEO_ENDURANCE_200_PASS" "$MACOS_OUT" ||
      ! grep -Fq "menu_live=0" "$MACOS_OUT" ||
      ! grep -Fq "a11y_live=0" "$MACOS_OUT" ||
@@ -603,8 +605,9 @@ if [[ "$IS_WINDOWS" -eq 1 ]]; then
   WIN_C11_OUT="$OUT_DIR/c11_roundtrip.log"
   "$WIN_C11_EXE_POSIX" | tee "$WIN_C11_OUT"
   if ! grep -Fq "C11_ROUNDTRIP_PASS" "$WIN_C11_OUT" ||
-     ! grep -Fq "ENDURANCE_200_C11_PASS" "$WIN_C11_OUT"; then
-    echo "error: Windows MSVC C11 roundtrip suite did not report C11_ROUNDTRIP_PASS and ENDURANCE_200_C11_PASS" >&2
+     ! grep -Fq "ENDURANCE_200_C11_PASS" "$WIN_C11_OUT" ||
+     ! grep -Fq "EDITOR_RSS_STEADY_STATE_C11_PASS" "$WIN_C11_OUT"; then
+    echo "error: Windows MSVC C11 roundtrip suite did not report C11_ROUNDTRIP_PASS, ENDURANCE_200_C11_PASS, and EDITOR_RSS_STEADY_STATE_C11_PASS" >&2
     exit 1
   fi
 
