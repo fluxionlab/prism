@@ -701,6 +701,7 @@ fn MenuBar::remove_item_internal(
     self.pending_removed[node.id.raw] = ()
     let bscopes = node.binding_scope_ids.copy()
     node.binding_scope_ids.clear()
+    node.binding_scope_ids.shrink_to_fit()
     for bsid in bscopes {
       scopes_to_dispose.push(bsid)
     }
@@ -1306,6 +1307,7 @@ pub fn MenuBar::dispose(self : MenuBar) -> Unit {
       scopes_to_dispose.push(bsid)
     }
     entry.binding_scope_ids.clear()
+    entry.binding_scope_ids.shrink_to_fit()
     match entry.scope_id {
       Some(sid) => {
         entry.scope_id = None
@@ -1316,11 +1318,13 @@ pub fn MenuBar::dispose(self : MenuBar) -> Unit {
   }
   self.disposed = true
   self.roots.clear()
+  self.roots.shrink_to_fit()
   self.items.clear()
   self.command_to_item.clear()
   self.handlers.clear()
   self.published.clear()
   self.published_roots.clear()
+  self.published_roots.shrink_to_fit()
   self.dirty_items.clear()
   self.pending_removed.clear()
   self.needs_full_reset = false

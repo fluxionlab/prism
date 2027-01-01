@@ -681,3 +681,153 @@ test "wb rc-cleanup: RegisteredVirtualSync ScopedCell/ScopedAction clear on earl
   assert_true(diag.is_all_strictly_clean())
   assert_eq(diag.pool_active_count, 0)
 }
+
+///|
+test "wb array-retention: HookEntry/ProbeHookEntry/WorkspaceHookEntry Scoped* guards, dynamic scrub, and destroy_wire shrink_to_fit" {
+  let captured_core : Ref[AppCore?] = Ref(None)
+  let show_dyn_ref : Ref[@delta.Atom[Bool]?] = Ref(None)
+  let dyn_hook_fired : Ref[Int32] = Ref(0)
+
+  let root : (ViewCtx) -> Unit = ctx => {
+    let show_dyn = ctx.atom(true)
+    show_dyn_ref.val = Some(show_dyn)
+    captured_core.val = Some(ctx.core)
+
+    // Dead scope registration must be rejected for all 5 hook types.
+    let dead_scope = ctx
+      .runtime()
+      .try_create_child_scope(owner=ctx.scope())
+      .unwrap()
+    dead_scope.dispose()
+    ctx.core.register_pre_a11y_hook(dead_scope, () => dyn_hook_fired.val += 100)
+    ctx.core.register_workspace_hook(dead_scope, (_a, _b, _c) => {
+      dyn_hook_fired.val += 100
+    })
+    ctx.core.register_clear_hook(dead_scope, () => dyn_hook_fired.val += 100)
+    ctx.core.register_visual_hook(dead_scope, () => dyn_hook_fired.val += 100)
+    ctx.core.register_probe_hook(dead_scope, _s => dyn_hook_fired.val += 100)
+
+    box(ctx)
+    ..style(@layout.flex_column().with_size(@layout.px(320.0), @layout.px(200.0)))
+    ..children(col => {
+      col.mount_dynamic(() => show_dyn.get(), dyn_ctx => {
+        for _i = 0; _i < 24; _i = _i + 1 {
+          dyn_ctx.core.register_pre_a11y_hook(dyn_ctx.scope(), () => {
+            dyn_hook_fired.val += 1
+          })
+        }
+        dyn_ctx.core.register_workspace_hook(dyn_ctx.scope(), (_a, _b, _c) => {
+          dyn_hook_fired.val += 1
+        })
+        dyn_ctx.core.register_clear_hook(dyn_ctx.scope(), () => {
+          dyn_hook_fired.val += 1
+        })
+        dyn_ctx.core.register_visual_hook(dyn_ctx.scope(), () => {
+          dyn_hook_fired.val += 1
+        })
+        dyn_ctx.core.register_probe_hook(dyn_ctx.scope(), _s => {
+          dyn_hook_fired.val += 1
+        })
+      })
+    })
+    .mount()
+  }
+
+  let host = VirtualHost::new(root, width=320.0, height=200.0)
+  let core = captured_core.val.unwrap()
+  assert_eq(core.pre_a11y_hooks.length(), 24)
+  assert_eq(core.workspace_hooks.length(), 1)
+  assert_eq(core.clear_hooks.length(), 1)
+  assert_eq(core.visual_hooks.length(), 1)
+  assert_eq(core.probe_hooks.length(), 1)
+
+  let pre_entry = core.pre_a11y_hooks[0]
+  let ws_entry = core.workspace_hooks[0]
+  let clr_entry = core.clear_hooks[0]
+  let vis_entry = core.visual_hooks[0]
+  let prb_entry = core.probe_hooks[0]
+  assert_true(pre_entry.cb.is_alive())
+  assert_true(ws_entry.cb.is_alive())
+  assert_true(clr_entry.cb.is_alive())
+  assert_true(vis_entry.cb.is_alive())
+  assert_true(prb_entry.cb.is_alive())
+
+  // Unmount dynamic child scope -> every Scoped* hook clears and all 5 arrays shrink to 0 capacity.
+  show_dyn_ref.val.unwrap().set(false)
+  ignore(host.send_event(@wire.HostEvent::IdleTick).unwrap())
+  assert_eq(core.pre_a11y_hooks.length(), 0)
+  assert_eq(core.pre_a11y_hooks.capacity(), 0)
+  assert_eq(core.workspace_hooks.length(), 0)
+  assert_eq(core.workspace_hooks.capacity(), 0)
+  assert_eq(core.clear_hooks.length(), 0)
+  assert_eq(core.clear_hooks.capacity(), 0)
+  assert_eq(core.visual_hooks.length(), 0)
+  assert_eq(core.visual_hooks.capacity(), 0)
+  assert_eq(core.probe_hooks.length(), 0)
+  assert_eq(core.probe_hooks.capacity(), 0)
+  assert_false(pre_entry.cb.is_alive())
+  assert_false(pre_entry.cb.run())
+  assert_true(ws_entry.cb.get() is None)
+  assert_false(clr_entry.cb.run())
+  assert_false(vis_entry.cb.run())
+  assert_true(prb_entry.cb.call(1) is None)
+
+  // Verify drain_lifecycle_requests shrinks lifecycle_requests capacity to 0.
+  assert_true(
+    host.app_session().request_set_window_title("Title A"),
+  )
+  assert_eq(host.app_session().drain_lifecycle_requests().length(), 1)
+  assert_eq(core.lifecycle_requests.length(), 0)
+  assert_eq(core.lifecycle_requests.capacity(), 0)
+
+  // Register hooks bound to an independent live external scope, then close window:
+  // destroy_wire must clear their Scoped* callbacks BEFORE ext_scope is disposed and shrink all arrays.
+  let ext_scope = core.rt.create_scope()
+  core.register_pre_a11y_hook(ext_scope, () => ())
+  core.register_workspace_hook(ext_scope, (_a, _b, _c) => ())
+  core.register_clear_hook(ext_scope, () => ())
+  core.register_visual_hook(ext_scope, () => ())
+  core.register_probe_hook(ext_scope, _s => ())
+  let ext_pre = core.pre_a11y_hooks[0]
+  let ext_ws = core.workspace_hooks[0]
+  let ext_clr = core.clear_hooks[0]
+  let ext_vis = core.visual_hooks[0]
+  let ext_prb = core.probe_hooks[0]
+
+  ignore(host.close().unwrap())
+  assert_false(ext_pre.cb.run())
+  assert_true(ext_ws.cb.get() is None)
+  assert_false(ext_clr.cb.run())
+  assert_false(ext_vis.cb.run())
+  assert_true(ext_prb.cb.call(1) is None)
+  assert_eq(core.pre_a11y_hooks.capacity(), 0)
+  assert_eq(core.workspace_hooks.capacity(), 0)
+  assert_eq(core.clear_hooks.capacity(), 0)
+  assert_eq(core.visual_hooks.capacity(), 0)
+  assert_eq(core.probe_hooks.capacity(), 0)
+  assert_eq(core.editors.capacity(), 0)
+  assert_eq(core.overlay_layers.capacity(), 0)
+  assert_eq(core.scroll_views.capacity(), 0)
+  assert_eq(core.tooltips.capacity(), 0)
+  assert_eq(core.virtual_containers.capacity(), 0)
+  assert_eq(core.close_interceptors.capacity(), 0)
+  assert_eq(core.child_popup_dismiss_handlers.capacity(), 0)
+  assert_eq(core.user_timers.capacity(), 0)
+  assert_eq(core.lifecycle_requests.capacity(), 0)
+  assert_eq(core.captured_pointer_ids.capacity(), 0)
+
+  // Post-dispose registration on a live external scope must be rejected by `self.disposed` guard.
+  core.register_pre_a11y_hook(ext_scope, () => ())
+  core.register_workspace_hook(ext_scope, (_a, _b, _c) => ())
+  core.register_clear_hook(ext_scope, () => ())
+  core.register_visual_hook(ext_scope, () => ())
+  core.register_probe_hook(ext_scope, _s => ())
+  assert_eq(core.pre_a11y_hooks.length(), 0)
+  assert_eq(core.workspace_hooks.length(), 0)
+  assert_eq(core.clear_hooks.length(), 0)
+  assert_eq(core.visual_hooks.length(), 0)
+  assert_eq(core.probe_hooks.length(), 0)
+
+  ext_scope.dispose()
+  assert_true(host.diagnostics().is_all_strictly_clean())
+}

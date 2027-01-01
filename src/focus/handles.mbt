@@ -288,11 +288,12 @@ priv struct SlotPool[T] {
   slots : Array[PoolSlot[T]]
   free_list : Array[Int32]
   mut active : Int32
+  mut base_gen : Int32
 }
 
 ///|
 fn[T] SlotPool::new() -> SlotPool[T] {
-  { slots: [], free_list: [], active: 0 }
+  { slots: [], free_list: [], active: 0, base_gen: 1 }
 }
 
 ///|
@@ -306,9 +307,10 @@ fn[T] SlotPool::alloc(self : SlotPool[T], value : T) -> (Int32, Int32) {
     }
     None => {
       let index = self.slots.length()
-      self.slots.push({ value: Some(value), gen: 1 })
+      let gen = self.base_gen
+      self.slots.push({ value: Some(value), gen })
       self.active = self.active + 1
-      (index, 1)
+      (index, gen)
     }
   }
 }
@@ -358,19 +360,27 @@ fn[T] SlotPool::remove(self : SlotPool[T], index : Int32, gen : Int32) -> T? {
 ///|
 fn[T] SlotPool::clear(self : SlotPool[T]) -> Array[T] {
   let removed : Array[T] = []
+  let mut max_gen = self.base_gen
   let len = self.slots.length()
   for i = 0; i < len; i = i + 1 {
     let slot = self.slots[i]
+    if slot.gen > max_gen {
+      max_gen = slot.gen
+    }
     match slot.value {
       Some(v) => {
         removed.push(v)
         slot.value = None
         slot.gen = next_gen(slot.gen)
-        self.free_list.push(i)
       }
       None => ()
     }
   }
+  self.base_gen = next_gen(max_gen)
+  self.slots.clear()
+  self.slots.shrink_to_fit()
+  self.free_list.clear()
+  self.free_list.shrink_to_fit()
   self.active = 0
   removed
 }

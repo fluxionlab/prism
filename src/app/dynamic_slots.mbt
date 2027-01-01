@@ -419,6 +419,7 @@ fn[Id] TreeSlotNode::reparent_group(
               }
               if found >= 0 {
                 ignore(old_children.remove(found))
+                scrub_removed_array_tail(old_children)
               }
               old_parent_now_empty = old_children.is_empty()
             }
@@ -474,6 +475,7 @@ fn[Id] TreeSlotNode::detach(self : TreeSlotNode[Id], core : AppCore) -> Unit {
           }
           if found >= 0 {
             ignore(children.remove(found))
+            scrub_removed_array_tail(children)
           }
           parent_now_empty = children.is_empty()
         }
@@ -506,6 +508,7 @@ fn[Id] TreeSlotNode::detach(self : TreeSlotNode[Id], core : AppCore) -> Unit {
           stack.push(children[i])
         }
         children.clear()
+        children.shrink_to_fit()
       }
       Leaf(_) => ()
     }
@@ -579,6 +582,7 @@ fn[Id] TreeSlotNode::reorder_children(
         }
       }
       children.clear()
+      children.shrink_to_fit()
       for i = 0; i < next.length(); i = i + 1 {
         children.push(next[i])
       }

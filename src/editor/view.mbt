@@ -598,10 +598,13 @@ fn TextEditorView::dispose_internal(
     ignore(self.router.off(h))
   }
   self.pointer_listeners.clear()
+  self.pointer_listeners.shrink_to_fit()
   self.unbind_focus_internal()
   self.selection_nodes.clear()
+  self.selection_nodes.shrink_to_fit()
   self.visible_selection_count = 0
   self.ime_underline_nodes.clear()
+  self.ime_underline_nodes.shrink_to_fit()
   self.visible_ime_underline_count = 0
   self.visuals_dirty = false
   match self.committed_text_sig {

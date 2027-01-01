@@ -1,19 +1,29 @@
 ///|
+fn[T] scrub_removed_array_tail(arr : Array[T]) -> Unit {
+  if arr.is_empty() ||
+    (arr.capacity() > 16 && arr.length() * 4 <= arr.capacity()) {
+    arr.shrink_to_fit()
+  } else {
+    arr.release_unused(placeholder=arr[0])
+  }
+}
+
+///|
 priv struct HookEntry {
   id : Int32
-  cb : () -> Unit
+  cb : @delta.ScopedAction
 }
 
 ///|
 priv struct ProbeHookEntry {
   id : Int32
-  cb : (Int32) -> Unit
+  cb : @delta.ScopedCallback[Int32, Unit]
 }
 
 ///|
 priv struct WorkspaceHookEntry {
   id : Int32
-  cb : (Int32, Int32, Int32) -> Unit
+  cb : @delta.ScopedCell[(Int32, Int32, Int32) -> Unit]
 }
 
 ///|
@@ -249,8 +259,13 @@ fn AppCore::prune_captured_pointers(self : AppCore) -> Unit {
       write = write + 1
     }
   }
+  let mut popped = false
   while self.captured_pointer_ids.length() > write {
     ignore(self.captured_pointer_ids.pop())
+    popped = true
+  }
+  if popped {
+    scrub_removed_array_tail(self.captured_pointer_ids)
   }
 }
 
@@ -1072,6 +1087,7 @@ fn AppCore::register_editor_with_id(
     for i = 0; i < self.editors.length(); i = i + 1 {
       if self.editors[i].id == id {
         ignore(self.editors.remove(i))
+        scrub_removed_array_tail(self.editors)
         break
       }
     }
@@ -1124,6 +1140,7 @@ fn AppCore::register_overlay_layer(
     for i = 0; i < self.overlay_layers.length(); i = i + 1 {
       if self.overlay_layers[i].id == id {
         ignore(self.overlay_layers.remove(i))
+        scrub_removed_array_tail(self.overlay_layers)
         break
       }
     }
@@ -1146,6 +1163,7 @@ fn AppCore::register_scroll_view(
     for i = 0; i < self.scroll_views.length(); i = i + 1 {
       if self.scroll_views[i].id == id {
         ignore(self.scroll_views.remove(i))
+        scrub_removed_array_tail(self.scroll_views)
         break
       }
     }
@@ -1190,6 +1208,7 @@ fn AppCore::register_tooltip(
     for i = 0; i < self.tooltips.length(); i = i + 1 {
       if self.tooltips[i].id == id {
         ignore(self.tooltips.remove(i))
+        scrub_removed_array_tail(self.tooltips)
         break
       }
     }
@@ -1233,6 +1252,7 @@ fn AppCore::register_virtual_container(
     for i = 0; i < self.virtual_containers.length(); i = i + 1 {
       if self.virtual_containers[i].id == id {
         ignore(self.virtual_containers.remove(i))
+        scrub_removed_array_tail(self.virtual_containers)
         break
       }
     }
@@ -1316,16 +1336,19 @@ fn AppCore::register_pre_a11y_hook(
   scope : @delta.OwnerScope,
   cb : () -> Unit,
 ) -> Unit {
-  if !scope.is_alive() {
+  if !scope.is_alive() || self.disposed {
     return
   }
   let id = self.next_hook_id
   self.next_hook_id = id + 1
-  self.pre_a11y_hooks.push({ id, cb, })
+  let scoped_cb = @delta.ScopedAction::new(self.rt, cb, owner=scope)
+  self.pre_a11y_hooks.push({ id, cb: scoped_cb })
   scope.on_cleanup(() => {
+    scoped_cb.clear()
     for i = 0; i < self.pre_a11y_hooks.length(); i = i + 1 {
       if self.pre_a11y_hooks[i].id == id {
         ignore(self.pre_a11y_hooks.remove(i))
+        scrub_removed_array_tail(self.pre_a11y_hooks)
         break
       }
     }
@@ -1338,16 +1361,19 @@ fn AppCore::register_workspace_hook(
   scope : @delta.OwnerScope,
   cb : (Int32, Int32, Int32) -> Unit,
 ) -> Unit {
-  if !scope.is_alive() {
+  if !scope.is_alive() || self.disposed {
     return
   }
   let id = self.next_hook_id
   self.next_hook_id = id + 1
-  self.workspace_hooks.push({ id, cb, })
+  let scoped_cb = @delta.ScopedCell::new(self.rt, cb, owner=scope)
+  self.workspace_hooks.push({ id, cb: scoped_cb })
   scope.on_cleanup(() => {
+    scoped_cb.clear()
     for i = 0; i < self.workspace_hooks.length(); i = i + 1 {
       if self.workspace_hooks[i].id == id {
         ignore(self.workspace_hooks.remove(i))
+        scrub_removed_array_tail(self.workspace_hooks)
         break
       }
     }
@@ -1360,16 +1386,19 @@ fn AppCore::register_clear_hook(
   scope : @delta.OwnerScope,
   cb : () -> Unit,
 ) -> Unit {
-  if !scope.is_alive() {
+  if !scope.is_alive() || self.disposed {
     return
   }
   let id = self.next_hook_id
   self.next_hook_id = id + 1
-  self.clear_hooks.push({ id, cb, })
+  let scoped_cb = @delta.ScopedAction::new(self.rt, cb, owner=scope)
+  self.clear_hooks.push({ id, cb: scoped_cb })
   scope.on_cleanup(() => {
+    scoped_cb.clear()
     for i = 0; i < self.clear_hooks.length(); i = i + 1 {
       if self.clear_hooks[i].id == id {
         ignore(self.clear_hooks.remove(i))
+        scrub_removed_array_tail(self.clear_hooks)
         break
       }
     }
@@ -1382,16 +1411,19 @@ fn AppCore::register_visual_hook(
   scope : @delta.OwnerScope,
   cb : () -> Unit,
 ) -> Unit {
-  if !scope.is_alive() {
+  if !scope.is_alive() || self.disposed {
     return
   }
   let id = self.next_hook_id
   self.next_hook_id = id + 1
-  self.visual_hooks.push({ id, cb, })
+  let scoped_cb = @delta.ScopedAction::new(self.rt, cb, owner=scope)
+  self.visual_hooks.push({ id, cb: scoped_cb })
   scope.on_cleanup(() => {
+    scoped_cb.clear()
     for i = 0; i < self.visual_hooks.length(); i = i + 1 {
       if self.visual_hooks[i].id == id {
         ignore(self.visual_hooks.remove(i))
+        scrub_removed_array_tail(self.visual_hooks)
         break
       }
     }
@@ -1426,6 +1458,7 @@ fn AppCore::register_close_interceptor(
     for i = 0; i < self.close_interceptors.length(); i = i + 1 {
       if self.close_interceptors[i].id == id {
         ignore(self.close_interceptors.remove(i))
+        scrub_removed_array_tail(self.close_interceptors)
         break
       }
     }
@@ -1450,6 +1483,7 @@ fn AppCore::register_child_popup_dismiss_handler(
     for i = 0; i < self.child_popup_dismiss_handlers.length(); i = i + 1 {
       if self.child_popup_dismiss_handlers[i].id == id {
         ignore(self.child_popup_dismiss_handlers.remove(i))
+        scrub_removed_array_tail(self.child_popup_dismiss_handlers)
         break
       }
     }
@@ -1490,6 +1524,7 @@ fn AppCore::emit_lifecycle_request(
     match self.lifecycle_hook.val {
       Some(cb) => {
         let item = self.lifecycle_requests.remove(0)
+        scrub_removed_array_tail(self.lifecycle_requests)
         let ok = cb(item)
         if drained_count == target_index {
           target_reached = true
@@ -1499,6 +1534,9 @@ fn AppCore::emit_lifecycle_request(
       }
       None => break
     }
+  }
+  if self.lifecycle_requests.is_empty() {
+    self.lifecycle_requests.shrink_to_fit()
   }
   self.draining_lifecycle = false
   if !target_reached && self.disposed {
@@ -1702,16 +1740,19 @@ fn AppCore::register_probe_hook(
   scope : @delta.OwnerScope,
   cb : (Int32) -> Unit,
 ) -> Unit {
-  if !scope.is_alive() {
+  if !scope.is_alive() || self.disposed {
     return
   }
   let id = self.next_hook_id
   self.next_hook_id = id + 1
-  self.probe_hooks.push({ id, cb, })
+  let scoped_cb = @delta.ScopedCallback::new(self.rt, cb, owner=scope)
+  self.probe_hooks.push({ id, cb: scoped_cb })
   scope.on_cleanup(() => {
+    scoped_cb.clear()
     for i = 0; i < self.probe_hooks.length(); i = i + 1 {
       if self.probe_hooks[i].id == id {
         ignore(self.probe_hooks.remove(i))
+        scrub_removed_array_tail(self.probe_hooks)
         break
       }
     }
@@ -2482,6 +2523,7 @@ pub fn box(ctx : ViewCtx) -> BoxBuilder {
           g.detach(core_ref)
         }
         child_a11y_groups.clear()
+        child_a11y_groups.shrink_to_fit()
         box_a11y_slot.detach(core_ref)
         a11y_leaf_ref.val = None
       })
