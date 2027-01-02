@@ -1,0 +1,35 @@
+# d0 Real-Slice Verification & 5-Run Median Unit Costs (2027-01-02)
+
+Baseline commit: 479fb48cb24bddec8f936b3e44bc78047bd6e176
+Branch: prism-rc-gate-v2-hardening-and-delta-pin-sync
+Local .deps SHAs:
+  delta:    8f9c0c3b87becc9a44f4f33887925f31508796d1 (ci.yml pinned: dec716c9eaa484440bccf9867e02e0cef50c898e)
+  layout:   4639a577273d97fd9635fa73a875f631819d268f (ci.yml pinned: 4639a577273d97fd9635fa73a875f631819d268f)
+  locus:    d160a940a47f9b01c1176d46c8dadd35060de174 (ci.yml pinned: d160a940a47f9b01c1176d46c8dadd35060de174)
+  headless: 4fa3d376d356329b16a87aff033698e76258a66f (ci.yml pinned: 8efb817aed10ddbfd89774b3b1314c1ad2e34e26)
+
+1. check-docs.sh (5 runs):
+   times_ms=[75.6, 69.1, 70.7, 71.5, 71.6], median=71.5 ms
+   output: DOCS_CHECK_PASS docs=5 links=86 canonical_urls=7 scanned_files=205 root_pub=1 app_leaks=0
+
+2. check-rc-cleanup.sh --self-test (5 runs):
+   times_ms=[72.6, 71.6, 76.2, 74.8, 77.1], median=74.8 ms
+   output: RC_CLEANUP_SELF_TEST_PASS cases=30 negative_rejected=22 positive_passed=8 temp_cleaned=1
+
+3. check-rc-cleanup.sh full-repo audit (5 runs):
+   times_ms=[425.3, 431.2, 455.2, 465.3, 436.7], median=436.7 ms (~10.4 ms/file across 42 files)
+   output: RC_CLEANUP_PASS files=42 audited_structs=38 closure_enums=2 violations=0 unknown=0
+
+4. Full local CI (PRISM_C11=required PRISM_MACOS=required bash scripts/ci.sh):
+   exit_code=0, wall_clock=3m29s (209s)
+   native=393/393, js=387/387, wasm-gc=387/387
+   release_symbols: moonbit_init=1 exported=59/59 (external extra_exports: 62/62)
+   c11_roundtrip: tests=55 runtime_clean=1
+   macos_host: tests=126 runtime_clean=1 + 2 prism_demo_app smokes (image_draws=1)
+   windows_static: WINDOWS_STATIC_OK
+   external_app: EXTERNAL_APP_INTEGRATION_PASS os=Darwin
+
+5. Latest main Windows CI reference (GitHub Actions run 53167174556, job 164640757936):
+   native=393/393, js=387/387, wasm-gc=387/387
+   c11_roundtrip: tests=55 runtime_clean=1
+   windows_host: tests=91 runtime_clean=1

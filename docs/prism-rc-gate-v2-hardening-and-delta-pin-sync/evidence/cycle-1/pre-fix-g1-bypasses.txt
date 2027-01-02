@@ -1,0 +1,4 @@
+[PRE-FIX] 1_cross_receiver: exit=0 stdout=RC_CLEANUP_PASS files=1 audited_structs=1 closure_enums=0 violations=0 unknown=0
+[PRE-FIX] 2_unrelated_local_var: exit=0 stdout=RC_CLEANUP_PASS files=1 audited_structs=1 closure_enums=0 violations=0 unknown=0
+[PRE-FIX] 3_if_else_split: exit=0 stdout=RC_CLEANUP_PASS files=1 audited_structs=1 closure_enums=0 violations=0 unknown=0
+[PRE-FIX] 4_business_flag_guard: exit=0 stdout=RC_CLEANUP_PASS files=1 audited_structs=1 closure_enums=0 violations=0 unknown=0

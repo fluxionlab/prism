@@ -1,0 +1,1 @@
+RC_CLEANUP_SELF_TEST_PASS cases=35 negative_rejected=26 positive_passed=9 temp_cleaned=1

@@ -1,0 +1,4 @@
+G2_nested_map_array_raw_entry: exit=0 | RC_CLEANUP_PASS files=1 audited_structs=2 closure_enums=0 violations=0 unknown=0
+G2_scoped_and_two_hop_closure_enum: exit=0 | RC_CLEANUP_PASS files=1 audited_structs=0 closure_enums=0 violations=0 unknown=0
+G3_opt_wrapped_overlay_missing_shrink: exit=0 | RC_CLEANUP_PASS files=2 audited_structs=1 closure_enums=0 violations=0 unknown=0
+G3_cross_pkg_indirect_pub_drop_router_missing_shrink: exit=0 | RC_CLEANUP_PASS files=2 audited_structs=2 closure_enums=0 violations=0 unknown=0

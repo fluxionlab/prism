@@ -1,0 +1,13 @@
+OK G2_nested_map_array_raw_entry: exit=1 (expect=1) | RC_CLEANUP_FAIL audited_structs=2 closure_enums=0 violations=1 unknown=0
+OK G2_scoped_and_two_hop_closure_enum: exit=1 (expect=1) | RC_CLEANUP_FAIL audited_structs=1 closure_enums=2 violations=1 unknown=0
+OK G3_opt_wrapped_overlay_missing_shrink: exit=1 (expect=1) | RC_CLEANUP_FAIL audited_structs=3 closure_enums=0 violations=2 unknown=0
+OK G3_cross_pkg_indirect_pub_drop_router_missing_shrink: exit=1 (expect=1) | RC_CLEANUP_FAIL audited_structs=4 closure_enums=0 violations=2 unknown=0
+OK ADV_reverse_order_3hop_enum_reject: exit=1 (expect=1) | RC_CLEANUP_FAIL audited_structs=1 closure_enums=3 violations=1 unknown=0
+OK ADV_self_recursive_closure_enum_reset_to_branch_reject: exit=1 (expect=1) | RC_CLEANUP_FAIL audited_structs=1 closure_enums=1 violations=1 unknown=0
+OK ADV_self_recursive_data_enum_pass: exit=0 (expect=0) | RC_CLEANUP_PASS files=1 audited_structs=0 closure_enums=0 violations=0 unknown=0
+OK ADV_fixed_array_of_array_raw_entry_reject: exit=1 (expect=1) | RC_CLEANUP_FAIL audited_structs=2 closure_enums=0 violations=1 unknown=0
+OK ADV_map_tuple_deque_raw_entry_reject: exit=1 (expect=1) | RC_CLEANUP_FAIL audited_structs=2 closure_enums=0 violations=1 unknown=0
+OK ADV_map_fixed_array_raw_entry_exempt_pass: exit=0 (expect=0) | RC_CLEANUP_PASS files=1 audited_structs=2 closure_enums=0 violations=0 unknown=0
+OK ADV_cross_pkg_2hop_indirect_pub_struct_reject: exit=1 (expect=1) | RC_CLEANUP_FAIL audited_structs=5 closure_enums=0 violations=2 unknown=0
+OK ADV_multi_hop_opt_passive_wrapper_reject: exit=1 (expect=1) | RC_CLEANUP_FAIL audited_structs=3 closure_enums=0 violations=2 unknown=0
+OK ADV_tuple_opt_passive_wrapper_reject: exit=1 (expect=1) | RC_CLEANUP_FAIL audited_structs=3 closure_enums=0 violations=2 unknown=0

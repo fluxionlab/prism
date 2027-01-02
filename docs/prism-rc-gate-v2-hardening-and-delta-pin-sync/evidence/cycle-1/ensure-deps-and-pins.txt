@@ -1,0 +1,14 @@
+=== 1. ensure-deps.sh & upstream SHA alignment ===
+dep=delta HEAD=8f9c0c3b87becc9a44f4f33887925f31508796d1 dirty=0
+dep=layout HEAD=4639a577273d97fd9635fa73a875f631819d268f dirty=0
+dep=locus HEAD=d160a940a47f9b01c1176d46c8dadd35060de174 dirty=0
+dep=headless HEAD=4fa3d376d356329b16a87aff033698e76258a66f dirty=0
+--- ci.yml pinned refs ---
+31:          repository: fluxionlab/delta
+32:          ref: ${{ inputs.upstream_main && 'main' || '8f9c0c3b87becc9a44f4f33887925f31508796d1' }}
+38:          repository: fluxionlab/layout
+39:          ref: ${{ inputs.upstream_main && 'main' || '4639a577273d97fd9635fa73a875f631819d268f' }}
+45:          repository: fluxionlab/locus
+46:          ref: ${{ inputs.upstream_main && 'main' || 'd160a940a47f9b01c1176d46c8dadd35060de174' }}
+52:          repository: fluxionlab/headless
+53:          ref: ${{ inputs.upstream_main && 'main' || '4fa3d376d356329b16a87aff033698e76258a66f' }}

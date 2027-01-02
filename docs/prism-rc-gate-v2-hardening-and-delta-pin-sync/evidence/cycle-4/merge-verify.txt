@@ -1,0 +1,21 @@
+origin/main=16f068029c0ec74828fe76e8cfa286c26f500906
+16f0680 Merge pull request #30 from fluxionlab/prism-rc-gate-v2-hardening-and-delta-pin-sync
+2085860 docs: refresh upstream delta/headless pins and verified suite counts
+30b580d chore(rc-gate): harden G2 nested/multihop enum and G3 optional/cross-pkg fixed-point
+=== pr view post-merge ===
+{"mergeCommit":{"oid":"16f068029c0ec74828fe76e8cfa286c26f500906"},"mergedAt":"2027-01-02T04:34:41Z","number":30,"state":"MERGED","url":"https://github.com/fluxionlab/prism/pull/30"}
+=== diff 479fb48..origin/main --stat ===
+ .github/workflows/ci.yml              |    4 +-
+ docs/agent-project-profile.md         |   10 +-
+ docs/desktop-architecture-overview.md |   20 +-
+ scripts/check-rc-cleanup.sh           | 6627 +++++++++++++++++++++------------
+ src/guide.mbt.md                      |   10 +-
+ 5 files changed, 4292 insertions(+), 2379 deletions(-)
+=== git status ===
+## prism-rc-gate-v2-hardening-and-delta-pin-sync...origin/prism-rc-gate-v2-hardening-and-delta-pin-sync
+?? docs/prism-rc-gate-v2-hardening-and-delta-pin-sync/
+=== deps dirty check ===
+delta sha=8f9c0c3b87becc9a44f4f33887925f31508796d1 dirty=0
+layout sha=4639a577273d97fd9635fa73a875f631819d268f dirty=0
+locus sha=d160a940a47f9b01c1176d46c8dadd35060de174 dirty=0
+headless sha=4fa3d376d356329b16a87aff033698e76258a66f dirty=0

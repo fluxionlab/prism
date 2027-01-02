@@ -1,0 +1,103 @@
+=== ubuntu-latest (job 164898550196) ===
+check (ubuntu-latest)	Checkout fluxionlab/delta into .deps/delta	2027-01-02T04:26:22.7678083Z   ref: 8f9c0c3b87becc9a44f4f33887925f31508796d1
+check (ubuntu-latest)	Checkout fluxionlab/delta into .deps/delta	2027-01-02T04:26:22.9998891Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin 8f9c0c3b87becc9a44f4f33887925f31508796d1
+check (ubuntu-latest)	Checkout fluxionlab/delta into .deps/delta	2027-01-02T04:26:23.4033626Z  * branch            8f9c0c3b87becc9a44f4f33887925f31508796d1 -> FETCH_HEAD
+check (ubuntu-latest)	Checkout fluxionlab/delta into .deps/delta	2027-01-02T04:26:23.4132906Z [command]/usr/bin/git checkout --progress --force 8f9c0c3b87becc9a44f4f33887925f31508796d1
+check (ubuntu-latest)	Checkout fluxionlab/delta into .deps/delta	2027-01-02T04:26:23.4439569Z Note: switching to '8f9c0c3b87becc9a44f4f33887925f31508796d1'.
+check (ubuntu-latest)	Checkout fluxionlab/delta into .deps/delta	2027-01-02T04:26:23.4513526Z 8f9c0c3b87becc9a44f4f33887925f31508796d1
+check (ubuntu-latest)	Checkout fluxionlab/headless into .deps/headless	2027-01-02T04:26:25.1013543Z   ref: 4fa3d376d356329b16a87aff033698e76258a66f
+check (ubuntu-latest)	Checkout fluxionlab/headless into .deps/headless	2027-01-02T04:26:25.3411145Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin 4fa3d376d356329b16a87aff033698e76258a66f
+check (ubuntu-latest)	Checkout fluxionlab/headless into .deps/headless	2027-01-02T04:26:25.8032004Z  * branch            4fa3d376d356329b16a87aff033698e76258a66f -> FETCH_HEAD
+check (ubuntu-latest)	Checkout fluxionlab/headless into .deps/headless	2027-01-02T04:26:25.8149030Z [command]/usr/bin/git checkout --progress --force 4fa3d376d356329b16a87aff033698e76258a66f
+check (ubuntu-latest)	Checkout fluxionlab/headless into .deps/headless	2027-01-02T04:26:25.8370972Z Note: switching to '4fa3d376d356329b16a87aff033698e76258a66f'.
+check (ubuntu-latest)	Checkout fluxionlab/headless into .deps/headless	2027-01-02T04:26:25.8441995Z 4fa3d376d356329b16a87aff033698e76258a66f
+check (ubuntu-latest)	Run CI gates	2027-01-02T04:26:35.6495880Z DOCS_CHECK_PASS docs=5 links=86 canonical_urls=7 scanned_files=205 root_pub=1 app_leaks=0
+check (ubuntu-latest)	Run CI gates	2027-01-02T04:26:35.8095619Z RC_CLEANUP_SELF_TEST_PASS cases=42 negative_rejected=30 positive_passed=12 temp_cleaned=1
+check (ubuntu-latest)	Run CI gates	2027-01-02T04:26:39.9371564Z RC_CLEANUP_PASS files=42 audited_structs=38 closure_enums=2 violations=0 unknown=0
+check (ubuntu-latest)	Run CI gates	2027-01-02T04:27:28.1083541Z Total tests: 393, passed: 393, failed: 0.
+check (ubuntu-latest)	Run CI gates	2027-01-02T04:28:00.2989490Z Total tests: 387, passed: 387, failed: 0.
+check (ubuntu-latest)	Run CI gates	2027-01-02T04:28:15.8560263Z Total tests: 387, passed: 387, failed: 0.
+check (ubuntu-latest)	Run CI gates	2027-01-02T04:29:15.1921436Z ==> [native-hosts] Archive symbol audit OK: moonbit_init=1 exported=59/59
+check (ubuntu-latest)	Run CI gates	2027-01-02T04:29:26.3922710Z C11_ROUNDTRIP_PASS tests=55 moonbit_init=1 bytes_rc=11128/11128 active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0 slot_live=0
+check (ubuntu-latest)	Run CI gates	2027-01-02T04:29:26.5204604Z ==> [native-hosts] Windows static & protocol boundary checks passed (WINDOWS_STATIC_OK).
+check (ubuntu-latest)	Run CI gates	2027-01-02T04:30:25.5342962Z ==> [external-app] External consumer archive audit OK: moonbit_init=1 exported=59/59
+check (ubuntu-latest)	Run CI gates	2027-01-02T04:30:26.0812043Z EXTERNAL_APP_C11_PASS images=3 draw_image_ops=3 tooltip_500ms=1 editor_scroll_delta=48.0 menu_cmd=1 moonbit_init=1 bytes_rc=3/3 image_live=0 text_live=0 runtime_clean=1
+check (ubuntu-latest)	Run CI gates	2027-01-02T04:31:26.5904085Z ==> [external-app] Extra-export joint archive audit OK: moonbit_init=1 exported=62/62
+check (ubuntu-latest)	Run CI gates	2027-01-02T04:31:27.2107621Z EXTERNAL_EXTRA_EXPORTS_C11_PASS ping=70 push_bytes=275 plugin_mix=250 init_cfg_after_ext=1 moonbit_init=1 runtime_clean=1
+check (ubuntu-latest)	Run CI gates	2027-01-02T04:31:27.2127864Z EXTERNAL_APP_INTEGRATION_PASS os=Linux moonbit_init=1 exported=59/59 extra_exports=moonbit_init=1 exported=62/62
+=== macos-latest (job 164898549928) ===
+check (macos-latest)	Checkout fluxionlab/delta into .deps/delta	2027-01-02T04:26:23.7895610Z   ref: 8f9c0c3b87becc9a44f4f33887925f31508796d1
+check (macos-latest)	Checkout fluxionlab/delta into .deps/delta	2027-01-02T04:26:24.2494530Z [command]/opt/homebrew/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin 8f9c0c3b87becc9a44f4f33887925f31508796d1
+check (macos-latest)	Checkout fluxionlab/delta into .deps/delta	2027-01-02T04:26:25.0530940Z  * branch            8f9c0c3b87becc9a44f4f33887925f31508796d1 -> FETCH_HEAD
+check (macos-latest)	Checkout fluxionlab/delta into .deps/delta	2027-01-02T04:26:25.0676420Z [command]/opt/homebrew/bin/git checkout --progress --force 8f9c0c3b87becc9a44f4f33887925f31508796d1
+check (macos-latest)	Checkout fluxionlab/delta into .deps/delta	2027-01-02T04:26:25.1290820Z 8f9c0c3b87becc9a44f4f33887925f31508796d1
+check (macos-latest)	Checkout fluxionlab/headless into .deps/headless	2027-01-02T04:26:27.9751150Z   ref: 4fa3d376d356329b16a87aff033698e76258a66f
+check (macos-latest)	Checkout fluxionlab/headless into .deps/headless	2027-01-02T04:26:28.3726750Z [command]/opt/homebrew/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin 4fa3d376d356329b16a87aff033698e76258a66f
+check (macos-latest)	Checkout fluxionlab/headless into .deps/headless	2027-01-02T04:26:29.2135090Z  * branch            4fa3d376d356329b16a87aff033698e76258a66f -> FETCH_HEAD
+check (macos-latest)	Checkout fluxionlab/headless into .deps/headless	2027-01-02T04:26:29.2530480Z [command]/opt/homebrew/bin/git checkout --progress --force 4fa3d376d356329b16a87aff033698e76258a66f
+check (macos-latest)	Checkout fluxionlab/headless into .deps/headless	2027-01-02T04:26:29.3520240Z 4fa3d376d356329b16a87aff033698e76258a66f
+check (macos-latest)	Run CI gates	2027-01-02T04:26:42.4430330Z DOCS_CHECK_PASS docs=5 links=86 canonical_urls=7 scanned_files=205 root_pub=1 app_leaks=0
+check (macos-latest)	Run CI gates	2027-01-02T04:26:42.6039250Z RC_CLEANUP_SELF_TEST_PASS cases=42 negative_rejected=30 positive_passed=12 temp_cleaned=1
+check (macos-latest)	Run CI gates	2027-01-02T04:26:45.8222160Z RC_CLEANUP_PASS files=42 audited_structs=38 closure_enums=2 violations=0 unknown=0
+check (macos-latest)	Run CI gates	2027-01-02T04:27:25.5681750Z Total tests: 393, passed: 393, failed: 0.
+check (macos-latest)	Run CI gates	2027-01-02T04:27:53.9433750Z Total tests: 387, passed: 387, failed: 0.
+check (macos-latest)	Run CI gates	2027-01-02T04:28:06.0389790Z Total tests: 387, passed: 387, failed: 0.
+check (macos-latest)	Run CI gates	2027-01-02T04:28:36.4350940Z ==> [native-hosts] Archive symbol audit OK: moonbit_init=1 exported=59/59
+check (macos-latest)	Run CI gates	2027-01-02T04:28:43.4690080Z C11_ROUNDTRIP_PASS tests=55 moonbit_init=1 bytes_rc=11128/11128 active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0 slot_live=0
+check (macos-latest)	Run CI gates	2027-01-02T04:29:57.7612120Z MACOS_HOST_PASS tests=126 moonbit_init=1 bytes_rc=11157/11157 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_live=0 video_slots_live=0 video_pools_live=0 video_buffers_live=0 runtime_clean=1
+check (macos-latest)	Run CI gates	2027-01-02T04:30:00.6635000Z MACOS_DEMO_SMOKE_PASS frames=3 backing_draws=3 total_backing_draws=5 blink_ticks=3 timed_out=0 backend=1 metal_layer=1 metal_presents=5 cg_draws=0 dl_api=1 dl_ticks=3 fb_ticks=0 appearance=0 moonbit_init=1 bytes_rc=5/5 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_draws=1 image_live=0 runtime_clean=1
+check (macos-latest)	Run CI gates	2027-01-02T04:30:01.1286290Z MACOS_DEMO_SMOKE_PASS frames=3 backing_draws=3 total_backing_draws=5 blink_ticks=3 timed_out=0 backend=2 metal_layer=0 metal_presents=0 cg_draws=4 dl_api=1 dl_ticks=3 fb_ticks=0 appearance=2 moonbit_init=1 bytes_rc=5/5 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_draws=1 image_live=0 runtime_clean=1
+check (macos-latest)	Run CI gates	2027-01-02T04:30:01.3943450Z ==> [native-hosts] Windows static & protocol boundary checks passed (WINDOWS_STATIC_OK).
+check (macos-latest)	Run CI gates	2027-01-02T04:30:31.8321040Z ==> [external-app] External consumer archive audit OK: moonbit_init=1 exported=59/59
+check (macos-latest)	Run CI gates	2027-01-02T04:30:32.5553180Z EXTERNAL_APP_C11_PASS images=3 draw_image_ops=3 tooltip_500ms=1 editor_scroll_delta=48.0 menu_cmd=1 moonbit_init=1 bytes_rc=3/3 image_live=0 text_live=0 runtime_clean=1
+check (macos-latest)	Run CI gates	2027-01-02T04:31:05.2516380Z ==> [build-macos-app] Archive symbol audit OK: moonbit_init=1 exported=59/59
+check (macos-latest)	Run CI gates	2027-01-02T04:31:12.0908870Z ==> [build-macos-app] Final binary symbol audit OK: moonbit_init=1
+check (macos-latest)	Run CI gates	2027-01-02T04:31:12.1411100Z MACOS_APP_BUNDLE_OK bundle=/private/tmp/prism-ext-consumer-n7NP3J/macos_bundle_out/AcmeExternalApp.app executable=/private/tmp/prism-ext-consumer-n7NP3J/macos_bundle_out/AcmeExternalApp.app/Contents/MacOS/AcmeExternalApp moonbit_init=1 exported=59/59
+check (macos-latest)	Run CI gates	2027-01-02T04:31:13.4604360Z MACOS_DEMO_SMOKE_PASS frames=3 backing_draws=3 total_backing_draws=4 blink_ticks=3 timed_out=0 backend=1 metal_layer=1 metal_presents=4 cg_draws=0 dl_api=1 dl_ticks=3 fb_ticks=0 appearance=2 moonbit_init=1 bytes_rc=4/4 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_draws=3 image_live=0 runtime_clean=1
+check (macos-latest)	Run CI gates	2027-01-02T04:31:20.1437730Z EXTERNAL_APP_MACOS_PASS images=3 pixels_ok=1 tooltip_500ms=1 editor_scroll_delta=48.0 ed_diff=24733 menu_cmd=1 moonbit_init=1 bytes_rc=5/5 image_live=0 cg_image_live=0 ct_live=0 menu_live=0 a11y_live=0 runtime_clean=1
+check (macos-latest)	Run CI gates	2027-01-02T04:31:48.9902830Z ==> [external-app] Extra-export joint archive audit OK: moonbit_init=1 exported=62/62
+check (macos-latest)	Run CI gates	2027-01-02T04:31:49.6694070Z EXTERNAL_EXTRA_EXPORTS_C11_PASS ping=70 push_bytes=275 plugin_mix=250 init_cfg_after_ext=1 moonbit_init=1 runtime_clean=1
+check (macos-latest)	Run CI gates	2027-01-02T04:32:15.3672990Z ==> [build-macos-app] Archive symbol audit OK: moonbit_init=1 exported=62/62
+check (macos-latest)	Run CI gates	2027-01-02T04:32:21.3577870Z ==> [build-macos-app] Final binary symbol audit OK: moonbit_init=1
+check (macos-latest)	Run CI gates	2027-01-02T04:32:21.4022010Z MACOS_APP_BUNDLE_OK bundle=/private/tmp/prism-ext-consumer-n7NP3J/macos_extra_bundle_out/AcmeExtraExportsApp.app executable=/private/tmp/prism-ext-consumer-n7NP3J/macos_extra_bundle_out/AcmeExtraExportsApp.app/Contents/MacOS/AcmeExtraExportsApp moonbit_init=1 exported=62/62
+check (macos-latest)	Run CI gates	2027-01-02T04:32:22.2762200Z MACOS_DEMO_SMOKE_PASS frames=2 backing_draws=2 total_backing_draws=3 blink_ticks=2 timed_out=0 backend=1 metal_layer=1 metal_presents=3 cg_draws=0 dl_api=1 dl_ticks=2 fb_ticks=0 appearance=2 moonbit_init=1 bytes_rc=3/3 active_sessions=0 active_windows=0 menu_live=0 a11y_live=0 ct_live=0 ct_retain_anomalies=0 image_draws=3 image_live=0 runtime_clean=1
+check (macos-latest)	Run CI gates	2027-01-02T04:32:46.7410890Z ==> [build-macos-app] Archive symbol audit OK: moonbit_init=1 exported=62/62
+check (macos-latest)	Run CI gates	2027-01-02T04:32:54.6646490Z ==> [build-macos-app] Final binary symbol audit OK: moonbit_init=1
+check (macos-latest)	Run CI gates	2027-01-02T04:32:54.7144210Z MACOS_APP_BUNDLE_OK bundle=/private/tmp/prism-ext-consumer-n7NP3J/macos_custom_bundle_out/AcmeCustomNativeApp.app executable=/private/tmp/prism-ext-consumer-n7NP3J/macos_custom_bundle_out/AcmeCustomNativeApp.app/Contents/MacOS/AcmeCustomNativeApp moonbit_init=1 exported=62/62
+check (macos-latest)	Run CI gates	2027-01-02T04:32:55.3349380Z EXTERNAL_MACOS_CUSTOM_APP_PASS principal_class=AcmeCustomApplication ping=70 cxx=1 custom_main=1 extra_cflags=1 extra_ldflags=1 video_live=0 app_live=0 moonbit_init=1 bytes_rc=1/1 runtime_clean=1
+check (macos-latest)	Run CI gates	2027-01-02T04:33:21.2772410Z ==> [build-macos-app] Archive symbol audit OK: moonbit_init=1 exported=59/59
+=== windows-latest (job 164898550100) ===
+check (windows-latest)	Checkout fluxionlab/delta into .deps/delta	2027-01-02T04:26:27.2917126Z   ref: 8f9c0c3b87becc9a44f4f33887925f31508796d1
+check (windows-latest)	Checkout fluxionlab/delta into .deps/delta	2027-01-02T04:26:29.2081484Z [command]"C:\Program Files\Git\bin\git.exe" -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin 8f9c0c3b87becc9a44f4f33887925f31508796d1
+check (windows-latest)	Checkout fluxionlab/delta into .deps/delta	2027-01-02T04:26:29.5961896Z  * branch            8f9c0c3b87becc9a44f4f33887925f31508796d1 -> FETCH_HEAD
+check (windows-latest)	Checkout fluxionlab/delta into .deps/delta	2027-01-02T04:26:29.6674318Z [command]"C:\Program Files\Git\bin\git.exe" checkout --progress --force 8f9c0c3b87becc9a44f4f33887925f31508796d1
+check (windows-latest)	Checkout fluxionlab/delta into .deps/delta	2027-01-02T04:26:29.7849694Z Note: switching to '8f9c0c3b87becc9a44f4f33887925f31508796d1'.
+check (windows-latest)	Checkout fluxionlab/delta into .deps/delta	2027-01-02T04:26:29.8467954Z 8f9c0c3b87becc9a44f4f33887925f31508796d1
+check (windows-latest)	Checkout fluxionlab/headless into .deps/headless	2027-01-02T04:26:35.1155667Z   ref: 4fa3d376d356329b16a87aff033698e76258a66f
+check (windows-latest)	Checkout fluxionlab/headless into .deps/headless	2027-01-02T04:26:36.9416360Z [command]"C:\Program Files\Git\bin\git.exe" -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin 4fa3d376d356329b16a87aff033698e76258a66f
+check (windows-latest)	Checkout fluxionlab/headless into .deps/headless	2027-01-02T04:26:37.3709143Z  * branch            4fa3d376d356329b16a87aff033698e76258a66f -> FETCH_HEAD
+check (windows-latest)	Checkout fluxionlab/headless into .deps/headless	2027-01-02T04:26:37.4382684Z [command]"C:\Program Files\Git\bin\git.exe" checkout --progress --force 4fa3d376d356329b16a87aff033698e76258a66f
+check (windows-latest)	Checkout fluxionlab/headless into .deps/headless	2027-01-02T04:26:37.5345981Z Note: switching to '4fa3d376d356329b16a87aff033698e76258a66f'.
+check (windows-latest)	Checkout fluxionlab/headless into .deps/headless	2027-01-02T04:26:37.5951486Z 4fa3d376d356329b16a87aff033698e76258a66f
+check (windows-latest)	Run CI gates	2027-01-02T04:27:20.1037285Z DOCS_CHECK_PASS docs=5 links=86 canonical_urls=7 scanned_files=205 root_pub=1 app_leaks=0
+check (windows-latest)	Run CI gates	2027-01-02T04:27:20.5565235Z RC_CLEANUP_SELF_TEST_PASS cases=42 negative_rejected=30 positive_passed=12 temp_cleaned=1
+check (windows-latest)	Run CI gates	2027-01-02T04:27:24.6051548Z RC_CLEANUP_PASS files=42 audited_structs=38 closure_enums=2 violations=0 unknown=0
+check (windows-latest)	Run CI gates	2027-01-02T04:28:17.6437632Z Total tests: 393, passed: 393, failed: 0.
+check (windows-latest)	Run CI gates	2027-01-02T04:28:48.0886817Z Total tests: 387, passed: 387, failed: 0.
+check (windows-latest)	Run CI gates	2027-01-02T04:29:01.8232634Z Total tests: 387, passed: 387, failed: 0.
+check (windows-latest)	Run CI gates	2027-01-02T04:29:29.7881795Z ==> [native-hosts] Windows COFF archive symbol audit OK: moonbit_init=1 exported=59/59
+check (windows-latest)	Run CI gates	2027-01-02T04:29:42.7057836Z C11_ROUNDTRIP_PASS tests=55 moonbit_init=1 bytes_rc=11128/11128 active_sessions=0 active_windows=0 runtime_clean=1 a11y_live=0 menu_live=0 text_live=0 image_live=0 slot_live=0
+check (windows-latest)	Run CI gates	2027-01-02T04:30:26.2632226Z WINDOWS_HOST_PASS tests=91 moonbit_init=1 bytes_rc=8713/8713 active_sessions=0 active_windows=0 hmenu_live=0 haccel_live=0 drop_target_live=0 uia_live=0 dw_live=0 image_live=0 solid_brush_live=0 swapchain_live=0 runtime_clean=1
+check (windows-latest)	Run CI gates	2027-01-02T04:30:27.8381225Z WINDOWS_DEMO_SMOKE_PASS frames=3 backing_draws=2 total_backing_draws=4 blink_ticks=2 timed_out=0 backend=1 dxgi_swapchain=1 dxgi_presents=4 dxgi_dirty_presents=3 gdi_presents=0 vsync_timer_ticks=3 appearance=0 dwm_dark_applied=1 moonbit_init=1 bytes_rc=6/6 active_sessions=0 active_windows=0 hmenu_live=0 haccel_live=0 drop_target_live=0 uia_live=0 dw_live=0 image_draws=1 image_live=0 solid_brush_live=0 swapchain_live=0 runtime_clean=1
+check (windows-latest)	Run CI gates	2027-01-02T04:30:28.1187677Z WINDOWS_DEMO_SMOKE_PASS frames=3 backing_draws=2 total_backing_draws=4 blink_ticks=2 timed_out=0 backend=3 dxgi_swapchain=0 dxgi_presents=0 dxgi_dirty_presents=0 gdi_presents=4 vsync_timer_ticks=3 appearance=2 dwm_dark_applied=1 moonbit_init=1 bytes_rc=6/6 active_sessions=0 active_windows=0 hmenu_live=0 haccel_live=0 drop_target_live=0 uia_live=0 dw_live=0 image_draws=1 image_live=0 solid_brush_live=0 swapchain_live=0 runtime_clean=1
+check (windows-latest)	Run CI gates	2027-01-02T04:30:54.3059004Z ==> [external-app] External consumer COFF archive audit OK: moonbit_init=1 exported=59/59
+check (windows-latest)	Run CI gates	2027-01-02T04:31:20.7874705Z ==> [build-windows-app] Windows COFF archive symbol audit OK: moonbit_init=1 exported=59/59
+check (windows-latest)	Run CI gates	2027-01-02T04:31:26.5868773Z WINDOWS_APP_EXE_OK executable=/c/Users/runneradmin/AppData/Local/Temp/prism-ext-consumer-ezFuAQ/win_exe_out/AcmeExternalApp.exe crt=-MT moonbit_init=1 exported=59/59
+check (windows-latest)	Run CI gates	2027-01-02T04:31:26.9611065Z WINDOWS_DEMO_SMOKE_PASS frames=3 backing_draws=2 total_backing_draws=3 blink_ticks=2 timed_out=0 backend=1 dxgi_swapchain=1 dxgi_presents=3 dxgi_dirty_presents=2 gdi_presents=0 vsync_timer_ticks=3 appearance=2 dwm_dark_applied=1 moonbit_init=1 bytes_rc=5/5 active_sessions=0 active_windows=0 hmenu_live=0 haccel_live=0 drop_target_live=0 uia_live=0 dw_live=0 image_draws=3 image_live=0 solid_brush_live=0 swapchain_live=0 runtime_clean=1
+check (windows-latest)	Run CI gates	2027-01-02T04:31:32.9814153Z EXTERNAL_APP_WINDOWS_PASS images=3 pixels_ok=1 tooltip_500ms=1 editor_scroll_delta=48.0 ed_diff=19130 menu_cmd=1 moonbit_init=1 bytes_rc=7/7 image_live=0 d2d_bitmap_live=0 solid_brush_live=0 swapchain_live=0 dw_live=0 hmenu_live=0 haccel_live=0 uia_live=0 runtime_clean=1
+check (windows-latest)	Run CI gates	2027-01-02T04:32:01.9630512Z ==> [external-app] Extra-export joint archive audit OK: moonbit_init=1 exported=62/62
+check (windows-latest)	Run CI gates	2027-01-02T04:32:04.0217035Z EXTERNAL_EXTRA_EXPORTS_C11_PASS ping=70 push_bytes=275 plugin_mix=250 init_cfg_after_ext=1 moonbit_init=1 runtime_clean=1
+check (windows-latest)	Run CI gates	2027-01-02T04:32:31.5084517Z ==> [build-windows-app] Windows COFF archive symbol audit OK: moonbit_init=1 exported=62/62
+check (windows-latest)	Run CI gates	2027-01-02T04:32:37.6239772Z WINDOWS_APP_EXE_OK executable=/c/Users/runneradmin/AppData/Local/Temp/prism-ext-consumer-ezFuAQ/win_extra_exe_out/AcmeExtraExportsApp.exe crt=-MT moonbit_init=1 exported=62/62
+check (windows-latest)	Run CI gates	2027-01-02T04:32:37.9700960Z WINDOWS_DEMO_SMOKE_PASS frames=2 backing_draws=1 total_backing_draws=2 blink_ticks=1 timed_out=0 backend=1 dxgi_swapchain=1 dxgi_presents=2 dxgi_dirty_presents=1 gdi_presents=0 vsync_timer_ticks=2 appearance=2 dwm_dark_applied=1 moonbit_init=1 bytes_rc=5/5 active_sessions=0 active_windows=0 hmenu_live=0 haccel_live=0 drop_target_live=0 uia_live=0 dw_live=0 image_draws=3 image_live=0 solid_brush_live=0 swapchain_live=0 runtime_clean=1
+check (windows-latest)	Run CI gates	2027-01-02T04:32:37.9750406Z EXTERNAL_APP_INTEGRATION_PASS os=MINGW64_NT-10.0-26100 moonbit_init=1 exported=59/59 extra_exports=moonbit_init=1 exported=62/62
