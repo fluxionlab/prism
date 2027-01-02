@@ -258,7 +258,8 @@ function parseEnumVariants(body) {
     const rest = m[2].trim();
     variants.push({
       name,
-      hasClosure: rest.includes("->"),
+      payload: rest,
+      hasClosure: rest.includes("->") || CONTAINS_SCOPED_CLOSURE_RE.test(rest),
       raw: trimmed,
     });
   };
@@ -523,17 +524,98 @@ function unwrapRefInnerType(rawType) {
   return m ? m[1].trim() : null;
 }
 
+function unwrapOptionalAndRefType(rawType) {
+  let cur = rawType.trim();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    while (
+      cur.startsWith("(") &&
+      findMatchingDelim(cur, 0, "(", ")") === cur.length - 1 &&
+      splitTopLevelCommas(cur.slice(1, -1)).length === 1
+    ) {
+      cur = cur.slice(1, -1).trim();
+      changed = true;
+    }
+    if (cur.endsWith("?")) {
+      cur = cur.slice(0, -1).trim();
+      changed = true;
+      continue;
+    }
+    const refM = cur.match(/^Ref\s*\[([\s\S]+)\]$/);
+    if (refM) {
+      const openIdx = cur.indexOf("[");
+      if (findMatchingDelim(cur, openIdx, "[", "]") === cur.length - 1) {
+        cur = refM[1].trim();
+        changed = true;
+        continue;
+      }
+    }
+    const optM = cur.match(/^(?:@[A-Za-z0-9_]+\s*\.\s*)?Option\s*\[([\s\S]+)\]$/);
+    if (optM) {
+      const openIdx = cur.indexOf("[");
+      if (findMatchingDelim(cur, openIdx, "[", "]") === cur.length - 1) {
+        cur = optM[1].trim();
+        changed = true;
+        continue;
+      }
+    }
+  }
+  return cur;
+}
+
+// Recursively scan balanced generic type arguments for any nested `Array[...]` or
+// `Deque[...]` carrying a type matching `entryTypeRe` (e.g. `Map[Int, Array[RawEntry]]`,
+// `Ref[Map[K, Deque[RawEntry]]]`, `Array[Array[RawEntry]]`), without matching
+// `FixedArray[...]` or unrelated `Map[Array[Int], RawEntry]` keys.
+function typeContainsArrayOrDequeOf(rawType, entryTypeRe) {
+  const re = /(?:^|[^A-Za-z0-9_])(?:@[A-Za-z0-9_]+\s*\.\s*)?(?:Array|Deque)\s*\[/g;
+  let m;
+  while ((m = re.exec(rawType)) !== null) {
+    const openIdx = m.index + m[0].length - 1;
+    const closeIdx = findMatchingDelim(rawType, openIdx, "[", "]");
+    if (closeIdx > openIdx) {
+      const inner = rawType.slice(openIdx + 1, closeIdx);
+      if (entryTypeRe.test(inner)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function getCollectionKind(rawType) {
   const trimmed = rawType.trim();
   const direct = trimmed.match(CONTAINER_HEAD_RE);
   if (direct) {
     return { wrappedInRef: false, kind: direct[1], optional: /\?$/.test(trimmed) };
   }
+  const optDirect = trimmed.match(/^(?:@[A-Za-z0-9_]+\s*\.\s*)?Option\s*\[([\s\S]+)\]$/);
+  if (optDirect) {
+    const openIdx = trimmed.indexOf("[");
+    if (findMatchingDelim(trimmed, openIdx, "[", "]") === trimmed.length - 1) {
+      const optInner = optDirect[1].trim();
+      const m = optInner.match(CONTAINER_HEAD_RE);
+      if (m) {
+        return { wrappedInRef: false, kind: m[1], optional: true };
+      }
+    }
+  }
   const inner = unwrapRefInnerType(trimmed);
   if (inner) {
     const innerMatch = inner.match(CONTAINER_HEAD_RE);
     if (innerMatch) {
       return { wrappedInRef: true, kind: innerMatch[1], optional: /\?$/.test(inner) };
+    }
+    const optInnerM = inner.match(/^(?:@[A-Za-z0-9_]+\s*\.\s*)?Option\s*\[([\s\S]+)\]$/);
+    if (optInnerM) {
+      const openIdx = inner.indexOf("[");
+      if (findMatchingDelim(inner, openIdx, "[", "]") === inner.length - 1) {
+        const m = optInnerM[1].trim().match(CONTAINER_HEAD_RE);
+        if (m) {
+          return { wrappedInRef: true, kind: m[1], optional: true };
+        }
+      }
     }
   }
   return null;
@@ -545,7 +627,7 @@ function isCollectionType(rawType) {
 
 const DELTA_SCOPED_RE = /^(?:@(?:delta|core)\.)?(ScopedAction|ScopedCallback|ScopedCell)(?:\[[\s\S]+\])?$/;
 const CONTAINS_SCOPED_CLOSURE_RE =
-  /(?:^|[^A-Za-z0-9_])(?:@(?:delta|core)\.)?(?:ScopedAction\b|ScopedCallback\s*\[)/;
+  /(?:^|[^A-Za-z0-9_])(?:@(?:delta|core)\s*\.\s*)?(?:ScopedAction\b|ScopedCallback\s*\[)/;
 
 function getDeltaScopedKind(rawType) {
   const trimmed = rawType.trim();
@@ -567,18 +649,40 @@ function containsWrappedDeltaScopedClosure(rawType) {
   return !isDeltaScopedType(rawType) && CONTAINS_SCOPED_CLOSURE_RE.test(rawType.trim());
 }
 
-function isDeltaScopedClosureType(rawType, closureEnumsSetOrMap) {
+function isDeltaScopedClosureType(
+  rawType,
+  closureEnumsSetOrMap,
+  localClosureStructs = null,
+  publicClosureStructs = null,
+  pkgDir = null
+) {
   const kind = getDeltaScopedKind(rawType);
   if (!kind) return false;
   if (kind === "ScopedAction" || kind === "ScopedCallback") return true;
   if (rawType.includes("->")) return true;
+  const openIdx = rawType.indexOf("[");
+  const closeIdx = openIdx >= 0 ? findMatchingDelim(rawType, openIdx, "[", "]") : -1;
+  const inner =
+    openIdx >= 0 && closeIdx > openIdx ? rawType.slice(openIdx + 1, closeIdx) : rawType;
+  if (CONTAINS_SCOPED_CLOSURE_RE.test(inner)) return true;
   if (closureEnumsSetOrMap) {
     const keys =
       closureEnumsSetOrMap instanceof Map
         ? closureEnumsSetOrMap.keys()
         : closureEnumsSetOrMap;
     for (const ename of keys) {
-      if (makeTypeNameRe(ename).test(rawType)) return true;
+      if (makeTypeNameRe(ename).test(inner)) return true;
+    }
+  }
+  if (localClosureStructs) {
+    for (const sName of localClosureStructs) {
+      if (makeTypeNameRe(sName).test(inner)) return true;
+    }
+  }
+  if (publicClosureStructs) {
+    for (const [qualName, info] of publicClosureStructs.entries()) {
+      if (pkgDir && info.pkgDir === pkgDir) continue;
+      if (makeTypeNameRe(qualName).test(inner)) return true;
     }
   }
   return false;
@@ -1667,13 +1771,12 @@ function inspectStatementClearance(stmt, field, closureEnums, ctx, shadowedVars,
   const targets = resolveCanonicalFieldTargets(field, ctx, shadowedVars);
   if (targets.length === 0) return eff;
 
-  // Check if field holds a closure-bearing enum
+  // Check if field holds a closure-bearing enum (prefer exact head type after unwrapping Ref/Option/?)
   let referencedEnum = null;
-  for (const [ename, einfo] of closureEnums.entries()) {
-    if (makeTypeNameRe(ename).test(rawType)) {
-      referencedEnum = einfo;
-      break;
-    }
+  const unwrappedFieldType = unwrapOptionalAndRefType(rawType);
+  const headEnumMatch = unwrappedFieldType.match(/^((?:@[A-Za-z0-9_]+\.)?[A-Z][A-Za-z0-9_]*)/);
+  if (headEnumMatch && closureEnums.has(headEnumMatch[1])) {
+    referencedEnum = closureEnums.get(headEnumMatch[1]);
   }
 
   const boundary = "(?:^|[^A-Za-z0-9_.])";
@@ -1787,12 +1890,14 @@ function inspectStatementClearance(stmt, field, closureEnums, ctx, shadowedVars,
     return eff;
   }
 
-  // 2. Closure-bearing enum field (Ref[Enum] or mut Enum or Enum?)
+  // 2. Closure-bearing enum field (Ref[Enum] or mut Enum or Enum? or Option[Enum])
   if (referencedEnum) {
     const nonClosureVariants = referencedEnum.variants
       .filter((v) => !v.hasClosure)
       .map((v) => v.name);
-    const optionalEnum = /\?\s*\]?$|\?$/.test(rawType);
+    const optionalEnum =
+      /\?\s*\]?$|\?$/.test(rawType) ||
+      /^(?:Ref\s*\[\s*)?(?:@[A-Za-z0-9_]+\s*\.\s*)?Option\s*\[/.test(rawType.trim());
 
     for (const { rawPat, canonKey, isBoundVar } of targets) {
       if (optionalEnum) {
@@ -1804,7 +1909,7 @@ function inspectStatementClearance(stmt, field, closureEnums, ctx, shadowedVars,
       }
       if (nonClosureVariants.length > 0) {
         const variantAlternation = nonClosureVariants.join("|");
-        const rhsPattern = `(?:${referencedEnum.name}\\s*::\\s*)?(?:${variantAlternation})\\b`;
+        const rhsPattern = `(?:(?:@[A-Za-z0-9_]+\\s*\\.\\s*)?${escapeRegExp(referencedEnum.name)}\\s*::\\s*)?(?:${variantAlternation})\\b`;
         if (isRef && new RegExp(`${boundary}${rawPat}\\s*\\.\\s*val\\s*=\\s*${rhsPattern}`).test(stmt)) {
           eff.fullKeys.add(canonKey);
         } else if (
@@ -2174,7 +2279,7 @@ function auditRoot(rootDir) {
 
   // Pre-parse all packages so cross-package `pub` closure-bearing enums & structs are tracked
   const parsedPackages = new Map();
-  const publicClosureEnums = new Map(); // `@pkgName.EnumName` -> enumDecl
+  const publicClosureEnums = new Map(); // `@pkgName.EnumName` -> { pkgDir, enumDecl }
   const publicClosureStructs = new Map(); // `@pkgName.StructName` -> { pkgDir, structDecl }
 
   for (const [pkgDir, files] of [...pkgFilesMap.entries()].sort()) {
@@ -2195,15 +2300,6 @@ function auditRoot(rootDir) {
     }
 
     const pkgShortName = path.basename(pkgDir);
-    for (const e of pkgEnums) {
-      if (e.variants.some((v) => v.hasClosure)) {
-        totalClosureEnums++;
-        if (e.vis.startsWith("pub")) {
-          publicClosureEnums.set(`@${pkgShortName}.${e.name}`, e);
-        }
-      }
-    }
-
     const structByName = new Map(pkgStructs.map((s) => [s.name, s]));
     const directHolderMap = new Map(); // childStructName -> Array<{ holderName, fieldName }>
     for (const s of pkgStructs) {
@@ -2228,186 +2324,220 @@ function auditRoot(rootDir) {
       pkgCleanSrcs,
       structByName,
       directHolderMap,
+      // Converged per-package closure sets populated by joint cross-package fixed-point below
+      closureEnums: new Map(),
+      directClosureStructs: new Set(),
+      structDirectFields: new Map(),
+      closureHoldingStructs: new Set(),
+      passiveWrapperStructs: new Set(),
+      entryOwners: new Map(),
+      containerEntryFields: new Map(),
+      containerFieldSeen: new Set(),
     });
   }
 
-  // Pass 0: discover cross-package `pub` structs holding direct closures or closure enums
-  for (const [pkgDir, pkgData] of [...parsedPackages.entries()].sort()) {
-    const { pkgShortName, pkgEnums, pkgStructs } = pkgData;
-    const localClosureEnums = new Set();
-    for (const e of pkgEnums) {
-      if (e.variants.some((v) => v.hasClosure)) localClosureEnums.add(e.name);
-    }
-    for (const qualName of publicClosureEnums.keys()) {
-      localClosureEnums.add(qualName);
-    }
-    for (const s of pkgStructs) {
-      if (!s.vis.startsWith("pub")) continue;
-      const hasDirectClosure = s.fields.some((f) => {
-        if (f.rawType.includes("->")) return true;
-        if (isDeltaScopedClosureType(f.rawType, localClosureEnums)) return true;
-        if (containsWrappedDeltaScopedClosure(f.rawType)) return true;
-        for (const ename of localClosureEnums) {
-          if (makeTypeNameRe(ename).test(f.rawType)) return true;
-        }
-        return false;
-      });
-      if (hasDirectClosure) {
-        publicClosureStructs.set(`@${pkgShortName}.${s.name}`, { pkgDir, structDecl: s });
+  // Shared package-level structural helpers (used in both Pass 0 fixed-point and Pass 1 audit)
+  function functionsForStructInPkg(pkgData, sName) {
+    const matched = [];
+    for (const fn of pkgData.pkgFuncs) {
+      if (fn.name.startsWith(`${sName}::`)) {
+        matched.push(fn);
+      } else if (!fn.name.includes("::") && returnsStructType(fn, sName)) {
+        matched.push(fn);
       }
     }
+    return matched;
   }
 
-  // Track audited `subsystem-dispose` records for Pass 2 cross-package parent/scope verification
-  const subsystemRecords = [];
-
-  for (const [pkgDir, pkgData] of [...parsedPackages.entries()].sort()) {
-    const {
-      pkgShortName,
-      pkgEnums,
-      pkgStructs,
-      pkgFuncs,
-      pkgCleanSrcs,
-      structByName,
-      directHolderMap,
-    } = pkgData;
-
-    // 4a. Identify closure-bearing enums visible in this package (local + cross-package pub)
-    const closureEnums = new Map();
-    for (const e of pkgEnums) {
-      if (e.variants.some((v) => v.hasClosure)) {
-        closureEnums.set(e.name, e);
+  function teardownMethodsForStructInPkg(pkgData, sName) {
+    const s = pkgData.structByName.get(sName);
+    const result = [];
+    for (const fn of pkgData.pkgFuncs) {
+      if (
+        fn.name === `${sName}::dispose` ||
+        fn.name === `${sName}::destroy_wire` ||
+        fn.name === `${sName}::clear_roots`
+      ) {
+        result.push({ fn, viaField: null, holderName: null });
       }
     }
-    for (const [qualName, e] of publicClosureEnums.entries()) {
-      closureEnums.set(qualName, e);
-    }
-
-    // 4b. Identify structs with direct closure or closure-enum fields
-    const directClosureStructs = new Set();
-    const structDirectFields = new Map();
-
-    for (const s of pkgStructs) {
-      const cfields = [];
-      for (const f of s.fields) {
-        const hasDirectArrow =
-          f.rawType.includes("->") || containsWrappedDeltaScopedClosure(f.rawType);
-        const isDeltaScoped = isDeltaScopedClosureType(f.rawType, closureEnums);
-        let hasClosureEnum = false;
-        for (const ename of closureEnums.keys()) {
-          if (makeTypeNameRe(ename).test(f.rawType)) {
-            hasClosureEnum = true;
-            break;
+    if (s && !s.vis.startsWith("pub")) {
+      const holders = pkgData.directHolderMap.get(sName) || [];
+      for (const h of holders) {
+        for (const fn of pkgData.pkgFuncs) {
+          if (
+            fn.name === `${h.holderName}::dispose` ||
+            fn.name === `${h.holderName}::destroy_wire`
+          ) {
+            result.push({ fn, viaField: h.fieldName, holderName: h.holderName });
           }
         }
-        if (hasDirectArrow || isDeltaScoped || hasClosureEnum) {
-          const kind = isDeltaScoped
-            ? "delta-scoped"
-            : hasDirectArrow
-              ? "direct-closure"
-              : "closure-enum";
-          cfields.push({ field: f, kind });
-        }
-      }
-      if (cfields.length > 0) {
-        directClosureStructs.add(s.name);
-        structDirectFields.set(s.name, cfields);
       }
     }
+    return result;
+  }
 
-    // Helper: find primary functions belonging to struct S (methods `S::...` or constructors returning `S`)
-    function functionsForStruct(sName) {
-      const matched = [];
-      for (const fn of pkgFuncs) {
-        if (fn.name.startsWith(`${sName}::`)) {
-          matched.push(fn);
-        } else if (!fn.name.includes("::") && returnsStructType(fn, sName)) {
-          matched.push(fn);
+  function hasOwnerScopeField(s) {
+    return s.fields.some((f) => /\bOwnerScope\b/.test(f.rawType));
+  }
+
+  function ownsRootDeltaRuntimeInPkg(pkgData, s) {
+    if (hasOwnerScopeField(s)) return false;
+    const hasRtField = s.fields.some((f) => /\bRuntime\b/.test(f.rawType));
+    if (!hasRtField) return false;
+    const fns = functionsForStructInPkg(pkgData, s.name);
+    return fns.some((fn) => /Runtime::new\s*\(/.test(fn.body));
+  }
+
+  // Pass 0 (joint cross-package fixed-point):
+  // Converge closure-bearing enums (direct `->`, `@delta.Scoped*`, multi-hop closure enums,
+  // and closure-holding struct payloads), direct closure structs, G3 non-`pub` passive wrapper
+  // structs (unwrapping `Ref[...]` / `Option[...]` / `?`), collection container holders, and
+  // cross-package `pub` closure-holding structs (including transitive collection-backed `pub`
+  // structs such as `@shell.DropRouter`, excluding root `@delta.Runtime` owners and excluding
+  // `pub` structs that only hold private sub-cores without direct closures or closure collections).
+  let globalChanged = true;
+  while (globalChanged) {
+    globalChanged = false;
+
+    for (const [pkgDir, pkgData] of [...parsedPackages.entries()].sort()) {
+      const {
+        pkgShortName,
+        pkgEnums,
+        pkgStructs,
+        closureEnums,
+        directClosureStructs,
+        structDirectFields,
+        closureHoldingStructs,
+        passiveWrapperStructs,
+        entryOwners,
+        containerEntryFields,
+        containerFieldSeen,
+      } = pkgData;
+
+      // (a) Sync cross-package `publicClosureEnums` visible in this package
+      for (const [qualName, info] of publicClosureEnums.entries()) {
+        if (info.pkgDir === pkgDir) continue;
+        if (!closureEnums.has(qualName)) {
+          closureEnums.set(qualName, info.enumDecl);
+          globalChanged = true;
         }
       }
-      return matched;
-    }
 
-    // Helper: find teardown methods (`dispose`, `destroy_wire`, `clear_roots`) for struct S
-    // (including direct holder's `destroy_wire`/`dispose` when S is a non-pub component like AppCore)
-    function teardownMethodsForStruct(sName) {
-      const s = structByName.get(sName);
-      const result = [];
-      for (const fn of pkgFuncs) {
-        if (
-          fn.name === `${sName}::dispose` ||
-          fn.name === `${sName}::destroy_wire` ||
-          fn.name === `${sName}::clear_roots`
-        ) {
-          result.push({ fn, viaField: null, holderName: null });
+      // (b) G2 fixed-point enum variant classification: direct `->`, `@delta.ScopedAction` /
+      //     `@delta.ScopedCallback[...]`, `@delta.ScopedCell[...]` wrapping closures/enums/structs,
+      //     and 2-hop/multi-hop references to local/cross-package closure enums or closure structs.
+      for (const e of pkgEnums) {
+        let enumHasClosure = false;
+        for (const v of e.variants) {
+          if (!v.hasClosure && v.payload) {
+            let matched = false;
+            for (const ename of closureEnums.keys()) {
+              if (makeTypeNameRe(ename).test(v.payload)) {
+                matched = true;
+                break;
+              }
+            }
+            if (!matched) {
+              for (const sName of closureHoldingStructs) {
+                if (makeTypeNameRe(sName).test(v.payload)) {
+                  matched = true;
+                  break;
+                }
+              }
+            }
+            if (!matched) {
+              for (const [qualStruct, info] of publicClosureStructs.entries()) {
+                if (info.pkgDir === pkgDir) continue;
+                if (makeTypeNameRe(qualStruct).test(v.payload)) {
+                  matched = true;
+                  break;
+                }
+              }
+            }
+            if (matched) {
+              v.hasClosure = true;
+              globalChanged = true;
+            }
+          }
+          if (v.hasClosure) enumHasClosure = true;
         }
-      }
-      if (s && !s.vis.startsWith("pub")) {
-        const holders = directHolderMap.get(sName) || [];
-        for (const h of holders) {
-          for (const fn of pkgFuncs) {
-            if (
-              fn.name === `${h.holderName}::dispose` ||
-              fn.name === `${h.holderName}::destroy_wire`
-            ) {
-              result.push({ fn, viaField: h.fieldName, holderName: h.holderName });
+        if (enumHasClosure) {
+          if (!closureEnums.has(e.name)) {
+            closureEnums.set(e.name, e);
+            globalChanged = true;
+          }
+          if (e.vis.startsWith("pub")) {
+            const qualEnum = `@${pkgShortName}.${e.name}`;
+            if (!publicClosureEnums.has(qualEnum)) {
+              publicClosureEnums.set(qualEnum, { pkgDir, enumDecl: e });
+              globalChanged = true;
             }
           }
         }
       }
-      return result;
-    }
 
-    // Helper: determine if struct S is scope-owned (holds an OwnerScope field)
-    function hasOwnerScopeField(s) {
-      return s.fields.some((f) => /\bOwnerScope\b/.test(f.rawType));
-    }
-
-    // Helper: determine if struct S owns a root @delta.Runtime (constructs Runtime::new and has no OwnerScope)
-    function ownsRootDeltaRuntime(s) {
-      if (hasOwnerScopeField(s)) return false;
-      const hasRtField = s.fields.some((f) => /\bRuntime\b/.test(f.rawType));
-      if (!hasRtField) return false;
-      const fns = functionsForStruct(s.name);
-      return fns.some((fn) => /Runtime::new\s*\(/.test(fn.body));
-    }
-
-    // 4c. Map which structs hold collections (`Map`, `Array`, `SlotPool`, `FixedArray`,
-    //     `Deque`, and `Ref[...]` wrapping any of them) of ANY closure-bearing struct
-    //     (regardless of `priv` / default-internal / `pub`, including cross-package `pub`),
-    //     and (G3) propagate closure-holding status through non-`pub` passive wrapper structs
-    //     (no `OwnerScope`, no own teardown, no root `@delta.Runtime`) that hold a non-optional,
-    //     non-collection field referencing a local `closureHoldingStruct` or cross-package
-    //     `publicClosureStruct`.
-    const entryOwners = new Map(); // localTargetName -> Array<{ ownerStruct, ownerField }>
-    const containerEntryFields = new Map(); // ownerStructName -> Array<{ field, entryStructName }>
-    const containerFieldSeen = new Set(); // `${ownerStruct}.${fieldName}.${targetName}`
-    const closureHoldingStructs = new Set(directClosureStructs);
-    const passiveWrapperStructs = new Set();
-
-    let containerChanged = true;
-    while (containerChanged) {
-      containerChanged = false;
+      // (c) Discover direct closure / `@delta.Scoped*` / closure-enum struct fields
       for (const s of pkgStructs) {
-        // G3: Non-`pub` passive wrapper struct holding a non-optional, non-collection field
-        // referencing a local `closureHoldingStruct` or cross-package `publicClosureStruct`.
+        const existingFields = structDirectFields.get(s.name) || [];
+        const seenFieldNames = new Set(existingFields.map((d) => d.field.name));
+        for (const f of s.fields) {
+          if (seenFieldNames.has(f.name)) continue;
+          const hasDirectArrow =
+            f.rawType.includes("->") || containsWrappedDeltaScopedClosure(f.rawType);
+          const isDeltaScoped = isDeltaScopedClosureType(
+            f.rawType,
+            closureEnums,
+            closureHoldingStructs,
+            publicClosureStructs,
+            pkgDir
+          );
+          let hasClosureEnum = false;
+          for (const ename of closureEnums.keys()) {
+            if (makeTypeNameRe(ename).test(f.rawType)) {
+              hasClosureEnum = true;
+              break;
+            }
+          }
+          if (hasDirectArrow || isDeltaScoped || hasClosureEnum) {
+            const kind = isDeltaScoped
+              ? "delta-scoped"
+              : hasDirectArrow
+                ? "direct-closure"
+                : "closure-enum";
+            existingFields.push({ field: f, kind });
+            seenFieldNames.add(f.name);
+            structDirectFields.set(s.name, existingFields);
+            if (!directClosureStructs.has(s.name)) {
+              directClosureStructs.add(s.name);
+              globalChanged = true;
+            }
+            if (!closureHoldingStructs.has(s.name)) {
+              closureHoldingStructs.add(s.name);
+              globalChanged = true;
+            }
+          }
+        }
+      }
+
+      // (d) G3 non-`pub` passive wrapper structs (including `T?`, `Option[T]`, `Ref[T?]`) &
+      //     collection container propagation (local + cross-package `publicClosureStructs`)
+      for (const s of pkgStructs) {
         if (
           !closureHoldingStructs.has(s.name) &&
           !s.vis.startsWith("pub") &&
           !hasOwnerScopeField(s) &&
-          teardownMethodsForStruct(s.name).length === 0 &&
-          !ownsRootDeltaRuntime(s)
+          teardownMethodsForStructInPkg(pkgData, s.name).length === 0 &&
+          !ownsRootDeltaRuntimeInPkg(pkgData, s)
         ) {
           let wrapsClosureStruct = false;
           for (const f of s.fields) {
             const trimmedType = f.rawType.trim();
             if (isCollectionType(trimmedType)) continue;
-            if (/\?$/.test(trimmedType)) continue;
-            const refInner = unwrapRefInnerType(trimmedType);
-            if (refInner && /\?$/.test(refInner)) continue;
+            const unwrappedType = unwrapOptionalAndRefType(trimmedType);
             for (const targetName of closureHoldingStructs) {
               if (targetName === s.name) continue;
-              if (makeTypeNameRe(targetName).test(trimmedType)) {
+              if (makeTypeNameRe(targetName).test(unwrappedType)) {
                 wrapsClosureStruct = true;
                 break;
               }
@@ -2415,7 +2545,7 @@ function auditRoot(rootDir) {
             if (wrapsClosureStruct) break;
             for (const [qualTarget, info] of publicClosureStructs.entries()) {
               if (info.pkgDir === pkgDir) continue;
-              if (makeTypeNameRe(qualTarget).test(trimmedType)) {
+              if (makeTypeNameRe(qualTarget).test(unwrappedType)) {
                 wrapsClosureStruct = true;
                 break;
               }
@@ -2425,7 +2555,7 @@ function auditRoot(rootDir) {
           if (wrapsClosureStruct) {
             closureHoldingStructs.add(s.name);
             passiveWrapperStructs.add(s.name);
-            containerChanged = true;
+            globalChanged = true;
           }
         }
 
@@ -2442,10 +2572,8 @@ function auditRoot(rootDir) {
             entryOwners.get(targetName).push({ ownerStruct: s.name, ownerField: f });
             if (!containerEntryFields.has(s.name)) containerEntryFields.set(s.name, []);
             containerEntryFields.get(s.name).push({ field: f, entryStructName: targetName });
-            if (!closureHoldingStructs.has(s.name)) {
-              closureHoldingStructs.add(s.name);
-              containerChanged = true;
-            }
+            closureHoldingStructs.add(s.name);
+            globalChanged = true;
           }
           // Cross-package `pub` closure-bearing structs
           for (const [qualTarget, info] of publicClosureStructs.entries()) {
@@ -2456,14 +2584,55 @@ function auditRoot(rootDir) {
             containerFieldSeen.add(seenKey);
             if (!containerEntryFields.has(s.name)) containerEntryFields.set(s.name, []);
             containerEntryFields.get(s.name).push({ field: f, entryStructName: qualTarget });
-            if (!closureHoldingStructs.has(s.name)) {
-              closureHoldingStructs.add(s.name);
-              containerChanged = true;
-            }
+            closureHoldingStructs.add(s.name);
+            globalChanged = true;
           }
         }
       }
+
+      // (e) Export transitive `pub` closure-holding structs (excluding root `@delta.Runtime` owners)
+      for (const s of pkgStructs) {
+        if (!s.vis.startsWith("pub")) continue;
+        if (!closureHoldingStructs.has(s.name)) continue;
+        if (ownsRootDeltaRuntimeInPkg(pkgData, s)) continue;
+        const qualStruct = `@${pkgShortName}.${s.name}`;
+        if (!publicClosureStructs.has(qualStruct)) {
+          publicClosureStructs.set(qualStruct, { pkgDir, structDecl: s });
+          globalChanged = true;
+        }
+      }
     }
+  }
+
+  // Count totalClosureEnums strictly after fixed-point convergence
+  for (const [, pkgData] of [...parsedPackages.entries()].sort()) {
+    for (const e of pkgData.pkgEnums) {
+      if (e.variants.some((v) => v.hasClosure)) {
+        totalClosureEnums++;
+      }
+    }
+  }
+
+  // Track audited `subsystem-dispose` records for Pass 2 cross-package parent/scope verification
+  const subsystemRecords = [];
+
+  for (const [pkgDir, pkgData] of [...parsedPackages.entries()].sort()) {
+    const {
+      pkgShortName,
+      pkgStructs,
+      pkgFuncs,
+      pkgCleanSrcs,
+      structByName,
+      closureEnums,
+      directClosureStructs,
+      structDirectFields,
+      passiveWrapperStructs,
+      entryOwners,
+      containerEntryFields,
+    } = pkgData;
+
+    const teardownMethodsForStruct = (sName) => teardownMethodsForStructInPkg(pkgData, sName);
+    const ownsRootDeltaRuntime = (s) => ownsRootDeltaRuntimeInPkg(pkgData, s);
 
     // All structs that must be audited in this package.
     // G3 gating: a passive wrapper struct is audited ONLY when held by a container field
@@ -3167,14 +3336,16 @@ function auditRoot(rootDir) {
       }
 
       // G2: A non-pub container-owned entry held by an `Array` or `Deque` container
-      // MUST NOT hold immutable bare arrow closures or immutable non-`@delta.Scoped*`
-      // closure-bearing enum fields (MoonBit 1.0 Array/Deque backing buffers retain
-      // removed slots until overwritten or shrunk; entries held exclusively by `Map`
-      // or `SlotPool` are exempt).
-      const arrayOrDequeOwners = owners.filter((o) => {
-        const col = getCollectionKind(o.ownerField.rawType);
-        return col && (col.kind === "Array" || col.kind === "Deque");
-      });
+      // (directly or nested inside outer generics such as `Map[Int, Array[RawEntry]]`,
+      // `Ref[Map[K, Deque[RawEntry]]]`, or `Array[Array[RawEntry]]`) MUST NOT hold
+      // immutable bare arrow closures or immutable non-`@delta.Scoped*` closure-bearing
+      // enum fields (MoonBit 1.0 Array/Deque backing buffers retain removed slots until
+      // overwritten or shrunk; entries held exclusively by `Map` or `SlotPool` without
+      // an enclosing inner `Array`/`Deque` are exempt).
+      const entryTypeRe = makeTypeNameRe(s.name);
+      const arrayOrDequeOwners = owners.filter((o) =>
+        typeContainsArrayOrDequeOf(o.ownerField.rawType, entryTypeRe)
+      );
       const immutableClosureFields = [];
       if (arrayOrDequeOwners.length > 0) {
         const directFields = structDirectFields.get(s.name) || [];
@@ -5394,6 +5565,524 @@ function runSelfTest() {
       const res = auditRoot(dir);
       if (!res.ok || res.violations.length !== 0 || res.unknowns.length !== 0 || res.auditedRecords.length !== 3) {
         failures.push(`pos9_g1_valid_guards_and_param_rename expected pass with 3 audited structs, got: ${JSON.stringify(res)}`);
+      } else {
+        positivePassed++;
+      }
+    }
+    // Fixture 36 (Negative / G2 v2.1): nested generic containers (`Map[Int, Array[RawEntry]]`,
+    // `Ref[Map[Int, Deque[RawDequeEntry]]]`, `Array[Array[RawNestedEntry]]`) holding non-pub entries
+    // with immutable bare closures or immutable closure enums must FAIL G2 even when outer containers clear
+    {
+      const dir = path.join(tmpDir, "neg27_g2_nested_generic_array_deque_raw_entry");
+      writeFixtureTree(dir, {
+        "src/g2nestedneg/w.mbt": [
+          "priv enum NestedHookEnum {",
+          "  Idle",
+          "  Run(() -> Unit)",
+          "}",
+          "",
+          "priv struct RawMapArrEntry {",
+          "  id : Int",
+          "  cb : () -> Unit",
+          "}",
+          "",
+          "priv struct RawRefMapDqEntry {",
+          "  id : Int",
+          "  hook : NestedHookEnum",
+          "}",
+          "",
+          "priv struct RawArrArrEntry {",
+          "  id : Int",
+          "  cb : () -> Unit",
+          "}",
+          "",
+          "pub struct NestedContainerHost {",
+          "  rt : @delta.Runtime",
+          "  buckets : Map[Int, Array[RawMapArrEntry]]",
+          "  ref_buckets : Ref[Map[Int, Deque[RawRefMapDqEntry]]]",
+          "  matrix : Array[Array[RawArrArrEntry]]",
+          "}",
+          "",
+          "pub fn NestedContainerHost::new() -> NestedContainerHost {",
+          "  {",
+          "    rt: @delta.Runtime::new(),",
+          "    buckets: Map([]),",
+          "    ref_buckets: Ref(Map([])),",
+          "    matrix: [],",
+          "  }",
+          "}",
+          "",
+          "pub fn NestedContainerHost::dispose(self : NestedContainerHost) -> Unit {",
+          "  self.buckets.clear()",
+          "  self.ref_buckets.val.clear()",
+          "  self.matrix.clear()",
+          "  self.matrix.shrink_to_fit()",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (
+        res.ok ||
+        res.unknowns.length !== 0 ||
+        res.violations.length !== 3 ||
+        !res.violations.some((v) => v.includes("RawMapArrEntry") && v.includes("NestedContainerHost.buckets")) ||
+        !res.violations.some((v) => v.includes("RawRefMapDqEntry") && v.includes("NestedContainerHost.ref_buckets")) ||
+        !res.violations.some((v) => v.includes("RawArrArrEntry") && v.includes("NestedContainerHost.matrix"))
+      ) {
+        failures.push(`neg27_g2_nested_generic_array_deque_raw_entry expected 3 G2 violations, got: ${JSON.stringify(res)}`);
+      } else {
+        negativeRejected++;
+      }
+    }
+
+    // Fixture 37 (Positive / G2 v2.1): nested generic `Map[Int, Array[ScopedEntry]]` /
+    // `Ref[Map[Int, Deque[MutEntry]]]` pass with outer Map `.clear()` (no false `.shrink_to_fit()` on Map),
+    // and `Map[Array[Int], MapValueRawEntry]` does NOT falsely flag value outside `Array[Int]`
+    {
+      const dir = path.join(tmpDir, "pos10_g2_nested_generic_scoped_and_map_key_exempt");
+      writeFixtureTree(dir, {
+        "src/g2nestedpos/w.mbt": [
+          "priv struct ScopedNestedEntry {",
+          "  id : Int",
+          "  cb : @delta.ScopedAction",
+          "}",
+          "",
+          "priv struct MutNestedEntry {",
+          "  id : Int",
+          "  mut cb : (() -> Unit)?",
+          "}",
+          "",
+          "priv struct MapValueRawEntry {",
+          "  cb : () -> Unit",
+          "}",
+          "",
+          "pub struct GoodNestedHost {",
+          "  rt : @delta.Runtime",
+          "  buckets : Map[Int, Array[ScopedNestedEntry]]",
+          "  ref_buckets : Ref[Map[Int, Deque[MutNestedEntry]]]",
+          "  key_arr_map : Map[Array[Int], MapValueRawEntry]",
+          "}",
+          "",
+          "pub fn GoodNestedHost::new() -> GoodNestedHost {",
+          "  {",
+          "    rt: @delta.Runtime::new(),",
+          "    buckets: Map([]),",
+          "    ref_buckets: Ref(Map([])),",
+          "    key_arr_map: Map([]),",
+          "  }",
+          "}",
+          "",
+          "pub fn GoodNestedHost::dispose(self : GoodNestedHost) -> Unit {",
+          "  self.buckets.clear()",
+          "  self.ref_buckets.val.clear()",
+          "  self.key_arr_map.clear()",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (
+        !res.ok ||
+        res.violations.length !== 0 ||
+        res.unknowns.length !== 0 ||
+        res.auditedRecords.length !== 4
+      ) {
+        failures.push(`pos10_g2_nested_generic_scoped_and_map_key_exempt expected pass with 4 audited structs, got: ${JSON.stringify(res)}`);
+      } else {
+        positivePassed++;
+      }
+    }
+
+    // Fixture 38 (Negative / G2 v2.1): `@delta.ScopedAction` / `@delta.ScopedCallback` /
+    // `@delta.ScopedCell[...]` closure enums & 2-hop / cross-package / struct-carrying closure enums
+    // must be tracked by fixed-point, reject missing cleanup, and reject resetting to a 2-hop closure variant
+    {
+      const dir = path.join(tmpDir, "neg28_g2_scoped_and_multihop_closure_enums");
+      writeFixtureTree(dir, {
+        "src/coreenum/types.mbt": [
+          "pub enum PubScopedEnum {",
+          "  Idle",
+          "  Act(@delta.ScopedAction)",
+          "}",
+          "",
+          "pub struct PubOverlay {",
+          "  scope : @delta.OwnerScope",
+          "  on_close : @delta.ScopedAction",
+          "}",
+          "",
+          "pub fn PubOverlay::new(rt : @delta.Runtime, scope : @delta.OwnerScope) -> PubOverlay {",
+          "  let on_close = @delta.ScopedAction::empty(rt, owner=scope)",
+          "  { scope, on_close }",
+          "}",
+        ].join("\n"),
+        "src/consumer/host.mbt": [
+          "priv enum LocalCallbackEnum {",
+          "  Off",
+          "  On(@delta.ScopedCallback[Int, Unit])",
+          "}",
+          "",
+          "priv enum TwoHopWrap {",
+          "  Empty",
+          "  WrapLocal(LocalCallbackEnum)",
+          "  WrapCross(@coreenum.PubScopedEnum)",
+          "  WrapCell(@delta.ScopedCell[LocalCallbackEnum])",
+          "  WrapStruct(@coreenum.PubOverlay)",
+          "}",
+          "",
+          "pub struct BadScopedEnumHost {",
+          "  rt : @delta.Runtime",
+          "  mut direct_scoped : LocalCallbackEnum",
+          "  mut reset_to_twohop : TwoHopWrap",
+          "  mut reset_to_cross : TwoHopWrap",
+          "  mut reset_to_cell : TwoHopWrap",
+          "  mut reset_to_struct : TwoHopWrap",
+          "}",
+          "",
+          "pub fn BadScopedEnumHost::new() -> BadScopedEnumHost {",
+          "  {",
+          "    rt: @delta.Runtime::new(),",
+          "    direct_scoped: Off,",
+          "    reset_to_twohop: Empty,",
+          "    reset_to_cross: Empty,",
+          "    reset_to_cell: Empty,",
+          "    reset_to_struct: Empty,",
+          "  }",
+          "}",
+          "",
+          "pub fn BadScopedEnumHost::dispose(self : BadScopedEnumHost, ov : @coreenum.PubOverlay, cell : @delta.ScopedCell[LocalCallbackEnum]) -> Unit {",
+          "  // Missing clear on direct_scoped; all TwoHopWrap slots illegally reset to closure variants",
+          "  self.reset_to_twohop = WrapLocal(Off)",
+          "  self.reset_to_cross = WrapCross(@coreenum.PubScopedEnum::Idle)",
+          "  self.reset_to_cell = WrapCell(cell)",
+          "  self.reset_to_struct = WrapStruct(ov)",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (
+        res.ok ||
+        res.totalClosureEnums !== 3 ||
+        res.violations.length !== 1 ||
+        !res.violations[0].includes("BadScopedEnumHost") ||
+        !res.violations[0].includes("direct_scoped") ||
+        !res.violations[0].includes("reset_to_twohop") ||
+        !res.violations[0].includes("reset_to_cross") ||
+        !res.violations[0].includes("reset_to_cell") ||
+        !res.violations[0].includes("reset_to_struct")
+      ) {
+        failures.push(`neg28_g2_scoped_and_multihop_closure_enums expected totalClosureEnums=3 and 1 violation covering all 5 fields, got: ${JSON.stringify(res)}`);
+      } else {
+        negativeRejected++;
+      }
+    }
+
+    // Fixture 39 (Positive / G2 v2.1): resetting `@delta.ScopedAction` & 2-hop/cross-package closure enums
+    // to genuine non-closure variants passes, and data-only `@delta.ScopedCell[Int]` enum is NOT miscounted
+    {
+      const dir = path.join(tmpDir, "pos11_g2_multihop_enum_clean_and_data_cell_exempt");
+      writeFixtureTree(dir, {
+        "src/coreenum/types.mbt": [
+          "pub enum PubScopedEnum {",
+          "  Idle",
+          "  Act(@delta.ScopedAction)",
+          "}",
+        ].join("\n"),
+        "src/consumer/host.mbt": [
+          "priv enum DataOnlyCellEnum {",
+          "  Empty",
+          "  Num(@delta.ScopedCell[Int])",
+          "}",
+          "",
+          "priv enum TwoHopWrap {",
+          "  Empty",
+          "  WrapCross(@coreenum.PubScopedEnum)",
+          "}",
+          "",
+          "pub struct GoodEnumHost {",
+          "  rt : @delta.Runtime",
+          "  mut slot : TwoHopWrap",
+          "  mut opt_cross : @coreenum.PubScopedEnum?",
+          "  mut data_cell : DataOnlyCellEnum",
+          "}",
+          "",
+          "pub fn GoodEnumHost::new() -> GoodEnumHost {",
+          "  { rt: @delta.Runtime::new(), slot: Empty, opt_cross: None, data_cell: Empty }",
+          "}",
+          "",
+          "pub fn GoodEnumHost::dispose(self : GoodEnumHost) -> Unit {",
+          "  self.slot = TwoHopWrap::Empty",
+          "  self.opt_cross = None",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (
+        !res.ok ||
+        res.totalClosureEnums !== 2 ||
+        res.violations.length !== 0 ||
+        res.unknowns.length !== 0 ||
+        res.auditedRecords.length !== 1 ||
+        res.auditedRecords[0].fields.includes("data_cell")
+      ) {
+        failures.push(`pos11_g2_multihop_enum_clean_and_data_cell_exempt expected pass with totalClosureEnums=2 and data_cell excluded, got: ${JSON.stringify(res)}`);
+      } else {
+        positivePassed++;
+      }
+    }
+
+    // Fixture 40 (Negative / G3 v2.1): non-pub passive wrapper holding optional/Ref cross-package closure struct
+    // (`T?`, `Option[T]`, `Ref[T?]`) inside `Array[...]` must be propagated and rejected if `shrink_to_fit` is missing
+    {
+      const dir = path.join(tmpDir, "neg29_g3_optional_passive_wrapper_missing_shrink");
+      writeFixtureTree(dir, {
+        "src/widgets/overlay.mbt": [
+          "pub struct OverlayLayer {",
+          "  scope : @delta.OwnerScope",
+          "  on_close : @delta.ScopedAction",
+          "}",
+          "",
+          "pub fn OverlayLayer::new(rt : @delta.Runtime, scope : @delta.OwnerScope) -> OverlayLayer {",
+          "  let on_close = @delta.ScopedAction::empty(rt, owner=scope)",
+          "  { scope, on_close }",
+          "}",
+        ].join("\n"),
+        "src/host/app.mbt": [
+          "priv struct OptSuffixOverlay {",
+          "  id : Int",
+          "  layer : @widgets.OverlayLayer?",
+          "}",
+          "",
+          "priv struct OptGenericOverlay {",
+          "  id : Int",
+          "  layer : Option[@widgets.OverlayLayer]",
+          "}",
+          "",
+          "priv struct RefOptOverlay {",
+          "  id : Int",
+          "  layer : Ref[@widgets.OverlayLayer?]",
+          "}",
+          "",
+          "priv struct HostCore {",
+          "  a : Array[OptSuffixOverlay]",
+          "  b : Array[OptGenericOverlay]",
+          "  c : Array[RefOptOverlay]",
+          "}",
+          "",
+          "pub struct HostSession {",
+          "  rt : @delta.Runtime",
+          "  core : HostCore",
+          "}",
+          "",
+          "pub fn HostSession::new() -> HostSession {",
+          "  { rt: @delta.Runtime::new(), core: { a: [], b: [], c: [] } }",
+          "}",
+          "",
+          "pub fn HostSession::destroy_wire(self : HostSession) -> Unit {",
+          "  self.core.a.clear()",
+          "  self.core.b.clear()",
+          "  self.core.c.clear()",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (
+        res.ok ||
+        res.unknowns.length !== 0 ||
+        !res.violations.some((v) => v.includes("HostCore") && v.includes("a :") && v.includes("b :") && v.includes("c :")) ||
+        !res.violations.some((v) => v.includes("OptSuffixOverlay") && v.includes("HostCore.a")) ||
+        !res.violations.some((v) => v.includes("OptGenericOverlay") && v.includes("HostCore.b")) ||
+        !res.violations.some((v) => v.includes("RefOptOverlay") && v.includes("HostCore.c"))
+      ) {
+        failures.push(`neg29_g3_optional_passive_wrapper_missing_shrink expected G3 violations on HostCore + all 3 optional wrappers, got: ${JSON.stringify(res)}`);
+      } else {
+        negativeRejected++;
+      }
+    }
+
+    // Fixture 41 (Negative / G3 v2.1): Pass 0 cross-package transitive closure-holding `pub struct`
+    // (like `@shell.DropRouter` holding `targets : Map[Int, DropTargetEntry]`, not owning root Runtime)
+    // wrapped in `Array[WrappedDropRouter]` must be rejected when `shrink_to_fit` is missing
+    {
+      const dir = path.join(tmpDir, "neg30_g3_cross_pkg_indirect_pub_struct_missing_shrink");
+      writeFixtureTree(dir, {
+        "src/shell/dnd.mbt": [
+          "priv struct DropTargetEntry {",
+          "  on_drop : (() -> Unit)?",
+          "}",
+          "",
+          "pub struct DropRouter {",
+          "  rt : @delta.Runtime",
+          "  targets : Map[Int, DropTargetEntry]",
+          "}",
+          "",
+          "pub fn DropRouter::new(rt : @delta.Runtime) -> DropRouter {",
+          "  { rt, targets: Map([]) }",
+          "}",
+          "",
+          "pub fn DropRouter::dispose(self : DropRouter) -> Unit {",
+          "  self.targets.clear()",
+          "}",
+        ].join("\n"),
+        "src/host/app.mbt": [
+          "priv struct WrappedDropRouter {",
+          "  id : Int",
+          "  router : @shell.DropRouter",
+          "}",
+          "",
+          "priv struct HostCore {",
+          "  primary : @shell.DropRouter",
+          "  routers : Array[WrappedDropRouter]",
+          "}",
+          "",
+          "pub struct HostSession {",
+          "  rt : @delta.Runtime",
+          "  core : HostCore",
+          "}",
+          "",
+          "pub fn HostSession::new() -> HostSession {",
+          "  let rt = @delta.Runtime::new()",
+          "  { rt, core: { primary: @shell.DropRouter::new(rt), routers: [] } }",
+          "}",
+          "",
+          "pub fn HostSession::destroy_wire(self : HostSession) -> Unit {",
+          "  self.core.primary.dispose()",
+          "  self.core.routers.clear()",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      if (
+        res.ok ||
+        res.unknowns.length !== 0 ||
+        !res.violations.some((v) => v.includes("HostCore") && v.includes("routers")) ||
+        !res.violations.some((v) => v.includes("WrappedDropRouter") && v.includes("HostCore.routers"))
+      ) {
+        failures.push(`neg30_g3_cross_pkg_indirect_pub_struct_missing_shrink expected G3 violations on HostCore.routers and WrappedDropRouter, got: ${JSON.stringify(res)}`);
+      } else {
+        negativeRejected++;
+      }
+    }
+
+    // Fixture 42 (Positive / G3 v2.1): shrunk `Array[OptWrappedOverlay]` + `Array[WrappedDropRouter]` pass
+    // as audited entries; non-collection `SingletonOptWrapper` does NOT emit `unknown`; and root-session
+    // `pub struct SessionLike` holding only `priv core : HostCore` is NOT falsely exported to
+    // `publicClosureStructs` (no false positive on `WindowSlotLike` / `SpineRegistryLike`)
+    {
+      const dir = path.join(tmpDir, "pos12_g3_optional_and_indirect_pub_clean_no_session_fp");
+      writeFixtureTree(dir, {
+        "src/widgets/overlay.mbt": [
+          "pub struct OverlayLayer {",
+          "  scope : @delta.OwnerScope",
+          "  on_close : @delta.ScopedAction",
+          "}",
+          "",
+          "pub fn OverlayLayer::new(rt : @delta.Runtime, scope : @delta.OwnerScope) -> OverlayLayer {",
+          "  let on_close = @delta.ScopedAction::empty(rt, owner=scope)",
+          "  { scope, on_close }",
+          "}",
+        ].join("\n"),
+        "src/shell/dnd.mbt": [
+          "priv struct DropTargetEntry {",
+          "  on_drop : (() -> Unit)?",
+          "}",
+          "",
+          "pub struct DropRouter {",
+          "  rt : @delta.Runtime",
+          "  targets : Map[Int, DropTargetEntry]",
+          "}",
+          "",
+          "pub fn DropRouter::new(rt : @delta.Runtime) -> DropRouter {",
+          "  { rt, targets: Map([]) }",
+          "}",
+          "",
+          "pub fn DropRouter::dispose(self : DropRouter) -> Unit {",
+          "  self.targets.clear()",
+          "}",
+        ].join("\n"),
+        "src/app/session.mbt": [
+          "priv struct OptWrappedOverlay {",
+          "  id : Int",
+          "  layer : @widgets.OverlayLayer?",
+          "}",
+          "",
+          "priv struct WrappedDropRouter {",
+          "  id : Int",
+          "  router : @shell.DropRouter?",
+          "}",
+          "",
+          "priv struct SingletonOptWrapper {",
+          "  layer : @widgets.OverlayLayer?",
+          "}",
+          "",
+          "priv struct AppCoreLike {",
+          "  primary_router : @shell.DropRouter",
+          "  overlays : Array[OptWrappedOverlay]",
+          "  routers : Array[WrappedDropRouter]",
+          "}",
+          "",
+          "pub struct AppSessionLike {",
+          "  rt : @delta.Runtime",
+          "  core : AppCoreLike",
+          "}",
+          "",
+          "pub fn AppSessionLike::new() -> AppSessionLike {",
+          "  let rt = @delta.Runtime::new()",
+          "  { rt, core: { primary_router: @shell.DropRouter::new(rt), overlays: [], routers: [] } }",
+          "}",
+          "",
+          "pub fn AppSessionLike::destroy_wire(self : AppSessionLike) -> Unit {",
+          "  self.core.primary_router.dispose()",
+          "  self.core.overlays.clear()",
+          "  self.core.overlays.shrink_to_fit()",
+          "  self.core.routers.clear()",
+          "  self.core.routers.shrink_to_fit()",
+          "}",
+          "",
+          "priv struct WindowSlotLike {",
+          "  mut session : AppSessionLike?",
+          "}",
+          "",
+          "pub struct DesktopRuntimeLike {",
+          "  rt : @delta.Runtime",
+          "  slots : Array[WindowSlotLike]",
+          "}",
+          "",
+          "pub fn DesktopRuntimeLike::new() -> DesktopRuntimeLike {",
+          "  { rt: @delta.Runtime::new(), slots: [] }",
+          "}",
+          "",
+          "fn use_singleton_opt(layer : @widgets.OverlayLayer?) -> SingletonOptWrapper {",
+          "  { layer }",
+          "}",
+        ].join("\n"),
+        "src/spine/registry.mbt": [
+          "priv struct SpineRegistryLike {",
+          "  sessions : Map[Int, @app.AppSessionLike]",
+          "}",
+        ].join("\n"),
+      });
+      const res = auditRoot(dir);
+      const coreRec = res.auditedRecords.find((r) => r.name === "AppCoreLike");
+      const optRec = res.auditedRecords.find((r) => r.name === "OptWrappedOverlay");
+      const dndRec = res.auditedRecords.find((r) => r.name === "WrappedDropRouter");
+      const singletonRec = res.auditedRecords.find((r) => r.name === "SingletonOptWrapper");
+      const slotRec = res.auditedRecords.find((r) => r.name === "WindowSlotLike");
+      const spineRec = res.auditedRecords.find((r) => r.name === "SpineRegistryLike");
+      if (
+        !res.ok ||
+        res.violations.length !== 0 ||
+        res.unknowns.length !== 0 ||
+        !coreRec ||
+        !coreRec.fields.includes("overlays") ||
+        !coreRec.fields.includes("routers") ||
+        !optRec ||
+        optRec.category !== "container-owned-entry" ||
+        !dndRec ||
+        dndRec.category !== "container-owned-entry" ||
+        singletonRec ||
+        slotRec ||
+        spineRec
+      ) {
+        failures.push(`pos12_g3_optional_and_indirect_pub_clean_no_session_fp expected pass with OptWrappedOverlay+WrappedDropRouter audited and no false positives on Singleton/WindowSlot/SpineRegistry, got: ${JSON.stringify(res)}`);
       } else {
         positivePassed++;
       }
