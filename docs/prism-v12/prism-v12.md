@@ -1,6 +1,6 @@
 # 任务
 
-status: 进行中
+status: 已完成
 
 会话后端：Antigravity（独立顶层会话，绑定 Antigravity `prism` 项目 ID `117c1de5-5b9e-4ebc-b62d-96cb05dcc34d`；编排任务内部子角色使用 Antigravity 原生 `invoke_subagent` 隔离执行）
 会话启动：`/Users/draco/Work/fluxionlab/prism/main/prompt/skill/new-antigravity-session.md`（派发多行模板时必须经 `--stdin <<'PROMPT_EOF'` 传入 `bash /Users/draco/Work/fluxionlab/prism/main/prompt/skill/new_antigravity_session.sh -w <执行目录> --model gemini-4-neon-high --stdin <<'PROMPT_EOF'`，严禁将含反引号的多行模板置于双引号参数内）
@@ -91,7 +91,7 @@ git branch -D ${任务名}
 
 | id | 优先级 | 状态 | 类型 | 任务名 | 依赖 | 隔离 | 范围 |
 |---|---|---|---|---|---|---|---|
-| Q-01 | P0 | 修复中 | 编排 | prism-rc-gate-v2-hardening-and-delta-pin-sync | 无 | worktree | 阅读本文 Q-01 正文 |
+| Q-01 | P0 | 已修复 | 编排 | prism-rc-gate-v2-hardening-and-delta-pin-sync | 无 | worktree | 阅读本文 Q-01 正文 |
 
 ---
 
