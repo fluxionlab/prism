@@ -91,7 +91,7 @@ git branch -D ${任务名}
 
 | id | 优先级 | 状态 | 类型 | 任务名 | 依赖 | 隔离 | 范围 |
 |---|---|---|---|---|---|---|---|
-| Q-01 | P0 | 未修复 | 编排 | prism-rc-gate-v2-hardening-and-delta-pin-sync | 无 | worktree | 阅读本文 Q-01 正文 |
+| Q-01 | P0 | 修复中 | 编排 | prism-rc-gate-v2-hardening-and-delta-pin-sync | 无 | worktree | 阅读本文 Q-01 正文 |
 
 ---
 
