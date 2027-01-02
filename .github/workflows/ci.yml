@@ -29,7 +29,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: fluxionlab/delta
-          ref: ${{ inputs.upstream_main && 'main' || 'dec716c9eaa484440bccf9867e02e0cef50c898e' }}
+          ref: ${{ inputs.upstream_main && 'main' || '8f9c0c3b87becc9a44f4f33887925f31508796d1' }}
           path: .deps/delta
           token: ${{ secrets.FLUXIONLAB_READ_TOKEN || github.token }}
       - name: Checkout fluxionlab/layout into .deps/layout
@@ -50,7 +50,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: fluxionlab/headless
-          ref: ${{ inputs.upstream_main && 'main' || '8efb817aed10ddbfd89774b3b1314c1ad2e34e26' }}
+          ref: ${{ inputs.upstream_main && 'main' || '4fa3d376d356329b16a87aff033698e76258a66f' }}
           path: .deps/headless
           token: ${{ secrets.FLUXIONLAB_READ_TOKEN || github.token }}
       - name: Install MoonBit toolchain (Unix)
